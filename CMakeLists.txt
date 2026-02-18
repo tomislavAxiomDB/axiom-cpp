@@ -1,0 +1,92 @@
+cmake_minimum_required(VERSION 3.10)
+project(axiom-cpp)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# Set default build type to Release if not specified
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release)
+endif()
+
+# Compiler flags for all builds
+# Warning flags
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra -Wshadow")
+# Additional warning flags for safety
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wformat=2 -Wcast-qual -Wstrict-aliasing=2")
+# Catch uninitialized variables at compile time
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wuninitialized -Wmaybe-uninitialized")
+
+# Debug build flags
+set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -g -O0 -fno-omit-frame-pointer")
+# Enable sanitizers for debug builds (optional, can be disabled if needed)
+# set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -fsanitize=address -fsanitize=undefined -fsanitize=leak")
+# Enable debug mode for libstdc++ (optional, can be disabled if needed)
+# set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -D_GLIBCXX_DEBUG")
+
+# Release build flags
+# set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -O3 -DNDEBUG -fno-omit-frame-pointer")
+set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -O3 -DNDEBUG -fno-omit-frame-pointer -g")
+
+# Fetch xxhash (header-only)
+include(FetchContent)
+FetchContent_Declare(
+    xxhash
+    GIT_REPOSITORY https://github.com/Cyan4973/xxHash.git
+    GIT_TAG v0.8.2
+)
+FetchContent_GetProperties(xxhash)
+if(NOT xxhash_POPULATED)
+    FetchContent_Populate(xxhash)
+endif()
+
+# Fetch Abseil for B-tree
+FetchContent_Declare(
+    abseil
+    GIT_REPOSITORY https://github.com/abseil/abseil-cpp.git
+    GIT_TAG 20240116.2
+)
+FetchContent_GetProperties(abseil)
+if(NOT abseil_POPULATED)
+    FetchContent_Populate(abseil)
+    set(ABSL_PROPAGATE_CXX_STD ON)
+    add_subdirectory(${abseil_SOURCE_DIR} ${abseil_BINARY_DIR})
+endif()
+
+# Fetch zstd for compression
+FetchContent_Declare(
+    zstd
+    GIT_REPOSITORY https://github.com/facebook/zstd.git
+    GIT_TAG v1.5.5
+)
+FetchContent_GetProperties(zstd)
+if(NOT zstd_POPULATED)
+    FetchContent_Populate(zstd)
+    add_subdirectory(${zstd_SOURCE_DIR}/build/cmake ${zstd_BINARY_DIR})
+endif()
+
+# Add source files
+add_executable(axiom-cpp
+    src/main.cpp
+    src/trl_map.cpp
+    src/varint.cpp
+    src/memtable.cpp
+    src/flush.cpp
+    src/database.cpp
+    src/wal.cpp
+    src/dump_metadata.cpp
+    src/bucket_metadata.cpp
+    tests/test_shift_bits.cpp
+)
+
+# Include directories
+target_include_directories(axiom-cpp PRIVATE
+    include
+    src
+    ${xxhash_SOURCE_DIR}
+    ${zstd_SOURCE_DIR}/lib
+)
+
+# Link Abseil and zstd
+target_link_libraries(axiom-cpp PRIVATE absl::btree absl::base libzstd_static)
+

@@ -1,0 +1,677 @@
+#ifndef BUCKET_METADATA_H
+#define BUCKET_METADATA_H
+
+#include <cstdint>
+#include <cstddef>
+#include <climits>
+#include <string>
+#include <vector>
+#include <algorithm>
+#include <fstream>
+#include <filesystem>
+#include <sstream>
+#include <iomanip>
+#include <iostream>
+#include <system_error>
+#include <zstd.h>
+#include "varint.h"
+
+namespace axiom {
+
+// Chunk entry for hierarchical binary search
+// Each chunk represents a contiguous range of pages with non-overlapping key ranges
+struct ChunkEntry {
+    // Page range (inclusive start, exclusive end)
+    uint64_t start_page_index;
+    uint64_t end_page_index;
+    
+    // Number of separators in this chunk (for metadata reporting without decompression)
+    uint32_t num_separators;
+    
+    // Compressed chunk data (zstd-compressed separators within this chunk)
+    size_t compressed_size;  // Size of compressed data
+    std::vector<uint8_t> compressed_data;  // Compressed separators for pages within this chunk
+};
+
+// Bucket metadata: in-memory representation of bucket metadata files
+struct BucketMetadata {
+    std::string bucket_id;
+    uint64_t bucket_number;
+    
+    // Prefix length for this bucket (2, 3, or 4 bytes)
+    // Determined from filename or metadata
+    size_t prefix_length;
+    
+    // Flat array: all fence pointer data, tightly packed
+    // Entry size = prefix_length + 4 bytes (prefix_bytes + 3-byte diff_depth + 1-byte differentiator)
+    // Format per entry: [prefix_bytes...] [diff_depth_high] [diff_depth_mid] [diff_depth_low] [differentiator]
+    std::vector<uint8_t> fence_pointers_raw;
+    
+    // Valid pages bitmap: 1 bit per page, 8 pages per byte
+    std::vector<uint8_t> valid_pages_bitmap;
+    
+    // Old stuff - likely to be deleted
+    // // Prefix lengths: 2 bits per page, packed (4 pages per byte)
+    // // Format: Each pair of bytes encodes 8 pages
+    // //   - First byte (pl_v1): pages 0-3 (2 bits each)
+    // //   - Second byte (pl_v2): pages 4-7 (2 bits each)
+    // // Values: 0, 1, 2, or 3 (representing prefix lengths)
+    // std::vector<uint8_t> prefix_lengths;
+    
+    // SSTable IDs in this bucket (sorted)
+    std::vector<uint64_t> sstable_ids;
+    
+    // Inter-chunk separators (uncompressed, for top-level binary search)
+    // Each separator is the minimal key that separates one chunk from the next
+    // Format: [varint(length)][separator_bytes] for each separator
+    std::vector<std::vector<uint8_t>> chunk_separators;
+    
+    // Chunks for hierarchical binary search
+    // Built from page metadata to enable efficient key lookups
+    std::vector<ChunkEntry> chunks;
+    
+    // Pages per SSTable (constant: all SSTables except last have 16384 pages)
+    static constexpr size_t PAGES_PER_SSTABLE = 16384;
+    
+    // Get entry size: prefix_length + 4 bytes
+    size_t entry_size() const {
+        return prefix_length + 4;
+    }
+    
+    // Get offset into fence_pointers_raw for a given page
+    size_t get_fence_pointer_offset(size_t page_index) const {
+        return page_index * entry_size();
+    }
+    
+    // Get prefix bytes for a page's fence pointer
+    std::vector<uint8_t> get_prefix(size_t page_index) const {
+        size_t offset = get_fence_pointer_offset(page_index);
+        return std::vector<uint8_t>(
+            fence_pointers_raw.begin() + offset,
+            fence_pointers_raw.begin() + offset + prefix_length
+        );
+    }
+    
+    // Get diff_depth (3 bytes, big-endian) for a page's fence pointer
+    uint32_t get_diff_depth(size_t page_index) const {
+        size_t offset = get_fence_pointer_offset(page_index) + prefix_length;
+        return (static_cast<uint32_t>(fence_pointers_raw[offset]) << 16) |
+               (static_cast<uint32_t>(fence_pointers_raw[offset + 1]) << 8) |
+               static_cast<uint32_t>(fence_pointers_raw[offset + 2]);
+    }
+    
+    // Get differentiator (1 byte) for a page's fence pointer
+    uint8_t get_differentiator(size_t page_index) const {
+        size_t offset = get_fence_pointer_offset(page_index) + prefix_length + 3;
+        return fence_pointers_raw[offset];
+    }
+    
+    // Check if a page's fence pointer is invalid (sentinel: diff_depth == 0 && differentiator == 0xFF)
+    // This is an illegal combination: valid pages have diff_depth > 0, or diff_depth == 0 with differentiator == 0
+    bool is_invalid_fence_pointer(size_t page_index) const {
+        // First check if page is valid - if it is, it's never invalid
+        if (is_page_valid(page_index)) {
+            return false;
+        }
+        
+        // For invalid pages, check sentinel pattern: diff_depth == 0 && differentiator == 0xFF
+        uint32_t diff_depth = get_diff_depth(page_index);
+        uint8_t differentiator = get_differentiator(page_index);
+        
+        return (diff_depth == 0 && differentiator == 0xFF);
+    }
+    
+    // Check if a page is valid
+    bool is_page_valid(size_t page_index) const {
+        if (page_index >= valid_pages_bitmap.size() * 8) {
+            return false;
+        }
+        size_t byte_idx = page_index / 8;
+        int bit = page_index % 8;
+        return (valid_pages_bitmap[byte_idx] & (1 << bit)) != 0;
+    }
+    
+    // Check if a page is an overflow-only page (continuation page)
+    // Overflow pages are simply pages where valid_pages_bitmap bit is 0
+    bool is_overflow_page(size_t page_index) const {
+        return !is_page_valid(page_index);
+    }
+    
+    // Find the base page for an overflow page by scanning backwards
+    // Returns the page index of the base page, or the original page_index if it's already a base page
+    size_t find_base_page(size_t page_index) const {
+        // If it's already a base page (valid), return it
+        if (is_page_valid(page_index)) {
+            return page_index;
+        }
+        
+        // Scan backwards to find the base page (first valid page)
+        size_t current = page_index;
+        while (current > 0) {
+            size_t prev = current - 1;
+            if (is_page_valid(prev)) {
+                // Found a base page (valid page)
+                return prev;
+            }
+            // Previous page is also overflow, continue scanning
+            current = prev;
+        }
+        
+        // If we reached the beginning without finding a base page, return the original
+        // (shouldn't happen in practice, but handle gracefully)
+        return page_index;
+    }
+    
+    // Old stuff - likely to be deleted
+    // // Get prefix length for a page (extracted from packed prefix_lengths)
+    // uint8_t get_prefix_length_value(size_t page_index) const {
+    //     // Each pair of bytes encodes 8 pages
+    //     size_t pair_idx = page_index / 8;
+    //     size_t page_in_pair = page_index % 8;
+        
+    //     if (pair_idx * 2 + 1 >= prefix_lengths.size()) {
+    //         return 0;  // Default to 0 if out of bounds
+    //     }
+        
+    //     uint8_t pl_v1 = prefix_lengths[pair_idx * 2];
+    //     uint8_t pl_v2 = prefix_lengths[pair_idx * 2 + 1];
+        
+    //     uint8_t pl_value;
+    //     if (page_in_pair < 4) {
+    //         // Extract from pl_v1 (pages 0-3)
+    //         int shift = (page_in_pair % 4) * 2;
+    //         pl_value = (pl_v1 >> shift) & 0x03;
+    //     } else {
+    //         // Extract from pl_v2 (pages 4-7)
+    //         int shift = (page_in_pair % 4) * 2;
+    //         pl_value = (pl_v2 >> shift) & 0x03;
+    //     }
+        
+    //     return pl_value;
+    // }
+    
+    // Get SSTable file path for a page
+    // Computes SSTable ID using arithmetic: all SSTables except last have 16384 pages
+    std::string get_sstable_path(size_t page_index, const std::string& data_directory) const {
+        if (sstable_ids.empty()) {
+            return "";
+        }
+        
+        // Compute which SSTable this page belongs to
+        size_t sstable_index = page_index / PAGES_PER_SSTABLE;
+        
+        // Clamp to valid SSTable IDs
+        if (sstable_index >= sstable_ids.size()) {
+            sstable_index = sstable_ids.size() - 1;  // Use last SSTable
+        }
+        
+        uint64_t sstable_id = sstable_ids[sstable_index];
+        
+        std::ostringstream oss;
+        oss << data_directory << "/" << bucket_id << "-" 
+            << std::hex << std::setfill('0') << std::setw(4) << sstable_id << ".sst";
+        return oss.str();
+    }
+    
+    // Get page offset within SSTable for a given page index
+    size_t get_page_offset_in_sstable(size_t page_index) const {
+        return page_index % PAGES_PER_SSTABLE;
+    }
+    
+    // Comparator for linear search
+    // Returns TRUE when key >= fence_pointer, FALSE when key < fence_pointer
+    struct Comparator {
+        const BucketMetadata& bucket;
+        const std::vector<uint8_t>& search_key;
+        
+        // Returns true if key >= fence_pointer at page_index
+        // Returns false if key < fence_pointer at page_index
+        bool operator()(const std::vector<uint8_t>& key, size_t page_index) const {
+            // TODO: Implement
+            (void)key;
+            (void)page_index;
+            return false;
+        }
+    };
+    
+    // Check if a key matches the range for a page
+    // Key belongs to page if: key >= this page's fence pointer AND (no next page OR key < next page's fence pointer)
+    bool key_matches_page_range(const std::vector<uint8_t>& key, size_t page_index) const {
+        if (is_invalid_fence_pointer(page_index) || !is_page_valid(page_index)) {
+            return false;
+        }
+        
+        // Use Comparator to check if key is in range
+        Comparator comp{*this, key};
+        
+        // Check if key >= this page's fence pointer
+        // comp(key, page_index) returns true if key < fence_pointer
+        // So if true, key is NOT in this page
+        bool key_lt_fence = comp(key, page_index);
+        if (key_lt_fence) {
+            std::cout << "      key < fence_pointer for page " << page_index << std::endl;
+            return false;
+        }
+        
+        // Check if key < next page's fence pointer
+        size_t num_pages = fence_pointers_raw.size() / entry_size();
+        if (page_index + 1 < num_pages) {
+            // Find next valid page
+            size_t next_page = page_index + 1;
+            while (next_page < num_pages && !is_page_valid(next_page)) {
+                next_page++;
+            }
+            if (next_page < num_pages && !is_invalid_fence_pointer(next_page)) {
+                // comp(key, next_page) returns true if key < next_fence_pointer
+                // If false, key >= next_fence_pointer, so key is NOT in this page
+                bool key_lt_next_fence = comp(key, next_page);
+                if (!key_lt_next_fence) {
+                    std::cout << "      key >= next_fence_pointer (next_page=" << next_page << ") for page " << page_index << std::endl;
+                    return false;
+                }
+            } else {
+                std::cout << "      no valid next page after " << page_index << std::endl;
+            }
+        } else {
+            std::cout << "      page " << page_index << " is last page" << std::endl;
+        }
+        
+        std::cout << "      key matches range for page " << page_index << std::endl;
+        return true;
+    }
+    
+    // Helper function to compare key to a fence pointer (from ChunkEntry)
+    // Returns: -1 if key < fence_pointer, 0 if key == fence_pointer, +1 if key > fence_pointer
+    int compare_key_to_fence_pointer(const std::vector<uint8_t>& key,
+                                      const uint8_t* prefix, uint32_t diff_depth,
+                                      uint8_t differentiator, uint8_t fp_prefix_length) const {
+        // Compare prefix bytes
+        size_t prefix_len = std::min(static_cast<size_t>(fp_prefix_length), key.size());
+        for (size_t i = 0; i < prefix_len; ++i) {
+            if (key[i] < prefix[i]) return -1;
+            if (key[i] > prefix[i]) return 1;
+        }
+        
+        // If key is shorter than prefix length, key < fence_pointer
+        if (key.size() < fp_prefix_length) {
+            return -1;
+        }
+        
+        // Prefixes match - compare at diff_depth
+        if (diff_depth >= key.size()) {
+            return -1;  // key < fence_pointer
+        }
+        
+        uint8_t key_byte_at_depth = key[diff_depth];
+        if (key_byte_at_depth < differentiator) return -1;
+        if (key_byte_at_depth > differentiator) return 1;
+        
+        return 0;  // Equal at diff_depth
+    }
+    
+    // Helper function to compare key to a separator (simple byte comparison)
+    // Returns: -1 if key < separator, 0 if key == separator, +1 if key > separator
+    int compare_key_to_separator(const std::vector<uint8_t>& key, const std::vector<uint8_t>& separator) const {
+        size_t min_len = std::min(key.size(), separator.size());
+        for (size_t i = 0; i < min_len; ++i) {
+            if (key[i] < separator[i]) return -1;
+            if (key[i] > separator[i]) return 1;
+        }
+        // If all bytes match up to min_len, shorter is less
+        if (key.size() < separator.size()) return -1;
+        if (key.size() > separator.size()) return 1;
+        return 0;  // Equal
+    }
+    
+    // Helper function to decompress chunk data
+    // Returns decompressed data, or empty vector on error
+    std::vector<uint8_t> decompress_chunk_data(const ChunkEntry& chunk) const {
+        // Get decompressed size
+        unsigned long long decompressed_size = ZSTD_getFrameContentSize(
+            chunk.compressed_data.data(), chunk.compressed_data.size()
+        );
+        
+        if (decompressed_size == ZSTD_CONTENTSIZE_ERROR || decompressed_size == ZSTD_CONTENTSIZE_UNKNOWN) {
+            return std::vector<uint8_t>();  // Error
+        }
+        
+        // Allocate buffer for decompressed data
+        std::vector<uint8_t> decompressed(decompressed_size);
+        
+        // Decompress
+        size_t result = ZSTD_decompress(
+            decompressed.data(), decompressed_size,
+            chunk.compressed_data.data(), chunk.compressed_data.size()
+        );
+        
+        if (ZSTD_isError(result) || result != decompressed_size) {
+            return std::vector<uint8_t>();  // Error
+        }
+        
+        return decompressed;
+    }
+    
+    // Helper function to parse decompressed chunk data into separators
+    // Format: [varint(length)][separator_bytes] repeated
+    // Returns vector of separator byte vectors
+    std::vector<std::vector<uint8_t>> parse_chunk_separators(const std::vector<uint8_t>& decompressed_data) const {
+        std::vector<std::vector<uint8_t>> separators;
+        size_t offset = 0;
+        
+        while (offset < decompressed_data.size()) {
+            // Decode varint length
+            auto [separator_length, varint_bytes] = DecodeVarint(
+                decompressed_data.data() + offset, 
+                decompressed_data.size() - offset
+            );
+            
+            if (varint_bytes == 0 || offset + varint_bytes + separator_length > decompressed_data.size()) {
+                break;  // Error or end of data
+            }
+            
+            // Extract separator bytes
+            std::vector<uint8_t> separator(
+                decompressed_data.begin() + offset + varint_bytes,
+                decompressed_data.begin() + offset + varint_bytes + separator_length
+            );
+            separators.push_back(std::move(separator));
+            
+            offset += varint_bytes + separator_length;
+        }
+        
+        return separators;
+    }
+    
+    // Check if key is within a chunk's range
+    // TODO: Reimplement using new chunk-based format with chunk_separators and compressed data
+    bool key_in_chunk_range(const std::vector<uint8_t>& key, const ChunkEntry& chunk) const {
+        // STUBBED OUT - needs reimplementation for new format
+        (void)key;
+        (void)chunk;
+        return false;
+        
+        /* OLD IMPLEMENTATION - commented out for new format
+        // Check if key >= chunk.start_fence_pointer
+        int cmp_start = compare_key_to_fence_pointer(key, chunk.start_prefix, chunk.start_diff_depth,
+                                                      chunk.start_differentiator, chunk.start_prefix_length);
+        if (cmp_start < 0) {
+            return false;  // key < start_fence_pointer
+        }
+        
+        // Check if key < chunk.end_fence_pointer (or sentinel)
+        // Sentinel check: if end is all 0xFF, it's the last chunk
+        bool is_sentinel = (chunk.end_prefix[0] == 0xFF && chunk.end_prefix[1] == 0xFF &&
+                           chunk.end_prefix[2] == 0xFF && chunk.end_prefix[3] == 0xFF &&
+                           chunk.end_diff_depth == 0xFFFFFF && chunk.end_differentiator == 0xFF);
+        
+        if (is_sentinel) {
+            return true;  // Last chunk, key is in range
+        }
+        
+        int cmp_end = compare_key_to_fence_pointer(key, chunk.end_prefix, chunk.end_diff_depth,
+                                                   chunk.end_differentiator, chunk.end_prefix_length);
+        return cmp_end < 0;  // key < end_fence_pointer
+        */
+    }
+    
+    // Find the single unique base page that might contain the given key
+    // Returns the page index of the base page, or SIZE_MAX if not found
+    size_t find_candidate_page(const std::vector<uint8_t>& key) const {
+        if (key.empty()) return SIZE_MAX;
+        
+        // If chunks haven't been built, fall back to linear search over all pages
+        if (chunks.empty()) {
+            size_t num_pages = fence_pointers_raw.size() / entry_size();
+            if (num_pages == 0) return SIZE_MAX;
+            
+            Comparator comp{*this, key};
+            size_t result = SIZE_MAX;
+            
+            // Linear search: find the rightmost base page where key >= fence_pointer
+            for (size_t page_idx = 0; page_idx < num_pages; page_idx++) {
+                if (!is_page_valid(page_idx)) {
+                    // Overflow page - skip but don't update result
+                    continue;
+                }
+                
+                // Valid base page - check if key >= fence_pointer
+                if (is_invalid_fence_pointer(page_idx)) {
+                    // Invalid fence pointer - skip
+                    continue;
+                }
+                
+                // Check if key >= fence_pointer (comp returns TRUE)
+                if (comp(key, page_idx)) {
+                    // Key >= fence_pointer - update result to this base page
+                    result = page_idx;
+                } else {
+                    // Key < fence_pointer - we've gone too far, break
+                    break;
+                }
+            }
+            
+            return result;
+        }
+        
+        // Binary search over inter-chunk separators to find which chunk contains the key
+        // There are chunk_count - 1 inter-chunk separators
+        // Being to the left of separator N means key is in chunk N
+        // Being to the right means key is in chunk N+1
+        size_t chunk_index = SIZE_MAX;
+        
+        if (chunks.empty()) {
+            return SIZE_MAX;
+        }
+        
+        // If there are no inter-chunk separators, there's only one chunk
+        if (chunk_separators.empty()) {
+            chunk_index = 0;
+        } else {
+            // Binary search over inter-chunk separators
+            size_t low = 0;
+            size_t high = chunk_separators.size();
+            
+            while (low < high) {
+                size_t mid = low + (high - low) / 2;
+                int cmp = compare_key_to_separator(key, chunk_separators[mid]);
+                
+                if (cmp < 0) {
+                    // key < separator[mid], so key is in chunk mid
+                    high = mid;
+                } else {
+                    // key >= separator[mid], so key is in chunk mid+1 or later
+                    low = mid + 1;
+                }
+            }
+            
+            // 'low' is the chunk index (0-indexed)
+            chunk_index = low;
+        }
+        
+        // Validate chunk_index
+        if (chunk_index >= chunks.size()) {
+            return SIZE_MAX;
+        }
+        
+        const ChunkEntry& chunk = chunks[chunk_index];
+        
+        // Decompress chunk data to get intra-chunk separators
+        std::vector<uint8_t> decompressed = decompress_chunk_data(chunk);
+        if (decompressed.empty()) {
+            return SIZE_MAX;  // Decompression failed
+        }
+        
+        // Parse decompressed data to extract separators
+        std::vector<std::vector<uint8_t>> chunk_seps = parse_chunk_separators(decompressed);
+        
+        // Linear search through chunk separators to find candidate page
+        // Each separator corresponds to a valid page within the chunk, in order
+        // The first separator corresponds to chunk.start_page_index (which is always valid)
+        size_t result = SIZE_MAX;
+        
+        // Iterate through valid pages in the chunk, matching them to separators
+        // Separator N is the first key of page N+1 (page 0 has no separator)
+        // So: Page N contains keys < separator[N] (if N < num_separators)
+        //     Page N contains keys >= separator[N-1] and < separator[N] (if N > 0 and N < num_separators)
+        //     Page N contains keys >= separator[N-1] (if N == num_separators, last page)
+        size_t sep_idx = 0;  // Index into chunk_seps
+        for (size_t page_idx = chunk.start_page_index; 
+             page_idx < chunk.end_page_index; 
+             ++page_idx) {
+            
+            // Only process valid pages (separators only exist for valid pages)
+            if (!is_page_valid(page_idx)) {
+                continue;
+            }
+            
+            // Separator[sep_idx] is the first key of page (page_idx + 1)
+            // So page page_idx contains keys < separator[sep_idx]
+            // We need to check if key < separator[sep_idx]
+            
+            if (sep_idx >= chunk_seps.size()) {
+                // No more separators - this means we're at or past the last page with a separator
+                // The last valid page in the chunk is a candidate (keys might be in the last page)
+                result = page_idx;
+                // Continue to check if there are more valid pages after this one
+                // (in case the last page doesn't have a separator but still has keys)
+                continue;
+            }
+            
+            // Compare key to separator[sep_idx] (first key of page page_idx + 1)
+            int cmp = compare_key_to_separator(key, chunk_seps[sep_idx]);
+            
+            if (cmp < 0) {
+                // key < separator[sep_idx], so key is in this page (page_idx)
+                result = page_idx;
+                break;
+            }
+            
+            // key >= separator[sep_idx], so key is NOT in this page
+            // It might be in a later page - continue searching
+            // Move to next separator
+            sep_idx++;
+        }
+        
+        return result;
+        
+        // STUBBED OUT - needs reimplementation for new format
+        // Check chunk at 'low'
+        /* OLD IMPLEMENTATION - commented out for new format
+        if (low < chunks.size()) {
+            size_t candidate = search_in_chunk(chunks[low]);
+            if (candidate != SIZE_MAX) {
+                return candidate;
+            }
+        }
+        */
+        
+        // For now, return SIZE_MAX (not found) since implementation is stubbed
+        return SIZE_MAX;
+        
+        /* OLD IMPLEMENTATION - commented out for new format
+        // Check previous chunk at 'low - 1' (for boundary cases)
+        if (low > 0) {
+            size_t candidate = search_in_chunk(chunks[low - 1]);
+            if (candidate != SIZE_MAX) {
+                return candidate;
+            }
+        }
+        
+        // Key not found in any chunk
+        return SIZE_MAX;
+        */
+    }
+    
+    // Load metadata from disk files
+    // Returns error code on failure
+    std::error_code load_from_disk(const std::string& data_directory, const std::string& bucket_id);
+    
+    // Build chunks from page metadata
+    // OLD VERSION - COMMENTED OUT - No longer needed with new chunk-based format
+    // Creates variable-sized chunks that respect key-value boundaries
+    // Ensures overflow pages stay with their base page in the same chunk
+    // Returns error code on failure
+    // std::error_code build_chunks();
+    
+    // Get total number of pages
+    size_t num_pages() const {
+        // In the new chunk-based format, calculate from chunks
+        if (chunks.empty()) {
+            // Fallback to old format if no chunks
+            if (entry_size() == 0) return 0;
+            return fence_pointers_raw.size() / entry_size();
+        }
+        
+        // Find the maximum end_page_index across all chunks
+        size_t max_page = 0;
+        for (const auto& chunk : chunks) {
+            if (chunk.end_page_index > max_page) {
+                max_page = chunk.end_page_index;
+            }
+        }
+        return max_page;
+    }
+    
+    // Utility function to dump chunk separator data for a given chunk
+    // Returns a vector of separator byte vectors
+    std::vector<std::vector<uint8_t>> dump_chunk_separators(size_t chunk_index) const {
+        std::vector<std::vector<uint8_t>> result;
+        
+        if (chunk_index >= chunks.size()) {
+            return result;  // Invalid chunk index
+        }
+        
+        const ChunkEntry& chunk = chunks[chunk_index];
+        
+        // Decompress chunk data
+        std::vector<uint8_t> decompressed = decompress_chunk_data(chunk);
+        if (decompressed.empty()) {
+            return result;  // Decompression failed
+        }
+        
+        // Parse and return separators
+        return parse_chunk_separators(decompressed);
+    }
+    
+    // Utility function to print chunk separator data in hex format
+    void print_chunk_separators(size_t chunk_index, std::ostream& os = std::cout) const {
+        if (chunk_index >= chunks.size()) {
+            os << "Invalid chunk index: " << chunk_index << " (max: " << (chunks.size() - 1) << ")" << std::endl;
+            return;
+        }
+        
+        const ChunkEntry& chunk = chunks[chunk_index];
+        os << "Chunk " << chunk_index << ":" << std::endl;
+        os << "  Page range: [" << chunk.start_page_index << ", " << chunk.end_page_index << ")" << std::endl;
+        os << "  Number of separators: " << chunk.num_separators << std::endl;
+        os << "  Compressed size: " << chunk.compressed_size << " bytes" << std::endl;
+        
+        // Decompress and parse separators
+        std::vector<uint8_t> decompressed = decompress_chunk_data(chunk);
+        if (decompressed.empty()) {
+            os << "  ERROR: Failed to decompress chunk data" << std::endl;
+            return;
+        }
+        
+        os << "  Uncompressed size: " << decompressed.size() << " bytes" << std::endl;
+        
+        std::vector<std::vector<uint8_t>> separators = parse_chunk_separators(decompressed);
+        os << "  Parsed separators: " << separators.size() << std::endl;
+        os << std::endl;
+        
+        // Print each separator
+        for (size_t i = 0; i < separators.size(); ++i) {
+            os << "  Separator " << i << " (page " << (chunk.start_page_index + i) << "): ";
+            os << std::hex << std::setfill('0');
+            for (size_t j = 0; j < separators[i].size(); ++j) {
+                os << std::setw(2) << static_cast<unsigned int>(separators[i][j]);
+            }
+            os << std::dec << std::endl;
+        }
+    }
+};
+
+} // namespace axiom
+
+#endif // BUCKET_METADATA_H
+

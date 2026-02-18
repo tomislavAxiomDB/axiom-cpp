@@ -1,0 +1,51 @@
+#ifndef FLUSH_H
+#define FLUSH_H
+
+#include <cstdint>
+#include <cstddef>
+#include <string>
+#include <vector>
+#include <system_error>
+#include <optional>
+#include "memtable.h"
+#include "bucket_metadata.h"
+
+namespace axiom {
+
+// Forward declaration
+class TRLMap;
+
+// Flush one or more memtables to disk, performing k-way merge
+// Writes sorted pages and metadata files based on bucket_id
+// data_directory: Directory where SSTable files should be written
+// pages_before_flush: Number of complete pages to accumulate before flushing (default: 17)
+// chunk_num_pages: Number of valid pages per chunk for fence pointer indexing (default: 1024)
+// zstd_compression_level: Zstd compression level for chunk separators (default: 3, range: 1-22)
+// error: Output parameter set to success on completion, error code on failure
+// Returns: BucketMetadata object if flush succeeds, std::nullopt on error
+std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memtables,
+                                               const std::string& bucket_id,
+                                               const std::string& data_directory,
+                                               size_t pages_before_flush,
+                                               size_t chunk_num_pages,
+                                               int zstd_compression_level,
+                                               TRLMap* trl_map,
+                                               std::error_code& error);
+
+// Write accumulated pages to disk
+// pages_already_written: Number of pages already written to the file (for seeking to append position)
+// ovp_acc: Pointer to accumulator for valid pages bitmap (output_valid_pages)
+// opl_acc: Pointer to accumulator for prefix lengths bitmap (output_prefix_lengths)
+void WriteOutPages(const std::vector<uint8_t>& output_buffer,
+                   const std::vector<std::vector<uint8_t>>& output_keys,
+                   const std::vector<uint64_t>& output_key_pages,
+                   const std::string& block_file_path,
+                   const std::string& meta_file_path,
+                   size_t pages_already_written,
+                   std::vector<uint8_t>* ovp_acc,
+                   std::vector<uint8_t>* opl_acc);
+
+} // namespace axiom
+
+#endif // FLUSH_H
+
