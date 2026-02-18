@@ -65,15 +65,14 @@ TRLMap::TRLMap(uint64_t bitSpaceSize, uint8_t lookaheadBits, uint8_t valueBits)
     }
     std::memset(bitmap_, 0, bitmapSize_);
     
-    // Allocate lock bitmap (one byte per chunk)
+    // Allocate lock bitmap (one byte per chunk, separate from chunk data
+    // to avoid cache line pollution when CAS dirties the lock byte)
     lockBitmap_ = static_cast<std::atomic<uint8_t>*>(std::malloc(sizeof(std::atomic<uint8_t>) * numChunks_));
     if (lockBitmap_ == nullptr) {
-        // Handle allocation failure
         std::free(bitmap_);
         bitmap_ = nullptr;
         return;
     }
-    // Initialize lock bitmap to 0 (unlocked)
     for (size_t i = 0; i < numChunks_; ++i) {
         new (&lockBitmap_[i]) std::atomic<uint8_t>(0);
     }
@@ -81,8 +80,6 @@ TRLMap::TRLMap(uint64_t bitSpaceSize, uint8_t lookaheadBits, uint8_t valueBits)
     // Allocate chunks array
     chunks_ = static_cast<Chunk*>(std::malloc(sizeof(Chunk) * numChunks_));
     if (chunks_ == nullptr) {
-        // Handle allocation failure
-        // Destruct lock bitmap
         for (size_t i = 0; i < numChunks_; ++i) {
             lockBitmap_[i].~atomic();
         }
@@ -97,20 +94,21 @@ TRLMap::TRLMap(uint64_t bitSpaceSize, uint8_t lookaheadBits, uint8_t valueBits)
         new (&chunks_[i]) Chunk();
     }
     
+    // Precompute bits per entry: [continuation(1)][lookahead(N)][value(M)][consumed(1)]
+    bitsPerEntry_ = 2 + lookaheadBits_ + valueBits_;
+    
     // Generate continuation bit mask vector for fast scanning
     GenerateContinuationBitMask();
 }
 
 TRLMap::~TRLMap() {
     if (chunks_ != nullptr) {
-        // Destruct chunks
         for (size_t i = 0; i < numChunks_; ++i) {
             chunks_[i].~Chunk();
         }
         std::free(chunks_);
     }
     if (lockBitmap_ != nullptr) {
-        // Destruct lock bitmap
         for (size_t i = 0; i < numChunks_; ++i) {
             lockBitmap_[i].~atomic();
         }
@@ -149,8 +147,7 @@ uint64_t TRLMap::LCM(uint64_t a, uint64_t b) {
 }
 
 void TRLMap::GenerateContinuationBitMask() {
-    // Calculate bitsPerEntry: [continuation_bit][lookahead_bits][value_bits][lookahead_consumed_bit]
-    uint32_t bitsPerEntry = 2 +lookaheadBits_ + valueBits_;
+    uint32_t bitsPerEntry = bitsPerEntry_;
     
     // Compute LCM of bitsPerEntry and 64 to find the repeating period
     uint64_t lcm = LCM(static_cast<uint64_t>(bitsPerEntry), 64);
@@ -180,7 +177,6 @@ void TRLMap::LockChunk(uint64_t chunkIdx) {
     uint8_t expected = 0;
     while (!lockBitmap_[chunkIdx].compare_exchange_weak(expected, 1, std::memory_order_acquire)) {
         expected = 0;
-        // Spin with exponential backoff
         int spinCount = 4;
         while (spinCount > 0 && lockBitmap_[chunkIdx].load(std::memory_order_relaxed) != 0) {
             --spinCount;
@@ -192,61 +188,52 @@ void TRLMap::LockChunk(uint64_t chunkIdx) {
 }
 
 void TRLMap::UnlockChunk(uint64_t chunkIdx) {
-    // Release lock (store 0 with release semantics)
     lockBitmap_[chunkIdx].store(0, std::memory_order_release);
 }
 
 // Helper function to pack bits into a byte array at a specific bit offset
+// Optimized: single memcpy load + register mask-OR + single memcpy store
 static inline void PackBits(uint8_t* data, size_t bitOffset, uint64_t value, uint32_t numBits) {
-    size_t byteIdx = bitOffset / 8;
-    size_t bitIdx = bitOffset % 8;
+    size_t byteIdx    = bitOffset / 8;
+    size_t bitIdx     = bitOffset % 8;
+    size_t totalBytes = (bitIdx + numBits + 7) / 8;
     
-    for (uint32_t i = 0; i < numBits; i++) {
-        uint64_t bit = (value >> i) & 1;
-        if (bit) {
-            data[byteIdx] |= (1 << bitIdx);
-        } else {
-            data[byteIdx] &= ~(1 << bitIdx);
-        }
-        bitIdx++;
-        if (bitIdx >= 8) {
-            bitIdx = 0;
-            byteIdx++;
-        }
-    }
+    uint64_t word = 0;
+    std::memcpy(&word, data + byteIdx, totalBytes);
+    
+    uint64_t mask = ((1ULL << numBits) - 1) << bitIdx;
+    uint64_t val  = (value & ((1ULL << numBits) - 1)) << bitIdx;
+    word = (word & ~mask) | val;
+    
+    std::memcpy(data + byteIdx, &word, totalBytes);
 }
 
 // Helper function to unpack bits from a byte array at a specific bit offset
+// Optimized: single memcpy + shift/mask (no loop)
 static inline uint64_t UnpackBits(const uint8_t* data, size_t bitOffset, uint32_t numBits) {
-    size_t byteIdx = bitOffset / 8;
-    size_t bitIdx = bitOffset % 8;
-    uint64_t result = 0;
-    
-    for (uint32_t i = 0; i < numBits; i++) {
-        uint64_t bit = (data[byteIdx] >> bitIdx) & 1;
-        result |= (bit << i);
-        bitIdx++;
-        if (bitIdx >= 8) {
-            bitIdx = 0;
-            byteIdx++;
-        }
-    }
-    
-    return result;
+    size_t byteIdx    = bitOffset / 8;
+    size_t bitIdx     = bitOffset % 8;
+    size_t totalBytes = (bitIdx + numBits + 7) / 8;
+    uint64_t word = 0;
+    std::memcpy(&word, data + byteIdx, totalBytes);
+    return (word >> bitIdx) & ((1ULL << numBits) - 1);
 }
 
 std::vector<uint16_t> TRLMap::Get(const uint8_t* key, size_t keyLen) {
     std::vector<uint16_t> result;
     
-    // Hash only the key (same as Put)
     uint64_t hash = HashKey(key, keyLen);
     uint64_t slot = hash >> (64 - bitSpacePower_);
-    
-    // Extract lookahead using configurable lookaheadBits_
-    uint8_t lookahead = static_cast<uint8_t>((hash >> (64 - bitSpacePower_ - (lookaheadBits_ - lookaheadConsumed_))) % (1ULL << (lookaheadBits_ - lookaheadConsumed_)));
-    uint64_t bitOffset = slot % 1024;
-    
     uint64_t chunkIdx = slot >> 10;
+    
+    // Prefetch lock byte, bitmap region (2 cache lines), and chunk struct
+    __builtin_prefetch(&lockBitmap_[chunkIdx], 1, 3);
+    __builtin_prefetch(bitmap_ + chunkIdx * 128, 0, 3);
+    __builtin_prefetch(bitmap_ + chunkIdx * 128 + 64, 0, 3);
+    __builtin_prefetch(&chunks_[chunkIdx], 0, 3);
+    
+    uint8_t lookahead = static_cast<uint8_t>((hash >> (64 - bitSpacePower_ - (lookaheadBits_ - lookaheadConsumed_))) & ((1ULL << (lookaheadBits_ - lookaheadConsumed_)) - 1));
+    uint64_t bitOffset = slot & 0x3FF;
     
     LockChunk(chunkIdx);
     
@@ -257,63 +244,23 @@ std::vector<uint16_t> TRLMap::Get(const uint8_t* key, size_t keyLen) {
         // Get target array
         uint8_t* targetArray = chunks_[chunkIdx].entries;
         uint32_t elementCount = chunks_[chunkIdx].elementCount;
-        uint32_t bitsPerEntry = 2 + lookaheadBits_ + valueBits_;  // continuation + lookahead + value + consumed bit
+        uint32_t bitsPerEntry = bitsPerEntry_;
             
             if (targetArray != nullptr && elementCount > 0) {
-                // DEBUG: Print raw entry data
-                // std::cerr << "[DEBUG Get] key (len=" << keyLen << ") lookahead=" << static_cast<int>(lookahead) << " Raw entry data (first " << std::min(static_cast<size_t>(elementCount * bitsPerEntry / 8 + 1), static_cast<size_t>(32)) << " bytes): ";
-                // for (size_t dbg = 0; dbg < std::min(static_cast<size_t>(elementCount * bitsPerEntry / 8 + 1), static_cast<size_t>(32)); dbg++) {
-                //     std::cerr << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(targetArray[dbg]) << " ";
-                // }
-                // std::cerr << std::dec << std::endl;
+                // Prefetch entry data for upcoming scan (overlaps with popcount)
+                __builtin_prefetch(targetArray, 0, 3);
                 
-                // Count bits set to 1 in global bitmap for this chunk up to (but not including) bit offset
-                // This tells us how many slots come BEFORE our target slot
-                uint64_t chunkStartSlot = chunkIdx * 1024;
-                uint64_t startByte = chunkStartSlot / 8;
-                uint64_t endSlot = chunkStartSlot + bitOffset;
-                uint64_t endByte = endSlot / 8;
-                uint64_t endBitPos = endSlot % 8;
-                
+                // Count set bits in chunk's bitmap region up to bitOffset
                 int slotCount = 0;
-                // Count full bytes
-                for (uint64_t i = startByte; i < endByte; i++) {
-                    slotCount += PopCount8(bitmap_[i]);
-                }
-                // Count bits in the last byte up to (but not including) endBitPos
-                // In Put: mask is (0xFF >> (7 - endBitPos)) which includes bits 0 through endBitPos (inclusive)
-                //        But since bitmap bit is set AFTER counting, bit at endBitPos is 0, so we effectively count bits 0 through (endBitPos-1)
-                // In Get: bitmap bit is already set, so we need to explicitly exclude it by counting only bits 0 through (endBitPos-1)
-                uint8_t lastByte = bitmap_[endByte];
-                uint8_t lastByteStripped;
-                if (endBitPos == 0) {
-                    // If endBitPos is 0, we're at the start of the byte, so count nothing from this byte
-                    lastByteStripped = 0;
-                } else {
-                    // Mask to include bits 0 through (endBitPos-1) only
-                    // For endBitPos=5: we want bits 0-4, which is (0xFF >> (8-5)) = (0xFF >> 3) = 0x1F = 00011111
-                    // This matches Put's effective behavior (counting bits 0-4 when endBitPos=5 and bit 5 is 0)
-                    lastByteStripped = lastByte & (0xFF >> (8 - endBitPos));
-                }
-                slotCount += PopCount8(lastByteStripped);
-                
-                // Also need to check if the current slot's bitmap bit is set and exclude it
-                // The current slot is at bitOffset within the chunk, which maps to a bit in the bitmap
-                uint64_t currentSlotBitInChunk = bitOffset;
-                uint64_t currentSlotByteInChunk = currentSlotBitInChunk / 8;
-                uint64_t currentSlotBitInByte = currentSlotBitInChunk % 8;
-                uint64_t currentSlotByteIdx = chunkStartSlot / 8 + currentSlotByteInChunk;
-                if (currentSlotByteIdx == endByte && currentSlotBitInByte == endBitPos) {
-                    // The current slot's bit is in the last byte we're counting
-                    // We've already excluded it with the mask, but let's verify by checking if it's set
-                    if ((bitmap_[currentSlotByteIdx] & (1 << currentSlotBitInByte)) != 0) {
-                        // It's set, and we've already excluded it with the mask, so we're good
+                {
+                    const uint64_t* bitmapWords = reinterpret_cast<const uint64_t*>(bitmap_ + chunkIdx * 128);
+                    size_t fullWords = bitOffset >> 6;
+                    size_t remainBits = bitOffset & 63;
+                    for (size_t w = 0; w < fullWords; w++) {
+                        slotCount += __builtin_popcountll(bitmapWords[w]);
                     }
-                } else if (currentSlotByteIdx < endByte) {
-                    // The current slot's bit is in a byte we fully counted - we need to subtract 1
-                    // because we counted it but shouldn't have
-                    if ((bitmap_[currentSlotByteIdx] & (1 << currentSlotBitInByte)) != 0) {
-                        slotCount--;
+                    if (remainBits > 0) {
+                        slotCount += __builtin_popcountll(bitmapWords[fullWords] & ((1ULL << remainBits) - 1));
                     }
                 }
                 
@@ -327,148 +274,102 @@ std::vector<uint16_t> TRLMap::Get(const uint8_t* key, size_t keyLen) {
                 size_t totalBits = static_cast<size_t>(elementCount) * bitsPerEntry;
                 size_t numUint64Chunks = (totalBits + 63) / 64;
                 size_t maskVectorSize = continuationBitMask_.size();
+                size_t arraySizeBytes = CalculateAllocationSize(elementCount, bitsPerEntry);
                 
-                uint32_t fastScanEntryIdx = 0;
+                // Track checkpoint for backtracking (avoid recounting from entry 0)
+                uint32_t checkpointSlotsCovered = 0;
+                size_t checkpointChunkIdx = 0;
                 
                 // Fast scan: process 64-bit chunks until we've covered >= slotCount slots
+                size_t maskIdx = 0;
                 for (size_t fastChunkIdx = 0; fastChunkIdx < numUint64Chunks && slotsCovered < static_cast<uint32_t>(slotCount); fastChunkIdx++) {
-                    // Load 64 bits from entry data (may be unaligned)
+                    checkpointSlotsCovered = slotsCovered;
+                    checkpointChunkIdx = fastChunkIdx;
+                    
+                    size_t byteOffset = fastChunkIdx * 8;
+                    size_t bytesToRead = (byteOffset + 8 <= arraySizeBytes) ? 8 : arraySizeBytes - byteOffset;
+                    
                     uint64_t dataWord = 0;
-                    size_t byteOffset = (fastChunkIdx * 64) / 8;
+                    std::memcpy(&dataWord, targetArray + byteOffset, bytesToRead);
                     
-                    // Read up to 8 bytes, but don't go past the end of the array
-                    size_t arraySizeBytes = CalculateAllocationSize(elementCount, bitsPerEntry);
-                    size_t bytesToRead = 8;
-                    if (byteOffset + bytesToRead > arraySizeBytes) {
-                        bytesToRead = arraySizeBytes - byteOffset;
-                    }
-                    
-                    for (size_t j = 0; j < bytesToRead && (byteOffset + j) < arraySizeBytes; j++) {
-                        dataWord |= (static_cast<uint64_t>(targetArray[byteOffset + j]) << (j * 8));
-                    }
-                    
-                    // Get the corresponding mask (cycle through mask vector based on chunk position)
-                    size_t maskIdx = fastChunkIdx % maskVectorSize;
                     uint64_t mask = continuationBitMask_[maskIdx];
+                    if (++maskIdx >= maskVectorSize) maskIdx = 0;
                     
-                    // Count slot boundaries (continuation bit = 1) in this chunk
                     uint64_t slotBoundaries = dataWord & mask;
-                    uint32_t slotsInChunk = __builtin_popcountll(slotBoundaries);
-                    
-                    slotsCovered += slotsInChunk;
-                    
-                    // Update fastScanEntryIdx: each chunk covers 64 bits = 64/bitsPerEntry entries
-                    fastScanEntryIdx = static_cast<uint32_t>((fastChunkIdx + 1) * 64 / bitsPerEntry);
-                    if (fastScanEntryIdx > elementCount) {
-                        fastScanEntryIdx = elementCount;
-                    }
+                    slotsCovered += __builtin_popcountll(slotBoundaries);
                 }
                 
-                // Backtrack: start from the last chunk we processed
-                uint32_t startBacktrack = 0;
-                if (fastScanEntryIdx > (64 / bitsPerEntry)) {
-                    startBacktrack = fastScanEntryIdx - static_cast<uint32_t>(64 / bitsPerEntry);
-                }
+                // Restore to checkpoint before the chunk that caused overshoot
+                slotsCovered = checkpointSlotsCovered;
+                // First entry whose continuation bit is at or after the checkpoint chunk boundary
+                uint32_t startBacktrack = static_cast<uint32_t>((checkpointChunkIdx * 64 + bitsPerEntry - 1) / bitsPerEntry);
                 if (startBacktrack > elementCount) {
                     startBacktrack = elementCount;
-                }
-                
-                // Recalculate slotsCovered up to startBacktrack
-                slotsCovered = 0;
-                for (uint32_t i = 0; i < startBacktrack; i++) {
-                    size_t entryBitOffset = i * bitsPerEntry;
-                    size_t byteIdx = entryBitOffset / 8;
-                    size_t bitIdx = entryBitOffset % 8;
-                    uint8_t entryContinuation = (targetArray[byteIdx] >> bitIdx) & 1;
-                    
-                    if (entryContinuation == 1) {
-                        slotsCovered++;
-                    }
                 }
                 
                 // Now scan one-by-one from startBacktrack to find exact position
                 // std::cerr << "[DEBUG Get] key (len=" << keyLen << ") lookahead=" << static_cast<int>(lookahead) << " Starting fine-grained scan from entry " << startBacktrack << std::endl;
                 
+                // Precompute masks for entry field extraction (used by both branches)
+                const uint64_t lookaheadMask = (1ULL << lookaheadBits_) - 1;
+                const uint64_t valueMask = (1ULL << valueBits_) - 1;
+                const uint32_t lookaheadShift = 1;
+                const uint32_t valueShift = 1 + lookaheadBits_;
+                
                 // Special case: if slotCount is 0, we're looking for slot 0 (first slot)
-                // This means we should start scanning from entry 0, regardless of continuation bits
                 if (slotCount == 0) {
                     uint32_t j = 0;
+                    size_t jBitOff = 0;
                     while (j < elementCount) {
-                        size_t jEntryBitOffset = j * bitsPerEntry;
-                        size_t jByteIdx = jEntryBitOffset / 8;
-                        size_t jBitIdx = jEntryBitOffset % 8;
-                        uint8_t jContinuation = (targetArray[jByteIdx] >> jBitIdx) & 1;
+                        uint64_t entryWord = UnpackBits(targetArray, jBitOff, bitsPerEntry);
                         
-                        // Read lookahead bits
-                        size_t lookaheadBitOffset = jEntryBitOffset + 1;  // Skip continuation bit
-                        uint64_t entryLookahead = UnpackBits(targetArray, lookaheadBitOffset, lookaheadBits_);
+                        uint8_t jContinuation = entryWord & 1;
+                        uint64_t entryLookahead = (entryWord >> lookaheadShift) & lookaheadMask;
                         
-                        // Check if lookahead matches
                         if (entryLookahead == lookahead) {
-                            // Unpack value bits (after lookahead)
-                            size_t valueBitOffset = lookaheadBitOffset + lookaheadBits_;
-                            uint64_t entryValue = UnpackBits(targetArray, valueBitOffset, valueBits_);
-                            // std::cerr << "[DEBUG Get] key (len=" << keyLen << ") lookahead=" << static_cast<int>(lookahead) << " FOUND MATCH at entry " << j << " value=" << entryValue << std::endl;
+                            uint64_t entryValue = (entryWord >> valueShift) & valueMask;
                             result.push_back(static_cast<uint16_t>(entryValue));
-                        } else {
-                            // std::cerr << "[DEBUG Get] key (len=" << keyLen << ") lookahead=" << static_cast<int>(lookahead) << " entry " << j << " lookahead mismatch: entryLookahead=" << entryLookahead << " expected=" << static_cast<int>(lookahead) << std::endl;
                         }
                         
                         if (jContinuation == 1) {
-                            break;  // End of slot sequence (slot boundary)
+                            break;
                         }
                         j++;
+                        jBitOff += bitsPerEntry;
                     }
                 } else {
-                    // Normal case: count slot boundaries until we reach our target slot
-                    // slotCount is the number of slots BEFORE our target slot
-                    // So if slotCount=1, we're looking for slot 1 (second slot)
-                    // We need to see 1 slot boundary (slot 0's boundary) before we start scanning slot 1
-                    // Scan through all entries, counting slot boundaries
-                    for (uint32_t i = startBacktrack; i < elementCount; i++) {
-                        size_t entryBitOffset = i * bitsPerEntry;
-                        size_t byteIdx = entryBitOffset / 8;
-                        size_t bitIdx = entryBitOffset % 8;
+                    size_t scanBitOff = static_cast<size_t>(startBacktrack) * bitsPerEntry;
+                    for (uint32_t i = startBacktrack; i < elementCount; i++, scanBitOff += bitsPerEntry) {
+                        size_t byteIdx = scanBitOff >> 3;
+                        size_t bitIdx = scanBitOff & 7;
                         uint8_t entryContinuation = (targetArray[byteIdx] >> bitIdx) & 1;
                         
-                        // std::cerr << "[DEBUG Get] key (len=" << keyLen << ") lookahead=" << static_cast<int>(lookahead) << " entry " << i << " continuation=" << static_cast<int>(entryContinuation) << " slotsCovered=" << slotsCovered << " (need " << slotCount << ")" << std::endl;
-                        
                         if (entryContinuation == 1) {
-                            // This is a slot boundary - increment slotsCovered
                             slotsCovered++;
-                            // std::cerr << "[DEBUG Get] key (len=" << keyLen << ") lookahead=" << static_cast<int>(lookahead) << " entry " << i << " is slot boundary, slotsCovered=" << slotsCovered << std::endl;
                             
                             if (slotsCovered >= static_cast<uint32_t>(slotCount)) {
-                                // We've seen enough slot boundaries - the NEXT entry(s) belong to our target slot
-                                // Start scanning from the NEXT entry (i+1) because entry i is the boundary of the previous slot
                                 uint32_t j = i + 1;
+                                size_t jBitOff = static_cast<size_t>(j) * bitsPerEntry;
                                 while (j < elementCount) {
-                                    size_t jEntryBitOffset = j * bitsPerEntry;
-                                    size_t jByteIdx = jEntryBitOffset / 8;
-                                    size_t jBitIdx = jEntryBitOffset % 8;
-                                    uint8_t jContinuation = (targetArray[jByteIdx] >> jBitIdx) & 1;
+                                    uint64_t entryWord = UnpackBits(targetArray, jBitOff, bitsPerEntry);
                                     
-                                    // Read lookahead bits
-                                    size_t lookaheadBitOffset = jEntryBitOffset + 1;  // Skip continuation bit
-                                    uint64_t entryLookahead = UnpackBits(targetArray, lookaheadBitOffset, lookaheadBits_);
+                                    uint8_t jContinuation = entryWord & 1;
+                                    uint64_t entryLookahead = (entryWord >> lookaheadShift) & lookaheadMask;
                                     
-                                    // Check if lookahead matches
                                     if (entryLookahead == lookahead) {
-                                        // Unpack value bits (after lookahead)
-                                        size_t valueBitOffset = lookaheadBitOffset + lookaheadBits_;
-                                        uint64_t entryValue = UnpackBits(targetArray, valueBitOffset, valueBits_);
+                                        uint64_t entryValue = (entryWord >> valueShift) & valueMask;
                                         result.push_back(static_cast<uint16_t>(entryValue));
                                     }
                                     
                                     if (jContinuation == 1) {
-                                        break;  // End of slot sequence (slot boundary)
+                                        break;
                                     }
                                     j++;
+                                    jBitOff += bitsPerEntry;
                                 }
-                                break;  // Done scanning this slot
+                                break;
                             }
                         }
-                        // If continuation=0, we continue to the next entry (it's part of the current slot)
                     }
                     
             }
@@ -479,285 +380,66 @@ std::vector<uint16_t> TRLMap::Get(const uint8_t* key, size_t keyLen) {
     return result;
 }
 
-// Helper function to shift bits right in a byte array
-// Shifts numBits bits starting at srcBitOffset to dstBitOffset (dst > src)
-// This is used to make room for inserting a new entry
-// Optimized: uses 64-bit integer loads/stores with bitwise operations
-static void ShiftBitsRight_Naive(uint8_t* data, size_t srcBitOffset, size_t dstBitOffset, size_t numBits) {
-    if (srcBitOffset == dstBitOffset || numBits == 0) {
-        return;
-    }
-    
-    // Work backwards (right to left) to avoid overwriting
-    for (size_t i = numBits; i > 0; i--) {
-        size_t srcBit = srcBitOffset + (i - 1);
-        size_t dstBit = dstBitOffset + (i - 1);
-        
-        size_t srcByteIdx = srcBit / 8;
-        size_t srcBitIdx = srcBit % 8;
-        size_t dstByteIdx = dstBit / 8;
-        size_t dstBitIdx = dstBit % 8;
-        
-        uint8_t bit = (data[srcByteIdx] >> srcBitIdx) & 1;
-        if (bit) {
-            data[dstByteIdx] |= (1 << dstBitIdx);
-        } else {
-            data[dstByteIdx] &= ~(1 << dstBitIdx);
-        }
-    }
-}
-
+// Shift a contiguous range of bits right within a byte array.
+// Moves numBits bits starting at srcBitOffset to dstBitOffset (dst > src).
+// Used to make room for inserting a new entry.
+// Processes from right to left in 56-bit chunks using uint64_t loads/stores.
 void ShiftBitsRight(uint8_t* data, size_t srcBitOffset, size_t dstBitOffset, size_t numBits) {
     if (srcBitOffset == dstBitOffset || numBits == 0) {
         return;
     }
     
-    // Byte-aligned fast path: when src, dst, and numBits are all multiples of 8, use memmove.
-    // This avoids bugs in the bit-shift logic when entries are byte-aligned (e.g. bitsPerEntry=16).
+    // Byte-aligned fast path: use memmove when everything aligns to byte boundaries
     if ((srcBitOffset & 7) == 0 && (dstBitOffset & 7) == 0 && (numBits & 7) == 0) {
-        size_t srcByte = srcBitOffset / 8;
-        size_t dstByte = dstBitOffset / 8;
-        size_t numBytes = numBits / 8;
-        std::memmove(data + dstByte, data + srcByte, numBytes);
+        std::memmove(data + dstBitOffset / 8, data + srcBitOffset / 8, numBits / 8);
         return;
     }
     
-    // Calculate byte and bit positions
-    size_t srcByteStart = srcBitOffset / 8;
-    size_t srcBitStart = srcBitOffset % 8;
-    size_t srcByteEnd = (srcBitOffset + numBits - 1) / 8;
+    // General case: process from right to left in 56-bit chunks.
+    // 56 bits ensures that after sub-byte alignment (up to 7 bits), the value
+    // still fits in a uint64_t (56 + 7 = 63 < 64).
+    // Right-to-left order prevents overwriting unread source data since dst > src.
+    size_t remaining = numBits;
     
-    size_t dstByteStart = dstBitOffset / 8;
-    size_t dstBitStart = dstBitOffset % 8;
-    size_t dstByteEnd = (dstBitOffset + numBits - 1) / 8;
-    
-    // If total size is less than 64 bits, use byte-by-byte approach
-    if (numBits < 64 && (srcByteEnd - srcByteStart + 1) < 8) {
-        // Fallback to byte-by-byte for small shifts
-        size_t bitsRemaining = numBits;
-        size_t currentSrcBit = srcBitOffset + numBits - 1;
-        size_t currentDstBit = dstBitOffset + numBits - 1;
+    while (remaining > 0) {
+        size_t chunk = (remaining > 56) ? 56 : remaining;
+        remaining -= chunk;
         
-        while (bitsRemaining > 0) {
-            size_t srcByteIdx = currentSrcBit / 8;
-            size_t srcBitInByte = currentSrcBit % 8;
-            size_t dstByteIdx = currentDstBit / 8;
-            size_t dstBitInByte = currentDstBit % 8;
-            
-            size_t srcBitsAvailable = srcBitInByte + 1;
-            size_t dstBitsAvailable = dstBitInByte + 1;
-            size_t chunkSize = bitsRemaining;
-            if (chunkSize > srcBitsAvailable) chunkSize = srcBitsAvailable;
-            if (chunkSize > dstBitsAvailable) chunkSize = dstBitsAvailable;
-            
-            // Extract and write bit-by-bit for small chunks
-            for (size_t i = 0; i < chunkSize; i++) {
-                size_t srcBit = currentSrcBit - i;
-                size_t dstBit = currentDstBit - i;
-                size_t srcB = srcBit / 8;
-                size_t srcBIdx = srcBit % 8;
-                size_t dstB = dstBit / 8;
-                size_t dstBIdx = dstBit % 8;
-                
-                uint8_t bit = (data[srcB] >> srcBIdx) & 1;
-                if (bit) {
-                    data[dstB] |= (1 << dstBIdx);
-                } else {
-                    data[dstB] &= ~(1 << dstBIdx);
-                }
-            }
-            
-            if (currentSrcBit >= chunkSize) {
-                currentSrcBit -= chunkSize;
-            } else {
-                break;
-            }
-            
-            if (currentDstBit >= chunkSize) {
-                currentDstBit -= chunkSize;
-            } else {
-                break;
-            }
-            
-            bitsRemaining -= chunkSize;
-        }
-        return;
-    }
-    
-    // Use 64-bit optimization for larger shifts
-    // Work backwards (right to left) to avoid overwriting
-    size_t bitsRemaining = numBits;
-    size_t currentSrcByte = srcByteEnd;
-    size_t currentDstByte = dstByteEnd;
-    size_t currentSrcBit = (srcBitOffset + numBits - 1) % 8;
-    size_t currentDstBit = (dstBitOffset + numBits - 1) % 8;
-    
-    while (bitsRemaining > 0) {
-        // Determine how many bits we can process (up to 64)
-        size_t chunkBits = bitsRemaining;
-        if (chunkBits > 64) chunkBits = 64;
-        
-        // Calculate how many bytes we need to read for this chunk
-        size_t srcBytesNeeded = ((currentSrcBit + 1 + chunkBits - 1) / 8) + 1;
-        if (srcBytesNeeded > (currentSrcByte - srcByteStart + 1)) {
-            srcBytesNeeded = currentSrcByte - srcByteStart + 1;
-        }
-        if (srcBytesNeeded > 8) srcBytesNeeded = 8;
-        
-        size_t dstBytesNeeded = ((currentDstBit + 1 + chunkBits - 1) / 8) + 1;
-        if (dstBytesNeeded > (currentDstByte - dstByteStart + 1)) {
-            dstBytesNeeded = currentDstByte - dstByteStart + 1;
-        }
-        if (dstBytesNeeded > 8) dstBytesNeeded = 8;
-        
-        // Adjust chunk size if we don't have enough bytes
-        if (chunkBits > (srcBytesNeeded * 8 - (8 - currentSrcBit - 1))) {
-            chunkBits = srcBytesNeeded * 8 - (8 - currentSrcBit - 1);
-        }
-        if (chunkBits > (dstBytesNeeded * 8 - (8 - currentDstBit - 1))) {
-            chunkBits = dstBytesNeeded * 8 - (8 - currentDstBit - 1);
-        }
-        if (chunkBits > bitsRemaining) chunkBits = bitsRemaining;
-        
-        // If chunkBits is 0, we should be done (valid stopping condition)
-        // But if bitsRemaining > 0, this indicates a bug
-        if (chunkBits == 0) {
-            if (bitsRemaining > 0) {
-                // This is a bug - we have bits remaining but can't process any
-                // std::cerr << "ERROR: chunkBits=0 but bitsRemaining=" << bitsRemaining 
-                //           << " (srcByte=" << currentSrcByte << ", dstByte=" << currentDstByte
-                //           << ", srcBit=" << currentSrcBit << ", dstBit=" << currentDstBit << ")\n";
-                // assert(false && "chunkBits became 0 while bitsRemaining > 0");
-            }
-            break;
-        }
-        
-        // Load source data as uint64_t (may be unaligned)
+        // Read 'chunk' bits from source starting at bit (srcBitOffset + remaining)
+        size_t srcPos   = srcBitOffset + remaining;
+        size_t srcByte  = srcPos / 8;
+        size_t srcBit   = srcPos % 8;
+        size_t srcBytes = (srcBit + chunk + 7) / 8;
         uint64_t srcWord = 0;
-        size_t srcLoadByte = currentSrcByte - srcBytesNeeded + 1;
-        if (srcLoadByte < srcByteStart) srcLoadByte = srcByteStart;
-        size_t dstLoadByte = currentDstByte - dstBytesNeeded + 1;
-        if (dstLoadByte < dstByteStart) dstLoadByte = dstByteStart;
-
-        // Clamp chunkBits so the chunk start stays within the loaded words (avoids underflow in
-        // srcBitPosInWord/dstBitPosInWord when chunkBits exceeds the span we actually have).
-        size_t srcEndBitInWord = (currentSrcByte - srcLoadByte) * 8 + currentSrcBit;
-        if (chunkBits > srcEndBitInWord + 1) chunkBits = srcEndBitInWord + 1;
-        size_t dstEndBitInWord = (currentDstByte - dstLoadByte) * 8 + currentDstBit;
-        if (chunkBits > dstEndBitInWord + 1) chunkBits = dstEndBitInWord + 1;
-        if (chunkBits == 0) break;
-
-        // Read up to 8 bytes (may span fewer if near boundary)
-        for (size_t i = 0; i < srcBytesNeeded && (srcLoadByte + i) <= currentSrcByte; i++) {
-            if (srcLoadByte + i <= srcByteEnd) {
-                srcWord |= (static_cast<uint64_t>(data[srcLoadByte + i]) << (i * 8));
-            }
-        }
+        std::memcpy(&srcWord, data + srcByte, srcBytes);
+        uint64_t bits = (srcWord >> srcBit) & ((1ULL << chunk) - 1);
         
-        // Extract the relevant bits from source word
-        // The bits we want start at position: (currentSrcByte - srcLoadByte) * 8 + currentSrcBit - chunkBits + 1
-        size_t srcBitPosInWord = ((currentSrcByte - srcLoadByte) * 8) + currentSrcBit - chunkBits + 1;
-        uint64_t srcMask = ((1ULL << chunkBits) - 1) << srcBitPosInWord;
-        uint64_t extractedBits = (srcWord & srcMask) >> srcBitPosInWord;
-        
-        // Load destination data as uint64_t (may be unaligned)
+        // Write 'chunk' bits to destination starting at bit (dstBitOffset + remaining)
+        size_t dstPos   = dstBitOffset + remaining;
+        size_t dstByte  = dstPos / 8;
+        size_t dstBit   = dstPos % 8;
+        size_t dstBytes = (dstBit + chunk + 7) / 8;
         uint64_t dstWord = 0;
-        // dstLoadByte already set above when we clamp chunkBits
-        // Read up to 8 bytes
-        for (size_t i = 0; i < dstBytesNeeded && (dstLoadByte + i) <= currentDstByte; i++) {
-            if (dstLoadByte + i <= dstByteEnd) {
-                dstWord |= (static_cast<uint64_t>(data[dstLoadByte + i]) << (i * 8));
-            }
-        }
-        
-        // Insert extracted bits into destination word
-        size_t dstBitPosInWord = ((currentDstByte - dstLoadByte) * 8) + currentDstBit - chunkBits + 1;
-        uint64_t dstClearMask = ~(((1ULL << chunkBits) - 1) << dstBitPosInWord);
-        dstWord = (dstWord & dstClearMask) | (extractedBits << dstBitPosInWord);
-        
-        // Store destination word back (write only the bytes we modified)
-        for (size_t i = 0; i < dstBytesNeeded && (dstLoadByte + i) <= currentDstByte; i++) {
-            if (dstLoadByte + i <= dstByteEnd) {
-                data[dstLoadByte + i] = static_cast<uint8_t>((dstWord >> (i * 8)) & 0xFF);
-            }
-        }
-        
-        // Move backwards
-        if (chunkBits <= (currentSrcBit + 1)) {
-            if (currentSrcBit >= chunkBits) {
-                currentSrcBit -= chunkBits;
-            } else {
-                // We've reached the start of this byte, move to previous byte
-                if (currentSrcByte > srcByteStart) {
-                    currentSrcByte--;
-                    currentSrcBit = 7;
-                } else {
-                    // We've reached the start boundary
-                    break;
-                }
-            }
-        } else {
-            size_t bitsInCurrentByte = currentSrcBit + 1;
-            size_t remainingBits = chunkBits - bitsInCurrentByte;
-            if (currentSrcByte >= (remainingBits / 8) + 1) {
-                currentSrcByte -= (remainingBits / 8) + 1;
-                currentSrcBit = 7 - (remainingBits % 8);
-            } else {
-                // We've gone past the start
-                break;
-            }
-        }
-        
-        if (chunkBits <= (currentDstBit + 1)) {
-            if (currentDstBit >= chunkBits) {
-                currentDstBit -= chunkBits;
-            } else {
-                // We've reached the start of this byte, move to previous byte
-                if (currentDstByte > dstByteStart) {
-                    currentDstByte--;
-                    currentDstBit = 7;
-                } else {
-                    // We've reached the start boundary
-                    break;
-                }
-            }
-        } else {
-            size_t bitsInCurrentByte = currentDstBit + 1;
-            size_t remainingBits = chunkBits - bitsInCurrentByte;
-            if (currentDstByte >= (remainingBits / 8) + 1) {
-                currentDstByte -= (remainingBits / 8) + 1;
-                currentDstBit = 7 - (remainingBits % 8);
-            } else {
-                // We've gone past the start
-                break;
-            }
-        }
-        
-        bitsRemaining -= chunkBits;
-        
-        // Safety check: if we've gone past the start, break
-        if (currentSrcByte < srcByteStart || currentDstByte < dstByteStart) {
-            break;
-        }
+        std::memcpy(&dstWord, data + dstByte, dstBytes);
+        uint64_t mask = ((1ULL << chunk) - 1) << dstBit;
+        dstWord = (dstWord & ~mask) | (bits << dstBit);
+        std::memcpy(data + dstByte, &dstWord, dstBytes);
     }
 }
 
 void TRLMap::Put(const uint8_t* key, size_t keyLen, uint16_t value) {
-    // Hash only the key (not key + value)
     uint64_t hash = HashKey(key, keyLen);
     uint64_t slot = hash >> (64 - bitSpacePower_);
-    
-    // Extract lookahead using configurable lookaheadBits_
-    uint8_t lookahead = static_cast<uint8_t>((hash >> (64 - bitSpacePower_ - (lookaheadBits_ - lookaheadConsumed_))) % (1ULL << (lookaheadBits_ - lookaheadConsumed_)));
-    uint64_t bitOffset = slot % 1024;
-    
     uint64_t chunkIdx = slot >> 10;
     
-    // DEBUG: Print key-value pair, slot, and lookahead
-    // std::cerr << "[DEBUG Put] Inserting key (len=" << keyLen << ") value=" << value << " hash=0x" << std::hex << hash << std::dec 
-    //           << " slot=" << slot << " lookahead=" << static_cast<int>(lookahead) 
-    //           << " chunkIdx=" << chunkIdx << " bitOffset=" << bitOffset << std::endl;
-    // std::cerr.flush();
+    // Prefetch lock byte, bitmap region (2 cache lines), and chunk struct
+    __builtin_prefetch(&lockBitmap_[chunkIdx], 1, 3);
+    __builtin_prefetch(bitmap_ + chunkIdx * 128, 1, 3);
+    __builtin_prefetch(bitmap_ + chunkIdx * 128 + 64, 0, 3);
+    __builtin_prefetch(&chunks_[chunkIdx], 0, 3);
+    
+    uint8_t lookahead = static_cast<uint8_t>((hash >> (64 - bitSpacePower_ - (lookaheadBits_ - lookaheadConsumed_))) & ((1ULL << (lookaheadBits_ - lookaheadConsumed_)) - 1));
+    uint64_t bitOffset = slot & 0x3FF;
     
     LockChunk(chunkIdx);
     
@@ -768,15 +450,15 @@ void TRLMap::Put(const uint8_t* key, size_t keyLen, uint16_t value) {
     // Entry format: [continuation_bit][lookahead_bits][value_bits][lookahead_consumed_bit]
     uint8_t** targetArray = &chunks_[chunkIdx].entries;
     uint32_t* elementCount = &chunks_[chunkIdx].elementCount;
-    uint32_t bitsPerEntry = 1 + lookaheadBits_ + valueBits_ + 1;  // continuation + lookahead + value + consumed bit
+    uint32_t bitsPerEntry = bitsPerEntry_;
     
     // Get or allocate target array if null
-    if (*targetArray == nullptr) {
+    if (__builtin_expect(*targetArray == nullptr, 0)) {
         // Allocate initial capacity (for 4 elements, rounded up)
         uint32_t initialCapElementCount = 4;
         size_t initialAllocSize = CalculateAllocationSize(initialCapElementCount, bitsPerEntry);
         *targetArray = static_cast<uint8_t*>(std::malloc(initialAllocSize));
-        if (*targetArray == nullptr) {
+        if (__builtin_expect(*targetArray == nullptr, 0)) {
             UnlockChunk(chunkIdx);
             return; // Allocation failure
         }
@@ -784,160 +466,83 @@ void TRLMap::Put(const uint8_t* key, size_t keyLen, uint16_t value) {
         *elementCount = 0;
     }
     
-    // Count bits set to 1 in global bitmap for this chunk up to bit offset
-    // This tells us how many slots come before this slot
-    uint64_t chunkStartSlot = chunkIdx * 1024;
-    uint64_t startByte = chunkStartSlot / 8;
-    uint64_t endSlot = chunkStartSlot + bitOffset;
-    uint64_t endByte = endSlot / 8;
-    uint64_t endBitPos = endSlot % 8;
+    // Prefetch entry data for upcoming scan (overlaps with popcount work)
+    __builtin_prefetch(*targetArray, 0, 3);
     
-    // Count slots BEFORE the current slot
-    // We set the bitmap bit for the current slot on line 750, so we need to exclude it from the count
+    // Count set bits in chunk's bitmap region up to bitOffset
     int slotCount = 0;
-    
-    // Count full bytes before the byte containing the current slot's bit
-    for (uint64_t i = startByte; i < endByte; i++) {
-        slotCount += PopCount8(bitmap_[i]);
+    {
+        const uint64_t* bitmapWords = reinterpret_cast<const uint64_t*>(bitmap_ + chunkIdx * 128);
+        size_t fullWords = bitOffset >> 6;
+        size_t remainBits = bitOffset & 63;
+        for (size_t w = 0; w < fullWords; w++) {
+            slotCount += __builtin_popcountll(bitmapWords[w]);
+        }
+        if (remainBits > 0) {
+            slotCount += __builtin_popcountll(bitmapWords[fullWords] & ((1ULL << remainBits) - 1));
+        }
     }
-    
-    // Count bits in the last byte up to (but not including) endBitPos
-    // This excludes the current slot's bit which is at endBitPos
-    uint8_t lastByte = bitmap_[endByte];
-    uint8_t lastByteStripped;
-    if (endBitPos == 0) {
-        // If endBitPos is 0, we're at the start of the byte, so count nothing from this byte
-        // (the current slot's bit is at position 0, so we exclude the entire byte)
-        lastByteStripped = 0;
-    } else {
-        // Mask to include bits 0 through (endBitPos-1) only, excluding bit endBitPos
-        lastByteStripped = lastByte & ((1 << endBitPos) - 1);
-    }
-    slotCount += PopCount8(lastByteStripped);
     
     // std::cerr << "[DEBUG Put] slotCount=" << slotCount << " bitOffset=" << bitOffset << " endBitPos=" << endBitPos << " startByte=" << startByte << " endByte=" << endByte << std::endl;
     
     // Find insertion position using optimized mask-based scanning
     uint32_t insertPosition = 0;
     uint32_t slotsCovered = 0;
-    uint32_t entriesForThisSlot = 0;
     
     if (*elementCount == 0) {
         // No entries, insert at position 0
         insertPosition = 0;
     } else if (slotCount == 0) {
-        // Special case: slotCount == 0 means we're inserting into slot 0 (first slot)
-        // Insert at position 0 (start of slot 0)
+        // slotCount == 0 means we're inserting into slot 0 (first slot)
         insertPosition = 0;
-        
-        // Count how many entries already exist in slot 0 (to set continuation bits correctly)
-        uint32_t j = 0;
-        while (j < *elementCount) {
-            size_t jEntryBitOffset = j * bitsPerEntry;
-            size_t jByteIdx = jEntryBitOffset / 8;
-            size_t jBitIdx = jEntryBitOffset % 8;
-            uint8_t jContinuation = ((*targetArray)[jByteIdx] >> jBitIdx) & 1;
-            entriesForThisSlot++;
-            if (jContinuation == 1) {
-                break;  // End of slot 0 sequence (slot boundary)
-            }
-            j++;
-        }
     } else {
         // Fast scan using 64-bit mask operations
         size_t totalBits = static_cast<size_t>(*elementCount) * bitsPerEntry;
         size_t numUint64Chunks = (totalBits + 63) / 64;
         size_t maskVectorSize = continuationBitMask_.size();
+        size_t arraySizeBytes = CalculateAllocationSize(*elementCount, bitsPerEntry);
         
-        uint32_t fastScanEntryIdx = 0;
+        // Track checkpoint for backtracking (avoid recounting from entry 0)
+        uint32_t checkpointSlotsCovered = 0;
+        size_t checkpointChunkIdx = 0;
         
-        // Fast scan: process 64-bit chunks until we've covered >= slotCount - 1 slots
-        // for (size_t fastChunkIdx = 0; fastChunkIdx < numUint64Chunks && slotsCovered < static_cast<uint32_t>(slotCount - 1); fastChunkIdx++) {
+        size_t maskIdx = 0;
         for (size_t fastChunkIdx = 0; fastChunkIdx < numUint64Chunks && slotsCovered < static_cast<uint32_t>(slotCount); fastChunkIdx++) {
-            // Load 64 bits from entry data (may be unaligned)
+            checkpointSlotsCovered = slotsCovered;
+            checkpointChunkIdx = fastChunkIdx;
+            
+            size_t byteOffset = fastChunkIdx * 8;
+            size_t bytesToRead = (byteOffset + 8 <= arraySizeBytes) ? 8 : arraySizeBytes - byteOffset;
+            
             uint64_t dataWord = 0;
-            size_t byteOffset = (fastChunkIdx * 64) / 8;
+            std::memcpy(&dataWord, *targetArray + byteOffset, bytesToRead);
             
-            // Read up to 8 bytes, but don't go past the end of the array
-            size_t arraySizeBytes = CalculateAllocationSize(*elementCount, bitsPerEntry);
-            size_t bytesToRead = 8;
-            if (byteOffset + bytesToRead > arraySizeBytes) {
-                bytesToRead = arraySizeBytes - byteOffset;
-            }
-            
-            for (size_t j = 0; j < bytesToRead && (byteOffset + j) < arraySizeBytes; j++) {
-                dataWord |= (static_cast<uint64_t>((*targetArray)[byteOffset + j]) << (j * 8));
-            }
-            
-            // Get the corresponding mask (cycle through mask vector based on chunk position)
-            // The mask pattern repeats every LCM(bitsPerEntry, 64) bits = maskVectorSize * 64 bits
-            size_t maskIdx = fastChunkIdx % maskVectorSize;
             uint64_t mask = continuationBitMask_[maskIdx];
+            if (++maskIdx >= maskVectorSize) maskIdx = 0;
             
-            // Count slot boundaries (continuation bit = 1) in this chunk
             uint64_t slotBoundaries = dataWord & mask;
-            uint32_t slotsInChunk = __builtin_popcountll(slotBoundaries);
-            
-            slotsCovered += slotsInChunk;
-            
-            // Update fastScanEntryIdx: each chunk covers 64 bits = 64/bitsPerEntry entries
-            fastScanEntryIdx = static_cast<uint32_t>((fastChunkIdx + 1) * 64 / bitsPerEntry);
-            if (fastScanEntryIdx > *elementCount) {
-                fastScanEntryIdx = *elementCount;
-            }
+            slotsCovered += __builtin_popcountll(slotBoundaries);
         }
         
-        // Now backtrack: start from the last chunk we processed (or a bit before for safety)
-        // Recalculate slotsCovered from the beginning up to the backtrack point
-        uint32_t startBacktrack = 0;
-        if (fastScanEntryIdx > (64 / bitsPerEntry)) {
-            startBacktrack = fastScanEntryIdx - static_cast<uint32_t>(64 / bitsPerEntry);
-        }
+        // Restore to checkpoint before the chunk that caused overshoot
+        slotsCovered = checkpointSlotsCovered;
+        // First entry whose continuation bit is at or after the checkpoint chunk boundary
+        uint32_t startBacktrack = static_cast<uint32_t>((checkpointChunkIdx * 64 + bitsPerEntry - 1) / bitsPerEntry);
         if (startBacktrack > *elementCount) {
             startBacktrack = *elementCount;
         }
         
-        // Recalculate slotsCovered up to startBacktrack
-        slotsCovered = 0;
-        for (uint32_t i = 0; i < startBacktrack; i++) {
-            size_t entryBitOffset = i * bitsPerEntry;
-            size_t byteIdx = entryBitOffset / 8;
-            size_t bitIdx = entryBitOffset % 8;
+        // Fine-grained scan from checkpoint to find exact position
+        size_t scanBitOff = static_cast<size_t>(startBacktrack) * bitsPerEntry;
+        for (uint32_t i = startBacktrack; i < *elementCount; i++, scanBitOff += bitsPerEntry) {
+            size_t byteIdx = scanBitOff >> 3;
+            size_t bitIdx = scanBitOff & 7;
             uint8_t entryContinuation = ((*targetArray)[byteIdx] >> bitIdx) & 1;
             
             if (entryContinuation == 1) {
-                slotsCovered++;
-            }
-        }
-        
-        // Now scan one-by-one from startBacktrack to find exact position
-        for (uint32_t i = startBacktrack; i < *elementCount; i++) {
-            size_t entryBitOffset = i * bitsPerEntry;
-            size_t byteIdx = entryBitOffset / 8;
-            size_t bitIdx = entryBitOffset % 8;
-            uint8_t entryContinuation = ((*targetArray)[byteIdx] >> bitIdx) & 1;
-            
-            if (entryContinuation == 1) {
-                // This entry ends a slot sequence (slot boundary, non-continuation)
                 slotsCovered++;
                 if (slotsCovered >= static_cast<uint32_t>(slotCount)) {
-                    // We've reached entries for our target slot
-                    // Insert at the start of the slot (right after the boundary entry at i)
                     insertPosition = i + 1;
-                    
-                    // Count how many entries already exist for this slot (to set continuation bits correctly)
-                    uint32_t j = i + 1;
-                    while (j < *elementCount) {
-                        size_t jEntryBitOffset = j * bitsPerEntry;
-                        size_t jByteIdx = jEntryBitOffset / 8;
-                        size_t jBitIdx = jEntryBitOffset % 8;
-                        uint8_t jContinuation = ((*targetArray)[jByteIdx] >> jBitIdx) & 1;
-                        entriesForThisSlot++;
-                        if (jContinuation == 1) {
-                            break;  // End of slot sequence (slot boundary)
-                        }
-                        j++;
-                    }
                     break;
                 }
             }
@@ -954,16 +559,14 @@ void TRLMap::Put(const uint8_t* key, size_t keyLen, uint16_t value) {
     // Reallocate if needed
     if (newAllocSize > currentAllocSize) {
         uint8_t* newArray = static_cast<uint8_t*>(std::realloc(*targetArray, newAllocSize));
-        if (newArray == nullptr) {
+        if (__builtin_expect(newArray == nullptr, 0)) {
             UnlockChunk(chunkIdx);
             return; // Allocation failure
         }
         *targetArray = newArray;
         
         // Zero out newly allocated bytes
-        if (newAllocSize > currentAllocSize) {
-            std::memset(newArray + currentAllocSize, 0, newAllocSize - currentAllocSize);
-        }
+        std::memset(newArray + currentAllocSize, 0, newAllocSize - currentAllocSize);
     }
     
     // Shift entries after insertion point to the right by one entry
@@ -972,51 +575,23 @@ void TRLMap::Put(const uint8_t* key, size_t keyLen, uint16_t value) {
         size_t dstBitOffset = (insertPosition + 1) * bitsPerEntry;
         size_t numBitsToShift = (*elementCount - insertPosition) * bitsPerEntry;
         
-        // Shift bits right (from src to dst)
         ShiftBitsRight(*targetArray, srcBitOffset, dstBitOffset, numBitsToShift);
-        
-        // Clear the insertion area (where we'll write the new entry)
-        size_t insertBitOffset = insertPosition * bitsPerEntry;
-        for (size_t i = 0; i < bitsPerEntry; i++) {
-            size_t clearBitOffset = insertBitOffset + i;
-            size_t byteIdx = clearBitOffset / 8;
-            size_t bitIdx = clearBitOffset % 8;
-            (*targetArray)[byteIdx] &= ~(1 << bitIdx);
-        }
     }
     
     // Pack new entry at insertion position: [continuation_bit][lookahead_bits][value_bits][lookahead_consumed_bit]
-    size_t entryBitOffset = insertPosition * bitsPerEntry;
-    size_t bitPos = 0;
-    
-    // Pack continuation bit: 0 = continuation (more entries follow), 1 = slot boundary (last entry)
-    // If bitmap bit was 0 before insertion → this is the first entry → continuation = 1 (slot boundary)
-    // If bitmap bit was 1 before insertion → there are already entries → continuation = 0 (continuation)
+    // Continuation: 1 = slot boundary (first/only entry), 0 = continuation (slot already had entries)
     uint64_t newContinuation = continuationBit ? 0 : 1;
-    
-    // std::cerr << "[DEBUG Put] Packing entry at position " << insertPosition << ":" << std::endl;
-    // std::cerr << "  - continuationBit (before insertion)=" << static_cast<int>(continuationBit) << " (0=slot was empty, 1=slot had entries)" << std::endl;
-    // std::cerr << "  - newContinuation=" << newContinuation << " (0=continuation, 1=slot boundary)" << std::endl;
-    // std::cerr << "  - lookahead=" << static_cast<int>(lookahead) << std::endl;
-    // std::cerr << "  - value=" << value << std::endl;
-    // std::cerr << "  - lookahead_consumed=0" << std::endl;
-    // std::cerr << "  - entryBitOffset=" << entryBitOffset << std::endl;
-    // std::cerr << std::flush;
-    
-    PackBits(*targetArray, entryBitOffset + bitPos, newContinuation, 1);
-    bitPos += 1;
-    
-    // Pack lookahead
-    PackBits(*targetArray, entryBitOffset + bitPos, lookahead, lookaheadBits_);
-    bitPos += lookaheadBits_;
-    
-    // Pack value (truncated to valueBits_ width)
     uint64_t truncatedValue = value & ((1ULL << valueBits_) - 1);
-    PackBits(*targetArray, entryBitOffset + bitPos, truncatedValue, valueBits_);
-    bitPos += valueBits_;
     
-    // Pack lookahead_consumed_bit (0 for new insertions)
-    PackBits(*targetArray, entryBitOffset + bitPos, 0, 1);
+    // Compose entire entry in a register and write with a single PackBits call
+    // PackBits uses mask operations that atomically clear and set bits, so no separate clearing needed
+    uint64_t entry = newContinuation
+        | (static_cast<uint64_t>(lookahead) << 1)
+        | (truncatedValue << (1 + lookaheadBits_));
+    // consumed bit is 0, implicitly covered by the bitsPerEntry-wide mask clearing
+    
+    size_t entryBitOffset = insertPosition * bitsPerEntry;
+    PackBits(*targetArray, entryBitOffset, entry, bitsPerEntry);
     
     // When inserting at the start of a slot, we don't need to update any continuation bits:
     // - The new entry gets continuation=0 (if there are existing entries) or continuation=1 (if it's the first)
@@ -1049,7 +624,7 @@ void TRLMap::DumpChunk(uint64_t chunkIdx) {
     Chunk& chunk = chunks_[chunkIdx];
     uint8_t* targetArray = chunk.entries;
     uint32_t elementCount = chunk.elementCount;
-    uint32_t bitsPerEntry = 1 + lookaheadBits_ + valueBits_ + 1;  // continuation + lookahead + value + consumed bit
+    uint32_t bitsPerEntry = bitsPerEntry_;
     
     // std::cerr << "[DUMP] Chunk " << chunkIdx << ":" << std::endl;
     // std::cerr << "  elementCount=" << elementCount << std::endl;

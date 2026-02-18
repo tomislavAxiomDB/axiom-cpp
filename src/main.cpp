@@ -21,7 +21,31 @@
 #include <unistd.h>
 #include <iomanip>
 #include <sstream>
+#include <sys/stat.h>
 #include "../tests/test_shift_bits.h"
+
+// Perf FIFO control: send "enable" or "disable" to toggle perf sampling.
+// Only active when /tmp/perf_ctl FIFO exists (i.e., perf was started with --control).
+static void PerfControl(const char* cmd) {
+    struct stat st;
+    if (stat("/tmp/perf_ctl", &st) != 0) return;
+    int fd = open("/tmp/perf_ctl", O_WRONLY);
+    if (fd < 0) return;
+    size_t len = strlen(cmd);
+    (void)write(fd, cmd, len);
+    close(fd);
+    // Wait for ack if available
+    if (stat("/tmp/perf_ack", &st) == 0) {
+        int afd = open("/tmp/perf_ack", O_RDONLY);
+        if (afd >= 0) {
+            char buf[8];
+            (void)read(afd, buf, sizeof(buf));
+            close(afd);
+        }
+    }
+}
+static void PerfEnable()  { PerfControl("enable\n"); }
+static void PerfDisable() { PerfControl("disable\n"); }
 
 void PrintUsage(const char* programName) {
     std::cout << "Usage:" << std::endl;
@@ -215,36 +239,64 @@ void TestTRLMapGet(int bitSpacePower, int numInsertions, uint8_t lookaheadBits, 
     std::uniform_int_distribution<uint8_t> byteDist(0, 255);
     std::uniform_int_distribution<uint16_t> valueDist(1, maxValue);
     
-    // Insertion phase
+    // Pre-generate all keys and values
+    std::cout << std::endl << "=== Pre-generating Data ===" << std::endl;
+    auto pregenStart = std::chrono::high_resolution_clock::now();
+    struct KeyValuePair {
+        std::vector<uint8_t> key;
+        uint16_t value;
+    };
+    std::vector<KeyValuePair> pairs(numInsertions);
+    for (int i = 0; i < numInsertions; i++) {
+        int keyLen = keyLenDist(rng);
+        pairs[i].key.resize(keyLen);
+        for (int j = 0; j < keyLen; j++) {
+            pairs[i].key[j] = byteDist(rng);
+        }
+        pairs[i].value = valueDist(rng);
+    }
+    auto pregenEnd = std::chrono::high_resolution_clock::now();
+    auto pregenElapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(pregenEnd - pregenStart);
+    std::cout << "Pre-generated " << numInsertions << " (key, value) pairs in "
+              << pregenElapsed.count() / 1000000.0 << " ms" << std::endl;
+    
+    // Insertion phase — warm up first, then time the last K insertions
+    int warmupCount = numInsertions / 2;
+    int timedCount = numInsertions - warmupCount;
+    
     std::cout << std::endl << "=== Insertion Phase ===" << std::endl;
+    std::cout << "Warmup insertions: " << warmupCount << " (untimed)" << std::endl;
+    std::cout << "Timed insertions:  " << timedCount << std::endl;
+    
+    for (int i = 0; i < warmupCount; i++) {
+        trlMap.Put(pairs[i].key.data(), pairs[i].key.size(), pairs[i].value);
+    }
+    
+    PerfEnable();
     auto insertStart = std::chrono::high_resolution_clock::now();
     
-    for (int i = 0; i < numInsertions; i++) {
-        // Generate random key
-        int keyLen = keyLenDist(rng);
-        std::vector<uint8_t> key(keyLen);
-        for (int j = 0; j < keyLen; j++) {
-            key[j] = byteDist(rng);
-        }
-        
-        // Generate random value
-        uint16_t value = valueDist(rng);
-        
-        // Insert into TRLMap
-        trlMap.Put(key.data(), key.size(), value);
-        
-        // Track in reference map
-        referenceMap[key].insert(value);
+    for (int i = warmupCount; i < numInsertions; i++) {
+        trlMap.Put(pairs[i].key.data(), pairs[i].key.size(), pairs[i].value);
     }
     
     auto insertEnd = std::chrono::high_resolution_clock::now();
+    PerfDisable();
     auto insertElapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(insertEnd - insertStart);
     
-    std::cout << "Inserted " << numInsertions << " (key, value) pairs in " 
+    // Build reference map (outside timed section)
+    auto refmapStart = std::chrono::high_resolution_clock::now();
+    for (int i = 0; i < numInsertions; i++) {
+        referenceMap[pairs[i].key].insert(pairs[i].value);
+    }
+    auto refmapEnd = std::chrono::high_resolution_clock::now();
+    auto refmapElapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(refmapEnd - refmapStart);
+    std::cout << "Built reference map in " << refmapElapsed.count() / 1000000.0 << " ms" << std::endl;
+    
+    std::cout << "Inserted " << numInsertions << " total (" << timedCount << " timed) in " 
               << insertElapsed.count() << " ns (" 
               << insertElapsed.count() / 1000000.0 << " ms)" << std::endl;
-    std::cout << "Average time per insertion: " 
-              << (insertElapsed.count() / static_cast<double>(numInsertions)) << " ns" << std::endl;
+    std::cout << "Average time per insertion (timed): " 
+              << (insertElapsed.count() / static_cast<double>(timedCount)) << " ns" << std::endl;
     std::cout << "Unique keys: " << referenceMap.size() << std::endl;
     
     // Dump chunk 0 to see what was actually stored
@@ -252,27 +304,50 @@ void TestTRLMapGet(int bitSpacePower, int numInsertions, uint8_t lookaheadBits, 
     trlMap.DumpChunk(0);
     std::cout << std::endl;
     
-    // Test phase
-    std::cout << std::endl << "=== Test Phase ===" << std::endl;
+    // Pre-collect keys for Get benchmark (outside timed section)
+    std::vector<const std::vector<uint8_t>*> keysToGet;
+    keysToGet.reserve(referenceMap.size());
+    for (const auto& [key, values] : referenceMap) {
+        keysToGet.push_back(&key);
+    }
+    int totalKeys = static_cast<int>(keysToGet.size());
+    
+    // Get phase — time ONLY trlMap.Get() calls
+    std::cout << std::endl << "=== Get Phase ===" << std::endl;
+    std::vector<std::vector<uint16_t>> allResults(totalKeys);
+    PerfEnable();
     auto testStart = std::chrono::high_resolution_clock::now();
     
-    int totalKeys = 0;
+    for (int i = 0; i < totalKeys; i++) {
+        allResults[i] = trlMap.Get(keysToGet[i]->data(), keysToGet[i]->size());
+    }
+    
+    auto testEnd = std::chrono::high_resolution_clock::now();
+    PerfDisable();
+    auto testElapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(testEnd - testStart);
+    
+    std::cout << "Get phase time: " << testElapsed.count() << " ns (" 
+              << testElapsed.count() / 1000000.0 << " ms)" << std::endl;
+    if (totalKeys > 0) {
+        std::cout << "Average time per Get: " 
+                  << (testElapsed.count() / static_cast<double>(totalKeys)) << " ns" << std::endl;
+    }
+    
+    // Verification phase (outside timed section)
+    std::cout << std::endl << "=== Verification Phase ===" << std::endl;
     int passedKeys = 0;
     int failedKeys = 0;
     int totalExpectedValues = 0;
     int totalReturnedValues = 0;
     int missingValues = 0;
     
+    int idx = 0;
     for (const auto& [key, expectedValues] : referenceMap) {
-        totalKeys++;
         totalExpectedValues += expectedValues.size();
-        
-        // Call Get on TRLMap
-        std::vector<uint16_t> returnedValues = trlMap.Get(key.data(), key.size());
-        totalReturnedValues += returnedValues.size();
+        totalReturnedValues += allResults[idx].size();
         
         // Convert returned vector to set for comparison
-        std::set<uint16_t> returnedSet(returnedValues.begin(), returnedValues.end());
+        std::set<uint16_t> returnedSet(allResults[idx].begin(), allResults[idx].end());
         
         // Check if all expected values are present in returned set
         bool allPresent = true;
@@ -290,7 +365,6 @@ void TestTRLMapGet(int bitSpacePower, int numInsertions, uint8_t lookaheadBits, 
             failedKeys++;
             missingValues += missing.size();
             
-            // Print failure details
             std::cout << "FAILED for key (length " << key.size() << "):" << std::endl;
             std::cout << "  Expected values: ";
             for (uint16_t v : expectedValues) {
@@ -298,7 +372,7 @@ void TestTRLMapGet(int bitSpacePower, int numInsertions, uint8_t lookaheadBits, 
             }
             std::cout << std::endl;
             std::cout << "  Returned values: ";
-            for (uint16_t v : returnedValues) {
+            for (uint16_t v : allResults[idx]) {
                 std::cout << v << " ";
             }
             std::cout << std::endl;
@@ -308,10 +382,8 @@ void TestTRLMapGet(int bitSpacePower, int numInsertions, uint8_t lookaheadBits, 
             }
             std::cout << std::endl;
         }
+        idx++;
     }
-    
-    auto testEnd = std::chrono::high_resolution_clock::now();
-    auto testElapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(testEnd - testStart);
     
     // Print results
     std::cout << std::endl << "=== Test Results ===" << std::endl;
@@ -323,17 +395,11 @@ void TestTRLMapGet(int bitSpacePower, int numInsertions, uint8_t lookaheadBits, 
     std::cout << "Total expected values: " << totalExpectedValues << std::endl;
     std::cout << "Total returned values: " << totalReturnedValues << std::endl;
     std::cout << "Missing values: " << missingValues << std::endl;
-    std::cout << "Test phase time: " << testElapsed.count() << " ns (" 
-              << testElapsed.count() / 1000000.0 << " ms)" << std::endl;
-    if (totalKeys > 0) {
-        std::cout << "Average time per Get: " 
-                  << (testElapsed.count() / static_cast<double>(totalKeys)) << " ns" << std::endl;
-    }
     
     if (failedKeys == 0) {
-        std::cout << std::endl << "✓ All tests PASSED!" << std::endl;
+        std::cout << std::endl << "All tests PASSED!" << std::endl;
     } else {
-        std::cout << std::endl << "✗ Some tests FAILED!" << std::endl;
+        std::cout << std::endl << "Some tests FAILED!" << std::endl;
     }
 }
 

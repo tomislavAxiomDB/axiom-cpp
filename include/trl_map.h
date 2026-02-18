@@ -83,7 +83,8 @@ private:
     size_t bitmapSize_;     // Size of bitmap in bytes
     
     // Lock bitmap: one byte per chunk for locking (std::atomic<uint8_t>)
-    std::atomic<uint8_t>* lockBitmap_;  // Lock bitmap (1 byte per chunk)
+    // Kept separate from chunk data to avoid cache line pollution from lock CAS
+    std::atomic<uint8_t>* lockBitmap_;
     
     // Global table: array of chunk data (one per 1024-bit region)
     Chunk* chunks_;         // Raw pointer to chunks array
@@ -99,6 +100,7 @@ private:
     // Configurable bit counts
     uint8_t lookaheadBits_;      // Total number of lookahead bits (default: 8)
     uint8_t valueBits_;          // Fixed bit width for values (default: 16)
+    uint32_t bitsPerEntry_;      // Precomputed: 2 + lookaheadBits_ + valueBits_
     
     // Continuation bit mask vector for fast scanning
     // Precomputed mask pattern that repeats every LCM(bitsPerEntry, 64) bits
