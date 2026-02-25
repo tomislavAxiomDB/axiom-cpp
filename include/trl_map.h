@@ -5,9 +5,10 @@
 #include <cstdlib>
 #include <string>
 #include <atomic>
-#include <vector>
-#include <unordered_set>
 #include <mutex>
+#include <condition_variable>
+#include <thread>
+#include <vector>
 
 namespace axiom {
 
@@ -16,13 +17,13 @@ namespace axiom {
 struct Chunk {
     uint8_t* entries;        // Raw pointer to entries array
     uint32_t elementCount;    // Number of entries
-    
+
     Chunk() : entries(nullptr), elementCount(0) {}
     Chunk(const Chunk&) = delete;
     Chunk& operator=(const Chunk&) = delete;
     Chunk(Chunk&&) = default;
     Chunk& operator=(Chunk&&) = default;
-    
+
     ~Chunk() {
         if (entries != nullptr) {
             std::free(entries);
@@ -34,93 +35,133 @@ struct Chunk {
 // This is a chunked bitmap structure for efficient key-to-bucket mapping
 class TRLMap {
 public:
-    // Constructor: creates a new TRL map with the given bit-space size
-    // bitSpaceSize should be the smallest power of 2 >= number of keys
-    // lookaheadBits specifies the number of lookahead bits (default: 8)
-    // valueBits specifies the fixed bit width for values (default: 16)
-    explicit TRLMap(uint64_t bitSpaceSize, uint8_t lookaheadBits = 8, uint8_t valueBits = 8);
-    
-    // Destructor - frees all allocated memory
+    explicit TRLMap(uint64_t bitSpaceSize, uint8_t lookaheadBits = 8, uint8_t valueBits = 8,
+                    size_t persistenceWriterCount = 1,
+                    const std::string& trlmapDir = "",
+                    bool enableCheckpointWorker = false);
+
     ~TRLMap();
-    
-    // Non-copyable
+
     TRLMap(const TRLMap&) = delete;
     TRLMap& operator=(const TRLMap&) = delete;
-    
-    // Non-movable (because we manage raw pointers)
     TRLMap(TRLMap&&) = delete;
     TRLMap& operator=(TRLMap&&) = delete;
-    
-    // Get retrieves all values for the given key
-    // Returns a vector of all values stored for the key
+
     std::vector<uint16_t> Get(const uint8_t* key, size_t keyLen);
-    
-    // Put inserts or updates a value in the TRL map for the given key
+
     void Put(const uint8_t* key, size_t keyLen, uint16_t value);
-    
-    // Debug function to dump chunk contents
+
     void DumpChunk(uint64_t chunkIdx);
-    
-    // HandleCompaction updates the TRL map during compaction
-    // It zeros out old entries for the given key's old bucket IDs and inserts a new entry
-    // TEMPORARILY COMMENTED OUT FOR TESTING
-    // void HandleCompaction(const uint8_t* key, size_t keyLen,
-    //                      const uint16_t* oldBucketIDs, size_t oldBucketIDCount,
-    //                      uint16_t newBucketID);
-    
-    // CleanupChunk removes zeroed entries from a chunk and zeros out bitmap positions
-    // that have no remaining entries. If the chunk becomes empty, it is deallocated.
-    // TEMPORARILY COMMENTED OUT FOR TESTING
-    // void CleanupChunk(uint64_t chunkIdx);
-    
-    // Helper functions
+
+    // Chunk serialization. Format: [header:13][bitmap:128][payload].
+    size_t GetSerializedChunkSize(uint64_t chunkIdx);
+    size_t SerializeChunk(uint64_t chunkIdx, uint8_t* out, size_t outCapacity);
+    bool DeserializeChunk(uint64_t chunkIdx, const uint8_t* data, size_t dataLen);
+
+    size_t GetL0LogBufferSize() const { return l0_log_buffer_.size(); }
+
+    // Flush the L0 log buffer to the given fd.
+    // If acquireSlot is true, acquires/releases a writer slot around the write.
+    bool FlushL0LogBuffer(int fd, bool acquireSlot = true);
+
+    // Ensure an L0 log file is open. Opens one using the current persistence
+    // sequence if none is active. Returns the fd, or -1 on failure.
+    int EnsureL0LogFile();
+
+    // Close the current L0 log file (if open).
+    void CloseL0LogFile();
+
+    // Create a new checkpoint file and write the 21-byte header.
+    // Returns the fd, or -1 on failure. Stores fd/path internally.
+    int CreateCheckpointFile();
+
+    // Close the current checkpoint file (if open).
+    void CloseCheckpointFile();
+
+    // Run one full checkpoint: iterate all chunks in batches of k, serializing
+    // each batch to the checkpoint file. Coordinates with writer slots and L0 flush.
+    // chunks_per_batch: how many chunks per batch (1–256, default 1).
+    void RunCheckpoint(uint32_t chunks_per_batch = 1);
+
+    // Recover TRLMap state from disk. Scans trlmap_dir_ for .chk/.log files,
+    // merge-replays them in persistence sequence order, and sets up state for
+    // resuming a partial checkpoint if one exists. Returns true on success.
+    // Starts the checkpoint worker at the end if enable_checkpoint_worker_ is set.
+    bool Replay();
+
+    // Start/stop the background checkpoint worker thread.
+    void StartCheckpointWorker();
+    void StopCheckpointWorker();
+
+    // Persistence sequence: monotonically increasing counter used to order
+    // checkpoint batches and log files. Incremented by the checkpoint process.
+    uint64_t GetPersistenceSequence() const;
+    void SetPersistenceSequence(uint64_t seq);
+    void IncrementPersistenceSequence();
+
+    // Writer-slot semaphore: counting semaphore with persistenceWriterCount slots.
+    // Flush/compaction each acquire one slot before writing. Checkpoint acquires
+    // all slots to get exclusive access (no concurrent writers during a batch).
+    void AcquireWriterSlot();
+    void ReleaseWriterSlot();
+    void AcquireAllWriterSlots();
+    void ReleaseAllWriterSlots();
+
     static uint64_t ChunkIndex(uint64_t hash);
     static uint64_t BitOffset(uint64_t hash);
-    
+
 private:
-    // Global bitmap: tracks which slots have entries (1 bit per slot)
-    uint8_t* bitmap_;       // Raw pointer to bitmap
-    size_t bitmapSize_;     // Size of bitmap in bytes
-    
-    // Lock bitmap: one byte per chunk for locking (std::atomic<uint8_t>)
-    // Kept separate from chunk data to avoid cache line pollution from lock CAS
+    uint8_t* bitmap_;
+    size_t bitmapSize_;
     std::atomic<uint8_t>* lockBitmap_;
-    
-    // Global table: array of chunk data (one per 1024-bit region)
-    Chunk* chunks_;         // Raw pointer to chunks array
-    size_t numChunks_;      // Number of chunks
-    
-    // Number of bits in the bit-space (smallest power of 2 >= number of keys)
+    Chunk* chunks_;
+    size_t numChunks_;
     uint64_t bitSpaceSize_;
     uint64_t bitSpacePower_;
-    
-    // Number of lookahead bits consumed
     uint64_t lookaheadConsumed_;
-    
-    // Configurable bit counts
-    uint8_t lookaheadBits_;      // Total number of lookahead bits (default: 8)
-    uint8_t valueBits_;          // Fixed bit width for values (default: 16)
-    uint32_t bitsPerEntry_;      // Precomputed: 2 + lookaheadBits_ + valueBits_
-    
-    // Continuation bit mask vector for fast scanning
-    // Precomputed mask pattern that repeats every LCM(bitsPerEntry, 64) bits
+    uint8_t lookaheadBits_;
+    uint8_t valueBits_;
+    uint32_t bitsPerEntry_;
     std::vector<uint64_t> continuationBitMask_;
-    
-    // Helper function to compute hash of a key
+
+    std::vector<uint8_t> l0_log_buffer_;
+    std::mutex l0_log_file_mutex_;
+
+    std::string trlmap_dir_;
+    int current_l0_log_fd_ = -1;
+    std::string current_l0_log_path_;
+    int current_chk_fd_ = -1;
+    std::string current_chk_path_;
+    uint64_t checkpoint_next_chunk_ = 0;
+    std::vector<std::string> active_files_;
+    uint32_t l0_entries_since_flush_ = 0;
+
+    std::atomic<uint64_t> insertions_since_checkpoint_{0};
+    bool enable_checkpoint_worker_ = false;
+    std::thread checkpoint_worker_;
+    std::atomic<bool> checkpoint_worker_stop_{false};
+
+    // Persistence sequence: 0 reserved for bootstrap .chk; starts at 1.
+    std::atomic<uint64_t> persistence_sequence_;
+
+    // Writer-slot counting semaphore.
+    size_t persistence_writer_count_;
+    size_t persistence_sem_count_;
+    std::mutex persistence_sem_mutex_;
+    std::condition_variable persistence_sem_cv_;
+
     uint64_t HashKey(const uint8_t* key, size_t keyLen) const;
-    
-    // Helper function to compute LCM
     static uint64_t LCM(uint64_t a, uint64_t b);
-    
-    // Helper function to generate continuation bit mask vector
     void GenerateContinuationBitMask();
-    
-    // Helper functions for locking/unlocking chunks
     void LockChunk(uint64_t chunkIdx);
     void UnlockChunk(uint64_t chunkIdx);
+    void AppendL0LogEntry(uint64_t hash, uint16_t value);
+    void InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog = true);
+
+    size_t GetSerializedChunkSizeLocked(uint64_t chunkIdx) const;
+    size_t SerializeChunkLocked(uint64_t chunkIdx, uint8_t* out, size_t outCapacity);
 };
 
 } // namespace axiom
 
 #endif // TRL_MAP_H
-

@@ -23,6 +23,7 @@
 #include <sstream>
 #include <sys/stat.h>
 #include "../tests/test_shift_bits.h"
+#include "../tests/test_trlmap_serialize.h"
 
 // Perf FIFO control: send "enable" or "disable" to toggle perf sampling.
 // Only active when /tmp/perf_ctl FIFO exists (i.e., perf was started with --control).
@@ -55,7 +56,9 @@ void PrintUsage(const char* programName) {
     std::cout << "  " << programName << " --test-insertion [num_threads] [kv_pairs_per_thread] [wal_max_bytes] [wal_max_entries] [seed]" << std::endl;
     std::cout << "  " << programName << " --test-get [num_threads] [gets_per_thread] [seed] [num_keys_to_dump]" << std::endl;
     std::cout << "  " << programName << " --test-shift-bits" << std::endl;
+    std::cout << "  " << programName << " --test-trlmap-serialize [seed] [bit-space-power] [num-elements] [lookahead-bits]" << std::endl;
     std::cout << "  " << programName << " --test-startup [data_directory]" << std::endl;
+    std::cout << "  " << programName << " --inspect-chk <path_to_.chk_file>" << std::endl;
     std::cout << "  " << programName << " --dump-keys <bucket_id> <num_to_dump> [data_directory]" << std::endl;
     std::cout << "  " << programName << " --dump-prefix-info <bucket_id> [data_directory]" << std::endl;
     std::cout << "  " << programName << " --dump-chunk-separators <bucket_id> <chunk_index> [data_directory]" << std::endl;
@@ -70,6 +73,7 @@ void PrintUsage(const char* programName) {
     std::cout << "  --test-insertion           Test Database Put operation with random key-value pairs" << std::endl;
     std::cout << "  --test-get                 Test Database Get operation with random keys" << std::endl;
     std::cout << "  --test-shift-bits          Test ShiftBitsRight function" << std::endl;
+    std::cout << "  --test-trlmap-serialize    Test TRLMap serialize + persistence/replay (optional seed, bit-space-power, num-elements, lookahead-bits)" << std::endl;
     std::cout << "  --test-startup             Start database and print bucket statistics" << std::endl;
     std::cout << "  --dump-keys                Dump keys from a bucket (hex format)" << std::endl;
     std::cout << "  --dump-prefix-info         Dump prefix info (prefix, diff_depth, differentiator) for each page" << std::endl;
@@ -401,6 +405,7 @@ void TestTRLMapGet(int bitSpacePower, int numInsertions, uint8_t lookaheadBits, 
     } else {
         std::cout << std::endl << "Some tests FAILED!" << std::endl;
     }
+    std::cout << "L0 log buffer size (bytes): " << trlMap.GetL0LogBufferSize() << std::endl;
 }
 
 void TestInsertion(int numThreads, int kvPairsPerThread, size_t walMaxBytes = 64 * 1024, size_t walMaxEntries = 1000, std::optional<uint64_t> seed = std::nullopt, size_t numKeysToDump = 0) {
@@ -1045,7 +1050,41 @@ int main(int argc, char* argv[]) {
         RunShiftBitsTests();
         return 0;
     }
-    
+    // Handle --test-trlmap-serialize
+    if (mode == "--test-trlmap-serialize") {
+        std::optional<uint64_t> seed = std::nullopt;
+        std::optional<int> bit_space_power = std::nullopt;
+        std::optional<size_t> num_elements = std::nullopt;
+        std::optional<int> lookahead_bits = std::nullopt;
+        bool nocleanup = false;
+        int positional = 0;
+        for (int i = 2; i < argc; i++) {
+            std::string arg = argv[i];
+            if (arg == "--nocleanup") {
+                nocleanup = true;
+                continue;
+            }
+            try {
+                switch (positional) {
+                    case 0: seed = static_cast<uint64_t>(std::stoull(arg)); break;
+                    case 1: bit_space_power = std::stoi(arg); break;
+                    case 2: num_elements = static_cast<size_t>(std::stoull(arg)); break;
+                    case 3: lookahead_bits = std::stoi(arg); break;
+                    default:
+                        std::cerr << "Too many positional arguments" << std::endl;
+                        return 1;
+                }
+            } catch (...) {
+                std::cerr << "Invalid argument: " << arg << std::endl;
+                return 1;
+            }
+            positional++;
+        }
+        axiom::RunTRLMapSerializeTests(seed);
+        axiom::RunTRLMapSerializeTwoChunkTests(seed);
+        axiom::RunTRLMapReplayTests(seed, bit_space_power, num_elements, lookahead_bits, nocleanup);
+        return 0;
+    }
     // Handle --test-trlmap
     if (mode == "--test-trlmap") {
         int numThreads = 1;

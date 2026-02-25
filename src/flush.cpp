@@ -94,7 +94,7 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     
     // Find next TRLMap L0 log file number
     uint64_t next_trlmap_l0_log_num = 0;
-    std::regex trlmap_l0_pattern(R"(trlmap-l0-([0-9a-fA-F]{6})\.log)");
+    std::regex trlmap_l0_pattern(R"(trlmap-l0-([0-9a-fA-F]{16})\.log)");
     try {
         for (const auto& entry : std::filesystem::directory_iterator(data_directory)) {
             if (entry.is_regular_file()) {
@@ -116,7 +116,7 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     // Create TRLMap L0 log file path (6-digit hex)
     std::ostringstream trlmap_log_name;
     trlmap_log_name << data_directory << "/trlmap-l0-"
-                    << std::hex << std::setfill('0') << std::setw(6) << next_trlmap_l0_log_num
+                    << std::hex << std::setfill('0') << std::setw(16) << next_trlmap_l0_log_num
                     << ".log";
     std::string trlmap_l0_log_path = trlmap_log_name.str();
     
@@ -330,7 +330,7 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         std::memcpy(trlmap_log_accumulator.data() + append_offset, &key_hash, sizeof(uint64_t));
         std::memcpy(trlmap_log_accumulator.data() + append_offset + sizeof(uint64_t), &bucket_id_uint16, sizeof(uint16_t));
         
-        // Update in-memory TRLMap
+        // Update in-memory TRLMap (L0 path; Put appends to L0 log buffer)
         if (trl_map != nullptr) {
             trl_map->Put(key.data(), key.size(), bucket_id_uint16);
         }

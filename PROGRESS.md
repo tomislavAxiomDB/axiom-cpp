@@ -158,6 +158,31 @@ This document tracks the progress of the C++ key-value database implementation, 
 
 ---
 
+### 8. **TRLMap L0 operation log and persistence**
+
+**Status**: ✅ Complete (L0 path); compaction and checkpoint designed, not yet implemented
+
+**Design**:
+- **L0 operation log**: Single in-memory buffer on TRLMap (`l0_log_buffer_`). Every `Put()` (L0 path only) appends a compact entry via `AppendL0LogEntry(hash, value)` before the chunk is unlocked.
+- **Entry format**: Bit-packed, minimal size. One byte `(num_bits - 1)` for hash width, then `num_bits` bits of hash, then `valueBits_` bits of value (no extra byte boundary between hash and value). Hash width = `bitSpacePower_ + lookaheadBits_`; value width from TRLMap config (`valueBits_`).
+- **Write-out**: `WriteL0LogBuffer(int fd)` writes the buffer to fd, fsyncs, and clears the buffer on success. Caller (e.g. flush) opens the log file and calls this to persist.
+- **File naming**: All TRLMap files live under `data_directory/trlmap/`. Filenames are 16 hex digits + extension: `XXXXXXXXXXXXXXXX.log` (L0), `.cmp` (compaction), `.chk` (checkpoint). Full 64-bit range; L0 and compaction use a sequential file number per type; checkpoint uses starting persistence sequence. Flush scans `trlmap/*.log` to choose the next L0 number.
+
+**Key Features**:
+- `AppendL0LogEntry`, `GetL0LogBufferSize()`, `WriteL0LogBuffer()` on TRLMap
+- Put is L0-only; compaction will use a separate API and a separate compaction log
+- Chunk serialization for checkpoints already present: `SerializeChunk` / `DeserializeChunk` (format: chunk_idx, bits_per_entry, element_count, bitmap 128, payload)
+
+**Planned (designed, not yet implemented)**:
+- **Compaction log**: Single log file `trlmap/XXXXXXXX.cmp`, mutex-serialized appends from multiple compaction threads (disk-bound work makes this acceptable).
+- **Checkpoint**: One file per checkpoint run, `trlmap/XXXXXXXXXXXXXXXX.chk` where the 16 hex digits are the **starting** persistence sequence number (64-bit); ending sequence and chunk data read from file content.
+- **In-memory file list**: At DB startup, scan `trlmap/` for `*.log`, `*.cmp`, `*.chk`; maintain list and mutate as files are created; after checkpoint, unlink obsolete logs and update the list.
+- **Recovery**: Load latest checkpoint (or empty TRLMap), replay L0 then compaction logs in order, set persistence sequence; then determine “right” log file(s) for any incremental replay if needed.
+
+**Files**: `include/trl_map.h`, `src/trl_map.cpp`, `src/flush.cpp` (L0 log file creation and naming)
+
+---
+
 ## Current Architecture
 
 ### **Put Operation Workflow**
@@ -212,6 +237,70 @@ This document tracks the progress of the C++ key-value database implementation, 
 - **Rationale**: Simple, efficient, distributes load evenly
 - **Implementation**: Atomic counter in `MemtableSet`, skip full memtables
 
+### **TRLMap sequence and file numbering**
+- **Database sequence**: Global `next_sequence_number_` per `Put()` (WAL/memtable ordering); documented above.
+- **Persistence sequence**: `TRLMap::persistence_sequence_` is incremented only by the checkpoint process (e.g. before/after writing chunk snapshot). Flush and compaction do not change it; they use `GetPersistenceSequence()` when writing their logs.
+- **TRLMap file naming**: All under `data_directory/trlmap/`. Filenames: 16 hex digits + extension (64-bit): `XXXXXXXXXXXXXXXX.log` (L0), `.cmp` (compaction), `.chk` (checkpoint). For `.log` and `.cmp` a sequential file number per type; for `.chk` the starting persistence sequence. Ending sequence and payload for checkpoint in file data.
+
+### **TRLMap file types**
+- **L0**: One log per flush run (or as rotated); `trlmap/XXXXXXXXXXXXXXXX.log`; written by single flush writer; compact bit-packed entries.
+- **Compaction**: Single log `trlmap/XXXXXXXXXXXXXXXX.cmp` for all compaction threads; appends serialized under one mutex (acceptable while compaction is disk-bound).
+- **Checkpoint**: One file per checkpoint run, `trlmap/XXXXXXXXXXXXXXXX.chk`; start sequence (64-bit) in filename; content = header (persistence seq, config) + serialized chunks for recovery.
+
+### **Checkpoint file (.chk) internal structure**
+
+All multi-byte values are little-endian. File type is identified by the `.chk` extension; no magic bytes.
+
+**1. File header (fixed size; layout defined by version)**
+
+First 2 bytes are the format version (little-endian). Version determines the exact fields that follow; no unused padding.
+
+**Version 1 (current): 21 bytes total**
+
+| Offset | Size | Field | Description |
+|--------|------|--------|-------------|
+| 0 | 2 | version | Format version (1 = this layout), LE |
+| 2 | 8 | persistence_seq_start | Persistence sequence at checkpoint start (must match filename) |
+| 10 | 8 | last_checkpoint_id | Persistence sequence through which this checkpoint file is valid. **When writing:** update this field after each *batch* of chunks (see below), so a crash leaves a consistent “valid through” bound. **When reading:** use as replay boundary (sequence after this checkpoint). |
+| 18 | 1 | bitSpacePower | TRLMap bit-space size as power of 2 (e.g. 20 → size 2^20) |
+| 19 | 1 | lookaheadBits | TRLMap lookahead bit count |
+| 20 | 1 | valueBits | TRLMap value bit count |
+
+**2. Body: batches, each with a prefix then k chunks**
+
+The body is a sequence of **batches**. Each batch consists of:
+
+**Batch prefix (9 bytes)** — written before the chunk records in that batch:
+
+| Offset | Size | Field | Description |
+|--------|------|--------|-------------|
+| 0 | 8 | sequence | Persistence sequence for this batch (LE) |
+| 8 | 1 | k_minus_1 | Stored as (k − 1); decode as k = byte + 1, so 1–256 chunks in one byte (0→1, 255→256) |
+
+Then **k** chunk records in a row. Each chunk record is the existing **SerializeChunk** format:
+
+| Part | Size | Content |
+|------|------|--------|
+| Chunk header | 13 | chunk_idx (8 LE), bits_per_entry (1), element_count (4 LE) |
+| Bitmap | 128 | Slice of global bitmap for this chunk (1024 bits) |
+| Payload | variable | Entry data: `ceil(RoundUpTo4(element_count) * bits_per_entry / 8)` bytes |
+
+Payload size is determined by `element_count` and `bits_per_entry` from the chunk header (same as `CalculateAllocationSize(element_count, bits_per_entry)` in code). Empty chunks have `element_count == 0` and zero payload bytes. This per-batch prefix allows **k** to vary (e.g. a smaller last batch) in future designs.
+
+**Recovery:** Read 2-byte version; if version != 1, reject or handle as needed. Read remaining 19 bytes of version-1 header; set bitSpaceSize = 1ULL << bitSpacePower; construct empty TRLMap(bitSpaceSize, lookaheadBits, valueBits). Then while not EOF: read 9-byte batch prefix (sequence, k_minus_1); set k = k_minus_1 + 1; then read k chunk records (each: 13-byte chunk header, compute payload size, read 128 + payload bytes, call `DeserializeChunk(chunk_idx, data, 13+128+payload)`). Set persistence sequence to the file header’s **last_checkpoint_id** (or to the last batch’s sequence if preferred).
+
+**3. Checkpoint write procedure (sequence numbering and batching)**
+
+A configurable parameter **chunks_per_sequence_step** (default 1) controls how many chunks are written per persistence-sequence step. For **k** = this value:
+
+- Chunks are processed in batches of k (last batch may be smaller). For each batch:
+  1. **IncrementPersistenceSequence** (once before the batch).
+  2. Write **batch prefix**: sequence (8 bytes LE, current persistence sequence), k_minus_1 (1 byte, i.e. k − 1 so 1–256 chunks fit). Lock the k sequential chunks (chunk indices i .. i+k-1); serialize all k (existing SerializeChunk format); write all k to the checkpoint file; then unlock.
+  3. **IncrementPersistenceSequence** (once after the batch).
+  4. Seek to header offset 10 and write the new persistence sequence into **last_checkpoint_id** (so a crash leaves a valid “through” bound for the batches written so far).
+
+So the sequence number advances once per batch of k chunks, not once per chunk. k=1 gives one increment before and after each chunk; k>1 reduces sequence consumption and can reduce lock churn. The per-batch prefix (sequence + k) makes each batch self-describing and allows variable k in future (e.g. a smaller last batch).
+
 ---
 
 ## Testing Considerations
@@ -249,11 +338,13 @@ axiom-cpp/
 │   ├── database.h          # Database class definition
 │   ├── flush.h             # FlushMemtables function declaration
 │   ├── memtable.h          # Memtable and MemtableSet classes
+│   ├── trl_map.h           # TRLMap (chunked bitmap, L0/compaction log buffers, persistence)
 │   └── wal.h               # WAL class definition
 ├── src/
 │   ├── database.cpp        # Database implementation
-│   ├── flush.cpp           # FlushMemtables implementation
+│   ├── flush.cpp           # FlushMemtables implementation, TRLMap L0 log file creation
 │   ├── memtable.cpp        # Memtable and MemtableSet implementation
+│   ├── trl_map.cpp         # TRLMap implementation, L0 log buffer, WriteL0LogBuffer
 │   └── wal.cpp             # WAL implementation
 └── PROGRESS.md             # This file
 ```
@@ -288,8 +379,83 @@ axiom-cpp/
 - Metadata files use bit packing for efficient storage
 - SSTable boundaries are strict (no partial KV pairs at boundaries)
 - Memtable sets are swapped atomically when all memtables are full
+- TRLMap files in `trlmap/`: 16 hex digits + extension (64-bit); L0/cmp: file number; chk: start persistence sequence
 
 ---
 
-*Last Updated: Current session - WAL metadata management implementation*
+---
+
+## TRLMap Strip-Down (File/Checkpoint/Replay Removed) - LATEST UPDATE!!
+
+**Status**: ✅ Complete (as of last session)
+
+This section is for a **new agent/instance** picking up the codebase. It describes a major simplification of TRLMap: all file-writing, checkpoint worker, persistence sequence, file list, replay, and retention were **removed** so TRLMap is now an in-memory map with an in-memory L0 log buffer and chunk serialization only. The goal was to "start over" on persistence: keep the code that serializes/deserializes chunks and appends to the L0 buffer, but remove everything that wrote to files or ran the checkpoint worker.
+
+### What Was Removed (so a new design can be added later)
+
+- **From `include/trl_map.h`** (already done before this session):
+  - Constructor 4th argument `persistenceWriterCount`; constructor is now only `TRLMap(bitSpaceSize, lookaheadBits, valueBits)`.
+  - All persistence sequence and writer-slot APIs: `GetPersistenceSequence`, `SetPersistenceSequence`, `AcquireWriterSlot`, `ReleaseWriterSlot`, `AcquireAllWriterSlots`, `ReleaseAllWriterSlots`, `IncrementPersistenceSequence`, `DecrementPersistenceSequence`.
+  - File-writing and L0 flush: `WriteL0LogBuffer`, `SetInternalL0Flush`, `FlushL0LogBufferInternal`, `FlushAndCloseCurrentL0LogFile`, `OpenNewL0LogFileAtEndOfCheckpoint`.
+  - File list: `LoadFileList`, `AddL0LogFile`, `AddCompactionLogFile`, `AddCheckpointFile`, `RemoveFile`, `GetL0LogFiles`, `GetCompactionLogFiles`, `GetCheckpointFiles`, `GetHighestSeqCheckpointPath`.
+  - Checkpoint worker: `StartCheckpointWorker`, `StopCheckpointWorker`, `SetCheckpointWorkerEnabled`, `CheckpointThreadLoop`, `RunOneCheckpointRun`, `WriteOneCheckpointBatch`, `CheckpointKChunks`.
+  - Checkpoint buffer and test helpers: `ClearCheckpointBuffer`, `AppendToCheckpointBuffer`, `GetCheckpointBufferData`, `GetCheckpointBufferSize`, `RunOneCheckpointRunForTest`, `FlushL0LogBufferForTest`, `CloseCurrentL0LogFileForTest`, `SetCheckpointMaxChunksPerBatch`, `InspectCheckpointFileSeqs`, `InspectCheckpointFile`.
+  - Replay: `Replay()`, `ReplayL0Entry`, `ReplayL0EntryIfAfterCheckpoint`.
+  - All related private members: `persistence_*`, file list vectors and mutex, `trlmap_dir_`, `current_l0_log_fd_` / `current_l0_log_path_`, checkpoint thread/cv/mutex, `checkpoint_*`, `internal_l0_flush_*`, `changes_since_last_checkpoint_`, etc.
+
+- **From `src/trl_map.cpp`**:
+  - Implementations of all of the above. The Replay block (anonymous namespace with `CheckpointStream`, `LogStream`, `ApplyCheckpointBatch`, `ApplyL0Block`, plus `Replay()`, `ReplayL0Entry`, `ReplayL0EntryIfAfterCheckpoint`) was removed in one go with a line-range delete (sed). That **accidentally removed two things that are still needed** (see below).
+  - All `[LOCK]` std::cerr debug lines (e.g. in Get, InsertFromHash, GetSerializedChunkSize, SerializeChunk, DeserializeChunk, DumpChunk).
+  - Commented-out checkpoint/replay blocks and the commented Put threshold code.
+
+### What Was Kept (and is the current TRLMap surface)
+
+- **Public API**: `Put`, `Get`, `DumpChunk`; chunk serialization `GetSerializedChunkSize`, `SerializeChunk`, `DeserializeChunk`; `GetL0LogBufferSize()`; static `ChunkIndex`, `BitOffset`. Constructor: `TRLMap(bitSpaceSize, lookaheadBits, valueBits)` only.
+- **L0 buffer**: `l0_log_buffer_` and `l0_log_file_mutex_`. `AppendL0LogEntry(hash, value)` still appends the same bit-packed entry format to the buffer under the mutex; no file write, no checkpoint worker start, no persistence sequence.
+- **Chunk serialization format**: Unchanged. Still used for potential future persistence (e.g. checkpoint design in PROGRESS). Helpers: `GetSerializedChunkSizeLocked`, `SerializeChunkLocked` (used by the public `SerializeChunk` which locks the chunk).
+- **Core logic**: `InsertFromHash`, `LockChunk`/`UnlockChunk`, `HashKey`, `GenerateContinuationBitMask`, bitmap and chunk management, `HandleCompaction`, `CleanupChunk`, etc.
+- **Helpers**: `UnpackBits`, `ShiftBitsRight` (required by `InsertFromHash` for shifting entry bits), `PopCount8`, `CalculateAllocationSize`, LE read/write helpers. Constants like `TRLMAP_CHUNK_HEADER_SIZE`, `CHECKPOINT_*` remain in the .cpp for possible future use; they are not in the header.
+
+### Accidentally Removed and Restored from `legacy/trl_map.cpp`
+
+When the Replay block was deleted (lines 328–1123 in the .cpp at that time), two pieces that **live outside** Replay in the legacy file were also in that range in the stripped file and got deleted:
+
+1. **`ShiftBitsRight`** – Static helper that shifts bits right in the entry array when inserting a new entry. Used by `InsertFromHash`. It was re-added from `legacy/trl_map.cpp` (full implementation, with unused variable warnings fixed).
+2. **`TRLMap::Get`** – The public `Get(const uint8_t* key, size_t keyLen)` implementation. It was re-added from legacy (without the `[LOCK]` debug line).
+
+**Tip for future edits**: In `src/trl_map.cpp`, anything that is needed for **in-memory** Put/Get/InsertFromHash/chunk serialization (e.g. `ShiftBitsRight`, `Get`, `UnpackBits`) must stay. Only the **file/checkpoint/replay** block was intended for removal. The file `legacy/trl_map.cpp` is the full pre-strip implementation; use it as reference when something is missing.
+
+### Call-Site and Test Changes
+
+- **`src/database.cpp`**: TRLMap construction changed from 4 arguments to 3: `std::make_unique<TRLMap>(1ULL << 24, 8, 8)` (bitSpaceSize, lookaheadBits, valueBits). The previous 4th argument (persistence writer count) was removed.
+- **`src/main.cpp`**: Removed the `--inspect-chk` mode (it called `TRLMap::InspectCheckpointFileSeqs`). Removed the call to `RunTRLMapReplayTests` from the `--test-trlmap-serialize` path; serialize and two-chunk tests still run.
+- **`tests/test_trlmap_serialize.cpp`**: `RunTRLMapReplayTests` is now a stub that prints "TRLMap replay test skipped (file/checkpoint/replay removed)" and returns. The declaration in `test_trlmap_serialize.h` is unchanged so linking still works.
+- **`include/trl_map.h`**: Already reflected the stripped API (no file list, no checkpoint worker, no Replay, 3-arg constructor only).
+
+### Build and Tests
+
+- Build: `cd axiom-cpp/build && make` (no `-j` required). Should succeed.
+- Remaining warnings: Abseil shadow warning in btree.h; in main.cpp, unused return of `write`/`read` in PerfControl. None are from the TRLMap strip.
+- Serialize tests: `RunTRLMapSerializeTests` and `RunTRLMapSerializeTwoChunkTests` still run via `--test-trlmap-serialize`; they use only Put, Get, chunk serialize/deserialize, and L0 buffer (no files).
+
+### Decisions and Rationale
+
+- **Why strip instead of refactor**: To avoid carrying the old file/checkpoint/replay design into a new persistence design. The old code was complex (worker thread, file list, retention, replay merge). Keeping only in-memory L0 buffer and chunk serialization gives a clear base to add a new persistence story later (e.g. as described in the "TRLMap L0 operation log and persistence" and checkpoint sections of this document).
+- **Why keep `l0_log_buffer_` and `AppendL0LogEntry`**: The L0 entry format and the act of appending to a buffer are still the right abstraction for "what happened in L0"; an external component (e.g. flush) can read the buffer or a copy and write it to disk in a new way without TRLMap opening files or running a worker.
+- **Why keep legacy/trl_map.cpp**: As a single reference for the previous full implementation (writer slots, file list, checkpoint worker, Replay, ShiftBitsRight, Get, etc.) so nothing is lost and a new agent can compare or restore pieces if needed.
+
+### Where to Look Next
+
+| Need | Location |
+|------|----------|
+| Current TRLMap API and members | `include/trl_map.h` |
+| Current TRLMap implementation | `src/trl_map.cpp` |
+| Full old implementation (reference) | `legacy/trl_map.cpp` |
+| TRLMap usage in flush | `src/flush.cpp` (L0 log buffer; log file creation is in flush, not TRLMap) |
+| TRLMap construction | `src/database.cpp` (3-arg constructor only) |
+| Serialize / replay test entrypoints | `tests/test_trlmap_serialize.cpp`, `tests/test_trlmap_serialize.h`; main `--test-trlmap-serialize` in `src/main.cpp` |
+
+---
+
+*Last Updated: TRLMap strip-down complete; ShiftBitsRight and Get restored from legacy; PROGRESS.md updated for new agent context*
 

@@ -49,6 +49,9 @@ struct DatabaseConfig {
     // Number of background flush threads
     size_t num_flush_threads = 1;
     
+    // Number of background compaction threads (used with flush threads for TRLMap persistence semaphore count)
+    size_t num_compaction_threads = 0;
+    
     // WAL configuration
     // Maximum bytes before flushing WAL buffer (default: 64KB)
     // RocksDB uses up to 1MB, but 64KB is a good starting point

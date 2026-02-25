@@ -27,7 +27,7 @@ Database::Database(const DatabaseConfig& config)
       next_bucket_id_(0),
       next_sequence_number_(0),
       next_wal_id_(0),
-      trl_map_(std::make_unique<TRLMap>(1ULL << 24)) {  // Default bitSpaceSize: 2^24
+      trl_map_(std::make_unique<TRLMap>(1ULL << 24, 8, 8)) {  // bitSpaceSize 2^24, lookahead 8, value 8
     // Create data directory if it doesn't exist
     std::error_code ec;
     std::filesystem::create_directories(config_.data_directory, ec);

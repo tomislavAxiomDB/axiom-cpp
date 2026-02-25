@@ -1,4 +1,5 @@
 #include "trl_map.h"
+#include <chrono>
 #include <cmath>
 #include <algorithm>
 #include <cstring>
@@ -9,6 +10,14 @@
 #include <iostream>
 #include <iomanip>
 #include <cassert>
+#include <fcntl.h>
+#include <unistd.h>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <iterator>
+#include <cinttypes>
+#include <cerrno>
 
 // Define XXH_INLINE_ALL to use xxhash as header-only
 #define XXH_INLINE_ALL
@@ -46,16 +55,62 @@ static inline void WriteUint16BE(uint8_t* data, uint16_t value) {
     data[1] = static_cast<uint8_t>(value & 0xFF);
 }
 
+// Chunk serialization: [chunk_idx:8 LE][bits_per_entry:1][element_count:4 LE][bitmap:128][payload]
+constexpr size_t TRLMAP_CHUNK_HEADER_SIZE = 8 + 1 + 4;
+constexpr size_t TRLMAP_CHUNK_BITMAP_BYTES = 1024 / 8;  // 128
+
+// Checkpoint file: version 1 header 21 bytes, then batches (9-byte prefix + k chunk records).
+constexpr uint16_t CHECKPOINT_VERSION = 1;
+constexpr size_t CHECKPOINT_HEADER_SIZE = 21;
+constexpr size_t CHECKPOINT_BATCH_PREFIX_SIZE = 9;
+constexpr size_t CHECKPOINT_LAST_ID_OFFSET = 10;
+
+static inline void WriteUint64LE(uint8_t* p, uint64_t v) {
+    for (int i = 0; i < 8; i++) { p[i] = static_cast<uint8_t>(v >> (i * 8)); }
+}
+static inline void WriteUint32LE(uint8_t* p, uint32_t v) {
+    for (int i = 0; i < 4; i++) { p[i] = static_cast<uint8_t>(v >> (i * 8)); }
+}
+static inline void WriteUint16LE(uint8_t* p, uint16_t v) {
+    p[0] = static_cast<uint8_t>(v); p[1] = static_cast<uint8_t>(v >> 8);
+}
+static inline uint64_t ReadUint64LE(const uint8_t* p) {
+    uint64_t v = 0;
+    for (int i = 0; i < 8; i++) { v |= static_cast<uint64_t>(p[i]) << (i * 8); }
+    return v;
+}
+static inline uint32_t ReadUint32LE(const uint8_t* p) {
+    uint32_t v = 0;
+    for (int i = 0; i < 4; i++) { v |= static_cast<uint32_t>(p[i]) << (i * 8); }
+    return v;
+}
+static inline uint16_t ReadUint16LE(const uint8_t* p) {
+    return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
+}
+
+static uint64_t ParseTrlmapFileNumber(const std::string& path) {
+    std::string stem = std::filesystem::path(path).filename().stem().string();
+    if (stem.size() != 16) return 0;
+    return std::strtoull(stem.c_str(), nullptr, 16);
+}
+
 namespace axiom {
 
-TRLMap::TRLMap(uint64_t bitSpaceSize, uint8_t lookaheadBits, uint8_t valueBits)
+TRLMap::TRLMap(uint64_t bitSpaceSize, uint8_t lookaheadBits, uint8_t valueBits,
+               size_t persistenceWriterCount, const std::string& trlmapDir,
+               bool enableCheckpointWorker)
     : numChunks_(bitSpaceSize / 1024),
-    // : numChunks_(bitSpaceSize / 256),
       bitSpaceSize_(bitSpaceSize),
       bitSpacePower_(static_cast<uint64_t>(std::log2(static_cast<double>(bitSpaceSize)))),
       lookaheadConsumed_(0),
       lookaheadBits_(lookaheadBits),
-      valueBits_(valueBits) {
+      valueBits_(valueBits),
+      bitsPerEntry_(2 + lookaheadBits + valueBits),
+      trlmap_dir_(trlmapDir),
+      enable_checkpoint_worker_(enableCheckpointWorker),
+      persistence_sequence_(1),
+      persistence_writer_count_(persistenceWriterCount),
+      persistence_sem_count_(persistenceWriterCount) {
     // Allocate global bitmap
     bitmapSize_ = bitSpaceSize / 8;
     bitmap_ = static_cast<uint8_t*>(std::malloc(bitmapSize_));
@@ -65,14 +120,15 @@ TRLMap::TRLMap(uint64_t bitSpaceSize, uint8_t lookaheadBits, uint8_t valueBits)
     }
     std::memset(bitmap_, 0, bitmapSize_);
     
-    // Allocate lock bitmap (one byte per chunk, separate from chunk data
-    // to avoid cache line pollution when CAS dirties the lock byte)
+    // Allocate lock bitmap (one byte per chunk)
     lockBitmap_ = static_cast<std::atomic<uint8_t>*>(std::malloc(sizeof(std::atomic<uint8_t>) * numChunks_));
     if (lockBitmap_ == nullptr) {
+        // Handle allocation failure
         std::free(bitmap_);
         bitmap_ = nullptr;
         return;
     }
+    // Initialize lock bitmap to 0 (unlocked)
     for (size_t i = 0; i < numChunks_; ++i) {
         new (&lockBitmap_[i]) std::atomic<uint8_t>(0);
     }
@@ -80,6 +136,8 @@ TRLMap::TRLMap(uint64_t bitSpaceSize, uint8_t lookaheadBits, uint8_t valueBits)
     // Allocate chunks array
     chunks_ = static_cast<Chunk*>(std::malloc(sizeof(Chunk) * numChunks_));
     if (chunks_ == nullptr) {
+        // Handle allocation failure
+        // Destruct lock bitmap
         for (size_t i = 0; i < numChunks_; ++i) {
             lockBitmap_[i].~atomic();
         }
@@ -94,21 +152,37 @@ TRLMap::TRLMap(uint64_t bitSpaceSize, uint8_t lookaheadBits, uint8_t valueBits)
         new (&chunks_[i]) Chunk();
     }
     
-    // Precompute bits per entry: [continuation(1)][lookahead(N)][value(M)][consumed(1)]
-    bitsPerEntry_ = 2 + lookaheadBits_ + valueBits_;
-    
     // Generate continuation bit mask vector for fast scanning
     GenerateContinuationBitMask();
+
+    if (!trlmap_dir_.empty()) {
+        Replay();
+    }
 }
 
 TRLMap::~TRLMap() {
+    StopCheckpointWorker();
+    if (!trlmap_dir_.empty() && !l0_log_buffer_.empty()) {
+        int fd = EnsureL0LogFile();
+        if (fd >= 0) {
+            FlushL0LogBuffer(fd, false);
+        }
+    }
+    if (current_l0_log_fd_ >= 0) {
+        ::close(current_l0_log_fd_);
+    }
+    if (current_chk_fd_ >= 0) {
+        ::close(current_chk_fd_);
+    }
     if (chunks_ != nullptr) {
+        // Destruct chunks
         for (size_t i = 0; i < numChunks_; ++i) {
             chunks_[i].~Chunk();
         }
         std::free(chunks_);
     }
     if (lockBitmap_ != nullptr) {
+        // Destruct lock bitmap
         for (size_t i = 0; i < numChunks_; ++i) {
             lockBitmap_[i].~atomic();
         }
@@ -147,7 +221,8 @@ uint64_t TRLMap::LCM(uint64_t a, uint64_t b) {
 }
 
 void TRLMap::GenerateContinuationBitMask() {
-    uint32_t bitsPerEntry = bitsPerEntry_;
+    // Calculate bitsPerEntry: [continuation_bit][lookahead_bits][value_bits][lookahead_consumed_bit]
+    uint32_t bitsPerEntry = 2 +lookaheadBits_ + valueBits_;
     
     // Compute LCM of bitsPerEntry and 64 to find the repeating period
     uint64_t lcm = LCM(static_cast<uint64_t>(bitsPerEntry), 64);
@@ -177,6 +252,7 @@ void TRLMap::LockChunk(uint64_t chunkIdx) {
     uint8_t expected = 0;
     while (!lockBitmap_[chunkIdx].compare_exchange_weak(expected, 1, std::memory_order_acquire)) {
         expected = 0;
+        // Spin with exponential backoff
         int spinCount = 4;
         while (spinCount > 0 && lockBitmap_[chunkIdx].load(std::memory_order_relaxed) != 0) {
             --spinCount;
@@ -188,260 +264,790 @@ void TRLMap::LockChunk(uint64_t chunkIdx) {
 }
 
 void TRLMap::UnlockChunk(uint64_t chunkIdx) {
+    // Release lock (store 0 with release semantics)
     lockBitmap_[chunkIdx].store(0, std::memory_order_release);
 }
 
-// Helper function to pack bits into a byte array at a specific bit offset
-// Optimized: single memcpy load + register mask-OR + single memcpy store
-static inline void PackBits(uint8_t* data, size_t bitOffset, uint64_t value, uint32_t numBits) {
-    size_t byteIdx    = bitOffset / 8;
-    size_t bitIdx     = bitOffset % 8;
-    size_t totalBytes = (bitIdx + numBits + 7) / 8;
-    
-    uint64_t word = 0;
-    std::memcpy(&word, data + byteIdx, totalBytes);
-    
-    uint64_t mask = ((1ULL << numBits) - 1) << bitIdx;
-    uint64_t val  = (value & ((1ULL << numBits) - 1)) << bitIdx;
-    word = (word & ~mask) | val;
-    
-    std::memcpy(data + byteIdx, &word, totalBytes);
+uint64_t TRLMap::GetPersistenceSequence() const {
+    return persistence_sequence_.load(std::memory_order_acquire);
 }
 
-// Helper function to unpack bits from a byte array at a specific bit offset
-// Optimized: single memcpy + shift/mask (no loop)
+void TRLMap::SetPersistenceSequence(uint64_t seq) {
+    persistence_sequence_.store(seq, std::memory_order_release);
+}
+
+void TRLMap::IncrementPersistenceSequence() {
+    persistence_sequence_.fetch_add(1, std::memory_order_release);
+}
+
+void TRLMap::AcquireWriterSlot() {
+    std::unique_lock<std::mutex> lock(persistence_sem_mutex_);
+    persistence_sem_cv_.wait(lock, [this] { return persistence_sem_count_ > 0; });
+    --persistence_sem_count_;
+}
+
+void TRLMap::ReleaseWriterSlot() {
+    std::lock_guard<std::mutex> lock(persistence_sem_mutex_);
+    ++persistence_sem_count_;
+    persistence_sem_cv_.notify_one();
+}
+
+void TRLMap::AcquireAllWriterSlots() {
+    for (size_t i = 0; i < persistence_writer_count_; ++i) {
+        AcquireWriterSlot();
+    }
+}
+
+void TRLMap::ReleaseAllWriterSlots() {
+    for (size_t i = 0; i < persistence_writer_count_; ++i) {
+        ReleaseWriterSlot();
+    }
+}
+
+// Helper to pack bits into a byte array at a bit offset (used by AppendL0LogEntry and below)
+static inline void PackBits(uint8_t* data, size_t bitOffset, uint64_t value, uint32_t numBits) {
+    size_t byteIdx = bitOffset / 8;
+    size_t bitIdx = bitOffset % 8;
+    for (uint32_t i = 0; i < numBits; i++) {
+        uint64_t bit = (value >> i) & 1;
+        if (bit) {
+            data[byteIdx] |= (1 << bitIdx);
+        } else {
+            data[byteIdx] &= ~(1 << bitIdx);
+        }
+        bitIdx++;
+        if (bitIdx >= 8) {
+            bitIdx = 0;
+            byteIdx++;
+        }
+    }
+}
+
+void TRLMap::AppendL0LogEntry(uint64_t hash, uint16_t value) {
+    uint32_t num_bits = static_cast<uint32_t>(bitSpacePower_) + lookaheadBits_;
+    if (num_bits == 0) num_bits = 1;
+    if (num_bits > 64) num_bits = 64;
+    uint32_t vb = valueBits_;
+    if (vb == 0) vb = 1;
+    if (vb > 64) vb = 64;
+    const size_t payload_bits = num_bits + vb;
+    const size_t entry_size = 1 + (payload_bits + 7) / 8;
+    bool should_flush = false;
+    {
+        std::lock_guard<std::mutex> lock(l0_log_file_mutex_);
+        const size_t old_size = l0_log_buffer_.size();
+        l0_log_buffer_.resize(old_size + entry_size);
+        uint8_t* p = l0_log_buffer_.data() + old_size;
+        p[0] = static_cast<uint8_t>(num_bits - 1);
+        const uint64_t masked_hash = (num_bits >= 64) ? hash : (hash >> (64 - num_bits));
+        const uint64_t masked_value = value & ((1ULL << vb) - 1);
+        PackBits(p, 8, masked_hash, num_bits);
+        PackBits(p, 8 + num_bits, masked_value, vb);
+        should_flush = (++l0_entries_since_flush_ >= 1000);
+    }
+    if (should_flush) {
+        int fd = EnsureL0LogFile();
+        if (fd >= 0) {
+            FlushL0LogBuffer(fd, false);
+        }
+        l0_entries_since_flush_ = 0;
+    }
+}
+
+bool TRLMap::FlushL0LogBuffer(int fd, bool acquireSlot) {
+    if (acquireSlot) {
+        AcquireWriterSlot();
+    }
+    std::vector<uint8_t> buf;
+    {
+        std::lock_guard<std::mutex> lock(l0_log_file_mutex_);
+        buf.swap(l0_log_buffer_);
+    }
+    bool ok = true;
+    const uint8_t* p = buf.data();
+    size_t remaining = buf.size();
+    while (remaining > 0) {
+        ssize_t n = ::write(fd, p, remaining);
+        if (n <= 0) {
+            ok = false;
+            break;
+        }
+        p += static_cast<size_t>(n);
+        remaining -= static_cast<size_t>(n);
+    }
+    if (ok && !buf.empty()) {
+        ok = (::fsync(fd) == 0);
+    }
+    if (acquireSlot) {
+        ReleaseWriterSlot();
+    }
+    return ok;
+}
+
+int TRLMap::EnsureL0LogFile() {
+    if (current_l0_log_fd_ >= 0) return current_l0_log_fd_;
+    if (trlmap_dir_.empty()) return -1;
+    uint64_t seq = GetPersistenceSequence();
+    char hex[17];
+    std::snprintf(hex, sizeof(hex), "%016" PRIx64, seq);
+    std::string path = trlmap_dir_ + "/" + std::string(hex) + ".log";
+    int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_DSYNC | O_NOATIME, 0644);
+    if (fd < 0) return -1;
+    current_l0_log_fd_ = fd;
+    current_l0_log_path_ = path;
+    active_files_.push_back(path);
+    return fd;
+}
+
+void TRLMap::CloseL0LogFile() {
+    if (current_l0_log_fd_ >= 0) {
+        ::close(current_l0_log_fd_);
+        current_l0_log_fd_ = -1;
+        current_l0_log_path_.clear();
+    }
+}
+
+int TRLMap::CreateCheckpointFile() {
+    if (trlmap_dir_.empty()) return -1;
+    uint64_t seq = GetPersistenceSequence();
+    char hex[17];
+    std::snprintf(hex, sizeof(hex), "%016" PRIx64, seq);
+    std::string path = trlmap_dir_ + "/" + std::string(hex) + ".chk";
+    int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOATIME, 0644);
+    if (fd < 0) return -1;
+    uint8_t header[CHECKPOINT_HEADER_SIZE];
+    WriteUint16LE(header, CHECKPOINT_VERSION);
+    WriteUint64LE(header + 2, seq);
+    WriteUint64LE(header + 10, seq);
+    header[18] = static_cast<uint8_t>(bitSpacePower_);
+    header[19] = lookaheadBits_;
+    header[20] = valueBits_;
+    ssize_t n = ::write(fd, header, CHECKPOINT_HEADER_SIZE);
+    if (n != static_cast<ssize_t>(CHECKPOINT_HEADER_SIZE)) {
+        ::close(fd);
+        ::unlink(path.c_str());
+        return -1;
+    }
+    current_chk_fd_ = fd;
+    current_chk_path_ = path;
+    active_files_.push_back(path);
+    return fd;
+}
+
+void TRLMap::CloseCheckpointFile() {
+    if (current_chk_fd_ >= 0) {
+        ::close(current_chk_fd_);
+        current_chk_fd_ = -1;
+        current_chk_path_.clear();
+    }
+}
+
+void TRLMap::RunCheckpoint(uint32_t chunks_per_batch) {
+    if (chunks_per_batch == 0) chunks_per_batch = 1;
+    if (chunks_per_batch > 256) chunks_per_batch = 256;
+
+    while (checkpoint_next_chunk_ < numChunks_ &&
+           !checkpoint_worker_stop_.load(std::memory_order_relaxed)) {
+        uint32_t k = static_cast<uint32_t>(std::min<uint64_t>(numChunks_ - checkpoint_next_chunk_, chunks_per_batch));
+
+        for (uint32_t i = 0; i < k; i++) {
+            LockChunk(checkpoint_next_chunk_ + i);
+        }
+
+        AcquireAllWriterSlots();
+        int l0_fd = EnsureL0LogFile();
+        if (l0_fd >= 0) {
+            FlushL0LogBuffer(l0_fd, false);
+        }
+        CloseL0LogFile();
+        l0_entries_since_flush_ = 0;
+        IncrementPersistenceSequence();
+
+        if (current_chk_fd_ < 0) {
+            insertions_since_checkpoint_.store(0, std::memory_order_relaxed);
+            if (CreateCheckpointFile() < 0) {
+                ReleaseAllWriterSlots();
+                for (uint32_t i = 0; i < k; i++) UnlockChunk(checkpoint_next_chunk_ + i);
+                return;
+            }
+        }
+
+        uint64_t batch_seq = GetPersistenceSequence();
+        IncrementPersistenceSequence();
+        ReleaseAllWriterSlots();
+
+        // Serialize batch: 9-byte prefix + k chunk records.
+        size_t batch_size = CHECKPOINT_BATCH_PREFIX_SIZE;
+        for (uint32_t i = 0; i < k; i++) {
+            batch_size += GetSerializedChunkSizeLocked(checkpoint_next_chunk_ + i);
+        }
+        std::vector<uint8_t> batch(batch_size);
+        uint8_t* p = batch.data();
+        WriteUint64LE(p, batch_seq);
+        p[8] = static_cast<uint8_t>(k - 1);
+        size_t offset = CHECKPOINT_BATCH_PREFIX_SIZE;
+        for (uint32_t i = 0; i < k; i++) {
+            offset += SerializeChunkLocked(checkpoint_next_chunk_ + i, batch.data() + offset, batch_size - offset);
+            UnlockChunk(checkpoint_next_chunk_ + i);
+        }
+
+        // Write batch to checkpoint file.
+        const uint8_t* wp = batch.data();
+        size_t remaining = offset;
+        while (remaining > 0) {
+            ssize_t n = ::write(current_chk_fd_, wp, remaining);
+            if (n <= 0) break;
+            wp += static_cast<size_t>(n);
+            remaining -= static_cast<size_t>(n);
+        }
+
+        // Update last_checkpoint_id in header (offset 10, 8 bytes).
+        uint8_t seq_buf[8];
+        WriteUint64LE(seq_buf, batch_seq);
+        (void)::pwrite(current_chk_fd_, seq_buf, 8, CHECKPOINT_LAST_ID_OFFSET);
+
+        checkpoint_next_chunk_ += k;
+    }
+
+    ::fsync(current_chk_fd_);
+    uint64_t chk_seq = ParseTrlmapFileNumber(current_chk_path_);
+    CloseCheckpointFile();
+    checkpoint_next_chunk_ = 0;
+
+    // Retention: delete active files with seq < this checkpoint's seq.
+    while (!active_files_.empty() && ParseTrlmapFileNumber(active_files_.front()) < chk_seq) {
+        std::error_code ec;
+        std::filesystem::remove(active_files_.front(), ec);
+        active_files_.erase(active_files_.begin());
+    }
+}
+
+void TRLMap::StartCheckpointWorker() {
+    checkpoint_worker_stop_.store(false, std::memory_order_relaxed);
+    checkpoint_worker_ = std::thread([this]() {
+        const uint64_t threshold = bitSpaceSize_ / 10;
+        while (!checkpoint_worker_stop_.load(std::memory_order_relaxed)) {
+            if (insertions_since_checkpoint_.load(std::memory_order_relaxed) >= threshold) {
+                RunCheckpoint(1);
+            }
+            std::this_thread::sleep_for(std::chrono::microseconds(10));
+        }
+    });
+}
+
+void TRLMap::StopCheckpointWorker() {
+    checkpoint_worker_stop_.store(true, std::memory_order_relaxed);
+    if (checkpoint_worker_.joinable()) {
+        checkpoint_worker_.join();
+    }
+}
+
 static inline uint64_t UnpackBits(const uint8_t* data, size_t bitOffset, uint32_t numBits) {
-    size_t byteIdx    = bitOffset / 8;
-    size_t bitIdx     = bitOffset % 8;
-    size_t totalBytes = (bitIdx + numBits + 7) / 8;
-    uint64_t word = 0;
-    std::memcpy(&word, data + byteIdx, totalBytes);
-    return (word >> bitIdx) & ((1ULL << numBits) - 1);
+    size_t byteIdx = bitOffset / 8;
+    size_t bitIdx = bitOffset % 8;
+    uint64_t result = 0;
+    for (uint32_t i = 0; i < numBits; i++) {
+        uint64_t bit = (data[byteIdx] >> bitIdx) & 1;
+        result |= (bit << i);
+        bitIdx++;
+        if (bitIdx >= 8) {
+            bitIdx = 0;
+            byteIdx++;
+        }
+    }
+    return result;
+}
+
+bool TRLMap::Replay() {
+    if (trlmap_dir_.empty()) return false;
+
+    // --- 1. Scan directory, populate active_files_ sorted by seq ---
+    active_files_.clear();
+    std::vector<std::string> chk_paths, log_paths;
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(trlmap_dir_, ec);
+        for (const auto& entry : std::filesystem::directory_iterator(trlmap_dir_, ec)) {
+            if (ec || !entry.is_regular_file(ec)) continue;
+            std::string path = entry.path().string();
+            std::string ext = entry.path().extension().string();
+            if (ext == ".chk") chk_paths.push_back(path);
+            else if (ext == ".log") log_paths.push_back(path);
+            active_files_.push_back(path);
+        }
+    }
+    auto by_seq = [](const std::string& a, const std::string& b) {
+        return ParseTrlmapFileNumber(a) < ParseTrlmapFileNumber(b);
+    };
+    std::sort(active_files_.begin(), active_files_.end(), by_seq);
+    std::sort(chk_paths.begin(), chk_paths.end(), by_seq);
+    std::sort(log_paths.begin(), log_paths.end(), by_seq);
+
+    if (chk_paths.empty() && log_paths.empty()) {
+        if (enable_checkpoint_worker_) {
+            StartCheckpointWorker();
+        }
+        return true;
+    }
+
+    // --- 2. Open checkpoint stream (latest .chk only) ---
+    // Checkpoint stream state: read batches one at a time.
+    int chk_fd = -1;
+    uint64_t chk_batch_seq = UINT64_MAX;
+    uint32_t chk_batch_k = 0;
+    std::vector<uint8_t> chk_batch_data;
+    bool chk_exhausted = true;
+    uint64_t chk_last_chunk_idx = 0;
+    uint64_t chk_file_seq = 0;
+
+    auto chk_load_next_batch = [&]() -> bool {
+        if (chk_fd < 0) { chk_exhausted = true; return false; }
+        uint8_t prefix[CHECKPOINT_BATCH_PREFIX_SIZE];
+        ssize_t nr = ::read(chk_fd, prefix, CHECKPOINT_BATCH_PREFIX_SIZE);
+        if (nr != static_cast<ssize_t>(CHECKPOINT_BATCH_PREFIX_SIZE)) {
+            chk_exhausted = true;
+            chk_batch_seq = UINT64_MAX;
+            return false;
+        }
+        chk_batch_seq = ReadUint64LE(prefix);
+        chk_batch_k = static_cast<uint32_t>(prefix[8]) + 1;
+        chk_batch_data.clear();
+        for (uint32_t i = 0; i < chk_batch_k; i++) {
+            uint8_t hdr[TRLMAP_CHUNK_HEADER_SIZE];
+            if (::read(chk_fd, hdr, TRLMAP_CHUNK_HEADER_SIZE) != static_cast<ssize_t>(TRLMAP_CHUNK_HEADER_SIZE)) {
+                chk_exhausted = true;
+                chk_batch_seq = UINT64_MAX;
+                return false;
+            }
+            uint32_t bpe = hdr[8];
+            uint32_t ec = ReadUint32LE(hdr + 9);
+            size_t payload = CalculateAllocationSize(ec, bpe);
+            size_t chunk_size = TRLMAP_CHUNK_HEADER_SIZE + TRLMAP_CHUNK_BITMAP_BYTES + payload;
+            size_t prev = chk_batch_data.size();
+            chk_batch_data.resize(prev + chunk_size);
+            std::memcpy(chk_batch_data.data() + prev, hdr, TRLMAP_CHUNK_HEADER_SIZE);
+            size_t body = chunk_size - TRLMAP_CHUNK_HEADER_SIZE;
+            if (body > 0) {
+                if (::read(chk_fd, chk_batch_data.data() + prev + TRLMAP_CHUNK_HEADER_SIZE, body) != static_cast<ssize_t>(body)) {
+                    chk_exhausted = true;
+                    chk_batch_seq = UINT64_MAX;
+                    return false;
+                }
+            }
+            uint64_t cidx = ReadUint64LE(hdr);
+            if (cidx + 1 > chk_last_chunk_idx) chk_last_chunk_idx = cidx + 1;
+        }
+        return true;
+    };
+
+    if (!chk_paths.empty()) {
+        const std::string& chk_path = chk_paths.back();
+        chk_file_seq = ParseTrlmapFileNumber(chk_path);
+        chk_fd = ::open(chk_path.c_str(), O_RDONLY);
+        if (chk_fd >= 0) {
+            uint8_t header[CHECKPOINT_HEADER_SIZE];
+            if (::read(chk_fd, header, CHECKPOINT_HEADER_SIZE) == static_cast<ssize_t>(CHECKPOINT_HEADER_SIZE)
+                && ReadUint16LE(header) == CHECKPOINT_VERSION) {
+                chk_exhausted = false;
+                chk_load_next_batch();
+            } else {
+                ::close(chk_fd);
+                chk_fd = -1;
+            }
+        }
+    }
+
+    // --- 3. Log stream state ---
+    size_t log_idx = 0;
+    uint64_t log_seq = UINT64_MAX;
+    std::vector<uint8_t> log_data;
+
+    auto log_load_next = [&]() {
+        if (log_idx >= log_paths.size()) {
+            log_seq = UINT64_MAX;
+            log_data.clear();
+            return;
+        }
+        const std::string& path = log_paths[log_idx];
+        log_seq = ParseTrlmapFileNumber(path);
+        log_data.clear();
+        std::ifstream f(path, std::ios::binary);
+        if (f) {
+            log_data.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+        }
+        log_idx++;
+    };
+
+    log_load_next();
+
+    // --- 4. Merge replay: always process lowest seq first ---
+    uint64_t max_seq = 0;
+
+    while (chk_batch_seq != UINT64_MAX || log_seq != UINT64_MAX) {
+        if (chk_batch_seq <= log_seq) {
+            // Apply checkpoint batch
+            size_t off = 0;
+            for (uint32_t i = 0; i < chk_batch_k && off < chk_batch_data.size(); i++) {
+                uint64_t cidx = ReadUint64LE(chk_batch_data.data() + off);
+                uint32_t bpe = chk_batch_data[off + 8];
+                uint32_t ec = ReadUint32LE(chk_batch_data.data() + off + 9);
+                size_t payload = CalculateAllocationSize(ec, bpe);
+                size_t chunk_size = TRLMAP_CHUNK_HEADER_SIZE + TRLMAP_CHUNK_BITMAP_BYTES + payload;
+                if (off + chunk_size <= chk_batch_data.size()) {
+                    DeserializeChunk(cidx, chk_batch_data.data() + off, chunk_size);
+                }
+                off += chunk_size;
+            }
+            if (chk_batch_seq > max_seq) max_seq = chk_batch_seq;
+            chk_load_next_batch();
+        } else {
+            // Apply L0 log: decode entries and insert
+            uint32_t vb = valueBits_;
+            if (vb == 0) vb = 1;
+            if (vb > 64) vb = 64;
+            size_t off = 0;
+            while (off < log_data.size()) {
+                if (off + 1 > log_data.size()) break;
+                uint32_t num_bits = static_cast<uint32_t>(log_data[off]) + 1;
+                if (num_bits > 64) num_bits = 64;
+                size_t entry_bytes = 1 + (num_bits + vb + 7) / 8;
+                if (off + entry_bytes > log_data.size()) break;
+                size_t bit_start = off * 8;
+                uint64_t hash = UnpackBits(log_data.data(), bit_start + 8, num_bits);
+                if (num_bits < 64) hash <<= (64 - num_bits);
+                uint64_t value = UnpackBits(log_data.data(), bit_start + 8 + num_bits, vb);
+                InsertFromHash(hash, static_cast<uint16_t>(value), false);
+                off += entry_bytes;
+            }
+            if (log_seq > max_seq) max_seq = log_seq;
+            log_load_next();
+        }
+    }
+
+    if (chk_fd >= 0) ::close(chk_fd);
+
+    // --- 5. Handle partial checkpoint: resume if not all chunks covered ---
+    if (!chk_paths.empty() && chk_last_chunk_idx < numChunks_) {
+        const std::string& chk_path = chk_paths.back();
+        current_chk_fd_ = ::open(chk_path.c_str(), O_WRONLY | O_APPEND | O_NOATIME);
+        if (current_chk_fd_ >= 0) {
+            current_chk_path_ = chk_path;
+            checkpoint_next_chunk_ = chk_last_chunk_idx;
+        }
+    }
+
+    // --- 6. Set persistence sequence to highest seen ---
+    if (max_seq > 0) {
+        SetPersistenceSequence(max_seq);
+    }
+
+    if (enable_checkpoint_worker_) {
+        StartCheckpointWorker();
+    }
+
+    return true;
+}
+
+size_t TRLMap::GetSerializedChunkSizeLocked(uint64_t chunkIdx) const {
+    if (chunkIdx >= numChunks_) return 0;
+    uint32_t ec = chunks_[chunkIdx].elementCount;
+    size_t entryBytes = CalculateAllocationSize(ec, bitsPerEntry_);
+    return TRLMAP_CHUNK_HEADER_SIZE + TRLMAP_CHUNK_BITMAP_BYTES + entryBytes;
+}
+
+size_t TRLMap::SerializeChunkLocked(uint64_t chunkIdx, uint8_t* out, size_t outCapacity) {
+    if (chunkIdx >= numChunks_ || out == nullptr || outCapacity == 0) return 0;
+    const Chunk& chunk = chunks_[chunkIdx];
+    uint32_t ec = chunk.elementCount;
+    size_t entryBytes = CalculateAllocationSize(ec, bitsPerEntry_);
+    size_t totalSize = TRLMAP_CHUNK_HEADER_SIZE + TRLMAP_CHUNK_BITMAP_BYTES + entryBytes;
+    if (outCapacity < totalSize) return 0;
+    WriteUint64LE(out, chunkIdx);
+    out[8] = static_cast<uint8_t>(bitsPerEntry_);
+    WriteUint32LE(out + 9, ec);
+    size_t bitmapOffset = chunkIdx * TRLMAP_CHUNK_BITMAP_BYTES;
+    if (bitmap_ != nullptr && bitmapOffset + TRLMAP_CHUNK_BITMAP_BYTES <= bitmapSize_) {
+        std::memcpy(out + TRLMAP_CHUNK_HEADER_SIZE, bitmap_ + bitmapOffset, TRLMAP_CHUNK_BITMAP_BYTES);
+    } else {
+        std::memset(out + TRLMAP_CHUNK_HEADER_SIZE, 0, TRLMAP_CHUNK_BITMAP_BYTES);
+    }
+    if (entryBytes > 0 && chunk.entries != nullptr) {
+        std::memcpy(out + TRLMAP_CHUNK_HEADER_SIZE + TRLMAP_CHUNK_BITMAP_BYTES, chunk.entries, entryBytes);
+    }
+    return totalSize;
+}
+
+// Helper function to shift bits right in a byte array
+// Shifts numBits bits starting at srcBitOffset to dstBitOffset (dst > src)
+// This is used to make room for inserting a new entry
+static void ShiftBitsRight(uint8_t* data, size_t srcBitOffset, size_t dstBitOffset, size_t numBits) {
+    if (srcBitOffset == dstBitOffset || numBits == 0) {
+        return;
+    }
+    // Byte-aligned fast path
+    if ((srcBitOffset & 7) == 0 && (dstBitOffset & 7) == 0 && (numBits & 7) == 0) {
+        size_t srcByte = srcBitOffset / 8;
+        size_t dstByte = dstBitOffset / 8;
+        size_t numBytes = numBits / 8;
+        std::memmove(data + dstByte, data + srcByte, numBytes);
+        return;
+    }
+    size_t srcByteStart = srcBitOffset / 8;
+    size_t srcByteEnd = (srcBitOffset + numBits - 1) / 8;
+    size_t dstByteStart = dstBitOffset / 8;
+    size_t dstByteEnd = (dstBitOffset + numBits - 1) / 8;
+    if (numBits < 64 && (srcByteEnd - srcByteStart + 1) < 8) {
+        size_t bitsRemaining = numBits;
+        size_t currentSrcBit = srcBitOffset + numBits - 1;
+        size_t currentDstBit = dstBitOffset + numBits - 1;
+        while (bitsRemaining > 0) {
+            size_t srcBitInByte = currentSrcBit % 8;
+            size_t dstBitInByte = currentDstBit % 8;
+            size_t srcBitsAvailable = srcBitInByte + 1;
+            size_t dstBitsAvailable = dstBitInByte + 1;
+            size_t chunkSize = bitsRemaining;
+            if (chunkSize > srcBitsAvailable) chunkSize = srcBitsAvailable;
+            if (chunkSize > dstBitsAvailable) chunkSize = dstBitsAvailable;
+            for (size_t i = 0; i < chunkSize; i++) {
+                size_t srcBit = currentSrcBit - i;
+                size_t dstBit = currentDstBit - i;
+                size_t srcB = srcBit / 8;
+                size_t srcBIdx = srcBit % 8;
+                size_t dstB = dstBit / 8;
+                size_t dstBIdx = dstBit % 8;
+                uint8_t bit = (data[srcB] >> srcBIdx) & 1;
+                if (bit) data[dstB] |= (1 << dstBIdx);
+                else data[dstB] &= ~(1 << dstBIdx);
+            }
+            if (currentSrcBit >= chunkSize) currentSrcBit -= chunkSize;
+            else break;
+            if (currentDstBit >= chunkSize) currentDstBit -= chunkSize;
+            else break;
+            bitsRemaining -= chunkSize;
+        }
+        return;
+    }
+    size_t bitsRemaining = numBits;
+    size_t currentSrcByte = srcByteEnd;
+    size_t currentDstByte = dstByteEnd;
+    size_t currentSrcBit = (srcBitOffset + numBits - 1) % 8;
+    size_t currentDstBit = (dstBitOffset + numBits - 1) % 8;
+    while (bitsRemaining > 0) {
+        size_t chunkBits = bitsRemaining;
+        if (chunkBits > 64) chunkBits = 64;
+        size_t srcBytesNeeded = ((currentSrcBit + 1 + chunkBits - 1) / 8) + 1;
+        if (srcBytesNeeded > (currentSrcByte - srcByteStart + 1)) srcBytesNeeded = currentSrcByte - srcByteStart + 1;
+        if (srcBytesNeeded > 8) srcBytesNeeded = 8;
+        size_t dstBytesNeeded = ((currentDstBit + 1 + chunkBits - 1) / 8) + 1;
+        if (dstBytesNeeded > (currentDstByte - dstByteStart + 1)) dstBytesNeeded = currentDstByte - dstByteStart + 1;
+        if (dstBytesNeeded > 8) dstBytesNeeded = 8;
+        if (chunkBits > (srcBytesNeeded * 8 - (8 - currentSrcBit - 1))) chunkBits = srcBytesNeeded * 8 - (8 - currentSrcBit - 1);
+        if (chunkBits > (dstBytesNeeded * 8 - (8 - currentDstBit - 1))) chunkBits = dstBytesNeeded * 8 - (8 - currentDstBit - 1);
+        if (chunkBits > bitsRemaining) chunkBits = bitsRemaining;
+        if (chunkBits == 0) break;
+        uint64_t srcWord = 0;
+        size_t srcLoadByte = currentSrcByte - srcBytesNeeded + 1;
+        if (srcLoadByte < srcByteStart) srcLoadByte = srcByteStart;
+        size_t dstLoadByte = currentDstByte - dstBytesNeeded + 1;
+        if (dstLoadByte < dstByteStart) dstLoadByte = dstByteStart;
+        size_t srcEndBitInWord = (currentSrcByte - srcLoadByte) * 8 + currentSrcBit;
+        if (chunkBits > srcEndBitInWord + 1) chunkBits = srcEndBitInWord + 1;
+        size_t dstEndBitInWord = (currentDstByte - dstLoadByte) * 8 + currentDstBit;
+        if (chunkBits > dstEndBitInWord + 1) chunkBits = dstEndBitInWord + 1;
+        if (chunkBits == 0) break;
+        for (size_t i = 0; i < srcBytesNeeded && (srcLoadByte + i) <= currentSrcByte; i++) {
+            if (srcLoadByte + i <= srcByteEnd)
+                srcWord |= (static_cast<uint64_t>(data[srcLoadByte + i]) << (i * 8));
+        }
+        size_t srcBitPosInWord = ((currentSrcByte - srcLoadByte) * 8) + currentSrcBit - chunkBits + 1;
+        uint64_t srcMask = ((1ULL << chunkBits) - 1) << srcBitPosInWord;
+        uint64_t extractedBits = (srcWord & srcMask) >> srcBitPosInWord;
+        uint64_t dstWord = 0;
+        for (size_t i = 0; i < dstBytesNeeded && (dstLoadByte + i) <= currentDstByte; i++) {
+            if (dstLoadByte + i <= dstByteEnd)
+                dstWord |= (static_cast<uint64_t>(data[dstLoadByte + i]) << (i * 8));
+        }
+        size_t dstBitPosInWord = ((currentDstByte - dstLoadByte) * 8) + currentDstBit - chunkBits + 1;
+        uint64_t dstClearMask = ~(((1ULL << chunkBits) - 1) << dstBitPosInWord);
+        dstWord = (dstWord & dstClearMask) | (extractedBits << dstBitPosInWord);
+        for (size_t i = 0; i < dstBytesNeeded && (dstLoadByte + i) <= currentDstByte; i++) {
+            if (dstLoadByte + i <= dstByteEnd)
+                data[dstLoadByte + i] = static_cast<uint8_t>((dstWord >> (i * 8)) & 0xFF);
+        }
+        if (chunkBits <= (currentSrcBit + 1)) {
+            if (currentSrcBit >= chunkBits) currentSrcBit -= chunkBits;
+            else {
+                if (currentSrcByte > srcByteStart) { currentSrcByte--; currentSrcBit = 7; }
+                else break;
+            }
+        } else {
+            size_t bitsInCurrentByte = currentSrcBit + 1;
+            size_t remainingBits = chunkBits - bitsInCurrentByte;
+            if (currentSrcByte >= (remainingBits / 8) + 1) {
+                currentSrcByte -= (remainingBits / 8) + 1;
+                currentSrcBit = 7 - (remainingBits % 8);
+            } else break;
+        }
+        if (chunkBits <= (currentDstBit + 1)) {
+            if (currentDstBit >= chunkBits) currentDstBit -= chunkBits;
+            else {
+                if (currentDstByte > dstByteStart) { currentDstByte--; currentDstBit = 7; }
+                else break;
+            }
+        } else {
+            size_t bitsInCurrentByte = currentDstBit + 1;
+            size_t remainingBits = chunkBits - bitsInCurrentByte;
+            if (currentDstByte >= (remainingBits / 8) + 1) {
+                currentDstByte -= (remainingBits / 8) + 1;
+                currentDstBit = 7 - (remainingBits % 8);
+            } else break;
+        }
+        bitsRemaining -= chunkBits;
+        if (currentSrcByte < srcByteStart || currentDstByte < dstByteStart) break;
+    }
 }
 
 std::vector<uint16_t> TRLMap::Get(const uint8_t* key, size_t keyLen) {
     std::vector<uint16_t> result;
-    
     uint64_t hash = HashKey(key, keyLen);
     uint64_t slot = hash >> (64 - bitSpacePower_);
+    uint8_t lookahead = static_cast<uint8_t>((hash >> (64 - bitSpacePower_ - (lookaheadBits_ - lookaheadConsumed_))) % (1ULL << (lookaheadBits_ - lookaheadConsumed_)));
+    uint64_t bitOffset = slot % 1024;
     uint64_t chunkIdx = slot >> 10;
-    
-    // Prefetch lock byte, bitmap region (2 cache lines), and chunk struct
-    __builtin_prefetch(&lockBitmap_[chunkIdx], 1, 3);
-    __builtin_prefetch(bitmap_ + chunkIdx * 128, 0, 3);
-    __builtin_prefetch(bitmap_ + chunkIdx * 128 + 64, 0, 3);
-    __builtin_prefetch(&chunks_[chunkIdx], 0, 3);
-    
-    uint8_t lookahead = static_cast<uint8_t>((hash >> (64 - bitSpacePower_ - (lookaheadBits_ - lookaheadConsumed_))) & ((1ULL << (lookaheadBits_ - lookaheadConsumed_)) - 1));
-    uint64_t bitOffset = slot & 0x3FF;
-    
     LockChunk(chunkIdx);
-    
-    // Check if bitmap bit is set - if not, return empty result
     bool bitmapSet = (bitmap_[slot / 8] & (1 << (slot % 8))) != 0;
-    
     if (bitmapSet) {
-        // Get target array
         uint8_t* targetArray = chunks_[chunkIdx].entries;
         uint32_t elementCount = chunks_[chunkIdx].elementCount;
-        uint32_t bitsPerEntry = bitsPerEntry_;
-            
-            if (targetArray != nullptr && elementCount > 0) {
-                // Prefetch entry data for upcoming scan (overlaps with popcount)
-                __builtin_prefetch(targetArray, 0, 3);
-                
-                // Count set bits in chunk's bitmap region up to bitOffset
-                int slotCount = 0;
-                {
-                    const uint64_t* bitmapWords = reinterpret_cast<const uint64_t*>(bitmap_ + chunkIdx * 128);
-                    size_t fullWords = bitOffset >> 6;
-                    size_t remainBits = bitOffset & 63;
-                    for (size_t w = 0; w < fullWords; w++) {
-                        slotCount += __builtin_popcountll(bitmapWords[w]);
-                    }
-                    if (remainBits > 0) {
-                        slotCount += __builtin_popcountll(bitmapWords[fullWords] & ((1ULL << remainBits) - 1));
-                    }
-                }
-                
-                // std::cerr << "[DEBUG Get] key (len=" << keyLen << ") lookahead=" << static_cast<int>(lookahead) << " slotCount=" << slotCount 
-                //           << " elementCount=" << elementCount << " bitsPerEntry=" << bitsPerEntry << std::endl;
-                
-                // Find entries for this slot using optimized mask-based scanning
-                uint32_t slotsCovered = 0;
-                
-                // Fast scan using 64-bit mask operations
-                size_t totalBits = static_cast<size_t>(elementCount) * bitsPerEntry;
-                size_t numUint64Chunks = (totalBits + 63) / 64;
-                size_t maskVectorSize = continuationBitMask_.size();
+        uint32_t bitsPerEntry = 2 + lookaheadBits_ + valueBits_;
+        if (targetArray != nullptr && elementCount > 0) {
+            uint64_t chunkStartSlot = chunkIdx * 1024;
+            uint64_t startByte = chunkStartSlot / 8;
+            uint64_t endSlot = chunkStartSlot + bitOffset;
+            uint64_t endByte = endSlot / 8;
+            uint64_t endBitPos = endSlot % 8;
+            int slotCount = 0;
+            for (uint64_t i = startByte; i < endByte; i++)
+                slotCount += PopCount8(bitmap_[i]);
+            uint8_t lastByte = bitmap_[endByte];
+            uint8_t lastByteStripped = (endBitPos == 0) ? 0 : (lastByte & (0xFF >> (8 - endBitPos)));
+            slotCount += PopCount8(lastByteStripped);
+            uint64_t currentSlotBitInChunk = bitOffset;
+            uint64_t currentSlotByteInChunk = currentSlotBitInChunk / 8;
+            uint64_t currentSlotBitInByte = currentSlotBitInChunk % 8;
+            uint64_t currentSlotByteIdx = chunkStartSlot / 8 + currentSlotByteInChunk;
+            if (currentSlotByteIdx == endByte && currentSlotBitInByte == endBitPos) {
+                // already excluded by mask
+            } else if (currentSlotByteIdx < endByte) {
+                if ((bitmap_[currentSlotByteIdx] & (1 << currentSlotBitInByte)) != 0)
+                    slotCount--;
+            }
+            uint32_t slotsCovered = 0;
+            size_t totalBits = static_cast<size_t>(elementCount) * bitsPerEntry;
+            size_t numUint64Chunks = (totalBits + 63) / 64;
+            size_t maskVectorSize = continuationBitMask_.size();
+            uint32_t fastScanEntryIdx = 0;
+            for (size_t fastChunkIdx = 0; fastChunkIdx < numUint64Chunks && slotsCovered < static_cast<uint32_t>(slotCount); fastChunkIdx++) {
+                uint64_t dataWord = 0;
+                size_t byteOffset = (fastChunkIdx * 64) / 8;
                 size_t arraySizeBytes = CalculateAllocationSize(elementCount, bitsPerEntry);
-                
-                // Track checkpoint for backtracking (avoid recounting from entry 0)
-                uint32_t checkpointSlotsCovered = 0;
-                size_t checkpointChunkIdx = 0;
-                
-                // Fast scan: process 64-bit chunks until we've covered >= slotCount slots
-                size_t maskIdx = 0;
-                for (size_t fastChunkIdx = 0; fastChunkIdx < numUint64Chunks && slotsCovered < static_cast<uint32_t>(slotCount); fastChunkIdx++) {
-                    checkpointSlotsCovered = slotsCovered;
-                    checkpointChunkIdx = fastChunkIdx;
-                    
-                    size_t byteOffset = fastChunkIdx * 8;
-                    size_t bytesToRead = (byteOffset + 8 <= arraySizeBytes) ? 8 : arraySizeBytes - byteOffset;
-                    
-                    uint64_t dataWord = 0;
-                    std::memcpy(&dataWord, targetArray + byteOffset, bytesToRead);
-                    
-                    uint64_t mask = continuationBitMask_[maskIdx];
-                    if (++maskIdx >= maskVectorSize) maskIdx = 0;
-                    
-                    uint64_t slotBoundaries = dataWord & mask;
-                    slotsCovered += __builtin_popcountll(slotBoundaries);
+                size_t bytesToRead = 8;
+                if (byteOffset + bytesToRead > arraySizeBytes) bytesToRead = arraySizeBytes - byteOffset;
+                for (size_t j = 0; j < bytesToRead && (byteOffset + j) < arraySizeBytes; j++)
+                    dataWord |= (static_cast<uint64_t>(targetArray[byteOffset + j]) << (j * 8));
+                size_t maskIdx = fastChunkIdx % maskVectorSize;
+                uint64_t mask = continuationBitMask_[maskIdx];
+                uint64_t slotBoundaries = dataWord & mask;
+                slotsCovered += static_cast<uint32_t>(__builtin_popcountll(slotBoundaries));
+                fastScanEntryIdx = static_cast<uint32_t>((fastChunkIdx + 1) * 64 / bitsPerEntry);
+                if (fastScanEntryIdx > elementCount) fastScanEntryIdx = elementCount;
+            }
+            uint32_t startBacktrack = 0;
+            if (fastScanEntryIdx > (64 / bitsPerEntry))
+                startBacktrack = fastScanEntryIdx - static_cast<uint32_t>(64 / bitsPerEntry);
+            if (startBacktrack > elementCount) startBacktrack = elementCount;
+            slotsCovered = 0;
+            for (uint32_t i = 0; i < startBacktrack; i++) {
+                size_t entryBitOffset = i * bitsPerEntry;
+                size_t byteIdx = entryBitOffset / 8;
+                size_t bitIdx = entryBitOffset % 8;
+                if (((targetArray[byteIdx] >> bitIdx) & 1) == 1) slotsCovered++;
+            }
+            if (slotCount == 0) {
+                for (uint32_t j = 0; j < elementCount; j++) {
+                    size_t jEntryBitOffset = j * bitsPerEntry;
+                    size_t jByteIdx = jEntryBitOffset / 8;
+                    size_t jBitIdx = jEntryBitOffset % 8;
+                    uint8_t jContinuation = (targetArray[jByteIdx] >> jBitIdx) & 1;
+                    size_t lookaheadBitOffset = jEntryBitOffset + 1;
+                    uint64_t entryLookahead = UnpackBits(targetArray, lookaheadBitOffset, lookaheadBits_);
+                    if (entryLookahead == lookahead) {
+                        uint64_t entryValue = UnpackBits(targetArray, lookaheadBitOffset + lookaheadBits_, valueBits_);
+                        result.push_back(static_cast<uint16_t>(entryValue));
+                    }
+                    if (jContinuation == 1) break;
                 }
-                
-                // Restore to checkpoint before the chunk that caused overshoot
-                slotsCovered = checkpointSlotsCovered;
-                // First entry whose continuation bit is at or after the checkpoint chunk boundary
-                uint32_t startBacktrack = static_cast<uint32_t>((checkpointChunkIdx * 64 + bitsPerEntry - 1) / bitsPerEntry);
-                if (startBacktrack > elementCount) {
-                    startBacktrack = elementCount;
-                }
-                
-                // Now scan one-by-one from startBacktrack to find exact position
-                // std::cerr << "[DEBUG Get] key (len=" << keyLen << ") lookahead=" << static_cast<int>(lookahead) << " Starting fine-grained scan from entry " << startBacktrack << std::endl;
-                
-                // Precompute masks for entry field extraction (used by both branches)
-                const uint64_t lookaheadMask = (1ULL << lookaheadBits_) - 1;
-                const uint64_t valueMask = (1ULL << valueBits_) - 1;
-                const uint32_t lookaheadShift = 1;
-                const uint32_t valueShift = 1 + lookaheadBits_;
-                
-                // Special case: if slotCount is 0, we're looking for slot 0 (first slot)
-                if (slotCount == 0) {
-                    uint32_t j = 0;
-                    size_t jBitOff = 0;
-                    while (j < elementCount) {
-                        uint64_t entryWord = UnpackBits(targetArray, jBitOff, bitsPerEntry);
-                        
-                        uint8_t jContinuation = entryWord & 1;
-                        uint64_t entryLookahead = (entryWord >> lookaheadShift) & lookaheadMask;
-                        
-                        if (entryLookahead == lookahead) {
-                            uint64_t entryValue = (entryWord >> valueShift) & valueMask;
-                            result.push_back(static_cast<uint16_t>(entryValue));
-                        }
-                        
-                        if (jContinuation == 1) {
+            } else {
+                for (uint32_t i = startBacktrack; i < elementCount; i++) {
+                    size_t entryBitOffset = i * bitsPerEntry;
+                    size_t byteIdx = entryBitOffset / 8;
+                    size_t bitIdx = entryBitOffset % 8;
+                    uint8_t entryContinuation = (targetArray[byteIdx] >> bitIdx) & 1;
+                    if (entryContinuation == 1) {
+                        slotsCovered++;
+                        if (slotsCovered >= static_cast<uint32_t>(slotCount)) {
+                            for (uint32_t j = i + 1; j < elementCount; j++) {
+                                size_t jEntryBitOffset = j * bitsPerEntry;
+                                size_t jByteIdx = jEntryBitOffset / 8;
+                                size_t jBitIdx = jEntryBitOffset % 8;
+                                uint8_t jContinuation = (targetArray[jByteIdx] >> jBitIdx) & 1;
+                                size_t lookaheadBitOffset = jEntryBitOffset + 1;
+                                uint64_t entryLookahead = UnpackBits(targetArray, lookaheadBitOffset, lookaheadBits_);
+                                if (entryLookahead == lookahead) {
+                                    uint64_t entryValue = UnpackBits(targetArray, lookaheadBitOffset + lookaheadBits_, valueBits_);
+                                    result.push_back(static_cast<uint16_t>(entryValue));
+                                }
+                                if (jContinuation == 1) break;
+                            }
                             break;
                         }
-                        j++;
-                        jBitOff += bitsPerEntry;
                     }
-                } else {
-                    size_t scanBitOff = static_cast<size_t>(startBacktrack) * bitsPerEntry;
-                    for (uint32_t i = startBacktrack; i < elementCount; i++, scanBitOff += bitsPerEntry) {
-                        size_t byteIdx = scanBitOff >> 3;
-                        size_t bitIdx = scanBitOff & 7;
-                        uint8_t entryContinuation = (targetArray[byteIdx] >> bitIdx) & 1;
-                        
-                        if (entryContinuation == 1) {
-                            slotsCovered++;
-                            
-                            if (slotsCovered >= static_cast<uint32_t>(slotCount)) {
-                                uint32_t j = i + 1;
-                                size_t jBitOff = static_cast<size_t>(j) * bitsPerEntry;
-                                while (j < elementCount) {
-                                    uint64_t entryWord = UnpackBits(targetArray, jBitOff, bitsPerEntry);
-                                    
-                                    uint8_t jContinuation = entryWord & 1;
-                                    uint64_t entryLookahead = (entryWord >> lookaheadShift) & lookaheadMask;
-                                    
-                                    if (entryLookahead == lookahead) {
-                                        uint64_t entryValue = (entryWord >> valueShift) & valueMask;
-                                        result.push_back(static_cast<uint16_t>(entryValue));
-                                    }
-                                    
-                                    if (jContinuation == 1) {
-                                        break;
-                                    }
-                                    j++;
-                                    jBitOff += bitsPerEntry;
-                                }
-                                break;
-                            }
-                        }
-                    }
-                    
+                }
             }
         }
     }
-    
     UnlockChunk(chunkIdx);
     return result;
 }
 
-// Shift a contiguous range of bits right within a byte array.
-// Moves numBits bits starting at srcBitOffset to dstBitOffset (dst > src).
-// Used to make room for inserting a new entry.
-// Processes from right to left in 56-bit chunks using uint64_t loads/stores.
-void ShiftBitsRight(uint8_t* data, size_t srcBitOffset, size_t dstBitOffset, size_t numBits) {
-    if (srcBitOffset == dstBitOffset || numBits == 0) {
-        return;
-    }
-    
-    // Byte-aligned fast path: use memmove when everything aligns to byte boundaries
-    if ((srcBitOffset & 7) == 0 && (dstBitOffset & 7) == 0 && (numBits & 7) == 0) {
-        std::memmove(data + dstBitOffset / 8, data + srcBitOffset / 8, numBits / 8);
-        return;
-    }
-    
-    // General case: process from right to left in 56-bit chunks.
-    // 56 bits ensures that after sub-byte alignment (up to 7 bits), the value
-    // still fits in a uint64_t (56 + 7 = 63 < 64).
-    // Right-to-left order prevents overwriting unread source data since dst > src.
-    size_t remaining = numBits;
-    
-    while (remaining > 0) {
-        size_t chunk = (remaining > 56) ? 56 : remaining;
-        remaining -= chunk;
-        
-        // Read 'chunk' bits from source starting at bit (srcBitOffset + remaining)
-        size_t srcPos   = srcBitOffset + remaining;
-        size_t srcByte  = srcPos / 8;
-        size_t srcBit   = srcPos % 8;
-        size_t srcBytes = (srcBit + chunk + 7) / 8;
-        uint64_t srcWord = 0;
-        std::memcpy(&srcWord, data + srcByte, srcBytes);
-        uint64_t bits = (srcWord >> srcBit) & ((1ULL << chunk) - 1);
-        
-        // Write 'chunk' bits to destination starting at bit (dstBitOffset + remaining)
-        size_t dstPos   = dstBitOffset + remaining;
-        size_t dstByte  = dstPos / 8;
-        size_t dstBit   = dstPos % 8;
-        size_t dstBytes = (dstBit + chunk + 7) / 8;
-        uint64_t dstWord = 0;
-        std::memcpy(&dstWord, data + dstByte, dstBytes);
-        uint64_t mask = ((1ULL << chunk) - 1) << dstBit;
-        dstWord = (dstWord & ~mask) | (bits << dstBit);
-        std::memcpy(data + dstByte, &dstWord, dstBytes);
-    }
-}
-
 void TRLMap::Put(const uint8_t* key, size_t keyLen, uint16_t value) {
     uint64_t hash = HashKey(key, keyLen);
+    InsertFromHash(hash, value, true);
+}
+
+void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog) {
+    if (appendToLog) {
+        insertions_since_checkpoint_.fetch_add(1, std::memory_order_relaxed);
+    }
     uint64_t slot = hash >> (64 - bitSpacePower_);
+    
+    // Extract lookahead using configurable lookaheadBits_
+    uint8_t lookahead = static_cast<uint8_t>((hash >> (64 - bitSpacePower_ - (lookaheadBits_ - lookaheadConsumed_))) % (1ULL << (lookaheadBits_ - lookaheadConsumed_)));
+    uint64_t bitOffset = slot % 1024;
+    
     uint64_t chunkIdx = slot >> 10;
     
-    // Prefetch lock byte, bitmap region (2 cache lines), and chunk struct
-    __builtin_prefetch(&lockBitmap_[chunkIdx], 1, 3);
-    __builtin_prefetch(bitmap_ + chunkIdx * 128, 1, 3);
-    __builtin_prefetch(bitmap_ + chunkIdx * 128 + 64, 0, 3);
-    __builtin_prefetch(&chunks_[chunkIdx], 0, 3);
-    
-    uint8_t lookahead = static_cast<uint8_t>((hash >> (64 - bitSpacePower_ - (lookaheadBits_ - lookaheadConsumed_))) & ((1ULL << (lookaheadBits_ - lookaheadConsumed_)) - 1));
-    uint64_t bitOffset = slot & 0x3FF;
+    // DEBUG: Print key-value pair, slot, and lookahead
+    // std::cerr << "[DEBUG Put] Inserting key (len=" << keyLen << ") value=" << value << " hash=0x" << std::hex << hash << std::dec 
+    //           << " slot=" << slot << " lookahead=" << static_cast<int>(lookahead) 
+    //           << " chunkIdx=" << chunkIdx << " bitOffset=" << bitOffset << std::endl;
+    // std::cerr.flush();
     
     LockChunk(chunkIdx);
+
+    if (appendToLog) {
+        AppendL0LogEntry(hash, value);
+    }
     
     // Get continuation bit before setting bitmap
     uint8_t continuationBit = static_cast<uint8_t>((bitmap_[slot / 8] >> (slot % 8)) & 1);
@@ -450,15 +1056,15 @@ void TRLMap::Put(const uint8_t* key, size_t keyLen, uint16_t value) {
     // Entry format: [continuation_bit][lookahead_bits][value_bits][lookahead_consumed_bit]
     uint8_t** targetArray = &chunks_[chunkIdx].entries;
     uint32_t* elementCount = &chunks_[chunkIdx].elementCount;
-    uint32_t bitsPerEntry = bitsPerEntry_;
+    uint32_t bitsPerEntry = 1 + lookaheadBits_ + valueBits_ + 1;  // continuation + lookahead + value + consumed bit
     
     // Get or allocate target array if null
-    if (__builtin_expect(*targetArray == nullptr, 0)) {
+    if (*targetArray == nullptr) {
         // Allocate initial capacity (for 4 elements, rounded up)
         uint32_t initialCapElementCount = 4;
         size_t initialAllocSize = CalculateAllocationSize(initialCapElementCount, bitsPerEntry);
         *targetArray = static_cast<uint8_t*>(std::malloc(initialAllocSize));
-        if (__builtin_expect(*targetArray == nullptr, 0)) {
+        if (*targetArray == nullptr) {
             UnlockChunk(chunkIdx);
             return; // Allocation failure
         }
@@ -466,83 +1072,160 @@ void TRLMap::Put(const uint8_t* key, size_t keyLen, uint16_t value) {
         *elementCount = 0;
     }
     
-    // Prefetch entry data for upcoming scan (overlaps with popcount work)
-    __builtin_prefetch(*targetArray, 0, 3);
+    // Count bits set to 1 in global bitmap for this chunk up to bit offset
+    // This tells us how many slots come before this slot
+    uint64_t chunkStartSlot = chunkIdx * 1024;
+    uint64_t startByte = chunkStartSlot / 8;
+    uint64_t endSlot = chunkStartSlot + bitOffset;
+    uint64_t endByte = endSlot / 8;
+    uint64_t endBitPos = endSlot % 8;
     
-    // Count set bits in chunk's bitmap region up to bitOffset
+    // Count slots BEFORE the current slot
+    // We set the bitmap bit for the current slot on line 750, so we need to exclude it from the count
     int slotCount = 0;
-    {
-        const uint64_t* bitmapWords = reinterpret_cast<const uint64_t*>(bitmap_ + chunkIdx * 128);
-        size_t fullWords = bitOffset >> 6;
-        size_t remainBits = bitOffset & 63;
-        for (size_t w = 0; w < fullWords; w++) {
-            slotCount += __builtin_popcountll(bitmapWords[w]);
-        }
-        if (remainBits > 0) {
-            slotCount += __builtin_popcountll(bitmapWords[fullWords] & ((1ULL << remainBits) - 1));
-        }
+    
+    // Count full bytes before the byte containing the current slot's bit
+    for (uint64_t i = startByte; i < endByte; i++) {
+        slotCount += PopCount8(bitmap_[i]);
     }
+    
+    // Count bits in the last byte up to (but not including) endBitPos
+    // This excludes the current slot's bit which is at endBitPos
+    uint8_t lastByte = bitmap_[endByte];
+    uint8_t lastByteStripped;
+    if (endBitPos == 0) {
+        // If endBitPos is 0, we're at the start of the byte, so count nothing from this byte
+        // (the current slot's bit is at position 0, so we exclude the entire byte)
+        lastByteStripped = 0;
+    } else {
+        // Mask to include bits 0 through (endBitPos-1) only, excluding bit endBitPos
+        lastByteStripped = lastByte & ((1 << endBitPos) - 1);
+    }
+    slotCount += PopCount8(lastByteStripped);
     
     // std::cerr << "[DEBUG Put] slotCount=" << slotCount << " bitOffset=" << bitOffset << " endBitPos=" << endBitPos << " startByte=" << startByte << " endByte=" << endByte << std::endl;
     
     // Find insertion position using optimized mask-based scanning
     uint32_t insertPosition = 0;
     uint32_t slotsCovered = 0;
+    uint32_t entriesForThisSlot = 0;
     
     if (*elementCount == 0) {
         // No entries, insert at position 0
         insertPosition = 0;
     } else if (slotCount == 0) {
-        // slotCount == 0 means we're inserting into slot 0 (first slot)
+        // Special case: slotCount == 0 means we're inserting into slot 0 (first slot)
+        // Insert at position 0 (start of slot 0)
         insertPosition = 0;
+        
+        // Count how many entries already exist in slot 0 (to set continuation bits correctly)
+        uint32_t j = 0;
+        while (j < *elementCount) {
+            size_t jEntryBitOffset = j * bitsPerEntry;
+            size_t jByteIdx = jEntryBitOffset / 8;
+            size_t jBitIdx = jEntryBitOffset % 8;
+            uint8_t jContinuation = ((*targetArray)[jByteIdx] >> jBitIdx) & 1;
+            entriesForThisSlot++;
+            if (jContinuation == 1) {
+                break;  // End of slot 0 sequence (slot boundary)
+            }
+            j++;
+        }
     } else {
         // Fast scan using 64-bit mask operations
         size_t totalBits = static_cast<size_t>(*elementCount) * bitsPerEntry;
         size_t numUint64Chunks = (totalBits + 63) / 64;
         size_t maskVectorSize = continuationBitMask_.size();
-        size_t arraySizeBytes = CalculateAllocationSize(*elementCount, bitsPerEntry);
         
-        // Track checkpoint for backtracking (avoid recounting from entry 0)
-        uint32_t checkpointSlotsCovered = 0;
-        size_t checkpointChunkIdx = 0;
+        uint32_t fastScanEntryIdx = 0;
         
-        size_t maskIdx = 0;
+        // Fast scan: process 64-bit chunks until we've covered >= slotCount - 1 slots
+        // for (size_t fastChunkIdx = 0; fastChunkIdx < numUint64Chunks && slotsCovered < static_cast<uint32_t>(slotCount - 1); fastChunkIdx++) {
         for (size_t fastChunkIdx = 0; fastChunkIdx < numUint64Chunks && slotsCovered < static_cast<uint32_t>(slotCount); fastChunkIdx++) {
-            checkpointSlotsCovered = slotsCovered;
-            checkpointChunkIdx = fastChunkIdx;
-            
-            size_t byteOffset = fastChunkIdx * 8;
-            size_t bytesToRead = (byteOffset + 8 <= arraySizeBytes) ? 8 : arraySizeBytes - byteOffset;
-            
+            // Load 64 bits from entry data (may be unaligned)
             uint64_t dataWord = 0;
-            std::memcpy(&dataWord, *targetArray + byteOffset, bytesToRead);
+            size_t byteOffset = (fastChunkIdx * 64) / 8;
             
+            // Read up to 8 bytes, but don't go past the end of the array
+            size_t arraySizeBytes = CalculateAllocationSize(*elementCount, bitsPerEntry);
+            size_t bytesToRead = 8;
+            if (byteOffset + bytesToRead > arraySizeBytes) {
+                bytesToRead = arraySizeBytes - byteOffset;
+            }
+            
+            for (size_t j = 0; j < bytesToRead && (byteOffset + j) < arraySizeBytes; j++) {
+                dataWord |= (static_cast<uint64_t>((*targetArray)[byteOffset + j]) << (j * 8));
+            }
+            
+            // Get the corresponding mask (cycle through mask vector based on chunk position)
+            // The mask pattern repeats every LCM(bitsPerEntry, 64) bits = maskVectorSize * 64 bits
+            size_t maskIdx = fastChunkIdx % maskVectorSize;
             uint64_t mask = continuationBitMask_[maskIdx];
-            if (++maskIdx >= maskVectorSize) maskIdx = 0;
             
+            // Count slot boundaries (continuation bit = 1) in this chunk
             uint64_t slotBoundaries = dataWord & mask;
-            slotsCovered += __builtin_popcountll(slotBoundaries);
+            uint32_t slotsInChunk = __builtin_popcountll(slotBoundaries);
+            
+            slotsCovered += slotsInChunk;
+            
+            // Update fastScanEntryIdx: each chunk covers 64 bits = 64/bitsPerEntry entries
+            fastScanEntryIdx = static_cast<uint32_t>((fastChunkIdx + 1) * 64 / bitsPerEntry);
+            if (fastScanEntryIdx > *elementCount) {
+                fastScanEntryIdx = *elementCount;
+            }
         }
         
-        // Restore to checkpoint before the chunk that caused overshoot
-        slotsCovered = checkpointSlotsCovered;
-        // First entry whose continuation bit is at or after the checkpoint chunk boundary
-        uint32_t startBacktrack = static_cast<uint32_t>((checkpointChunkIdx * 64 + bitsPerEntry - 1) / bitsPerEntry);
+        // Now backtrack: start from the last chunk we processed (or a bit before for safety)
+        // Recalculate slotsCovered from the beginning up to the backtrack point
+        uint32_t startBacktrack = 0;
+        if (fastScanEntryIdx > (64 / bitsPerEntry)) {
+            startBacktrack = fastScanEntryIdx - static_cast<uint32_t>(64 / bitsPerEntry);
+        }
         if (startBacktrack > *elementCount) {
             startBacktrack = *elementCount;
         }
         
-        // Fine-grained scan from checkpoint to find exact position
-        size_t scanBitOff = static_cast<size_t>(startBacktrack) * bitsPerEntry;
-        for (uint32_t i = startBacktrack; i < *elementCount; i++, scanBitOff += bitsPerEntry) {
-            size_t byteIdx = scanBitOff >> 3;
-            size_t bitIdx = scanBitOff & 7;
+        // Recalculate slotsCovered up to startBacktrack
+        slotsCovered = 0;
+        for (uint32_t i = 0; i < startBacktrack; i++) {
+            size_t entryBitOffset = i * bitsPerEntry;
+            size_t byteIdx = entryBitOffset / 8;
+            size_t bitIdx = entryBitOffset % 8;
             uint8_t entryContinuation = ((*targetArray)[byteIdx] >> bitIdx) & 1;
             
             if (entryContinuation == 1) {
                 slotsCovered++;
+            }
+        }
+        
+        // Now scan one-by-one from startBacktrack to find exact position
+        for (uint32_t i = startBacktrack; i < *elementCount; i++) {
+            size_t entryBitOffset = i * bitsPerEntry;
+            size_t byteIdx = entryBitOffset / 8;
+            size_t bitIdx = entryBitOffset % 8;
+            uint8_t entryContinuation = ((*targetArray)[byteIdx] >> bitIdx) & 1;
+            
+            if (entryContinuation == 1) {
+                // This entry ends a slot sequence (slot boundary, non-continuation)
+                slotsCovered++;
                 if (slotsCovered >= static_cast<uint32_t>(slotCount)) {
+                    // We've reached entries for our target slot
+                    // Insert at the start of the slot (right after the boundary entry at i)
                     insertPosition = i + 1;
+                    
+                    // Count how many entries already exist for this slot (to set continuation bits correctly)
+                    uint32_t j = i + 1;
+                    while (j < *elementCount) {
+                        size_t jEntryBitOffset = j * bitsPerEntry;
+                        size_t jByteIdx = jEntryBitOffset / 8;
+                        size_t jBitIdx = jEntryBitOffset % 8;
+                        uint8_t jContinuation = ((*targetArray)[jByteIdx] >> jBitIdx) & 1;
+                        entriesForThisSlot++;
+                        if (jContinuation == 1) {
+                            break;  // End of slot sequence (slot boundary)
+                        }
+                        j++;
+                    }
                     break;
                 }
             }
@@ -559,14 +1242,16 @@ void TRLMap::Put(const uint8_t* key, size_t keyLen, uint16_t value) {
     // Reallocate if needed
     if (newAllocSize > currentAllocSize) {
         uint8_t* newArray = static_cast<uint8_t*>(std::realloc(*targetArray, newAllocSize));
-        if (__builtin_expect(newArray == nullptr, 0)) {
+        if (newArray == nullptr) {
             UnlockChunk(chunkIdx);
             return; // Allocation failure
         }
         *targetArray = newArray;
         
         // Zero out newly allocated bytes
-        std::memset(newArray + currentAllocSize, 0, newAllocSize - currentAllocSize);
+        if (newAllocSize > currentAllocSize) {
+            std::memset(newArray + currentAllocSize, 0, newAllocSize - currentAllocSize);
+        }
     }
     
     // Shift entries after insertion point to the right by one entry
@@ -575,23 +1260,51 @@ void TRLMap::Put(const uint8_t* key, size_t keyLen, uint16_t value) {
         size_t dstBitOffset = (insertPosition + 1) * bitsPerEntry;
         size_t numBitsToShift = (*elementCount - insertPosition) * bitsPerEntry;
         
+        // Shift bits right (from src to dst)
         ShiftBitsRight(*targetArray, srcBitOffset, dstBitOffset, numBitsToShift);
+        
+        // Clear the insertion area (where we'll write the new entry)
+        size_t insertBitOffset = insertPosition * bitsPerEntry;
+        for (size_t i = 0; i < bitsPerEntry; i++) {
+            size_t clearBitOffset = insertBitOffset + i;
+            size_t byteIdx = clearBitOffset / 8;
+            size_t bitIdx = clearBitOffset % 8;
+            (*targetArray)[byteIdx] &= ~(1 << bitIdx);
+        }
     }
     
     // Pack new entry at insertion position: [continuation_bit][lookahead_bits][value_bits][lookahead_consumed_bit]
-    // Continuation: 1 = slot boundary (first/only entry), 0 = continuation (slot already had entries)
-    uint64_t newContinuation = continuationBit ? 0 : 1;
-    uint64_t truncatedValue = value & ((1ULL << valueBits_) - 1);
-    
-    // Compose entire entry in a register and write with a single PackBits call
-    // PackBits uses mask operations that atomically clear and set bits, so no separate clearing needed
-    uint64_t entry = newContinuation
-        | (static_cast<uint64_t>(lookahead) << 1)
-        | (truncatedValue << (1 + lookaheadBits_));
-    // consumed bit is 0, implicitly covered by the bitsPerEntry-wide mask clearing
-    
     size_t entryBitOffset = insertPosition * bitsPerEntry;
-    PackBits(*targetArray, entryBitOffset, entry, bitsPerEntry);
+    size_t bitPos = 0;
+    
+    // Pack continuation bit: 0 = continuation (more entries follow), 1 = slot boundary (last entry)
+    // If bitmap bit was 0 before insertion → this is the first entry → continuation = 1 (slot boundary)
+    // If bitmap bit was 1 before insertion → there are already entries → continuation = 0 (continuation)
+    uint64_t newContinuation = continuationBit ? 0 : 1;
+    
+    // std::cerr << "[DEBUG Put] Packing entry at position " << insertPosition << ":" << std::endl;
+    // std::cerr << "  - continuationBit (before insertion)=" << static_cast<int>(continuationBit) << " (0=slot was empty, 1=slot had entries)" << std::endl;
+    // std::cerr << "  - newContinuation=" << newContinuation << " (0=continuation, 1=slot boundary)" << std::endl;
+    // std::cerr << "  - lookahead=" << static_cast<int>(lookahead) << std::endl;
+    // std::cerr << "  - value=" << value << std::endl;
+    // std::cerr << "  - lookahead_consumed=0" << std::endl;
+    // std::cerr << "  - entryBitOffset=" << entryBitOffset << std::endl;
+    // std::cerr << std::flush;
+    
+    PackBits(*targetArray, entryBitOffset + bitPos, newContinuation, 1);
+    bitPos += 1;
+    
+    // Pack lookahead
+    PackBits(*targetArray, entryBitOffset + bitPos, lookahead, lookaheadBits_);
+    bitPos += lookaheadBits_;
+    
+    // Pack value (truncated to valueBits_ width)
+    uint64_t truncatedValue = value & ((1ULL << valueBits_) - 1);
+    PackBits(*targetArray, entryBitOffset + bitPos, truncatedValue, valueBits_);
+    bitPos += valueBits_;
+    
+    // Pack lookahead_consumed_bit (0 for new insertions)
+    PackBits(*targetArray, entryBitOffset + bitPos, 0, 1);
     
     // When inserting at the start of a slot, we don't need to update any continuation bits:
     // - The new entry gets continuation=0 (if there are existing entries) or continuation=1 (if it's the first)
@@ -609,8 +1322,81 @@ void TRLMap::Put(const uint8_t* key, size_t keyLen, uint16_t value) {
     // std::cerr << "  - value=" << value << std::endl;
     // std::cerr << "  - newElementCount=" << newElementCount << std::endl;
     // std::cerr << std::flush;
-    
+
     UnlockChunk(chunkIdx);
+}
+
+size_t TRLMap::GetSerializedChunkSize(uint64_t chunkIdx) {
+    if (chunkIdx >= numChunks_) return 0;
+    LockChunk(chunkIdx);
+    uint32_t ec = chunks_[chunkIdx].elementCount;
+    size_t entryBytes = CalculateAllocationSize(ec, bitsPerEntry_);
+    UnlockChunk(chunkIdx);
+    return TRLMAP_CHUNK_HEADER_SIZE + TRLMAP_CHUNK_BITMAP_BYTES + entryBytes;
+}
+
+size_t TRLMap::SerializeChunk(uint64_t chunkIdx, uint8_t* out, size_t outCapacity) {
+    if (chunkIdx >= numChunks_) return 0;
+    if (out == nullptr && outCapacity == 0) return GetSerializedChunkSize(chunkIdx);
+    LockChunk(chunkIdx);
+    const Chunk& chunk = chunks_[chunkIdx];
+    uint32_t ec = chunk.elementCount;
+    size_t entryBytes = CalculateAllocationSize(ec, bitsPerEntry_);
+    size_t totalSize = TRLMAP_CHUNK_HEADER_SIZE + TRLMAP_CHUNK_BITMAP_BYTES + entryBytes;
+    if (outCapacity < totalSize) {
+        UnlockChunk(chunkIdx);
+        return 0;
+    }
+    WriteUint64LE(out, chunkIdx);
+    out[8] = static_cast<uint8_t>(bitsPerEntry_);
+    WriteUint32LE(out + 9, ec);
+    size_t bitmapOffset = chunkIdx * TRLMAP_CHUNK_BITMAP_BYTES;
+    if (bitmap_ != nullptr && bitmapOffset + TRLMAP_CHUNK_BITMAP_BYTES <= bitmapSize_) {
+        std::memcpy(out + TRLMAP_CHUNK_HEADER_SIZE, bitmap_ + bitmapOffset, TRLMAP_CHUNK_BITMAP_BYTES);
+    } else {
+        std::memset(out + TRLMAP_CHUNK_HEADER_SIZE, 0, TRLMAP_CHUNK_BITMAP_BYTES);
+    }
+    if (entryBytes > 0 && chunk.entries != nullptr) {
+        std::memcpy(out + TRLMAP_CHUNK_HEADER_SIZE + TRLMAP_CHUNK_BITMAP_BYTES, chunk.entries, entryBytes);
+    }
+    UnlockChunk(chunkIdx);
+    return totalSize;
+}
+
+bool TRLMap::DeserializeChunk(uint64_t chunkIdx, const uint8_t* data, size_t dataLen) {
+    if (chunkIdx >= numChunks_ || data == nullptr ||
+        dataLen < TRLMAP_CHUNK_HEADER_SIZE + TRLMAP_CHUNK_BITMAP_BYTES) return false;
+    uint64_t storedChunkIdx = ReadUint64LE(data);
+    uint8_t bitsPerEntry = data[8];
+    uint32_t ec = ReadUint32LE(data + 9);
+    if (storedChunkIdx != chunkIdx || static_cast<uint32_t>(bitsPerEntry) != bitsPerEntry_) return false;
+    size_t entryBytes = CalculateAllocationSize(ec, bitsPerEntry_);
+    if (dataLen < TRLMAP_CHUNK_HEADER_SIZE + TRLMAP_CHUNK_BITMAP_BYTES + entryBytes) return false;
+    LockChunk(chunkIdx);
+    Chunk& chunk = chunks_[chunkIdx];
+    size_t bitmapOffset = chunkIdx * TRLMAP_CHUNK_BITMAP_BYTES;
+    if (bitmap_ != nullptr && bitmapOffset + TRLMAP_CHUNK_BITMAP_BYTES <= bitmapSize_) {
+        std::memcpy(bitmap_ + bitmapOffset, data + TRLMAP_CHUNK_HEADER_SIZE, TRLMAP_CHUNK_BITMAP_BYTES);
+    }
+    if (ec == 0) {
+        chunk.elementCount = 0;
+        UnlockChunk(chunkIdx);
+        return true;
+    }
+    size_t neededCap = entryBytes;
+    size_t currentCap = chunk.entries ? CalculateAllocationSize(chunk.elementCount, bitsPerEntry_) : 0;
+    if (neededCap > currentCap) {
+        uint8_t* newPtr = static_cast<uint8_t*>(std::realloc(chunk.entries, neededCap));
+        if (newPtr == nullptr) {
+            UnlockChunk(chunkIdx);
+            return false;
+        }
+        chunk.entries = newPtr;
+    }
+    std::memcpy(chunk.entries, data + TRLMAP_CHUNK_HEADER_SIZE + TRLMAP_CHUNK_BITMAP_BYTES, entryBytes);
+    chunk.elementCount = ec;
+    UnlockChunk(chunkIdx);
+    return true;
 }
 
 void TRLMap::DumpChunk(uint64_t chunkIdx) {

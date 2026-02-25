@@ -77,6 +77,7 @@ add_executable(axiom-cpp
     src/dump_metadata.cpp
     src/bucket_metadata.cpp
     tests/test_shift_bits.cpp
+    tests/test_trlmap_serialize.cpp
 )
 
 # Include directories
