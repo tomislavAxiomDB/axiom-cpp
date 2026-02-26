@@ -8,7 +8,7 @@
 namespace axiom {
 
 // WALBuffer implementation
-WALBuffer::WALBuffer(size_t num_memtables)
+WALBuffer::WALBuffer(size_t /* num_memtables */)
     : next_memtable_counter(0),
       total_bytes(0),
       num_entries(0) {

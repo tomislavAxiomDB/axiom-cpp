@@ -134,6 +134,7 @@ private:
     std::string current_chk_path_;
     uint64_t checkpoint_next_chunk_ = 0;
     std::vector<std::string> active_files_;
+    std::mutex active_files_mutex_;
     uint32_t l0_entries_since_flush_ = 0;
 
     std::atomic<uint64_t> insertions_since_checkpoint_{0};

@@ -50,11 +50,9 @@ void ShiftBitsRight_Local(uint8_t* data, size_t srcBitOffset, size_t dstBitOffse
     
     // Calculate byte and bit positions
     size_t srcByteStart = srcBitOffset / 8;
-    size_t srcBitStart = srcBitOffset % 8;
     size_t srcByteEnd = (srcBitOffset + numBits - 1) / 8;
     
     size_t dstByteStart = dstBitOffset / 8;
-    size_t dstBitStart = dstBitOffset % 8;
     size_t dstByteEnd = (dstBitOffset + numBits - 1) / 8;
     
     // If total size is less than 64 bits, use byte-by-byte approach
@@ -65,9 +63,7 @@ void ShiftBitsRight_Local(uint8_t* data, size_t srcBitOffset, size_t dstBitOffse
         size_t currentDstBit = dstBitOffset + numBits - 1;
         
         while (bitsRemaining > 0) {
-            size_t srcByteIdx = currentSrcBit / 8;
             size_t srcBitInByte = currentSrcBit % 8;
-            size_t dstByteIdx = currentDstBit / 8;
             size_t dstBitInByte = currentDstBit % 8;
             
             size_t srcBitsAvailable = srcBitInByte + 1;

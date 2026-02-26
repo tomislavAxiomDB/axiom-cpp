@@ -89,9 +89,14 @@ static inline uint16_t ReadUint16LE(const uint8_t* p) {
 }
 
 static uint64_t ParseTrlmapFileNumber(const std::string& path) {
-    std::string stem = std::filesystem::path(path).filename().stem().string();
-    if (stem.size() != 16) return 0;
-    return std::strtoull(stem.c_str(), nullptr, 16);
+    if (path.size() > 4096) return 0;  // guard against huge/corrupt paths
+    try {
+        std::string stem = std::filesystem::path(path).filename().stem().string();
+        if (stem.size() != 16) return 0;
+        return std::strtoull(stem.c_str(), nullptr, 16);
+    } catch (const std::length_error&) {
+        return 0;
+    }
 }
 
 namespace axiom {
@@ -161,35 +166,60 @@ TRLMap::TRLMap(uint64_t bitSpaceSize, uint8_t lookaheadBits, uint8_t valueBits,
 }
 
 TRLMap::~TRLMap() {
-    StopCheckpointWorker();
-    if (!trlmap_dir_.empty() && !l0_log_buffer_.empty()) {
-        int fd = EnsureL0LogFile();
-        if (fd >= 0) {
-            FlushL0LogBuffer(fd, false);
+    try {
+        StopCheckpointWorker();
+    } catch (const std::exception& e) {
+        std::cerr << "EXCEPTION in StopCheckpointWorker: " << e.what() << std::endl;
+    }
+    try {
+        if (!trlmap_dir_.empty() && !l0_log_buffer_.empty()) {
+            int fd = EnsureL0LogFile();
+            if (fd >= 0) {
+                FlushL0LogBuffer(fd, false);
+            }
         }
+    } catch (const std::exception& e) {
+        std::cerr << "EXCEPTION in L0 flush: " << e.what() << std::endl;
     }
-    if (current_l0_log_fd_ >= 0) {
-        ::close(current_l0_log_fd_);
-    }
-    if (current_chk_fd_ >= 0) {
-        ::close(current_chk_fd_);
-    }
-    if (chunks_ != nullptr) {
-        // Destruct chunks
-        for (size_t i = 0; i < numChunks_; ++i) {
-            chunks_[i].~Chunk();
+    try {
+        if (current_l0_log_fd_ >= 0) {
+            ::close(current_l0_log_fd_);
         }
-        std::free(chunks_);
-    }
-    if (lockBitmap_ != nullptr) {
-        // Destruct lock bitmap
-        for (size_t i = 0; i < numChunks_; ++i) {
-            lockBitmap_[i].~atomic();
+        if (current_chk_fd_ >= 0) {
+            ::close(current_chk_fd_);
         }
-        std::free(lockBitmap_);
+    } catch (const std::exception& e) {
+        std::cerr << "EXCEPTION closing fds: " << e.what() << std::endl;
     }
-    if (bitmap_ != nullptr) {
-        std::free(bitmap_);
+    try {
+        if (chunks_ != nullptr) {
+            for (size_t i = 0; i < numChunks_; ++i) {
+                chunks_[i].~Chunk();
+            }
+            std::free(chunks_);
+            chunks_ = nullptr;
+        }
+    } catch (const std::exception& e) {
+        std::cerr << "EXCEPTION freeing chunks: " << e.what() << std::endl;
+    }
+    try {
+        if (lockBitmap_ != nullptr) {
+            for (size_t i = 0; i < numChunks_; ++i) {
+                lockBitmap_[i].~atomic();
+            }
+            std::free(lockBitmap_);
+            lockBitmap_ = nullptr;
+        }
+    } catch (const std::exception& e) {
+        std::cerr << "EXCEPTION freeing lock bitmap: " << e.what() << std::endl;
+    }
+    try {
+        if (bitmap_ != nullptr) {
+            std::free(bitmap_);
+            bitmap_ = nullptr;
+        }
+    } catch (const std::exception& e) {
+        std::cerr << "EXCEPTION freeing bitmap: " << e.what() << std::endl;
     }
 }
 
@@ -385,18 +415,35 @@ bool TRLMap::FlushL0LogBuffer(int fd, bool acquireSlot) {
 }
 
 int TRLMap::EnsureL0LogFile() {
-    if (current_l0_log_fd_ >= 0) return current_l0_log_fd_;
-    if (trlmap_dir_.empty()) return -1;
-    uint64_t seq = GetPersistenceSequence();
-    char hex[17];
-    std::snprintf(hex, sizeof(hex), "%016" PRIx64, seq);
-    std::string path = trlmap_dir_ + "/" + std::string(hex) + ".log";
-    int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_DSYNC | O_NOATIME, 0644);
-    if (fd < 0) return -1;
-    current_l0_log_fd_ = fd;
-    current_l0_log_path_ = path;
-    active_files_.push_back(path);
-    return fd;
+    {
+        std::lock_guard<std::mutex> lock(l0_log_file_mutex_);
+        if (current_l0_log_fd_ >= 0) return current_l0_log_fd_;
+        if (trlmap_dir_.empty()) return -1;
+        size_t dlen = trlmap_dir_.size();
+        if (dlen > 4096) return -1;  // sanity: path too long suggests corruption
+        uint64_t seq = GetPersistenceSequence();
+        char hex[17];
+        std::snprintf(hex, sizeof(hex), "%016" PRIx64, seq);
+        char path_buf[4096];
+        int plen = std::snprintf(path_buf, sizeof(path_buf), "%s/%s.log",
+                                 trlmap_dir_.c_str(), hex);
+        if (plen < 0 || static_cast<size_t>(plen) >= sizeof(path_buf)) return -1;
+        int fd = ::open(path_buf, O_WRONLY | O_CREAT | O_APPEND | O_DSYNC | O_NOATIME, 0644);
+        if (fd < 0) return -1;
+        current_l0_log_fd_ = fd;
+        try {
+            current_l0_log_path_.assign(path_buf, static_cast<size_t>(plen));
+            {
+                std::lock_guard<std::mutex> aflock(active_files_mutex_);
+                active_files_.push_back(current_l0_log_path_);
+            }
+        } catch (const std::length_error&) {
+            ::close(fd);
+            current_l0_log_fd_ = -1;
+            return -1;
+        }
+        return fd;
+    }
 }
 
 void TRLMap::CloseL0LogFile() {
@@ -409,11 +456,16 @@ void TRLMap::CloseL0LogFile() {
 
 int TRLMap::CreateCheckpointFile() {
     if (trlmap_dir_.empty()) return -1;
+    if (trlmap_dir_.size() > 4096) return -1;
     uint64_t seq = GetPersistenceSequence();
     char hex[17];
     std::snprintf(hex, sizeof(hex), "%016" PRIx64, seq);
-    std::string path = trlmap_dir_ + "/" + std::string(hex) + ".chk";
-    int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOATIME, 0644);
+    char path_buf[4096];
+    int plen = std::snprintf(path_buf, sizeof(path_buf), "%s/%s.chk",
+                             trlmap_dir_.c_str(), hex);
+    if (plen < 0 || static_cast<size_t>(plen) >= sizeof(path_buf)) return -1;
+    std::string path(path_buf, static_cast<size_t>(plen));
+    int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOATIME | O_DSYNC, 0644);
     if (fd < 0) return -1;
     uint8_t header[CHECKPOINT_HEADER_SIZE];
     WriteUint16LE(header, CHECKPOINT_VERSION);
@@ -430,7 +482,10 @@ int TRLMap::CreateCheckpointFile() {
     }
     current_chk_fd_ = fd;
     current_chk_path_ = path;
-    active_files_.push_back(path);
+    {
+        std::lock_guard<std::mutex> lock(active_files_mutex_);
+        active_files_.push_back(path);
+    }
     return fd;
 }
 
@@ -504,7 +559,8 @@ void TRLMap::RunCheckpoint(uint32_t chunks_per_batch) {
         // Update last_checkpoint_id in header (offset 10, 8 bytes).
         uint8_t seq_buf[8];
         WriteUint64LE(seq_buf, batch_seq);
-        (void)::pwrite(current_chk_fd_, seq_buf, 8, CHECKPOINT_LAST_ID_OFFSET);
+        ssize_t pw = ::pwrite(current_chk_fd_, seq_buf, 8, CHECKPOINT_LAST_ID_OFFSET);
+        (void)pw;
 
         checkpoint_next_chunk_ += k;
     }
@@ -512,13 +568,19 @@ void TRLMap::RunCheckpoint(uint32_t chunks_per_batch) {
     ::fsync(current_chk_fd_);
     uint64_t chk_seq = ParseTrlmapFileNumber(current_chk_path_);
     CloseCheckpointFile();
+    bool checkpoint_complete = (checkpoint_next_chunk_ >= numChunks_);
     checkpoint_next_chunk_ = 0;
 
-    // Retention: delete active files with seq < this checkpoint's seq.
-    while (!active_files_.empty() && ParseTrlmapFileNumber(active_files_.front()) < chk_seq) {
-        std::error_code ec;
-        std::filesystem::remove(active_files_.front(), ec);
-        active_files_.erase(active_files_.begin());
+    // Retention: only delete when we completed a full checkpoint.
+    // If we exited early (stop), the checkpoint is partial; log files
+    // may contain data for unchunked regions - do not delete them.
+    if (checkpoint_complete) {
+        std::lock_guard<std::mutex> lock(active_files_mutex_);
+        while (!active_files_.empty() && ParseTrlmapFileNumber(active_files_.front()) < chk_seq) {
+            std::error_code ec;
+            std::filesystem::remove(active_files_.front(), ec);
+            active_files_.erase(active_files_.begin());
+        }
     }
 }
 
@@ -528,7 +590,7 @@ void TRLMap::StartCheckpointWorker() {
         const uint64_t threshold = bitSpaceSize_ / 10;
         while (!checkpoint_worker_stop_.load(std::memory_order_relaxed)) {
             if (insertions_since_checkpoint_.load(std::memory_order_relaxed) >= threshold) {
-                RunCheckpoint(1);
+                RunCheckpoint(8);
             }
             std::this_thread::sleep_for(std::chrono::microseconds(10));
         }
@@ -569,11 +631,16 @@ bool TRLMap::Replay() {
         std::filesystem::create_directories(trlmap_dir_, ec);
         for (const auto& entry : std::filesystem::directory_iterator(trlmap_dir_, ec)) {
             if (ec || !entry.is_regular_file(ec)) continue;
-            std::string path = entry.path().string();
-            std::string ext = entry.path().extension().string();
-            if (ext == ".chk") chk_paths.push_back(path);
-            else if (ext == ".log") log_paths.push_back(path);
-            active_files_.push_back(path);
+            try {
+                std::string path = entry.path().string();
+                if (path.size() > 4096) continue;  // skip suspicious paths
+                std::string ext = entry.path().extension().string();
+                if (ext == ".chk") chk_paths.push_back(path);
+                else if (ext == ".log") log_paths.push_back(path);
+                active_files_.push_back(path);
+            } catch (const std::length_error&) {
+                continue;  // skip entries that cause length_error
+            }
         }
     }
     auto by_seq = [](const std::string& a, const std::string& b) {
@@ -590,27 +657,62 @@ bool TRLMap::Replay() {
         return true;
     }
 
-    // --- 2. Open checkpoint stream (latest .chk only) ---
-    // Checkpoint stream state: read batches one at a time.
+    // --- 2. Checkpoint stream: iterate ALL .chk files in order, merge with logs by seq ---
     int chk_fd = -1;
+    size_t chk_file_idx = 0;
     uint64_t chk_batch_seq = UINT64_MAX;
     uint32_t chk_batch_k = 0;
     std::vector<uint8_t> chk_batch_data;
     bool chk_exhausted = true;
     uint64_t chk_last_chunk_idx = 0;
-    uint64_t chk_file_seq = 0;
+
+    constexpr size_t kMaxChunkSize = 16 * 1024 * 1024;
+    constexpr uint32_t kMaxElementCount = 1024 * 1024;
+
+    auto chk_open_next_file = [&]() -> bool {
+        if (chk_fd >= 0) {
+            ::close(chk_fd);
+            chk_fd = -1;
+        }
+        while (chk_file_idx < chk_paths.size()) {
+            const std::string& path = chk_paths[chk_file_idx++];
+            chk_fd = ::open(path.c_str(), O_RDONLY);
+            if (chk_fd >= 0) {
+                uint8_t header[CHECKPOINT_HEADER_SIZE];
+                if (::read(chk_fd, header, CHECKPOINT_HEADER_SIZE) == static_cast<ssize_t>(CHECKPOINT_HEADER_SIZE)
+                    && ReadUint16LE(header) == CHECKPOINT_VERSION) {
+                    return true;
+                }
+                ::close(chk_fd);
+                chk_fd = -1;
+            }
+        }
+        return false;
+    };
 
     auto chk_load_next_batch = [&]() -> bool {
-        if (chk_fd < 0) { chk_exhausted = true; return false; }
         uint8_t prefix[CHECKPOINT_BATCH_PREFIX_SIZE];
-        ssize_t nr = ::read(chk_fd, prefix, CHECKPOINT_BATCH_PREFIX_SIZE);
-        if (nr != static_cast<ssize_t>(CHECKPOINT_BATCH_PREFIX_SIZE)) {
+        for (;;) {
+            if (chk_fd < 0 && !chk_open_next_file()) {
+                chk_exhausted = true;
+                chk_batch_seq = UINT64_MAX;
+                return false;
+            }
+            ssize_t nr = ::read(chk_fd, prefix, CHECKPOINT_BATCH_PREFIX_SIZE);
+            if (nr == static_cast<ssize_t>(CHECKPOINT_BATCH_PREFIX_SIZE)) break;
+            if (!chk_open_next_file()) {
+                chk_exhausted = true;
+                chk_batch_seq = UINT64_MAX;
+                return false;
+            }
+        }
+        chk_batch_seq = ReadUint64LE(prefix);
+        chk_batch_k = static_cast<uint32_t>(prefix[8]) + 1;
+        if (chk_batch_k == 0 || chk_batch_k > 256) {
             chk_exhausted = true;
             chk_batch_seq = UINT64_MAX;
             return false;
         }
-        chk_batch_seq = ReadUint64LE(prefix);
-        chk_batch_k = static_cast<uint32_t>(prefix[8]) + 1;
         chk_batch_data.clear();
         for (uint32_t i = 0; i < chk_batch_k; i++) {
             uint8_t hdr[TRLMAP_CHUNK_HEADER_SIZE];
@@ -620,10 +722,30 @@ bool TRLMap::Replay() {
                 return false;
             }
             uint32_t bpe = hdr[8];
+            if (bpe == 0 || bpe > 128) {
+                chk_exhausted = true;
+                chk_batch_seq = UINT64_MAX;
+                return false;
+            }
             uint32_t ec = ReadUint32LE(hdr + 9);
+            if (ec > kMaxElementCount) {
+                chk_exhausted = true;
+                chk_batch_seq = UINT64_MAX;
+                return false;
+            }
             size_t payload = CalculateAllocationSize(ec, bpe);
             size_t chunk_size = TRLMAP_CHUNK_HEADER_SIZE + TRLMAP_CHUNK_BITMAP_BYTES + payload;
+            if (chunk_size > kMaxChunkSize) {
+                chk_exhausted = true;
+                chk_batch_seq = UINT64_MAX;
+                return false;
+            }
             size_t prev = chk_batch_data.size();
+            if (prev + chunk_size > kMaxChunkSize * 256) {
+                chk_exhausted = true;
+                chk_batch_seq = UINT64_MAX;
+                return false;
+            }
             chk_batch_data.resize(prev + chunk_size);
             std::memcpy(chk_batch_data.data() + prev, hdr, TRLMAP_CHUNK_HEADER_SIZE);
             size_t body = chunk_size - TRLMAP_CHUNK_HEADER_SIZE;
@@ -641,26 +763,16 @@ bool TRLMap::Replay() {
     };
 
     if (!chk_paths.empty()) {
-        const std::string& chk_path = chk_paths.back();
-        chk_file_seq = ParseTrlmapFileNumber(chk_path);
-        chk_fd = ::open(chk_path.c_str(), O_RDONLY);
-        if (chk_fd >= 0) {
-            uint8_t header[CHECKPOINT_HEADER_SIZE];
-            if (::read(chk_fd, header, CHECKPOINT_HEADER_SIZE) == static_cast<ssize_t>(CHECKPOINT_HEADER_SIZE)
-                && ReadUint16LE(header) == CHECKPOINT_VERSION) {
-                chk_exhausted = false;
-                chk_load_next_batch();
-            } else {
-                ::close(chk_fd);
-                chk_fd = -1;
-            }
-        }
+        chk_exhausted = false;
+        chk_load_next_batch();
     }
 
     // --- 3. Log stream state ---
     size_t log_idx = 0;
     uint64_t log_seq = UINT64_MAX;
     std::vector<uint8_t> log_data;
+
+    constexpr size_t kMaxLogFileSize = 64 * 1024 * 1024;  // 64MB cap (guard against huge/corrupt files)
 
     auto log_load_next = [&]() {
         if (log_idx >= log_paths.size()) {
@@ -671,9 +783,17 @@ bool TRLMap::Replay() {
         const std::string& path = log_paths[log_idx];
         log_seq = ParseTrlmapFileNumber(path);
         log_data.clear();
+        std::error_code ec;
+        auto file_sz = std::filesystem::file_size(path, ec);
+        if (ec || file_sz > kMaxLogFileSize) {
+            log_idx++;
+            return;
+        }
         std::ifstream f(path, std::ios::binary);
         if (f) {
-            log_data.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+            log_data.resize(static_cast<size_t>(file_sz));
+            f.read(reinterpret_cast<char*>(log_data.data()), static_cast<std::streamsize>(file_sz));
+            if (!f) log_data.clear();
         }
         log_idx++;
     };

@@ -15,10 +15,6 @@
 #include <iomanip>
 #include <zstd.h>
 #include <filesystem>
-#include <regex>
-// Define XXH_INLINE_ALL to use xxhash as header-only
-#define XXH_INLINE_ALL
-#include <xxh3.h>
 
 // Custom error category for flush operations
 class FlushErrorCategory : public std::error_category {
@@ -91,41 +87,6 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     const std::string bmeta_file_path = data_directory + "/" + bucket_id + ".bmeta";
     const std::string vpmeta_file_path = data_directory + "/" + bucket_id + ".vpmeta";
     const std::string csmeta_file_path = data_directory + "/" + bucket_id + ".csmeta";
-    
-    // Find next TRLMap L0 log file number
-    uint64_t next_trlmap_l0_log_num = 0;
-    std::regex trlmap_l0_pattern(R"(trlmap-l0-([0-9a-fA-F]{16})\.log)");
-    try {
-        for (const auto& entry : std::filesystem::directory_iterator(data_directory)) {
-            if (entry.is_regular_file()) {
-                std::string filename = entry.path().filename().string();
-                std::smatch match;
-                if (std::regex_match(filename, match, trlmap_l0_pattern)) {
-                    uint64_t file_num = std::stoull(match[1].str(), nullptr, 16);
-                    if (file_num >= next_trlmap_l0_log_num) {
-                        next_trlmap_l0_log_num = file_num + 1;
-                    }
-                }
-            }
-        }
-    } catch (const std::filesystem::filesystem_error&) {
-        // Directory might not exist or be inaccessible, start at 0
-        next_trlmap_l0_log_num = 0;
-    }
-    
-    // Create TRLMap L0 log file path (6-digit hex)
-    std::ostringstream trlmap_log_name;
-    trlmap_log_name << data_directory << "/trlmap-l0-"
-                    << std::hex << std::setfill('0') << std::setw(16) << next_trlmap_l0_log_num
-                    << ".log";
-    std::string trlmap_l0_log_path = trlmap_log_name.str();
-    
-    // Open TRLMap L0 log file
-    int trlmap_log_fd = open(trlmap_l0_log_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (trlmap_log_fd < 0) {
-        error = std::error_code(errno, std::system_category()); // Failed to open TRLMap log file
-        return std::nullopt;
-    }
 
     // Type alias for btree iterator
     using BtreeIterator = absl::btree_map<std::vector<uint8_t>, MemtableEntry>::const_iterator;
@@ -148,7 +109,6 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     int sstable_fd = open(sstable_file_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_DIRECT, 0644);
     if (sstable_fd < 0) {
         error = std::error_code(errno, std::system_category()); // Failed to open SSTable file
-        close(trlmap_log_fd);
         return std::nullopt;
     }
 
@@ -157,7 +117,6 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     if (bmeta_fd < 0) {
         error = std::error_code(errno, std::system_category()); // Failed to open bmeta file
         close(sstable_fd);
-        close(trlmap_log_fd);
         return std::nullopt;
     }
 
@@ -167,7 +126,6 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         error = std::error_code(errno, std::system_category()); // Failed to open csmeta file
         close(sstable_fd);
         close(bmeta_fd);
-        close(trlmap_log_fd);
         return std::nullopt;
     }
 
@@ -177,6 +135,7 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     if (posix_memalign(&aligned_buffer_raw, 4096, buffer_size) != 0) {
         close(sstable_fd);
         close(bmeta_fd);
+        close(csmeta_fd);
         error = std::error_code(errno, std::system_category()); // Memory allocation failed
         return std::nullopt;
     }
@@ -223,7 +182,6 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
             close(sstable_fd);
             close(bmeta_fd);
             close(csmeta_fd);
-            close(trlmap_log_fd);
             return std::nullopt;
         }
     } else {
@@ -231,12 +189,8 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         close(sstable_fd);
         close(bmeta_fd);
         close(csmeta_fd);
-        close(trlmap_log_fd);
         return std::nullopt;
     }
-    
-    // TRLMap log accumulator: stores hash (8 bytes) + bucket_id (2 bytes) for each winning key
-    std::vector<uint8_t> trlmap_log_accumulator;
 
     // K-way merge loop
     while (true) {
@@ -322,15 +276,7 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         std::vector<uint8_t> key = std::move(winner_key);
         std::vector<uint8_t> value = std::move(winner_value);
         
-        // Compute hash of winning key and append to TRLMap log accumulator
-        uint64_t key_hash = XXH3_64bits(key.data(), key.size());
-        // Append hash (8 bytes, little-endian) and bucket_id (2 bytes, little-endian)
-        trlmap_log_accumulator.resize(trlmap_log_accumulator.size() + 10);
-        size_t append_offset = trlmap_log_accumulator.size() - 10;
-        std::memcpy(trlmap_log_accumulator.data() + append_offset, &key_hash, sizeof(uint64_t));
-        std::memcpy(trlmap_log_accumulator.data() + append_offset + sizeof(uint64_t), &bucket_id_uint16, sizeof(uint16_t));
-        
-        // Update in-memory TRLMap (L0 path; Put appends to L0 log buffer)
+        // Update in-memory TRLMap (Put appends to TRLMap's L0 log)
         if (trl_map != nullptr) {
             trl_map->Put(key.data(), key.size(), bucket_id_uint16);
         }
@@ -474,7 +420,6 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                     close(sstable_fd);
                     close(bmeta_fd);
                     close(csmeta_fd);
-                    close(trlmap_log_fd);
                     return std::nullopt;
                 }
                 if (static_cast<size_t>(bytes_written_out) != buffer_size) {
@@ -482,31 +427,7 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                     close(sstable_fd);
                     close(bmeta_fd);
                     close(csmeta_fd);
-                    close(trlmap_log_fd);
                     return std::nullopt;
-                }
-                
-                // Write TRLMap log accumulator to log file
-                if (!trlmap_log_accumulator.empty()) {
-                    ssize_t trlmap_bytes_written = write(trlmap_log_fd, trlmap_log_accumulator.data(), trlmap_log_accumulator.size());
-                    if (trlmap_bytes_written < 0) {
-                        error = std::error_code(errno, std::system_category()); // TRLMap log write failed
-                        close(sstable_fd);
-                        close(bmeta_fd);
-                        close(csmeta_fd);
-                        close(trlmap_log_fd);
-                        return std::nullopt;
-                    }
-                    if (static_cast<size_t>(trlmap_bytes_written) != trlmap_log_accumulator.size()) {
-                        error = std::make_error_code(std::errc::io_error); // Incomplete TRLMap log write
-                        close(sstable_fd);
-                        close(bmeta_fd);
-                        close(csmeta_fd);
-                        close(trlmap_log_fd);
-                        return std::nullopt;
-                    }
-                    // Clear accumulator after writing
-                    trlmap_log_accumulator.clear();
                 }
                 
                 memset(output_buffer, 0, buffer_size);
@@ -598,16 +519,6 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                     close(sstable_fd);
                     close(bmeta_fd);
                     close(csmeta_fd);
-                    close(trlmap_log_fd);
-                    return std::nullopt;
-                }
-                // Sync TRLMap log file along with KV data
-                if (fsync(trlmap_log_fd) < 0) {
-                    error = std::error_code(errno, std::system_category()); // TRLMap log sync failed
-                    close(sstable_fd);
-                    close(bmeta_fd);
-                    close(csmeta_fd);
-                    close(trlmap_log_fd);
                     return std::nullopt;
                 }
                 if (fsync(bmeta_fd) < 0) {
@@ -615,7 +526,6 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                     close(sstable_fd);
                     close(bmeta_fd);
                     close(csmeta_fd);
-                    close(trlmap_log_fd);
                     return std::nullopt;
                 }
                 close(sstable_fd);
@@ -726,7 +636,6 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
             close(sstable_fd);
             close(bmeta_fd);
             close(csmeta_fd);
-            close(trlmap_log_fd);
             return std::nullopt;
         }
         if (static_cast<size_t>(bytes_written_out) != bytes_to_write) {
@@ -734,31 +643,7 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
             close(sstable_fd);
             close(bmeta_fd);
             close(csmeta_fd);
-            close(trlmap_log_fd);
             return std::nullopt;
-        }
-        
-        // Write remaining TRLMap log accumulator to log file
-        if (!trlmap_log_accumulator.empty()) {
-            ssize_t trlmap_bytes_written = write(trlmap_log_fd, trlmap_log_accumulator.data(), trlmap_log_accumulator.size());
-            if (trlmap_bytes_written < 0) {
-                error = std::error_code(errno, std::system_category()); // TRLMap log write failed
-                close(sstable_fd);
-                close(bmeta_fd);
-                close(csmeta_fd);
-                close(trlmap_log_fd);
-                return std::nullopt;
-            }
-            if (static_cast<size_t>(trlmap_bytes_written) != trlmap_log_accumulator.size()) {
-                error = std::make_error_code(std::errc::io_error); // Incomplete TRLMap log write
-                close(sstable_fd);
-                close(bmeta_fd);
-                close(csmeta_fd);
-                close(trlmap_log_fd);
-                return std::nullopt;
-            }
-            // Clear accumulator after writing
-            trlmap_log_accumulator.clear();
         }
         
         // Append opl and ovp accumulators to their respective output vectors
@@ -837,16 +722,6 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         close(sstable_fd);
         close(bmeta_fd);
         close(csmeta_fd);
-        close(trlmap_log_fd);
-        return std::nullopt;
-    }
-    // Sync TRLMap log file along with KV data
-    if (fsync(trlmap_log_fd) < 0) {
-        error = std::error_code(errno, std::system_category()); // TRLMap log sync failed
-        close(sstable_fd);
-        close(bmeta_fd);
-        close(csmeta_fd);
-        close(trlmap_log_fd);
         return std::nullopt;
     }
     if (fsync(bmeta_fd) < 0) {
@@ -854,7 +729,6 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         close(sstable_fd);
         close(bmeta_fd);
         close(csmeta_fd);
-        close(trlmap_log_fd);
         return std::nullopt;
     }
     close(sstable_fd);
@@ -935,9 +809,6 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     }
     
     close(csmeta_fd);
-    
-    // Close TRLMap log file (already synced with final sstable sync)
-    close(trlmap_log_fd);
     
     // Construct BucketMetadata object from accumulated data
     BucketMetadata metadata;

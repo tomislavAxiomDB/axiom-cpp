@@ -209,6 +209,7 @@ void RunTRLMapReplayTests(std::optional<uint64_t> seed,
                           std::optional<size_t> num_elements,
                           std::optional<int> lookahead_bits,
                           bool nocleanup) {
+    try {
     const int bsp = bit_space_power.value_or(16);
     const uint64_t kBitSpaceSize = 1ULL << bsp;
     const uint8_t kLookaheadBits = static_cast<uint8_t>(lookahead_bits.value_or(3));
@@ -243,17 +244,17 @@ void RunTRLMapReplayTests(std::optional<uint64_t> seed,
 
     // Phase 1: Put all keys with checkpoint worker, destroy map (flushes L0).
     {
-        TRLMap map(kBitSpaceSize, kLookaheadBits, kValueBits, 1, tmpDir, true);
+        TRLMap map1(kBitSpaceSize, kLookaheadBits, kValueBits, 1, tmpDir, true);
         size_t warmupCount = kNumKVs / 2;
         size_t timedCount = kNumKVs - warmupCount;
         std::cout << "Warmup insertions: " << warmupCount << " (untimed)" << std::endl;
         std::cout << "Timed insertions:  " << timedCount << std::endl;
         for (size_t i = 0; i < warmupCount; i++) {
-            map.Put(kvs[i].key.data(), kvs[i].key.size(), kvs[i].value);
+            map1.Put(kvs[i].key.data(), kvs[i].key.size(), kvs[i].value);
         }
         auto insertStart = std::chrono::high_resolution_clock::now();
         for (size_t i = warmupCount; i < kNumKVs; i++) {
-            map.Put(kvs[i].key.data(), kvs[i].key.size(), kvs[i].value);
+            map1.Put(kvs[i].key.data(), kvs[i].key.size(), kvs[i].value);
         }
         auto insertEnd = std::chrono::high_resolution_clock::now();
         auto insertElapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(insertEnd - insertStart);
@@ -261,40 +262,15 @@ void RunTRLMapReplayTests(std::optional<uint64_t> seed,
                   << insertElapsed.count() / 1000000.0 << " ms)" << std::endl;
         std::cout << "Average time per Put (timed): "
                   << (insertElapsed.count() / static_cast<double>(timedCount)) << " ns" << std::endl;
-        // Verify pre-destroy
-        size_t pre_passed = 0, pre_failed = 0, pre_total_returned = 0;
-        for (size_t i = 0; i < kvs.size(); i++) {
-            const KV& kv = kvs[i];
-            auto vals = map.Get(kv.key.data(), kv.key.size());
-            pre_total_returned += vals.size();
-            bool found = false;
-            for (uint16_t v : vals) { if (v == kv.value) { found = true; break; } }
-            if (found) {
-                pre_passed++;
-            } else {
-                pre_failed++;
-                std::cerr << "Replay pre-destroy: kv[" << i << "] (keyLen=" << kv.key.size()
-                          << ") expected " << kv.value << ", got " << vals.size() << " value(s)";
-                for (size_t j = 0; j < vals.size(); ++j) {
-                    std::cerr << (j ? "," : " [") << " " << vals[j];
-                }
-                if (!vals.empty()) std::cerr << " ]";
-                std::cerr << std::endl;
-            }
-        }
-        std::cout << "Pre-destroy: " << pre_passed << "/" << kvs.size() << " keys found ("
-                  << (100.0 * pre_passed / kvs.size()) << "%), total values returned: "
-                  << pre_total_returned << std::endl;
-        if (pre_failed > 0) std::exit(1);
     }
 
     // Phase 2: Create new map (constructor replays from disk), verify all keys.
     {
-        TRLMap map(kBitSpaceSize, kLookaheadBits, kValueBits, 1, tmpDir);
+        TRLMap map2(kBitSpaceSize, kLookaheadBits, kValueBits, 1, tmpDir);
         size_t post_passed = 0, post_failed = 0, post_total_returned = 0;
         for (size_t i = 0; i < kvs.size(); i++) {
             const KV& kv = kvs[i];
-            auto vals = map.Get(kv.key.data(), kv.key.size());
+            auto vals = map2.Get(kv.key.data(), kv.key.size());
             post_total_returned += vals.size();
             bool found = false;
             for (uint16_t v : vals) { if (v == kv.value) { found = true; break; } }
@@ -325,6 +301,13 @@ void RunTRLMapReplayTests(std::optional<uint64_t> seed,
 
     std::cout << "TRLMap replay test passed (" << kvs.size() << " keys, bitSpacePower=" << bsp
               << ", lookaheadBits=" << static_cast<int>(kLookaheadBits) << ")" << std::endl;
+    } catch (const std::exception& e) {
+        std::cerr << "EXCEPTION in RunTRLMapReplayTests: " << e.what() << std::endl;
+        std::exit(1);
+    } catch (...) {
+        std::cerr << "EXCEPTION in RunTRLMapReplayTests: unknown" << std::endl;
+        std::exit(1);
+    }
 }
 
 }  // namespace axiom

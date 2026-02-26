@@ -33,14 +33,16 @@ static void PerfControl(const char* cmd) {
     int fd = open("/tmp/perf_ctl", O_WRONLY);
     if (fd < 0) return;
     size_t len = strlen(cmd);
-    (void)write(fd, cmd, len);
+    ssize_t wr = write(fd, cmd, len);
+    (void)wr;
     close(fd);
     // Wait for ack if available
     if (stat("/tmp/perf_ack", &st) == 0) {
         int afd = open("/tmp/perf_ack", O_RDONLY);
         if (afd >= 0) {
             char buf[8];
-            (void)read(afd, buf, sizeof(buf));
+            ssize_t rd = read(afd, buf, sizeof(buf));
+            (void)rd;
             close(afd);
         }
     }
