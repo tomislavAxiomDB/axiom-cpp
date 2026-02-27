@@ -380,6 +380,7 @@ axiom-cpp/
 - SSTable boundaries are strict (no partial KV pairs at boundaries)
 - Memtable sets are swapped atomically when all memtables are full
 - TRLMap files in `trlmap/`: 16 hex digits + extension (64-bit); L0/cmp: file number; chk: start persistence sequence
+- **SSTable fsync cadence**: SSTables are broken at 64 MiB (16,384 × 4 KiB pages); fsync currently happens at SSTable boundaries. We may want to support fsync at smaller intervals in the future (e.g. after each buffer flush) to improve durability in cloud/virtio environments, while still keeping the 64 MiB SSTable file-size boundary.
 
 ---
 

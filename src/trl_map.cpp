@@ -1140,9 +1140,28 @@ std::vector<uint16_t> TRLMap::Get(const uint8_t* key, size_t keyLen) {
     return result;
 }
 
-void TRLMap::Put(const uint8_t* key, size_t keyLen, uint16_t value) {
+void TRLMap::Put(const uint8_t* key, size_t keyLen, uint16_t value,
+                 const std::string& sstable_id) {
     uint64_t hash = HashKey(key, keyLen);
     InsertFromHash(hash, value, true);
+    if (!sstable_id.empty()) {
+        std::lock_guard<std::mutex> lock(sstable_segments_mutex_);
+        std::vector<uint8_t>& vec = sstable_hash_segments_[sstable_id];
+        size_t prev = vec.size();
+        vec.resize(prev + sizeof(uint64_t));
+        WriteUint64LE(vec.data() + prev, hash);
+    }
+}
+
+std::vector<uint8_t> TRLMap::TakeSstableSegment(const std::string& sstable_id) {
+    std::lock_guard<std::mutex> lock(sstable_segments_mutex_);
+    auto it = sstable_hash_segments_.find(sstable_id);
+    if (it == sstable_hash_segments_.end()) {
+        return std::vector<uint8_t>();
+    }
+    std::vector<uint8_t> result = std::move(it->second);
+    sstable_hash_segments_.erase(it);
+    return result;
 }
 
 void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog) {

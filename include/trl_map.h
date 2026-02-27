@@ -6,6 +6,7 @@
 #include <string>
 #include <atomic>
 #include <mutex>
+#include <unordered_map>
 #include <condition_variable>
 #include <thread>
 #include <vector>
@@ -49,7 +50,12 @@ public:
 
     std::vector<uint16_t> Get(const uint8_t* key, size_t keyLen);
 
-    void Put(const uint8_t* key, size_t keyLen, uint16_t value);
+    void Put(const uint8_t* key, size_t keyLen, uint16_t value,
+             const std::string& sstable_id = std::string());
+
+    // Retrieve the packed hash vector for the given sstable_id and remove its entry.
+    // Returns the vector of hashes (8 bytes each, little-endian). Empty if not found.
+    std::vector<uint8_t> TakeSstableSegment(const std::string& sstable_id);
 
     void DumpChunk(uint64_t chunkIdx);
 
@@ -126,6 +132,11 @@ private:
 
     std::vector<uint8_t> l0_log_buffer_;
     std::mutex l0_log_file_mutex_;
+
+    // Per-SSTable hash accumulation for co-located persistence.
+    // Maps sstable_id -> packed hashes (8 bytes LE each).
+    std::unordered_map<std::string, std::vector<uint8_t>> sstable_hash_segments_;
+    std::mutex sstable_segments_mutex_;
 
     std::string trlmap_dir_;
     int current_l0_log_fd_ = -1;

@@ -192,6 +192,13 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         return std::nullopt;
     }
 
+    std::string current_sstable_segment_id;
+    {
+        std::ostringstream oss;
+        oss << bucket_id << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id;
+        current_sstable_segment_id = oss.str();
+    }
+
     // K-way merge loop
     while (true) {
         // Find the minimum key among all current iterator positions
@@ -276,9 +283,9 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         std::vector<uint8_t> key = std::move(winner_key);
         std::vector<uint8_t> value = std::move(winner_value);
         
-        // Update in-memory TRLMap (Put appends to TRLMap's L0 log)
+        // Update in-memory TRLMap (Put appends to TRLMap's L0 log and per-SSTable segment)
         if (trl_map != nullptr) {
-            trl_map->Put(key.data(), key.size(), bucket_id_uint16);
+            trl_map->Put(key.data(), key.size(), bucket_id_uint16, current_sstable_segment_id);
         }
 
         // Use key and value for page construction
@@ -521,6 +528,38 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                     close(csmeta_fd);
                     return std::nullopt;
                 }
+                if (trl_map != nullptr) {
+                    std::vector<uint8_t> sstable_trlmap_segment = trl_map->TakeSstableSegment(current_sstable_segment_id);
+                    std::string trl_path = data_directory + "/" + current_sstable_segment_id + ".trl";
+                    int trl_fd = open(trl_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                    if (trl_fd < 0) {
+                        error = std::error_code(errno, std::system_category());
+                        close(sstable_fd);
+                        close(bmeta_fd);
+                        close(csmeta_fd);
+                        return std::nullopt;
+                    }
+                    if (!sstable_trlmap_segment.empty()) {
+                        ssize_t n = write(trl_fd, sstable_trlmap_segment.data(), sstable_trlmap_segment.size());
+                        if (n < 0 || static_cast<size_t>(n) != sstable_trlmap_segment.size()) {
+                            error = (n < 0) ? std::error_code(errno, std::system_category()) : std::make_error_code(std::errc::io_error);
+                            close(trl_fd);
+                            close(sstable_fd);
+                            close(bmeta_fd);
+                            close(csmeta_fd);
+                            return std::nullopt;
+                        }
+                    }
+                    if (fsync(trl_fd) < 0) {
+                        error = std::error_code(errno, std::system_category());
+                        close(trl_fd);
+                        close(sstable_fd);
+                        close(bmeta_fd);
+                        close(csmeta_fd);
+                        return std::nullopt;
+                    }
+                    close(trl_fd);
+                }
                 if (fsync(bmeta_fd) < 0) {
                     error = std::error_code(errno, std::system_category()); // Sync bmeta failed
                     close(sstable_fd);
@@ -531,6 +570,11 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                 close(sstable_fd);
                 // open a new sstable file
                 sstable_id++;
+                {
+                    std::ostringstream oss;
+                    oss << bucket_id << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id;
+                    current_sstable_segment_id = oss.str();
+                }
                 sstable_ids_created.push_back(sstable_id);  // Track new SSTable ID
                 std::ostringstream new_sstable_name;
                 new_sstable_name << data_directory << "/" << bucket_id << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id << ".sst";
@@ -723,6 +767,38 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         close(bmeta_fd);
         close(csmeta_fd);
         return std::nullopt;
+    }
+    if (trl_map != nullptr) {
+        std::vector<uint8_t> sstable_trlmap_segment = trl_map->TakeSstableSegment(current_sstable_segment_id);
+        std::string trl_path = data_directory + "/" + current_sstable_segment_id + ".trl";
+        int trl_fd = open(trl_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (trl_fd < 0) {
+            error = std::error_code(errno, std::system_category());
+            close(sstable_fd);
+            close(bmeta_fd);
+            close(csmeta_fd);
+            return std::nullopt;
+        }
+        if (!sstable_trlmap_segment.empty()) {
+            ssize_t n = write(trl_fd, sstable_trlmap_segment.data(), sstable_trlmap_segment.size());
+            if (n < 0 || static_cast<size_t>(n) != sstable_trlmap_segment.size()) {
+                error = (n < 0) ? std::error_code(errno, std::system_category()) : std::make_error_code(std::errc::io_error);
+                close(trl_fd);
+                close(sstable_fd);
+                close(bmeta_fd);
+                close(csmeta_fd);
+                return std::nullopt;
+            }
+        }
+        if (fsync(trl_fd) < 0) {
+            error = std::error_code(errno, std::system_category());
+            close(trl_fd);
+            close(sstable_fd);
+            close(bmeta_fd);
+            close(csmeta_fd);
+            return std::nullopt;
+        }
+        close(trl_fd);
     }
     if (fsync(bmeta_fd) < 0) {
         error = std::error_code(errno, std::system_category()); // Final sync bmeta failed
