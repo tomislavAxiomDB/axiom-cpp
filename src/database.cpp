@@ -24,22 +24,29 @@ Database::Database(const DatabaseConfig& config)
       active_memtable_set_(nullptr),
       shutdown_flag_(false),
       in_flight_flushes_(0),
-      next_bucket_id_(0),
       next_sequence_number_(0),
       next_wal_id_(0),
-      trl_map_(std::make_unique<TRLMap>(1ULL << 24, 8, 8)) {  // bitSpaceSize 2^24, lookahead 8, value 8
+      trl_map_(std::make_unique<TRLMap>(
+          1ULL << static_cast<unsigned>(std::clamp(config_.trlmap_bit_space_power, 1, 63)),
+          static_cast<uint8_t>(std::clamp(config_.trlmap_lookahead_bits, 1, 255)),
+          static_cast<uint8_t>(std::clamp(config_.trlmap_value_bits, 1, 16)),
+          1, config_.data_directory, false)) {
     // Create data directory if it doesn't exist
     std::error_code ec;
     std::filesystem::create_directories(config_.data_directory, ec);
-    
+
+    // Bucket ID allocator: max_bucket_id = (1 << trlmap_value_bits) - 1 (same as TRLMap value width)
+    uint32_t max_bucket_id = (1u << static_cast<unsigned>(std::clamp(config_.trlmap_value_bits, 1, 16))) - 1;
+    bucket_id_allocator_ = std::make_unique<BucketIdAllocator>(config_.data_directory, max_bucket_id);
+    if (!bucket_id_allocator_->Load(ec)) {
+      // Non-fatal: proceed with empty allocator (no existing markers)
+    }
+
     // Load WAL metadata from existing WAL files
     LoadWALMetadata();
     
     // Load bucket metadata from existing bucket files
     LoadBucketMetadata();
-    
-    // Load bucket creation timestamps
-    LoadBucketTimestamps();
     
     // Print bucket statistics
     PrintBucketStats();
@@ -894,10 +901,9 @@ bool Database::Get(const uint8_t* key, size_t key_len,
         // }
     }
     
-    // If not found in memtables, check SSTables (buckets)
-    // Iterate buckets from most recent to least recent
+    // If not found in memtables, check SSTables (buckets) in recency order (newest first)
+    std::vector<std::string> bucket_order = GetBucketsByRecency();
     {
-        std::lock_guard<std::mutex> timestamps_lock(bucket_timestamps_mutex_);
         std::lock_guard<std::mutex> metadata_lock(bucket_metadata_mutex_);
         
         std::cout << "key: ";
@@ -906,9 +912,9 @@ bool Database::Get(const uint8_t* key, size_t key_len,
             std::cout << std::hex << std::setfill('0') << std::setw(2) << static_cast<unsigned int>(key_vec[i]);
         }
         std::cout << std::dec << std::endl;
-        for (auto it = buckets_by_timestamp_.rbegin(); it != buckets_by_timestamp_.rend(); ++it) {
-            const std::string& bucket_id = it->second;
+        for (const std::string& bucket_id : bucket_order) {
             auto metadata_it = bucket_metadata_.find(bucket_id);
+            if (metadata_it == bucket_metadata_.end()) continue;
             const BucketMetadata& metadata = metadata_it->second;
             
             size_t candidate_page = metadata.find_candidate_page(key_vec);
@@ -1246,16 +1252,11 @@ void Database::ForceFlush() {
         std::lock_guard<std::mutex> queue_lock(flush_queue_mutex_);
         return flush_queue_.empty() && in_flight_flushes_.load(std::memory_order_relaxed) == 0;
     });
-    
-    // Clean up active memtable set if it still exists
-    {
-        std::lock_guard<std::mutex> active_lock(active_set_mutex_);
-        if (active_memtable_set_) {
-            delete active_memtable_set_;
-            active_memtable_set_ = nullptr;
-        }
-    }
-    
+    // Do not delete active_memtable_set_ here: it is the new empty set we created for the
+    // next phase. Deleting it would cause the next Put() to call EnsureActiveMemtableSet(),
+    // which would create another set and call CreateNewWAL() again (creating wal-N+1 instead
+    // of reusing the WAL we just created).
+
     // Clean up any remaining items in flush queue (should be empty, but be safe)
     {
         std::lock_guard<std::mutex> queue_lock(flush_queue_mutex_);
@@ -1406,10 +1407,15 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
         return;
     }
     
-    // Generate a unique bucket ID for this flush
-    uint64_t bucket_id_num = next_bucket_id_.fetch_add(1, std::memory_order_relaxed);
-    std::string bucket_id = "bucket-" + std::to_string(bucket_id_num);
-    
+    // Allocate bucket ID and seq from allocator (creates marker; seq used for recency)
+    std::error_code alloc_ec;
+    auto [bucket_id, seq] = bucket_id_allocator_->AllocateForL0(alloc_ec);
+    if (alloc_ec || bucket_id.empty()) {
+        delete memtable_set;
+        // TODO: propagate error
+        return;
+    }
+
     // No need to swap buffers - the MemtableSet is locked and no new writes
     // will occur, so we can flush directly from the secondary buffer
     
@@ -1417,13 +1423,10 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
     std::error_code error;
     auto metadata_opt = FlushMemtables(memtables, bucket_id, config_.data_directory, config_.pages_before_flush, config_.chunk_num_pages, config_.zstd_compression_level, trl_map_.get(), error);
     
-    // If flush succeeded, add BucketMetadata to in-memory map and delete the WAL file
+    // If flush succeeded, advance allocator seq and add BucketMetadata to in-memory map
     if (!error && metadata_opt.has_value()) {
-        // Record bucket creation timestamp
-        uint64_t timestamp = std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count();
-        SaveBucketTimestamp(bucket_id, timestamp);
-        
+        bucket_id_allocator_->NotifyL0Complete();
+
         // Add BucketMetadata to in-memory map
         {
             std::lock_guard<std::mutex> lock(bucket_metadata_mutex_);
@@ -1563,31 +1566,13 @@ void Database::UpdateWALMetadata(const std::string& wal_file_path, uint64_t firs
 void Database::LoadBucketMetadata() {
     std::lock_guard<std::mutex> lock(bucket_metadata_mutex_);
     
-    uint64_t max_bucket_id = 0;
-    
-    // Scan data directory for .bmeta files
     try {
         std::set<std::string> bucket_ids;
-        
         for (const auto& entry : std::filesystem::directory_iterator(config_.data_directory)) {
             if (entry.is_regular_file() && entry.path().extension() == ".bmeta") {
                 std::string filename = entry.path().filename().string();
-                // Extract bucket ID (e.g., "bucket-0.bmeta" -> "bucket-0")
                 std::string bucket_id = filename.substr(0, filename.length() - 6);  // Remove ".bmeta"
                 bucket_ids.insert(bucket_id);
-                
-                // Extract bucket ID number (e.g., "bucket-6" -> 6)
-                size_t dash_pos = bucket_id.find('-');
-                if (dash_pos != std::string::npos) {
-                    try {
-                        uint64_t bucket_id_num = std::stoull(bucket_id.substr(dash_pos + 1));
-                        if (bucket_id_num > max_bucket_id) {
-                            max_bucket_id = bucket_id_num;
-                        }
-                    } catch (...) {
-                        // Skip invalid bucket IDs
-                    }
-                }
             }
         }
         
@@ -1600,10 +1585,6 @@ void Database::LoadBucketMetadata() {
             }
         }
         
-        // Set next_bucket_id_ to continue from the highest existing bucket ID
-        if (max_bucket_id > 0 || !bucket_metadata_.empty()) {
-            next_bucket_id_.store(max_bucket_id + 1, std::memory_order_relaxed);
-        }
     } catch (const std::filesystem::filesystem_error&) {
         // Directory might not exist yet, that's okay
     }
@@ -1718,107 +1699,16 @@ void Database::PrintBucketStats() const {
     }
 }
 
-void Database::LoadBucketTimestamps() {
-    std::lock_guard<std::mutex> lock(bucket_timestamps_mutex_);
-    
-    std::string timestamps_file = config_.data_directory + "/bucket_timestamps.meta";
-    std::ifstream file(timestamps_file, std::ios::binary);
-    
-    if (!file.is_open()) {
-        // File doesn't exist yet, that's okay (first run)
-        return;
-    }
-    
-    // Read entries: [bucket_id_length: uint8_t][bucket_id: string][timestamp: uint64_t]
-    while (file.good()) {
-        uint8_t bucket_id_len;
-        file.read(reinterpret_cast<char*>(&bucket_id_len), sizeof(bucket_id_len));
-        
-        if (file.eof() || !file.good()) {
-            break;
-        }
-        
-        if (bucket_id_len == 0) {
-            // Invalid length (empty bucket ID), skip this entry
-            break;
-        }
-        
-        std::string bucket_id(bucket_id_len, '\0');
-        file.read(&bucket_id[0], bucket_id_len);
-        
-        if (!file.good()) {
-            break;
-        }
-        
-        uint64_t timestamp;
-        file.read(reinterpret_cast<char*>(&timestamp), sizeof(timestamp));
-        
-        if (!file.good()) {
-            break;
-        }
-        
-        // Update both structures
-        // If bucket already exists, remove old entry from btree_map first
-        auto lookup_it = bucket_timestamps_lookup_.find(bucket_id);
-        if (lookup_it != bucket_timestamps_lookup_.end()) {
-            // Remove old entry from btree_map
-            buckets_by_timestamp_.erase(lookup_it->second);
-        }
-        
-        // Insert/update in both structures
-        buckets_by_timestamp_[timestamp] = bucket_id;
-        bucket_timestamps_lookup_[bucket_id] = timestamp;
-    }
-}
-
-void Database::SaveBucketTimestamp(const std::string& bucket_id, uint64_t timestamp) {
-    std::lock_guard<std::mutex> lock(bucket_timestamps_mutex_);
-    
-    // If bucket already exists, remove old entry from btree_map first
-    auto lookup_it = bucket_timestamps_lookup_.find(bucket_id);
-    if (lookup_it != bucket_timestamps_lookup_.end()) {
-        // Remove old entry from btree_map
-        buckets_by_timestamp_.erase(lookup_it->second);
-    }
-    
-    // Insert/update in both structures
-    buckets_by_timestamp_[timestamp] = bucket_id;
-    bucket_timestamps_lookup_[bucket_id] = timestamp;
-    
-    // Append to file: [bucket_id_length: uint8_t][bucket_id: string][timestamp: uint64_t]
-    std::string timestamps_file = config_.data_directory + "/bucket_timestamps.meta";
-    std::ofstream file(timestamps_file, std::ios::binary | std::ios::app);
-    
-    if (!file.is_open()) {
-        // Couldn't open file for writing - log error but don't fail
-        return;
-    }
-    
-    uint8_t bucket_id_len = static_cast<uint8_t>(bucket_id.length());
-    file.write(reinterpret_cast<const char*>(&bucket_id_len), sizeof(bucket_id_len));
-    file.write(bucket_id.c_str(), bucket_id_len);
-    file.write(reinterpret_cast<const char*>(&timestamp), sizeof(timestamp));
-    
-    // Flush to ensure data is written
-    file.flush();
-}
-
 std::vector<std::string> Database::GetBucketsByRecency() const {
-    std::lock_guard<std::mutex> timestamps_lock(bucket_timestamps_mutex_);
-    std::lock_guard<std::mutex> metadata_lock(bucket_metadata_mutex_);
-    
-    // Iterate btree_map in reverse (newest timestamps first)
+    std::vector<std::string> order = bucket_id_allocator_->GetRecencyOrder();
+    std::lock_guard<std::mutex> lock(bucket_metadata_mutex_);
     std::vector<std::string> result;
-    result.reserve(buckets_by_timestamp_.size());
-    
-    for (auto it = buckets_by_timestamp_.rbegin(); it != buckets_by_timestamp_.rend(); ++it) {
-        const std::string& bucket_id = it->second;
-        // Only include buckets that have metadata loaded
+    result.reserve(order.size());
+    for (const std::string& bucket_id : order) {
         if (bucket_metadata_.find(bucket_id) != bucket_metadata_.end()) {
             result.push_back(bucket_id);
         }
     }
-    
     return result;
 }
 

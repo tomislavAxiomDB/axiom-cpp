@@ -15,6 +15,7 @@
 #include "flush.h"
 #include "wal.h"
 #include "bucket_metadata.h"
+#include "bucket_id_allocator.h"
 #include "trl_map.h"
 #include <map>
 #include <unordered_map>
@@ -59,6 +60,15 @@ struct DatabaseConfig {
     
     // Maximum number of entries before flushing WAL buffer (default: 1000)
     size_t wal_max_entries_threshold = 1000;
+    
+    // TRLMap parameters (used when constructing the in-DB TRLMap)
+    // Bit space size = 2^trlmap_bit_space_power (default: 24)
+    int trlmap_bit_space_power = 24;
+    // Lookahead bits (default: 8)
+    int trlmap_lookahead_bits = 8;
+    // Value bits per entry (default: 8). Drives both TRLMap key->bucket value width and bucket ID
+    // allocator: valid bucket numbers are 0..(2^trlmap_value_bits - 1).
+    int trlmap_value_bits = 8;
 };
 
 // Main database class managing memtables, flushing, and data storage
@@ -101,6 +111,14 @@ public:
     // Print bucket metadata summary statistics
     void PrintBucketStats() const;
     
+    // Get TRLMap pointer for tests (key-to-bucket mapping). May be null.
+    TRLMap* GetTRLMap() { return trl_map_.get(); }
+    const TRLMap* GetTRLMap() const { return trl_map_.get(); }
+
+    // Get bucket ID allocator (for compaction: allocate/reuse output id, register compacted run).
+    BucketIdAllocator* GetBucketIdAllocator() { return bucket_id_allocator_.get(); }
+    const BucketIdAllocator* GetBucketIdAllocator() const { return bucket_id_allocator_.get(); }
+    
     // Get bucket IDs sorted by recency (newest first)
     // Returns vector of bucket_id strings, ordered from most recent to oldest
     std::vector<std::string> GetBucketsByRecency() const;
@@ -126,9 +144,9 @@ private:
     std::condition_variable flush_complete_cv_;
     mutable std::mutex flush_complete_mutex_;
     
-    // Bucket ID counter for generating unique bucket IDs per flush
-    std::atomic<uint64_t> next_bucket_id_;
-    
+    // Bucket ID allocator: bounded pool, marker-based recency, next-seq for L0
+    std::unique_ptr<BucketIdAllocator> bucket_id_allocator_;
+
     // WAL for durability (one per active memtable set)
     std::unique_ptr<WAL> wal_;
     std::string current_wal_file_path_;
@@ -150,15 +168,6 @@ private:
     std::map<std::string, BucketMetadata> bucket_metadata_;
     mutable std::mutex bucket_metadata_mutex_;
     
-    // Bucket creation timestamps: sorted by timestamp (newest first via reverse iteration)
-    // Key: timestamp (nanoseconds since epoch), Value: bucket_id
-    // Used to determine bucket recency independent of bucket ID numbers
-    absl::btree_map<uint64_t, std::string> buckets_by_timestamp_;
-    
-    // Reverse lookup: bucket_id -> timestamp (for efficient updates/deletes)
-    std::unordered_map<std::string, uint64_t> bucket_timestamps_lookup_;
-    mutable std::mutex bucket_timestamps_mutex_;
-    
     // TRLMap for key-to-bucket mapping (Temporally-Regenerative Lookahead map)
     // Default bitSpaceSize: 2^24 (16,777,216)
     std::unique_ptr<TRLMap> trl_map_;
@@ -172,9 +181,7 @@ private:
     void LoadWALMetadata();
     void UpdateWALMetadata(const std::string& wal_file_path, uint64_t first_seq, uint64_t last_seq);
     void LoadBucketMetadata();
-    void LoadBucketTimestamps();
-    void SaveBucketTimestamp(const std::string& bucket_id, uint64_t timestamp);
-    
+
     // Helper function to read a page from a bucket by page index
     // Computes SSTable path and page offset automatically from metadata
     // aligned_buffer must be a pre-allocated 4096-byte aligned buffer

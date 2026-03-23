@@ -458,5 +458,36 @@ When the Replay block was deleted (lines 328–1123 in the .cpp at that time), t
 
 ---
 
-*Last Updated: TRLMap strip-down complete; ShiftBitsRight and Get restored from legacy; PROGRESS.md updated for new agent context*
+## Bucket ID Allocator, Compaction, and Compaction Worker
+
+**Status**: Allocator and compaction ✅ complete; compaction worker 📋 design only.
+
+### Bucket ID Allocator (done)
+
+- **Single pool** of bucket IDs `0 .. (2^trlmap_value_bits - 1)`; no separate “L0 vs compacted” IDs.
+- **Recency** is seq-based: marker files `bucket-<id>-<min_seq>-<max_seq>.marker`; `GetRecencyOrder()` sorts by `max_seq` descending (newest first).
+- **L0 path**: `AllocateForL0(ec)` reserves an ID and creates a marker; caller calls `NotifyL0Complete()` when the run is done.
+- **Compaction path**: `AllocateBucket(ec)` reserves an ID (no marker yet); after the run is written, caller calls `RegisterCompactedRun(id, min_seq, max_seq)`. On failure before that, `ReleaseBucket(id)` returns the ID to the pool. `RemoveRun(id)` frees an ID (e.g. inputs after compaction).
+- **Files**: `include/bucket_id_allocator.h`, `src/bucket_id_allocator.cpp`. Database uses one allocator; `trlmap_value_bits` drives both TRLMap value width and max bucket ID (one config knob).
+
+### Compaction (done)
+
+- **CompactRuns** takes `BucketIdAllocator*`: it allocates the output bucket ID **before** touching inputs, runs the merge, and only on success calls `RemoveRun` for each input and `RegisterCompactedRun` for the output, then deletes input run files. On any failure it releases the reserved ID (no input runs freed).
+- **Merge loop** is **order-based**: winner = last cursor that has the key (`winner_idx = i`). It does **not** read age/seq inside the loop; the **caller** must pass `input_bucket_ids` in the order that implies “newest wins” (e.g. **oldest first** so the last cursor is newest).
+- **Get** and **recency**: `GetBucketsByRecency()` uses the allocator’s `GetRecencyOrder()` (seq-based). Database::Get iterates buckets in that order (newest first) and returns the first value found → age-based reads. Compaction test gets `buckets = GetBucketsByRecency()`, then builds `input_bucket_ids = { older_bucket, newer_bucket }` so compaction merge does newest-wins.
+
+### WAL fix (done)
+
+- **ForceFlush** used to delete the active memtable set after the flush completed. That set is the **new** empty set created for the next phase; deleting it caused the next Put() to call `EnsureActiveMemtableSet()`, which created another set and called `CreateNewWAL()` again → wal-2 instead of reusing wal-1. **Fix**: removed the “clean up active memtable set” block at the end of ForceFlush so the new set (and its WAL) are kept for the next inserts.
+
+### Compaction worker – design (not implemented)
+
+- **Trigger**: Run when `num_live_runs >= N` (e.g. 4–8); optional size-based trigger later. Config: `compaction_check_interval_ms`, `max_runs_before_compaction`, maybe `target_run_count_after_compaction`.
+- **Which runs to compact**: Use **age order**. Get `buckets = GetBucketsByRecency()` (newest first); take the **oldest K** (e.g. last K in that list), pass them to CompactRuns as `input_bucket_ids` in **oldest-first** order so “last cursor wins” = newest wins. No explicit leveled or size-tiered policy; just “compact oldest N runs”.
+- **Worker**: Single background compaction thread (separate from flush threads). Loop: sleep `compaction_check_interval_ms`; snapshot `GetBucketsByRecency()`; if `buckets.size() < max_runs_before_compaction`, continue; select oldest K buckets; call `CompactRuns(..., bucket_id_allocator_, ...)`; optionally repeat without sleeping if still over threshold. One compaction at a time (e.g. mutex or atomic flag).
+- **Concurrency**: Compaction only reads existing SSTs and writes a new run; input files are deleted only after success and allocator update. Get() sees updated recency from allocator. No change to WAL or flush path.
+
+---
+
+*Last Updated: Bucket allocator, compaction, WAL fix, and compaction-worker design documented*
 

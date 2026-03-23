@@ -74,10 +74,13 @@ add_executable(axiom-cpp
     src/varint.cpp
     src/memtable.cpp
     src/flush.cpp
+    src/sorted_run_reader.cpp
     src/database.cpp
     src/wal.cpp
     src/dump_metadata.cpp
     src/bucket_metadata.cpp
+    src/compaction.cpp
+    src/bucket_id_allocator.cpp
     tests/test_shift_bits.cpp
     tests/test_trlmap_serialize.cpp
 )

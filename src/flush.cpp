@@ -13,6 +13,7 @@
 #include <cerrno>
 #include <sstream>
 #include <iomanip>
+#include <iostream>
 #include <zstd.h>
 #include <filesystem>
 
@@ -167,6 +168,13 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     uint64_t total_pages_written = 0;
     std::vector<uint8_t> last_prefix(0);
     std::vector<uint8_t> last_key;
+
+    size_t log_first_k = 0;
+    const char* env = std::getenv("AXIOM_FLUSH_LOG_FIRST_K");
+    if (env && *env) {
+        try { log_first_k = static_cast<size_t>(std::stoull(env)); } catch (...) {}
+    }
+    size_t num_kvs_written = 0;
 
     std::vector<uint8_t> kv_buf_res;
     kv_buf_res.reserve(4094);
@@ -404,6 +412,34 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         last_prefix = cur_prefix;
         last_key = key;
 
+        if (log_first_k > 0 && num_kvs_written < log_first_k) {
+            const size_t stream_pos_base = total_pages_written * buffer_size + last_byte_pos;
+            const size_t key_varint_start = stream_pos_base;
+            const size_t key_start = stream_pos_base + key_varint_size;
+            const size_t value_varint_start = stream_pos_base + key_varint_size + key.size();
+            const size_t value_start = stream_pos_base + key_varint_size + key.size() + value_varint_size;
+            auto hex = [](const uint8_t* p, size_t n) {
+                std::ostringstream o;
+                o << std::hex << std::setfill('0');
+                for (size_t i = 0; i < n; i++) o << std::setw(2) << static_cast<unsigned>(p[i]);
+                return o.str();
+            };
+            std::cerr << "[flush] --- item index " << num_kvs_written << " ---" << std::endl;
+            std::cerr << "[flush]   key_len_varint stream_pos=" << key_varint_start
+                      << " in_page=" << (key_varint_start % 4096)
+                      << " decoded=" << key.size() << " varint_bytes=" << key_varint_size
+                      << " varint_hex=" << hex(kv_buf.data(), key_varint_size) << std::endl;
+            std::cerr << "[flush]   key_start stream_pos=" << key_start
+                      << " in_page=" << (key_start % 4096) << std::endl;
+            std::cerr << "[flush]   value_len_varint stream_pos=" << value_varint_start
+                      << " in_page=" << (value_varint_start % 4096)
+                      << " decoded=" << value.size() << " varint_bytes=" << value_varint_size
+                      << " varint_hex=" << hex(kv_buf.data() + bytes_after_key, value_varint_size) << std::endl;
+            std::cerr << "[flush]   value_start stream_pos=" << value_start
+                      << " in_page=" << (value_start % 4096) << std::endl;
+            num_kvs_written++;
+        }
+
         size_t bytes_written = 0;
         size_t bytes_to_write = kv_buf.size();
         while (bytes_written < bytes_to_write) {
@@ -530,6 +566,29 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                 }
                 if (trl_map != nullptr) {
                     std::vector<uint8_t> sstable_trlmap_segment = trl_map->TakeSstableSegment(current_sstable_segment_id);
+                    std::vector<uint8_t> to_write;
+                    if (!sstable_trlmap_segment.empty()) {
+                        size_t max_compressed = ZSTD_compressBound(sstable_trlmap_segment.size());
+                        if (max_compressed == 0) {
+                            error = std::make_error_code(std::errc::value_too_large);
+                            close(sstable_fd);
+                            close(bmeta_fd);
+                            close(csmeta_fd);
+                            return std::nullopt;
+                        }
+                        to_write.resize(max_compressed);
+                        size_t compressed_size = ZSTD_compress(to_write.data(), max_compressed,
+                            sstable_trlmap_segment.data(), sstable_trlmap_segment.size(),
+                            zstd_compression_level);
+                        if (ZSTD_isError(compressed_size)) {
+                            error = std::make_error_code(std::errc::invalid_argument);
+                            close(sstable_fd);
+                            close(bmeta_fd);
+                            close(csmeta_fd);
+                            return std::nullopt;
+                        }
+                        to_write.resize(compressed_size);
+                    }
                     std::string trl_path = data_directory + "/" + current_sstable_segment_id + ".trl";
                     int trl_fd = open(trl_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
                     if (trl_fd < 0) {
@@ -539,9 +598,9 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                         close(csmeta_fd);
                         return std::nullopt;
                     }
-                    if (!sstable_trlmap_segment.empty()) {
-                        ssize_t n = write(trl_fd, sstable_trlmap_segment.data(), sstable_trlmap_segment.size());
-                        if (n < 0 || static_cast<size_t>(n) != sstable_trlmap_segment.size()) {
+                    if (!to_write.empty()) {
+                        ssize_t n = write(trl_fd, to_write.data(), to_write.size());
+                        if (n < 0 || static_cast<size_t>(n) != to_write.size()) {
                             error = (n < 0) ? std::error_code(errno, std::system_category()) : std::make_error_code(std::errc::io_error);
                             close(trl_fd);
                             close(sstable_fd);
@@ -770,6 +829,29 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     }
     if (trl_map != nullptr) {
         std::vector<uint8_t> sstable_trlmap_segment = trl_map->TakeSstableSegment(current_sstable_segment_id);
+        std::vector<uint8_t> to_write;
+        if (!sstable_trlmap_segment.empty()) {
+            size_t max_compressed = ZSTD_compressBound(sstable_trlmap_segment.size());
+            if (max_compressed == 0) {
+                error = std::make_error_code(std::errc::value_too_large);
+                close(sstable_fd);
+                close(bmeta_fd);
+                close(csmeta_fd);
+                return std::nullopt;
+            }
+            to_write.resize(max_compressed);
+            size_t compressed_size = ZSTD_compress(to_write.data(), max_compressed,
+                sstable_trlmap_segment.data(), sstable_trlmap_segment.size(),
+                zstd_compression_level);
+            if (ZSTD_isError(compressed_size)) {
+                error = std::make_error_code(std::errc::invalid_argument);
+                close(sstable_fd);
+                close(bmeta_fd);
+                close(csmeta_fd);
+                return std::nullopt;
+            }
+            to_write.resize(compressed_size);
+        }
         std::string trl_path = data_directory + "/" + current_sstable_segment_id + ".trl";
         int trl_fd = open(trl_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (trl_fd < 0) {
@@ -779,9 +861,9 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
             close(csmeta_fd);
             return std::nullopt;
         }
-        if (!sstable_trlmap_segment.empty()) {
-            ssize_t n = write(trl_fd, sstable_trlmap_segment.data(), sstable_trlmap_segment.size());
-            if (n < 0 || static_cast<size_t>(n) != sstable_trlmap_segment.size()) {
+        if (!to_write.empty()) {
+            ssize_t n = write(trl_fd, to_write.data(), to_write.size());
+            if (n < 0 || static_cast<size_t>(n) != to_write.size()) {
                 error = (n < 0) ? std::error_code(errno, std::system_category()) : std::make_error_code(std::errc::io_error);
                 close(trl_fd);
                 close(sstable_fd);

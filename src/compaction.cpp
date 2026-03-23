@@ -1,0 +1,796 @@
+#include "compaction.h"
+#include "sorted_run_reader.h"
+#include "bucket_metadata.h"
+#include "bucket_id_allocator.h"
+#include "varint.h"
+#include "trl_map.h"
+#include <fcntl.h>
+#include <unistd.h>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <system_error>
+#include <cerrno>
+#include <sstream>
+#include <iomanip>
+#include <algorithm>
+#include <filesystem>
+#include <zstd.h>
+
+namespace axiom {
+
+namespace {
+
+constexpr size_t kPageSize = 4096;
+
+// Reuse same validation as flush: pages_before_flush constraints
+bool ValidateFlushParams(size_t pages_before_flush, std::error_code& error) {
+    if (pages_before_flush == 0) {
+        error = std::make_error_code(std::errc::invalid_argument);
+        return false;
+    }
+    if (pages_before_flush > 16384) {
+        error = std::make_error_code(std::errc::invalid_argument);
+        return false;
+    }
+    if ((pages_before_flush & (pages_before_flush - 1)) != 0) {
+        error = std::make_error_code(std::errc::invalid_argument);
+        return false;
+    }
+    if ((pages_before_flush % 8) != 0) {
+        error = std::make_error_code(std::errc::invalid_argument);
+        return false;
+    }
+    if ((16384 % pages_before_flush) != 0) {
+        error = std::make_error_code(std::errc::invalid_argument);
+        return false;
+    }
+    return true;
+}
+
+uint16_t BucketIdToNumber(const std::string& bucket_id) {
+    size_t dash_pos = bucket_id.find('-');
+    if (dash_pos == std::string::npos) return 0;
+    try {
+        return static_cast<uint16_t>(std::stoull(bucket_id.substr(dash_pos + 1)));
+    } catch (...) {
+        return 0;
+    }
+}
+
+// Unlink an SST file and its associated .trl file (same path with .sst replaced by .trl).
+void UnlinkSstAndTrl(const std::string& sst_path) {
+    std::error_code ec;
+    std::filesystem::remove(sst_path, ec);
+    if (sst_path.size() >= 4 && sst_path.compare(sst_path.size() - 4, 4, ".sst") == 0) {
+        std::string trl_path = sst_path.substr(0, sst_path.size() - 4) + ".trl";
+        std::filesystem::remove(trl_path, ec);
+    }
+}
+
+// Discover SST paths for a bucket: scan data_directory for bucket_id-*.sst, sort by hex id
+bool DiscoverRunPaths(const std::string& data_directory,
+                      const std::string& bucket_id,
+                      std::vector<std::string>& sst_paths,
+                      std::string& vpmeta_path,
+                      std::error_code& error) {
+    sst_paths.clear();
+    vpmeta_path = data_directory + "/" + bucket_id + ".vpmeta";
+    std::error_code ec;
+    if (!std::filesystem::exists(vpmeta_path, ec)) {
+        error = std::make_error_code(std::errc::no_such_file_or_directory);
+        return false;
+    }
+    std::vector<std::pair<uint64_t, std::string>> id_and_path;
+    for (const auto& entry : std::filesystem::directory_iterator(data_directory, ec)) {
+        if (!entry.is_regular_file()) continue;
+        std::string name = entry.path().filename().string();
+        if (name.size() > 4 && name.compare(name.size() - 4, 4, ".sst") != 0) continue;
+        size_t last_dash = name.rfind('-');
+        if (last_dash == std::string::npos) continue;
+        std::string bid = name.substr(0, last_dash);
+        if (bid != bucket_id) continue;
+        std::string hex_id = name.substr(last_dash + 1, name.size() - last_dash - 5);
+        uint64_t id = 0;
+        try {
+            id = std::stoull(hex_id, nullptr, 16);
+        } catch (...) {
+            continue;
+        }
+        id_and_path.push_back({id, entry.path().string()});
+    }
+    std::sort(id_and_path.begin(), id_and_path.end(),
+              [](const std::pair<uint64_t, std::string>& a, const std::pair<uint64_t, std::string>& b) {
+                  return a.first < b.first;
+              });
+    for (const auto& p : id_and_path)
+        sst_paths.push_back(p.second);
+    if (sst_paths.empty()) {
+        error = std::make_error_code(std::errc::no_such_file_or_directory);
+        return false;
+    }
+    return true;
+}
+
+struct RunCursor {
+    std::unique_ptr<SortedRunReader> reader;
+    std::vector<std::string> sst_paths;  // source SSTs for this run
+    size_t last_sst_index = 0;           // index into sst_paths of the SST last known to contain the reader position
+    std::vector<uint8_t> key;
+    std::vector<uint8_t> value;
+    bool has_current = false;
+    uint16_t bucket_number = 0;
+};
+
+}  // namespace
+
+std::optional<BucketMetadata> CompactRuns(
+    const std::string& data_directory,
+    const std::vector<std::string>& input_bucket_ids,
+    BucketIdAllocator* bucket_id_allocator,
+    size_t pages_before_flush,
+    size_t chunk_num_pages,
+    int zstd_compression_level,
+    TRLMap* trl_map,
+    std::error_code& error) {
+    error.clear();
+    if (input_bucket_ids.empty()) {
+        error = std::make_error_code(std::errc::invalid_argument);
+        return std::nullopt;
+    }
+    if (!bucket_id_allocator) {
+        error = std::make_error_code(std::errc::invalid_argument);
+        return std::nullopt;
+    }
+    if (!ValidateFlushParams(pages_before_flush, error))
+        return std::nullopt;
+
+    // Allocate output bucket ID before touching any source runs.
+    std::string output_bucket_id = bucket_id_allocator->AllocateBucket(error);
+    if (output_bucket_id.empty())
+        return std::nullopt;
+
+    struct ReleaseGuard {
+        BucketIdAllocator* alloc = nullptr;
+        std::string bucket_id;
+        bool committed = false;
+        ~ReleaseGuard() {
+            if (!committed && alloc && !bucket_id.empty())
+                alloc->ReleaseBucket(alloc->ParseBucketId(bucket_id));
+        }
+    } release_guard;
+    release_guard.alloc = bucket_id_allocator;
+    release_guard.bucket_id = output_bucket_id;
+
+    // Seq range for the compacted run (union of input runs).
+    uint64_t min_seq = 0, max_seq = 0;
+    bool first = true;
+    for (const std::string& bid : input_bucket_ids) {
+        uint32_t id = bucket_id_allocator->ParseBucketId(bid);
+        auto range = bucket_id_allocator->GetRunSeqRange(id);
+        if (!range) {
+            error = std::make_error_code(std::errc::no_such_file_or_directory);
+            return std::nullopt;
+        }
+        if (first) {
+            min_seq = range->first;
+            max_seq = range->second;
+            first = false;
+        } else {
+            if (range->first < min_seq) min_seq = range->first;
+            if (range->second > max_seq) max_seq = range->second;
+        }
+    }
+
+    // Discover and open one reader per input run
+    std::vector<RunCursor> cursors;
+    cursors.reserve(input_bucket_ids.size());
+    for (const std::string& bucket_id : input_bucket_ids) {
+        std::vector<std::string> sst_paths;
+        std::string vpmeta_path;
+        if (!DiscoverRunPaths(data_directory, bucket_id, sst_paths, vpmeta_path, error))
+            return std::nullopt;
+        auto reader = std::make_unique<SortedRunReader>();
+        if (!reader->Open(sst_paths, vpmeta_path)) {
+            error = std::make_error_code(std::errc::io_error);
+            return std::nullopt;
+        }
+        RunCursor cur;
+        cur.reader = std::move(reader);
+        cur.sst_paths = std::move(sst_paths);
+        cur.last_sst_index = cur.reader->GetCurrentSstIndex();
+        cur.bucket_number = BucketIdToNumber(bucket_id);
+        cur.has_current = cur.reader->Next(cur.key, cur.value);
+        cursors.push_back(std::move(cur));
+    }
+
+    uint16_t output_bucket_uint16 = BucketIdToNumber(output_bucket_id);
+    const std::string bmeta_file_path = data_directory + "/" + output_bucket_id + ".bmeta";
+    const std::string vpmeta_file_path = data_directory + "/" + output_bucket_id + ".vpmeta";
+    const std::string csmeta_file_path = data_directory + "/" + output_bucket_id + ".csmeta";
+
+    uint64_t sstable_id = 0;
+    std::ostringstream sstable_name;
+    sstable_name << data_directory << "/" << output_bucket_id << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id << ".sst";
+    std::string sstable_file_path = sstable_name.str();
+
+    int sstable_fd = open(sstable_file_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_DIRECT, 0644);
+    if (sstable_fd < 0) {
+        error = std::error_code(errno, std::system_category());
+        return std::nullopt;
+    }
+    int bmeta_fd = open(bmeta_file_path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (bmeta_fd < 0) {
+        error = std::error_code(errno, std::system_category());
+        close(sstable_fd);
+        return std::nullopt;
+    }
+    int csmeta_fd = open(csmeta_file_path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (csmeta_fd < 0) {
+        error = std::error_code(errno, std::system_category());
+        close(sstable_fd);
+        close(bmeta_fd);
+        return std::nullopt;
+    }
+
+    const size_t buffer_size = kPageSize * pages_before_flush;
+    void* aligned_buffer_raw = nullptr;
+    if (posix_memalign(&aligned_buffer_raw, kPageSize, buffer_size) != 0) {
+        close(sstable_fd);
+        close(bmeta_fd);
+        close(csmeta_fd);
+        error = std::error_code(errno, std::system_category());
+        return std::nullopt;
+    }
+    uint8_t* output_buffer = static_cast<uint8_t*>(aligned_buffer_raw);
+    std::unique_ptr<uint8_t[], decltype(&free)> output_buffer_guard(output_buffer, &free);
+    std::memset(output_buffer, 0, buffer_size);
+
+    std::vector<uint8_t> ovp_acc(pages_before_flush);
+    std::vector<uint8_t> output_valid_pages;
+    std::vector<uint8_t> separator_acc;
+    uint64_t num_seps = 0;
+    std::vector<ChunkEntry> chunk_objects;
+    std::vector<std::vector<uint8_t>> chunk_seps;
+    uint64_t chunk_start_page = 0;
+    std::vector<uint64_t> sstable_ids_created;
+    sstable_ids_created.push_back(0);
+
+    uint64_t last_byte_pos = 2;
+    uint64_t pages_written = 0;
+    uint64_t total_pages_written = 0;
+    std::vector<uint8_t> last_key;
+
+    std::string current_sstable_segment_id;
+    {
+        std::ostringstream oss;
+        oss << output_bucket_id << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id;
+        current_sstable_segment_id = oss.str();
+    }
+
+    std::vector<uint8_t> kv_buf_res;
+    kv_buf_res.reserve(4094);
+    size_t chunks_written = 0;
+
+    // K-way merge loop (mirror flush, but with readers and Compact instead of Put)
+    while (true) {
+        int min_idx = -1;
+        std::vector<uint8_t> min_key_copy;
+        for (size_t i = 0; i < cursors.size(); ++i) {
+            if (!cursors[i].has_current) continue;
+            const std::vector<uint8_t>& current_key = cursors[i].key;
+            if (min_idx == -1) {
+                min_idx = static_cast<int>(i);
+                min_key_copy = current_key;
+            } else {
+                if (current_key < min_key_copy) {
+                    min_idx = static_cast<int>(i);
+                    min_key_copy = current_key;
+                }
+            }
+        }
+        if (min_idx == -1) break;
+
+        std::vector<uint8_t> min_key = std::move(min_key_copy);
+        // Winner: last run with that key (dedup: second-run-wins / more-recent-wins)
+        int winner_idx = min_idx;
+        for (size_t i = 0; i < cursors.size(); ++i) {
+            if (cursors[i].has_current && cursors[i].key == min_key)
+                winner_idx = static_cast<int>(i);
+        }
+        std::vector<uint8_t> key = cursors[winner_idx].key;
+        std::vector<uint8_t> value = cursors[winner_idx].value;
+
+        // Build old_values for TRLMap Compact: bucket numbers of all runs that had this key
+        std::vector<uint16_t> old_values;
+        if (trl_map != nullptr) {
+            for (size_t i = 0; i < cursors.size(); ++i) {
+                if (cursors[i].has_current && cursors[i].key == min_key)
+                    old_values.push_back(cursors[i].bucket_number);
+            }
+            trl_map->Compact(key.data(), key.size(), output_bucket_uint16, old_values, current_sstable_segment_id);
+        }
+
+        // From here on: same as flush (page construction, kv_buf, separator/chunk, write)
+        size_t key_varint_size = VarintSize(key.size());
+        size_t value_varint_size = VarintSize(value.size());
+        size_t kv_size = key_varint_size + value_varint_size + key.size() + value.size();
+        std::vector<uint8_t> kv_buf;
+        if (kv_size > 4094) {
+            kv_buf = std::vector<uint8_t>(key_varint_size + value_varint_size + key.size() + value.size());
+        } else {
+            kv_buf_res.resize(kv_size);
+            kv_buf = kv_buf_res;
+        }
+        EncodeVarint(kv_buf.data(), key_varint_size, key.size());
+        std::memcpy(kv_buf.data() + key_varint_size, key.data(), key.size());
+        size_t bytes_after_key = key_varint_size + key.size();
+        EncodeVarint(kv_buf.data() + bytes_after_key, value_varint_size, value.size());
+        std::memcpy(kv_buf.data() + bytes_after_key + value_varint_size, value.data(), value.size());
+
+        std::vector<uint8_t> cur_prefix(2);
+        size_t actual_bytes_consumed = std::min(key.size(), static_cast<size_t>(2));
+        for (size_t i = 0; i < actual_bytes_consumed; ++i)
+            cur_prefix[i] = key[i];
+        if (ovp_acc[pages_written] == 0) {
+            size_t offset = last_byte_pos % kPageSize;
+            output_buffer[last_byte_pos - offset] = static_cast<uint8_t>(offset >> 8);
+            output_buffer[last_byte_pos - offset + 1] = static_cast<uint8_t>(offset & 0xFF);
+            if (!last_key.empty()) {
+                size_t diff_depth = 0;
+                size_t min_len = std::min(key.size(), last_key.size());
+                while (diff_depth < min_len && key[diff_depth] == last_key[diff_depth])
+                    diff_depth++;
+                std::vector<uint8_t> separator(key.begin(), key.begin() + static_cast<ptrdiff_t>(diff_depth + 1));
+                if (num_seps == (chunk_num_pages - 1)) {
+                    if (!separator_acc.empty()) {
+                        size_t max_compressed_size = ZSTD_compressBound(separator_acc.size());
+                        if (max_compressed_size == 0) {
+                            error = std::make_error_code(std::errc::value_too_large);
+                            return std::nullopt;
+                        }
+                        std::vector<uint8_t> compressed(max_compressed_size);
+                        size_t compressed_size = ZSTD_compress(
+                            compressed.data(), max_compressed_size,
+                            separator_acc.data(), separator_acc.size(),
+                            zstd_compression_level);
+                        if (ZSTD_isError(compressed_size)) {
+                            error = std::make_error_code(std::errc::invalid_argument);
+                            return std::nullopt;
+                        }
+                        compressed.resize(compressed_size);
+                        uint64_t chunk_end_page = sstable_id * 16384 + total_pages_written + pages_written;
+                        ChunkEntry entry;
+                        entry.start_page_index = chunk_start_page;
+                        entry.end_page_index = chunk_end_page;
+                        entry.num_separators = static_cast<uint32_t>(num_seps);
+                        entry.compressed_size = compressed.size();
+                        entry.compressed_data = std::move(compressed);
+                        chunk_objects.push_back(std::move(entry));
+                        chunk_seps.push_back(std::move(separator));
+                        chunk_start_page = chunk_end_page;
+                        separator_acc.clear();
+                        num_seps = 0;
+                    }
+                } else {
+                    size_t separator_varint_size = VarintSize(separator.size());
+                    size_t old_size = separator_acc.size();
+                    separator_acc.resize(old_size + separator_varint_size + separator.size());
+                    EncodeVarint(separator_acc.data() + old_size, separator_varint_size, separator.size());
+                    std::memcpy(separator_acc.data() + old_size + separator_varint_size, separator.data(), separator.size());
+                    num_seps++;
+                }
+            }
+        }
+        ovp_acc[pages_written] = 1;
+        last_key = key;
+
+        size_t bytes_written = 0;
+        size_t bytes_to_write = kv_buf.size();
+        while (bytes_written < bytes_to_write) {
+            size_t rem_in_page = kPageSize - (last_byte_pos % kPageSize);
+            size_t to_copy = std::min(rem_in_page, bytes_to_write - bytes_written);
+            std::memcpy(output_buffer + last_byte_pos, kv_buf.data() + bytes_written, to_copy);
+            bytes_written += to_copy;
+            last_byte_pos += to_copy;
+            pages_written += (last_byte_pos % kPageSize == 0) ? 1 : 0;
+
+            if (pages_written == pages_before_flush) {
+                ssize_t bytes_written_out = write(sstable_fd, output_buffer, buffer_size);
+                if (bytes_written_out < 0) {
+                    error = std::error_code(errno, std::system_category());
+                    return std::nullopt;
+                }
+                if (static_cast<size_t>(bytes_written_out) != buffer_size) {
+                    error = std::make_error_code(std::errc::io_error);
+                    return std::nullopt;
+                }
+                std::memset(output_buffer, 0, buffer_size);
+                for (size_t i = 0; i < pages_before_flush; i += 8) {
+                    uint8_t vp = 0;
+                    if (ovp_acc[i] != 0) vp |= (1 << 0);
+                    if (ovp_acc[i + 1] != 0) vp |= (1 << 1);
+                    if (ovp_acc[i + 2] != 0) vp |= (1 << 2);
+                    if (ovp_acc[i + 3] != 0) vp |= (1 << 3);
+                    if (ovp_acc[i + 4] != 0) vp |= (1 << 4);
+                    if (ovp_acc[i + 5] != 0) vp |= (1 << 5);
+                    if (ovp_acc[i + 6] != 0) vp |= (1 << 6);
+                    if (ovp_acc[i + 7] != 0) vp |= (1 << 7);
+                    output_valid_pages.push_back(vp);
+                }
+                std::memset(ovp_acc.data(), 0, ovp_acc.size());
+                last_byte_pos = 0;
+                pages_written = 0;
+                total_pages_written += pages_before_flush;
+            }
+            last_byte_pos += 2 * (last_byte_pos % kPageSize == 0 ? 1 : 0);
+
+            if (total_pages_written == 16384) {
+                while (chunks_written < chunk_objects.size()) {
+                    const ChunkEntry& chunk = chunk_objects[chunks_written];
+                    size_t compressed_length_varint_size = VarintSize(chunk.compressed_size);
+                    size_t total_chunk_entry_size = 2 * sizeof(uint64_t) + sizeof(uint32_t) +
+                        compressed_length_varint_size + chunk.compressed_size;
+                    std::vector<uint8_t> chunk_entry(total_chunk_entry_size);
+                    size_t offset = 0;
+                    uint64_t start_page_le = chunk.start_page_index;
+                    std::memcpy(chunk_entry.data() + offset, &start_page_le, sizeof(uint64_t));
+                    offset += sizeof(uint64_t);
+                    uint64_t end_page_le = chunk.end_page_index;
+                    std::memcpy(chunk_entry.data() + offset, &end_page_le, sizeof(uint64_t));
+                    offset += sizeof(uint64_t);
+                    uint32_t num_separators_le = chunk.num_separators;
+                    std::memcpy(chunk_entry.data() + offset, &num_separators_le, sizeof(uint32_t));
+                    offset += sizeof(uint32_t);
+                    EncodeVarint(chunk_entry.data() + offset, compressed_length_varint_size, chunk.compressed_size);
+                    offset += compressed_length_varint_size;
+                    std::memcpy(chunk_entry.data() + offset, chunk.compressed_data.data(), chunk.compressed_size);
+                    ssize_t n = write(bmeta_fd, chunk_entry.data(), chunk_entry.size());
+                    if (n < 0 || static_cast<size_t>(n) != chunk_entry.size()) {
+                        error = (n < 0) ? std::error_code(errno, std::system_category()) : std::make_error_code(std::errc::io_error);
+                        return std::nullopt;
+                    }
+                    chunks_written++;
+                }
+                if (fsync(sstable_fd) < 0) {
+                    error = std::error_code(errno, std::system_category());
+                    return std::nullopt;
+                }
+                if (trl_map != nullptr) {
+                    std::vector<uint8_t> sstable_trlmap_segment = trl_map->TakeSstableSegment(current_sstable_segment_id);
+                    std::vector<uint8_t> to_write;
+                    if (!sstable_trlmap_segment.empty()) {
+                        size_t max_compressed = ZSTD_compressBound(sstable_trlmap_segment.size());
+                        if (max_compressed == 0) {
+                            error = std::make_error_code(std::errc::value_too_large);
+                            return std::nullopt;
+                        }
+                        to_write.resize(max_compressed);
+                        size_t compressed_size = ZSTD_compress(to_write.data(), max_compressed,
+                            sstable_trlmap_segment.data(), sstable_trlmap_segment.size(),
+                            zstd_compression_level);
+                        if (ZSTD_isError(compressed_size)) {
+                            error = std::make_error_code(std::errc::invalid_argument);
+                            return std::nullopt;
+                        }
+                        to_write.resize(compressed_size);
+                    }
+                    std::string trl_path = data_directory + "/" + current_sstable_segment_id + ".trl";
+                    int trl_fd = open(trl_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                    if (trl_fd < 0) {
+                        error = std::error_code(errno, std::system_category());
+                        return std::nullopt;
+                    }
+                    if (!to_write.empty()) {
+                        ssize_t nw = write(trl_fd, to_write.data(), to_write.size());
+                        if (nw < 0 || static_cast<size_t>(nw) != to_write.size()) {
+                            error = (nw < 0) ? std::error_code(errno, std::system_category()) : std::make_error_code(std::errc::io_error);
+                            close(trl_fd);
+                            return std::nullopt;
+                        }
+                    }
+                    if (fsync(trl_fd) < 0) {
+                        error = std::error_code(errno, std::system_category());
+                        close(trl_fd);
+                        return std::nullopt;
+                    }
+                    close(trl_fd);
+                }
+                if (fsync(bmeta_fd) < 0) {
+                    error = std::error_code(errno, std::system_category());
+                    return std::nullopt;
+                }
+                close(sstable_fd);
+                sstable_id++;
+                {
+                    std::ostringstream oss;
+                    oss << output_bucket_id << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id;
+                    current_sstable_segment_id = oss.str();
+                }
+                sstable_ids_created.push_back(sstable_id);
+                std::ostringstream new_sstable_name;
+                new_sstable_name << data_directory << "/" << output_bucket_id << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id << ".sst";
+                sstable_file_path = new_sstable_name.str();
+                sstable_fd = open(sstable_file_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_DIRECT, 0644);
+                if (sstable_fd < 0) {
+                    error = std::error_code(errno, std::system_category());
+                    close(bmeta_fd);
+                    close(csmeta_fd);
+                    return std::nullopt;
+                }
+                total_pages_written = 0;
+                last_key.clear();
+            }
+        }
+
+        // Advance all readers that had the winning key, and progressively unlink fully-passed SSTs.
+        for (size_t i = 0; i < cursors.size(); ++i) {
+            if (!cursors[i].has_current) continue;
+            if (cursors[i].key != min_key) continue;
+
+            bool advanced = cursors[i].reader->Next(cursors[i].key, cursors[i].value);
+            cursors[i].has_current = advanced;
+
+            if (!advanced) {
+                // Reader exhausted; do not unlink the last SST here to avoid removing the file that
+                // may still be referenced by recovery logic. Earlier SSTs have already been unlinked
+                // as we advanced through them.
+                continue;
+            }
+
+            size_t prev_index = cursors[i].last_sst_index;
+            size_t curr_index = cursors[i].reader->GetCurrentSstIndex();
+            if (curr_index > prev_index && !cursors[i].sst_paths.empty()) {
+                size_t max_index = std::min(curr_index, cursors[i].sst_paths.size() - 1);
+                for (size_t s = prev_index; s < max_index; ++s)
+                    UnlinkSstAndTrl(cursors[i].sst_paths[s]);
+                cursors[i].last_sst_index = curr_index;
+            }
+        }
+    }
+
+    // Handle final chunk if there are remaining separators (same as flush)
+    if (!separator_acc.empty() && num_seps > 0) {
+        size_t max_compressed_size = ZSTD_compressBound(separator_acc.size());
+        if (max_compressed_size == 0) {
+            error = std::make_error_code(std::errc::value_too_large);
+            close(sstable_fd);
+            close(bmeta_fd);
+            close(csmeta_fd);
+            return std::nullopt;
+        }
+        std::vector<uint8_t> compressed(max_compressed_size);
+        size_t compressed_size = ZSTD_compress(compressed.data(), max_compressed_size,
+            separator_acc.data(), separator_acc.size(), zstd_compression_level);
+        if (ZSTD_isError(compressed_size)) {
+            error = std::make_error_code(std::errc::invalid_argument);
+            close(sstable_fd);
+            close(bmeta_fd);
+            close(csmeta_fd);
+            return std::nullopt;
+        }
+        compressed.resize(compressed_size);
+        ChunkEntry final_entry;
+        final_entry.start_page_index = chunk_start_page;
+        final_entry.num_separators = static_cast<uint32_t>(num_seps);
+        final_entry.compressed_size = compressed.size();
+        final_entry.compressed_data = std::move(compressed);
+        chunk_objects.push_back(std::move(final_entry));
+    }
+    size_t actual_pages = (last_byte_pos + kPageSize - 1) / kPageSize;
+    if (!chunk_objects.empty() && chunk_objects.size() > chunks_written) {
+        ChunkEntry& back = chunk_objects.back();
+        back.end_page_index = sstable_id * 16384 + total_pages_written + actual_pages;
+    }
+    if (actual_pages > 0) {
+        size_t bytes_to_write_final = actual_pages * kPageSize;
+        ssize_t n = write(sstable_fd, output_buffer, bytes_to_write_final);
+        if (n < 0 || static_cast<size_t>(n) != bytes_to_write_final) {
+            error = (n < 0) ? std::error_code(errno, std::system_category()) : std::make_error_code(std::errc::io_error);
+            close(sstable_fd);
+            close(bmeta_fd);
+            close(csmeta_fd);
+            return std::nullopt;
+        }
+        size_t pages_to_pack = ((actual_pages + 7) / 8) * 8;
+        for (size_t i = 0; i < pages_to_pack; i += 8) {
+            uint8_t vp = 0;
+            if (i < ovp_acc.size() && ovp_acc[i] != 0) vp |= (1 << 0);
+            if (i + 1 < ovp_acc.size() && ovp_acc[i + 1] != 0) vp |= (1 << 1);
+            if (i + 2 < ovp_acc.size() && ovp_acc[i + 2] != 0) vp |= (1 << 2);
+            if (i + 3 < ovp_acc.size() && ovp_acc[i + 3] != 0) vp |= (1 << 3);
+            if (i + 4 < ovp_acc.size() && ovp_acc[i + 4] != 0) vp |= (1 << 4);
+            if (i + 5 < ovp_acc.size() && ovp_acc[i + 5] != 0) vp |= (1 << 5);
+            if (i + 6 < ovp_acc.size() && ovp_acc[i + 6] != 0) vp |= (1 << 6);
+            if (i + 7 < ovp_acc.size() && ovp_acc[i + 7] != 0) vp |= (1 << 7);
+            output_valid_pages.push_back(vp);
+        }
+    }
+    while (chunks_written < chunk_objects.size()) {
+        const ChunkEntry& chunk = chunk_objects[chunks_written];
+        size_t compressed_length_varint_size = VarintSize(chunk.compressed_size);
+        size_t total_chunk_entry_size = 2 * sizeof(uint64_t) + sizeof(uint32_t) +
+            compressed_length_varint_size + chunk.compressed_size;
+        std::vector<uint8_t> chunk_entry(total_chunk_entry_size);
+        size_t offset = 0;
+        uint64_t start_page_le = chunk.start_page_index;
+        std::memcpy(chunk_entry.data() + offset, &start_page_le, sizeof(uint64_t));
+        offset += sizeof(uint64_t);
+        uint64_t end_page_le = chunk.end_page_index;
+        std::memcpy(chunk_entry.data() + offset, &end_page_le, sizeof(uint64_t));
+        offset += sizeof(uint64_t);
+        uint32_t num_separators_le = chunk.num_separators;
+        std::memcpy(chunk_entry.data() + offset, &num_separators_le, sizeof(uint32_t));
+        offset += sizeof(uint32_t);
+        EncodeVarint(chunk_entry.data() + offset, compressed_length_varint_size, chunk.compressed_size);
+        offset += compressed_length_varint_size;
+        std::memcpy(chunk_entry.data() + offset, chunk.compressed_data.data(), chunk.compressed_size);
+        ssize_t n = write(bmeta_fd, chunk_entry.data(), chunk_entry.size());
+        if (n < 0 || static_cast<size_t>(n) != chunk_entry.size()) {
+            error = (n < 0) ? std::error_code(errno, std::system_category()) : std::make_error_code(std::errc::io_error);
+            close(sstable_fd);
+            close(bmeta_fd);
+            close(csmeta_fd);
+            return std::nullopt;
+        }
+        chunks_written++;
+    }
+    if (fsync(sstable_fd) < 0) {
+        error = std::error_code(errno, std::system_category());
+        close(sstable_fd);
+        close(bmeta_fd);
+        close(csmeta_fd);
+        return std::nullopt;
+    }
+    if (trl_map != nullptr) {
+        std::vector<uint8_t> sstable_trlmap_segment = trl_map->TakeSstableSegment(current_sstable_segment_id);
+        std::vector<uint8_t> to_write;
+        if (!sstable_trlmap_segment.empty()) {
+            size_t max_compressed = ZSTD_compressBound(sstable_trlmap_segment.size());
+            if (max_compressed == 0) {
+                error = std::make_error_code(std::errc::value_too_large);
+                close(sstable_fd);
+                close(bmeta_fd);
+                close(csmeta_fd);
+                return std::nullopt;
+            }
+            to_write.resize(max_compressed);
+            size_t compressed_size = ZSTD_compress(to_write.data(), max_compressed,
+                sstable_trlmap_segment.data(), sstable_trlmap_segment.size(),
+                zstd_compression_level);
+            if (ZSTD_isError(compressed_size)) {
+                error = std::make_error_code(std::errc::invalid_argument);
+                close(sstable_fd);
+                close(bmeta_fd);
+                close(csmeta_fd);
+                return std::nullopt;
+            }
+            to_write.resize(compressed_size);
+        }
+        std::string trl_path = data_directory + "/" + current_sstable_segment_id + ".trl";
+        int trl_fd = open(trl_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (trl_fd < 0) {
+            error = std::error_code(errno, std::system_category());
+            close(sstable_fd);
+            close(bmeta_fd);
+            close(csmeta_fd);
+            return std::nullopt;
+        }
+        if (!to_write.empty()) {
+            ssize_t nw = write(trl_fd, to_write.data(), to_write.size());
+            if (nw < 0 || static_cast<size_t>(nw) != to_write.size()) {
+                error = (nw < 0) ? std::error_code(errno, std::system_category()) : std::make_error_code(std::errc::io_error);
+                close(trl_fd);
+                close(sstable_fd);
+                close(bmeta_fd);
+                close(csmeta_fd);
+                return std::nullopt;
+            }
+        }
+        if (fsync(trl_fd) < 0) {
+            error = std::error_code(errno, std::system_category());
+            close(trl_fd);
+            close(sstable_fd);
+            close(bmeta_fd);
+            close(csmeta_fd);
+            return std::nullopt;
+        }
+        close(trl_fd);
+    }
+    if (fsync(bmeta_fd) < 0) {
+        error = std::error_code(errno, std::system_category());
+        close(sstable_fd);
+        close(bmeta_fd);
+        close(csmeta_fd);
+        return std::nullopt;
+    }
+    close(sstable_fd);
+    close(bmeta_fd);
+
+    int vpmeta_fd = open(vpmeta_file_path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (vpmeta_fd < 0) {
+        error = std::error_code(errno, std::system_category());
+        close(csmeta_fd);
+        return std::nullopt;
+    }
+    if (!output_valid_pages.empty()) {
+        ssize_t n = write(vpmeta_fd, output_valid_pages.data(), output_valid_pages.size());
+        if (n < 0 || static_cast<size_t>(n) != output_valid_pages.size()) {
+            error = (n < 0) ? std::error_code(errno, std::system_category()) : std::make_error_code(std::errc::io_error);
+            close(vpmeta_fd);
+            close(csmeta_fd);
+            return std::nullopt;
+        }
+    }
+    if (fsync(vpmeta_fd) < 0) {
+        error = std::error_code(errno, std::system_category());
+        close(vpmeta_fd);
+        close(csmeta_fd);
+        return std::nullopt;
+    }
+    close(vpmeta_fd);
+
+    if (!chunk_seps.empty()) {
+        size_t total_size = 0;
+        for (const auto& sep : chunk_seps)
+            total_size += VarintSize(sep.size()) + sep.size();
+        std::vector<uint8_t> csmeta_buffer(total_size);
+        size_t offset = 0;
+        for (const auto& sep : chunk_seps) {
+            size_t varint_size = VarintSize(sep.size());
+            EncodeVarint(csmeta_buffer.data() + offset, varint_size, sep.size());
+            offset += varint_size;
+            std::memcpy(csmeta_buffer.data() + offset, sep.data(), sep.size());
+            offset += sep.size();
+        }
+        ssize_t n = write(csmeta_fd, csmeta_buffer.data(), csmeta_buffer.size());
+        if (n < 0 || static_cast<size_t>(n) != csmeta_buffer.size()) {
+            error = (n < 0) ? std::error_code(errno, std::system_category()) : std::make_error_code(std::errc::io_error);
+            close(csmeta_fd);
+            return std::nullopt;
+        }
+    }
+    if (fsync(csmeta_fd) < 0) {
+        error = std::error_code(errno, std::system_category());
+        close(csmeta_fd);
+        return std::nullopt;
+    }
+    close(csmeta_fd);
+
+    BucketMetadata metadata;
+    metadata.bucket_id = output_bucket_id;
+    metadata.bucket_number = output_bucket_uint16;
+    metadata.prefix_length = 2;
+    metadata.valid_pages_bitmap = std::move(output_valid_pages);
+    metadata.sstable_ids = std::move(sstable_ids_created);
+    metadata.chunks = std::move(chunk_objects);
+    metadata.chunk_separators = std::move(chunk_seps);
+
+    // Only on success: free input run IDs, register compacted run, then delete input run files.
+    uint32_t output_id = bucket_id_allocator->ParseBucketId(output_bucket_id);
+    for (const std::string& bid : input_bucket_ids) {
+        uint32_t id = bucket_id_allocator->ParseBucketId(bid);
+        std::error_code rec_ec;
+        if (!bucket_id_allocator->RemoveRun(id, rec_ec)) {
+            error = rec_ec;
+            return std::nullopt;
+        }
+    }
+    if (!bucket_id_allocator->RegisterCompactedRun(output_id, min_seq, max_seq, error))
+        return std::nullopt;
+    release_guard.committed = true;
+
+    for (size_t j = 0; j < cursors.size(); ++j) {
+        const std::string& bucket_id = input_bucket_ids[j];
+        for (size_t s = cursors[j].last_sst_index; s < cursors[j].sst_paths.size(); ++s)
+            UnlinkSstAndTrl(cursors[j].sst_paths[s]);
+        std::error_code ec;
+        std::filesystem::remove(data_directory + "/" + bucket_id + ".vpmeta", ec);
+        std::filesystem::remove(data_directory + "/" + bucket_id + ".bmeta", ec);
+        std::filesystem::remove(data_directory + "/" + bucket_id + ".csmeta", ec);
+    }
+
+    return metadata;
+}
+
+}  // namespace axiom

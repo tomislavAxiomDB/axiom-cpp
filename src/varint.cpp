@@ -37,14 +37,19 @@ std::pair<uint32_t, size_t> DecodeVarint(const uint8_t* buf, size_t bufSize) {
     }
 
     // Determine size by counting continuation bits (MSB-first)
-    size_t size = 1;
+    // We must find a terminal byte (high bit clear); if we run out of buffer first, underflow
+    size_t size = 0;
     for (size_t i = 0; i < bufSize && i < VARINT_MAX_BYTES; ++i) {
         if (buf[i] < 128) {
             size = i + 1;
             break;
         }
     }
-    
+    if (size == 0) {
+        // Underflow: only continuation bytes in buffer (e.g. 0x81 at page boundary).
+        // Caller must refill and call DecodeVarint again at same position to continue.
+        return {0, 0};
+    }
     if (size > bufSize) {
         return {0, 0}; // Underflow
     }
@@ -53,18 +58,13 @@ std::pair<uint32_t, size_t> DecodeVarint(const uint8_t* buf, size_t bufSize) {
     }
 
     // Decode MSB-first: first byte is shifted by 7*(size-1), second by 7*(size-2), etc.
+    // Encoder always writes last byte with high bit clear; use only 7 bits for last byte so
+    // we never interpret stray bytes (e.g. when at wrong position) as a larger value.
     uint32_t value = 0;
     for (size_t i = 0; i < size; ++i) {
         size_t shift = 7 * (size - 1 - i);
-        if (i < size - 1) {
-            // Continuation byte
-            value |= static_cast<uint32_t>(buf[i] & 0x7F) << shift;
-        } else {
-            // Last byte (no continuation bit)
-            value |= static_cast<uint32_t>(buf[i]) << shift;
-        }
+        value |= static_cast<uint32_t>(buf[i] & 0x7F) << shift;
     }
-    
     return {value, size};
 }
 

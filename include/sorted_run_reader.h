@@ -1,0 +1,74 @@
+#ifndef SORTED_RUN_READER_H
+#define SORTED_RUN_READER_H
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace axiom {
+
+// Reads a sorted run: one or more SSTables plus a valid-pages bitmap (.vpmeta).
+// All pages reserve a 2-byte header; the reader skips 2 bytes on every page (vpmeta is not used for layout).
+class SortedRunReader {
+public:
+    SortedRunReader() = default;
+    ~SortedRunReader();
+
+    SortedRunReader(const SortedRunReader&) = delete;
+    SortedRunReader& operator=(const SortedRunReader&) = delete;
+
+    // Open a run: sst_paths in order, and vpmeta_path for the valid-pages bitmap. Returns true on success.
+    bool Open(const std::vector<std::string>& sst_paths, const std::string& vpmeta_path);
+
+    void Close();
+
+    // Stream the next key-value pair. key and value are overwritten.
+    // Returns true if a pair was read; false when the run is exhausted or on error.
+    bool Next(std::vector<uint8_t>& key, std::vector<uint8_t>& value);
+
+    // After Next() returned true, report whether that key or value spanned page boundaries (refill).
+    bool LastKeySpannedPages() const { return last_key_spanned_pages_; }
+    bool LastValueSpannedPages() const { return last_value_spanned_pages_; }
+
+    // Index into sst_paths_ for the SST containing the next byte to be read (run_stream_offset_ + parse_pos_).
+    // Call after consuming data (e.g. after Next()) to track progress; when this value increases, the reader
+    // has crossed into the next SST and the previous SST can be unlinked.
+    size_t GetCurrentSstIndex() const;
+
+    bool IsOpen() const { return !sst_paths_.empty() && read_buffer_ != nullptr && !vpmeta_.empty(); }
+
+    // When true, Next() logs each entry's key/value varint positions and decoded lengths to stderr.
+    void SetEntryLogging(bool enable) { log_entries_ = enable; }
+
+private:
+    static constexpr size_t kPageSize = 4096;
+    static constexpr size_t kReadChunkPages = 4;
+    static constexpr size_t kReadChunkBytes = kPageSize * kReadChunkPages;
+
+    bool RefillBuffer();
+    bool PageValid(uint64_t global_page) const;
+    // Byte offset in the SST file for logical position (0 = first payload byte; valid-page headers count in file).
+    size_t LogicalToFileOffset(size_t logical_offset) const;
+
+    std::vector<std::string> sst_paths_;
+    std::vector<uint64_t> sst_page_offsets_;  // cumulative pages before each file
+    uint64_t total_pages_ = 0;
+    std::vector<uint8_t> vpmeta_;
+
+    size_t current_sst_index_ = 0;
+    int current_fd_ = -1;
+    uint64_t global_page_ = 0;
+
+    uint8_t* read_buffer_ = nullptr;       // O_DIRECT-aligned, for reading pages
+    std::vector<uint8_t> logical_buffer_;  // KV stream (valid page headers stripped)
+    size_t parse_pos_ = 0;
+    size_t run_stream_offset_ = 0;         // bytes consumed from run so far (for logging positions)
+
+    bool last_key_spanned_pages_ = false;   // last returned KV had key that crossed pages
+    bool last_value_spanned_pages_ = false; // last returned KV had value that crossed pages
+    bool log_entries_ = false;             // when true, log each entry's varint/position info to stderr
+};
+
+}  // namespace axiom
+
+#endif  // SORTED_RUN_READER_H

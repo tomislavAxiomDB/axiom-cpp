@@ -36,6 +36,23 @@ struct Chunk {
 // This is a chunked bitmap structure for efficient key-to-bucket mapping
 class TRLMap {
 public:
+    // Continuation-bit stats for one chunk.
+    // In the current encoding, each non-empty slot contributes exactly one entry with
+    // continuation_bit = 1 (the slot boundary), and the remaining entries in that slot
+    // have continuation_bit = 0.
+    struct ChunkContinuationStats {
+        uint64_t chunkIdx = 0;
+        uint32_t entryCount = 0;          // chunks_[chunkIdx].elementCount
+        uint32_t nonEmptySlots = 0;       // popcount of bitmap bits for this chunk (1024 slots)
+        uint32_t continuationOnes = 0;    // scanned from chunk entry bitstream
+        uint32_t continuationZeros = 0;   // = entryCount - continuationOnes
+        bool continuationOnesMatchesNonEmptySlots = false;
+
+        double p1 = 0.0;                  // continuationOnes / entryCount
+        double avgEntriesPerNonEmptySlot = 0.0; // entryCount / nonEmptySlots
+        double binaryEntropyBitsPerEntry = 0.0; // h2(p1), upper bound for optimal coding
+    };
+
     explicit TRLMap(uint64_t bitSpaceSize, uint8_t lookaheadBits = 8, uint8_t valueBits = 8,
                     size_t persistenceWriterCount = 1,
                     const std::string& trlmapDir = "",
@@ -53,11 +70,31 @@ public:
     void Put(const uint8_t* key, size_t keyLen, uint16_t value,
              const std::string& sstable_id = std::string());
 
+    // Compaction primitive: for this key, remove one entry per old_value, then insert one entry
+    // for new_value (the compacted output run). Call once per key during merge.
+    // When sstable_id is non-empty, appends the key's hash to that segment (same as Put), so
+    // TakeSstableSegment can persist it; the append is atomic with the insert.
+    void Compact(const uint8_t* key, size_t keyLen, uint16_t new_value,
+                 const std::vector<uint16_t>& old_values,
+                 const std::string& sstable_id = std::string());
+
     // Retrieve the packed hash vector for the given sstable_id and remove its entry.
     // Returns the vector of hashes (8 bytes each, little-endian). Empty if not found.
     std::vector<uint8_t> TakeSstableSegment(const std::string& sstable_id);
 
     void DumpChunk(uint64_t chunkIdx);
+
+    // Inspect continuation-bit distribution for one chunk.
+    // This is intended for diagnostics/tests and is not optimized for production use.
+    ChunkContinuationStats GetChunkContinuationStats(uint64_t chunkIdx);
+
+    // Inspect continuation-bit distribution for all chunks.
+    std::vector<ChunkContinuationStats> GetAllChunksContinuationStats();
+
+    // For testing/diagnostics: return entry indices i where continuation_bit equals
+    // contIsOne (true => continuation=1, false => continuation=0) for a given chunk.
+    // The returned indices are in increasing order.
+    std::vector<uint32_t> GetChunkContinuationPositions(uint64_t chunkIdx, bool contIsOne);
 
     // Chunk serialization. Format: [header:13][bitmap:128][payload].
     size_t GetSerializedChunkSize(uint64_t chunkIdx);
@@ -89,9 +126,8 @@ public:
     // chunks_per_batch: how many chunks per batch (1–256, default 1).
     void RunCheckpoint(uint32_t chunks_per_batch = 1);
 
-    // Recover TRLMap state from disk. Scans trlmap_dir_ for .chk/.log files,
-    // merge-replays them in persistence sequence order, and sets up state for
-    // resuming a partial checkpoint if one exists. Returns true on success.
+    // Recover TRLMap state from disk. Scans trlmap_dir_ for .trl files (co-located
+    // with SSTables), parses bucket from filename, and inserts hashes. Returns true on success.
     // Starts the checkpoint worker at the end if enable_checkpoint_worker_ is set.
     bool Replay();
 
@@ -168,7 +204,12 @@ private:
     void LockChunk(uint64_t chunkIdx);
     void UnlockChunk(uint64_t chunkIdx);
     void AppendL0LogEntry(uint64_t hash, uint16_t value);
-    void InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog = true);
+    void AppendToSstableSegment(uint64_t hash, const std::string& sstable_id);
+    void InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog = true,
+                       const std::string& sstable_id = std::string(),
+                       bool acquire_lock = true);
+    void RemoveOneEntryAt(uint64_t chunkIdx, uint32_t entryIndex, uint64_t slot,
+                          bool removingLastInSlot);
 
     size_t GetSerializedChunkSizeLocked(uint64_t chunkIdx) const;
     size_t SerializeChunkLocked(uint64_t chunkIdx, uint8_t* out, size_t outCapacity);
