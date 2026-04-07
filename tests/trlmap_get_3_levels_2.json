@@ -1,0 +1,26 @@
+{
+  "weights": [1, 8, 24],
+  "levels": [
+    {
+      "bitSpacePower": 24,
+      "lookaheadBits": 9,
+      "valueBits": 3,
+      "valueMin": 0,
+      "valueMax": 7
+    },
+    {
+      "bitSpacePower": 27,
+      "lookaheadBits": 6,
+      "valueBits": 3,
+      "valueMin": 8,
+      "valueMax": 15
+    },
+    {
+      "bitSpacePower": 29,
+      "lookaheadBits": 4,
+      "valueBits": 3,
+      "valueMin": 16,
+      "valueMax": 23
+    }
+  ]
+}

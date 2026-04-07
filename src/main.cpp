@@ -25,10 +25,15 @@
 #include <sstream>
 #include <sys/stat.h>
 #include <filesystem>
+#include <fstream>
+#include <nlohmann/json.hpp>
 #include "../tests/test_shift_bits.h"
 #include "../tests/test_trlmap_serialize.h"
 #include "sorted_run_reader.h"
 #include "compaction.h"
+#if defined(__linux__) && defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 // Perf FIFO control: send "enable" or "disable" to toggle perf sampling.
 // Only active when /tmp/perf_ctl FIFO exists (i.e., perf was started with --control).
@@ -55,11 +60,131 @@ static void PerfControl(const char* cmd) {
 static void PerfEnable()  { PerfControl("enable\n"); }
 static void PerfDisable() { PerfControl("disable\n"); }
 
+namespace {
+
+// Multi-level TRLMap get-test: level line is "bsp,la,vb,vmin,vmax,weight" (vb=0 => auto from range in TRLMap).
+bool ParseLevelCsv(const std::string& s, axiom::TRLMap::LevelConfig* cfg, uint32_t* weight) {
+    std::vector<long> parts;
+    std::string cur;
+    for (char c : s) {
+        if (c == ',') {
+            if (cur.empty()) return false;
+            parts.push_back(std::stol(cur));
+            cur.clear();
+        } else {
+            cur += c;
+        }
+    }
+    if (!cur.empty()) parts.push_back(std::stol(cur));
+    if (parts.size() != 6) return false;
+    if (parts[0] < 0 || parts[0] > 255 || parts[1] < 0 || parts[1] > 255 || parts[2] < 0 || parts[2] > 255) return false;
+    cfg->bitSpacePower = static_cast<uint8_t>(parts[0]);
+    cfg->lookaheadBits = static_cast<uint8_t>(parts[1]);
+    cfg->valueBits = static_cast<uint8_t>(parts[2]);
+    if (parts[3] < 0 || parts[3] > 65535 || parts[4] < 0 || parts[4] > 65535) return false;
+    cfg->valueMin = static_cast<uint16_t>(parts[3]);
+    cfg->valueMax = static_cast<uint16_t>(parts[4]);
+    if (parts[5] < 0) return false;
+    *weight = static_cast<uint32_t>(parts[5]);
+    return true;
+}
+
+// JSON: { "weights": [1,8,64], "levels": [ { "bitSpacePower", "lookaheadBits", "valueBits", "valueMin", "valueMax" }, ... ] }
+bool LoadLevelsFromJsonFile(const std::string& path,
+                            std::vector<axiom::TRLMap::LevelConfig>* out_levels,
+                            std::vector<uint32_t>* out_weights) {
+    std::ifstream f(path);
+    if (!f.is_open()) return false;
+    nlohmann::json j;
+    try {
+        f >> j;
+    } catch (...) {
+        return false;
+    }
+    if (!j.contains("levels") || !j["levels"].is_array() || j["levels"].empty()) return false;
+    out_levels->clear();
+    out_weights->clear();
+    for (const auto& item : j["levels"]) {
+        axiom::TRLMap::LevelConfig c;
+        c.bitSpacePower = static_cast<uint8_t>(item.at("bitSpacePower").get<int>());
+        c.lookaheadBits = static_cast<uint8_t>(item.at("lookaheadBits").get<int>());
+        if (item.contains("valueBits") && !item["valueBits"].is_null())
+            c.valueBits = static_cast<uint8_t>(item.at("valueBits").get<int>());
+        else
+            c.valueBits = 0;
+        c.valueMin = static_cast<uint16_t>(item.at("valueMin").get<int>());
+        c.valueMax = static_cast<uint16_t>(item.at("valueMax").get<int>());
+        out_levels->push_back(c);
+    }
+    if (j.contains("weights") && j["weights"].is_array()) {
+        for (const auto& w : j["weights"]) {
+            if (!w.is_number_unsigned() && !w.is_number_integer()) return false;
+            int wi = w.get<int>();
+            if (wi < 0) return false;
+            out_weights->push_back(static_cast<uint32_t>(wi));
+        }
+        if (out_weights->size() != out_levels->size()) return false;
+    } else {
+        out_weights->assign(out_levels->size(), 1u);
+    }
+    return true;
+}
+
+// Linux: resident set size from /proc/self/status (whole process; use paired snapshots for deltas).
+bool ReadLinuxVmRssKb(long long* out_kb) {
+    std::ifstream in("/proc/self/status");
+    if (!in) return false;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.size() >= 6 && line.rfind("VmRSS:", 0) == 0) {
+            std::istringstream iss(line.substr(6));
+            long long kb = 0;
+            std::string unit;
+            if (iss >> kb >> unit) {
+                *out_kb = kb;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// glibc heap breakdown: complements VmRSS (which counts resident pages for the whole heap, including allocator
+// metadata, free-list memory, and padding). mallinfo2 is glibc-specific; fields are documented in mallinfo(3).
+void PrintGlibcMallocHeapStats(const char* label) {
+#if defined(__linux__) && defined(__GLIBC__) && \
+    (__GLIBC__ > 2 || (__GLIBC__ == 2 && defined(__GLIBC_MINOR__) && __GLIBC_MINOR__ >= 33))
+    const struct mallinfo2 mi = mallinfo2();
+    const size_t heap_total = mi.arena + mi.hblkhd;
+    std::cout << "[glibc malloc] " << label << ": arena+sbrk_heap=" << mi.arena << " B, mmap_heap=" << mi.hblkhd
+              << " B (heap_total=" << heap_total
+              << " B), in_use(uordblks)=" << mi.uordblks << " B, free_bins(fordblks)=" << mi.fordblks
+              << " B — difference (heap_total - in_use) is allocator slack + fragmentation in resident heap"
+              << std::endl;
+#elif defined(__linux__) && defined(__GLIBC__)
+    std::cout << "[glibc malloc] " << label << ": (use glibc >= 2.33 for mallinfo2 heap stats)" << std::endl;
+#else
+    (void)label;
+#endif
+}
+
+} // namespace
+
 void PrintUsage(const char* programName) {
     std::cout << "Usage:" << std::endl;
     std::cout << "  " << programName << " --print-sizes" << std::endl;
-    std::cout << "  " << programName << " --test-trlmap [num_threads] [num_elements]" << std::endl;
-    std::cout << "  " << programName << " --test-trlmap-get [--bit-space-power N] [--num-insertions N] [--lookahead-bits N] [--max-value N] [--seed N]" << std::endl;
+    std::cout << "  " << programName << " --estimate-trl-multi-bits <levels.json> <total_elements>" << std::endl;
+    std::cout << "  " << programName
+              << " --test-trlmap [--levels-json <path>] [--level-load-fill-ratio R] [--level-load-poll-ms M] [--seed N] "
+                 "[num_threads] [num_elements]"
+              << std::endl;
+    std::cout << "      R<=1: widen when avg packed entries/chunk > R*kTrlSlotsPerChunk. R>1: when avg packed bits/slot > R (e.g. 7)."
+              << std::endl;
+    std::cout << "  " << programName << " --test-trlmap-get [--bit-space-power N] [--num-insertions N] [--lookahead-bits N] [--max-value N] [--seed N] [--get-threads T] [--no-verify]" << std::endl;
+    std::cout << "  " << programName << " --test-trlmap-get --levels-json <path> [--num-insertions N] [--seed N] [--get-threads T] [--no-verify]" << std::endl;
+    std::cout << "  " << programName << " --test-trlmap-get --level bsp,la,vb,vmin,vmax,w [--level ...] [--num-insertions N] [--seed N] [--get-threads T] [--no-verify]" << std::endl;
+    std::cout << "  " << programName << " --test-trlmap-get-negative [--levels-json <path> | --level ...] [--num-insertions N] [--num-probes N] [--seed N]" << std::endl;
+    std::cout << "  " << programName << " --test-trlmap-get-negative [--bit-space-power N] [--num-insertions N] [--num-probes N] [--lookahead-bits N] [--max-value N] [--seed N]" << std::endl;
     std::cout << "  " << programName << " --test-insertion [num_threads] [kv_pairs_per_thread] [wal_max_bytes] [wal_max_entries] [seed]" << std::endl;
     std::cout << "  " << programName << " --test-get [num_threads] [gets_per_thread] [seed] [num_keys_to_dump]" << std::endl;
     std::cout << "  " << programName << " --test-shift-bits" << std::endl;
@@ -78,8 +203,10 @@ void PrintUsage(const char* programName) {
     std::cout << std::endl;
     std::cout << "Options:" << std::endl;
     std::cout << "  --print-sizes              Print size information for TRLMap chunks" << std::endl;
+    std::cout << "  --estimate-trl-multi-bits Print modeled bit total + uniform-hash avg entries/chunk (JSON + element split)" << std::endl;
     std::cout << "  --test-trlmap              Test TRLMap insertion performance" << std::endl;
-    std::cout << "  --test-trlmap-get          Test TRLMap Get functionality with validation" << std::endl;
+    std::cout << "  --test-trlmap-get          Test TRLMap Get (single-level defaults, or --levels-json / repeated --level)" << std::endl;
+    std::cout << "  --test-trlmap-get-negative Get on keys never inserted (disjoint key family); reports returned value counts" << std::endl;
     std::cout << "  --test-insertion           Test Database Put operation with random key-value pairs" << std::endl;
     std::cout << "  --test-get                 Test Database Get operation with random keys" << std::endl;
     std::cout << "  --test-shift-bits          Test ShiftBitsRight function" << std::endl;
@@ -225,13 +352,592 @@ void TestTRLMap(int numThreads, int numElements) {
               << avgWallClockInsertion / 1000.0 << " microseconds)" << std::endl;
 }
 
-void TestTRLMapGet(int bitSpacePower, int numInsertions, uint8_t lookaheadBits, uint16_t maxValue, std::optional<uint64_t> seed = std::nullopt) {
+// Like TestTRLMap but multi-level: values sampled by JSON weights and per-level [valueMin, valueMax].
+// Pre-generates keys/values like TestTRLMapGetMultiLevel; logs VmRSS/malloc after pregen and after inserts.
+// If levelLoadWidenThreshold > 0, starts the single background widen worker (see TRLMap::StartLevelLoadWorkers).
+void TestTRLMapMultiLevel(int numThreads, int numElements,
+                          const std::vector<axiom::TRLMap::LevelConfig>& levelCfgs,
+                          const std::vector<uint32_t>& weights, double levelLoadWidenThreshold, int levelLoadPollMs,
+                          std::optional<uint64_t> seed = std::nullopt) {
+    constexpr uint64_t kInsertProgressInterval = 100000;
+
+    if (levelCfgs.size() != weights.size() || levelCfgs.empty()) {
+        std::cerr << "Error: levels and weights must be non-empty and same length" << std::endl;
+        return;
+    }
+    uint64_t wsum = 0;
+    for (uint32_t w : weights) wsum += w;
+    if (wsum == 0) {
+        std::cerr << "Error: sum of weights must be > 0" << std::endl;
+        return;
+    }
+
+    std::cout << "=== TRLMap Insertion Test (multi-level) ===" << std::endl;
+    std::cout << "Threads: " << numThreads << std::endl;
+    std::cout << "Total elements: " << numElements << std::endl;
+    std::cout << "Levels: " << levelCfgs.size() << std::endl;
+    for (size_t i = 0; i < levelCfgs.size(); i++) {
+        const auto& c = levelCfgs[i];
+        std::cout << "  [" << i << "] bsp=" << static_cast<int>(c.bitSpacePower)
+                  << " la=" << static_cast<int>(c.lookaheadBits)
+                  << " vb=" << static_cast<int>(c.valueBits)
+                  << " range=[" << c.valueMin << "," << c.valueMax << "] weight=" << weights[i] << std::endl;
+    }
+    if (levelLoadWidenThreshold > 0.0) {
+        std::cout << "Level-load workers: widen_threshold=" << levelLoadWidenThreshold;
+        if (levelLoadWidenThreshold <= 1.0) {
+            std::cout << " (legacy: avg packed entries/chunk > threshold * kTrlSlotsPerChunk)";
+        } else {
+            std::cout << " (avg packed bits per bitmap slot > threshold; typical ~6-8)";
+        }
+        std::cout << " poll_ms=" << levelLoadPollMs << std::endl;
+    } else {
+        std::cout << "Level-load workers: disabled (threshold <= 0)" << std::endl;
+    }
+
+    std::mt19937 rng;
+    if (seed.has_value()) {
+        rng.seed(seed.value());
+        std::cout << "Using seed: " << seed.value() << std::endl;
+    } else {
+        std::random_device rd;
+        rng.seed(rd());
+        std::cout << "Using random seed" << std::endl;
+    }
+
+    std::vector<double> wdouble(weights.begin(), weights.end());
+    std::discrete_distribution<int> levelDist(wdouble.begin(), wdouble.end());
+
+    std::uniform_int_distribution<int> keyLenDist(24, 40);
+    std::uniform_int_distribution<int> valueLenDist(16, 256);
+    std::uniform_int_distribution<uint8_t> byteDist(0, 255);
+
+    std::cout << std::endl << "=== Pre-generating Data ===" << std::endl;
+    auto pregenStart = std::chrono::high_resolution_clock::now();
+    struct KeyValuePair {
+        std::vector<uint8_t> key;
+        uint16_t value;
+    };
+    std::vector<KeyValuePair> pairs(static_cast<size_t>(numElements));
+    for (int i = 0; i < numElements; i++) {
+        int keyLen = keyLenDist(rng);
+        pairs[static_cast<size_t>(i)].key.resize(keyLen);
+        for (int j = 0; j < keyLen; j++) {
+            pairs[static_cast<size_t>(i)].key[j] = byteDist(rng);
+        }
+        int valueLen = valueLenDist(rng);
+        for (int j = 0; j < valueLen; j++) (void)byteDist(rng);
+        int li = levelDist(rng);
+        const auto& c = levelCfgs[static_cast<size_t>(li)];
+        std::uniform_int_distribution<int> vdist(static_cast<int>(c.valueMin), static_cast<int>(c.valueMax));
+        pairs[static_cast<size_t>(i)].value = static_cast<uint16_t>(vdist(rng));
+    }
+    auto pregenEnd = std::chrono::high_resolution_clock::now();
+    auto pregenElapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(pregenEnd - pregenStart);
+    std::cout << "Pre-generated " << numElements << " (key, value) pairs in "
+              << pregenElapsed.count() / 1000000.0 << " ms" << std::endl;
+
+    long long kb_mem_after_pregen = -1;
+    if (ReadLinuxVmRssKb(&kb_mem_after_pregen)) {
+        std::cout << "[process VmRSS] after pregenerating keys/values (no TRLMap yet): " << kb_mem_after_pregen
+                  << " kB (~" << (kb_mem_after_pregen / 1024.0) << " MiB)" << std::endl;
+    } else {
+        std::cout << "[process VmRSS] after pregenerating keys/values: (unavailable)" << std::endl;
+    }
+    PrintGlibcMallocHeapStats("after pregenerating keys/values (no TRLMap yet)");
+
+    axiom::TRLMap trlMap(levelCfgs);
+    if (levelLoadWidenThreshold > 0.0) {
+        trlMap.StartLevelLoadWorkers(levelLoadWidenThreshold, std::chrono::milliseconds(levelLoadPollMs));
+    }
+
+    std::cout << std::endl << "=== Insertion Phase ===" << std::endl;
+    std::cout << "Progress log every " << kInsertProgressInterval << " entries inserted." << std::endl;
+
+    const size_t numElementsU = static_cast<size_t>(numElements);
+    std::atomic<uint64_t> global_inserted{0};
+    std::mutex progress_log_mutex;
+
+    auto start = std::chrono::high_resolution_clock::now();
+    std::vector<std::chrono::nanoseconds> threadTimes(static_cast<size_t>(numThreads));
+    std::mutex timesMutex;
+    std::vector<std::thread> threads;
+    for (int threadID = 0; threadID < numThreads; threadID++) {
+        threads.emplace_back([&, threadID]() {
+            const size_t begin =
+                (static_cast<size_t>(threadID) * numElementsU) / static_cast<size_t>(numThreads);
+            const size_t end =
+                (static_cast<size_t>(threadID + 1) * numElementsU) / static_cast<size_t>(numThreads);
+            auto threadStart = std::chrono::high_resolution_clock::now();
+            for (size_t i = begin; i < end; i++) {
+                trlMap.Put(pairs[i].key.data(), pairs[i].key.size(), pairs[i].value);
+                uint64_t n = global_inserted.fetch_add(1, std::memory_order_relaxed) + 1;
+                if (n % kInsertProgressInterval == 0) {
+                    std::lock_guard<std::mutex> lk(progress_log_mutex);
+                    std::cout << "[insert progress] " << n << " / " << numElements << " entries inserted" << std::endl;
+                }
+            }
+            auto threadEnd = std::chrono::high_resolution_clock::now();
+            auto threadElapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(threadEnd - threadStart);
+            std::lock_guard<std::mutex> lock(timesMutex);
+            threadTimes[static_cast<size_t>(threadID)] = threadElapsed;
+        });
+    }
+    for (auto& t : threads) {
+        t.join();
+    }
+    auto end = std::chrono::high_resolution_clock::now();
+    auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(end - start);
+
+    long long kb_mem_after_inserts = -1;
+    if (ReadLinuxVmRssKb(&kb_mem_after_inserts)) {
+        std::cout << "[process VmRSS] after all insertions (TRLMap populated): " << kb_mem_after_inserts << " kB (~"
+                  << (kb_mem_after_inserts / 1024.0) << " MiB)" << std::endl;
+        if (kb_mem_after_pregen >= 0) {
+            const long long delta = kb_mem_after_inserts - kb_mem_after_pregen;
+            std::cout << "[process VmRSS] delta (after insertions - after pregen): " << delta << " kB (~"
+                      << (delta / 1024.0) << " MiB) — includes empty TRLMap shell + inserted data vs pregen-only"
+                      << std::endl;
+        }
+    } else {
+        std::cout << "[process VmRSS] after all insertions: (unavailable)" << std::endl;
+    }
+    PrintGlibcMallocHeapStats("after all insertions (TRLMap populated)");
+
+    std::chrono::nanoseconds totalThreadTime(0);
+    for (const auto& threadTime : threadTimes) {
+        totalThreadTime += threadTime;
+    }
+    const double insertsPerThread =
+        numThreads > 0 ? static_cast<double>(numElements) / static_cast<double>(numThreads) : 0.0;
+    auto avgThreadTime = numThreads > 0 ? totalThreadTime / numThreads : std::chrono::nanoseconds(0);
+    auto avgPerThreadInsertion =
+        insertsPerThread > 0 ? avgThreadTime.count() / insertsPerThread : 0.0;
+    auto avgWallClockInsertion =
+        numElements > 0 ? elapsed.count() / static_cast<double>(numElements) : 0.0;
+
+    std::cout << "Inserted " << numElements << " elements using " << numThreads << " threads in "
+              << elapsed.count() << " ns (" << elapsed.count() / 1000000.0 << " ms) (wall-clock)" << std::endl;
+    std::cout << "Average time per thread: " << avgThreadTime.count() << " ns ("
+              << avgThreadTime.count() / 1000000.0 << " ms)" << std::endl;
+    std::cout << "Average time per insertion (per thread): " << avgPerThreadInsertion << " ns ("
+              << avgPerThreadInsertion / 1000.0 << " microseconds)" << std::endl;
+    std::cout << "Total CPU time across all threads: " << totalThreadTime.count() << " ns ("
+              << totalThreadTime.count() / 1000000.0 << " ms)" << std::endl;
+    std::cout << "Average time per insertion (wall-clock): " << avgWallClockInsertion << " ns ("
+              << avgWallClockInsertion / 1000.0 << " microseconds)" << std::endl;
+
+    // Stop background widen worker so layout and packed-entry counters are stable for reporting.
+    trlMap.StopLevelLoadWorkers();
+
+    const std::vector<axiom::TRLMap::LevelLayout> layouts = trlMap.GetLevelLayout();
+    std::cout << std::endl << "=== Level info (after insertions) ===" << std::endl;
+    std::cout << std::fixed << std::setprecision(4);
+    uint64_t total_chunks_all = 0;
+    uint64_t total_packed_all = 0;
+    for (const auto& ll : layouts) {
+        const uint64_t packed = trlMap.GetLevelPackedEntryCount(ll.levelIdx);
+        total_chunks_all += ll.chunkCount;
+        total_packed_all += packed;
+        const bool pending = trlMap.LevelHasPendingShift(ll.levelIdx);
+        std::cout << "  [" << ll.levelIdx << "] bitSpacePower=" << static_cast<int>(ll.cfg.bitSpacePower)
+                  << " lookaheadBits=" << static_cast<int>(ll.cfg.lookaheadBits)
+                  << " valueBits=" << static_cast<int>(ll.cfg.valueBits)
+                  << " value_range=[" << ll.cfg.valueMin << "," << ll.cfg.valueMax << "]" << std::endl;
+        std::cout << "      baseSlot=" << ll.baseSlot << " slotCount=" << ll.slotCount
+                  << " baseChunk=" << ll.baseChunk << " chunkCount=" << ll.chunkCount
+                  << " bitsPerEntry=" << ll.bitsPerEntry << std::endl;
+        std::cout << "      packed_entries=" << packed << " pending_widen=" << (pending ? "yes" : "no")
+                  << std::endl;
+    }
+
+    std::cout << std::endl << "=== Chunk fullness (packed entries vs slot capacity; kTrlSlotsPerChunk="
+              << axiom::kTrlSlotsPerChunk << ") ===" << std::endl;
+    std::cout << "  (fullness = packed_entries / slot_capacity; bits/slot = fullness * bitsPerEntry.)"
+              << std::endl;
+    for (const auto& ll : layouts) {
+        const uint64_t packed = trlMap.GetLevelPackedEntryCount(ll.levelIdx);
+        const uint64_t cap_slots = ll.chunkCount * static_cast<uint64_t>(axiom::kTrlSlotsPerChunk);
+        const double avg_per_chunk =
+            ll.chunkCount > 0 ? static_cast<double>(packed) / static_cast<double>(ll.chunkCount) : 0.0;
+        const double fullness =
+            cap_slots > 0 ? static_cast<double>(packed) / static_cast<double>(cap_slots) : 0.0;
+        const double bits_per_slot = fullness * static_cast<double>(ll.bitsPerEntry);
+        std::cout << "  [" << ll.levelIdx << "] chunks=" << ll.chunkCount << " slot_capacity=" << cap_slots
+                  << " packed_entries=" << packed << " avg_packed_per_chunk=" << avg_per_chunk
+                  << " fullness=" << fullness << " (" << (fullness * 100.0) << "%)"
+                  << " bits_per_slot=" << bits_per_slot << std::endl;
+    }
+    const uint64_t global_cap = total_chunks_all * static_cast<uint64_t>(axiom::kTrlSlotsPerChunk);
+    const double global_avg_chunk =
+        total_chunks_all > 0 ? static_cast<double>(total_packed_all) / static_cast<double>(total_chunks_all)
+                               : 0.0;
+    const double global_fullness =
+        global_cap > 0 ? static_cast<double>(total_packed_all) / static_cast<double>(global_cap) : 0.0;
+    std::cout << "  [all] total_chunks=" << total_chunks_all << " slot_capacity=" << global_cap
+              << " packed_entries=" << total_packed_all << " avg_packed_per_chunk=" << global_avg_chunk
+              << " fullness=" << global_fullness << " (" << (global_fullness * 100.0) << "%)" << std::endl;
+}
+
+// Timed Get phase: sequential if getThreads <= 1; otherwise partition key indices across threads (each index written once).
+// If allResults is nullptr, Get return values are discarded (benchmark-only; avoids N vectors of results).
+// Returns { wall_clock_duration, per_thread_durations } (per_thread empty when getThreads <= 1).
+static std::pair<std::chrono::nanoseconds, std::vector<std::chrono::nanoseconds>> TimedTRLMapGetPhase(
+    axiom::TRLMap& trlMap,
+    const std::vector<const std::vector<uint8_t>*>& keysToGet,
+    std::vector<std::vector<uint16_t>>* allResults,
+    int getThreads) {
+    const size_t totalKeys = keysToGet.size();
+    std::vector<std::chrono::nanoseconds> perThread;
+    if (getThreads > 1) {
+        perThread.resize(static_cast<size_t>(getThreads));
+    }
+    auto do_get = [&](size_t i) {
+        std::vector<uint16_t> r = trlMap.Get(keysToGet[i]->data(), keysToGet[i]->size());
+        if (allResults != nullptr) {
+            (*allResults)[i] = std::move(r);
+        }
+    };
+    PerfEnable();
+    const auto wall0 = std::chrono::high_resolution_clock::now();
+    if (getThreads <= 1) {
+        for (size_t i = 0; i < totalKeys; i++) {
+            do_get(i);
+        }
+    } else {
+        std::vector<std::thread> workers;
+        workers.reserve(static_cast<size_t>(getThreads));
+        for (int t = 0; t < getThreads; t++) {
+            workers.emplace_back([&, t]() {
+                const auto t0 = std::chrono::high_resolution_clock::now();
+                // Use 64-bit partition math: (t * totalKeys) can exceed 32-bit (e.g. 5 * 490M).
+                const size_t begin = (static_cast<size_t>(t) * totalKeys) / static_cast<size_t>(getThreads);
+                const size_t end = (static_cast<size_t>(t + 1) * totalKeys) / static_cast<size_t>(getThreads);
+                for (size_t i = begin; i < end; i++) {
+                    do_get(i);
+                }
+                perThread[static_cast<size_t>(t)] = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::high_resolution_clock::now() - t0);
+            });
+        }
+        for (auto& w : workers) {
+            w.join();
+        }
+    }
+    const auto wall1 = std::chrono::high_resolution_clock::now();
+    PerfDisable();
+    const auto wall = std::chrono::duration_cast<std::chrono::nanoseconds>(wall1 - wall0);
+    return {wall, perThread};
+}
+
+// Multi-level TRLMap Get test: sample a level using weights, then uniform value in that level's [valueMin, valueMax].
+void TestTRLMapGetMultiLevel(const std::vector<axiom::TRLMap::LevelConfig>& levelCfgs,
+                             const std::vector<uint32_t>& weights,
+                             int numInsertions,
+                             std::optional<uint64_t> seed = std::nullopt,
+                             int getThreads = 1,
+                             bool verifyWithRefMap = true) {
+    if (levelCfgs.size() != weights.size() || levelCfgs.empty()) {
+        std::cerr << "Error: levels and weights must be non-empty and same length" << std::endl;
+        return;
+    }
+    uint64_t wsum = 0;
+    for (uint32_t w : weights) wsum += w;
+    if (wsum == 0) {
+        std::cerr << "Error: sum of weights must be > 0" << std::endl;
+        return;
+    }
+
+    std::cout << "=== TRLMap Get Test Harness (multi-level) ===" << std::endl;
+    std::cout << "Levels: " << levelCfgs.size() << std::endl;
+    for (size_t i = 0; i < levelCfgs.size(); i++) {
+        const auto& c = levelCfgs[i];
+        std::cout << "  [" << i << "] bsp=" << static_cast<int>(c.bitSpacePower)
+                  << " la=" << static_cast<int>(c.lookaheadBits)
+                  << " vb=" << static_cast<int>(c.valueBits)
+                  << " range=[" << c.valueMin << "," << c.valueMax << "] weight=" << weights[i] << std::endl;
+    }
+    std::cout << "Number of insertions: " << numInsertions << std::endl;
+    std::cout << "Get threads: " << getThreads << std::endl;
+    if (!verifyWithRefMap) {
+        std::cout << "Mode: --no-verify (no reference map; one Get per insertion in order; results discarded)"
+                  << std::endl;
+    }
+
+    std::mt19937 rng;
+    if (seed.has_value()) {
+        rng.seed(seed.value());
+        std::cout << "Using seed: " << seed.value() << std::endl;
+    } else {
+        std::random_device rd;
+        rng.seed(rd());
+        std::cout << "Using random seed" << std::endl;
+    }
+
+    std::vector<double> wdouble(weights.begin(), weights.end());
+    std::discrete_distribution<int> levelDist(wdouble.begin(), wdouble.end());
+
+    std::uniform_int_distribution<int> keyLenDist(24, 40);
+    std::uniform_int_distribution<int> valueLenDist(16, 256);
+    std::uniform_int_distribution<uint8_t> byteDist(0, 255);
+
+    std::cout << std::endl << "=== Pre-generating Data ===" << std::endl;
+    auto pregenStart = std::chrono::high_resolution_clock::now();
+    struct KeyValuePair {
+        std::vector<uint8_t> key;
+        uint16_t value;
+    };
+    std::vector<KeyValuePair> pairs(numInsertions);
+    for (int i = 0; i < numInsertions; i++) {
+        int keyLen = keyLenDist(rng);
+        pairs[i].key.resize(keyLen);
+        for (int j = 0; j < keyLen; j++) {
+            pairs[i].key[j] = byteDist(rng);
+        }
+        int valueLen = valueLenDist(rng);
+        for (int j = 0; j < valueLen; j++) (void)byteDist(rng);
+        int li = levelDist(rng);
+        const auto& c = levelCfgs[static_cast<size_t>(li)];
+        std::uniform_int_distribution<int> vdist(static_cast<int>(c.valueMin), static_cast<int>(c.valueMax));
+        pairs[i].value = static_cast<uint16_t>(vdist(rng));
+    }
+    auto pregenEnd = std::chrono::high_resolution_clock::now();
+    auto pregenElapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(pregenEnd - pregenStart);
+    std::cout << "Pre-generated " << numInsertions << " (key, value) pairs in "
+              << pregenElapsed.count() / 1000000.0 << " ms" << std::endl;
+
+    long long kb_mem_after_pregen = -1;
+    if (ReadLinuxVmRssKb(&kb_mem_after_pregen)) {
+        std::cout << "[process VmRSS] after pregenerating keys/values (no TRLMap yet): " << kb_mem_after_pregen
+                  << " kB (~" << (kb_mem_after_pregen / 1024.0) << " MiB)" << std::endl;
+    } else {
+        std::cout << "[process VmRSS] after pregenerating keys/values: (unavailable)" << std::endl;
+    }
+    PrintGlibcMallocHeapStats("after pregenerating keys/values (no TRLMap yet)");
+
+    axiom::TRLMap trlMap(levelCfgs);
+
+    int warmupCount = numInsertions / 2;
+    int timedCount = numInsertions - warmupCount;
+
+    std::cout << std::endl << "=== Insertion Phase ===" << std::endl;
+    std::cout << "Warmup insertions: " << warmupCount << " (untimed)" << std::endl;
+    std::cout << "Timed insertions:  " << timedCount << std::endl;
+
+    for (int i = 0; i < warmupCount; i++) {
+        trlMap.Put(pairs[i].key.data(), pairs[i].key.size(), pairs[i].value);
+    }
+
+    long long kb_mem_after_warmup = -1;
+    if (ReadLinuxVmRssKb(&kb_mem_after_warmup)) {
+        std::cout << "[process VmRSS] after warmup insertions only (TRLMap partial): " << kb_mem_after_warmup
+                  << " kB (~" << (kb_mem_after_warmup / 1024.0) << " MiB)" << std::endl;
+        if (kb_mem_after_pregen >= 0) {
+            const long long d_warm = kb_mem_after_warmup - kb_mem_after_pregen;
+            std::cout << "[process VmRSS] delta (after warmup - after pregen): " << d_warm << " kB (~"
+                      << (d_warm / 1024.0) << " MiB)" << std::endl;
+        }
+    } else {
+        std::cout << "[process VmRSS] after warmup insertions: (unavailable)" << std::endl;
+    }
+    PrintGlibcMallocHeapStats("after warmup insertions only");
+
+    PerfEnable();
+    auto insertStart = std::chrono::high_resolution_clock::now();
+
+    for (int i = warmupCount; i < numInsertions; i++) {
+        trlMap.Put(pairs[i].key.data(), pairs[i].key.size(), pairs[i].value);
+    }
+
+    auto insertEnd = std::chrono::high_resolution_clock::now();
+    PerfDisable();
+    auto insertElapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(insertEnd - insertStart);
+
+    long long kb_mem_after_inserts = -1;
+    if (ReadLinuxVmRssKb(&kb_mem_after_inserts)) {
+        std::cout << "[process VmRSS] after all insertions (TRLMap populated): " << kb_mem_after_inserts << " kB (~"
+                  << (kb_mem_after_inserts / 1024.0) << " MiB)" << std::endl;
+        if (kb_mem_after_pregen >= 0) {
+            const long long delta = kb_mem_after_inserts - kb_mem_after_pregen;
+            std::cout << "[process VmRSS] delta (after insertions - after pregen): " << delta << " kB (~"
+                      << (delta / 1024.0) << " MiB) — includes empty TRLMap shell + inserted data vs pregen-only"
+                      << std::endl;
+        }
+        if (kb_mem_after_warmup >= 0) {
+            const long long d_timed = kb_mem_after_inserts - kb_mem_after_warmup;
+            std::cout << "[process VmRSS] delta (timed insertions only; after all - after warmup): " << d_timed
+                      << " kB (~" << (d_timed / 1024.0) << " MiB)" << std::endl;
+        }
+    } else {
+        std::cout << "[process VmRSS] after all insertions: (unavailable)" << std::endl;
+    }
+    PrintGlibcMallocHeapStats("after all insertions (TRLMap populated)");
+
+    std::map<std::vector<uint8_t>, std::set<uint16_t>> referenceMap;
+    if (verifyWithRefMap) {
+        auto refmapStart = std::chrono::high_resolution_clock::now();
+        for (int i = 0; i < numInsertions; i++) {
+            referenceMap[pairs[i].key].insert(pairs[i].value);
+        }
+        auto refmapEnd = std::chrono::high_resolution_clock::now();
+        auto refmapElapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(refmapEnd - refmapStart);
+        std::cout << "Built reference map in " << refmapElapsed.count() / 1000000.0 << " ms" << std::endl;
+    } else {
+        std::cout << "Skipping reference map (--no-verify)." << std::endl;
+    }
+
+    std::cout << "Inserted " << numInsertions << " total (" << timedCount << " timed) in "
+              << insertElapsed.count() << " ns (" << insertElapsed.count() / 1000000.0 << " ms)" << std::endl;
+    std::cout << "Average time per insertion (timed): "
+              << (insertElapsed.count() / static_cast<double>(timedCount)) << " ns" << std::endl;
+    if (verifyWithRefMap) {
+        std::cout << "Unique keys: " << referenceMap.size() << std::endl;
+    } else {
+        std::cout << "Unique keys: (not computed in --no-verify mode)" << std::endl;
+    }
+
+    std::cout << std::endl << "=== Chunk Dump After Insertions (chunk 0) ===" << std::endl;
+    trlMap.DumpChunk(0);
+    std::cout << std::endl;
+
+    std::vector<const std::vector<uint8_t>*> keysToGet;
+    size_t totalKeys = 0;
+    if (verifyWithRefMap) {
+        keysToGet.reserve(referenceMap.size());
+        for (const auto& [key, values] : referenceMap) {
+            keysToGet.push_back(&key);
+        }
+        totalKeys = keysToGet.size();
+    } else {
+        keysToGet.reserve(static_cast<size_t>(numInsertions));
+        for (int i = 0; i < numInsertions; i++) {
+            keysToGet.push_back(&pairs[static_cast<size_t>(i)].key);
+        }
+        totalKeys = static_cast<size_t>(numInsertions);
+    }
+
+    std::cout << std::endl << "=== Get Phase ===" << std::endl;
+    if (!verifyWithRefMap) {
+        std::cout << "(" << totalKeys << " Gets; return values discarded)" << std::endl;
+    }
+    std::vector<std::vector<uint16_t>> allResults;
+    std::vector<std::vector<uint16_t>>* resultsPtr = nullptr;
+    if (verifyWithRefMap) {
+        allResults.resize(totalKeys);
+        resultsPtr = &allResults;
+    }
+    const auto [testElapsed, perThreadGetTimes] = TimedTRLMapGetPhase(trlMap, keysToGet, resultsPtr, getThreads);
+
+    std::cout << "Get phase wall time: " << testElapsed.count() << " ns (" << testElapsed.count() / 1000000.0
+              << " ms)" << std::endl;
+    if (totalKeys > 0) {
+        std::cout << "Average wall ns per Get (total_keys / wall): "
+                  << (testElapsed.count() / static_cast<double>(totalKeys)) << " ns" << std::endl;
+    }
+    if (getThreads > 1 && !perThreadGetTimes.empty()) {
+        int64_t sumThreadNs = 0;
+        for (int t = 0; t < getThreads; t++) {
+            const size_t begin = (static_cast<size_t>(t) * totalKeys) / static_cast<size_t>(getThreads);
+            const size_t end = (static_cast<size_t>(t + 1) * totalKeys) / static_cast<size_t>(getThreads);
+            const size_t count = end - begin;
+            const int64_t ns = perThreadGetTimes[static_cast<size_t>(t)].count();
+            sumThreadNs += ns;
+            std::cout << "  get thread " << t << ": " << count << " keys, " << ns << " ns wall (" << ns / 1000000.0
+                      << " ms)";
+            if (count > 0) {
+                std::cout << ", " << (ns / static_cast<double>(count)) << " ns/Get in this slice";
+            }
+            std::cout << std::endl;
+        }
+        std::cout << "Sum of per-thread slice times: " << sumThreadNs << " ns (aggregate thread work)" << std::endl;
+    }
+
+    if (verifyWithRefMap) {
+        std::cout << std::endl << "=== Verification Phase ===" << std::endl;
+        int passedKeys = 0;
+        int failedKeys = 0;
+        int totalExpectedValues = 0;
+        int totalReturnedValues = 0;
+        int missingValues = 0;
+
+        int idx = 0;
+        for (const auto& [key, expectedValues] : referenceMap) {
+            totalExpectedValues += static_cast<int>(expectedValues.size());
+            totalReturnedValues += static_cast<int>(allResults[static_cast<size_t>(idx)].size());
+
+            std::set<uint16_t> returnedSet(allResults[idx].begin(), allResults[idx].end());
+
+            bool allPresent = true;
+            std::vector<uint16_t> missing;
+            for (uint16_t expectedValue : expectedValues) {
+                if (returnedSet.find(expectedValue) == returnedSet.end()) {
+                    allPresent = false;
+                    missing.push_back(expectedValue);
+                }
+            }
+
+            if (allPresent) {
+                passedKeys++;
+            } else {
+                failedKeys++;
+                missingValues += static_cast<int>(missing.size());
+
+                std::cout << "FAILED for key (length " << key.size() << "):" << std::endl;
+                std::cout << "  Expected values: ";
+                for (uint16_t v : expectedValues) {
+                    std::cout << v << " ";
+                }
+                std::cout << std::endl;
+                std::cout << "  Returned values: ";
+                for (uint16_t v : allResults[idx]) {
+                    std::cout << v << " ";
+                }
+                std::cout << std::endl;
+                std::cout << "  Missing values: ";
+                for (uint16_t v : missing) {
+                    std::cout << v << " ";
+                }
+                std::cout << std::endl;
+            }
+            idx++;
+        }
+
+        std::cout << std::endl << "=== Test Results ===" << std::endl;
+        std::cout << "Total keys tested: " << totalKeys << std::endl;
+        std::cout << "Passed keys: " << passedKeys << " (" << (totalKeys ? (100.0 * passedKeys / totalKeys) : 0) << "%)"
+                  << std::endl;
+        std::cout << "Failed keys: " << failedKeys << " (" << (totalKeys ? (100.0 * failedKeys / totalKeys) : 0) << "%)"
+                  << std::endl;
+        std::cout << "Total expected values: " << totalExpectedValues << std::endl;
+        std::cout << "Total returned values: " << totalReturnedValues << std::endl;
+        std::cout << "Missing values: " << missingValues << std::endl;
+
+        if (failedKeys == 0) {
+            std::cout << std::endl << "All tests PASSED!" << std::endl;
+        } else {
+            std::cout << std::endl << "Some tests FAILED!" << std::endl;
+        }
+    } else {
+        std::cout << std::endl << "Verification skipped (--no-verify). Get benchmark complete." << std::endl;
+    }
+    std::cout << "L0 log buffer size (bytes): " << trlMap.GetL0LogBufferSize() << std::endl;
+}
+
+void TestTRLMapGet(int bitSpacePower, int numInsertions, uint8_t lookaheadBits, uint16_t maxValue,
+                   std::optional<uint64_t> seed = std::nullopt,
+                   int getThreads = 1,
+                   bool verifyWithRefMap = true) {
     std::cout << "=== TRLMap Get Test Harness ===" << std::endl;
     std::cout << "Bit space size: 2^" << bitSpacePower << " = " << (1ULL << bitSpacePower) << std::endl;
     std::cout << "Number of insertions: " << numInsertions << std::endl;
     std::cout << "Lookahead bits: " << static_cast<int>(lookaheadBits) << std::endl;
     std::cout << "Max value: " << maxValue << std::endl;
-    
+    std::cout << "Get threads: " << getThreads << std::endl;
+    if (!verifyWithRefMap) {
+        std::cout << "Mode: --no-verify (no reference map; one Get per insertion in order; results discarded)"
+                  << std::endl;
+    }
+
     // Initialize TRLMap
     uint64_t bitSpaceSize = 1ULL << bitSpacePower;
     // Calculate valueBits needed to represent maxValue (need at least ceil(log2(maxValue+1)) bits)
@@ -242,11 +948,7 @@ void TestTRLMapGet(int bitSpacePower, int numInsertions, uint8_t lookaheadBits, 
         temp >>= 1;
     }
     if (valueBits == 0) valueBits = 1;  // At least 1 bit
-    axiom::TRLMap trlMap(bitSpaceSize, lookaheadBits, valueBits);
-    
-    // Initialize reference map: key -> set of values
-    std::map<std::vector<uint8_t>, std::set<uint16_t>> referenceMap;
-    
+
     // Initialize RNG
     std::mt19937 rng;
     if (seed.has_value()) {
@@ -286,15 +988,26 @@ void TestTRLMapGet(int bitSpacePower, int numInsertions, uint8_t lookaheadBits, 
     auto pregenElapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(pregenEnd - pregenStart);
     std::cout << "Pre-generated " << numInsertions << " (key, value) pairs in "
               << pregenElapsed.count() / 1000000.0 << " ms" << std::endl;
-    
+
+    long long kb_mem_after_pregen_sl = -1;
+    if (ReadLinuxVmRssKb(&kb_mem_after_pregen_sl)) {
+        std::cout << "[process VmRSS] after pregenerating keys/values (no TRLMap yet): " << kb_mem_after_pregen_sl
+                  << " kB (~" << (kb_mem_after_pregen_sl / 1024.0) << " MiB)" << std::endl;
+    } else {
+        std::cout << "[process VmRSS] after pregenerating keys/values: (unavailable)" << std::endl;
+    }
+    PrintGlibcMallocHeapStats("after pregenerating keys/values (no TRLMap yet)");
+
+    axiom::TRLMap trlMap(bitSpaceSize, lookaheadBits, valueBits);
+
     // Insertion phase — warm up first, then time the last K insertions
     int warmupCount = numInsertions / 2;
     int timedCount = numInsertions - warmupCount;
-    
+
     std::cout << std::endl << "=== Insertion Phase ===" << std::endl;
     std::cout << "Warmup insertions: " << warmupCount << " (untimed)" << std::endl;
     std::cout << "Timed insertions:  " << timedCount << std::endl;
-    
+
     for (int i = 0; i < warmupCount; i++) {
         trlMap.Put(pairs[i].key.data(), pairs[i].key.size(), pairs[i].value);
     }
@@ -309,126 +1022,447 @@ void TestTRLMapGet(int bitSpacePower, int numInsertions, uint8_t lookaheadBits, 
     auto insertEnd = std::chrono::high_resolution_clock::now();
     PerfDisable();
     auto insertElapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(insertEnd - insertStart);
-    
-    // Build reference map (outside timed section)
-    auto refmapStart = std::chrono::high_resolution_clock::now();
-    for (int i = 0; i < numInsertions; i++) {
-        referenceMap[pairs[i].key].insert(pairs[i].value);
+
+    long long kb_mem_after_inserts_sl = -1;
+    if (ReadLinuxVmRssKb(&kb_mem_after_inserts_sl)) {
+        std::cout << "[process VmRSS] after all insertions (TRLMap populated): " << kb_mem_after_inserts_sl << " kB (~"
+                  << (kb_mem_after_inserts_sl / 1024.0) << " MiB)" << std::endl;
+        if (kb_mem_after_pregen_sl >= 0) {
+            const long long delta = kb_mem_after_inserts_sl - kb_mem_after_pregen_sl;
+            std::cout << "[process VmRSS] delta (after insertions - after pregen): " << delta << " kB (~"
+                      << (delta / 1024.0) << " MiB) — includes empty TRLMap shell + inserted data vs pregen-only"
+                      << std::endl;
+        }
+    } else {
+        std::cout << "[process VmRSS] after all insertions: (unavailable)" << std::endl;
     }
-    auto refmapEnd = std::chrono::high_resolution_clock::now();
-    auto refmapElapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(refmapEnd - refmapStart);
-    std::cout << "Built reference map in " << refmapElapsed.count() / 1000000.0 << " ms" << std::endl;
-    
-    std::cout << "Inserted " << numInsertions << " total (" << timedCount << " timed) in " 
-              << insertElapsed.count() << " ns (" 
+    PrintGlibcMallocHeapStats("after all insertions (TRLMap populated)");
+
+    std::map<std::vector<uint8_t>, std::set<uint16_t>> referenceMap;
+    if (verifyWithRefMap) {
+        auto refmapStart = std::chrono::high_resolution_clock::now();
+        for (int i = 0; i < numInsertions; i++) {
+            referenceMap[pairs[i].key].insert(pairs[i].value);
+        }
+        auto refmapEnd = std::chrono::high_resolution_clock::now();
+        auto refmapElapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(refmapEnd - refmapStart);
+        std::cout << "Built reference map in " << refmapElapsed.count() / 1000000.0 << " ms" << std::endl;
+    } else {
+        std::cout << "Skipping reference map (--no-verify)." << std::endl;
+    }
+
+    std::cout << "Inserted " << numInsertions << " total (" << timedCount << " timed) in "
+              << insertElapsed.count() << " ns ("
               << insertElapsed.count() / 1000000.0 << " ms)" << std::endl;
-    std::cout << "Average time per insertion (timed): " 
+    std::cout << "Average time per insertion (timed): "
               << (insertElapsed.count() / static_cast<double>(timedCount)) << " ns" << std::endl;
-    std::cout << "Unique keys: " << referenceMap.size() << std::endl;
-    
+    if (verifyWithRefMap) {
+        std::cout << "Unique keys: " << referenceMap.size() << std::endl;
+    } else {
+        std::cout << "Unique keys: (not computed in --no-verify mode)" << std::endl;
+    }
+
     // Dump chunk 0 to see what was actually stored
     std::cout << std::endl << "=== Chunk Dump After Insertions ===" << std::endl;
     trlMap.DumpChunk(0);
     std::cout << std::endl;
-    
-    // Pre-collect keys for Get benchmark (outside timed section)
+
     std::vector<const std::vector<uint8_t>*> keysToGet;
-    keysToGet.reserve(referenceMap.size());
-    for (const auto& [key, values] : referenceMap) {
-        keysToGet.push_back(&key);
+    size_t totalKeys = 0;
+    if (verifyWithRefMap) {
+        keysToGet.reserve(referenceMap.size());
+        for (const auto& [key, values] : referenceMap) {
+            keysToGet.push_back(&key);
+        }
+        totalKeys = keysToGet.size();
+    } else {
+        keysToGet.reserve(static_cast<size_t>(numInsertions));
+        for (int i = 0; i < numInsertions; i++) {
+            keysToGet.push_back(&pairs[static_cast<size_t>(i)].key);
+        }
+        totalKeys = static_cast<size_t>(numInsertions);
     }
-    int totalKeys = static_cast<int>(keysToGet.size());
-    
+
     // Get phase — time ONLY trlMap.Get() calls
     std::cout << std::endl << "=== Get Phase ===" << std::endl;
-    std::vector<std::vector<uint16_t>> allResults(totalKeys);
-    PerfEnable();
-    auto testStart = std::chrono::high_resolution_clock::now();
-    
-    for (int i = 0; i < totalKeys; i++) {
-        allResults[i] = trlMap.Get(keysToGet[i]->data(), keysToGet[i]->size());
+    if (!verifyWithRefMap) {
+        std::cout << "(" << totalKeys << " Gets; return values discarded)" << std::endl;
     }
-    
-    auto testEnd = std::chrono::high_resolution_clock::now();
-    PerfDisable();
-    auto testElapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(testEnd - testStart);
-    
-    std::cout << "Get phase time: " << testElapsed.count() << " ns (" 
-              << testElapsed.count() / 1000000.0 << " ms)" << std::endl;
+    std::vector<std::vector<uint16_t>> allResults;
+    std::vector<std::vector<uint16_t>>* resultsPtr = nullptr;
+    if (verifyWithRefMap) {
+        allResults.resize(totalKeys);
+        resultsPtr = &allResults;
+    }
+    const auto [testElapsed, perThreadGetTimes] = TimedTRLMapGetPhase(trlMap, keysToGet, resultsPtr, getThreads);
+
+    std::cout << "Get phase wall time: " << testElapsed.count() << " ns (" << testElapsed.count() / 1000000.0
+              << " ms)" << std::endl;
     if (totalKeys > 0) {
-        std::cout << "Average time per Get: " 
+        std::cout << "Average wall ns per Get (total_keys / wall): "
                   << (testElapsed.count() / static_cast<double>(totalKeys)) << " ns" << std::endl;
     }
-    
-    // Verification phase (outside timed section)
-    std::cout << std::endl << "=== Verification Phase ===" << std::endl;
-    int passedKeys = 0;
-    int failedKeys = 0;
-    int totalExpectedValues = 0;
-    int totalReturnedValues = 0;
-    int missingValues = 0;
-    
-    int idx = 0;
-    for (const auto& [key, expectedValues] : referenceMap) {
-        totalExpectedValues += expectedValues.size();
-        totalReturnedValues += allResults[idx].size();
-        
-        // Convert returned vector to set for comparison
-        std::set<uint16_t> returnedSet(allResults[idx].begin(), allResults[idx].end());
-        
-        // Check if all expected values are present in returned set
-        bool allPresent = true;
-        std::vector<uint16_t> missing;
-        for (uint16_t expectedValue : expectedValues) {
-            if (returnedSet.find(expectedValue) == returnedSet.end()) {
-                allPresent = false;
-                missing.push_back(expectedValue);
-            }
-        }
-        
-        if (allPresent) {
-            passedKeys++;
-        } else {
-            failedKeys++;
-            missingValues += missing.size();
-            
-            std::cout << "FAILED for key (length " << key.size() << "):" << std::endl;
-            std::cout << "  Expected values: ";
-            for (uint16_t v : expectedValues) {
-                std::cout << v << " ";
-            }
-            std::cout << std::endl;
-            std::cout << "  Returned values: ";
-            for (uint16_t v : allResults[idx]) {
-                std::cout << v << " ";
-            }
-            std::cout << std::endl;
-            std::cout << "  Missing values: ";
-            for (uint16_t v : missing) {
-                std::cout << v << " ";
+    if (getThreads > 1 && !perThreadGetTimes.empty()) {
+        int64_t sumThreadNs = 0;
+        for (int t = 0; t < getThreads; t++) {
+            const size_t begin = (static_cast<size_t>(t) * totalKeys) / static_cast<size_t>(getThreads);
+            const size_t end = (static_cast<size_t>(t + 1) * totalKeys) / static_cast<size_t>(getThreads);
+            const size_t count = end - begin;
+            const int64_t ns = perThreadGetTimes[static_cast<size_t>(t)].count();
+            sumThreadNs += ns;
+            std::cout << "  get thread " << t << ": " << count << " keys, " << ns << " ns wall (" << ns / 1000000.0
+                      << " ms)";
+            if (count > 0) {
+                std::cout << ", " << (ns / static_cast<double>(count)) << " ns/Get in this slice";
             }
             std::cout << std::endl;
         }
-        idx++;
+        std::cout << "Sum of per-thread slice times: " << sumThreadNs << " ns (aggregate thread work)" << std::endl;
     }
-    
-    // Print results
-    std::cout << std::endl << "=== Test Results ===" << std::endl;
-    std::cout << "Total keys tested: " << totalKeys << std::endl;
-    std::cout << "Passed keys: " << passedKeys << " (" 
-              << (100.0 * passedKeys / totalKeys) << "%)" << std::endl;
-    std::cout << "Failed keys: " << failedKeys << " (" 
-              << (100.0 * failedKeys / totalKeys) << "%)" << std::endl;
-    std::cout << "Total expected values: " << totalExpectedValues << std::endl;
-    std::cout << "Total returned values: " << totalReturnedValues << std::endl;
-    std::cout << "Missing values: " << missingValues << std::endl;
-    
-    if (failedKeys == 0) {
-        std::cout << std::endl << "All tests PASSED!" << std::endl;
+
+    if (verifyWithRefMap) {
+        std::cout << std::endl << "=== Verification Phase ===" << std::endl;
+        int passedKeys = 0;
+        int failedKeys = 0;
+        int totalExpectedValues = 0;
+        int totalReturnedValues = 0;
+        int missingValues = 0;
+
+        int idx = 0;
+        for (const auto& [key, expectedValues] : referenceMap) {
+            totalExpectedValues += static_cast<int>(expectedValues.size());
+            totalReturnedValues += static_cast<int>(allResults[static_cast<size_t>(idx)].size());
+
+            std::set<uint16_t> returnedSet(allResults[idx].begin(), allResults[idx].end());
+
+            bool allPresent = true;
+            std::vector<uint16_t> missing;
+            for (uint16_t expectedValue : expectedValues) {
+                if (returnedSet.find(expectedValue) == returnedSet.end()) {
+                    allPresent = false;
+                    missing.push_back(expectedValue);
+                }
+            }
+
+            if (allPresent) {
+                passedKeys++;
+            } else {
+                failedKeys++;
+                missingValues += static_cast<int>(missing.size());
+
+                std::cout << "FAILED for key (length " << key.size() << "):" << std::endl;
+                std::cout << "  Expected values: ";
+                for (uint16_t v : expectedValues) {
+                    std::cout << v << " ";
+                }
+                std::cout << std::endl;
+                std::cout << "  Returned values: ";
+                for (uint16_t v : allResults[idx]) {
+                    std::cout << v << " ";
+                }
+                std::cout << std::endl;
+                std::cout << "  Missing values: ";
+                for (uint16_t v : missing) {
+                    std::cout << v << " ";
+                }
+                std::cout << std::endl;
+            }
+            idx++;
+        }
+
+        std::cout << std::endl << "=== Test Results ===" << std::endl;
+        std::cout << "Total keys tested: " << totalKeys << std::endl;
+        std::cout << "Passed keys: " << passedKeys << " (" << (totalKeys ? (100.0 * passedKeys / totalKeys) : 0)
+                  << "%)" << std::endl;
+        std::cout << "Failed keys: " << failedKeys << " (" << (totalKeys ? (100.0 * failedKeys / totalKeys) : 0)
+                  << "%)" << std::endl;
+        std::cout << "Total expected values: " << totalExpectedValues << std::endl;
+        std::cout << "Total returned values: " << totalReturnedValues << std::endl;
+        std::cout << "Missing values: " << missingValues << std::endl;
+
+        if (failedKeys == 0) {
+            std::cout << std::endl << "All tests PASSED!" << std::endl;
+        } else {
+            std::cout << std::endl << "Some tests FAILED!" << std::endl;
+        }
     } else {
-        std::cout << std::endl << "Some tests FAILED!" << std::endl;
+        std::cout << std::endl << "Verification skipped (--no-verify). Get benchmark complete." << std::endl;
     }
     std::cout << "L0 log buffer size (bytes): " << trlMap.GetL0LogBufferSize() << std::endl;
+}
+
+namespace {
+
+// Disjoint key families: inserts use kInsertedKeyTag as first byte, probes use kProbeKeyTag (never inserted).
+constexpr uint8_t kInsertedKeyTag = 0xA7;
+constexpr uint8_t kProbeKeyTag = 0x5A;
+
+} // namespace
+
+// Insert many keys, then Get() on keys that were never inserted (different first-byte tag); report returned value counts.
+void TestTRLMapGetNegativeKeysMultiLevel(const std::vector<axiom::TRLMap::LevelConfig>& levelCfgs,
+                                         const std::vector<uint32_t>& weights,
+                                         int numInsertions,
+                                         int numProbes,
+                                         std::optional<uint64_t> seed = std::nullopt) {
+    if (levelCfgs.size() != weights.size() || levelCfgs.empty()) {
+        std::cerr << "Error: levels and weights must be non-empty and same length" << std::endl;
+        return;
+    }
+    uint64_t wsum = 0;
+    for (uint32_t w : weights) wsum += w;
+    if (wsum == 0) {
+        std::cerr << "Error: sum of weights must be > 0" << std::endl;
+        return;
+    }
+    if (numProbes < 1) {
+        std::cerr << "Error: numProbes must be >= 1" << std::endl;
+        return;
+    }
+
+    std::cout << "=== TRLMap Get Negative-Key Probe (multi-level) ===" << std::endl;
+    std::cout << "Levels: " << levelCfgs.size() << std::endl;
+    for (size_t i = 0; i < levelCfgs.size(); i++) {
+        const auto& c = levelCfgs[i];
+        std::cout << "  [" << i << "] bsp=" << static_cast<int>(c.bitSpacePower)
+                  << " la=" << static_cast<int>(c.lookaheadBits)
+                  << " vb=" << static_cast<int>(c.valueBits)
+                  << " range=[" << c.valueMin << "," << c.valueMax << "] weight=" << weights[i] << std::endl;
+    }
+    std::cout << "Insertions: " << numInsertions << ", probe keys (not inserted): " << numProbes << std::endl;
+
+    std::mt19937 rng;
+    if (seed.has_value()) {
+        rng.seed(seed.value());
+        std::cout << "Using seed: " << seed.value() << std::endl;
+    } else {
+        std::random_device rd;
+        rng.seed(rd());
+        std::cout << "Using random seed" << std::endl;
+    }
+
+    std::vector<double> wdouble(weights.begin(), weights.end());
+    std::discrete_distribution<int> levelDist(wdouble.begin(), wdouble.end());
+    std::uniform_int_distribution<int> keyLenDist(24, 40);
+    std::uniform_int_distribution<int> valueLenDist(16, 256);
+    std::uniform_int_distribution<uint8_t> byteDist(0, 255);
+
+    struct KeyValuePair {
+        std::vector<uint8_t> key;
+        uint16_t value;
+    };
+    std::vector<KeyValuePair> pairs(static_cast<size_t>(numInsertions));
+    for (int i = 0; i < numInsertions; i++) {
+        int keyLen = keyLenDist(rng);
+        pairs[i].key.resize(static_cast<size_t>(keyLen));
+        pairs[i].key[0] = kInsertedKeyTag;
+        for (int j = 1; j < keyLen; j++) {
+            pairs[i].key[static_cast<size_t>(j)] = byteDist(rng);
+        }
+        int valueLen = valueLenDist(rng);
+        for (int j = 0; j < valueLen; j++) (void)byteDist(rng);
+        int li = levelDist(rng);
+        const auto& c = levelCfgs[static_cast<size_t>(li)];
+        std::uniform_int_distribution<int> vdist(static_cast<int>(c.valueMin), static_cast<int>(c.valueMax));
+        pairs[i].value = static_cast<uint16_t>(vdist(rng));
+    }
+
+    long long kb_neg_pregen = -1;
+    if (ReadLinuxVmRssKb(&kb_neg_pregen)) {
+        std::cout << "[process VmRSS] after pregenerating insert keys/values (no TRLMap yet): " << kb_neg_pregen
+                  << " kB (~" << (kb_neg_pregen / 1024.0) << " MiB)" << std::endl;
+    } else {
+        std::cout << "[process VmRSS] after pregenerating insert keys/values: (unavailable)" << std::endl;
+    }
+    PrintGlibcMallocHeapStats("after pregenerating insert keys/values (no TRLMap yet)");
+
+    axiom::TRLMap trlMap(levelCfgs);
+
+    int warmupCount = numInsertions / 2;
+    for (int i = 0; i < warmupCount; i++) {
+        trlMap.Put(pairs[i].key.data(), pairs[i].key.size(), pairs[i].value);
+    }
+    for (int i = warmupCount; i < numInsertions; i++) {
+        trlMap.Put(pairs[i].key.data(), pairs[i].key.size(), pairs[i].value);
+    }
+
+    long long kb_neg_after_ins = -1;
+    if (ReadLinuxVmRssKb(&kb_neg_after_ins)) {
+        std::cout << "[process VmRSS] after all insertions (TRLMap populated): " << kb_neg_after_ins << " kB (~"
+                  << (kb_neg_after_ins / 1024.0) << " MiB)" << std::endl;
+        if (kb_neg_pregen >= 0) {
+            const long long d = kb_neg_after_ins - kb_neg_pregen;
+            std::cout << "[process VmRSS] delta (after insertions - after pregen): " << d << " kB (~" << (d / 1024.0)
+                      << " MiB) — includes empty TRLMap shell + inserted data vs pregen-only" << std::endl;
+        }
+    } else {
+        std::cout << "[process VmRSS] after all insertions: (unavailable)" << std::endl;
+    }
+    PrintGlibcMallocHeapStats("after all insertions (TRLMap populated)");
+
+    std::vector<std::vector<uint8_t>> probeKeys(static_cast<size_t>(numProbes));
+    for (int i = 0; i < numProbes; i++) {
+        int keyLen = keyLenDist(rng);
+        probeKeys[static_cast<size_t>(i)].resize(static_cast<size_t>(keyLen));
+        probeKeys[static_cast<size_t>(i)][0] = kProbeKeyTag;
+        for (int j = 1; j < keyLen; j++) {
+            probeKeys[static_cast<size_t>(i)][static_cast<size_t>(j)] = byteDist(rng);
+        }
+    }
+
+    std::cout << std::endl << "=== Negative-key Get phase ===" << std::endl;
+    int64_t totalReturned = 0;
+    int probesWithNonEmpty = 0;
+    auto t0 = std::chrono::high_resolution_clock::now();
+    for (int i = 0; i < numProbes; i++) {
+        const auto& k = probeKeys[static_cast<size_t>(i)];
+        std::vector<uint16_t> got = trlMap.Get(k.data(), k.size());
+        totalReturned += static_cast<int64_t>(got.size());
+        if (!got.empty()) probesWithNonEmpty++;
+    }
+    auto t1 = std::chrono::high_resolution_clock::now();
+    auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count();
+
+    std::cout << "Probe Gets wall time: " << ns << " ns (" << ns / 1000000.0 << " ms)" << std::endl;
+    if (numProbes > 0) {
+        std::cout << "Average time per Get: " << (static_cast<double>(ns) / static_cast<double>(numProbes)) << " ns"
+                  << std::endl;
+    }
+    std::cout << std::endl << "=== Negative-key results ===" << std::endl;
+    std::cout << "Probe keys: " << numProbes << std::endl;
+    std::cout << "Probes with at least one returned value: " << probesWithNonEmpty << " ("
+              << (numProbes ? (100.0 * static_cast<double>(probesWithNonEmpty) / static_cast<double>(numProbes)) : 0.0)
+              << "%)" << std::endl;
+    std::cout << "Total uint16_t values returned (sum of Get result sizes): " << totalReturned << std::endl;
+    if (numProbes > 0) {
+        std::cout << "Average values returned per probe: "
+                  << (static_cast<double>(totalReturned) / static_cast<double>(numProbes)) << std::endl;
+    }
+}
+
+void TestTRLMapGetNegativeKeys(int bitSpacePower,
+                               int numInsertions,
+                               int numProbes,
+                               uint8_t lookaheadBits,
+                               uint16_t maxValue,
+                               std::optional<uint64_t> seed = std::nullopt) {
+    if (numProbes < 1) {
+        std::cerr << "Error: numProbes must be >= 1" << std::endl;
+        return;
+    }
+    std::cout << "=== TRLMap Get Negative-Key Probe (single-level) ===" << std::endl;
+    std::cout << "Bit space: 2^" << bitSpacePower << ", lookahead " << static_cast<int>(lookaheadBits)
+              << ", max value " << maxValue << std::endl;
+    std::cout << "Insertions: " << numInsertions << ", probe keys: " << numProbes << std::endl;
+
+    uint64_t bitSpaceSize = 1ULL << bitSpacePower;
+    uint8_t valueBits = 0;
+    uint16_t temp = maxValue;
+    while (temp > 0) {
+        valueBits++;
+        temp >>= 1;
+    }
+    if (valueBits == 0) valueBits = 1;
+
+    std::mt19937 rng;
+    if (seed.has_value()) {
+        rng.seed(seed.value());
+        std::cout << "Using seed: " << seed.value() << std::endl;
+    } else {
+        std::random_device rd;
+        rng.seed(rd());
+        std::cout << "Using random seed" << std::endl;
+    }
+
+    std::uniform_int_distribution<int> keyLenDist(24, 40);
+    std::uniform_int_distribution<int> valueLenDist(16, 256);
+    std::uniform_int_distribution<uint8_t> byteDist(0, 255);
+    std::uniform_int_distribution<uint16_t> valueDist(1, maxValue);
+
+    struct KeyValuePair {
+        std::vector<uint8_t> key;
+        uint16_t value;
+    };
+    std::vector<KeyValuePair> pairs(static_cast<size_t>(numInsertions));
+    for (int i = 0; i < numInsertions; i++) {
+        int keyLen = keyLenDist(rng);
+        pairs[i].key.resize(static_cast<size_t>(keyLen));
+        pairs[i].key[0] = kInsertedKeyTag;
+        for (int j = 1; j < keyLen; j++) pairs[i].key[static_cast<size_t>(j)] = byteDist(rng);
+        int valueLen = valueLenDist(rng);
+        for (int j = 0; j < valueLen; j++) (void)byteDist(rng);
+        pairs[i].value = valueDist(rng);
+    }
+
+    long long kb_neg_sl_pregen = -1;
+    if (ReadLinuxVmRssKb(&kb_neg_sl_pregen)) {
+        std::cout << "[process VmRSS] after pregenerating insert keys/values (no TRLMap yet): " << kb_neg_sl_pregen
+                  << " kB (~" << (kb_neg_sl_pregen / 1024.0) << " MiB)" << std::endl;
+    } else {
+        std::cout << "[process VmRSS] after pregenerating insert keys/values: (unavailable)" << std::endl;
+    }
+    PrintGlibcMallocHeapStats("after pregenerating insert keys/values (no TRLMap yet)");
+
+    axiom::TRLMap trlMap(bitSpaceSize, lookaheadBits, valueBits);
+
+    int warmupCount = numInsertions / 2;
+    for (int i = 0; i < warmupCount; i++) {
+        trlMap.Put(pairs[i].key.data(), pairs[i].key.size(), pairs[i].value);
+    }
+    for (int i = warmupCount; i < numInsertions; i++) {
+        trlMap.Put(pairs[i].key.data(), pairs[i].key.size(), pairs[i].value);
+    }
+
+    long long kb_neg_sl_after_ins = -1;
+    if (ReadLinuxVmRssKb(&kb_neg_sl_after_ins)) {
+        std::cout << "[process VmRSS] after all insertions (TRLMap populated): " << kb_neg_sl_after_ins << " kB (~"
+                  << (kb_neg_sl_after_ins / 1024.0) << " MiB)" << std::endl;
+        if (kb_neg_sl_pregen >= 0) {
+            const long long d = kb_neg_sl_after_ins - kb_neg_sl_pregen;
+            std::cout << "[process VmRSS] delta (after insertions - after pregen): " << d << " kB (~" << (d / 1024.0)
+                      << " MiB) — includes empty TRLMap shell + inserted data vs pregen-only" << std::endl;
+        }
+    } else {
+        std::cout << "[process VmRSS] after all insertions: (unavailable)" << std::endl;
+    }
+    PrintGlibcMallocHeapStats("after all insertions (TRLMap populated)");
+
+    std::vector<std::vector<uint8_t>> probeKeys(static_cast<size_t>(numProbes));
+    for (int i = 0; i < numProbes; i++) {
+        int keyLen = keyLenDist(rng);
+        probeKeys[static_cast<size_t>(i)].resize(static_cast<size_t>(keyLen));
+        probeKeys[static_cast<size_t>(i)][0] = kProbeKeyTag;
+        for (int j = 1; j < keyLen; j++) probeKeys[static_cast<size_t>(i)][static_cast<size_t>(j)] = byteDist(rng);
+    }
+
+    std::cout << std::endl << "=== Negative-key Get phase ===" << std::endl;
+    int64_t totalReturned = 0;
+    int probesWithNonEmpty = 0;
+    auto t0 = std::chrono::high_resolution_clock::now();
+    for (int i = 0; i < numProbes; i++) {
+        const auto& k = probeKeys[static_cast<size_t>(i)];
+        std::vector<uint16_t> got = trlMap.Get(k.data(), k.size());
+        totalReturned += static_cast<int64_t>(got.size());
+        if (!got.empty()) probesWithNonEmpty++;
+    }
+    auto t1 = std::chrono::high_resolution_clock::now();
+    auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count();
+
+    std::cout << "Probe Gets wall time: " << ns << " ns (" << ns / 1000000.0 << " ms)" << std::endl;
+    if (numProbes > 0) {
+        std::cout << "Average time per Get: " << (static_cast<double>(ns) / static_cast<double>(numProbes)) << " ns"
+                  << std::endl;
+    }
+    std::cout << std::endl << "=== Negative-key results ===" << std::endl;
+    std::cout << "Probe keys: " << numProbes << std::endl;
+    std::cout << "Probes with at least one returned value: " << probesWithNonEmpty << " ("
+              << (numProbes ? (100.0 * static_cast<double>(probesWithNonEmpty) / static_cast<double>(numProbes)) : 0.0)
+              << "%)" << std::endl;
+    std::cout << "Total uint16_t values returned (sum of Get result sizes): " << totalReturned << std::endl;
+    if (numProbes > 0) {
+        std::cout << "Average values returned per probe: "
+                  << (static_cast<double>(totalReturned) / static_cast<double>(numProbes)) << std::endl;
+    }
 }
 
 void TestInsertion(int numThreads, int kvPairsPerThread, size_t walMaxBytes = 64 * 1024, size_t walMaxEntries = 1000, std::optional<uint64_t> seed = std::nullopt, size_t numKeysToDump = 0) {
@@ -1067,6 +2101,45 @@ int main(int argc, char* argv[]) {
         std::cout << "Expected Chunk size: " << (sizeof(uint8_t*) + sizeof(uint32_t) + sizeof(uint32_t)) << " bytes" << std::endl;
         return 0;
     }
+
+    if (mode == "--estimate-trl-multi-bits") {
+        if (argc < 4) {
+            std::cerr << "Usage: " << argv[0] << " --estimate-trl-multi-bits <levels.json> <total_elements>" << std::endl;
+            return 1;
+        }
+        const uint64_t n = std::strtoull(argv[3], nullptr, 10);
+        try {
+            const uint64_t bits =
+                axiom::TRLMap::EstimateMultiLevelTotalBitsFromLevelsJson(argv[2], n);
+            const long double bytes = static_cast<long double>(bits) / 8.0L;
+            const long double gib = bytes / (1024.0L * 1024.0L * 1024.0L);
+            const axiom::TRLMap::MultiLevelChunkLoadEstimate chunk_est =
+                axiom::TRLMap::EstimateMultiLevelChunkLoadFromLevelsJson(argv[2], n);
+            std::cout << "total_elements: " << n << std::endl;
+            std::cout << "estimated total bits (model): " << bits << std::endl;
+            std::cout << "if interpreted as bytes (bits/8): " << std::fixed << std::setprecision(2)
+                      << static_cast<double>(bytes) << " (" << static_cast<double>(gib) << " GiB)"
+                      << std::endl;
+            std::cout << "chunk fullness (uniform hash into slot space; slots_per_chunk="
+                      << axiom::kTrlSlotsPerChunk << "):" << std::endl;
+            for (size_t i = 0; i < chunk_est.per_level.size(); ++i) {
+                const axiom::TRLMap::LevelChunkLoadEstimate& pl = chunk_est.per_level[i];
+                std::cout << "  level " << i << ": slots=2^bsp=" << pl.num_slots
+                          << " chunks=" << pl.num_chunks << " elements=" << pl.num_elements
+                          << " avg_entries_per_chunk=" << std::setprecision(6) << pl.avg_elements_per_chunk
+                          << std::endl;
+            }
+            std::cout << "  all levels: total_chunks=" << chunk_est.total_chunks
+                      << " total_elements=" << chunk_est.total_elements
+                      << " global_avg_entries_per_chunk=" << std::setprecision(6)
+                      << chunk_est.global_avg_elements_per_chunk << std::endl;
+            std::cout << std::defaultfloat;
+        } catch (const std::exception& e) {
+            std::cerr << "Error: " << e.what() << std::endl;
+            return 1;
+        }
+        return 0;
+    }
     
     // Handle --test-shift-bits
     if (mode == "--test-shift-bits") {
@@ -1153,24 +2226,87 @@ int main(int argc, char* argv[]) {
     if (mode == "--test-trlmap") {
         int numThreads = 1;
         int numElements = 1 << 28;  // 2^28 = 268435456
-        
-        if (argc > 2) {
-            numThreads = std::atoi(argv[2]);
-            if (numThreads < 1) {
-                std::cerr << "Error: Thread count must be >= 1" << std::endl;
+        std::optional<std::string> levelsJsonPath;
+        std::optional<uint64_t> seed;
+        double levelLoadFillRatio = 0.0;
+        int levelLoadPollMs = 1000;
+        std::vector<int> positionals;
+
+        for (int i = 2; i < argc;) {
+            std::string arg = argv[i];
+            if (arg == "--levels-json" || arg == "--level-json") {
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: --levels-json requires a path" << std::endl;
+                    return 1;
+                }
+                levelsJsonPath = std::string(argv[i + 1]);
+                i += 2;
+            } else if (arg == "--seed" || arg == "-s") {
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: --seed requires a value" << std::endl;
+                    return 1;
+                }
+                seed = static_cast<uint64_t>(std::strtoull(argv[i + 1], nullptr, 10));
+                i += 2;
+            } else if (arg == "--level-load-fill-ratio") {
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: --level-load-fill-ratio requires a value" << std::endl;
+                    return 1;
+                }
+                levelLoadFillRatio = std::atof(argv[i + 1]);
+                i += 2;
+            } else if (arg == "--level-load-poll-ms") {
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: --level-load-poll-ms requires a value" << std::endl;
+                    return 1;
+                }
+                levelLoadPollMs = std::atoi(argv[i + 1]);
+                if (levelLoadPollMs < 1) {
+                    std::cerr << "Error: --level-load-poll-ms must be >= 1" << std::endl;
+                    return 1;
+                }
+                i += 2;
+            } else if (!arg.empty() && arg[0] != '-') {
+                positionals.push_back(std::atoi(arg.c_str()));
+                ++i;
+            } else {
+                std::cerr << "Error: unknown flag for --test-trlmap: " << arg << std::endl;
                 return 1;
             }
         }
-        
-        if (argc > 3) {
-            numElements = std::atoi(argv[3]);
+
+        if (!positionals.empty()) {
+            if (positionals[0] < 1) {
+                std::cerr << "Error: Thread count must be >= 1" << std::endl;
+                return 1;
+            }
+            numThreads = positionals[0];
+        }
+        if (positionals.size() >= 2) {
+            numElements = positionals[1];
             if (numElements < 1) {
                 std::cerr << "Error: Number of elements must be >= 1" << std::endl;
                 return 1;
             }
         }
-        
-        TestTRLMap(numThreads, numElements);
+
+        if (!levelsJsonPath.has_value() && levelLoadFillRatio > 0.0) {
+            std::cerr << "Error: --levels-json is required when using --level-load-fill-ratio" << std::endl;
+            return 1;
+        }
+
+        if (levelsJsonPath.has_value()) {
+            std::vector<axiom::TRLMap::LevelConfig> mlLevels;
+            std::vector<uint32_t> mlWeights;
+            if (!LoadLevelsFromJsonFile(levelsJsonPath.value(), &mlLevels, &mlWeights)) {
+                std::cerr << "Error: failed to load or parse --levels-json " << levelsJsonPath.value() << std::endl;
+                return 1;
+            }
+            TestTRLMapMultiLevel(numThreads, numElements, mlLevels, mlWeights, levelLoadFillRatio, levelLoadPollMs,
+                                  seed);
+        } else {
+            TestTRLMap(numThreads, numElements);
+        }
         return 0;
     }
     
@@ -1178,15 +2314,32 @@ int main(int argc, char* argv[]) {
     if (mode == "--test-trlmap-get") {
         int bitSpacePower = 20;
         int numInsertions = 1000;
+        int getThreads = 1;
+        bool verifyWithRefMap = true;
         uint8_t lookaheadBits = 3;
         uint16_t maxValue = 63;
         std::optional<uint64_t> seed = std::nullopt;
-        
-        // Parse named flags
+        std::optional<std::string> levelsJsonPath;
+        std::vector<std::string> levelCsvSpecs;
+
         for (int i = 2; i < argc; i++) {
             std::string arg = argv[i];
-            
-            if (arg == "--bit-space-power" || arg == "-b") {
+
+            if (arg == "--no-verify") {
+                verifyWithRefMap = false;
+            } else if (arg == "--levels-json" || arg == "--level-json") {
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: --levels-json requires a path" << std::endl;
+                    return 1;
+                }
+                levelsJsonPath = std::string(argv[++i]);
+            } else if (arg == "--level") {
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: --level requires bsp,la,vb,vmin,vmax,weight" << std::endl;
+                    return 1;
+                }
+                levelCsvSpecs.push_back(argv[++i]);
+            } else if (arg == "--bit-space-power" || arg == "-b") {
                 if (i + 1 >= argc) {
                     std::cerr << "Error: --bit-space-power requires a value" << std::endl;
                     return 1;
@@ -1234,14 +2387,202 @@ int main(int argc, char* argv[]) {
                     return 1;
                 }
                 seed = static_cast<uint64_t>(std::strtoull(argv[++i], nullptr, 10));
+            } else if (arg == "--get-threads") {
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: --get-threads requires a value" << std::endl;
+                    return 1;
+                }
+                getThreads = std::atoi(argv[++i]);
+                if (getThreads < 1) {
+                    std::cerr << "Error: --get-threads must be >= 1" << std::endl;
+                    return 1;
+                }
+                if (getThreads > 4096) {
+                    std::cerr << "Error: --get-threads too large (max 4096)" << std::endl;
+                    return 1;
+                }
             } else {
                 std::cerr << "Error: Unknown argument '" << arg << "'" << std::endl;
-                std::cerr << "Usage: --test-trlmap-get [--bit-space-power N] [--num-insertions N] [--lookahead-bits N] [--max-value N] [--seed N]" << std::endl;
+                std::cerr << "Usage: --test-trlmap-get [--levels-json path | --level CSV ...] [--num-insertions N] [--seed N] [--get-threads T] [--no-verify]" << std::endl;
+                std::cerr << "   or: --test-trlmap-get [--bit-space-power N] [--num-insertions N] [--lookahead-bits N] [--max-value N] [--seed N] [--get-threads T] [--no-verify]" << std::endl;
+                std::cerr << "  --no-verify: skip reference map and verification; one Get per insertion (pairs order); discard Get results (saves memory)." << std::endl;
                 return 1;
             }
         }
-        
-        TestTRLMapGet(bitSpacePower, numInsertions, lookaheadBits, maxValue, seed);
+
+        const bool multiFromJson = levelsJsonPath.has_value();
+        const bool multiFromFlags = !levelCsvSpecs.empty();
+        if (multiFromJson && multiFromFlags) {
+            std::cerr << "Error: use either --levels-json or --level, not both" << std::endl;
+            return 1;
+        }
+        if (multiFromJson || multiFromFlags) {
+            std::vector<axiom::TRLMap::LevelConfig> mlLevels;
+            std::vector<uint32_t> mlWeights;
+            if (multiFromJson) {
+                if (!LoadLevelsFromJsonFile(levelsJsonPath.value(), &mlLevels, &mlWeights)) {
+                    std::cerr << "Error: failed to load or parse --levels-json " << levelsJsonPath.value() << std::endl;
+                    return 1;
+                }
+            } else {
+                for (const std::string& csv : levelCsvSpecs) {
+                    axiom::TRLMap::LevelConfig c;
+                    uint32_t w = 0;
+                    if (!ParseLevelCsv(csv, &c, &w)) {
+                        std::cerr << "Error: invalid --level line (expect bsp,la,vb,vmin,vmax,weight): " << csv
+                                  << std::endl;
+                        return 1;
+                    }
+                    mlLevels.push_back(c);
+                    mlWeights.push_back(w);
+                }
+            }
+            try {
+                TestTRLMapGetMultiLevel(mlLevels, mlWeights, numInsertions, seed, getThreads, verifyWithRefMap);
+            } catch (const std::exception& e) {
+                std::cerr << "Error: " << e.what() << std::endl;
+                return 1;
+            }
+            return 0;
+        }
+
+        TestTRLMapGet(bitSpacePower, numInsertions, lookaheadBits, maxValue, seed, getThreads, verifyWithRefMap);
+        return 0;
+    }
+
+    // Handle --test-trlmap-get-negative (Get on keys that were never inserted)
+    if (mode == "--test-trlmap-get-negative") {
+        int bitSpacePower = 20;
+        int numInsertions = 1000;
+        int numProbes = -1;
+        uint8_t lookaheadBits = 3;
+        uint16_t maxValue = 63;
+        std::optional<uint64_t> seed = std::nullopt;
+        std::optional<std::string> levelsJsonPath;
+        std::vector<std::string> levelCsvSpecs;
+
+        for (int i = 2; i < argc; i++) {
+            std::string arg = argv[i];
+
+            if (arg == "--levels-json" || arg == "--level-json") {
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: --levels-json requires a path" << std::endl;
+                    return 1;
+                }
+                levelsJsonPath = std::string(argv[++i]);
+            } else if (arg == "--level") {
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: --level requires bsp,la,vb,vmin,vmax,weight" << std::endl;
+                    return 1;
+                }
+                levelCsvSpecs.push_back(argv[++i]);
+            } else if (arg == "--bit-space-power" || arg == "-b") {
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: --bit-space-power requires a value" << std::endl;
+                    return 1;
+                }
+                bitSpacePower = std::atoi(argv[++i]);
+                if (bitSpacePower < 1 || bitSpacePower > 63) {
+                    std::cerr << "Error: Bit space power must be between 1 and 63" << std::endl;
+                    return 1;
+                }
+            } else if (arg == "--num-insertions" || arg == "-n") {
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: --num-insertions requires a value" << std::endl;
+                    return 1;
+                }
+                numInsertions = std::atoi(argv[++i]);
+                if (numInsertions < 1) {
+                    std::cerr << "Error: Number of insertions must be >= 1" << std::endl;
+                    return 1;
+                }
+            } else if (arg == "--num-probes") {
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: --num-probes requires a value" << std::endl;
+                    return 1;
+                }
+                numProbes = std::atoi(argv[++i]);
+                if (numProbes < 1) {
+                    std::cerr << "Error: --num-probes must be >= 1" << std::endl;
+                    return 1;
+                }
+            } else if (arg == "--lookahead-bits" || arg == "-l") {
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: --lookahead-bits requires a value" << std::endl;
+                    return 1;
+                }
+                int lookaheadBitsInt = std::atoi(argv[++i]);
+                if (lookaheadBitsInt < 1 || lookaheadBitsInt > 255) {
+                    std::cerr << "Error: Lookahead bits must be between 1 and 255" << std::endl;
+                    return 1;
+                }
+                lookaheadBits = static_cast<uint8_t>(lookaheadBitsInt);
+            } else if (arg == "--max-value" || arg == "-m") {
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: --max-value requires a value" << std::endl;
+                    return 1;
+                }
+                int maxValueInt = std::atoi(argv[++i]);
+                if (maxValueInt < 1 || maxValueInt > 65535) {
+                    std::cerr << "Error: Max value must be between 1 and 65535" << std::endl;
+                    return 1;
+                }
+                maxValue = static_cast<uint16_t>(maxValueInt);
+            } else if (arg == "--seed" || arg == "-s") {
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: --seed requires a value" << std::endl;
+                    return 1;
+                }
+                seed = static_cast<uint64_t>(std::strtoull(argv[++i], nullptr, 10));
+            } else {
+                std::cerr << "Error: Unknown argument '" << arg << "'" << std::endl;
+                std::cerr << "Usage: --test-trlmap-get-negative [--levels-json path | --level CSV ...] [--num-insertions N] [--num-probes N] [--seed N]"
+                          << std::endl;
+                std::cerr << "   or: --test-trlmap-get-negative [--bit-space-power N] [--num-insertions N] [--num-probes N] [--lookahead-bits N] [--max-value N] [--seed N]"
+                          << std::endl;
+                return 1;
+            }
+        }
+
+        if (numProbes < 0) numProbes = numInsertions;
+
+        const bool multiFromJson = levelsJsonPath.has_value();
+        const bool multiFromFlags = !levelCsvSpecs.empty();
+        if (multiFromJson && multiFromFlags) {
+            std::cerr << "Error: use either --levels-json or --level, not both" << std::endl;
+            return 1;
+        }
+        if (multiFromJson || multiFromFlags) {
+            std::vector<axiom::TRLMap::LevelConfig> mlLevels;
+            std::vector<uint32_t> mlWeights;
+            if (multiFromJson) {
+                if (!LoadLevelsFromJsonFile(levelsJsonPath.value(), &mlLevels, &mlWeights)) {
+                    std::cerr << "Error: failed to load or parse --levels-json " << levelsJsonPath.value() << std::endl;
+                    return 1;
+                }
+            } else {
+                for (const std::string& csv : levelCsvSpecs) {
+                    axiom::TRLMap::LevelConfig c;
+                    uint32_t w = 0;
+                    if (!ParseLevelCsv(csv, &c, &w)) {
+                        std::cerr << "Error: invalid --level line (expect bsp,la,vb,vmin,vmax,weight): " << csv
+                                  << std::endl;
+                        return 1;
+                    }
+                    mlLevels.push_back(c);
+                    mlWeights.push_back(w);
+                }
+            }
+            try {
+                TestTRLMapGetNegativeKeysMultiLevel(mlLevels, mlWeights, numInsertions, numProbes, seed);
+            } catch (const std::exception& e) {
+                std::cerr << "Error: " << e.what() << std::endl;
+                return 1;
+            }
+            return 0;
+        }
+
+        TestTRLMapGetNegativeKeys(bitSpacePower, numInsertions, numProbes, lookaheadBits, maxValue, seed);
         return 0;
     }
     

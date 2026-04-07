@@ -344,8 +344,11 @@ axiom-cpp/
 │   ├── database.cpp        # Database implementation
 │   ├── flush.cpp           # FlushMemtables implementation, TRLMap L0 log file creation
 │   ├── memtable.cpp        # Memtable and MemtableSet implementation
-│   ├── trl_map.cpp         # TRLMap implementation, L0 log buffer, WriteL0LogBuffer
+│   ├── trl_map.cpp         # TRLMap implementation, L0 log buffer, chunk serialize/deserialize
+│   ├── main.cpp            # CLI, TRLMap Get harnesses (single/multi-level, --get-threads), VmRSS helpers
 │   └── wal.cpp             # WAL implementation
+├── tests/
+│   └── trlmap_get_levels_example.json  # Example multi-level config for --test-trlmap-get --levels-json
 └── PROGRESS.md             # This file
 ```
 
@@ -489,5 +492,134 @@ When the Replay block was deleted (lines 328–1123 in the .cpp at that time), t
 
 ---
 
-*Last Updated: Bucket allocator, compaction, WAL fix, and compaction-worker design documented*
+## TRLMap: multi-level Get harness, memory measurement, allocation tuning, parallel Get (2026)
+
+This section records work on **in-memory TRLMap** behavior, benchmarking harnesses, and small implementation choices. It complements the earlier “strip-down” / persistence notes: here the focus is **correctness at scale**, **resident memory**, and **read throughput under concurrency**.
+
+### Multi-level `Get` test harness (`src/main.cpp`)
+
+**Purpose**: Stress `TRLMap` with **multiple logical levels** (segmented bit-space), weighted value routing, and full **Put → reference map → Get → verify** cycle, with optional **RSS and malloc** telemetry.
+
+**Configuration**:
+
+- **JSON**: `tests/trlmap_get_levels_example.json` — `weights` array and `levels[]` entries with `bitSpacePower`, `lookaheadBits`, `valueBits`, `valueMin`, `valueMax`. The harness loads these via nlohmann/json (`LoadLevelsFromJsonFile`).
+- **CLI**: `--test-trlmap-get --levels-json <path>` (or repeated `--level bsp,la,vb,vmin,vmax,weight` CSV lines). Shared flags: `--num-insertions` / `-n`, `--seed` / `-s`, **`--get-threads T`** (see below).
+- **Unified K**: `RebuildFromLevelConfigs` requires `bitSpacePower + lookaheadBits` to be the same for every level; the example JSON is maintained with that constraint as levels are edited (e.g. when bumping BSP, LA is chosen so K stays fixed).
+
+**Data generation**:
+
+- For each insertion: random key length **24–40** bytes; a **value-length loop** consumes extra RNG bytes (16–256 iterations) so the RNG stream matches older harness behavior without storing those bytes.
+- **Level choice**: `std::discrete_distribution` over `weights`.
+- **Value**: uniform in `[valueMin, valueMax]` for the chosen level’s config.
+
+**Phases**:
+
+1. **Pregenerate** all `(key, value)` pairs into a `vector` (timed).
+2. **VmRSS** (`ReadLinuxVmRssKb`) and **glibc malloc stats** (`PrintGlibcMallocHeapStats`) after pregen.
+3. **Construct** `TRLMap(levelCfgs)` (multi-level ctor).
+4. **Inserts**: first half **warmup** (untimed), second half **timed** (with `PerfEnable`/`PerfDisable` around timed portion).
+5. **VmRSS / malloc** after warmup only, after all inserts, with **deltas** printed: full delta vs pregen, and “timed half only” (after all − after warmup).
+6. **Reference map**: `std::map<std::vector<uint8_t>, std::set<uint16_t>>` — for each pair, insert value into the set for that key (handles duplicate keys with multiple values). Build time is reported.
+7. **Optional chunk inspection**: `DumpChunk(0)` after inserts.
+8. **Get phase**: see “Parallel Get” below.
+9. **Verification**: iterate `referenceMap` in map order; for each key, every expected value must appear in the `Get` result. **Extra** returned values are allowed (multi-level probe can produce false positives relative to a strict single-level model); the test only checks **no missing** expected values.
+
+**Representative scale runs** (same seed **42**, JSON evolved as BSP was raised across sessions):
+
+| Insertions | Notes |
+|------------|--------|
+| 7 654 780 | 4× 1 913 695 baseline; multi-level VmRSS deltas tracked vs pregen. |
+| 15 309 560 | Double again; confirms ~linear growth of incremental TRLMap RSS. |
+| 30 619 120 | Double again; full harness end-to-end in the ~3–3.5 minute wall-clock range on a representative machine (pregen + inserts + ref map + single-thread Get dominant). |
+
+Exact **levels printed** (bsp / la / vb / ranges) depend on the **saved JSON** at run time, not only insertion count.
+
+### Memory and “bits per key” observations (empirical, not a spec)
+
+These are **engineering interpretations** of runs, useful for sanity-checking the implementation:
+
+- **Pregen dominates RSS**: Holding millions of variable-length keys and running the reference `std::map` costs far more than the **incremental** resident set added by populating the TRLMap. The printed **delta (insertions − pregen)** is the interesting TRLMap-ish increment.
+- **Delta vs N** is **approximately linear** in insertion count; the **ratio** of that delta to total VmRSS **shrinks** as N grows, so “overhead feels smaller” at 30M than at 2M even though absolute delta grows.
+- **Practical bits/key** (total TRLMap-oriented bytes ÷ keys) **improves** from medium scale (~**14** bpk at ~1.9M keys in one accounting) toward large scale (~**12.x** bpk) because **per-chunk fixed costs** (bitmaps, headers, allocator rounding, imperfect fill) are **amortized** over more entries per touched chunk.
+- **Theoretical payload** for the entry layout (order **~11 bpk** in one back-of-envelope) vs **measured fragmented** resident in the **~12.2 bpk** range: the gap is only **~1–2 bits/key** — small compared to pointer-heavy structures; most of the win is already in dense packing.
+
+### Chunk layout and heap accounting (`struct Chunk`, `src/trl_map.cpp`)
+
+Each **`Chunk`** holds:
+
+| Field | Role |
+|------|------|
+| `bitmap` | `kTrlSlotsPerChunk` bits (one global slot per bit in this chunk). |
+| `entries` | Packed entry bytes (`malloc`/`realloc`), or `nullptr` if empty. |
+| **`elementCount`** (`uint32_t`) | Number of **packed entries** in this chunk. |
+| **`capacityBytes`** (`uint32_t`) | Bytes currently **`malloc`/`realloc`’d** for `entries`. **`0`** means “unknown / legacy” — logical size is derived only from `HeapAllocationSize(elementCount, bitsPerEntry)` until a buffer is allocated. |
+
+The two `uint32_t` fields sit next to each other after the pointer so the scalar tail packs without extra padding for typical ABIs.
+
+**Helpers** (unchanged in spirit):
+
+- `HeapAllocationSize(elementCount, bitsPerEntry)` — packed byte size rounded up to **16-byte** boundaries.
+- `InitialChunkEntriesHeapSize(bitsPerEntry)` ≡ `HeapAllocationSize(0, bitsPerEntry)` for the first allocation on insert.
+
+**Insert / resize behavior**: `InsertPackedEntryInto` and `InsertFromHash` compare `new_heap_size` against **`max(logical_heap, capacityBytes)`** so a **larger** preallocated buffer (e.g. during widen migration) is not **shrunk** on the first insert. After any grow `realloc`, **`capacityBytes`** is updated to the new size.
+
+**Serialization / checkpoint**: On-disk chunk records still carry **`element_count`** in the header; load/store paths read/write **`Chunk::elementCount`** and **`capacityBytes`** together with `entries`.
+
+#### Historical experiment: minimum first-allocation floor
+
+A **minimum first-allocation floor** (e.g. **32 B**, later **640 B**) on first `malloc` was tried. On large multi-level runs, **VmRSS** deltas barely moved, so the floor was **removed**. First allocation uses **only** `HeapAllocationSize` / `neededHeap` from `DeserializeChunk`.
+
+### Level widen migration (`WidenLevelBitspace`) and staging preallocation
+
+Multi-level mode can **widen** one level’s bit-space (`bitSpacePower += 1`, `lookaheadBits -= 1`) by migrating **old** `chunks_` into a full **staging** chunk table (`chunks_staging_`, `levels_staging_`), then swapping pointers under `widen_mutex_`.
+
+- **Staging locks**: `staging_lock_bitmap_` + `LockStagingChunk` / `UnlockStagingChunk`; `InsertPackedEntryInto(..., acquire_lock=true)` serializes with concurrent `Get`/`Put` paths that route to staging while migration is active.
+- **Within the widened level**, old **level-local** chunk index **i** maps to new level-local chunks **2i** and **2i+1** (same level `baseChunk` geometry; slot remap `local_n = ((local << la_old) \| la) >> la_new`).
+- **Preallocation**: Before copying entries out of an old chunk that belongs to the level being widened, the implementation **pre-sizes** the two target staging chunks’ `entries` buffers to roughly **`ceil(0.54 × parent_packed_entry_count)`** entries worth of heap **each** (i.e. **~½ + ε** per child to absorb skew and later growth). If `malloc` fails, migration falls back to lazy allocation as before.
+- **`OldChunkTablesGuard`**: On success, the previous live chunk table + lock bitmap are torn down; **counts and capacity live inside each `Chunk`**, so there is no separate `chunk_element_counts_` array to swap or free.
+
+### Parallel `Get` benchmark (`--get-threads`)
+
+**Motivation**: Measure **read throughput** when multiple threads issue `Get` concurrently, similar to a read-heavy workload sharing one map.
+
+**Implementation** (`src/main.cpp`):
+
+- Static helper **`TimedTRLMapGetPhase`**: if `getThreads <= 1`, sequential loop; else spawn `getThreads` workers. Worker `t` owns key indices **`[t * N / T, (t+1) * N / T)`** over the prebuilt `keysToGet` vector (same order as `referenceMap` iteration — deterministic map order).
+- **`TestTRLMapGetMultiLevel`** and **`TestTRLMapGet`** (single-level) both use this helper.
+- **Output**: **Get phase wall time**; **average wall ns per Get** (= wall / total keys); if `getThreads > 1`, per-thread **slice wall time**, **keys in slice**, **ns/Get within slice**, and **sum of per-thread times** (aggregate CPU-time-ish sum, not wall).
+
+**Thread safety**: `TRLMap::Get` uses **per-chunk** spinlocks (`lockBitmap_` atomics, `LockChunk` / `UnlockChunk`). Concurrent `Get` calls that touch **different** chunks proceed in parallel; same-chunk contention serializes. Multi-level `Get` locks one chunk per level in sequence per call.
+
+**Representative numbers** (~**30 619 120** unique keys, same harness as above, **Get phase only**):
+
+| `getThreads` | Get wall (order of magnitude) | Wall ns / key (order of magnitude) |
+|--------------|-------------------------------|--------------------------------------|
+| 1 | ~54 s | ~1768 ns |
+| 4 | ~14 s | ~456 ns |
+| 8 | ~7 s | ~233 ns |
+
+On a typical **8-core** host, scaling **1 → 4 → 8** threads stayed **close to linear**: wall time went **~54 s → ~14 s → ~7 s**, i.e. **~3.9×** and **~7.7×** versus single-threaded—only a few percent off the ideal **4×** and **8×**. Per-thread slice times sit in the **~1.7–1.9 µs/Get** range, so work is spread evenly enough that **throughput tracks core count** here rather than falling apart.
+
+**Where sublinear scaling actually shows up** is a different question: **more threads than physical cores** (oversubscription), or **very large T** on a fixed machine, where memory bandwidth and occasional **same-chunk** lock contention cap out. The measured 8-thread point is **not** an example of bad sublinearity—it is **strong scaling** through full machine width.
+
+**SOTA / positioning link (now backed by measurement):** In discussions of how TRLMap compares to common “many filters per lookup” designs, one argument is that a **single global index** can expose **more parallel read throughput**—fewer dependent probes, and hash-routed chunks so concurrent `Get`s mostly hit **different chunk locks**. That was previously a **design claim**; the numbers above are **empirical**: at **~30.6M** unique keys, Get-phase wall time scales **~linearly with thread count up to 8** on the machine used, with correctness unchanged (full verification still passes). So **high parallelism holds steady** in this regime; further threads would need a larger core count (or would fight oversubscription).
+
+### CMake / build knobs relevant to TRLMap
+
+- **`AXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2`** (default **10** → 1024 slots per chunk): compile definition in `CMakeLists.txt`; change chunk granularity and thus chunk count for a given bit-space.
+- **`AXIOM_USE_JEMALLOC`**: optional link of jemalloc for malloc-heavy workloads (off by default); relevant when studying allocator behavior vs glibc.
+
+### Files touched by this thread of work (reference)
+
+| Area | Files |
+|------|--------|
+| TRLMap core | `include/trl_map.h`, `src/trl_map.cpp` |
+| Harnesses, CLI, VmRSS/malloc helpers | `src/main.cpp` |
+| Example multi-level config | `tests/trlmap_get_levels_example.json` |
+| Build | `CMakeLists.txt` |
+| Design notes (this doc), repo pointer | `PROGRESS.md`, `README.md` |
+
+---
+
+*Last Updated: TRLMap — `Chunk` embeds `elementCount` + `capacityBytes` (uint32_t); heap growth respects preallocated capacity; widen migration documents staging locks and ~½+ε child preallocation; PROGRESS section on parallel `chunk_element_counts_` removed; prior: parallel Get harness, entries floor experiment, `--get-threads`, bucket allocator, compaction, WAL*
 

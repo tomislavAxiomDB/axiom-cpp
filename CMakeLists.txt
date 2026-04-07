@@ -67,6 +67,14 @@ if(NOT zstd_POPULATED)
     add_subdirectory(${zstd_SOURCE_DIR}/build/cmake ${zstd_BINARY_DIR})
 endif()
 
+# nlohmann/json (header-only)
+FetchContent_Declare(
+    nlohmann_json
+    GIT_REPOSITORY https://github.com/nlohmann/json.git
+    GIT_TAG v3.11.3
+)
+FetchContent_MakeAvailable(nlohmann_json)
+
 # Add source files
 add_executable(axiom-cpp
     src/main.cpp
@@ -93,6 +101,24 @@ target_include_directories(axiom-cpp PRIVATE
     ${zstd_SOURCE_DIR}/lib
 )
 
-# Link Abseil and zstd
-target_link_libraries(axiom-cpp PRIVATE absl::btree absl::base libzstd_static)
+# Optional jemalloc (malloc/free replacement; good for realloc-heavy workloads). Link first so symbols resolve here.
+option(AXIOM_USE_JEMALLOC "Link jemalloc as the malloc implementation" OFF)
+if(AXIOM_USE_JEMALLOC)
+    find_library(JEMALLOC_LIBRARY NAMES jemalloc)
+    if(NOT JEMALLOC_LIBRARY)
+        message(FATAL_ERROR
+            "AXIOM_USE_JEMALLOC is ON but libjemalloc was not found. "
+            "Install libjemalloc-dev (e.g. apt install libjemalloc-dev) or configure with -DAXIOM_USE_JEMALLOC=OFF")
+    endif()
+endif()
+
+# Link Abseil, zstd, nlohmann_json
+if(AXIOM_USE_JEMALLOC)
+    target_link_libraries(axiom-cpp PRIVATE ${JEMALLOC_LIBRARY})
+endif()
+target_link_libraries(axiom-cpp PRIVATE absl::btree absl::base libzstd_static nlohmann_json::nlohmann_json)
+
+# TRLMap: slots per chunk = 2^N (default N=10 => 1024). Override: -DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=11
+set(AXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2 "10" CACHE STRING "TRLMap: log2(slots per chunk)")
+target_compile_definitions(axiom-cpp PRIVATE AXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=${AXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2})
 

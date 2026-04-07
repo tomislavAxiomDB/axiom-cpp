@@ -19,7 +19,7 @@
 namespace axiom {
 
 void RunTRLMapSerializeTests(std::optional<uint64_t> seed) {
-    constexpr uint64_t kBitSpaceSize = 1024;  // single chunk
+    constexpr uint64_t kBitSpaceSize = kTrlSlotsPerChunk;  // single chunk
     constexpr uint8_t kLookaheadBits = 8;
     constexpr uint8_t kValueBits = 16;
     constexpr size_t kNumKVs = 100;
@@ -75,7 +75,7 @@ void RunTRLMapSerializeTests(std::optional<uint64_t> seed) {
         std::exit(1);
     }
     constexpr size_t kHeader = 13;
-    constexpr size_t kBitmapBytes = 128;
+    constexpr size_t kBitmapBytes = kTrlChunkBitmapBytes;
     size_t bitmap_sum = 0;
     for (size_t i = 0; i < kBitmapBytes && kHeader + i < written; i++)
         bitmap_sum += buf[kHeader + i];
@@ -261,7 +261,7 @@ void RunTRLMapContinuationStatsTests(std::optional<uint64_t> seed,
     uint64_t totalEntries = 0;
     uint64_t totalNonEmptySlots = 0;
     uint64_t totalContinuationOnes = 0;
-    constexpr double kSlotsPerChunk = 1024.0;
+    constexpr double kSlotsPerChunk = static_cast<double>(kTrlSlotsPerChunk);
     const size_t numChunks = allStats.size();
     uint64_t chunksWithAnyBitmapBits = 0;
     double sumFillAllChunks = 0.0;
@@ -473,7 +473,7 @@ void RunTRLMapContinuationStatsTests(std::optional<uint64_t> seed,
     // with Zstd, to estimate remaining compressible structure.
     const uint32_t bitsPerEntry = 2u + static_cast<uint32_t>(kLookaheadBits) + static_cast<uint32_t>(kValueBits);
     constexpr size_t kChunkHeaderSize = 13;     // [chunkIdx:8 LE][bitsPerEntry:1][ec:4 LE]
-    constexpr size_t kChunkBitmapBytes = 128;  // 1024/8
+    constexpr size_t kChunkBitmapBytes = kTrlChunkBitmapBytes;
     constexpr size_t kPayloadOffset = kChunkHeaderSize + kChunkBitmapBytes;
 
     const int zstdLevel = 3;

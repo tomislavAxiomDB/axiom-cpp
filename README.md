@@ -17,3 +17,7 @@ make
 ./axiom-cpp
 ```
 
+## Documentation
+
+Implementation notes, TRLMap design (including **`Chunk`** `elementCount` / `capacityBytes`, level widen migration, and benchmarks) live in **`PROGRESS.md`** at the repo root.
+

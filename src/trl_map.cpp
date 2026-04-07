@@ -12,6 +12,7 @@
 #include <iostream>
 #include <iomanip>
 #include <cassert>
+#include <stdexcept>
 #include <fcntl.h>
 #include <unistd.h>
 #include <filesystem>
@@ -20,6 +21,11 @@
 #include <iterator>
 #include <cinttypes>
 #include <cerrno>
+#include <numeric>
+#include <optional>
+#include <shared_mutex>
+
+#include <nlohmann/json.hpp>
 
 // Define XXH_INLINE_ALL to use xxhash as header-only
 #define XXH_INLINE_ALL
@@ -46,6 +52,25 @@ static inline size_t CalculateAllocationSize(uint32_t elementCount, uint32_t bit
     return (capElementCount * bitsPerEntry + 7) / 8;
 }
 
+// Packed entry capacity used for heap sizing: empty-but-allocated chunk matches initial malloc (4 slots).
+static inline uint32_t ElementCapForHeap(uint32_t elementCount) {
+    return elementCount == 0 ? 4u : RoundUpTo4(elementCount);
+}
+
+// malloc/realloc size: logical packed bytes rounded up to 16 (fewer realloc crossings; aligns with allocators).
+static inline size_t HeapAllocationSize(uint32_t elementCount, uint32_t bitsPerEntry) {
+    return RoundUpTo16(CalculateAllocationSize(ElementCapForHeap(elementCount), bitsPerEntry));
+}
+
+static inline uint32_t HeapSizeToChunkCapacity(size_t heapBytes) {
+    return static_cast<uint32_t>(heapBytes);
+}
+
+// First allocation for a chunk's entries buffer: same as HeapAllocationSize(0, bitsPerEntry).
+static inline size_t InitialChunkEntriesHeapSize(uint32_t bitsPerEntry) {
+    return HeapAllocationSize(0, bitsPerEntry);
+}
+
 static inline double H2(double p) {
     if (p <= 0.0 || p >= 1.0) return 0.0;
     return -(p * std::log2(p) + (1.0 - p) * std::log2(1.0 - p));
@@ -62,15 +87,19 @@ static inline void WriteUint16BE(uint8_t* data, uint16_t value) {
     data[1] = static_cast<uint8_t>(value & 0xFF);
 }
 
-// Chunk serialization: [chunk_idx:8 LE][bits_per_entry:1][element_count:4 LE][bitmap:128][payload]
+// Chunk serialization: [chunk_idx:8 LE][bits_per_entry:1][element_count:4 LE][bitmap: kTrlChunkBitmapBytes][payload]
 constexpr size_t TRLMAP_CHUNK_HEADER_SIZE = 8 + 1 + 4;
-constexpr size_t TRLMAP_CHUNK_BITMAP_BYTES = 1024 / 8;  // 128
 
 // Checkpoint file: version 1 header 21 bytes, then batches (9-byte prefix + k chunk records).
 constexpr uint16_t CHECKPOINT_VERSION = 1;
 constexpr size_t CHECKPOINT_HEADER_SIZE = 21;
 constexpr size_t CHECKPOINT_BATCH_PREFIX_SIZE = 9;
 constexpr size_t CHECKPOINT_LAST_ID_OFFSET = 10;
+
+// Layout metadata log: append-only records capturing the TRLMap level layout.
+// This is separate from checkpoints; it is the durable history of layout epochs.
+constexpr uint64_t TRLMETA_MAGIC = 0x4154454D4C5254ULL; // "TRL META" (byte pattern)
+constexpr uint32_t TRLMETA_VERSION = 1;
 
 static inline void WriteUint64LE(uint8_t* p, uint64_t v) {
     for (int i = 0; i < 8; i++) { p[i] = static_cast<uint8_t>(v >> (i * 8)); }
@@ -93,6 +122,15 @@ static inline uint32_t ReadUint32LE(const uint8_t* p) {
 }
 static inline uint16_t ReadUint16LE(const uint8_t* p) {
     return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
+}
+
+static inline uint32_t Fnv1a32(const uint8_t* data, size_t len) {
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < len; i++) {
+        h ^= static_cast<uint32_t>(data[i]);
+        h *= 16777619u;
+    }
+    return h;
 }
 
 static uint64_t ParseTrlmapFileNumber(const std::string& path) {
@@ -124,71 +162,158 @@ static bool ParseTrlFilenameBucket(const std::string& path, uint16_t* out_bucket
 
 namespace axiom {
 
+static inline uint8_t BitsNeededForRangeInclusive(uint16_t minV, uint16_t maxV) {
+    if (maxV < minV) return 0;
+    const uint32_t n = static_cast<uint32_t>(maxV - minV) + 1u;
+    // bits = ceil(log2(n)), with n in [1, 65536]
+    uint8_t bits = 0;
+    uint32_t v = n - 1u;
+    while (v > 0) {
+        bits++;
+        v >>= 1u;
+    }
+    return bits;
+}
+
+static inline bool IsPowerOfTwoU64(uint64_t x) {
+    return x != 0 && (x & (x - 1)) == 0;
+}
+
+static inline uint8_t Log2Pow2U64(uint64_t x) {
+    // x must be a power-of-two and non-zero.
+    return static_cast<uint8_t>(63u - static_cast<uint32_t>(__builtin_clzll(x)));
+}
+
+static inline uint8_t ExtractLookahead(uint64_t hash, uint8_t bitSpacePower, uint8_t lookaheadBits, uint64_t lookaheadConsumed) {
+    const uint32_t laEff =
+        (lookaheadConsumed >= static_cast<uint64_t>(lookaheadBits))
+            ? 0u
+            : (static_cast<uint32_t>(lookaheadBits) - static_cast<uint32_t>(lookaheadConsumed));
+    if (laEff == 0) return 0;
+    return static_cast<uint8_t>((hash >> (64 - bitSpacePower - laEff)) & ((1ULL << laEff) - 1ULL));
+}
+
 TRLMap::TRLMap(uint64_t bitSpaceSize, uint8_t lookaheadBits, uint8_t valueBits,
                size_t persistenceWriterCount, const std::string& trlmapDir,
                bool enableCheckpointWorker)
-    : numChunks_(bitSpaceSize / 1024),
-      bitSpaceSize_(bitSpaceSize),
-      bitSpacePower_(static_cast<uint64_t>(std::log2(static_cast<double>(bitSpaceSize)))),
+    : lockBitmap_(nullptr),
+      chunks_(nullptr),
+      numChunks_(0),
+      bitSpaceSize_(0),
       lookaheadConsumed_(0),
-      lookaheadBits_(lookaheadBits),
-      valueBits_(valueBits),
-      bitsPerEntry_(2 + lookaheadBits + valueBits),
       trlmap_dir_(trlmapDir),
       enable_checkpoint_worker_(enableCheckpointWorker),
       persistence_sequence_(1),
       persistence_writer_count_(persistenceWriterCount),
       persistence_sem_count_(persistenceWriterCount) {
-    // Allocate global bitmap
-    bitmapSize_ = bitSpaceSize / 8;
-    bitmap_ = static_cast<uint8_t*>(std::malloc(bitmapSize_));
-    if (bitmap_ == nullptr) {
-        // Handle allocation failure
-        return;
-    }
-    std::memset(bitmap_, 0, bitmapSize_);
-    
-    // Allocate lock bitmap (one byte per chunk)
-    lockBitmap_ = static_cast<std::atomic<uint8_t>*>(std::malloc(sizeof(std::atomic<uint8_t>) * numChunks_));
-    if (lockBitmap_ == nullptr) {
-        // Handle allocation failure
-        std::free(bitmap_);
-        bitmap_ = nullptr;
-        return;
-    }
-    // Initialize lock bitmap to 0 (unlocked)
-    for (size_t i = 0; i < numChunks_; ++i) {
-        new (&lockBitmap_[i]) std::atomic<uint8_t>(0);
-    }
-    
-    // Allocate chunks array
-    chunks_ = static_cast<Chunk*>(std::malloc(sizeof(Chunk) * numChunks_));
-    if (chunks_ == nullptr) {
-        // Handle allocation failure
-        // Destruct lock bitmap
-        for (size_t i = 0; i < numChunks_; ++i) {
-            lockBitmap_[i].~atomic();
+    std::vector<LevelConfig> cfgs;
+    const bool loaded_from_log = !trlmap_dir_.empty() && LoadLayoutFromLogIfPresent(&cfgs);
+    if (loaded_from_log) {
+        // Layout log is authoritative.
+        RebuildFromLevelConfigs(cfgs);
+    } else {
+        // Build from constructor inputs.
+        LevelConfig c;
+        if (!IsPowerOfTwoU64(bitSpaceSize)) {
+            throw std::invalid_argument("TRLMap: bitSpaceSize must be a power-of-two");
         }
-        std::free(lockBitmap_);
-        lockBitmap_ = nullptr;
-        std::free(bitmap_);
-        bitmap_ = nullptr;
-        return;
+        c.bitSpacePower = Log2Pow2U64(bitSpaceSize);
+        if (c.bitSpacePower < 10) {
+            throw std::invalid_argument("TRLMap: bitSpacePower must be >= 10 (bitSpaceSize >= 1024)");
+        }
+        c.lookaheadBits = lookaheadBits;
+        c.valueBits = valueBits;
+        c.valueMin = 0;
+        c.valueMax = std::numeric_limits<uint16_t>::max();
+        cfgs.push_back(c);
+        RebuildFromLevelConfigs(cfgs);
     }
-    // Construct chunks in place
-    for (size_t i = 0; i < numChunks_; ++i) {
-        new (&chunks_[i]) Chunk();
-    }
-    
-    // Generate continuation bit mask vector for fast scanning
-    GenerateContinuationBitMask();
+
+    AllocateStorageOrThrow();
 
     if (!trlmap_dir_.empty()) {
+        // Only persist layout when we did not reconstruct from the log (first run / no log).
+        if (!loaded_from_log) {
+            (void)AppendLayoutLogRecord();
+        }
         Replay();
     }
 }
 
+TRLMap::TRLMap(const std::vector<LevelConfig>& levels,
+               size_t persistenceWriterCount,
+               const std::string& trlmapDir,
+               bool enableCheckpointWorker)
+    : lockBitmap_(nullptr),
+      chunks_(nullptr),
+      numChunks_(0),
+      bitSpaceSize_(0),
+      lookaheadConsumed_(0),
+      trlmap_dir_(trlmapDir),
+      enable_checkpoint_worker_(enableCheckpointWorker),
+      persistence_sequence_(1),
+      persistence_writer_count_(persistenceWriterCount),
+      persistence_sem_count_(persistenceWriterCount) {
+    std::vector<LevelConfig> cfgs;
+    const bool loaded_from_log = !trlmap_dir_.empty() && LoadLayoutFromLogIfPresent(&cfgs);
+    if (loaded_from_log) {
+        RebuildFromLevelConfigs(cfgs);
+    } else {
+        RebuildFromLevelConfigs(levels);
+    }
+
+    AllocateStorageOrThrow();
+
+    if (!trlmap_dir_.empty()) {
+        if (!loaded_from_log) {
+            (void)AppendLayoutLogRecord();
+        }
+        Replay();
+    }
+}
+
+void TRLMap::ResetLevelPackedEntryCountsForLayout() {
+    level_packed_entry_counts_len_ = levels_.size();
+    level_pending_cfg_.assign(level_packed_entry_counts_len_, std::nullopt);
+    if (level_packed_entry_counts_len_ == 0) {
+        level_packed_entry_counts_.reset();
+        return;
+    }
+    level_packed_entry_counts_ = std::make_unique<std::atomic<uint64_t>[]>(level_packed_entry_counts_len_);
+}
+
+void TRLMap::RecountLevelPackedEntryCountsFromChunks() {
+    for (size_t i = 0; i < level_packed_entry_counts_len_; ++i) {
+        level_packed_entry_counts_[i].store(0, std::memory_order_relaxed);
+    }
+    for (size_t c = 0; c < numChunks_; ++c) {
+        const uint32_t li = LevelForChunkIdx(c);
+        const uint32_t cnt = chunks_[c].elementCount;
+        if (cnt != 0 && level_packed_entry_counts_ && li < level_packed_entry_counts_len_) {
+            level_packed_entry_counts_[li].fetch_add(cnt, std::memory_order_relaxed);
+        }
+    }
+}
+
+uint64_t TRLMap::GetLevelPackedEntryCount(size_t level_index) const {
+    if (!level_packed_entry_counts_ || level_index >= level_packed_entry_counts_len_) return 0;
+    return level_packed_entry_counts_[level_index].load(std::memory_order_relaxed);
+}
+
+void TRLMap::StopLevelLoadWorkers() {
+    level_load_stop_.store(true, std::memory_order_relaxed);
+    if (level_load_thread_.joinable()) {
+        level_load_thread_.join();
+    }
+    level_load_stop_.store(false, std::memory_order_relaxed);
+}
+
 TRLMap::~TRLMap() {
+    try {
+        StopLevelLoadWorkers();
+    } catch (const std::exception& e) {
+        std::cerr << "EXCEPTION in StopLevelLoadWorkers: " << e.what() << std::endl;
+    }
     try {
         StopCheckpointWorker();
     } catch (const std::exception& e) {
@@ -236,22 +361,179 @@ TRLMap::~TRLMap() {
     } catch (const std::exception& e) {
         std::cerr << "EXCEPTION freeing lock bitmap: " << e.what() << std::endl;
     }
-    try {
-        if (bitmap_ != nullptr) {
-            std::free(bitmap_);
-            bitmap_ = nullptr;
-        }
-    } catch (const std::exception& e) {
-        std::cerr << "EXCEPTION freeing bitmap: " << e.what() << std::endl;
-    }
+    AbortLayoutMigrationNoexcept();
 }
 
 uint64_t TRLMap::ChunkIndex(uint64_t hash) {
-    return hash >> 10;
+    return hash >> kTrlSlotsPerChunkLog2;
 }
 
 uint64_t TRLMap::BitOffset(uint64_t hash) {
-    return hash & 0x3FF;
+    return hash & (kTrlSlotsPerChunk - 1ULL);
+}
+
+uint64_t TRLMap::EstimateMultiLevelTotalBits(const std::vector<LevelConfig>& levels,
+                                             const std::vector<uint64_t>& numEntriesPerLevel) {
+    if (levels.size() != numEntriesPerLevel.size()) {
+        throw std::invalid_argument(
+            "TRLMap::EstimateMultiLevelTotalBits: levels and numEntriesPerLevel size mismatch");
+    }
+    uint64_t total = 0;
+    for (size_t i = 0; i < levels.size(); ++i) {
+        const unsigned bsp = levels[i].bitSpacePower;
+        total += 1ULL << bsp;
+        if (bsp >= 2) {
+            total += 1ULL << (bsp - 2);
+        }
+        const uint64_t entryWidth =
+            2ULL + static_cast<uint64_t>(levels[i].lookaheadBits) +
+            static_cast<uint64_t>(levels[i].valueBits);
+        total += numEntriesPerLevel[i] * entryWidth;
+    }
+    return total;
+}
+
+namespace {
+
+bool LoadLevelsFromJsonPathForEstimate(const std::string& path,
+                                       std::vector<TRLMap::LevelConfig>* out_levels,
+                                       std::vector<uint32_t>* out_weights) {
+    std::ifstream f(path);
+    if (!f.is_open()) return false;
+    nlohmann::json j;
+    try {
+        f >> j;
+    } catch (...) {
+        return false;
+    }
+    if (!j.contains("levels") || !j["levels"].is_array() || j["levels"].empty()) return false;
+    out_levels->clear();
+    out_weights->clear();
+    for (const auto& item : j["levels"]) {
+        TRLMap::LevelConfig c;
+        c.bitSpacePower = static_cast<uint8_t>(item.at("bitSpacePower").get<int>());
+        c.lookaheadBits = static_cast<uint8_t>(item.at("lookaheadBits").get<int>());
+        if (item.contains("valueBits") && !item["valueBits"].is_null())
+            c.valueBits = static_cast<uint8_t>(item.at("valueBits").get<int>());
+        else
+            c.valueBits = 0;
+        c.valueMin = static_cast<uint16_t>(item.at("valueMin").get<int>());
+        c.valueMax = static_cast<uint16_t>(item.at("valueMax").get<int>());
+        out_levels->push_back(c);
+    }
+    if (j.contains("weights") && j["weights"].is_array()) {
+        for (const auto& w : j["weights"]) {
+            if (!w.is_number_unsigned() && !w.is_number_integer()) return false;
+            int wi = w.get<int>();
+            if (wi < 0) return false;
+            out_weights->push_back(static_cast<uint32_t>(wi));
+        }
+        if (out_weights->size() != out_levels->size()) return false;
+    } else {
+        out_weights->assign(out_levels->size(), 1u);
+    }
+    return true;
+}
+
+// Split `total` across levels by integer weights; counts sum exactly to `total` (largest remainder).
+std::vector<uint64_t> DistributeElementsByWeights(uint64_t total,
+                                                  const std::vector<uint32_t>& weights) {
+    uint64_t sum_w = 0;
+    for (uint32_t w : weights) sum_w += static_cast<uint64_t>(w);
+    if (sum_w == 0) {
+        throw std::invalid_argument("TRLMap: weights sum to zero");
+    }
+    const size_t n = weights.size();
+    std::vector<uint64_t> counts(n, 0);
+    std::vector<uint64_t> remainders(n, 0);
+    const uint64_t t = total % sum_w;
+    const uint64_t base = total / sum_w;
+    uint64_t sum_counts = 0;
+    for (size_t i = 0; i < n; ++i) {
+        const uint64_t wi = static_cast<uint64_t>(weights[i]);
+        counts[i] = base * wi + (t * wi) / sum_w;
+        remainders[i] = (t * wi) % sum_w;
+        sum_counts += counts[i];
+    }
+    uint64_t leftover = total - sum_counts;
+    std::vector<size_t> order(n);
+    std::iota(order.begin(), order.end(), 0);
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+        if (remainders[a] != remainders[b]) return remainders[a] > remainders[b];
+        return a < b;
+    });
+    for (uint64_t k = 0; k < leftover; ++k) {
+        counts[order[k]]++;
+    }
+    return counts;
+}
+
+void LoadJsonDistributeForEstimate(const std::string& levels_json_path,
+                                 uint64_t total_elements,
+                                 std::vector<TRLMap::LevelConfig>* out_levels,
+                                 std::vector<uint64_t>* out_per_level_elements) {
+    std::vector<uint32_t> weights;
+    if (!LoadLevelsFromJsonPathForEstimate(levels_json_path, out_levels, &weights)) {
+        throw std::invalid_argument(
+            "TRLMap: failed to load or parse levels JSON for estimate: " + levels_json_path);
+    }
+    *out_per_level_elements = DistributeElementsByWeights(total_elements, weights);
+}
+
+}  // namespace
+
+uint64_t TRLMap::EstimateMultiLevelTotalBitsFromLevelsJson(const std::string& levels_json_path,
+                                                           uint64_t total_elements) {
+    std::vector<LevelConfig> levels;
+    std::vector<uint64_t> per_level;
+    LoadJsonDistributeForEstimate(levels_json_path, total_elements, &levels, &per_level);
+    return EstimateMultiLevelTotalBits(levels, per_level);
+}
+
+TRLMap::MultiLevelChunkLoadEstimate TRLMap::EstimateMultiLevelChunkLoad(
+    const std::vector<LevelConfig>& levels,
+    const std::vector<uint64_t>& numEntriesPerLevel) {
+    if (levels.size() != numEntriesPerLevel.size()) {
+        throw std::invalid_argument(
+            "TRLMap::EstimateMultiLevelChunkLoad: levels and numEntriesPerLevel size mismatch");
+    }
+    MultiLevelChunkLoadEstimate out;
+    out.total_chunks = 0;
+    out.total_elements = 0;
+    out.per_level.reserve(levels.size());
+    for (size_t i = 0; i < levels.size(); ++i) {
+        const unsigned bsp = levels[i].bitSpacePower;
+        if (bsp >= 64) {
+            throw std::invalid_argument("TRLMap::EstimateMultiLevelChunkLoad: bitSpacePower must be < 64");
+        }
+        const uint64_t num_slots = 1ULL << bsp;
+        const uint64_t num_chunks =
+            (num_slots + kTrlSlotsPerChunk - 1ULL) / kTrlSlotsPerChunk;
+        const uint64_t ne = numEntriesPerLevel[i];
+        LevelChunkLoadEstimate row;
+        row.num_slots = num_slots;
+        row.num_chunks = num_chunks;
+        row.num_elements = ne;
+        row.avg_elements_per_chunk =
+            num_chunks > 0 ? static_cast<double>(ne) / static_cast<double>(num_chunks) : 0.0;
+        out.per_level.push_back(row);
+        out.total_chunks += num_chunks;
+        out.total_elements += ne;
+    }
+    out.global_avg_elements_per_chunk =
+        out.total_chunks > 0
+            ? static_cast<double>(out.total_elements) / static_cast<double>(out.total_chunks)
+            : 0.0;
+    return out;
+}
+
+TRLMap::MultiLevelChunkLoadEstimate TRLMap::EstimateMultiLevelChunkLoadFromLevelsJson(
+    const std::string& levels_json_path,
+    uint64_t total_elements) {
+    std::vector<LevelConfig> levels;
+    std::vector<uint64_t> per_level;
+    LoadJsonDistributeForEstimate(levels_json_path, total_elements, &levels, &per_level);
+    return EstimateMultiLevelChunkLoad(levels, per_level);
 }
 
 uint64_t TRLMap::HashKey(const uint8_t* key, size_t keyLen) const {
@@ -273,31 +555,292 @@ uint64_t TRLMap::LCM(uint64_t a, uint64_t b) {
     return (a / GCD(a, b)) * b;
 }
 
-void TRLMap::GenerateContinuationBitMask() {
-    // Calculate bitsPerEntry: [continuation_bit][lookahead_bits][value_bits][lookahead_consumed_bit]
-    uint32_t bitsPerEntry = 2 +lookaheadBits_ + valueBits_;
-    
-    // Compute LCM of bitsPerEntry and 64 to find the repeating period
+std::vector<uint64_t> TRLMap::GenerateContinuationBitMask(uint32_t bitsPerEntry) {
+    // bitsPerEntry: [continuation_bit][lookahead_bits][value_bits][lookahead_consumed_bit]
     uint64_t lcm = LCM(static_cast<uint64_t>(bitsPerEntry), 64);
-    
-    // Number of uint64_t entries needed
-    size_t numUint64Entries = lcm / 64;
-    
-    // Allocate vector of uint64_t directly
-    continuationBitMask_.resize(numUint64Entries, 0);
-    
-    // Cast to uint8_t* to fill the bits
-    uint8_t* maskBytes = reinterpret_cast<uint8_t*>(continuationBitMask_.data());
+    size_t numUint64Entries = static_cast<size_t>(lcm / 64);
+    std::vector<uint64_t> mask(numUint64Entries, 0);
+    uint8_t* maskBytes = reinterpret_cast<uint8_t*>(mask.data());
     size_t maskSizeBytes = numUint64Entries * 8;
-    
-    // Mark continuation bit positions: 0, bitsPerEntry, 2*bitsPerEntry, ...
     for (uint64_t pos = 0; pos < lcm; pos += bitsPerEntry) {
-        size_t byteIdx = pos / 8;
-        size_t bitIdx = pos % 8;
-        if (byteIdx < maskSizeBytes) {
-            maskBytes[byteIdx] |= (1 << bitIdx);
+        size_t byteIdx = static_cast<size_t>(pos / 8);
+        size_t bitIdx = static_cast<size_t>(pos % 8);
+        if (byteIdx < maskSizeBytes) maskBytes[byteIdx] |= static_cast<uint8_t>(1U << bitIdx);
+    }
+    return mask;
+}
+
+uint32_t TRLMap::LevelForValue(uint16_t value) const {
+    if (!multi_level_enabled_ || levels_.empty()) return 0;
+    for (uint32_t i = 0; i < static_cast<uint32_t>(levels_.size()); i++) {
+        const auto& cfg = levels_[i].cfg;
+        if (value >= cfg.valueMin && value <= cfg.valueMax) return i;
+    }
+    // Default to last level if ranges are misconfigured.
+    return static_cast<uint32_t>(levels_.size() - 1);
+}
+
+uint32_t TRLMap::LevelForChunkIdx(uint64_t chunkIdx) const {
+    if (!multi_level_enabled_ || levels_.empty()) return 0;
+    // levels are append-only and non-overlapping; linear scan is fine for small #levels
+    for (uint32_t i = 0; i < static_cast<uint32_t>(levels_.size()); i++) {
+        const auto& st = levels_[i];
+        if (chunkIdx >= st.baseChunk && chunkIdx < (st.baseChunk + st.chunkCount)) return i;
+    }
+    return static_cast<uint32_t>(levels_.size() - 1);
+}
+
+uint64_t TRLMap::GlobalSlotForHashAndValue(uint64_t hash, uint16_t value, uint32_t* outLevelIdx, uint64_t* outLocalSlot) const {
+    return GlobalSlotForHashAndValueWithLevels(hash, value, levels_, outLevelIdx, outLocalSlot);
+}
+
+uint64_t TRLMap::GlobalSlotForHashAndValueWithLevels(uint64_t hash, uint16_t value, const std::vector<LevelState>& levels,
+                                                     uint32_t* out_level_idx, uint64_t* out_local_slot) const {
+    const uint32_t li = LevelForValue(value);
+    if (out_level_idx) *out_level_idx = li;
+    if (levels.size() <= 1) {
+        uint64_t local = hash >> (64 - levels[0].cfg.bitSpacePower);
+        if (out_local_slot) *out_local_slot = local;
+        return local;
+    }
+    const auto& st = levels[li];
+    uint64_t local = hash >> (64 - st.cfg.bitSpacePower);
+    if (out_local_slot) *out_local_slot = local;
+    return st.baseSlot + local;
+}
+
+void TRLMap::BuildLevelStatesFromConfigs(const std::vector<LevelConfig>& cfgs,
+                                          std::vector<LevelState>* out_levels,
+                                          uint64_t* out_bit_space_size) const {
+    if (cfgs.empty()) {
+        throw std::invalid_argument("TRLMap: rebuild requires at least one level");
+    }
+    out_levels->clear();
+    const uint32_t expectedK =
+        static_cast<uint32_t>(cfgs[0].bitSpacePower) + static_cast<uint32_t>(cfgs[0].lookaheadBits);
+
+    uint64_t base = 0;
+    for (size_t i = 0; i < cfgs.size(); i++) {
+        LevelState st;
+        st.cfg = cfgs[i];
+
+        if (st.cfg.valueMax < st.cfg.valueMin) {
+            throw std::invalid_argument("TRLMap: invalid value range (valueMax < valueMin)");
+        }
+        if (st.cfg.bitSpacePower < 10) {
+            throw std::invalid_argument("TRLMap: bitSpacePower must be >= 10 for all levels");
+        }
+        const uint32_t k =
+            static_cast<uint32_t>(st.cfg.bitSpacePower) + static_cast<uint32_t>(st.cfg.lookaheadBits);
+        if (k != expectedK) {
+            throw std::invalid_argument("TRLMap: unified output space mismatch (bitSpacePower + lookaheadBits differs across levels)");
+        }
+        if (i > 0) {
+            const auto& prev = cfgs[i - 1];
+            if (prev.valueMax >= st.cfg.valueMin) {
+                throw std::invalid_argument("TRLMap: value ranges must be non-overlapping and increasing (prev.valueMax < curr.valueMin)");
+            }
+        }
+        if (st.cfg.valueBits == 0) {
+            st.cfg.valueBits = BitsNeededForRangeInclusive(st.cfg.valueMin, st.cfg.valueMax);
+        } else {
+            const uint8_t needed = BitsNeededForRangeInclusive(st.cfg.valueMin, st.cfg.valueMax);
+            if (st.cfg.valueBits < needed) {
+                throw std::invalid_argument("TRLMap: valueBits is insufficient for the configured value range");
+            }
+        }
+
+        st.baseSlot = base;
+        st.slotCount = (st.cfg.bitSpacePower >= 64) ? 0 : (1ULL << st.cfg.bitSpacePower);
+        st.baseChunk = st.baseSlot / kTrlSlotsPerChunk;
+        st.chunkCount = st.slotCount / kTrlSlotsPerChunk;
+        st.bitsPerEntry = 2u + static_cast<uint32_t>(st.cfg.lookaheadBits) + static_cast<uint32_t>(st.cfg.valueBits);
+        st.continuationBitMask = GenerateContinuationBitMask(st.bitsPerEntry);
+        out_levels->push_back(std::move(st));
+        base += st.slotCount;
+    }
+    *out_bit_space_size = base;
+}
+
+void TRLMap::RebuildFromLevelConfigs(const std::vector<LevelConfig>& cfgs) {
+    levels_.clear();
+    if (cfgs.empty()) {
+        throw std::invalid_argument("TRLMap: rebuild requires at least one level");
+    }
+
+    multi_level_enabled_ = (cfgs.size() > 1);
+
+    BuildLevelStatesFromConfigs(cfgs, &levels_, &bitSpaceSize_);
+
+    ResetLevelPackedEntryCountsForLayout();
+
+    numChunks_ = static_cast<size_t>((bitSpaceSize_ + kTrlSlotsPerChunk - 1) / kTrlSlotsPerChunk);
+}
+
+void TRLMap::AllocateStorageOrThrow() {
+    if (numChunks_ == 0) {
+        throw std::invalid_argument("TRLMap: numChunks_ is 0");
+    }
+    // Allocate lock bitmap (one byte per chunk)
+    lockBitmap_ = static_cast<std::atomic<uint8_t>*>(std::malloc(sizeof(std::atomic<uint8_t>) * numChunks_));
+    if (lockBitmap_ == nullptr) {
+        throw std::bad_alloc();
+    }
+    for (size_t i = 0; i < numChunks_; ++i) new (&lockBitmap_[i]) std::atomic<uint8_t>(0);
+
+    chunks_ = static_cast<Chunk*>(std::malloc(sizeof(Chunk) * numChunks_));
+    if (chunks_ == nullptr) {
+        for (size_t i = 0; i < numChunks_; ++i) lockBitmap_[i].~atomic();
+        std::free(lockBitmap_);
+        lockBitmap_ = nullptr;
+        throw std::bad_alloc();
+    }
+    for (size_t i = 0; i < numChunks_; ++i) new (&chunks_[i]) Chunk();
+}
+
+bool TRLMap::LoadLayoutFromLogIfPresent(std::vector<LevelConfig>* out_levels) {
+    if (trlmap_dir_.empty() || trlmap_dir_.size() > 4096) return false;
+    std::error_code ec;
+    std::filesystem::create_directories(trlmap_dir_, ec);
+    const std::string path = trlmap_dir_ + "/trlmap_layout.log";
+    std::ifstream in(path, std::ios::binary);
+    if (!in.is_open()) return false;
+
+    bool found = false;
+    uint64_t best_epoch = 0;
+    uint64_t best_lookahead_consumed = 0;
+    std::vector<LevelConfig> best_cfgs;
+
+    while (true) {
+        uint8_t hdr[8 + 4 + 4 + 8 + 8 + 4];  // magic, version, rec_len, epoch, lookaheadConsumed, level_count
+        in.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
+        if (in.gcount() == 0) break;
+        if (static_cast<size_t>(in.gcount()) != sizeof(hdr)) break;
+
+        const uint64_t magic = ReadUint64LE(hdr);
+        const uint32_t ver = ReadUint32LE(hdr + 8);
+        const uint32_t rec_len = ReadUint32LE(hdr + 12);
+        const uint64_t epoch = ReadUint64LE(hdr + 16);
+        const uint64_t la_consumed = ReadUint64LE(hdr + 24);
+        const uint32_t level_count = ReadUint32LE(hdr + 32);
+
+        if (magic != TRLMETA_MAGIC || ver != TRLMETA_VERSION) break;
+        if (rec_len < sizeof(hdr) + 4) break;
+        if (level_count == 0 || level_count > 1024) break;
+
+        const size_t payload_len = static_cast<size_t>(rec_len) - sizeof(hdr) - 4;
+        std::vector<uint8_t> payload(payload_len);
+        in.read(reinterpret_cast<char*>(payload.data()), payload_len);
+        if (static_cast<size_t>(in.gcount()) != payload_len) break;
+
+        uint8_t chk_bytes[4];
+        in.read(reinterpret_cast<char*>(chk_bytes), 4);
+        if (static_cast<size_t>(in.gcount()) != 4) break;
+        const uint32_t chk = ReadUint32LE(chk_bytes);
+
+        std::vector<uint8_t> chk_buf(sizeof(hdr) + payload_len);
+        std::memcpy(chk_buf.data(), hdr, sizeof(hdr));
+        if (payload_len) std::memcpy(chk_buf.data() + sizeof(hdr), payload.data(), payload_len);
+        if (Fnv1a32(chk_buf.data(), chk_buf.size()) != chk) break;
+
+        // Decode configs from payload.
+        const size_t per = 1 + 1 + 1 + 2 + 2;
+        if (payload_len != static_cast<size_t>(level_count) * per) break;
+        std::vector<LevelConfig> decoded;
+        decoded.reserve(level_count);
+        size_t off = 0;
+        for (uint32_t i = 0; i < level_count; i++) {
+            LevelConfig c;
+            c.bitSpacePower = payload[off + 0];
+            c.lookaheadBits = payload[off + 1];
+            c.valueBits = payload[off + 2];
+            c.valueMin = ReadUint16LE(payload.data() + off + 3);
+            c.valueMax = ReadUint16LE(payload.data() + off + 5);
+            decoded.push_back(c);
+            off += per;
+        }
+
+        if (!found || epoch >= best_epoch) {
+            found = true;
+            best_epoch = epoch;
+            best_lookahead_consumed = la_consumed;
+            best_cfgs = std::move(decoded);
         }
     }
+
+    if (!found) return false;
+    layout_epoch_ = best_epoch;
+    lookaheadConsumed_ = best_lookahead_consumed;
+    if (out_levels) *out_levels = std::move(best_cfgs);
+    return true;
+}
+
+bool TRLMap::AppendLayoutLogRecord() {
+    if (trlmap_dir_.empty() || trlmap_dir_.size() > 4096) return false;
+    std::error_code ec;
+    std::filesystem::create_directories(trlmap_dir_, ec);
+    const std::string path = trlmap_dir_ + "/trlmap_layout.log";
+
+    const uint64_t epoch = layout_epoch_ + 1;
+    const uint32_t level_count = static_cast<uint32_t>(levels_.size());
+    if (level_count == 0) return false;
+
+    const size_t per = 1 + 1 + 1 + 2 + 2; // bsp, la, vb, vmin, vmax
+    std::vector<uint8_t> payload(static_cast<size_t>(level_count) * per);
+    size_t off = 0;
+    for (uint32_t i = 0; i < level_count; i++) {
+        const auto& c = levels_[i].cfg;
+        payload[off + 0] = c.bitSpacePower;
+        payload[off + 1] = c.lookaheadBits;
+        payload[off + 2] = c.valueBits;
+        WriteUint16LE(payload.data() + off + 3, c.valueMin);
+        WriteUint16LE(payload.data() + off + 5, c.valueMax);
+        off += per;
+    }
+
+    const uint32_t rec_len = static_cast<uint32_t>((8 + 4 + 4 + 8 + 8 + 4) + payload.size() + 4);
+    uint8_t hdr[8 + 4 + 4 + 8 + 8 + 4];
+    WriteUint64LE(hdr, TRLMETA_MAGIC);
+    WriteUint32LE(hdr + 8, TRLMETA_VERSION);
+    WriteUint32LE(hdr + 12, rec_len);
+    WriteUint64LE(hdr + 16, epoch);
+    WriteUint64LE(hdr + 24, lookaheadConsumed_);
+    WriteUint32LE(hdr + 32, level_count);
+
+    std::vector<uint8_t> chk_buf(sizeof(hdr) + payload.size());
+    std::memcpy(chk_buf.data(), hdr, sizeof(hdr));
+    if (!payload.empty()) std::memcpy(chk_buf.data() + sizeof(hdr), payload.data(), payload.size());
+    const uint32_t chk = Fnv1a32(chk_buf.data(), chk_buf.size());
+
+    std::ofstream out(path, std::ios::binary | std::ios::app);
+    if (!out.is_open()) return false;
+    out.write(reinterpret_cast<const char*>(hdr), sizeof(hdr));
+    if (!payload.empty()) out.write(reinterpret_cast<const char*>(payload.data()), static_cast<std::streamsize>(payload.size()));
+    uint8_t chk_bytes[4];
+    WriteUint32LE(chk_bytes, chk);
+    out.write(reinterpret_cast<const char*>(chk_bytes), sizeof(chk_bytes));
+    out.flush();
+    if (!out.good()) return false;
+
+    layout_epoch_ = epoch;
+    return true;
+}
+
+std::vector<TRLMap::LevelLayout> TRLMap::GetLevelLayout() const {
+    std::vector<LevelLayout> out;
+    out.reserve(levels_.size());
+    for (uint32_t i = 0; i < static_cast<uint32_t>(levels_.size()); i++) {
+        LevelLayout ll;
+        ll.levelIdx = i;
+        ll.cfg = levels_[i].cfg;
+        ll.baseSlot = levels_[i].baseSlot;
+        ll.slotCount = levels_[i].slotCount;
+        ll.baseChunk = levels_[i].baseChunk;
+        ll.chunkCount = levels_[i].chunkCount;
+        ll.bitsPerEntry = levels_[i].bitsPerEntry;
+        out.push_back(ll);
+    }
+    return out;
 }
 
 void TRLMap::LockChunk(uint64_t chunkIdx) {
@@ -377,10 +920,18 @@ static inline void PackBits(uint8_t* data, size_t bitOffset, uint64_t value, uin
 }
 
 void TRLMap::AppendL0LogEntry(uint64_t hash, uint16_t value) {
-    uint32_t num_bits = static_cast<uint32_t>(bitSpacePower_) + lookaheadBits_;
+    // In multi-level mode, L0 log entries are expected to route to level 0.
+    if (multi_level_enabled_ && LevelForValue(value) != 0) {
+        throw std::invalid_argument("TRLMap: L0 log entry value must route to level 0");
+    }
+    const uint8_t bitSpacePower = levels_.empty() ? 0 : levels_[0].cfg.bitSpacePower;
+    const uint8_t lookaheadBits = levels_.empty() ? 0 : levels_[0].cfg.lookaheadBits;
+    const uint8_t valueBits = levels_.empty() ? 0 : levels_[0].cfg.valueBits;
+
+    uint32_t num_bits = static_cast<uint32_t>(bitSpacePower) + static_cast<uint32_t>(lookaheadBits);
     if (num_bits == 0) num_bits = 1;
     if (num_bits > 64) num_bits = 64;
-    uint32_t vb = valueBits_;
+    uint32_t vb = static_cast<uint32_t>(valueBits);
     if (vb == 0) vb = 1;
     if (vb > 64) vb = 64;
     const size_t payload_bits = num_bits + vb;
@@ -494,9 +1045,14 @@ int TRLMap::CreateCheckpointFile() {
     WriteUint16LE(header, CHECKPOINT_VERSION);
     WriteUint64LE(header + 2, seq);
     WriteUint64LE(header + 10, seq);
-    header[18] = static_cast<uint8_t>(bitSpacePower_);
-    header[19] = lookaheadBits_;
-    header[20] = valueBits_;
+    if (multi_level_enabled_) {
+        ::close(fd);
+        ::unlink(path.c_str());
+        return -1;
+    }
+    header[18] = static_cast<uint8_t>(levels_.empty() ? 0 : levels_[0].cfg.bitSpacePower);
+    header[19] = static_cast<uint8_t>(levels_.empty() ? 0 : levels_[0].cfg.lookaheadBits);
+    header[20] = static_cast<uint8_t>(levels_.empty() ? 0 : levels_[0].cfg.valueBits);
     ssize_t n = ::write(fd, header, CHECKPOINT_HEADER_SIZE);
     if (n != static_cast<ssize_t>(CHECKPOINT_HEADER_SIZE)) {
         ::close(fd);
@@ -716,28 +1272,27 @@ bool TRLMap::Replay() {
 size_t TRLMap::GetSerializedChunkSizeLocked(uint64_t chunkIdx) const {
     if (chunkIdx >= numChunks_) return 0;
     uint32_t ec = chunks_[chunkIdx].elementCount;
-    size_t entryBytes = CalculateAllocationSize(ec, bitsPerEntry_);
-    return TRLMAP_CHUNK_HEADER_SIZE + TRLMAP_CHUNK_BITMAP_BYTES + entryBytes;
+    const uint32_t li = LevelForChunkIdx(chunkIdx);
+    const uint32_t bitsPerEntry = levels_.empty() ? 0 : levels_[li].bitsPerEntry;
+    size_t entryBytes = CalculateAllocationSize(ec, bitsPerEntry);
+    return TRLMAP_CHUNK_HEADER_SIZE + axiom::kTrlChunkBitmapBytes + entryBytes;
 }
 
 size_t TRLMap::SerializeChunkLocked(uint64_t chunkIdx, uint8_t* out, size_t outCapacity) {
     if (chunkIdx >= numChunks_ || out == nullptr || outCapacity == 0) return 0;
     const Chunk& chunk = chunks_[chunkIdx];
     uint32_t ec = chunk.elementCount;
-    size_t entryBytes = CalculateAllocationSize(ec, bitsPerEntry_);
-    size_t totalSize = TRLMAP_CHUNK_HEADER_SIZE + TRLMAP_CHUNK_BITMAP_BYTES + entryBytes;
+    const uint32_t li = LevelForChunkIdx(chunkIdx);
+    const uint32_t bitsPerEntry = levels_.empty() ? 0 : levels_[li].bitsPerEntry;
+    size_t entryBytes = CalculateAllocationSize(ec, bitsPerEntry);
+    size_t totalSize = TRLMAP_CHUNK_HEADER_SIZE + axiom::kTrlChunkBitmapBytes + entryBytes;
     if (outCapacity < totalSize) return 0;
     WriteUint64LE(out, chunkIdx);
-    out[8] = static_cast<uint8_t>(bitsPerEntry_);
+    out[8] = static_cast<uint8_t>(bitsPerEntry);
     WriteUint32LE(out + 9, ec);
-    size_t bitmapOffset = chunkIdx * TRLMAP_CHUNK_BITMAP_BYTES;
-    if (bitmap_ != nullptr && bitmapOffset + TRLMAP_CHUNK_BITMAP_BYTES <= bitmapSize_) {
-        std::memcpy(out + TRLMAP_CHUNK_HEADER_SIZE, bitmap_ + bitmapOffset, TRLMAP_CHUNK_BITMAP_BYTES);
-    } else {
-        std::memset(out + TRLMAP_CHUNK_HEADER_SIZE, 0, TRLMAP_CHUNK_BITMAP_BYTES);
-    }
+    std::memcpy(out + TRLMAP_CHUNK_HEADER_SIZE, chunk.bitmap.data(), axiom::kTrlChunkBitmapBytes);
     if (entryBytes > 0 && chunk.entries != nullptr) {
-        std::memcpy(out + TRLMAP_CHUNK_HEADER_SIZE + TRLMAP_CHUNK_BITMAP_BYTES, chunk.entries, entryBytes);
+        std::memcpy(out + TRLMAP_CHUNK_HEADER_SIZE + axiom::kTrlChunkBitmapBytes, chunk.entries, entryBytes);
     }
     return totalSize;
 }
@@ -977,116 +1532,741 @@ static void ShiftBits(uint8_t* data, size_t srcBitOffset, size_t dstBitOffset, s
         ShiftBitsLeft(data, srcBitOffset, dstBitOffset, numBits);
 }
 
-std::vector<uint16_t> TRLMap::Get(const uint8_t* key, size_t keyLen) {
-    std::vector<uint16_t> result;
-    uint64_t hash = HashKey(key, keyLen);
-    uint64_t slot = hash >> (64 - bitSpacePower_);
-    uint8_t lookahead = static_cast<uint8_t>((hash >> (64 - bitSpacePower_ - (lookaheadBits_ - lookaheadConsumed_))) % (1ULL << (lookaheadBits_ - lookaheadConsumed_)));
-    uint64_t bitOffset = slot % 1024;
-    uint64_t chunkIdx = slot >> 10;
-    LockChunk(chunkIdx);
-    bool bitmapSet = (bitmap_[slot / 8] & (1 << (slot % 8))) != 0;
-    if (bitmapSet) {
-        uint8_t* targetArray = chunks_[chunkIdx].entries;
-        uint32_t elementCount = chunks_[chunkIdx].elementCount;
-        uint32_t bitsPerEntry = 2 + lookaheadBits_ + valueBits_;
-        if (targetArray != nullptr && elementCount > 0) {
-            uint64_t chunkStartSlot = chunkIdx * 1024;
-            uint64_t startByte = chunkStartSlot / 8;
-            uint64_t endSlot = chunkStartSlot + bitOffset;
-            uint64_t endByte = endSlot / 8;
-            uint64_t endBitPos = endSlot % 8;
-            int slotCount = 0;
-            for (uint64_t i = startByte; i < endByte; i++)
-                slotCount += PopCount8(bitmap_[i]);
-            uint8_t lastByte = bitmap_[endByte];
-            uint8_t lastByteStripped = (endBitPos == 0) ? 0 : (lastByte & (0xFF >> (8 - endBitPos)));
-            slotCount += PopCount8(lastByteStripped);
-            uint64_t currentSlotBitInChunk = bitOffset;
-            uint64_t currentSlotByteInChunk = currentSlotBitInChunk / 8;
-            uint64_t currentSlotBitInByte = currentSlotBitInChunk % 8;
-            uint64_t currentSlotByteIdx = chunkStartSlot / 8 + currentSlotByteInChunk;
-            if (currentSlotByteIdx == endByte && currentSlotBitInByte == endBitPos) {
-                // already excluded by mask
-            } else if (currentSlotByteIdx < endByte) {
-                if ((bitmap_[currentSlotByteIdx] & (1 << currentSlotBitInByte)) != 0)
-                    slotCount--;
+uint32_t TRLMap::LevelForGlobalSlotInLayout(uint64_t global_slot,
+                                            const std::vector<LevelState>& lv) const {
+    for (uint32_t i = 0; i < static_cast<uint32_t>(lv.size()); ++i) {
+        const uint64_t end = lv[i].baseSlot + lv[i].slotCount;
+        if (global_slot >= lv[i].baseSlot && global_slot < end) return i;
+    }
+    return lv.empty() ? 0 : static_cast<uint32_t>(lv.size() - 1);
+}
+
+uint32_t TRLMap::LevelForChunkIdxInLayout(uint64_t chunk_idx,
+                                         const std::vector<LevelState>& lv) const {
+    if (lv.empty()) return 0;
+    for (uint32_t i = 0; i < static_cast<uint32_t>(lv.size()); ++i) {
+        if (chunk_idx >= lv[i].baseChunk && chunk_idx < lv[i].baseChunk + lv[i].chunkCount) return i;
+    }
+    return static_cast<uint32_t>(lv.size() - 1);
+}
+
+bool TRLMap::LevelHasPendingShift(size_t level_index) const {
+    return level_index < level_pending_cfg_.size() && level_pending_cfg_[level_index].has_value();
+}
+
+void TRLMap::InsertPackedEntry(uint64_t global_slot, uint32_t level_idx, uint64_t lookahead,
+                               uint64_t value_local, uint64_t consumed_bit, bool acquire_lock,
+                               bool increment_level_counter) {
+    InsertPackedEntryInto(chunks_, lockBitmap_, levels_, global_slot, level_idx,
+                          lookahead, value_local, consumed_bit, acquire_lock, increment_level_counter);
+}
+
+void TRLMap::InsertPackedEntryInto(Chunk* chunk_table, std::atomic<uint8_t>* lock_table,
+                                  const std::vector<LevelState>& levels, uint64_t global_slot,
+                                  uint32_t level_idx, uint64_t lookahead, uint64_t value_local,
+                                  uint64_t consumed_bit, bool acquire_lock, bool increment_level_counter) {
+    const auto& st = levels[level_idx];
+    const uint8_t lookahead_bits = st.cfg.lookaheadBits;
+    const uint8_t value_bits = st.cfg.valueBits;
+    const uint32_t bits_per_entry = st.bitsPerEntry;
+    const size_t mask_vector_size = st.continuationBitMask.size();
+
+    uint64_t bit_offset = TrlSlotBitOffsetInChunk(global_slot);
+    uint64_t chunk_idx = TrlSlotChunkIndex(global_slot);
+
+    if (acquire_lock) {
+        if (lock_table == lockBitmap_) {
+            LockChunk(chunk_idx);
+        } else {
+            LockStagingChunk(chunk_idx);
+        }
+    }
+
+    Chunk& chunk = chunk_table[chunk_idx];
+    const size_t bit_offset_in_chunk = static_cast<size_t>(bit_offset);
+    const size_t bitmap_byte = bit_offset_in_chunk / 8;
+    const size_t bitmap_bit = bit_offset_in_chunk % 8;
+
+    uint8_t continuation_bit = static_cast<uint8_t>((chunk.bitmap[bitmap_byte] >> bitmap_bit) & 1U);
+    chunk.bitmap[bitmap_byte] |= static_cast<uint8_t>(1U << bitmap_bit);
+
+    uint8_t** target_array = &chunk.entries;
+    uint32_t* element_count = &chunk.elementCount;
+
+    if (*target_array == nullptr) {
+        size_t initial_heap = InitialChunkEntriesHeapSize(bits_per_entry);
+        *target_array = static_cast<uint8_t*>(std::malloc(initial_heap));
+        if (*target_array == nullptr) {
+            if (acquire_lock) {
+                if (lock_table == lockBitmap_) UnlockChunk(chunk_idx);
+                else UnlockStagingChunk(chunk_idx);
             }
-            uint32_t slotsCovered = 0;
-            size_t totalBits = static_cast<size_t>(elementCount) * bitsPerEntry;
-            size_t numUint64Chunks = (totalBits + 63) / 64;
-            size_t maskVectorSize = continuationBitMask_.size();
-            uint32_t fastScanEntryIdx = 0;
-            for (size_t fastChunkIdx = 0; fastChunkIdx < numUint64Chunks && slotsCovered < static_cast<uint32_t>(slotCount); fastChunkIdx++) {
-                uint64_t dataWord = 0;
-                size_t byteOffset = (fastChunkIdx * 64) / 8;
-                size_t arraySizeBytes = CalculateAllocationSize(elementCount, bitsPerEntry);
-                size_t bytesToRead = 8;
-                if (byteOffset + bytesToRead > arraySizeBytes) bytesToRead = arraySizeBytes - byteOffset;
-                for (size_t j = 0; j < bytesToRead && (byteOffset + j) < arraySizeBytes; j++)
-                    dataWord |= (static_cast<uint64_t>(targetArray[byteOffset + j]) << (j * 8));
-                size_t maskIdx = fastChunkIdx % maskVectorSize;
-                uint64_t mask = continuationBitMask_[maskIdx];
-                uint64_t slotBoundaries = dataWord & mask;
-                slotsCovered += static_cast<uint32_t>(__builtin_popcountll(slotBoundaries));
-                fastScanEntryIdx = static_cast<uint32_t>((fastChunkIdx + 1) * 64 / bitsPerEntry);
-                if (fastScanEntryIdx > elementCount) fastScanEntryIdx = elementCount;
+            return;
+        }
+        std::memset(*target_array, 0, initial_heap);
+        chunk.capacityBytes = HeapSizeToChunkCapacity(initial_heap);
+        *element_count = 0;
+    }
+
+    uint64_t end_byte = bit_offset / 8;
+    uint64_t end_bit_pos = bit_offset % 8;
+    int slot_count = 0;
+    for (uint64_t i = 0; i < end_byte; i++) {
+        slot_count += PopCount8(chunk.bitmap[static_cast<size_t>(i)]);
+    }
+    uint8_t last_byte = chunk.bitmap[static_cast<size_t>(end_byte)];
+    uint8_t last_byte_stripped =
+        (end_bit_pos == 0) ? 0 : (last_byte & ((1 << end_bit_pos) - 1));
+    slot_count += PopCount8(last_byte_stripped);
+
+    uint32_t insert_position = 0;
+    uint32_t slots_covered = 0;
+
+    if (*element_count == 0) {
+        insert_position = 0;
+    } else if (slot_count == 0) {
+        insert_position = 0;
+    } else {
+        size_t total_bits = static_cast<size_t>(*element_count) * bits_per_entry;
+        size_t num_uint64_chunks = (total_bits + 63) / 64;
+        uint32_t fast_scan_entry_idx = 0;
+        for (size_t fast_chunk_idx = 0;
+             fast_chunk_idx < num_uint64_chunks && slots_covered < static_cast<uint32_t>(slot_count);
+             fast_chunk_idx++) {
+            uint64_t data_word = 0;
+            size_t byte_offset = (fast_chunk_idx * 64) / 8;
+            size_t array_size_bytes = CalculateAllocationSize(*element_count, bits_per_entry);
+            size_t bytes_to_read = 8;
+            if (byte_offset + bytes_to_read > array_size_bytes) bytes_to_read = array_size_bytes - byte_offset;
+            for (size_t j = 0; j < bytes_to_read && (byte_offset + j) < array_size_bytes; j++) {
+                data_word |= (static_cast<uint64_t>((*target_array)[byte_offset + j]) << (j * 8));
             }
-            uint32_t startBacktrack = 0;
-            if (fastScanEntryIdx > (64 / bitsPerEntry))
-                startBacktrack = fastScanEntryIdx - static_cast<uint32_t>(64 / bitsPerEntry);
-            if (startBacktrack > elementCount) startBacktrack = elementCount;
-            slotsCovered = 0;
-            for (uint32_t i = 0; i < startBacktrack; i++) {
-                size_t entryBitOffset = i * bitsPerEntry;
-                size_t byteIdx = entryBitOffset / 8;
-                size_t bitIdx = entryBitOffset % 8;
-                if (((targetArray[byteIdx] >> bitIdx) & 1) == 1) slotsCovered++;
-            }
-            if (slotCount == 0) {
-                for (uint32_t j = 0; j < elementCount; j++) {
-                    size_t jEntryBitOffset = j * bitsPerEntry;
-                    size_t jByteIdx = jEntryBitOffset / 8;
-                    size_t jBitIdx = jEntryBitOffset % 8;
-                    uint8_t jContinuation = (targetArray[jByteIdx] >> jBitIdx) & 1;
-                    size_t lookaheadBitOffset = jEntryBitOffset + 1;
-                    uint64_t entryLookahead = UnpackBits(targetArray, lookaheadBitOffset, lookaheadBits_);
-                    if (entryLookahead == lookahead) {
-                        uint64_t entryValue = UnpackBits(targetArray, lookaheadBitOffset + lookaheadBits_, valueBits_);
-                        result.push_back(static_cast<uint16_t>(entryValue));
-                    }
-                    if (jContinuation == 1) break;
+            size_t mask_idx = fast_chunk_idx % mask_vector_size;
+            uint64_t mask = st.continuationBitMask[mask_idx];
+            slots_covered += static_cast<uint32_t>(__builtin_popcountll(data_word & mask));
+            fast_scan_entry_idx = static_cast<uint32_t>((fast_chunk_idx + 1) * 64 / bits_per_entry);
+            if (fast_scan_entry_idx > *element_count) fast_scan_entry_idx = *element_count;
+        }
+        uint32_t start_backtrack = 0;
+        if (fast_scan_entry_idx > (64 / bits_per_entry))
+            start_backtrack = fast_scan_entry_idx - static_cast<uint32_t>(64 / bits_per_entry);
+        if (start_backtrack > *element_count) start_backtrack = *element_count;
+        slots_covered = 0;
+        for (uint32_t i = 0; i < start_backtrack; i++) {
+            size_t entry_bit_offset = i * bits_per_entry;
+            size_t byte_idx = entry_bit_offset / 8;
+            size_t bit_idx = entry_bit_offset % 8;
+            uint8_t entry_continuation = ((*target_array)[byte_idx] >> bit_idx) & 1;
+            if (entry_continuation == 1) slots_covered++;
+        }
+        for (uint32_t i = start_backtrack; i < *element_count; i++) {
+            size_t entry_bit_offset = i * bits_per_entry;
+            size_t byte_idx = entry_bit_offset / 8;
+            size_t bit_idx = entry_bit_offset % 8;
+            uint8_t entry_continuation = ((*target_array)[byte_idx] >> bit_idx) & 1;
+            if (entry_continuation == 1) {
+                slots_covered++;
+                if (slots_covered >= static_cast<uint32_t>(slot_count)) {
+                    insert_position = i + 1;
+                    break;
                 }
-            } else {
-                for (uint32_t i = startBacktrack; i < elementCount; i++) {
-                    size_t entryBitOffset = i * bitsPerEntry;
-                    size_t byteIdx = entryBitOffset / 8;
-                    size_t bitIdx = entryBitOffset % 8;
-                    uint8_t entryContinuation = (targetArray[byteIdx] >> bitIdx) & 1;
-                    if (entryContinuation == 1) {
-                        slotsCovered++;
-                        if (slotsCovered >= static_cast<uint32_t>(slotCount)) {
-                            for (uint32_t j = i + 1; j < elementCount; j++) {
-                                size_t jEntryBitOffset = j * bitsPerEntry;
-                                size_t jByteIdx = jEntryBitOffset / 8;
-                                size_t jBitIdx = jEntryBitOffset % 8;
-                                uint8_t jContinuation = (targetArray[jByteIdx] >> jBitIdx) & 1;
-                                size_t lookaheadBitOffset = jEntryBitOffset + 1;
-                                uint64_t entryLookahead = UnpackBits(targetArray, lookaheadBitOffset, lookaheadBits_);
-                                if (entryLookahead == lookahead) {
-                                    uint64_t entryValue = UnpackBits(targetArray, lookaheadBitOffset + lookaheadBits_, valueBits_);
-                                    result.push_back(static_cast<uint16_t>(entryValue));
+            }
+            insert_position = i + 1;
+        }
+    }
+
+    uint32_t new_element_count = *element_count + 1;
+    size_t new_heap_size = HeapAllocationSize(new_element_count, bits_per_entry);
+    size_t logical_current_heap = HeapAllocationSize(*element_count, bits_per_entry);
+    const size_t physical_heap_cap =
+        chunk.capacityBytes != 0 ? static_cast<size_t>(chunk.capacityBytes) : logical_current_heap;
+    if (new_heap_size > physical_heap_cap) {
+        uint8_t* new_array = static_cast<uint8_t*>(std::realloc(*target_array, new_heap_size));
+        if (new_array == nullptr) {
+            if (acquire_lock) {
+                if (lock_table == lockBitmap_) UnlockChunk(chunk_idx);
+                else UnlockStagingChunk(chunk_idx);
+            }
+            return;
+        }
+        *target_array = new_array;
+        chunk.capacityBytes = HeapSizeToChunkCapacity(new_heap_size);
+        std::memset(new_array + logical_current_heap, 0, new_heap_size - logical_current_heap);
+    }
+
+    if (insert_position < *element_count) {
+        size_t src_bit_offset = insert_position * bits_per_entry;
+        size_t dst_bit_offset = (insert_position + 1) * bits_per_entry;
+        size_t num_bits_to_shift = (*element_count - insert_position) * bits_per_entry;
+        ShiftBits(*target_array, src_bit_offset, dst_bit_offset, num_bits_to_shift);
+        size_t insert_bit_offset = insert_position * bits_per_entry;
+        for (size_t i = 0; i < bits_per_entry; i++) {
+            size_t clear_bit_offset = insert_bit_offset + i;
+            size_t byte_idx = clear_bit_offset / 8;
+            size_t bit_idx = clear_bit_offset % 8;
+            (*target_array)[byte_idx] &= ~(1 << bit_idx);
+        }
+    }
+
+    size_t entry_bit_offset = insert_position * bits_per_entry;
+    size_t bit_pos = 0;
+    uint64_t new_continuation = continuation_bit ? 0 : 1;
+    PackBits(*target_array, entry_bit_offset + bit_pos, new_continuation, 1);
+    bit_pos += 1;
+    PackBits(*target_array, entry_bit_offset + bit_pos, lookahead, lookahead_bits);
+    bit_pos += lookahead_bits;
+    uint64_t truncated_value =
+        value_local & ((value_bits >= 64) ? ~0ULL : ((1ULL << value_bits) - 1ULL));
+    PackBits(*target_array, entry_bit_offset + bit_pos, truncated_value, value_bits);
+    bit_pos += value_bits;
+    PackBits(*target_array, entry_bit_offset + bit_pos, consumed_bit, 1);
+    *element_count = new_element_count;
+
+    if (increment_level_counter && level_packed_entry_counts_ &&
+        level_idx < level_packed_entry_counts_len_) {
+        level_packed_entry_counts_[level_idx].fetch_add(1, std::memory_order_relaxed);
+    }
+
+    if (acquire_lock) {
+        if (lock_table == lockBitmap_) UnlockChunk(chunk_idx);
+        else UnlockStagingChunk(chunk_idx);
+    }
+}
+
+void TRLMap::AllocateStagingStorageOrThrow(size_t num_chunks) {
+    if (num_chunks == 0) {
+        throw std::invalid_argument("TRLMap: staging num_chunks is 0");
+    }
+    staging_lock_bitmap_ = static_cast<std::atomic<uint8_t>*>(std::malloc(sizeof(std::atomic<uint8_t>) * num_chunks));
+    if (staging_lock_bitmap_ == nullptr) throw std::bad_alloc();
+    for (size_t i = 0; i < num_chunks; ++i) new (&staging_lock_bitmap_[i]) std::atomic<uint8_t>(0);
+
+    chunks_staging_ = static_cast<Chunk*>(std::malloc(sizeof(Chunk) * num_chunks));
+    if (chunks_staging_ == nullptr) {
+        for (size_t i = 0; i < num_chunks; ++i) staging_lock_bitmap_[i].~atomic();
+        std::free(staging_lock_bitmap_);
+        staging_lock_bitmap_ = nullptr;
+        throw std::bad_alloc();
+    }
+    for (size_t i = 0; i < num_chunks; ++i) new (&chunks_staging_[i]) Chunk();
+
+    num_chunks_staging_ = num_chunks;
+}
+
+void TRLMap::FreeStagingStorage() {
+    if (chunks_staging_ != nullptr) {
+        for (size_t i = 0; i < num_chunks_staging_; ++i) chunks_staging_[i].~Chunk();
+        std::free(chunks_staging_);
+        chunks_staging_ = nullptr;
+    }
+    if (staging_lock_bitmap_ != nullptr) {
+        for (size_t i = 0; i < num_chunks_staging_; ++i) staging_lock_bitmap_[i].~atomic();
+        std::free(staging_lock_bitmap_);
+        staging_lock_bitmap_ = nullptr;
+    }
+    num_chunks_staging_ = 0;
+    levels_staging_.clear();
+}
+
+void TRLMap::LockStagingChunk(uint64_t chunk_idx) {
+    uint8_t expected = 0;
+    while (!staging_lock_bitmap_[chunk_idx].compare_exchange_weak(expected, 1, std::memory_order_acquire)) {
+        expected = 0;
+        int spinCount = 4;
+        while (spinCount > 0 && staging_lock_bitmap_[chunk_idx].load(std::memory_order_relaxed) != 0) {
+            --spinCount;
+        }
+        if (spinCount == 0) std::this_thread::yield();
+    }
+}
+
+void TRLMap::UnlockStagingChunk(uint64_t chunk_idx) {
+    staging_lock_bitmap_[chunk_idx].store(0, std::memory_order_release);
+}
+
+void TRLMap::AbortLayoutMigrationNoexcept() noexcept {
+    try {
+        layout_migration_in_progress_.store(false, std::memory_order_release);
+        if (migration_old_chunk_valid_ != nullptr) {
+            for (size_t i = 0; i < migration_old_num_chunks_; ++i) {
+                migration_old_chunk_valid_[i].~atomic();
+            }
+            std::free(migration_old_chunk_valid_);
+            migration_old_chunk_valid_ = nullptr;
+        }
+        migration_old_num_chunks_ = 0;
+        FreeStagingStorage();
+    } catch (...) {
+    }
+}
+
+namespace {
+
+// After WidenLevelBitspace swaps staging into live pointers, the previous chunk table is only
+// reachable via old_chunks/old_counts/old_locks. If anything throws before the manual teardown,
+// AbortLayoutMigrationNoexcept() cannot free those (staging is nullptr). This guard releases the
+// old table on scope exit unless dismissed after successful manual free.
+struct OldChunkTablesGuard {
+    Chunk* chunks = nullptr;
+    std::atomic<uint8_t>* locks = nullptr;
+    size_t n = 0;
+    bool dismissed = false;
+
+    OldChunkTablesGuard(Chunk* c, std::atomic<uint8_t>* lb, size_t num) : chunks(c), locks(lb), n(num) {}
+
+    void dismiss() { dismissed = true; }
+
+    ~OldChunkTablesGuard() {
+        if (dismissed || chunks == nullptr) return;
+        for (size_t i = 0; i < n; ++i) {
+            chunks[i].~Chunk();
+        }
+        std::free(chunks);
+        if (locks != nullptr) {
+            for (size_t i = 0; i < n; ++i) {
+                locks[i].~atomic();
+            }
+            std::free(locks);
+        }
+    }
+};
+
+}  // namespace
+
+void TRLMap::WidenLevelBitspace(size_t level_index) {
+    std::lock_guard<std::mutex> lock(widen_mutex_);
+    if (levels_.empty() || level_index >= levels_.size()) return;
+    if (levels_[level_index].cfg.lookaheadBits < 1) return;
+
+    // Use live `levels_` for the migration scan — it is unchanged until the swap below. Avoids a
+    // redundant copy of every LevelState (including continuationBitMask vectors) for each widen.
+    const uint64_t delta = 1ULL << levels_[level_index].cfg.bitSpacePower;
+    const size_t old_num_chunks = numChunks_;
+
+    std::vector<LevelConfig> new_cfgs;
+    new_cfgs.reserve(levels_.size());
+    for (size_t i = 0; i < levels_.size(); ++i) {
+        new_cfgs.push_back(levels_[i].cfg);
+    }
+    new_cfgs[level_index].bitSpacePower =
+        static_cast<uint8_t>(new_cfgs[level_index].bitSpacePower + 1U);
+    new_cfgs[level_index].lookaheadBits =
+        static_cast<uint8_t>(new_cfgs[level_index].lookaheadBits - 1U);
+
+    uint64_t bit_space_new = 0;
+    try {
+        BuildLevelStatesFromConfigs(new_cfgs, &levels_staging_, &bit_space_new);
+    } catch (...) {
+        levels_staging_.clear();
+        throw;
+    }
+    const size_t num_new_chunks =
+        static_cast<size_t>((bit_space_new + kTrlSlotsPerChunk - 1) / kTrlSlotsPerChunk);
+
+    try {
+        AllocateStagingStorageOrThrow(num_new_chunks);
+    } catch (...) {
+        levels_staging_.clear();
+        throw;
+    }
+
+    migration_old_num_chunks_ = old_num_chunks;
+    migration_old_chunk_valid_ =
+        static_cast<std::atomic<uint8_t>*>(std::malloc(sizeof(std::atomic<uint8_t>) * old_num_chunks));
+    if (migration_old_chunk_valid_ == nullptr) {
+        FreeStagingStorage();
+        levels_staging_.clear();
+        throw std::bad_alloc();
+    }
+    for (size_t i = 0; i < old_num_chunks; ++i) {
+        new (&migration_old_chunk_valid_[i]) std::atomic<uint8_t>(1);
+    }
+
+    level_pending_cfg_.assign(levels_.size(), std::nullopt);
+    level_pending_cfg_[level_index] = new_cfgs[level_index];
+
+    layout_migration_in_progress_.store(true, std::memory_order_release);
+
+    try {
+        for (size_t cidx = 0; cidx < old_num_chunks; ++cidx) {
+            LockChunk(cidx);
+            Chunk& ch = chunks_[cidx];
+            const uint32_t ec = ch.elementCount;
+
+            if (ec > 0) {
+                std::shared_lock<std::shared_mutex> staging_vis(staging_visibility_mutex_);
+                const uint32_t chunk_level = LevelForChunkIdxInLayout(cidx, levels_);
+
+                // Pre-size staging entry buffers for the widened level's local split (chunk i -> 2i, 2i+1).
+                // Each child reserves ~(0.5 + epsilon) of this chunk's packed count so inserts rarely
+                // cross HeapAllocationSize buckets during migration (malloc failure skips prealloc).
+                if (chunk_level == level_index) {
+                    const LevelState& old_lv = levels_[level_index];
+                    const LevelState& new_lv = levels_staging_[level_index];
+                    if (cidx >= old_lv.baseChunk && cidx < old_lv.baseChunk + old_lv.chunkCount) {
+                        const uint64_t local_i = cidx - old_lv.baseChunk;
+                        const uint64_t gc0 = new_lv.baseChunk + 2 * local_i;
+                        const uint64_t gc1 = gc0 + 1;
+                        if (gc1 < num_chunks_staging_) {
+                            constexpr double kWidenChildEntryFraction = 0.54;  // 0.5 + epsilon
+                            uint32_t cap = static_cast<uint32_t>(
+                                std::ceil(kWidenChildEntryFraction * static_cast<double>(ec)));
+                            if (cap < 1u) cap = 1u;
+                            const size_t heap = HeapAllocationSize(cap, new_lv.bitsPerEntry);
+                            for (uint64_t gc : {gc0, gc1}) {
+                                LockStagingChunk(gc);
+                                Chunk& sch = chunks_staging_[gc];
+                                if (sch.entries == nullptr) {
+                                    uint8_t* buf = static_cast<uint8_t*>(std::malloc(heap));
+                                    if (buf != nullptr) {
+                                        std::memset(buf, 0, heap);
+                                        sch.entries = buf;
+                                        sch.capacityBytes = HeapSizeToChunkCapacity(heap);
+                                        sch.elementCount = 0;
+                                    }
                                 }
-                                if (jContinuation == 1) break;
+                                UnlockStagingChunk(gc);
                             }
-                            break;
                         }
                     }
+                }
+
+                const LevelState& chunk_st = levels_[chunk_level];
+                const uint8_t la_old = chunk_st.cfg.lookaheadBits;
+                const uint8_t v_old = chunk_st.cfg.valueBits;
+                const uint32_t bpe_old = chunk_st.bitsPerEntry;
+
+                uint8_t* target_array = ch.entries;
+                uint32_t entry_idx = 0;
+
+                for (uint64_t bit_off = 0; bit_off < kTrlSlotsPerChunk && entry_idx < ec; ++bit_off) {
+                    const size_t bbyte = static_cast<size_t>(bit_off / 8);
+                    const size_t bbit = bit_off % 8;
+                    if ((ch.bitmap[bbyte] & (1U << bbit)) == 0) continue;
+
+                    const uint64_t global_slot_old = cidx * kTrlSlotsPerChunk + bit_off;
+
+                    while (entry_idx < ec) {
+                        const size_t ebo = static_cast<size_t>(entry_idx) * bpe_old;
+                        const uint64_t cont = UnpackBits(target_array, ebo, 1);
+                        const uint64_t la = UnpackBits(target_array, ebo + 1, la_old);
+                        const uint64_t vl = UnpackBits(target_array, ebo + 1 + la_old, v_old);
+                        const uint64_t cons = UnpackBits(target_array, ebo + 1 + la_old + v_old, 1);
+
+                        const uint32_t li = LevelForGlobalSlotInLayout(global_slot_old, levels_);
+                        const auto& ost = levels_[li];
+                        uint64_t new_global;
+                        uint64_t new_la;
+
+                        if (li < level_index) {
+                            new_global = global_slot_old;
+                            new_la = la;
+                        } else if (li == level_index) {
+                            const uint64_t base = ost.baseSlot;
+                            const uint64_t local = global_slot_old - base;
+                            const uint8_t la_o = ost.cfg.lookaheadBits;
+                            const uint8_t la_n = static_cast<uint8_t>(la_o - 1U);
+                            const uint64_t K = (local << la_o) | la;
+                            const uint64_t local_n = K >> la_n;
+                            new_la = K & ((1ULL << la_n) - 1ULL);
+                            new_global = base + local_n;
+                        } else {
+                            new_global = global_slot_old + delta;
+                            new_la = la;
+                        }
+
+                        // acquire_lock true: serialize with concurrent Get/Put on the same staging chunk
+                        // (increment_level_counter false: RecountLevelPackedEntryCountsFromChunks after swap).
+                        InsertPackedEntryInto(chunks_staging_, staging_lock_bitmap_,
+                                              levels_staging_, new_global, li, new_la, vl, cons, true, false);
+
+                        entry_idx++;
+                        if (cont == 1) break;
+                    }
+                }
+            }
+
+            // Old-table chunk is no longer authoritative: Get/Put route to staging for this index.
+            // Release the old entries buffer now so we do not hold a full duplicate of migrated
+            // data until the final pointer swap (reduces peak uordblks / RSS during widen).
+            migration_old_chunk_valid_[cidx].store(0, std::memory_order_release);
+            if (ec > 0 && ch.entries != nullptr) {
+                std::free(ch.entries);
+                ch.entries = nullptr;
+                ch.capacityBytes = 0;
+                ch.elementCount = 0;
+                ch.bitmap = {};
+            }
+            UnlockChunk(cidx);
+        }
+
+        {
+            std::unique_lock<std::shared_mutex> staging_exclusive(staging_visibility_mutex_);
+            for (size_t i = 0; i < num_new_chunks; ++i) {
+                LockStagingChunk(i);
+            }
+
+            Chunk* old_chunks = chunks_;
+            std::atomic<uint8_t>* old_locks = lockBitmap_;
+            OldChunkTablesGuard old_tables_guard(old_chunks, old_locks, old_num_chunks);
+
+            chunks_ = chunks_staging_;
+            lockBitmap_ = staging_lock_bitmap_;
+            numChunks_ = num_chunks_staging_;
+            bitSpaceSize_ = bit_space_new;
+
+            chunks_staging_ = nullptr;
+            staging_lock_bitmap_ = nullptr;
+            num_chunks_staging_ = 0;
+
+            levels_ = std::move(levels_staging_);
+            levels_staging_.clear();
+
+            for (size_t i = 0; i < migration_old_num_chunks_; ++i) {
+                migration_old_chunk_valid_[i].~atomic();
+            }
+            std::free(migration_old_chunk_valid_);
+            migration_old_chunk_valid_ = nullptr;
+            migration_old_num_chunks_ = 0;
+
+            layout_migration_in_progress_.store(false, std::memory_order_release);
+
+            for (size_t i = 0; i < numChunks_; ++i) {
+                UnlockChunk(i);
+            }
+
+            for (size_t i = 0; i < old_num_chunks; ++i) {
+                old_chunks[i].~Chunk();
+            }
+            std::free(old_chunks);
+            for (size_t i = 0; i < old_num_chunks; ++i) {
+                old_locks[i].~atomic();
+            }
+            std::free(old_locks);
+            old_tables_guard.dismiss();
+
+            RecountLevelPackedEntryCountsFromChunks();
+
+            if (level_index < level_pending_cfg_.size()) {
+                level_pending_cfg_[level_index] = std::nullopt;
+            }
+        }
+    } catch (...) {
+        AbortLayoutMigrationNoexcept();
+        throw;
+    }
+}
+
+void TRLMap::LevelLoadWorkerMain() {
+    while (!level_load_stop_.load(std::memory_order_relaxed)) {
+        std::this_thread::sleep_for(level_load_poll_period_);
+        if (level_load_stop_.load(std::memory_order_relaxed)) break;
+
+        const double param = level_load_widen_threshold_;
+        if (param <= 0.0) continue;
+
+        const size_t nlevels = levels_.size();
+        if (nlevels == 0 || level_packed_entry_counts_len_ != nlevels) continue;
+
+        for (size_t level_index = 0; level_index < nlevels; ++level_index) {
+            if (level_load_stop_.load(std::memory_order_relaxed)) break;
+            const uint64_t c = levels_[level_index].chunkCount;
+            if (c == 0) continue;
+            const uint64_t n = level_packed_entry_counts_[level_index].load(std::memory_order_relaxed);
+            const double slots_d = static_cast<double>(c) * static_cast<double>(kTrlSlotsPerChunk);
+            bool should_widen = false;
+            if (param <= 1.0) {
+                const double avg = static_cast<double>(n) / static_cast<double>(c);
+                const double threshold = param * static_cast<double>(kTrlSlotsPerChunk);
+                should_widen = avg > threshold;
+            } else {
+                const uint32_t bpe = levels_[level_index].bitsPerEntry;
+                const double bits_per_slot =
+                    slots_d > 0.0 ? static_cast<double>(n) * static_cast<double>(bpe) / slots_d : 0.0;
+                should_widen = bits_per_slot > param;
+            }
+            if (should_widen) {
+                try {
+                    WidenLevelBitspace(level_index);
+                } catch (const std::exception& e) {
+                    std::cerr << "TRLMap::WidenLevelBitspace: " << e.what() << std::endl;
                 }
             }
         }
     }
-    UnlockChunk(chunkIdx);
+}
+
+void TRLMap::StartLevelLoadWorkers(double widen_load_threshold, std::chrono::milliseconds poll_period) {
+    StopLevelLoadWorkers();
+    if (levels_.empty()) return;
+    level_load_widen_threshold_ = widen_load_threshold;
+    level_load_poll_period_ = poll_period;
+    level_load_stop_.store(false, std::memory_order_relaxed);
+    level_load_thread_ = std::thread([this]() { LevelLoadWorkerMain(); });
+}
+
+std::vector<uint16_t> TRLMap::Get(const uint8_t* key, size_t keyLen) {
+    std::vector<uint16_t> result;
+    uint64_t hash = HashKey(key, keyLen);
+    auto scan_level = [&](uint32_t li) {
+        const auto& st_live = levels_[li];
+        const uint8_t bsp_old = st_live.cfg.bitSpacePower;
+        const uint64_t localSlotOld = (bsp_old == 0) ? 0 : (hash >> (64 - bsp_old));
+        const uint64_t slotOld = st_live.baseSlot + localSlotOld;
+        const uint64_t chunkIdxOld = TrlSlotChunkIndex(slotOld);
+
+        bool use_staging_chunk = false;
+        uint64_t chunkIdx = 0;
+        uint64_t slot = 0;
+        const LevelState* stPtr = nullptr;
+        Chunk* chunk_table = nullptr;
+        std::optional<std::shared_lock<std::shared_mutex>> staging_vis_lock;
+
+        for (;;) {
+            const bool want_staging = layout_migration_in_progress_.load(std::memory_order_acquire) &&
+                migration_old_chunk_valid_ != nullptr && chunkIdxOld < migration_old_num_chunks_ &&
+                migration_old_chunk_valid_[chunkIdxOld].load(std::memory_order_acquire) == 0;
+            if (want_staging) {
+                const LevelState& st_st = levels_staging_[li];
+                const uint8_t bspN = st_st.cfg.bitSpacePower;
+                const uint64_t localNew = (bspN == 0) ? 0 : (hash >> (64 - bspN));
+                slot = st_st.baseSlot + localNew;
+                chunkIdx = TrlSlotChunkIndex(slot);
+                staging_vis_lock.emplace(staging_visibility_mutex_);
+                if (!layout_migration_in_progress_.load(std::memory_order_acquire) ||
+                    staging_lock_bitmap_ == nullptr || chunkIdx >= num_chunks_staging_) {
+                    staging_vis_lock.reset();
+                    continue;
+                }
+                stPtr = &st_st;
+                chunk_table = chunks_staging_;
+                use_staging_chunk = true;
+                LockStagingChunk(chunkIdx);
+                break;
+            }
+            LockChunk(chunkIdxOld);
+            if (layout_migration_in_progress_.load(std::memory_order_acquire) &&
+                migration_old_chunk_valid_ != nullptr && chunkIdxOld < migration_old_num_chunks_ &&
+                migration_old_chunk_valid_[chunkIdxOld].load(std::memory_order_acquire) == 0) {
+                UnlockChunk(chunkIdxOld);
+                continue;
+            }
+            slot = slotOld;
+            chunkIdx = chunkIdxOld;
+            stPtr = &levels_[li];
+            chunk_table = chunks_;
+            use_staging_chunk = false;
+            break;
+        }
+
+        const auto& st = *stPtr;
+        const uint8_t bsp = st.cfg.bitSpacePower;
+        const uint8_t laBits = st.cfg.lookaheadBits;
+        const uint8_t vBits = st.cfg.valueBits;
+        const uint32_t bitsPerEntry = st.bitsPerEntry;
+        const uint64_t bitOffset = TrlSlotBitOffsetInChunk(slot);
+        const uint8_t lookahead = ExtractLookahead(hash, bsp, laBits, lookaheadConsumed_);
+
+        const Chunk& chunk = chunk_table[chunkIdx];
+        const uint64_t slotByte = bitOffset / 8;
+        const uint64_t slotBit = bitOffset % 8;
+        const bool bitmapSet = (chunk.bitmap[slotByte] & (1U << slotBit)) != 0;
+        if (!bitmapSet) {
+            if (use_staging_chunk) UnlockStagingChunk(chunkIdx);
+            else UnlockChunk(chunkIdx);
+            return;
+        }
+
+        uint8_t* targetArray = chunk.entries;
+        const uint32_t elementCount = chunk.elementCount;
+        if (targetArray == nullptr || elementCount == 0) {
+            if (use_staging_chunk) UnlockStagingChunk(chunkIdx);
+            else UnlockChunk(chunkIdx);
+            return;
+        }
+
+        const uint64_t endByte = bitOffset / 8;
+        const uint64_t endBitPos = bitOffset % 8;
+        int slotCount = 0;
+        for (uint64_t i = 0; i < endByte; i++) slotCount += PopCount8(chunk.bitmap[i]);
+        const uint8_t lastByte = chunk.bitmap[endByte];
+        const uint8_t lastByteStripped = (endBitPos == 0) ? 0 : (lastByte & (0xFF >> (8 - endBitPos)));
+        slotCount += PopCount8(lastByteStripped);
+
+        uint32_t slotsCovered = 0;
+        const size_t totalBits = static_cast<size_t>(elementCount) * bitsPerEntry;
+        const size_t numUint64Chunks = (totalBits + 63) / 64;
+        const size_t maskVectorSize = st.continuationBitMask.size();
+        uint32_t fastScanEntryIdx = 0;
+        for (size_t fastChunkIdx = 0; fastChunkIdx < numUint64Chunks && slotsCovered < static_cast<uint32_t>(slotCount); fastChunkIdx++) {
+            uint64_t dataWord = 0;
+            const size_t byteOffset = (fastChunkIdx * 64) / 8;
+            const size_t arraySizeBytes = CalculateAllocationSize(elementCount, bitsPerEntry);
+            size_t bytesToRead = 8;
+            if (byteOffset + bytesToRead > arraySizeBytes) bytesToRead = arraySizeBytes - byteOffset;
+            for (size_t j = 0; j < bytesToRead && (byteOffset + j) < arraySizeBytes; j++) {
+                dataWord |= (static_cast<uint64_t>(targetArray[byteOffset + j]) << (j * 8));
+            }
+            const size_t maskIdx = fastChunkIdx % maskVectorSize;
+            const uint64_t mask = st.continuationBitMask[maskIdx];
+            slotsCovered += static_cast<uint32_t>(__builtin_popcountll(dataWord & mask));
+            fastScanEntryIdx = static_cast<uint32_t>((fastChunkIdx + 1) * 64 / bitsPerEntry);
+            if (fastScanEntryIdx > elementCount) fastScanEntryIdx = elementCount;
+        }
+
+        uint32_t startBacktrack = 0;
+        if (fastScanEntryIdx > (64 / bitsPerEntry)) startBacktrack = fastScanEntryIdx - static_cast<uint32_t>(64 / bitsPerEntry);
+        if (startBacktrack > elementCount) startBacktrack = elementCount;
+
+        slotsCovered = 0;
+        for (uint32_t i = 0; i < startBacktrack; i++) {
+            const size_t entryBitOffset = static_cast<size_t>(i) * bitsPerEntry;
+            if (((targetArray[entryBitOffset / 8] >> (entryBitOffset % 8)) & 1) == 1) slotsCovered++;
+        }
+
+        auto scan_run = [&](uint32_t startIdx) {
+            for (uint32_t j = startIdx; j < elementCount; j++) {
+                const size_t jEntryBitOffset = static_cast<size_t>(j) * bitsPerEntry;
+                const size_t jByteIdx = jEntryBitOffset / 8;
+                const size_t jBitIdx = jEntryBitOffset % 8;
+                const uint8_t jContinuation = (targetArray[jByteIdx] >> jBitIdx) & 1;
+                const size_t lookaheadBitOffset = jEntryBitOffset + 1;
+                const uint64_t entryLookahead = UnpackBits(targetArray, lookaheadBitOffset, laBits);
+                if (entryLookahead == lookahead) {
+                    const uint64_t entryValueLocal = UnpackBits(targetArray, lookaheadBitOffset + laBits, vBits);
+                    const uint64_t entryValue = static_cast<uint64_t>(st.cfg.valueMin) + entryValueLocal;
+                    result.push_back(static_cast<uint16_t>(entryValue));
+                }
+                if (jContinuation == 1) break;
+            }
+        };
+
+        if (slotCount == 0) {
+            scan_run(0);
+        } else {
+            for (uint32_t i = startBacktrack; i < elementCount; i++) {
+                const size_t entryBitOffset = static_cast<size_t>(i) * bitsPerEntry;
+                const size_t byteIdx = entryBitOffset / 8;
+                const size_t bitIdx = entryBitOffset % 8;
+                const uint8_t entryContinuation = (targetArray[byteIdx] >> bitIdx) & 1;
+                if (entryContinuation == 1) {
+                    slotsCovered++;
+                    if (slotsCovered >= static_cast<uint32_t>(slotCount)) {
+                        scan_run(i + 1);
+                        break;
+                    }
+                }
+            }
+        }
+        if (use_staging_chunk) UnlockStagingChunk(chunkIdx);
+        else UnlockChunk(chunkIdx);
+    };
+
+    if (!multi_level_enabled_) {
+        scan_level(0);
+    } else {
+        for (uint32_t li = 0; li < static_cast<uint32_t>(levels_.size()); li++) scan_level(li);
+    }
     return result;
 }
 
@@ -1099,22 +2279,16 @@ TRLMap::ChunkContinuationStats TRLMap::GetChunkContinuationStats(uint64_t chunkI
     LockChunk(chunkIdx);
 
     const Chunk& chunk = chunks_[chunkIdx];
-    st.entryCount = chunk.elementCount;
+    st.entryCount = chunks_[chunkIdx].elementCount;
 
-    // Each chunk covers 1024 slots => 1024 bits => 128 bytes in the global bitmap.
-    constexpr uint64_t kSlotsPerChunk = 1024;
-    constexpr uint64_t kBytesPerChunk = kSlotsPerChunk / 8; // 128
-    const uint64_t slotBase = chunkIdx * kSlotsPerChunk;
-    const uint64_t byteBase = slotBase / 8;
-
-    if (byteBase + kBytesPerChunk <= bitmapSize_) {
-        for (uint64_t i = 0; i < kBytesPerChunk; i++) {
-            st.nonEmptySlots += static_cast<uint32_t>(PopCount8(bitmap_[byteBase + i]));
-        }
+    // Chunk-local bitmap: kTrlSlotsPerChunk bits => kTrlChunkBitmapBytes bytes.
+    for (uint64_t i = 0; i < kTrlChunkBitmapBytes; i++) {
+        st.nonEmptySlots += static_cast<uint32_t>(PopCount8(chunk.bitmap[static_cast<size_t>(i)]));
     }
 
     // continuation_bit is the first bit of each packed entry.
-    const uint32_t bitsPerEntry = bitsPerEntry_;
+    const uint32_t li = LevelForChunkIdx(chunkIdx);
+    const uint32_t bitsPerEntry = levels_.empty() ? 0 : levels_[li].bitsPerEntry;
     if (st.entryCount > 0 && chunk.entries != nullptr) {
         for (uint32_t i = 0; i < st.entryCount; i++) {
             const size_t entryBitOffset = static_cast<size_t>(i) * bitsPerEntry;
@@ -1158,7 +2332,8 @@ std::vector<uint32_t> TRLMap::GetChunkContinuationPositions(uint64_t chunkIdx, b
     LockChunk(chunkIdx);
     const Chunk& chunk = chunks_[chunkIdx];
     const uint32_t entryCount = chunk.elementCount;
-    const uint32_t bitsPerEntryLocal = bitsPerEntry_;
+    const uint32_t li = LevelForChunkIdx(chunkIdx);
+    const uint32_t bitsPerEntryLocal = levels_.empty() ? 0 : levels_[li].bitsPerEntry;
 
     if (entryCount > 0 && chunk.entries != nullptr) {
         positions.reserve(entryCount / 2);
@@ -1186,27 +2361,40 @@ void TRLMap::Put(const uint8_t* key, size_t keyLen, uint16_t value,
 void TRLMap::Compact(const uint8_t* key, size_t keyLen, uint16_t new_value,
                     const std::vector<uint16_t>& old_values,
                     const std::string& sstable_id) {
+    if (layout_migration_in_progress_.load(std::memory_order_acquire)) {
+        throw std::runtime_error("TRLMap: Compact is not supported during layout migration");
+    }
     uint64_t hash = HashKey(key, keyLen);
-    uint64_t slot = hash >> (64 - bitSpacePower_);
-    uint8_t lookahead = static_cast<uint8_t>((hash >> (64 - bitSpacePower_ - (lookaheadBits_ - lookaheadConsumed_))) % (1ULL << (lookaheadBits_ - lookaheadConsumed_)));
-    uint64_t bitOffset = slot % 1024;
-    uint64_t chunkIdx = slot >> 10;
+    uint32_t levelIdx = 0;
+    uint64_t localSlot = 0;
+    uint64_t slot = GlobalSlotForHashAndValue(hash, new_value, &levelIdx, &localSlot);
+    const auto& st = levels_[levelIdx];
+    const uint8_t bitSpacePower = st.cfg.bitSpacePower;
+    const uint8_t lookaheadBits = st.cfg.lookaheadBits;
+    const uint8_t valueBits = st.cfg.valueBits;
+    const uint32_t bitsPerEntry = st.bitsPerEntry;
+    const size_t maskVectorSize = st.continuationBitMask.size();
+
+    if (new_value < st.cfg.valueMin || new_value > st.cfg.valueMax) {
+        throw std::invalid_argument("TRLMap: Compact new_value out of routed level range");
+    }
+    const uint8_t lookahead = ExtractLookahead(hash, bitSpacePower, lookaheadBits, lookaheadConsumed_);
+
+    uint64_t bitOffset = TrlSlotBitOffsetInChunk(slot);
+    uint64_t chunkIdx = TrlSlotChunkIndex(slot);
     LockChunk(chunkIdx);
     std::unordered_map<uint16_t, int> to_remove;
     for (uint16_t v : old_values)
         to_remove[v]++;
     uint8_t* targetArray = chunks_[chunkIdx].entries;
     uint32_t elementCount = chunks_[chunkIdx].elementCount;
-    uint32_t bitsPerEntry = 1 + lookaheadBits_ + valueBits_ + 1;
-    uint64_t chunkStartSlot = chunkIdx * 1024;
-    uint64_t startByte = chunkStartSlot / 8;
-    uint64_t endSlot = chunkStartSlot + bitOffset;
-    uint64_t endByte = endSlot / 8;
-    uint64_t endBitPos = endSlot % 8;
+    const Chunk& chunk = chunks_[chunkIdx];
+    uint64_t endByte = bitOffset / 8;
+    uint64_t endBitPos = bitOffset % 8;
     int slotCount = 0;
-    for (uint64_t i = startByte; i < endByte; i++)
-        slotCount += PopCount8(bitmap_[i]);
-    uint8_t lastByte = bitmap_[endByte];
+    for (uint64_t i = 0; i < endByte; i++)
+        slotCount += PopCount8(chunk.bitmap[static_cast<size_t>(i)]);
+    uint8_t lastByte = chunk.bitmap[static_cast<size_t>(endByte)];
     uint8_t lastByteStripped = (endBitPos == 0) ? 0 : (lastByte & ((1 << endBitPos) - 1));
     slotCount += PopCount8(lastByteStripped);
     uint32_t runStart = 0;
@@ -1216,7 +2404,6 @@ void TRLMap::Compact(const uint8_t* key, size_t keyLen, uint16_t new_value,
     } else {
         size_t totalBits = static_cast<size_t>(elementCount) * bitsPerEntry;
         size_t numUint64Chunks = (totalBits + 63) / 64;
-        size_t maskVectorSize = continuationBitMask_.size();
         uint32_t fastScanEntryIdx = 0;
         for (size_t fastChunkIdx = 0; fastChunkIdx < numUint64Chunks && slotsCovered < static_cast<uint32_t>(slotCount); fastChunkIdx++) {
             uint64_t dataWord = 0;
@@ -1224,10 +2411,11 @@ void TRLMap::Compact(const uint8_t* key, size_t keyLen, uint16_t new_value,
             size_t arraySizeBytes = CalculateAllocationSize(elementCount, bitsPerEntry);
             size_t bytesToRead = 8;
             if (byteOffset + bytesToRead > arraySizeBytes) bytesToRead = arraySizeBytes - byteOffset;
-            for (size_t j = 0; j < bytesToRead && (byteOffset + j) < arraySizeBytes; j++)
+            for (size_t j = 0; j < bytesToRead && (byteOffset + j) < arraySizeBytes; j++) {
                 dataWord |= (static_cast<uint64_t>(targetArray[byteOffset + j]) << (j * 8));
+            }
             size_t maskIdx = fastChunkIdx % maskVectorSize;
-            uint64_t mask = continuationBitMask_[maskIdx];
+            uint64_t mask = st.continuationBitMask[maskIdx];
             slotsCovered += static_cast<uint32_t>(__builtin_popcountll(dataWord & mask));
             fastScanEntryIdx = static_cast<uint32_t>((fastChunkIdx + 1) * 64 / bitsPerEntry);
             if (fastScanEntryIdx > elementCount) fastScanEntryIdx = elementCount;
@@ -1262,9 +2450,10 @@ void TRLMap::Compact(const uint8_t* key, size_t keyLen, uint16_t new_value,
     std::vector<uint32_t> indices_to_remove;
     for (uint32_t j = runStart; j < runEnd; j++) {
         size_t lookaheadBitOffset = j * bitsPerEntry + 1;
-        uint64_t entryLookahead = UnpackBits(targetArray, lookaheadBitOffset, lookaheadBits_);
+        uint64_t entryLookahead = UnpackBits(targetArray, lookaheadBitOffset, lookaheadBits);
         if (entryLookahead != lookahead) continue;
-        uint64_t entryValue = UnpackBits(targetArray, lookaheadBitOffset + lookaheadBits_, valueBits_);
+        uint64_t entryValueLocal = UnpackBits(targetArray, lookaheadBitOffset + lookaheadBits, valueBits);
+        uint64_t entryValue = static_cast<uint64_t>(st.cfg.valueMin) + entryValueLocal;
         uint16_t v = static_cast<uint16_t>(entryValue);
         auto it = to_remove.find(v);
         if (it != to_remove.end() && it->second > 0) {
@@ -1310,13 +2499,28 @@ void TRLMap::Compact(const uint8_t* key, size_t keyLen, uint16_t new_value,
     size_t bitPos = 0;
     PackBits(targetArray, entryBitOffset + bitPos, 1, 1);  // continuation = 1 (slot end)
     bitPos += 1;
-    PackBits(targetArray, entryBitOffset + bitPos, lookahead, lookaheadBits_);
-    bitPos += lookaheadBits_;
-    PackBits(targetArray, entryBitOffset + bitPos, new_value & ((1ULL << valueBits_) - 1), valueBits_);
-    bitPos += valueBits_;
+    PackBits(targetArray, entryBitOffset + bitPos, lookahead, lookaheadBits);
+    bitPos += lookaheadBits;
+    {
+        const uint64_t localValue =
+            (new_value < st.cfg.valueMin) ? 0ULL : static_cast<uint64_t>(new_value - st.cfg.valueMin);
+        PackBits(targetArray, entryBitOffset + bitPos, localValue & ((valueBits >= 64) ? ~0ULL : ((1ULL << valueBits) - 1ULL)), valueBits);
+    }
+    bitPos += valueBits;
     PackBits(targetArray, entryBitOffset + bitPos, 0, 1);  // consumed = 0
 
     chunks_[chunkIdx].elementCount = newElementCount;
+
+    if (level_packed_entry_counts_ && levelIdx < level_packed_entry_counts_len_) {
+        const int64_t net = static_cast<int64_t>(1) - static_cast<int64_t>(K);
+        if (net >= 0) {
+            level_packed_entry_counts_[levelIdx].fetch_add(static_cast<uint64_t>(net),
+                                                           std::memory_order_relaxed);
+        } else {
+            level_packed_entry_counts_[levelIdx].fetch_sub(static_cast<uint64_t>(-net),
+                                                           std::memory_order_relaxed);
+        }
+    }
 
     if (!sstable_id.empty())
         AppendToSstableSegment(hash, sstable_id);
@@ -1326,7 +2530,10 @@ void TRLMap::Compact(const uint8_t* key, size_t keyLen, uint16_t new_value,
 
 void TRLMap::AppendToSstableSegment(uint64_t hash, const std::string& sstable_id) {
     if (sstable_id.empty()) return;
-    uint32_t num_bits = static_cast<uint32_t>(bitSpacePower_) + lookaheadBits_;
+    const uint8_t bitSpacePower = levels_.empty() ? 0 : levels_[0].cfg.bitSpacePower;
+    const uint8_t lookaheadBits = levels_.empty() ? 0 : levels_[0].cfg.lookaheadBits;
+
+    uint32_t num_bits = static_cast<uint32_t>(bitSpacePower) + static_cast<uint32_t>(lookaheadBits);
     if (num_bits > 64) num_bits = 64;
     if (num_bits == 0) num_bits = 1;
     uint64_t hash_top = hash >> (64 - num_bits);
@@ -1357,16 +2564,74 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
     if (appendToLog) {
         insertions_since_checkpoint_.fetch_add(1, std::memory_order_relaxed);
     }
-    uint64_t slot = hash >> (64 - bitSpacePower_);
-    
-    // Extract lookahead using configurable lookaheadBits_
-    uint8_t lookahead = static_cast<uint8_t>((hash >> (64 - bitSpacePower_ - (lookaheadBits_ - lookaheadConsumed_))) % (1ULL << (lookaheadBits_ - lookaheadConsumed_)));
-    uint64_t bitOffset = slot % 1024;
-    
-    uint64_t chunkIdx = slot >> 10;
-    
+
+insert_from_hash_retry:
+    uint32_t levelIdx = 0;
+    uint64_t localSlot = 0;
+    uint64_t slot = GlobalSlotForHashAndValue(hash, value, &levelIdx, &localSlot);
+    uint64_t chunkIdxOld = TrlSlotChunkIndex(slot);
+
+    bool use_staging_chunk = false;
     if (acquire_lock) {
-        LockChunk(chunkIdx);
+        for (;;) {
+            levelIdx = 0;
+            localSlot = 0;
+            slot = GlobalSlotForHashAndValue(hash, value, &levelIdx, &localSlot);
+            chunkIdxOld = TrlSlotChunkIndex(slot);
+            const bool want_staging = layout_migration_in_progress_.load(std::memory_order_acquire) &&
+                migration_old_chunk_valid_ != nullptr && chunkIdxOld < migration_old_num_chunks_ &&
+                migration_old_chunk_valid_[chunkIdxOld].load(std::memory_order_acquire) == 0;
+            if (want_staging) {
+                slot = GlobalSlotForHashAndValueWithLevels(hash, value, levels_staging_, &levelIdx, &localSlot);
+                use_staging_chunk = true;
+                break;
+            }
+            LockChunk(chunkIdxOld);
+            if (layout_migration_in_progress_.load(std::memory_order_acquire) &&
+                migration_old_chunk_valid_ != nullptr && chunkIdxOld < migration_old_num_chunks_ &&
+                migration_old_chunk_valid_[chunkIdxOld].load(std::memory_order_acquire) == 0) {
+                UnlockChunk(chunkIdxOld);
+                continue;
+            }
+            use_staging_chunk = false;
+            break;
+        }
+    } else {
+        const bool want_staging = layout_migration_in_progress_.load(std::memory_order_acquire) &&
+            migration_old_chunk_valid_ != nullptr && chunkIdxOld < migration_old_num_chunks_ &&
+            migration_old_chunk_valid_[chunkIdxOld].load(std::memory_order_acquire) == 0;
+        if (want_staging) {
+            slot = GlobalSlotForHashAndValueWithLevels(hash, value, levels_staging_, &levelIdx, &localSlot);
+            use_staging_chunk = true;
+        }
+    }
+
+    const auto& st = use_staging_chunk ? levels_staging_[levelIdx] : levels_[levelIdx];
+    const uint8_t bitSpacePower = st.cfg.bitSpacePower;
+    const uint8_t lookaheadBits = st.cfg.lookaheadBits;
+    const uint8_t valueBits = st.cfg.valueBits;
+    const uint32_t bitsPerEntry = st.bitsPerEntry;
+    const size_t maskVectorSize = st.continuationBitMask.size();
+
+    if (value < st.cfg.valueMin || value > st.cfg.valueMax) {
+        throw std::invalid_argument("TRLMap: Put value out of routed level range");
+    }
+    const uint8_t lookahead = ExtractLookahead(hash, bitSpacePower, lookaheadBits, lookaheadConsumed_);
+
+    uint64_t bitOffset = TrlSlotBitOffsetInChunk(slot);
+    uint64_t chunkIdx = TrlSlotChunkIndex(slot);
+
+    std::optional<std::shared_lock<std::shared_mutex>> staging_vis_lock;
+    if (acquire_lock) {
+        if (use_staging_chunk) {
+            staging_vis_lock.emplace(staging_visibility_mutex_);
+            if (!layout_migration_in_progress_.load(std::memory_order_acquire) ||
+                staging_lock_bitmap_ == nullptr || chunkIdx >= num_chunks_staging_) {
+                staging_vis_lock.reset();
+                goto insert_from_hash_retry;
+            }
+            LockStagingChunk(chunkIdx);
+        }
     }
 
     if (appendToLog) {
@@ -1375,50 +2640,56 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
     if (!sstable_id.empty()) {
         AppendToSstableSegment(hash, sstable_id);
     }
-    
+
+    Chunk* chunk_table = use_staging_chunk ? chunks_staging_ : chunks_;
+
+    Chunk& chunk = chunk_table[chunkIdx];
+    const size_t bitOffsetInChunk = static_cast<size_t>(bitOffset);
+    const size_t bitmapByte = bitOffsetInChunk / 8;
+    const size_t bitmapBit = bitOffsetInChunk % 8;
+
     // Get continuation bit before setting bitmap
-    uint8_t continuationBit = static_cast<uint8_t>((bitmap_[slot / 8] >> (slot % 8)) & 1);
-    bitmap_[slot / 8] |= (1 << (slot % 8));
+    uint8_t continuationBit = static_cast<uint8_t>((chunk.bitmap[bitmapByte] >> bitmapBit) & 1U);
+    chunk.bitmap[bitmapByte] |= static_cast<uint8_t>(1U << bitmapBit);
     
     // Entry format: [continuation_bit][lookahead_bits][value_bits][lookahead_consumed_bit]
-    uint8_t** targetArray = &chunks_[chunkIdx].entries;
-    uint32_t* elementCount = &chunks_[chunkIdx].elementCount;
-    uint32_t bitsPerEntry = 1 + lookaheadBits_ + valueBits_ + 1;  // continuation + lookahead + value + consumed bit
+    uint8_t** targetArray = &chunk.entries;
+    uint32_t* elementCount = &chunk.elementCount;
     
     // Get or allocate target array if null
     if (*targetArray == nullptr) {
-        // Allocate initial capacity (for 4 elements, rounded up)
-        uint32_t initialCapElementCount = 4;
-        size_t initialAllocSize = CalculateAllocationSize(initialCapElementCount, bitsPerEntry);
-        *targetArray = static_cast<uint8_t*>(std::malloc(initialAllocSize));
+        // Allocate initial capacity (4 slots); heap size from HeapAllocationSize(0, ...).
+        size_t initialHeap = InitialChunkEntriesHeapSize(bitsPerEntry);
+        *targetArray = static_cast<uint8_t*>(std::malloc(initialHeap));
         if (*targetArray == nullptr) {
-            if (acquire_lock) UnlockChunk(chunkIdx);
+            if (acquire_lock) {
+                if (use_staging_chunk) UnlockStagingChunk(chunkIdx);
+                else UnlockChunk(chunkIdx);
+            }
             return; // Allocation failure
         }
-        std::memset(*targetArray, 0, initialAllocSize);
+        std::memset(*targetArray, 0, initialHeap);
+        chunk.capacityBytes = HeapSizeToChunkCapacity(initialHeap);
         *elementCount = 0;
     }
     
-    // Count bits set to 1 in global bitmap for this chunk up to bit offset
+    // Count bits set to 1 in chunk-local bitmap up to bit offset
     // This tells us how many slots come before this slot
-    uint64_t chunkStartSlot = chunkIdx * 1024;
-    uint64_t startByte = chunkStartSlot / 8;
-    uint64_t endSlot = chunkStartSlot + bitOffset;
-    uint64_t endByte = endSlot / 8;
-    uint64_t endBitPos = endSlot % 8;
+    uint64_t endByte = bitOffset / 8;
+    uint64_t endBitPos = bitOffset % 8;
     
     // Count slots BEFORE the current slot
     // We set the bitmap bit for the current slot on line 750, so we need to exclude it from the count
     int slotCount = 0;
     
     // Count full bytes before the byte containing the current slot's bit
-    for (uint64_t i = startByte; i < endByte; i++) {
-        slotCount += PopCount8(bitmap_[i]);
+    for (uint64_t i = 0; i < endByte; i++) {
+        slotCount += PopCount8(chunk.bitmap[static_cast<size_t>(i)]);
     }
     
     // Count bits in the last byte up to (but not including) endBitPos
     // This excludes the current slot's bit which is at endBitPos
-    uint8_t lastByte = bitmap_[endByte];
+    uint8_t lastByte = chunk.bitmap[static_cast<size_t>(endByte)];
     uint8_t lastByteStripped;
     if (endBitPos == 0) {
         // If endBitPos is 0, we're at the start of the byte, so count nothing from this byte
@@ -1462,7 +2733,6 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
         // Fast scan using 64-bit mask operations
         size_t totalBits = static_cast<size_t>(*elementCount) * bitsPerEntry;
         size_t numUint64Chunks = (totalBits + 63) / 64;
-        size_t maskVectorSize = continuationBitMask_.size();
         
         uint32_t fastScanEntryIdx = 0;
         
@@ -1487,7 +2757,7 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
             // Get the corresponding mask (cycle through mask vector based on chunk position)
             // The mask pattern repeats every LCM(bitsPerEntry, 64) bits = maskVectorSize * 64 bits
             size_t maskIdx = fastChunkIdx % maskVectorSize;
-            uint64_t mask = continuationBitMask_[maskIdx];
+            uint64_t mask = st.continuationBitMask[maskIdx];
             
             // Count slot boundaries (continuation bit = 1) in this chunk
             uint64_t slotBoundaries = dataWord & mask;
@@ -1560,25 +2830,25 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
         }
     }
     
-    // Calculate new element count and capacity
+    // Calculate new element count and heap size (16-byte buckets; realloc only when crossing a bucket).
     uint32_t newElementCount = *elementCount + 1;
-    uint32_t capElementCount = RoundUpTo4(newElementCount);
-    size_t newAllocSize = CalculateAllocationSize(capElementCount, bitsPerEntry);
-    size_t currentAllocSize = CalculateAllocationSize(RoundUpTo4(*elementCount), bitsPerEntry);
-    
-    // Reallocate if needed
-    if (newAllocSize > currentAllocSize) {
-        uint8_t* newArray = static_cast<uint8_t*>(std::realloc(*targetArray, newAllocSize));
+    size_t newHeapSize = HeapAllocationSize(newElementCount, bitsPerEntry);
+    size_t logicalCurrentHeap = HeapAllocationSize(*elementCount, bitsPerEntry);
+    const size_t physicalHeapCap =
+        chunk.capacityBytes != 0 ? static_cast<size_t>(chunk.capacityBytes) : logicalCurrentHeap;
+
+    if (newHeapSize > physicalHeapCap) {
+        uint8_t* newArray = static_cast<uint8_t*>(std::realloc(*targetArray, newHeapSize));
         if (newArray == nullptr) {
-            if (acquire_lock) UnlockChunk(chunkIdx);
+            if (acquire_lock) {
+                if (use_staging_chunk) UnlockStagingChunk(chunkIdx);
+                else UnlockChunk(chunkIdx);
+            }
             return; // Allocation failure
         }
         *targetArray = newArray;
-        
-        // Zero out newly allocated bytes
-        if (newAllocSize > currentAllocSize) {
-            std::memset(newArray + currentAllocSize, 0, newAllocSize - currentAllocSize);
-        }
+        chunk.capacityBytes = HeapSizeToChunkCapacity(newHeapSize);
+        std::memset(newArray + logicalCurrentHeap, 0, newHeapSize - logicalCurrentHeap);
     }
     
     // Shift entries after insertion point to the right by one entry
@@ -1622,13 +2892,14 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
     bitPos += 1;
     
     // Pack lookahead
-    PackBits(*targetArray, entryBitOffset + bitPos, lookahead, lookaheadBits_);
-    bitPos += lookaheadBits_;
+    PackBits(*targetArray, entryBitOffset + bitPos, lookahead, lookaheadBits);
+    bitPos += lookaheadBits;
     
     // Pack value (truncated to valueBits_ width)
-    uint64_t truncatedValue = value & ((1ULL << valueBits_) - 1);
-    PackBits(*targetArray, entryBitOffset + bitPos, truncatedValue, valueBits_);
-    bitPos += valueBits_;
+    const uint64_t localValue = static_cast<uint64_t>(value - st.cfg.valueMin);
+    uint64_t truncatedValue = localValue & ((valueBits >= 64) ? ~0ULL : ((1ULL << valueBits) - 1ULL));
+    PackBits(*targetArray, entryBitOffset + bitPos, truncatedValue, valueBits);
+    bitPos += valueBits;
     
     // Pack lookahead_consumed_bit (0 for new insertions)
     PackBits(*targetArray, entryBitOffset + bitPos, 0, 1);
@@ -1639,6 +2910,10 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
     
     // Update element count
     *elementCount = newElementCount;
+
+    if (level_packed_entry_counts_ && levelIdx < level_packed_entry_counts_len_) {
+        level_packed_entry_counts_[levelIdx].fetch_add(1, std::memory_order_relaxed);
+    }
     
     // std::cerr << "[DEBUG Put] After insertion:" << std::endl;
     // std::cerr << "  - insertPosition=" << insertPosition << std::endl;
@@ -1650,14 +2925,18 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
     // std::cerr << "  - newElementCount=" << newElementCount << std::endl;
     // std::cerr << std::flush;
 
-    if (acquire_lock) UnlockChunk(chunkIdx);
+    if (acquire_lock) {
+        if (use_staging_chunk) UnlockStagingChunk(chunkIdx);
+        else UnlockChunk(chunkIdx);
+    }
 }
 
 void TRLMap::RemoveOneEntryAt(uint64_t chunkIdx, uint32_t entryIndex, uint64_t slot,
                               bool removingLastInSlot) {
     uint8_t* data = chunks_[chunkIdx].entries;
     uint32_t* elementCount = &chunks_[chunkIdx].elementCount;
-    uint32_t bitsPerEntry = 1 + lookaheadBits_ + valueBits_ + 1;
+    const uint32_t li = LevelForChunkIdx(chunkIdx);
+    const uint32_t bitsPerEntry = levels_.empty() ? 0 : levels_[li].bitsPerEntry;
     if (data == nullptr || *elementCount == 0 || entryIndex >= *elementCount)
         return;
     size_t entryBitOffset = entryIndex * bitsPerEntry;
@@ -1665,7 +2944,10 @@ void TRLMap::RemoveOneEntryAt(uint64_t chunkIdx, uint32_t entryIndex, uint64_t s
     size_t bitIdx = entryBitOffset % 8;
     uint8_t continuation = (data[byteIdx] >> bitIdx) & 1;
     if (removingLastInSlot) {
-        bitmap_[slot / 8] &= ~(1 << (slot % 8));
+        const size_t bitOffsetInChunk = static_cast<size_t>(slot & 1023ULL);
+        const size_t bitmapByte = bitOffsetInChunk / 8;
+        const size_t bitmapBit = bitOffsetInChunk % 8;
+        chunks_[chunkIdx].bitmap[bitmapByte] &= static_cast<uint8_t>(~(1U << bitmapBit));
     } else if (continuation == 1 && entryIndex > 0) {
         size_t prevBitOffset = (entryIndex - 1) * bitsPerEntry;
         size_t prevByte = prevBitOffset / 8;
@@ -1678,15 +2960,20 @@ void TRLMap::RemoveOneEntryAt(uint64_t chunkIdx, uint32_t entryIndex, uint64_t s
     if (numBits > 0)
         ShiftBits(data, srcBitOffset, dstBitOffset, numBits);
     (*elementCount)--;
+    if (level_packed_entry_counts_ && li < level_packed_entry_counts_len_) {
+        level_packed_entry_counts_[li].fetch_sub(1, std::memory_order_relaxed);
+    }
 }
 
 size_t TRLMap::GetSerializedChunkSize(uint64_t chunkIdx) {
     if (chunkIdx >= numChunks_) return 0;
     LockChunk(chunkIdx);
     uint32_t ec = chunks_[chunkIdx].elementCount;
-    size_t entryBytes = CalculateAllocationSize(ec, bitsPerEntry_);
+    const uint32_t li = LevelForChunkIdx(chunkIdx);
+    const uint32_t bitsPerEntry = levels_.empty() ? 0 : levels_[li].bitsPerEntry;
+    size_t entryBytes = CalculateAllocationSize(ec, bitsPerEntry);
     UnlockChunk(chunkIdx);
-    return TRLMAP_CHUNK_HEADER_SIZE + TRLMAP_CHUNK_BITMAP_BYTES + entryBytes;
+    return TRLMAP_CHUNK_HEADER_SIZE + axiom::kTrlChunkBitmapBytes + entryBytes;
 }
 
 size_t TRLMap::SerializeChunk(uint64_t chunkIdx, uint8_t* out, size_t outCapacity) {
@@ -1695,23 +2982,20 @@ size_t TRLMap::SerializeChunk(uint64_t chunkIdx, uint8_t* out, size_t outCapacit
     LockChunk(chunkIdx);
     const Chunk& chunk = chunks_[chunkIdx];
     uint32_t ec = chunk.elementCount;
-    size_t entryBytes = CalculateAllocationSize(ec, bitsPerEntry_);
-    size_t totalSize = TRLMAP_CHUNK_HEADER_SIZE + TRLMAP_CHUNK_BITMAP_BYTES + entryBytes;
+    const uint32_t li = LevelForChunkIdx(chunkIdx);
+    const uint32_t bitsPerEntry = levels_.empty() ? 0 : levels_[li].bitsPerEntry;
+    size_t entryBytes = CalculateAllocationSize(ec, bitsPerEntry);
+    size_t totalSize = TRLMAP_CHUNK_HEADER_SIZE + axiom::kTrlChunkBitmapBytes + entryBytes;
     if (outCapacity < totalSize) {
         UnlockChunk(chunkIdx);
         return 0;
     }
     WriteUint64LE(out, chunkIdx);
-    out[8] = static_cast<uint8_t>(bitsPerEntry_);
+    out[8] = static_cast<uint8_t>(bitsPerEntry);
     WriteUint32LE(out + 9, ec);
-    size_t bitmapOffset = chunkIdx * TRLMAP_CHUNK_BITMAP_BYTES;
-    if (bitmap_ != nullptr && bitmapOffset + TRLMAP_CHUNK_BITMAP_BYTES <= bitmapSize_) {
-        std::memcpy(out + TRLMAP_CHUNK_HEADER_SIZE, bitmap_ + bitmapOffset, TRLMAP_CHUNK_BITMAP_BYTES);
-    } else {
-        std::memset(out + TRLMAP_CHUNK_HEADER_SIZE, 0, TRLMAP_CHUNK_BITMAP_BYTES);
-    }
+    std::memcpy(out + TRLMAP_CHUNK_HEADER_SIZE, chunk.bitmap.data(), axiom::kTrlChunkBitmapBytes);
     if (entryBytes > 0 && chunk.entries != nullptr) {
-        std::memcpy(out + TRLMAP_CHUNK_HEADER_SIZE + TRLMAP_CHUNK_BITMAP_BYTES, chunk.entries, entryBytes);
+        std::memcpy(out + TRLMAP_CHUNK_HEADER_SIZE + axiom::kTrlChunkBitmapBytes, chunk.entries, entryBytes);
     }
     UnlockChunk(chunkIdx);
     return totalSize;
@@ -1719,35 +3003,40 @@ size_t TRLMap::SerializeChunk(uint64_t chunkIdx, uint8_t* out, size_t outCapacit
 
 bool TRLMap::DeserializeChunk(uint64_t chunkIdx, const uint8_t* data, size_t dataLen) {
     if (chunkIdx >= numChunks_ || data == nullptr ||
-        dataLen < TRLMAP_CHUNK_HEADER_SIZE + TRLMAP_CHUNK_BITMAP_BYTES) return false;
+        dataLen < TRLMAP_CHUNK_HEADER_SIZE + axiom::kTrlChunkBitmapBytes) return false;
     uint64_t storedChunkIdx = ReadUint64LE(data);
     uint8_t bitsPerEntry = data[8];
     uint32_t ec = ReadUint32LE(data + 9);
-    if (storedChunkIdx != chunkIdx || static_cast<uint32_t>(bitsPerEntry) != bitsPerEntry_) return false;
-    size_t entryBytes = CalculateAllocationSize(ec, bitsPerEntry_);
-    if (dataLen < TRLMAP_CHUNK_HEADER_SIZE + TRLMAP_CHUNK_BITMAP_BYTES + entryBytes) return false;
+    const uint32_t li = LevelForChunkIdx(chunkIdx);
+    const uint32_t expectedBitsPerEntry = levels_.empty() ? 0 : levels_[li].bitsPerEntry;
+    if (storedChunkIdx != chunkIdx || static_cast<uint32_t>(bitsPerEntry) != expectedBitsPerEntry) return false;
+    size_t entryBytes = CalculateAllocationSize(ec, expectedBitsPerEntry);
+    if (dataLen < TRLMAP_CHUNK_HEADER_SIZE + axiom::kTrlChunkBitmapBytes + entryBytes) return false;
     LockChunk(chunkIdx);
     Chunk& chunk = chunks_[chunkIdx];
-    size_t bitmapOffset = chunkIdx * TRLMAP_CHUNK_BITMAP_BYTES;
-    if (bitmap_ != nullptr && bitmapOffset + TRLMAP_CHUNK_BITMAP_BYTES <= bitmapSize_) {
-        std::memcpy(bitmap_ + bitmapOffset, data + TRLMAP_CHUNK_HEADER_SIZE, TRLMAP_CHUNK_BITMAP_BYTES);
-    }
+    std::memcpy(chunk.bitmap.data(), data + TRLMAP_CHUNK_HEADER_SIZE, axiom::kTrlChunkBitmapBytes);
     if (ec == 0) {
         chunk.elementCount = 0;
         UnlockChunk(chunkIdx);
         return true;
     }
-    size_t neededCap = entryBytes;
-    size_t currentCap = chunk.entries ? CalculateAllocationSize(chunk.elementCount, bitsPerEntry_) : 0;
-    if (neededCap > currentCap) {
-        uint8_t* newPtr = static_cast<uint8_t*>(std::realloc(chunk.entries, neededCap));
+    size_t neededHeap = HeapAllocationSize(ec, expectedBitsPerEntry);
+    size_t logicalCurrentHeap =
+        chunk.entries ? HeapAllocationSize(chunk.elementCount, expectedBitsPerEntry) : 0;
+    size_t physicalHeapCap =
+        chunk.capacityBytes != 0 ? static_cast<size_t>(chunk.capacityBytes) : logicalCurrentHeap;
+    if (neededHeap > physicalHeapCap) {
+        uint8_t* newPtr = static_cast<uint8_t*>(std::realloc(chunk.entries, neededHeap));
         if (newPtr == nullptr) {
             UnlockChunk(chunkIdx);
             return false;
         }
         chunk.entries = newPtr;
+        chunk.capacityBytes = HeapSizeToChunkCapacity(neededHeap);
+    } else if (chunk.entries != nullptr) {
+        chunk.capacityBytes = HeapSizeToChunkCapacity(physicalHeapCap);
     }
-    std::memcpy(chunk.entries, data + TRLMAP_CHUNK_HEADER_SIZE + TRLMAP_CHUNK_BITMAP_BYTES, entryBytes);
+    std::memcpy(chunk.entries, data + TRLMAP_CHUNK_HEADER_SIZE + axiom::kTrlChunkBitmapBytes, entryBytes);
     chunk.elementCount = ec;
     UnlockChunk(chunkIdx);
     return true;
@@ -1764,7 +3053,10 @@ void TRLMap::DumpChunk(uint64_t chunkIdx) {
     Chunk& chunk = chunks_[chunkIdx];
     uint8_t* targetArray = chunk.entries;
     uint32_t elementCount = chunk.elementCount;
-    uint32_t bitsPerEntry = bitsPerEntry_;
+    const uint32_t li = LevelForChunkIdx(chunkIdx);
+    const uint32_t bitsPerEntry = levels_.empty() ? 0 : levels_[li].bitsPerEntry;
+    const uint8_t lookaheadBits = levels_.empty() ? 0 : levels_[li].cfg.lookaheadBits;
+    const uint8_t valueBits = levels_.empty() ? 0 : levels_[li].cfg.valueBits;
     
     // std::cerr << "[DUMP] Chunk " << chunkIdx << ":" << std::endl;
     // std::cerr << "  elementCount=" << elementCount << std::endl;
@@ -1785,12 +3077,12 @@ void TRLMap::DumpChunk(uint64_t chunkIdx) {
         size_t bitPos = 1;
         
         // Unpack lookahead
-        uint64_t entryLookahead = UnpackBits(targetArray, entryBitOffset + bitPos, lookaheadBits_);
-        bitPos += lookaheadBits_;
+        uint64_t entryLookahead = UnpackBits(targetArray, entryBitOffset + bitPos, lookaheadBits);
+        bitPos += lookaheadBits;
         
         // Unpack value
-        uint64_t entryValue = UnpackBits(targetArray, entryBitOffset + bitPos, valueBits_);
-        bitPos += valueBits_;
+        uint64_t entryValue = UnpackBits(targetArray, entryBitOffset + bitPos, valueBits);
+        bitPos += valueBits;
         
         // Unpack lookahead_consumed_bit
         uint64_t consumed = UnpackBits(targetArray, entryBitOffset + bitPos, 1);
@@ -1817,9 +3109,9 @@ void TRLMap::HandleCompaction(const uint8_t* key, size_t keyLen,
     uint64_t slot = hash >> (64 - bitSpacePower_);
     
     uint8_t lookahead = static_cast<uint8_t>((hash >> (64 - bitSpacePower_ - (8 - lookaheadConsumed_))) % (1ULL << (8 - lookaheadConsumed_)));
-    uint64_t bitOffset = slot % 1024;
-    
-    uint64_t chunkIdx = slot >> 10;
+    uint64_t bitOffset = TrlSlotBitOffsetInChunk(slot);
+
+    uint64_t chunkIdx = TrlSlotChunkIndex(slot);
     LockChunk(chunkIdx);
     
     // Check if bitmap bit is set - if not, return (not found)
@@ -1836,7 +3128,7 @@ void TRLMap::HandleCompaction(const uint8_t* key, size_t keyLen,
     }
     
     // Count bits set to 1 in global bitmap for this chunk up to bit offset
-    uint64_t chunkStartSlot = chunkIdx * 1024;
+    uint64_t chunkStartSlot = chunkIdx * kTrlSlotsPerChunk;
     uint64_t startByte = chunkStartSlot / 8;
     uint64_t endSlot = chunkStartSlot + bitOffset;
     uint64_t endByte = endSlot / 8;
@@ -2180,11 +3472,11 @@ void TRLMap::CleanupChunk(uint64_t chunkIdx) {
     
     // Zero out bits in global bitmap for positions that have no remaining entries
     // Map boundaries back to bitmap slots
-    uint64_t chunkStartSlot = chunkIdx * 1024;
+    uint64_t chunkStartSlot = chunkIdx * kTrlSlotsPerChunk;
     int boundaryIndex = 0;
     
     // Count bits in bitmap to map boundaries to slots
-    for (size_t slot = chunkStartSlot; slot < chunkStartSlot + 1024 && 
+    for (size_t slot = chunkStartSlot; slot < chunkStartSlot + kTrlSlotsPerChunk && 
          static_cast<size_t>(boundaryIndex) < boundariesHaveEntries.size(); slot++) {
         // Check if this slot has a bit set in the bitmap
         if ((bitmap_[slot / 8] & (1 << (slot % 8))) != 0) {
