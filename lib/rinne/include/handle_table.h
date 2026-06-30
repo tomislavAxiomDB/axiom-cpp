@@ -1,0 +1,367 @@
+#pragma once
+#include <atomic>
+#include <cstdint>
+#include <cstring>
+#include <sys/mman.h>
+#include <thread>
+#include <vector>
+
+// ─── HandleTable (Slot Map) ─────────────────────────────────────────
+//
+// Flat indexed array: handle = index, each entry = {packed, addr_rc}.
+// packed: Rinne metadata (size_class, slab, stripe) + control bits.
+// addr_rc: [63:48] refcount (16 bits), [47:0] address.
+//
+// Bit 63 of packed = LOCK_BIT (exclusive access for compaction/realloc).
+// Bit 62 of packed = RESIZE_BIT (decommit drainer hold).
+//
+// Pin protocol (Dekker): pinner writes addr_rc (fetch_add) then reads
+// packed (LOCK_BIT check). Compactor writes packed (LOCK_BIT) then reads
+// addr_rc (rc check). Both use full-barrier RMWs, so they can't miss
+// each other's writes.
+//
+// Every operation is O(1) with a single indexed load or store.
+// Memory: 16 bytes per handle, MAP_NORESERVE.
+
+static constexpr std::uint64_t ADDR_MASK = (1ULL << 48) - 1;
+static constexpr std::uint64_t RC_ONE    = 1ULL << 48;
+static constexpr int RC_SHIFT = 48;
+
+inline std::uint32_t rinne_thread_id() {
+    static std::atomic<std::uint32_t> next_tid{1};
+    thread_local std::uint32_t tid = next_tid.fetch_add(1, std::memory_order_relaxed);
+    return tid;
+}
+
+struct HandleEntry {
+    std::atomic<std::uint64_t> packed;
+    std::atomic<std::uint64_t> addr_rc;   // [63:48] refcount, [47:0] address
+    std::atomic<std::uint64_t> local_pins; // biased pin count, same cache line
+};
+
+class HandleTable {
+public:
+    static constexpr std::uint64_t LOCK_BIT   = 1ULL << 63;
+    static constexpr std::uint64_t RESIZE_BIT = 1ULL << 62;
+    static constexpr std::uint64_t EMPTY      = 0;
+
+    static constexpr std::size_t ARENA_SIZE = 1ULL << 40;  // 1 TB virtual
+
+    HandleTable() {
+        arena_ = static_cast<HandleEntry*>(
+            ::mmap(nullptr, ARENA_SIZE, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0));
+        next_handle_.store(1, std::memory_order_relaxed);
+    }
+
+    ~HandleTable() {
+        if (arena_ && arena_ != MAP_FAILED)
+            ::munmap(arena_, ARENA_SIZE);
+    }
+
+    HandleTable(const HandleTable&) = delete;
+    HandleTable& operator=(const HandleTable&) = delete;
+
+    // ── insert (no lock) ───────────────────────────────────────────
+    // No other thread knows this index until the rev entry is published
+    // with a release store, so plain writes are safe here.
+    std::uint64_t insert(std::uint64_t value, std::uint8_t* addr = nullptr) {
+        std::uint64_t idx = alloc_index();
+        *reinterpret_cast<std::uint64_t*>(&arena_[idx].addr_rc) =
+            reinterpret_cast<std::uint64_t>(addr) & ADDR_MASK;
+        *reinterpret_cast<std::uint64_t*>(&arena_[idx].local_pins) =
+            static_cast<std::uint64_t>(rinne_thread_id()) << 32;
+        *reinterpret_cast<std::uint64_t*>(&arena_[idx].packed) = value;
+        return idx;
+    }
+
+    // ── insert_locked ───────────────────────────────────────────────
+    std::uint64_t insert_locked(std::uint64_t value, std::uint8_t* addr = nullptr) {
+        std::uint64_t idx = alloc_index();
+        arena_[idx].addr_rc.store(reinterpret_cast<std::uint64_t>(addr) & ADDR_MASK,
+                                  std::memory_order_relaxed);
+        arena_[idx].local_pins.store(static_cast<std::uint64_t>(rinne_thread_id()) << 32,
+                                     std::memory_order_relaxed);
+        arena_[idx].packed.store(value | LOCK_BIT, std::memory_order_release);
+        return idx;
+    }
+
+    // ── unlock_handle ───────────────────────────────────────────────
+    void unlock_handle(std::uint64_t key, std::uint64_t value) {
+        arena_[key].packed.store(value, std::memory_order_release);
+    }
+
+    // ── lookup_and_lock ─────────────────────────────────────────────
+    bool lookup_and_lock(std::uint64_t key, std::uint64_t* value) {
+#ifdef SINGLETHREAD
+        std::uint64_t cur = arena_[key].packed.load(std::memory_order_relaxed);
+        if (cur == EMPTY) return false;
+        arena_[key].packed.store(cur | LOCK_BIT, std::memory_order_relaxed);
+        *value = cur & ~LOCK_BIT;
+        return true;
+#else
+        for (;;) {
+            std::uint64_t cur = arena_[key].packed.load(std::memory_order_acquire);
+            if (cur == EMPTY) return false;
+            if (cur & LOCK_BIT) { __builtin_ia32_pause(); continue; }
+            if (arena_[key].packed.compare_exchange_weak(cur, cur | LOCK_BIT,
+                    std::memory_order_acq_rel, std::memory_order_acquire)) {
+                *value = cur & ~RESIZE_BIT;
+                return true;
+            }
+        }
+#endif
+    }
+
+    bool lookup_and_lock(std::uint64_t key, std::uint64_t* value, std::uint64_t /*h*/) {
+        return lookup_and_lock(key, value);
+    }
+
+    // ── try_lock ────────────────────────────────────────────────────
+    bool try_lock(std::uint64_t key) {
+#ifdef SINGLETHREAD
+        std::uint64_t cur = arena_[key].packed.load(std::memory_order_relaxed);
+        if (cur == EMPTY) return false;
+        arena_[key].packed.store(cur | LOCK_BIT, std::memory_order_relaxed);
+        return true;
+#else
+        std::uint64_t cur = arena_[key].packed.load(std::memory_order_acquire);
+        if (cur == EMPTY || (cur & LOCK_BIT)) return false;
+        return arena_[key].packed.compare_exchange_strong(cur, cur | LOCK_BIT,
+            std::memory_order_acq_rel, std::memory_order_acquire);
+#endif
+    }
+
+    bool try_lock(std::uint64_t key, std::uint64_t /*h*/) {
+        return try_lock(key);
+    }
+
+    // ── is_locked ───────────────────────────────────────────────────
+    bool is_locked(std::uint64_t key) const {
+        return arena_[key].packed.load(std::memory_order_acquire) & LOCK_BIT;
+    }
+
+    // ── read_packed ─────────────────────────────────────────────────
+    std::uint64_t read_packed(std::uint64_t key) const {
+        return arena_[key].packed.load(std::memory_order_acquire);
+    }
+
+    // ── read_locked ─────────────────────────────────────────────────
+    std::uint64_t read_locked(std::uint64_t key) const {
+        return arena_[key].packed.load(std::memory_order_acquire) & ~LOCK_BIT;
+    }
+
+    // ── update_and_unlock ───────────────────────────────────────────
+    void update_and_unlock(std::uint64_t key, std::uint64_t value,
+                           std::uint8_t* addr) {
+        std::uint64_t old_arc = arena_[key].addr_rc.load(std::memory_order_relaxed);
+        arena_[key].addr_rc.store((old_arc & ~ADDR_MASK) |
+                                  (reinterpret_cast<std::uint64_t>(addr) & ADDR_MASK),
+                                  std::memory_order_release);
+        arena_[key].packed.store(value, std::memory_order_release);
+    }
+
+    void update_and_unlock(std::uint64_t key, std::uint64_t value) {
+        arena_[key].packed.store(value, std::memory_order_release);
+    }
+
+    void update_and_unlock(std::uint64_t key, std::uint64_t value, std::uint64_t /*h*/) {
+        update_and_unlock(key, value);
+    }
+
+    // ── remove_locked ───────────────────────────────────────────────
+    void remove_locked(std::uint64_t key) {
+        arena_[key].addr_rc.store(0, std::memory_order_relaxed);
+        arena_[key].packed.store(EMPTY, std::memory_order_release);
+        free_index(key);
+    }
+
+    void remove_locked(std::uint64_t key, std::uint64_t /*h*/) {
+        remove_locked(key);
+    }
+
+    // ── lookup_and_remove ──────────────────────────────────────────
+    bool lookup_and_remove(std::uint64_t key, std::uint64_t* value) {
+#ifdef SINGLETHREAD
+        std::uint64_t cur = arena_[key].packed.load(std::memory_order_relaxed);
+        if (cur == EMPTY) return false;
+        arena_[key].addr_rc.store(0, std::memory_order_relaxed);
+        arena_[key].packed.store(EMPTY, std::memory_order_relaxed);
+        *value = cur;
+        return true;
+#else
+        for (;;) {
+            std::uint64_t cur = arena_[key].packed.load(std::memory_order_acquire);
+            if (cur == EMPTY) return false;
+            if (cur & LOCK_BIT) { __builtin_ia32_pause(); continue; }
+            if (arena_[key].packed.compare_exchange_weak(cur, EMPTY,
+                    std::memory_order_acq_rel, std::memory_order_acquire)) {
+                arena_[key].addr_rc.store(0, std::memory_order_relaxed);
+                *value = cur;
+                return true;
+            }
+        }
+#endif
+    }
+
+    bool lookup_and_remove(std::uint64_t key, std::uint64_t* value, std::uint64_t /*h*/) {
+        return lookup_and_remove(key, value);
+    }
+
+    void recycle_index(std::uint64_t key) { free_index(key); }
+
+    // ── lookup (non-locking) ────────────────────────────────────────
+    bool lookup(std::uint64_t key, std::uint64_t* value) const {
+#ifdef SINGLETHREAD
+        std::uint64_t cur = arena_[key].packed.load(std::memory_order_relaxed);
+        if (cur == EMPTY) return false;
+        *value = cur & ~LOCK_BIT;
+        return true;
+#else
+        for (;;) {
+            std::uint64_t cur = arena_[key].packed.load(std::memory_order_acquire);
+            if (cur == EMPTY) return false;
+            if (cur & LOCK_BIT) {
+                __builtin_ia32_pause();
+                continue;
+            }
+            *value = cur;
+            return true;
+        }
+#endif
+    }
+
+    // ── try_load (non-locking, non-spinning) ────────────────────────
+    bool try_load(std::uint64_t key, std::uint64_t* value) const {
+        std::uint64_t cur = arena_[key].packed.load(std::memory_order_acquire);
+        if (cur == EMPTY || (cur & LOCK_BIT)) return false;
+        *value = cur;
+        return true;
+    }
+
+    bool lookup(std::uint64_t key, std::uint64_t* value, std::uint64_t /*h*/) const {
+        return lookup(key, value);
+    }
+
+    // ── try_set_resize_bit ────────────────────────────────────────────
+    bool try_set_resize_bit(std::uint64_t key) {
+        std::uint64_t cur = arena_[key].packed.load(std::memory_order_acquire);
+        if (cur == EMPTY || (cur & (LOCK_BIT | RESIZE_BIT))) return false;
+        return arena_[key].packed.compare_exchange_strong(cur, cur | RESIZE_BIT,
+            std::memory_order_acq_rel, std::memory_order_acquire);
+    }
+
+    // ── clear_resize_bit ───────────────────────────────────────────────
+    void clear_resize_bit(std::uint64_t key) {
+        arena_[key].packed.fetch_and(~RESIZE_BIT, std::memory_order_release);
+    }
+
+    // ── atomic_unlock ─────────────────────────────────────────────────
+    void atomic_unlock(std::uint64_t key) {
+        arena_[key].packed.fetch_and(~LOCK_BIT, std::memory_order_release);
+    }
+
+    // ── has_resize_bit ─────────────────────────────────────────────────
+    bool has_resize_bit(std::uint64_t key) const {
+        return arena_[key].packed.load(std::memory_order_acquire) & RESIZE_BIT;
+    }
+
+    // ── read_resize_locked ─────────────────────────────────────────────
+    std::uint64_t read_resize_locked(std::uint64_t key) const {
+        return arena_[key].packed.load(std::memory_order_acquire) & ~RESIZE_BIT;
+    }
+
+    // ── address access ─────────────────────────────────────────────────
+    std::uint64_t read_addr_rc(std::uint64_t key) const {
+        return arena_[key].addr_rc.load(std::memory_order_acquire);
+    }
+
+    std::uint8_t* read_address(std::uint64_t key) const {
+        return reinterpret_cast<std::uint8_t*>(read_addr_rc(key) & ADDR_MASK);
+    }
+
+    void set_address(std::uint64_t key, std::uint8_t* addr) {
+        std::uint64_t old = arena_[key].addr_rc.load(std::memory_order_relaxed);
+        arena_[key].addr_rc.store((old & ~ADDR_MASK) |
+                                  (reinterpret_cast<std::uint64_t>(addr) & ADDR_MASK),
+                                  std::memory_order_release);
+    }
+
+    // ── refcount (top 16 bits of addr_rc) ────────────────────────────
+    std::uint8_t* rc_acquire(std::uint64_t key) {
+        std::uint64_t old = arena_[key].addr_rc.fetch_add(RC_ONE, std::memory_order_acq_rel);
+        return reinterpret_cast<std::uint8_t*>(old & ADDR_MASK);
+    }
+
+    bool rc_release(std::uint64_t key) {
+        std::uint64_t old = arena_[key].addr_rc.fetch_sub(RC_ONE, std::memory_order_acq_rel);
+        return (old >> RC_SHIFT) == 1;
+    }
+
+    uint16_t rc_read(std::uint64_t key) const {
+        return arena_[key].addr_rc.load(std::memory_order_acquire) >> RC_SHIFT;
+    }
+
+    // ── hash_key (identity for slot map) ────────────────────────────
+    static std::uint64_t hash_key(std::uint64_t key) { return key; }
+
+    // ── prefetch ────────────────────────────────────────────────────
+    void prefetch_for_key(std::uint64_t key) const {
+        __builtin_prefetch(&arena_[key], 1, 3);
+    }
+    void prefetch_for_key(std::uint64_t, std::uint64_t) const {}
+
+    // ── flush_sync (no-op) ──────────────────────────────────────────
+    void flush_sync() {}
+
+    // ── arena access (for inline IR fast path) ────────────────────
+    HandleEntry* get_arena() const { return arena_; }
+
+private:
+    static constexpr std::uint64_t BATCH = 64;
+
+    struct ThreadLocal {
+        std::vector<std::uint64_t> free_list;
+        std::uint64_t batch_base = 0;
+        std::uint64_t batch_end  = 0;
+        HandleTable*  owner      = nullptr;
+
+        void bind(HandleTable* ht) {
+            if (owner != ht) {
+                free_list.clear();
+                batch_base = 0;
+                batch_end  = 0;
+                owner = ht;
+            }
+        }
+    };
+
+    static ThreadLocal& tl() {
+        thread_local ThreadLocal t;
+        return t;
+    }
+
+    std::uint64_t alloc_index() {
+        ThreadLocal& t = tl();
+        t.bind(this);
+        if (!t.free_list.empty()) {
+            std::uint64_t idx = t.free_list.back();
+            t.free_list.pop_back();
+            return idx;
+        }
+        if (t.batch_base == t.batch_end) {
+            t.batch_base = next_handle_.fetch_add(BATCH, std::memory_order_relaxed);
+            t.batch_end  = t.batch_base + BATCH;
+        }
+        return t.batch_base++;
+    }
+
+    void free_index(std::uint64_t idx) {
+        ThreadLocal& t = tl();
+        t.bind(this);
+        t.free_list.push_back(idx);
+    }
+
+    HandleEntry*               arena_ = nullptr;
+    std::atomic<std::uint64_t> next_handle_{1};
+};

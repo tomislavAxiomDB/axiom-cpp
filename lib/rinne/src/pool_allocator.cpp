@@ -1,0 +1,1978 @@
+#include "pool_allocator.h"
+#include "decommit_queue.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <limits>
+#include <numeric>
+#include <stdexcept>
+#include <thread>
+#include <pthread.h>
+
+#if defined(__x86_64__) || defined(__i386__)
+#include <emmintrin.h>
+#endif
+
+#include <unistd.h>
+
+#ifdef POOL_DIAG
+#include <chrono>
+static inline std::uint64_t diag_now_ns() {
+    return std::chrono::steady_clock::now().time_since_epoch().count();
+}
+#define DIAG_TIMER_START() std::uint64_t _diag_t0 = diag_now_ns()
+#define DIAG_TIMER_ADD(counter) (counter).fetch_add(diag_now_ns() - _diag_t0, std::memory_order_relaxed)
+#else
+#define DIAG_TIMER_START() ((void)0)
+#define DIAG_TIMER_ADD(counter) ((void)0)
+#endif
+
+static void nt_copy(void* __restrict dst, const void* __restrict src, std::size_t n) {
+#ifdef USE_NT_COPY
+#if defined(__clang__)
+    auto* d = static_cast<std::uint64_t*>(dst);
+    auto* s = static_cast<const std::uint64_t*>(src);
+    std::size_t count = n / sizeof(std::uint64_t);
+    for (std::size_t i = 0; i < count; ++i) {
+        std::uint64_t v = __builtin_nontemporal_load(s + i);
+        __builtin_nontemporal_store(v, d + i);
+    }
+#elif defined(__x86_64__) || defined(__i386__)
+    auto* d = reinterpret_cast<__m128i*>(dst);
+    auto* s = reinterpret_cast<const __m128i*>(src);
+    std::size_t chunks = n / 16;
+    for (std::size_t i = 0; i < chunks; ++i)
+        _mm_stream_si128(d + i, _mm_load_si128(s + i));
+    _mm_sfence();
+#else
+    std::memcpy(dst, src, n);
+#endif
+#else
+    std::memcpy(dst, src, n);
+#endif
+}
+
+#include <malloc.h>
+#include <sys/mman.h>
+
+namespace axiom {
+
+// ─── compaction epoch + membarrier ───────────────────────────────────
+
+#include <linux/membarrier.h>
+#include <sys/syscall.h>
+
+static bool g_membarrier_registered = false;
+
+void PoolAllocator::bump_compaction_epoch() {
+    for (uint32_t ci = 1; ci < kNumSizeClasses; ci++) {
+        uint64_t base = sc_[ci].slab_base_index.load(std::memory_order_relaxed);
+        uint64_t frontier = sc_[ci].next_slot.load(std::memory_order_relaxed) >> kSlabShift;
+        uint64_t active_bit = (frontier > base) ? (1ULL << 63) : 0;
+        class_info_[ci] = active_bit | base;
+    }
+    compaction_epoch_.fetch_add(1, std::memory_order_release);
+    if (__builtin_expect(!g_membarrier_registered, 0)) {
+        syscall(__NR_membarrier, MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED, 0, 0);
+        g_membarrier_registered = true;
+    }
+    syscall(__NR_membarrier, MEMBARRIER_CMD_PRIVATE_EXPEDITED, 0, 0);
+}
+
+// ─── is_handle_pinned (biased + atomic) ─────────────────────────────
+// Checks both the atomic refcount AND the biased PinRegistry.
+// Dekker re-check after registry scan catches late atomic fallbacks.
+static bool is_handle_pinned(HandleTable& ht, std::uint64_t handle_id) {
+    HandleEntry* arena = ht.get_arena();
+    uint64_t lp = arena[handle_id].local_pins.load(std::memory_order_acquire);
+    if ((lp & 0xFFFFFFFFULL) != 0) return true;
+    if (ht.rc_read(handle_id) != 0) return true;
+    return false;
+}
+
+// ─── MegaslabPool ───────────────────────────────────────────────────
+
+std::uint8_t* MegaslabPool::claim(std::size_t nbytes) {
+    for (;;) {
+        int idx = current_idx.load(std::memory_order_acquire);
+        if (idx >= kNumMegaslabs) throw std::bad_alloc();
+
+        std::size_t off = cursors[idx].fetch_add(nbytes, std::memory_order_relaxed);
+        if (off + nbytes <= kMegaslabSize) {
+            return bases[idx] + off;
+        }
+
+        // Overflow — advance to next megaslab. Loser retries.
+        int expected = idx;
+        current_idx.compare_exchange_strong(expected, idx + 1,
+            std::memory_order_acq_rel, std::memory_order_acquire);
+    }
+}
+
+// ─── Constructor / Destructor ───────────────────────────────────────
+
+PoolAllocator::PoolAllocator(std::size_t, std::size_t) {
+    long ps = ::sysconf(_SC_PAGESIZE);
+    page_size_ = (ps > 0) ? static_cast<std::size_t>(ps) : 4096;
+
+    // Pre-mmap all megaslabs.
+    for (int i = 0; i < MegaslabPool::kNumMegaslabs; ++i) {
+        void* p = ::mmap(nullptr, MegaslabPool::kMegaslabSize,
+                         PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (p == MAP_FAILED) throw std::bad_alloc();
+        megapool_.bases[i] = static_cast<std::uint8_t*>(p);
+    }
+
+    initSlabPolicy();
+    initLargeTiers();
+}
+
+PoolAllocator::~PoolAllocator() {
+    // Munmap meta arenas.
+    for (std::size_t c = 0; c < kNumSizeClasses; ++c) {
+        if (sc_[c].meta) {
+            ::munmap(sc_[c].meta, kMetaArenaBytes);
+            sc_[c].meta = nullptr;
+        }
+    }
+    // Munmap megaslabs.
+    for (int i = 0; i < MegaslabPool::kNumMegaslabs; ++i) {
+        if (megapool_.bases[i]) {
+            ::munmap(megapool_.bases[i], MegaslabPool::kMegaslabSize);
+            megapool_.bases[i] = nullptr;
+        }
+    }
+    // Munmap large tier stacks and any cached regions.
+    for (int t = 0; t < kLargeTiers; ++t) {
+        LargeTierState& ts = large_tiers_[t];
+        std::uint32_t rp = kMinLargeReservationPages << t;
+        std::size_t region_bytes = std::size_t(rp) * kLargePageBytes;
+        for (std::uint32_t i = 0; i < ts.count; ++i)
+            ::munmap(ts.stack[i], region_bytes);
+        if (ts.stack)
+            ::munmap(ts.stack, std::size_t(ts.capacity) * sizeof(void*));
+    }
+}
+
+// ─── Slab policy ────────────────────────────────────────────────────
+
+void PoolAllocator::initSlabPolicy() {
+    for (std::size_t c = 0; c < kNumSizeClasses; ++c) {
+        SizeClass& s = sc_[c];
+        const std::size_t B = PoolHandleWord::block_size_for_class(static_cast<std::uint32_t>(c));
+        s.block_size = B;
+        if (B == 0) continue;
+
+        s.blocks_per_slab = kSlabBlocks;
+        s.slab_bytes = static_cast<std::size_t>(kSlabBlocks) * B;
+        s.rev_bytes_per_slab = static_cast<std::size_t>(kSlabBlocks) * sizeof(std::uint64_t);
+        s.mmap_bytes_per_slab = kBitmapBytesPerSlab + s.rev_bytes_per_slab + s.slab_bytes;
+
+        // Eagerly mmap meta arena (MAP_NORESERVE — pages fault on demand).
+        s.meta = static_cast<SlabMeta*>(
+            ::mmap(nullptr, kMetaArenaBytes, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0));
+        if (s.meta == MAP_FAILED) {
+            s.meta = nullptr;
+            throw std::bad_alloc();
+        }
+    }
+}
+
+// ─── Slab commitment ────────────────────────────────────────────────
+//
+// Claim a range from the megaslab pool. No mmap, no locks.
+// The atomic cursor in MegaslabPool serializes claims.
+
+static constexpr std::uintptr_t kSlabInstalling = 1;
+
+void PoolAllocator::ensureSlabCommitted(SizeClass& sc, std::uint64_t slab_idx) {
+    if (reinterpret_cast<std::uintptr_t>(sc.meta[slab_idx].data) > kSlabInstalling)
+        return;
+
+    std::uint8_t* expected = nullptr;
+    if (__atomic_compare_exchange_n(&sc.meta[slab_idx].data, &expected,
+            reinterpret_cast<std::uint8_t*>(kSlabInstalling),
+            false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        std::size_t claim_bytes = (sc.mmap_bytes_per_slab + page_size_ - 1) & ~(page_size_ - 1);
+        std::uint8_t* base = megapool_.claim(claim_bytes);
+        std::uint8_t* data_ptr = base + kBitmapBytesPerSlab + sc.rev_bytes_per_slab;
+        __atomic_store_n(&sc.meta[slab_idx].data, data_ptr, __ATOMIC_RELEASE);
+        bump_compaction_epoch();
+        return;
+    }
+
+    // Lost the CAS -- spin until the winner publishes the real pointer.
+    while (reinterpret_cast<std::uintptr_t>(
+               __atomic_load_n(&sc.meta[slab_idx].data, __ATOMIC_ACQUIRE))
+           == kSlabInstalling) {
+        __builtin_ia32_pause();
+    }
+}
+
+// ─── Resolve ────────────────────────────────────────────────────────
+
+std::uint8_t* PoolAllocator::resolveHandle(std::uint64_t packed) const {
+    if (!PoolHandleWord::valid(packed)) return nullptr;
+    std::uint32_t ci = PoolHandleWord::size_class(packed);
+    std::uint64_t si = PoolHandleWord::slab_index(packed);
+    std::uint32_t st = PoolHandleWord::stripe_offset(packed);
+    const SizeClass& sc = sc_[ci];
+    if (!sc.meta) return nullptr;
+    std::uint8_t* d = __atomic_load_n(&sc.meta[si].data, __ATOMIC_ACQUIRE);
+    if (!d) return nullptr;
+    if (ci == PoolHandleWord::kLargeDescriptorClass) {
+        LargeDescriptor desc;
+        std::memcpy(&desc, d + std::size_t(st) * sizeof(LargeDescriptor),
+                    sizeof(LargeDescriptor));
+        return static_cast<std::uint8_t*>(desc.ptr);
+    }
+    return d + static_cast<std::size_t>(st) * sc.block_size;
+}
+
+// ─── initLargeTiers ─────────────────────────────────────────────────
+
+void PoolAllocator::initLargeTiers() {
+    for (int t = 0; t < kLargeTiers; ++t) {
+        std::size_t tier_region_bytes =
+            std::size_t(kMinLargeReservationPages) << t;
+        tier_region_bytes *= kLargePageBytes;
+        std::uint32_t cap = static_cast<std::uint32_t>(
+            kLargeFreeLimit / tier_region_bytes);
+        if (cap == 0) cap = 1;
+
+        std::size_t stack_bytes = std::size_t(cap) * sizeof(void*);
+        void* s = ::mmap(nullptr, stack_bytes, PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (s == MAP_FAILED) throw std::bad_alloc();
+
+        large_tiers_[t].stack    = static_cast<void**>(s);
+        large_tiers_[t].capacity = cap;
+        large_tiers_[t].count    = 0;
+    }
+}
+
+// ─── obtainLargeRegion ──────────────────────────────────────────────
+
+void* PoolAllocator::obtainLargeRegion(int tier, std::uint32_t reserved_pages) {
+    LargeTierState& t = large_tiers_[tier];
+
+    // ── Stack pop ──
+    while (t.lock.exchange(1, std::memory_order_acquire) != 0) {
+        while (t.lock.load(std::memory_order_relaxed) != 0)
+            __builtin_ia32_pause();
+    }
+    if (t.count > 0) {
+        void* region = t.stack[--t.count];
+        ++t.live_count;
+        t.lock.store(0, std::memory_order_release);
+        large_diag_.cache_hits.fetch_add(1, std::memory_order_relaxed);
+        return region;
+    }
+    t.lock.store(0, std::memory_order_release);
+    large_diag_.cache_misses.fetch_add(1, std::memory_order_relaxed);
+
+    // ── Stack miss: mmap outside the lock ──
+    const std::size_t bytes = std::size_t(reserved_pages) * kLargePageBytes;
+    DIAG_TIMER_START();
+    void* p = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    DIAG_TIMER_ADD(large_diag_.mmap_ns);
+    if (p == MAP_FAILED) return nullptr;
+
+    while (t.lock.exchange(1, std::memory_order_acquire) != 0) {
+        while (t.lock.load(std::memory_order_relaxed) != 0)
+            __builtin_ia32_pause();
+    }
+    ++t.live_count;
+    t.lock.store(0, std::memory_order_release);
+    return p;
+}
+
+// ─── releaseLargeRegion ─────────────────────────────────────────────
+
+void PoolAllocator::releaseLargeRegion(void* ptr, int tier,
+                                        std::uint32_t reserved_pages) {
+    const std::size_t bytes = std::size_t(reserved_pages) * kLargePageBytes;
+
+    LargeTierState& t = large_tiers_[tier];
+
+    while (t.lock.exchange(1, std::memory_order_acquire) != 0) {
+        while (t.lock.load(std::memory_order_relaxed) != 0)
+            __builtin_ia32_pause();
+    }
+    --t.live_count;
+    t.lock.store(0, std::memory_order_release);
+
+    rinne_decommit(ptr, bytes, &t);
+}
+
+// Callback from the decommit queue drainer — runs after madvise completes.
+void DecommitQueue::reclaim_to_tier(void* ptr, LargeTierState* ts) {
+    while (ts->lock.exchange(1, std::memory_order_acquire) != 0) {
+        while (ts->lock.load(std::memory_order_relaxed) != 0)
+            __builtin_ia32_pause();
+    }
+
+    ts->stack[ts->count++] = ptr;
+    ts->lock.store(0, std::memory_order_release);
+}
+
+// Callback from the decommit queue drainer — validated madvise for
+// large-alloc shrinks. Sets RESIZE_BIT to block concurrent reallocs,
+// verifies the descriptor still matches, then fires madvise.
+void DecommitQueue::validated_decommit(Entry& e) {
+    auto* pool = e.resize_pool;
+    if (!pool->handle_table_.try_set_resize_bit(e.resize_handle)) return;
+
+    std::uint64_t packed = pool->handle_table_.read_resize_locked(e.resize_handle);
+    if (PoolHandleWord::size_class(packed) != PoolHandleWord::kLargeDescriptorClass) {
+        pool->handle_table_.clear_resize_bit(e.resize_handle);
+        return;
+    }
+
+    auto& dsc = pool->sc_[PoolHandleWord::kLargeDescriptorClass];
+    std::uint64_t dslab = PoolHandleWord::slab_index(packed);
+    std::uint32_t dstripe = PoolHandleWord::stripe_offset(packed);
+
+    std::uint8_t* ddata = __atomic_load_n(&dsc.meta[dslab].data, __ATOMIC_ACQUIRE);
+    if (!ddata) {
+        pool->handle_table_.clear_resize_bit(e.resize_handle);
+        return;
+    }
+
+    LargeDescriptor desc;
+    std::memcpy(&desc, ddata + std::size_t(dstripe) * sizeof(LargeDescriptor),
+                sizeof(LargeDescriptor));
+
+    if (desc.ptr == e.expected_region && desc.used_pages <= e.threshold_pages) {
+        DIAG_TIMER_START();
+        ::madvise(e.addr, e.len, MADV_DONTNEED);
+        DIAG_TIMER_ADD(pool->large_diag_.madvise_ns);
+#ifdef POOL_DIAG
+        pool->large_diag_.validated_decommit_fired.fetch_add(1, std::memory_order_relaxed);
+#endif
+    } else {
+#ifdef POOL_DIAG
+        pool->large_diag_.validated_decommit_skipped.fetch_add(1, std::memory_order_relaxed);
+#endif
+    }
+
+    pool->handle_table_.clear_resize_bit(e.resize_handle);
+}
+
+// ─── Allocate ───────────────────────────────────────────────────────
+
+PoolAllocator::Handle PoolAllocator::Allocate(std::size_t bytes) {
+    const std::uint32_t ci = PoolHandleWord::smallest_class_at_least(bytes);
+
+    if (ci == 0) {
+        if (bytes == 0 || bytes > kMaxLargeAllocBytes) return 0;
+
+        const std::uint32_t used_pages = pagesForBytes(bytes);
+        const std::uint32_t reserved_pages = reservationPagesForUsed(used_pages);
+        const int tier = tierForReservedPages(reserved_pages);
+
+        SizeClass& dsc = sc_[PoolHandleWord::kLargeDescriptorClass];
+        std::uint64_t dslot = dsc.next_slot.fetch_add(1, std::memory_order_relaxed);
+        std::uint64_t dslab = dslot >> kSlabShift;
+        std::uint32_t dstripe = static_cast<std::uint32_t>(dslot & kSlabMask);
+        ensureSlabCommitted(dsc, dslab);
+
+        std::uint64_t dpacked = PoolHandleWord::pack(
+            PoolHandleWord::kLargeDescriptorClass, dslab, dstripe);
+        void* region = obtainLargeRegion(tier, reserved_pages);
+        if (region == nullptr) return 0;
+
+        Handle dh = handle_table_.insert(dpacked,
+                                          static_cast<std::uint8_t*>(region));
+
+        std::uint8_t* dslab_data = dsc.meta[dslab].data;
+        LargeDescriptor desc{region, used_pages, reserved_pages};
+        std::memcpy(dslab_data + std::size_t(dstripe) * sizeof(LargeDescriptor),
+                    &desc, sizeof(LargeDescriptor));
+
+        __atomic_store_n(&slab_rev(dsc, dslab_data)[dstripe], dh, __ATOMIC_RELEASE);
+        return dh;
+    }
+
+    SizeClass& sc = sc_[ci];
+    if (sc.blocks_per_slab == 0) return 0;
+
+    std::uint64_t slot = sc.next_slot.fetch_add(1, std::memory_order_relaxed);
+    std::uint64_t slab = slot >> kSlabShift;
+    std::uint32_t stripe = static_cast<std::uint32_t>(slot & kSlabMask);
+    ensureSlabCommitted(sc, slab);
+
+    std::uint64_t packed = PoolHandleWord::pack(ci, slab, stripe);
+    std::uint8_t* addr = sc.meta[slab].data
+                       + static_cast<std::size_t>(stripe) * sc.block_size;
+    Handle h = handle_table_.insert(packed, addr);
+
+    __atomic_store_n(&slab_rev(sc, sc.meta[slab].data)[stripe], h, __ATOMIC_RELEASE);
+    return h;
+}
+
+PoolAllocator::Handle PoolAllocator::AllocateInit(std::size_t bytes,
+                                                   const void* src, std::size_t copy_len) {
+    const std::uint32_t ci = PoolHandleWord::smallest_class_at_least(bytes);
+
+    if (ci == 0) {
+        if (bytes == 0 || bytes > kMaxLargeAllocBytes) return 0;
+
+        const std::uint32_t used_pages = pagesForBytes(bytes);
+        const std::uint32_t reserved_pages = reservationPagesForUsed(used_pages);
+        const int tier = tierForReservedPages(reserved_pages);
+
+        SizeClass& dsc = sc_[PoolHandleWord::kLargeDescriptorClass];
+        std::uint64_t dslot = dsc.next_slot.fetch_add(1, std::memory_order_relaxed);
+        std::uint64_t dslab = dslot >> kSlabShift;
+        std::uint32_t dstripe = static_cast<std::uint32_t>(dslot & kSlabMask);
+        ensureSlabCommitted(dsc, dslab);
+
+        std::uint64_t dpacked = PoolHandleWord::pack(
+            PoolHandleWord::kLargeDescriptorClass, dslab, dstripe);
+        void* region = obtainLargeRegion(tier, reserved_pages);
+        if (region == nullptr) return 0;
+
+        Handle dh = handle_table_.insert(dpacked,
+                                          static_cast<std::uint8_t*>(region));
+        std::memcpy(region, src, copy_len);
+
+        std::uint8_t* dslab_data = dsc.meta[dslab].data;
+        LargeDescriptor desc{region, used_pages, reserved_pages};
+        std::memcpy(dslab_data + std::size_t(dstripe) * sizeof(LargeDescriptor),
+                    &desc, sizeof(LargeDescriptor));
+
+        __atomic_store_n(&slab_rev(dsc, dslab_data)[dstripe], dh, __ATOMIC_RELEASE);
+        return dh;
+    }
+
+    SizeClass& sc = sc_[ci];
+    if (sc.blocks_per_slab == 0) return 0;
+
+    std::uint64_t slot = sc.next_slot.fetch_add(1, std::memory_order_relaxed);
+    std::uint64_t slab = slot >> kSlabShift;
+    std::uint32_t stripe = static_cast<std::uint32_t>(slot & kSlabMask);
+    ensureSlabCommitted(sc, slab);
+
+    std::uint64_t packed = PoolHandleWord::pack(ci, slab, stripe);
+    std::uint8_t* addr = sc.meta[slab].data
+                       + static_cast<std::size_t>(stripe) * sc.block_size;
+    Handle h = handle_table_.insert(packed, addr);
+    std::memcpy(addr, src, copy_len);
+
+    __atomic_store_n(&slab_rev(sc, sc.meta[slab].data)[stripe], h, __ATOMIC_RELEASE);
+    return h;
+}
+
+PoolAllocator::Handle PoolAllocator::Reallocate(Handle h, std::size_t new_bytes) {
+    if (__builtin_expect(!h, 0)) return 0;
+
+    const std::uint32_t new_ci = PoolHandleWord::smallest_class_at_least(new_bytes);
+    const bool new_is_large = (new_ci == 0);
+
+    if (__builtin_expect(new_is_large && (new_bytes == 0 || new_bytes > kMaxLargeAllocBytes), 0))
+        return 0;
+
+    // ── Step 1: Alloc new (locked) ───────────────────────────────
+
+    // Prefetch h's HT cell — alloc work below gives DRAM time to respond.
+    handle_table_.prefetch_for_key(h);
+
+    Handle new_h;
+    std::uint64_t new_packed;
+    std::uint8_t* new_dst;
+    std::size_t copy_bytes;
+
+    if (new_is_large) {
+        const std::uint32_t used_pages = pagesForBytes(new_bytes);
+        const std::uint32_t reserved_pages = reservationPagesForUsed(used_pages);
+        const int tier = tierForReservedPages(reserved_pages);
+
+        SizeClass& dsc = sc_[PoolHandleWord::kLargeDescriptorClass];
+        std::uint64_t dslot = dsc.next_slot.fetch_add(1, std::memory_order_relaxed);
+        std::uint64_t dslab = dslot >> kSlabShift;
+        std::uint32_t dstripe = static_cast<std::uint32_t>(dslot & kSlabMask);
+        ensureSlabCommitted(dsc, dslab);
+
+        new_packed = PoolHandleWord::pack(
+            PoolHandleWord::kLargeDescriptorClass, dslab, dstripe);
+
+        void* region = obtainLargeRegion(tier, reserved_pages);
+        if (region == nullptr) return 0;
+
+        new_h = handle_table_.insert(new_packed,
+                                             static_cast<std::uint8_t*>(region));
+
+        std::uint8_t* dslab_data = __atomic_load_n(&dsc.meta[dslab].data, __ATOMIC_ACQUIRE);
+        LargeDescriptor desc{region, used_pages, reserved_pages};
+        std::memcpy(dslab_data + std::size_t(dstripe) * sizeof(LargeDescriptor),
+                    &desc, sizeof(LargeDescriptor));
+
+        __atomic_store_n(&slab_rev(dsc, dslab)[dstripe], new_h, __ATOMIC_RELEASE);
+
+        new_dst = static_cast<std::uint8_t*>(region);
+        copy_bytes = std::size_t(used_pages) * kLargePageBytes;
+    } else {
+        SizeClass& new_sc = sc_[new_ci];
+        if (__builtin_expect(new_sc.blocks_per_slab == 0, 0)) return 0;
+
+        std::uint64_t new_slot = new_sc.next_slot.fetch_add(1, std::memory_order_relaxed);
+        std::uint64_t new_slab = new_slot >> kSlabShift;
+        std::uint32_t new_stripe = static_cast<std::uint32_t>(new_slot & kSlabMask);
+        ensureSlabCommitted(new_sc, new_slab);
+
+        new_packed = PoolHandleWord::pack(new_ci, new_slab, new_stripe);
+        new_dst = new_sc.meta[new_slab].data
+                + static_cast<std::size_t>(new_stripe) * new_sc.block_size;
+        new_h = handle_table_.insert(new_packed, new_dst);
+        __atomic_store_n(&slab_rev(new_sc, new_slab)[new_stripe], new_h, __ATOMIC_RELEASE);
+        copy_bytes = new_sc.block_size;
+    }
+
+    // ── Step 2: Lock old h, copy data, inline dealloc ────────────
+    const std::uint64_t h_hash = HandleTable::hash_key(h);
+
+    {
+    std::uint64_t packed = 0;
+    if (!handle_table_.lookup_and_remove(h, &packed, h_hash)) {
+        return new_h;
+    }
+    if (!PoolHandleWord::valid(packed)) {
+        handle_table_.recycle_index(h);
+        return new_h;
+    }
+
+    std::uint32_t ci = PoolHandleWord::size_class(packed);
+    SizeClass& sc = sc_[ci];
+
+    std::uint64_t freed_slab = PoolHandleWord::slab_index(packed);
+    std::uint32_t freed_stripe = PoolHandleWord::stripe_offset(packed);
+
+    // ── Capture large descriptor before slab work can overwrite it ──
+    void* old_large_ptr = nullptr;
+    std::uint32_t old_large_reserved = 0;
+    int old_large_tier = -1;
+
+    if (ci == PoolHandleWord::kLargeDescriptorClass) {
+        std::uint8_t* ddata = __atomic_load_n(&sc.meta[freed_slab].data, __ATOMIC_ACQUIRE);
+        if (ddata) {
+            LargeDescriptor desc;
+            std::memcpy(&desc, ddata + std::size_t(freed_stripe) * sc.block_size,
+                        sizeof(LargeDescriptor));
+            old_large_ptr = desc.ptr;
+            old_large_reserved = desc.reserved_pages;
+            old_large_tier = tierForReservedPages(old_large_reserved);
+        }
+    }
+
+    std::uint64_t base = sc.slab_base_index.load(std::memory_order_acquire);
+
+    // nt_copy old → new.
+    {
+        std::uint8_t* old_src;
+        std::size_t old_usable;
+        if (old_large_ptr) {
+            old_src = static_cast<std::uint8_t*>(old_large_ptr);
+            old_usable = std::size_t(old_large_reserved) * kLargePageBytes;
+        } else {
+            old_src = sc.meta[freed_slab].data
+                    + static_cast<std::size_t>(freed_stripe) * sc.block_size;
+            old_usable = sc.block_size;
+        }
+        nt_copy(new_dst, old_src, std::min(old_usable, copy_bytes));
+    }
+
+    // ── slab-0 free ──────────────────────────────────────────────
+    if (freed_slab == base) {
+        gapBaseSlabEntry(sc, freed_slab, freed_stripe, h, 0);
+        handle_table_.recycle_index(h);
+        if (old_large_ptr) releaseLargeRegion(old_large_ptr, old_large_tier, old_large_reserved);
+        return new_h;
+    }
+
+    // ── cross-slab — scan bitmap for donor, pull ─────────────────
+    {
+        int tid = scan_thread_id(this);
+
+    realloc_acquire_base:
+        base = sc.slab_base_index.load(std::memory_order_acquire);
+        if (freed_slab <= base) {
+            if (freed_slab == base)
+                gapBaseSlabEntry(sc, freed_slab, freed_stripe, h, 0);
+            handle_table_.recycle_index(h);
+            if (old_large_ptr) releaseLargeRegion(old_large_ptr, old_large_tier, old_large_reserved);
+            return new_h;
+        }
+
+        std::uint8_t* base_data = __atomic_load_n(&sc.meta[base].data, __ATOMIC_ACQUIRE);
+        if (__builtin_expect(!base_data, 0)) { __builtin_ia32_pause(); goto realloc_acquire_base; }
+
+        scan_flags_[tid].active.store(1, std::memory_order_release);
+
+        base_data = __atomic_load_n(&sc.meta[base].data, __ATOMIC_ACQUIRE);
+        if (__builtin_expect(!base_data, 0)) {
+            scan_flags_[tid].active.store(0, std::memory_order_release);
+            __builtin_ia32_pause();
+            goto realloc_acquire_base;
+        }
+
+        std::uint64_t* bm = reinterpret_cast<std::uint64_t*>(base_data - sc.rev_bytes_per_slab - kBitmapBytesPerSlab);
+        std::uint64_t* rev = reinterpret_cast<std::uint64_t*>(base_data - sc.rev_bytes_per_slab);
+
+        Handle H_move = 0;
+        std::uint32_t donor_stripe = 0;
+        bool had_transient_skip = false;
+        bool had_pin_skip = false;
+
+        {
+        std::uint32_t cursor_pos = sc.scan_cursor.load(std::memory_order_relaxed);
+        std::uint32_t start_word = cursor_pos / 64;
+
+        for (std::uint32_t i = 0; i < kBitmapWordsPerSlab; ++i) {
+            std::uint32_t wi = (start_word + i) % kBitmapWordsPerSlab;
+            std::uint64_t word = __atomic_load_n(&bm[wi], __ATOMIC_ACQUIRE);
+            std::uint64_t live_bits = ~word;
+
+            while (live_bits != 0) {
+                std::uint32_t bit_idx = __builtin_ctzll(live_bits);
+                std::uint32_t stripe = wi * 64 + bit_idx;
+                std::uint64_t lock_bit = 1ULL << (stripe % 64);
+                std::uint32_t lock_wi = stripe / 64;
+
+                std::uint64_t prev_lock = sc.donor_locks[lock_wi].fetch_or(
+                    lock_bit, std::memory_order_acquire);
+                if (__builtin_expect(prev_lock & lock_bit, 0)) {
+                    had_transient_skip = true;
+                    live_bits &= live_bits - 1;
+                    continue;
+                }
+
+                word = __atomic_load_n(&bm[wi], __ATOMIC_ACQUIRE);
+                if (word & (1ULL << bit_idx)) {
+                    sc.donor_locks[lock_wi].fetch_and(~lock_bit, std::memory_order_release);
+                    live_bits &= live_bits - 1;
+                    continue;
+                }
+
+                std::uint64_t candidate = __atomic_load_n(&rev[stripe], __ATOMIC_ACQUIRE);
+                if (candidate == 0) {
+                    sc.donor_locks[lock_wi].fetch_and(~lock_bit, std::memory_order_release);
+                    live_bits &= live_bits - 1;
+                    continue;
+                }
+
+                if (!handle_table_.try_lock(candidate)) {
+                    sc.donor_locks[lock_wi].fetch_and(~lock_bit, std::memory_order_release);
+                    had_transient_skip = true;
+                    live_bits &= live_bits - 1;
+                    continue;
+                }
+
+                std::uint64_t donor_packed = handle_table_.read_locked(candidate);
+                if (is_handle_pinned(handle_table_,candidate)) {
+                    handle_table_.unlock_handle(candidate, donor_packed);
+                    sc.donor_locks[lock_wi].fetch_and(~lock_bit, std::memory_order_release);
+                    had_pin_skip = true;
+                    live_bits &= live_bits - 1;
+                    continue;
+                }
+                if (PoolHandleWord::size_class(donor_packed) != ci ||
+                    PoolHandleWord::slab_index(donor_packed) != base ||
+                    PoolHandleWord::stripe_offset(donor_packed) != stripe) {
+                    handle_table_.unlock_handle(candidate, donor_packed);
+                    sc.donor_locks[lock_wi].fetch_and(~lock_bit, std::memory_order_release);
+                    live_bits &= live_bits - 1;
+                    continue;
+                }
+
+                H_move = candidate;
+                donor_stripe = stripe;
+                goto realloc_found_donor;
+            }
+        }
+        }
+
+        // Scan exhausted.
+        scan_flags_[tid].active.store(0, std::memory_order_release);
+        if (had_transient_skip && !had_pin_skip) {
+            __builtin_ia32_pause();
+            goto realloc_acquire_base;
+        }
+        // Pinned donors — ghost the slab, retry with new base
+        if (had_pin_skip) {
+            std::uint64_t old_base = sc.slab_base_index.load(std::memory_order_acquire);
+            if (old_base == base) {
+                if (sc.slab_base_index.compare_exchange_strong(old_base, base + 1,
+                        std::memory_order_release, std::memory_order_relaxed)) {
+                    sc.scan_cursor.store(0, std::memory_order_relaxed);
+                    for (std::uint32_t lw = 0; lw < SizeClass::kLockBitmapWords; ++lw)
+                        sc.donor_locks[lw].store(0, std::memory_order_relaxed);
+                    sc.decommit_cursor.store(0, std::memory_order_relaxed);
+                    bump_compaction_epoch();
+                }
+            }
+            goto realloc_acquire_base;
+        }
+        // No pins, no transient — just gap and return
+        gapBaseSlabEntry(sc, freed_slab, freed_stripe, h, 0);
+        handle_table_.recycle_index(h);
+        if (old_large_ptr) releaseLargeRegion(old_large_ptr, old_large_tier, old_large_reserved);
+        return new_h;
+
+    realloc_found_donor:
+        // Ghost slab protocol: same as Deallocate path.
+
+        std::uint8_t* src = base_data + static_cast<std::size_t>(donor_stripe) * sc.block_size;
+        std::uint8_t* dst = sc.meta[freed_slab].data
+                          + static_cast<std::size_t>(freed_stripe) * sc.block_size;
+        nt_copy(dst, src, sc.block_size);
+
+        {
+            std::uint8_t* addr = dst;
+            if (ci == PoolHandleWord::kLargeDescriptorClass) {
+                LargeDescriptor desc;
+                std::memcpy(&desc, dst, sizeof(LargeDescriptor));
+                addr = static_cast<std::uint8_t*>(desc.ptr);
+            }
+            handle_table_.update_and_unlock(H_move, packed, addr);
+        }
+
+        __atomic_store_n(&slab_rev(sc, freed_slab)[freed_stripe], H_move, __ATOMIC_RELEASE);
+
+        std::uint32_t d_word_idx = donor_stripe / 64;
+        std::uint64_t d_bit = 1ULL << (donor_stripe % 64);
+        __atomic_fetch_or(&bm[d_word_idx], d_bit, __ATOMIC_RELEASE);
+        sc.donor_locks[d_word_idx].fetch_and(~d_bit, std::memory_order_release);
+
+        scan_flags_[tid].active.store(0, std::memory_order_release);
+
+        handle_table_.recycle_index(h);
+        if (old_large_ptr) releaseLargeRegion(old_large_ptr, old_large_tier, old_large_reserved);
+
+        std::uint32_t prev = sc.meta[base].freed_count.fetch_add(
+            1, std::memory_order_acq_rel);
+        if (__builtin_expect(prev + 1 == sc.blocks_per_slab, 0)) {
+            std::uint64_t old_base = sc.slab_base_index.load(std::memory_order_acquire);
+            while (old_base <= base) {
+                if (sc.slab_base_index.compare_exchange_weak(old_base, base + 1,
+                        std::memory_order_release, std::memory_order_relaxed)) {
+                    sc.scan_cursor.store(0, std::memory_order_relaxed);
+                    for (std::uint32_t lw = 0; lw < SizeClass::kLockBitmapWords; ++lw) sc.donor_locks[lw].store(0, std::memory_order_relaxed);
+                    sc.decommit_cursor.store(0, std::memory_order_relaxed);
+                    bump_compaction_epoch();
+    
+                }
+            }
+            decommitSlab(sc, base);
+        } else {
+            advanceScanCursor(sc, base);
+        }
+    }
+    }
+
+    return new_h;
+}
+
+// ─── AllocatePacked ─────────────────────────────────────────────────
+//
+// Regular path: claim a slot in the smallest fitting size class.
+// Large path (bytes > kMaxPooledBlockBytes): obtain a backing region
+// from the tier system, claim a class-255 descriptor slot, install
+// the LargeDescriptor, return a handle that points to the descriptor.
+
+PoolAllocator::Allocation PoolAllocator::AllocatePacked(std::size_t bytes) {
+    const std::uint32_t ci = PoolHandleWord::smallest_class_at_least(bytes);
+
+    if (ci == 0) {
+        if (bytes == 0 || bytes > kMaxLargeAllocBytes) return {0, 0};
+
+        const std::uint32_t used_pages = pagesForBytes(bytes);
+        const std::uint32_t reserved_pages = reservationPagesForUsed(used_pages);
+        const int tier = tierForReservedPages(reserved_pages);
+
+        SizeClass& dsc = sc_[PoolHandleWord::kLargeDescriptorClass];
+        std::uint64_t dslot = dsc.next_slot.fetch_add(1, std::memory_order_relaxed);
+        std::uint64_t dslab = dslot >> kSlabShift;
+        std::uint32_t dstripe = static_cast<std::uint32_t>(dslot & kSlabMask);
+        ensureSlabCommitted(dsc, dslab);
+
+        std::uint64_t dpacked = PoolHandleWord::pack(
+            PoolHandleWord::kLargeDescriptorClass, dslab, dstripe);
+        void* region = obtainLargeRegion(tier, reserved_pages);
+        if (region == nullptr) return {0, 0};
+
+        Handle dh = handle_table_.insert(dpacked,
+                                                 static_cast<std::uint8_t*>(region));
+
+        std::uint8_t* dslab_data = dsc.meta[dslab].data;
+        LargeDescriptor desc{region, used_pages, reserved_pages};
+        std::memcpy(dslab_data + std::size_t(dstripe) * sizeof(LargeDescriptor),
+                    &desc, sizeof(LargeDescriptor));
+
+        __atomic_store_n(&slab_rev(dsc, dslab_data)[dstripe], dh, __ATOMIC_RELEASE);
+        return {dh, dpacked};
+    }
+
+    SizeClass& sc = sc_[ci];
+    if (sc.blocks_per_slab == 0) return {0, 0};
+
+    std::uint64_t slot = sc.next_slot.fetch_add(1, std::memory_order_relaxed);
+    std::uint64_t slab = slot >> kSlabShift;
+    std::uint32_t stripe = static_cast<std::uint32_t>(slot & kSlabMask);
+    ensureSlabCommitted(sc, slab);
+
+    std::uint64_t packed = PoolHandleWord::pack(ci, slab, stripe);
+    std::uint8_t* addr = sc.meta[slab].data
+                       + static_cast<std::size_t>(stripe) * sc.block_size;
+    Handle h = handle_table_.insert(packed, addr);
+
+    __atomic_store_n(&slab_rev(sc, sc.meta[slab].data)[stripe], h, __ATOMIC_RELEASE);
+    return {h, packed};
+}
+
+// ─── AllocatePackedInit ─────────────────────────────────────────────
+//
+// Like AllocatePacked, but copies src data into the block while the
+// handle is still locked.  The memcpy completes before the rev entry
+// is written, so no other thread can discover the handle during the copy.
+
+PoolAllocator::Allocation PoolAllocator::AllocatePackedInit(
+    std::size_t bytes, const void* src, std::size_t copy_len) {
+
+    const std::uint32_t ci = PoolHandleWord::smallest_class_at_least(bytes);
+
+    if (ci == 0) {
+        if (bytes == 0 || bytes > kMaxLargeAllocBytes) return {0, 0};
+
+        const std::uint32_t used_pages = pagesForBytes(bytes);
+        const std::uint32_t reserved_pages = reservationPagesForUsed(used_pages);
+        const int tier = tierForReservedPages(reserved_pages);
+
+        SizeClass& dsc = sc_[PoolHandleWord::kLargeDescriptorClass];
+        std::uint64_t dslot = dsc.next_slot.fetch_add(1, std::memory_order_relaxed);
+        std::uint64_t dslab = dslot >> kSlabShift;
+        std::uint32_t dstripe = static_cast<std::uint32_t>(dslot & kSlabMask);
+        ensureSlabCommitted(dsc, dslab);
+
+        std::uint64_t dpacked = PoolHandleWord::pack(
+            PoolHandleWord::kLargeDescriptorClass, dslab, dstripe);
+        void* region = obtainLargeRegion(tier, reserved_pages);
+        if (region == nullptr) return {0, 0};
+
+        Handle dh = handle_table_.insert(dpacked,
+                                                 static_cast<std::uint8_t*>(region));
+
+        std::memcpy(region, src, copy_len);
+
+        std::uint8_t* dslab_data = dsc.meta[dslab].data;
+        LargeDescriptor desc{region, used_pages, reserved_pages};
+        std::memcpy(dslab_data + std::size_t(dstripe) * sizeof(LargeDescriptor),
+                    &desc, sizeof(LargeDescriptor));
+
+        __atomic_store_n(&slab_rev(dsc, dslab_data)[dstripe], dh, __ATOMIC_RELEASE);
+        return {dh, dpacked};
+    }
+
+    SizeClass& sc = sc_[ci];
+    if (sc.blocks_per_slab == 0) return {0, 0};
+
+    std::uint64_t slot = sc.next_slot.fetch_add(1, std::memory_order_relaxed);
+    std::uint64_t slab = slot >> kSlabShift;
+    std::uint32_t stripe = static_cast<std::uint32_t>(slot & kSlabMask);
+    ensureSlabCommitted(sc, slab);
+
+    std::uint64_t packed = PoolHandleWord::pack(ci, slab, stripe);
+    std::uint8_t* addr = sc.meta[slab].data
+                       + static_cast<std::size_t>(stripe) * sc.block_size;
+    Handle h = handle_table_.insert(packed, addr);
+
+    std::memcpy(addr, src, copy_len);
+
+    __atomic_store_n(&slab_rev(sc, sc.meta[slab].data)[stripe], h, __ATOMIC_RELEASE);
+    return {h, packed};
+}
+
+// ─── Read ───────────────────────────────────────────────────────────
+
+PoolAllocator::ReadResult PoolAllocator::Read(
+        Handle h, std::uint64_t /*cached_packed*/,
+        std::size_t offset, std::size_t count, void* out) const {
+    if (!h) return {false, 0};
+
+    std::uint64_t packed = 0;
+    if (__builtin_expect(!handle_table_.lookup_and_lock(h, &packed), 0)) return {false, 0};
+
+    std::uint32_t ci = PoolHandleWord::size_class(packed);
+    std::uint8_t* addr = handle_table_.read_address(h);
+
+    if (ci == PoolHandleWord::kLargeDescriptorClass) {
+        const SizeClass& dsc = sc_[ci];
+        std::uint64_t slab = PoolHandleWord::slab_index(packed);
+        std::uint32_t stripe = PoolHandleWord::stripe_offset(packed);
+        std::uint8_t* ddata = __atomic_load_n(&dsc.meta[slab].data, __ATOMIC_ACQUIRE);
+        if (!ddata) {
+            handle_table_.unlock_handle(h, packed);
+            return {false, packed};
+        }
+        LargeDescriptor desc;
+        std::memcpy(&desc, ddata + std::size_t(stripe) * sizeof(LargeDescriptor),
+                    sizeof(LargeDescriptor));
+        std::size_t usable = std::size_t(desc.used_pages) * kLargePageBytes;
+        if (!addr || offset + count > usable) {
+            handle_table_.unlock_handle(h, packed);
+            return {false, packed};
+        }
+        handle_table_.unlock_handle(h, packed);
+#ifdef POOL_DIAG
+        large_diag_.read_calls.fetch_add(1, std::memory_order_relaxed);
+#endif
+        DIAG_TIMER_START();
+        std::memcpy(out, addr + offset, count);
+        DIAG_TIMER_ADD(large_diag_.memcpy_ns);
+#ifdef POOL_DIAG
+        large_diag_.memcpy_bytes.fetch_add(count, std::memory_order_relaxed);
+#endif
+        return {true, packed};
+    }
+
+    const SizeClass& sc = sc_[ci];
+    if (offset + count > sc.block_size) {
+        handle_table_.unlock_handle(h, packed);
+        return {false, packed};
+    }
+    std::memcpy(out, addr + offset, count);
+    handle_table_.unlock_handle(h, packed);
+    return {true, packed};
+}
+
+// ─── ReadSeqlock ────────────────────────────────────────────────────
+//
+// Lock-free read via rev-based validation. No arena access on fast path.
+//
+// Fast path: cached_packed gives (ci, slab, stripe). Check rev[stripe] == h,
+// copy data (same cache lines as rev — L1/L2 hot), re-check rev. Zero DRAM.
+//
+// Slow path (rev mismatch): fall back to locked Read for fresh packed.
+
+PoolAllocator::ReadResult PoolAllocator::ReadSeqlock(
+        Handle h, std::uint64_t cached_packed,
+        std::size_t offset, std::size_t count, void* out) const {
+    if (!h) return {false, 0};
+
+    // Derive position from cached packed.
+    std::uint32_t ci = PoolHandleWord::size_class(cached_packed);
+    const SizeClass& sc = sc_[ci];
+    std::uint64_t slab = PoolHandleWord::slab_index(cached_packed);
+    std::uint32_t stripe = PoolHandleWord::stripe_offset(cached_packed);
+
+    // Fast path: rev validates h is still at this position.
+    std::uint8_t* data = __atomic_load_n(&sc.meta[slab].data, __ATOMIC_ACQUIRE);
+    if (!data || offset + count > sc.block_size)
+        return Read(h, cached_packed, offset, count, out);  // slow path
+
+    const std::uint64_t* rev = reinterpret_cast<const std::uint64_t*>(
+        data - sc.rev_bytes_per_slab);
+
+    if (__atomic_load_n(&rev[stripe], __ATOMIC_ACQUIRE) != h)
+        return Read(h, cached_packed, offset, count, out);  // slow path
+
+    // Copy from slab — same page as rev, L1/L2 hot.
+    std::memcpy(out, data + static_cast<std::size_t>(stripe) * sc.block_size + offset, count);
+
+    // Re-check: if rev still shows h, data is valid.
+    if (__atomic_load_n(&rev[stripe], __ATOMIC_ACQUIRE) == h)
+        return {true, cached_packed};
+
+    // Compaction moved h during copy — discard, slow path.
+    return Read(h, cached_packed, offset, count, out);
+}
+
+// ─── Write ──────────────────────────────────────────────────────────
+
+PoolAllocator::ReadResult PoolAllocator::Write(
+        Handle h, std::uint64_t /*cached_packed*/,
+        std::size_t offset, std::size_t count, const void* in) {
+    if (!h) return {false, 0};
+
+    std::uint64_t packed = 0;
+    if (__builtin_expect(!handle_table_.lookup_and_lock(h, &packed), 0)) return {false, 0};
+
+    std::uint32_t ci = PoolHandleWord::size_class(packed);
+    std::uint8_t* addr = handle_table_.read_address(h);
+
+    if (ci == PoolHandleWord::kLargeDescriptorClass) {
+        const SizeClass& dsc = sc_[ci];
+        std::uint64_t slab = PoolHandleWord::slab_index(packed);
+        std::uint32_t stripe = PoolHandleWord::stripe_offset(packed);
+        std::uint8_t* ddata = __atomic_load_n(&dsc.meta[slab].data, __ATOMIC_ACQUIRE);
+        if (!ddata) {
+            handle_table_.unlock_handle(h, packed);
+            return {false, packed};
+        }
+        LargeDescriptor desc;
+        std::memcpy(&desc, ddata + std::size_t(stripe) * sizeof(LargeDescriptor),
+                    sizeof(LargeDescriptor));
+        std::size_t usable = std::size_t(desc.used_pages) * kLargePageBytes;
+        if (!addr || offset + count > usable) {
+            handle_table_.unlock_handle(h, packed);
+            return {false, packed};
+        }
+        handle_table_.unlock_handle(h, packed);
+#ifdef POOL_DIAG
+        large_diag_.write_calls.fetch_add(1, std::memory_order_relaxed);
+#endif
+        DIAG_TIMER_START();
+        std::memcpy(addr + offset, in, count);
+        DIAG_TIMER_ADD(large_diag_.memcpy_ns);
+#ifdef POOL_DIAG
+        large_diag_.memcpy_bytes.fetch_add(count, std::memory_order_relaxed);
+#endif
+        return {true, packed};
+    }
+
+    const SizeClass& sc = sc_[ci];
+    if (offset + count > sc.block_size) {
+        handle_table_.unlock_handle(h, packed);
+        return {false, packed};
+    }
+    std::memcpy(addr + offset, in, count);
+    handle_table_.unlock_handle(h, packed);
+    return {true, packed};
+}
+
+// ─── gapBaseSlabEntry (private) ──────────────────────────────────────
+
+void PoolAllocator::gapBaseSlabEntry(SizeClass& sc, std::uint64_t slab,
+                                     std::uint32_t stripe, Handle /*h*/,
+                                     std::uint64_t /*h_hash*/) {
+    std::uint64_t* bm = slab_bitmap(sc, slab);
+    std::uint32_t word_idx = stripe / 64;
+    std::uint64_t bit = 1ULL << (stripe % 64);
+    __atomic_fetch_or(&bm[word_idx], bit, __ATOMIC_RELEASE);
+
+    std::uint32_t prev = sc.meta[slab].freed_count.fetch_add(
+        1, std::memory_order_acq_rel);
+    if (__builtin_expect(prev + 1 == sc.blocks_per_slab, 0)) {
+        // Advance base BEFORE decommit so other threads stop targeting this slab.
+        std::uint64_t old_base = sc.slab_base_index.load(std::memory_order_acquire);
+        while (old_base <= slab) {
+            if (sc.slab_base_index.compare_exchange_weak(old_base, slab + 1,
+                    std::memory_order_release, std::memory_order_relaxed)) {
+                sc.scan_cursor.store(0, std::memory_order_relaxed);
+                    for (std::uint32_t lw = 0; lw < SizeClass::kLockBitmapWords; ++lw) sc.donor_locks[lw].store(0, std::memory_order_relaxed);
+                sc.decommit_cursor.store(0, std::memory_order_relaxed);
+                bump_compaction_epoch();
+
+            }
+        }
+        decommitSlab(sc, slab);
+    } else {
+        advanceScanCursor(sc, slab);
+    }
+}
+
+// ─── Deallocate ─────────────────────────────────────────────────────
+//
+// Bitmap-based. No cursor. No rev locks. Atomic rev. Packed verify.
+// No mmap/munmap — decommit uses MADV_DONTNEED.
+
+void PoolAllocator::Deallocate(Handle h) {
+    if (__builtin_expect(!h, 0)) return;
+
+    std::uint64_t packed = 0;
+    if (__builtin_expect(!handle_table_.lookup_and_remove(h, &packed), 0)) return;
+    if (__builtin_expect(!PoolHandleWord::valid(packed), 0)) {
+        handle_table_.recycle_index(h);
+        return;
+    }
+
+    std::uint32_t ci = PoolHandleWord::size_class(packed);
+    SizeClass& sc = sc_[ci];
+
+    std::uint64_t freed_slab = PoolHandleWord::slab_index(packed);
+    std::uint32_t freed_stripe = PoolHandleWord::stripe_offset(packed);
+
+    // ── Capture large descriptor before slab work can overwrite it ──
+    void* large_ptr = nullptr;
+    std::uint32_t large_reserved = 0;
+    int large_tier = -1;
+
+    if (ci == PoolHandleWord::kLargeDescriptorClass) {
+        std::uint8_t* ddata = __atomic_load_n(&sc.meta[freed_slab].data, __ATOMIC_ACQUIRE);
+        if (ddata) {
+            LargeDescriptor desc;
+            std::memcpy(&desc, ddata + std::size_t(freed_stripe) * sc.block_size,
+                        sizeof(LargeDescriptor));
+            large_ptr = desc.ptr;
+            large_reserved = desc.reserved_pages;
+            large_tier = tierForReservedPages(large_reserved);
+        }
+    }
+
+    std::uint64_t base = sc.slab_base_index.load(std::memory_order_acquire);
+
+    // ── slab-0 free ──────────────────────────────────────────────
+    if (freed_slab == base) {
+        gapBaseSlabEntry(sc, freed_slab, freed_stripe, h, 0);
+        handle_table_.recycle_index(h);
+        if (large_ptr) releaseLargeRegion(large_ptr, large_tier, large_reserved);
+        return;
+    }
+
+    // ── cross-slab — scan bitmap for donor, pull ─────────────────
+    {
+        int tid = scan_thread_id(this);
+
+    dealloc_acquire_base:
+        base = sc.slab_base_index.load(std::memory_order_acquire);
+        if (freed_slab <= base) {
+            if (freed_slab == base)
+                gapBaseSlabEntry(sc, freed_slab, freed_stripe, h, 0);
+            handle_table_.recycle_index(h);
+            if (large_ptr) releaseLargeRegion(large_ptr, large_tier, large_reserved);
+            return;
+        }
+
+        std::uint8_t* base_data = __atomic_load_n(&sc.meta[base].data, __ATOMIC_ACQUIRE);
+        if (__builtin_expect(!base_data, 0)) { __builtin_ia32_pause(); goto dealloc_acquire_base; }
+
+        scan_flags_[tid].active.store(1, std::memory_order_release);
+
+        base_data = __atomic_load_n(&sc.meta[base].data, __ATOMIC_ACQUIRE);
+        if (__builtin_expect(!base_data, 0)) {
+            scan_flags_[tid].active.store(0, std::memory_order_release);
+            __builtin_ia32_pause();
+            goto dealloc_acquire_base;
+        }
+
+        std::uint64_t* bm = reinterpret_cast<std::uint64_t*>(base_data - sc.rev_bytes_per_slab - kBitmapBytesPerSlab);
+        std::uint64_t* rev = reinterpret_cast<std::uint64_t*>(base_data - sc.rev_bytes_per_slab);
+
+        Handle H_move = 0;
+        std::uint32_t donor_stripe = 0;
+        bool had_transient_skip = false;
+        bool had_pin_skip = false;
+
+        {
+        std::uint32_t cursor_pos = sc.scan_cursor.load(std::memory_order_relaxed);
+        std::uint32_t start_word = cursor_pos / 64;
+
+        for (std::uint32_t i = 0; i < kBitmapWordsPerSlab; ++i) {
+            std::uint32_t wi = (start_word + i) % kBitmapWordsPerSlab;
+            std::uint64_t word = __atomic_load_n(&bm[wi], __ATOMIC_ACQUIRE);
+            std::uint64_t live_bits = ~word;
+
+            while (live_bits != 0) {
+                std::uint32_t bit_idx = __builtin_ctzll(live_bits);
+                std::uint32_t stripe = wi * 64 + bit_idx;
+                std::uint64_t lock_bit = 1ULL << (stripe % 64);
+                std::uint32_t lock_wi = stripe / 64;
+
+                std::uint64_t prev_lock = sc.donor_locks[lock_wi].fetch_or(
+                    lock_bit, std::memory_order_acquire);
+                if (__builtin_expect(prev_lock & lock_bit, 0)) {
+                    had_transient_skip = true;
+                    live_bits &= live_bits - 1;
+                    continue;
+                }
+
+                word = __atomic_load_n(&bm[wi], __ATOMIC_ACQUIRE);
+                if (word & (1ULL << bit_idx)) {
+                    sc.donor_locks[lock_wi].fetch_and(~lock_bit, std::memory_order_release);
+                    live_bits &= live_bits - 1;
+                    continue;
+                }
+
+                std::uint64_t candidate = __atomic_load_n(&rev[stripe], __ATOMIC_ACQUIRE);
+                if (candidate == 0) {
+                    sc.donor_locks[lock_wi].fetch_and(~lock_bit, std::memory_order_release);
+                    live_bits &= live_bits - 1;
+                    continue;
+                }
+
+                if (!handle_table_.try_lock(candidate)) {
+                    sc.donor_locks[lock_wi].fetch_and(~lock_bit, std::memory_order_release);
+                    had_transient_skip = true;
+                    live_bits &= live_bits - 1;
+                    continue;
+                }
+
+                std::uint64_t donor_packed = handle_table_.read_locked(candidate);
+                if (is_handle_pinned(handle_table_,candidate)) {
+                    handle_table_.unlock_handle(candidate, donor_packed);
+                    sc.donor_locks[lock_wi].fetch_and(~lock_bit, std::memory_order_release);
+                    had_pin_skip = true;
+                    live_bits &= live_bits - 1;
+                    continue;
+                }
+                if (PoolHandleWord::size_class(donor_packed) != ci ||
+                    PoolHandleWord::slab_index(donor_packed) != base ||
+                    PoolHandleWord::stripe_offset(donor_packed) != stripe) {
+                    handle_table_.unlock_handle(candidate, donor_packed);
+                    sc.donor_locks[lock_wi].fetch_and(~lock_bit, std::memory_order_release);
+                    live_bits &= live_bits - 1;
+                    continue;
+                }
+
+                H_move = candidate;
+                donor_stripe = stripe;
+                goto found_donor;
+            }
+        }
+        }
+
+        // Scan exhausted.
+        scan_flags_[tid].active.store(0, std::memory_order_release);
+        if (had_transient_skip && !had_pin_skip) {
+            // All skips were transient (LOCK_BIT, donor_lock). Retry.
+            __builtin_ia32_pause();
+            goto dealloc_acquire_base;
+        }
+        // Only pinned objects remain in base slab. Ghost it: advance
+        // slab_base_index so the donor cursor moves to the next slab.
+        if (had_pin_skip) {
+            std::uint64_t old_base = sc.slab_base_index.load(std::memory_order_acquire);
+            if (old_base == base) {
+                if (sc.slab_base_index.compare_exchange_strong(old_base, base + 1,
+                        std::memory_order_release, std::memory_order_relaxed)) {
+                    sc.scan_cursor.store(0, std::memory_order_relaxed);
+                    for (std::uint32_t lw = 0; lw < SizeClass::kLockBitmapWords; ++lw)
+                        sc.donor_locks[lw].store(0, std::memory_order_relaxed);
+                    sc.decommit_cursor.store(0, std::memory_order_relaxed);
+                    bump_compaction_epoch();
+                }
+            }
+            // Retry with the new base slab — it has unpinned donors
+            goto dealloc_acquire_base;
+        }
+        // No pins, no transient — slab is empty. Just gap and recycle.
+        gapBaseSlabEntry(sc, freed_slab, freed_stripe, h, 0);
+        handle_table_.recycle_index(h);
+        if (large_ptr) releaseLargeRegion(large_ptr, large_tier, large_reserved);
+        goto dealloc_done;
+
+    found_donor: {
+        // Ghost slab protocol: copy data, swap address. Old location stays
+        // valid in the ghost slab until epoch drains and slab is decommitted.
+
+        std::uint8_t* src = base_data + static_cast<std::size_t>(donor_stripe) * sc.block_size;
+        std::uint8_t* dst = sc.meta[freed_slab].data
+                          + static_cast<std::size_t>(freed_stripe) * sc.block_size;
+        nt_copy(dst, src, sc.block_size);
+
+        {
+            std::uint8_t* addr = dst;
+            if (ci == PoolHandleWord::kLargeDescriptorClass) {
+                LargeDescriptor desc;
+                std::memcpy(&desc, dst, sizeof(LargeDescriptor));
+                addr = static_cast<std::uint8_t*>(desc.ptr);
+            }
+            handle_table_.update_and_unlock(H_move, packed, addr);
+        }
+
+        __atomic_store_n(&slab_rev(sc, freed_slab)[freed_stripe], H_move, __ATOMIC_RELEASE);
+
+        std::uint32_t d_word_idx = donor_stripe / 64;
+        std::uint64_t d_bit = 1ULL << (donor_stripe % 64);
+        __atomic_fetch_or(&bm[d_word_idx], d_bit, __ATOMIC_RELEASE);
+
+        sc.donor_locks[d_word_idx].fetch_and(~d_bit, std::memory_order_release);
+
+        scan_flags_[tid].active.store(0, std::memory_order_release);
+
+        handle_table_.recycle_index(h);
+        if (large_ptr) releaseLargeRegion(large_ptr, large_tier, large_reserved);
+
+        std::uint32_t prev = sc.meta[base].freed_count.fetch_add(
+            1, std::memory_order_acq_rel);
+        if (__builtin_expect(prev + 1 == sc.blocks_per_slab, 0)) {
+            std::uint64_t old_base = sc.slab_base_index.load(std::memory_order_acquire);
+            while (old_base <= base) {
+                if (sc.slab_base_index.compare_exchange_weak(old_base, base + 1,
+                        std::memory_order_release, std::memory_order_relaxed)) {
+                    sc.scan_cursor.store(0, std::memory_order_relaxed);
+                    for (std::uint32_t lw = 0; lw < SizeClass::kLockBitmapWords; ++lw) sc.donor_locks[lw].store(0, std::memory_order_relaxed);
+                    sc.decommit_cursor.store(0, std::memory_order_relaxed);
+                    bump_compaction_epoch();
+    
+                }
+            }
+            decommitSlab(sc, base);
+        } else {
+            advanceScanCursor(sc, base);
+        }
+    } // found_donor
+
+    dealloc_done: ;
+    }
+}
+
+// ─── DeallocatePacked ───────────────────────────────────────────────
+
+void PoolAllocator::DeallocatePacked(Handle h, std::uint64_t /*cached_packed*/) {
+    Deallocate(h);
+}
+
+// ─── ReallocatePacked ───────────────────────────────────────────────
+
+PoolAllocator::Allocation PoolAllocator::ReallocatePacked(
+        Handle h, std::uint64_t cached_packed, std::size_t new_bytes) {
+    if (__builtin_expect(!h, 0)) return {0, 0};
+
+    const std::uint32_t new_ci = PoolHandleWord::smallest_class_at_least(new_bytes);
+    const bool new_is_large = (new_ci == 0);
+
+    if (__builtin_expect(new_is_large && (new_bytes == 0 || new_bytes > kMaxLargeAllocBytes), 0))
+        return {0, 0};
+
+    // ── Large→Large fast path ───────────────────────────────────────
+    // Enter when old is large and new size is above the downgrade threshold.
+    // Sizes between kLargeDowngradeThreshold and kMaxPooledBlockBytes stay
+    // large to avoid copying back and forth across the boundary.
+    if (new_bytes > kLargeDowngradeThreshold &&
+        PoolHandleWord::valid(cached_packed) &&
+        PoolHandleWord::size_class(cached_packed) == PoolHandleWord::kLargeDescriptorClass) {
+
+        std::uint64_t packed = 0;
+        if (__builtin_expect(!handle_table_.lookup_and_lock(h, &packed), 0)) return {0, 0};
+
+        // Wait for any in-flight validated madvise to finish.
+        if (__builtin_expect(handle_table_.has_resize_bit(h), 0)) {
+            handle_table_.unlock_handle(h, packed);
+            while (handle_table_.has_resize_bit(h))
+                __builtin_ia32_pause();
+            if (__builtin_expect(!handle_table_.lookup_and_lock(h, &packed), 0)) return {0, 0};
+        }
+
+        SizeClass& dsc = sc_[PoolHandleWord::kLargeDescriptorClass];
+        std::uint64_t dslab = PoolHandleWord::slab_index(packed);
+        std::uint32_t dstripe = PoolHandleWord::stripe_offset(packed);
+
+        std::uint8_t* ddata = __atomic_load_n(&dsc.meta[dslab].data, __ATOMIC_ACQUIRE);
+        if (__builtin_expect(!ddata, 0)) {
+            handle_table_.unlock_handle(h, packed);
+            return {0, 0};
+        }
+
+        LargeDescriptor desc;
+        std::memcpy(&desc, ddata + std::size_t(dstripe) * sizeof(LargeDescriptor),
+                    sizeof(LargeDescriptor));
+
+        const std::uint32_t new_used = pagesForBytes(new_bytes);
+
+        if (new_used <= desc.reserved_pages) {
+            large_diag_.realloc_inplace.fetch_add(1, std::memory_order_relaxed);
+            const std::uint32_t old_used = desc.used_pages;
+            desc.used_pages = new_used;
+            std::memcpy(ddata + std::size_t(dstripe) * sizeof(LargeDescriptor),
+                        &desc, sizeof(LargeDescriptor));
+            handle_table_.unlock_handle(h, packed);
+
+            if (new_used < old_used) {
+                const std::uint32_t granule = std::max(1u, desc.reserved_pages >> 4);
+                const std::uint32_t old_end = (old_used + granule - 1) / granule * granule;
+                const std::uint32_t new_end = (new_used + granule - 1) / granule * granule;
+                if (new_end < old_end) {
+                    void* maddr = static_cast<std::uint8_t*>(desc.ptr)
+                                + std::size_t(new_end) * kLargePageBytes;
+                    std::size_t mlen = std::size_t(old_end - new_end) * kLargePageBytes;
+                    rinne_decommit_validated(maddr, mlen, this, h, new_used, desc.ptr);
+                }
+            }
+
+            return {h, packed};
+        }
+
+        large_diag_.realloc_cross_tier.fetch_add(1, std::memory_order_relaxed);
+        const std::uint32_t new_reserved = reservationPagesForUsed(new_used);
+        const int new_tier = tierForReservedPages(new_reserved);
+
+        void* new_region = obtainLargeRegion(new_tier, new_reserved);
+        if (!new_region) {
+            handle_table_.unlock_handle(h, packed);
+            return {0, 0};
+        }
+
+        {
+            std::size_t copy_sz = std::size_t(desc.used_pages) * kLargePageBytes;
+            DIAG_TIMER_START();
+            std::memcpy(new_region, desc.ptr, copy_sz);
+            DIAG_TIMER_ADD(large_diag_.memcpy_ns);
+#ifdef POOL_DIAG
+            large_diag_.memcpy_bytes.fetch_add(copy_sz, std::memory_order_relaxed);
+#endif
+        }
+
+        const int old_tier = tierForReservedPages(desc.reserved_pages);
+        void* old_ptr = desc.ptr;
+        std::uint32_t old_reserved = desc.reserved_pages;
+
+        desc.ptr = new_region;
+        desc.used_pages = new_used;
+        desc.reserved_pages = new_reserved;
+        std::memcpy(ddata + std::size_t(dstripe) * sizeof(LargeDescriptor),
+                    &desc, sizeof(LargeDescriptor));
+
+        handle_table_.set_address(h, static_cast<std::uint8_t*>(new_region));
+        handle_table_.unlock_handle(h, packed);
+        releaseLargeRegion(old_ptr, old_tier, old_reserved);
+        return {h, packed};
+    }
+
+    if (!new_is_large && PoolHandleWord::valid(cached_packed)) {
+        if (PoolHandleWord::size_class(cached_packed) == new_ci)
+            return {h, cached_packed};
+    }
+
+    // ── Step 1: Alloc new (locked) ───────────────────────────────
+
+    // Prefetch h's HT cell — alloc work below gives DRAM time to respond.
+    handle_table_.prefetch_for_key(h);
+
+    Handle new_h;
+    std::uint64_t new_packed;
+    std::uint8_t* new_dst;
+    std::size_t copy_bytes;
+
+    if (new_is_large) {
+        const std::uint32_t used_pages = pagesForBytes(new_bytes);
+        const std::uint32_t reserved_pages = reservationPagesForUsed(used_pages);
+        const int tier = tierForReservedPages(reserved_pages);
+
+        SizeClass& dsc = sc_[PoolHandleWord::kLargeDescriptorClass];
+        std::uint64_t dslot = dsc.next_slot.fetch_add(1, std::memory_order_relaxed);
+        std::uint64_t dslab = dslot >> kSlabShift;
+        std::uint32_t dstripe = static_cast<std::uint32_t>(dslot & kSlabMask);
+        ensureSlabCommitted(dsc, dslab);
+
+        new_packed = PoolHandleWord::pack(
+            PoolHandleWord::kLargeDescriptorClass, dslab, dstripe);
+
+        void* region = obtainLargeRegion(tier, reserved_pages);
+        if (region == nullptr) return {0, 0};
+
+        new_h = handle_table_.insert(new_packed,
+                                             static_cast<std::uint8_t*>(region));
+
+        std::uint8_t* dslab_data = __atomic_load_n(&dsc.meta[dslab].data, __ATOMIC_ACQUIRE);
+        LargeDescriptor desc{region, used_pages, reserved_pages};
+        std::memcpy(dslab_data + std::size_t(dstripe) * sizeof(LargeDescriptor),
+                    &desc, sizeof(LargeDescriptor));
+
+        __atomic_store_n(&slab_rev(dsc, dslab)[dstripe], new_h, __ATOMIC_RELEASE);
+
+        new_dst = static_cast<std::uint8_t*>(region);
+        copy_bytes = std::size_t(used_pages) * kLargePageBytes;
+    } else {
+        SizeClass& new_sc = sc_[new_ci];
+        if (__builtin_expect(new_sc.blocks_per_slab == 0, 0)) return {0, 0};
+
+        std::uint64_t new_slot = new_sc.next_slot.fetch_add(1, std::memory_order_relaxed);
+        std::uint64_t new_slab = new_slot >> kSlabShift;
+        std::uint32_t new_stripe = static_cast<std::uint32_t>(new_slot & kSlabMask);
+        ensureSlabCommitted(new_sc, new_slab);
+
+        new_packed = PoolHandleWord::pack(new_ci, new_slab, new_stripe);
+        new_dst = new_sc.meta[new_slab].data
+                + static_cast<std::size_t>(new_stripe) * new_sc.block_size;
+        new_h = handle_table_.insert(new_packed, new_dst);
+        __atomic_store_n(&slab_rev(new_sc, new_slab)[new_stripe], new_h, __ATOMIC_RELEASE);
+        copy_bytes = new_sc.block_size;
+    }
+
+    // ── Step 2: Lock old h, copy data, inline dealloc ────────────
+    const std::uint64_t h_hash = HandleTable::hash_key(h);
+
+    {
+    std::uint64_t packed = 0;
+    if (!handle_table_.lookup_and_remove(h, &packed, h_hash)) {
+        return {new_h, new_packed};
+    }
+    if (!PoolHandleWord::valid(packed)) {
+        handle_table_.recycle_index(h);
+        return {new_h, new_packed};
+    }
+
+    std::uint32_t ci = PoolHandleWord::size_class(packed);
+    SizeClass& sc = sc_[ci];
+
+    std::uint64_t freed_slab = PoolHandleWord::slab_index(packed);
+    std::uint32_t freed_stripe = PoolHandleWord::stripe_offset(packed);
+
+    // ── Capture large descriptor before slab work can overwrite it ──
+    void* old_large_ptr = nullptr;
+    std::uint32_t old_large_reserved = 0;
+    int old_large_tier = -1;
+
+    if (ci == PoolHandleWord::kLargeDescriptorClass) {
+        std::uint8_t* ddata = __atomic_load_n(&sc.meta[freed_slab].data, __ATOMIC_ACQUIRE);
+        if (ddata) {
+            LargeDescriptor desc;
+            std::memcpy(&desc, ddata + std::size_t(freed_stripe) * sc.block_size,
+                        sizeof(LargeDescriptor));
+            old_large_ptr = desc.ptr;
+            old_large_reserved = desc.reserved_pages;
+            old_large_tier = tierForReservedPages(old_large_reserved);
+        }
+    }
+
+    std::uint64_t base = sc.slab_base_index.load(std::memory_order_acquire);
+
+    // nt_copy old → new.
+    {
+        std::uint8_t* old_src;
+        std::size_t old_usable;
+        if (old_large_ptr) {
+            old_src = static_cast<std::uint8_t*>(old_large_ptr);
+            old_usable = std::size_t(old_large_reserved) * kLargePageBytes;
+        } else {
+            old_src = sc.meta[freed_slab].data
+                    + static_cast<std::size_t>(freed_stripe) * sc.block_size;
+            old_usable = sc.block_size;
+        }
+        nt_copy(new_dst, old_src, std::min(old_usable, copy_bytes));
+    }
+
+    // ── slab-0 free ──────────────────────────────────────────────
+    if (freed_slab == base) {
+        gapBaseSlabEntry(sc, freed_slab, freed_stripe, h, 0);
+        handle_table_.recycle_index(h);
+        if (old_large_ptr) releaseLargeRegion(old_large_ptr, old_large_tier, old_large_reserved);
+        return {new_h, new_packed};
+    }
+
+    // ── cross-slab — scan bitmap for donor, pull ─────────────────
+    {
+        int tid = scan_thread_id(this);
+
+    realloc_acquire_base:
+        base = sc.slab_base_index.load(std::memory_order_acquire);
+        if (freed_slab <= base) {
+            if (freed_slab == base)
+                gapBaseSlabEntry(sc, freed_slab, freed_stripe, h, 0);
+            handle_table_.recycle_index(h);
+            if (old_large_ptr) releaseLargeRegion(old_large_ptr, old_large_tier, old_large_reserved);
+            return {new_h, new_packed};
+        }
+
+        std::uint8_t* base_data = __atomic_load_n(&sc.meta[base].data, __ATOMIC_ACQUIRE);
+        if (__builtin_expect(!base_data, 0)) { __builtin_ia32_pause(); goto realloc_acquire_base; }
+
+        scan_flags_[tid].active.store(1, std::memory_order_release);
+
+        base_data = __atomic_load_n(&sc.meta[base].data, __ATOMIC_ACQUIRE);
+        if (__builtin_expect(!base_data, 0)) {
+            scan_flags_[tid].active.store(0, std::memory_order_release);
+            __builtin_ia32_pause();
+            goto realloc_acquire_base;
+        }
+
+        std::uint64_t* bm = reinterpret_cast<std::uint64_t*>(base_data - sc.rev_bytes_per_slab - kBitmapBytesPerSlab);
+        std::uint64_t* rev = reinterpret_cast<std::uint64_t*>(base_data - sc.rev_bytes_per_slab);
+
+        Handle H_move = 0;
+        std::uint32_t donor_stripe = 0;
+        bool had_transient_skip = false;
+        bool had_pin_skip = false;
+
+        {
+        std::uint32_t cursor_pos = sc.scan_cursor.load(std::memory_order_relaxed);
+        std::uint32_t start_word = cursor_pos / 64;
+
+        for (std::uint32_t i = 0; i < kBitmapWordsPerSlab; ++i) {
+            std::uint32_t wi = (start_word + i) % kBitmapWordsPerSlab;
+            std::uint64_t word = __atomic_load_n(&bm[wi], __ATOMIC_ACQUIRE);
+            std::uint64_t live_bits = ~word;
+
+            while (live_bits != 0) {
+                std::uint32_t bit_idx = __builtin_ctzll(live_bits);
+                std::uint32_t stripe = wi * 64 + bit_idx;
+                std::uint64_t lock_bit = 1ULL << (stripe % 64);
+                std::uint32_t lock_wi = stripe / 64;
+
+                std::uint64_t prev_lock = sc.donor_locks[lock_wi].fetch_or(
+                    lock_bit, std::memory_order_acquire);
+                if (__builtin_expect(prev_lock & lock_bit, 0)) {
+                    had_transient_skip = true;
+                    live_bits &= live_bits - 1;
+                    continue;
+                }
+
+                word = __atomic_load_n(&bm[wi], __ATOMIC_ACQUIRE);
+                if (word & (1ULL << bit_idx)) {
+                    sc.donor_locks[lock_wi].fetch_and(~lock_bit, std::memory_order_release);
+                    live_bits &= live_bits - 1;
+                    continue;
+                }
+
+                std::uint64_t candidate = __atomic_load_n(&rev[stripe], __ATOMIC_ACQUIRE);
+                if (candidate == 0) {
+                    sc.donor_locks[lock_wi].fetch_and(~lock_bit, std::memory_order_release);
+                    live_bits &= live_bits - 1;
+                    continue;
+                }
+
+                if (!handle_table_.try_lock(candidate)) {
+                    sc.donor_locks[lock_wi].fetch_and(~lock_bit, std::memory_order_release);
+                    had_transient_skip = true;
+                    live_bits &= live_bits - 1;
+                    continue;
+                }
+
+                std::uint64_t donor_packed = handle_table_.read_locked(candidate);
+                if (is_handle_pinned(handle_table_,candidate)) {
+                    handle_table_.unlock_handle(candidate, donor_packed);
+                    sc.donor_locks[lock_wi].fetch_and(~lock_bit, std::memory_order_release);
+                    had_pin_skip = true;
+                    live_bits &= live_bits - 1;
+                    continue;
+                }
+                if (PoolHandleWord::size_class(donor_packed) != ci ||
+                    PoolHandleWord::slab_index(donor_packed) != base ||
+                    PoolHandleWord::stripe_offset(donor_packed) != stripe) {
+                    handle_table_.unlock_handle(candidate, donor_packed);
+                    sc.donor_locks[lock_wi].fetch_and(~lock_bit, std::memory_order_release);
+                    live_bits &= live_bits - 1;
+                    continue;
+                }
+
+                H_move = candidate;
+                donor_stripe = stripe;
+                goto realloc_found_donor;
+            }
+        }
+        }
+
+        // Scan exhausted.
+        scan_flags_[tid].active.store(0, std::memory_order_release);
+        if (had_transient_skip && !had_pin_skip) {
+            __builtin_ia32_pause();
+            goto realloc_acquire_base;
+        }
+        // Pinned donors — ghost the slab, retry with new base
+        if (had_pin_skip) {
+            std::uint64_t old_base = sc.slab_base_index.load(std::memory_order_acquire);
+            if (old_base == base) {
+                if (sc.slab_base_index.compare_exchange_strong(old_base, base + 1,
+                        std::memory_order_release, std::memory_order_relaxed)) {
+                    sc.scan_cursor.store(0, std::memory_order_relaxed);
+                    for (std::uint32_t lw = 0; lw < SizeClass::kLockBitmapWords; ++lw)
+                        sc.donor_locks[lw].store(0, std::memory_order_relaxed);
+                    sc.decommit_cursor.store(0, std::memory_order_relaxed);
+                    bump_compaction_epoch();
+                }
+            }
+            goto realloc_acquire_base;
+        }
+        // No pins, no transient — just gap and return
+        gapBaseSlabEntry(sc, freed_slab, freed_stripe, h, 0);
+        handle_table_.recycle_index(h);
+        if (old_large_ptr) releaseLargeRegion(old_large_ptr, old_large_tier, old_large_reserved);
+        return {new_h, new_packed};
+
+    realloc_found_donor:
+        // Ghost slab protocol: same as Deallocate path.
+
+        std::uint8_t* src = base_data + static_cast<std::size_t>(donor_stripe) * sc.block_size;
+        std::uint8_t* dst = sc.meta[freed_slab].data
+                          + static_cast<std::size_t>(freed_stripe) * sc.block_size;
+        nt_copy(dst, src, sc.block_size);
+
+        {
+            std::uint8_t* addr = dst;
+            if (ci == PoolHandleWord::kLargeDescriptorClass) {
+                LargeDescriptor desc;
+                std::memcpy(&desc, dst, sizeof(LargeDescriptor));
+                addr = static_cast<std::uint8_t*>(desc.ptr);
+            }
+            handle_table_.update_and_unlock(H_move, packed, addr);
+        }
+
+        __atomic_store_n(&slab_rev(sc, freed_slab)[freed_stripe], H_move, __ATOMIC_RELEASE);
+
+        std::uint32_t d_word_idx = donor_stripe / 64;
+        std::uint64_t d_bit = 1ULL << (donor_stripe % 64);
+        __atomic_fetch_or(&bm[d_word_idx], d_bit, __ATOMIC_RELEASE);
+        sc.donor_locks[d_word_idx].fetch_and(~d_bit, std::memory_order_release);
+
+        scan_flags_[tid].active.store(0, std::memory_order_release);
+
+        handle_table_.recycle_index(h);
+        if (old_large_ptr) releaseLargeRegion(old_large_ptr, old_large_tier, old_large_reserved);
+
+        std::uint32_t prev = sc.meta[base].freed_count.fetch_add(
+            1, std::memory_order_acq_rel);
+        if (__builtin_expect(prev + 1 == sc.blocks_per_slab, 0)) {
+            std::uint64_t old_base = sc.slab_base_index.load(std::memory_order_acquire);
+            while (old_base <= base) {
+                if (sc.slab_base_index.compare_exchange_weak(old_base, base + 1,
+                        std::memory_order_release, std::memory_order_relaxed)) {
+                    sc.scan_cursor.store(0, std::memory_order_relaxed);
+                    for (std::uint32_t lw = 0; lw < SizeClass::kLockBitmapWords; ++lw) sc.donor_locks[lw].store(0, std::memory_order_relaxed);
+                    sc.decommit_cursor.store(0, std::memory_order_relaxed);
+                    bump_compaction_epoch();
+    
+                }
+            }
+            decommitSlab(sc, base);
+        } else {
+            advanceScanCursor(sc, base);
+        }
+    }
+    }
+
+    return {new_h, new_packed};
+}
+
+#ifndef TRIM_DEFER_STRIPES
+#define TRIM_DEFER_STRIPES 64
+#endif
+
+// ─── advanceScanCursor ──────────────────────────────────────────────
+//
+// Sequential compaction cursor. Always advances scan_cursor past
+// freed leading stripes so donor scans start at the drain front.
+//
+// With ACTIVE_TRIM: when the gap between scan_cursor and
+// decommit_cursor reaches TRIM_DEFER_STRIPES, flush the deferred
+// range in a single rinne_decommit — one madvise, one IPI.
+
+void PoolAllocator::advanceScanCursor(SizeClass& sc, std::uint64_t slab) {
+    std::uint8_t* data = __atomic_load_n(&sc.meta[slab].data, __ATOMIC_ACQUIRE);
+    if (!data) return;
+
+    std::uint64_t* bm = reinterpret_cast<std::uint64_t*>(
+        data - sc.rev_bytes_per_slab - kBitmapBytesPerSlab);
+
+    // ── Advance scan_cursor past freed stripes ──────────────────
+    for (;;) {
+        std::uint32_t cur = sc.scan_cursor.load(std::memory_order_acquire);
+        if (cur >= sc.blocks_per_slab) break;
+
+        std::uint64_t word = __atomic_load_n(&bm[cur / 64], __ATOMIC_RELAXED);
+        if (!(word & (1ULL << (cur % 64)))) break;
+
+        std::uint32_t end = cur + 1;
+        while (end < sc.blocks_per_slab) {
+            word = __atomic_load_n(&bm[end / 64], __ATOMIC_RELAXED);
+            if (!(word & (1ULL << (end % 64)))) break;
+            ++end;
+        }
+
+        if (!sc.scan_cursor.compare_exchange_strong(cur, end,
+                std::memory_order_release, std::memory_order_relaxed))
+            continue;
+        break;
+    }
+
+#ifdef ACTIVE_TRIM
+    // ── Per-page decommit with epoch+address range check ────────
+    // We publish block base addresses, but a block of size bs could
+    // straddle into the next page. Expand the check range by bs-1
+    // on the low side so we catch any block whose bytes touch the page.
+    const std::size_t bs = sc.block_size;
+    const std::size_t ps = page_size_;
+    const std::uintptr_t data_addr = reinterpret_cast<std::uintptr_t>(data);
+    const std::uintptr_t first_aligned = (data_addr + ps - 1) & ~(ps - 1);
+
+    std::uint32_t scan = sc.scan_cursor.load(std::memory_order_acquire);
+    std::uint32_t dc   = sc.decommit_cursor.load(std::memory_order_relaxed);
+
+    if (scan - dc < TRIM_DEFER_STRIPES) return;
+
+    std::uintptr_t old_end = data_addr + static_cast<std::size_t>(dc)   * bs;
+    std::uintptr_t new_end = data_addr + static_cast<std::size_t>(scan) * bs;
+
+    std::uintptr_t pg_lo = old_end & ~(ps - 1);
+    std::uintptr_t pg_hi = new_end & ~(ps - 1);
+    if (pg_lo < first_aligned) pg_lo = first_aligned;
+    if (pg_hi <= pg_lo) goto trim_done;
+
+    {
+        std::uintptr_t trimmed_up_to = pg_lo;
+
+        for (std::uintptr_t page = pg_lo; page < pg_hi; page += ps) {
+            rinne_decommit(reinterpret_cast<void*>(page), ps);
+            if (page + ps > trimmed_up_to) trimmed_up_to = page + ps;
+        }
+
+        if (trimmed_up_to > pg_lo) {
+            std::uint32_t new_dc = static_cast<std::uint32_t>(
+                (trimmed_up_to - data_addr) / bs);
+            if (new_dc > dc)
+                sc.decommit_cursor.compare_exchange_strong(dc, new_dc,
+                    std::memory_order_release, std::memory_order_relaxed);
+        }
+    }
+    trim_done: ;
+#endif  // ACTIVE_TRIM
+}
+
+// ─── decommitSlab ───────────────────────────────────────────────────
+//
+// All handles in this slab were individually verified (rc==0 + LOCK_BIT)
+// before relocation. The slab is genuinely empty. Decommit immediately.
+
+__attribute__((noinline))
+void PoolAllocator::decommitSlab(SizeClass& sc, std::uint64_t slab) {
+    std::uint8_t* d = __atomic_load_n(&sc.meta[slab].data, __ATOMIC_ACQUIRE);
+    if (!d) return;
+
+    void* slab_base = d - sc.rev_bytes_per_slab - kBitmapBytesPerSlab;
+    std::size_t claim_bytes = (sc.mmap_bytes_per_slab + page_size_ - 1) & ~(page_size_ - 1);
+
+    __atomic_store_n(&sc.meta[slab].data, static_cast<std::uint8_t*>(nullptr), __ATOMIC_RELEASE);
+
+    rinne_decommit(slab_base, claim_bytes);
+
+#ifdef POOL_DIAG
+    sc.slabs_reclaimed.fetch_add(1, std::memory_order_relaxed);
+#endif
+}
+
+void PoolAllocator::TryRelocateOnRelease(Handle h) {
+    std::uint64_t packed = 0;
+    if (!handle_table_.try_load(h, &packed)) return;
+    if (!PoolHandleWord::valid(packed)) return;
+
+    std::uint32_t ci = PoolHandleWord::size_class(packed);
+    SizeClass& sc = sc_[ci];
+    std::uint64_t slab = PoolHandleWord::slab_index(packed);
+    std::uint64_t base = sc.slab_base_index.load(std::memory_order_acquire);
+
+    if (slab >= base) return;
+
+    if (!handle_table_.try_lock(h)) return;
+    packed = handle_table_.read_locked(h);
+
+    slab = PoolHandleWord::slab_index(packed);
+    base = sc.slab_base_index.load(std::memory_order_acquire);
+    if (slab >= base) {
+        handle_table_.unlock_handle(h, packed);
+        return;
+    }
+
+    if (is_handle_pinned(handle_table_,h)) {
+        handle_table_.unlock_handle(h, packed);
+        return;
+    }
+
+    std::uint32_t old_stripe = PoolHandleWord::stripe_offset(packed);
+    std::uint8_t* old_data = __atomic_load_n(&sc.meta[slab].data, __ATOMIC_ACQUIRE);
+    if (!old_data) {
+        handle_table_.unlock_handle(h, packed);
+        return;
+    }
+
+    std::uint64_t new_slot = sc.next_slot.fetch_add(1, std::memory_order_relaxed);
+    std::uint64_t new_slab = new_slot >> kSlabShift;
+    std::uint32_t new_stripe = static_cast<std::uint32_t>(new_slot & kSlabMask);
+    ensureSlabCommitted(sc, new_slab);
+
+    std::uint8_t* src = old_data + static_cast<std::size_t>(old_stripe) * sc.block_size;
+    std::uint8_t* dst = sc.meta[new_slab].data
+                      + static_cast<std::size_t>(new_stripe) * sc.block_size;
+    std::memcpy(dst, src, sc.block_size);
+
+    std::uint8_t* new_addr = dst;
+    if (ci == PoolHandleWord::kLargeDescriptorClass) {
+        LargeDescriptor desc;
+        std::memcpy(&desc, dst, sizeof(LargeDescriptor));
+        new_addr = static_cast<std::uint8_t*>(desc.ptr);
+    }
+
+    std::uint64_t new_packed = PoolHandleWord::pack(ci, new_slab, new_stripe);
+    handle_table_.update_and_unlock(h, new_packed, new_addr);
+
+    __atomic_store_n(&slab_rev(sc, new_slab)[new_stripe], h, __ATOMIC_RELEASE);
+
+    std::uint64_t* bm = slab_bitmap(sc, slab);
+    std::uint32_t word_idx = old_stripe / 64;
+    std::uint64_t bit = 1ULL << (old_stripe % 64);
+    __atomic_fetch_or(&bm[word_idx], bit, __ATOMIC_RELEASE);
+
+    std::uint32_t prev = sc.meta[slab].freed_count.fetch_add(
+        1, std::memory_order_acq_rel);
+    if (__builtin_expect(prev + 1 == sc.blocks_per_slab, 0)) {
+        decommitSlab(sc, slab);
+    }
+}
+
+// ─── Legacy pointer API ─────────────────────────────────────────────
+
+const std::uint8_t* PoolAllocator::LoadRead(Handle h) const {
+    if (!h) return nullptr;
+    return handle_table_.read_address(h);
+}
+
+std::uint8_t* PoolAllocator::LoadWrite(Handle h) {
+    if (!h) return nullptr;
+    return handle_table_.read_address(h);
+}
+
+std::size_t PoolAllocator::GetBlockSize(Handle h) const {
+    if (!h) return 0;
+    std::uint64_t packed = 0;
+    if (!handle_table_.lookup(h, &packed)) return 0;
+    std::uint32_t ci = PoolHandleWord::size_class(packed);
+    if (ci == PoolHandleWord::kLargeDescriptorClass) {
+        const SizeClass& sc = sc_[ci];
+        std::uint64_t slab = PoolHandleWord::slab_index(packed);
+        std::uint32_t stripe = PoolHandleWord::stripe_offset(packed);
+        std::uint8_t* data = __atomic_load_n(&sc.meta[slab].data, __ATOMIC_ACQUIRE);
+        if (!data) return 0;
+        LargeDescriptor desc;
+        std::memcpy(&desc, data + std::size_t(stripe) * sizeof(LargeDescriptor),
+                    sizeof(LargeDescriptor));
+        return std::size_t(desc.used_pages) * kLargePageBytes;
+    }
+    return PoolHandleWord::block_size_for_class(ci);
+}
+
+// ─── Diagnostics ────────────────────────────────────────────────────
+
+PoolAllocator::DiagStats PoolAllocator::GetDiag(std::uint32_t ci) const {
+    DiagStats d{};
+    if (ci >= kNumSizeClasses) return d;
+    const SizeClass& sc = sc_[ci];
+    std::uint64_t base = sc.slab_base_index.load(std::memory_order_acquire);
+    d.total_slabs = 0;
+    d.live_slabs = 0;
+#ifdef POOL_DIAG
+    d.pulls = sc.pulls.load(std::memory_order_relaxed);
+    d.front_deletes = sc.front_deletes.load(std::memory_order_relaxed);
+    d.non_front_deletes = sc.non_front_deletes.load(std::memory_order_relaxed);
+    d.pull_attempts = sc.pull_attempts.load(std::memory_order_relaxed);
+    d.slabs_reclaimed = sc.slabs_reclaimed.load(std::memory_order_relaxed);
+#endif
+    d.slab_base_index = base;
+    d.mmap_bytes_per_slab = sc.mmap_bytes_per_slab;
+    d.rev_bytes_per_slab = sc.rev_bytes_per_slab;
+    d.blocks_per_slab = sc.blocks_per_slab;
+    return d;
+}
+
+// ─── TrimMemory ─────────────────────────────────────────────────────
+//
+// With megaslabs, trim just releases meta arena pages for expired slabs.
+
+void PoolAllocator::TrimMemory() {
+    for (std::size_t c = 1; c < kNumSizeClasses; ++c) {
+        SizeClass& sc = sc_[c];
+        if (sc.block_size == 0 || !sc.meta) continue;
+
+        // MADV_DONTNEED on meta pages below slab_base_index.
+        std::uint64_t base = sc.slab_base_index.load(std::memory_order_acquire);
+        std::size_t meta_free_bytes = base * sizeof(SlabMeta);
+        std::size_t meta_page = meta_free_bytes & ~(page_size_ - 1);
+        if (meta_page > 0) {
+            rinne_decommit(sc.meta, meta_page);
+        }
+    }
+}
+
+}  // namespace axiom
