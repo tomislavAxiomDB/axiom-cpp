@@ -78,6 +78,7 @@ FetchContent_MakeAvailable(nlohmann_json)
 # Add source files
 add_executable(axiom-cpp
     src/main.cpp
+    src/pool_allocator.cpp
     src/trl_map.cpp
     src/varint.cpp
     src/memtable.cpp
@@ -91,6 +92,7 @@ add_executable(axiom-cpp
     src/bucket_id_allocator.cpp
     tests/test_shift_bits.cpp
     tests/test_trlmap_serialize.cpp
+    tests/test_absl_btree_mem.cpp
 )
 
 # Include directories
@@ -112,11 +114,20 @@ if(AXIOM_USE_JEMALLOC)
     endif()
 endif()
 
+# liburcu for RCU-powered slab sequence
+find_library(URCU_LIBRARY NAMES urcu)
+find_library(URCU_CDS_LIBRARY NAMES urcu-cds)
+if(NOT URCU_LIBRARY OR NOT URCU_CDS_LIBRARY)
+    message(FATAL_ERROR
+        "liburcu not found. Install liburcu-dev (e.g. apt install liburcu-dev).")
+endif()
+
 # Link Abseil, zstd, nlohmann_json
 if(AXIOM_USE_JEMALLOC)
     target_link_libraries(axiom-cpp PRIVATE ${JEMALLOC_LIBRARY})
 endif()
 target_link_libraries(axiom-cpp PRIVATE absl::btree absl::base libzstd_static nlohmann_json::nlohmann_json)
+target_link_libraries(axiom-cpp PRIVATE ${URCU_LIBRARY} ${URCU_CDS_LIBRARY})
 
 # TRLMap: slots per chunk = 2^N (default N=10 => 1024). Override: -DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=11
 set(AXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2 "10" CACHE STRING "TRLMap: log2(slots per chunk)")

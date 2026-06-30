@@ -29,6 +29,7 @@
 #include <nlohmann/json.hpp>
 #include "../tests/test_shift_bits.h"
 #include "../tests/test_trlmap_serialize.h"
+#include "../tests/test_absl_btree_mem.h"
 #include "sorted_run_reader.h"
 #include "compaction.h"
 #if defined(__linux__) && defined(__GLIBC__)
@@ -188,6 +189,8 @@ void PrintUsage(const char* programName) {
     std::cout << "  " << programName << " --test-insertion [num_threads] [kv_pairs_per_thread] [wal_max_bytes] [wal_max_entries] [seed]" << std::endl;
     std::cout << "  " << programName << " --test-get [num_threads] [gets_per_thread] [seed] [num_keys_to_dump]" << std::endl;
     std::cout << "  " << programName << " --test-shift-bits" << std::endl;
+    std::cout << "  " << programName
+              << " --test-absl-btree-mem [--num-insertions N] [--num-deletions M] [--seed N]" << std::endl;
     std::cout << "  " << programName << " --test-trlmap-serialize [seed] [bit-space-power] [num-elements] [lookahead-bits]" << std::endl;
     std::cout << "  " << programName << " --test-trlmap-persistence [--clear-data] [--seed N] [--bit-space-power N] [--lookahead-bits N] [--value-bits N] [--num-insertions N]" << std::endl;
     std::cout << "  " << programName << " --test-sorted-run-reader [--clear-data] [--seed N] [--num-insertions N] [--min-key-len N] [--max-key-len N] [--min-value-len N] [--max-value-len N] [--log-entries] [--dump-mismatch-hex]" << std::endl;
@@ -210,6 +213,9 @@ void PrintUsage(const char* programName) {
     std::cout << "  --test-insertion           Test Database Put operation with random key-value pairs" << std::endl;
     std::cout << "  --test-get                 Test Database Get operation with random keys" << std::endl;
     std::cout << "  --test-shift-bits          Test ShiftBitsRight function" << std::endl;
+    std::cout << "  --test-absl-btree-mem      Sequential uint64 keys, random values; optional distinct key"
+              << std::endl;
+    std::cout << "                             deletions in [0,N); VmRSS + uordblks deltas" << std::endl;
     std::cout << "  --test-trlmap-serialize    Test TRLMap serialize + persistence/replay (optional seed, bit-space-power, num-elements, lookahead-bits)" << std::endl;
     std::cout << "  --test-trlmap-persistence  Test TRLMap persistence across DB restart (uses build/test-data); --clear-data, --seed, --bit-space-power, --lookahead-bits, --value-bits" << std::endl;
     std::cout << "  --test-sorted-run-reader   Insert, flush, then verify SortedRunReader (--min-key-len, --max-key-len, --min-value-len, --max-value-len)" << std::endl;
@@ -2145,6 +2151,9 @@ int main(int argc, char* argv[]) {
     if (mode == "--test-shift-bits") {
         RunShiftBitsTests();
         return 0;
+    }
+    if (mode == "--test-absl-btree-mem") {
+        return RunAbseilBtreeMemTest(argc - 2, argv + 2);
     }
     // Handle --test-trlmap-serialize
     if (mode == "--test-trlmap-serialize") {
