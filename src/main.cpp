@@ -364,13 +364,23 @@ void TestTRLMap(int numThreads, int numElements) {
 void TestTRLMapMultiLevel(int numThreads, int numElements,
                           const std::vector<axiom::TRLMap::LevelConfig>& levelCfgs,
                           const std::vector<uint32_t>& weights, double levelLoadWidenThreshold, int levelLoadPollMs,
-                          std::optional<uint64_t> seed = std::nullopt) {
-    constexpr uint64_t kInsertProgressInterval = 100000;
+                          std::optional<uint64_t> seed = std::nullopt,
+                          bool streamKeys = false) {
+    const uint64_t kInsertProgressInterval =
+        (static_cast<uint64_t>(numElements) >= 100000000ull) ? 10000000ull : 100000ull;
 
     if (levelCfgs.size() != weights.size() || levelCfgs.empty()) {
         std::cerr << "Error: levels and weights must be non-empty and same length" << std::endl;
         return;
     }
+    // Streamed values are drawn uniformly over [vminAll, vmaxAll]; assumes the
+    // level value ranges are contiguous (true for all test configs).
+    uint16_t vminAll = 0xFFFF, vmaxAll = 0;
+    for (const auto& c : levelCfgs) {
+        vminAll = std::min(vminAll, c.valueMin);
+        vmaxAll = std::max(vmaxAll, c.valueMax);
+    }
+    const uint32_t valueSpan = static_cast<uint32_t>(vmaxAll - vminAll) + 1;
     uint64_t wsum = 0;
     for (uint32_t w : weights) wsum += w;
     if (wsum == 0) {
@@ -419,29 +429,36 @@ void TestTRLMapMultiLevel(int numThreads, int numElements,
     std::uniform_int_distribution<uint8_t> byteDist(0, 255);
 
     std::cout << std::endl << "=== Pre-generating Data ===" << std::endl;
-    auto pregenStart = std::chrono::high_resolution_clock::now();
     struct KeyValuePair {
         std::vector<uint8_t> key;
         uint16_t value;
     };
-    std::vector<KeyValuePair> pairs(static_cast<size_t>(numElements));
-    for (int i = 0; i < numElements; i++) {
-        int keyLen = keyLenDist(rng);
-        pairs[static_cast<size_t>(i)].key.resize(keyLen);
-        for (int j = 0; j < keyLen; j++) {
-            pairs[static_cast<size_t>(i)].key[j] = byteDist(rng);
+    std::vector<KeyValuePair> pairs;
+    if (!streamKeys) {
+        auto pregenStart = std::chrono::high_resolution_clock::now();
+        pairs.resize(static_cast<size_t>(numElements));
+        for (int i = 0; i < numElements; i++) {
+            int keyLen = keyLenDist(rng);
+            pairs[static_cast<size_t>(i)].key.resize(keyLen);
+            for (int j = 0; j < keyLen; j++) {
+                pairs[static_cast<size_t>(i)].key[j] = byteDist(rng);
+            }
+            int valueLen = valueLenDist(rng);
+            for (int j = 0; j < valueLen; j++) (void)byteDist(rng);
+            int li = levelDist(rng);
+            const auto& c = levelCfgs[static_cast<size_t>(li)];
+            std::uniform_int_distribution<int> vdist(static_cast<int>(c.valueMin), static_cast<int>(c.valueMax));
+            pairs[static_cast<size_t>(i)].value = static_cast<uint16_t>(vdist(rng));
         }
-        int valueLen = valueLenDist(rng);
-        for (int j = 0; j < valueLen; j++) (void)byteDist(rng);
-        int li = levelDist(rng);
-        const auto& c = levelCfgs[static_cast<size_t>(li)];
-        std::uniform_int_distribution<int> vdist(static_cast<int>(c.valueMin), static_cast<int>(c.valueMax));
-        pairs[static_cast<size_t>(i)].value = static_cast<uint16_t>(vdist(rng));
+        auto pregenEnd = std::chrono::high_resolution_clock::now();
+        auto pregenElapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(pregenEnd - pregenStart);
+        std::cout << "Pre-generated " << numElements << " (key, value) pairs in "
+                  << pregenElapsed.count() / 1000000.0 << " ms" << std::endl;
+    } else {
+        std::cout << "Pre-generation skipped (--stream-keys: distinct 8-byte keys derived "
+                     "from the index at insert time; RSS baseline below is a near-empty process)"
+                  << std::endl;
     }
-    auto pregenEnd = std::chrono::high_resolution_clock::now();
-    auto pregenElapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(pregenEnd - pregenStart);
-    std::cout << "Pre-generated " << numElements << " (key, value) pairs in "
-              << pregenElapsed.count() / 1000000.0 << " ms" << std::endl;
 
     long long kb_mem_after_pregen = -1;
     if (ReadLinuxVmRssKb(&kb_mem_after_pregen)) {
@@ -475,8 +492,20 @@ void TestTRLMapMultiLevel(int numThreads, int numElements,
             const size_t end =
                 (static_cast<size_t>(threadID + 1) * numElementsU) / static_cast<size_t>(numThreads);
             auto threadStart = std::chrono::high_resolution_clock::now();
+            const uint64_t seedMix = seed.value_or(0x1234567890ABCDEFull);
             for (size_t i = begin; i < end; i++) {
-                trlMap.Put(pairs[i].key.data(), pairs[i].key.size(), pairs[i].value);
+                if (streamKeys) {
+                    // Bijective affine mix of the index → distinct 8-byte keys;
+                    // TRLMap hashes with XXH3, so these distribute uniformly.
+                    const uint64_t kbuf =
+                        (static_cast<uint64_t>(i) + seedMix) * 0x9E3779B97F4A7C15ull;
+                    const uint64_t vm = kbuf ^ (kbuf >> 32);
+                    const uint16_t value =
+                        static_cast<uint16_t>(vminAll + static_cast<uint16_t>(vm % valueSpan));
+                    trlMap.Put(reinterpret_cast<const uint8_t*>(&kbuf), sizeof(kbuf), value);
+                } else {
+                    trlMap.Put(pairs[i].key.data(), pairs[i].key.size(), pairs[i].value);
+                }
                 uint64_t n = global_inserted.fetch_add(1, std::memory_order_relaxed) + 1;
                 if (n % kInsertProgressInterval == 0) {
                     std::lock_guard<std::mutex> lk(progress_log_mutex);
@@ -509,6 +538,12 @@ void TestTRLMapMultiLevel(int numThreads, int numElements,
         std::cout << "[process VmRSS] after all insertions: (unavailable)" << std::endl;
     }
     PrintGlibcMallocHeapStats("after all insertions (TRLMap populated)");
+    rinne_dump_pool_stats();  // Rinne pool committed-page breakdown while the structure is live
+    {
+        const uint64_t cap = trlMap.GetTotalEntriesCapacityBytes();
+        std::cout << "[TRLMap live] entries buffers allocated (sum of chunk capacityBytes): "
+                  << cap << " B (~" << (cap / (1024.0 * 1024.0)) << " MiB)" << std::endl;
+    }
 
     std::chrono::nanoseconds totalThreadTime(0);
     for (const auto& threadTime : threadTimes) {
@@ -2239,6 +2274,7 @@ int main(int argc, char* argv[]) {
         std::optional<uint64_t> seed;
         double levelLoadFillRatio = 0.0;
         int levelLoadPollMs = 1000;
+        bool streamKeys = false;
         std::vector<int> positionals;
 
         for (int i = 2; i < argc;) {
@@ -2275,6 +2311,9 @@ int main(int argc, char* argv[]) {
                     return 1;
                 }
                 i += 2;
+            } else if (arg == "--stream-keys") {
+                streamKeys = true;
+                ++i;
             } else if (!arg.empty() && arg[0] != '-') {
                 positionals.push_back(std::atoi(arg.c_str()));
                 ++i;
@@ -2312,7 +2351,7 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
             TestTRLMapMultiLevel(numThreads, numElements, mlLevels, mlWeights, levelLoadFillRatio, levelLoadPollMs,
-                                  seed);
+                                  seed, streamKeys);
         } else {
             TestTRLMap(numThreads, numElements);
         }
