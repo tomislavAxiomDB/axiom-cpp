@@ -115,6 +115,16 @@ struct alignas(64) LargeTierState {
 #define BLOCKS_PER_SLAB 1024
 #endif
 
+// Frontier-tail reclaim threshold: a quiescent class's final (partially
+// allocated) slab is closed and decommitted once all its handed-out blocks
+// are freed AND the dead span is at least this large. Below the threshold a
+// tail slab holds only a few touched pages — not worth a madvise, and
+// closing tiny hot slabs would thrash (close on last free, page-fault on
+// next alloc).
+#ifndef RINNE_TAIL_DECOMMIT_MIN_BYTES
+#define RINNE_TAIL_DECOMMIT_MIN_BYTES (64 * 1024)
+#endif
+
 class PoolAllocator {
     friend struct DecommitQueue;
 public:
@@ -151,6 +161,24 @@ public:
         for (uint64_t s = 0; s < base; s++)
             if (sc.meta[s].data != nullptr) ghosts++;
         return ghosts;
+    }
+    // Diagnostic: committed (data != nullptr) slabs across [0, frontier],
+    // split at the compaction base. below_base = ghosts; at_or_above = the
+    // active window (fully live, partially freed, or awaiting reclaim).
+    struct CommittedSlabs { std::uint64_t below_base = 0; std::uint64_t at_or_above = 0; };
+    CommittedSlabs sc_committed_slabs(std::uint32_t ci) const {
+        const SizeClass& sc = sc_[ci];
+        CommittedSlabs out;
+        if (!sc.meta) return out;
+        const uint64_t base = sc.slab_base_index.load(std::memory_order_relaxed);
+        const uint64_t frontier = sc.next_slot.load(std::memory_order_relaxed) >> kSlabShift;
+        for (uint64_t s = 0; s <= frontier; s++) {
+            if (sc.meta[s].data != nullptr) {
+                if (s < base) out.below_base++;
+                else out.at_or_above++;
+            }
+        }
+        return out;
     }
     const MegaslabPool& megapool() const { return megapool_; }
 
@@ -279,6 +307,17 @@ private:
         static constexpr std::uint32_t kLockBitmapWords = kSlabBlocks / 64;
         alignas(64) std::atomic<std::uint64_t> donor_locks[kLockBitmapWords] = {};
 
+        // Recycled slab VA. The megapool is bump-only — claimed VA never
+        // returns — so decommitted slab regions are kept on a per-class
+        // freelist and reused by ensureSlabCommitted before claiming fresh
+        // arena. Without this, slab churn (full-free + frontier-tail closes)
+        // burns the finite megaslab budget monotonically. Intrusive list:
+        // the next pointer lives in the region's first 8 bytes (touching one
+        // page of an otherwise-decommitted region). Spinlock-guarded — these
+        // ops are per-slab-lifecycle, not per-block.
+        alignas(64) std::atomic<std::uint8_t> va_free_lock{0};
+        std::uint8_t* va_free_head = nullptr;
+
 #ifdef POOL_DIAG
         std::atomic<std::uint64_t> pulls{0};
         std::atomic<std::uint64_t> front_deletes{0};
@@ -317,6 +356,10 @@ private:
     void initSlabPolicy();
     void ensureSlabCommitted(SizeClass& sc, std::uint64_t slab_idx);
     __attribute__((noinline)) void decommitSlab(SizeClass& sc, std::uint64_t slab);
+    // Slab-tail reclaim: close + decommit the frontier slab of a quiescent
+    // class once every slot the bump pointer handed out there has been freed.
+    // Returns true if the slab was closed (caller skips cursor advance).
+    bool maybeCloseFrontierTail(SizeClass& sc, std::uint64_t slab, std::uint32_t freed_now);
     void advanceScanCursor(SizeClass& sc, std::uint64_t slab);
     void gapBaseSlabEntry(SizeClass& sc, std::uint64_t slab, std::uint32_t stripe,
                           Handle h, std::uint64_t h_hash);

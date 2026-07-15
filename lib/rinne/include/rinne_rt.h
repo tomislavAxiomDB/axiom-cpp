@@ -23,6 +23,11 @@ uint64_t rinne_halloc_init(const void* src, size_t len);
 uint64_t rinne_absorb(void* ptr, size_t len);
 bool     rinne_is_pool_addr(void* addr);
 
+/* Diagnostic: print per-class slab/ghost/committed accounting, megapool
+ * claim totals, and large-path cache counters to stderr. Read-only;
+ * callable at any point (e.g. mid-benchmark). */
+void rinne_dump_pool_stats(void);
+
 #ifdef __cplusplus
 }
 #endif

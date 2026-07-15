@@ -277,6 +277,55 @@ void rinne_release_v14(uint64_t h) {
     rinne_release_cold(h);
 }
 
+// Diagnostic: per-class committed-page accounting while the pool is live.
+// committed_est = live_slabs * mmap_bytes_per_slab (a slab that is never
+// reclaimed stays committed regardless of how many blocks inside are free).
+void rinne_dump_pool_stats(void) {
+    if (!g_pool) { fprintf(stderr, "[PoolStats] (no pool)\n"); return; }
+    auto& p = pool();
+
+    size_t total_committed = 0;
+    size_t total_ghost_bytes = 0;
+    size_t total_window_bytes = 0;
+    fprintf(stderr,
+        "[PoolStats] class | block_sz | base | frontier | ghost_slabs | window_slabs | slab_mmap_B | committed_MB\n");
+    for (uint32_t ci = 1; ci <= 255; ci++) {
+        if (p.sc_frontier(ci) == 0) continue;
+        auto d = p.GetDiag(ci);
+        auto cs = p.sc_committed_slabs(ci);
+        if (cs.below_base + cs.at_or_above == 0) continue;
+        size_t ghost_b = (size_t)cs.below_base * d.mmap_bytes_per_slab;
+        size_t window_b = (size_t)cs.at_or_above * d.mmap_bytes_per_slab;
+        total_ghost_bytes += ghost_b;
+        total_window_bytes += window_b;
+        total_committed += ghost_b + window_b;
+        size_t blksz = (ci == 255) ? 0 : axiom::PoolHandleWord::block_size_for_class(ci);
+        fprintf(stderr,
+            "[PoolStats]  %3u  | %6zu   | %4lu | %8lu | %11lu | %12lu | %9zu | %8.2f\n",
+            ci, blksz, d.slab_base_index, p.sc_frontier(ci),
+            cs.below_base, cs.at_or_above, d.mmap_bytes_per_slab,
+            (ghost_b + window_b) / (1024.0 * 1024.0));
+    }
+
+    const auto& mp = p.megapool();
+    size_t claimed = 0;
+    int mi = mp.current_idx.load(std::memory_order_acquire);
+    for (int i = 0; i <= mi && i < axiom::MegaslabPool::kNumMegaslabs; ++i) {
+        claimed += mp.cursors[i].load(std::memory_order_relaxed);
+    }
+
+    fprintf(stderr,
+        "[PoolStats] TOTAL committed=%.1f MB (ghosts below base: %.1f MB, active window: %.1f MB)\n",
+        total_committed / (1024.0 * 1024.0), total_ghost_bytes / (1024.0 * 1024.0),
+        total_window_bytes / (1024.0 * 1024.0));
+    fprintf(stderr, "[PoolStats] megapool: megaslabs_used=%d  va_claimed=%.1f MB\n",
+            mi + 1, claimed / (1024.0 * 1024.0));
+    fprintf(stderr,
+        "[PoolStats] large: cache_hits=%lu cache_misses=%lu realloc_inplace=%lu realloc_cross_tier=%lu\n",
+        p.large_diag_.cache_hits.load(), p.large_diag_.cache_misses.load(),
+        p.large_diag_.realloc_inplace.load(), p.large_diag_.realloc_cross_tier.load());
+}
+
 uint64_t rinne_halloc_init(const void* src, size_t len) {
     auto h = pool().AllocateInit(len, src, len);
     return h ? (uint64_t(h) << 32) | HB : 0;

@@ -196,8 +196,29 @@ void PoolAllocator::ensureSlabCommitted(SizeClass& sc, std::uint64_t slab_idx) {
     if (__atomic_compare_exchange_n(&sc.meta[slab_idx].data, &expected,
             reinterpret_cast<std::uint8_t*>(kSlabInstalling),
             false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-        std::size_t claim_bytes = (sc.mmap_bytes_per_slab + page_size_ - 1) & ~(page_size_ - 1);
-        std::uint8_t* base = megapool_.claim(claim_bytes);
+        // Prefer recycled slab VA over fresh (bump-only, never-returned)
+        // megapool arena. A recycled region was MADV_DONTNEED'd at decommit,
+        // so its pages fault back zero-filled exactly like a fresh claim.
+        std::uint8_t* base = nullptr;
+        {
+            std::uint8_t expected = 0;
+            while (!sc.va_free_lock.compare_exchange_weak(expected, 1, std::memory_order_acquire)) {
+                expected = 0;
+                __builtin_ia32_pause();
+            }
+            if (sc.va_free_head != nullptr) {
+                base = sc.va_free_head;
+                sc.va_free_head = *reinterpret_cast<std::uint8_t**>(base);
+            }
+            sc.va_free_lock.store(0, std::memory_order_release);
+        }
+        if (base != nullptr) {
+            // Clear the intrusive link so the slab starts zeroed like fresh VA.
+            *reinterpret_cast<std::uint8_t**>(base) = nullptr;
+        } else {
+            std::size_t claim_bytes = (sc.mmap_bytes_per_slab + page_size_ - 1) & ~(page_size_ - 1);
+            base = megapool_.claim(claim_bytes);
+        }
         std::uint8_t* data_ptr = base + kBitmapBytesPerSlab + sc.rev_bytes_per_slab;
         __atomic_store_n(&sc.meta[slab_idx].data, data_ptr, __ATOMIC_RELEASE);
         bump_compaction_epoch();
@@ -768,7 +789,7 @@ PoolAllocator::Handle PoolAllocator::Reallocate(Handle h, std::size_t new_bytes)
                 }
             }
             decommitSlab(sc, base);
-        } else {
+        } else if (!maybeCloseFrontierTail(sc, base, prev + 1)) {
             advanceScanCursor(sc, base);
         }
     }
@@ -1070,7 +1091,7 @@ void PoolAllocator::gapBaseSlabEntry(SizeClass& sc, std::uint64_t slab,
             }
         }
         decommitSlab(sc, slab);
-    } else {
+    } else if (!maybeCloseFrontierTail(sc, slab, prev + 1)) {
         advanceScanCursor(sc, slab);
     }
 }
@@ -1302,7 +1323,7 @@ void PoolAllocator::Deallocate(Handle h) {
                 }
             }
             decommitSlab(sc, base);
-        } else {
+        } else if (!maybeCloseFrontierTail(sc, base, prev + 1)) {
             advanceScanCursor(sc, base);
         }
     } // found_donor
@@ -1719,7 +1740,7 @@ PoolAllocator::Allocation PoolAllocator::ReallocatePacked(
                 }
             }
             decommitSlab(sc, base);
-        } else {
+        } else if (!maybeCloseFrontierTail(sc, base, prev + 1)) {
             advanceScanCursor(sc, base);
         }
     }
@@ -1829,9 +1850,74 @@ void PoolAllocator::decommitSlab(SizeClass& sc, std::uint64_t slab) {
 
     rinne_decommit(slab_base, claim_bytes);
 
+    // Recycle the region's VA for the next slab of this class. The link
+    // write re-touches one page of the freshly-decommitted region; it is
+    // reused (or re-decommitted) with the region itself.
+    {
+        std::uint8_t expected = 0;
+        while (!sc.va_free_lock.compare_exchange_weak(expected, 1, std::memory_order_acquire)) {
+            expected = 0;
+            __builtin_ia32_pause();
+        }
+        *reinterpret_cast<std::uint8_t**>(slab_base) = sc.va_free_head;
+        sc.va_free_head = static_cast<std::uint8_t*>(slab_base);
+        sc.va_free_lock.store(0, std::memory_order_release);
+    }
+
 #ifdef POOL_DIAG
     sc.slabs_reclaimed.fetch_add(1, std::memory_order_relaxed);
 #endif
+}
+
+// ─── maybeCloseFrontierTail ─────────────────────────────────────────
+//
+// Slabs behind the allocation frontier were fully handed out by the bump
+// pointer, so the freed_count == blocks_per_slab trigger eventually reclaims
+// them. The CURRENT frontier slab of a class that stops receiving
+// allocations can never satisfy that trigger: only (next_slot & kSlabMask)
+// of its slots were ever handed out. Once every handed-out slot has been
+// freed, close the slab by CASing next_slot forward to the next slab
+// boundary. A successful CAS proves the allocated count we compared against
+// was exact, that no in-flight writer exists (all counted slots were already
+// freed, and each free happens-after its block's last use), and that no
+// allocation can land here afterwards (next_slot is monotonic). The slab is
+// then dead: advance base and decommit exactly like the full-slab path.
+//
+// Guarded by RINNE_TAIL_DECOMMIT_MIN_BYTES so tiny hot slabs (a class
+// oscillating around a few live blocks) are not closed and re-faulted
+// repeatedly.
+bool PoolAllocator::maybeCloseFrontierTail(SizeClass& sc, std::uint64_t slab,
+                                           std::uint32_t freed_now) {
+    if (static_cast<std::uint64_t>(freed_now) * sc.block_size <
+        static_cast<std::uint64_t>(RINNE_TAIL_DECOMMIT_MIN_BYTES)) {
+        return false;
+    }
+
+    std::uint64_t ns = sc.next_slot.load(std::memory_order_acquire);
+    if ((ns >> kSlabShift) != slab) return false;  // not the frontier slab
+    if (freed_now != static_cast<std::uint32_t>(ns & kSlabMask)) {
+        return false;  // live (or not-yet-freed) blocks remain
+    }
+
+    std::uint64_t closed = (slab + 1) << kSlabShift;
+    if (!sc.next_slot.compare_exchange_strong(ns, closed,
+            std::memory_order_acq_rel, std::memory_order_relaxed)) {
+        return false;  // racing allocation won; its eventual free re-arms this check
+    }
+
+    std::uint64_t old_base = sc.slab_base_index.load(std::memory_order_acquire);
+    while (old_base <= slab) {
+        if (sc.slab_base_index.compare_exchange_weak(old_base, slab + 1,
+                std::memory_order_release, std::memory_order_relaxed)) {
+            sc.scan_cursor.store(0, std::memory_order_relaxed);
+            for (std::uint32_t lw = 0; lw < SizeClass::kLockBitmapWords; ++lw)
+                sc.donor_locks[lw].store(0, std::memory_order_relaxed);
+            sc.decommit_cursor.store(0, std::memory_order_relaxed);
+            bump_compaction_epoch();
+        }
+    }
+    decommitSlab(sc, slab);
+    return true;
 }
 
 void PoolAllocator::TryRelocateOnRelease(Handle h) {
