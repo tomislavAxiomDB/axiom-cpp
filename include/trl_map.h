@@ -17,6 +17,8 @@
 #include <limits>
 #include <optional>
 
+#include "rinne_rt.h"  // Rinne pool allocator C API for per-chunk entries buffers
+
 // Compile-time chunk granularity: 2^N slots per chunk (bitmap bits) and per lock region.
 // Override at build time, e.g. -DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=11 for 2048 slots/chunk.
 #ifndef AXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2
@@ -40,24 +42,63 @@ inline constexpr uint64_t TrlSlotBitOffsetInChunk(uint64_t global_slot) {
     return global_slot & (kTrlSlotsPerChunk - 1ULL);
 }
 
+// Entries-buffer allocator switch: Rinne pool (default) or plain malloc
+// (-DAXIOM_TRLMAP_MALLOC_ENTRIES=ON, allocator A/B benchmarking only). In
+// malloc mode the "handle" is the raw pointer; pin/translate/release calls
+// stay in place because the rinne runtime passes non-handle values (high bit
+// clear) through untouched, so all TRLMap code is byte-identical across modes.
+#ifdef AXIOM_TRLMAP_MALLOC_ENTRIES
+inline uint64_t TrlEntriesAlloc(size_t n) {
+    return (uint64_t)(uintptr_t)std::malloc(n);
+}
+inline uint64_t TrlEntriesRealloc(uint64_t h, size_t n) {
+    // Same contract as rinne_hrealloc: 0 on failure with the old block
+    // intact; h==0 allocates fresh (realloc(NULL, n) == malloc(n)).
+    return (uint64_t)(uintptr_t)std::realloc((void*)(uintptr_t)h, n);
+}
+inline void TrlEntriesFree(uint64_t h) {
+    std::free((void*)(uintptr_t)h);
+}
+#else
+inline uint64_t TrlEntriesAlloc(size_t n) { return rinne_halloc(n); }
+inline uint64_t TrlEntriesRealloc(uint64_t h, size_t n) { return rinne_hrealloc(h, n); }
+inline void TrlEntriesFree(uint64_t h) { rinne_hfree(h); }
+#endif
+
 // Chunk represents one bitmap region of kTrlSlotsPerChunk bits in the global slot space.
 // Each chunk contains entry data with fixed-width entries
 struct Chunk {
     static constexpr size_t kBitmapBytes = kTrlChunkBitmapBytes;
     std::array<uint8_t, kBitmapBytes> bitmap; // kTrlSlotsPerChunk-slot bitmap for this chunk
-    uint8_t* entries = nullptr;
+    uint64_t entries_handle = 0; // Rinne pool handle for this chunk's packed entries buffer (0 = unallocated)
     uint32_t elementCount = 0;   // packed entries in this chunk
-    uint32_t capacityBytes = 0;  // bytes malloc/realloc'd for `entries`; 0 => derive from HeapAllocationSize(elementCount) only
+    uint32_t capacityBytes = 0;  // bytes allocated for `entries_handle`; 0 => derive from HeapAllocationSize(elementCount) only
 
     Chunk() = default;
     Chunk(const Chunk&) = delete;
     Chunk& operator=(const Chunk&) = delete;
-    Chunk(Chunk&&) = default;
-    Chunk& operator=(Chunk&&) = default;
+
+    // Move transfers the handle and nulls the source so the destructor frees it exactly once.
+    Chunk(Chunk&& o) noexcept
+        : bitmap(o.bitmap), entries_handle(o.entries_handle),
+          elementCount(o.elementCount), capacityBytes(o.capacityBytes) {
+        o.entries_handle = 0;
+    }
+    Chunk& operator=(Chunk&& o) noexcept {
+        if (this != &o) {
+            if (entries_handle != 0) TrlEntriesFree(entries_handle);
+            bitmap = o.bitmap;
+            entries_handle = o.entries_handle;
+            elementCount = o.elementCount;
+            capacityBytes = o.capacityBytes;
+            o.entries_handle = 0;
+        }
+        return *this;
+    }
 
     ~Chunk() {
-        if (entries != nullptr) {
-            std::free(entries);
+        if (entries_handle != 0) {
+            TrlEntriesFree(entries_handle);
         }
     }
 };
@@ -224,6 +265,12 @@ public:
     // insert, RemoveOneEntryAt, and Compact. Resized to zero when layout is rebuilt.
     uint64_t GetLevelPackedEntryCount(size_t level_index) const;
 
+    // Diagnostic: sum of capacityBytes across all chunks — the exact number of
+    // bytes currently allocated (via Rinne) for entries buffers. Reads are
+    // unlocked/relaxed, so the value is approximate under concurrent writes;
+    // exact when the map is quiescent.
+    uint64_t GetTotalEntriesCapacityBytes() const;
+
     // Single background thread: each poll period, scans levels in order (one level at a time).
     // Widen when load exceeds widen_load_threshold (see below). At most one migration at a time.
     //
@@ -282,10 +329,6 @@ public:
         uint64_t total_elements);
 
 private:
-    std::atomic<uint8_t>* lockBitmap_;
-    Chunk* chunks_;
-    size_t numChunks_;
-    uint64_t bitSpaceSize_;
     uint64_t lookaheadConsumed_;
 
     // Multi-level directory (level segmentation).
@@ -299,7 +342,44 @@ private:
         uint32_t bitsPerEntry = 0;   // == 2 + cfg.lookaheadBits + cfg.valueBits
         std::vector<uint64_t> continuationBitMask;
     };
-    std::vector<LevelState> levels_;
+    // ─── RCU-published layout snapshot ──────────────────────────────────────
+    // The entire mutable layout — levels, chunk table, lock bitmap, sizes, and
+    // any in-flight migration state — lives behind a single immutable heap
+    // snapshot published via userspace-RCU (urcu-memb flavor).
+    //
+    // Readers (Get/Put/Compact/serialize/diagnostics): enter a read-side
+    // critical section, rcu_dereference(layout_) ONCE, then route, bounds-check,
+    // lock chunks, and operate exclusively through that snapshot. The snapshot
+    // never mutates (only MigrationState::old_chunk_valid elements flip 1→0,
+    // under the corresponding chunk lock), so a reader's view is always
+    // self-consistent — no retry loops, no visibility mutex.
+    //
+    // Writer (WidenLevelBitspace, serialized by widen_mutex_): builds the
+    // successor snapshot off to the side, publishes it with rcu_assign_pointer,
+    // waits one grace period (synchronize_rcu), and only then frees storage
+    // that the retired snapshot references. Chunk/lock-bitmap arrays transfer
+    // ownership between snapshots; they are freed exactly once, after the last
+    // snapshot referencing them is retired.
+    struct MigrationState {
+        std::vector<LevelState> staging_levels;
+        Chunk* staging_chunks = nullptr;
+        std::atomic<uint8_t>* staging_lock_bitmap = nullptr;
+        size_t num_staging_chunks = 0;
+        // 1 = chunk c is still authoritative in the live (old) table; flips to
+        // 0 (under chunk c's lock) once its entries have been migrated into
+        // staging. Monotonic 1→0, so lock-then-recheck needs no loop.
+        std::atomic<uint8_t>* old_chunk_valid = nullptr;
+        size_t old_num_chunks = 0;
+    };
+    struct Layout {
+        std::vector<LevelState> levels;
+        Chunk* chunks = nullptr;
+        std::atomic<uint8_t>* lock_bitmap = nullptr;
+        size_t num_chunks = 0;
+        uint64_t bit_space_size = 0;
+        MigrationState* mig = nullptr;  // non-null only while a widen is migrating
+    };
+    Layout* layout_ = nullptr;  // read via rcu_dereference inside read-side sections
     bool multi_level_enabled_ = false;
 
     std::unique_ptr<std::atomic<uint64_t>[]> level_packed_entry_counts_;
@@ -317,17 +397,13 @@ private:
     std::vector<std::optional<LevelConfig>> level_pending_cfg_;
     std::mutex widen_mutex_;
 
-    // Protects staging pointer lifetime: shared_lock while using staging tables; unique_lock in finalize
-    // before freeing staging. Prevents LockStagingChunk after another thread has freed staging_lock_bitmap_.
-    mutable std::shared_mutex staging_visibility_mutex_;
-
     uint32_t LevelForGlobalSlotInLayout(uint64_t global_slot,
                                         const std::vector<LevelState>& lv) const;
     uint32_t LevelForChunkIdxInLayout(uint64_t chunk_idx,
                                       const std::vector<LevelState>& lv) const;
-    void InsertPackedEntry(uint64_t global_slot, uint32_t level_idx, uint64_t lookahead,
-                           uint64_t value_local, uint64_t consumed_bit, bool acquire_lock,
-                           bool increment_level_counter);
+    void InsertPackedEntry(const Layout& lay, uint64_t global_slot, uint32_t level_idx,
+                           uint64_t lookahead, uint64_t value_local, uint64_t consumed_bit,
+                           bool acquire_lock, bool increment_level_counter);
 
     std::vector<uint8_t> l0_log_buffer_;
     std::mutex l0_log_file_mutex_;
@@ -365,62 +441,47 @@ private:
     uint64_t HashKey(const uint8_t* key, size_t keyLen) const;
     static uint64_t LCM(uint64_t a, uint64_t b);
     static std::vector<uint64_t> GenerateContinuationBitMask(uint32_t bitsPerEntry);
-    void LockChunk(uint64_t chunkIdx);
-    void UnlockChunk(uint64_t chunkIdx);
-    void AppendL0LogEntry(uint64_t hash, uint16_t value);
-    void AppendToSstableSegment(uint64_t hash, const std::string& sstable_id);
+    void AppendL0LogEntry(const Layout& lay, uint64_t hash, uint16_t value);
+    void AppendToSstableSegment(const Layout& lay, uint64_t hash, const std::string& sstable_id);
     bool LoadLayoutFromLogIfPresent(std::vector<LevelConfig>* out_levels);
     bool AppendLayoutLogRecord();
     void RebuildFromLevelConfigs(const std::vector<LevelConfig>& cfgs);
-    void AllocateStorageOrThrow();
+    // Allocates the chunk table + lock bitmap for the given level set and wraps
+    // them in a heap Layout (mig = nullptr). Throws std::bad_alloc on failure.
+    static Layout* BuildLayoutOrThrow(std::vector<LevelState> levels, uint64_t bit_space_size);
+    // Frees a snapshot's OWN storage: chunk table (destructing chunks) and lock
+    // bitmap. Does not touch MigrationState. Safe only after no reader can hold
+    // the snapshot (post-grace-period, destructor, or never-published).
+    static void FreeLayoutTables(Layout* lay) noexcept;
+    // Frees staging tables + valid array owned by a MigrationState. Safe only
+    // when the staging tables did NOT transfer into a successor snapshot.
+    static void FreeMigrationState(MigrationState* mig) noexcept;
     void InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog = true,
                        const std::string& sstable_id = std::string(),
                        bool acquire_lock = true);
-    void RemoveOneEntryAt(uint64_t chunkIdx, uint32_t entryIndex, uint64_t slot,
-                          bool removingLastInSlot);
+    void RemoveOneEntryAt(const Layout& lay, uint64_t chunkIdx, uint32_t entryIndex,
+                          uint64_t slot, bool removingLastInSlot);
 
-    size_t GetSerializedChunkSizeLocked(uint64_t chunkIdx) const;
-    size_t SerializeChunkLocked(uint64_t chunkIdx, uint8_t* out, size_t outCapacity);
+    size_t GetSerializedChunkSizeLocked(const Layout& lay, uint64_t chunkIdx) const;
+    size_t SerializeChunkLocked(const Layout& lay, uint64_t chunkIdx, uint8_t* out,
+                                size_t outCapacity);
 
     // Route a value to a level index (multi-level mode).
     // Returns 0 in single-level mode.
-    uint32_t LevelForValue(uint16_t value) const;
-    uint32_t LevelForChunkIdx(uint64_t chunkIdx) const;
+    uint32_t LevelForValue(const std::vector<LevelState>& levels, uint16_t value) const;
+    uint32_t LevelForChunkIdx(const std::vector<LevelState>& levels, uint64_t chunkIdx) const;
 
-    // Compute global slot index for (hash,value) in multi-level mode.
-    // Returns slot and writes level index and local slot.
-    uint64_t GlobalSlotForHashAndValue(uint64_t hash, uint16_t value, uint32_t* outLevelIdx, uint64_t* outLocalSlot) const;
+    void ResetLevelPackedEntryCountsForLayout(size_t num_levels);
+    void RecountLevelPackedEntryCountsFromChunks(const Layout& lay);
 
-    void ResetLevelPackedEntryCountsForLayout();
-    void RecountLevelPackedEntryCountsFromChunks();
-
-    // Layout migration (widen): old chunk table stays live while chunks are migrated one-by-one
-    // into staging. migration_old_chunk_valid_[c]==1 => Get/Put use old chunks_[c]; 0 => use
-    // levels_staging_ + chunks_staging_ with GlobalSlotForHashAndValueWithLevels.
-    //
-    // Locking (mutual exclusion per chunk):
-    // - Live chunk c: WidenLevelBitspace holds LockChunk(c) for the whole copy out of c; InsertFromHash/Get
-    //   take LockChunk(c) before touching chunks_[c]. So migration of c cannot run concurrently with a
-    //   Get/Put whose live route uses c, and vice versa.
-    // - Staging chunk s: all writers (migration copies and InsertFromHash/Get staging paths) take
-    //   LockStagingChunk(s) via InsertPackedEntryInto(..., acquire_lock=true) or direct LockStagingChunk.
-    //   Finalize locks every staging chunk before swapping pointers, so no access runs against freed staging.
-    std::atomic<bool> layout_migration_in_progress_{false};
-    size_t migration_old_num_chunks_ = 0;
-    std::atomic<uint8_t>* migration_old_chunk_valid_ = nullptr;
-
-    Chunk* chunks_staging_ = nullptr;
-    std::atomic<uint8_t>* staging_lock_bitmap_ = nullptr;
-    size_t num_chunks_staging_ = 0;
-    std::vector<LevelState> levels_staging_;
-
+    // Layout migration (widen): the old chunk table stays live while chunks are
+    // migrated one-by-one into staging; per-chunk routing during the window is
+    // driven by Layout::mig (see MigrationState above). Per-chunk mutual
+    // exclusion is unchanged: the migration loop holds the live chunk's lock
+    // for the copy-out, and all staging writes take the staging chunk's lock.
     void BuildLevelStatesFromConfigs(const std::vector<LevelConfig>& cfgs,
                                      std::vector<LevelState>* out_levels,
                                      uint64_t* out_bit_space_size) const;
-    void AllocateStagingStorageOrThrow(size_t num_chunks);
-    void FreeStagingStorage();
-    void LockStagingChunk(uint64_t chunk_idx);
-    void UnlockStagingChunk(uint64_t chunk_idx);
     uint64_t GlobalSlotForHashAndValueWithLevels(uint64_t hash, uint16_t value,
                                                  const std::vector<LevelState>& levels,
                                                  uint32_t* out_level_idx,
@@ -429,7 +490,6 @@ private:
                                const std::vector<LevelState>& levels, uint64_t global_slot,
                                uint32_t level_idx, uint64_t lookahead, uint64_t value_local,
                                uint64_t consumed_bit, bool acquire_lock, bool increment_level_counter);
-    void AbortLayoutMigrationNoexcept() noexcept;
 };
 
 } // namespace axiom

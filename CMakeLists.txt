@@ -116,12 +116,11 @@ if(AXIOM_USE_JEMALLOC)
     endif()
 endif()
 
-# liburcu for RCU-powered slab sequence
-find_library(URCU_LIBRARY NAMES urcu)
-find_library(URCU_CDS_LIBRARY NAMES urcu-cds)
-if(NOT URCU_LIBRARY OR NOT URCU_CDS_LIBRARY)
+# liburcu-memb: RCU-published TRLMap layout snapshots (lock-free readers)
+find_library(URCU_MEMB_LIBRARY NAMES urcu-memb)
+if(NOT URCU_MEMB_LIBRARY)
     message(FATAL_ERROR
-        "liburcu not found. Install liburcu-dev (e.g. apt install liburcu-dev).")
+        "liburcu-memb not found. Install liburcu-dev (e.g. apt install liburcu-dev).")
 endif()
 
 # Link Abseil, zstd, nlohmann_json
@@ -130,9 +129,16 @@ if(AXIOM_USE_JEMALLOC)
 endif()
 target_link_libraries(axiom-cpp PRIVATE absl::btree absl::base libzstd_static nlohmann_json::nlohmann_json)
 target_link_libraries(axiom-cpp PRIVATE rinne_rt)
-target_link_libraries(axiom-cpp PRIVATE ${URCU_LIBRARY} ${URCU_CDS_LIBRARY})
+target_link_libraries(axiom-cpp PRIVATE ${URCU_MEMB_LIBRARY})
 
 # TRLMap: slots per chunk = 2^N (default N=10 => 1024). Override: -DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=11
 set(AXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2 "10" CACHE STRING "TRLMap: log2(slots per chunk)")
 target_compile_definitions(axiom-cpp PRIVATE AXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=${AXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2})
+
+# Allocator A/B: back TRLMap entries buffers with plain malloc instead of the
+# Rinne pool (benchmarking only; TRLMap code identical, pins pass through).
+option(AXIOM_TRLMAP_MALLOC_ENTRIES "TRLMap entries buffers via malloc (allocator A/B benchmark)" OFF)
+if(AXIOM_TRLMAP_MALLOC_ENTRIES)
+    target_compile_definitions(axiom-cpp PRIVATE AXIOM_TRLMAP_MALLOC_ENTRIES)
+endif()
 
