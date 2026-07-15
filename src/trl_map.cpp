@@ -312,7 +312,11 @@ TRLMap::TRLMap(uint64_t bitSpaceSize, uint8_t lookaheadBits, uint8_t valueBits,
         c.lookaheadBits = lookaheadBits;
         c.valueBits = valueBits;
         c.valueMin = 0;
-        c.valueMax = std::numeric_limits<uint16_t>::max();
+        // Value range must fit the configured width (a full uint16 range with
+        // valueBits < 16 fails construction validation).
+        c.valueMax = (valueBits >= 16)
+            ? std::numeric_limits<uint16_t>::max()
+            : static_cast<uint16_t>((1u << valueBits) - 1u);
         cfgs.push_back(c);
         RebuildFromLevelConfigs(cfgs);
     }
@@ -476,7 +480,7 @@ uint64_t TRLMap::EstimateMultiLevelTotalBits(const std::vector<LevelConfig>& lev
             total += 1ULL << (bsp - 2);
         }
         const uint64_t entryWidth =
-            2ULL + static_cast<uint64_t>(levels[i].lookaheadBits) +
+            1ULL + static_cast<uint64_t>(levels[i].lookaheadBits) +
             static_cast<uint64_t>(levels[i].valueBits);
         total += numEntriesPerLevel[i] * entryWidth;
     }
@@ -646,7 +650,7 @@ uint64_t TRLMap::LCM(uint64_t a, uint64_t b) {
 }
 
 std::vector<uint64_t> TRLMap::GenerateContinuationBitMask(uint32_t bitsPerEntry) {
-    // bitsPerEntry: [continuation_bit][lookahead_bits][value_bits][lookahead_consumed_bit]
+    // bitsPerEntry: [continuation_bit][lookahead_bits][value_bits]
     uint64_t lcm = LCM(static_cast<uint64_t>(bitsPerEntry), 64);
     size_t numUint64Entries = static_cast<size_t>(lcm / 64);
     std::vector<uint64_t> mask(numUint64Entries, 0);
@@ -742,7 +746,7 @@ void TRLMap::BuildLevelStatesFromConfigs(const std::vector<LevelConfig>& cfgs,
         st.slotCount = (st.cfg.bitSpacePower >= 64) ? 0 : (1ULL << st.cfg.bitSpacePower);
         st.baseChunk = st.baseSlot / kTrlSlotsPerChunk;
         st.chunkCount = st.slotCount / kTrlSlotsPerChunk;
-        st.bitsPerEntry = 2u + static_cast<uint32_t>(st.cfg.lookaheadBits) + static_cast<uint32_t>(st.cfg.valueBits);
+        st.bitsPerEntry = 1u + static_cast<uint32_t>(st.cfg.lookaheadBits) + static_cast<uint32_t>(st.cfg.valueBits);
         st.continuationBitMask = GenerateContinuationBitMask(st.bitsPerEntry);
         out_levels->push_back(std::move(st));
         base += st.slotCount;
@@ -1714,191 +1718,6 @@ bool TRLMap::LevelHasPendingShift(size_t level_index) const {
     return level_index < level_pending_cfg_.size() && level_pending_cfg_[level_index].has_value();
 }
 
-void TRLMap::InsertPackedEntry(const Layout& lay, uint64_t global_slot, uint32_t level_idx,
-                               uint64_t lookahead, uint64_t value_local, uint64_t consumed_bit,
-                               bool acquire_lock, bool increment_level_counter) {
-    InsertPackedEntryInto(lay.chunks, lay.lock_bitmap, lay.levels, global_slot, level_idx,
-                          lookahead, value_local, consumed_bit, acquire_lock, increment_level_counter);
-}
-
-void TRLMap::InsertPackedEntryInto(Chunk* chunk_table, std::atomic<uint8_t>* lock_table,
-                                  const std::vector<LevelState>& levels, uint64_t global_slot,
-                                  uint32_t level_idx, uint64_t lookahead, uint64_t value_local,
-                                  uint64_t consumed_bit, bool acquire_lock, bool increment_level_counter) {
-    const auto& st = levels[level_idx];
-    const uint8_t lookahead_bits = st.cfg.lookaheadBits;
-    const uint8_t value_bits = st.cfg.valueBits;
-    const uint32_t bits_per_entry = st.bitsPerEntry;
-    const size_t mask_vector_size = st.continuationBitMask.size();
-
-    uint64_t bit_offset = TrlSlotBitOffsetInChunk(global_slot);
-    uint64_t chunk_idx = TrlSlotChunkIndex(global_slot);
-
-    if (acquire_lock) {
-        LockChunkAt(lock_table, chunk_idx);
-    }
-
-    Chunk& chunk = chunk_table[chunk_idx];
-    const size_t bit_offset_in_chunk = static_cast<size_t>(bit_offset);
-    const size_t bitmap_byte = bit_offset_in_chunk / 8;
-    const size_t bitmap_bit = bit_offset_in_chunk % 8;
-
-    uint8_t continuation_bit = static_cast<uint8_t>((chunk.bitmap[bitmap_byte] >> bitmap_bit) & 1U);
-    chunk.bitmap[bitmap_byte] |= static_cast<uint8_t>(1U << bitmap_bit);
-
-    uint32_t* element_count = &chunk.elementCount;
-
-    if (chunk.entries_handle == 0) {
-        size_t initial_heap = InitialChunkEntriesHeapSize(bits_per_entry);
-        chunk.entries_handle = TrlEntriesAlloc(initial_heap);
-        if (chunk.entries_handle == 0) {
-            if (acquire_lock) {
-                UnlockChunkAt(lock_table, chunk_idx);
-            }
-            return;
-        }
-        uint8_t* init = PinEntries(chunk.entries_handle);
-        std::memset(init, 0, initial_heap);
-        ReleaseEntries(chunk.entries_handle);
-        chunk.capacityBytes = HeapSizeToChunkCapacity(initial_heap);
-        *element_count = 0;
-    }
-
-    // Pin the entries buffer for the scan/shift window below. Released before
-    // every exit; dropped and re-taken across the realloc, which changes both
-    // the handle value and the backing address.
-    uint8_t* base = PinEntries(chunk.entries_handle);
-
-    uint64_t end_byte = bit_offset / 8;
-    uint64_t end_bit_pos = bit_offset % 8;
-    int slot_count = 0;
-    for (uint64_t i = 0; i < end_byte; i++) {
-        slot_count += PopCount8(chunk.bitmap[static_cast<size_t>(i)]);
-    }
-    uint8_t last_byte = chunk.bitmap[static_cast<size_t>(end_byte)];
-    uint8_t last_byte_stripped =
-        (end_bit_pos == 0) ? 0 : (last_byte & ((1 << end_bit_pos) - 1));
-    slot_count += PopCount8(last_byte_stripped);
-
-    uint32_t insert_position = 0;
-    uint32_t slots_covered = 0;
-
-    if (*element_count == 0) {
-        insert_position = 0;
-    } else if (slot_count == 0) {
-        insert_position = 0;
-    } else {
-        size_t total_bits = static_cast<size_t>(*element_count) * bits_per_entry;
-        size_t num_uint64_chunks = (total_bits + 63) / 64;
-        uint32_t fast_scan_entry_idx = 0;
-        for (size_t fast_chunk_idx = 0;
-             fast_chunk_idx < num_uint64_chunks && slots_covered < static_cast<uint32_t>(slot_count);
-             fast_chunk_idx++) {
-            uint64_t data_word = 0;
-            size_t byte_offset = (fast_chunk_idx * 64) / 8;
-            size_t array_size_bytes = CalculateAllocationSize(*element_count, bits_per_entry);
-            size_t bytes_to_read = 8;
-            if (byte_offset + bytes_to_read > array_size_bytes) bytes_to_read = array_size_bytes - byte_offset;
-            for (size_t j = 0; j < bytes_to_read && (byte_offset + j) < array_size_bytes; j++) {
-                data_word |= (static_cast<uint64_t>(base[byte_offset + j]) << (j * 8));
-            }
-            size_t mask_idx = fast_chunk_idx % mask_vector_size;
-            uint64_t mask = st.continuationBitMask[mask_idx];
-            slots_covered += static_cast<uint32_t>(__builtin_popcountll(data_word & mask));
-            fast_scan_entry_idx = static_cast<uint32_t>((fast_chunk_idx + 1) * 64 / bits_per_entry);
-            if (fast_scan_entry_idx > *element_count) fast_scan_entry_idx = *element_count;
-        }
-        uint32_t start_backtrack = 0;
-        if (fast_scan_entry_idx > (64 / bits_per_entry))
-            start_backtrack = fast_scan_entry_idx - static_cast<uint32_t>(64 / bits_per_entry);
-        if (start_backtrack > *element_count) start_backtrack = *element_count;
-        slots_covered = 0;
-        for (uint32_t i = 0; i < start_backtrack; i++) {
-            size_t entry_bit_offset = i * bits_per_entry;
-            size_t byte_idx = entry_bit_offset / 8;
-            size_t bit_idx = entry_bit_offset % 8;
-            uint8_t entry_continuation = (base[byte_idx] >> bit_idx) & 1;
-            if (entry_continuation == 1) slots_covered++;
-        }
-        for (uint32_t i = start_backtrack; i < *element_count; i++) {
-            size_t entry_bit_offset = i * bits_per_entry;
-            size_t byte_idx = entry_bit_offset / 8;
-            size_t bit_idx = entry_bit_offset % 8;
-            uint8_t entry_continuation = (base[byte_idx] >> bit_idx) & 1;
-            if (entry_continuation == 1) {
-                slots_covered++;
-                if (slots_covered >= static_cast<uint32_t>(slot_count)) {
-                    insert_position = i + 1;
-                    break;
-                }
-            }
-            insert_position = i + 1;
-        }
-    }
-
-    uint32_t new_element_count = *element_count + 1;
-    size_t new_heap_size = HeapAllocationSize(new_element_count, bits_per_entry);
-    size_t logical_current_heap = HeapAllocationSize(*element_count, bits_per_entry);
-    const size_t physical_heap_cap =
-        chunk.capacityBytes != 0 ? static_cast<size_t>(chunk.capacityBytes) : logical_current_heap;
-    if (new_heap_size > physical_heap_cap) {
-        // Release the pin before realloc: Reallocate mints a new handle and
-        // inline-frees the old one, so a pin on the old handle would strand.
-        ReleaseEntries(chunk.entries_handle);
-        uint64_t new_handle = TrlEntriesRealloc(chunk.entries_handle, new_heap_size);
-        if (new_handle == 0) {
-            // Realloc failed: the old handle is untouched and still stored in
-            // chunk.entries_handle (freed later by the destructor). No pin held.
-            if (acquire_lock) {
-                UnlockChunkAt(lock_table, chunk_idx);
-            }
-            return;
-        }
-        chunk.entries_handle = new_handle;
-        base = PinEntries(chunk.entries_handle);
-        chunk.capacityBytes = HeapSizeToChunkCapacity(new_heap_size);
-        std::memset(base + logical_current_heap, 0, new_heap_size - logical_current_heap);
-    }
-
-    if (insert_position < *element_count) {
-        size_t src_bit_offset = insert_position * bits_per_entry;
-        size_t dst_bit_offset = (insert_position + 1) * bits_per_entry;
-        size_t num_bits_to_shift = (*element_count - insert_position) * bits_per_entry;
-        ShiftBits(base, src_bit_offset, dst_bit_offset, num_bits_to_shift);
-        size_t insert_bit_offset = insert_position * bits_per_entry;
-        for (size_t i = 0; i < bits_per_entry; i++) {
-            size_t clear_bit_offset = insert_bit_offset + i;
-            size_t byte_idx = clear_bit_offset / 8;
-            size_t bit_idx = clear_bit_offset % 8;
-            base[byte_idx] &= ~(1 << bit_idx);
-        }
-    }
-
-    size_t entry_bit_offset = insert_position * bits_per_entry;
-    size_t bit_pos = 0;
-    uint64_t new_continuation = continuation_bit ? 0 : 1;
-    PackBits(base, entry_bit_offset + bit_pos, new_continuation, 1);
-    bit_pos += 1;
-    PackBits(base, entry_bit_offset + bit_pos, lookahead, lookahead_bits);
-    bit_pos += lookahead_bits;
-    uint64_t truncated_value =
-        value_local & ((value_bits >= 64) ? ~0ULL : ((1ULL << value_bits) - 1ULL));
-    PackBits(base, entry_bit_offset + bit_pos, truncated_value, value_bits);
-    bit_pos += value_bits;
-    PackBits(base, entry_bit_offset + bit_pos, consumed_bit, 1);
-    *element_count = new_element_count;
-
-    if (increment_level_counter && level_packed_entry_counts_ &&
-        level_idx < level_packed_entry_counts_len_) {
-        level_packed_entry_counts_[level_idx].fetch_add(1, std::memory_order_relaxed);
-    }
-
-    ReleaseEntries(chunk.entries_handle);
-
-    if (acquire_lock) {
-        UnlockChunkAt(lock_table, chunk_idx);
-    }
-}
 
 void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
                                      size_t level_index, uint64_t cidx) {
@@ -1992,7 +1811,6 @@ void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
                     const uint64_t la = UnpackBits(src, ebo + 1, la_o);
                     if (static_cast<int>(la >> la_n) != msb) continue;
                     const uint64_t vl = UnpackBits(src, ebo + 1 + la_o, vb);
-                    const uint64_t cons = UnpackBits(src, ebo + 1 + la_o + vb, 1);
 
                     const size_t off = static_cast<size_t>(out_idx[side]) * bpe_new;
                     // continuation placeholder 0; boundary set below on sub-run end
@@ -2000,7 +1818,6 @@ void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
                         PackBits(dst[side], off + 1, la & ((1ULL << la_n) - 1ULL), la_n);
                     }
                     PackBits(dst[side], off + 1 + la_n, vl, vb);
-                    PackBits(dst[side], off + 1 + la_n + vb, cons, 1);
                     out_idx[side]++;
                     sub_n++;
                 }
@@ -2701,7 +2518,6 @@ void TRLMap::Compact(const uint8_t* key, size_t keyLen, uint16_t new_value,
         PackBits(targetArray, entryBitOffset + bitPos, localValue & ((valueBits >= 64) ? ~0ULL : ((1ULL << valueBits) - 1ULL)), valueBits);
     }
     bitPos += valueBits;
-    PackBits(targetArray, entryBitOffset + bitPos, 0, 1);  // consumed = 0
 
     lay.chunks[chunkIdx].elementCount = newElementCount;
 
@@ -2833,7 +2649,7 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
     uint8_t continuationBit = static_cast<uint8_t>((chunk.bitmap[bitmapByte] >> bitmapBit) & 1U);
     chunk.bitmap[bitmapByte] |= static_cast<uint8_t>(1U << bitmapBit);
     
-    // Entry format: [continuation_bit][lookahead_bits][value_bits][lookahead_consumed_bit]
+    // Entry format: [continuation_bit][lookahead_bits][value_bits]
     uint32_t* elementCount = &chunk.elementCount;
 
     // Get or allocate target array if null
@@ -3061,7 +2877,7 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
         }
     }
     
-    // Pack new entry at insertion position: [continuation_bit][lookahead_bits][value_bits][lookahead_consumed_bit]
+    // Pack new entry at insertion position: [continuation_bit][lookahead_bits][value_bits]
     size_t entryBitOffset = insertPosition * bitsPerEntry;
     size_t bitPos = 0;
     
@@ -3091,9 +2907,6 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
     uint64_t truncatedValue = localValue & ((valueBits >= 64) ? ~0ULL : ((1ULL << valueBits) - 1ULL));
     PackBits(base, entryBitOffset + bitPos, truncatedValue, valueBits);
     bitPos += valueBits;
-    
-    // Pack lookahead_consumed_bit (0 for new insertions)
-    PackBits(base, entryBitOffset + bitPos, 0, 1);
     
     // When inserting at the start of a slot, we don't need to update any continuation bits:
     // - The new entry gets continuation=0 (if there are existing entries) or continuation=1 (if it's the first)
@@ -3272,8 +3085,6 @@ void TRLMap::DumpChunk(uint64_t chunkIdx) {
         uint64_t entryValue = UnpackBits(targetArray, entryBitOffset + bitPos, valueBits);
         bitPos += valueBits;
         
-        // Unpack lookahead_consumed_bit
-        uint64_t consumed = UnpackBits(targetArray, entryBitOffset + bitPos, 1);
         
         // std::cerr << "    Entry " << i << ": continuation=" << continuation 
         //           << " lookahead=" << entryLookahead 
@@ -3282,7 +3093,6 @@ void TRLMap::DumpChunk(uint64_t chunkIdx) {
         (void)continuation;
         (void)entryLookahead;
         (void)entryValue;
-        (void)consumed;
     }
     // std::cerr << std::flush;
 

@@ -307,7 +307,7 @@ public:
 
     // Model of total in-memory bits for a multi-level layout (not exact RSS):
     // per level i: 2^bsp_i (slot bitmap) + 2^(bsp_i-2) (chunk pointer/metadata approx.)
-    //   + numEntries_i * (lookaheadBits_i + valueBits_i + 2). Lock arrays excluded.
+    //   + numEntries_i * (lookaheadBits_i + valueBits_i + 1). Lock arrays excluded.
     // numEntriesPerLevel[i] = total packed entries in that level (sum of chunk counts).
     // Throws std::invalid_argument if vector sizes differ.
     static uint64_t EstimateMultiLevelTotalBits(const std::vector<LevelConfig>& levels,
@@ -339,7 +339,7 @@ private:
         uint64_t slotCount = 0;      // == 1<<cfg.bitSpacePower
         uint64_t baseChunk = 0;      // baseSlot / kTrlSlotsPerChunk
         uint64_t chunkCount = 0;     // slotCount / kTrlSlotsPerChunk
-        uint32_t bitsPerEntry = 0;   // == 2 + cfg.lookaheadBits + cfg.valueBits
+        uint32_t bitsPerEntry = 0;   // == 1 + cfg.lookaheadBits + cfg.valueBits
         std::vector<uint64_t> continuationBitMask;
     };
     // ─── RCU-published layout snapshot ──────────────────────────────────────
@@ -401,10 +401,6 @@ private:
                                         const std::vector<LevelState>& lv) const;
     uint32_t LevelForChunkIdxInLayout(uint64_t chunk_idx,
                                       const std::vector<LevelState>& lv) const;
-    void InsertPackedEntry(const Layout& lay, uint64_t global_slot, uint32_t level_idx,
-                           uint64_t lookahead, uint64_t value_local, uint64_t consumed_bit,
-                           bool acquire_lock, bool increment_level_counter);
-
     std::vector<uint8_t> l0_log_buffer_;
     std::mutex l0_log_file_mutex_;
 
@@ -486,10 +482,6 @@ private:
                                                  const std::vector<LevelState>& levels,
                                                  uint32_t* out_level_idx,
                                                  uint64_t* out_local_slot) const;
-    void InsertPackedEntryInto(Chunk* chunk_table, std::atomic<uint8_t>* lock_table,
-                               const std::vector<LevelState>& levels, uint64_t global_slot,
-                               uint32_t level_idx, uint64_t lookahead, uint64_t value_local,
-                               uint64_t consumed_bit, bool acquire_lock, bool increment_level_counter);
     // Widen migration primitive: split parent chunk cidx of the widened level
     // into its two staging children (old slot s -> new slots 2s/2s+1, both in
     // the same child) by sequential stream repack — a counting pass sizes the
