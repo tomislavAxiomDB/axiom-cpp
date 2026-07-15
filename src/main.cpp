@@ -365,7 +365,8 @@ void TestTRLMapMultiLevel(int numThreads, int numElements,
                           const std::vector<axiom::TRLMap::LevelConfig>& levelCfgs,
                           const std::vector<uint32_t>& weights, double levelLoadWidenThreshold, int levelLoadPollMs,
                           std::optional<uint64_t> seed = std::nullopt,
-                          bool streamKeys = false) {
+                          bool streamKeys = false,
+                          int64_t fpProbes = 0) {
     const uint64_t kInsertProgressInterval =
         (static_cast<uint64_t>(numElements) >= 100000000ull) ? 10000000ull : 100000ull;
 
@@ -543,6 +544,38 @@ void TestTRLMapMultiLevel(int numThreads, int numElements,
         const uint64_t cap = trlMap.GetTotalEntriesCapacityBytes();
         std::cout << "[TRLMap live] entries buffers allocated (sum of chunk capacityBytes): "
                   << cap << " B (~" << (cap / (1024.0 * 1024.0)) << " MiB)" << std::endl;
+    }
+
+    if (fpProbes > 0) {
+        // In-practice false-positive measurement through the real Get path.
+        // Probe keys are 16-byte random — disjoint by length from both the
+        // 8-byte streamed keys and the 24-40-byte pregenerated keys — so every
+        // value any probe returns is a false hit by construction.
+        trlMap.StopLevelLoadWorkers();  // settle the layout for a clean number
+        const auto layouts = trlMap.GetLevelLayout();
+        const uint32_t K = layouts.empty()
+            ? 0 : static_cast<uint32_t>(layouts[0].cfg.bitSpacePower) +
+                  static_cast<uint32_t>(layouts[0].cfg.lookaheadBits);
+        std::cout << std::endl << "=== FP probe phase: " << fpProbes
+                  << " never-inserted keys (K=" << K << ") ===" << std::endl;
+        std::mt19937_64 prng(seed.value_or(12345) ^ 0xF00DF00DDEADBEEFULL);
+        uint64_t totalFalseHits = 0, probesWithHit = 0;
+        uint8_t kb[16];
+        for (int64_t j = 0; j < fpProbes; ++j) {
+            const uint64_t a = prng(), b = prng();
+            std::memcpy(kb, &a, 8);
+            std::memcpy(kb + 8, &b, 8);
+            const auto v = trlMap.Get(kb, sizeof(kb));
+            totalFalseHits += v.size();
+            if (!v.empty()) probesWithHit++;
+        }
+        const double avgFalse = static_cast<double>(totalFalseHits) / static_cast<double>(fpProbes);
+        const double hitPct = 100.0 * static_cast<double>(probesWithHit) / static_cast<double>(fpProbes);
+        const double predicted = (K > 0 && K < 64)
+            ? static_cast<double>(numElements) / static_cast<double>(1ULL << K) : 0.0;
+        std::cout << "[FP] measured avg false values per query: " << avgFalse << std::endl;
+        std::cout << "[FP] measured % queries with >=1 false hit: " << hitPct << "%" << std::endl;
+        std::cout << "[FP] analytic prediction (n/2^K): " << predicted << std::endl;
     }
 
     std::chrono::nanoseconds totalThreadTime(0);
@@ -2295,6 +2328,7 @@ int main(int argc, char* argv[]) {
         double levelLoadFillRatio = 0.0;
         int levelLoadPollMs = 1000;
         bool streamKeys = false;
+        int64_t fpProbes = 0;
         std::vector<int> positionals;
 
         for (int i = 2; i < argc;) {
@@ -2334,6 +2368,13 @@ int main(int argc, char* argv[]) {
             } else if (arg == "--stream-keys") {
                 streamKeys = true;
                 ++i;
+            } else if (arg == "--fp-probes") {
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: --fp-probes requires a count" << std::endl;
+                    return 1;
+                }
+                fpProbes = std::atoll(argv[i + 1]);
+                i += 2;
             } else if (!arg.empty() && arg[0] != '-') {
                 positionals.push_back(std::atoi(arg.c_str()));
                 ++i;
@@ -2371,7 +2412,7 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
             TestTRLMapMultiLevel(numThreads, numElements, mlLevels, mlWeights, levelLoadFillRatio, levelLoadPollMs,
-                                  seed, streamKeys);
+                                  seed, streamKeys, fpProbes);
         } else {
             TestTRLMap(numThreads, numElements);
         }

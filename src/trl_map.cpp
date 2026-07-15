@@ -276,13 +276,13 @@ static inline uint8_t Log2Pow2U64(uint64_t x) {
     return static_cast<uint8_t>(63u - static_cast<uint32_t>(__builtin_clzll(x)));
 }
 
-static inline uint8_t ExtractLookahead(uint64_t hash, uint8_t bitSpacePower, uint8_t lookaheadBits, uint64_t lookaheadConsumed) {
+static inline uint64_t ExtractLookahead(uint64_t hash, uint8_t bitSpacePower, uint8_t lookaheadBits, uint64_t lookaheadConsumed) {
     const uint32_t laEff =
         (lookaheadConsumed >= static_cast<uint64_t>(lookaheadBits))
             ? 0u
             : (static_cast<uint32_t>(lookaheadBits) - static_cast<uint32_t>(lookaheadConsumed));
     if (laEff == 0) return 0;
-    return static_cast<uint8_t>((hash >> (64 - bitSpacePower - laEff)) & ((1ULL << laEff) - 1ULL));
+    return (hash >> (64 - bitSpacePower - laEff)) & ((1ULL << laEff) - 1ULL);
 }
 
 TRLMap::TRLMap(uint64_t bitSpaceSize, uint8_t lookaheadBits, uint8_t valueBits,
@@ -2345,7 +2345,7 @@ std::vector<uint16_t> TRLMap::Get(const uint8_t* key, size_t keyLen) {
         const uint8_t vBits = st.cfg.valueBits;
         const uint32_t bitsPerEntry = st.bitsPerEntry;
         const uint64_t bitOffset = TrlSlotBitOffsetInChunk(slot);
-        const uint8_t lookahead = ExtractLookahead(hash, bsp, laBits, lookaheadConsumed_);
+        const uint64_t lookahead = ExtractLookahead(hash, bsp, laBits, lookaheadConsumed_);
 
         const Chunk& chunk = chunk_table[chunkIdx];
         const uint64_t slotByte = bitOffset / 8;
@@ -2572,7 +2572,7 @@ void TRLMap::Compact(const uint8_t* key, size_t keyLen, uint16_t new_value,
     if (new_value < st.cfg.valueMin || new_value > st.cfg.valueMax) {
         throw std::invalid_argument("TRLMap: Compact new_value out of routed level range");
     }
-    const uint8_t lookahead = ExtractLookahead(hash, bitSpacePower, lookaheadBits, lookaheadConsumed_);
+    const uint64_t lookahead = ExtractLookahead(hash, bitSpacePower, lookaheadBits, lookaheadConsumed_);
 
     uint64_t bitOffset = TrlSlotBitOffsetInChunk(slot);
     uint64_t chunkIdx = TrlSlotChunkIndex(slot);
@@ -2805,7 +2805,7 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
         if (live_lock_held) UnlockChunkAt(lay.lock_bitmap, chunkIdxOld);
         throw std::invalid_argument("TRLMap: Put value out of routed level range");
     }
-    const uint8_t lookahead = ExtractLookahead(hash, bitSpacePower, lookaheadBits, lookaheadConsumed_);
+    const uint64_t lookahead = ExtractLookahead(hash, bitSpacePower, lookaheadBits, lookaheadConsumed_);
 
     uint64_t bitOffset = TrlSlotBitOffsetInChunk(slot);
     uint64_t chunkIdx = TrlSlotChunkIndex(slot);
