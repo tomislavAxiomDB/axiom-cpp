@@ -490,6 +490,14 @@ private:
                                const std::vector<LevelState>& levels, uint64_t global_slot,
                                uint32_t level_idx, uint64_t lookahead, uint64_t value_local,
                                uint64_t consumed_bit, bool acquire_lock, bool increment_level_counter);
+    // Widen migration primitive: split parent chunk cidx of the widened level
+    // into its two staging children (old slot s -> new slots 2s/2s+1, both in
+    // the same child) by sequential stream repack — a counting pass sizes the
+    // children exactly, then one linear walk writes both child streams
+    // append-only. No positional scans, no shifts. Caller holds the parent's
+    // chunk lock; children are exclusive to this parent until valid[] flips.
+    void SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
+                                 size_t level_index, uint64_t cidx);
 };
 
 } // namespace axiom

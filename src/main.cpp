@@ -677,7 +677,9 @@ void TestTRLMapGetMultiLevel(const std::vector<axiom::TRLMap::LevelConfig>& leve
                              int numInsertions,
                              std::optional<uint64_t> seed = std::nullopt,
                              int getThreads = 1,
-                             bool verifyWithRefMap = true) {
+                             bool verifyWithRefMap = true,
+                             double widenFillRatio = 0.0,
+                             int widenPollMs = 100) {
     if (levelCfgs.size() != weights.size() || levelCfgs.empty()) {
         std::cerr << "Error: levels and weights must be non-empty and same length" << std::endl;
         return;
@@ -757,6 +759,14 @@ void TestTRLMapGetMultiLevel(const std::vector<axiom::TRLMap::LevelConfig>& leve
     PrintGlibcMallocHeapStats("after pregenerating keys/values (no TRLMap yet)");
 
     axiom::TRLMap trlMap(levelCfgs);
+    if (widenFillRatio > 0.0) {
+        // Widen worker stays live through the Get and verification phases so
+        // verified Gets race in-flight migrations — the strongest correctness
+        // coverage for the migration path.
+        trlMap.StartLevelLoadWorkers(widenFillRatio, std::chrono::milliseconds(widenPollMs));
+        std::cout << "Level-load workers: widen_threshold=" << widenFillRatio
+                  << " poll_ms=" << widenPollMs << " (live during gets/verification)" << std::endl;
+    }
 
     int warmupCount = numInsertions / 2;
     int timedCount = numInsertions - warmupCount;
@@ -891,6 +901,16 @@ void TestTRLMapGetMultiLevel(const std::vector<axiom::TRLMap::LevelConfig>& leve
             std::cout << std::endl;
         }
         std::cout << "Sum of per-thread slice times: " << sumThreadNs << " ns (aggregate thread work)" << std::endl;
+    }
+
+    if (widenFillRatio > 0.0) {
+        const auto layouts = trlMap.GetLevelLayout();
+        std::cout << std::endl << "=== Layout after get phase (widens applied so far) ===" << std::endl;
+        for (const auto& ll : layouts) {
+            std::cout << "  [" << ll.levelIdx << "] bsp=" << static_cast<int>(ll.cfg.bitSpacePower)
+                      << " la=" << static_cast<int>(ll.cfg.lookaheadBits)
+                      << " chunks=" << ll.chunkCount << std::endl;
+        }
     }
 
     if (verifyWithRefMap) {
@@ -2363,6 +2383,8 @@ int main(int argc, char* argv[]) {
         int bitSpacePower = 20;
         int numInsertions = 1000;
         int getThreads = 1;
+        double getWidenFillRatio = 0.0;
+        int getWidenPollMs = 100;
         bool verifyWithRefMap = true;
         uint8_t lookaheadBits = 3;
         uint16_t maxValue = 63;
@@ -2449,9 +2471,25 @@ int main(int argc, char* argv[]) {
                     std::cerr << "Error: --get-threads too large (max 4096)" << std::endl;
                     return 1;
                 }
+            } else if (arg == "--level-load-fill-ratio") {
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: --level-load-fill-ratio requires a value" << std::endl;
+                    return 1;
+                }
+                getWidenFillRatio = std::atof(argv[++i]);
+            } else if (arg == "--level-load-poll-ms") {
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: --level-load-poll-ms requires a value" << std::endl;
+                    return 1;
+                }
+                getWidenPollMs = std::atoi(argv[++i]);
+                if (getWidenPollMs < 1) {
+                    std::cerr << "Error: --level-load-poll-ms must be >= 1" << std::endl;
+                    return 1;
+                }
             } else {
                 std::cerr << "Error: Unknown argument '" << arg << "'" << std::endl;
-                std::cerr << "Usage: --test-trlmap-get [--levels-json path | --level CSV ...] [--num-insertions N] [--seed N] [--get-threads T] [--no-verify]" << std::endl;
+                std::cerr << "Usage: --test-trlmap-get [--levels-json path | --level CSV ...] [--num-insertions N] [--seed N] [--get-threads T] [--no-verify] [--level-load-fill-ratio R] [--level-load-poll-ms M]" << std::endl;
                 std::cerr << "   or: --test-trlmap-get [--bit-space-power N] [--num-insertions N] [--lookahead-bits N] [--max-value N] [--seed N] [--get-threads T] [--no-verify]" << std::endl;
                 std::cerr << "  --no-verify: skip reference map and verification; one Get per insertion (pairs order); discard Get results (saves memory)." << std::endl;
                 return 1;
@@ -2486,7 +2524,8 @@ int main(int argc, char* argv[]) {
                 }
             }
             try {
-                TestTRLMapGetMultiLevel(mlLevels, mlWeights, numInsertions, seed, getThreads, verifyWithRefMap);
+                TestTRLMapGetMultiLevel(mlLevels, mlWeights, numInsertions, seed, getThreads, verifyWithRefMap,
+                                        getWidenFillRatio, getWidenPollMs);
             } catch (const std::exception& e) {
                 std::cerr << "Error: " << e.what() << std::endl;
                 return 1;

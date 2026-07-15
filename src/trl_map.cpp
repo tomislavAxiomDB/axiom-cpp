@@ -1900,6 +1900,131 @@ void TRLMap::InsertPackedEntryInto(Chunk* chunk_table, std::atomic<uint8_t>* loc
     }
 }
 
+void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
+                                     size_t level_index, uint64_t cidx) {
+    const LevelState& old_lv = snap.levels[level_index];
+    const LevelState& new_lv = mig.staging_levels[level_index];
+    Chunk& ch = snap.chunks[cidx];
+    const uint32_t ec = ch.elementCount;
+    const uint64_t local_i = cidx - old_lv.baseChunk;
+    const uint64_t gc0 = new_lv.baseChunk + 2 * local_i;
+
+    const uint8_t la_o = old_lv.cfg.lookaheadBits;
+    const uint8_t la_n = static_cast<uint8_t>(la_o - 1U);
+    const uint8_t vb = old_lv.cfg.valueBits;
+    const uint32_t bpe_old = old_lv.bitsPerEntry;
+    const uint32_t bpe_new = new_lv.bitsPerEntry;
+
+    // Scope-lifetime pin on the parent stream: released on every exit,
+    // including the child-allocation throw path (widen abort handles it).
+    EntriesPin parentPin(ch.entries_handle);
+    uint8_t* src = parentPin.ptr;
+    if (src == nullptr) return;
+
+    // ── Pass 1: exact child sizes ───────────────────────────────────────
+    // Old slot s expands to new slots 2s/2s+1, both inside the same child:
+    // parent slots [0, half) -> child gc0, [half, kTrlSlotsPerChunk) -> gc1.
+    constexpr uint64_t kHalf = kTrlSlotsPerChunk / 2;
+    uint32_t n_child[2] = {0, 0};
+    {
+        uint32_t entry_idx = 0;
+        for (uint64_t bit_off = 0; bit_off < kTrlSlotsPerChunk && entry_idx < ec; ++bit_off) {
+            if ((ch.bitmap[bit_off / 8] & (1U << (bit_off % 8))) == 0) continue;
+            const int side = bit_off < kHalf ? 0 : 1;
+            while (entry_idx < ec) {
+                const uint64_t cont =
+                    UnpackBits(src, static_cast<size_t>(entry_idx) * bpe_old, 1);
+                n_child[side]++;
+                entry_idx++;
+                if (cont == 1) break;
+            }
+        }
+    }
+
+    // ── Allocate both children exactly (before pinning them, so an alloc
+    // throw unwinds with only the parent's RAII pin held; stored handles are
+    // owned by the staging table and reclaimed by the abort path). ─────────
+    uint8_t* dst[2] = {nullptr, nullptr};
+    for (int side = 0; side < 2; ++side) {
+        if (n_child[side] == 0) continue;  // child stays virgin (empty chunk)
+        const uint64_t gc = gc0 + static_cast<uint64_t>(side);
+        LockChunkAt(mig.staging_lock_bitmap, gc);
+        Chunk& child = mig.staging_chunks[gc];
+        const size_t heap = HeapAllocationSize(n_child[side], bpe_new);
+        child.entries_handle = TrlEntriesAlloc(heap);
+        if (child.entries_handle == 0) {
+            UnlockChunkAt(mig.staging_lock_bitmap, gc);
+            throw std::bad_alloc();
+        }
+        child.capacityBytes = HeapSizeToChunkCapacity(heap);
+        dst[side] = PinEntries(child.entries_handle);
+        std::memset(dst[side], 0, heap);
+    }
+
+    // ── Pass 2: one linear walk of the parent, appending to both children.
+    // Each parent run partitions into two sub-runs by the lookahead MSB
+    // (relative order preserved; order within a run carries no semantics).
+    // Continuation bits are recomputed: last entry of each sub-run = 1.
+    {
+        uint32_t out_idx[2] = {0, 0};
+        uint32_t entry_idx = 0;
+        for (uint64_t bit_off = 0; bit_off < kTrlSlotsPerChunk && entry_idx < ec; ++bit_off) {
+            if ((ch.bitmap[bit_off / 8] & (1U << (bit_off % 8))) == 0) continue;
+            const uint32_t run_start = entry_idx;
+            uint32_t run_end = entry_idx;
+            while (run_end < ec) {
+                const uint64_t cont =
+                    UnpackBits(src, static_cast<size_t>(run_end) * bpe_old, 1);
+                run_end++;
+                if (cont == 1) break;
+            }
+            entry_idx = run_end;
+
+            const int side = bit_off < kHalf ? 0 : 1;
+            const uint64_t child_slot_base = (bit_off * 2) - (side ? kTrlSlotsPerChunk : 0);
+            const uint64_t gc = gc0 + static_cast<uint64_t>(side);
+            Chunk& child = mig.staging_chunks[gc];
+
+            for (int msb = 0; msb < 2; ++msb) {
+                uint32_t sub_n = 0;
+                for (uint32_t i = run_start; i < run_end; ++i) {
+                    const size_t ebo = static_cast<size_t>(i) * bpe_old;
+                    const uint64_t la = UnpackBits(src, ebo + 1, la_o);
+                    if (static_cast<int>(la >> la_n) != msb) continue;
+                    const uint64_t vl = UnpackBits(src, ebo + 1 + la_o, vb);
+                    const uint64_t cons = UnpackBits(src, ebo + 1 + la_o + vb, 1);
+
+                    const size_t off = static_cast<size_t>(out_idx[side]) * bpe_new;
+                    // continuation placeholder 0; boundary set below on sub-run end
+                    if (la_n > 0) {
+                        PackBits(dst[side], off + 1, la & ((1ULL << la_n) - 1ULL), la_n);
+                    }
+                    PackBits(dst[side], off + 1 + la_n, vl, vb);
+                    PackBits(dst[side], off + 1 + la_n + vb, cons, 1);
+                    out_idx[side]++;
+                    sub_n++;
+                }
+                if (sub_n > 0) {
+                    const size_t last_off =
+                        static_cast<size_t>(out_idx[side] - 1) * bpe_new;
+                    PackBits(dst[side], last_off, 1, 1);  // sub-run boundary
+                    const uint64_t cslot = child_slot_base + static_cast<uint64_t>(msb);
+                    child.bitmap[cslot / 8] |= static_cast<uint8_t>(1U << (cslot % 8));
+                }
+            }
+        }
+
+        for (int side = 0; side < 2; ++side) {
+            if (dst[side] == nullptr) continue;
+            const uint64_t gc = gc0 + static_cast<uint64_t>(side);
+            Chunk& child = mig.staging_chunks[gc];
+            child.elementCount = out_idx[side];
+            ReleaseEntries(child.entries_handle);
+            UnlockChunkAt(mig.staging_lock_bitmap, gc);
+        }
+    }
+}
+
 void TRLMap::WidenLevelBitspace(size_t level_index) {
     std::lock_guard<std::mutex> lock(widen_mutex_);
 
@@ -2006,121 +2131,48 @@ void TRLMap::WidenLevelBitspace(size_t level_index) {
         for (size_t cidx = 0; cidx < old_num_chunks; ++cidx) {
             LockChunkAt(snap2->lock_bitmap, cidx);
             Chunk& ch = snap2->chunks[cidx];
-            const uint32_t ec = ch.elementCount;
+            const uint32_t chunk_level = LevelForChunkIdxInLayout(cidx, snap2->levels);
 
-            if (ec > 0) {
-                const uint32_t chunk_level = LevelForChunkIdxInLayout(cidx, snap2->levels);
-
-                // Pre-size staging entry buffers for the widened level's local split (chunk i -> 2i, 2i+1).
-                // Each child reserves ~(0.5 + epsilon) of this chunk's packed count so inserts rarely
-                // cross HeapAllocationSize buckets during migration (malloc failure skips prealloc).
-                if (chunk_level == level_index) {
-                    const LevelState& old_lv = snap2->levels[level_index];
-                    const LevelState& new_lv = mig->staging_levels[level_index];
-                    if (cidx >= old_lv.baseChunk && cidx < old_lv.baseChunk + old_lv.chunkCount) {
-                        const uint64_t local_i = cidx - old_lv.baseChunk;
-                        const uint64_t gc0 = new_lv.baseChunk + 2 * local_i;
-                        const uint64_t gc1 = gc0 + 1;
-                        if (gc1 < num_new_chunks) {
-                            constexpr double kWidenChildEntryFraction = 0.54;  // 0.5 + epsilon
-                            uint32_t cap = static_cast<uint32_t>(
-                                std::ceil(kWidenChildEntryFraction * static_cast<double>(ec)));
-                            if (cap < 1u) cap = 1u;
-                            const size_t heap = HeapAllocationSize(cap, new_lv.bitsPerEntry);
-                            for (uint64_t gc : {gc0, gc1}) {
-                                LockChunkAt(mig->staging_lock_bitmap, gc);
-                                Chunk& sch = mig->staging_chunks[gc];
-                                if (sch.entries_handle == 0) {
-                                    uint64_t h = TrlEntriesAlloc(heap);
-                                    if (h != 0) {
-                                        uint8_t* buf = PinEntries(h);
-                                        std::memset(buf, 0, heap);
-                                        ReleaseEntries(h);
-                                        sch.entries_handle = h;
-                                        sch.capacityBytes = HeapSizeToChunkCapacity(heap);
-                                        sch.elementCount = 0;
-                                    }
-                                }
-                                UnlockChunkAt(mig->staging_lock_bitmap, gc);
-                            }
-                        }
-                    }
-                }
-
-                const LevelState& chunk_st = snap2->levels[chunk_level];
-                const uint8_t la_old = chunk_st.cfg.lookaheadBits;
-                const uint8_t v_old = chunk_st.cfg.valueBits;
-                const uint32_t bpe_old = chunk_st.bitsPerEntry;
-
-                // Pin the old chunk's entries for the whole read/migrate loop. The
-                // inner InsertPackedEntryInto pins staging handles (distinct), and
-                // any compaction those trigger cannot relocate this pinned handle.
-                uint8_t* target_array = PinEntries(ch.entries_handle);
-                uint32_t entry_idx = 0;
-
-                for (uint64_t bit_off = 0; bit_off < kTrlSlotsPerChunk && entry_idx < ec; ++bit_off) {
-                    const size_t bbyte = static_cast<size_t>(bit_off / 8);
-                    const size_t bbit = bit_off % 8;
-                    if ((ch.bitmap[bbyte] & (1U << bbit)) == 0) continue;
-
-                    const uint64_t global_slot_old = cidx * kTrlSlotsPerChunk + bit_off;
-
-                    while (entry_idx < ec) {
-                        const size_t ebo = static_cast<size_t>(entry_idx) * bpe_old;
-                        const uint64_t cont = UnpackBits(target_array, ebo, 1);
-                        const uint64_t la = UnpackBits(target_array, ebo + 1, la_old);
-                        const uint64_t vl = UnpackBits(target_array, ebo + 1 + la_old, v_old);
-                        const uint64_t cons = UnpackBits(target_array, ebo + 1 + la_old + v_old, 1);
-
-                        const uint32_t li = LevelForGlobalSlotInLayout(global_slot_old, snap2->levels);
-                        const auto& ost = snap2->levels[li];
-                        uint64_t new_global;
-                        uint64_t new_la;
-
-                        if (li < level_index) {
-                            new_global = global_slot_old;
-                            new_la = la;
-                        } else if (li == level_index) {
-                            const uint64_t base = ost.baseSlot;
-                            const uint64_t local = global_slot_old - base;
-                            const uint8_t la_o = ost.cfg.lookaheadBits;
-                            const uint8_t la_n = static_cast<uint8_t>(la_o - 1U);
-                            const uint64_t K = (local << la_o) | la;
-                            const uint64_t local_n = K >> la_n;
-                            new_la = K & ((1ULL << la_n) - 1ULL);
-                            new_global = base + local_n;
-                        } else {
-                            new_global = global_slot_old + delta;
-                            new_la = la;
-                        }
-
-                        // acquire_lock true: serialize with concurrent Get/Put on the same staging chunk
-                        // (increment_level_counter false: RecountLevelPackedEntryCountsFromChunks after swap).
-                        InsertPackedEntryInto(mig->staging_chunks, mig->staging_lock_bitmap,
-                                              mig->staging_levels, new_global, li, new_la, vl, cons, true, false);
-
-                        entry_idx++;
-                        if (cont == 1) break;
-                    }
-                }
+            if (chunk_level != static_cast<uint32_t>(level_index)) {
+                // ── Handle transfer ──────────────────────────────────────
+                // A non-widened chunk's packed stream is bit-identical in
+                // the new layout (same local slots, same bpe); only its
+                // table position shifts. Move the struct — bitmap, handle,
+                // counts — instead of copying entries. Zero data movement;
+                // readers pin through the (unchanged) handle either way.
+                const uint64_t dst_idx =
+                    (chunk_level < static_cast<uint32_t>(level_index))
+                        ? cidx
+                        : cidx + (delta / kTrlSlotsPerChunk);
+                LockChunkAt(mig->staging_lock_bitmap, dst_idx);
+                Chunk& dst = mig->staging_chunks[dst_idx];
+                dst.bitmap = ch.bitmap;
+                dst.entries_handle = ch.entries_handle;
+                dst.elementCount = ch.elementCount;
+                dst.capacityBytes = ch.capacityBytes;
+                ch.entries_handle = 0;  // ownership moved: nothing to free below
+                UnlockChunkAt(mig->staging_lock_bitmap, dst_idx);
+            } else if (ch.elementCount > 0) {
+                // ── Split-repack ─────────────────────────────────────────
+                // Sequential stream split into the two exclusive children;
+                // exact-size allocation, append-only writes (no positional
+                // scans, no shifts). Pins its own handles; throw-safe.
+                SplitRepackWidenedChunk(*snap2, *mig, level_index, cidx);
             }
 
-            // Done reading the old chunk: drop the pin before freeing its handle
-            // (must not hold a pin across rinne_hfree).
-            ReleaseEntries(ch.entries_handle);
-
-            // Old-table chunk is no longer authoritative: Get/Put route to staging for this index.
-            // The flip happens under this chunk's lock, so a reader that locked the chunk and
-            // rechecked valid cannot race it. Release the old entries buffer now so we do not
-            // hold a full duplicate of migrated data until finalize (reduces peak RSS).
+            // Old-table chunk is no longer authoritative: Get/Put route to
+            // staging for this index. The flip happens under this chunk's
+            // lock, so a reader that locked the chunk and rechecked valid
+            // cannot race it. Free the split parent's buffer now (transfer
+            // path nulled the handle) so we never hold a duplicate.
             mig->old_chunk_valid[cidx].store(0, std::memory_order_release);
-            if (ec > 0 && ch.entries_handle != 0) {
+            if (ch.entries_handle != 0) {
                 TrlEntriesFree(ch.entries_handle);
-                ch.entries_handle = 0;
-                ch.capacityBytes = 0;
-                ch.elementCount = 0;
-                ch.bitmap = {};
             }
+            ch.entries_handle = 0;
+            ch.capacityBytes = 0;
+            ch.elementCount = 0;
+            ch.bitmap = {};
             UnlockChunkAt(snap2->lock_bitmap, cidx);
         }
 
