@@ -477,6 +477,11 @@ private:
                        bool acquire_lock = true);
     void RemoveOneEntryAt(const Layout& lay, uint64_t chunkIdx, uint32_t entryIndex,
                           uint64_t slot, bool removingLastInSlot);
+    void RemoveMatchingFromLevel(const Layout& lay, uint32_t level_idx, uint64_t hash,
+                                 std::unordered_map<uint16_t, int>& to_remove);
+    void CompactWithLayout(const Layout& lay, const uint8_t* key, size_t keyLen,
+                           uint16_t new_value, const std::vector<uint16_t>& old_values,
+                           const std::string& sstable_id);
 
     size_t GetSerializedChunkSizeLocked(const Layout& lay, uint64_t chunkIdx) const;
     size_t SerializeChunkLocked(const Layout& lay, uint64_t chunkIdx, uint8_t* out,

@@ -2438,14 +2438,188 @@ void TRLMap::Put(const uint8_t* key, size_t keyLen, uint16_t value,
     InsertFromHash(hash, value, false, sstable_id);
 }
 
+// Remove up to to_remove[v] entries matching (hash, v) from `hash`'s slot run
+// in `level_idx`. Used by cross-level Compact after the replacement entry has
+// been inserted in the new value's level. Caller holds no chunk locks.
+void TRLMap::RemoveMatchingFromLevel(const Layout& lay, uint32_t level_idx,
+                                     uint64_t hash,
+                                     std::unordered_map<uint16_t, int>& to_remove) {
+    const auto& st = lay.levels[level_idx];
+    const uint8_t bsp = st.cfg.bitSpacePower;
+    const uint8_t laBits = st.cfg.lookaheadBits;
+    const uint8_t vBits = st.cfg.valueBits;
+    const uint32_t bpe = st.bitsPerEntry;
+    const size_t maskVectorSize = st.continuationBitMask.size();
+    const uint64_t lookahead = ExtractLookahead(hash, bsp, laBits, lookaheadConsumed_);
+    const uint64_t local = (bsp == 0) ? 0 : (hash >> (64 - bsp));
+    const uint64_t slot = st.baseSlot + local;
+    const uint64_t bitOffset = TrlSlotBitOffsetInChunk(slot);
+    const uint64_t chunkIdx = TrlSlotChunkIndex(slot);
+
+    LockChunkAt(lay.lock_bitmap, chunkIdx);
+    Chunk& chunk = lay.chunks[chunkIdx];
+    const size_t bmByte = static_cast<size_t>(bitOffset / 8);
+    const size_t bmBit = bitOffset % 8;
+    if ((chunk.bitmap[bmByte] & (1u << bmBit)) == 0 || chunk.elementCount == 0 ||
+        chunk.entries_handle == 0) {
+        UnlockChunkAt(lay.lock_bitmap, chunkIdx);
+        return;
+    }
+    uint8_t* targetArray = PinEntries(chunk.entries_handle);
+    const uint32_t elementCount = chunk.elementCount;
+
+    // Locate the run for this slot (same fast-scan as Get/Compact).
+    int slotCount = 0;
+    {
+        const uint64_t endByte = bitOffset / 8;
+        const uint64_t endBitPos = bitOffset % 8;
+        for (uint64_t i = 0; i < endByte; i++)
+            slotCount += PopCount8(chunk.bitmap[static_cast<size_t>(i)]);
+        const uint8_t lastByte = chunk.bitmap[static_cast<size_t>(endByte)];
+        const uint8_t lastByteStripped = (endBitPos == 0) ? 0 : (lastByte & ((1 << endBitPos) - 1));
+        slotCount += PopCount8(lastByteStripped);
+    }
+    uint32_t runStart = 0;
+    if (slotCount > 0) {
+        uint32_t slotsCovered = 0;
+        size_t totalBits = static_cast<size_t>(elementCount) * bpe;
+        size_t numUint64Chunks = (totalBits + 63) / 64;
+        uint32_t fastScanEntryIdx = 0;
+        for (size_t fastChunkIdx = 0; fastChunkIdx < numUint64Chunks && slotsCovered < static_cast<uint32_t>(slotCount); fastChunkIdx++) {
+            uint64_t dataWord = 0;
+            size_t byteOffset = (fastChunkIdx * 64) / 8;
+            size_t arraySizeBytes = CalculateAllocationSize(elementCount, bpe);
+            size_t bytesToRead = 8;
+            if (byteOffset + bytesToRead > arraySizeBytes) bytesToRead = arraySizeBytes - byteOffset;
+            for (size_t j = 0; j < bytesToRead && (byteOffset + j) < arraySizeBytes; j++) {
+                dataWord |= (static_cast<uint64_t>(targetArray[byteOffset + j]) << (j * 8));
+            }
+            size_t maskIdx = fastChunkIdx % maskVectorSize;
+            uint64_t mask = st.continuationBitMask[maskIdx];
+            slotsCovered += static_cast<uint32_t>(__builtin_popcountll(dataWord & mask));
+            fastScanEntryIdx = static_cast<uint32_t>((fastChunkIdx + 1) * 64 / bpe);
+            if (fastScanEntryIdx > elementCount) fastScanEntryIdx = elementCount;
+        }
+        uint32_t startBacktrack = (fastScanEntryIdx > (64 / bpe)) ? (fastScanEntryIdx - static_cast<uint32_t>(64 / bpe)) : 0;
+        if (startBacktrack > elementCount) startBacktrack = elementCount;
+        slotsCovered = 0;
+        for (uint32_t i = 0; i < startBacktrack; i++) {
+            size_t ebo = i * bpe;
+            if (((targetArray[ebo / 8] >> (ebo % 8)) & 1) == 1) slotsCovered++;
+        }
+        for (uint32_t i = startBacktrack; i < elementCount; i++) {
+            size_t ebo = i * bpe;
+            uint8_t entryContinuation = (targetArray[ebo / 8] >> (ebo % 8)) & 1;
+            if (entryContinuation == 1) {
+                slotsCovered++;
+                if (slotsCovered >= static_cast<uint32_t>(slotCount)) {
+                    runStart = i + 1;
+                    break;
+                }
+            }
+            runStart = i + 1;
+        }
+    }
+    uint32_t runEnd = runStart;
+    for (uint32_t j = runStart; j < elementCount; j++) {
+        size_t ebo = j * bpe;
+        uint8_t jContinuation = (targetArray[ebo / 8] >> (ebo % 8)) & 1;
+        runEnd = j + 1;
+        if (jContinuation == 1) break;
+    }
+
+    // Collect matches at each candidate's own valid width.
+    std::vector<uint32_t> indices;
+    for (uint32_t j = runStart; j < runEnd; j++) {
+        size_t lbo = j * bpe + 1;
+        uint64_t entryLookahead = UnpackBits(targetArray, lbo, laBits);
+        uint64_t entryValueLocal = UnpackBits(targetArray, lbo + laBits, vBits);
+        const uint8_t w = st.value_widths[static_cast<size_t>(entryValueLocal)];
+        if (entryLookahead != (lookahead >> (laBits - w))) continue;
+        const uint16_t v = static_cast<uint16_t>(st.cfg.valueMin + entryValueLocal);
+        auto it = to_remove.find(v);
+        if (it != to_remove.end() && it->second > 0) {
+            indices.push_back(j);
+            it->second--;
+        }
+    }
+    const uint32_t K = static_cast<uint32_t>(indices.size());
+    if (K == 0) {
+        ReleaseEntries(chunk.entries_handle);
+        UnlockChunkAt(lay.lock_bitmap, chunkIdx);
+        return;
+    }
+    const uint32_t keptCount = (runEnd - runStart) - K;
+    std::unordered_set<uint32_t> remove_set(indices.begin(), indices.end());
+
+    // Repack kept run entries (order preserved).
+    const size_t tempBytes = (static_cast<size_t>(keptCount) * bpe + 7) / 8;
+    std::vector<uint8_t> temp(tempBytes);
+    size_t tempBitOff = 0;
+    for (uint32_t j = runStart; j < runEnd; j++) {
+        if (remove_set.count(j)) continue;
+        uint64_t val = UnpackBits(targetArray, static_cast<size_t>(j) * bpe, bpe);
+        PackBits(temp.data(), tempBitOff, val, bpe);
+        tempBitOff += bpe;
+    }
+    for (uint32_t i = 0; i < keptCount; i++) {
+        uint64_t val = UnpackBits(temp.data(), static_cast<size_t>(i) * bpe, bpe);
+        PackBits(targetArray, (static_cast<size_t>(runStart) + i) * bpe, val, bpe);
+    }
+
+    if (keptCount > 0) {
+        // The surviving last entry is the slot boundary.
+        const size_t lastKeptBit = (static_cast<size_t>(runStart) + keptCount - 1) * bpe;
+        targetArray[lastKeptBit / 8] |= static_cast<uint8_t>(1u << (lastKeptBit % 8));
+    } else {
+        // Run emptied: clear the slot's bitmap bit.
+        chunk.bitmap[bmByte] &= static_cast<uint8_t>(~(1u << bmBit));
+    }
+
+    // Shift the tail left by K entries.
+    const size_t tailBits = (static_cast<size_t>(elementCount) - runEnd) * bpe;
+    if (tailBits > 0) {
+        ShiftBitsLeft(targetArray,
+                      static_cast<size_t>(runEnd) * bpe,
+                      (static_cast<size_t>(runStart) + keptCount) * bpe,
+                      tailBits);
+    }
+    chunk.elementCount = elementCount - K;
+
+    if (level_packed_entry_counts_ && level_idx < level_packed_entry_counts_len_) {
+        level_packed_entry_counts_[level_idx].fetch_sub(K, std::memory_order_relaxed);
+    }
+
+    ReleaseEntries(chunk.entries_handle);
+    UnlockChunkAt(lay.lock_bitmap, chunkIdx);
+}
+
 void TRLMap::Compact(const uint8_t* key, size_t keyLen, uint16_t new_value,
                     const std::vector<uint16_t>& old_values,
                     const std::string& sstable_id) {
-    RcuReadGuard rcu;
-    const Layout& lay = *rcu_dereference(layout_);
-    if (lay.mig != nullptr) {
-        throw std::runtime_error("TRLMap: Compact is not supported during layout migration");
+    // Wait for a migration-free snapshot rather than throwing: compaction
+    // workers must coexist with the widen worker. Once we hold a read-side
+    // section on a mig-free snapshot, a concurrently STARTING widen cannot
+    // touch any chunk until its first grace period — which waits for this
+    // section — so operating on `lay` end-to-end is safe. The guard must be
+    // dropped between retries (waiting inside a section would deadlock with
+    // the widen's synchronize_rcu).
+    for (;;) {
+        {
+            RcuReadGuard rcu;
+            const Layout& lay = *rcu_dereference(layout_);
+            if (lay.mig == nullptr) {
+                CompactWithLayout(lay, key, keyLen, new_value, old_values, sstable_id);
+                return;
+            }
+        }
+        std::this_thread::yield();
     }
+}
+
+void TRLMap::CompactWithLayout(const Layout& lay, const uint8_t* key, size_t keyLen,
+                               uint16_t new_value, const std::vector<uint16_t>& old_values,
+                               const std::string& sstable_id) {
     uint64_t hash = HashKey(key, keyLen);
     uint32_t levelIdx = 0;
     uint64_t localSlot = 0;
@@ -2464,11 +2638,40 @@ void TRLMap::Compact(const uint8_t* key, size_t keyLen, uint16_t new_value,
 
     uint64_t bitOffset = TrlSlotBitOffsetInChunk(slot);
     uint64_t chunkIdx = TrlSlotChunkIndex(slot);
-    LockChunkAt(lay.lock_bitmap, chunkIdx);
+    // Partition old values by level: same-level removals happen inside the
+    // combined remove+insert repack below; cross-level removals run AFTER the
+    // insert (insert-before-remove: a transient duplicate is benign — the DB
+    // read path resolves candidate buckets by recency — a transient absence
+    // would be a lost key).
     std::unordered_map<uint16_t, int> to_remove;
-    for (uint16_t v : old_values)
-        to_remove[v]++;
+    std::unordered_map<uint32_t, std::unordered_map<uint16_t, int>> foreign_removals;
+    for (uint16_t v : old_values) {
+        const uint32_t vl = LevelForValue(lay.levels, v);
+        if (vl == levelIdx) to_remove[v]++;
+        else foreign_removals[vl][v]++;
+    }
+    // The in-run repack below inserts WITHOUT growing the buffer — valid only
+    // when it also removes at least one same-level entry (net size <= old).
+    // With no same-level removals (pure cross-level compaction) or an empty
+    // destination chunk, insert via the general path, which allocates/grows.
+    auto insert_then_foreign = [&]() {
+        InsertFromHash(hash, new_value, /*appendToLog=*/false, sstable_id,
+                       /*acquire_lock=*/true);
+        for (auto& fr : foreign_removals) {
+            RemoveMatchingFromLevel(lay, fr.first, hash, fr.second);
+        }
+    };
+    if (to_remove.empty()) {
+        insert_then_foreign();
+        return;
+    }
+    LockChunkAt(lay.lock_bitmap, chunkIdx);
     uint8_t* targetArray = PinEntries(lay.chunks[chunkIdx].entries_handle);
+    if (targetArray == nullptr) {
+        UnlockChunkAt(lay.lock_bitmap, chunkIdx);
+        insert_then_foreign();
+        return;
+    }
     uint32_t elementCount = lay.chunks[chunkIdx].elementCount;
     const Chunk& chunk = lay.chunks[chunkIdx];
     uint64_t endByte = bitOffset / 8;
@@ -2547,6 +2750,14 @@ void TRLMap::Compact(const uint8_t* key, size_t keyLen, uint16_t new_value,
         }
     }
     const uint32_t K = static_cast<uint32_t>(indices_to_remove.size());
+    if (K == 0) {
+        // Nothing to reclaim in this run: the +1 repack would overrun the
+        // buffer. Fall back to the general (allocating) insert path.
+        ReleaseEntries(chunk.entries_handle);
+        UnlockChunkAt(lay.lock_bitmap, chunkIdx);
+        insert_then_foreign();
+        return;
+    }
     const uint32_t keptCount = (runEnd - runStart) - K;
     std::unordered_set<uint32_t> remove_set(indices_to_remove.begin(), indices_to_remove.end());
 
@@ -2615,6 +2826,11 @@ void TRLMap::Compact(const uint8_t* key, size_t keyLen, uint16_t new_value,
         AppendToSstableSegment(lay, hash, sstable_id);
 
     UnlockChunkAt(lay.lock_bitmap, chunkIdx);
+
+    // Phase 2: cross-level removals (one chunk lock at a time — never two).
+    for (auto& fr : foreign_removals) {
+        RemoveMatchingFromLevel(lay, fr.first, hash, fr.second);
+    }
 }
 
 void TRLMap::AppendToSstableSegment(const Layout& lay, uint64_t hash, const std::string& sstable_id) {

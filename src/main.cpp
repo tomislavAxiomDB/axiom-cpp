@@ -367,7 +367,8 @@ void TestTRLMapMultiLevel(int numThreads, int numElements,
                           std::optional<uint64_t> seed = std::nullopt,
                           bool streamKeys = false,
                           int64_t fpProbes = 0,
-                          bool replenishTest = false) {
+                          bool replenishTest = false,
+                          bool crossCompactTest = false) {
     const uint64_t kInsertProgressInterval =
         (static_cast<uint64_t>(numElements) >= 100000000ull) ? 10000000ull : 100000ull;
 
@@ -504,7 +505,13 @@ void TestTRLMapMultiLevel(int numThreads, int numElements,
                     const uint64_t vm = kbuf ^ (kbuf >> 32);
                     uint16_t value =
                         static_cast<uint16_t>(vminAll + static_cast<uint16_t>(vm % valueSpan));
-                    if (replenishTest) {
+                    if (crossCompactTest) {
+                        // Confine inserts to level 0's buckets; the cross-compact
+                        // cycle moves every key to level 1.
+                        const auto& c0 = levelCfgs[0];
+                        const uint16_t r0 = static_cast<uint16_t>(c0.valueMax - c0.valueMin + 1);
+                        value = static_cast<uint16_t>(c0.valueMin + (value % r0));
+                    } else if (replenishTest) {
                         // Confine inserts to each level's lower-half buckets so the
                         // upper half stays fresh for the replenish/compact cycle.
                         for (const auto& c : levelCfgs) {
@@ -598,22 +605,39 @@ void TestTRLMapMultiLevel(int numThreads, int numElements,
         std::cout << "[FP:" << tag << "] analytic prediction (n/2^K): " << predicted << std::endl;
     };
 
+    const bool rewriteCycle = replenishTest || crossCompactTest;
     if (fpProbes > 0) {
         trlMap.StopLevelLoadWorkers();  // settle the layout for a clean number
-        runFpProbe(replenishTest ? "pre-replenish" : "final");
+        runFpProbe(rewriteCycle ? "pre-replenish" : "final");
     }
 
-    if (replenishTest && fpProbes > 0) {
+    if (rewriteCycle && fpProbes > 0) {
         // Simulate the compaction regeneration cycle: every key moves from its
         // lower-half bucket to the corresponding fresh upper-half bucket in the
         // same level. NotifyBucketCreated replenishes each target bucket's
         // width (contract holds: upper-half values carry no live entries), and
         // Compact rewrites each key's entry with full-width lookahead.
-        std::cout << std::endl << "=== Replenish phase: notify + compact-rewrite all keys ===" << std::endl;
-        for (const auto& c : levelCfgs) {
-            const uint16_t half = static_cast<uint16_t>((c.valueMax - c.valueMin + 1) / 2);
-            for (uint16_t v = c.valueMin + half; v <= c.valueMax; ++v) {
+        std::cout << std::endl << "=== Replenish phase: notify + compact-rewrite all keys ("
+                  << (crossCompactTest ? "cross-level" : "same-level") << ") ===" << std::endl;
+        if (levelLoadWidenThreshold > 0.0) {
+            // Keep the widen worker alive during the rewrite: the destination
+            // level must widen as it fills or its chunks balloon and every
+            // insert pays a quadratic positional scan (production behavior is
+            // compaction and widening running concurrently).
+            trlMap.StartLevelLoadWorkers(levelLoadWidenThreshold,
+                                         std::chrono::milliseconds(levelLoadPollMs));
+        }
+        if (crossCompactTest) {
+            const auto& c1 = levelCfgs[1];
+            for (uint16_t v = c1.valueMin; v <= c1.valueMax; ++v) {
                 trlMap.NotifyBucketCreated(v);
+            }
+        } else {
+            for (const auto& c : levelCfgs) {
+                const uint16_t half = static_cast<uint16_t>((c.valueMax - c.valueMin + 1) / 2);
+                for (uint16_t v = c.valueMin + half; v <= c.valueMax; ++v) {
+                    trlMap.NotifyBucketCreated(v);
+                }
             }
         }
         const auto t0 = std::chrono::high_resolution_clock::now();
@@ -621,27 +645,82 @@ void TestTRLMapMultiLevel(int numThreads, int numElements,
         for (size_t i = 0; i < static_cast<size_t>(numElements); ++i) {
             const uint64_t kbuf = (static_cast<uint64_t>(i) + seedMix) * 0x9E3779B97F4A7C15ull;
             const uint64_t vm = kbuf ^ (kbuf >> 32);
-            const uint16_t vOld =
+            const uint16_t vBase =
                 static_cast<uint16_t>(vminAll + static_cast<uint16_t>(vm % valueSpan));
-            // Map to this level's lower half, as the insert loop did.
-            uint16_t lvlMin = 0, lvlRange = 0;
-            for (const auto& c : levelCfgs) {
-                if (vOld >= c.valueMin && vOld <= c.valueMax) {
-                    lvlMin = c.valueMin;
-                    lvlRange = static_cast<uint16_t>(c.valueMax - c.valueMin + 1);
-                    break;
+            uint16_t vLow, vNew;
+            if (crossCompactTest) {
+                const auto& c0 = levelCfgs[0];
+                const auto& c1 = levelCfgs[1];
+                const uint16_t r0 = static_cast<uint16_t>(c0.valueMax - c0.valueMin + 1);
+                const uint16_t r1 = static_cast<uint16_t>(c1.valueMax - c1.valueMin + 1);
+                vLow = static_cast<uint16_t>(c0.valueMin + (vBase % r0));
+                vNew = static_cast<uint16_t>(c1.valueMin + ((vLow - c0.valueMin) % r1));
+            } else {
+                uint16_t lvlMin = 0, lvlRange = 0;
+                for (const auto& c : levelCfgs) {
+                    if (vBase >= c.valueMin && vBase <= c.valueMax) {
+                        lvlMin = c.valueMin;
+                        lvlRange = static_cast<uint16_t>(c.valueMax - c.valueMin + 1);
+                        break;
+                    }
                 }
+                const uint16_t half = static_cast<uint16_t>(lvlRange / 2);
+                vLow = static_cast<uint16_t>(lvlMin + ((vBase - lvlMin) % half));
+                vNew = static_cast<uint16_t>(vLow + half);
             }
-            const uint16_t half = static_cast<uint16_t>(lvlRange / 2);
-            const uint16_t vLow = static_cast<uint16_t>(lvlMin + ((vOld - lvlMin) % half));
-            const uint16_t vNew = static_cast<uint16_t>(vLow + half);
             trlMap.Compact(reinterpret_cast<const uint8_t*>(&kbuf), sizeof(kbuf), vNew, {vLow});
         }
         const auto t1 = std::chrono::high_resolution_clock::now();
         std::cout << "[replenish] compact-rewrote " << numElements << " keys in "
                   << std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count()
                   << " ms" << std::endl;
+        trlMap.StopLevelLoadWorkers();  // settle again for the post probe
         runFpProbe("post-replenish");
+
+        // Positive verification: every key must resolve to its NEW bucket and
+        // never its old one (all old buckets are fully drained, so an old
+        // value in any Get result is a hard failure, not an FP).
+        uint64_t vfail_missing = 0, vfail_stale = 0;
+        for (size_t i = 0; i < static_cast<size_t>(numElements); ++i) {
+            const uint64_t kbuf = (static_cast<uint64_t>(i) + seedMix) * 0x9E3779B97F4A7C15ull;
+            const uint64_t vm = kbuf ^ (kbuf >> 32);
+            const uint16_t vBase =
+                static_cast<uint16_t>(vminAll + static_cast<uint16_t>(vm % valueSpan));
+            uint16_t vLow, vNew;
+            if (crossCompactTest) {
+                const auto& c0 = levelCfgs[0];
+                const auto& c1 = levelCfgs[1];
+                const uint16_t r0 = static_cast<uint16_t>(c0.valueMax - c0.valueMin + 1);
+                const uint16_t r1 = static_cast<uint16_t>(c1.valueMax - c1.valueMin + 1);
+                vLow = static_cast<uint16_t>(c0.valueMin + (vBase % r0));
+                vNew = static_cast<uint16_t>(c1.valueMin + ((vLow - c0.valueMin) % r1));
+            } else {
+                uint16_t lvlMin = 0, lvlRange = 0;
+                for (const auto& c : levelCfgs) {
+                    if (vBase >= c.valueMin && vBase <= c.valueMax) {
+                        lvlMin = c.valueMin;
+                        lvlRange = static_cast<uint16_t>(c.valueMax - c.valueMin + 1);
+                        break;
+                    }
+                }
+                const uint16_t half = static_cast<uint16_t>(lvlRange / 2);
+                vLow = static_cast<uint16_t>(lvlMin + ((vBase - lvlMin) % half));
+                vNew = static_cast<uint16_t>(vLow + half);
+            }
+            const auto got = trlMap.Get(reinterpret_cast<const uint8_t*>(&kbuf), sizeof(kbuf));
+            bool hasNew = false, hasOld = false;
+            for (uint16_t g : got) {
+                if (g == vNew) hasNew = true;
+                if (g == vLow) hasOld = true;
+            }
+            if (!hasNew) vfail_missing++;
+            if (hasOld) vfail_stale++;
+        }
+        std::cout << "[verify] keys missing their new bucket: " << vfail_missing << std::endl;
+        std::cout << "[verify] keys still returning old bucket: " << vfail_stale << std::endl;
+        std::cout << ((vfail_missing == 0 && vfail_stale == 0)
+                      ? "[verify] REWRITE VERIFICATION PASSED"
+                      : "[verify] REWRITE VERIFICATION FAILED") << std::endl;
     }
 
     std::chrono::nanoseconds totalThreadTime(0);
@@ -2396,6 +2475,7 @@ int main(int argc, char* argv[]) {
         bool streamKeys = false;
         int64_t fpProbes = 0;
         bool replenishTest = false;
+        bool crossCompactTest = false;
         std::vector<int> positionals;
 
         for (int i = 2; i < argc;) {
@@ -2437,6 +2517,9 @@ int main(int argc, char* argv[]) {
                 ++i;
             } else if (arg == "--replenish-test") {
                 replenishTest = true;
+                ++i;
+            } else if (arg == "--cross-compact-test") {
+                crossCompactTest = true;
                 ++i;
             } else if (arg == "--fp-probes") {
                 if (i + 1 >= argc) {
@@ -2482,7 +2565,7 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
             TestTRLMapMultiLevel(numThreads, numElements, mlLevels, mlWeights, levelLoadFillRatio, levelLoadPollMs,
-                                  seed, streamKeys, fpProbes, replenishTest);
+                                  seed, streamKeys, fpProbes, replenishTest, crossCompactTest);
         } else {
             TestTRLMap(numThreads, numElements);
         }
