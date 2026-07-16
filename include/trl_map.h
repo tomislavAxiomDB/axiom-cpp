@@ -341,6 +341,15 @@ private:
         uint64_t chunkCount = 0;     // slotCount / kTrlSlotsPerChunk
         uint32_t bitsPerEntry = 0;   // == 1 + cfg.lookaheadBits + cfg.valueBits
         std::vector<uint64_t> continuationBitMask;
+        // Per-value lookahead width registry (docs/trlmap_lookahead_registry.md):
+        // value_widths[v - cfg.valueMin] = number of VALID lookahead bits for
+        // entries carrying value v (runs are immutable, so width is uniform per
+        // value). Entries store their bits right-aligned from position bsp, so
+        // an entry of width w matches a full-width query lookahead q when
+        // entry_la == q >> (cfg.lookaheadBits - w). Lives inside the RCU
+        // snapshot; mutations only via snapshot publication (widen decrements
+        // the widened level's widths; run creation replenishes to full width).
+        std::vector<uint8_t> value_widths;
     };
     // ─── RCU-published layout snapshot ──────────────────────────────────────
     // The entire mutable layout — levels, chunk table, lock bitmap, sizes, and

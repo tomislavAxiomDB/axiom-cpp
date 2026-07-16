@@ -748,6 +748,11 @@ void TRLMap::BuildLevelStatesFromConfigs(const std::vector<LevelConfig>& cfgs,
         st.chunkCount = st.slotCount / kTrlSlotsPerChunk;
         st.bitsPerEntry = 1u + static_cast<uint32_t>(st.cfg.lookaheadBits) + static_cast<uint32_t>(st.cfg.valueBits);
         st.continuationBitMask = GenerateContinuationBitMask(st.bitsPerEntry);
+        // Width registry starts degenerate: every value at the full field
+        // width (== cfg.lookaheadBits). Widen/replenish adjust per value.
+        st.value_widths.assign(
+            static_cast<size_t>(st.cfg.valueMax - st.cfg.valueMin) + 1,
+            st.cfg.lookaheadBits);
         out_levels->push_back(std::move(st));
         base += st.slotCount;
     }
@@ -2228,8 +2233,11 @@ std::vector<uint16_t> TRLMap::Get(const uint8_t* key, size_t keyLen) {
                 const uint8_t jContinuation = (targetArray[jByteIdx] >> jBitIdx) & 1;
                 const size_t lookaheadBitOffset = jEntryBitOffset + 1;
                 const uint64_t entryLookahead = UnpackBits(targetArray, lookaheadBitOffset, laBits);
-                if (entryLookahead == lookahead) {
-                    const uint64_t entryValueLocal = UnpackBits(targetArray, lookaheadBitOffset + laBits, vBits);
+                // Per-value valid width: an entry of width w stores the top w
+                // query lookahead bits, right-aligned (see LevelState::value_widths).
+                const uint64_t entryValueLocal = UnpackBits(targetArray, lookaheadBitOffset + laBits, vBits);
+                const uint8_t w = st.value_widths[static_cast<size_t>(entryValueLocal)];
+                if (entryLookahead == (lookahead >> (laBits - w))) {
                     const uint64_t entryValue = static_cast<uint64_t>(st.cfg.valueMin) + entryValueLocal;
                     result.push_back(static_cast<uint16_t>(entryValue));
                 }
@@ -2462,8 +2470,11 @@ void TRLMap::Compact(const uint8_t* key, size_t keyLen, uint16_t new_value,
     for (uint32_t j = runStart; j < runEnd; j++) {
         size_t lookaheadBitOffset = j * bitsPerEntry + 1;
         uint64_t entryLookahead = UnpackBits(targetArray, lookaheadBitOffset, lookaheadBits);
-        if (entryLookahead != lookahead) continue;
         uint64_t entryValueLocal = UnpackBits(targetArray, lookaheadBitOffset + lookaheadBits, valueBits);
+        // Match each candidate at ITS value's valid lookahead width (top-w
+        // query bits; see LevelState::value_widths).
+        const uint8_t w = st.value_widths[static_cast<size_t>(entryValueLocal)];
+        if (entryLookahead != (lookahead >> (lookaheadBits - w))) continue;
         uint64_t entryValue = static_cast<uint64_t>(st.cfg.valueMin) + entryValueLocal;
         uint16_t v = static_cast<uint16_t>(entryValue);
         auto it = to_remove.find(v);
@@ -2510,11 +2521,14 @@ void TRLMap::Compact(const uint8_t* key, size_t keyLen, uint16_t new_value,
     size_t bitPos = 0;
     PackBits(targetArray, entryBitOffset + bitPos, 1, 1);  // continuation = 1 (slot end)
     bitPos += 1;
-    PackBits(targetArray, entryBitOffset + bitPos, lookahead, lookaheadBits);
-    bitPos += lookaheadBits;
     {
         const uint64_t localValue =
             (new_value < st.cfg.valueMin) ? 0ULL : static_cast<uint64_t>(new_value - st.cfg.valueMin);
+        // Store the new entry's lookahead at ITS value's valid width
+        // (top-w bits of the full-width query lookahead, right-aligned).
+        const uint8_t w_new = st.value_widths[static_cast<size_t>(localValue)];
+        PackBits(targetArray, entryBitOffset + bitPos, lookahead >> (lookaheadBits - w_new), lookaheadBits);
+        bitPos += lookaheadBits;
         PackBits(targetArray, entryBitOffset + bitPos, localValue & ((valueBits >= 64) ? ~0ULL : ((1ULL << valueBits) - 1ULL)), valueBits);
     }
     bitPos += valueBits;
@@ -2897,13 +2911,16 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
     
     PackBits(base, entryBitOffset + bitPos, newContinuation, 1);
     bitPos += 1;
-    
-    // Pack lookahead
-    PackBits(base, entryBitOffset + bitPos, lookahead, lookaheadBits);
+
+    // Pack lookahead at this value's valid width (top-w bits, right-aligned;
+    // see LevelState::value_widths). Degenerate registry: w == field width.
+    const uint64_t localValueForWidth = static_cast<uint64_t>(value - st.cfg.valueMin);
+    const uint8_t w_ins = st.value_widths[static_cast<size_t>(localValueForWidth)];
+    PackBits(base, entryBitOffset + bitPos, lookahead >> (lookaheadBits - w_ins), lookaheadBits);
     bitPos += lookaheadBits;
-    
+
     // Pack value (truncated to valueBits_ width)
-    const uint64_t localValue = static_cast<uint64_t>(value - st.cfg.valueMin);
+    const uint64_t localValue = localValueForWidth;
     uint64_t truncatedValue = localValue & ((valueBits >= 64) ? ~0ULL : ((1ULL << valueBits) - 1ULL));
     PackBits(base, entryBitOffset + bitPos, truncatedValue, valueBits);
     bitPos += valueBits;
