@@ -1864,6 +1864,33 @@ void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
     }
 }
 
+void TRLMap::NotifyBucketCreated(uint16_t value) {
+    // Serialized with widening (and other notifies): layout_ transitions are
+    // single-writer under widen_mutex_, so cur->mig is always null here.
+    std::lock_guard<std::mutex> lock(widen_mutex_);
+    Layout* cur = layout_;
+    const uint32_t li = LevelForValue(cur->levels, value);
+    const LevelState& lv = cur->levels[li];
+    if (value < lv.cfg.valueMin || value > lv.cfg.valueMax) return;
+    const size_t idx = static_cast<size_t>(value - lv.cfg.valueMin);
+    const uint8_t full = lv.cfg.lookaheadBits;
+    if (lv.value_widths[idx] == full) return;  // already at full width
+
+    auto next = std::make_unique<Layout>();
+    next->levels = cur->levels;  // copies value_widths with the rest
+    next->chunks = cur->chunks;
+    next->lock_bitmap = cur->lock_bitmap;
+    next->num_chunks = cur->num_chunks;
+    next->bit_space_size = cur->bit_space_size;
+    next->mig = nullptr;
+    next->levels[li].value_widths[idx] = full;
+
+    Layout* published = next.release();
+    rcu_assign_pointer(layout_, published);
+    urcu_memb_synchronize_rcu();
+    delete cur;  // struct only — tables transferred to the successor
+}
+
 void TRLMap::WidenLevelBitspace(size_t level_index) {
     std::lock_guard<std::mutex> lock(widen_mutex_);
 

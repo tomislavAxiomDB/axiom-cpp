@@ -202,6 +202,15 @@ public:
     // Multi-level mode only.
     bool AddLevel(const LevelConfig& level);
 
+    // Replenish the lookahead width for a freshly created bucket (run) ID.
+    // Contract: the caller guarantees no live TRLMap entries carry `value`
+    // (true at bucket allocation time — compaction removes a retiring
+    // bucket's entries before its ID is released for reuse). Publishes a
+    // successor layout snapshot with width_of[value] restored to the full
+    // field width; this is the regeneration step that pays down widen debt
+    // and re-enables widening once all live values are replenished.
+    void NotifyBucketCreated(uint16_t value);
+
     // Retrieve the packed hash vector for the given sstable_id and remove its entry.
     // Returns the vector of hashes (8 bytes each, little-endian). Empty if not found.
     std::vector<uint8_t> TakeSstableSegment(const std::string& sstable_id);

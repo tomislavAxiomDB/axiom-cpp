@@ -1415,6 +1415,9 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
         // TODO: propagate error
         return;
     }
+    // Fresh bucket: replenish its TRLMap lookahead width before the flush
+    // inserts entries under it (docs/trlmap_lookahead_registry.md).
+    trl_map_->NotifyBucketCreated(bucket_id_allocator_->ParseBucketId(bucket_id));
 
     // No need to swap buffers - the MemtableSet is locked and no new writes
     // will occur, so we can flush directly from the secondary buffer

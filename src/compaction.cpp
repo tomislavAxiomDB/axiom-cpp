@@ -205,6 +205,11 @@ std::optional<BucketMetadata> CompactRuns(
     }
 
     uint16_t output_bucket_uint16 = BucketIdToNumber(output_bucket_id);
+    if (trl_map != nullptr) {
+        // Fresh bucket: replenish its lookahead width before any entries are
+        // written under it (regeneration; see docs/trlmap_lookahead_registry.md).
+        trl_map->NotifyBucketCreated(output_bucket_uint16);
+    }
     const std::string bmeta_file_path = data_directory + "/" + output_bucket_id + ".bmeta";
     const std::string vpmeta_file_path = data_directory + "/" + output_bucket_id + ".vpmeta";
     const std::string csmeta_file_path = data_directory + "/" + output_bucket_id + ".csmeta";
