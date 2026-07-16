@@ -144,6 +144,8 @@ public:
         uint64_t baseChunk = 0;
         uint64_t chunkCount = 0;
         uint32_t bitsPerEntry = 0;
+        uint8_t minValueWidth = 0;   // min over value_widths (effective K = bsp + this)
+        uint8_t maxValueWidth = 0;
     };
 
     // Expected average packed entries per chunk assuming keys hash uniformly into the level's
@@ -486,7 +488,8 @@ private:
     // for the copy-out, and all staging writes take the staging chunk's lock.
     void BuildLevelStatesFromConfigs(const std::vector<LevelConfig>& cfgs,
                                      std::vector<LevelState>* out_levels,
-                                     uint64_t* out_bit_space_size) const;
+                                     uint64_t* out_bit_space_size,
+                                     bool enforce_uniform_k = true) const;
     uint64_t GlobalSlotForHashAndValueWithLevels(uint64_t hash, uint16_t value,
                                                  const std::vector<LevelState>& levels,
                                                  uint32_t* out_level_idx,

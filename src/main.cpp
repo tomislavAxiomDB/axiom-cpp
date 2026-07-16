@@ -553,9 +553,11 @@ void TestTRLMapMultiLevel(int numThreads, int numElements,
         // value any probe returns is a false hit by construction.
         trlMap.StopLevelLoadWorkers();  // settle the layout for a clean number
         const auto layouts = trlMap.GetLevelLayout();
+        // Effective K uses the registry's minimum valid width, not the field
+        // width — widths degrade with widens and replenish via compaction.
         const uint32_t K = layouts.empty()
             ? 0 : static_cast<uint32_t>(layouts[0].cfg.bitSpacePower) +
-                  static_cast<uint32_t>(layouts[0].cfg.lookaheadBits);
+                  static_cast<uint32_t>(layouts[0].minValueWidth);
         std::cout << std::endl << "=== FP probe phase: " << fpProbes
                   << " never-inserted keys (K=" << K << ") ===" << std::endl;
         std::mt19937_64 prng(seed.value_or(12345) ^ 0xF00DF00DDEADBEEFULL);

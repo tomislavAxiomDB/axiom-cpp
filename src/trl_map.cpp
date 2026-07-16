@@ -703,7 +703,8 @@ uint64_t TRLMap::GlobalSlotForHashAndValueWithLevels(uint64_t hash, uint16_t val
 
 void TRLMap::BuildLevelStatesFromConfigs(const std::vector<LevelConfig>& cfgs,
                                           std::vector<LevelState>* out_levels,
-                                          uint64_t* out_bit_space_size) const {
+                                          uint64_t* out_bit_space_size,
+                                          bool enforce_uniform_k) const {
     if (cfgs.empty()) {
         throw std::invalid_argument("TRLMap: rebuild requires at least one level");
     }
@@ -724,7 +725,11 @@ void TRLMap::BuildLevelStatesFromConfigs(const std::vector<LevelConfig>& cfgs,
         }
         const uint32_t k =
             static_cast<uint32_t>(st.cfg.bitSpacePower) + static_cast<uint32_t>(st.cfg.lookaheadBits);
-        if (k != expectedK) {
+        if (enforce_uniform_k && k != expectedK) {
+            // Construction-time invariant only. At runtime, widening grows one
+            // level's bsp while the lookahead FIELD stays constant (valid
+            // widths tracked per value in the registry), so bsp+la legitimately
+            // diverges across levels.
             throw std::invalid_argument("TRLMap: unified output space mismatch (bitSpacePower + lookaheadBits differs across levels)");
         }
         if (i > 0) {
@@ -1008,6 +1013,12 @@ std::vector<TRLMap::LevelLayout> TRLMap::GetLevelLayout() const {
         ll.baseChunk = levels[i].baseChunk;
         ll.chunkCount = levels[i].chunkCount;
         ll.bitsPerEntry = levels[i].bitsPerEntry;
+        if (!levels[i].value_widths.empty()) {
+            auto mm = std::minmax_element(levels[i].value_widths.begin(),
+                                          levels[i].value_widths.end());
+            ll.minValueWidth = *mm.first;
+            ll.maxValueWidth = *mm.second;
+        }
         out.push_back(ll);
     }
     return out;
@@ -1733,8 +1744,7 @@ void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
     const uint64_t local_i = cidx - old_lv.baseChunk;
     const uint64_t gc0 = new_lv.baseChunk + 2 * local_i;
 
-    const uint8_t la_o = old_lv.cfg.lookaheadBits;
-    const uint8_t la_n = static_cast<uint8_t>(la_o - 1U);
+    const uint8_t la_field = old_lv.cfg.lookaheadBits;  // constant across widens
     const uint8_t vb = old_lv.cfg.valueBits;
     const uint32_t bpe_old = old_lv.bitsPerEntry;
     const uint32_t bpe_new = new_lv.bitsPerEntry;
@@ -1813,16 +1823,23 @@ void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
                 uint32_t sub_n = 0;
                 for (uint32_t i = run_start; i < run_end; ++i) {
                     const size_t ebo = static_cast<size_t>(i) * bpe_old;
-                    const uint64_t la = UnpackBits(src, ebo + 1, la_o);
-                    if (static_cast<int>(la >> la_n) != msb) continue;
-                    const uint64_t vl = UnpackBits(src, ebo + 1 + la_o, vb);
+                    const uint64_t la = UnpackBits(src, ebo + 1, la_field);
+                    const uint64_t vl = UnpackBits(src, ebo + 1 + la_field, vb);
+                    // Route by THIS entry's top valid lookahead bit (per-value
+                    // width; >= 1 by the widen gate). The bit moves into the
+                    // slot index; the registry decrement in the successor
+                    // snapshot accounts for the width loss.
+                    const uint8_t w = old_lv.value_widths[static_cast<size_t>(vl)];
+                    if (static_cast<int>((la >> (w - 1)) & 1ULL) != msb) continue;
 
                     const size_t off = static_cast<size_t>(out_idx[side]) * bpe_new;
                     // continuation placeholder 0; boundary set below on sub-run end
-                    if (la_n > 0) {
-                        PackBits(dst[side], off + 1, la & ((1ULL << la_n) - 1ULL), la_n);
+                    const uint64_t la_kept =
+                        (w >= 2) ? (la & ((1ULL << (w - 1)) - 1ULL)) : 0ULL;
+                    if (la_field > 0) {
+                        PackBits(dst[side], off + 1, la_kept, la_field);
                     }
-                    PackBits(dst[side], off + 1 + la_n, vl, vb);
+                    PackBits(dst[side], off + 1 + la_field, vl, vb);
                     out_idx[side]++;
                     sub_n++;
                 }
@@ -1854,7 +1871,16 @@ void TRLMap::WidenLevelBitspace(size_t level_index) {
     // this thread performs them, so plain reads of layout_ are safe here.
     Layout* cur = layout_;
     if (cur->levels.empty() || level_index >= cur->levels.size()) return;
-    if (cur->levels[level_index].cfg.lookaheadBits < 1) return;
+    // Regeneration-debt gate: widening promotes each entry's top VALID
+    // lookahead bit into the slot index, so every live value in the level
+    // must have width >= 1. Compaction replenishment (NotifyBucketCreated)
+    // is what re-enables widening once debt accumulates.
+    {
+        const auto& vw = cur->levels[level_index].value_widths;
+        for (uint8_t w : vw) {
+            if (w < 1) return;
+        }
+    }
 
     const uint64_t delta = 1ULL << cur->levels[level_index].cfg.bitSpacePower;
     const size_t old_num_chunks = cur->num_chunks;
@@ -1866,8 +1892,8 @@ void TRLMap::WidenLevelBitspace(size_t level_index) {
     }
     new_cfgs[level_index].bitSpacePower =
         static_cast<uint8_t>(new_cfgs[level_index].bitSpacePower + 1U);
-    new_cfgs[level_index].lookaheadBits =
-        static_cast<uint8_t>(new_cfgs[level_index].lookaheadBits - 1U);
+    // The lookahead FIELD width stays constant; the stolen bit is tracked by
+    // decrementing the widened level's value_widths in the successor snapshot.
 
     // ── Phase A: build EVERYTHING before publishing anything ────────────────
     // Staging tables, the valid array, and all three candidate snapshots
@@ -1882,7 +1908,17 @@ void TRLMap::WidenLevelBitspace(size_t level_index) {
     std::unique_ptr<Layout> snap3_owner;    // staging promoted to live
     std::unique_ptr<Layout> restore_owner;  // live tables, mig cleared (abort)
     try {
-        BuildLevelStatesFromConfigs(new_cfgs, &mig->staging_levels, &bit_space_new);
+        BuildLevelStatesFromConfigs(new_cfgs, &mig->staging_levels, &bit_space_new,
+                                    /*enforce_uniform_k=*/false);
+        // Carry per-value widths across the migration (BuildLevelStates
+        // resets them to the degenerate field width); the widened level's
+        // values each lose the promoted bit.
+        for (size_t i = 0; i < mig->staging_levels.size(); ++i) {
+            mig->staging_levels[i].value_widths = cur->levels[i].value_widths;
+        }
+        for (uint8_t& w : mig->staging_levels[level_index].value_widths) {
+            w = static_cast<uint8_t>(w - 1u);
+        }
         const size_t num_new_chunks =
             static_cast<size_t>((bit_space_new + kTrlSlotsPerChunk - 1) / kTrlSlotsPerChunk);
         if (num_new_chunks == 0) {
