@@ -149,9 +149,64 @@ public:
     BucketIdAllocator* GetBucketIdAllocator() { return bucket_id_allocator_.get(); }
     const BucketIdAllocator* GetBucketIdAllocator() const { return bucket_id_allocator_.get(); }
     
+    // In-memory fence/metadata footprint, aggregated across live buckets.
+    struct FenceMemory {
+        uint64_t compressed_chunk_seps = 0;  // zstd blocks (intra-chunk separators)
+        uint64_t inter_chunk_seps = 0;       // raw inter-chunk separators
+        uint64_t fence_pointers_raw = 0;
+        uint64_t valid_bitmaps = 0;
+        uint64_t sstable_ids = 0;
+        uint64_t chunk_structs = 0;          // ChunkEntry bookkeeping
+        uint64_t total = 0;
+        size_t buckets = 0;
+    };
+    FenceMemory GetFenceMemory() const {
+        FenceMemory fm;
+        std::shared_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
+        for (const auto& [id, md] : bucket_metadata_) {
+            fm.buckets++;
+            fm.fence_pointers_raw += md.fence_pointers_raw.size();
+            fm.valid_bitmaps += md.valid_pages_bitmap.size();
+            fm.sstable_ids += md.sstable_ids.size() * sizeof(uint64_t);
+            for (const auto& c : md.chunks) {
+                fm.compressed_chunk_seps += c.compressed_data.size();
+                fm.chunk_structs += sizeof(c);
+            }
+            for (const auto& sep : md.chunk_separators) fm.inter_chunk_seps += sep.size();
+        }
+        fm.total = fm.compressed_chunk_seps + fm.inter_chunk_seps + fm.fence_pointers_raw +
+                   fm.valid_bitmaps + fm.sstable_ids + fm.chunk_structs;
+        return fm;
+    }
+
+    // Read-path counters (relaxed atomics, negligible cost): decompose Gets
+    // into bucket probes, wasted probes (scan found nothing — false-positive
+    // candidates or stale ordering), and physical page reads.
+    struct ReadStats {
+        uint64_t gets;
+        uint64_t bucket_probes;
+        uint64_t probe_misses;
+        uint64_t page_reads;
+    };
+    ReadStats GetReadStats() const {
+        return {stat_gets_.load(std::memory_order_relaxed),
+                stat_bucket_probes_.load(std::memory_order_relaxed),
+                stat_probe_misses_.load(std::memory_order_relaxed),
+                stat_page_reads_.load(std::memory_order_relaxed)};
+    }
+
     // Get bucket IDs sorted by recency (newest first)
     // Returns vector of bucket_id strings, ordered from most recent to oldest
     std::vector<std::string> GetBucketsByRecency() const;
+
+    // Debug: candidate page for a key per the LIVE in-memory metadata of a bucket
+    // (what Get actually consults). SIZE_MAX if bucket unknown / no candidate.
+    size_t DebugCandidatePage(const std::string& bucket_id, const std::vector<uint8_t>& key) const {
+        std::shared_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
+        auto it = bucket_metadata_.find(bucket_id);
+        if (it == bucket_metadata_.end()) return SIZE_MAX;
+        return it->second.find_candidate_page(key);
+    }
 
     // True when no tier currently qualifies for a merge and no merge is in flight.
     // (Tiered mode; always true when num_tiers == 1.)
@@ -227,6 +282,11 @@ private:
     // TRLMap for key-to-bucket mapping (Temporally-Regenerative Lookahead map)
     // Default bitSpaceSize: 2^24 (16,777,216)
     std::unique_ptr<TRLMap> trl_map_;
+    mutable std::atomic<uint64_t> stat_gets_{0};
+    mutable std::atomic<uint64_t> stat_bucket_probes_{0};
+    mutable std::atomic<uint64_t> stat_probe_misses_{0};
+    mutable std::atomic<uint64_t> stat_page_reads_{0};
+
     // True when the TRLMap provably indexes every persisted key (tiered mode,
     // no pre-existing runs at construction). Gates TRLMap-routed reads.
     bool trlmap_authoritative_ = false;

@@ -950,6 +950,7 @@ bool Database::ReadBucketPage(
     
     // Set output parameters
     *bytes_read_out = bytes_read;
+    stat_page_reads_.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
 
@@ -1010,6 +1011,8 @@ bool Database::Get(const uint8_t* key, size_t key_len,
             }
         }
     }
+
+    stat_gets_.fetch_add(1, std::memory_order_relaxed);
 
     // Bucket probe order. TRLMap-routed when the map provably indexes every
     // persisted key: the candidate list (no false negatives; ~1.003 candidates
@@ -1302,9 +1305,11 @@ bool Database::Get(const uint8_t* key, size_t key_len,
 
             int scan_result = scan_bucket();
             free(aligned_buffer_raw);
+            stat_bucket_probes_.fetch_add(1, std::memory_order_relaxed);
             if (scan_result == 1) {
                 return true;
             }
+            stat_probe_misses_.fetch_add(1, std::memory_order_relaxed);
             // 0: not in this bucket; -1: bucket compacted away under us (data is in the
             // newer output run, which precedes this one in recency order). Either way,
             // keep looking in older buckets.
@@ -1565,10 +1570,37 @@ void Database::CompactionWorkerThread() {
 }
 
 bool Database::TryCompactOneTier() {
+    // Candidate tiers at/above trigger, ordered by ID-range occupancy
+    // (descending). A tier whose range is nearly exhausted is exactly the tier
+    // BLOCKING its feeder (merges into it fail with no-free-ID), so it must
+    // drain first. This ordering plus continue-on-failure is structurally
+    // livelock-free: if tier t's merge fails because t+1's range is full, then
+    // t+1's occupancy sorts it above t and it was already attempted this pass;
+    // the deepest tier can always merge because its output tier is created on
+    // demand. (The previous shallowest-first + return-on-failure scheduler
+    // livelocked during the drain: tier 0 stayed at trigger, bounced off tier
+    // 1's full range every pass, and tier 1 was never scanned — observed at
+    // 10M scale as flush backpressure exhausting its deadline.)
+    struct Cand { double occupancy; size_t tier; uint32_t k; };
+    std::vector<Cand> cands;
     const size_t num_tiers = bucket_id_allocator_->NumTiers();
     for (size_t t = 0; t < num_tiers; ++t) {
         const uint32_t k = (t == 0) ? config_.k_l0 : config_.k_general;
         if (k == 0) continue;
+        const size_t runs = bucket_id_allocator_->GetCompleteRunsInTier(static_cast<uint32_t>(t)).size();
+        if (runs < k) continue;
+        const auto [lo, hi] = bucket_id_allocator_->TierRange(static_cast<uint32_t>(t));
+        const double range = static_cast<double>(hi - lo + 1);
+        cands.push_back({static_cast<double>(runs) / range, t, k});
+    }
+    std::sort(cands.begin(), cands.end(),
+              [](const Cand& a, const Cand& b) {
+                  if (a.occupancy != b.occupancy) return a.occupancy > b.occupancy;
+                  return a.tier > b.tier;  // ties: deeper drains first
+              });
+
+    for (const Cand& c : cands) {
+        const size_t t = c.tier;
 
         // Claim the K oldest complete runs of this tier not already being merged.
         std::vector<std::string> input_ids;
@@ -1579,9 +1611,9 @@ bool Database::TryCompactOneTier() {
             for (const auto& r : runs) {
                 if (compacting_ids_.count(r.id)) continue;
                 claimed.push_back(r.id);
-                if (claimed.size() == k) break;
+                if (claimed.size() == c.k) break;
             }
-            if (claimed.size() < k) continue;
+            if (claimed.size() < c.k) continue;
             for (uint32_t id : claimed) {
                 compacting_ids_.insert(id);
                 input_ids.push_back(BucketIdAllocator::BucketIdToString(id));
@@ -1589,17 +1621,20 @@ bool Database::TryCompactOneTier() {
             in_flight_compactions_.fetch_add(1, std::memory_order_relaxed);
         }
 
-        // Size-tiered: the merged run always goes to the NEXT tier. If this merge
-        // promotes past the deepest tier, the tier is created on demand — levels
-        // grow with data volume; there is no top tier and no self-merge.
-        const int output_tier = static_cast<int>(t + 1);
-        if (!EnsureTierExists(static_cast<uint32_t>(output_tier))) {
+        auto unclaim = [&]() {
             std::lock_guard<std::mutex> lock(compacting_mutex_);
             for (uint32_t id : claimed) compacting_ids_.erase(id);
             in_flight_compactions_.fetch_sub(1, std::memory_order_relaxed);
+        };
+
+        // Size-tiered: the merged run always goes to the NEXT tier, created on
+        // demand when this merge promotes past the deepest level.
+        const int output_tier = static_cast<int>(t + 1);
+        if (!EnsureTierExists(static_cast<uint32_t>(output_tier))) {
+            unclaim();
             std::cerr << "Compaction of tier " << t << " aborted: could not create tier "
                       << output_tier << std::endl;
-            return false;
+            continue;
         }
 
         if (config_.verbose_tiering) {
@@ -1633,18 +1668,15 @@ bool Database::TryCompactOneTier() {
                 std::cerr << "[tiering] merge commit: tier " << t << " -> "
                           << metadata_opt->bucket_id << std::endl;
             }
-        } else {
-            std::cerr << "Compaction of tier " << t << " failed: " << error.message() << std::endl;
+            unclaim();
+            return true;
         }
 
-        {
-            std::lock_guard<std::mutex> lock(compacting_mutex_);
-            for (uint32_t id : claimed) {
-                compacting_ids_.erase(id);
-            }
-            in_flight_compactions_.fetch_sub(1, std::memory_order_relaxed);
-        }
-        return true;
+        // Failed (typically: output tier's range transiently full). Cheap —
+        // CompactRuns fails at allocation, before any I/O. Try the next
+        // candidate this same pass; a deeper drain unblocks this tier.
+        std::cerr << "Compaction of tier " << t << " failed: " << error.message() << std::endl;
+        unclaim();
     }
     return false;
 }

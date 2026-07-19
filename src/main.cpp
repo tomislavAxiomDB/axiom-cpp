@@ -33,6 +33,7 @@
 #include "../tests/test_absl_btree_mem.h"
 #include "sorted_run_reader.h"
 #include "compaction.h"
+#include "rinne_rt.h"
 #if defined(__linux__) && defined(__GLIBC__)
 #include <malloc.h>
 #endif
@@ -3593,6 +3594,8 @@ int main(int argc, char* argv[]) {
         ref_flat.reserve(reference.size());
         for (const auto& [k, v] : reference) ref_flat.push_back({&k, &v});
         std::atomic<size_t> missing_a{0}, mismatched_a{0}, verified_a{0}, checked_a{0};
+        std::mutex missing_mu;
+        std::vector<std::string> missing_keys;
         std::atomic<bool> get_error{false};
         const int gt = std::max(1, get_threads);
         {
@@ -3611,7 +3614,11 @@ int main(int argc, char* argv[]) {
                             return;
                         }
                         if (!found) {
-                            if (missing_a.fetch_add(1) < 5) std::cerr << "  MISSING key (idx-suffix)" << std::endl;
+                            missing_a.fetch_add(1);
+                            {
+                                std::lock_guard<std::mutex> ml(missing_mu);
+                                if (missing_keys.size() < 2000) missing_keys.push_back(k);
+                            }
                         } else if (got != v) {
                             if (mismatched_a.fetch_add(1) < 5) std::cerr << "  MISMATCH value (got " << got.size() << " B, want " << v.size() << " B)" << std::endl;
                         } else {
@@ -3631,6 +3638,65 @@ int main(int argc, char* argv[]) {
         if (get_error.load()) return 1;
         size_t missing = missing_a.load(), mismatched = mismatched_a.load(), verified = verified_a.load();
         std::cout << "  verified: " << verified << ", missing: " << missing << ", mismatched: " << mismatched << std::endl;
+        // Forensics for missing keys: where do their candidate pages sit relative
+        // to the sstable rollover boundary (page index mod PAGES_PER_SSTABLE)?
+        if (!missing_keys.empty()) {
+            std::map<size_t, size_t> mod_histogram;  // distance to sst boundary -> count
+            for (size_t mi = 0; mi < std::min<size_t>(missing_keys.size(), 60); mi++) {
+                const auto& k = missing_keys[mi];
+                uint64_t idx = 0;
+                for (size_t j = k.size() - 8; j < k.size(); j++) idx = (idx << 8) | static_cast<uint8_t>(k[j]);
+                auto vals = trl->Get(reinterpret_cast<const uint8_t*>(k.data()), k.size());
+                std::vector<uint8_t> kv(k.begin(), k.end());
+                std::ostringstream hex;
+                hex << std::hex << std::setfill('0');
+                for (uint8_t b : kv) hex << std::setw(2) << static_cast<unsigned>(b);
+                std::cout << "  MISSING idx " << idx << " key " << hex.str() << ":";
+                for (uint16_t v : vals) {
+                    const std::string bid = axiom::BucketIdAllocator::BucketIdToString(v);
+                    const size_t live = db.DebugCandidatePage(bid, kv);
+                    axiom::BucketMetadata md;
+                    std::error_code lec = md.load_from_disk(config.data_directory, bid);
+                    const size_t disk = lec ? SIZE_MAX : md.find_candidate_page(kv);
+                    std::cout << " [" << bid << " live=" << static_cast<long long>(live == SIZE_MAX ? -1 : (long long)live)
+                              << " disk=" << static_cast<long long>(disk == SIZE_MAX ? -1 : (long long)disk) << "]";
+                }
+                std::cout << std::endl;
+            }
+            // Candidate-page positions via bucket metadata (probe through Database's map
+            // is private; use recency + fence search on each candidate's metadata via Get
+            // path is what failed — report page mod from the TRLMap candidate bucket's
+            // metadata by re-deriving with find_candidate_page on a fresh load).
+            for (size_t i = 0; i < std::min<size_t>(missing_keys.size(), 40); i++) {
+                const auto& k = missing_keys[i];
+                std::vector<uint8_t> kv(k.begin(), k.end());
+                auto vals = trl->Get(reinterpret_cast<const uint8_t*>(k.data()), k.size());
+                for (uint16_t v : vals) {
+                    axiom::BucketMetadata md;
+                    std::error_code lec = md.load_from_disk(config.data_directory,
+                                                            axiom::BucketIdAllocator::BucketIdToString(v));
+                    if (lec) continue;
+                    size_t cand = md.find_candidate_page(kv);
+                    if (cand == SIZE_MAX) { std::cout << "  missing idx-slot: bucket-" << v << " cand=NONE" << std::endl; continue; }
+                    std::cout << "  missing: bucket-" << v << " cand-page " << cand
+                              << " mod16384 " << (cand % 16384) << std::endl;
+                    mod_histogram[cand % 16384]++;
+                }
+            }
+            std::cout << "  missing-key page-mod histogram:";
+            for (auto& [m, c] : mod_histogram) std::cout << " " << m << ":" << c;
+            std::cout << std::endl;
+        }
+
+        {
+            const auto rs = db.GetReadStats();
+            const double g = static_cast<double>(std::max<uint64_t>(1, rs.gets));
+            std::cout << "  read stats: " << rs.gets << " gets, "
+                      << (rs.bucket_probes / g) << " probes/get, "
+                      << (rs.probe_misses / g) << " misses/get, "
+                      << (rs.page_reads / g) << " page reads/get ("
+                      << rs.page_reads << " total page reads)" << std::endl;
+        }
 
         // Negative probes: never-inserted keys must miss.
         std::cout << "  [" << elapsed_s() << " s] negative probes (" << neg_probes << ")..." << std::endl;
@@ -3687,6 +3753,37 @@ int main(int argc, char* argv[]) {
                           << (8.0 * static_cast<double>(chunk_bytes) / static_cast<double>(total_entries))
                           << " bits/key)" << std::endl;
             }
+        }
+
+        // Fence/metadata footprint + exact chunk-table bytes + allocator accounting.
+        {
+            const auto fm = db.GetFenceMemory();
+            const double keys = static_cast<double>(reference.size());
+            std::cout << "  fence memory: " << fm.total << " B over " << fm.buckets
+                      << " buckets (" << (8.0 * fm.total / keys) << " bits/key): "
+                      << "zstd-seps " << fm.compressed_chunk_seps
+                      << ", inter-seps " << fm.inter_chunk_seps
+                      << ", fence-raw " << fm.fence_pointers_raw
+                      << ", bitmaps " << fm.valid_bitmaps
+                      << ", chunk-structs " << fm.chunk_structs
+                      << ", sst-ids " << fm.sstable_ids << std::endl;
+            uint64_t chunk_count = 0;
+            for (const auto& ll : trl->GetLevelLayout()) chunk_count += ll.chunkCount;
+            const uint64_t chunk_table_bytes = chunk_count * (sizeof(axiom::Chunk) + 1);  // +1: lock byte
+            std::cout << "  trlmap chunk tables (exact): " << chunk_count << " chunks x ("
+                      << sizeof(axiom::Chunk) << "+1) B = " << chunk_table_bytes << " B ("
+                      << (8.0 * chunk_table_bytes / keys) << " bits/key)" << std::endl;
+            std::ifstream status("/proc/self/status");
+            std::string line;
+            while (std::getline(status, line)) {
+                if (line.rfind("VmRSS", 0) == 0) {
+                    std::cout << "  process " << line
+                              << "  (CONTAMINATED: includes the test's own reference map)" << std::endl;
+                    break;
+                }
+            }
+            std::cerr << "--- rinne pool stats ---" << std::endl;
+            rinne_dump_pool_stats();
         }
 
         // TRLMap no-false-negative check + candidate-count stats on a key sample.
