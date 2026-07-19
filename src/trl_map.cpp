@@ -110,6 +110,46 @@ static inline void ReleaseEntries(uint64_t handle) {
     if (handle) rinne_release_v14(handle);
 }
 
+// Debug validation (env AXIOM_TRLMAP_VALIDATE=1): recount the structural
+// invariant — popcount(bitmap) == number of continuation=1 entries — at the
+// end of a mutation, while its chunk lock is still held. Aborts on the first
+// violation, naming the mutating operation; the corrupting op is unambiguous
+// because the check runs inside the same critical section as the mutation.
+static bool TrlValidateEnabled() {
+    static const bool enabled = [] {
+        const char* v = std::getenv("AXIOM_TRLMAP_VALIDATE");
+        return v != nullptr && v[0] == '1';
+    }();
+    return enabled;
+}
+
+// Returns true when consistent. On violation, prints and returns false so the
+// call site can add operation-specific forensics before aborting.
+static bool ValidateChunkLocked(const axiom::Chunk& chunk, uint32_t bpe, const char* op, uint64_t chunkIdx) {
+    if (!TrlValidateEnabled()) return true;
+    uint32_t bitmapOnes = 0;
+    for (size_t i = 0; i < axiom::kTrlChunkBitmapBytes; i++)
+        bitmapOnes += static_cast<uint32_t>(__builtin_popcount(chunk.bitmap[i]));
+    uint32_t contOnes = 0;
+    if (chunk.elementCount > 0 && chunk.entries_handle != 0) {
+        uint8_t* arr = PinEntries(chunk.entries_handle);
+        for (uint32_t j = 0; j < chunk.elementCount; j++) {
+            size_t ebo = static_cast<size_t>(j) * bpe;
+            contOnes += (arr[ebo / 8] >> (ebo % 8)) & 1u;
+        }
+        ReleaseEntries(chunk.entries_handle);
+    }
+    if (bitmapOnes != contOnes) {
+        std::fprintf(stderr,
+                     "[trl-validate] STRUCTURE VIOLATION at %s: chunk %llu elementCount %u "
+                     "bitmapOnes %u contOnes %u\n",
+                     op, static_cast<unsigned long long>(chunkIdx), chunk.elementCount,
+                     bitmapOnes, contOnes);
+        return false;
+    }
+    return true;
+}
+
 // RAII pin for a locked access window in which the handle does NOT change
 // (reads and in-place mutations only — no hrealloc while in scope).
 namespace {
@@ -340,6 +380,9 @@ TRLMap::TRLMap(const std::vector<LevelConfig>& levels,
       persistence_sequence_(1),
       persistence_writer_count_(persistenceWriterCount),
       persistence_sem_count_(persistenceWriterCount) {
+    // Segmented mode regardless of level count: a one-level segmented map is
+    // valid (size-tiered growth appends deeper levels at runtime).
+    multi_level_enabled_ = true;
     std::vector<LevelConfig> cfgs;
     const bool loaded_from_log = !trlmap_dir_.empty() && LoadLayoutFromLogIfPresent(&cfgs);
     if (loaded_from_log) {
@@ -363,7 +406,10 @@ void TRLMap::ResetLevelPackedEntryCountsForLayout(size_t num_levels) {
         level_packed_entry_counts_.reset();
         return;
     }
-    level_packed_entry_counts_ = std::make_unique<std::atomic<uint64_t>[]>(level_packed_entry_counts_len_);
+    // Fixed capacity (kTrlMaxLevels): the array is read/updated lock-free by
+    // every insert and remove, so it must never move. AddLevel grows only the
+    // active length (value-initialized slots are already zero).
+    level_packed_entry_counts_ = std::make_unique<std::atomic<uint64_t>[]>(kTrlMaxLevels);
 }
 
 void TRLMap::RecountLevelPackedEntryCountsFromChunks(const Layout& lay) {
@@ -769,7 +815,10 @@ void TRLMap::RebuildFromLevelConfigs(const std::vector<LevelConfig>& cfgs) {
         throw std::invalid_argument("TRLMap: rebuild requires at least one level");
     }
 
-    multi_level_enabled_ = (cfgs.size() > 1);
+    // Sticky: segmented mode is set by the vector constructor (even with one
+    // level — deeper levels may be appended later via AddLevel) or by a
+    // multi-level config; it never turns off.
+    multi_level_enabled_ = multi_level_enabled_ || (cfgs.size() > 1);
 
     std::vector<LevelState> levels;
     uint64_t bit_space_size = 0;
@@ -1555,7 +1604,10 @@ static void ShiftBitsRight(uint8_t* data, size_t srcBitOffset, size_t dstBitOffs
                 srcWord |= (static_cast<uint64_t>(data[srcLoadByte + i]) << (i * 8));
         }
         size_t srcBitPosInWord = ((currentSrcByte - srcLoadByte) * 8) + currentSrcBit - chunkBits + 1;
-        uint64_t srcMask = ((1ULL << chunkBits) - 1) << srcBitPosInWord;
+        // chunkBits can legitimately reach 64; (1ULL << 64) is UB (x86 wraps the
+        // shift count to 0, yielding an empty mask that silently skips the chunk).
+        uint64_t chunkMask = (chunkBits >= 64) ? ~0ULL : ((1ULL << chunkBits) - 1);
+        uint64_t srcMask = chunkMask << srcBitPosInWord;
         uint64_t extractedBits = (srcWord & srcMask) >> srcBitPosInWord;
         uint64_t dstWord = 0;
         for (size_t i = 0; i < dstBytesNeeded && (dstLoadByte + i) <= currentDstByte; i++) {
@@ -1563,7 +1615,7 @@ static void ShiftBitsRight(uint8_t* data, size_t srcBitOffset, size_t dstBitOffs
                 dstWord |= (static_cast<uint64_t>(data[dstLoadByte + i]) << (i * 8));
         }
         size_t dstBitPosInWord = ((currentDstByte - dstLoadByte) * 8) + currentDstBit - chunkBits + 1;
-        uint64_t dstClearMask = ~(((1ULL << chunkBits) - 1) << dstBitPosInWord);
+        uint64_t dstClearMask = ~(chunkMask << dstBitPosInWord);
         dstWord = (dstWord & dstClearMask) | (extractedBits << dstBitPosInWord);
         for (size_t i = 0; i < dstBytesNeeded && (dstLoadByte + i) <= currentDstByte; i++) {
             if (dstLoadByte + i <= dstByteEnd)
@@ -1680,14 +1732,17 @@ static void ShiftBitsLeft(uint8_t* data, size_t srcBitOffset, size_t dstBitOffse
         for (size_t i = 0; i < srcBytesNeeded && (currentSrcByte + i) <= srcByteEnd; i++)
             srcWord |= (static_cast<uint64_t>(data[currentSrcByte + i]) << (i * 8));
         size_t srcBitPosInWord = currentSrcBit;
-        uint64_t srcMask = ((1ULL << chunkBits) - 1) << srcBitPosInWord;
+        // chunkBits can legitimately reach 64; (1ULL << 64) is UB (x86 wraps the
+        // shift count to 0, yielding an empty mask that silently skips the chunk).
+        uint64_t chunkMask = (chunkBits >= 64) ? ~0ULL : ((1ULL << chunkBits) - 1);
+        uint64_t srcMask = chunkMask << srcBitPosInWord;
         uint64_t extractedBits = (srcWord & srcMask) >> srcBitPosInWord;
         // Load dest word, clear range, OR in extracted bits
         uint64_t dstWord = 0;
         for (size_t i = 0; i < dstBytesNeeded && (currentDstByte + i) <= dstByteEnd; i++)
             dstWord |= (static_cast<uint64_t>(data[currentDstByte + i]) << (i * 8));
         size_t dstBitPosInWord = currentDstBit;
-        uint64_t dstClearMask = ~(((1ULL << chunkBits) - 1) << dstBitPosInWord);
+        uint64_t dstClearMask = ~(chunkMask << dstBitPosInWord);
         dstWord = (dstWord & dstClearMask) | (extractedBits << dstBitPosInWord);
         for (size_t i = 0; i < dstBytesNeeded && (currentDstByte + i) <= dstByteEnd; i++)
             data[currentDstByte + i] = static_cast<uint8_t>((dstWord >> (i * 8)) & 0xFF);
@@ -1744,7 +1799,12 @@ void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
     const uint64_t local_i = cidx - old_lv.baseChunk;
     const uint64_t gc0 = new_lv.baseChunk + 2 * local_i;
 
-    const uint8_t la_field = old_lv.cfg.lookaheadBits;  // constant across widens
+    // The lookahead field may resize across a widen (uniform output space:
+    // la_new = K_target - bsp_new). Unpack with the parent's field, pack with
+    // the child's; kept widths are always <= la_field_new (each entry loses its
+    // promoted MSB, and growth only adds zero-padded positions above).
+    const uint8_t la_field_old = old_lv.cfg.lookaheadBits;
+    const uint8_t la_field_new = new_lv.cfg.lookaheadBits;
     const uint8_t vb = old_lv.cfg.valueBits;
     const uint32_t bpe_old = old_lv.bitsPerEntry;
     const uint32_t bpe_new = new_lv.bitsPerEntry;
@@ -1823,8 +1883,8 @@ void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
                 uint32_t sub_n = 0;
                 for (uint32_t i = run_start; i < run_end; ++i) {
                     const size_t ebo = static_cast<size_t>(i) * bpe_old;
-                    const uint64_t la = UnpackBits(src, ebo + 1, la_field);
-                    const uint64_t vl = UnpackBits(src, ebo + 1 + la_field, vb);
+                    const uint64_t la = UnpackBits(src, ebo + 1, la_field_old);
+                    const uint64_t vl = UnpackBits(src, ebo + 1 + la_field_old, vb);
                     // Route by THIS entry's top valid lookahead bit (per-value
                     // width; >= 1 by the widen gate). The bit moves into the
                     // slot index; the registry decrement in the successor
@@ -1836,10 +1896,10 @@ void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
                     // continuation placeholder 0; boundary set below on sub-run end
                     const uint64_t la_kept =
                         (w >= 2) ? (la & ((1ULL << (w - 1)) - 1ULL)) : 0ULL;
-                    if (la_field > 0) {
-                        PackBits(dst[side], off + 1, la_kept, la_field);
+                    if (la_field_new > 0) {
+                        PackBits(dst[side], off + 1, la_kept, la_field_new);
                     }
-                    PackBits(dst[side], off + 1 + la_field, vl, vb);
+                    PackBits(dst[side], off + 1 + la_field_new, vl, vb);
                     out_idx[side]++;
                     sub_n++;
                 }
@@ -1909,9 +1969,6 @@ void TRLMap::WidenLevelBitspace(size_t level_index) {
         }
     }
 
-    const uint64_t delta = 1ULL << cur->levels[level_index].cfg.bitSpacePower;
-    const size_t old_num_chunks = cur->num_chunks;
-
     std::vector<LevelConfig> new_cfgs;
     new_cfgs.reserve(cur->levels.size());
     for (size_t i = 0; i < cur->levels.size(); ++i) {
@@ -1919,8 +1976,63 @@ void TRLMap::WidenLevelBitspace(size_t level_index) {
     }
     new_cfgs[level_index].bitSpacePower =
         static_cast<uint8_t>(new_cfgs[level_index].bitSpacePower + 1U);
-    // The lookahead FIELD width stays constant; the stolen bit is tracked by
-    // decrementing the widened level's value_widths in the successor snapshot.
+    // Uniform output space: every level converges to K_target = max(bsp + la)
+    // over live levels. A level at target sheds one field bit per widen (the
+    // promoted bit leaves the stored lookahead anyway — the position is dead
+    // weight); a level below target (K_target was raised by a deeper level's
+    // creation) grows its field here, on its natural widen cadence. Existing
+    // entries keep their registry widths either way — the field change only
+    // resizes the slot they sit in (grown positions zero-padded; the compare
+    // masks by per-value width).
+    {
+        uint32_t k_target = 0;
+        for (const auto& lv : cur->levels) {
+            k_target = std::max(k_target, static_cast<uint32_t>(lv.cfg.bitSpacePower) +
+                                              static_cast<uint32_t>(lv.cfg.lookaheadBits));
+        }
+        const uint32_t bsp_new = new_cfgs[level_index].bitSpacePower;
+        uint32_t la_new = (k_target > bsp_new) ? (k_target - bsp_new) : 1u;
+        la_new = std::max(1u, std::min({la_new, 64u - bsp_new, 56u}));
+        new_cfgs[level_index].lookaheadBits = static_cast<uint8_t>(la_new);
+    }
+    // The stolen slot bit is tracked by decrementing the widened level's
+    // value_widths in the successor snapshot.
+
+    RebuildLayoutForConfigs(new_cfgs, static_cast<int>(level_index));
+}
+
+bool TRLMap::AddLevel(const LevelConfig& level) {
+    std::lock_guard<std::mutex> lock(widen_mutex_);
+    Layout* cur = layout_;
+    if (cur->levels.empty()) return false;  // multi-level mode only
+    if (cur->levels.size() >= kTrlMaxLevels) return false;  // counter-array capacity
+    if (cur->mig != nullptr) return false;  // single writer: never true under widen_mutex_
+    const LevelConfig& last = cur->levels.back().cfg;
+    if (level.valueMin != static_cast<uint16_t>(last.valueMax + 1)) return false;  // contiguous value space
+    if (level.valueMax < level.valueMin) return false;
+    if (level.bitSpacePower == 0 || level.lookaheadBits == 0 || level.valueBits == 0) return false;
+    const uint32_t range = static_cast<uint32_t>(level.valueMax - level.valueMin) + 1u;
+    if (level.valueBits < 16 && range > (1u << level.valueBits)) return false;
+
+    std::vector<LevelConfig> new_cfgs;
+    new_cfgs.reserve(cur->levels.size() + 1);
+    for (const auto& lv : cur->levels) new_cfgs.push_back(lv.cfg);
+    new_cfgs.push_back(level);
+
+    RebuildLayoutForConfigs(new_cfgs, /*widened_level=*/-1);
+    return true;
+}
+
+void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs, int widened_level) {
+    // widen_mutex_ held by the caller (single layout writer).
+    Layout* cur = layout_;
+    // Chunk-index shift for levels after a widened one; zero for append (the
+    // new level sits at the END of the slot space, existing chunks keep their
+    // indices).
+    const uint64_t delta = (widened_level >= 0)
+        ? (1ULL << cur->levels[static_cast<size_t>(widened_level)].cfg.bitSpacePower)
+        : 0;
+    const size_t old_num_chunks = cur->num_chunks;
 
     // ── Phase A: build EVERYTHING before publishing anything ────────────────
     // Staging tables, the valid array, and all three candidate snapshots
@@ -1939,12 +2051,15 @@ void TRLMap::WidenLevelBitspace(size_t level_index) {
                                     /*enforce_uniform_k=*/false);
         // Carry per-value widths across the migration (BuildLevelStates
         // resets them to the degenerate field width); the widened level's
-        // values each lose the promoted bit.
-        for (size_t i = 0; i < mig->staging_levels.size(); ++i) {
+        // values each lose the promoted bit. An appended level (not present
+        // in cur) keeps the degenerate full width — it holds no entries yet.
+        for (size_t i = 0; i < cur->levels.size(); ++i) {
             mig->staging_levels[i].value_widths = cur->levels[i].value_widths;
         }
-        for (uint8_t& w : mig->staging_levels[level_index].value_widths) {
-            w = static_cast<uint8_t>(w - 1u);
+        if (widened_level >= 0) {
+            for (uint8_t& w : mig->staging_levels[static_cast<size_t>(widened_level)].value_widths) {
+                w = static_cast<uint8_t>(w - 1u);
+            }
         }
         const size_t num_new_chunks =
             static_cast<size_t>((bit_space_new + kTrlSlotsPerChunk - 1) / kTrlSlotsPerChunk);
@@ -1997,8 +2112,10 @@ void TRLMap::WidenLevelBitspace(size_t level_index) {
         throw;
     }
 
-    level_pending_cfg_.assign(cur->levels.size(), std::nullopt);
-    level_pending_cfg_[level_index] = new_cfgs[level_index];
+    level_pending_cfg_.assign(new_cfgs.size(), std::nullopt);
+    if (widened_level >= 0) {
+        level_pending_cfg_[static_cast<size_t>(widened_level)] = new_cfgs[static_cast<size_t>(widened_level)];
+    }
 
     // Publish the migration snapshot and wait one grace period BEFORE moving
     // any data: after this, every reader routes through mig->old_chunk_valid,
@@ -2017,16 +2134,20 @@ void TRLMap::WidenLevelBitspace(size_t level_index) {
             LockChunkAt(snap2->lock_bitmap, cidx);
             Chunk& ch = snap2->chunks[cidx];
             const uint32_t chunk_level = LevelForChunkIdxInLayout(cidx, snap2->levels);
+            const bool is_widened_level =
+                widened_level >= 0 && chunk_level == static_cast<uint32_t>(widened_level);
 
-            if (chunk_level != static_cast<uint32_t>(level_index)) {
+            if (!is_widened_level) {
                 // ── Handle transfer ──────────────────────────────────────
                 // A non-widened chunk's packed stream is bit-identical in
                 // the new layout (same local slots, same bpe); only its
                 // table position shifts. Move the struct — bitmap, handle,
                 // counts — instead of copying entries. Zero data movement;
                 // readers pin through the (unchanged) handle either way.
+                // Append (widened_level < 0): no shift at all — the new
+                // level's chunks sit past every existing one.
                 const uint64_t dst_idx =
-                    (chunk_level < static_cast<uint32_t>(level_index))
+                    (widened_level < 0 || chunk_level < static_cast<uint32_t>(widened_level))
                         ? cidx
                         : cidx + (delta / kTrlSlotsPerChunk);
                 LockChunkAt(mig->staging_lock_bitmap, dst_idx);
@@ -2042,7 +2163,7 @@ void TRLMap::WidenLevelBitspace(size_t level_index) {
                 // Sequential stream split into the two exclusive children;
                 // exact-size allocation, append-only writes (no positional
                 // scans, no shifts). Pins its own handles; throw-safe.
-                SplitRepackWidenedChunk(*snap2, *mig, level_index, cidx);
+                SplitRepackWidenedChunk(*snap2, *mig, static_cast<size_t>(widened_level), cidx);
             }
 
             // Old-table chunk is no longer authoritative: Get/Put route to
@@ -2079,10 +2200,18 @@ void TRLMap::WidenLevelBitspace(size_t level_index) {
         delete mig;
         delete snap2;
 
+        // Append grows the active counter length (fixed-capacity array, slots
+        // beyond the old length are zero; single writer under widen_mutex_).
+        if (new_cfgs.size() > level_packed_entry_counts_len_) {
+            for (size_t i = level_packed_entry_counts_len_; i < new_cfgs.size(); ++i) {
+                level_packed_entry_counts_[i].store(0, std::memory_order_relaxed);
+            }
+            level_packed_entry_counts_len_ = new_cfgs.size();
+        }
         RecountLevelPackedEntryCountsFromChunks(*snap3);
 
-        if (level_index < level_pending_cfg_.size()) {
-            level_pending_cfg_[level_index] = std::nullopt;
+        if (widened_level >= 0 && static_cast<size_t>(widened_level) < level_pending_cfg_.size()) {
+            level_pending_cfg_[static_cast<size_t>(widened_level)] = std::nullopt;
         }
     } catch (...) {
         // Restore a steady snapshot with the (pre-allocated) live tables and
@@ -2096,8 +2225,8 @@ void TRLMap::WidenLevelBitspace(size_t level_index) {
         FreeMigrationState(mig);  // staging tables + valid array (still owned by mig)
         delete mig;
         delete snap2;  // struct only — live tables transferred to `restore`
-        if (level_index < level_pending_cfg_.size()) {
-            level_pending_cfg_[level_index] = std::nullopt;
+        if (widened_level >= 0 && static_cast<size_t>(widened_level) < level_pending_cfg_.size()) {
+            level_pending_cfg_[static_cast<size_t>(widened_level)] = std::nullopt;
         }
         throw;
     }
@@ -2465,6 +2594,9 @@ void TRLMap::RemoveMatchingFromLevel(const Layout& lay, uint32_t level_idx,
         UnlockChunkAt(lay.lock_bitmap, chunkIdx);
         return;
     }
+    if (!ValidateChunkLocked(chunk, bpe, "remove-pre", chunkIdx)) {
+        std::abort();  // corrupted by an earlier operation, not this remove
+    }
     uint8_t* targetArray = PinEntries(chunk.entries_handle);
     const uint32_t elementCount = chunk.elementCount;
 
@@ -2591,6 +2723,40 @@ void TRLMap::RemoveMatchingFromLevel(const Layout& lay, uint32_t level_idx,
     }
 
     ReleaseEntries(chunk.entries_handle);
+    if (!ValidateChunkLocked(chunk, bpe, "remove-post", chunkIdx)) {
+        std::fprintf(stderr,
+                     "[trl-validate] remove forensics: slot %llu runStart %u runEnd %u K %u "
+                     "keptCount %u elementCount(before) %u slotCount %d bpe %u\n",
+                     static_cast<unsigned long long>(slot), runStart, runEnd, K, keptCount,
+                     elementCount, slotCount, bpe);
+        // Localize the skew: segment boundary counts (entries) vs bitmap populations.
+        {
+            uint8_t* arr = PinEntries(chunk.entries_handle);
+            const uint32_t n = chunk.elementCount;
+            const uint32_t runNewEnd = runStart + keptCount;
+            uint32_t contBefore = 0, contRun = 0, contAfter = 0;
+            for (uint32_t j = 0; j < n; j++) {
+                size_t ebo = static_cast<size_t>(j) * bpe;
+                uint8_t c = (arr[ebo / 8] >> (ebo % 8)) & 1u;
+                if (j < runStart) contBefore += c;
+                else if (j < runNewEnd) contRun += c;
+                else contAfter += c;
+            }
+            uint32_t bmBefore = 0, bmSelf = 0, bmAfter = 0;
+            for (uint64_t b = 0; b < kTrlSlotsPerChunk; b++) {
+                uint8_t bit = (chunk.bitmap[b / 8] >> (b % 8)) & 1u;
+                if (b < bitOffset) bmBefore += bit;
+                else if (b == bitOffset) bmSelf = bit;
+                else bmAfter += bit;
+            }
+            std::fprintf(stderr,
+                         "[trl-validate] segments: contBefore %u (bmBefore %u), contRun %u (bmSelf %u), "
+                         "contAfter %u (bmAfter %u)\n",
+                         contBefore, bmBefore, contRun, bmSelf, contAfter, bmAfter);
+            ReleaseEntries(chunk.entries_handle);
+        }
+        std::abort();
+    }
     UnlockChunkAt(lay.lock_bitmap, chunkIdx);
 }
 
@@ -2951,6 +3117,10 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
         size_t initialHeap = InitialChunkEntriesHeapSize(bitsPerEntry);
         chunk.entries_handle = TrlEntriesAlloc(initialHeap);
         if (chunk.entries_handle == 0) {
+            // The bitmap bit was already set above; returning here strands it
+            // (structure skew) and silently drops the insert. Must be loud.
+            std::fprintf(stderr, "[trlmap] insert DROPPED: initial alloc failed, chunk %llu\n",
+                         static_cast<unsigned long long>(chunkIdx));
             if (acquire_lock) {
                 UnlockChunkAt(lock_table, chunkIdx);
             }
@@ -3140,6 +3310,10 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
         if (newHandle == 0) {
             // Realloc failed: the old handle is untouched and still stored in
             // chunk.entries_handle (freed later by the destructor). No pin held.
+            // The bitmap bit set above may now be stranded (structure skew) and
+            // the insert is silently dropped. Must be loud.
+            std::fprintf(stderr, "[trlmap] insert DROPPED: realloc failed, chunk %llu heap %zu\n",
+                         static_cast<unsigned long long>(chunkIdx), newHeapSize);
             if (acquire_lock) {
                 UnlockChunkAt(lock_table, chunkIdx);
             }
@@ -3212,6 +3386,14 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
     *elementCount = newElementCount;
 
     ReleaseEntries(chunk.entries_handle);
+    if (!ValidateChunkLocked(chunk, bitsPerEntry, "insert-post", chunkIdx)) {
+        std::fprintf(stderr,
+                     "[trl-validate] insert forensics: slot %llu insertPosition %u "
+                     "newElementCount %u continuationBit %u value %u\n",
+                     static_cast<unsigned long long>(slot), insertPosition, newElementCount,
+                     static_cast<unsigned>(continuationBit), static_cast<unsigned>(value));
+        std::abort();
+    }
 
     if (level_packed_entry_counts_ && levelIdx < level_packed_entry_counts_len_) {
         level_packed_entry_counts_[levelIdx].fetch_add(1, std::memory_order_relaxed);

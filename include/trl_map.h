@@ -30,6 +30,13 @@ namespace axiom {
 inline constexpr unsigned kTrlSlotsPerChunkLog2 =
     static_cast<unsigned>(AXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2);
 inline constexpr uint64_t kTrlSlotsPerChunk = 1ULL << kTrlSlotsPerChunkLog2;
+
+// Hard cap on level count. The per-level packed-entry counters are touched
+// lock-free by every insert/remove, so the array is allocated at this fixed
+// capacity once and never reallocated; AddLevel grows only the active length.
+// Size-tiered growth is logarithmic in data volume — 64 levels is beyond any
+// reachable dataset.
+inline constexpr size_t kTrlMaxLevels = 64;
 inline constexpr size_t kTrlChunkBitmapBytes = static_cast<size_t>(kTrlSlotsPerChunk / 8ULL);
 
 static_assert(kTrlSlotsPerChunkLog2 >= 3 && kTrlSlotsPerChunkLog2 <= 24,
@@ -477,6 +484,11 @@ private:
                        bool acquire_lock = true);
     void RemoveOneEntryAt(const Layout& lay, uint64_t chunkIdx, uint32_t entryIndex,
                           uint64_t slot, bool removingLastInSlot);
+    // Shared core of WidenLevelBitspace and AddLevel (widen_mutex_ must be held):
+    // rebuild the layout for new_cfgs via the staging migration. widened_level >= 0
+    // means that level's bitSpacePower grew by one (its chunks split-repack);
+    // -1 means pure level append (every chunk handle-transfers, new level empty).
+    void RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs, int widened_level);
     void RemoveMatchingFromLevel(const Layout& lay, uint32_t level_idx, uint64_t hash,
                                  std::unordered_map<uint16_t, int>& to_remove);
     void CompactWithLayout(const Layout& lay, const uint8_t* key, size_t keyLen,
