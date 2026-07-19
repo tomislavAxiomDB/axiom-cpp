@@ -198,6 +198,24 @@ static inline uint32_t HeapSizeToChunkCapacity(size_t heapBytes) {
     return static_cast<uint32_t>(heapBytes);
 }
 
+// Give buffer capacity back after removals (chunk lock held, NO pin held on
+// entry). Without this, chunks retain their PEAK allocation forever — a level
+// drained by compaction keeps a full fill-cycle of dead buffer (measured: 25.6
+// bits/key allocated vs ~12 packed at 800k). Shrinks only below half capacity
+// (hysteresis) so boundary oscillation never churns. Rinne frees the old block
+// inline; frontier-tail decommit then returns the pages — this is the
+// allocator's reclamation path doing its job on the read-optimized side.
+static void MaybeShrinkChunkEntries(axiom::Chunk& chunk, uint32_t bitsPerEntry) {
+    if (chunk.entries_handle == 0) return;
+    const size_t needed = HeapAllocationSize(chunk.elementCount, bitsPerEntry);
+    const size_t current = static_cast<size_t>(chunk.capacityBytes);
+    if (current == 0 || needed >= current / 2) return;
+    uint64_t newHandle = axiom::TrlEntriesRealloc(chunk.entries_handle, needed);
+    if (newHandle == 0) return;  // shrink failure keeps the old buffer — harmless
+    chunk.entries_handle = newHandle;
+    chunk.capacityBytes = HeapSizeToChunkCapacity(needed);
+}
+
 // First allocation for a chunk's entries buffer: same as HeapAllocationSize(0, bitsPerEntry).
 static inline size_t InitialChunkEntriesHeapSize(uint32_t bitsPerEntry) {
     return HeapAllocationSize(0, bitsPerEntry);
@@ -2723,6 +2741,7 @@ void TRLMap::RemoveMatchingFromLevel(const Layout& lay, uint32_t level_idx,
     }
 
     ReleaseEntries(chunk.entries_handle);
+    MaybeShrinkChunkEntries(chunk, bpe);
     if (!ValidateChunkLocked(chunk, bpe, "remove-post", chunkIdx)) {
         std::fprintf(stderr,
                      "[trl-validate] remove forensics: slot %llu runStart %u runEnd %u K %u "
@@ -2987,6 +3006,7 @@ void TRLMap::CompactWithLayout(const Layout& lay, const uint8_t* key, size_t key
     }
 
     ReleaseEntries(lay.chunks[chunkIdx].entries_handle);
+    MaybeShrinkChunkEntries(lay.chunks[chunkIdx], bitsPerEntry);
 
     if (!sstable_id.empty())
         AppendToSstableSegment(lay, hash, sstable_id);
