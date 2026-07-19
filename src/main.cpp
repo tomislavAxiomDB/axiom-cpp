@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <map>
 #include <set>
+#include <unordered_map>
 #include "trl_map.h"
 #include "database.h"
 #include "dump_metadata.h"
@@ -195,6 +196,7 @@ void PrintUsage(const char* programName) {
     std::cout << "  " << programName << " --test-trlmap-persistence [--clear-data] [--seed N] [--bit-space-power N] [--lookahead-bits N] [--value-bits N] [--num-insertions N]" << std::endl;
     std::cout << "  " << programName << " --test-sorted-run-reader [--clear-data] [--seed N] [--num-insertions N] [--min-key-len N] [--max-key-len N] [--min-value-len N] [--max-value-len N] [--log-entries] [--dump-mismatch-hex]" << std::endl;
     std::cout << "  " << programName << " --test-compaction [--clear-data] [--seed N] [--num-insertions N] [--bit-space-power N] [--value-bits N] [--lookahead-bits N] [--min-key-len N] [--max-key-len N] [--min-value-len N] [--max-value-len N]" << std::endl;
+    std::cout << "  " << programName << " --test-tiered-db [--clear-data] [--seed N] [--num-insertions N] [--k-l0 N] [--k-general N] [--bit-space-power N] [--lookahead-bits N] [--memtable-bytes N] [--neg-probes N] [--trl-sample N]" << std::endl;
     std::cout << "  " << programName << " --test-startup [data_directory]" << std::endl;
     std::cout << "  " << programName << " --inspect-chk <path_to_.chk_file>" << std::endl;
     std::cout << "  " << programName << " --dump-keys <bucket_id> <num_to_dump> [data_directory]" << std::endl;
@@ -3380,6 +3382,326 @@ int main(int argc, char* argv[]) {
         std::cout << "SortedRunReader test PASSED (" << reference.size() << " entries, "
                   << cursors.size() << " run(s))." << std::endl;
         return 0;
+    }
+
+    // Handle --test-tiered-db: end-to-end size-tiered database test.
+    // Sustained Puts drive flushes into tier 0; the background compaction worker cascades
+    // merges through the tiers; afterwards every key is verified through Database::Get,
+    // negative probes must miss, and the TRLMap must have no false negatives.
+    if (mode == "--test-tiered-db") {
+        const std::string data_dir = "build/tiered-data";
+        bool clear_data = false;
+        uint64_t seed = 42;
+        int num_insertions = 200000;
+        uint32_t k_l0 = 4;
+        uint32_t k_general = 4;
+        int bit_space_power = 14;
+        int lookahead_bits = 8;
+        size_t memtable_bytes = 512 * 1024;
+        int neg_probes = 10000;
+        int trl_sample = 0;  // 0 = sample every key
+        double widen_ratio = 0.5;
+        size_t compaction_poll_ms = 20;
+        for (int i = 2; i < argc; i++) {
+            std::string arg = argv[i];
+            auto next_val = [&](const char* flag) -> long long {
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: " << flag << " requires a value" << std::endl;
+                    exit(1);
+                }
+                return std::stoll(argv[++i]);
+            };
+            if (arg == "--clear-data") clear_data = true;
+            else if (arg == "--seed") seed = static_cast<uint64_t>(next_val("--seed"));
+            else if (arg == "--num-insertions") num_insertions = static_cast<int>(next_val("--num-insertions"));
+            else if (arg == "--k-l0") k_l0 = static_cast<uint32_t>(next_val("--k-l0"));
+            else if (arg == "--k-general") k_general = static_cast<uint32_t>(next_val("--k-general"));
+            else if (arg == "--bit-space-power") bit_space_power = static_cast<int>(next_val("--bit-space-power"));
+            else if (arg == "--lookahead-bits") lookahead_bits = static_cast<int>(next_val("--lookahead-bits"));
+            else if (arg == "--memtable-bytes") memtable_bytes = static_cast<size_t>(next_val("--memtable-bytes"));
+            else if (arg == "--neg-probes") neg_probes = static_cast<int>(next_val("--neg-probes"));
+            else if (arg == "--trl-sample") trl_sample = static_cast<int>(next_val("--trl-sample"));
+            else if (arg == "--widen-ratio") {
+                if (i + 1 >= argc) { std::cerr << "Error: --widen-ratio requires a value" << std::endl; return 1; }
+                widen_ratio = std::stod(argv[++i]);
+            }
+            else if (arg == "--compaction-poll-ms") compaction_poll_ms = static_cast<size_t>(next_val("--compaction-poll-ms"));
+            else {
+                std::cerr << "Unknown option for --test-tiered-db: " << arg << std::endl;
+                return 1;
+            }
+        }
+        if (clear_data) {
+            std::error_code ec;
+            if (std::filesystem::exists(data_dir, ec)) std::filesystem::remove_all(data_dir, ec);
+            std::filesystem::create_directories(data_dir, ec);
+            if (ec) {
+                std::cerr << "Error: could not create data directory" << std::endl;
+                return 1;
+            }
+            std::cout << "Cleared data directory: " << data_dir << std::endl;
+        }
+
+        std::cout << "=== Tiered DB Test ===" << std::endl;
+        std::cout << "seed: " << seed << ", insertions: " << num_insertions
+                  << ", K_L0: " << k_l0 << ", K_general: " << k_general
+                  << ", bsp: " << bit_space_power << ", la: " << lookahead_bits
+                  << ", memtable: " << memtable_bytes << " B" << std::endl;
+
+        axiom::DatabaseConfig config;
+        config.data_directory = data_dir;
+        config.num_memtables = 2;
+        config.max_memtable_size = memtable_bytes;
+        config.pages_before_flush = 16;
+        config.chunk_num_pages = 1024;
+        config.zstd_compression_level = 3;
+        config.num_flush_threads = 1;
+        config.num_compaction_threads = 1;
+        config.size_tiered = true;
+        config.k_l0 = k_l0;
+        config.k_general = k_general;
+        config.trlmap_bit_space_power = bit_space_power;
+        config.trlmap_lookahead_bits = lookahead_bits;
+        config.trlmap_widen_fill_ratio = widen_ratio;
+        config.trlmap_widen_poll_ms = 50;
+        config.compaction_poll_ms = compaction_poll_ms;
+        config.verbose_tiering = true;
+
+        std::mt19937_64 rng(seed);
+        std::uniform_int_distribution<int> valueLenDist(16, 128);
+        std::uniform_int_distribution<uint32_t> byteDist(0, 255);
+
+        const int key_len = 24;
+        auto make_key = [&](uint64_t counter, std::mt19937_64& r) {
+            std::vector<uint8_t> key(key_len);
+            for (int j = 0; j < key_len - 8; j++) key[j] = static_cast<uint8_t>(byteDist(r));
+            // Unique suffix; random prefix keeps 2-byte fence prefixes spread.
+            for (int j = 0; j < 8; j++) key[key_len - 8 + j] = static_cast<uint8_t>(counter >> (8 * (7 - j)));
+            return key;
+        };
+
+        axiom::Database db(config);
+        std::unordered_map<std::string, std::vector<uint8_t>> reference;
+        std::set<std::string> overwritten;       // keys that were put more than once
+        std::vector<std::string> inserted_keys;  // for picking overwrite targets
+        inserted_keys.reserve(static_cast<size_t>(num_insertions));
+
+        auto t0 = std::chrono::steady_clock::now();
+        auto elapsed_s = [&t0]() {
+            return std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::steady_clock::now() - t0).count() / 1000.0;
+        };
+        for (int i = 0; i < num_insertions; i++) {
+            std::vector<uint8_t> key;
+            bool is_overwrite = false;
+            if (i > 0 && i % 10 == 9) {
+                // Every 10th put overwrites an existing key (exercises cross-run dedup).
+                is_overwrite = true;
+                std::uniform_int_distribution<size_t> pick(0, inserted_keys.size() - 1);
+                const std::string& k = inserted_keys[pick(rng)];
+                key.assign(k.begin(), k.end());
+            } else {
+                key = make_key(static_cast<uint64_t>(i), rng);
+                inserted_keys.emplace_back(key.begin(), key.end());
+            }
+            int value_len = valueLenDist(rng);
+            std::vector<uint8_t> value(static_cast<size_t>(value_len));
+            for (int j = 0; j < value_len; j++) value[static_cast<size_t>(j)] = static_cast<uint8_t>(byteDist(rng));
+            std::error_code err = db.Put(key.data(), key.size(), value.data(), value.size());
+            if (err) {
+                std::cerr << "Put failed at i=" << i << ": " << err.message() << std::endl;
+                return 1;
+            }
+            std::string kstr(key.begin(), key.end());
+            if (is_overwrite) overwritten.insert(kstr);
+            reference[std::move(kstr)] = std::move(value);
+            if ((i + 1) % 50000 == 0) {
+                std::cout << "  [" << elapsed_s() << " s] put " << (i + 1) << "/" << num_insertions << std::endl;
+            }
+        }
+        std::cout << "  [" << elapsed_s() << " s] ForceFlush..." << std::endl;
+        db.ForceFlush();
+
+        // Wait for the compaction worker to drain every tier below its trigger.
+        std::cout << "  [" << elapsed_s() << " s] waiting for compaction quiescence..." << std::endl;
+        {
+            int stable = 0;
+            auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(300);
+            auto next_report = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (stable < 5) {
+                if (std::chrono::steady_clock::now() > deadline) {
+                    std::cerr << "Tiered DB test FAILED: compaction did not quiesce within 300 s" << std::endl;
+                    return 1;
+                }
+                if (std::chrono::steady_clock::now() > next_report) {
+                    next_report = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                    std::cout << "  [" << elapsed_s() << " s] waiting; runs/tier:";
+                    auto* a = db.GetBucketIdAllocator();
+                    for (size_t t = 0; t < a->NumTiers(); ++t)
+                        std::cout << " " << a->GetCompleteRunsInTier(static_cast<uint32_t>(t)).size();
+                    std::cout << " (flush queue " << db.GetFlushQueueSize() << ")" << std::endl;
+                }
+                if (db.GetFlushQueueSize() == 0 && db.CompactionQuiescent()) stable++;
+                else stable = 0;
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+        }
+        auto t1 = std::chrono::steady_clock::now();
+        std::cout << "Insert+flush+compact wall time: "
+                  << std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count() / 1000.0
+                  << " s" << std::endl;
+
+        // Tier occupancy after settling.
+        auto* alloc = db.GetBucketIdAllocator();
+        size_t total_runs = 0;
+        for (size_t t = 0; t < alloc->NumTiers(); ++t) {
+            auto runs = alloc->GetCompleteRunsInTier(static_cast<uint32_t>(t));
+            total_runs += runs.size();
+            std::cout << "  tier " << t << ": " << runs.size() << " run(s):";
+            for (const auto& r : runs) std::cout << " bucket-" << r.id << "[" << r.min_seq << "," << r.max_seq << "]";
+            std::cout << std::endl;
+        }
+        const uint32_t trigger0 = k_l0, triggerN = k_general;
+        bool tiers_below_trigger = true;
+        for (size_t t = 0; t < alloc->NumTiers(); ++t) {
+            uint32_t k = (t == 0) ? trigger0 : triggerN;
+            if (alloc->GetCompleteRunsInTier(static_cast<uint32_t>(t)).size() >= k) tiers_below_trigger = false;
+        }
+        if (!tiers_below_trigger) {
+            std::cerr << "Tiered DB test FAILED: a tier still holds >= K runs after quiescence" << std::endl;
+            return 1;
+        }
+        std::cout << "  total runs: " << total_runs << std::endl;
+
+        // TRLMap level layout (registry widths show regeneration state).
+        auto* trl = db.GetTRLMap();
+        for (const auto& ll : trl->GetLevelLayout()) {
+            std::cout << "  trl level " << ll.levelIdx << ": bsp " << static_cast<int>(ll.cfg.bitSpacePower)
+                      << ", la " << static_cast<int>(ll.cfg.lookaheadBits)
+                      << ", values [" << ll.cfg.valueMin << "," << ll.cfg.valueMax << "]"
+                      << ", widths [" << static_cast<int>(ll.minValueWidth) << "," << static_cast<int>(ll.maxValueWidth) << "]"
+                      << std::endl;
+        }
+
+        // Positive verification: every key returns its newest value.
+        std::cout << "  [" << elapsed_s() << " s] verifying " << reference.size()
+                  << " keys via Database::Get..." << std::endl;
+        size_t missing = 0, mismatched = 0, verified = 0, checked = 0;
+        for (const auto& [k, v] : reference) {
+            if (++checked % 50000 == 0) {
+                std::cout << "  [" << elapsed_s() << " s] verified " << checked << "/"
+                          << reference.size() << " (missing " << missing
+                          << ", mismatched " << mismatched << ")" << std::endl;
+            }
+            std::vector<uint8_t> got;
+            std::error_code gerr;
+            bool found = db.Get(reinterpret_cast<const uint8_t*>(k.data()), k.size(), got, gerr);
+            if (gerr) {
+                std::cerr << "Get error: " << gerr.message() << std::endl;
+                return 1;
+            }
+            if (!found) {
+                if (++missing <= 5) std::cerr << "  MISSING key (idx-suffix)" << std::endl;
+            } else if (got != v) {
+                if (++mismatched <= 5) std::cerr << "  MISMATCH value (got " << got.size() << " B, want " << v.size() << " B)" << std::endl;
+            } else {
+                verified++;
+            }
+        }
+        std::cout << "  verified: " << verified << ", missing: " << missing << ", mismatched: " << mismatched << std::endl;
+
+        // Negative probes: never-inserted keys must miss.
+        std::cout << "  [" << elapsed_s() << " s] negative probes (" << neg_probes << ")..." << std::endl;
+        size_t false_hits = 0;
+        for (int i = 0; i < neg_probes; i++) {
+            std::vector<uint8_t> key(key_len);
+            for (int j = 0; j < key_len; j++) key[static_cast<size_t>(j)] = static_cast<uint8_t>(byteDist(rng));
+            if (reference.count(std::string(key.begin(), key.end()))) continue;
+            std::vector<uint8_t> got;
+            std::error_code gerr;
+            if (db.Get(key.data(), key.size(), got, gerr)) false_hits++;
+        }
+        std::cout << "  negative probes: " << neg_probes << ", false hits: " << false_hits << std::endl;
+
+        // Structural integrity sweep: every non-empty slot must contribute exactly one
+        // continuation=1 boundary entry (see ChunkContinuationStats).
+        {
+            std::cout << "  [" << elapsed_s() << " s] chunk structure sweep..." << std::endl;
+            size_t bad_chunks = 0, checked_chunks = 0;
+            for (const auto& cs : trl->GetAllChunksContinuationStats()) {
+                if (cs.entryCount == 0 && cs.nonEmptySlots == 0) continue;
+                checked_chunks++;
+                if (!cs.continuationOnesMatchesNonEmptySlots) {
+                    bad_chunks++;
+                    if (bad_chunks <= 5) {
+                        std::cerr << "  CHUNK STRUCTURE BAD: chunk " << cs.chunkIdx
+                                  << " entries " << cs.entryCount
+                                  << " nonEmptySlots " << cs.nonEmptySlots
+                                  << " contOnes " << cs.continuationOnes << std::endl;
+                    }
+                }
+            }
+            std::cout << "  chunk structure: " << checked_chunks << " non-empty chunks, "
+                      << bad_chunks << " inconsistent" << std::endl;
+        }
+
+        // Memory: packed-entry bits/key (capacity = allocated entry buffers) and
+        // chunk-table overhead (bitmap + struct per chunk), separately — the
+        // latter is transient headroom that amortizes as tiers fill.
+        {
+            uint64_t total_entries = 0;
+            uint64_t total_chunks_est = 0;
+            for (const auto& ll : trl->GetLevelLayout()) {
+                total_entries += trl->GetLevelPackedEntryCount(ll.levelIdx);
+                total_chunks_est += ll.chunkCount;
+            }
+            const uint64_t cap_bytes = trl->GetTotalEntriesCapacityBytes();
+            const uint64_t chunk_bytes = total_chunks_est * (axiom::kTrlChunkBitmapBytes + 48);
+            if (total_entries > 0) {
+                std::cout << "  trlmap memory: " << total_entries << " entries, "
+                          << cap_bytes << " B entry buffers ("
+                          << (8.0 * static_cast<double>(cap_bytes) / static_cast<double>(total_entries))
+                          << " bits/key), ~" << chunk_bytes << " B chunk tables ("
+                          << (8.0 * static_cast<double>(chunk_bytes) / static_cast<double>(total_entries))
+                          << " bits/key)" << std::endl;
+            }
+        }
+
+        // TRLMap no-false-negative check + candidate-count stats on a key sample.
+        std::cout << "  [" << elapsed_s() << " s] trlmap sample (" << trl_sample << ")..." << std::endl;
+        size_t trl_checked = 0, trl_empty = 0, trl_empty_overwritten = 0;
+        uint64_t trl_candidates = 0;
+        for (const auto& [k, v] : reference) {
+            if (trl_sample > 0 && static_cast<int>(trl_checked) >= trl_sample) break;
+            auto vals = trl->Get(reinterpret_cast<const uint8_t*>(k.data()), k.size());
+            if (vals.empty()) {
+                trl_empty++;
+                if (overwritten.count(k)) trl_empty_overwritten++;
+                if (trl_empty <= 5) {
+                    uint64_t idx = 0;
+                    for (size_t j = k.size() - 8; j < k.size(); j++)
+                        idx = (idx << 8) | static_cast<uint8_t>(k[j]);
+                    std::cerr << "  TRL EMPTY key idx " << idx
+                              << (overwritten.count(k) ? " (overwritten)" : " (fresh)") << std::endl;
+                }
+            }
+            trl_candidates += vals.size();
+            trl_checked++;
+        }
+        std::cout << "  trlmap sample: " << trl_checked << " keys, empty results: " << trl_empty
+                  << " (" << trl_empty_overwritten << " overwritten)"
+                  << ", avg candidates: "
+                  << (trl_checked ? static_cast<double>(trl_candidates) / static_cast<double>(trl_checked) : 0.0)
+                  << std::endl;
+
+        bool pass = (missing == 0 && mismatched == 0 && false_hits == 0 && trl_empty == 0);
+        if (pass) {
+            std::cout << "Tiered DB test PASSED (" << reference.size() << " keys, " << total_runs
+                      << " runs across " << alloc->NumTiers() << " tiers)." << std::endl;
+            return 0;
+        }
+        std::cerr << "Tiered DB test FAILED" << std::endl;
+        return 1;
     }
 
     // Handle --test-compaction
