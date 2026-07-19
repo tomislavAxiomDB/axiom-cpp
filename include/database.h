@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <queue>
+#include <deque>
 #include <thread>
 #include <atomic>
 #include <system_error>
@@ -18,6 +19,7 @@
 #include "bucket_id_allocator.h"
 #include "trl_map.h"
 #include <map>
+#include <set>
 #include <unordered_map>
 #include <filesystem>
 #include <iostream>
@@ -68,7 +70,34 @@ struct DatabaseConfig {
     int trlmap_lookahead_bits = 8;
     // Value bits per entry (default: 8). Drives both TRLMap key->bucket value width and bucket ID
     // allocator: valid bucket numbers are 0..(2^trlmap_value_bits - 1).
+    // Only used when num_tiers == 1; tiered mode derives per-level value bits from tier sizes.
     int trlmap_value_bits = 8;
+
+    // Size-tiered compaction. false keeps the legacy single-level layout (no tiering, no
+    // compaction scheduling). When true: L0 flushes fill tier 0; when tier t holds >= K_t
+    // complete runs (K_0 = k_l0, else k_general), the K_t oldest are sort-merged into one run
+    // in tier t+1 — always the next tier. The tier count is not fixed: when a merge promotes
+    // past the deepest tier, a new tier is created on demand (allocator ID range appended +
+    // TRLMap level appended), so levels grow with data volume like a proper size-tiered LSM.
+    // Each tier owns a contiguous bucket-ID range of 2*K_t IDs, which is also its TRLMap
+    // level's value routing range — tier membership is implicit in the bucket ID. Every
+    // tier's TRLMap level starts at the same bit_space_power/lookahead_bits; load-driven
+    // widening sizes each level at runtime.
+    bool size_tiered = false;
+    uint32_t k_l0 = 16;       // runs in tier 0 that trigger a merge
+    uint32_t k_general = 8;   // runs in tier i>0 that trigger a merge
+    // Compaction worker poll interval when idle (ms).
+    size_t compaction_poll_ms = 50;
+    // Route Get through TRLMap candidate buckets (tiered mode, fresh database
+    // only — a restarted tiered DB has a cold in-memory TRLMap until multi-level
+    // replay exists, and falls back to the recency scan).
+    bool trlmap_routed_reads = true;
+    // TRLMap widen worker: <= 0 disables; <= 1.0 = fill-ratio threshold (avg entries per chunk
+    // vs ratio * slots-per-chunk); > 1.0 = bits-per-slot cap. See TRLMap::StartLevelLoadWorkers.
+    double trlmap_widen_fill_ratio = 0.0;
+    size_t trlmap_widen_poll_ms = 100;
+    // Log every flush and every tier merge (start + commit) to stderr. For tests/debugging.
+    bool verbose_tiering = false;
 };
 
 // Main database class managing memtables, flushing, and data storage
@@ -123,6 +152,10 @@ public:
     // Returns vector of bucket_id strings, ordered from most recent to oldest
     std::vector<std::string> GetBucketsByRecency() const;
 
+    // True when no tier currently qualifies for a merge and no merge is in flight.
+    // (Tiered mode; always true when num_tiers == 1.)
+    bool CompactionQuiescent() const;
+
 private:
     // Configuration
     DatabaseConfig config_;
@@ -131,13 +164,32 @@ private:
     MemtableSet* active_memtable_set_;
     mutable std::mutex active_set_mutex_;
     
-    // Queue of MemtableSets being flushed, paired with their WAL file paths
-    std::queue<std::pair<MemtableSet*, std::string>> flush_queue_;
+    // Queue of MemtableSets awaiting flush, paired with their WAL file paths.
+    // A deque so Get can iterate it (newest-first) — keys in rotated-but-unflushed
+    // sets must stay readable.
+    std::deque<std::pair<MemtableSet*, std::string>> flush_queue_;
+    // Sets popped by a flush worker and currently being written. Registered under
+    // flush_queue_mutex_; unregistered (same mutex) after the run's metadata is
+    // published and before deletion, so Get never sees a window where a key is
+    // neither in memory nor on disk.
+    std::vector<MemtableSet*> flushing_sets_;
     mutable std::mutex flush_queue_mutex_;
     
     // Background flush threads
     std::vector<std::thread> flush_threads_;
     std::atomic<bool> shutdown_flag_;
+
+    // Background size-tiered compaction threads (num_compaction_threads, tiered mode only)
+    std::vector<std::thread> compaction_threads_;
+    // Bucket IDs currently consumed as inputs by an in-flight merge (so concurrent workers
+    // never pick the same run twice). Guarded by compacting_mutex_.
+    std::set<uint32_t> compacting_ids_;
+    std::mutex compacting_mutex_;
+    // In-flight merges (for quiescence checks in tests/shutdown)
+    std::atomic<size_t> in_flight_compactions_{0};
+    // Serializes on-demand tier creation (TRLMap AddLevel + allocator AddTier must
+    // appear atomic to other workers).
+    std::mutex tier_grow_mutex_;
     
     // Counter for in-flight flushes (incremented when popping from queue, decremented when flush completes)
     std::atomic<size_t> in_flight_flushes_;
@@ -171,12 +223,21 @@ private:
     // TRLMap for key-to-bucket mapping (Temporally-Regenerative Lookahead map)
     // Default bitSpaceSize: 2^24 (16,777,216)
     std::unique_ptr<TRLMap> trl_map_;
+    // True when the TRLMap provably indexes every persisted key (tiered mode,
+    // no pre-existing runs at construction). Gates TRLMap-routed reads.
+    bool trlmap_authoritative_ = false;
     
     // Internal methods
     void EnsureActiveMemtableSet();
     void TriggerFlushIfNeeded();
     void FlushWorkerThread();
     void FlushMemtableSet(MemtableSet* memtable_set, const std::string& wal_file_path);
+    void CompactionWorkerThread();
+    // Scan tiers for one qualifying merge and run it. Returns true if a merge ran.
+    bool TryCompactOneTier();
+    // Ensure tier `tier` exists (TRLMap level routable, allocator range allocatable),
+    // creating it if this merge is promoting past the deepest tier. Returns false on error.
+    bool EnsureTierExists(uint32_t tier);
     void CreateNewWAL();
     void LoadWALMetadata();
     void UpdateWALMetadata(const std::string& wal_file_path, uint64_t first_seq, uint64_t last_seq);

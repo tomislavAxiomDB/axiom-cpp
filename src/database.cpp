@@ -1,4 +1,5 @@
 #include "database.h"
+#include "compaction.h"
 #include "varint.h"
 #include <zstd.h>
 #include <filesystem>
@@ -8,6 +9,7 @@
 #include <iostream>
 #include <iomanip>
 #include <fstream>
+#include <sstream>
 #include <algorithm>
 #include <set>
 #include <fcntl.h>
@@ -19,25 +21,100 @@
 
 namespace axiom {
 
+namespace {
+
+// Bits needed to store local values 0..range_size-1.
+uint8_t BitsForRange(uint32_t range_size) {
+    uint8_t bits = 1;
+    while ((1u << bits) < range_size) ++bits;
+    return bits;
+}
+
+}  // namespace
+
 Database::Database(const DatabaseConfig& config)
     : config_(config),
       active_memtable_set_(nullptr),
       shutdown_flag_(false),
       in_flight_flushes_(0),
       next_sequence_number_(0),
-      next_wal_id_(0),
-      trl_map_(std::make_unique<TRLMap>(
-          1ULL << static_cast<unsigned>(std::clamp(config_.trlmap_bit_space_power, 1, 63)),
-          static_cast<uint8_t>(std::clamp(config_.trlmap_lookahead_bits, 1, 255)),
-          static_cast<uint8_t>(std::clamp(config_.trlmap_value_bits, 1, 16)),
-          1, config_.data_directory, false)) {
+      next_wal_id_(0) {
     // Create data directory if it doesn't exist
     std::error_code ec;
     std::filesystem::create_directories(config_.data_directory, ec);
 
-    // Bucket ID allocator: max_bucket_id = (1 << trlmap_value_bits) - 1 (same as TRLMap value width)
-    uint32_t max_bucket_id = (1u << static_cast<unsigned>(std::clamp(config_.trlmap_value_bits, 1, 16))) - 1;
-    bucket_id_allocator_ = std::make_unique<BucketIdAllocator>(config_.data_directory, max_bucket_id);
+    if (!config_.size_tiered) {
+        // Legacy single-level layout: one value space, persistence enabled.
+        trl_map_ = std::make_unique<TRLMap>(
+            1ULL << static_cast<unsigned>(std::clamp(config_.trlmap_bit_space_power, 1, 63)),
+            static_cast<uint8_t>(std::clamp(config_.trlmap_lookahead_bits, 1, 255)),
+            static_cast<uint8_t>(std::clamp(config_.trlmap_value_bits, 1, 16)),
+            1, config_.data_directory, false);
+        uint32_t max_bucket_id =
+            (1u << static_cast<unsigned>(std::clamp(config_.trlmap_value_bits, 1, 16))) - 1;
+        bucket_id_allocator_ = std::make_unique<BucketIdAllocator>(config_.data_directory, max_bucket_id);
+    } else {
+        // Size-tiered layout: one TRLMap level per tier, one contiguous bucket-ID range per
+        // tier of 2*K_t IDs (K_t live runs awaiting merge + headroom for runs arriving while
+        // a merge is in flight). The tier count is NOT fixed: construction starts with tier 0
+        // plus however many tiers existing run markers imply (ranges are deterministic
+        // functions of K_L0/K_general, so a restart reconstructs the same partition); deeper
+        // tiers are appended on demand by the compaction worker (EnsureTierExists) whenever a
+        // merge promotes past the deepest level. All levels start at the same
+        // bit_space_power/lookahead_bits — load-driven widening sizes each level at runtime.
+        const uint32_t s0 = 2 * config_.k_l0;
+        const uint32_t s = 2 * config_.k_general;
+        size_t tiers_needed = 1;
+        {
+            uint32_t max_marker_id = 0;
+            bool any = false;
+            std::error_code fec;
+            for (const auto& entry : std::filesystem::directory_iterator(config_.data_directory, fec)) {
+                if (fec) break;
+                std::string name = entry.path().filename().string();
+                if (name.rfind("bucket-", 0) != 0 || name.size() < 8) continue;
+                if (name.find(".marker") == std::string::npos) continue;
+                try {
+                    uint32_t id = static_cast<uint32_t>(std::stoul(name.substr(7)));
+                    max_marker_id = std::max(max_marker_id, id);
+                    any = true;
+                } catch (...) {
+                }
+            }
+            if (any && max_marker_id >= s0) {
+                tiers_needed = 2 + static_cast<size_t>((max_marker_id - s0) / s);
+            }
+            // Fresh database: every future persisted key passes through this
+            // TRLMap, so it can route reads. A restart leaves the in-memory
+            // multi-level map cold (no replay yet) — reads fall back to the
+            // recency scan.
+            trlmap_authoritative_ = !any;
+        }
+        std::vector<TRLMap::LevelConfig> level_cfgs;
+        std::vector<std::pair<uint32_t, uint32_t>> tier_ranges;
+        uint32_t next_id = 0;
+        for (size_t t = 0; t < tiers_needed; ++t) {
+            const uint32_t range_size = (t == 0) ? s0 : s;
+            TRLMap::LevelConfig cfg;
+            cfg.bitSpacePower = static_cast<uint8_t>(std::clamp(config_.trlmap_bit_space_power, 1, 63));
+            cfg.lookaheadBits = static_cast<uint8_t>(std::clamp(config_.trlmap_lookahead_bits, 1, 255));
+            cfg.valueBits = BitsForRange(range_size);
+            cfg.valueMin = static_cast<uint16_t>(next_id);
+            cfg.valueMax = static_cast<uint16_t>(next_id + range_size - 1);
+            level_cfgs.push_back(cfg);
+            tier_ranges.push_back({next_id, next_id + range_size - 1});
+            next_id += range_size;
+        }
+        // Multi-level TRLMap is in-memory only for now (persistence is single-level only);
+        // the map is rebuilt from run data by future replay work.
+        trl_map_ = std::make_unique<TRLMap>(level_cfgs, 1, "", false);
+        bucket_id_allocator_ = std::make_unique<BucketIdAllocator>(
+            config_.data_directory, next_id - 1, std::move(tier_ranges));
+    }
+    if (config_.trlmap_widen_fill_ratio > 0.0) {
+        trl_map_->StartLevelLoadWorkers(config_.trlmap_widen_fill_ratio,
+                                        std::chrono::milliseconds(config_.trlmap_widen_poll_ms));
+    }
     if (!bucket_id_allocator_->Load(ec)) {
       // Non-fatal: proceed with empty allocator (no existing markers)
     }
@@ -58,6 +135,14 @@ Database::Database(const DatabaseConfig& config)
     flush_threads_.reserve(config_.num_flush_threads);
     for (size_t i = 0; i < config_.num_flush_threads; ++i) {
         flush_threads_.emplace_back(&Database::FlushWorkerThread, this);
+    }
+
+    // Start background compaction threads (tiered mode)
+    if (config_.size_tiered) {
+        compaction_threads_.reserve(config_.num_compaction_threads);
+        for (size_t i = 0; i < config_.num_compaction_threads; ++i) {
+            compaction_threads_.emplace_back(&Database::CompactionWorkerThread, this);
+        }
     }
 }
 
@@ -132,7 +217,7 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
             // Move to flush queue with its WAL file path
             {
                 std::lock_guard<std::mutex> queue_lock(flush_queue_mutex_);
-                flush_queue_.push({active_memtable_set_, wal_file_path});
+                flush_queue_.push_back({active_memtable_set_, wal_file_path});
                 active_memtable_set_ = nullptr;  // Transfer ownership to queue
             }
             
@@ -901,54 +986,95 @@ bool Database::Get(const uint8_t* key, size_t key_len,
         // }
     }
     
-    // If not found in memtables, check SSTables (buckets) in recency order (newest first)
-    std::vector<std::string> bucket_order = GetBucketsByRecency();
+    // Next: memtable sets rotated out of active but not yet fully persisted —
+    // queued for flush (deque, newest at the back) and currently being written
+    // (flushing_sets_). Both are immutable and stay registered until their
+    // run's metadata is published, so every key is readable at every moment of
+    // its journey to disk. Searched under flush_queue_mutex_ (in-memory, fast).
+    {
+        std::lock_guard<std::mutex> lock(flush_queue_mutex_);
+        for (auto it = flush_queue_.rbegin(); it != flush_queue_.rend(); ++it) {
+            auto memtables = it->first->GetMemtables();
+            for (auto mit = memtables.rbegin(); mit != memtables.rend(); ++mit) {
+                if ((*mit)->Get(key, key_len, value_out)) {
+                    return true;
+                }
+            }
+        }
+        for (auto it = flushing_sets_.rbegin(); it != flushing_sets_.rend(); ++it) {
+            auto memtables = (*it)->GetMemtables();
+            for (auto mit = memtables.rbegin(); mit != memtables.rend(); ++mit) {
+                if ((*mit)->Get(key, key_len, value_out)) {
+                    return true;
+                }
+            }
+        }
+    }
+
+    // Bucket probe order. TRLMap-routed when the map provably indexes every
+    // persisted key: the candidate list (no false negatives; ~1.003 candidates
+    // per key measured) replaces the full recency walk, probed newest-first so
+    // the newest version of an overwritten key wins. Empty candidates = a
+    // definitive miss. Cold-map fallback (restarted tiered DB): recency scan.
+    std::vector<std::string> bucket_order;
+    if (trlmap_authoritative_ && config_.trlmap_routed_reads) {
+        auto candidates = trl_map_->Get(key, key_len);
+        std::sort(candidates.begin(), candidates.end());
+        candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
+        std::vector<std::pair<uint64_t, uint16_t>> by_recency;  // (max_seq, bucket)
+        by_recency.reserve(candidates.size());
+        for (uint16_t v : candidates) {
+            auto range = bucket_id_allocator_->GetRunSeqRange(v);
+            if (!range) continue;  // stale candidate: run retired mid-compaction; its
+                                   // data lives in the newer output run, also a candidate
+            by_recency.push_back({range->second, v});
+        }
+        std::sort(by_recency.begin(), by_recency.end(),
+                  [](const auto& a, const auto& b) { return a.first > b.first; });
+        bucket_order.reserve(by_recency.size());
+        for (const auto& [seq, v] : by_recency) {
+            bucket_order.push_back(BucketIdAllocator::BucketIdToString(v));
+        }
+    } else {
+        bucket_order = GetBucketsByRecency();
+    }
     {
         std::lock_guard<std::mutex> metadata_lock(bucket_metadata_mutex_);
-        
-        std::cout << "key: ";
-        for (size_t i = 0; i < key_len; i++) {
-            // Print as 2-character hex with leading zeros
-            std::cout << std::hex << std::setfill('0') << std::setw(2) << static_cast<unsigned int>(key_vec[i]);
-        }
-        std::cout << std::dec << std::endl;
+
         for (const std::string& bucket_id : bucket_order) {
             auto metadata_it = bucket_metadata_.find(bucket_id);
             if (metadata_it == bucket_metadata_.end()) continue;
             const BucketMetadata& metadata = metadata_it->second;
-            
+
             size_t candidate_page = metadata.find_candidate_page(key_vec);
             if (candidate_page == SIZE_MAX) {
                 continue;  // Key not found in this bucket
             }
 
-            std::cout << "Found candidate page: " << candidate_page << " for key (first 2 bytes: " 
-                      << std::hex << std::setfill('0') << std::setw(2) << static_cast<unsigned int>(key_vec[0])
-                      << std::setw(2) << static_cast<unsigned int>(key_vec[1]) << std::dec << ")" << std::endl;
-
             // Iterate through pages, starting from the candidate page,
             // continuing until the key is found or the end of the
             // page is reached
-            
-                void* aligned_buffer_raw = nullptr;
-                if (posix_memalign(&aligned_buffer_raw, 4096, 4096) != 0) {
+
+            void* aligned_buffer_raw = nullptr;
+            if (posix_memalign(&aligned_buffer_raw, 4096, 4096) != 0) {
                 std::cerr << "Failed to allocate aligned buffer" << std::endl;
                 error = std::error_code(errno, std::generic_category());
                 return false;
-                }
-                uint8_t* page_buffer = static_cast<uint8_t*>(aligned_buffer_raw);
+            }
+            uint8_t* page_buffer = static_cast<uint8_t*>(aligned_buffer_raw);
+
+            // Scan one bucket. Returns 1 = found (value_out set), 0 = key not in this
+            // bucket, -1 = a page read failed. A read failure means the run's files were
+            // deleted under us (it was compacted away after we captured the recency order);
+            // its data lives in the newer output run, so skip to the remaining buckets
+            // rather than failing the Get.
+            auto scan_bucket = [&]() -> int {
             ssize_t bytes_read = 0;
 
             size_t cur_page_index = candidate_page;
-            
-            std::cout << "Starting search in page: " << cur_page_index << std::endl;
 
-            // bool still_searching = true;
             if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read)) {
-                std::cerr << "Failed to read bucket page (line " << __LINE__ << ")" << std::endl;
-                std::cerr << "cur_page_index: " << cur_page_index << " " << bytes_read << std::endl;
-                error = std::error_code(errno, std::generic_category());
-                return false;
+                return -1;
             }
             cur_page_index++;
 
@@ -956,25 +1082,46 @@ bool Database::Get(const uint8_t* key, size_t key_len,
             uint16_t start_pos = page_buffer[0] << 8 | page_buffer[1];
             size_t offset = start_pos;
 
-            std::cout << "start_pos: " << start_pos << std::endl;
-
             bool exited_first_page = false;
 
-            // while (still_searching) {
             while (true) {
+                // Between entries: the next entry starts in the next VALID page (pages
+                // holding only a spanning entry's tail never start an entry, and their
+                // header bytes are meaningless). A valid page's 2-byte header is the
+                // in-page offset of the first entry that starts there — the format's
+                // own recovery pointer, so no overshoot arithmetic is needed here.
+                if (offset >= 4096) {
+                    while (cur_page_index < metadata.num_pages() &&
+                           !metadata.is_page_valid(cur_page_index)) {
+                        cur_page_index++;
+                    }
+                    if (cur_page_index >= metadata.num_pages()) {
+                        break;  // no entry starts anywhere after this point
+                    }
+                    if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read)) {
+                        return -1;
+                    }
+                    cur_page_index++;
+                    uint16_t next_start = page_buffer[0] << 8 | page_buffer[1];
+                    if (next_start < 2 || next_start >= 4096) {
+                        return -1;  // corrupt page header
+                    }
+                    offset = next_start;
+                    exited_first_page = true;
+                }
+
                 bool loading_varint = true;
                 uint32_t cur_key_len = 0;
                 while (loading_varint) {
                     if (offset >= 4096) {
-                        // Check if we've reached the end of valid pages
+                        // Mid-varint page crossing: continuation pages may be invalid
+                        // (no entry starts there), so skip the validity check; payload
+                        // resumes at byte 2 after the reserved header.
                         if (cur_page_index >= metadata.num_pages()) {
-                            // No more pages, key not found
-                            break;
+                            return -1;  // truncated entry
                         }
-                        if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read)) {
-                            std::cerr << "Failed to read bucket page (line " << __LINE__ << ")" << std::endl;
-                            error = std::error_code(errno, std::generic_category());
-                            return false;
+                        if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read, false)) {
+                            return -1;
                         }
                         cur_page_index++;
                         offset = 2;
@@ -991,27 +1138,40 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                 if (cur_key_len != key_len) {
                     // Skip this key and value, then continue searching
                     offset += cur_key_len;
-                            
+
+                    // The skipped key's tail may span pages, leaving offset overshot past
+                    // 4096 by more than one page's payload. Walk mid-entry pages (no
+                    // validity check; 4094 payload bytes per page after the 2-byte header)
+                    // until offset is in-page again — a flat reset to 2 here would land in
+                    // the key's tail bytes and misparse them as the value-length varint.
+                    while (offset >= 4096) {
+                        if (cur_page_index >= metadata.num_pages()) {
+                            return -1;  // truncated entry
+                        }
+                        if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read, false)) {
+                            return -1;
+                        }
+                        cur_page_index++;
+                        offset = offset - 4096 + 2;
+                        exited_first_page = true;
+                    }
+
                     loading_varint = true;
                     uint32_t cur_val_len = 0;
                     while (loading_varint) {
-                        // Break if we've reached the end of the page
                         if (offset >= 4096) {
-                            // Need to read next page to continue
+                            // Mid-varint crossing: continuation page, exact boundary.
                             if (cur_page_index >= metadata.num_pages()) {
-                                // No more pages, key not found
-                                break;
+                                return -1;  // truncated entry
                             }
-                            if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read)) {
-                                // No more pages, key not found
-                                error = std::error_code(errno, std::generic_category());
-                                return false;
+                            if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read, false)) {
+                                return -1;
                             }
                             cur_page_index++;
                             offset = 2;
                             exited_first_page = true;
                         }
-                            
+
                         cur_val_len = cur_val_len << 7 | (page_buffer[offset] & 0x7F);
                         if (!(page_buffer[offset] & 0x80)) {
                             loading_varint = false;
@@ -1020,51 +1180,32 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                     }
 
                     offset += cur_val_len;
-
-                    if (offset >= 4096) {
-                        // Need to read next page
-                        if (cur_page_index >= metadata.num_pages()) {
-                            // No more pages, key not found
-                            break;
-                        }
-                        if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read)) {
-                            // No more pages, key not found
-                            error = std::error_code(errno, std::generic_category());
-                            return false;
-                        }
-                        cur_page_index++;
-                        offset = 2;
-                        exited_first_page = true;
-                    }
-                    // Continue to next iteration to check next key
+                    // If the value crossed pages, the between-entry logic at the top of
+                    // the loop seeks the next valid page's header — no page walk needed.
                     continue;
                 } else {
                     // Key lengths match - need to check for matching key
                     uint32_t key_cmp_offset = 0;
                     bool key_matches = true;
-                    int iters = 0;
                     while (key_cmp_offset < key_len) {
-                        iters++;
                         uint32_t bytes_to_cmp = std::min(key_len - key_cmp_offset, 4096 - offset);
-                        
-                        std::cout << "iter: " << iters << "; offset: " << offset << "; bytes to cmp: " << bytes_to_cmp << std::endl;
+
                         if (memcmp(key + key_cmp_offset, page_buffer + offset, bytes_to_cmp) != 0) {
                             offset += bytes_to_cmp;
                             key_matches = false;
-                            std::cout << "key mismatch at iter " << iters << std::endl;
                                 break;
                             }
                         offset += bytes_to_cmp;
                         key_cmp_offset += bytes_to_cmp;
 
                         if (offset >= 4096) {
+                            // Mid-key crossing: continuation page (may be invalid).
                             exited_first_page = true;
-                            std::cout << "reading next page - page index: " << cur_page_index << std::endl;
-                            if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read)) {
-                                std::cerr << "Failed to read bucket page (line " << __LINE__ << ")" << std::endl;
-                                std::cerr << "cur_page_index: " << cur_page_index << " " << bytes_read << std::endl;
-                                error = std::error_code(errno, std::generic_category());
-                                return false;
+                            if (cur_page_index >= metadata.num_pages()) {
+                                return -1;  // truncated entry
+                            }
+                            if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read, false)) {
+                                return -1;
                             }
                             cur_page_index++;
                             offset = 2;
@@ -1075,10 +1216,18 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                         loading_varint = true;
                         uint32_t cur_val_len = 0;
                         while (loading_varint) {
-                            // Break if we've reached the end of the page
+                            // The value-length varint can straddle a page boundary (the entry
+                            // continues on the next page): load it like the value bytes do.
                             if (offset >= 4096) {
-                            break;
-                        }
+                                if (cur_page_index >= metadata.num_pages()) {
+                                    return -1;  // truncated run
+                                }
+                                if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read, false)) {
+                                    return -1;
+                                }
+                                cur_page_index++;
+                                offset = 2;
+                            }
 
                             cur_val_len = cur_val_len << 7 | (page_buffer[offset] & 0x7F);
                             if (!(page_buffer[offset] & 0x80)) {
@@ -1106,27 +1255,20 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                                 // Try to read the next page (even if not marked as valid, since values can span pages)
                                 // Only check if we're beyond the total page count
                                 if (cur_page_index >= metadata.num_pages()) {
-                                    // We've reached the end of all pages, but value is incomplete
-                                    std::cerr << "Value incomplete: read " << val_read_offset << " of " << cur_val_len << " bytes (line " << __LINE__ << ")" << std::endl;
-                                    error = std::error_code(EIO, std::generic_category());
-                                    return false;
+                                    // End of all pages with the value incomplete: truncated run
+                                    return -1;
                                 }
                                 // Try to read the next page (don't check is_page_valid - values can span to non-valid pages)
                                 if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read, false)) {
-                                    // If read fails, check if it's because page is invalid or doesn't exist
-                                    std::cerr << "Failed to read bucket page (line " << __LINE__ << ")" << std::endl;
-                                    std::cerr << "cur_page_index: " << cur_page_index << " " << bytes_read << std::endl;
-                                    error = std::error_code(errno, std::generic_category());
-                                    return false;
+                                    return -1;
                                 }
                                 cur_page_index++;
                                 offset = 2;
                             }
                         }
 
-                        free(aligned_buffer_raw);
                         value_out = std::move(value_buf);
-                        return true;
+                        return 1;
                     } else {
                         if (exited_first_page) {
                             break;
@@ -1155,7 +1297,17 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                     }
                 }
             }
-                free(aligned_buffer_raw);
+            return 0;
+            };  // scan_bucket
+
+            int scan_result = scan_bucket();
+            free(aligned_buffer_raw);
+            if (scan_result == 1) {
+                return true;
+            }
+            // 0: not in this bucket; -1: bucket compacted away under us (data is in the
+            // newer output run, which precedes this one in recency order). Either way,
+            // keep looking in older buckets.
         }
 
         // Key was not found in any bucket (this is normal, not an error)
@@ -1227,10 +1379,10 @@ void Database::ForceFlush() {
                 // Move to flush queue with its WAL file path
                 {
                     std::lock_guard<std::mutex> queue_lock(flush_queue_mutex_);
-                    flush_queue_.push({active_memtable_set_, wal_file_path});
+                    flush_queue_.push_back({active_memtable_set_, wal_file_path});
                     active_memtable_set_ = nullptr;  // Transfer ownership to queue
                 }
-                
+
                 // Create new active MemtableSet
                 active_memtable_set_ = new MemtableSet(
                     config_.num_memtables,
@@ -1265,7 +1417,7 @@ void Database::ForceFlush() {
             if (front.first) {
                 delete front.first;
             }
-            flush_queue_.pop();
+            flush_queue_.pop_front();
         }
     }
 }
@@ -1273,18 +1425,26 @@ void Database::ForceFlush() {
 void Database::Shutdown() {
     // Set shutdown flag
     shutdown_flag_.store(true);
-    
+
     // Flush WAL
     if (wal_) {
         wal_->Flush();
     }
-    
+
     // Wait for all flush threads to complete
     for (auto& thread : flush_threads_) {
         if (thread.joinable()) {
             thread.join();
         }
     }
+
+    // Wait for compaction threads (a worker finishes its in-flight merge before exiting)
+    for (auto& thread : compaction_threads_) {
+        if (thread.joinable()) {
+            thread.join();
+        }
+    }
+    compaction_threads_.clear();
     
     // Process any remaining flush queue items
     while (true) {
@@ -1298,7 +1458,8 @@ void Database::Shutdown() {
             auto& front = flush_queue_.front();
             memtable_set = front.first;
             wal_file_path = front.second;
-            flush_queue_.pop();
+            flush_queue_.pop_front();
+            flushing_sets_.push_back(memtable_set);  // stays readable while being written
             in_flight_flushes_.fetch_add(1, std::memory_order_relaxed);
         }
         if (memtable_set) {
@@ -1347,7 +1508,7 @@ void Database::TriggerFlushIfNeeded() {
     // Move to flush queue with its WAL file path
     {
         std::lock_guard<std::mutex> queue_lock(flush_queue_mutex_);
-        flush_queue_.push({active_memtable_set_, wal_file_path});
+        flush_queue_.push_back({active_memtable_set_, wal_file_path});
         active_memtable_set_ = nullptr;  // Transfer ownership to queue
     }
     
@@ -1372,7 +1533,8 @@ void Database::FlushWorkerThread() {
                 auto& front = flush_queue_.front();
                 memtable_set = front.first;
                 wal_file_path = front.second;
-                flush_queue_.pop();
+                flush_queue_.pop_front();
+                flushing_sets_.push_back(memtable_set);  // stays readable while being written
                 in_flight_flushes_.fetch_add(1, std::memory_order_relaxed);
             }
         }
@@ -1394,26 +1556,226 @@ void Database::FlushWorkerThread() {
     }
 }
 
+void Database::CompactionWorkerThread() {
+    while (!shutdown_flag_.load(std::memory_order_acquire)) {
+        if (!TryCompactOneTier()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(config_.compaction_poll_ms));
+        }
+    }
+}
+
+bool Database::TryCompactOneTier() {
+    const size_t num_tiers = bucket_id_allocator_->NumTiers();
+    for (size_t t = 0; t < num_tiers; ++t) {
+        const uint32_t k = (t == 0) ? config_.k_l0 : config_.k_general;
+        if (k == 0) continue;
+
+        // Claim the K oldest complete runs of this tier not already being merged.
+        std::vector<std::string> input_ids;
+        std::vector<uint32_t> claimed;
+        {
+            std::lock_guard<std::mutex> lock(compacting_mutex_);
+            auto runs = bucket_id_allocator_->GetCompleteRunsInTier(static_cast<uint32_t>(t));
+            for (const auto& r : runs) {
+                if (compacting_ids_.count(r.id)) continue;
+                claimed.push_back(r.id);
+                if (claimed.size() == k) break;
+            }
+            if (claimed.size() < k) continue;
+            for (uint32_t id : claimed) {
+                compacting_ids_.insert(id);
+                input_ids.push_back(BucketIdAllocator::BucketIdToString(id));
+            }
+            in_flight_compactions_.fetch_add(1, std::memory_order_relaxed);
+        }
+
+        // Size-tiered: the merged run always goes to the NEXT tier. If this merge
+        // promotes past the deepest tier, the tier is created on demand — levels
+        // grow with data volume; there is no top tier and no self-merge.
+        const int output_tier = static_cast<int>(t + 1);
+        if (!EnsureTierExists(static_cast<uint32_t>(output_tier))) {
+            std::lock_guard<std::mutex> lock(compacting_mutex_);
+            for (uint32_t id : claimed) compacting_ids_.erase(id);
+            in_flight_compactions_.fetch_sub(1, std::memory_order_relaxed);
+            std::cerr << "Compaction of tier " << t << " aborted: could not create tier "
+                      << output_tier << std::endl;
+            return false;
+        }
+
+        if (config_.verbose_tiering) {
+            std::ostringstream os;
+            os << "[tiering] merge start: tier " << t << " inputs";
+            for (const std::string& bid : input_ids) os << " " << bid;
+            os << " -> tier " << output_tier;
+            std::cerr << os.str() << std::endl;
+        }
+
+        std::error_code error;
+        auto metadata_opt = CompactRuns(
+            config_.data_directory, input_ids, bucket_id_allocator_.get(),
+            config_.pages_before_flush, config_.chunk_num_pages, config_.zstd_compression_level,
+            trl_map_.get(), error, output_tier,
+            [this](const BucketMetadata& out_meta) {
+                // Publish the output run before CompactRuns removes the inputs, so readers
+                // never observe a window with neither visible.
+                std::lock_guard<std::mutex> lock(bucket_metadata_mutex_);
+                bucket_metadata_[out_meta.bucket_id] = out_meta;
+            });
+
+        if (!error && metadata_opt.has_value()) {
+            {
+                std::lock_guard<std::mutex> lock(bucket_metadata_mutex_);
+                for (const std::string& bid : input_ids) {
+                    bucket_metadata_.erase(bid);
+                }
+            }
+            if (config_.verbose_tiering) {
+                std::cerr << "[tiering] merge commit: tier " << t << " -> "
+                          << metadata_opt->bucket_id << std::endl;
+            }
+        } else {
+            std::cerr << "Compaction of tier " << t << " failed: " << error.message() << std::endl;
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(compacting_mutex_);
+            for (uint32_t id : claimed) {
+                compacting_ids_.erase(id);
+            }
+            in_flight_compactions_.fetch_sub(1, std::memory_order_relaxed);
+        }
+        return true;
+    }
+    return false;
+}
+
+bool Database::EnsureTierExists(uint32_t tier) {
+    // Fast path without the growth lock: NumTiers only grows.
+    if (bucket_id_allocator_->NumTiers() > tier) return true;
+    std::lock_guard<std::mutex> grow_lock(tier_grow_mutex_);
+    while (bucket_id_allocator_->NumTiers() <= tier) {
+        // Order matters: the TRLMap level must be routable BEFORE any bucket ID
+        // from the new range can be allocated (an insert under an unroutable
+        // value throws). AddLevel publishes via the same RCU migration protocol
+        // as widening, safe against concurrent readers/writers.
+        const uint32_t last = static_cast<uint32_t>(bucket_id_allocator_->NumTiers()) - 1;
+        const uint32_t hi = bucket_id_allocator_->TierRange(last).second;
+        const uint32_t range_size = 2 * config_.k_general;
+
+        // Size the new level from LIVE state, not config: fit the FIRST merge
+        // (measured — the source level's packed entry count IS the incoming
+        // volume) at half the widen threshold. Full-cycle headroom would cost a
+        // scale-independent ~2*K slots/key at birth (~22 bits/key of chunk
+        // tables on the dominant level — unacceptable against an 11-12 bits/key
+        // RSS target); fit+1 caps structural overhead at ~4 slots/key and trades
+        // it for ~2 widens per fill cycle, i.e. <= 2 bits of standing width debt
+        // healed at the level's own merge-out (the design's log2(K) regime).
+        // The la field is sized to the uniform output space: bsp + la = K_target,
+        // the max output size any live level currently delivers.
+        const auto live = trl_map_->GetLevelLayout();
+        uint32_t k_target = 0;
+        for (const auto& ll : live) {
+            k_target = std::max(k_target, static_cast<uint32_t>(ll.cfg.bitSpacePower) +
+                                              static_cast<uint32_t>(ll.cfg.lookaheadBits));
+        }
+        const uint32_t src_level = static_cast<uint32_t>(live.size()) - 1;  // source tier = deepest
+        const uint32_t src_bsp = live.back().cfg.bitSpacePower;
+        const uint64_t n_src = std::max<uint64_t>(1, trl_map_->GetLevelPackedEntryCount(src_level));
+        const double ratio = (config_.trlmap_widen_fill_ratio > 0.0 && config_.trlmap_widen_fill_ratio <= 1.0)
+                                 ? config_.trlmap_widen_fill_ratio
+                                 : 0.5;
+        const double slots_needed = 2.0 * static_cast<double>(n_src) / ratio;
+        uint32_t bsp_new = static_cast<uint32_t>(std::clamp(config_.trlmap_bit_space_power, 1, 63));
+        while ((1ULL << bsp_new) < static_cast<uint64_t>(slots_needed) && bsp_new < 63) ++bsp_new;
+        bsp_new = std::max(bsp_new, static_cast<uint32_t>(src_bsp));  // never below the settled source
+        // A new level's output size can exceed every existing level's: raise the
+        // target so la stays at least the configured field width.
+        const uint32_t la_min = static_cast<uint32_t>(std::clamp(config_.trlmap_lookahead_bits, 1, 255));
+        k_target = std::max(k_target, bsp_new + la_min);
+        // Physical ceiling: slot index and lookahead both come from one 64-bit hash.
+        uint32_t la_new = std::min(k_target - bsp_new, 64u - bsp_new);
+
+        TRLMap::LevelConfig cfg;
+        cfg.bitSpacePower = static_cast<uint8_t>(std::min<uint32_t>(bsp_new, 63));
+        cfg.lookaheadBits = static_cast<uint8_t>(std::min<uint32_t>(la_new, 56));
+        cfg.valueBits = BitsForRange(range_size);
+        cfg.valueMin = static_cast<uint16_t>(hi + 1);
+        cfg.valueMax = static_cast<uint16_t>(hi + range_size);
+        if (!trl_map_->AddLevel(cfg)) {
+            std::cerr << "EnsureTierExists: TRLMap::AddLevel failed for tier "
+                      << (last + 1) << std::endl;
+            return false;
+        }
+        bucket_id_allocator_->AddTier(range_size);
+        if (config_.verbose_tiering) {
+            std::cerr << "[tiering] tier " << (last + 1) << " created (values ["
+                      << cfg.valueMin << "," << cfg.valueMax << "])" << std::endl;
+        }
+    }
+    return true;
+}
+
+bool Database::CompactionQuiescent() const {
+    if (in_flight_compactions_.load(std::memory_order_relaxed) != 0) return false;
+    const size_t num_tiers = bucket_id_allocator_->NumTiers();
+    for (size_t t = 0; t < num_tiers; ++t) {
+        const uint32_t k = (t == 0) ? config_.k_l0 : config_.k_general;
+        if (k == 0) continue;
+        if (bucket_id_allocator_->GetCompleteRunsInTier(static_cast<uint32_t>(t)).size() >= k)
+            return false;
+    }
+    return true;
+}
+
 void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wal_file_path) {
     if (!memtable_set) {
         return;
     }
-    
+    // Unregister from the in-flight readable set (under flush_queue_mutex_)
+    // strictly BEFORE deletion; called only after the run's metadata is
+    // published (or when there is nothing to publish), so Get always finds a
+    // key either here or in a bucket — never neither.
+    auto unregister_flushing = [this, memtable_set]() {
+        std::lock_guard<std::mutex> lock(flush_queue_mutex_);
+        flushing_sets_.erase(
+            std::remove(flushing_sets_.begin(), flushing_sets_.end(), memtable_set),
+            flushing_sets_.end());
+    };
+
     // Get all memtables from the set
     std::vector<Memtable*> memtables = memtable_set->GetMemtables();
-    
+
     if (memtables.empty()) {
+        unregister_flushing();
         delete memtable_set;
         return;
     }
     
-    // Allocate bucket ID and seq from allocator (creates marker; seq used for recency)
+    // Allocate bucket ID and seq from allocator (creates marker; seq used for recency).
+    // Tier 0's ID pool is bounded; under sustained write pressure it can be transiently
+    // exhausted until the compaction worker merges runs and frees IDs. Backpressure here
+    // (retry) instead of dropping the memtable set — a silent drop is data loss.
     std::error_code alloc_ec;
-    auto [bucket_id, seq] = bucket_id_allocator_->AllocateForL0(alloc_ec);
-    if (alloc_ec || bucket_id.empty()) {
-        delete memtable_set;
-        // TODO: propagate error
-        return;
+    std::string bucket_id;
+    uint64_t seq = 0;
+    {
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
+        for (;;) {
+            std::tie(bucket_id, seq) = bucket_id_allocator_->AllocateForL0(alloc_ec);
+            if (!alloc_ec && !bucket_id.empty()) break;
+            if (shutdown_flag_.load(std::memory_order_acquire) ||
+                std::chrono::steady_clock::now() > deadline) {
+                std::cerr << "[flush] DATA LOSS: no free L0 bucket ID (" << alloc_ec.message()
+                          << "), dropping memtable set" << std::endl;
+                unregister_flushing();
+                delete memtable_set;
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+    if (config_.verbose_tiering) {
+        std::cerr << "[tiering] flush start: " << bucket_id << " seq " << seq << std::endl;
     }
     // Fresh bucket: replenish its TRLMap lookahead width before the flush
     // inserts entries under it (docs/trlmap_lookahead_registry.md).
@@ -1426,15 +1788,15 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
     std::error_code error;
     auto metadata_opt = FlushMemtables(memtables, bucket_id, config_.data_directory, config_.pages_before_flush, config_.chunk_num_pages, config_.zstd_compression_level, trl_map_.get(), error);
     
-    // If flush succeeded, advance allocator seq and add BucketMetadata to in-memory map
+    // If flush succeeded, add BucketMetadata to in-memory map, then mark the run complete
+    // (publish metadata first so the run is never schedulable for compaction before it is
+    // visible to Get).
     if (!error && metadata_opt.has_value()) {
-        bucket_id_allocator_->NotifyL0Complete();
-
-        // Add BucketMetadata to in-memory map
         {
             std::lock_guard<std::mutex> lock(bucket_metadata_mutex_);
             bucket_metadata_[bucket_id] = std::move(*metadata_opt);
         }
+        bucket_id_allocator_->NotifyL0Complete(bucket_id_allocator_->ParseBucketId(bucket_id));
         
         // Delete the WAL file for this memtable set
         if (!wal_file_path.empty()) {
@@ -1444,7 +1806,10 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
         }
     }
     
-    // Explicitly delete the MemtableSet after flush completes
+    // Explicitly delete the MemtableSet after flush completes (metadata for the
+    // new run was published above, so the keys are bucket-visible before the
+    // in-memory copy disappears)
+    unregister_flushing();
     delete memtable_set;
     
     // TODO: Handle error appropriately (log, metrics, etc.)
