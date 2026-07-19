@@ -3400,6 +3400,7 @@ int main(int argc, char* argv[]) {
         size_t memtable_bytes = 512 * 1024;
         int neg_probes = 10000;
         int trl_sample = 0;  // 0 = sample every key
+        int get_threads = 1;
         double widen_ratio = 0.5;
         size_t compaction_poll_ms = 20;
         for (int i = 2; i < argc; i++) {
@@ -3426,6 +3427,7 @@ int main(int argc, char* argv[]) {
                 widen_ratio = std::stod(argv[++i]);
             }
             else if (arg == "--compaction-poll-ms") compaction_poll_ms = static_cast<size_t>(next_val("--compaction-poll-ms"));
+            else if (arg == "--get-threads") get_threads = static_cast<int>(next_val("--get-threads"));
             else {
                 std::cerr << "Unknown option for --test-tiered-db: " << arg << std::endl;
                 return 1;
@@ -3584,30 +3586,50 @@ int main(int argc, char* argv[]) {
         }
 
         // Positive verification: every key returns its newest value.
+        // Sharded across --get-threads for parallel-read validation/throughput.
         std::cout << "  [" << elapsed_s() << " s] verifying " << reference.size()
-                  << " keys via Database::Get..." << std::endl;
-        size_t missing = 0, mismatched = 0, verified = 0, checked = 0;
-        for (const auto& [k, v] : reference) {
-            if (++checked % 50000 == 0) {
-                std::cout << "  [" << elapsed_s() << " s] verified " << checked << "/"
-                          << reference.size() << " (missing " << missing
-                          << ", mismatched " << mismatched << ")" << std::endl;
+                  << " keys via Database::Get (" << get_threads << " thread(s))..." << std::endl;
+        std::vector<std::pair<const std::string*, const std::vector<uint8_t>*>> ref_flat;
+        ref_flat.reserve(reference.size());
+        for (const auto& [k, v] : reference) ref_flat.push_back({&k, &v});
+        std::atomic<size_t> missing_a{0}, mismatched_a{0}, verified_a{0}, checked_a{0};
+        std::atomic<bool> get_error{false};
+        const int gt = std::max(1, get_threads);
+        {
+            std::vector<std::thread> workers;
+            for (int t = 0; t < gt; t++) {
+                workers.emplace_back([&, t]() {
+                    std::vector<uint8_t> got;
+                    for (size_t i = static_cast<size_t>(t); i < ref_flat.size(); i += static_cast<size_t>(gt)) {
+                        const std::string& k = *ref_flat[i].first;
+                        const std::vector<uint8_t>& v = *ref_flat[i].second;
+                        std::error_code gerr;
+                        bool found = db.Get(reinterpret_cast<const uint8_t*>(k.data()), k.size(), got, gerr);
+                        if (gerr) {
+                            std::cerr << "Get error: " << gerr.message() << std::endl;
+                            get_error.store(true);
+                            return;
+                        }
+                        if (!found) {
+                            if (missing_a.fetch_add(1) < 5) std::cerr << "  MISSING key (idx-suffix)" << std::endl;
+                        } else if (got != v) {
+                            if (mismatched_a.fetch_add(1) < 5) std::cerr << "  MISMATCH value (got " << got.size() << " B, want " << v.size() << " B)" << std::endl;
+                        } else {
+                            verified_a.fetch_add(1, std::memory_order_relaxed);
+                        }
+                        size_t c = checked_a.fetch_add(1, std::memory_order_relaxed) + 1;
+                        if (c % 50000 == 0) {
+                            std::cout << "  [" << elapsed_s() << " s] verified " << c << "/"
+                                      << ref_flat.size() << " (missing " << missing_a.load()
+                                      << ", mismatched " << mismatched_a.load() << ")" << std::endl;
+                        }
+                    }
+                });
             }
-            std::vector<uint8_t> got;
-            std::error_code gerr;
-            bool found = db.Get(reinterpret_cast<const uint8_t*>(k.data()), k.size(), got, gerr);
-            if (gerr) {
-                std::cerr << "Get error: " << gerr.message() << std::endl;
-                return 1;
-            }
-            if (!found) {
-                if (++missing <= 5) std::cerr << "  MISSING key (idx-suffix)" << std::endl;
-            } else if (got != v) {
-                if (++mismatched <= 5) std::cerr << "  MISMATCH value (got " << got.size() << " B, want " << v.size() << " B)" << std::endl;
-            } else {
-                verified++;
-            }
+            for (auto& w : workers) w.join();
         }
+        if (get_error.load()) return 1;
+        size_t missing = missing_a.load(), mismatched = mismatched_a.load(), verified = verified_a.load();
         std::cout << "  verified: " << verified << ", missing: " << missing << ", mismatched: " << mismatched << std::endl;
 
         // Negative probes: never-inserted keys must miss.

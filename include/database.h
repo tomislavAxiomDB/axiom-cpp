@@ -7,6 +7,7 @@
 #include <vector>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <queue>
 #include <deque>
 #include <thread>
@@ -218,7 +219,10 @@ private:
     // Bucket metadata: bucket_id -> BucketMetadata
     // Loaded on startup, updated when new buckets are created
     std::map<std::string, BucketMetadata> bucket_metadata_;
-    mutable std::mutex bucket_metadata_mutex_;
+    // shared_mutex: Get holds it SHARED across its whole bucket-probe section
+    // (including disk reads), so concurrent readers scale; flush/compaction
+    // metadata updates take it exclusive for microseconds.
+    mutable std::shared_mutex bucket_metadata_mutex_;
     
     // TRLMap for key-to-bucket mapping (Temporally-Regenerative Lookahead map)
     // Default bitSpaceSize: 2^24 (16,777,216)

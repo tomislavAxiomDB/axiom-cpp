@@ -326,7 +326,7 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
 //     // Iterate buckets from most recent to least recent
 //     {
 //         std::lock_guard<std::mutex> timestamps_lock(bucket_timestamps_mutex_);
-//         std::lock_guard<std::mutex> metadata_lock(bucket_metadata_mutex_);
+//         std::shared_lock<std::shared_mutex> metadata_lock(bucket_metadata_mutex_);
         
 //         if (debug) {
 //             std::cout << "[Get #" << call_num << "] Entering bucket iteration. Total buckets: " 
@@ -1039,7 +1039,7 @@ bool Database::Get(const uint8_t* key, size_t key_len,
         bucket_order = GetBucketsByRecency();
     }
     {
-        std::lock_guard<std::mutex> metadata_lock(bucket_metadata_mutex_);
+        std::shared_lock<std::shared_mutex> metadata_lock(bucket_metadata_mutex_);
 
         for (const std::string& bucket_id : bucket_order) {
             auto metadata_it = bucket_metadata_.find(bucket_id);
@@ -1618,13 +1618,13 @@ bool Database::TryCompactOneTier() {
             [this](const BucketMetadata& out_meta) {
                 // Publish the output run before CompactRuns removes the inputs, so readers
                 // never observe a window with neither visible.
-                std::lock_guard<std::mutex> lock(bucket_metadata_mutex_);
+                std::unique_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
                 bucket_metadata_[out_meta.bucket_id] = out_meta;
             });
 
         if (!error && metadata_opt.has_value()) {
             {
-                std::lock_guard<std::mutex> lock(bucket_metadata_mutex_);
+                std::unique_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
                 for (const std::string& bid : input_ids) {
                     bucket_metadata_.erase(bid);
                 }
@@ -1793,7 +1793,7 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
     // visible to Get).
     if (!error && metadata_opt.has_value()) {
         {
-            std::lock_guard<std::mutex> lock(bucket_metadata_mutex_);
+            std::unique_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
             bucket_metadata_[bucket_id] = std::move(*metadata_opt);
         }
         bucket_id_allocator_->NotifyL0Complete(bucket_id_allocator_->ParseBucketId(bucket_id));
@@ -1932,7 +1932,7 @@ void Database::UpdateWALMetadata(const std::string& wal_file_path, uint64_t firs
 }
 
 void Database::LoadBucketMetadata() {
-    std::lock_guard<std::mutex> lock(bucket_metadata_mutex_);
+    std::unique_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
     
     try {
         std::set<std::string> bucket_ids;
@@ -1959,7 +1959,7 @@ void Database::LoadBucketMetadata() {
 }
 
 void Database::PrintBucketStats() const {
-    std::lock_guard<std::mutex> lock(bucket_metadata_mutex_);
+    std::shared_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
     
     if (bucket_metadata_.empty()) {
         std::cout << "No buckets found in data directory." << std::endl;
@@ -2069,7 +2069,7 @@ void Database::PrintBucketStats() const {
 
 std::vector<std::string> Database::GetBucketsByRecency() const {
     std::vector<std::string> order = bucket_id_allocator_->GetRecencyOrder();
-    std::lock_guard<std::mutex> lock(bucket_metadata_mutex_);
+    std::shared_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
     std::vector<std::string> result;
     result.reserve(order.size());
     for (const std::string& bucket_id : order) {
