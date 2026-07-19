@@ -132,7 +132,9 @@ std::optional<BucketMetadata> CompactRuns(
     size_t chunk_num_pages,
     int zstd_compression_level,
     TRLMap* trl_map,
-    std::error_code& error) {
+    std::error_code& error,
+    int output_tier,
+    const std::function<void(const BucketMetadata&)>& on_output_registered) {
     error.clear();
     if (input_bucket_ids.empty()) {
         error = std::make_error_code(std::errc::invalid_argument);
@@ -146,7 +148,9 @@ std::optional<BucketMetadata> CompactRuns(
         return std::nullopt;
 
     // Allocate output bucket ID before touching any source runs.
-    std::string output_bucket_id = bucket_id_allocator->AllocateBucket(error);
+    std::string output_bucket_id = (output_tier >= 0)
+        ? bucket_id_allocator->AllocateBucketInTier(static_cast<uint32_t>(output_tier), error)
+        : bucket_id_allocator->AllocateBucket(error);
     if (output_bucket_id.empty())
         return std::nullopt;
 
@@ -771,19 +775,21 @@ std::optional<BucketMetadata> CompactRuns(
     metadata.chunks = std::move(chunk_objects);
     metadata.chunk_separators = std::move(chunk_seps);
 
-    // Only on success: free input run IDs, register compacted run, then delete input run files.
+    // Only on success, commit in this order:
+    //   1. Register the compacted run and let the caller publish its metadata — a concurrent
+    //      reader always sees at least one copy of every key (output-then-inputs may briefly
+    //      overlap; both hold the same data and recency picks the output).
+    //   2. Delete the input runs' FILES.
+    //   3. Free the input IDs (RemoveRun) LAST. Run files are named by bucket ID alone, so an
+    //      ID must never re-enter the free pool while files bearing its name still exist: a
+    //      concurrent flush could reuse the ID and write fresh files that step 2 would then
+    //      clobber (observed as whole flush runs vanishing).
     uint32_t output_id = bucket_id_allocator->ParseBucketId(output_bucket_id);
-    for (const std::string& bid : input_bucket_ids) {
-        uint32_t id = bucket_id_allocator->ParseBucketId(bid);
-        std::error_code rec_ec;
-        if (!bucket_id_allocator->RemoveRun(id, rec_ec)) {
-            error = rec_ec;
-            return std::nullopt;
-        }
-    }
     if (!bucket_id_allocator->RegisterCompactedRun(output_id, min_seq, max_seq, error))
         return std::nullopt;
     release_guard.committed = true;
+    if (on_output_registered)
+        on_output_registered(metadata);
 
     for (size_t j = 0; j < cursors.size(); ++j) {
         const std::string& bucket_id = input_bucket_ids[j];
@@ -793,6 +799,15 @@ std::optional<BucketMetadata> CompactRuns(
         std::filesystem::remove(data_directory + "/" + bucket_id + ".vpmeta", ec);
         std::filesystem::remove(data_directory + "/" + bucket_id + ".bmeta", ec);
         std::filesystem::remove(data_directory + "/" + bucket_id + ".csmeta", ec);
+    }
+
+    for (const std::string& bid : input_bucket_ids) {
+        uint32_t id = bucket_id_allocator->ParseBucketId(bid);
+        std::error_code rec_ec;
+        if (!bucket_id_allocator->RemoveRun(id, rec_ec)) {
+            error = rec_ec;
+            return std::nullopt;
+        }
     }
 
     return metadata;

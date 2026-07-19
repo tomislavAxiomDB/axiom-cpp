@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 #include <system_error>
@@ -26,6 +27,13 @@ class BucketIdAllocator;
 // zstd_compression_level: Same as flush (e.g. 1–22)
 // trl_map:               Optional; if non-null, updated for the new run
 // error:                 Set on failure
+// output_tier:           If >= 0, allocate the output bucket ID from this tier's range
+//                        (size-tiered compaction); -1 = any free ID (legacy behavior)
+// on_output_registered:  Optional; invoked with the output run's metadata after the output
+//                        marker is registered but BEFORE input markers/files are removed.
+//                        Lets the caller publish the output run (e.g. into its in-memory
+//                        bucket metadata map) so readers never observe a window where
+//                        neither inputs nor output are visible.
 //
 // Returns: BucketMetadata for the new run on success, std::nullopt on error.
 std::optional<BucketMetadata> CompactRuns(
@@ -36,7 +44,9 @@ std::optional<BucketMetadata> CompactRuns(
     size_t chunk_num_pages,
     int zstd_compression_level,
     TRLMap* trl_map,
-    std::error_code& error);
+    std::error_code& error,
+    int output_tier = -1,
+    const std::function<void(const BucketMetadata&)>& on_output_registered = nullptr);
 
 }  // namespace axiom
 
