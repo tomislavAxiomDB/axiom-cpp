@@ -14,29 +14,68 @@ namespace axiom {
 // Allocates bucket IDs from a bounded pool [0, max_bucket_id] and persists recency
 // via marker files: bucket-<id>-<min_seq>-<max_seq>.marker (filename only; no content).
 // Recency = newest first = sort by max_seq descending.
+//
+// Tiers (size-tiered compaction): the ID space may be partitioned into contiguous
+// per-tier ranges. A run's tier membership is implicit in its bucket ID. L0 runs
+// draw from tier 0; compaction outputs draw from an explicit tier.
 class BucketIdAllocator {
 public:
+  // A live run described for tier scheduling.
+  struct TierRun {
+    uint32_t id;
+    uint64_t min_seq;
+    uint64_t max_seq;
+  };
+
   // data_directory: where marker files live (e.g. same as DB data dir).
   // max_bucket_id: inclusive upper bound; valid IDs are 0..max_bucket_id (e.g. (1<<valueBits)-1).
-  BucketIdAllocator(const std::string& data_directory, uint32_t max_bucket_id);
+  // tier_ranges: inclusive [lo, hi] ID range per tier, ascending and non-overlapping,
+  // within [0, max_bucket_id]. Empty means one tier covering the whole space.
+  BucketIdAllocator(const std::string& data_directory, uint32_t max_bucket_id,
+                    std::vector<std::pair<uint32_t, uint32_t>> tier_ranges = {});
 
   // Scan data_directory for *.marker files, build recency and free set.
   // Removes orphan markers (marker exists but no .vpmeta for that bucket).
   // Returns false on error (ec set).
   bool Load(std::error_code& ec);
 
-  // Allocate a bucket ID and seq for a new L0 run. Creates marker bucket-<id>-<seq>-<seq>.marker.
-  // Does NOT increment next_seq; caller must call NotifyL0Complete() when the L0 run finishes.
+  // Allocate a bucket ID and seq for a new L0 run (from tier 0's range). Creates marker
+  // bucket-<id>-<seq>-<seq>.marker.
+  // Does NOT increment next_seq; caller must call NotifyL0Complete(id) when the L0 run finishes.
   // Returns (bucket_id string e.g. "bucket-5", seq). On failure returns ("", 0) and sets ec.
   std::pair<std::string, uint64_t> AllocateForL0(std::error_code& ec);
 
-  // Call when an L0 run has completed (so next_seq can advance).
-  void NotifyL0Complete();
+  // Call when an L0 run has completed (advances next_seq and marks the run complete,
+  // making it eligible for tier compaction scheduling).
+  void NotifyL0Complete(uint32_t bucket_id);
 
   // Reserve a bucket ID for a new run (e.g. compaction output). Does not create a marker.
   // Caller must call RegisterCompactedRun(id, min_seq, max_seq) after the run is written.
   // Returns bucket ID string (e.g. "bucket-5") or empty string and sets ec on failure.
+  // Draws from the whole free pool (any tier).
   std::string AllocateBucket(std::error_code& ec);
+
+  // Like AllocateBucket, but restricted to the given tier's ID range.
+  std::string AllocateBucketInTier(uint32_t tier, std::error_code& ec);
+
+  // Tier index owning this bucket ID, or -1 if the ID is out of every tier's range.
+  int TierOfBucket(uint32_t bucket_id) const;
+
+  // Number of configured tiers (>= 1; 1 when no explicit ranges were given).
+  size_t NumTiers() const;
+
+  // Append a new tier owning the next range_size IDs past the current maximum
+  // (size-tiered growth: tiers materialize as merges promote past the deepest
+  // level). Returns the new tier's index. The caller must make the matching
+  // TRLMap level routable BEFORE allocating from this tier.
+  uint32_t AddTier(uint32_t range_size);
+
+  // Inclusive [lo, hi] bucket-ID range owned by a tier.
+  std::pair<uint32_t, uint32_t> TierRange(uint32_t tier) const;
+
+  // Complete runs whose IDs fall in the given tier's range, oldest first (max_seq ascending).
+  // Runs still being written (L0 before NotifyL0Complete) are excluded.
+  std::vector<TierRun> GetCompleteRunsInTier(uint32_t tier) const;
 
   // Release a reserved bucket ID (e.g. compaction failed after AllocateBucket). Puts ID back in free set.
   void ReleaseBucket(uint32_t bucket_id);
@@ -68,10 +107,12 @@ private:
     uint64_t min_seq;
     uint64_t max_seq;
     std::string marker_path;
+    bool complete = true;  // false only for an L0 run between AllocateForL0 and NotifyL0Complete
   };
 
   std::string data_directory_;
   uint32_t max_bucket_id_;
+  std::vector<std::pair<uint32_t, uint32_t>> tier_ranges_;  // inclusive [lo, hi] per tier
   mutable std::mutex mutex_;
 
   std::vector<RunInfo> runs_;           // all live runs (have a marker)
@@ -81,6 +122,8 @@ private:
 
   bool removeOrphanMarkers(std::error_code& ec);
   std::string markerPath(uint32_t id, uint64_t min_seq, uint64_t max_seq) const;
+  int tierOfLocked(uint32_t bucket_id) const;
+  std::string allocateFromRangeLocked(uint32_t lo, uint32_t hi, std::error_code& ec);
 };
 
 }  // namespace axiom

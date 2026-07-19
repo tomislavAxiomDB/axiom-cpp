@@ -37,28 +37,97 @@ bool parseMarkerFilename(const std::string& filename,
   }
 }
 
+// Lock-free raw parse (no bound check): for use inside locked sections, where
+// re-taking mutex_ would deadlock. UINT32_MAX on parse failure.
+uint32_t ParseBucketNumberRaw(const std::string& bucket_id) {
+  if (bucket_id.compare(0, sizeof(kBucketPrefix) - 1, kBucketPrefix) != 0)
+    return UINT32_MAX;
+  try {
+    unsigned long v = std::stoul(bucket_id.substr(sizeof(kBucketPrefix) - 1));
+    if (v >= UINT32_MAX) return UINT32_MAX;
+    return static_cast<uint32_t>(v);
+  } catch (...) {
+    return UINT32_MAX;
+  }
+}
+
 }  // namespace
 
-BucketIdAllocator::BucketIdAllocator(const std::string& data_directory, uint32_t max_bucket_id)
+BucketIdAllocator::BucketIdAllocator(const std::string& data_directory, uint32_t max_bucket_id,
+                                     std::vector<std::pair<uint32_t, uint32_t>> tier_ranges)
     : data_directory_(data_directory),
       max_bucket_id_(max_bucket_id),
+      tier_ranges_(std::move(tier_ranges)),
       next_seq_(0) {
+  if (tier_ranges_.empty())
+    tier_ranges_.push_back({0, max_bucket_id});
   for (uint32_t i = 0; i <= max_bucket_id; ++i)
     free_set_.push_back(i);
+}
+
+int BucketIdAllocator::tierOfLocked(uint32_t bucket_id) const {
+  for (size_t t = 0; t < tier_ranges_.size(); ++t) {
+    if (bucket_id >= tier_ranges_[t].first && bucket_id <= tier_ranges_[t].second)
+      return static_cast<int>(t);
+  }
+  return -1;
+}
+
+int BucketIdAllocator::TierOfBucket(uint32_t bucket_id) const {
+  std::lock_guard<std::mutex> lock(mutex_);  // tier_ranges_ grows via AddTier
+  return tierOfLocked(bucket_id);
+}
+
+size_t BucketIdAllocator::NumTiers() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return tier_ranges_.size();
+}
+
+std::pair<uint32_t, uint32_t> BucketIdAllocator::TierRange(uint32_t tier) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (tier >= tier_ranges_.size()) return {0, 0};
+  return tier_ranges_[tier];
+}
+
+uint32_t BucketIdAllocator::AddTier(uint32_t range_size) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const uint32_t lo = max_bucket_id_ + 1;
+  const uint32_t hi = lo + range_size - 1;
+  tier_ranges_.push_back({lo, hi});
+  for (uint32_t id = lo; id <= hi; ++id)
+    free_set_.push_back(id);
+  max_bucket_id_ = hi;
+  return static_cast<uint32_t>(tier_ranges_.size() - 1);
+}
+
+std::string BucketIdAllocator::allocateFromRangeLocked(uint32_t lo, uint32_t hi, std::error_code& ec) {
+  for (size_t i = free_set_.size(); i-- > 0;) {
+    uint32_t id = free_set_[i];
+    if (id >= lo && id <= hi) {
+      free_set_.erase(free_set_.begin() + static_cast<long>(i));
+      return BucketIdToString(id);
+    }
+  }
+  ec = std::make_error_code(std::errc::no_space_on_device);
+  return "";
 }
 
 bool BucketIdAllocator::Load(std::error_code& ec) {
   ec.clear();
   std::lock_guard<std::mutex> lock(mutex_);
   runs_.clear();
+  // The free set is rebuilt exactly once, from the marker scan below (every ID
+  // without a marker). A pre-fill here would duplicate every free ID — a
+  // duplicated ID gets allocated twice, and two live runs sharing an ID
+  // overwrite each other's files (run files are named by ID alone).
   free_set_.clear();
-  for (uint32_t i = 0; i <= max_bucket_id_; ++i)
-    free_set_.push_back(i);
 
   std::set<uint32_t> used_ids;
   std::error_code fec;
   if (!std::filesystem::exists(data_directory_, fec)) {
     if (fec) ec = fec;
+    for (uint32_t i = 0; i <= max_bucket_id_; ++i)
+      free_set_.push_back(i);
     return true;  // empty dir is ok
   }
   for (const auto& entry : std::filesystem::directory_iterator(data_directory_, fec)) {
@@ -128,12 +197,11 @@ std::string BucketIdAllocator::markerPath(uint32_t id, uint64_t min_seq, uint64_
 std::pair<std::string, uint64_t> BucketIdAllocator::AllocateForL0(std::error_code& ec) {
   ec.clear();
   std::lock_guard<std::mutex> lock(mutex_);
-  if (free_set_.empty()) {
-    ec = std::make_error_code(std::errc::no_space_on_device);
+  const auto [lo, hi] = tier_ranges_[0];
+  std::string id_str = allocateFromRangeLocked(lo, hi, ec);
+  if (id_str.empty())
     return {"", 0};
-  }
-  uint32_t id = free_set_.back();
-  free_set_.pop_back();
+  uint32_t id = ParseBucketNumberRaw(id_str);
   uint64_t seq = next_seq_;
   std::string path = markerPath(id, seq, seq);
   std::ofstream of(path);
@@ -147,26 +215,57 @@ std::pair<std::string, uint64_t> BucketIdAllocator::AllocateForL0(std::error_cod
   info.min_seq = seq;
   info.max_seq = seq;
   info.marker_path = path;
+  info.complete = false;
   runs_.push_back(info);
-  return {BucketIdToString(id), seq};
+  return {id_str, seq};
 }
 
-void BucketIdAllocator::NotifyL0Complete() {
+void BucketIdAllocator::NotifyL0Complete(uint32_t bucket_id) {
   std::lock_guard<std::mutex> lock(mutex_);
+  auto it = std::find_if(runs_.begin(), runs_.end(),
+                         [bucket_id](const RunInfo& r) { return r.id == bucket_id; });
+  if (it != runs_.end())
+    it->complete = true;
   next_seq_++;
 }
 
 std::string BucketIdAllocator::AllocateBucket(std::error_code& ec) {
   ec.clear();
   std::lock_guard<std::mutex> lock(mutex_);
-  if (free_set_.empty()) {
-    ec = std::make_error_code(std::errc::no_space_on_device);
+  std::string id_str = allocateFromRangeLocked(0, max_bucket_id_, ec);
+  if (!id_str.empty())
+    pending_ids_.insert(ParseBucketNumberRaw(id_str));
+  return id_str;
+}
+
+std::string BucketIdAllocator::AllocateBucketInTier(uint32_t tier, std::error_code& ec) {
+  ec.clear();
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (tier >= tier_ranges_.size()) {
+    ec = std::make_error_code(std::errc::invalid_argument);
     return "";
   }
-  uint32_t id = free_set_.back();
-  free_set_.pop_back();
-  pending_ids_.insert(id);
-  return BucketIdToString(id);
+  const auto [lo, hi] = tier_ranges_[tier];
+  std::string id_str = allocateFromRangeLocked(lo, hi, ec);
+  if (!id_str.empty())
+    pending_ids_.insert(ParseBucketNumberRaw(id_str));
+  return id_str;
+}
+
+std::vector<BucketIdAllocator::TierRun> BucketIdAllocator::GetCompleteRunsInTier(uint32_t tier) const {
+  std::vector<TierRun> out;
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (tier >= tier_ranges_.size())
+    return out;
+  const auto [lo, hi] = tier_ranges_[tier];
+  for (const auto& r : runs_) {
+    if (r.complete && r.id >= lo && r.id <= hi)
+      out.push_back(TierRun{r.id, r.min_seq, r.max_seq});
+  }
+  std::sort(out.begin(), out.end(), [](const TierRun& a, const TierRun& b) {
+    return a.max_seq < b.max_seq;  // oldest first
+  });
+  return out;
 }
 
 void BucketIdAllocator::ReleaseBucket(uint32_t bucket_id) {
@@ -258,15 +357,10 @@ std::string BucketIdAllocator::BucketIdToString(uint32_t bucket_id) {
 }
 
 uint32_t BucketIdAllocator::ParseBucketId(const std::string& bucket_id) const {
-  if (bucket_id.compare(0, sizeof(kBucketPrefix) - 1, kBucketPrefix) != 0)
-    return max_bucket_id_ + 1;
-  try {
-    unsigned long v = std::stoul(bucket_id.substr(sizeof(kBucketPrefix) - 1));
-    if (v > max_bucket_id_) return max_bucket_id_ + 1;
-    return static_cast<uint32_t>(v);
-  } catch (...) {
-    return max_bucket_id_ + 1;
-  }
+  std::lock_guard<std::mutex> lock(mutex_);  // max_bucket_id_ grows via AddTier
+  uint32_t v = ParseBucketNumberRaw(bucket_id);
+  if (v > max_bucket_id_) return max_bucket_id_ + 1;
+  return v;
 }
 
 }  // namespace axiom
