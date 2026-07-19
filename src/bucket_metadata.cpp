@@ -389,7 +389,38 @@ std::error_code BucketMetadata::load_from_disk(
     
     // Sort SSTable IDs
     std::sort(sstable_ids.begin(), sstable_ids.end());
-    
+
+    // Fence invariant validation — fail LOUDLY at load instead of as silent
+    // one-in-10^5 read misses. Invariants the writers maintain by construction
+    // (see close_current_chunk in flush/compaction):
+    //   N chunks are joined by exactly N-1 inter-chunk separators, and every
+    //   valid page belongs to a chunk (ranges tile the page space in order).
+    if (!chunks.empty()) {
+        if (chunk_separators.size() + 1 != chunks.size()) {
+            std::cerr << "[bucket_metadata] FENCE INVARIANT VIOLATION in " << bucket_id
+                      << ": " << chunks.size() << " chunks but "
+                      << chunk_separators.size() << " inter-chunk separators" << std::endl;
+            return std::make_error_code(std::errc::illegal_byte_sequence);
+        }
+        uint64_t prev_end = chunks.front().start_page_index;
+        for (const auto& c : chunks) {
+            if (c.start_page_index != prev_end || c.end_page_index < c.start_page_index) {
+                std::cerr << "[bucket_metadata] FENCE INVARIANT VIOLATION in " << bucket_id
+                          << ": chunk ranges do not tile (chunk [" << c.start_page_index
+                          << "," << c.end_page_index << ") after end " << prev_end << ")" << std::endl;
+                return std::make_error_code(std::errc::illegal_byte_sequence);
+            }
+            prev_end = c.end_page_index;
+        }
+        const size_t total_pages = valid_pages_bitmap.size() * 8;
+        if (chunks.back().end_page_index > total_pages) {
+            std::cerr << "[bucket_metadata] FENCE INVARIANT VIOLATION in " << bucket_id
+                      << ": last chunk ends at " << chunks.back().end_page_index
+                      << " beyond bitmap capacity " << total_pages << std::endl;
+            return std::make_error_code(std::errc::illegal_byte_sequence);
+        }
+    }
+
     return std::error_code{};  // Success
 }
 

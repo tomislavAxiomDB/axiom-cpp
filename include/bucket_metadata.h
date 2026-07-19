@@ -520,9 +520,11 @@ struct BucketMetadata {
         // previous implementation materialized every separator as its own
         // heap vector per query — ~60% of all read-path CPU cycles.
         static thread_local std::vector<uint8_t> scratch;
-        if (!decompress_chunk_data_into(chunk, scratch) || scratch.empty()) {
+        if (!decompress_chunk_data_into(chunk, scratch)) {
             return SIZE_MAX;  // Decompression failed
         }
+        // An EMPTY stream is valid: a single-valid-page chunk has zero
+        // separators; the walk below then yields its first valid page.
         const uint8_t* sep_data = scratch.data();
         const size_t sep_stream_len = scratch.size();
         size_t sep_off = 0;  // sequential cursor: separators are consumed in page order

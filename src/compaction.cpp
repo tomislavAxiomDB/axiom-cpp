@@ -262,6 +262,7 @@ std::optional<BucketMetadata> CompactRuns(
     std::vector<ChunkEntry> chunk_objects;
     std::vector<std::vector<uint8_t>> chunk_seps;
     uint64_t chunk_start_page = 0;
+    uint64_t chunk_valid_pages = 0;  // valid pages in the CURRENT (open) chunk
     std::vector<uint64_t> sstable_ids_created;
     sstable_ids_created.push_back(0);
 
@@ -280,6 +281,36 @@ std::optional<BucketMetadata> CompactRuns(
     std::vector<uint8_t> kv_buf_res;
     kv_buf_res.reserve(4094);
     size_t chunks_written = 0;
+
+    // Close the current chunk at end_page (exclusive, global page index).
+    // The ONLY way a ChunkEntry is created: called at the 1024th-valid-page
+    // boundary and at end-of-run, unconditionally. Zero accumulated separators
+    // is a legitimate single-valid-page chunk (its stream compresses to an
+    // empty frame). Invariants hold by construction: every chunk emitted
+    // exactly once with its final range; inter-chunk separators = chunks - 1.
+    auto close_current_chunk = [&](uint64_t end_page) -> bool {
+        static const uint8_t kEmpty = 0;
+        const void* src = separator_acc.empty() ? static_cast<const void*>(&kEmpty)
+                                                : static_cast<const void*>(separator_acc.data());
+        size_t max_compressed_size = ZSTD_compressBound(separator_acc.size());
+        if (max_compressed_size == 0) return false;
+        std::vector<uint8_t> compressed(max_compressed_size);
+        size_t compressed_size = ZSTD_compress(compressed.data(), max_compressed_size,
+                                               src, separator_acc.size(), zstd_compression_level);
+        if (ZSTD_isError(compressed_size)) return false;
+        compressed.resize(compressed_size);
+        ChunkEntry entry;
+        entry.start_page_index = chunk_start_page;
+        entry.end_page_index = end_page;
+        entry.num_separators = static_cast<uint32_t>(num_seps);
+        entry.compressed_size = compressed.size();
+        entry.compressed_data = std::move(compressed);
+        chunk_objects.push_back(std::move(entry));
+        chunk_start_page = end_page;
+        separator_acc.clear();
+        num_seps = 0;
+        return true;
+    };
 
     // K-way merge loop (mirror flush, but with readers and Compact instead of Put)
     while (true) {
@@ -351,36 +382,23 @@ std::optional<BucketMetadata> CompactRuns(
                 while (diff_depth < min_len && key[diff_depth] == last_key[diff_depth])
                     diff_depth++;
                 std::vector<uint8_t> separator(key.begin(), key.begin() + static_cast<ptrdiff_t>(diff_depth + 1));
-                if (num_seps == (chunk_num_pages - 1)) {
-                    if (!separator_acc.empty()) {
-                        size_t max_compressed_size = ZSTD_compressBound(separator_acc.size());
-                        if (max_compressed_size == 0) {
-                            error = std::make_error_code(std::errc::value_too_large);
-                            return std::nullopt;
-                        }
-                        std::vector<uint8_t> compressed(max_compressed_size);
-                        size_t compressed_size = ZSTD_compress(
-                            compressed.data(), max_compressed_size,
-                            separator_acc.data(), separator_acc.size(),
-                            zstd_compression_level);
-                        if (ZSTD_isError(compressed_size)) {
-                            error = std::make_error_code(std::errc::invalid_argument);
-                            return std::nullopt;
-                        }
-                        compressed.resize(compressed_size);
-                        uint64_t chunk_end_page = sstable_id * 16384 + total_pages_written + pages_written;
-                        ChunkEntry entry;
-                        entry.start_page_index = chunk_start_page;
-                        entry.end_page_index = chunk_end_page;
-                        entry.num_separators = static_cast<uint32_t>(num_seps);
-                        entry.compressed_size = compressed.size();
-                        entry.compressed_data = std::move(compressed);
-                        chunk_objects.push_back(std::move(entry));
-                        chunk_seps.push_back(std::move(separator));
-                        chunk_start_page = chunk_end_page;
-                        separator_acc.clear();
-                        num_seps = 0;
+                if (std::getenv("AXIOM_CHUNK_TRACE") && chunk_valid_pages >= chunk_num_pages) {
+                    fprintf(stderr,
+                            "[chunk-trace] event: cvp=%llu cnp=%zu global=%llu sst=%llu total=%zu pw=%zu num_seps=%zu\n",
+                            (unsigned long long)chunk_valid_pages, chunk_num_pages,
+                            (unsigned long long)(sstable_id * 16384 + total_pages_written + pages_written),
+                            (unsigned long long)sstable_id, (size_t)total_pages_written, (size_t)pages_written,
+                            (size_t)num_seps);
+                }
+                if (chunk_valid_pages == chunk_num_pages) {
+                    // This page begins a NEW chunk; the boundary separator IS the
+                    // inter-chunk separator, by definition.
+                    if (!close_current_chunk(sstable_id * 16384 + total_pages_written + pages_written)) {
+                        error = std::make_error_code(std::errc::invalid_argument);
+                        return std::nullopt;
                     }
+                    chunk_seps.push_back(std::move(separator));
+                    chunk_valid_pages = 0;
                 } else {
                     size_t separator_varint_size = VarintSize(separator.size());
                     size_t old_size = separator_acc.size();
@@ -390,6 +408,7 @@ std::optional<BucketMetadata> CompactRuns(
                     num_seps++;
                 }
             }
+            chunk_valid_pages++;
         }
         ovp_acc[pages_written] = 1;
         last_key = key;
@@ -528,7 +547,12 @@ std::optional<BucketMetadata> CompactRuns(
                     return std::nullopt;
                 }
                 total_pages_written = 0;
-                last_key.clear();
+                // NOTE: last_key is NOT cleared — the sorted key stream is continuous
+                // across sstable rollovers. Clearing it made the first first-key event
+                // of each new sstable skip separator/chunk-close logic entirely: the
+                // old num_seps trigger then closed chunks one page late per rollover
+                // (the original boundary read misses), and a page-count trigger
+                // overshoots its equality and never closes again.
             }
         }
 
@@ -558,38 +582,20 @@ std::optional<BucketMetadata> CompactRuns(
         }
     }
 
-    // Handle final chunk if there are remaining separators (same as flush)
-    if (!separator_acc.empty() && num_seps > 0) {
-        size_t max_compressed_size = ZSTD_compressBound(separator_acc.size());
-        if (max_compressed_size == 0) {
-            error = std::make_error_code(std::errc::value_too_large);
-            close(sstable_fd);
-            close(bmeta_fd);
-            close(csmeta_fd);
-            return std::nullopt;
-        }
-        std::vector<uint8_t> compressed(max_compressed_size);
-        size_t compressed_size = ZSTD_compress(compressed.data(), max_compressed_size,
-            separator_acc.data(), separator_acc.size(), zstd_compression_level);
-        if (ZSTD_isError(compressed_size)) {
+    // Close the final chunk unconditionally: a chunk exists from its first valid
+    // page, and zero accumulated separators is a legitimate single-page chunk.
+    // (The old guarded emit + end_page fixup silently folded a zero-separator
+    // final chunk into its predecessor, losing the boundary separator — the
+    // fence off-by-one behind the 10M-scale read misses.)
+    size_t actual_pages = (last_byte_pos + kPageSize - 1) / kPageSize;
+    if (chunk_valid_pages > 0) {
+        if (!close_current_chunk(sstable_id * 16384 + total_pages_written + actual_pages)) {
             error = std::make_error_code(std::errc::invalid_argument);
             close(sstable_fd);
             close(bmeta_fd);
             close(csmeta_fd);
             return std::nullopt;
         }
-        compressed.resize(compressed_size);
-        ChunkEntry final_entry;
-        final_entry.start_page_index = chunk_start_page;
-        final_entry.num_separators = static_cast<uint32_t>(num_seps);
-        final_entry.compressed_size = compressed.size();
-        final_entry.compressed_data = std::move(compressed);
-        chunk_objects.push_back(std::move(final_entry));
-    }
-    size_t actual_pages = (last_byte_pos + kPageSize - 1) / kPageSize;
-    if (!chunk_objects.empty() && chunk_objects.size() > chunks_written) {
-        ChunkEntry& back = chunk_objects.back();
-        back.end_page_index = sstable_id * 16384 + total_pages_written + actual_pages;
     }
     if (actual_pages > 0) {
         size_t bytes_to_write_final = actual_pages * kPageSize;
