@@ -3610,6 +3610,40 @@ int main(int argc, char* argv[]) {
         }
         std::cout << "  trlmap: " << checked << " keys, empty " << empty
                   << ", avg candidates " << (double)cands / (double)checked << std::endl;
+        // Structural integrity sweep (multithreaded): bitmap popcount must equal
+        // continuation-boundary count in every chunk — airtight check that the
+        // full resize/regeneration machinery left no damage under churn.
+        {
+            uint64_t total_chunks = 0;
+            for (const auto& ll : trl->GetLevelLayout()) total_chunks += ll.chunkCount;
+            std::atomic<uint64_t> bad{0}, done{0};
+            const int st = std::max(1, get_threads);
+            std::cout << "  [" << elapsed() << " s] chunk structure sweep (" << total_chunks
+                      << " chunks, " << st << " thread(s))..." << std::endl;
+            std::vector<std::thread> sweepers2;
+            for (int t = 0; t < st; t++) {
+                sweepers2.emplace_back([&, t]() {
+                    for (uint64_t c = (uint64_t)t; c < total_chunks; c += (uint64_t)st) {
+                        auto cs = trl->GetChunkContinuationStats(c);
+                        if (cs.entryCount != 0 || cs.nonEmptySlots != 0) {
+                            if (!cs.continuationOnesMatchesNonEmptySlots) bad.fetch_add(1, std::memory_order_relaxed);
+                        }
+                        uint64_t d = done.fetch_add(1, std::memory_order_relaxed) + 1;
+                        if (d % 8192 == 0) {
+                            std::cout << "  [" << elapsed() << " s] swept " << d << "/" << total_chunks << std::endl;
+                        }
+                    }
+                });
+            }
+            for (auto& th : sweepers2) th.join();
+            std::cout << "  chunk structure: " << total_chunks << " chunks, "
+                      << bad.load() << " inconsistent" << std::endl;
+            if (bad.load() != 0) {
+                std::cout << "Churn test FAILED (chunk structure)" << std::endl;
+                return 1;
+            }
+        }
+
         uint64_t entries = 0, chunk_count = 0;
         for (const auto& ll : trl->GetLevelLayout()) {
             entries += trl->GetLevelPackedEntryCount(ll.levelIdx);
