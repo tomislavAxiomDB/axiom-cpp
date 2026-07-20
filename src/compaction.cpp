@@ -571,14 +571,16 @@ std::optional<BucketMetadata> CompactRuns(
                 continue;
             }
 
-            size_t prev_index = cursors[i].last_sst_index;
-            size_t curr_index = cursors[i].reader->GetCurrentSstIndex();
-            if (curr_index > prev_index && !cursors[i].sst_paths.empty()) {
-                size_t max_index = std::min(curr_index, cursors[i].sst_paths.size() - 1);
-                for (size_t s = prev_index; s < max_index; ++s)
-                    UnlinkSstAndTrl(cursors[i].sst_paths[s]);
-                cursors[i].last_sst_index = curr_index;
-            }
+            // NOTE: input ssts are NOT unlinked here anymore. Progressive
+            // mid-merge unlinking deleted a key's input data before the output
+            // was registered — readable NOWHERE for the merge's remaining
+            // duration (measured: merge-length read-visibility holes under
+            // churn; fallbacks can't help when the files are gone). All input
+            // files are deleted at commit, after the output is registered and
+            // published — the same ordering the markers and metadata follow.
+            // Trade: inputs+output coexist on disk during a merge (standard
+            // LSM transient space amplification).
+            cursors[i].last_sst_index = cursors[i].reader->GetCurrentSstIndex();
         }
     }
 
@@ -799,7 +801,8 @@ std::optional<BucketMetadata> CompactRuns(
 
     for (size_t j = 0; j < cursors.size(); ++j) {
         const std::string& bucket_id = input_bucket_ids[j];
-        for (size_t s = cursors[j].last_sst_index; s < cursors[j].sst_paths.size(); ++s)
+        // ALL input ssts are deleted here (none are unlinked mid-merge anymore).
+        for (size_t s = 0; s < cursors[j].sst_paths.size(); ++s)
             UnlinkSstAndTrl(cursors[j].sst_paths[s]);
         std::error_code ec;
         std::filesystem::remove(data_directory + "/" + bucket_id + ".vpmeta", ec);

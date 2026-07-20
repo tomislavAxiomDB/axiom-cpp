@@ -6,6 +6,7 @@
 #include <vector>
 #include <unordered_map>
 #include <mutex>
+#include <shared_mutex>
 #include <atomic>
 #include <memory>
 #include "absl/container/btree_map.h"
@@ -65,7 +66,11 @@ private:
     absl::btree_map<std::vector<uint8_t>, MemtableEntry> secondary_buffer_;
     size_t total_on_disk_size_;
     size_t max_memtable_size_;
-    mutable std::mutex put_lock_;  // Protects Put operations (allows concurrent reads)
+    // Reader-writer lock: Put takes it exclusive (unordered_map insert can
+    // REHASH — a concurrent unsynchronized find is UB and segfaulted under the
+    // churn workload, the first test to read during writes); Get takes it
+    // shared. Memory cost: one shared_mutex per memtable.
+    mutable std::shared_mutex rw_lock_;
 };
 
 // Manages a set of memtables with round-robin selection

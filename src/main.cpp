@@ -3385,6 +3385,249 @@ int main(int argc, char* argv[]) {
         return 0;
     }
 
+    // Handle --test-churn: steady-state mixed workload. Load a base population,
+    // then churn (updates + fresh inserts) while reader threads hammer live keys
+    // CONCURRENTLY with flushes and merges. Reports FPR/width/memory trajectory —
+    // the regeneration-vs-widening steady state — every report interval.
+    if (mode == "--test-churn") {
+        const std::string data_dir = "build/churn-data";
+        uint64_t seed = 42;
+        int64_t load_n = 2000000, churn_ops = 8000000;
+        int get_threads = 8, report_s = 10;
+        double update_frac = 0.5;
+        for (int i = 2; i < argc; i++) {
+            std::string arg = argv[i];
+            auto next_val = [&](const char* f) -> long long {
+                if (i + 1 >= argc) { std::cerr << f << " needs value" << std::endl; exit(1); }
+                return std::stoll(argv[++i]);
+            };
+            if (arg == "--seed") seed = (uint64_t)next_val("--seed");
+            else if (arg == "--load") load_n = next_val("--load");
+            else if (arg == "--churn-ops") churn_ops = next_val("--churn-ops");
+            else if (arg == "--get-threads") get_threads = (int)next_val("--get-threads");
+            else if (arg == "--report-every-s") report_s = (int)next_val("--report-every-s");
+            else if (arg == "--update-frac") { if (i+1>=argc) exit(1); update_frac = std::stod(argv[++i]); }
+            else { std::cerr << "unknown: " << arg << std::endl; return 1; }
+        }
+        std::error_code ec;
+        std::filesystem::remove_all(data_dir, ec);
+        std::filesystem::create_directories(data_dir, ec);
+
+        axiom::DatabaseConfig config;
+        config.data_directory = data_dir;
+        config.num_memtables = 2;
+        config.max_memtable_size = 512 * 1024;
+        config.pages_before_flush = 16;
+        config.chunk_num_pages = 1024;
+        config.zstd_compression_level = 3;
+        config.num_flush_threads = 1;
+        config.num_compaction_threads = 1;
+        config.size_tiered = true;
+        config.k_l0 = 4;
+        config.k_general = 4;
+        config.trlmap_bit_space_power = 14;
+        config.trlmap_lookahead_bits = 8;
+        config.trlmap_widen_fill_ratio = 0.5;
+        config.trlmap_widen_poll_ms = 50;
+        config.compaction_poll_ms = 20;
+
+        std::cout << "=== Churn Test === load " << load_n << ", churn " << churn_ops
+                  << " ops (update-frac " << update_frac << "), " << get_threads
+                  << " reader thread(s)" << std::endl;
+        axiom::Database db(config);
+        const int key_len = 24;
+        std::mt19937_64 rng(seed);
+        std::uniform_int_distribution<uint32_t> byteDist(0, 255);
+        std::uniform_int_distribution<int> valueLenDist(16, 128);
+        auto make_key = [&](uint64_t counter, std::mt19937_64& r) {
+            std::vector<uint8_t> key(key_len);
+            for (int j = 0; j < key_len - 8; j++) key[j] = (uint8_t)byteDist(r);
+            for (int j = 0; j < 8; j++) key[key_len - 8 + j] = (uint8_t)(counter >> (8 * (7 - j)));
+            return key;
+        };
+        auto do_put = [&](const std::vector<uint8_t>& key, std::mt19937_64& r) {
+            int vl = valueLenDist(r);
+            std::vector<uint8_t> value(vl);
+            for (int j = 0; j < vl; j++) value[j] = (uint8_t)byteDist(r);
+            std::error_code err = db.Put(key.data(), key.size(), value.data(), value.size());
+            if (err) { std::cerr << "Put failed" << std::endl; exit(1); }
+        };
+        // keys_ are append-only; readers index [0, live_count) — safe without locks
+        // as long as capacity never reallocates: reserve the max up front.
+        std::vector<std::vector<uint8_t>> keys;
+        keys.reserve((size_t)(load_n + churn_ops));
+        std::atomic<uint64_t> live_count{0};
+
+        auto t0 = std::chrono::steady_clock::now();
+        auto elapsed = [&]() {
+            return std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - t0).count() / 1000.0;
+        };
+        for (int64_t i = 0; i < load_n; i++) {
+            keys.push_back(make_key((uint64_t)i, rng));
+            do_put(keys.back(), rng);
+            live_count.store(keys.size(), std::memory_order_release);
+        }
+        std::cout << "  [" << elapsed() << " s] load done (" << load_n << " keys)" << std::endl;
+
+        std::atomic<bool> stop_readers{false};
+        std::atomic<uint64_t> reads{0}, read_miss{0}, miss_retry_ok{0};
+        std::atomic<uint64_t> read_ns{0};
+        std::vector<std::thread> readers;
+        for (int t = 0; t < get_threads; t++) {
+            readers.emplace_back([&, t]() {
+                std::mt19937_64 r(seed * 7919 + t);
+                std::vector<uint8_t> got;
+                while (!stop_readers.load(std::memory_order_relaxed)) {
+                    uint64_t n = live_count.load(std::memory_order_acquire);
+                    if (n == 0) continue;
+                    const auto& k = keys[r() % n];
+                    std::error_code gerr;
+                    auto s0 = std::chrono::steady_clock::now();
+                    bool found = db.Get(k.data(), k.size(), got, gerr);
+                    read_ns.fetch_add((uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now() - s0).count(), std::memory_order_relaxed);
+                    reads.fetch_add(1, std::memory_order_relaxed);
+                    if (!found) {
+                        uint64_t mn = read_miss.fetch_add(1, std::memory_order_relaxed);
+                        std::error_code rerr;
+                        // Time-to-visibility ladder: fingerprints the transient window.
+                        bool retry_found = false;
+                        int visible_after_ms = -1;
+                        const int ladder[4] = {1, 10, 100, 1000};
+                        for (int li = 0; li < 4 && !retry_found; li++) {
+                            std::this_thread::sleep_for(std::chrono::milliseconds(ladder[li]));
+                            retry_found = db.Get(k.data(), k.size(), got, rerr);
+                            if (retry_found) visible_after_ms = ladder[li];
+                        }
+                        if (retry_found) miss_retry_ok.fetch_add(1, std::memory_order_relaxed);
+                        if (mn < 30) {
+                            uint64_t idx = 0;
+                            for (size_t j = k.size() - 8; j < k.size(); j++) idx = (idx << 8) | k[j];
+                            std::ostringstream os;
+                            os << "  [miss] t=" << elapsed() << " idx=" << idx
+                               << " visible-after-ms=" << visible_after_ms
+                               << " quiescent=" << db.CompactionQuiescent() << " cands=[";
+                            for (uint16_t cv : db.GetTRLMap()->Get(k.data(), k.size())) os << " " << cv;
+                            os << " ]" << std::endl;
+                            std::cerr << os.str();
+                        }
+                    }
+                }
+            });
+        }
+
+        // Reporter
+        std::atomic<uint64_t> writes{0};
+        std::atomic<bool> stop_reporter{false};
+        std::thread reporter([&]() {
+            uint64_t last_r = 0, last_w = 0, last_rns = 0;
+            auto rs_prev = db.GetReadStats();
+            while (!stop_reporter.load()) {
+                for (int i = 0; i < report_s * 10 && !stop_reporter.load(); i++)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                if (stop_reporter.load()) break;
+                uint64_t r = reads.load(), w = writes.load(), rns = read_ns.load();
+                auto rs = db.GetReadStats();
+                double dr = double(r - last_r), dw = double(w - last_w);
+                double lat_us = dr > 0 ? double(rns - last_rns) / dr / 1000.0 : 0;
+                double miss_rate = dr > 0 ? double(rs.probe_misses - rs_prev.probe_misses) / dr : 0;
+                std::ostringstream widths;
+                for (const auto& ll : db.GetTRLMap()->GetLevelLayout())
+                    widths << " L" << ll.levelIdx << ":" << (int)ll.cfg.bitSpacePower << "+"
+                           << (int)ll.minValueWidth << ".." << (int)ll.maxValueWidth;
+                std::cout << "  [" << elapsed() << " s] w/s=" << (uint64_t)(dw / report_s)
+                          << " r/s=" << (uint64_t)(dr / report_s)
+                          << " lat=" << lat_us << "us"
+                          << " wasted-probes/get=" << miss_rate
+                          << " miss=" << read_miss.load()
+                          << widths.str() << std::endl;
+                last_r = r; last_w = w; last_rns = rns; rs_prev = rs;
+            }
+        });
+
+        // Churn writer (this thread)
+        for (int64_t i = 0; i < churn_ops; i++) {
+            uint64_t n = live_count.load(std::memory_order_acquire);
+            bool update = (rng() % 1000) < (uint64_t)(update_frac * 1000) && n > 0;
+            if (update) {
+                do_put(keys[rng() % n], rng);
+            } else {
+                keys.push_back(make_key((uint64_t)(load_n + i), rng));
+                do_put(keys.back(), rng);
+                live_count.store(keys.size(), std::memory_order_release);
+            }
+            writes.fetch_add(1, std::memory_order_relaxed);
+        }
+        std::cout << "  [" << elapsed() << " s] churn done; draining..." << std::endl;
+        db.ForceFlush();
+        {
+            int stable = 0;
+            while (stable < 5) {
+                if (db.GetFlushQueueSize() == 0 && db.CompactionQuiescent()) stable++;
+                else stable = 0;
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+        }
+        stop_readers.store(true);
+        for (auto& th : readers) th.join();
+        stop_reporter.store(true);
+        reporter.join();
+
+        // Post-quiescence existence sweep: every live key must be found at rest.
+        // Splits transient-during-merge misses from real data loss.
+        {
+            std::atomic<size_t> rest_missing_a{0};
+            const int gt = std::max(1, get_threads);
+            std::vector<std::thread> sweepers;
+            for (int t = 0; t < gt; t++) {
+                sweepers.emplace_back([&, t]() {
+                    std::vector<uint8_t> got2;
+                    for (size_t i = (size_t)t; i < keys.size(); i += (size_t)gt) {
+                        std::error_code gerr;
+                        if (!db.Get(keys[i].data(), keys[i].size(), got2, gerr))
+                            rest_missing_a.fetch_add(1, std::memory_order_relaxed);
+                    }
+                });
+            }
+            for (auto& th : sweepers) th.join();
+            const size_t rest_missing = rest_missing_a.load();
+            std::cout << "  at-rest existence sweep: " << keys.size() << " keys, missing "
+                      << rest_missing << std::endl;
+        }
+        const uint64_t misses = read_miss.load();
+        const auto rs_final = db.GetReadStats();
+        std::cout << "  churn reads: " << reads.load() << ", concurrent misses: " << misses
+                  << " (immediate-retry recovered: " << miss_retry_ok.load()
+                  << "), fallback passes: " << rs_final.fallback_passes << std::endl;
+        // Post-quiescence: full-population TRLMap sample + memory
+        auto* trl = db.GetTRLMap();
+        size_t empty = 0; uint64_t cands = 0, checked = 0;
+        for (const auto& k : keys) {
+            auto v = trl->Get(k.data(), k.size());
+            if (v.empty()) empty++;
+            cands += v.size(); checked++;
+        }
+        std::cout << "  trlmap: " << checked << " keys, empty " << empty
+                  << ", avg candidates " << (double)cands / (double)checked << std::endl;
+        uint64_t entries = 0, chunk_count = 0;
+        for (const auto& ll : trl->GetLevelLayout()) {
+            entries += trl->GetLevelPackedEntryCount(ll.levelIdx);
+            chunk_count += ll.chunkCount;
+            std::cout << "  L" << ll.levelIdx << ": bsp " << (int)ll.cfg.bitSpacePower
+                      << " la " << (int)ll.cfg.lookaheadBits
+                      << " widths [" << (int)ll.minValueWidth << "," << (int)ll.maxValueWidth << "]" << std::endl;
+        }
+        std::cout << "  memory: " << (8.0 * trl->GetTotalEntriesCapacityBytes() / (double)keys.size())
+                  << " bits/key buffers, " << (8.0 * chunk_count * (sizeof(axiom::Chunk) + 1) / (double)keys.size())
+                  << " chunk tables, " << (8.0 * db.GetFenceMemory().total / (double)keys.size())
+                  << " fences" << std::endl;
+        bool pass = (misses == 0 && empty == 0);
+        std::cout << (pass ? "Churn test PASSED" : "Churn test FAILED") << " ("
+                  << keys.size() << " live keys)" << std::endl;
+        return pass ? 0 : 1;
+    }
+
     // Handle --test-tiered-db: end-to-end size-tiered database test.
     // Sustained Puts drive flushes into tier 0; the background compaction worker cascades
     // merges through the tiers; afterwards every key is verified through Database::Get,

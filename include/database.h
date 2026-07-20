@@ -187,12 +187,14 @@ public:
         uint64_t bucket_probes;
         uint64_t probe_misses;
         uint64_t page_reads;
+        uint64_t fallback_passes;  // second probe attempts (skip/unresolved triggers)
     };
     ReadStats GetReadStats() const {
         return {stat_gets_.load(std::memory_order_relaxed),
                 stat_bucket_probes_.load(std::memory_order_relaxed),
                 stat_probe_misses_.load(std::memory_order_relaxed),
-                stat_page_reads_.load(std::memory_order_relaxed)};
+                stat_page_reads_.load(std::memory_order_relaxed),
+                stat_fallback_passes_.load(std::memory_order_relaxed)};
     }
 
     // Get bucket IDs sorted by recency (newest first)
@@ -286,6 +288,7 @@ private:
     mutable std::atomic<uint64_t> stat_bucket_probes_{0};
     mutable std::atomic<uint64_t> stat_probe_misses_{0};
     mutable std::atomic<uint64_t> stat_page_reads_{0};
+    mutable std::atomic<uint64_t> stat_fallback_passes_{0};
 
     // True when the TRLMap provably indexes every persisted key (tiered mode,
     // no pre-existing runs at construction). Gates TRLMap-routed reads.

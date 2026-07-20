@@ -206,6 +206,13 @@ static inline uint32_t HeapSizeToChunkCapacity(size_t heapBytes) {
 // inline; frontier-tail decommit then returns the pages — this is the
 // allocator's reclamation path doing its job on the read-optimized side.
 static void MaybeShrinkChunkEntries(axiom::Chunk& chunk, uint32_t bitsPerEntry) {
+    // Diagnostic gate: AXIOM_NO_SHRINK=1 disables removal-path shrinking to
+    // isolate allocator interactions (churn SIGSEGV bisection).
+    static const bool disabled = [] {
+        const char* v = std::getenv("AXIOM_NO_SHRINK");
+        return v != nullptr && v[0] == '1';
+    }();
+    if (disabled) return;
     if (chunk.entries_handle == 0) return;
     const size_t needed = HeapAllocationSize(chunk.elementCount, bitsPerEntry);
     const size_t current = static_cast<size_t>(chunk.capacityBytes);

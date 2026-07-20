@@ -14,7 +14,7 @@ void Memtable::Put(const uint8_t* key, size_t key_len,
                    const uint8_t* value, size_t value_len,
                    uint64_t sequence_number) {
     // Lock to protect concurrent modifications
-    std::lock_guard<std::mutex> lock(put_lock_);
+    std::unique_lock<std::shared_mutex> lock(rw_lock_);
     
     // Create key vector
     std::vector<uint8_t> key_vec(key, key + key_len);
@@ -59,7 +59,10 @@ bool Memtable::Get(const uint8_t* key, size_t key_len,
                    std::vector<uint8_t>& value_out) const {
     // Create key vector for lookup
     std::vector<uint8_t> key_vec(key, key + key_len);
-    
+
+    // Shared lock: a concurrent Put may rehash the table.
+    std::shared_lock<std::shared_mutex> lock(rw_lock_);
+
     // Look up in primary buffer (fast O(1) lookup)
     auto it = primary_buffer_.find(key_vec);
     if (it == primary_buffer_.end()) {

@@ -1020,6 +1020,7 @@ bool Database::Get(const uint8_t* key, size_t key_len,
     // the newest version of an overwritten key wins. Empty candidates = a
     // definitive miss. Cold-map fallback (restarted tiered DB): recency scan.
     std::vector<std::string> bucket_order;
+    bool had_unresolved = false;
     if (trlmap_authoritative_ && config_.trlmap_routed_reads) {
         auto candidates = trl_map_->Get(key, key_len);
         std::sort(candidates.begin(), candidates.end());
@@ -1028,8 +1029,13 @@ bool Database::Get(const uint8_t* key, size_t key_len,
         by_recency.reserve(candidates.size());
         for (uint16_t v : candidates) {
             auto range = bucket_id_allocator_->GetRunSeqRange(v);
-            if (!range) continue;  // stale candidate: run retired mid-compaction; its
-                                   // data lives in the newer output run, also a candidate
+            if (!range) {
+                // Unresolvable candidate: either stale (run retired) or a merge
+                // OUTPUT whose marker hasn't registered yet — treat like a skip
+                // so a fruitless first pass retries via the recency scan.
+                had_unresolved = true;
+                continue;
+            }
             by_recency.push_back({range->second, v});
         }
         std::sort(by_recency.begin(), by_recency.end(),
@@ -1038,15 +1044,38 @@ bool Database::Get(const uint8_t* key, size_t key_len,
         for (const auto& [seq, v] : by_recency) {
             bucket_order.push_back(BucketIdAllocator::BucketIdToString(v));
         }
+        // Mid-merge transition: a key's entry moves to the merge OUTPUT bucket
+        // per-key (insert-before-remove), but the output's marker registers only
+        // at merge commit. If candidates exist but NONE resolved, the key is in
+        // that window — its data is still live in the (published) input run, so
+        // fall back to the recency scan. Zero candidates remains a definitive
+        // miss; the fallback costs nothing outside the transition window.
+        if (bucket_order.empty() && !candidates.empty()) {
+            bucket_order = GetBucketsByRecency();
+        }
     } else {
         bucket_order = GetBucketsByRecency();
     }
+    // Two attempts: routed candidates first; if any probe skipped a bucket
+    // (files replaced mid-transition) and the key wasn't found, one full
+    // recency-ordered retry — the transitions are transient and rare.
+    int transition_retries = 0;
+    for (int probe_attempt = 0; probe_attempt < 2; probe_attempt++) {
+    bool saw_skip = false;
     {
         std::shared_lock<std::shared_mutex> metadata_lock(bucket_metadata_mutex_);
 
         for (const std::string& bucket_id : bucket_order) {
             auto metadata_it = bucket_metadata_.find(bucket_id);
-            if (metadata_it == bucket_metadata_.end()) continue;
+            if (metadata_it == bucket_metadata_.end()) {
+                // Marker resolved but metadata not yet published (the
+                // microsecond gap between RegisterCompactedRun and the
+                // metadata callback): a TRANSITION, not a stale candidate —
+                // flag it so the fallback/retry machinery engages instead of
+                // silently returning a false miss.
+                saw_skip = true;
+                continue;
+            }
             const BucketMetadata& metadata = metadata_it->second;
 
             size_t candidate_page = metadata.find_candidate_page(key_vec);
@@ -1313,11 +1342,45 @@ bool Database::Get(const uint8_t* key, size_t key_len,
             // 0: not in this bucket; -1: bucket compacted away under us (data is in the
             // newer output run, which precedes this one in recency order). Either way,
             // keep looking in older buckets.
+            if (scan_result == -1) saw_skip = true;
         }
-
-        // Key was not found in any bucket (this is normal, not an error)
-        return false;
     }
+    if (probe_attempt == 0 && (saw_skip || had_unresolved)) {
+        stat_fallback_passes_.fetch_add(1, std::memory_order_relaxed);
+        bucket_order = GetBucketsByRecency();  // outside the shared lock
+        continue;
+    }
+    // Transitional-state retry: the read samples TRLMap candidates, markers,
+    // and metadata at different instants; during a merge-commit's publish
+    // steps a read can straddle them (measured: ~5e-5 of reads under churn,
+    // self-healing in 1-10ms). When the transition was DETECTED and both
+    // passes missed, retry the whole composite read briefly rather than
+    // return a false miss. Bounded: 3 x 1ms.
+    if (probe_attempt == 1 && (saw_skip || had_unresolved) && transition_retries < 3) {
+        transition_retries++;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        probe_attempt = -1;  // restart both passes (loop ++ makes it 0)
+        std::vector<uint16_t> cand2 = trl_map_->Get(key, key_len);
+        std::sort(cand2.begin(), cand2.end());
+        cand2.erase(std::unique(cand2.begin(), cand2.end()), cand2.end());
+        had_unresolved = false;
+        bucket_order.clear();
+        std::vector<std::pair<uint64_t, uint16_t>> br2;
+        for (uint16_t v : cand2) {
+            auto range = bucket_id_allocator_->GetRunSeqRange(v);
+            if (!range) { had_unresolved = true; continue; }
+            br2.push_back({range->second, v});
+        }
+        std::sort(br2.begin(), br2.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        for (const auto& [sq, v] : br2) bucket_order.push_back(BucketIdAllocator::BucketIdToString(v));
+        if (bucket_order.empty()) bucket_order = GetBucketsByRecency();
+        continue;
+    }
+    break;
+    }
+
+    // Key was not found in any bucket (this is normal, not an error)
+    return false;
 }
 
 size_t Database::GetActiveMemtableCount() const {
