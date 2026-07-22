@@ -105,9 +105,26 @@ int main(int argc, char** argv) {
         db->Put(wo, k, v);
     };
 
-    // Load.
-    for (uint64_t i = 0; i < load_n; i++) do_put(keys[i]);
-    fprintf(stderr, "load done (%llu keys)\n", (unsigned long long)load_n);
+    // Load, with rate ticks matching the axiom harness (every 2M keys).
+    auto t0 = std::chrono::steady_clock::now();
+    auto elapsed_s = [&]() {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now() - t0).count() / 1000.0;
+    };
+    uint64_t last_i = 0; double last_t = 0.0;
+    for (uint64_t i = 0; i < load_n; i++) {
+        do_put(keys[i]);
+        if ((i + 1) % 2000000 == 0) {
+            const double now = elapsed_s();
+            const double rate = now > last_t ? (double)(i + 1 - last_i) / (now - last_t) : 0.0;
+            fprintf(stderr, "  [%.2f s] loaded %llu/%llu (%.0f puts/s)\n",
+                    now, (unsigned long long)(i + 1), (unsigned long long)load_n, rate);
+            last_i = i + 1; last_t = now;
+        }
+    }
+    fprintf(stderr, "  [%.2f s] load done (%llu keys, avg %.0f puts/s)\n",
+            elapsed_s(), (unsigned long long)load_n,
+            elapsed_s() > 0 ? (double)load_n / elapsed_s() : 0.0);
 
     // Churn: 50% updates (reuse a live key), 50% inserts (next pre-gen key).
     std::mt19937_64 cr(seed * 40503ULL);

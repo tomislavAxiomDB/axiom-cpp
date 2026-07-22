@@ -2549,7 +2549,14 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
             }
             level_packed_entry_counts_len_ = new_cfgs.size();
         }
-        RecountLevelPackedEntryCountsFromChunks(*snap3);
+        // NO recount here: migrations are level-local (widen/narrow/rela never
+        // move entries between levels), so the incremental counters are exact
+        // — and with compaction/migration interleaving, a recount (zero-then-
+        // re-add over a chunk walk) races concurrent inserts/removes and LOSES
+        // their updates (measured: a single lost decrement made the counter
+        // read one above the on-disk truth, tripping the entries==disk-KVs
+        // invariant). The abort path still drops migrated entries (documented
+        // pre-existing semantics); nothing on the success path drifts.
 
         if (mod_level >= 0 && static_cast<size_t>(mod_level) < level_pending_cfg_.size()) {
             level_pending_cfg_[static_cast<size_t>(mod_level)] = std::nullopt;
@@ -2670,6 +2677,23 @@ void TRLMap::LevelLoadWorkerMain() {
                 if (bsp_t < bsp_min) bsp_t = bsp_min;
                 if (bsp_t > 60) bsp_t = 60;
 
+                // DEBT-BLOCKED WAIT: when the widen is blocked by regeneration
+                // debt and compaction is still running, do NOT spend la to
+                // compensate yet — debt is repaid BY compaction
+                // (NotifyBucketCreated replenishes widths), so this is the one
+                // case where waiting is waiting for the actual resource.
+                // Without this, interleaved early migrations at small scale
+                // burned la against debt that the run's remaining compactions
+                // never repaid, leaving at-rest FPR ~2 points over target
+                // (measured 12.1% vs 10% at 5M; 20M+ unaffected). Marked
+                // unsettled so drains wait it out; compaction quiescing breaks
+                // the wait unconditionally — no cycle, since compaction never
+                // waits on migrations anymore.
+                if (bsp_t > static_cast<int>(bsp_cur) && !can_widen &&
+                    level_load_compaction_ok_ && !level_load_compaction_ok_()) {
+                    governor_pass_unsettled = true;
+                    continue;
+                }
                 // REACHABLE target: WidenLevelBitspace no-ops while any value
                 // width is 0 (regeneration debt; only future compaction
                 // replenishes widths). Targeting an unreachable bsp would leave
