@@ -16,6 +16,7 @@
 #include <array>
 #include <limits>
 #include <optional>
+#include <functional>
 
 #include "rinne_rt.h"  // Rinne pool allocator C API for per-chunk entries buffers
 
@@ -289,6 +290,21 @@ public:
     // exact when the map is quiescent.
     uint64_t GetTotalEntriesCapacityBytes() const;
 
+    // Sum of chunk buffer capacityBytes for one level (main layout only, no staging).
+    uint64_t GetLevelEntriesCapacityBytes(size_t level_index) const;
+
+    // Remove ONE entry instance matching (hash, old_value) from old_value's
+    // level. Supersede-time reclamation: called when a newer version of the
+    // key is already routable, so the removed route only ever pointed at a
+    // stale version. Tolerates absence (concurrent compaction may have
+    // removed it first). Callers must have established true membership of
+    // the key in old_value's run (full-hash segment match) — removal keyed
+    // on a false-positive candidate would unroute an aliasing live key.
+    void RemoveSupersededByHash(uint64_t hash, uint16_t old_value);
+
+    // Public accessor for the routing hash of a key (forensics/tests).
+    uint64_t HashOfKey(const uint8_t* key, size_t keyLen) const;
+
     // Single background thread: each poll period, scans levels in order (one level at a time).
     // Widen when load exceeds widen_load_threshold (see below). At most one migration at a time.
     //
@@ -300,8 +316,17 @@ public:
     //       (packed_entries * bitsPerEntry) / (chunkCount * kTrlSlotsPerChunk) > threshold
     //     typical values ~6–8 (scales with bitsPerEntry as layout narrows).
     // Idempotent: stops any existing worker before starting. StopLevelLoadWorkers in destructor.
-    void StartLevelLoadWorkers(double widen_load_threshold, std::chrono::milliseconds poll_period);
+    void StartLevelLoadWorkers(double widen_load_threshold, std::chrono::milliseconds poll_period,
+                               double narrow_fill_threshold = 0.0,
+                               double governor_fill_target = 0.0,
+                               double governor_fpr = 0.0,
+                               std::function<bool()> compaction_ok = nullptr);
     void StopLevelLoadWorkers();
+
+    // Governor convergence signal: true iff the last governor pass found every
+    // level at its (bsp, la) target. Drains wait on this (in addition to
+    // compaction quiescence) so a run never freezes a half-converged layout.
+    bool GovernorSettled() const { return governor_settled_.load(std::memory_order_relaxed); }
 
     // True while a level widen is prepared or running: pending holds target LevelConfig (next bsp/lb).
     bool LevelHasPendingShift(size_t level_index) const;
@@ -414,6 +439,32 @@ private:
 
     void LevelLoadWorkerMain();
     void WidenLevelBitspace(size_t level_index);
+    // Narrow trigger: fill (avg entries/slot) below this fraction of a full slot
+    // triggers a halving of bitspace. Held strictly below the widen fill ratio
+    // (hysteresis band) so a level cannot oscillate. <= 0 disables narrowing.
+    double level_load_narrow_threshold_ = 0.0;
+    // K-governor (docs/trlmap_k_governor.md): when > 0, the worker abandons the
+    // widen/narrow thresholds and instead drives each level's bsp toward
+    // round(log2(N_i / target)), i.e. target fill = this value (~ln2 = 0.69).
+    // 0 = legacy threshold mode. Debounce state (below) suppresses reacting to
+    // transient N swings: a target must persist kGovernorStable polls before the
+    // worker steps toward it.
+    double level_load_governor_target_ = 0.0;
+    // Governor target FPR p: when > 0, K = ceil(log2(N_total/p)) is maintained
+    // (via rela) and the per-level bsp/la split is solved for memory. 0 = Stage 1
+    // (bsp/fill targeting only; la left to the widen/narrow coupling).
+    double level_load_governor_fpr_ = 0.0;
+    std::vector<int> governor_prev_target_;   // per-level last (bsp,la) target key
+    std::vector<int> governor_stable_;        // per-level consecutive-poll count
+    std::vector<long long> governor_last_migrate_;  // per-level poll of last migration
+    long long governor_poll_ = 0;             // global governor poll counter
+    // True iff the last full governor pass found every level at its (bsp,la)
+    // target (no actionable migration needed, fired or deferred). Starts true so
+    // non-governor runs and the pre-first-pass window read as settled.
+    std::atomic<bool> governor_settled_{true};
+    // Returns true when compaction/flush is caught up (safe to migrate without
+    // starving it). Set by the DB; null = always allowed (back-compat).
+    std::function<bool()> level_load_compaction_ok_;
 
     std::thread level_load_thread_;
     std::atomic<bool> level_load_stop_{false};
@@ -484,11 +535,18 @@ private:
                        bool acquire_lock = true);
     void RemoveOneEntryAt(const Layout& lay, uint64_t chunkIdx, uint32_t entryIndex,
                           uint64_t slot, bool removingLastInSlot);
-    // Shared core of WidenLevelBitspace and AddLevel (widen_mutex_ must be held):
-    // rebuild the layout for new_cfgs via the staging migration. widened_level >= 0
-    // means that level's bitSpacePower grew by one (its chunks split-repack);
-    // -1 means pure level append (every chunk handle-transfers, new level empty).
-    void RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs, int widened_level);
+    // Shared core of WidenLevelBitspace, NarrowLevelBitspace and AddLevel
+    // (widen_mutex_ must be held): rebuild the layout for new_cfgs via the
+    // staging migration. Exactly one of widened_level / narrowed_level may be
+    // >= 0. widened_level >= 0: that level's bitSpacePower grew by one (its
+    // chunks split-repack, chunks after it shift up, its value_widths decrement).
+    // narrowed_level >= 0: that level's bitSpacePower shrank by one (its sibling
+    // chunk pairs merge-repack, chunks after it shift down, its value_widths
+    // increment). Both -1: pure level append (every chunk handle-transfers, new
+    // level empty).
+    void RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
+                                 int widened_level, int narrowed_level = -1,
+                                 int relad_level = -1);
     void RemoveMatchingFromLevel(const Layout& lay, uint32_t level_idx, uint64_t hash,
                                  std::unordered_map<uint16_t, int>& to_remove);
     void CompactWithLayout(const Layout& lay, const uint8_t* key, size_t keyLen,
@@ -528,6 +586,28 @@ private:
     // chunk lock; children are exclusive to this parent until valid[] flips.
     void SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
                                  size_t level_index, uint64_t cidx);
+    // Narrow migration primitive (mirror of split-repack): merge the two live
+    // sibling chunks (old slots 2s / 2s+1 -> new slot s) of the narrowed level
+    // into a single staging child. new_local_chunk is the child's index within
+    // the new (narrowed) level; it reads old chunks 2*new_local_chunk and
+    // 2*new_local_chunk+1. Each entry's slot-distinguishing bit demotes back to
+    // its lookahead MSB (width += 1); the two source runs for a merged slot are
+    // concatenated (old slot 2s first) and their continuation recomputed. Caller
+    // holds both parent chunks' locks; the child is exclusive until valid[] flips.
+    void MergeRepackNarrowedChunk(Layout& snap, MigrationState& mig,
+                                  size_t level_index, uint64_t new_local_chunk);
+    void NarrowLevelBitspace(size_t level_index);
+    // La-repack migration primitive: bsp/slots/bitmap/elementCount are unchanged
+    // (identity chunk mapping); only the entry stream is repacked from the old
+    // lookahead-field width to the new one. la decrease drops each entry's low
+    // (w - la_new) valid bits (value_widths clamp to la_new); la increase widens
+    // the field with zero-pad headroom (widths unchanged). Caller holds the live
+    // chunk's lock; the child is exclusive until valid[] flips.
+    void ReLaRepackChunk(Layout& snap, MigrationState& mig,
+                         size_t level_index, uint64_t cidx);
+    // Set a level's lookahead field to la_new (bsp fixed) to move K = bsp+la
+    // toward the governor's target. Clamped to [1, 56] and bsp+la_new <= 64.
+    void RelaLevelBitspace(size_t level_index, uint32_t la_new);
 };
 
 } // namespace axiom

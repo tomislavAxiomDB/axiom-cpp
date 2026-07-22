@@ -96,9 +96,30 @@ struct DatabaseConfig {
     // TRLMap widen worker: <= 0 disables; <= 1.0 = fill-ratio threshold (avg entries per chunk
     // vs ratio * slots-per-chunk); > 1.0 = bits-per-slot cap. See TRLMap::StartLevelLoadWorkers.
     double trlmap_widen_fill_ratio = 0.0;
+    // TRLMap narrow worker: fill fraction (avg entries/slot) below which a level
+    // halves its bitspace (demoting the freed slot bit into lookahead). Must sit
+    // strictly below trlmap_widen_fill_ratio so the two form a hysteresis band a
+    // level cannot oscillate within. <= 0 disables narrowing.
+    double trlmap_narrow_fill_ratio = 0.0;
+    // K-governor target fill (docs/trlmap_k_governor.md). When > 0, the level
+    // worker ignores the widen/narrow thresholds and drives each level's bsp to
+    // round(log2(N_i / this)), i.e. target fill = this (~0.69 = ln2 optimum).
+    // 0 = legacy threshold mode.
+    double trlmap_governor_fill_target = 0.0;
+    // Governor target FPR (docs/trlmap_k_governor.md). When > 0 (with a fill
+    // target set), the governor maintains K = ceil(log2(N_total/this)) and solves
+    // the per-level bsp/la split for memory. 0 = fill targeting only.
+    double trlmap_governor_fpr = 0.0;
     size_t trlmap_widen_poll_ms = 100;
     // Log every flush and every tier merge (start + commit) to stderr. For tests/debugging.
     bool verbose_tiering = false;
+    // Supersede-time TRL reclamation on the merge-commit path. Disabled: the pass
+    // is per-key correct (depth-ordered) but reads+decompresses every deeper run's
+    // .trl segments on every commit, which stretches the compaction window ~40x
+    // (drain 5s -> 280s) and lets the transient merge-visibility window accumulate
+    // reader misses past the retry ladder. Needs a reader-safe, off-hot-path
+    // redesign (fold into the RCU layout rebuild) before re-enabling.
+    bool trlmap_supersede_on_merge = false;
 };
 
 // Main database class managing memtables, flushing, and data storage

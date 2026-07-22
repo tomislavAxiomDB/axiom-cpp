@@ -15,6 +15,7 @@
 #include <iomanip>
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
 #include <zstd.h>
 
 namespace axiom {
@@ -820,6 +821,90 @@ std::optional<BucketMetadata> CompactRuns(
     }
 
     return metadata;
+}
+
+// Load a run's key hashes from its .trl segment files: sorted, deduplicated.
+// Only full-width (64-bit) records participate — narrower legacy records
+// under-determine membership, and this pass must never remove an entry it
+// cannot prove belongs to a superseded copy. Any unreadable or malformed file
+// contributes nothing (reclamation falls back to the run's own merge).
+std::vector<uint64_t> LoadRunTrlHashes(const std::string& data_directory,
+                                       const std::string& bucket_id,
+                                       const std::vector<uint64_t>& sstable_ids) {
+    constexpr size_t kMaxTrlFileSize = 64 * 1024 * 1024;
+    std::vector<uint64_t> hashes;
+    for (uint64_t sid : sstable_ids) {
+        std::ostringstream oss;
+        oss << data_directory << "/" << bucket_id << "-" << std::hex << std::setfill('0')
+            << std::setw(4) << sid << ".trl";
+        const std::string path = oss.str();
+        std::error_code ec;
+        auto file_sz = std::filesystem::file_size(path, ec);
+        if (ec || file_sz == 0 || file_sz > kMaxTrlFileSize) continue;
+        std::ifstream f(path, std::ios::binary);
+        if (!f) continue;
+        std::vector<uint8_t> compressed(static_cast<size_t>(file_sz));
+        f.read(reinterpret_cast<char*>(compressed.data()), static_cast<std::streamsize>(file_sz));
+        if (!f) continue;
+        unsigned long long orig_size = ZSTD_getFrameContentSize(compressed.data(), compressed.size());
+        if (orig_size == ZSTD_CONTENTSIZE_ERROR || orig_size == ZSTD_CONTENTSIZE_UNKNOWN) continue;
+        if (orig_size > kMaxTrlFileSize) continue;
+        std::vector<uint8_t> buf(static_cast<size_t>(orig_size));
+        size_t dec = ZSTD_decompress(buf.data(), buf.size(), compressed.data(), compressed.size());
+        if (ZSTD_isError(dec) || dec != orig_size) continue;
+        size_t off = 0;
+        while (off + 1 <= buf.size()) {
+            const uint32_t num_bits = static_cast<uint32_t>(buf[off]);
+            if (num_bits == 0 || num_bits > 64) break;
+            const size_t payload_bytes = (num_bits + 7) / 8;
+            if (off + 1 + payload_bytes > buf.size()) break;
+            if (num_bits == 64) {
+                uint64_t h = 0;
+                for (size_t i = 0; i < payload_bytes; ++i) {
+                    h |= static_cast<uint64_t>(buf[off + 1 + i]) << (i * 8);
+                }
+                hashes.push_back(h);
+            }
+            off += 1 + payload_bytes;
+        }
+    }
+    std::sort(hashes.begin(), hashes.end());
+    hashes.erase(std::unique(hashes.begin(), hashes.end()), hashes.end());
+    return hashes;
+}
+
+void SupersedeStaleEntries(
+    TRLMap* trl_map,
+    const std::string& data_directory,
+    const std::string& output_bucket_id,
+    const std::vector<uint64_t>& output_sstable_ids,
+    const std::vector<std::pair<std::string, std::vector<uint64_t>>>& prior_runs) {
+    if (trl_map == nullptr || prior_runs.empty()) return;
+    const std::vector<uint64_t> out_hashes =
+        LoadRunTrlHashes(data_directory, output_bucket_id, output_sstable_ids);
+    if (out_hashes.empty()) return;
+    for (const auto& prior : prior_runs) {
+        const uint16_t old_value = BucketIdToNumber(prior.first);
+        const std::vector<uint64_t> run_hashes =
+            LoadRunTrlHashes(data_directory, prior.first, prior.second);
+        size_t i = 0, j = 0;
+        uint64_t removed = 0;
+        while (i < out_hashes.size() && j < run_hashes.size()) {
+            if (out_hashes[i] < run_hashes[j]) {
+                ++i;
+            } else if (run_hashes[j] < out_hashes[i]) {
+                ++j;
+            } else {
+                trl_map->RemoveSupersededByHash(out_hashes[i], old_value);
+                ++removed;
+                ++i;
+                ++j;
+            }
+        }
+        std::cerr << "[supersede] out=" << output_bucket_id << " (" << out_hashes.size()
+                  << " hashes) prior=" << prior.first << " (" << run_hashes.size()
+                  << " hashes) removed=" << removed << std::endl;
+    }
 }
 
 }  // namespace axiom

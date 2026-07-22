@@ -470,6 +470,18 @@ uint64_t TRLMap::GetTotalEntriesCapacityBytes() const {
     return sum;
 }
 
+uint64_t TRLMap::GetLevelEntriesCapacityBytes(size_t level_index) const {
+    RcuReadGuard rcu;
+    const Layout& lay = *rcu_dereference(layout_);
+    if (level_index >= lay.levels.size()) return 0;
+    const auto& ll = lay.levels[level_index];
+    uint64_t sum = 0;
+    for (uint64_t c = ll.baseChunk; c < ll.baseChunk + ll.chunkCount && c < lay.num_chunks; ++c) {
+        sum += lay.chunks[c].capacityBytes;
+    }
+    return sum;
+}
+
 void TRLMap::StopLevelLoadWorkers() {
     level_load_stop_.store(true, std::memory_order_relaxed);
     if (level_load_thread_.joinable()) {
@@ -1949,6 +1961,190 @@ void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
     }
 }
 
+void TRLMap::MergeRepackNarrowedChunk(Layout& snap, MigrationState& mig,
+                                      size_t level_index, uint64_t new_local_chunk) {
+    const LevelState& old_lv = snap.levels[level_index];
+    const LevelState& new_lv = mig.staging_levels[level_index];
+    constexpr uint64_t S = kTrlSlotsPerChunk;
+
+    // Two live sibling parents feed one staging child. Old slots 2s/2s+1 -> new
+    // slot s, so the child's slots [0, S/2) come from parent oc0 and [S/2, S)
+    // from oc1 (mirror of split's [0, half)->child0 / [half, S)->child1).
+    const uint64_t oc0 = old_lv.baseChunk + 2 * new_local_chunk;
+    const uint64_t oc1 = oc0 + 1;
+    const uint64_t gc = new_lv.baseChunk + new_local_chunk;
+
+    const uint8_t la_field_old = old_lv.cfg.lookaheadBits;
+    const uint8_t la_field_new = new_lv.cfg.lookaheadBits;  // == la_field_old + 1
+    const uint8_t vb = old_lv.cfg.valueBits;
+    const uint32_t bpe_old = old_lv.bitsPerEntry;
+    const uint32_t bpe_new = new_lv.bitsPerEntry;
+
+    const uint32_t total_ec =
+        snap.chunks[oc0].elementCount + snap.chunks[oc1].elementCount;
+    if (total_ec == 0) return;  // child stays virgin (empty chunk)
+
+    // Narrow drops nothing — every parent entry is re-slotted — so the child is
+    // sized exactly at the sum of the two parents' counts, one allocation.
+    LockChunkAt(mig.staging_lock_bitmap, gc);
+    Chunk& child = mig.staging_chunks[gc];
+    const size_t heap = HeapAllocationSize(total_ec, bpe_new);
+    child.entries_handle = TrlEntriesAlloc(heap);
+    if (child.entries_handle == 0) {
+        UnlockChunkAt(mig.staging_lock_bitmap, gc);
+        throw std::bad_alloc();
+    }
+    child.capacityBytes = HeapSizeToChunkCapacity(heap);
+    uint8_t* dst = PinEntries(child.entries_handle);
+    std::memset(dst, 0, heap);
+
+    // One linear walk of oc0 then oc1, appending in bitmap order. Because pairs
+    // (2s, 2s+1) share a child slot and 2s (demote-bit 0) precedes 2s+1
+    // (demote-bit 1) in ascending bit order, and child slot j = ((side*S)+bit)>>1
+    // is monotonic non-decreasing across the whole walk, every child slot's
+    // entries land contiguously — so we close each slot (set boundary + bitmap)
+    // when the child slot index advances.
+    uint32_t out_idx = 0;
+    int64_t open_slot_j = -1;
+    uint32_t open_last_out = 0;
+    for (int side = 0; side < 2; ++side) {
+        const uint64_t oc = (side == 0) ? oc0 : oc1;
+        Chunk& parent = snap.chunks[oc];
+        const uint32_t ec = parent.elementCount;
+        if (ec == 0) continue;
+        EntriesPin parentPin(parent.entries_handle);
+        const uint8_t* src = parentPin.ptr;
+        if (src == nullptr) continue;
+
+        uint32_t entry_idx = 0;
+        for (uint64_t bit_off = 0; bit_off < S && entry_idx < ec; ++bit_off) {
+            if ((parent.bitmap[bit_off / 8] & (1U << (bit_off % 8))) == 0) continue;
+            const uint64_t child_j =
+                ((static_cast<uint64_t>(side) * S) + bit_off) >> 1;
+            const uint64_t demote_bit = bit_off & 1ULL;
+
+            // Walk this parent slot's run.
+            uint32_t run_end = entry_idx;
+            while (run_end < ec) {
+                const uint64_t cont = UnpackBits(src, static_cast<size_t>(run_end) * bpe_old, 1);
+                run_end++;
+                if (cont == 1) break;
+            }
+            for (uint32_t i = entry_idx; i < run_end; ++i) {
+                const size_t ebo = static_cast<size_t>(i) * bpe_old;
+                const uint64_t la = UnpackBits(src, ebo + 1, la_field_old);
+                const uint64_t vl = UnpackBits(src, ebo + 1 + la_field_old, vb);
+                const uint8_t w = old_lv.value_widths[static_cast<size_t>(vl)];
+                // Demote the slot-parity bit into the lookahead at position w
+                // (the new top valid bit); keep only the old valid low-w bits.
+                const uint64_t la_valid = (w == 0) ? 0ULL : (la & ((1ULL << w) - 1ULL));
+                const uint64_t new_la = la_valid | (demote_bit << w);
+
+                const size_t off = static_cast<size_t>(out_idx) * bpe_new;
+                if (la_field_new > 0) PackBits(dst, off + 1, new_la, la_field_new);
+                PackBits(dst, off + 1 + la_field_new, vl, vb);
+
+                if (static_cast<int64_t>(child_j) != open_slot_j) {
+                    if (open_slot_j >= 0) {
+                        const size_t bnd = static_cast<size_t>(open_last_out) * bpe_new;
+                        PackBits(dst, bnd, 1, 1);
+                        child.bitmap[static_cast<size_t>(open_slot_j) / 8] |=
+                            static_cast<uint8_t>(1U << (static_cast<size_t>(open_slot_j) % 8));
+                    }
+                    open_slot_j = static_cast<int64_t>(child_j);
+                }
+                open_last_out = out_idx;
+                out_idx++;
+            }
+            entry_idx = run_end;
+        }
+    }
+    // Close the final open child slot.
+    if (open_slot_j >= 0) {
+        const size_t bnd = static_cast<size_t>(open_last_out) * bpe_new;
+        PackBits(dst, bnd, 1, 1);
+        child.bitmap[static_cast<size_t>(open_slot_j) / 8] |=
+            static_cast<uint8_t>(1U << (static_cast<size_t>(open_slot_j) % 8));
+    }
+
+    child.elementCount = out_idx;
+    ReleaseEntries(child.entries_handle);
+    UnlockChunkAt(mig.staging_lock_bitmap, gc);
+}
+
+void TRLMap::ReLaRepackChunk(Layout& snap, MigrationState& mig,
+                            size_t level_index, uint64_t cidx) {
+    const LevelState& old_lv = snap.levels[level_index];
+    const LevelState& new_lv = mig.staging_levels[level_index];
+    Chunk& parent = snap.chunks[cidx];
+    const uint32_t ec = parent.elementCount;
+
+    // Identity mapping: the child sits at the same chunk index, same slots, same
+    // bitmap, same element count. Only the entry stream changes width.
+    LockChunkAt(mig.staging_lock_bitmap, cidx);
+    Chunk& child = mig.staging_chunks[cidx];
+    child.bitmap = parent.bitmap;
+    if (ec == 0) {
+        child.elementCount = 0;
+        UnlockChunkAt(mig.staging_lock_bitmap, cidx);
+        return;
+    }
+
+    const uint8_t la_old = old_lv.cfg.lookaheadBits;
+    const uint8_t la_new = new_lv.cfg.lookaheadBits;
+    const uint8_t vb = old_lv.cfg.valueBits;
+    const uint32_t bpe_old = old_lv.bitsPerEntry;
+    const uint32_t bpe_new = new_lv.bitsPerEntry;
+
+    const size_t heap = HeapAllocationSize(ec, bpe_new);
+    child.entries_handle = TrlEntriesAlloc(heap);
+    if (child.entries_handle == 0) {
+        UnlockChunkAt(mig.staging_lock_bitmap, cidx);
+        throw std::bad_alloc();
+    }
+    child.capacityBytes = HeapSizeToChunkCapacity(heap);
+    uint8_t* dst = PinEntries(child.entries_handle);
+    std::memset(dst, 0, heap);
+
+    EntriesPin parentPin(parent.entries_handle);
+    const uint8_t* src = parentPin.ptr;
+    if (src == nullptr) {
+        // ec > 0 with no buffer would be structural skew; leave child empty
+        // rather than fabricate entries (validated elsewhere).
+        child.elementCount = 0;
+        ReleaseEntries(child.entries_handle);
+        UnlockChunkAt(mig.staging_lock_bitmap, cidx);
+        return;
+    }
+
+    for (uint32_t i = 0; i < ec; ++i) {
+        const size_t sbo = static_cast<size_t>(i) * bpe_old;
+        const uint64_t cont = UnpackBits(src, sbo, 1);
+        const uint64_t la = UnpackBits(src, sbo + 1, la_old);
+        const uint64_t val = UnpackBits(src, sbo + 1 + la_old, vb);
+        // Stored la holds w valid bits right-aligned (high bits zero), w =
+        // this value's registry width. On decrease past w, keep the TOP la_new
+        // of those w bits; otherwise the value is unchanged (zero-pad handles a
+        // wider field). value_widths clamp to la_new is done in the caller.
+        const uint8_t w = old_lv.value_widths[static_cast<size_t>(val)];
+        uint64_t la_new_bits;
+        if (la_new >= la_old || w <= la_new) {
+            la_new_bits = la;
+        } else {
+            la_new_bits = la >> (static_cast<uint32_t>(w) - la_new);
+        }
+
+        const size_t dbo = static_cast<size_t>(i) * bpe_new;
+        PackBits(dst, dbo, cont, 1);
+        if (la_new > 0) PackBits(dst, dbo + 1, la_new_bits, la_new);
+        PackBits(dst, dbo + 1 + la_new, val, vb);
+    }
+
+    child.elementCount = ec;
+    ReleaseEntries(child.entries_handle);
+    UnlockChunkAt(mig.staging_lock_bitmap, cidx);
+}
+
 void TRLMap::NotifyBucketCreated(uint16_t value) {
     // Serialized with widening (and other notifies): layout_ transitions are
     // single-writer under widen_mutex_, so cur->mig is always null here.
@@ -2026,6 +2222,60 @@ void TRLMap::WidenLevelBitspace(size_t level_index) {
     RebuildLayoutForConfigs(new_cfgs, static_cast<int>(level_index));
 }
 
+void TRLMap::NarrowLevelBitspace(size_t level_index) {
+    std::lock_guard<std::mutex> lock(widen_mutex_);
+
+    // Single writer (widen_mutex_ serializes all layout_ transitions).
+    Layout* cur = layout_;
+    if (cur->levels.empty() || level_index >= cur->levels.size()) return;
+    const LevelState& lv = cur->levels[level_index];
+    // Need >= 2 chunks to merge pairs, and the narrowed level must keep >= 1
+    // chunk. Both hold exactly when chunkCount >= 2 (it is a power of two).
+    if (lv.chunkCount < 2) return;
+    const uint32_t bsp_old = lv.cfg.bitSpacePower;
+    const uint32_t la_old = lv.cfg.lookaheadBits;
+    if (bsp_old <= 1) return;
+    // Narrow keeps output space K = bsp + la constant: bsp shrinks by one, the
+    // demoted slot-parity bit becomes a lookahead bit (la grows by one). Respect
+    // the physical lookahead-field ceiling; K is unchanged so the hash budget is
+    // already satisfied (defensive check kept).
+    const uint32_t la_new = la_old + 1u;
+    if (la_new > 56u) return;
+    if ((bsp_old - 1u) + la_new > 64u) return;
+
+    std::vector<LevelConfig> new_cfgs;
+    new_cfgs.reserve(cur->levels.size());
+    for (const auto& l : cur->levels) new_cfgs.push_back(l.cfg);
+    new_cfgs[level_index].bitSpacePower = static_cast<uint8_t>(bsp_old - 1u);
+    new_cfgs[level_index].lookaheadBits = static_cast<uint8_t>(la_new);
+    // The demoted slot bit is credited by incrementing this level's value_widths
+    // in the successor snapshot (done inside RebuildLayoutForConfigs).
+
+    RebuildLayoutForConfigs(new_cfgs, /*widened_level=*/-1, static_cast<int>(level_index));
+}
+
+void TRLMap::RelaLevelBitspace(size_t level_index, uint32_t la_new) {
+    std::lock_guard<std::mutex> lock(widen_mutex_);
+    Layout* cur = layout_;
+    if (cur->levels.empty() || level_index >= cur->levels.size()) return;
+    const LevelState& lv = cur->levels[level_index];
+    const uint32_t bsp = lv.cfg.bitSpacePower;
+    const uint32_t la_old = lv.cfg.lookaheadBits;
+    // Clamp to the storable/physical box: field in [1,56], bsp+la <= 64.
+    if (la_new < 1u) la_new = 1u;
+    if (la_new > 56u) la_new = 56u;
+    if (bsp + la_new > 64u) la_new = 64u - bsp;
+    if (la_new == la_old) return;
+
+    std::vector<LevelConfig> new_cfgs;
+    new_cfgs.reserve(cur->levels.size());
+    for (const auto& l : cur->levels) new_cfgs.push_back(l.cfg);
+    new_cfgs[level_index].lookaheadBits = static_cast<uint8_t>(la_new);
+
+    RebuildLayoutForConfigs(new_cfgs, /*widened_level=*/-1, /*narrowed_level=*/-1,
+                            static_cast<int>(level_index));
+}
+
 bool TRLMap::AddLevel(const LevelConfig& level) {
     std::lock_guard<std::mutex> lock(widen_mutex_);
     Layout* cur = layout_;
@@ -2048,15 +2298,29 @@ bool TRLMap::AddLevel(const LevelConfig& level) {
     return true;
 }
 
-void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs, int widened_level) {
-    // widen_mutex_ held by the caller (single layout writer).
+void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
+                                     int widened_level, int narrowed_level, int relad_level) {
+    // widen_mutex_ held by the caller (single layout writer). At most one of
+    // widened_level / narrowed_level / relad_level may be >= 0 (or none, for
+    // append). relad = lookahead-only change (bsp fixed, entries repack width).
     Layout* cur = layout_;
-    // Chunk-index shift for levels after a widened one; zero for append (the
-    // new level sits at the END of the slot space, existing chunks keep their
-    // indices).
-    const uint64_t delta = (widened_level >= 0)
-        ? (1ULL << cur->levels[static_cast<size_t>(widened_level)].cfg.bitSpacePower)
-        : 0;
+    const int mod_level = (widened_level >= 0) ? widened_level
+                          : (narrowed_level >= 0) ? narrowed_level
+                          : relad_level;
+    // Chunk-index shift for levels AFTER the modified one. Widen adds
+    // 2^bsp slots to the level (later chunks shift up); narrow removes half its
+    // slots, 2^(bsp-1) (later chunks shift down). Zero for append.
+    uint64_t shift_chunks = 0;
+    bool shift_up = true;
+    if (widened_level >= 0) {
+        shift_chunks = (1ULL << cur->levels[static_cast<size_t>(widened_level)].cfg.bitSpacePower)
+                       / kTrlSlotsPerChunk;
+        shift_up = true;
+    } else if (narrowed_level >= 0) {
+        shift_chunks = ((1ULL << cur->levels[static_cast<size_t>(narrowed_level)].cfg.bitSpacePower) / 2ULL)
+                       / kTrlSlotsPerChunk;
+        shift_up = false;
+    }
     const size_t old_num_chunks = cur->num_chunks;
 
     // ── Phase A: build EVERYTHING before publishing anything ────────────────
@@ -2082,8 +2346,24 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs, i
             mig->staging_levels[i].value_widths = cur->levels[i].value_widths;
         }
         if (widened_level >= 0) {
+            // Every entry loses its promoted top valid bit to the slot index.
             for (uint8_t& w : mig->staging_levels[static_cast<size_t>(widened_level)].value_widths) {
                 w = static_cast<uint8_t>(w - 1u);
+            }
+        } else if (narrowed_level >= 0) {
+            // Every entry gains the demoted slot-parity bit as a new valid bit
+            // (mirror of widen; also repays regeneration debt). Bounded by the
+            // grown lookahead field: old widths <= la_field_old = la_field_new-1.
+            for (uint8_t& w : mig->staging_levels[static_cast<size_t>(narrowed_level)].value_widths) {
+                w = static_cast<uint8_t>(w + 1u);
+            }
+        } else if (relad_level >= 0) {
+            // La-only change: bsp fixed, lookahead field resized. Widths clamp to
+            // the new field (min): a decrease past a value's width drops its
+            // extra valid bits; an increase leaves widths untouched (headroom).
+            const uint8_t la_new = new_cfgs[static_cast<size_t>(relad_level)].lookaheadBits;
+            for (uint8_t& w : mig->staging_levels[static_cast<size_t>(relad_level)].value_widths) {
+                if (w > la_new) w = la_new;
             }
         }
         const size_t num_new_chunks =
@@ -2138,8 +2418,8 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs, i
     }
 
     level_pending_cfg_.assign(new_cfgs.size(), std::nullopt);
-    if (widened_level >= 0) {
-        level_pending_cfg_[static_cast<size_t>(widened_level)] = new_cfgs[static_cast<size_t>(widened_level)];
+    if (mod_level >= 0) {
+        level_pending_cfg_[static_cast<size_t>(mod_level)] = new_cfgs[static_cast<size_t>(mod_level)];
     }
 
     // Publish the migration snapshot and wait one grace period BEFORE moving
@@ -2156,25 +2436,67 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs, i
 
     try {
         for (size_t cidx = 0; cidx < old_num_chunks; ++cidx) {
-            LockChunkAt(snap2->lock_bitmap, cidx);
-            Chunk& ch = snap2->chunks[cidx];
             const uint32_t chunk_level = LevelForChunkIdxInLayout(cidx, snap2->levels);
             const bool is_widened_level =
                 widened_level >= 0 && chunk_level == static_cast<uint32_t>(widened_level);
+            const bool is_narrowed_level =
+                narrowed_level >= 0 && chunk_level == static_cast<uint32_t>(narrowed_level);
+            const bool is_relad_level =
+                relad_level >= 0 && chunk_level == static_cast<uint32_t>(relad_level);
 
-            if (!is_widened_level) {
+            // Narrow merges sibling pairs (2m, 2m+1) -> child m. The even chunk
+            // is the pair leader; the odd sibling is consumed there, so skip it
+            // entirely (the leader already retired it). Checked before locking.
+            if (is_narrowed_level) {
+                const uint64_t local_i = cidx - snap2->levels[chunk_level].baseChunk;
+                if (local_i & 1ULL) continue;
+            }
+
+            LockChunkAt(snap2->lock_bitmap, cidx);
+            Chunk& ch = snap2->chunks[cidx];
+
+            if (is_narrowed_level) {
+                // ── Merge-repack (pair leader) ───────────────────────────
+                // Lock the odd sibling, merge both live chunks into one child,
+                // then retire the sibling here; the loop tail retires this
+                // (leader) chunk. Two live locks taken in ascending order.
+                const uint64_t local_i = cidx - snap2->levels[chunk_level].baseChunk;
+                const uint64_t sib = cidx + 1;
+                LockChunkAt(snap2->lock_bitmap, sib);
+                Chunk& sch = snap2->chunks[sib];
+                MergeRepackNarrowedChunk(*snap2, *mig, static_cast<size_t>(narrowed_level),
+                                         local_i / 2);
+                mig->old_chunk_valid[sib].store(0, std::memory_order_release);
+                if (sch.entries_handle != 0) TrlEntriesFree(sch.entries_handle);
+                sch.entries_handle = 0;
+                sch.capacityBytes = 0;
+                sch.elementCount = 0;
+                sch.bitmap = {};
+                UnlockChunkAt(snap2->lock_bitmap, sib);
+            } else if (is_widened_level) {
+                // ── Split-repack ─────────────────────────────────────────
+                // Sequential stream split into the two exclusive children;
+                // exact-size allocation, append-only writes (no positional
+                // scans, no shifts). Pins its own handles; throw-safe.
+                if (ch.elementCount > 0)
+                    SplitRepackWidenedChunk(*snap2, *mig, static_cast<size_t>(widened_level), cidx);
+            } else if (is_relad_level) {
+                // ── La-repack ────────────────────────────────────────────
+                // Same slots/bitmap/count; entries repacked to the new bpe.
+                ReLaRepackChunk(*snap2, *mig, static_cast<size_t>(relad_level), cidx);
+            } else {
                 // ── Handle transfer ──────────────────────────────────────
-                // A non-widened chunk's packed stream is bit-identical in
-                // the new layout (same local slots, same bpe); only its
-                // table position shifts. Move the struct — bitmap, handle,
-                // counts — instead of copying entries. Zero data movement;
-                // readers pin through the (unchanged) handle either way.
-                // Append (widened_level < 0): no shift at all — the new
-                // level's chunks sit past every existing one.
-                const uint64_t dst_idx =
-                    (widened_level < 0 || chunk_level < static_cast<uint32_t>(widened_level))
-                        ? cidx
-                        : cidx + (delta / kTrlSlotsPerChunk);
+                // A non-modified chunk's packed stream is bit-identical in
+                // the new layout (same local slots, same bpe); only its table
+                // position shifts. Move the struct instead of copying entries.
+                // Levels before the modified one keep their index; levels after
+                // shift up (widen) or down (narrow). Append: no shift at all.
+                uint64_t dst_idx;
+                if (mod_level < 0 || chunk_level < static_cast<uint32_t>(mod_level)) {
+                    dst_idx = cidx;
+                } else {
+                    dst_idx = shift_up ? (cidx + shift_chunks) : (cidx - shift_chunks);
+                }
                 LockChunkAt(mig->staging_lock_bitmap, dst_idx);
                 Chunk& dst = mig->staging_chunks[dst_idx];
                 dst.bitmap = ch.bitmap;
@@ -2183,18 +2505,12 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs, i
                 dst.capacityBytes = ch.capacityBytes;
                 ch.entries_handle = 0;  // ownership moved: nothing to free below
                 UnlockChunkAt(mig->staging_lock_bitmap, dst_idx);
-            } else if (ch.elementCount > 0) {
-                // ── Split-repack ─────────────────────────────────────────
-                // Sequential stream split into the two exclusive children;
-                // exact-size allocation, append-only writes (no positional
-                // scans, no shifts). Pins its own handles; throw-safe.
-                SplitRepackWidenedChunk(*snap2, *mig, static_cast<size_t>(widened_level), cidx);
             }
 
             // Old-table chunk is no longer authoritative: Get/Put route to
             // staging for this index. The flip happens under this chunk's
             // lock, so a reader that locked the chunk and rechecked valid
-            // cannot race it. Free the split parent's buffer now (transfer
+            // cannot race it. Free the repack parent's buffer now (transfer
             // path nulled the handle) so we never hold a duplicate.
             mig->old_chunk_valid[cidx].store(0, std::memory_order_release);
             if (ch.entries_handle != 0) {
@@ -2235,8 +2551,8 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs, i
         }
         RecountLevelPackedEntryCountsFromChunks(*snap3);
 
-        if (widened_level >= 0 && static_cast<size_t>(widened_level) < level_pending_cfg_.size()) {
-            level_pending_cfg_[static_cast<size_t>(widened_level)] = std::nullopt;
+        if (mod_level >= 0 && static_cast<size_t>(mod_level) < level_pending_cfg_.size()) {
+            level_pending_cfg_[static_cast<size_t>(mod_level)] = std::nullopt;
         }
     } catch (...) {
         // Restore a steady snapshot with the (pre-allocated) live tables and
@@ -2250,8 +2566,8 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs, i
         FreeMigrationState(mig);  // staging tables + valid array (still owned by mig)
         delete mig;
         delete snap2;  // struct only — live tables transferred to `restore`
-        if (widened_level >= 0 && static_cast<size_t>(widened_level) < level_pending_cfg_.size()) {
-            level_pending_cfg_[static_cast<size_t>(widened_level)] = std::nullopt;
+        if (mod_level >= 0 && static_cast<size_t>(mod_level) < level_pending_cfg_.size()) {
+            level_pending_cfg_[static_cast<size_t>(mod_level)] = std::nullopt;
         }
         throw;
     }
@@ -2263,7 +2579,7 @@ void TRLMap::LevelLoadWorkerMain() {
         if (level_load_stop_.load(std::memory_order_relaxed)) break;
 
         const double param = level_load_widen_threshold_;
-        if (param <= 0.0) continue;
+        if (param <= 0.0 && level_load_governor_target_ <= 0.0) continue;
 
         // This thread is the (only) layout writer: it must NOT hold a
         // read-side section across WidenLevelBitspace (which calls
@@ -2275,19 +2591,180 @@ void TRLMap::LevelLoadWorkerMain() {
         }
         if (nlevels == 0 || level_packed_entry_counts_len_ != nlevels) continue;
 
+        // Governor debounce state grows with the (append-only) level count.
+        ++governor_poll_;  // global poll counter for per-level migration cooldown
+        bool governor_pass_unsettled = false;  // any level needing an actionable migration this pass
+        int K_target = 0;  // 0 = no FPR target (Stage 1: bsp/fill only)
+        if (level_load_governor_target_ > 0.0) {
+            if (governor_prev_target_.size() < nlevels) {
+                governor_prev_target_.resize(nlevels, -1);
+                governor_stable_.resize(nlevels, 0);
+                governor_last_migrate_.resize(nlevels, -1000000);
+            }
+            // K sets the FPR: FPR ~= N_total / 2^K, so K = ceil(log2(N_total/p)).
+            // Independent of the per-level bsp/la split; the split is chosen for
+            // memory below. Computed once per poll from the live total.
+            if (level_load_governor_fpr_ > 0.0) {
+                uint64_t n_total = 0;
+                for (size_t j = 0; j < nlevels; ++j)
+                    n_total += level_packed_entry_counts_[j].load(std::memory_order_relaxed);
+                if (n_total > 0) {
+                    const double kd = std::log2(static_cast<double>(n_total) /
+                                                level_load_governor_fpr_);
+                    K_target = static_cast<int>(std::ceil(kd));
+                    if (K_target < 2) K_target = 2;
+                    if (K_target > 64) K_target = 64;
+                }
+            }
+        }
+
         for (size_t level_index = 0; level_index < nlevels; ++level_index) {
             if (level_load_stop_.load(std::memory_order_relaxed)) break;
             uint64_t c;
             uint32_t bpe;
+            uint32_t bsp_cur;
+            uint32_t la_cur;
+            bool can_widen = true;  // widen promotes a VALID la bit: needs every value width >= 1
             {
                 RcuReadGuard rcu;
                 const Layout& lay = *rcu_dereference(layout_);
                 if (level_index >= lay.levels.size()) break;
                 c = lay.levels[level_index].chunkCount;
                 bpe = lay.levels[level_index].bitsPerEntry;
+                bsp_cur = lay.levels[level_index].cfg.bitSpacePower;
+                la_cur = lay.levels[level_index].cfg.lookaheadBits;
+                for (uint8_t w : lay.levels[level_index].value_widths)
+                    if (w < 1) { can_widen = false; break; }
             }
             if (c == 0) continue;
             const uint64_t n = level_packed_entry_counts_[level_index].load(std::memory_order_relaxed);
+
+            // ── K-governor ────────────────────────────────────────────────────
+            // Two independent decisions (docs/trlmap_k_governor.md):
+            //   (a) K = ceil(log2(N_total/p)) sets the FPR — the SUM bsp+la.
+            //   (b) split K into (bsp, la) per level to minimise memory: the
+            //       unconstrained optimum pins bsp to fill f_target, la = K-bsp,
+            //       then clamp into the feasible box (deep levels at low K hit the
+            //       la floor and instead raise fill).
+            // Actuators: bsp via widen/narrow (both preserve/restore K), la via
+            // rela. One migration per poll; act only after the derived target has
+            // held steady (debounce) so we ignore transient N swings.
+            if (level_load_governor_target_ > 0.0) {
+                if (n == 0) { governor_stable_[level_index] = 0; continue; }
+                const int bsp_min = static_cast<int>(kTrlSlotsPerChunkLog2);  // >= 1 chunk
+                const int la_floor = 1;
+                const int la_ceil = 56;
+
+                // (b) fill-optimal bsp for this level.
+                const double slots_needed =
+                    static_cast<double>(n) / level_load_governor_target_;
+                int bsp_t = static_cast<int>(std::llround(std::log2(slots_needed)));
+                int la_t = la_cur;  // Stage 1 (no FPR target): leave la to widen/narrow.
+
+                if (K_target > 0) {
+                    // (a)+(b) constrained solve at fixed K.
+                    la_t = K_target - bsp_t;
+                    if (la_t < la_floor) { la_t = la_floor; bsp_t = K_target - la_floor; }
+                    if (la_t > la_ceil)  { la_t = la_ceil;  bsp_t = K_target - la_ceil; }
+                }
+                if (bsp_t < bsp_min) bsp_t = bsp_min;
+                if (bsp_t > 60) bsp_t = 60;
+
+                // REACHABLE target: WidenLevelBitspace no-ops while any value
+                // width is 0 (regeneration debt; only future compaction
+                // replenishes widths). Targeting an unreachable bsp would leave
+                // the level permanently "needing" a migration that can never run
+                // (settled never flips; drains ride their caps). So aim at the
+                // bsp reachable NOW, and hold the FPR contract by recomputing la
+                // against it: K = bsp_eff + la. When debt replenishes, widen
+                // unblocks and the governor re-targets on its own cadence.
+                int bsp_eff = bsp_t;
+                if (bsp_t > static_cast<int>(bsp_cur) && !can_widen)
+                    bsp_eff = static_cast<int>(bsp_cur);
+                if (K_target > 0) {
+                    la_t = K_target - bsp_eff;
+                    if (la_t > la_ceil) la_t = la_ceil;
+                }
+                if (bsp_eff + la_t > 64) la_t = 64 - bsp_eff;
+                if (la_t < la_floor) la_t = la_floor;
+
+                // Settled tracking: does this level still need a migration it can
+                // actually perform? Computed BEFORE debounce/gate/cooldown, so a
+                // needed-but-deferred migration reads as unsettled — the drain can
+                // then wait for the governor to actually finish instead of
+                // freezing a half-converged layout.
+                const bool level_needs =
+                    (static_cast<int>(bsp_cur) < bsp_eff) ||
+                    (static_cast<int>(bsp_cur) > bsp_eff && c >= 2) ||
+                    (K_target > 0 && static_cast<int>(la_cur) != la_t);
+                if (level_needs) governor_pass_unsettled = true;
+
+                // Debounce on the (bsp,la) target pair.
+                const int target_key = bsp_eff * 1000 + la_t;
+                if (target_key == governor_prev_target_[level_index]) {
+                    governor_stable_[level_index]++;
+                } else {
+                    governor_prev_target_[level_index] = target_key;
+                    governor_stable_[level_index] = 1;
+                }
+                const int kGovernorStable = 3;
+                if (governor_stable_[level_index] < kGovernorStable) continue;
+                // COMPACTION-HEADROOM GATE (root-cause fix for the thrash): a
+                // migration stalls Compact() (it waits for mig==null), so
+                // migrating while compaction is behind starves it, its backlog
+                // never drains, N keeps moving, and the governor re-migrates
+                // forever — a feedback loop that thrashed at 100M (drain never
+                // converged, insert tail never flushed, 2.7M keys lost). So DEFER
+                // all migrations while compaction/flush is behind; migrate only
+                // when the DB has caught up. This breaks the loop by construction
+                // and self-scales (the signal is "is compaction keeping up", not
+                // a wall-clock guess). A small cooldown remains as a secondary
+                // guard against rapid same-level re-migration once idle.
+                if (level_load_compaction_ok_ && !level_load_compaction_ok_())
+                    continue;
+                const int kMigrateCooldown = 8;  // ~0.4s at 50ms poll
+                if (governor_poll_ - governor_last_migrate_[level_index] < kMigrateCooldown)
+                    continue;
+
+                // FULL-CONVERGENCE EPISODE: drive this level all the way to
+                // (bsp_t, la_t) in this one poll — bsp first (each +1/-1 step is
+                // the proven widen/narrow migration; narrow re-checks its
+                // chunkCount>=2 floor under the lock), then the la repack. The
+                // previous one-actuator-per-poll chain with a cooldown BETWEEN the
+                // steps of a single decision let a run boundary cut convergence in
+                // half: at 20M the bottom level is born by the drain-end compaction
+                // cascade, the narrow fired, and the la repack starved behind the
+                // cooldown -> la stranded at 9 vs target 3 (~6 b/k). The cooldown's
+                // job is to prevent re-triggering thrash between DECISIONS, not to
+                // split one decision, so it now applies only across episodes.
+                bool migrated = false;
+                try {
+                    for (int b = static_cast<int>(bsp_cur); b < bsp_eff; b++) {
+                        WidenLevelBitspace(level_index); migrated = true;
+                    }
+                    for (int b = static_cast<int>(bsp_cur); b > bsp_eff && c >= 2; b--) {
+                        NarrowLevelBitspace(level_index); migrated = true;
+                    }
+                    if (K_target > 0) {
+                        uint32_t la_now;
+                        {
+                            RcuReadGuard rcu;
+                            const Layout& lay2 = *rcu_dereference(layout_);
+                            la_now = level_index < lay2.levels.size()
+                                ? lay2.levels[level_index].cfg.lookaheadBits : la_cur;
+                        }
+                        if (static_cast<int>(la_now) != la_t) {
+                            RelaLevelBitspace(level_index, static_cast<uint32_t>(la_t));
+                            migrated = true;
+                        }
+                    }
+                } catch (const std::exception& e) {
+                    std::cerr << "TRLMap::governor step: " << e.what() << std::endl;
+                }
+                if (migrated) governor_last_migrate_[level_index] = governor_poll_;
+                continue;
+            }
+
             const double slots_d = static_cast<double>(c) * static_cast<double>(kTrlSlotsPerChunk);
             bool should_widen = false;
             if (param <= 1.0) {
@@ -2305,18 +2782,52 @@ void TRLMap::LevelLoadWorkerMain() {
                 } catch (const std::exception& e) {
                     std::cerr << "TRLMap::WidenLevelBitspace: " << e.what() << std::endl;
                 }
+                continue;
+            }
+            // Narrow when fill drops below the narrow fraction (avg entries per
+            // slot). The narrow threshold sits strictly below the widen fill
+            // ratio, and narrowing halves the slot count (doubling fill), so a
+            // level lands inside the dead band and cannot oscillate. Requires
+            // >= 2 chunks (NarrowLevelBitspace re-checks under the lock).
+            if (level_load_narrow_threshold_ > 0.0 && c >= 2) {
+                const double avg = static_cast<double>(n) / static_cast<double>(c);
+                const double narrow_thresh =
+                    level_load_narrow_threshold_ * static_cast<double>(kTrlSlotsPerChunk);
+                if (avg < narrow_thresh) {
+                    try {
+                        NarrowLevelBitspace(level_index);
+                    } catch (const std::exception& e) {
+                        std::cerr << "TRLMap::NarrowLevelBitspace: " << e.what() << std::endl;
+                    }
+                }
             }
         }
+        // Publish governor settledness for this pass (governor mode only): true
+        // iff no level needed an actionable migration. Drains poll this so they
+        // wait out in-flight convergence instead of freezing mid-episode.
+        if (level_load_governor_target_ > 0.0)
+            governor_settled_.store(!governor_pass_unsettled, std::memory_order_relaxed);
     }
 }
 
-void TRLMap::StartLevelLoadWorkers(double widen_load_threshold, std::chrono::milliseconds poll_period) {
+void TRLMap::StartLevelLoadWorkers(double widen_load_threshold, std::chrono::milliseconds poll_period,
+                                   double narrow_fill_threshold, double governor_fill_target,
+                                   double governor_fpr, std::function<bool()> compaction_ok) {
     StopLevelLoadWorkers();
     {
         RcuReadGuard rcu;
         if (rcu_dereference(layout_)->levels.empty()) return;
     }
     level_load_widen_threshold_ = widen_load_threshold;
+    level_load_narrow_threshold_ = narrow_fill_threshold;
+    level_load_governor_target_ = governor_fill_target;
+    level_load_governor_fpr_ = governor_fpr;
+    level_load_compaction_ok_ = std::move(compaction_ok);
+    governor_prev_target_.clear();
+    governor_stable_.clear();
+    // Governor mode starts unsettled (nothing verified yet); the first full pass
+    // publishes the real state. Non-governor runs stay settled.
+    governor_settled_.store(governor_fill_target <= 0.0, std::memory_order_relaxed);
     level_load_poll_period_ = poll_period;
     level_load_stop_.store(false, std::memory_order_relaxed);
     level_load_thread_ = std::thread([this]() { LevelLoadWorkerMain(); });
@@ -2786,6 +3297,30 @@ void TRLMap::RemoveMatchingFromLevel(const Layout& lay, uint32_t level_idx,
     UnlockChunkAt(lay.lock_bitmap, chunkIdx);
 }
 
+uint64_t TRLMap::HashOfKey(const uint8_t* key, size_t keyLen) const {
+    return HashKey(key, keyLen);
+}
+
+void TRLMap::RemoveSupersededByHash(uint64_t hash, uint16_t old_value) {
+    // Same migration-free-snapshot protocol as Compact: wait for mig == null
+    // under a fresh read-side section each attempt (waiting inside one would
+    // deadlock with the widen's synchronize_rcu).
+    for (;;) {
+        {
+            RcuReadGuard rcu;
+            const Layout& lay = *rcu_dereference(layout_);
+            if (lay.mig == nullptr) {
+                const uint32_t li = LevelForValue(lay.levels, old_value);
+                std::unordered_map<uint16_t, int> to_remove;
+                to_remove[old_value] = 1;
+                RemoveMatchingFromLevel(lay, li, hash, to_remove);
+                return;
+            }
+        }
+        std::this_thread::yield();
+    }
+}
+
 void TRLMap::Compact(const uint8_t* key, size_t keyLen, uint16_t new_value,
                     const std::vector<uint16_t>& old_values,
                     const std::string& sstable_id) {
@@ -3028,12 +3563,12 @@ void TRLMap::CompactWithLayout(const Layout& lay, const uint8_t* key, size_t key
 
 void TRLMap::AppendToSstableSegment(const Layout& lay, uint64_t hash, const std::string& sstable_id) {
     if (sstable_id.empty()) return;
-    const uint8_t bitSpacePower = lay.levels.empty() ? 0 : lay.levels[0].cfg.bitSpacePower;
-    const uint8_t lookaheadBits = lay.levels.empty() ? 0 : lay.levels[0].cfg.lookaheadBits;
-
-    uint32_t num_bits = static_cast<uint32_t>(bitSpacePower) + static_cast<uint32_t>(lookaheadBits);
-    if (num_bits > 64) num_bits = 64;
-    if (num_bits == 0) num_bits = 1;
+    (void)lay;
+    // Full 64-bit hashes: supersede-time removal decides membership of a key in
+    // a prior run from these segments, and any truncation aliases at exactly
+    // the granularity that would delete a colliding live key's entry. Records
+    // stay self-describing (leading width byte), so Replay handles any width.
+    const uint32_t num_bits = 64;
     uint64_t hash_top = hash >> (64 - num_bits);
     size_t payload_bytes = (num_bits + 7) / 8;
     std::lock_guard<std::mutex> lock(sstable_segments_mutex_);

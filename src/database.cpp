@@ -111,9 +111,18 @@ Database::Database(const DatabaseConfig& config)
         bucket_id_allocator_ = std::make_unique<BucketIdAllocator>(
             config_.data_directory, next_id - 1, std::move(tier_ranges));
     }
-    if (config_.trlmap_widen_fill_ratio > 0.0) {
+    if (config_.trlmap_widen_fill_ratio > 0.0 || config_.trlmap_governor_fill_target > 0.0) {
         trl_map_->StartLevelLoadWorkers(config_.trlmap_widen_fill_ratio,
-                                        std::chrono::milliseconds(config_.trlmap_widen_poll_ms));
+                                        std::chrono::milliseconds(config_.trlmap_widen_poll_ms),
+                                        config_.trlmap_narrow_fill_ratio,
+                                        config_.trlmap_governor_fill_target,
+                                        config_.trlmap_governor_fpr,
+                                        // Compaction-headroom gate: the governor migrates only when
+                                        // flush+compaction are caught up, so it never stalls a busy
+                                        // compaction (which caused the thrash/data-loss at 100M).
+                                        [this]() {
+                                            return GetFlushQueueSize() == 0 && CompactionQuiescent();
+                                        });
     }
     if (!bucket_id_allocator_->Load(ec)) {
       // Non-fatal: proceed with empty allocator (no existing markers)
@@ -1731,6 +1740,52 @@ bool Database::TryCompactOneTier() {
                 std::cerr << "[tiering] merge commit: tier " << t << " -> "
                           << metadata_opt->bucket_id << std::endl;
             }
+            // Supersede pass: the committed output's keys make stale any copy of
+            // those keys sitting in a STRICTLY DEEPER tier. Depth is the only
+            // sound per-key recency signal here — data flows downward and merges
+            // keep the winner, so for any key a shallower copy is always the
+            // newer write (SSTs carry no per-key seq; run-level min/max_seq can
+            // NOT order two runs per-key, which is why same-tier comparison
+            // produced inverted removals). We therefore reclaim only downward and
+            // never touch same-tier runs (their per-key recency is ambiguous;
+            // they resolve when that tier merges out). Prior runs are claimed in
+            // compacting_ids_ so no concurrent merge can consume them and recycle
+            // their bucket IDs mid-pass (a recycled ID would alias fresh entries
+            // under the same value).
+            if (config_.trlmap_supersede_on_merge) {
+                std::vector<std::pair<uint32_t, std::string>> claimed_priors;
+                {
+                    std::lock_guard<std::mutex> lock(compacting_mutex_);
+                    const size_t num_tiers = bucket_id_allocator_->NumTiers();
+                    for (size_t dt = static_cast<size_t>(output_tier) + 1; dt < num_tiers; ++dt) {
+                        auto tier_runs =
+                            bucket_id_allocator_->GetCompleteRunsInTier(static_cast<uint32_t>(dt));
+                        for (const auto& r : tier_runs) {
+                            if (compacting_ids_.count(r.id)) continue;
+                            compacting_ids_.insert(r.id);
+                            claimed_priors.emplace_back(r.id, BucketIdAllocator::BucketIdToString(r.id));
+                        }
+                    }
+                }
+                std::vector<std::pair<std::string, std::vector<uint64_t>>> priors;
+                {
+                    std::shared_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
+                    for (const auto& cp : claimed_priors) {
+                        auto it = bucket_metadata_.find(cp.second);
+                        if (it == bucket_metadata_.end()) continue;
+                        priors.emplace_back(cp.second, it->second.sstable_ids);
+                    }
+                }
+                if (!priors.empty()) {
+                    SupersedeStaleEntries(trl_map_.get(), config_.data_directory,
+                                          metadata_opt->bucket_id, metadata_opt->sstable_ids,
+                                          priors);
+                }
+                if (!claimed_priors.empty()) {
+                    std::lock_guard<std::mutex> lock(compacting_mutex_);
+                    for (const auto& cp : claimed_priors) compacting_ids_.erase(cp.first);
+                }
+            }
             unclaim();
             return true;
         }
@@ -1779,7 +1834,12 @@ bool Database::EnsureTierExists(uint32_t tier) {
         const double ratio = (config_.trlmap_widen_fill_ratio > 0.0 && config_.trlmap_widen_fill_ratio <= 1.0)
                                  ? config_.trlmap_widen_fill_ratio
                                  : 0.5;
-        const double slots_needed = 2.0 * static_cast<double>(n_src) / ratio;
+        // Birth fill ~= 0.7 * threshold (1.4/2.0): one widen per fill cycle in
+        // exchange for ~2 bits/key less bitmap across the level's whole life.
+        // Positional cost 1.13/f + log2(f) optimizes near f ~= ln2 keys/slot;
+        // the old 2.0/ratio margin manufactured f ~= 0.25 at birth (measured
+        // 5.7 bits/key of chunk tables at churn snapshots).
+        const double slots_needed = 1.4 * static_cast<double>(n_src) / ratio;
         uint32_t bsp_new = static_cast<uint32_t>(std::clamp(config_.trlmap_bit_space_power, 1, 63));
         while ((1ULL << bsp_new) < static_cast<uint64_t>(slots_needed) && bsp_new < 63) ++bsp_new;
         bsp_new = std::max(bsp_new, static_cast<uint32_t>(src_bsp));  // never below the settled source
