@@ -4113,6 +4113,7 @@ int main(int argc, char* argv[]) {
         // legitimate LSM space-amp tax; the only defect is a TRLMap entry with
         // NO on-disk copy behind it (a route not removed when its KV was
         // compacted away). Stream every run and count physical KVs.
+        bool invariant_ok = true;
         if (!skip_verify) {
             namespace fs = std::filesystem;
             uint64_t disk_kvs = 0;
@@ -4134,15 +4135,21 @@ int main(int argc, char* argv[]) {
                 while (rd.Next(k2, v2)) disk_kvs++;
             }
             const double ratio = disk_kvs ? (double)entries / (double)disk_kvs : 0.0;
+            invariant_ok = (entries == disk_kvs);
             std::cout << "  invariant: trlmap entries " << entries
                       << ", on-disk physical KVs " << disk_kvs
                       << ", entries/disk-KV " << ratio
                       << (entries > disk_kvs
                               ? "  <-- LEAK: entries without on-disk backing"
-                              : "  (ok: every entry backed by a physical copy)")
+                              : entries < disk_kvs
+                                    ? "  <-- MISSING ROUTES: physical KVs without entries"
+                                    : "  (ok: every entry backed by a physical copy)")
                       << std::endl;
         }
-        bool pass = (misses == 0 && empty == 0);
+        // The invariant is a FAIL condition: a run with ghost entries once
+        // printed PASSED (misses/empty alone can't see them) while carrying a
+        // doubled FPR from 1.67M unbacked routes.
+        bool pass = (misses == 0 && empty == 0 && invariant_ok);
         std::cout << (pass ? "Churn test PASSED" : "Churn test FAILED") << " ("
                   << live_keys << " live keys)" << std::endl;
         return pass ? 0 : 1;

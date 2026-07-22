@@ -6,12 +6,12 @@
 namespace axiom {
 
 Memtable::Memtable(size_t max_size) : max_memtable_size_(max_size) {
-    // Size the table once for the expected entry count so the writer never
-    // pays a rehash spike mid-load (the old dual-buffer design rehashed
-    // repeatedly under sustained Puts). Estimate ~112 bytes on-disk per
-    // entry (24B key + ~72B value + varints) — an underestimate just means
-    // one late rehash, an overestimate a few MB of buckets.
-    table_.reserve(max_size / 112);
+    // Modest floor only: pre-sizing for the full expected count charged
+    // ~20 MB per memtable to EMPTY tables (the fresh active set alone held
+    // ~77 MB at rest — measured). SwissTable growth is a cheap linear move
+    // per doubling (unlike the old node-based unordered_map rehash), so the
+    // handful of doublings on the way up cost the writer ~nothing.
+    table_.reserve(1u << 14);
 }
 
 Memtable::~Memtable() {

@@ -247,6 +247,11 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         current_sstable_segment_id = oss.str();
     }
 
+    // Batched TRLMap inserts for the current SST segment (hashes only; drained
+    // via PutHashBatch right before every TakeSstableSegment).
+    std::vector<uint64_t> trl_batch;
+    trl_batch.reserve(1u << 16);
+
     // K-way merge loop. Records are span views into the (immutable, rotated)
     // memtable arenas: min/winner scans compare in place — the only copies per
     // merged record are the final key/value handed to the writer below.
@@ -290,9 +295,12 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         std::vector<uint8_t> value(iterators[winner_idx]->value.data,
                                    iterators[winner_idx]->value.data + iterators[winner_idx]->value.len);
         
-        // Update in-memory TRLMap (Put appends to TRLMap's L0 log and per-SSTable segment)
+        // Accumulate for the batched TRLMap insert (PutHashBatch): the per-key
+        // Put paid an O(chunk) tail shift per key; the batch rebuilds each
+        // touched chunk once per segment. Flushed right before each
+        // TakeSstableSegment so the segment bytes match the per-key behavior.
         if (trl_map != nullptr) {
-            trl_map->Put(key.data(), key.size(), bucket_id_uint16, current_sstable_segment_id);
+            trl_batch.push_back(trl_map->HashOfKey(key.data(), key.size()));
         }
 
         // Use key and value for page construction
@@ -516,6 +524,11 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                     return std::nullopt;
                 }
                 if (trl_map != nullptr) {
+                    if (!trl_batch.empty()) {
+                        trl_map->PutHashBatch(trl_batch.data(), trl_batch.size(),
+                                              bucket_id_uint16, current_sstable_segment_id);
+                        trl_batch.clear();
+                    }
                     std::vector<uint8_t> sstable_trlmap_segment = trl_map->TakeSstableSegment(current_sstable_segment_id);
                     std::vector<uint8_t> to_write;
                     if (!sstable_trlmap_segment.empty()) {
@@ -724,6 +737,11 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         return std::nullopt;
     }
     if (trl_map != nullptr) {
+        if (!trl_batch.empty()) {
+            trl_map->PutHashBatch(trl_batch.data(), trl_batch.size(),
+                                  bucket_id_uint16, current_sstable_segment_id);
+            trl_batch.clear();
+        }
         std::vector<uint8_t> sstable_trlmap_segment = trl_map->TakeSstableSegment(current_sstable_segment_id);
         std::vector<uint8_t> to_write;
         if (!sstable_trlmap_segment.empty()) {

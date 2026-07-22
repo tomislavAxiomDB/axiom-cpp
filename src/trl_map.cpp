@@ -3103,6 +3103,211 @@ void TRLMap::Put(const uint8_t* key, size_t keyLen, uint16_t value,
     InsertFromHash(hash, value, false, sstable_id);
 }
 
+void TRLMap::PutHashBatch(uint64_t* hashes, size_t n, uint16_t value,
+                          const std::string& sstable_id) {
+    if (n == 0) return;
+
+    // One read-side section for the whole batch: the snapshot is immutable
+    // (only mig->old_chunk_valid flips 1→0), the same guarantee the per-key
+    // insert relies on. Route every hash, then process chunk groups under
+    // their locks. Order within a slot preserves per-key semantics: Put
+    // prepends at the slot's run head, so applying the batch in array order
+    // means the stream ends up [last..first, old entries...] per slot.
+    RcuReadGuard rcu;
+    const Layout& lay = *rcu_dereference(layout_);
+    const MigrationState* mig = lay.mig;
+
+    // Route the first hash to pin down the (single) level for this value; all
+    // hashes share it because routing by value is hash-independent.
+    uint32_t levelIdx = 0;
+    uint64_t localSlot = 0;
+    (void)GlobalSlotForHashAndValueWithLevels(hashes[0], value, lay.levels, &levelIdx, &localSlot);
+    const LevelState& st = lay.levels[levelIdx];
+    if (value < st.cfg.valueMin || value > st.cfg.valueMax) {
+        throw std::invalid_argument("TRLMap: PutHashBatch value out of routed level range");
+    }
+    const uint8_t bitSpacePower = st.cfg.bitSpacePower;
+    const uint8_t lookaheadBits = st.cfg.lookaheadBits;
+    const uint8_t valueBits = st.cfg.valueBits;
+    const uint32_t bitsPerEntry = st.bitsPerEntry;
+    // Entry encoding matches the per-key insert exactly: the stored value is
+    // LEVEL-LOCAL (value - valueMin, truncated to the field), and the stored
+    // lookahead is this value's registry width w — the TOP w bits of the
+    // extraction, right-aligned in the field (high bits zero). Both read from
+    // this RCU snapshot, same as per-key. (Getting either wrong is silent
+    // corruption: raw values made compaction's removals miss -> 1.67M ghost
+    // entries and a doubled FPR at 5M, caught by the entries==disk-KV
+    // invariant.)
+    const uint64_t localValue =
+        static_cast<uint64_t>(value - st.cfg.valueMin) &
+        ((valueBits >= 64) ? ~0ULL : ((1ULL << valueBits) - 1ULL));
+    const uint8_t w_ins =
+        st.value_widths[static_cast<size_t>(value - st.cfg.valueMin)];
+
+    // Segment appends up front (batch order, same bytes as per-key Puts); the
+    // per-key fallback below passes an empty sstable_id so nothing doubles.
+    if (!sstable_id.empty()) {
+        for (size_t i = 0; i < n; ++i) AppendToSstableSegment(lay, hashes[i], sstable_id);
+    }
+
+    struct BatchItem {
+        uint64_t chunkIdx;
+        uint32_t bitOff;   // slot bit offset within the chunk
+        uint32_t seq;      // batch order (per-slot prepend semantics)
+        uint64_t la;       // extracted lookahead bits
+        uint64_t hash;     // for the migration fallback path
+    };
+    std::vector<BatchItem> items;
+    items.reserve(n);
+    for (size_t i = 0; i < n; ++i) {
+        uint32_t li = 0;
+        uint64_t ls = 0;
+        const uint64_t slot = GlobalSlotForHashAndValueWithLevels(hashes[i], value, lay.levels, &li, &ls);
+        BatchItem it;
+        it.chunkIdx = TrlSlotChunkIndex(slot);
+        it.bitOff = static_cast<uint32_t>(TrlSlotBitOffsetInChunk(slot));
+        it.seq = static_cast<uint32_t>(i);
+        it.la = ExtractLookahead(hashes[i], bitSpacePower, lookaheadBits, lookaheadConsumed_);
+        it.hash = hashes[i];
+        items.push_back(it);
+    }
+    std::sort(items.begin(), items.end(), [](const BatchItem& a, const BatchItem& b) {
+        if (a.chunkIdx != b.chunkIdx) return a.chunkIdx < b.chunkIdx;
+        if (a.bitOff != b.bitOff) return a.bitOff < b.bitOff;
+        return a.seq < b.seq;
+    });
+
+    size_t g = 0;
+    uint64_t inserted = 0;
+    while (g < items.size()) {
+        size_t ge = g;
+        const uint64_t cidx = items[g].chunkIdx;
+        while (ge < items.size() && items[ge].chunkIdx == cidx) ++ge;
+        const size_t m = ge - g;
+
+        // Migration-redirected chunk: rare; the per-key path handles staging
+        // routing/locking. Segment bytes were already appended above.
+        bool redirected =
+            mig != nullptr && cidx < mig->old_num_chunks &&
+            mig->old_chunk_valid[cidx].load(std::memory_order_acquire) == 0;
+        if (!redirected) {
+            LockChunkAt(lay.lock_bitmap, cidx);
+            if (mig != nullptr && cidx < mig->old_num_chunks &&
+                mig->old_chunk_valid[cidx].load(std::memory_order_acquire) == 0) {
+                UnlockChunkAt(lay.lock_bitmap, cidx);
+                redirected = true;
+            }
+        }
+        if (redirected) {
+            for (size_t i = g; i < ge; ++i) {
+                InsertFromHash(items[i].hash, value, /*appendToLog=*/false);
+            }
+            g = ge;
+            continue;
+        }
+
+        // ── Merge-rebuild this chunk under its (held) lock ──────────────────
+        Chunk& chunk = lay.chunks[cidx];
+        const uint32_t ec = chunk.elementCount;
+        const uint32_t newCount = ec + static_cast<uint32_t>(m);
+        const size_t newHeap = HeapAllocationSize(newCount, bitsPerEntry);
+        const uint64_t newHandle = TrlEntriesAlloc(newHeap);
+        if (newHandle == 0) {
+            // Keep the chunk untouched and fall back per-key (which has its own
+            // loud failure handling) rather than dropping the group silently.
+            UnlockChunkAt(lay.lock_bitmap, cidx);
+            for (size_t i = g; i < ge; ++i) {
+                InsertFromHash(items[i].hash, value, /*appendToLog=*/false);
+            }
+            g = ge;
+            continue;
+        }
+        uint8_t* dst = PinEntries(newHandle);
+        std::memset(dst, 0, newHeap);
+
+        const uint8_t* src = nullptr;
+        if (chunk.entries_handle != 0) src = PinEntries(chunk.entries_handle);
+
+        // Two-cursor emit over slots in ascending order: `oldSlotBit` walks the
+        // bitmap's set bits (each owning a run in the old stream, runend marked
+        // by continuation=1), `ni` walks the new items (bitOff ascending).
+        uint32_t srcEntry = 0;   // next entry index in the old stream
+        uint32_t dstEntry = 0;   // next entry index in the new stream
+        size_t ni = g;
+        auto emit = [&](uint64_t cont, uint64_t laBits, uint64_t val) {
+            const size_t bo = static_cast<size_t>(dstEntry) * bitsPerEntry;
+            PackBits(dst, bo, cont, 1);
+            if (lookaheadBits > 0) PackBits(dst, bo + 1, laBits, lookaheadBits);
+            PackBits(dst, bo + 1 + lookaheadBits, val, valueBits);
+            ++dstEntry;
+        };
+
+        for (uint32_t slotBit = 0; slotBit < kTrlSlotsPerChunk; ++slotBit) {
+            const bool oldOccupied =
+                (chunk.bitmap[slotBit / 8] >> (slotBit % 8)) & 1U;
+            const bool hasNew = ni < ge && items[ni].bitOff == slotBit;
+            if (!oldOccupied && !hasNew) continue;
+
+            // New items for this slot, reversed (later Put sits closer to the
+            // run head). If the slot had no old run, the FIRST-batched item is
+            // the run end and carries continuation=1.
+            if (hasNew) {
+                size_t ne = ni;
+                while (ne < ge && items[ne].bitOff == slotBit) ++ne;
+                for (size_t k = ne; k > ni; --k) {
+                    const BatchItem& it = items[k - 1];
+                    const bool isRunEnd = !oldOccupied && (k - 1 == ni);
+                    const uint64_t laStored =
+                        lookaheadBits > 0 ? (it.la >> (lookaheadBits - w_ins)) : 0;
+                    emit(isRunEnd ? 1u : 0u, laStored, localValue);
+                }
+                ni = ne;
+                if (!oldOccupied) {
+                    chunk.bitmap[slotBit / 8] |=
+                        static_cast<uint8_t>(1U << (slotBit % 8));
+                }
+            }
+            // Old run verbatim (its runend keeps continuation=1).
+            if (oldOccupied) {
+                bool runDone = false;
+                while (!runDone) {
+                    if (srcEntry >= ec) {
+                        // Structural skew (bitmap bit without entries) would
+                        // loop forever; bail loudly like the validators do.
+                        std::fprintf(stderr,
+                                     "[trlmap] PutHashBatch: old stream underrun chunk %llu\n",
+                                     static_cast<unsigned long long>(cidx));
+                        runDone = true;
+                        break;
+                    }
+                    const size_t sbo = static_cast<size_t>(srcEntry) * bitsPerEntry;
+                    const uint64_t cont = UnpackBits(src, sbo, 1);
+                    const uint64_t laBits =
+                        lookaheadBits > 0 ? UnpackBits(src, sbo + 1, lookaheadBits) : 0;
+                    const uint64_t val = UnpackBits(src, sbo + 1 + lookaheadBits, valueBits);
+                    emit(cont, laBits, val);
+                    ++srcEntry;
+                    if (cont == 1) runDone = true;
+                }
+            }
+        }
+
+        if (src != nullptr) ReleaseEntries(chunk.entries_handle);
+        ReleaseEntries(newHandle);
+        const uint64_t oldHandle = chunk.entries_handle;
+        chunk.entries_handle = newHandle;
+        chunk.capacityBytes = HeapSizeToChunkCapacity(newHeap);
+        chunk.elementCount = dstEntry;
+        if (oldHandle != 0) TrlEntriesFree(oldHandle);
+        UnlockChunkAt(lay.lock_bitmap, cidx);
+        inserted += m;
+        g = ge;
+    }
+    if (inserted > 0) {
+        level_packed_entry_counts_[levelIdx].fetch_add(inserted, std::memory_order_relaxed);
+    }
+}
+
 // Remove up to to_remove[v] entries matching (hash, v) from `hash`'s slot run
 // in `level_idx`. Used by cross-level Compact after the replacement entry has
 // been inserted in the new value's level. Caller holds no chunk locks.

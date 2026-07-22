@@ -198,6 +198,16 @@ public:
     void Put(const uint8_t* key, size_t keyLen, uint16_t value,
              const std::string& sstable_id = std::string());
 
+    // Batched insert for flush/compaction: same result as calling Put once per
+    // hash (in array order), but each touched chunk is rebuilt in ONE linear
+    // decode-merge-encode pass instead of per-key tail shifts — per-key insert
+    // pays O(chunk bytes) in ShiftBits per key (measured ~20% of process
+    // cycles under sustained load), the batch pays it once per chunk per
+    // batch. `hashes` is scratch (sorted in place). Chunks redirected by an
+    // in-flight migration fall back to the per-key path (rare, correct).
+    void PutHashBatch(uint64_t* hashes, size_t n, uint16_t value,
+                      const std::string& sstable_id = std::string());
+
     // Compaction primitive: for this key, remove one entry per old_value, then insert one entry
     // for new_value (the compacted output run). Call once per key during merge.
     // When sstable_id is non-empty, appends the key's hash to that segment (same as Put), so
