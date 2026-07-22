@@ -2709,18 +2709,18 @@ void TRLMap::LevelLoadWorkerMain() {
                 }
                 const int kGovernorStable = 3;
                 if (governor_stable_[level_index] < kGovernorStable) continue;
-                // COMPACTION-HEADROOM GATE (root-cause fix for the thrash): a
-                // migration stalls Compact() (it waits for mig==null), so
-                // migrating while compaction is behind starves it, its backlog
-                // never drains, N keeps moving, and the governor re-migrates
-                // forever — a feedback loop that thrashed at 100M (drain never
-                // converged, insert tail never flushed, 2.7M keys lost). So DEFER
-                // all migrations while compaction/flush is behind; migrate only
-                // when the DB has caught up. This breaks the loop by construction
-                // and self-scales (the signal is "is compaction keeping up", not
-                // a wall-clock guess). A small cooldown remains as a secondary
-                // guard against rapid same-level re-migration once idle.
-                if (level_load_compaction_ok_ && !level_load_compaction_ok_())
+                // COMPACTION-HEADROOM, now a SOFT priority (interleaving):
+                // Compact() no longer waits for mig==null (its ops are
+                // redirect-aware), so the historical thrash-starvation loop —
+                // migration stalls compaction, backlog grows, N moves,
+                // re-migrate forever — cannot form: compaction proceeds THROUGH
+                // migrations. We still prefer quiet windows (migration and
+                // compaction compete for cores), but once the target has held
+                // for kGovernorForcePolls the migration proceeds under load —
+                // neither side can starve the other indefinitely.
+                const int kGovernorForcePolls = 20;  // ~1s at 50ms poll
+                if (level_load_compaction_ok_ && !level_load_compaction_ok_() &&
+                    governor_stable_[level_index] < kGovernorForcePolls)
                     continue;
                 const int kMigrateCooldown = 8;  // ~0.4s at 50ms poll
                 if (governor_poll_ - governor_last_migrate_[level_index] < kMigrateCooldown)
@@ -3314,7 +3314,46 @@ void TRLMap::PutHashBatch(uint64_t* hashes, size_t n, uint16_t value,
 void TRLMap::RemoveMatchingFromLevel(const Layout& lay, uint32_t level_idx,
                                      uint64_t hash,
                                      std::unordered_map<uint16_t, int>& to_remove) {
-    const auto& st = lay.levels[level_idx];
+    // Redirect-aware (compaction/migration interleaving): each chunk is
+    // authoritative on exactly one side — old until its valid bit flips under
+    // its lock, staging after. Within the caller's single RCU read section at
+    // most one migration transition is visible (the next migration cannot
+    // start until this section ends), so the staging side needs no recheck.
+    // Matching predicates are side-specific: the staging LevelState carries
+    // the staging cfg (bsp/la/value widths), so lookahead extraction and
+    // width-clamped comparison are automatically in staging terms.
+    const MigrationState* mig = lay.mig;
+    if (mig == nullptr) {
+        (void)RemoveMatchingFromLevelSide(lay.levels[level_idx], lay.chunks,
+                                          lay.lock_bitmap, level_idx, hash,
+                                          to_remove, nullptr);
+        return;
+    }
+    const LevelState& st = lay.levels[level_idx];
+    const uint64_t local =
+        (st.cfg.bitSpacePower == 0) ? 0 : (hash >> (64 - st.cfg.bitSpacePower));
+    const uint64_t chunkIdx = TrlSlotChunkIndex(st.baseSlot + local);
+    const bool flipped =
+        chunkIdx < mig->old_num_chunks &&
+        mig->old_chunk_valid[chunkIdx].load(std::memory_order_acquire) == 0;
+    if (!flipped) {
+        if (RemoveMatchingFromLevelSide(st, lay.chunks, lay.lock_bitmap,
+                                        level_idx, hash, to_remove, mig)) {
+            return;  // handled on the live side (authoritative under its lock)
+        }
+        // flipped between routing and locking: fall through to staging
+    }
+    (void)RemoveMatchingFromLevelSide(mig->staging_levels[level_idx],
+                                      mig->staging_chunks,
+                                      mig->staging_lock_bitmap, level_idx, hash,
+                                      to_remove, nullptr);
+}
+
+bool TRLMap::RemoveMatchingFromLevelSide(const LevelState& st, Chunk* chunk_table,
+                                         std::atomic<uint8_t>* lock_table,
+                                         uint32_t level_idx, uint64_t hash,
+                                         std::unordered_map<uint16_t, int>& to_remove,
+                                         const MigrationState* recheck_mig) {
     const uint8_t bsp = st.cfg.bitSpacePower;
     const uint8_t laBits = st.cfg.lookaheadBits;
     const uint8_t vBits = st.cfg.valueBits;
@@ -3326,14 +3365,23 @@ void TRLMap::RemoveMatchingFromLevel(const Layout& lay, uint32_t level_idx,
     const uint64_t bitOffset = TrlSlotBitOffsetInChunk(slot);
     const uint64_t chunkIdx = TrlSlotChunkIndex(slot);
 
-    LockChunkAt(lay.lock_bitmap, chunkIdx);
-    Chunk& chunk = lay.chunks[chunkIdx];
+    LockChunkAt(lock_table, chunkIdx);
+    // Live-side authority recheck: the migration loop flips old_chunk_valid
+    // under this same lock, so holding it and seeing valid==1 makes this chunk
+    // authoritative for the whole operation. If it flipped before we locked,
+    // the entries now live in staging — the caller retries there.
+    if (recheck_mig != nullptr && chunkIdx < recheck_mig->old_num_chunks &&
+        recheck_mig->old_chunk_valid[chunkIdx].load(std::memory_order_acquire) == 0) {
+        UnlockChunkAt(lock_table, chunkIdx);
+        return false;
+    }
+    Chunk& chunk = chunk_table[chunkIdx];
     const size_t bmByte = static_cast<size_t>(bitOffset / 8);
     const size_t bmBit = bitOffset % 8;
     if ((chunk.bitmap[bmByte] & (1u << bmBit)) == 0 || chunk.elementCount == 0 ||
         chunk.entries_handle == 0) {
-        UnlockChunkAt(lay.lock_bitmap, chunkIdx);
-        return;
+        UnlockChunkAt(lock_table, chunkIdx);
+        return true;
     }
     if (!ValidateChunkLocked(chunk, bpe, "remove-pre", chunkIdx)) {
         std::abort();  // corrupted by an earlier operation, not this remove
@@ -3419,8 +3467,8 @@ void TRLMap::RemoveMatchingFromLevel(const Layout& lay, uint32_t level_idx,
     const uint32_t K = static_cast<uint32_t>(indices.size());
     if (K == 0) {
         ReleaseEntries(chunk.entries_handle);
-        UnlockChunkAt(lay.lock_bitmap, chunkIdx);
-        return;
+        UnlockChunkAt(lock_table, chunkIdx);
+        return true;
     }
     const uint32_t keptCount = (runEnd - runStart) - K;
     std::unordered_set<uint32_t> remove_set(indices.begin(), indices.end());
@@ -3499,7 +3547,8 @@ void TRLMap::RemoveMatchingFromLevel(const Layout& lay, uint32_t level_idx,
         }
         std::abort();
     }
-    UnlockChunkAt(lay.lock_bitmap, chunkIdx);
+    UnlockChunkAt(lock_table, chunkIdx);
+    return true;
 }
 
 uint64_t TRLMap::HashOfKey(const uint8_t* key, size_t keyLen) const {
@@ -3507,46 +3556,33 @@ uint64_t TRLMap::HashOfKey(const uint8_t* key, size_t keyLen) const {
 }
 
 void TRLMap::RemoveSupersededByHash(uint64_t hash, uint16_t old_value) {
-    // Same migration-free-snapshot protocol as Compact: wait for mig == null
-    // under a fresh read-side section each attempt (waiting inside one would
-    // deadlock with the widen's synchronize_rcu).
-    for (;;) {
-        {
-            RcuReadGuard rcu;
-            const Layout& lay = *rcu_dereference(layout_);
-            if (lay.mig == nullptr) {
-                const uint32_t li = LevelForValue(lay.levels, old_value);
-                std::unordered_map<uint16_t, int> to_remove;
-                to_remove[old_value] = 1;
-                RemoveMatchingFromLevel(lay, li, hash, to_remove);
-                return;
-            }
-        }
-        std::this_thread::yield();
-    }
+    // Interleaves with migrations: RemoveMatchingFromLevel is redirect-aware
+    // (per-chunk authority via old_chunk_valid under the chunk lock), so no
+    // migration-free wait is needed. One read section covers routing + op.
+    RcuReadGuard rcu;
+    const Layout& lay = *rcu_dereference(layout_);
+    const uint32_t li = LevelForValue(lay.levels, old_value);
+    std::unordered_map<uint16_t, int> to_remove;
+    to_remove[old_value] = 1;
+    RemoveMatchingFromLevel(lay, li, hash, to_remove);
 }
 
 void TRLMap::Compact(const uint8_t* key, size_t keyLen, uint16_t new_value,
                     const std::vector<uint16_t>& old_values,
                     const std::string& sstable_id) {
-    // Wait for a migration-free snapshot rather than throwing: compaction
-    // workers must coexist with the widen worker. Once we hold a read-side
-    // section on a mig-free snapshot, a concurrently STARTING widen cannot
-    // touch any chunk until its first grace period — which waits for this
-    // section — so operating on `lay` end-to-end is safe. The guard must be
-    // dropped between retries (waiting inside a section would deadlock with
-    // the widen's synchronize_rcu).
-    for (;;) {
-        {
-            RcuReadGuard rcu;
-            const Layout& lay = *rcu_dereference(layout_);
-            if (lay.mig == nullptr) {
-                CompactWithLayout(lay, key, keyLen, new_value, old_values, sstable_id);
-                return;
-            }
-        }
-        std::this_thread::yield();
-    }
+    // Interleaves with migrations (previously: spin-wait for a migration-free
+    // snapshot, which serialized compaction behind every governor episode and
+    // vice versa — Compact stalling on mig was the root of the drain
+    // serialization and, historically, the thrash-starvation loop). Authority
+    // is per-chunk: CompactWithLayout rechecks old_chunk_valid under each
+    // chunk lock and decomposes onto redirect-aware paths when flipped. The
+    // safety envelope (author-approved): the new route is inserted BEFORE old
+    // routes are removed, so every transient state is a route SUPERSET —
+    // extra candidates reject on probe or resolve to the same relocated
+    // value; a transient absence (the dangerous direction) cannot occur.
+    RcuReadGuard rcu;
+    const Layout& lay = *rcu_dereference(layout_);
+    CompactWithLayout(lay, key, keyLen, new_value, old_values, sstable_id);
 }
 
 void TRLMap::CompactWithLayout(const Layout& lay, const uint8_t* key, size_t keyLen,
@@ -3598,6 +3634,22 @@ void TRLMap::CompactWithLayout(const Layout& lay, const uint8_t* key, size_t key
         return;
     }
     LockChunkAt(lay.lock_bitmap, chunkIdx);
+    // Redirect recheck (interleaving): if this chunk migrated to staging, the
+    // combined in-place repack below (which assumes live-side cfg) does not
+    // apply. Decompose onto the redirect-aware general paths, preserving the
+    // insert-before-remove superset envelope: insert first, then same-level
+    // removals, then foreign.
+    if (lay.mig != nullptr && chunkIdx < lay.mig->old_num_chunks &&
+        lay.mig->old_chunk_valid[chunkIdx].load(std::memory_order_acquire) == 0) {
+        UnlockChunkAt(lay.lock_bitmap, chunkIdx);
+        InsertFromHash(hash, new_value, /*appendToLog=*/false, sstable_id,
+                       /*acquire_lock=*/true);
+        RemoveMatchingFromLevel(lay, levelIdx, hash, to_remove);
+        for (auto& fr : foreign_removals) {
+            RemoveMatchingFromLevel(lay, fr.first, hash, fr.second);
+        }
+        return;
+    }
     uint8_t* targetArray = PinEntries(lay.chunks[chunkIdx].entries_handle);
     if (targetArray == nullptr) {
         UnlockChunkAt(lay.lock_bitmap, chunkIdx);

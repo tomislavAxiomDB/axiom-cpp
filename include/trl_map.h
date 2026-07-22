@@ -545,6 +545,15 @@ private:
                        bool acquire_lock = true);
     void RemoveOneEntryAt(const Layout& lay, uint64_t chunkIdx, uint32_t entryIndex,
                           uint64_t slot, bool removingLastInSlot);
+    // Side worker for RemoveMatchingFromLevel: operates on one side's tables
+    // (live or staging) with that side's LevelState (so matching predicates are
+    // side-correct). Returns false iff recheck_mig showed the chunk flipped to
+    // staging after locking — the caller then retries on the staging side.
+    bool RemoveMatchingFromLevelSide(const LevelState& st, Chunk* chunk_table,
+                                     std::atomic<uint8_t>* lock_table,
+                                     uint32_t level_idx, uint64_t hash,
+                                     std::unordered_map<uint16_t, int>& to_remove,
+                                     const MigrationState* recheck_mig);
     // Shared core of WidenLevelBitspace, NarrowLevelBitspace and AddLevel
     // (widen_mutex_ must be held): rebuild the layout for new_cfgs via the
     // staging migration. Exactly one of widened_level / narrowed_level may be
