@@ -240,6 +240,19 @@ public:
     // 20.7M-key sweep before the two-pass split).
     void RemoveRoutesByHash(uint64_t hash, const std::vector<uint16_t>& values);
 
+    // Batched removal half of the sweep: routes all hashes per level, groups
+    // by chunk, and repacks each touched chunk ONCE in place — versus the
+    // per-hash version's one lock round-trip per hash, which convoys against
+    // flush-side chunk rebuilds under load (measured: a 5.5M-key remove pass
+    // took 305s at peak write traffic, stalling writers to 6.7k puts/s; the
+    // same pass off-peak takes ~12s). ONLY safe after the sweep's insert
+    // pass: removal matching is lookahead-lossy and a removal may take an
+    // la-aliased neighbor's same-listed-value entry — harmless iff every
+    // possible victim already holds its output route (global
+    // insert-before-remove). Sparse chunk groups fall back per-hash.
+    void RemoveRoutesByHashBatch(const uint64_t* hashes, size_t n,
+                                 const std::vector<uint16_t>& values);
+
     // Append a deeper level segment.
     // Multi-level mode only.
     bool AddLevel(const LevelConfig& level);
@@ -590,6 +603,22 @@ private:
                                  int relad_level = -1);
     void RemoveMatchingFromLevel(const Layout& lay, uint32_t level_idx, uint64_t hash,
                                  std::unordered_map<uint16_t, int>& to_remove);
+    // One batched removal request for RemoveRoutesByHashBatch: a hash routed
+    // to its slot in one level, removing up to one entry per value in the
+    // batch's shared value list (consumed_mask tracks which are spent).
+    struct RemoveBatchItem {
+        uint64_t chunkIdx;
+        uint32_t bitOff;
+        uint64_t la;    // full-width lookahead extraction for the target level
+        uint64_t hash;  // for the per-hash fallback
+        uint8_t consumed_mask;  // bit i set = shared values[i] already removed
+    };
+    // Grouped-by-chunk core: one in-place linear repack per touched chunk,
+    // dropping ≤1 entry per (item, shared value). Migration-redirected chunks
+    // and sparse groups fall back to per-hash RemoveMatchingFromLevel.
+    void RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
+                                      const std::vector<uint16_t>& values,
+                                      std::vector<RemoveBatchItem>& items);
     void CompactWithLayout(const Layout& lay, const uint8_t* key, size_t keyLen,
                            uint16_t new_value, const std::vector<uint16_t>& old_values,
                            const std::string& sstable_id);

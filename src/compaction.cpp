@@ -856,11 +856,14 @@ std::optional<BucketMetadata> CompactRuns(
         const double insert_s = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - sweep_t0).count();
         for (uint64_t sid : metadata.sstable_ids) {
-            const std::vector<uint64_t> hashes =
+            std::vector<uint64_t> hashes =
                 LoadRunTrlHashes(data_directory, output_bucket_id, {sid});
-            for (uint64_t h : hashes) {
-                trl_map->RemoveRoutesByHash(h, input_numbers);
-            }
+            // Dense grouped removal: one chunk lock + one repack per touched
+            // chunk (~170 requests/chunk at segment granularity). The per-hash
+            // loop this replaces convoyed against flush-side chunk rebuilds at
+            // peak write traffic (305s for one 5.5M-key pass; writers stalled
+            // to 6.7k puts/s behind the held-open merge).
+            trl_map->RemoveRoutesByHashBatch(hashes.data(), hashes.size(), input_numbers);
         }
         const double sweep_s = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - sweep_t0).count();

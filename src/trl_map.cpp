@@ -3637,6 +3637,232 @@ void TRLMap::AppendHashToSegment(uint64_t hash, const std::string& sstable_id) {
     AppendToSstableSegment(lay, hash, sstable_id);
 }
 
+void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
+                                          const std::vector<uint16_t>& values,
+                                          std::vector<RemoveBatchItem>& items) {
+    if (items.empty()) return;
+    const LevelState& st = lay.levels[level_idx];
+    const uint8_t laBits = st.cfg.lookaheadBits;
+    const uint8_t vBits = st.cfg.valueBits;
+    const uint32_t bpe = st.bitsPerEntry;
+    const MigrationState* mig = lay.mig;
+    bool any_here = false;
+    for (size_t i = 0; i < values.size() && i < 8; ++i) {
+        if (LevelForValue(lay.levels, values[i]) == level_idx) { any_here = true; break; }
+    }
+    if (!any_here) return;
+
+    std::sort(items.begin(), items.end(),
+              [](const RemoveBatchItem& a, const RemoveBatchItem& b) {
+                  if (a.chunkIdx != b.chunkIdx) return a.chunkIdx < b.chunkIdx;
+                  return a.bitOff < b.bitOff;
+              });
+
+    constexpr size_t kDenseRemoveThreshold = 8;
+    size_t g = 0;
+    while (g < items.size()) {
+        size_t ge = g;
+        const uint64_t cidx = items[g].chunkIdx;
+        while (ge < items.size() && items[ge].chunkIdx == cidx) ++ge;
+
+        // Per-hash redirect-aware fallback (staging routing/locking, retries).
+        auto fallback = [&]() {
+            for (size_t i = g; i < ge; ++i) {
+                std::unordered_map<uint16_t, int> m;
+                for (size_t vi = 0; vi < values.size() && vi < 8; ++vi) {
+                    if (items[i].consumed_mask & (1u << vi)) continue;
+                    if (LevelForValue(lay.levels, values[vi]) != level_idx) continue;
+                    m[values[vi]]++;
+                }
+                if (!m.empty()) RemoveMatchingFromLevel(lay, level_idx, items[i].hash, m);
+            }
+        };
+        if (ge - g < kDenseRemoveThreshold) {
+            fallback();
+            g = ge;
+            continue;
+        }
+
+        bool redirected = mig != nullptr && cidx < mig->old_num_chunks &&
+                          mig->old_chunk_valid[cidx].load(std::memory_order_acquire) == 0;
+        if (!redirected) {
+            LockChunkAt(lay.lock_bitmap, cidx);
+            if (mig != nullptr && cidx < mig->old_num_chunks &&
+                mig->old_chunk_valid[cidx].load(std::memory_order_acquire) == 0) {
+                UnlockChunkAt(lay.lock_bitmap, cidx);
+                redirected = true;
+            }
+        }
+        if (redirected) {
+            fallback();
+            g = ge;
+            continue;
+        }
+
+        Chunk& chunk = lay.chunks[cidx];
+        if (chunk.elementCount == 0 || chunk.entries_handle == 0) {
+            UnlockChunkAt(lay.lock_bitmap, cidx);
+            g = ge;
+            continue;
+        }
+        if (!ValidateChunkLocked(chunk, bpe, "remove-batch-pre", cidx)) {
+            std::abort();  // corrupted by an earlier operation, not this remove
+        }
+        uint8_t* arr = PinEntries(chunk.entries_handle);
+        const uint32_t ec = chunk.elementCount;
+
+        // One in-place linear repack: walk occupied slots in stream order,
+        // dropping matched entries and compacting survivors left.
+        uint32_t srcEntry = 0, dstEntry = 0;
+        size_t ni = g;
+        uint64_t drops = 0;
+        for (uint32_t slotBit = 0; slotBit < kTrlSlotsPerChunk && srcEntry < ec; ++slotBit) {
+            // All requests settled: move the untouched tail in one shift.
+            if (ni >= ge) {
+                if (dstEntry != srcEntry) {
+                    const size_t tailBits = (static_cast<size_t>(ec) - srcEntry) * bpe;
+                    if (tailBits > 0) {
+                        ShiftBitsLeft(arr, static_cast<size_t>(srcEntry) * bpe,
+                                      static_cast<size_t>(dstEntry) * bpe, tailBits);
+                    }
+                    dstEntry += ec - srcEntry;
+                } else {
+                    dstEntry = ec;
+                }
+                srcEntry = ec;
+                break;
+            }
+            const bool occupied = ((chunk.bitmap[slotBit / 8] >> (slotBit % 8)) & 1u) != 0;
+            size_t ne = ni;
+            while (ne < ge && items[ne].bitOff == slotBit) ++ne;
+            if (!occupied) {
+                ni = ne;  // nothing routed here; requests conservatively unmet
+                continue;
+            }
+            const bool hasRemoves = ne > ni;
+            if (!hasRemoves && dstEntry == srcEntry) {
+                // Fast-skip a run that can't change and needs no shift.
+                while (srcEntry < ec) {
+                    const size_t ebo = static_cast<size_t>(srcEntry) * bpe;
+                    const uint8_t cont = (arr[ebo / 8] >> (ebo % 8)) & 1u;
+                    ++srcEntry;
+                    if (cont) break;
+                }
+                dstEntry = srcEntry;
+                continue;
+            }
+            uint32_t keptInRun = 0;
+            size_t lastKeptBit = 0;
+            bool runDone = false;
+            while (!runDone) {
+                if (srcEntry >= ec) {
+                    std::fprintf(stderr,
+                                 "[trlmap] RemoveRoutesBatch: stream underrun chunk %llu\n",
+                                 static_cast<unsigned long long>(cidx));
+                    break;
+                }
+                const size_t sbo = static_cast<size_t>(srcEntry) * bpe;
+                const uint64_t cont = UnpackBits(arr, sbo, 1);
+                const uint64_t laE = laBits > 0 ? UnpackBits(arr, sbo + 1, laBits) : 0;
+                const uint64_t vLocal = UnpackBits(arr, sbo + 1 + laBits, vBits);
+                ++srcEntry;
+                if (cont == 1) runDone = true;
+                bool drop = false;
+                if (hasRemoves) {
+                    const uint16_t v = static_cast<uint16_t>(st.cfg.valueMin + vLocal);
+                    int vbit = -1;
+                    for (size_t vi = 0; vi < values.size() && vi < 8; ++vi) {
+                        if (values[vi] == v) { vbit = static_cast<int>(vi); break; }
+                    }
+                    if (vbit >= 0) {
+                        const uint8_t w = st.value_widths[static_cast<size_t>(vLocal)];
+                        for (size_t k = ni; k < ne; ++k) {
+                            if (items[k].consumed_mask & (1u << vbit)) continue;
+                            if (laBits > 0 && laE != (items[k].la >> (laBits - w))) continue;
+                            items[k].consumed_mask |= static_cast<uint8_t>(1u << vbit);
+                            drop = true;
+                            break;
+                        }
+                    }
+                }
+                if (drop) {
+                    ++drops;
+                    continue;
+                }
+                const size_t dbo = static_cast<size_t>(dstEntry) * bpe;
+                if (dstEntry != srcEntry - 1) {
+                    PackBits(arr, dbo, 0, 1);
+                    if (laBits > 0) PackBits(arr, dbo + 1, laE, laBits);
+                    PackBits(arr, dbo + 1 + laBits, vLocal, vBits);
+                } else {
+                    // In place: clear the cont bit only (runend re-set below).
+                    arr[dbo / 8] &= static_cast<uint8_t>(~(1u << (dbo % 8)));
+                }
+                lastKeptBit = dbo;
+                ++dstEntry;
+                ++keptInRun;
+            }
+            if (keptInRun > 0) {
+                arr[lastKeptBit / 8] |= static_cast<uint8_t>(1u << (lastKeptBit % 8));
+            } else {
+                chunk.bitmap[slotBit / 8] &= static_cast<uint8_t>(~(1u << (slotBit % 8)));
+            }
+            ni = ne;
+        }
+        chunk.elementCount = dstEntry;
+        if (drops > 0 && level_packed_entry_counts_ && level_idx < level_packed_entry_counts_len_) {
+            level_packed_entry_counts_[level_idx].fetch_sub(drops, std::memory_order_relaxed);
+        }
+        ReleaseEntries(chunk.entries_handle);
+        if (drops > 0) MaybeShrinkChunkEntries(chunk, bpe);
+        if (!ValidateChunkLocked(chunk, bpe, "remove-batch-post", cidx)) {
+            std::abort();
+        }
+        UnlockChunkAt(lay.lock_bitmap, cidx);
+        g = ge;
+    }
+}
+
+void TRLMap::RemoveRoutesByHashBatch(const uint64_t* hashes, size_t n,
+                                     const std::vector<uint16_t>& values) {
+    if (n == 0 || values.empty()) return;
+    RcuReadGuard rcu;
+    const Layout& lay = *rcu_dereference(layout_);
+    // Partition the shared value list by level, then route every hash once
+    // per level holding any of its values (slot within a level depends only
+    // on the hash). consumed_mask indexes the SHARED values vector, so a
+    // value's bit means the same thing in every level pass.
+    std::vector<uint32_t> levels_seen;
+    for (size_t vi = 0; vi < values.size() && vi < 8; ++vi) {
+        const uint32_t li = LevelForValue(lay.levels, values[vi]);
+        bool seen = false;
+        for (uint32_t s : levels_seen) {
+            if (s == li) { seen = true; break; }
+        }
+        if (!seen) levels_seen.push_back(li);
+    }
+    std::vector<RemoveBatchItem> items;
+    for (uint32_t li : levels_seen) {
+        const LevelState& st = lay.levels[li];
+        const uint8_t bsp = st.cfg.bitSpacePower;
+        const uint8_t laBits = st.cfg.lookaheadBits;
+        items.clear();
+        items.reserve(n);
+        for (size_t i = 0; i < n; ++i) {
+            const uint64_t local = (bsp == 0) ? 0 : (hashes[i] >> (64 - bsp));
+            const uint64_t slot = st.baseSlot + local;
+            RemoveBatchItem r;
+            r.chunkIdx = TrlSlotChunkIndex(slot);
+            r.bitOff = static_cast<uint32_t>(TrlSlotBitOffsetInChunk(slot));
+            r.la = ExtractLookahead(hashes[i], bsp, laBits, lookaheadConsumed_);
+            r.hash = hashes[i];
+            r.consumed_mask = 0;
+            items.push_back(r);
+        }
+        RemoveMatchingBatchFromLevel(lay, li, values, items);
+    }
+}
+
 void TRLMap::RemoveRoutesByHash(uint64_t hash, const std::vector<uint16_t>& values) {
     RcuReadGuard rcu;
     const Layout& lay = *rcu_dereference(layout_);
