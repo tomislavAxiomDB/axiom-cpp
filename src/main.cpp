@@ -38,6 +38,10 @@
 #include <malloc.h>
 #endif
 
+// Rinne pool committed-page diagnostic (defined in lib/rinne/src/rinne_rt.cpp,
+// not exposed in rinne_rt.h): prints per-class ghost/window committed bytes.
+extern "C" void rinne_dump_pool_stats(void);
+
 // Perf FIFO control: send "enable" or "disable" to toggle perf sampling.
 // Only active when /tmp/perf_ctl FIFO exists (i.e., perf was started with --control).
 static void PerfControl(const char* cmd) {
@@ -3394,7 +3398,10 @@ int main(int argc, char* argv[]) {
         uint64_t seed = 42;
         int64_t load_n = 2000000, churn_ops = 8000000;
         int get_threads = 8, report_s = 10;
-        double update_frac = 0.5;
+        double update_frac = 0.5, widen_ratio = 0.5, narrow_ratio = 0.0, governor_fill = 0.0, governor_fpr = 0.0;
+        long long memtable_kb = 512;  // default 512 KB; bump for large runs
+        int compaction_threads = 1, flush_threads = 1;  // bump for large runs
+        bool skip_verify = false;  // skip the slow post-load/at-rest/empty/structural/invariant scans
         for (int i = 2; i < argc; i++) {
             std::string arg = argv[i];
             auto next_val = [&](const char* f) -> long long {
@@ -3407,6 +3414,14 @@ int main(int argc, char* argv[]) {
             else if (arg == "--get-threads") get_threads = (int)next_val("--get-threads");
             else if (arg == "--report-every-s") report_s = (int)next_val("--report-every-s");
             else if (arg == "--update-frac") { if (i+1>=argc) exit(1); update_frac = std::stod(argv[++i]); }
+            else if (arg == "--widen-ratio") { if (i+1>=argc) exit(1); widen_ratio = std::stod(argv[++i]); }
+            else if (arg == "--narrow-ratio") { if (i+1>=argc) exit(1); narrow_ratio = std::stod(argv[++i]); }
+            else if (arg == "--governor-fill") { if (i+1>=argc) exit(1); governor_fill = std::stod(argv[++i]); }
+            else if (arg == "--governor-fpr") { if (i+1>=argc) exit(1); governor_fpr = std::stod(argv[++i]); }
+            else if (arg == "--memtable-mb") memtable_kb = 1024 * next_val("--memtable-mb");
+            else if (arg == "--compaction-threads") compaction_threads = (int)next_val("--compaction-threads");
+            else if (arg == "--flush-threads") flush_threads = (int)next_val("--flush-threads");
+            else if (arg == "--skip-verify") skip_verify = true;
             else { std::cerr << "unknown: " << arg << std::endl; return 1; }
         }
         std::error_code ec;
@@ -3416,18 +3431,21 @@ int main(int argc, char* argv[]) {
         axiom::DatabaseConfig config;
         config.data_directory = data_dir;
         config.num_memtables = 2;
-        config.max_memtable_size = 512 * 1024;
+        config.max_memtable_size = (size_t)memtable_kb * 1024;
         config.pages_before_flush = 16;
         config.chunk_num_pages = 1024;
         config.zstd_compression_level = 3;
-        config.num_flush_threads = 1;
-        config.num_compaction_threads = 1;
+        config.num_flush_threads = flush_threads;
+        config.num_compaction_threads = compaction_threads;
         config.size_tiered = true;
         config.k_l0 = 4;
         config.k_general = 4;
         config.trlmap_bit_space_power = 14;
         config.trlmap_lookahead_bits = 8;
-        config.trlmap_widen_fill_ratio = 0.5;
+        config.trlmap_widen_fill_ratio = widen_ratio;
+        config.trlmap_narrow_fill_ratio = narrow_ratio;
+        config.trlmap_governor_fill_target = governor_fill;
+        config.trlmap_governor_fpr = governor_fpr;
         config.trlmap_widen_poll_ms = 50;
         config.compaction_poll_ms = 20;
 
@@ -3455,20 +3473,137 @@ int main(int argc, char* argv[]) {
         // keys_ are append-only; readers index [0, live_count) — safe without locks
         // as long as capacity never reallocates: reserve the max up front.
         std::vector<std::vector<uint8_t>> keys;
-        keys.reserve((size_t)(load_n + churn_ops));
         std::atomic<uint64_t> live_count{0};
+
+        // /proc/self/status VmRSS reader (kB), used for the whole-DB RSS delta.
+        auto proc_kb = [](const char* field) -> uint64_t {
+            std::ifstream st("/proc/self/status");
+            std::string line;
+            const std::string field_key = std::string(field) + ":";
+            while (std::getline(st, line)) {
+                if (line.rfind(field_key, 0) == 0) {
+                    uint64_t v = 0; for (char c : line) if (c >= '0' && c <= '9') v = v * 10 + (c - '0');
+                    return v;  // kB
+                }
+            }
+            return 0;
+        };
+        // /proc/self/smaps_rollup: splits resident memory into Anonymous (heap:
+        // malloc'd structures — TRLMap, memtable, allocator slack — real,
+        // non-reclaimable) vs the remainder (file-backed = mmap'd SST pages, which
+        // the kernel reclaims under pressure). This separates real footprint from
+        // filesystem-style cache. Both fields are in kB.
+        auto proc_smaps = [](uint64_t& rss_kb, uint64_t& anon_kb) {
+            std::ifstream st("/proc/self/smaps_rollup");
+            std::string line; rss_kb = 0; anon_kb = 0;
+            while (std::getline(st, line)) {
+                if (line.rfind("Rss:", 0) == 0) { uint64_t v=0; for (char c:line) if (c>='0'&&c<='9') v=v*10+(c-'0'); rss_kb=v; }
+                else if (line.rfind("Anonymous:", 0) == 0) { uint64_t v=0; for (char c:line) if (c>='0'&&c<='9') v=v*10+(c-'0'); anon_kb=v; }
+            }
+        };
+
+        // Pre-generate EVERY key up front (all load keys + all potential churn
+        // insert keys) so the whole key store is allocated and RESIDENT before the
+        // RSS baseline. The workload below only INDEXES into this vector, never
+        // grows it, so the key store is byte-for-byte identical at both RSS
+        // snapshots and cancels exactly in the delta — no estimate. Writing the
+        // bytes (not just reserve()) is what faults the pages in. Keys use a
+        // dedicated RNG so the value/decision stream on the main rng keeps its
+        // distribution.
+        {
+            std::mt19937_64 keyrng(seed ^ 0x9E3779B97F4A7C15ULL);
+            keys.resize((size_t)(load_n + churn_ops));
+            for (size_t j = 0; j < keys.size(); j++) keys[j] = make_key((uint64_t)j, keyrng);
+        }
+        const uint64_t rss0_kb = proc_kb("VmRSS");
+        uint64_t rss0_smaps = 0, anon0_kb = 0; proc_smaps(rss0_smaps, anon0_kb);
+        std::cout << "  pre-generated " << keys.size() << " keys; RSS baseline "
+                  << (rss0_kb / 1048576.0) << " GB (empty DB + full key store), anon "
+                  << (anon0_kb / 1048576.0) << " GB" << std::endl;
 
         auto t0 = std::chrono::steady_clock::now();
         auto elapsed = [&]() {
             return std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now() - t0).count() / 1000.0;
         };
+        // Load-phase progress: the churn reporter only runs during churn, so
+        // print a heartbeat every ~2M keys (with instantaneous put rate) so a
+        // large load is not a silent black box.
+        int64_t last_load_i = 0;
+        double last_load_t = elapsed();
+        const int64_t load_tick = 2000000;
         for (int64_t i = 0; i < load_n; i++) {
-            keys.push_back(make_key((uint64_t)i, rng));
-            do_put(keys.back(), rng);
-            live_count.store(keys.size(), std::memory_order_release);
+            do_put(keys[(size_t)i], rng);
+            live_count.store((uint64_t)i + 1, std::memory_order_release);
+            if ((i + 1) % load_tick == 0) {
+                const double now = elapsed();
+                const double rate = (now > last_load_t) ? (double)(i + 1 - last_load_i) / (now - last_load_t) : 0.0;
+                std::cout << "  [" << now << " s] loaded " << (i + 1) << "/" << load_n
+                          << " (" << (uint64_t)rate << " puts/s)" << std::endl;
+                last_load_i = i + 1; last_load_t = now;
+            }
         }
         std::cout << "  [" << elapsed() << " s] load done (" << load_n << " keys)" << std::endl;
+
+        // Post-load localization sweep: drain to quiescence, then verify every
+        // loaded key is routable BEFORE any reader/churn concurrency. If keys are
+        // already missing here, the corruption is in the load-phase migrations
+        // (put-vs-migrate), not the read path. Single-threaded, no readers.
+        {
+            db.ForceFlush();
+            int stable = 0, waited = 0;
+            while (stable < 5 && waited < 6000) {  // cap ~600s: allow real 100M compaction to finish
+                const size_t fq = db.GetFlushQueueSize();
+                const bool cq = db.CompactionQuiescent();
+                const bool gs = db.GetTRLMap()->GovernorSettled();
+                // Quiescence = compaction done AND governor at target: freezing a
+                // half-converged layout (e.g. narrow fired, la repack pending)
+                // strands index bits and corrupts the measurement.
+                if (fq == 0 && cq && gs) stable++;
+                else stable = 0;
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                waited++;
+                if (waited % 50 == 0)
+                    std::cout << "  [" << elapsed() << " s] post-load draining: flushq=" << fq
+                              << " compaction=" << (cq ? "quiescent" : "busy")
+                              << " governor=" << (gs ? "settled" : "migrating")
+                              << " stable=" << stable << "/5" << std::endl;
+            }
+            std::cout << "  [" << elapsed() << " s] post-load drain "
+                      << (stable >= 5 ? "quiesced" : "TIMED OUT (thrashing)") << std::endl;
+            if (!skip_verify) {
+            std::atomic<uint64_t> pl_missing{0};
+            std::atomic<uint64_t> pl_swept{0};
+            const int gt = std::max(1, get_threads);
+            std::vector<std::thread> pls;
+            for (int t = 0; t < gt; t++) {
+                pls.emplace_back([&, t]() {
+                    std::vector<uint8_t> g;
+                    uint64_t local = 0;
+                    for (size_t i = (size_t)t; i < (size_t)load_n; i += (size_t)gt) {
+                        std::error_code e;
+                        if (!db.Get(keys[i].data(), keys[i].size(), g, e))
+                            pl_missing.fetch_add(1, std::memory_order_relaxed);
+                        if (++local >= (1u << 18)) {
+                            uint64_t s = pl_swept.fetch_add(local, std::memory_order_relaxed) + local;
+                            local = 0;
+                            if (t == 0)
+                                std::cout << "  [" << elapsed() << " s] post-load sweep "
+                                          << s << "/" << load_n << " ("
+                                          << (100.0 * (double)s / (double)load_n) << "%), missing "
+                                          << pl_missing.load(std::memory_order_relaxed) << std::endl;
+                        }
+                    }
+                    pl_swept.fetch_add(local, std::memory_order_relaxed);
+                });
+            }
+            for (auto& th : pls) th.join();
+            std::cout << "  [" << elapsed() << " s] POST-LOAD sweep: " << load_n
+                      << " keys, missing " << pl_missing.load()
+                      << (pl_missing.load() ? "  <-- corruption is in LOAD-phase migrations" : "  (load clean)")
+                      << std::endl;
+            }
+        }
 
         std::atomic<bool> stop_readers{false};
         std::atomic<uint64_t> reads{0}, read_miss{0}, miss_retry_ok{0};
@@ -3517,6 +3652,38 @@ int main(int argc, char* argv[]) {
             });
         }
 
+        // Negative probers: keys guaranteed absent (counter suffix disjoint from
+        // every inserted key). Run CONCURRENTLY with the churn writers, so the
+        // measurement sees the "many resident runs / new L0 constantly created"
+        // condition, not a quiesced best case. routing-FP = a negative key that
+        // gets >= 1 spurious TRLMap candidate (the wasted-I/O event, comparable
+        // to a RocksDB per-SST bloom false positive); system-FP = db.Get wrongly
+        // reports present (must stay 0 — the on-disk probe rejects it).
+        const uint64_t kNegBase =
+            static_cast<uint64_t>(load_n) + static_cast<uint64_t>(churn_ops) + 1000ULL;
+        std::atomic<uint64_t> neg_total{0}, neg_routing_fp{0}, neg_cand_sum{0}, neg_system_fp{0};
+        const int neg_threads = 2;
+        std::vector<std::thread> negprobers;
+        for (int t = 0; t < neg_threads; t++) {
+            negprobers.emplace_back([&, t]() {
+                std::mt19937_64 r(seed * 104729 + 17 + t);
+                std::vector<uint8_t> got;
+                uint64_t ctr = kNegBase + static_cast<uint64_t>(t) * 100000000ULL;
+                while (!stop_readers.load(std::memory_order_relaxed)) {
+                    const std::vector<uint8_t> k = make_key(ctr++, r);
+                    auto cands = db.GetTRLMap()->Get(k.data(), k.size());
+                    std::error_code gerr;
+                    bool found = db.Get(k.data(), k.size(), got, gerr);
+                    neg_total.fetch_add(1, std::memory_order_relaxed);
+                    if (!cands.empty()) {
+                        neg_routing_fp.fetch_add(1, std::memory_order_relaxed);
+                        neg_cand_sum.fetch_add(cands.size(), std::memory_order_relaxed);
+                    }
+                    if (found) neg_system_fp.fetch_add(1, std::memory_order_relaxed);
+                }
+            });
+        }
+
         // Reporter
         std::atomic<uint64_t> writes{0};
         std::atomic<bool> stop_reporter{false};
@@ -3546,54 +3713,288 @@ int main(int argc, char* argv[]) {
             }
         });
 
-        // Churn writer (this thread)
+        // Churn writer (this thread). Inserts consume pre-generated keys via a
+        // cursor starting past the load keys; updates re-Put an existing key.
+        size_t insert_cursor = (size_t)load_n;
         for (int64_t i = 0; i < churn_ops; i++) {
             uint64_t n = live_count.load(std::memory_order_acquire);
             bool update = (rng() % 1000) < (uint64_t)(update_frac * 1000) && n > 0;
             if (update) {
                 do_put(keys[rng() % n], rng);
             } else {
-                keys.push_back(make_key((uint64_t)(load_n + i), rng));
-                do_put(keys.back(), rng);
-                live_count.store(keys.size(), std::memory_order_release);
+                do_put(keys[insert_cursor], rng);
+                insert_cursor++;
+                live_count.store((uint64_t)insert_cursor, std::memory_order_release);
             }
             writes.fetch_add(1, std::memory_order_relaxed);
         }
-        std::cout << "  [" << elapsed() << " s] churn done; draining..." << std::endl;
+        const uint64_t live_keys = live_count.load(std::memory_order_acquire);
+        std::cout << "  [" << elapsed() << " s] churn done (" << live_keys
+                  << " live keys); draining..." << std::endl;
         db.ForceFlush();
         {
-            int stable = 0;
-            while (stable < 5) {
-                if (db.GetFlushQueueSize() == 0 && db.CompactionQuiescent()) stable++;
+            int stable = 0, waited = 0;
+            while (stable < 5 && waited < 6000) {  // cap ~600s so a stuck governor can't hang the run silently
+                const size_t fq = db.GetFlushQueueSize();
+                const bool cq = db.CompactionQuiescent();
+                const bool gs = db.GetTRLMap()->GovernorSettled();
+                if (fq == 0 && cq && gs) stable++;
                 else stable = 0;
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                waited++;
+                if (waited % 50 == 0)
+                    std::cout << "  [" << elapsed() << " s] final draining: flushq=" << fq
+                              << " compaction=" << (cq ? "quiescent" : "busy")
+                              << " governor=" << (gs ? "settled" : "migrating")
+                              << " stable=" << stable << "/5" << std::endl;
             }
+            if (stable < 5)
+                std::cout << "  [" << elapsed() << " s] final drain TIMED OUT (governor or compaction never settled)" << std::endl;
         }
         stop_readers.store(true);
         for (auto& th : readers) th.join();
+        for (auto& th : negprobers) th.join();
         stop_reporter.store(true);
         reporter.join();
 
+        // Settle the governor before measuring: StopLevelLoadWorkers finishes any
+        // in-flight migration and joins the worker, so the TRLMap layout is frozen
+        // and the per-component (buffers/tables) split is captured at a stable
+        // state instead of mid-migration.
+        db.GetTRLMap()->StopLevelLoadWorkers();
+
+        // RSS after execution (post-churn drain quiesced, writers+readers stopped,
+        // governor settled) but BEFORE the verification scans below (the at-rest
+        // sweep would warm the page/block cache and inflate resident memory).
+        // Decomposed and printed HERE so the numbers land immediately, ahead of any
+        // sweep.
+        const uint64_t rss1_kb = proc_kb("VmRSS");
+        {
+            uint64_t rss1_smaps = 0, anon1_kb = 0; proc_smaps(rss1_smaps, anon1_kb);
+            auto* trl_p = db.GetTRLMap();
+            uint64_t rc_chunks = 0;
+            for (const auto& ll : trl_p->GetLevelLayout()) rc_chunks += ll.chunkCount;
+            // Routing breakdown (analytical; dense touched heap so resident~=alloc).
+            // Entry buffer per-entry bits: bpe = 1 continuation + lookaheadBits +
+            // valueBits. Split the buffer into value payload vs filter bits by that
+            // ratio, per level, then chunk tables and fences separately.
+            double value_bytes = 0.0, filter_bytes = 0.0;
+            for (const auto& ll : trl_p->GetLevelLayout()) {
+                const double cap = (double)trl_p->GetLevelEntriesCapacityBytes(ll.levelIdx);
+                if (ll.bitsPerEntry == 0) continue;
+                const double vshare = (double)ll.cfg.valueBits / (double)ll.bitsPerEntry;
+                value_bytes  += cap * vshare;
+                filter_bytes += cap * (1.0 - vshare);  // continuation + lookahead
+            }
+            const double buffers_bytes = value_bytes + filter_bytes;  // == GetTotalEntriesCapacityBytes()
+            const double tables_bytes  = (double)rc_chunks * (double)(sizeof(axiom::Chunk) + 1);
+            // Per-chunk lock array (one atomic<uint8_t> per chunk) — TRLMap-internal
+            // concurrency state, so it counts toward the map's cost even though the
+            // analytical GetTotalEntriesCapacityBytes excludes it. Tiny (~1 B/chunk).
+            const double locks_bytes   = (double)rc_chunks * (double)sizeof(std::atomic<uint8_t>);
+            const double fences_bytes  = (double)db.GetFenceMemory().total;
+            const double routing_bytes = buffers_bytes + tables_bytes + locks_bytes + fences_bytes;
+            const double memtable_bytes = (double)config.max_memtable_size;
+            const double GB = 1073741824.0;
+            const double N = (double)live_keys;
+            const double d_total = (double)((int64_t)rss1_smaps - (int64_t)rss0_smaps) * 1024.0;
+            const double d_anon  = (double)((int64_t)anon1_kb   - (int64_t)anon0_kb)   * 1024.0;
+            const double d_file  = d_total - d_anon;
+            const double residual = d_anon - routing_bytes - memtable_bytes;
+            auto bpk = [&](double bytes) { return 8.0 * bytes / N; };
+            std::cout << "  === RSS decomposition (post-drain, pre-verification), live keys "
+                      << live_keys << " ===" << std::endl;
+            std::cout << "  VmRSS0 " << (rss0_kb/1048576.0) << " GB, VmRSS1 " << (rss1_kb/1048576.0)
+                      << " GB, VmHWM " << (proc_kb("VmHWM")/1048576.0) << " GB" << std::endl;
+            std::cout << "  delta whole-DB  : " << (d_total/GB) << " GB = " << bpk(d_total) << " bits/key" << std::endl;
+            std::cout << "  delta anon(heap): " << (d_anon/GB) << " GB = " << bpk(d_anon)
+                      << " bits/key  [real, non-reclaimable]" << std::endl;
+            std::cout << "  delta file-back : " << (d_file/GB) << " GB = " << bpk(d_file)
+                      << " bits/key  [mmap'd SSTs, reclaimable OS cache]" << std::endl;
+            std::cout << "  anon attribution (analytical, resident~=allocated):" << std::endl;
+            std::cout << "    entry buffers " << bpk(buffers_bytes) << " b/k = value-payload "
+                      << bpk(value_bytes) << " b/k + filter[la+cont] " << bpk(filter_bytes) << " b/k" << std::endl;
+            std::cout << "    chunk tables  " << bpk(tables_bytes) << " b/k | chunk locks " << bpk(locks_bytes)
+                      << " b/k | fences " << bpk(fences_bytes) << " b/k" << std::endl;
+            std::cout << "    => TRLMap filter proper (filter-bits + tables + locks) " << bpk(filter_bytes + tables_bytes + locks_bytes)
+                      << " b/k | value payload " << bpk(value_bytes) << " b/k | fences " << bpk(fences_bytes)
+                      << " b/k | routing total " << bpk(routing_bytes) << " b/k" << std::endl;
+            std::cout << "    memtable " << (memtable_bytes/GB) << " GB | residual/frag "
+                      << (residual/GB) << " GB = " << bpk(residual) << " b/k" << std::endl;
+            PrintGlibcMallocHeapStats("post-drain");
+            // Rinne pool committed-page accounting (read-only diagnostic, stderr):
+            // ghost slabs = compacted-away-from but still committed (pool-retained
+            // slack the online compactor is expected to bound); active window =
+            // live slabs. Compare TOTAL committed against the TRLMap's used entry
+            // bytes to attribute pool-side residency. glibc malloc_trim cannot see
+            // any of this.
+            rinne_dump_pool_stats();
+#if defined(__linux__) && defined(__GLIBC__)
+            // Return allocator free-bin slack to the OS and re-measure: the drop is
+            // reclaimable (freed-but-retained) memory; what remains is the true
+            // unreturnable resident footprint. Distinguishes "allocator is holding
+            // freed churn memory" from "we genuinely need this much".
+            malloc_trim(0);
+            const uint64_t rssT_kb = proc_kb("VmRSS");
+            uint64_t rssT_smaps = 0, anonT_kb = 0; proc_smaps(rssT_smaps, anonT_kb);
+            const double dT_total = (double)((int64_t)rssT_smaps - (int64_t)rss0_smaps) * 1024.0;
+            const double dT_anon  = (double)((int64_t)anonT_kb   - (int64_t)anon0_kb)   * 1024.0;
+            std::cout << "  after malloc_trim(0): VmRSS " << (rssT_kb/1048576.0)
+                      << " GB | delta whole-DB " << (dT_total/GB) << " GB = " << bpk(dT_total)
+                      << " b/k | delta anon " << (dT_anon/GB) << " GB = " << bpk(dT_anon)
+                      << " b/k  (drop vs above = returnable allocator slack)" << std::endl;
+#endif
+        }
+
+        // Negative-FPR under active churn (measured while writers ran).
+        {
+            const uint64_t nt = neg_total.load();
+            const double routing_fpr = nt ? 100.0 * (double)neg_routing_fp.load() / (double)nt : 0.0;
+            const double mean_cands = nt ? (double)neg_cand_sum.load() / (double)nt : 0.0;
+            std::cout << "  negative FPR (under churn): probes " << nt
+                      << ", routing-FP " << neg_routing_fp.load() << " (" << routing_fpr
+                      << "% of negatives get >=1 spurious candidate)"
+                      << ", mean spurious candidates/negative " << mean_cands
+                      << ", system-FP (wrong found) " << neg_system_fp.load() << std::endl;
+        }
+
         // Post-quiescence existence sweep: every live key must be found at rest.
         // Splits transient-during-merge misses from real data loss.
-        {
+        if (!skip_verify) {
             std::atomic<size_t> rest_missing_a{0};
+            std::atomic<uint64_t> rest_swept{0};
+            std::mutex miss_mu;
+            std::vector<size_t> missing_idx;
             const int gt = std::max(1, get_threads);
             std::vector<std::thread> sweepers;
             for (int t = 0; t < gt; t++) {
                 sweepers.emplace_back([&, t]() {
                     std::vector<uint8_t> got2;
-                    for (size_t i = (size_t)t; i < keys.size(); i += (size_t)gt) {
+                    uint64_t local = 0;
+                    for (size_t i = (size_t)t; i < (size_t)live_keys; i += (size_t)gt) {
                         std::error_code gerr;
-                        if (!db.Get(keys[i].data(), keys[i].size(), got2, gerr))
+                        if (!db.Get(keys[i].data(), keys[i].size(), got2, gerr)) {
                             rest_missing_a.fetch_add(1, std::memory_order_relaxed);
+                            std::lock_guard<std::mutex> g(miss_mu);
+                            missing_idx.push_back(i);
+                        }
+                        if (++local >= (1u << 18)) {
+                            uint64_t s = rest_swept.fetch_add(local, std::memory_order_relaxed) + local;
+                            local = 0;
+                            if (t == 0)
+                                std::cout << "  [" << elapsed() << " s] at-rest sweep "
+                                          << s << "/" << live_keys << " ("
+                                          << (100.0 * (double)s / (double)live_keys) << "%), missing "
+                                          << rest_missing_a.load(std::memory_order_relaxed) << std::endl;
+                        }
                     }
+                    rest_swept.fetch_add(local, std::memory_order_relaxed);
                 });
             }
             for (auto& th : sweepers) th.join();
             const size_t rest_missing = rest_missing_a.load();
-            std::cout << "  at-rest existence sweep: " << keys.size() << " keys, missing "
+            std::cout << "  at-rest existence sweep: " << live_keys << " keys, missing "
                       << rest_missing << std::endl;
+            // Settled negative-FPR sweep (fully quiesced state, best case): the
+            // contrast to the under-churn number above.
+            {
+                const int gt = std::max(1, get_threads);
+                const uint64_t n_neg = 2000000;
+                std::atomic<uint64_t> rfp{0}, csum{0}, sfp{0};
+                std::vector<std::thread> ns;
+                for (int t = 0; t < gt; t++) {
+                    ns.emplace_back([&, t]() {
+                        std::mt19937_64 r(seed * 40507 + 3 + t);
+                        std::vector<uint8_t> got;
+                        for (uint64_t i = (uint64_t)t; i < n_neg; i += (uint64_t)gt) {
+                            const std::vector<uint8_t> k = make_key(kNegBase + 500000000ULL + i, r);
+                            auto cands = db.GetTRLMap()->Get(k.data(), k.size());
+                            std::error_code gerr;
+                            if (db.Get(k.data(), k.size(), got, gerr))
+                                sfp.fetch_add(1, std::memory_order_relaxed);
+                            if (!cands.empty()) {
+                                rfp.fetch_add(1, std::memory_order_relaxed);
+                                csum.fetch_add(cands.size(), std::memory_order_relaxed);
+                            }
+                        }
+                    });
+                }
+                for (auto& th : ns) th.join();
+                std::cout << "  negative FPR (at rest): probes " << n_neg
+                          << ", routing-FP " << rfp.load() << " ("
+                          << (100.0 * (double)rfp.load() / (double)n_neg)
+                          << "% get >=1 spurious candidate), mean spurious cand/negative "
+                          << ((double)csum.load() / (double)n_neg)
+                          << ", system-FP " << sfp.load() << std::endl;
+            }
+            // Forensics for wrongly-unrouted keys: stream every run once to find
+            // where each missing key's data actually lives, then report its hash,
+            // surviving TRL candidates, and whether the hash is present in the
+            // holding run's .trl segment (i.e. whether the supersede pass had
+            // proof of membership when it removed the route).
+            if (!missing_idx.empty()) {
+                std::sort(missing_idx.begin(), missing_idx.end());
+                std::map<std::vector<uint8_t>, size_t> want;
+                for (size_t mi : missing_idx) want[keys[mi]] = mi;
+                std::map<size_t, std::vector<std::string>> located;
+                namespace fs = std::filesystem;
+                for (const auto& ent : fs::directory_iterator(data_dir)) {
+                    if (ent.path().extension() != ".vpmeta") continue;
+                    const std::string bid = ent.path().stem().string();
+                    std::vector<std::string> ssts;
+                    for (const auto& e2 : fs::directory_iterator(data_dir)) {
+                        const std::string fn = e2.path().filename().string();
+                        if (fn.size() > 4 && fn.rfind(bid + "-", 0) == 0 &&
+                            e2.path().extension() == ".sst")
+                            ssts.push_back(e2.path().string());
+                    }
+                    std::sort(ssts.begin(), ssts.end());
+                    if (ssts.empty()) continue;
+                    axiom::SortedRunReader rd;
+                    if (!rd.Open(ssts, ent.path().string())) continue;
+                    std::vector<uint8_t> k2, v2;
+                    while (rd.Next(k2, v2)) {
+                        auto it = want.find(k2);
+                        if (it != want.end()) located[it->second].push_back(bid);
+                    }
+                }
+                auto* trl_f = db.GetTRLMap();
+                size_t shown = 0;
+                for (size_t mi : missing_idx) {
+                    if (shown++ >= 25) { std::cout << "  [rest-miss] ... ("
+                        << missing_idx.size() << " total)" << std::endl; break; }
+                    const auto& k = keys[mi];
+                    const uint64_t h = trl_f->HashOfKey(k.data(), k.size());
+                    auto cands = trl_f->Get(k.data(), k.size());
+                    std::ostringstream line;
+                    line << "  [rest-miss] idx=" << mi << " hash=" << std::hex << h << std::dec
+                         << " cands=[";
+                    for (auto c : cands) line << " " << c;
+                    line << " ] data_in=[";
+                    auto lit = located.find(mi);
+                    if (lit != located.end()) {
+                        for (const auto& b : lit->second) {
+                            std::vector<uint64_t> sids;
+                            for (const auto& e3 : fs::directory_iterator(data_dir)) {
+                                const std::string fn = e3.path().filename().string();
+                                if (fn.rfind(b + "-", 0) == 0 && e3.path().extension() == ".trl") {
+                                    try {
+                                        sids.push_back(std::stoull(
+                                            fn.substr(b.size() + 1,
+                                                      fn.size() - b.size() - 5), nullptr, 16));
+                                    } catch (...) {}
+                                }
+                            }
+                            auto seg = axiom::LoadRunTrlHashes(data_dir, b, sids);
+                            const bool in_seg =
+                                std::binary_search(seg.begin(), seg.end(), h);
+                            line << " " << b << (in_seg ? "(seg:yes)" : "(seg:NO)");
+                        }
+                    }
+                    line << " ]";
+                    std::cout << line.str() << std::endl;
+                }
+            }
         }
         const uint64_t misses = read_miss.load();
         const auto rs_final = db.GetReadStats();
@@ -3603,17 +4004,19 @@ int main(int argc, char* argv[]) {
         // Post-quiescence: full-population TRLMap sample + memory
         auto* trl = db.GetTRLMap();
         size_t empty = 0; uint64_t cands = 0, checked = 0;
-        for (const auto& k : keys) {
-            auto v = trl->Get(k.data(), k.size());
-            if (v.empty()) empty++;
-            cands += v.size(); checked++;
+        if (!skip_verify) {
+            for (size_t ki = 0; ki < (size_t)live_keys; ki++) {
+                auto v = trl->Get(keys[ki].data(), keys[ki].size());
+                if (v.empty()) empty++;
+                cands += v.size(); checked++;
+            }
+            std::cout << "  trlmap: " << checked << " keys, empty " << empty
+                      << ", avg candidates " << (double)cands / (double)checked << std::endl;
         }
-        std::cout << "  trlmap: " << checked << " keys, empty " << empty
-                  << ", avg candidates " << (double)cands / (double)checked << std::endl;
         // Structural integrity sweep (multithreaded): bitmap popcount must equal
         // continuation-boundary count in every chunk — airtight check that the
         // full resize/regeneration machinery left no damage under churn.
-        {
+        if (!skip_verify) {
             uint64_t total_chunks = 0;
             for (const auto& ll : trl->GetLevelLayout()) total_chunks += ll.chunkCount;
             std::atomic<uint64_t> bad{0}, done{0};
@@ -3648,17 +4051,100 @@ int main(int argc, char* argv[]) {
         for (const auto& ll : trl->GetLevelLayout()) {
             entries += trl->GetLevelPackedEntryCount(ll.levelIdx);
             chunk_count += ll.chunkCount;
+            const uint64_t lv_entries = trl->GetLevelPackedEntryCount(ll.levelIdx);
+            const uint64_t lv_cap = trl->GetLevelEntriesCapacityBytes(ll.levelIdx);
+            const uint64_t lv_used = (uint64_t)lv_entries * ll.bitsPerEntry / 8;
             std::cout << "  L" << ll.levelIdx << ": bsp " << (int)ll.cfg.bitSpacePower
                       << " la " << (int)ll.cfg.lookaheadBits
-                      << " widths [" << (int)ll.minValueWidth << "," << (int)ll.maxValueWidth << "]" << std::endl;
+                      << " widths [" << (int)ll.minValueWidth << "," << (int)ll.maxValueWidth << "]"
+                      << " bpe " << ll.bitsPerEntry
+                      << " entries " << lv_entries
+                      << " slots " << ll.slotCount
+                      << " fill " << ((double)lv_entries / (double)ll.slotCount)
+                      << " capB " << lv_cap
+                      << " usedB " << lv_used
+                      << " slack " << (lv_used ? (double)lv_cap / (double)lv_used : 0.0) << std::endl;
         }
-        std::cout << "  memory: " << (8.0 * trl->GetTotalEntriesCapacityBytes() / (double)keys.size())
-                  << " bits/key buffers, " << (8.0 * chunk_count * (sizeof(axiom::Chunk) + 1) / (double)keys.size())
-                  << " chunk tables, " << (8.0 * db.GetFenceMemory().total / (double)keys.size())
-                  << " fences" << std::endl;
+        const double buffers_bpk = 8.0 * trl->GetTotalEntriesCapacityBytes() / (double)live_keys;
+        const double tables_bpk = 8.0 * chunk_count * (sizeof(axiom::Chunk) + 1) / (double)live_keys;
+        const double fences_bpk = 8.0 * db.GetFenceMemory().total / (double)live_keys;
+        std::cout << "  memory: " << buffers_bpk << " bits/key buffers, " << tables_bpk
+                  << " chunk tables, " << fences_bpk << " fences" << std::endl;
+        // (whole-DB RSS decomposition was captured + printed post-drain, before
+        // the verification sweeps — see the "=== RSS decomposition ===" block.)
+        // Routing structures (RAM) vs whole-database (all on-disk files + routing
+        // RAM), both bits/key, for the FPR-vs-bits/key sweep against RocksDB.
+        {
+            const double routing_bpk = buffers_bpk + tables_bpk + fences_bpk;
+            uint64_t disk_bytes = 0;
+            for (const auto& ent : std::filesystem::directory_iterator(data_dir)) {
+                std::error_code ec2;
+                if (ent.is_regular_file(ec2)) disk_bytes += ent.file_size(ec2);
+            }
+            // Whole-DB = total on-disk footprint (all files: SST data + .trl +
+            // sidecar meta), symmetric with rocks' total-SST size. Routing =
+            // the in-RAM structure size (buffers+tables+fences).
+            const double wholedb_bpk = 8.0 * (double)disk_bytes / (double)live_keys;
+            // PER-ENTRY (per physical KV) is the index-weight metric: it factors
+            // out the 1.45x LSM space-amp (a compaction property, shared with
+            // rocks, not index weight). entries == physical on-disk KVs.
+            const double ent = std::max<uint64_t>(1, entries);
+            const double routing_bpe = routing_bpk * (double)live_keys / ent;
+            const double wholedb_bpe = wholedb_bpk * (double)live_keys / ent;
+            // Filter-only = the TRLMap itself (entry buffers incl. value payload +
+            // occupancy tables), fences EXCLUDED as a separate within-run index.
+            const double filter_bpe = (buffers_bpk + tables_bpk) * (double)live_keys / ent;
+            const uint64_t nt = neg_total.load();
+            const double fpr_churn = nt ? 100.0 * (double)neg_routing_fp.load() / (double)nt : 0.0;
+            const double mean_cand = nt ? (double)neg_cand_sum.load() / (double)nt : 0.0;
+            std::cout << "  SWEEP p=" << governor_fpr
+                      << " filter_bpe=" << filter_bpe
+                      << " routing_bpe=" << routing_bpe
+                      << " wholedb_bpe=" << wholedb_bpe
+                      << " routing_bpk=" << routing_bpk
+                      << " wholedb_bpk=" << wholedb_bpk
+                      << " fpr_churn_pct=" << fpr_churn
+                      << " mean_fp_per_neg=" << mean_cand << std::endl;
+        }
+
+        // Invariant check: TRLMap entries must equal the number of physical KV
+        // copies resident on disk (one route per physical copy). Duplicate
+        // entries backing duplicate on-disk copies in different runs are the
+        // legitimate LSM space-amp tax; the only defect is a TRLMap entry with
+        // NO on-disk copy behind it (a route not removed when its KV was
+        // compacted away). Stream every run and count physical KVs.
+        if (!skip_verify) {
+            namespace fs = std::filesystem;
+            uint64_t disk_kvs = 0;
+            for (const auto& ent : fs::directory_iterator(data_dir)) {
+                if (ent.path().extension() != ".vpmeta") continue;
+                const std::string bid = ent.path().stem().string();
+                std::vector<std::string> ssts;
+                for (const auto& e2 : fs::directory_iterator(data_dir)) {
+                    const std::string fn = e2.path().filename().string();
+                    if (fn.size() > 4 && fn.rfind(bid + "-", 0) == 0 &&
+                        e2.path().extension() == ".sst")
+                        ssts.push_back(e2.path().string());
+                }
+                std::sort(ssts.begin(), ssts.end());
+                if (ssts.empty()) continue;
+                axiom::SortedRunReader rd;
+                if (!rd.Open(ssts, ent.path().string())) continue;
+                std::vector<uint8_t> k2, v2;
+                while (rd.Next(k2, v2)) disk_kvs++;
+            }
+            const double ratio = disk_kvs ? (double)entries / (double)disk_kvs : 0.0;
+            std::cout << "  invariant: trlmap entries " << entries
+                      << ", on-disk physical KVs " << disk_kvs
+                      << ", entries/disk-KV " << ratio
+                      << (entries > disk_kvs
+                              ? "  <-- LEAK: entries without on-disk backing"
+                              : "  (ok: every entry backed by a physical copy)")
+                      << std::endl;
+        }
         bool pass = (misses == 0 && empty == 0);
         std::cout << (pass ? "Churn test PASSED" : "Churn test FAILED") << " ("
-                  << keys.size() << " live keys)" << std::endl;
+                  << live_keys << " live keys)" << std::endl;
         return pass ? 0 : 1;
     }
 

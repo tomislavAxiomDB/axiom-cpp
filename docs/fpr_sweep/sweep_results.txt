@@ -1,0 +1,14 @@
+=== AXIOM sweep ===
+axiom baseline PASSED=1   SWEEP p=0 routing_bpe=14.6993 wholedb_bpe=853.827 routing_bpk=21.361 wholedb_bpk=1240.78 fpr_churn_pct=0.273746 mean_fp_per_neg=0.00393983
+axiom p010 PASSED=1   SWEEP p=0.01 routing_bpe=13.7038 wholedb_bpe=853.827 routing_bpk=19.9143 wholedb_bpk=1240.78 fpr_churn_pct=1.33618 mean_fp_per_neg=0.0167657
+axiom p020 PASSED=1   SWEEP p=0.02 routing_bpe=12.7018 wholedb_bpe=853.827 routing_bpk=18.4582 wholedb_bpk=1240.78 fpr_churn_pct=2.6354 mean_fp_per_neg=0.0332721
+axiom p050 PASSED=1   SWEEP p=0.05 routing_bpe=11.7023 wholedb_bpe=853.827 routing_bpk=17.0057 wholedb_bpk=1240.78 fpr_churn_pct=5.22792 mean_fp_per_neg=0.066399
+axiom p100 PASSED=1   SWEEP p=0.1 routing_bpe=10.686 wholedb_bpe=853.827 routing_bpk=15.5288 wholedb_bpk=1240.78 fpr_churn_pct=10.2313 mean_fp_per_neg=0.133006
+=== ROCKS sweep ===
+rocks b=4   SWEEP bloom_bits=4.0 routing_bpe=7.1751 wholedb_bpe=852.3543 routing_bpk=9.0218 wholedb_bpk=1071.7305 fpr_churn_pct=285.6620 mean_fp_per_neg=2.856620
+rocks b=6   SWEEP bloom_bits=6.0 routing_bpe=9.1744 wholedb_bpe=854.4211 routing_bpk=11.9636 wholedb_bpk=1114.1776 fpr_churn_pct=112.7612 mean_fp_per_neg=1.127612
+rocks b=8   SWEEP bloom_bits=8.0 routing_bpe=11.1729 wholedb_bpe=856.4188 routing_bpk=14.6626 wholedb_bpk=1123.9148 fpr_churn_pct=43.6958 mean_fp_per_neg=0.436958
+rocks b=10   SWEEP bloom_bits=10.0 routing_bpe=13.1767 wholedb_bpe=858.3199 routing_bpk=16.4240 wholedb_bpk=1069.8444 fpr_churn_pct=17.2976 mean_fp_per_neg=0.172976
+rocks b=12   SWEEP bloom_bits=12.0 routing_bpe=15.1787 wholedb_bpe=860.1359 routing_bpk=16.8697 wholedb_bpk=955.9648 fpr_churn_pct=7.3378 mean_fp_per_neg=0.073378
+rocks b=14   SWEEP bloom_bits=14.0 routing_bpe=17.1743 wholedb_bpe=862.4283 routing_bpk=22.7726 wholedb_bpk=1143.5559 fpr_churn_pct=3.1861 mean_fp_per_neg=0.031861
+=== SWEEP COMPLETE ===

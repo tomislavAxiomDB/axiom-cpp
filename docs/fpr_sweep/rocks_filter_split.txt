@@ -1,0 +1,8 @@
+b=4   SWEEP bloom_bits=4.0 filter_bpe=4.0004 index_bpe=3.1400 routing_bpe=7.1715 wholedb_bpe=852.5145 routing_bpk=9.8889 wholedb_bpk=1175.5419 fpr_churn_pct=283.1711 mean_fp_per_neg=2.831711
+b=6   SWEEP bloom_bits=6.0 filter_bpe=6.0007 index_bpe=3.1418 routing_bpe=9.1751 wholedb_bpe=854.4083 routing_bpk=12.0186 wholedb_bpk=1119.1947 fpr_churn_pct=114.4034 mean_fp_per_neg=1.144034
+b=8   SWEEP bloom_bits=8.0 filter_bpe=8.0006 index_bpe=3.1424 routing_bpe=11.1745 wholedb_bpe=856.3931 routing_bpk=14.1638 wholedb_bpk=1085.4820 fpr_churn_pct=44.1157 mean_fp_per_neg=0.441157
+b=10   SWEEP bloom_bits=10.0 filter_bpe=10.0006 index_bpe=3.1418 routing_bpe=13.1730 wholedb_bpe=858.4214 routing_bpk=17.1945 wholedb_bpk=1120.4852 fpr_churn_pct=17.1428 mean_fp_per_neg=0.171428
+b=12   SWEEP bloom_bits=12.0 filter_bpe=12.0004 index_bpe=3.1430 routing_bpe=15.1750 wholedb_bpe=860.3390 routing_bpk=19.1993 wholedb_bpk=1088.4926 fpr_churn_pct=7.5613 mean_fp_per_neg=0.075613
+b=14   SWEEP bloom_bits=14.0 filter_bpe=14.0005 index_bpe=3.1406 routing_bpe=17.1706 wholedb_bpe=862.4619 routing_bpk=23.3041 wholedb_bpk=1170.5453 fpr_churn_pct=3.2470 mean_fp_per_neg=0.032470
+# axiom filter-only (buffers+tables, no fences), derived from --test-churn memory lines / 1.45319 space-amp:
+# fill-only 14.055 | p1% 13.059 | p2% 12.057 | p5% 11.057 | p10% 10.041  (mean_fp: .0039 .0168 .0333 .0664 .1330)
