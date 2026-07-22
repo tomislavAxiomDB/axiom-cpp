@@ -3563,11 +3563,22 @@ int main(int argc, char* argv[]) {
                 else stable = 0;
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 waited++;
-                if (waited % 50 == 0)
+                if (waited % 100 == 0) {
+                    // Visible progress, not just state: SST count + on-disk MB
+                    // change every merge wave, so the wait is never a static line.
+                    uint64_t ssts = 0, mb = 0;
+                    for (const auto& e : std::filesystem::directory_iterator(data_dir)) {
+                        std::error_code ec2;
+                        if (!e.is_regular_file(ec2)) continue;
+                        mb += e.file_size(ec2) >> 20;
+                        if (e.path().extension() == ".sst") ssts++;
+                    }
                     std::cout << "  [" << elapsed() << " s] post-load draining: flushq=" << fq
                               << " compaction=" << (cq ? "quiescent" : "busy")
                               << " governor=" << (gs ? "settled" : "migrating")
-                              << " stable=" << stable << "/5" << std::endl;
+                              << " stable=" << stable << "/5"
+                              << " ssts=" << ssts << " diskMB=" << mb << std::endl;
+                }
             }
             std::cout << "  [" << elapsed() << " s] post-load drain "
                       << (stable >= 5 ? "quiesced" : "TIMED OUT (thrashing)") << std::endl;
@@ -3742,11 +3753,20 @@ int main(int argc, char* argv[]) {
                 else stable = 0;
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 waited++;
-                if (waited % 50 == 0)
+                if (waited % 100 == 0) {
+                    uint64_t ssts = 0, mb = 0;
+                    for (const auto& e : std::filesystem::directory_iterator(data_dir)) {
+                        std::error_code ec2;
+                        if (!e.is_regular_file(ec2)) continue;
+                        mb += e.file_size(ec2) >> 20;
+                        if (e.path().extension() == ".sst") ssts++;
+                    }
                     std::cout << "  [" << elapsed() << " s] final draining: flushq=" << fq
                               << " compaction=" << (cq ? "quiescent" : "busy")
                               << " governor=" << (gs ? "settled" : "migrating")
-                              << " stable=" << stable << "/5" << std::endl;
+                              << " stable=" << stable << "/5"
+                              << " ssts=" << ssts << " diskMB=" << mb << std::endl;
+                }
             }
             if (stable < 5)
                 std::cout << "  [" << elapsed() << " s] final drain TIMED OUT (governor or compaction never settled)" << std::endl;

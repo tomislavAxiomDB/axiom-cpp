@@ -1,5 +1,34 @@
 # Memory bounds: measured profile, mechanisms, and staged work
 
+## Write performance vs RocksDB (2026-07-21, after the write-path work)
+
+Single writer, matched workload (24B key, value U[16,128], WAL on), RocksDB
+out-of-box leveled + 10-bit bloom, same box (4 compaction + 2 flush threads
+ours; rocks defaults):
+
+  scale   AXIOM               ROCKS               margin
+  5M      25.7s  (195k/s)     ~30s  (~165k/s)     +18%
+  20M     103.3s (194k/s)     116.2s (172k/s)     +12%
+  50M     231.6s (216k/s)     276.7s (181k/s)     +19.5%
+  100M    509.9s (196k/s)     558.0s (179k/s)     +9.4%
+
+Post-trim whole-DB at the same scales: axiom 18.5/15.6/15.4 b/k vs rocks
+14.1/14.4/14.0 (axiom index 11.5-11.7 vs rocks 13.7-13.8). Churn writes
+124-136k/s under 8 concurrent readers. Device at ~38% utilization during
+load (53 MB/s writes + 22 MB/s reads vs ~400 MB/s NVMe): the single writer
+core is the binding constraint — concurrent writers are the staged next 3-4x.
+
+What bought it (all correctness-gated by the full-verify gauntlet: post-load
+sweep, at-rest sweep, TRLMap empty-check, chunk-structure sweep, and the
+entries==disk-KVs invariant, now a hard FAIL):
+- Memtable: single flat map over a bump arena (was dual btree+hash of vector
+  copies; ~41% of cycles) -> +45% single-writer.
+- TRLMap batched flush insert (PutHashBatch): one decode-merge-encode pass
+  per touched chunk per SST segment (was per-key ShiftBits tail shifts, ~20%
+  of cycles and the flush bottleneck) -> flush keeps pace, no throttling.
+- Write backpressure: bounds memory without costing wall-clock (work is
+  conserved; performed at the paced rate instead of deferred into RAM).
+
 Objective (design contract): memory is minimized at all times. Any overhead
 must be O(fixed) or O(log N) — never O(N) — and its relative share must go to
 zero as the dataset grows. At high volume the TRLMap routing structure IS the
