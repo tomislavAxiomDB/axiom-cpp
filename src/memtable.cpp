@@ -1,10 +1,17 @@
 #include "memtable.h"
 #include "varint.h"
+#include <algorithm>
 #include <cstring>
 
 namespace axiom {
 
-Memtable::Memtable(size_t max_size) : total_on_disk_size_(0), max_memtable_size_(max_size) {
+Memtable::Memtable(size_t max_size) : max_memtable_size_(max_size) {
+    // Size the table once for the expected entry count so the writer never
+    // pays a rehash spike mid-load (the old dual-buffer design rehashed
+    // repeatedly under sustained Puts). Estimate ~112 bytes on-disk per
+    // entry (24B key + ~72B value + varints) — an underestimate just means
+    // one late rehash, an overestimate a few MB of buckets.
+    table_.reserve(max_size / 112);
 }
 
 Memtable::~Memtable() {
@@ -13,71 +20,73 @@ Memtable::~Memtable() {
 void Memtable::Put(const uint8_t* key, size_t key_len,
                    const uint8_t* value, size_t value_len,
                    uint64_t sequence_number) {
-    // Lock to protect concurrent modifications
+    const MemSpan probe{key, static_cast<uint32_t>(key_len)};
+    const size_t key_varint_size = VarintSize(static_cast<uint32_t>(key_len));
+    const size_t value_varint_size = VarintSize(static_cast<uint32_t>(value_len));
+    const size_t new_entry_size = key_varint_size + key_len + value_varint_size + value_len;
+
     std::unique_lock<std::shared_mutex> lock(rw_lock_);
-    
-    // Create key vector
-    std::vector<uint8_t> key_vec(key, key + key_len);
-    
-    // Check if key already exists
-    auto primary_it = primary_buffer_.find(key_vec);
-    bool is_update = (primary_it != primary_buffer_.end());
-    
-    // Calculate on-disk size: varint key_len + key + varint value_len + value
-    size_t key_varint_size = VarintSize(static_cast<uint32_t>(key_len));
-    size_t value_varint_size = VarintSize(static_cast<uint32_t>(value_len));
-    
-    size_t new_entry_size = key_varint_size + key_len + value_varint_size + value_len;
-    
-    // Create value vector
-    std::vector<uint8_t> value_vec(value, value + value_len);
-    
-    // Create entry with value and sequence number (provided by Database)
-    MemtableEntry entry(value_vec, sequence_number);
-    
-    if (is_update) {
-        // Update existing entry: subtract old size, add new size
-        size_t old_key_varint_size = VarintSize(static_cast<uint32_t>(primary_it->first.size()));
-        size_t old_value_varint_size = VarintSize(static_cast<uint32_t>(primary_it->second.value.size()));
-        size_t old_entry_size = old_key_varint_size + primary_it->first.size() + 
-                                old_value_varint_size + primary_it->second.value.size();
-        
+
+    auto it = table_.find(probe);
+    if (it != table_.end()) {
+        // Update: copy only the new value into the arena; the old value bytes
+        // stay dead in the arena until the memtable flushes (bounded by the
+        // arena-size fullness check below).
+        const size_t old_entry_size =
+            VarintSize(it->first.len) + it->first.len +
+            VarintSize(it->second.value_len) + it->second.value_len;
+        it->second.value = arena_.Copy(value, value_len);
+        it->second.value_len = static_cast<uint32_t>(value_len);
+        it->second.sequence_number = sequence_number;
         total_on_disk_size_ = total_on_disk_size_ - old_entry_size + new_entry_size;
-        
-        // Update both buffers
-        primary_it->second = entry;
-        secondary_buffer_[key_vec] = entry;
     } else {
-        // New entry: add to both buffers and update total size
-        primary_buffer_[key_vec] = entry;
-        secondary_buffer_[key_vec] = entry;
+        // New entry: one arena copy for key+value, one flat-map insert. The
+        // probe span points at the caller's buffer; the stored key must point
+        // at the arena copy.
+        MemSpan stored_key{arena_.Copy(key, key_len), static_cast<uint32_t>(key_len)};
+        MemtableEntryRef ref;
+        ref.value = arena_.Copy(value, value_len);
+        ref.value_len = static_cast<uint32_t>(value_len);
+        ref.sequence_number = sequence_number;
+        table_.emplace(stored_key, ref);
         total_on_disk_size_ += new_entry_size;
     }
 }
 
 bool Memtable::Get(const uint8_t* key, size_t key_len,
                    std::vector<uint8_t>& value_out) const {
-    // Create key vector for lookup
-    std::vector<uint8_t> key_vec(key, key + key_len);
+    const MemSpan probe{key, static_cast<uint32_t>(key_len)};
 
     // Shared lock: a concurrent Put may rehash the table.
     std::shared_lock<std::shared_mutex> lock(rw_lock_);
 
-    // Look up in primary buffer (fast O(1) lookup)
-    auto it = primary_buffer_.find(key_vec);
-    if (it == primary_buffer_.end()) {
+    auto it = table_.find(probe);
+    if (it == table_.end()) {
         return false;
     }
-    
-    // Copy value to output (ignore sequence number for Get)
-    value_out = it->second.value;
+    value_out.assign(it->second.value, it->second.value + it->second.value_len);
     return true;
 }
 
-const absl::btree_map<std::vector<uint8_t>, MemtableEntry>& Memtable::GetSecondaryBuffer() const {
-    return secondary_buffer_;
+std::vector<MemtableRecord> Memtable::SnapshotSorted() const {
+    std::vector<MemtableRecord> records;
+    {
+        std::shared_lock<std::shared_mutex> lock(rw_lock_);
+        records.reserve(table_.size());
+        for (const auto& kv : table_) {
+            MemtableRecord r;
+            r.key = kv.first;
+            r.value = MemSpan{kv.second.value, kv.second.value_len};
+            r.sequence_number = kv.second.sequence_number;
+            records.push_back(r);
+        }
+    }
+    std::sort(records.begin(), records.end(),
+              [](const MemtableRecord& a, const MemtableRecord& b) {
+                  return MemSpanLess(a.key, b.key);
+              });
+    return records;
 }
-
 
 size_t Memtable::GetSize() const {
     return total_on_disk_size_;
@@ -88,7 +97,13 @@ size_t Memtable::GetMaxSize() const {
 }
 
 bool Memtable::IsFull() const {
-    return total_on_disk_size_ >= max_memtable_size_;
+    // Fullness is the larger of the on-disk estimate and actual arena usage:
+    // under same-key update churn the arena accumulates dead value versions
+    // that the on-disk estimate (which replaces sizes) does not see, and the
+    // memtable's real memory footprint must stay bounded regardless.
+    const size_t footprint =
+        total_on_disk_size_ > arena_.Used() ? total_on_disk_size_ : arena_.Used();
+    return footprint >= max_memtable_size_;
 }
 
 // MemtableSet implementation
@@ -97,7 +112,7 @@ MemtableSet::MemtableSet(size_t num_memtables, size_t max_size)
     : round_robin_counter_(0),
       is_locked_(false),
       num_memtables_(num_memtables) {
-    
+
     memtables_.reserve(num_memtables);
     for (size_t i = 0; i < num_memtables; ++i) {
         memtables_.push_back(new Memtable(max_size));
@@ -117,22 +132,22 @@ Memtable* MemtableSet::SelectMemtable() {
     if (is_locked_.load(std::memory_order_acquire)) {
         return nullptr;
     }
-    
+
     size_t start_idx = round_robin_counter_.fetch_add(1, std::memory_order_relaxed) % num_memtables_;
     size_t idx = start_idx;
-    
+
     // Try all memtables starting from round-robin position
     do {
         Memtable* memtable = memtables_[idx];
-        
+
         // Skip if full
         if (!memtable->IsFull()) {
             return memtable;
         }
-        
+
         idx = (idx + 1) % num_memtables_;
     } while (idx != start_idx);
-    
+
     // All memtables are full
     return nullptr;
 }

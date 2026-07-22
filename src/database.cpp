@@ -200,13 +200,12 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
         }
     }
 
-    // Copy key and value data immediately to ensure lifetime for both WAL and memtable
-    std::vector<uint8_t> key_copy(key, key + key_len);
-    std::vector<uint8_t> value_copy(value, value + value_len);
-    
+    // No defensive copies: WAL::Append serializes into its own buffer before
+    // returning, and Memtable::Put copies key/value into its arena — neither
+    // retains the caller's pointers.
     // Generate global sequence number (before WAL and memtable operations)
     uint64_t sequence_number = next_sequence_number_.fetch_add(1, std::memory_order_relaxed);
-    
+
     // Phase 1: WAL Append
     uint32_t memtable_index = 0;
     std::error_code error;
@@ -215,7 +214,7 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
         if (!wal_) {
             CreateNewWAL();
         }
-        error = wal_->Append(key_copy.data(), key_copy.size(), value_copy.data(), value_copy.size(), sequence_number, memtable_index);
+        error = wal_->Append(key, key_len, value, value_len, sequence_number, memtable_index);
     }
     if (error) {
         return error;
@@ -284,7 +283,7 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
     }
     
     // Update memtable (memtable operations are thread-safe)
-    memtable->Put(key_copy.data(), key_copy.size(), value_copy.data(), value_copy.size(), sequence_number);
+    memtable->Put(key, key_len, value, value_len, sequence_number);
     
     return std::error_code{};
 }

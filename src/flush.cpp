@@ -89,17 +89,21 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     const std::string vpmeta_file_path = data_directory + "/" + bucket_id + ".vpmeta";
     const std::string csmeta_file_path = data_directory + "/" + bucket_id + ".csmeta";
 
-    // Type alias for btree iterator
-    using BtreeIterator = absl::btree_map<std::vector<uint8_t>, MemtableEntry>::const_iterator;
-
-    // Initialize iterators for each memtable's secondary buffer
-    std::vector<BtreeIterator> iterators;
-    std::vector<BtreeIterator> end_iterators;
-
+    // Key-sorted snapshots of each memtable (spans into the memtable arenas;
+    // the sets are locked/rotated, so the arenas outlive this flush). The
+    // snapshots must stay alive for the whole merge.
+    using RecordIterator = std::vector<MemtableRecord>::const_iterator;
+    std::vector<std::vector<MemtableRecord>> snapshots;
+    snapshots.reserve(memtables.size());
     for (const Memtable* memtable : memtables) {
-        const auto& btree = memtable->GetSecondaryBuffer();
-        iterators.push_back(btree.begin());
-        end_iterators.push_back(btree.end());
+        snapshots.push_back(memtable->SnapshotSorted());
+    }
+
+    std::vector<RecordIterator> iterators;
+    std::vector<RecordIterator> end_iterators;
+    for (const auto& snap : snapshots) {
+        iterators.push_back(snap.begin());
+        end_iterators.push_back(snap.end());
     }
 
     uint64_t sstable_id = 0;
@@ -243,31 +247,18 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         current_sstable_segment_id = oss.str();
     }
 
-    // K-way merge loop
+    // K-way merge loop. Records are span views into the (immutable, rotated)
+    // memtable arenas: min/winner scans compare in place — the only copies per
+    // merged record are the final key/value handed to the writer below.
     while (true) {
-        // Find the minimum key among all current iterator positions
-        // We'll store copies of keys to avoid iterator invalidation issues
+        // Find the minimum key among all current iterator positions.
         int min_idx = -1;
-        std::vector<uint8_t> min_key_copy;
-        
         for (size_t i = 0; i < iterators.size(); ++i) {
             if (iterators[i] == end_iterators[i]) {
                 continue; // Skip exhausted iterators
             }
-
-            // Copy the key immediately to avoid accessing invalid memory
-            std::vector<uint8_t> current_key = iterators[i]->first;
-            
-            // Validate iterator is still valid before dereferencing
-            if (min_idx == -1) {
+            if (min_idx == -1 || MemSpanLess(iterators[i]->key, iterators[min_idx]->key)) {
                 min_idx = static_cast<int>(i);
-                min_key_copy = current_key;
-            } else {
-                // Lexicographic comparison: find minimum key
-                if (current_key < min_key_copy) {
-                    min_idx = static_cast<int>(i);
-                    min_key_copy = current_key;
-                }
             }
         }
 
@@ -276,56 +267,28 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
             break;
         }
 
-        // Validate min_idx iterator is still valid
-        if (iterators[min_idx] == end_iterators[min_idx]) {
-            break;
-        }
+        const MemSpan min_key = iterators[min_idx]->key;
 
-        // Use the already-copied minimum key
-        std::vector<uint8_t> min_key = std::move(min_key_copy);
-
-        // Resolve duplicates: find all iterators with the same key
-        // and select the one with the highest sequence number
+        // Resolve duplicates: among iterators positioned at the same key, the
+        // highest sequence number wins.
         int winner_idx = min_idx;
-        // Validate iterator before accessing
-        if (iterators[winner_idx] == end_iterators[winner_idx]) {
-            break;
-        }
-        // Copy immediately to avoid accessing invalid memory
-        std::vector<uint8_t> winner_key = iterators[winner_idx]->first;
-        std::vector<uint8_t> winner_value = iterators[winner_idx]->second.value;
-        uint64_t winner_seq = iterators[winner_idx]->second.sequence_number;
-
+        uint64_t winner_seq = iterators[min_idx]->sequence_number;
         for (size_t i = 0; i < iterators.size(); ++i) {
-            if (iterators[i] == end_iterators[i]) {
+            if (iterators[i] == end_iterators[i] || static_cast<int>(i) == min_idx) {
                 continue;
             }
-
-            // Copy key immediately to avoid accessing invalid memory
-            std::vector<uint8_t> current_key_copy = iterators[i]->first;
-            
-            // Compare using copied key
-            if (current_key_copy == min_key) {
-                // Same key found - copy sequence number and value immediately, then compare
-                uint64_t current_seq = iterators[i]->second.sequence_number;
-                std::vector<uint8_t> current_value = iterators[i]->second.value;
-                if (current_seq > winner_seq) {
-                    winner_idx = static_cast<int>(i);
-                    winner_seq = current_seq;
-                    winner_key = std::move(current_key_copy);
-                    winner_value = std::move(current_value);
-                }
+            if (iterators[i]->key == min_key &&
+                iterators[i]->sequence_number > winner_seq) {
+                winner_idx = static_cast<int>(i);
+                winner_seq = iterators[i]->sequence_number;
             }
         }
 
-        // Validate winner_idx iterator before accessing
-        if (iterators[winner_idx] == end_iterators[winner_idx]) {
-            break;
-        }
-
-        // Extract the winning key and value (already copied to avoid iterator invalidation issues)
-        std::vector<uint8_t> key = std::move(winner_key);
-        std::vector<uint8_t> value = std::move(winner_value);
+        // Materialize the winning key and value for the writer path.
+        std::vector<uint8_t> key(iterators[winner_idx]->key.data,
+                                 iterators[winner_idx]->key.data + iterators[winner_idx]->key.len);
+        std::vector<uint8_t> value(iterators[winner_idx]->value.data,
+                                   iterators[winner_idx]->value.data + iterators[winner_idx]->value.len);
         
         // Update in-memory TRLMap (Put appends to TRLMap's L0 log and per-SSTable segment)
         if (trl_map != nullptr) {
@@ -641,14 +604,11 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         }
 
         // Advance all iterators that had the winning key (skip duplicates)
-        // Use the copied min_key for comparison to avoid accessing invalid memory
         for (size_t i = 0; i < iterators.size(); ++i) {
             if (iterators[i] == end_iterators[i]) {
                 continue;
             }
-            // Copy key immediately to avoid accessing invalid memory
-            std::vector<uint8_t> current_key_copy = iterators[i]->first;
-            if (current_key_copy == min_key) {
+            if (iterators[i]->key == min_key) {
                 ++iterators[i];
             }
         }

@@ -127,7 +127,7 @@ endif()
 if(AXIOM_USE_JEMALLOC)
     target_link_libraries(axiom-cpp PRIVATE ${JEMALLOC_LIBRARY})
 endif()
-target_link_libraries(axiom-cpp PRIVATE absl::btree absl::base libzstd_static nlohmann_json::nlohmann_json)
+target_link_libraries(axiom-cpp PRIVATE absl::btree absl::flat_hash_map absl::base libzstd_static nlohmann_json::nlohmann_json)
 target_link_libraries(axiom-cpp PRIVATE rinne_rt)
 target_link_libraries(axiom-cpp PRIVATE ${URCU_MEMB_LIBRARY})
 
