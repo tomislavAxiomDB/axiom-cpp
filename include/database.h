@@ -249,6 +249,11 @@ public:
     // True when no tier currently qualifies for a merge and no merge is in flight.
     // (Tiered mode; always true when num_tiers == 1.)
     bool CompactionQuiescent() const;
+    // Forensics for drain instrumentation: why is CompactionQuiescent false?
+    // "inflight=N tiers=[t0:runs/k ...]" — tiers at/over their k are the busy
+    // trigger; inflight>0 with all tiers under k means a merge is executing
+    // (or a leaked counter).
+    std::string CompactionStateString() const;
 
 private:
     // Configuration
@@ -287,6 +292,22 @@ private:
     // Bucket IDs currently consumed as inputs by an in-flight merge (so concurrent workers
     // never pick the same run twice). Guarded by compacting_mutex_.
     std::set<uint32_t> compacting_ids_;
+    // In-flight merge redirection map (guarded by compacting_mutex_):
+    // pending output bucket number -> input bucket numbers. A TRLMap route can
+    // point at a merge OUTPUT long before that output registers (routes move
+    // per-key, insert-before-remove); a reader resolving such a candidate
+    // redirects to the still-published INPUT runs — O(k) targeted probes
+    // instead of the full recency walk (measured: wasted probes climbed
+    // 0.45->2.7/get across one 2-minute merge without this). Registered at
+    // output allocation, erased at unclaim.
+    std::unordered_map<uint16_t, std::vector<uint16_t>> pending_merge_inputs_;
+    // Pending FLUSH buckets (guarded by compacting_mutex_): routes are
+    // inserted while the run is written, metadata publishes moments later.
+    // Every key in that window is memtable-resident (active/queued/flushing
+    // sets are searched before any bucket probe), so a candidate pointing at
+    // a pending flush bucket carries nothing a reader needs — resolution
+    // SKIPS it at memory cost instead of treating it as a transition.
+    std::set<uint16_t> pending_flush_buckets_;
     std::mutex compacting_mutex_;
     // In-flight merges (for quiescence checks in tests/shutdown)
     std::atomic<size_t> in_flight_compactions_{0};

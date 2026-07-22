@@ -135,7 +135,8 @@ std::optional<BucketMetadata> CompactRuns(
     TRLMap* trl_map,
     std::error_code& error,
     int output_tier,
-    const std::function<void(const BucketMetadata&)>& on_output_registered) {
+    const std::function<void(const BucketMetadata&)>& on_output_registered,
+    const std::function<void(const std::string&)>& on_output_allocated) {
     error.clear();
     if (input_bucket_ids.empty()) {
         error = std::make_error_code(std::errc::invalid_argument);
@@ -166,6 +167,9 @@ std::optional<BucketMetadata> CompactRuns(
     } release_guard;
     release_guard.alloc = bucket_id_allocator;
     release_guard.bucket_id = output_bucket_id;
+
+    if (on_output_allocated)
+        on_output_allocated(output_bucket_id);
 
     // Seq range for the compacted run (union of input runs).
     uint64_t min_seq = 0, max_seq = 0;
@@ -342,14 +346,16 @@ std::optional<BucketMetadata> CompactRuns(
         std::vector<uint8_t> key = cursors[winner_idx].key;
         std::vector<uint8_t> value = cursors[winner_idx].value;
 
-        // Build old_values for TRLMap Compact: bucket numbers of all runs that had this key
-        std::vector<uint16_t> old_values;
+        // Deferred route flipping: the merge writes the .trl hash segment only.
+        // Routes keep pointing at the (published, readable) INPUT runs for the
+        // whole merge, so reads never hold a reference to the unregistered
+        // output — the post-registration sweep below flips them. (The old
+        // per-key Compact here put the index temporally AHEAD of the data:
+        // measured 0.4->2.7 wasted probes/get across one merge as covered keys
+        // fell back to recency walks.)
         if (trl_map != nullptr) {
-            for (size_t i = 0; i < cursors.size(); ++i) {
-                if (cursors[i].has_current && cursors[i].key == min_key)
-                    old_values.push_back(cursors[i].bucket_number);
-            }
-            trl_map->Compact(key.data(), key.size(), output_bucket_uint16, old_values, current_sstable_segment_id);
+            trl_map->AppendHashToSegment(trl_map->HashOfKey(key.data(), key.size()),
+                                         current_sstable_segment_id);
         }
 
         // From here on: same as flush (page construction, kv_buf, separator/chunk, write)
@@ -799,6 +805,70 @@ std::optional<BucketMetadata> CompactRuns(
     release_guard.committed = true;
     if (on_output_registered)
         on_output_registered(metadata);
+
+    // Route-flip sweep: NOW that the output is registered and readable, move
+    // every merged key's route from the inputs to the output — then (and only
+    // then) delete the input files. Ordering gives Rocks-grade atomicity for
+    // readers: at every instant, every route points at readable on-disk data
+    // (before/during the sweep: inputs; per-key mid-flip: superset of both,
+    // insert-before-remove; after: output). Streamed one output sstable's
+    // segment at a time (bounded memory); removes run against the FULL input
+    // list — sound because the merge consumed the inputs entirely (see
+    // TRLMap::CompactHash).
+    if (trl_map != nullptr) {
+        const auto sweep_t0 = std::chrono::steady_clock::now();
+        std::vector<uint16_t> input_numbers;
+        input_numbers.reserve(input_bucket_ids.size());
+        for (const std::string& bid : input_bucket_ids)
+            input_numbers.push_back(BucketIdToNumber(bid));
+        // TWO GLOBAL PASSES, never interleaved per key: removal matching is
+        // lookahead-lossy, so a removal can take an la-aliased NEIGHBOR's
+        // same-listed-value entry instead of this key's. Per-key flipping
+        // left such neighbors route-less until their own flip arrived
+        // (measured: 112 real read misses across one 20.7M-key sweep).
+        // Inserting EVERY output route first closes the window for every
+        // possible victim; pass 2's removals are then harmless regardless of
+        // which interchangeable entry they take. Transient: the map holds
+        // one merge's extra entries between the passes (bounded, ~1B/key).
+        // NB: sstable_ids_created was std::move'd into metadata above —
+        // iterate the metadata's list (first sweep shipped reading the
+        // moved-from husk: 0 iterations, no routes flipped, gauntlet FAILED).
+        uint64_t flipped = 0;
+        static const std::vector<uint16_t> kNoRemovals;
+        for (uint64_t sid : metadata.sstable_ids) {
+            const std::vector<uint64_t> hashes =
+                LoadRunTrlHashes(data_directory, output_bucket_id, {sid});
+            if (hashes.empty()) {
+                std::ostringstream dbg;
+                dbg << data_directory << "/" << output_bucket_id << "-" << std::hex
+                    << std::setfill('0') << std::setw(4) << sid << ".trl";
+                std::error_code dbg_ec;
+                const auto sz = std::filesystem::file_size(dbg.str(), dbg_ec);
+                std::cerr << "[tiering] sweep EMPTY segment: path=" << dbg.str()
+                          << " exists=" << (dbg_ec ? "NO" : "yes")
+                          << " size=" << (dbg_ec ? 0 : sz) << std::endl;
+            }
+            for (uint64_t h : hashes) {
+                trl_map->CompactHash(h, output_bucket_uint16, kNoRemovals);
+            }
+            flipped += hashes.size();
+        }
+        const double insert_s = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - sweep_t0).count();
+        for (uint64_t sid : metadata.sstable_ids) {
+            const std::vector<uint64_t> hashes =
+                LoadRunTrlHashes(data_directory, output_bucket_id, {sid});
+            for (uint64_t h : hashes) {
+                trl_map->RemoveRoutesByHash(h, input_numbers);
+            }
+        }
+        const double sweep_s = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - sweep_t0).count();
+        std::cerr << "[tiering] route-flip sweep: " << output_bucket_id << " keys="
+                  << flipped << " inputs=" << input_bucket_ids.size()
+                  << " insert=" << std::fixed << std::setprecision(2) << insert_s
+                  << "s total=" << sweep_s << "s" << std::endl;
+    }
 
     for (size_t j = 0; j < cursors.size(); ++j) {
         const std::string& bucket_id = input_bucket_ids[j];

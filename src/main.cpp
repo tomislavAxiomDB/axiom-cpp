@@ -3601,7 +3601,9 @@ int main(int argc, char* argv[]) {
                               << " compaction=" << (cq ? "quiescent" : "busy")
                               << " governor=" << (gs ? "settled" : "pending")
                               << " stable=" << stable << "/5"
-                              << " ssts=" << ssts << " diskMB=" << mb << std::endl;
+                              << " ssts=" << ssts << " diskMB=" << mb
+                              << " " << db.CompactionStateString()
+                              << " | " << db.GetTRLMap()->DrainDiagString() << std::endl;
                 }
             }
             std::cout << "  [" << elapsed() << " s] post-load drain "
@@ -3641,6 +3643,15 @@ int main(int argc, char* argv[]) {
         }
 
         std::atomic<bool> stop_readers{false};
+        // Drain-time reader throttle: full-tilt readers during the final drain
+        // pin the device at its IOPS ceiling (measured 93-97k reads/s) and
+        // starve merge input reads — drains rode their 600s cap at ~4MB/s of
+        // compaction output, stretching the regen-debt window whose width-0
+        // values then multiply wasted probes (0.08 -> 6.46/get), which adds
+        // more IOPS: a self-reinforcing stall. Throttled (~1k gets/s total)
+        // the drain-visibility safety net stays (misses during merges are
+        // still caught) at ~1% of the IOPS cost.
+        std::atomic<bool> drain_throttle{false};
         std::atomic<uint64_t> reads{0}, read_miss{0}, miss_retry_ok{0};
         std::atomic<uint64_t> read_ns{0};
         std::vector<std::thread> readers;
@@ -3649,6 +3660,8 @@ int main(int argc, char* argv[]) {
                 std::mt19937_64 r(seed * 7919 + t);
                 std::vector<uint8_t> got;
                 while (!stop_readers.load(std::memory_order_relaxed)) {
+                    if (drain_throttle.load(std::memory_order_relaxed))
+                        std::this_thread::sleep_for(std::chrono::milliseconds(8));
                     uint64_t n = live_count.load(std::memory_order_acquire);
                     if (n == 0) continue;
                     const auto& k = keys[r() % n];
@@ -3705,6 +3718,8 @@ int main(int argc, char* argv[]) {
                 std::vector<uint8_t> got;
                 uint64_t ctr = kNegBase + static_cast<uint64_t>(t) * 100000000ULL;
                 while (!stop_readers.load(std::memory_order_relaxed)) {
+                    if (drain_throttle.load(std::memory_order_relaxed))
+                        std::this_thread::sleep_for(std::chrono::milliseconds(8));
                     const std::vector<uint8_t> k = make_key(ctr++, r);
                     auto cands = db.GetTRLMap()->Get(k.data(), k.size());
                     std::error_code gerr;
@@ -3767,6 +3782,7 @@ int main(int argc, char* argv[]) {
         std::cout << "  [" << elapsed() << " s] churn done (" << live_keys
                   << " live keys); draining..." << std::endl;
         db.ForceFlush();
+        drain_throttle.store(true, std::memory_order_relaxed);
         {
             int stable = 0, waited = 0;
             while (stable < 5 && waited < 6000) {  // cap ~600s so a stuck governor can't hang the run silently
@@ -3789,7 +3805,9 @@ int main(int argc, char* argv[]) {
                               << " compaction=" << (cq ? "quiescent" : "busy")
                               << " governor=" << (gs ? "settled" : "pending")
                               << " stable=" << stable << "/5"
-                              << " ssts=" << ssts << " diskMB=" << mb << std::endl;
+                              << " ssts=" << ssts << " diskMB=" << mb
+                              << " " << db.CompactionStateString()
+                              << " | " << db.GetTRLMap()->DrainDiagString() << std::endl;
                 }
             }
             if (stable < 5)

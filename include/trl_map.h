@@ -216,6 +216,30 @@ public:
                  const std::vector<uint16_t>& old_values,
                  const std::string& sstable_id = std::string());
 
+    // Deferred route flip, by hash (post-registration sweep): insert one
+    // entry for new_value, remove up to one entry per old_value. No segment
+    // append. Safe to call with old_values the key was never in (removes
+    // tolerate misses) — used with the merge's FULL input list, sound because
+    // a merge consumes its inputs entirely: every input route must die and
+    // every output key gets exactly one insert, so la-aliased removals only
+    // redistribute which interchangeable same-value entry dies.
+    void CompactHash(uint64_t hash, uint16_t new_value,
+                     const std::vector<uint16_t>& old_values);
+
+    // Append a key hash to an sstable's .trl segment (merge loop: segments
+    // are written during the merge; route flips happen after registration).
+    void AppendHashToSegment(uint64_t hash, const std::string& sstable_id);
+
+    // Remove up to one route per (hash, value) — the removal half of the
+    // deferred flip's SECOND pass. Tolerates misses. Must only run after
+    // every affected key's replacement route exists (sweep pass 1): removal
+    // matching is lookahead-lossy, so an la-aliased neighbor's same-listed-
+    // value entry can die in this key's call — harmless iff that neighbor
+    // already holds its output route (global insert-before-remove; the
+    // per-key version of this hazard produced 112 real read misses in one
+    // 20.7M-key sweep before the two-pass split).
+    void RemoveRoutesByHash(uint64_t hash, const std::vector<uint16_t>& values);
+
     // Append a deeper level segment.
     // Multi-level mode only.
     bool AddLevel(const LevelConfig& level);
@@ -328,6 +352,13 @@ public:
     // level at its (bsp, la) target. Drains wait on this (in addition to
     // compaction quiescence) so a run never freezes a half-converged layout.
     bool GovernorSettled() const { return governor_settled_.load(std::memory_order_relaxed); }
+
+    // Drain forensics: per level, slot fill (entries / 2^bsp) and the width
+    // registry histogram summary. Fill >> target means widening is blocked
+    // (regen debt); width-0 values match every probe of their slot run —
+    // together these are the wasted-probe amplifiers. Format:
+    //   "L1 bsp19 fill=14.92 w0=3 wmin=0 wmax=9"  (w0 = values at width 0)
+    std::string DrainDiagString() const;
 
     // True while a level widen is prepared or running: pending holds target LevelConfig (next bsp/lb).
     bool LevelHasPendingShift(size_t level_index) const;
@@ -562,6 +593,11 @@ private:
     void CompactWithLayout(const Layout& lay, const uint8_t* key, size_t keyLen,
                            uint16_t new_value, const std::vector<uint16_t>& old_values,
                            const std::string& sstable_id);
+    // Hash-taking core of CompactWithLayout (in-run repack: same-level removes
+    // + tail-append insert in one pass; redirect-aware).
+    void CompactHashWithLayout(const Layout& lay, uint64_t hash, uint16_t new_value,
+                               const std::vector<uint16_t>& old_values,
+                               const std::string& sstable_id);
 
     size_t GetSerializedChunkSizeLocked(const Layout& lay, uint64_t chunkIdx) const;
     size_t SerializeChunkLocked(const Layout& lay, uint64_t chunkIdx, uint8_t* out,

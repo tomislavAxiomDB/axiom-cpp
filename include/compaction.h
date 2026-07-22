@@ -46,7 +46,11 @@ std::optional<BucketMetadata> CompactRuns(
     TRLMap* trl_map,
     std::error_code& error,
     int output_tier = -1,
-    const std::function<void(const BucketMetadata&)>& on_output_registered = nullptr);
+    const std::function<void(const BucketMetadata&)>& on_output_registered = nullptr,
+    // Invoked with the output bucket id immediately after allocation, BEFORE
+    // any merging: lets the caller map pending-output -> input runs so reads
+    // can redirect routes that already point at the (not yet readable) output.
+    const std::function<void(const std::string&)>& on_output_allocated = nullptr);
 
 // Sorted, deduplicated full-hash list of a run, read from its .trl segments.
 // Records narrower than 64 bits are ignored. Used by the harness's

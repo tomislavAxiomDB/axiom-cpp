@@ -3579,6 +3579,30 @@ uint64_t TRLMap::HashOfKey(const uint8_t* key, size_t keyLen) const {
     return HashKey(key, keyLen);
 }
 
+std::string TRLMap::DrainDiagString() const {
+    RcuReadGuard rcu;
+    const Layout& lay = *rcu_dereference(layout_);
+    std::ostringstream os;
+    for (size_t li = 0; li < lay.levels.size(); ++li) {
+        const LevelState& st = lay.levels[li];
+        const uint64_t slots = 1ULL << st.cfg.bitSpacePower;
+        const uint64_t n = GetLevelPackedEntryCount(li);
+        uint32_t w0 = 0;
+        uint8_t wmin = 255, wmax = 0;
+        for (uint8_t w : st.value_widths) {
+            if (w == 0) ++w0;
+            if (w < wmin) wmin = w;
+            if (w > wmax) wmax = w;
+        }
+        if (st.value_widths.empty()) wmin = 0;
+        os << (li ? " " : "") << "L" << li << " bsp" << int(st.cfg.bitSpacePower)
+           << " fill=" << std::fixed << std::setprecision(2)
+           << (slots ? static_cast<double>(n) / static_cast<double>(slots) : 0.0)
+           << " w0=" << w0 << " wmin=" << int(wmin) << " wmax=" << int(wmax);
+    }
+    return os.str();
+}
+
 void TRLMap::Compact(const uint8_t* key, size_t keyLen, uint16_t new_value,
                     const std::vector<uint16_t>& old_values,
                     const std::string& sstable_id) {
@@ -3597,10 +3621,43 @@ void TRLMap::Compact(const uint8_t* key, size_t keyLen, uint16_t new_value,
     CompactWithLayout(lay, key, keyLen, new_value, old_values, sstable_id);
 }
 
+void TRLMap::CompactHash(uint64_t hash, uint16_t new_value,
+                         const std::vector<uint16_t>& old_values) {
+    // Deferred route flip (called from the post-registration sweep): same
+    // interleaving-safe core as Compact, no segment append (the output's .trl
+    // was written during the merge).
+    RcuReadGuard rcu;
+    const Layout& lay = *rcu_dereference(layout_);
+    CompactHashWithLayout(lay, hash, new_value, old_values, std::string());
+}
+
+void TRLMap::AppendHashToSegment(uint64_t hash, const std::string& sstable_id) {
+    RcuReadGuard rcu;
+    const Layout& lay = *rcu_dereference(layout_);
+    AppendToSstableSegment(lay, hash, sstable_id);
+}
+
+void TRLMap::RemoveRoutesByHash(uint64_t hash, const std::vector<uint16_t>& values) {
+    RcuReadGuard rcu;
+    const Layout& lay = *rcu_dereference(layout_);
+    std::unordered_map<uint32_t, std::unordered_map<uint16_t, int>> by_level;
+    for (uint16_t v : values) {
+        by_level[LevelForValue(lay.levels, v)][v]++;
+    }
+    for (auto& bl : by_level) {
+        RemoveMatchingFromLevel(lay, bl.first, hash, bl.second);
+    }
+}
+
 void TRLMap::CompactWithLayout(const Layout& lay, const uint8_t* key, size_t keyLen,
                                uint16_t new_value, const std::vector<uint16_t>& old_values,
                                const std::string& sstable_id) {
-    uint64_t hash = HashKey(key, keyLen);
+    CompactHashWithLayout(lay, HashKey(key, keyLen), new_value, old_values, sstable_id);
+}
+
+void TRLMap::CompactHashWithLayout(const Layout& lay, uint64_t hash,
+                                   uint16_t new_value, const std::vector<uint16_t>& old_values,
+                                   const std::string& sstable_id) {
     uint32_t levelIdx = 0;
     uint64_t localSlot = 0;
     uint64_t slot = GlobalSlotForHashAndValueWithLevels(hash, new_value, lay.levels, &levelIdx, &localSlot);

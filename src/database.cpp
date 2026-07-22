@@ -1093,46 +1093,80 @@ bool Database::Get(const uint8_t* key, size_t key_len,
     // per key measured) replaces the full recency walk, probed newest-first so
     // the newest version of an overwritten key wins. Empty candidates = a
     // definitive miss. Cold-map fallback (restarted tiered DB): recency scan.
+    // NO RECENCY WALKS (author axiom): a read's disk cost is bounded by its
+    // candidate list at every instant — enumeration of all runs is never a
+    // fallback. Every candidate class resolves in memory:
+    //   registered           -> probe (recency-ordered)
+    //   pending MERGE output -> redirect to its still-published input runs
+    //   pending FLUSH bucket -> SKIP (keys are memtable-resident until
+    //                           publish, and memtables are searched first)
+    //   stale / commit-race  -> skip + flag; a miss re-resolves on the
+    //                           bounded retry ladder (races are microseconds)
     std::vector<std::string> bucket_order;
     bool had_unresolved = false;
-    if (trlmap_authoritative_ && config_.trlmap_routed_reads) {
-        auto candidates = trl_map_->Get(key, key_len);
+    auto resolve_candidates = [&](std::vector<uint16_t>& candidates) {
+        bucket_order.clear();
+        had_unresolved = false;
         std::sort(candidates.begin(), candidates.end());
         candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
         std::vector<std::pair<uint64_t, uint16_t>> by_recency;  // (max_seq, bucket)
         by_recency.reserve(candidates.size());
+        std::vector<uint16_t> unresolved;
         for (uint16_t v : candidates) {
             auto range = bucket_id_allocator_->GetRunSeqRange(v);
             if (!range) {
-                // Unresolvable candidate: either stale (run retired) or a merge
-                // OUTPUT whose marker hasn't registered yet — treat like a skip
-                // so a fruitless first pass retries via the recency scan.
-                had_unresolved = true;
+                unresolved.push_back(v);
                 continue;
             }
             by_recency.push_back({range->second, v});
         }
+        if (!unresolved.empty()) {
+            std::vector<uint16_t> subst;
+            {
+                std::lock_guard<std::mutex> lock(compacting_mutex_);
+                for (uint16_t v : unresolved) {
+                    if (pending_flush_buckets_.count(v)) continue;  // memtable-covered
+                    auto it = pending_merge_inputs_.find(v);
+                    if (it == pending_merge_inputs_.end()) {
+                        // Stale route or commit-race straddle: skip; the retry
+                        // ladder re-resolves if the probe misses.
+                        had_unresolved = true;
+                        continue;
+                    }
+                    subst.insert(subst.end(), it->second.begin(), it->second.end());
+                }
+            }
+            for (uint16_t in : subst) {
+                if (std::binary_search(candidates.begin(), candidates.end(), in))
+                    continue;  // already a live candidate
+                bool present = false;
+                for (const auto& p : by_recency) {
+                    if (p.second == in) { present = true; break; }
+                }
+                if (present) continue;
+                auto range = bucket_id_allocator_->GetRunSeqRange(in);
+                if (!range) continue;  // input retired mid-lookup; ladder covers
+                by_recency.push_back({range->second, in});
+            }
+        }
         std::sort(by_recency.begin(), by_recency.end(),
                   [](const auto& a, const auto& b) { return a.first > b.first; });
         bucket_order.reserve(by_recency.size());
-        for (const auto& [seq, v] : by_recency) {
+        for (const auto& [sq, v] : by_recency) {
             bucket_order.push_back(BucketIdAllocator::BucketIdToString(v));
         }
-        // Mid-merge transition: a key's entry moves to the merge OUTPUT bucket
-        // per-key (insert-before-remove), but the output's marker registers only
-        // at merge commit. If candidates exist but NONE resolved, the key is in
-        // that window — its data is still live in the (published) input run, so
-        // fall back to the recency scan. Zero candidates remains a definitive
-        // miss; the fallback costs nothing outside the transition window.
-        if (bucket_order.empty() && !candidates.empty()) {
-            bucket_order = GetBucketsByRecency();
-        }
+    };
+    if (trlmap_authoritative_ && config_.trlmap_routed_reads) {
+        auto candidates = trl_map_->Get(key, key_len);
+        resolve_candidates(candidates);
     } else {
+        // Cold-map bootstrap (restart before the TRLMap is authoritative):
+        // the one remaining enumeration path, pending the Replay-gated-reads
+        // decision. Never taken while the map is authoritative.
         bucket_order = GetBucketsByRecency();
     }
-    // Two attempts: routed candidates first; if any probe skipped a bucket
-    // (files replaced mid-transition) and the key wasn't found, one full
-    // recency-ordered retry — the transitions are transient and rare.
+    // Probe attempts: routed candidates, then bounded RE-RESOLUTIONS on
+    // transition flags — never an enumeration retry.
     int transition_retries = 0;
     for (int probe_attempt = 0; probe_attempt < 2; probe_attempt++) {
     bool saw_skip = false;
@@ -1419,35 +1453,25 @@ bool Database::Get(const uint8_t* key, size_t key_len,
             if (scan_result == -1) saw_skip = true;
         }
     }
-    if (probe_attempt == 0 && (saw_skip || had_unresolved)) {
+    // Transition retry — NEVER an enumeration. The read samples TRLMap
+    // candidates, markers, and metadata at different instants; a commit's
+    // publish steps can be straddled (measured ~5e-5 of reads under churn,
+    // self-healing in 1-10ms). On a miss with a transition DETECTED
+    // (saw_skip: files/metadata swapped mid-probe; had_unresolved: a stale/
+    // racing candidate was skipped), RE-RESOLVE the candidates — the pending
+    // maps and registry converge within the ladder — and re-probe. Attempt 0
+    // retries immediately (the common torn-instant case needs no sleep);
+    // attempts beyond that back off 1ms, bounded at 3.
+    if ((saw_skip || had_unresolved) &&
+        (probe_attempt == 0 || transition_retries < 3)) {
         stat_fallback_passes_.fetch_add(1, std::memory_order_relaxed);
-        bucket_order = GetBucketsByRecency();  // outside the shared lock
-        continue;
-    }
-    // Transitional-state retry: the read samples TRLMap candidates, markers,
-    // and metadata at different instants; during a merge-commit's publish
-    // steps a read can straddle them (measured: ~5e-5 of reads under churn,
-    // self-healing in 1-10ms). When the transition was DETECTED and both
-    // passes missed, retry the whole composite read briefly rather than
-    // return a false miss. Bounded: 3 x 1ms.
-    if (probe_attempt == 1 && (saw_skip || had_unresolved) && transition_retries < 3) {
-        transition_retries++;
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        probe_attempt = -1;  // restart both passes (loop ++ makes it 0)
-        std::vector<uint16_t> cand2 = trl_map_->Get(key, key_len);
-        std::sort(cand2.begin(), cand2.end());
-        cand2.erase(std::unique(cand2.begin(), cand2.end()), cand2.end());
-        had_unresolved = false;
-        bucket_order.clear();
-        std::vector<std::pair<uint64_t, uint16_t>> br2;
-        for (uint16_t v : cand2) {
-            auto range = bucket_id_allocator_->GetRunSeqRange(v);
-            if (!range) { had_unresolved = true; continue; }
-            br2.push_back({range->second, v});
+        if (probe_attempt != 0) {
+            transition_retries++;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
-        std::sort(br2.begin(), br2.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-        for (const auto& [sq, v] : br2) bucket_order.push_back(BucketIdAllocator::BucketIdToString(v));
-        if (bucket_order.empty()) bucket_order = GetBucketsByRecency();
+        probe_attempt = 0;  // loop ++ makes the next pass attempt 1
+        std::vector<uint16_t> cand2 = trl_map_->Get(key, key_len);
+        resolve_candidates(cand2);
         continue;
     }
     break;
@@ -1777,9 +1801,27 @@ bool Database::TryCompactOneTier() {
             in_flight_compactions_.fetch_add(1, std::memory_order_relaxed);
         }
 
-        auto unclaim = [&]() {
+        // Pending-output redirection registration: filled by on_output_allocated
+        // (the output id is minted inside CompactRuns), erased in unclaim on
+        // every exit path. While present, readers redirect routes that already
+        // point at the unregistered output to these still-published inputs.
+        std::vector<uint16_t> input_numbers;
+        input_numbers.reserve(claimed.size());
+        for (uint32_t id : claimed) input_numbers.push_back(static_cast<uint16_t>(id));
+        auto pending_output_num = std::make_shared<std::optional<uint16_t>>();
+        auto on_output_allocated = [&, pending_output_num](const std::string& out_id) {
+            const uint16_t out_num =
+                static_cast<uint16_t>(bucket_id_allocator_->ParseBucketId(out_id));
+            std::lock_guard<std::mutex> lock(compacting_mutex_);
+            pending_merge_inputs_[out_num] = input_numbers;
+            *pending_output_num = out_num;
+        };
+
+        auto unclaim = [&, pending_output_num]() {
             std::lock_guard<std::mutex> lock(compacting_mutex_);
             for (uint32_t id : claimed) compacting_ids_.erase(id);
+            if (pending_output_num->has_value())
+                pending_merge_inputs_.erase(pending_output_num->value());
             in_flight_compactions_.fetch_sub(1, std::memory_order_relaxed);
         };
 
@@ -1811,7 +1853,8 @@ bool Database::TryCompactOneTier() {
                 // never observe a window with neither visible.
                 std::unique_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
                 bucket_metadata_[out_meta.bucket_id] = out_meta;
-            });
+            },
+            on_output_allocated);
 
         if (!error && metadata_opt.has_value()) {
             {
@@ -1918,6 +1961,19 @@ bool Database::EnsureTierExists(uint32_t tier) {
     return true;
 }
 
+std::string Database::CompactionStateString() const {
+    std::ostringstream os;
+    os << "inflight=" << in_flight_compactions_.load(std::memory_order_relaxed) << " tiers=[";
+    const size_t num_tiers = bucket_id_allocator_->NumTiers();
+    for (size_t t = 0; t < num_tiers; ++t) {
+        const uint32_t k = (t == 0) ? config_.k_l0 : config_.k_general;
+        const size_t runs = bucket_id_allocator_->GetCompleteRunsInTier(static_cast<uint32_t>(t)).size();
+        os << (t ? " " : "") << "t" << t << ":" << runs << "/" << k;
+    }
+    os << "]";
+    return os.str();
+}
+
 bool Database::CompactionQuiescent() const {
     if (in_flight_compactions_.load(std::memory_order_relaxed) != 0) return false;
     const size_t num_tiers = bucket_id_allocator_->NumTiers();
@@ -1984,6 +2040,16 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
     // inserts entries under it (docs/trlmap_lookahead_registry.md).
     trl_map_->NotifyBucketCreated(bucket_id_allocator_->ParseBucketId(bucket_id));
 
+    // Routes appear during FlushMemtables; metadata publishes after. Mark the
+    // bucket pending so candidate resolution skips it (keys stay memtable-
+    // resident until publish). Cleared on every exit below.
+    const uint16_t flush_bucket_num =
+        static_cast<uint16_t>(bucket_id_allocator_->ParseBucketId(bucket_id));
+    {
+        std::lock_guard<std::mutex> lock(compacting_mutex_);
+        pending_flush_buckets_.insert(flush_bucket_num);
+    }
+
     // No need to swap buffers - the MemtableSet is locked and no new writes
     // will occur, so we can flush directly from the secondary buffer
     
@@ -1999,6 +2065,11 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
             std::unique_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
             bucket_metadata_[bucket_id] = std::move(*metadata_opt);
         }
+        {
+            // Published: candidates to this bucket now resolve normally.
+            std::lock_guard<std::mutex> lock(compacting_mutex_);
+            pending_flush_buckets_.erase(flush_bucket_num);
+        }
         bucket_id_allocator_->NotifyL0Complete(bucket_id_allocator_->ParseBucketId(bucket_id));
         
         // Delete the WAL file for this memtable set
@@ -2012,6 +2083,12 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
     // Explicitly delete the MemtableSet after flush completes (metadata for the
     // new run was published above, so the keys are bucket-visible before the
     // in-memory copy disappears)
+    {
+        // Failure path parity: never leave a bucket marked pending forever
+        // (its stale routes then skip cheaply instead of raising transitions).
+        std::lock_guard<std::mutex> lock(compacting_mutex_);
+        pending_flush_buckets_.erase(flush_bucket_num);
+    }
     unregister_flushing();
     delete memtable_set;
     
