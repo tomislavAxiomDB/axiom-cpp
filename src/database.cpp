@@ -262,16 +262,15 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
             );
         }
         
-        // Try to select memtable using index from WAL phase
+        // Round-robin across the set's memtables — each is its own
+        // shared_mutex + arena + map, so spreading writers divides write-lock
+        // contention by the shard count. (The old index-0 fast path dated to
+        // the synchronous WAL, which assigned a spreading index; the ring
+        // WAL left it hardcoded 0 and ALL writers serialized on one shard's
+        // exclusive lock — measured 65% of process cycles in
+        // pthread_rwlock_wrlock at 8 writers.)
         if (!active_memtable_set_->IsLocked()) {
-            // Try to get the memtable at the specified index first
-            auto memtables = active_memtable_set_->GetMemtables();
-            if (memtable_index < memtables.size() && !memtables[memtable_index]->IsFull()) {
-                memtable = memtables[memtable_index];
-            } else {
-                // Fall back to round-robin selection
-                memtable = active_memtable_set_->SelectMemtable();
-            }
+            memtable = active_memtable_set_->SelectMemtable();
         }
         
         // If selection failed (all full or locked), atomically swap and select from new set

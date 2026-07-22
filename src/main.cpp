@@ -3400,6 +3400,7 @@ int main(int argc, char* argv[]) {
         int get_threads = 8, report_s = 10;
         double update_frac = 0.5, widen_ratio = 0.5, narrow_ratio = 0.0, governor_fill = 0.0, governor_fpr = 0.0;
         long long memtable_kb = 512;  // default 512 KB; bump for large runs
+        long long num_memtables_opt = 2;  // shards per set (per-shard rwlock)
         int compaction_threads = 1, flush_threads = 1;  // bump for large runs
         bool skip_verify = false;  // skip the slow post-load/at-rest/empty/structural/invariant scans
         int load_threads = 1;      // concurrent load writers (--load-threads N)
@@ -3421,6 +3422,7 @@ int main(int argc, char* argv[]) {
             else if (arg == "--governor-fill") { if (i+1>=argc) exit(1); governor_fill = std::stod(argv[++i]); }
             else if (arg == "--governor-fpr") { if (i+1>=argc) exit(1); governor_fpr = std::stod(argv[++i]); }
             else if (arg == "--memtable-mb") memtable_kb = 1024 * next_val("--memtable-mb");
+            else if (arg == "--num-memtables") num_memtables_opt = next_val("--num-memtables");
             else if (arg == "--compaction-threads") compaction_threads = (int)next_val("--compaction-threads");
             else if (arg == "--flush-threads") flush_threads = (int)next_val("--flush-threads");
             else if (arg == "--skip-verify") skip_verify = true;
@@ -3434,7 +3436,7 @@ int main(int argc, char* argv[]) {
 
         axiom::DatabaseConfig config;
         config.data_directory = data_dir;
-        config.num_memtables = 2;
+        config.num_memtables = (size_t)num_memtables_opt;
         config.max_memtable_size = (size_t)memtable_kb * 1024;
         config.pages_before_flush = 16;
         config.chunk_num_pages = 1024;
