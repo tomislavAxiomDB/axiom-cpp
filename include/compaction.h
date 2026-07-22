@@ -48,34 +48,12 @@ std::optional<BucketMetadata> CompactRuns(
     int output_tier = -1,
     const std::function<void(const BucketMetadata&)>& on_output_registered = nullptr);
 
-// Supersede-time TRL reclamation. When a run is committed into tier T, its keys
-// supersede any copy of those keys sitting in a STRICTLY DEEPER tier (> T):
-// data flows downward and merges keep the winner, so a shallower copy is always
-// the newer write for any given key. Those deeper runs are not merge inputs, so
-// their stale TRL entries would otherwise survive until each merges out. This
-// pass removes them at arrival: intersect the new run's full-hash .trl segments
-// with each deeper run's segments and remove one entry instance per (hash,
-// deeper bucket) match. Membership by full 64-bit hash makes each removal
-// provably keyed to a real superseded copy; deduplicated hash lists cap removal
-// at one instance per run, so an entry aliased by a colliding live key survives
-// on its own instance. Same-tier runs are NEVER passed here — their per-key
-// recency is ambiguous (run-level min/max_seq cannot order two runs per key).
-// Files that fail to open, decompress, or that carry narrower legacy records
-// contribute nothing — a missed removal only defers reclamation to that run's
-// own merge.
-// prior_runs: (bucket_id, sstable_ids) of complete runs in strictly-deeper tiers.
 // Sorted, deduplicated full-hash list of a run, read from its .trl segments.
-// Records narrower than 64 bits are ignored. Exposed for forensics/tests.
+// Records narrower than 64 bits are ignored. Used by the harness's
+// entries==disk-KVs invariant re-stream (and forensics/tests).
 std::vector<uint64_t> LoadRunTrlHashes(const std::string& data_directory,
                                        const std::string& bucket_id,
                                        const std::vector<uint64_t>& sstable_ids);
-
-void SupersedeStaleEntries(
-    TRLMap* trl_map,
-    const std::string& data_directory,
-    const std::string& output_bucket_id,
-    const std::vector<uint64_t>& output_sstable_ids,
-    const std::vector<std::pair<std::string, std::vector<uint64_t>>>& prior_runs);
 
 }  // namespace axiom
 

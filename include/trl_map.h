@@ -303,15 +303,6 @@ public:
     // Sum of chunk buffer capacityBytes for one level (main layout only, no staging).
     uint64_t GetLevelEntriesCapacityBytes(size_t level_index) const;
 
-    // Remove ONE entry instance matching (hash, old_value) from old_value's
-    // level. Supersede-time reclamation: called when a newer version of the
-    // key is already routable, so the removed route only ever pointed at a
-    // stale version. Tolerates absence (concurrent compaction may have
-    // removed it first). Callers must have established true membership of
-    // the key in old_value's run (full-hash segment match) — removal keyed
-    // on a false-positive candidate would unroute an aliasing live key.
-    void RemoveSupersededByHash(uint64_t hash, uint16_t old_value);
-
     // Public accessor for the routing hash of a key (forensics/tests).
     uint64_t HashOfKey(const uint8_t* key, size_t keyLen) const;
 

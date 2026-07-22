@@ -3579,18 +3579,6 @@ uint64_t TRLMap::HashOfKey(const uint8_t* key, size_t keyLen) const {
     return HashKey(key, keyLen);
 }
 
-void TRLMap::RemoveSupersededByHash(uint64_t hash, uint16_t old_value) {
-    // Interleaves with migrations: RemoveMatchingFromLevel is redirect-aware
-    // (per-chunk authority via old_chunk_valid under the chunk lock), so no
-    // migration-free wait is needed. One read section covers routing + op.
-    RcuReadGuard rcu;
-    const Layout& lay = *rcu_dereference(layout_);
-    const uint32_t li = LevelForValue(lay.levels, old_value);
-    std::unordered_map<uint16_t, int> to_remove;
-    to_remove[old_value] = 1;
-    RemoveMatchingFromLevel(lay, li, hash, to_remove);
-}
-
 void TRLMap::Compact(const uint8_t* key, size_t keyLen, uint16_t new_value,
                     const std::vector<uint16_t>& old_values,
                     const std::string& sstable_id) {

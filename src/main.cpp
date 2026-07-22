@@ -4026,8 +4026,8 @@ int main(int argc, char* argv[]) {
             // Forensics for wrongly-unrouted keys: stream every run once to find
             // where each missing key's data actually lives, then report its hash,
             // surviving TRL candidates, and whether the hash is present in the
-            // holding run's .trl segment (i.e. whether the supersede pass had
-            // proof of membership when it removed the route).
+            // holding run's .trl segment (membership proof for whichever
+            // removal path last touched the route).
             if (!missing_idx.empty()) {
                 std::sort(missing_idx.begin(), missing_idx.end());
                 std::map<std::vector<uint8_t>, size_t> want;

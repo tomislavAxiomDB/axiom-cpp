@@ -1824,52 +1824,16 @@ bool Database::TryCompactOneTier() {
                 std::cerr << "[tiering] merge commit: tier " << t << " -> "
                           << metadata_opt->bucket_id << std::endl;
             }
-            // Supersede pass: the committed output's keys make stale any copy of
-            // those keys sitting in a STRICTLY DEEPER tier. Depth is the only
-            // sound per-key recency signal here — data flows downward and merges
-            // keep the winner, so for any key a shallower copy is always the
-            // newer write (SSTs carry no per-key seq; run-level min/max_seq can
-            // NOT order two runs per-key, which is why same-tier comparison
-            // produced inverted removals). We therefore reclaim only downward and
-            // never touch same-tier runs (their per-key recency is ambiguous;
-            // they resolve when that tier merges out). Prior runs are claimed in
-            // compacting_ids_ so no concurrent merge can consume them and recycle
-            // their bucket IDs mid-pass (a recycled ID would alias fresh entries
-            // under the same value).
-            if (config_.trlmap_supersede_on_merge) {
-                std::vector<std::pair<uint32_t, std::string>> claimed_priors;
-                {
-                    std::lock_guard<std::mutex> lock(compacting_mutex_);
-                    const size_t num_tiers = bucket_id_allocator_->NumTiers();
-                    for (size_t dt = static_cast<size_t>(output_tier) + 1; dt < num_tiers; ++dt) {
-                        auto tier_runs =
-                            bucket_id_allocator_->GetCompleteRunsInTier(static_cast<uint32_t>(dt));
-                        for (const auto& r : tier_runs) {
-                            if (compacting_ids_.count(r.id)) continue;
-                            compacting_ids_.insert(r.id);
-                            claimed_priors.emplace_back(r.id, BucketIdAllocator::BucketIdToString(r.id));
-                        }
-                    }
-                }
-                std::vector<std::pair<std::string, std::vector<uint64_t>>> priors;
-                {
-                    std::shared_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
-                    for (const auto& cp : claimed_priors) {
-                        auto it = bucket_metadata_.find(cp.second);
-                        if (it == bucket_metadata_.end()) continue;
-                        priors.emplace_back(cp.second, it->second.sstable_ids);
-                    }
-                }
-                if (!priors.empty()) {
-                    SupersedeStaleEntries(trl_map_.get(), config_.data_directory,
-                                          metadata_opt->bucket_id, metadata_opt->sstable_ids,
-                                          priors);
-                }
-                if (!claimed_priors.empty()) {
-                    std::lock_guard<std::mutex> lock(compacting_mutex_);
-                    for (const auto& cp : claimed_priors) compacting_ids_.erase(cp.first);
-                }
-            }
+            // No eager supersede pass (removed by design, 2026-07-22): a stale
+            // deeper copy and its route live and die together under plain
+            // compaction — when the older run is eventually merged, Compact's
+            // old_values removes the route whether the copy wins or loses the
+            // dedup, standard LSM duplicate reclamation. Leaving them alone
+            // bounds entries/key by the LSM's space amplification (~1.03-1.1),
+            // which the K governor absorbs (it sizes off real entry counts),
+            // and makes entries==disk-KVs exact BY CONSTRUCTION. The eager
+            // sweep bought only that few-percent entry inflation and cost
+            // .trl segment loads + decompression + removal storms per merge.
             unclaim();
             return true;
         }

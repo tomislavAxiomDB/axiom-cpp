@@ -824,10 +824,8 @@ std::optional<BucketMetadata> CompactRuns(
 }
 
 // Load a run's key hashes from its .trl segment files: sorted, deduplicated.
-// Only full-width (64-bit) records participate — narrower legacy records
-// under-determine membership, and this pass must never remove an entry it
-// cannot prove belongs to a superseded copy. Any unreadable or malformed file
-// contributes nothing (reclamation falls back to the run's own merge).
+// Only full-width (64-bit) records participate; unreadable or malformed files
+// contribute nothing. Consumer: the harness's entries==disk-KVs invariant.
 std::vector<uint64_t> LoadRunTrlHashes(const std::string& data_directory,
                                        const std::string& bucket_id,
                                        const std::vector<uint64_t>& sstable_ids) {
@@ -871,40 +869,6 @@ std::vector<uint64_t> LoadRunTrlHashes(const std::string& data_directory,
     std::sort(hashes.begin(), hashes.end());
     hashes.erase(std::unique(hashes.begin(), hashes.end()), hashes.end());
     return hashes;
-}
-
-void SupersedeStaleEntries(
-    TRLMap* trl_map,
-    const std::string& data_directory,
-    const std::string& output_bucket_id,
-    const std::vector<uint64_t>& output_sstable_ids,
-    const std::vector<std::pair<std::string, std::vector<uint64_t>>>& prior_runs) {
-    if (trl_map == nullptr || prior_runs.empty()) return;
-    const std::vector<uint64_t> out_hashes =
-        LoadRunTrlHashes(data_directory, output_bucket_id, output_sstable_ids);
-    if (out_hashes.empty()) return;
-    for (const auto& prior : prior_runs) {
-        const uint16_t old_value = BucketIdToNumber(prior.first);
-        const std::vector<uint64_t> run_hashes =
-            LoadRunTrlHashes(data_directory, prior.first, prior.second);
-        size_t i = 0, j = 0;
-        uint64_t removed = 0;
-        while (i < out_hashes.size() && j < run_hashes.size()) {
-            if (out_hashes[i] < run_hashes[j]) {
-                ++i;
-            } else if (run_hashes[j] < out_hashes[i]) {
-                ++j;
-            } else {
-                trl_map->RemoveSupersededByHash(out_hashes[i], old_value);
-                ++removed;
-                ++i;
-                ++j;
-            }
-        }
-        std::cerr << "[supersede] out=" << output_bucket_id << " (" << out_hashes.size()
-                  << " hashes) prior=" << prior.first << " (" << run_hashes.size()
-                  << " hashes) removed=" << removed << std::endl;
-    }
 }
 
 }  // namespace axiom

@@ -130,13 +130,11 @@ struct DatabaseConfig {
     size_t trlmap_widen_poll_ms = 100;
     // Log every flush and every tier merge (start + commit) to stderr. For tests/debugging.
     bool verbose_tiering = false;
-    // Supersede-time TRL reclamation on the merge-commit path. Disabled: the pass
-    // is per-key correct (depth-ordered) but reads+decompresses every deeper run's
-    // .trl segments on every commit, which stretches the compaction window ~40x
-    // (drain 5s -> 280s) and lets the transient merge-visibility window accumulate
-    // reader misses past the retry ladder. Needs a reader-safe, off-hot-path
-    // redesign (fold into the RCU layout rebuild) before re-enabling.
-    bool trlmap_supersede_on_merge = false;
+    // (Eager supersede-time TRL reclamation removed by design, 2026-07-22:
+    // stale routes in deeper runs are reclaimed by those runs' own merges —
+    // standard LSM duplicate cleanup. Entries/key is bounded by space
+    // amplification, which the K governor absorbs; entries==disk-KVs becomes
+    // exact by construction.)
 };
 
 // Main database class managing memtables, flushing, and data storage
