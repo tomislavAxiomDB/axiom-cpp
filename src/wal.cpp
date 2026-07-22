@@ -12,10 +12,8 @@ WALBuffer::WALBuffer(size_t /* num_memtables */)
     : next_memtable_counter(0),
       total_bytes(0),
       num_entries(0) {
-    // Reserve space to avoid frequent reallocations
-    keys.reserve(1000);
-    values.reserve(1000);
-    sequence_numbers.reserve(1000);
+    // One flat staging buffer; reserved once, reused across flushes.
+    flat.reserve(1u << 20);
 }
 
 // WAL implementation
@@ -48,86 +46,32 @@ std::error_code WAL::Append(const uint8_t* key, size_t key_len,
                             const uint8_t* value, size_t value_len,
                             uint64_t sequence_number,
                             uint32_t& memtable_index) {
-    // Calculate entry size
-    size_t entry_size = CalculateEntrySize(key_len, value_len);
-    
-    // Acquire lock (first thread becomes leader, others join batch)
     std::lock_guard<std::mutex> lock(buffer_.lock);
-    
-    // Handle large entries that exceed threshold
-    if (entry_size >= config_.max_bytes_threshold) {
-        // Flush current buffer if it has entries
-        if (buffer_.num_entries > 0) {
-            std::error_code error = FlushBuffer();
-            if (error) {
-                return error;
-            }
-        }
-        
-        // Write header if this is the first entry
-        if (!header_written_) {
-            std::error_code error = WriteHeader(sequence_number);
-            if (error) {
-                return error;
-            }
-            first_sequence_number_ = sequence_number;
-            header_written_ = true;
-        }
-        
-        // Write large entry immediately (can't be batched)
-        std::error_code error = WriteEntry(key, key_len, value, value_len);
-        if (error) {
-            return error;
-        }
-        
-        // Update last sequence number
-        last_sequence_number_ = sequence_number;
-        
-        // Select memtable index (round-robin)
-        memtable_index = buffer_.next_memtable_counter.fetch_add(1) % config_.num_memtables;
-        
-        return std::error_code();
-    }
-    
-    // Write header if this is the first entry
-    if (!header_written_) {
-        std::error_code error = WriteHeader(sequence_number);
-        if (error) {
-            return error;
-        }
-        first_sequence_number_ = sequence_number;
-        header_written_ = true;
-    }
-    
-    // Add to buffer (copying data)
-    buffer_.keys.push_back(std::vector<uint8_t>(key, key + key_len));
-    buffer_.values.push_back(std::vector<uint8_t>(value, value + value_len));
-    buffer_.sequence_numbers.push_back(sequence_number);  // Track for last_seq update
-    buffer_.total_bytes += entry_size;
-    buffer_.num_entries++;
-    
-    // Select memtable index (round-robin)
     memtable_index = buffer_.next_memtable_counter.fetch_add(1) % config_.num_memtables;
-    
-    // Check if we should flush
-    bool should_flush = (buffer_.total_bytes >= config_.max_bytes_threshold) ||
-                        (buffer_.num_entries >= config_.max_entries_threshold);
-    
-    if (should_flush) {
-        // Flush buffer (lock is still held, but I/O happens here)
-        std::error_code error = FlushBuffer();
-        if (error) {
-            return error;
-        }
-    }
-    
-    // Lock is released here (RAII)
-    return std::error_code();
+    // Synchronous callers keep the historical durability behavior: flushes
+    // triggered by this path fsync.
+    return AppendLocked(key, key_len, value, value_len, sequence_number,
+                        /*fsync_on_flush=*/true);
+}
+
+std::error_code WAL::AppendRaw(const uint8_t* key, size_t key_len,
+                               const uint8_t* value, size_t value_len,
+                               uint64_t sequence_number) {
+    std::lock_guard<std::mutex> lock(buffer_.lock);
+    // Drainer path: size-triggered flushes write() without fsync; the drainer
+    // applies the group-fsync interval via FlushRaw(true).
+    return AppendLocked(key, key_len, value, value_len, sequence_number,
+                        /*fsync_on_flush=*/false);
+}
+
+std::error_code WAL::FlushRaw(bool fsync_now) {
+    std::lock_guard<std::mutex> lock(buffer_.lock);
+    return FlushFlatLocked(fsync_now);
 }
 
 std::error_code WAL::Flush() {
     std::lock_guard<std::mutex> lock(buffer_.lock);
-    return FlushBuffer();
+    return FlushFlatLocked(/*fsync_now=*/true);
 }
 
 size_t WAL::GetBufferedEntries() const {
@@ -140,94 +84,80 @@ size_t WAL::GetBufferedBytes() const {
     return buffer_.total_bytes;
 }
 
-std::error_code WAL::FlushBuffer() {
-    if (buffer_.num_entries == 0) {
+std::error_code WAL::AppendLocked(const uint8_t* key, size_t key_len,
+                                  const uint8_t* value, size_t value_len,
+                                  uint64_t sequence_number, bool fsync_on_flush) {
+    // Header carries the first sequence number; write it lazily on first entry.
+    if (!header_written_) {
+        std::error_code error = WriteHeader(sequence_number);
+        if (error) {
+            return error;
+        }
+        first_sequence_number_ = sequence_number;
+        header_written_ = true;
+    }
+
+    // Serialize in place (wire format v2, see header comment): explicit 8-byte
+    // seq, then varint-framed key and value. No per-entry heap allocation, no
+    // per-entry syscalls — the flat buffer flushes with ONE write().
+    auto& flat = buffer_.flat;
+    uint8_t seq_buf[8];
+    for (int i = 0; i < 8; ++i) seq_buf[i] = static_cast<uint8_t>(sequence_number >> (8 * i));
+    uint8_t key_len_buf[VARINT_MAX_BYTES];
+    size_t key_len_bytes = EncodeVarint(key_len_buf, VARINT_MAX_BYTES, static_cast<uint32_t>(key_len));
+    uint8_t val_len_buf[VARINT_MAX_BYTES];
+    size_t val_len_bytes = EncodeVarint(val_len_buf, VARINT_MAX_BYTES, static_cast<uint32_t>(value_len));
+    if (key_len_bytes == 0 || val_len_bytes == 0) {
+        return std::error_code(EINVAL, std::system_category());
+    }
+    flat.insert(flat.end(), seq_buf, seq_buf + 8);
+    flat.insert(flat.end(), key_len_buf, key_len_buf + key_len_bytes);
+    flat.insert(flat.end(), key, key + key_len);
+    flat.insert(flat.end(), val_len_buf, val_len_buf + val_len_bytes);
+    flat.insert(flat.end(), value, value + value_len);
+
+    buffer_.total_bytes = flat.size();
+    buffer_.num_entries++;
+    // Footer reports the RANGE of sequence numbers: entries may be slightly
+    // out of order in the file (decoupled writers), so track the max.
+    if (sequence_number > last_sequence_number_) {
+        last_sequence_number_ = sequence_number;
+    }
+
+    if (buffer_.total_bytes >= config_.max_bytes_threshold ||
+        buffer_.num_entries >= config_.max_entries_threshold) {
+        return FlushFlatLocked(fsync_on_flush);
+    }
+    return std::error_code();
+}
+
+std::error_code WAL::FlushFlatLocked(bool fsync_now) {
+    if (buffer_.flat.empty()) {
+        if (fsync_now && wal_fd_ >= 0 && fsync(wal_fd_) != 0) {
+            return std::error_code(errno, std::system_category());
+        }
         return std::error_code();
     }
-    
-    // Ensure WAL file is open
     if (wal_fd_ < 0) {
         std::error_code error = OpenWALFile();
         if (error) {
             return error;
         }
     }
-    
-    // Serialize all entries in the buffer
-    // Format: [varint key_len][key][varint val_len][value]... for each entry
-    // (Sequence numbers are in header, not per entry)
-    for (size_t i = 0; i < buffer_.num_entries; ++i) {
-        std::error_code error = WriteEntry(
-            buffer_.keys[i].data(),
-            buffer_.keys[i].size(),
-            buffer_.values[i].data(),
-            buffer_.values[i].size()
-        );
-        if (error) {
-            return error;
+    size_t off = 0;
+    while (off < buffer_.flat.size()) {
+        ssize_t written = write(wal_fd_, buffer_.flat.data() + off, buffer_.flat.size() - off);
+        if (written < 0) {
+            return std::error_code(errno, std::system_category());
         }
+        off += static_cast<size_t>(written);
     }
-    
-    // Update last sequence number from the last entry in buffer
-    if (buffer_.num_entries > 0) {
-        last_sequence_number_ = buffer_.sequence_numbers[buffer_.num_entries - 1];
-    }
-    
-    // Sync to disk (single fsync for entire batch)
-    if (fsync(wal_fd_) != 0) {
+    if (fsync_now && fsync(wal_fd_) != 0) {
         return std::error_code(errno, std::system_category());
     }
-    
-    // Clear buffer
-    buffer_.keys.clear();
-    buffer_.values.clear();
-    buffer_.sequence_numbers.clear();
+    buffer_.flat.clear();
     buffer_.total_bytes = 0;
     buffer_.num_entries = 0;
-    
-    return std::error_code();
-}
-
-std::error_code WAL::WriteEntry(const uint8_t* key, size_t key_len,
-                                const uint8_t* value, size_t value_len) {
-    // Encode key length as varint
-    uint8_t key_len_buf[VARINT_MAX_BYTES];
-    size_t key_len_bytes = EncodeVarint(key_len_buf, VARINT_MAX_BYTES, static_cast<uint32_t>(key_len));
-    if (key_len_bytes == 0) {
-        return std::error_code(EINVAL, std::system_category());
-    }
-    
-    // Encode value length as varint
-    uint8_t val_len_buf[VARINT_MAX_BYTES];
-    size_t val_len_bytes = EncodeVarint(val_len_buf, VARINT_MAX_BYTES, static_cast<uint32_t>(value_len));
-    if (val_len_bytes == 0) {
-        return std::error_code(EINVAL, std::system_category());
-    }
-    
-    // Write key length
-    ssize_t written = write(wal_fd_, key_len_buf, key_len_bytes);
-    if (written != static_cast<ssize_t>(key_len_bytes)) {
-        return std::error_code(errno, std::system_category());
-    }
-    
-    // Write key
-    written = write(wal_fd_, key, key_len);
-    if (written != static_cast<ssize_t>(key_len)) {
-        return std::error_code(errno, std::system_category());
-    }
-    
-    // Write value length
-    written = write(wal_fd_, val_len_buf, val_len_bytes);
-    if (written != static_cast<ssize_t>(val_len_bytes)) {
-        return std::error_code(errno, std::system_category());
-    }
-    
-    // Write value
-    written = write(wal_fd_, value, value_len);
-    if (written != static_cast<ssize_t>(value_len)) {
-        return std::error_code(errno, std::system_category());
-    }
-    
     return std::error_code();
 }
 

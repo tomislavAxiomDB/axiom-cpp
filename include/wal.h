@@ -27,25 +27,27 @@ struct WALConfig {
     size_t num_memtables = 4;
 };
 
-// WAL buffer structure for batching writes
+// WAL buffer structure for batching writes.
+// Entries serialize straight into one flat reserved byte buffer (wire format)
+// as they arrive — the previous vector-of-vectors staging cost two heap
+// allocations per entry, and flushing it issued FOUR write() syscalls per
+// entry; together with the per-batch fsync that was ~4.7us of every Put
+// (measured: removing the WAL took a single writer from 186k to 449k puts/s).
+// Flat staging + one write() per flush removes all of it.
 struct WALBuffer {
-    // Copies of key/value data (stored as byte vectors)
-    std::vector<std::vector<uint8_t>> keys;
-    std::vector<std::vector<uint8_t>> values;
-    
-    // Sequence numbers for tracking (not written to disk per entry)
-    std::vector<uint64_t> sequence_numbers;
-    
+    // Serialized entries awaiting a flush (wire format, see AppendLocked).
+    std::vector<uint8_t> flat;
+
     // Round-robin counter for memtable selection
     std::atomic<uint32_t> next_memtable_counter;
-    
+
     // Accumulated statistics
     size_t total_bytes;
     size_t num_entries;
-    
+
     // Mutex protecting buffer state (mutable so const methods can lock it)
     mutable std::mutex lock;
-    
+
     WALBuffer(size_t num_memtables);
 };
 
@@ -68,7 +70,18 @@ public:
                           const uint8_t* value, size_t value_len,
                           uint64_t sequence_number,
                           uint32_t& memtable_index);
-    
+
+    // Drainer append: identical serialization, but flushes WITHOUT fsync when
+    // the buffer fills — the caller (the WAL drain thread) applies the group
+    // fsync policy via FlushRaw(true) on its own interval. See
+    // docs/wal_design.md for the durability contract.
+    std::error_code AppendRaw(const uint8_t* key, size_t key_len,
+                              const uint8_t* value, size_t value_len,
+                              uint64_t sequence_number);
+
+    // Flush buffered bytes to the file; fsync iff fsync_now.
+    std::error_code FlushRaw(bool fsync_now);
+
     // Force flush any buffered writes
     // Useful for shutdown or explicit durability
     std::error_code Flush();
@@ -109,10 +122,18 @@ private:
     uint64_t last_sequence_number_;   // Last sequence number written (tracked in memory)
     bool header_written_;              // Whether we've written the header yet
     
-    // Internal methods
-    std::error_code FlushBuffer();
-    std::error_code WriteEntry(const uint8_t* key, size_t key_len,
-                              const uint8_t* value, size_t value_len);
+    // Internal methods (buffer_.lock held by callers)
+    // Serialize one entry into buffer_.flat:
+    //   [seq: 8B little-endian][key_len varint][key][value_len varint][value]
+    // The explicit per-entry sequence number (wire format v2) makes file order
+    // independent of sequence order — required because the decoupled write
+    // path can interleave entries slightly out of sequence, and replay must
+    // resolve by seq, not position. The only current reader
+    // (ReadSequenceNumberRange) parses header/footer only and is unaffected.
+    std::error_code AppendLocked(const uint8_t* key, size_t key_len,
+                                 const uint8_t* value, size_t value_len,
+                                 uint64_t sequence_number, bool fsync_on_flush);
+    std::error_code FlushFlatLocked(bool fsync_now);
     std::error_code WriteHeader(uint64_t first_sequence_number);
     size_t CalculateEntrySize(size_t key_len, size_t value_len) const;
     std::error_code OpenWALFile();

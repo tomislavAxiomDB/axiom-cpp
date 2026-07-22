@@ -3402,6 +3402,8 @@ int main(int argc, char* argv[]) {
         long long memtable_kb = 512;  // default 512 KB; bump for large runs
         int compaction_threads = 1, flush_threads = 1;  // bump for large runs
         bool skip_verify = false;  // skip the slow post-load/at-rest/empty/structural/invariant scans
+        int load_threads = 1;      // concurrent load writers (--load-threads N)
+        bool no_wal = false;       // bypass WAL (--no-wal): scaling diagnosis / bulk load
         for (int i = 2; i < argc; i++) {
             std::string arg = argv[i];
             auto next_val = [&](const char* f) -> long long {
@@ -3422,6 +3424,8 @@ int main(int argc, char* argv[]) {
             else if (arg == "--compaction-threads") compaction_threads = (int)next_val("--compaction-threads");
             else if (arg == "--flush-threads") flush_threads = (int)next_val("--flush-threads");
             else if (arg == "--skip-verify") skip_verify = true;
+            else if (arg == "--load-threads") load_threads = (int)next_val("--load-threads");
+            else if (arg == "--no-wal") no_wal = true;
             else { std::cerr << "unknown: " << arg << std::endl; return 1; }
         }
         std::error_code ec;
@@ -3448,6 +3452,7 @@ int main(int argc, char* argv[]) {
         config.trlmap_governor_fpr = governor_fpr;
         config.trlmap_widen_poll_ms = 50;
         config.compaction_poll_ms = 20;
+        config.disable_wal = no_wal;
 
         std::cout << "=== Churn Test === load " << load_n << ", churn " << churn_ops
                   << " ops (update-frac " << update_frac << "), " << get_threads
@@ -3464,9 +3469,12 @@ int main(int argc, char* argv[]) {
             return key;
         };
         auto do_put = [&](const std::vector<uint8_t>& key, std::mt19937_64& r) {
-            int vl = valueLenDist(r);
+            // Local distributions: the shared ones are formally stateful, and
+            // do_put now runs from concurrent loader threads.
+            std::uniform_int_distribution<int> vld(16, 128), bd(0, 255);
+            int vl = vld(r);
             std::vector<uint8_t> value(vl);
-            for (int j = 0; j < vl; j++) value[j] = (uint8_t)byteDist(r);
+            for (int j = 0; j < vl; j++) value[j] = (uint8_t)bd(r);
             std::error_code err = db.Put(key.data(), key.size(), value.data(), value.size());
             if (err) { std::cerr << "Put failed" << std::endl; exit(1); }
         };
@@ -3526,24 +3534,40 @@ int main(int argc, char* argv[]) {
             return std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now() - t0).count() / 1000.0;
         };
-        // Load-phase progress: the churn reporter only runs during churn, so
-        // print a heartbeat every ~2M keys (with instantaneous put rate) so a
-        // large load is not a silent black box.
-        int64_t last_load_i = 0;
-        double last_load_t = elapsed();
-        const int64_t load_tick = 2000000;
-        for (int64_t i = 0; i < load_n; i++) {
-            do_put(keys[(size_t)i], rng);
-            live_count.store((uint64_t)i + 1, std::memory_order_release);
-            if ((i + 1) % load_tick == 0) {
-                const double now = elapsed();
-                const double rate = (now > last_load_t) ? (double)(i + 1 - last_load_i) / (now - last_load_t) : 0.0;
-                std::cout << "  [" << now << " s] loaded " << (i + 1) << "/" << load_n
-                          << " (" << (uint64_t)rate << " puts/s)" << std::endl;
-                last_load_i = i + 1; last_load_t = now;
+        // Load phase, optionally multi-writer (--load-threads N): writers
+        // stripe the pre-generated keys (all distinct, so interleaving is
+        // arbitrary); each has its own value RNG (the shared mt19937 is not
+        // thread-safe). Thread 0 prints the heartbeat off a shared counter so
+        // a large load is never a silent black box.
+        {
+            std::atomic<int64_t> load_done_ctr{0};
+            const int lt = std::max(1, load_threads);
+            std::vector<std::thread> loaders;
+            for (int t = 0; t < lt; t++) {
+                loaders.emplace_back([&, t]() {
+                    std::mt19937_64 vrng(seed * 6364136223846793005ULL + 1442695040888963407ULL + t);
+                    int64_t last_i = 0;
+                    double last_t = 0.0;
+                    for (int64_t i = t; i < load_n; i += lt) {
+                        do_put(keys[(size_t)i], vrng);
+                        const int64_t done = load_done_ctr.fetch_add(1, std::memory_order_relaxed) + 1;
+                        if (t == 0 && done - last_i >= 2000000) {
+                            const double now = elapsed();
+                            const double rate = now > last_t ? (double)(done - last_i) / (now - last_t) : 0.0;
+                            std::cout << "  [" << now << " s] loaded " << done << "/" << load_n
+                                      << " (" << (uint64_t)rate << " puts/s)" << std::endl;
+                            last_i = done; last_t = now;
+                        }
+                    }
+                });
             }
+            for (auto& th : loaders) th.join();
         }
-        std::cout << "  [" << elapsed() << " s] load done (" << load_n << " keys)" << std::endl;
+        live_count.store((uint64_t)load_n, std::memory_order_release);
+        std::cout << "  [" << elapsed() << " s] load done (" << load_n << " keys, "
+                  << std::max(1, load_threads) << " writer(s), avg "
+                  << (uint64_t)(elapsed() > 0 ? (double)load_n / elapsed() : 0.0)
+                  << " puts/s)" << std::endl;
 
         // Post-load localization sweep: drain to quiescence, then verify every
         // loaded key is routable BEFORE any reader/churn concurrency. If keys are
@@ -3575,7 +3599,7 @@ int main(int argc, char* argv[]) {
                     }
                     std::cout << "  [" << elapsed() << " s] post-load draining: flushq=" << fq
                               << " compaction=" << (cq ? "quiescent" : "busy")
-                              << " governor=" << (gs ? "settled" : "migrating")
+                              << " governor=" << (gs ? "settled" : "pending")
                               << " stable=" << stable << "/5"
                               << " ssts=" << ssts << " diskMB=" << mb << std::endl;
                 }
@@ -3763,7 +3787,7 @@ int main(int argc, char* argv[]) {
                     }
                     std::cout << "  [" << elapsed() << " s] final draining: flushq=" << fq
                               << " compaction=" << (cq ? "quiescent" : "busy")
-                              << " governor=" << (gs ? "settled" : "migrating")
+                              << " governor=" << (gs ? "settled" : "pending")
                               << " stable=" << stable << "/5"
                               << " ssts=" << ssts << " diskMB=" << mb << std::endl;
                 }
@@ -3863,6 +3887,58 @@ int main(int argc, char* argv[]) {
                       << " GB | delta whole-DB " << (dT_total/GB) << " GB = " << bpk(dT_total)
                       << " b/k | delta anon " << (dT_anon/GB) << " GB = " << bpk(dT_anon)
                       << " b/k  (drop vs above = returnable allocator slack)" << std::endl;
+            PrintGlibcMallocHeapStats("post-trim");
+            // Post-trim resident attribution, mapping by mapping: every anon
+            // region with meaningful RSS, so the residual (post-trim minus
+            // routing) is attributed to named memory, not guessed at. The big
+            // regions identify themselves by virtual size: the Rinne handle
+            // table is a 1TB NORESERVE mmap, megaslabs are large fixed
+            // regions, [heap] is glibc, thread stacks are ~8MB each.
+            {
+                std::ifstream sm("/proc/self/smaps");
+                std::string line;
+                struct Reg { uint64_t va_kb=0, rss_kb=0; std::string name; };
+                std::vector<Reg> regs;
+                Reg cur; bool have = false;
+                while (std::getline(sm, line)) {
+                    // Header lines: "addr-addr perms offset dev inode [path]".
+                    // Field lines ("Rss:  12 kB") start with an uppercase
+                    // letter; headers start with a hex digit and have '-'
+                    // before the first space.
+                    const size_t sp0 = line.find(' ');
+                    const size_t dash0 = line.find('-');
+                    if (!line.empty() && isxdigit(static_cast<unsigned char>(line[0])) &&
+                        dash0 != std::string::npos && sp0 != std::string::npos && dash0 < sp0) {
+                        if (have && cur.rss_kb >= 2048) regs.push_back(cur);
+                        cur = Reg{}; have = true;
+                        // range
+                        const size_t dash = line.find('-');
+                        const size_t sp = line.find(' ');
+                        uint64_t a = strtoull(line.substr(0, dash).c_str(), nullptr, 16);
+                        uint64_t b = strtoull(line.substr(dash + 1, sp - dash - 1).c_str(), nullptr, 16);
+                        cur.va_kb = (b - a) / 1024;
+                        const size_t last_sp = line.rfind(' ');
+                        std::string nm = (last_sp + 1 < line.size()) ? line.substr(last_sp + 1) : "";
+                        cur.name = nm.empty() ? "[anon]" : nm;
+                    } else if (line.rfind("Rss:", 0) == 0) {
+                        uint64_t v = 0; for (char c : line) if (c >= '0' && c <= '9') v = v * 10 + (c - '0');
+                        cur.rss_kb = v;
+                    }
+                }
+                if (have && cur.rss_kb >= 2048) regs.push_back(cur);
+                std::sort(regs.begin(), regs.end(),
+                          [](const Reg& x, const Reg& y) { return x.rss_kb > y.rss_kb; });
+                std::cout << "  post-trim resident regions (rss>=2MB): " << std::endl;
+                size_t shown = 0; uint64_t shown_rss = 0;
+                for (const auto& r : regs) {
+                    if (shown++ >= 15) break;
+                    shown_rss += r.rss_kb;
+                    std::cout << "    rss " << (r.rss_kb / 1024) << " MB | va "
+                              << (r.va_kb / 1024) << " MB | " << r.name << std::endl;
+                }
+                std::cout << "    (top " << shown << " regions cover "
+                          << (shown_rss / 1024) << " MB resident)" << std::endl;
+            }
 #endif
         }
 

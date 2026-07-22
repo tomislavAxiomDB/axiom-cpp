@@ -48,6 +48,11 @@ struct DatabaseConfig {
     size_t flush_backlog_slowdown_sets = 2;
     size_t flush_backlog_stop_sets = 4;
     size_t delayed_write_bytes_per_sec = 32u * 1024 * 1024;
+
+    // Skip the WAL entirely (durability = flush only). For benchmarking the
+    // write path's scaling without WAL serialization; also legitimate for
+    // bulk loads that re-run on failure.
+    bool disable_wal = false;
     
     // Number of pages to accumulate before flushing buffer (default: 16)
     // Must be a power of 2, divisible by 8, and divide evenly into 16384
@@ -302,6 +307,37 @@ private:
     // WAL for durability (one per active memtable set)
     std::unique_ptr<WAL> wal_;
     std::string current_wal_file_path_;
+
+    // Decoupled WAL write path (docs/wal_design.md): writers enqueue into a
+    // bounded MPSC ring (Vyukov cells) and never touch the file; a single
+    // drainer thread feeds the existing WAL::Append. Ring is fixed-size by
+    // design — a full ring stalls producers, which is the WAL's bounded
+    // backpressure. Rotation rides the ring as a marker cell so every entry
+    // lands in its memtable set's file by ring order.
+    static constexpr size_t kWalRingCells = 1u << 15;   // x256B = 8 MB, fixed
+    static constexpr size_t kWalCellPayload = 232;
+    struct alignas(64) WalRingCell {
+        std::atomic<uint64_t> seq;   // Vyukov cell sequence
+        uint64_t op_seq;             // global sequence number of the entry
+        uint16_t key_len;
+        uint16_t value_len;
+        uint8_t kind;                // 0 = entry, 1 = rotate (payload = new path)
+        uint8_t payload[kWalCellPayload];
+    };
+    std::unique_ptr<WalRingCell[]> wal_ring_;
+    std::atomic<uint64_t> wal_ring_enq_{0};
+    uint64_t wal_ring_deq_ = 0;      // drainer-only
+    std::thread wal_drain_thread_;
+    std::atomic<bool> wal_drain_stop_{false};
+    void WalRingEnqueue(uint8_t kind, const uint8_t* key, size_t key_len,
+                        const uint8_t* value, size_t value_len, uint64_t op_seq);
+    void WalDrainThreadMain();
+    // Rotation, async flavor: pre-generates the next WAL path (so callers pair
+    // {set, old path} exactly as before), updates current_wal_file_path_, and
+    // enqueues the ROTATE marker. Always a fresh path — the old "reuse empty
+    // file" branch is unsound once file open/close is asynchronous (shared
+    // inode with the flush worker's post-flush delete).
+    void RotateWALAsync();
     mutable std::mutex wal_mutex_;
     
     // Global sequence number generator (atomic for thread safety)
