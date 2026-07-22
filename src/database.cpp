@@ -161,6 +161,45 @@ Database::~Database() {
 
 std::error_code Database::Put(const uint8_t* key, size_t key_len,
                               const uint8_t* value, size_t value_len) {
+    // WRITE BACKPRESSURE (RocksDB slowdown/stop pattern), applied at entry
+    // while holding NO locks, so the flush backlog is bounded by construction:
+    //   stop:     backlog >= stop_sets  -> block until a flush worker drains
+    //   slowdown: backlog >= slowdown_sets -> pace this write to the
+    //             configured byte rate (lock-free token bucket)
+    // Fast path costs one relaxed atomic load.
+    {
+        const size_t backlog = flush_queue_len_.load(std::memory_order_relaxed);
+        if (config_.flush_backlog_stop_sets > 0 &&
+            backlog >= config_.flush_backlog_stop_sets) {
+            std::unique_lock<std::mutex> lk(flush_queue_mutex_);
+            flush_backlog_cv_.wait(lk, [&] {
+                return flush_queue_.size() < config_.flush_backlog_stop_sets ||
+                       shutdown_flag_.load(std::memory_order_relaxed);
+            });
+        }
+        if (config_.flush_backlog_slowdown_sets > 0 &&
+            config_.delayed_write_bytes_per_sec > 0 &&
+            flush_queue_len_.load(std::memory_order_relaxed) >=
+                config_.flush_backlog_slowdown_sets) {
+            const uint64_t now_ns = static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count());
+            const uint64_t cost_ns =
+                static_cast<uint64_t>(key_len + value_len) * 1000000000ull /
+                config_.delayed_write_bytes_per_sec;
+            // Reserve a slot on the pacing clock. If the clock lags real time
+            // (pressure just began / long idle), pull it forward first so old
+            // credit can't fund an unbounded burst.
+            uint64_t prev = write_pace_ns_.load(std::memory_order_relaxed);
+            while (prev < now_ns &&
+                   !write_pace_ns_.compare_exchange_weak(prev, now_ns,
+                                                         std::memory_order_relaxed)) {}
+            const uint64_t slot = write_pace_ns_.fetch_add(cost_ns, std::memory_order_relaxed);
+            if (slot > now_ns)
+                std::this_thread::sleep_for(std::chrono::nanoseconds(slot - now_ns));
+        }
+    }
+
     // Copy key and value data immediately to ensure lifetime for both WAL and memtable
     std::vector<uint8_t> key_copy(key, key + key_len);
     std::vector<uint8_t> value_copy(value, value + value_len);
@@ -227,9 +266,10 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
             {
                 std::lock_guard<std::mutex> queue_lock(flush_queue_mutex_);
                 flush_queue_.push_back({active_memtable_set_, wal_file_path});
+                flush_queue_len_.store(flush_queue_.size(), std::memory_order_relaxed);
                 active_memtable_set_ = nullptr;  // Transfer ownership to queue
             }
-            
+
             // Create new active MemtableSet
             active_memtable_set_ = new MemtableSet(
                 config_.num_memtables,
@@ -1457,6 +1497,7 @@ void Database::ForceFlush() {
                 {
                     std::lock_guard<std::mutex> queue_lock(flush_queue_mutex_);
                     flush_queue_.push_back({active_memtable_set_, wal_file_path});
+                    flush_queue_len_.store(flush_queue_.size(), std::memory_order_relaxed);
                     active_memtable_set_ = nullptr;  // Transfer ownership to queue
                 }
 
@@ -1496,12 +1537,17 @@ void Database::ForceFlush() {
             }
             flush_queue_.pop_front();
         }
+        flush_queue_len_.store(0, std::memory_order_relaxed);
     }
+    flush_backlog_cv_.notify_all();
 }
 
 void Database::Shutdown() {
     // Set shutdown flag
     shutdown_flag_.store(true);
+    // Release any writers blocked in Put's backpressure stop-wait (their
+    // predicate checks shutdown_flag_).
+    flush_backlog_cv_.notify_all();
 
     // Flush WAL
     if (wal_) {
@@ -1536,9 +1582,11 @@ void Database::Shutdown() {
             memtable_set = front.first;
             wal_file_path = front.second;
             flush_queue_.pop_front();
+            flush_queue_len_.store(flush_queue_.size(), std::memory_order_relaxed);
             flushing_sets_.push_back(memtable_set);  // stays readable while being written
             in_flight_flushes_.fetch_add(1, std::memory_order_relaxed);
         }
+        flush_backlog_cv_.notify_all();  // backlog shrank: release stop-stalled writers
         if (memtable_set) {
             FlushMemtableSet(memtable_set, wal_file_path);
             
@@ -1586,9 +1634,10 @@ void Database::TriggerFlushIfNeeded() {
     {
         std::lock_guard<std::mutex> queue_lock(flush_queue_mutex_);
         flush_queue_.push_back({active_memtable_set_, wal_file_path});
+        flush_queue_len_.store(flush_queue_.size(), std::memory_order_relaxed);
         active_memtable_set_ = nullptr;  // Transfer ownership to queue
     }
-    
+
     // Create new active MemtableSet
     active_memtable_set_ = new MemtableSet(
         config_.num_memtables,
@@ -1611,11 +1660,14 @@ void Database::FlushWorkerThread() {
                 memtable_set = front.first;
                 wal_file_path = front.second;
                 flush_queue_.pop_front();
+                flush_queue_len_.store(flush_queue_.size(), std::memory_order_relaxed);
                 flushing_sets_.push_back(memtable_set);  // stays readable while being written
                 in_flight_flushes_.fetch_add(1, std::memory_order_relaxed);
             }
         }
-        
+        if (memtable_set)
+            flush_backlog_cv_.notify_all();  // backlog shrank: release stop-stalled writers
+
         // If we got a memtable set, flush it (without holding the lock)
         if (memtable_set) {
             FlushMemtableSet(memtable_set, wal_file_path);

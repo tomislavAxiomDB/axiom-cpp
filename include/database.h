@@ -36,6 +36,18 @@ struct DatabaseConfig {
     
     // Maximum size per memtable (default: 64 MiB)
     size_t max_memtable_size = 64 * 1024 * 1024;
+
+    // Write backpressure (RocksDB-style slowdown/stop), bounding the flush
+    // backlog so a write burst can never queue unbounded memtable memory
+    // (measured failure: a 100M load outran flush and silently held ~22 GB).
+    // Backlog is counted in queued MemtableSets (each up to
+    // num_memtables * max_memtable_size bytes).
+    //   - At >= slowdown sets: each Put is paced to delayed_write_bytes_per_sec.
+    //   - At >= stop sets: Put blocks until the flush workers drain below.
+    // 0 disables the respective trigger.
+    size_t flush_backlog_slowdown_sets = 2;
+    size_t flush_backlog_stop_sets = 4;
+    size_t delayed_write_bytes_per_sec = 32u * 1024 * 1024;
     
     // Number of pages to accumulate before flushing buffer (default: 16)
     // Must be a power of 2, divisible by 8, and divide evenly into 16384
@@ -253,6 +265,15 @@ private:
     // neither in memory nor on disk.
     std::vector<MemtableSet*> flushing_sets_;
     mutable std::mutex flush_queue_mutex_;
+    // Write backpressure: lock-free mirror of flush_queue_.size() so Put's
+    // fast path never touches flush_queue_mutex_; cv wakes stop-stalled
+    // writers when a flush worker pops (and on shutdown).
+    std::atomic<size_t> flush_queue_len_{0};
+    std::condition_variable flush_backlog_cv_;
+    // Slowdown pacing clock (ns since steady_clock epoch): each paced write
+    // reserves its slot via fetch_add(cost) — multi-writer-correct token
+    // bucket with no lock and no per-thread state.
+    std::atomic<uint64_t> write_pace_ns_{0};
     
     // Background flush threads
     std::vector<std::thread> flush_threads_;
