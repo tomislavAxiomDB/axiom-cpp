@@ -43,6 +43,12 @@ Database::Database(const DatabaseConfig& config)
     std::error_code ec;
     std::filesystem::create_directories(config_.data_directory, ec);
 
+    // Slab recycling retention = one memtable-set budget: steady-state slab
+    // turnover is syscall-free while idle residency never exceeds what one
+    // live set would hold anyway.
+    SlabPool::Instance().SetRetentionCap(
+        config_.num_memtables * config_.max_memtable_size);
+
     if (!config_.size_tiered) {
         // Legacy single-level layout: one value space, persistence enabled.
         trl_map_ = std::make_unique<TRLMap>(

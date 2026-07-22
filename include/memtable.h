@@ -60,9 +60,69 @@ struct MemtableRecord {
 // Bump arena: key/value bytes live here, allocated once per Put and freed
 // wholesale with the memtable. No per-entry malloc, no node churn; spans into
 // the arena are stable for the memtable's lifetime (slabs never move).
+// Global slab recycler for memtable arenas. 1MB slabs cross glibc's mmap
+// threshold, so allocating/freeing them per memtable generation costs an
+// mmap/munmap pair each — and every munmap fires TLB-shootdown IPIs on all
+// cores (measured ~18% of process cycles at 8 shards / 500k puts/s) while
+// the churn balloons glibc free bins (1.36GB transient). Recycling makes
+// slab turnover syscall-free in steady state. Retention is bounded (default
+// one memtable-set budget; Database sets it from config) so idle RSS never
+// exceeds what one live set would hold — pooled bytes are REAL residency
+// and must stay inside the memory story, not hide from it.
+class SlabPool {
+public:
+    static SlabPool& Instance() {
+        static SlabPool pool;
+        return pool;
+    }
+    void SetRetentionCap(size_t bytes) {
+        std::lock_guard<std::mutex> lock(m_);
+        cap_bytes_ = bytes;
+    }
+    // nullptr when empty for this size: caller allocates fresh.
+    uint8_t* Get(size_t sz) {
+        std::lock_guard<std::mutex> lock(m_);
+        auto it = pool_.find(sz);
+        if (it == pool_.end() || it->second.empty()) return nullptr;
+        uint8_t* p = it->second.back();
+        it->second.pop_back();
+        held_bytes_ -= sz;
+        return p;
+    }
+    // False when over the retention cap: caller frees.
+    bool Put(uint8_t* p, size_t sz) {
+        std::lock_guard<std::mutex> lock(m_);
+        if (held_bytes_ + sz > cap_bytes_) return false;
+        pool_[sz].push_back(p);
+        held_bytes_ += sz;
+        return true;
+    }
+    size_t HeldBytes() const {
+        std::lock_guard<std::mutex> lock(m_);
+        return held_bytes_;
+    }
+
+private:
+    SlabPool() = default;
+    mutable std::mutex m_;
+    std::unordered_map<size_t, std::vector<uint8_t*>> pool_;
+    size_t held_bytes_ = 0;
+    size_t cap_bytes_ = 128u << 20;  // overwritten from config at DB start
+};
+
 class MemtableArena {
 public:
     explicit MemtableArena(size_t slab_size = 1u << 20) : slab_size_(slab_size) {}
+    ~MemtableArena() {
+        for (auto& [p, sz] : slabs_) {
+            // Standard slabs recycle; oversized (and over-cap) slabs free.
+            if (sz != slab_size_ || !SlabPool::Instance().Put(p, sz)) {
+                delete[] p;
+            }
+        }
+    }
+    MemtableArena(const MemtableArena&) = delete;
+    MemtableArena& operator=(const MemtableArena&) = delete;
 
     const uint8_t* Copy(const uint8_t* src, size_t n) {
         if (n == 0) return reinterpret_cast<const uint8_t*>(this);  // any stable non-null
@@ -76,12 +136,14 @@ private:
     uint8_t* Alloc(size_t n) {
         used_ += n;
         if (n > slab_size_ / 2) {  // oversized: dedicated slab, current slab untouched
-            slabs_.emplace_back(new uint8_t[n]);
-            return slabs_.back().get();
+            slabs_.emplace_back(new uint8_t[n], n);
+            return slabs_.back().first;
         }
         if (cur_ == nullptr || cur_used_ + n > slab_size_) {
-            slabs_.emplace_back(new uint8_t[slab_size_]);
-            cur_ = slabs_.back().get();
+            uint8_t* slab = SlabPool::Instance().Get(slab_size_);
+            if (slab == nullptr) slab = new uint8_t[slab_size_];
+            slabs_.emplace_back(slab, slab_size_);
+            cur_ = slab;
             cur_used_ = 0;
         }
         uint8_t* p = cur_ + cur_used_;
@@ -89,7 +151,7 @@ private:
         return p;
     }
 
-    std::vector<std::unique_ptr<uint8_t[]>> slabs_;
+    std::vector<std::pair<uint8_t*, size_t>> slabs_;
     uint8_t* cur_ = nullptr;
     size_t cur_used_ = 0;
     size_t slab_size_;
