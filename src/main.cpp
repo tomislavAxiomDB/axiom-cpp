@@ -3697,7 +3697,52 @@ int main(int argc, char* argv[]) {
                                << " visible-after-ms=" << visible_after_ms
                                << " quiescent=" << db.CompactionQuiescent() << " cands=[";
                             for (uint16_t cv : db.GetTRLMap()->Get(k.data(), k.size())) os << " " << cv;
-                            os << " ]" << std::endl;
+                            os << " ]";
+                            // For the first few misses, name the run that SHOULD hold
+                            // this key: scan every live run's .trl segments for its
+                            // hash (ground truth for route membership). Expensive but
+                            // the run has already failed — this is the autopsy.
+                            if (mn < 6) {
+                                const uint64_t h =
+                                    db.GetTRLMap()->HashOfKey(k.data(), k.size());
+                                os << " hash=" << std::hex << h << std::dec << " seg_in=[";
+                                namespace fs = std::filesystem;
+                                for (const auto& ent : fs::directory_iterator(data_dir)) {
+                                    if (ent.path().extension() != ".vpmeta") continue;
+                                    const std::string bid = ent.path().stem().string();
+                                    std::vector<uint64_t> sids;
+                                    for (const auto& e3 : fs::directory_iterator(data_dir)) {
+                                        const std::string fn = e3.path().filename().string();
+                                        if (fn.rfind(bid + "-", 0) == 0 &&
+                                            e3.path().extension() == ".trl") {
+                                            try {
+                                                sids.push_back(std::stoull(
+                                                    fn.substr(bid.size() + 1,
+                                                              fn.size() - bid.size() - 5),
+                                                    nullptr, 16));
+                                            } catch (...) {}
+                                        }
+                                    }
+                                    if (sids.empty()) continue;
+                                    auto seg = axiom::LoadRunTrlHashes(data_dir, bid, sids);
+                                    if (std::binary_search(seg.begin(), seg.end(), h))
+                                        os << " " << bid;
+                                }
+                                os << " ] flips=[";
+                                // Probe single-bit-flipped hashes: a hit means the
+                                // entry EXISTS but is mis-addressed; the bit position
+                                // names the transition that mis-filed it.
+                                for (int fb = 0; fb < 32; fb++) {
+                                    auto fc = db.GetTRLMap()->GetByHash(h ^ (1ULL << (63 - fb)));
+                                    if (!fc.empty()) {
+                                        os << " b" << fb << ":(";
+                                        for (uint16_t v2 : fc) os << " " << v2;
+                                        os << " )";
+                                    }
+                                }
+                                os << " ]";
+                            }
+                            os << std::endl;
                             std::cerr << os.str();
                         }
                     }

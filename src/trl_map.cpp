@@ -1950,6 +1950,15 @@ void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
             }
         }
 
+        // Conservation: every parent entry lands in exactly one child — a
+        // drop here is permanent route loss surfacing minutes later as
+        // unexplainable read misses.
+        if (static_cast<uint32_t>(out_idx[0]) + static_cast<uint32_t>(out_idx[1]) != ec) {
+            std::cerr << "[trlmap] FATAL widen-split dropped entries: parent=" << cidx
+                      << " ec=" << ec << " child0=" << out_idx[0]
+                      << " child1=" << out_idx[1] << " level=" << level_index << std::endl;
+            std::abort();
+        }
         for (int side = 0; side < 2; ++side) {
             if (dst[side] == nullptr) continue;
             const uint64_t gc = gc0 + static_cast<uint64_t>(side);
@@ -2067,6 +2076,16 @@ void TRLMap::MergeRepackNarrowedChunk(Layout& snap, MigrationState& mig,
             static_cast<uint8_t>(1U << (static_cast<size_t>(open_slot_j) % 8));
     }
 
+    // Conservation: both parents' entries land in the one child.
+    {
+        const uint32_t ec_sum = snap.chunks[oc0].elementCount + snap.chunks[oc1].elementCount;
+        if (out_idx != ec_sum) {
+            std::cerr << "[trlmap] FATAL narrow-merge dropped entries: parents=" << oc0
+                      << "," << oc1 << " sum=" << ec_sum << " child=" << out_idx
+                      << " level=" << level_index << std::endl;
+            std::abort();
+        }
+    }
     child.elementCount = out_idx;
     ReleaseEntries(child.entries_handle);
     UnlockChunkAt(mig.staging_lock_bitmap, gc);
@@ -2173,6 +2192,7 @@ void TRLMap::NotifyBucketCreated(uint16_t value) {
 }
 
 void TRLMap::WidenLevelBitspace(size_t level_index) {
+    std::unique_lock<std::shared_mutex> freeze(width_freeze_);  // no width change mid-sweep
     std::lock_guard<std::mutex> lock(widen_mutex_);
 
     // Single writer: layout_ transitions are serialized by widen_mutex_, and
@@ -2223,6 +2243,7 @@ void TRLMap::WidenLevelBitspace(size_t level_index) {
 }
 
 void TRLMap::NarrowLevelBitspace(size_t level_index) {
+    std::unique_lock<std::shared_mutex> freeze(width_freeze_);  // no width change mid-sweep
     std::lock_guard<std::mutex> lock(widen_mutex_);
 
     // Single writer (widen_mutex_ serializes all layout_ transitions).
@@ -2255,6 +2276,7 @@ void TRLMap::NarrowLevelBitspace(size_t level_index) {
 }
 
 void TRLMap::RelaLevelBitspace(size_t level_index, uint32_t la_new) {
+    std::unique_lock<std::shared_mutex> freeze(width_freeze_);  // no width change mid-sweep
     std::lock_guard<std::mutex> lock(widen_mutex_);
     Layout* cur = layout_;
     if (cur->levels.empty() || level_index >= cur->levels.size()) return;
@@ -2277,6 +2299,7 @@ void TRLMap::RelaLevelBitspace(size_t level_index, uint32_t la_new) {
 }
 
 bool TRLMap::AddLevel(const LevelConfig& level) {
+    std::unique_lock<std::shared_mutex> freeze(width_freeze_);  // no width change mid-sweep
     std::lock_guard<std::mutex> lock(widen_mutex_);
     Layout* cur = layout_;
     if (cur->levels.empty()) return false;  // multi-level mode only
@@ -2880,8 +2903,11 @@ void TRLMap::StartLevelLoadWorkers(double widen_load_threshold, std::chrono::mil
 }
 
 std::vector<uint16_t> TRLMap::Get(const uint8_t* key, size_t keyLen) {
+    return GetByHash(HashKey(key, keyLen));
+}
+
+std::vector<uint16_t> TRLMap::GetByHash(uint64_t hash) {
     std::vector<uint16_t> result;
-    uint64_t hash = HashKey(key, keyLen);
 
     // One read-side section + one snapshot for the whole operation. The
     // snapshot is immutable (only mig->old_chunk_valid elements flip, 1→0),
@@ -3360,6 +3386,15 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value) {
 
         if (src != nullptr) ReleaseEntries(chunk.entries_handle);
         ReleaseEntries(newHandle);
+        // Conservation: the merge-rebuild must emit EXACTLY the old entries
+        // plus the batch — a silent drop here is permanent route loss (reads
+        // miss forever). Abort loudly with forensics instead.
+        if (dstEntry != newCount) {
+            std::cerr << "[trlmap] FATAL insert-rebuild dropped entries: chunk=" << cidx
+                      << " old=" << ec << " batch=" << m << " emitted=" << dstEntry
+                      << " level=" << levelIdx << std::endl;
+            std::abort();
+        }
         const uint64_t oldHandle = chunk.entries_handle;
         chunk.entries_handle = newHandle;
         chunk.capacityBytes = HeapSizeToChunkCapacity(newHeap);
@@ -3861,6 +3896,14 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
                 chunk.bitmap[slotBit / 8] &= static_cast<uint8_t>(~(1u << (slotBit % 8)));
             }
             ni = ne;
+        }
+        // Conservation: survivors + drops must equal what was here. A repack
+        // that loses more than it dropped is permanent route loss.
+        if (dstEntry + drops != ec) {
+            std::cerr << "[trlmap] FATAL remove-repack lost entries: chunk=" << cidx
+                      << " old=" << ec << " drops=" << drops << " kept=" << dstEntry
+                      << " level=" << level_idx << std::endl;
+            std::abort();
         }
         chunk.elementCount = dstEntry;
         if (drops > 0 && level_packed_entry_counts_ && level_idx < level_packed_entry_counts_len_) {

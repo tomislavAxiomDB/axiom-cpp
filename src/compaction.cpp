@@ -701,6 +701,7 @@ std::optional<BucketMetadata> CompactRuns(
 
     if (on_output_allocated)
         on_output_allocated(output_bucket_id);
+    std::cerr << "[tiering] alloc-out " << output_bucket_id << std::endl;
 
     // Seq range for the compacted run (union of input runs).
     uint64_t min_seq = 0, max_seq = 0;
@@ -1072,6 +1073,12 @@ std::optional<BucketMetadata> CompactRuns(
     // list — sound because the merge consumed the inputs entirely (see
     // TRLMap::CompactHash).
     if (trl_map != nullptr) {
+        // Pin level widths for the WHOLE sweep (insert pass through remove
+        // pass): the insert-before-remove alias protection only covers keys
+        // aliased at insert-time width; a width change mid-sweep grows the
+        // net and removals then destroy routes of uncovered keys (measured:
+        // permanent route loss at flush-threads 4). Width changers defer.
+        auto width_freeze = trl_map->AcquireSweepWidthFreeze();
         const auto sweep_t0 = std::chrono::steady_clock::now();
         std::vector<uint16_t> input_numbers;
         input_numbers.reserve(input_bucket_ids.size());
@@ -1151,8 +1158,10 @@ std::optional<BucketMetadata> CompactRuns(
         run_pass(/*insert_pass=*/false);
         const double sweep_s = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - sweep_t0).count();
+        std::ostringstream in_list;
+        for (uint16_t nn : input_numbers) in_list << " " << nn;
         std::cerr << "[tiering] route-flip sweep: " << output_bucket_id << " keys="
-                  << flipped << " inputs=" << input_bucket_ids.size()
+                  << flipped << " remove-values=[" << in_list.str() << " ] inputs=" << input_bucket_ids.size()
                   << " insert=" << std::fixed << std::setprecision(2) << insert_s
                   << "s total=" << sweep_s << "s" << std::endl;
     }
@@ -1168,6 +1177,11 @@ std::optional<BucketMetadata> CompactRuns(
         std::filesystem::remove(data_directory + "/" + bucket_id + ".csmeta", ec);
     }
 
+    {
+        std::ostringstream fr;
+        for (const std::string& bid : input_bucket_ids) fr << " " << bid;
+        std::cerr << "[tiering] free-inputs" << fr.str() << " (out=" << output_bucket_id << ")" << std::endl;
+    }
     for (const std::string& bid : input_bucket_ids) {
         uint32_t id = bucket_id_allocator->ParseBucketId(bid);
         std::error_code rec_ec;

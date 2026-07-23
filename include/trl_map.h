@@ -194,6 +194,9 @@ public:
     TRLMap& operator=(TRLMap&&) = delete;
 
     std::vector<uint16_t> Get(const uint8_t* key, size_t keyLen);
+    // Same lookup from a precomputed hash (diagnostics: lets the harness
+    // probe bit-flipped hashes to detect mis-addressed entries).
+    std::vector<uint16_t> GetByHash(uint64_t hash);
 
     void Put(const uint8_t* key, size_t keyLen, uint16_t value,
              const std::string& sstable_id = std::string());
@@ -207,6 +210,20 @@ public:
     // in-flight migration fall back to the per-key path (rare, correct).
     void PutHashBatch(uint64_t* hashes, size_t n, uint16_t value,
                       const std::string& sstable_id = std::string());
+    // Route-flip sweeps hold this SHARED across their whole insert+remove
+    // span. LOAD-BEARING for read safety: the sweep's insert-before-remove
+    // alias protection requires level widths pinned from the first insert to
+    // the last remove — a widen/narrow/rela completing MID-SWEEP grows the
+    // la-alias net, letting removals take entries of keys the insert pass
+    // never covered (measured: permanent route loss, 10-121 unrecovered read
+    // misses per 50M churn run at flush-threads 4). Width changers take it
+    // EXCLUSIVE and simply defer a few seconds — consistent with the
+    // burst-stable governor's deferral under active compaction. Sweeps never
+    // block on width changers (batch mutations use migration fallbacks), so
+    // there is no cycle.
+    std::shared_lock<std::shared_mutex> AcquireSweepWidthFreeze() {
+        return std::shared_lock<std::shared_mutex>(width_freeze_);
+    }
     // One bounded slice of PutHashBatch under its own RCU read section.
     // PUT sections MUST be bounded: a batch-length section holds the RCU
     // grace period open for the batch's whole duration, and a widen's
@@ -539,6 +556,10 @@ private:
     // Serialized with widen_mutex_. Set to target cfg during intra-level widen; empty when steady.
     std::vector<std::optional<LevelConfig>> level_pending_cfg_;
     std::mutex widen_mutex_;
+    // See AcquireSweepWidthFreeze(): shared = sweep in flight, exclusive =
+    // layout/width transition (widen/narrow/rela/add-level). Always acquired
+    // BEFORE widen_mutex_ by the exclusive side.
+    std::shared_mutex width_freeze_;
 
     uint32_t LevelForGlobalSlotInLayout(uint64_t global_slot,
                                         const std::vector<LevelState>& lv) const;
