@@ -48,7 +48,13 @@ public:
 
 private:
     static constexpr size_t kPageSize = 4096;
-    static constexpr size_t kReadChunkPages = 4;
+    // 1MB read chunks: merge reads are sequential, and the old 16KB requests
+    // made every reader chain latency-bound (~0.08ms per 16KB = a ~200MB/s
+    // ceiling per stream BEFORE interleaved merge CPU; measured merge bodies
+    // moved ~120MB/s total against a 420MB/s device). Large requests amortize
+    // the latency; memory cost is 1MB per open cursor (bounded: ~16 cursors
+    // per merge worst case).
+    static constexpr size_t kReadChunkPages = 256;
     static constexpr size_t kReadChunkBytes = kPageSize * kReadChunkPages;
 
     bool RefillBuffer();

@@ -217,6 +217,12 @@ bool SortedRunReader::Next(std::vector<uint8_t>& key, std::vector<uint8_t>& valu
 
         if (parse_pos_ >= logical_buffer_.size()) {
             if (global_page_ >= total_pages_) return false;
+            // Fully consumed: reset instead of appending after the dead
+            // prefix. The mid-record span paths already trim; this bounds the
+            // buffer strictly at ~one read chunk in the aligned case too.
+            run_stream_offset_ += parse_pos_;
+            logical_buffer_.clear();
+            parse_pos_ = 0;
             if (!RefillBuffer()) return false;
             continue;
         }
