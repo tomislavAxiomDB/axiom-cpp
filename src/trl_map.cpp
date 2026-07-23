@@ -3153,12 +3153,38 @@ void TRLMap::PutHashBatch(uint64_t* hashes, size_t n, uint16_t value,
                           const std::string& sstable_id) {
     if (n == 0) return;
 
-    // One read-side section for the whole batch: the snapshot is immutable
-    // (only mig->old_chunk_valid flips 1→0), the same guarantee the per-key
-    // insert relies on. Route every hash, then process chunk groups under
-    // their locks. Order within a slot preserves per-key semantics: Put
-    // prepends at the slot's run head, so applying the batch in array order
-    // means the stream ends up [last..first, old entries...] per slot.
+    // Segment appends up front (batch order, same bytes as per-key Puts); the
+    // per-key fallback in the section passes an empty sstable_id so nothing
+    // doubles.
+    if (!sstable_id.empty()) {
+        AppendHashesToSegment(hashes, n, sstable_id);
+    }
+
+    // BOUNDED read-side sections: the batch runs in slices, each under its
+    // OWN RcuReadGuard with routing re-derived from the then-current layout.
+    // A single batch-length section held the RCU grace period open for the
+    // batch's full duration — measured 45-65s of whole-system zero-IO stall
+    // when a flush batch crossed an L0 widen's migration window (every chunk
+    // group redirected to the per-key fallback) while
+    // RebuildLayoutForConfigs sat in synchronize_rcu waiting for THIS batch.
+    // Slicing closes grace periods in milliseconds; the migration completes
+    // and later slices return to the dense path on their fresh snapshot.
+    // Per-slot stream order is unchanged: each slice prepends at the slot
+    // head in array order, so the final head is the batch's last key —
+    // exactly the sequential per-key outcome.
+    constexpr size_t kSectionKeys = 65536;
+    size_t done = 0;
+    while (done < n) {
+        const size_t take = std::min(kSectionKeys, n - done);
+        PutHashBatchSection(hashes + done, take, value);
+        done += take;
+    }
+}
+
+// One slice: the snapshot is immutable within the section (only
+// mig->old_chunk_valid flips 1->0), the same guarantee the per-key insert
+// relies on. Route every hash, then process chunk groups under their locks.
+void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value) {
     RcuReadGuard rcu;
     const Layout& lay = *rcu_dereference(layout_);
     const MigrationState* mig = lay.mig;
@@ -3189,12 +3215,6 @@ void TRLMap::PutHashBatch(uint64_t* hashes, size_t n, uint16_t value,
         ((valueBits >= 64) ? ~0ULL : ((1ULL << valueBits) - 1ULL));
     const uint8_t w_ins =
         st.value_widths[static_cast<size_t>(value - st.cfg.valueMin)];
-
-    // Segment appends up front (batch order, same bytes as per-key Puts); the
-    // per-key fallback below passes an empty sstable_id so nothing doubles.
-    if (!sstable_id.empty()) {
-        for (size_t i = 0; i < n; ++i) AppendToSstableSegment(lay, hashes[i], sstable_id);
-    }
 
     struct BatchItem {
         uint64_t chunkIdx;
@@ -3859,6 +3879,19 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
 void TRLMap::RemoveRoutesByHashBatch(const uint64_t* hashes, size_t n,
                                      const std::vector<uint16_t>& values) {
     if (n == 0 || values.empty()) return;
+    // Bounded read-side sections, same reasoning as PutHashBatch: never hold
+    // one RCU section for a multi-million-hash batch.
+    constexpr size_t kSectionKeys = 65536;
+    size_t done = 0;
+    while (done < n) {
+        const size_t take = std::min(kSectionKeys, n - done);
+        RemoveRoutesByHashBatchSection(hashes + done, take, values);
+        done += take;
+    }
+}
+
+void TRLMap::RemoveRoutesByHashBatchSection(const uint64_t* hashes, size_t n,
+                                            const std::vector<uint16_t>& values) {
     RcuReadGuard rcu;
     const Layout& lay = *rcu_dereference(layout_);
     // Partition the shared value list by level, then route every hash once
@@ -4147,33 +4180,43 @@ void TRLMap::CompactHashWithLayout(const Layout& lay, uint64_t hash,
 }
 
 void TRLMap::AppendToSstableSegment(const Layout& lay, uint64_t hash, const std::string& sstable_id) {
-    if (sstable_id.empty()) return;
     (void)lay;
+    AppendHashesToSegment(&hash, 1, sstable_id);
+}
+
+void TRLMap::AppendHashesToSegment(const uint64_t* hashes, size_t n, const std::string& sstable_id) {
+    if (sstable_id.empty() || n == 0) return;
     // Full 64-bit hashes: supersede-time removal decides membership of a key in
     // a prior run from these segments, and any truncation aliases at exactly
     // the granularity that would delete a colliding live key's entry. Records
     // stay self-describing (leading width byte), so Replay handles any width.
     const uint32_t num_bits = 64;
-    uint64_t hash_top = hash >> (64 - num_bits);
-    size_t payload_bytes = (num_bits + 7) / 8;
-    std::lock_guard<std::mutex> lock(sstable_segments_mutex_);
-    std::vector<uint8_t>& vec = sstable_hash_segments_[sstable_id];
+    const size_t payload_bytes = (num_bits + 7) / 8;
+    SegmentShard& sh = SegmentShardFor(sstable_id);
+    std::lock_guard<std::mutex> lock(sh.mu);
+    std::vector<uint8_t>& vec = sh.map[sstable_id];
     size_t prev = vec.size();
-    vec.resize(prev + 1 + payload_bytes);
-    vec[prev] = static_cast<uint8_t>(num_bits);
-    for (size_t i = 0; i < payload_bytes; ++i) {
-        vec[prev + 1 + i] = static_cast<uint8_t>(hash_top >> (i * 8));
+    vec.resize(prev + n * (1 + payload_bytes));
+    uint8_t* out = vec.data() + prev;
+    for (size_t k = 0; k < n; ++k) {
+        const uint64_t h = hashes[k];
+        out[0] = static_cast<uint8_t>(num_bits);
+        for (size_t i = 0; i < payload_bytes; ++i) {
+            out[1 + i] = static_cast<uint8_t>(h >> (i * 8));
+        }
+        out += 1 + payload_bytes;
     }
 }
 
 std::vector<uint8_t> TRLMap::TakeSstableSegment(const std::string& sstable_id) {
-    std::lock_guard<std::mutex> lock(sstable_segments_mutex_);
-    auto it = sstable_hash_segments_.find(sstable_id);
-    if (it == sstable_hash_segments_.end()) {
+    SegmentShard& sh = SegmentShardFor(sstable_id);
+    std::lock_guard<std::mutex> lock(sh.mu);
+    auto it = sh.map.find(sstable_id);
+    if (it == sh.map.end()) {
         return std::vector<uint8_t>();
     }
     std::vector<uint8_t> result = std::move(it->second);
-    sstable_hash_segments_.erase(it);
+    sh.map.erase(it);
     return result;
 }
 

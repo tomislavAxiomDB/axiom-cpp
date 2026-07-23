@@ -327,6 +327,19 @@ bool MergePartition(const std::string& data_directory,
         current_sstable_segment_id = oss.str();
     }
 
+    // Segment-append batching: per-key appends took a (sharded) lock plus a
+    // string-keyed map lookup for every merged key. Buffer locally, flush in
+    // bulk — always BEFORE the segment is Taken at rotation/end.
+    std::vector<uint64_t> seg_hash_buf;
+    if (trl_map != nullptr) seg_hash_buf.reserve(65536);
+    auto flush_seg_hashes = [&]() {
+        if (trl_map != nullptr && !seg_hash_buf.empty()) {
+            trl_map->AppendHashesToSegment(seg_hash_buf.data(), seg_hash_buf.size(),
+                                           current_sstable_segment_id);
+            seg_hash_buf.clear();
+        }
+    };
+
     std::vector<uint8_t> kv_buf_res;
     kv_buf_res.reserve(4094);
 
@@ -403,8 +416,8 @@ bool MergePartition(const std::string& data_directory,
         // measured 0.4->2.7 wasted probes/get across one merge as covered keys
         // fell back to recency walks.)
         if (trl_map != nullptr) {
-            trl_map->AppendHashToSegment(trl_map->HashOfKey(key.data(), key.size()),
-                                         current_sstable_segment_id);
+            seg_hash_buf.push_back(trl_map->HashOfKey(key.data(), key.size()));
+            if (seg_hash_buf.size() >= 65536) flush_seg_hashes();
         }
         if (out.first_key.empty()) out.first_key = key;
         ++keys_emitted;
@@ -515,6 +528,7 @@ bool MergePartition(const std::string& data_directory,
                     close(sstable_fd);
                     return false;
                 }
+                flush_seg_hashes();
                 if (!WriteSstableTrlSegment(trl_map, data_directory, current_sstable_segment_id,
                                             zstd_compression_level, error)) {
                     close(sstable_fd);
@@ -613,6 +627,7 @@ bool MergePartition(const std::string& data_directory,
         close(sstable_fd);
         return false;
     }
+    flush_seg_hashes();
     if (!WriteSstableTrlSegment(trl_map, data_directory, current_sstable_segment_id,
                                 zstd_compression_level, error)) {
         close(sstable_fd);

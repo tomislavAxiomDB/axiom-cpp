@@ -207,6 +207,14 @@ public:
     // in-flight migration fall back to the per-key path (rare, correct).
     void PutHashBatch(uint64_t* hashes, size_t n, uint16_t value,
                       const std::string& sstable_id = std::string());
+    // One bounded slice of PutHashBatch / RemoveRoutesByHashBatch under its
+    // own RCU read section. Sections MUST be bounded: a batch-length section
+    // holds the RCU grace period open for the batch's whole duration, and a
+    // widen's RebuildLayoutForConfigs waits on that grace period (measured
+    // 45-65s whole-system stall when a flush batch crossed an L0 migration).
+    void PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value);
+    void RemoveRoutesByHashBatchSection(const uint64_t* hashes, size_t n,
+                                        const std::vector<uint16_t>& values);
 
     // Compaction primitive: for this key, remove one entry per old_value, then insert one entry
     // for new_value (the compacted output run). Call once per key during merge.
@@ -229,6 +237,10 @@ public:
     // Append a key hash to an sstable's .trl segment (merge loop: segments
     // are written during the merge; route flips happen after registration).
     void AppendHashToSegment(uint64_t hash, const std::string& sstable_id);
+    // Bulk variant: one shard lock + one map lookup for the whole batch.
+    // Callers that emit millions of hashes (merge partitions) buffer locally
+    // and flush through this before the segment is Taken.
+    void AppendHashesToSegment(const uint64_t* hashes, size_t n, const std::string& sstable_id);
 
     // Remove up to one route per (hash, value) — the removal half of the
     // deferred flip's SECOND pass. Tolerates misses. Must only run after
@@ -534,8 +546,19 @@ private:
 
     // Per-SSTable hash accumulation for co-located persistence.
     // Maps sstable_id -> packed hashes (8 bytes LE each).
-    std::unordered_map<std::string, std::vector<uint8_t>> sstable_hash_segments_;
-    std::mutex sstable_segments_mutex_;
+    // Per-sstable hash segments, sharded by segment id: concurrent writers
+    // (flushers + every merge partition) each append to their OWN current
+    // segment, so sharding gives them (mostly) private locks instead of one
+    // global mutex acquired per key.
+    static constexpr size_t kSegmentShards = 16;
+    struct SegmentShard {
+        std::mutex mu;
+        std::unordered_map<std::string, std::vector<uint8_t>> map;
+    };
+    SegmentShard segment_shards_[kSegmentShards];
+    SegmentShard& SegmentShardFor(const std::string& sstable_id) {
+        return segment_shards_[std::hash<std::string>{}(sstable_id) % kSegmentShards];
+    }
 
     std::string trlmap_dir_;
     uint64_t layout_epoch_ = 0;
