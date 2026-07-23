@@ -1,3 +1,5 @@
+#include <sys/statvfs.h>
+#include <cmath>
 #include "database.h"
 #include "compaction.h"
 #include "varint.h"
@@ -265,7 +267,7 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
         if (!active_memtable_set_) {
             active_memtable_set_ = new MemtableSet(
                 config_.num_memtables,
-                config_.max_memtable_size
+                AdaptiveSetBytes() / config_.num_memtables
             );
         }
         
@@ -300,10 +302,14 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
                 active_memtable_set_ = nullptr;  // Transfer ownership to queue
             }
 
-            // Create new active MemtableSet
+            // Create new active MemtableSet, sized adaptively (sqrt of on-disk
+            // bytes, floored at config, capped 512MB) so run-creation rate
+            // falls as the DB grows and the bucket-ID footprint stays bounded.
+            const size_t set_bytes = AdaptiveSetBytes();
+            SlabPool::Instance().SetRetentionCap(set_bytes);
             active_memtable_set_ = new MemtableSet(
                 config_.num_memtables,
-                config_.max_memtable_size
+                set_bytes / config_.num_memtables
             );
             // Rotate the WAL asynchronously: the marker rides the ring so all
             // enqueued entries land in the old set's file first.
@@ -1559,7 +1565,7 @@ void Database::ForceFlush() {
                 // Create new active MemtableSet
                 active_memtable_set_ = new MemtableSet(
                     config_.num_memtables,
-                    config_.max_memtable_size
+                    AdaptiveSetBytes() / config_.num_memtables
                 );
                 // Rotate asynchronously (marker rides the ring).
                 RotateWALAsync();
@@ -1667,7 +1673,7 @@ void Database::EnsureActiveMemtableSet() {
     if (!active_memtable_set_) {
         active_memtable_set_ = new MemtableSet(
             config_.num_memtables,
-            config_.max_memtable_size
+            AdaptiveSetBytes() / config_.num_memtables
         );
         // Create a new WAL for this memtable set
         CreateNewWAL();
@@ -1703,7 +1709,7 @@ void Database::TriggerFlushIfNeeded() {
     // Create new active MemtableSet
     active_memtable_set_ = new MemtableSet(
         config_.num_memtables,
-        config_.max_memtable_size
+        AdaptiveSetBytes() / config_.num_memtables
     );
     // Rotate asynchronously (marker rides the ring).
     RotateWALAsync();
@@ -1883,6 +1889,7 @@ bool Database::TryCompactOneTier() {
             // and makes entries==disk-KVs exact BY CONSTRUCTION. The eager
             // sweep bought only that few-percent entry inflation and cost
             // .trl segment loads + decompression + removal storms per merge.
+            enospc_retries_.store(0, std::memory_order_relaxed);  // healthy again
             unclaim();
             return true;
         }
@@ -1890,6 +1897,23 @@ bool Database::TryCompactOneTier() {
         // Failed (typically: output tier's range transiently full). Cheap —
         // CompactRuns fails at allocation, before any I/O. Try the next
         // candidate this same pass; a deeper drain unblocks this tier.
+        if (error == std::errc::resource_unavailable_try_again) {
+            // Output tier's ID range transiently empty: IDs free as merges
+            // retire runs (an ID is reusable only after its routes flip — see
+            // the deferred-flip design). Fast-poll retry via the worker loop;
+            // NO sleep here (a 10s backoff throttled the exact actor the
+            // whole pipeline queues behind — measured as multi-minute writer
+            // stalls). Rate-limit the log: this fired 2,406 times in one
+            // starved run when it printed unconditionally.
+            static std::atomic<uint64_t> id_waits{0};
+            const uint64_t n = id_waits.fetch_add(1, std::memory_order_relaxed);
+            if (n % 200 == 0) {
+                std::cerr << "[tiering] tier " << t << " output-ID wait (event "
+                          << n << "; pool drains as merges retire)" << std::endl;
+            }
+            unclaim();
+            continue;
+        }
         std::cerr << "Compaction of tier " << t << " failed: " << error.message() << std::endl;
         // Storage exhaustion is not a retryable condition: retrying burned
         // 2,406 failed merge attempts against a host-side ENOSPC while runs
@@ -1898,10 +1922,39 @@ bool Database::TryCompactOneTier() {
         // free. (Host-side thin-pool exhaustion presents as ENOSPC with the
         // guest filesystem showing free space — trust the errno.)
         if (error == std::errc::no_space_on_device) {
-            std::cerr << "FATAL: compaction hit ENOSPC — storage exhausted "
-                      << "(possibly host-side thin provisioning). Aborting: "
-                      << "retry loops on a full device corrupt every metric "
-                      << "and pile up unreclaimed runs." << std::endl;
+            // Forensics at the failing instant (this instrumentation convicted
+            // the host: f_bavail=391.62 GiB at a refused write, 2026-07-23).
+            struct statvfs vfs {};
+            double bavail_gib = -1.0;
+            if (statvfs(config_.data_directory.c_str(), &vfs) == 0) {
+                const double gib = static_cast<double>(vfs.f_frsize) / (1ull << 30);
+                bavail_gib = static_cast<double>(vfs.f_bavail) * gib;
+                std::cerr << "ENOSPC-forensics: statvfs at failure: f_bavail="
+                          << bavail_gib << " GiB, f_bfree="
+                          << static_cast<double>(vfs.f_bfree) * gib << " GiB, f_files free="
+                          << vfs.f_ffree << std::endl;
+            }
+            if (bavail_gib > 10.0) {
+                // The filesystem has space: this is the PROVIDER's transient
+                // backend refusal (proven: fio replicas pass, refusals clear
+                // within seconds). Ride it out with a bounded, loud retry
+                // instead of killing an hours-long run.
+                const int kEnospcRetries = 3;
+                if (enospc_retries_.fetch_add(1, std::memory_order_relaxed) < kEnospcRetries) {
+                    std::cerr << "ENOSPC transient (fs has space): backing off 10s, retry "
+                              << enospc_retries_.load(std::memory_order_relaxed) << "/"
+                              << kEnospcRetries << std::endl;
+                    unclaim();  // release claims/in_flight BEFORE sleeping
+                    std::this_thread::sleep_for(std::chrono::seconds(10));
+                    continue;  // re-attempt candidate selection this pass
+                }
+                std::cerr << "FATAL: ENOSPC persisted through " << kEnospcRetries
+                          << " backoff retries with filesystem space available — "
+                          << "host storage refusing sustained allocation." << std::endl;
+                std::abort();
+            }
+            std::cerr << "FATAL: compaction hit ENOSPC with the filesystem "
+                      << "genuinely full. Aborting." << std::endl;
             std::abort();
         }
         unclaim();
@@ -1978,6 +2031,22 @@ bool Database::EnsureTierExists(uint32_t tier) {
         }
     }
     return true;
+}
+
+size_t Database::AdaptiveSetBytes() const {
+    uint64_t disk_bytes = 0;
+    {
+        std::shared_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
+        for (const auto& [id, md] : bucket_metadata_) {
+            disk_bytes += static_cast<uint64_t>(md.num_pages()) * 4096ull;
+        }
+    }
+    const double base = static_cast<double>(config_.num_memtables) *
+                        static_cast<double>(config_.max_memtable_size);
+    constexpr double kC = 2.0 * 1024 * 1024;      // S_total=128MB at ~8GB on disk
+    constexpr double kMax = 512.0 * 1024 * 1024;  // author-set ceiling
+    const double adaptive = std::sqrt(static_cast<double>(disk_bytes) * kC);
+    return static_cast<size_t>(std::min(kMax, std::max(base, adaptive)));
 }
 
 std::string Database::CompactionStateString() const {

@@ -249,6 +249,13 @@ public:
     // True when no tier currently qualifies for a merge and no merge is in flight.
     // (Tiered mode; always true when num_tiers == 1.)
     bool CompactionQuiescent() const;
+    // Adaptive L0 set budget (author design, 2026-07-23): total memtable-set
+    // bytes = clamp(configured floor, sqrt(on-disk bytes * 2MB), 512MB).
+    // Run-creation rate scales as 1/sqrt(N) while ID lifetimes grow with N,
+    // keeping the concurrent bucket-ID footprint bounded WITHOUT widening
+    // TRLMap value ranges. Ceiling is a bounded constant per the memory
+    // doctrine (reached past ~130GB on disk).
+    size_t AdaptiveSetBytes() const;
     // Forensics for drain instrumentation: why is CompactionQuiescent false?
     // "inflight=N tiers=[t0:runs/k ...]" — tiers at/over their k are the busy
     // trigger; inflight>0 with all tiers under k means a merge is executing
@@ -308,6 +315,9 @@ private:
     // a pending flush bucket carries nothing a reader needs — resolution
     // SKIPS it at memory cost instead of treating it as a transition.
     std::set<uint16_t> pending_flush_buckets_;
+    // Transient-ENOSPC backoff counter (host backend refusals with fs space
+    // available; see the FATAL handler). Reset on any successful merge.
+    std::atomic<uint32_t> enospc_retries_{0};
     std::mutex compacting_mutex_;
     // In-flight merges (for quiescence checks in tests/shutdown)
     std::atomic<size_t> in_flight_compactions_{0};

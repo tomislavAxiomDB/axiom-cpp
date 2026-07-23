@@ -108,7 +108,14 @@ std::string BucketIdAllocator::allocateFromRangeLocked(uint32_t lo, uint32_t hi,
       return BucketIdToString(id);
     }
   }
-  ec = std::make_error_code(std::errc::no_space_on_device);
+  // ID-range exhaustion is a transient scheduling condition (IDs free as
+  // merges retire runs), NOT storage failure. This used to fabricate
+  // no_space_on_device — which sent a full day of diagnostics chasing a
+  // "sick disk" through fstrim, volume resizes, fio replicas, and a drafted
+  // provider ticket, while the actual condition was documented in a comment
+  // at the retry site all along. Errors must never impersonate a different
+  // subsystem's failure.
+  ec = std::make_error_code(std::errc::resource_unavailable_try_again);
   return "";
 }
 
