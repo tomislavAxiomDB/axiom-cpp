@@ -261,6 +261,13 @@ std::optional<BucketMetadata> CompactRuns(
     std::memset(output_buffer, 0, buffer_size);
 
     std::vector<uint8_t> ovp_acc(pages_before_flush);
+    // bmeta chunk entries accumulate in memory and are written ONCE at the
+    // end (vpmeta and csmeta already work this way): all three metadata
+    // streams become per-partition buffers concatenated at commit, which is
+    // the prerequisite for partitioned merges (shared O_APPEND fds would
+    // interleave). Durability contract unchanged: the run only exists at
+    // RegisterCompactedRun, which follows all metadata fsyncs.
+    std::vector<uint8_t> bmeta_buf;
     std::vector<uint8_t> output_valid_pages;
     std::vector<uint8_t> separator_acc;
     uint64_t num_seps = 0;
@@ -477,11 +484,7 @@ std::optional<BucketMetadata> CompactRuns(
                     EncodeVarint(chunk_entry.data() + offset, compressed_length_varint_size, chunk.compressed_size);
                     offset += compressed_length_varint_size;
                     std::memcpy(chunk_entry.data() + offset, chunk.compressed_data.data(), chunk.compressed_size);
-                    ssize_t n = write(bmeta_fd, chunk_entry.data(), chunk_entry.size());
-                    if (n < 0 || static_cast<size_t>(n) != chunk_entry.size()) {
-                        { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " short-or-err write, errno=" << e_ << std::endl; error = (n < 0) ? std::error_code(e_, std::system_category()) : std::make_error_code(std::errc::io_error); }
-                        return std::nullopt;
-                    }
+                    bmeta_buf.insert(bmeta_buf.end(), chunk_entry.begin(), chunk_entry.end());
                     chunks_written++;
                 }
                 if (fsync(sstable_fd) < 0) {
@@ -527,10 +530,6 @@ std::optional<BucketMetadata> CompactRuns(
                         return std::nullopt;
                     }
                     close(trl_fd);
-                }
-                if (fsync(bmeta_fd) < 0) {
-                    { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
-                    return std::nullopt;
                 }
                 close(sstable_fd);
                 sstable_id++;
@@ -647,14 +646,7 @@ std::optional<BucketMetadata> CompactRuns(
         EncodeVarint(chunk_entry.data() + offset, compressed_length_varint_size, chunk.compressed_size);
         offset += compressed_length_varint_size;
         std::memcpy(chunk_entry.data() + offset, chunk.compressed_data.data(), chunk.compressed_size);
-        ssize_t n = write(bmeta_fd, chunk_entry.data(), chunk_entry.size());
-        if (n < 0 || static_cast<size_t>(n) != chunk_entry.size()) {
-            { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " short-or-err write, errno=" << e_ << std::endl; error = (n < 0) ? std::error_code(e_, std::system_category()) : std::make_error_code(std::errc::io_error); }
-            close(sstable_fd);
-            close(bmeta_fd);
-            close(csmeta_fd);
-            return std::nullopt;
-        }
+        bmeta_buf.insert(bmeta_buf.end(), chunk_entry.begin(), chunk_entry.end());
         chunks_written++;
     }
     if (fsync(sstable_fd) < 0) {
@@ -718,6 +710,16 @@ std::optional<BucketMetadata> CompactRuns(
             return std::nullopt;
         }
         close(trl_fd);
+    }
+    if (!bmeta_buf.empty()) {
+        ssize_t bn = write(bmeta_fd, bmeta_buf.data(), bmeta_buf.size());
+        if (bn < 0 || static_cast<size_t>(bn) != bmeta_buf.size()) {
+            { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " short-or-err bmeta write, errno=" << e_ << std::endl; error = (bn < 0) ? std::error_code(e_, std::system_category()) : std::make_error_code(std::errc::io_error); }
+            close(sstable_fd);
+            close(bmeta_fd);
+            close(csmeta_fd);
+            return std::nullopt;
+        }
     }
     if (fsync(bmeta_fd) < 0) {
         { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
