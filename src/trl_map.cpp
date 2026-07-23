@@ -3879,15 +3879,21 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
 void TRLMap::RemoveRoutesByHashBatch(const uint64_t* hashes, size_t n,
                                      const std::vector<uint16_t>& values) {
     if (n == 0 || values.empty()) return;
-    // Bounded read-side sections, same reasoning as PutHashBatch: never hold
-    // one RCU section for a multi-million-hash batch.
-    constexpr size_t kSectionKeys = 65536;
-    size_t done = 0;
-    while (done < n) {
-        const size_t take = std::min(kSectionKeys, n - done);
-        RemoveRoutesByHashBatchSection(hashes + done, take, values);
-        done += take;
-    }
+    // ONE read-side section for the WHOLE remove batch — deliberately NOT
+    // sliced like PutHashBatch, and this is LOAD-BEARING for read safety:
+    // removal matching is lookahead-lossy at each value's CURRENT registry
+    // width, and the route-flip sweep's insert-before-remove protection only
+    // covers victims aliased at the width in force when the inserts ran. A
+    // governor widen completing MID-REMOVE decrements live widths, GROWING
+    // the alias net — later removals can then take entries of keys never
+    // covered by this merge's insert pass (measured: 4-97 unrecovered read
+    // misses per 50M churn run when this batch was sliced 64k-wise). The
+    // batch-length RCU section excludes RebuildLayoutForConfigs (its
+    // synchronize_rcu waits for us), pinning widths for the whole batch.
+    // Stall risk is bounded: the dense remove has no per-key ShiftBits storm
+    // (the 45-65s stall was the PUT path's migration fallback, fixed by
+    // slicing THERE), so this section runs ~0.1-3s per segment worst case.
+    RemoveRoutesByHashBatchSection(hashes, n, values);
 }
 
 void TRLMap::RemoveRoutesByHashBatchSection(const uint64_t* hashes, size_t n,

@@ -207,12 +207,15 @@ public:
     // in-flight migration fall back to the per-key path (rare, correct).
     void PutHashBatch(uint64_t* hashes, size_t n, uint16_t value,
                       const std::string& sstable_id = std::string());
-    // One bounded slice of PutHashBatch / RemoveRoutesByHashBatch under its
-    // own RCU read section. Sections MUST be bounded: a batch-length section
-    // holds the RCU grace period open for the batch's whole duration, and a
-    // widen's RebuildLayoutForConfigs waits on that grace period (measured
-    // 45-65s whole-system stall when a flush batch crossed an L0 migration).
+    // One bounded slice of PutHashBatch under its own RCU read section.
+    // PUT sections MUST be bounded: a batch-length section holds the RCU
+    // grace period open for the batch's whole duration, and a widen's
+    // RebuildLayoutForConfigs waits on that grace period (measured 45-65s
+    // whole-system stall when a flush batch crossed an L0 migration).
     void PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value);
+    // REMOVE batches are deliberately ONE section (never slice them): the
+    // sweep's insert-before-remove protection needs registry widths pinned
+    // across the whole batch — see RemoveRoutesByHashBatch in the .cpp.
     void RemoveRoutesByHashBatchSection(const uint64_t* hashes, size_t n,
                                         const std::vector<uint16_t>& values);
 
