@@ -2743,9 +2743,31 @@ void TRLMap::LevelLoadWorkerMain() {
                 // for kGovernorForcePolls the migration proceeds under load —
                 // neither side can starve the other indefinitely.
                 const int kGovernorForcePolls = 20;  // ~1s at 50ms poll
-                if (level_load_compaction_ok_ && !level_load_compaction_ok_() &&
-                    governor_stable_[level_index] < kGovernorForcePolls)
-                    continue;
+                if (level_load_compaction_ok_ && !level_load_compaction_ok_()) {
+                    // BURST-STABLE SIZING (author directive: levels hold size
+                    // through compaction cycles; narrow overshoot beats width
+                    // debt). Every widen instantly decrements EVERY live
+                    // value's lookahead width in the level, and each width
+                    // repays only when its bucket retires through a merge —
+                    // so widen-rate x repayment-latency set the under-write
+                    // FPR debt, which scaled with throughput to 17.1% vs the
+                    // 10% contract (band was 7.3-12.2%). Under active
+                    // compaction, defer REACTIVE migrations while fill stays
+                    // in band: widen only past 1.5x target fill (linear
+                    // run-length cost, bounded by the band), narrow only
+                    // under target/2.25 (kills the drain sawtooth, e.g. L1
+                    // bsp 25<->21). Out-of-band keeps the old ~1s force.
+                    const double fill_cur =
+                        static_cast<double>(n) /
+                        static_cast<double>(1ULL << bsp_cur);
+                    const double tgt = level_load_governor_target_;
+                    const bool widen_pending = bsp_t > static_cast<int>(bsp_cur);
+                    const bool narrow_pending = bsp_t < static_cast<int>(bsp_cur);
+                    if (widen_pending && fill_cur < tgt * 1.5) continue;
+                    if (narrow_pending && fill_cur > tgt / 2.25) continue;
+                    if (governor_stable_[level_index] < kGovernorForcePolls)
+                        continue;
+                }
                 const int kMigrateCooldown = 8;  // ~0.4s at 50ms poll
                 if (governor_poll_ - governor_last_migrate_[level_index] < kMigrateCooldown)
                     continue;
@@ -3577,6 +3599,17 @@ bool TRLMap::RemoveMatchingFromLevelSide(const LevelState& st, Chunk* chunk_tabl
 
 uint64_t TRLMap::HashOfKey(const uint8_t* key, size_t keyLen) const {
     return HashKey(key, keyLen);
+}
+
+uint8_t TRLMap::GetValueWidth(uint16_t value) const {
+    RcuReadGuard rcu;
+    const Layout& lay = *rcu_dereference(layout_);
+    const uint32_t li = LevelForValue(lay.levels, value);
+    const LevelState& st = lay.levels[li];
+    if (value < st.cfg.valueMin || value > st.cfg.valueMax) return 255;
+    const size_t local = static_cast<size_t>(value - st.cfg.valueMin);
+    if (local >= st.value_widths.size()) return 255;
+    return st.value_widths[local];
 }
 
 std::string TRLMap::DrainDiagString() const {

@@ -1800,12 +1800,36 @@ bool Database::TryCompactOneTier() {
         {
             std::lock_guard<std::mutex> lock(compacting_mutex_);
             auto runs = bucket_id_allocator_->GetCompleteRunsInTier(static_cast<uint32_t>(t));
+            // Debt-priority SELECTION: most-indebted (lowest lookahead width)
+            // buckets first — retiring them is what repays width debt, so
+            // jumping them ahead compresses the repayment latency that sets
+            // the under-write FPR transient. stable_sort keeps age order on
+            // ties (widths are coarse, so ties are the common case).
+            if (trl_map_ != nullptr) {
+                std::stable_sort(runs.begin(), runs.end(),
+                                 [this](const auto& a, const auto& b) {
+                                     return trl_map_->GetValueWidth(static_cast<uint16_t>(a.id)) <
+                                            trl_map_->GetValueWidth(static_cast<uint16_t>(b.id));
+                                 });
+            }
             for (const auto& r : runs) {
                 if (compacting_ids_.count(r.id)) continue;
                 claimed.push_back(r.id);
                 if (claimed.size() == c.k) break;
             }
             if (claimed.size() < c.k) continue;
+            // MERGE ORDER MUST REMAIN AGE ORDER regardless of selection order:
+            // the k-way merge's dedup is last-cursor-wins (= newest wins), so
+            // inputs are re-sorted by run min_seq before becoming cursors —
+            // width-ordered inputs would resurrect old versions.
+            std::sort(claimed.begin(), claimed.end(), [this](uint32_t a, uint32_t b) {
+                const auto ra = bucket_id_allocator_->GetRunSeqRange(a);
+                const auto rb = bucket_id_allocator_->GetRunSeqRange(b);
+                const uint64_t sa = ra ? ra->first : 0;
+                const uint64_t sb = rb ? rb->first : 0;
+                if (sa != sb) return sa < sb;
+                return a < b;
+            });
             for (uint32_t id : claimed) {
                 compacting_ids_.insert(id);
                 input_ids.push_back(BucketIdAllocator::BucketIdToString(id));

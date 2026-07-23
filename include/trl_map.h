@@ -340,6 +340,11 @@ public:
     // Sum of chunk buffer capacityBytes for one level (main layout only, no staging).
     uint64_t GetLevelEntriesCapacityBytes(size_t level_index) const;
 
+    // Current registry lookahead width for a value (255 if unrouted). Used
+    // by debt-priority compaction ordering: the most-indebted (lowest-width)
+    // buckets retire first, compressing width-repayment latency.
+    uint8_t GetValueWidth(uint16_t value) const;
+
     // Public accessor for the routing hash of a key (forensics/tests).
     uint64_t HashOfKey(const uint8_t* key, size_t keyLen) const;
 
