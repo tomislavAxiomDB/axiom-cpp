@@ -50,7 +50,12 @@ std::optional<BucketMetadata> CompactRuns(
     // Invoked with the output bucket id immediately after allocation, BEFORE
     // any merging: lets the caller map pending-output -> input runs so reads
     // can redirect routes that already point at the (not yet readable) output.
-    const std::function<void(const std::string&)>& on_output_allocated = nullptr);
+    const std::function<void(const std::string&)>& on_output_allocated = nullptr,
+    // P-way partitioned merge (docs/partitioned_merges.md): P workers merge
+    // disjoint key ranges of the SAME merge concurrently into one output run.
+    // Collapses to 1 when the inputs offer no usable splitters. 1 = classic
+    // single-threaded merge, byte-identical output.
+    int merge_partitions = 1);
 
 // First key of an sstable file (partition-splitter source; empty on error).
 std::vector<uint8_t> SstableFirstKey(const std::string& sst_path);

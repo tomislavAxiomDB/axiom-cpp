@@ -28,12 +28,14 @@ SortedRunReader::~SortedRunReader() {
     Close();
 }
 
-bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std::string& vpmeta_path) {
+bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std::string& vpmeta_path,
+                           bool skip_leading_partial) {
     Close();
     if (sst_paths.empty()) {
         std::cerr << "[SortedRunReader::Open] sst_paths empty" << std::endl;
         return false;
     }
+    pending_initial_skip_ = skip_leading_partial;
 
     sst_paths_ = sst_paths;
     sst_page_offsets_.clear();
@@ -109,6 +111,7 @@ void SortedRunReader::Close() {
     logical_buffer_.clear();
     parse_pos_ = 0;
     run_stream_offset_ = 0;
+    pending_initial_skip_ = false;
     vpmeta_.clear();
     sst_paths_.clear();
     sst_page_offsets_.clear();
@@ -185,6 +188,17 @@ bool SortedRunReader::RefillBuffer() {
     if (kPageSize < 2) return false;
     for (size_t p = 0; p < num_pages; p++) {
         const uint8_t* page = read_buffer_ + p * kPageSize;
+        if (pending_initial_skip_) {
+            // Mid-run subset open: the 2-byte page header is the in-page offset
+            // of the first record START (0 = pure continuation page). Bytes
+            // before it are the tail of a record that started in a preceding
+            // (not opened) sstable — the previous partition's responsibility.
+            const size_t h = (static_cast<size_t>(page[0]) << 8) | page[1];
+            if (h == 0 || h >= kPageSize) continue;  // no record starts here
+            pending_initial_skip_ = false;
+            logical_buffer_.insert(logical_buffer_.end(), page + h, page + kPageSize);
+            continue;
+        }
         logical_buffer_.insert(logical_buffer_.end(), page + data_start, page + data_start + data_len);
     }
 
@@ -221,8 +235,30 @@ bool SortedRunReader::Next(std::vector<uint8_t>& key, std::vector<uint8_t>& valu
             if (!RefillBuffer()) return false;
         }
         if (key_len == 0) {
-            // Length-0 key is a termination signal: end of stream, not counted, not consumed.
-            // Only reached when key_varint_bytes != 0 (we decoded 0x00 → (0,1)). Underflow (0,0) never breaks out above.
+            // Length-0 key: zero padding after a file's final record. Historically
+            // only the run's LAST sstable carried padding, so this meant end of
+            // run. Partitioned merges also pad each partition's last sstable, so
+            // when more files remain the stream RESUMES at the next file's first
+            // page; only padding in the final file terminates the run. (Underflow
+            // (0,0) never breaks out of the decode loop above — this is a real
+            // decoded 0x00.)
+            if (current_sst_index_ + 1 < sst_paths_.size()) {
+                if (current_fd_ >= 0) {
+                    close(current_fd_);
+                    current_fd_ = -1;
+                }
+                current_sst_index_++;
+                global_page_ = sst_page_offsets_[current_sst_index_];
+                current_fd_ = open(sst_paths_[current_sst_index_].c_str(), kODirectFlags);
+                if (current_fd_ < 0) {
+                    std::cerr << "[SortedRunReader::Next] sst open(O_DIRECT) failed path=" << sst_paths_[current_sst_index_] << " errno=" << errno << " " << strerror(errno) << std::endl;
+                    return false;
+                }
+                logical_buffer_.clear();
+                parse_pos_ = 0;
+                run_stream_offset_ = static_cast<size_t>(global_page_) * (kPageSize - 2);
+                continue;
+            }
             return false;
         }
         if (log_entries_) {

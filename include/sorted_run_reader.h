@@ -18,7 +18,13 @@ public:
     SortedRunReader& operator=(const SortedRunReader&) = delete;
 
     // Open a run: sst_paths in order, and vpmeta_path for the valid-pages bitmap. Returns true on success.
-    bool Open(const std::vector<std::string>& sst_paths, const std::string& vpmeta_path);
+    // skip_leading_partial: the first sstable may begin with the TAIL of a record
+    // that started in the preceding (not opened) sstable; use the first page's
+    // 2-byte header (offset of the first record START in the page) to begin the
+    // stream at the first fresh record instead of at byte 2. Used by partitioned
+    // merges opening a contiguous mid-run sstable subset.
+    bool Open(const std::vector<std::string>& sst_paths, const std::string& vpmeta_path,
+              bool skip_leading_partial = false);
 
     void Close();
 
@@ -67,6 +73,8 @@ private:
     bool last_key_spanned_pages_ = false;   // last returned KV had key that crossed pages
     bool last_value_spanned_pages_ = false; // last returned KV had value that crossed pages
     bool log_entries_ = false;             // when true, log each entry's varint/position info to stderr
+    bool pending_initial_skip_ = false;    // drop leading straddler-tail bytes until the first
+                                           // page-header-marked fresh record (see Open)
 };
 
 }  // namespace axiom

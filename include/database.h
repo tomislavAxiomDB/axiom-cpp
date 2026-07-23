@@ -72,6 +72,11 @@ struct DatabaseConfig {
     
     // Number of background compaction threads (used with flush threads for TRLMap persistence semaphore count)
     size_t num_compaction_threads = 0;
+
+    // P-way partitioned merges: each merge splits its key range across P
+    // concurrent workers writing one output run (docs/partitioned_merges.md).
+    // 1 = classic single-threaded merge.
+    int merge_partitions = 1;
     
     // WAL configuration
     // Maximum bytes before flushing WAL buffer (default: 64KB)

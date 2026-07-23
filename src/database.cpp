@@ -1890,7 +1890,8 @@ bool Database::TryCompactOneTier() {
                 std::unique_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
                 bucket_metadata_[out_meta.bucket_id] = out_meta;
             },
-            on_output_allocated);
+            on_output_allocated,
+            config_.merge_partitions);
 
         if (!error && metadata_opt.has_value()) {
             {

@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <thread>
 #include <zstd.h>
 
 namespace axiom {
@@ -115,13 +116,525 @@ bool DiscoverRunPaths(const std::string& data_directory,
 
 struct RunCursor {
     std::unique_ptr<SortedRunReader> reader;
-    std::vector<std::string> sst_paths;  // source SSTs for this run
-    size_t last_sst_index = 0;           // index into sst_paths of the SST last known to contain the reader position
     std::vector<uint8_t> key;
     std::vector<uint8_t> value;
     bool has_current = false;
-    uint16_t bucket_number = 0;
 };
+
+// One input run for a partition merge: the sstable files this partition's
+// reader opens (Stage B: a contiguous subset of one run's sstables) plus the
+// run's vpmeta. Discovery stays with the caller -- it also owns input-file
+// deletion at commit -- so the merge body never rescans the directory.
+struct PartitionInputRun {
+    std::vector<std::string> sst_paths;
+    std::string vpmeta_path;
+    // Subset opens mid-run: the first sstable may begin with a straddler tail
+    // (a record started in the preceding, not-opened sstable) — the previous
+    // partition's responsibility; skip to the first fresh record.
+    bool skip_leading_partial = false;
+};
+
+// Everything a partition merge produces besides the sstable/.trl files it
+// writes itself: the run-level metadata streams. The caller concatenates
+// these across partitions IN PARTITION ORDER and end-writes them at commit
+// (docs/partitioned_merges.md); with one partition the concatenation is the
+// identity.
+struct PartitionOutput {
+    std::vector<uint8_t> valid_pages;
+    std::vector<ChunkEntry> chunk_objects;   // page indices in the partition's ID space until commit rebases them
+    std::vector<std::vector<uint8_t>> chunk_seps;
+    std::vector<uint64_t> sstable_ids;
+    std::vector<uint8_t> first_key;          // first/last emitted key: commit derives the
+    std::vector<uint8_t> last_key;           // partition-boundary chunk separators from these
+};
+
+// Serialize every not-yet-drained chunk entry onto the bmeta byte stream.
+// (Was duplicated at the sstable-rotation and end-of-run sites.)
+void DrainChunksToBmeta(const std::vector<ChunkEntry>& chunk_objects,
+                        size_t& chunks_written,
+                        std::vector<uint8_t>& bmeta_buf) {
+    while (chunks_written < chunk_objects.size()) {
+        const ChunkEntry& chunk = chunk_objects[chunks_written];
+        size_t compressed_length_varint_size = VarintSize(chunk.compressed_size);
+        size_t total_chunk_entry_size = 2 * sizeof(uint64_t) + sizeof(uint32_t) +
+            compressed_length_varint_size + chunk.compressed_size;
+        std::vector<uint8_t> chunk_entry(total_chunk_entry_size);
+        size_t offset = 0;
+        uint64_t start_page_le = chunk.start_page_index;
+        std::memcpy(chunk_entry.data() + offset, &start_page_le, sizeof(uint64_t));
+        offset += sizeof(uint64_t);
+        uint64_t end_page_le = chunk.end_page_index;
+        std::memcpy(chunk_entry.data() + offset, &end_page_le, sizeof(uint64_t));
+        offset += sizeof(uint64_t);
+        uint32_t num_separators_le = chunk.num_separators;
+        std::memcpy(chunk_entry.data() + offset, &num_separators_le, sizeof(uint32_t));
+        offset += sizeof(uint32_t);
+        EncodeVarint(chunk_entry.data() + offset, compressed_length_varint_size, chunk.compressed_size);
+        offset += compressed_length_varint_size;
+        std::memcpy(chunk_entry.data() + offset, chunk.compressed_data.data(), chunk.compressed_size);
+        bmeta_buf.insert(bmeta_buf.end(), chunk_entry.begin(), chunk_entry.end());
+        chunks_written++;
+    }
+}
+
+// Compress and write one finished sstable's .trl hash segment (fsync'd).
+// No-op without a TRLMap. Closes its own fd on every path; never touches
+// the sstable fd. (Was duplicated at the rotation and end-of-run sites.)
+bool WriteSstableTrlSegment(TRLMap* trl_map,
+                            const std::string& data_directory,
+                            const std::string& segment_id,
+                            int zstd_compression_level,
+                            std::error_code& error) {
+    if (trl_map == nullptr) return true;
+    std::vector<uint8_t> sstable_trlmap_segment = trl_map->TakeSstableSegment(segment_id);
+    std::vector<uint8_t> to_write;
+    if (!sstable_trlmap_segment.empty()) {
+        size_t max_compressed = ZSTD_compressBound(sstable_trlmap_segment.size());
+        if (max_compressed == 0) {
+            error = std::make_error_code(std::errc::value_too_large);
+            return false;
+        }
+        to_write.resize(max_compressed);
+        size_t compressed_size = ZSTD_compress(to_write.data(), max_compressed,
+            sstable_trlmap_segment.data(), sstable_trlmap_segment.size(),
+            zstd_compression_level);
+        if (ZSTD_isError(compressed_size)) {
+            error = std::make_error_code(std::errc::invalid_argument);
+            return false;
+        }
+        to_write.resize(compressed_size);
+    }
+    std::string trl_path = data_directory + "/" + segment_id + ".trl";
+    int trl_fd = open(trl_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (trl_fd < 0) {
+        { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
+        return false;
+    }
+    if (!to_write.empty()) {
+        ssize_t nw = write(trl_fd, to_write.data(), to_write.size());
+        if (nw < 0 || static_cast<size_t>(nw) != to_write.size()) {
+            { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " short-or-err trl write, errno=" << e_ << std::endl; error = (nw < 0) ? std::error_code(e_, std::system_category()) : std::make_error_code(std::errc::io_error); }
+            close(trl_fd);
+            return false;
+        }
+    }
+    if (fsync(trl_fd) < 0) {
+        { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
+        close(trl_fd);
+        return false;
+    }
+    close(trl_fd);
+    return true;
+}
+
+// The merge body of a compaction (Stage A2 extraction,
+// docs/partitioned_merges.md): K-way-merge the input runs and write the
+// output run's sstables plus per-sstable .trl hash segments, with sstable
+// ids starting at first_sstable_id (partition p writes ids from its own
+// block; chunk page indices derive from the sstable id, so id blocks
+// compose without renaming). Everything else -- output-id allocation, the
+// metadata end-writes, registration, the route-flip sweep, input deletion --
+// stays with the caller. On failure sets error and returns false; partial
+// output files may remain (unchanged semantics: a run only exists once
+// RegisterCompactedRun lands, orphans are recovery's problem).
+bool MergePartition(const std::string& data_directory,
+                    const std::string& output_bucket_id,
+                    const std::vector<PartitionInputRun>& input_runs,
+                    uint64_t first_sstable_id,
+                    size_t pages_before_flush,
+                    size_t chunk_num_pages,
+                    int zstd_compression_level,
+                    TRLMap* trl_map,
+                    PartitionOutput& out,
+                    std::error_code& error,
+                    // Key range this partition owns: lower-inclusive, upper-exclusive;
+                    // empty = unbounded on that side. max_sstables (0 = unlimited)
+                    // bounds the partition's id block — exceeding it aborts loudly.
+                    const std::vector<uint8_t>& lower_bound = {},
+                    const std::vector<uint8_t>& upper_bound = {},
+                    uint64_t max_sstables = 0) {
+    const auto t_enter = std::chrono::steady_clock::now();
+    // Open one reader per input run (paths discovered by the caller), then
+    // advance past records below the partition's lower bound (bounded by one
+    // sstable's worth of skipping — the subset choice guarantees it).
+    std::vector<RunCursor> cursors;
+    cursors.reserve(input_runs.size());
+    for (const PartitionInputRun& run : input_runs) {
+        auto reader = std::make_unique<SortedRunReader>();
+        if (!reader->Open(run.sst_paths, run.vpmeta_path, run.skip_leading_partial)) {
+            error = std::make_error_code(std::errc::io_error);
+            return false;
+        }
+        RunCursor cur;
+        cur.reader = std::move(reader);
+        cur.has_current = cur.reader->Next(cur.key, cur.value);
+        if (!lower_bound.empty()) {
+            while (cur.has_current && cur.key < lower_bound)
+                cur.has_current = cur.reader->Next(cur.key, cur.value);
+        }
+        cursors.push_back(std::move(cur));
+    }
+    const auto t_open = std::chrono::steady_clock::now();
+    uint64_t keys_emitted = 0;
+
+    uint64_t sstable_id = first_sstable_id;
+    std::ostringstream sstable_name;
+    sstable_name << data_directory << "/" << output_bucket_id << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id << ".sst";
+    std::string sstable_file_path = sstable_name.str();
+
+    int sstable_fd = open(sstable_file_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_DIRECT, 0644);
+    if (sstable_fd < 0) {
+        { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
+        return false;
+    }
+    const size_t buffer_size = kPageSize * pages_before_flush;
+    void* aligned_buffer_raw = nullptr;
+    if (posix_memalign(&aligned_buffer_raw, kPageSize, buffer_size) != 0) {
+        close(sstable_fd);
+        { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
+        return false;
+    }
+    uint8_t* output_buffer = static_cast<uint8_t*>(aligned_buffer_raw);
+    std::unique_ptr<uint8_t[], decltype(&free)> output_buffer_guard(output_buffer, &free);
+    std::memset(output_buffer, 0, buffer_size);
+
+    std::vector<uint8_t> ovp_acc(pages_before_flush);
+    // All metadata streams accumulate in memory and are end-written by the
+    // caller at commit (chunk entries stay in chunk_objects — the caller
+    // serializes the bmeta bytes from them after any partition rebase).
+    // Durability contract unchanged: the run only exists at
+    // RegisterCompactedRun, which follows all metadata fsyncs.
+    std::vector<uint8_t> output_valid_pages;
+    std::vector<uint8_t> separator_acc;
+    uint64_t num_seps = 0;
+    std::vector<ChunkEntry> chunk_objects;
+    std::vector<std::vector<uint8_t>> chunk_seps;
+    uint64_t chunk_start_page = first_sstable_id * 16384;
+    uint64_t chunk_valid_pages = 0;  // valid pages in the CURRENT (open) chunk
+    std::vector<uint64_t> sstable_ids_created;
+    sstable_ids_created.push_back(first_sstable_id);
+
+    uint64_t last_byte_pos = 2;
+    uint64_t pages_written = 0;
+    uint64_t total_pages_written = 0;
+    std::vector<uint8_t> last_key;
+
+    std::string current_sstable_segment_id;
+    {
+        std::ostringstream oss;
+        oss << output_bucket_id << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id;
+        current_sstable_segment_id = oss.str();
+    }
+
+    std::vector<uint8_t> kv_buf_res;
+    kv_buf_res.reserve(4094);
+
+    // Close the current chunk at end_page (exclusive, global page index).
+    // The ONLY way a ChunkEntry is created: called at the 1024th-valid-page
+    // boundary and at end-of-run, unconditionally. Zero accumulated separators
+    // is a legitimate single-valid-page chunk (its stream compresses to an
+    // empty frame). Invariants hold by construction: every chunk emitted
+    // exactly once with its final range; inter-chunk separators = chunks - 1.
+    auto close_current_chunk = [&](uint64_t end_page) -> bool {
+        static const uint8_t kEmpty = 0;
+        const void* src = separator_acc.empty() ? static_cast<const void*>(&kEmpty)
+                                                : static_cast<const void*>(separator_acc.data());
+        size_t max_compressed_size = ZSTD_compressBound(separator_acc.size());
+        if (max_compressed_size == 0) return false;
+        std::vector<uint8_t> compressed(max_compressed_size);
+        size_t compressed_size = ZSTD_compress(compressed.data(), max_compressed_size,
+                                               src, separator_acc.size(), zstd_compression_level);
+        if (ZSTD_isError(compressed_size)) return false;
+        compressed.resize(compressed_size);
+        ChunkEntry entry;
+        entry.start_page_index = chunk_start_page;
+        entry.end_page_index = end_page;
+        entry.num_separators = static_cast<uint32_t>(num_seps);
+        entry.compressed_size = compressed.size();
+        entry.compressed_data = std::move(compressed);
+        chunk_objects.push_back(std::move(entry));
+        chunk_start_page = end_page;
+        separator_acc.clear();
+        num_seps = 0;
+        return true;
+    };
+
+    // K-way merge loop (mirror flush, but with readers and the deferred
+    // route-flip's segment append instead of Put). No per-key vector copies:
+    // the min is tracked by cursor index and compared by reference, cursors
+    // holding the winning key are recorded as INDICES in the same pass (the
+    // advancement loop then needs no key comparisons — comparing against a
+    // reference there would read keys the loop itself is overwriting), and
+    // key/value alias the winner's buffers, valid until that advancement.
+    std::vector<size_t> matched_cursors;
+    matched_cursors.reserve(cursors.size());
+    while (true) {
+        int min_idx = -1;
+        for (size_t i = 0; i < cursors.size(); ++i) {
+            if (!cursors[i].has_current) continue;
+            if (min_idx == -1 || cursors[i].key < cursors[static_cast<size_t>(min_idx)].key)
+                min_idx = static_cast<int>(i);
+        }
+        if (min_idx == -1) break;
+
+        const std::vector<uint8_t>& min_key = cursors[static_cast<size_t>(min_idx)].key;
+        // Partition stop: everything from the upper bound on belongs to the
+        // next partition (upper-exclusive; min_key is the smallest live key,
+        // so every remaining record is out of range too).
+        if (!upper_bound.empty() && !(min_key < upper_bound)) break;
+        // All runs holding this key, in index order; winner = last of them
+        // (dedup: second-run-wins / more-recent-wins).
+        matched_cursors.clear();
+        for (size_t i = 0; i < cursors.size(); ++i) {
+            if (!cursors[i].has_current) continue;
+            if (static_cast<int>(i) != min_idx && cursors[i].key != min_key) continue;
+            matched_cursors.push_back(i);
+        }
+        const size_t winner_idx = matched_cursors.back();
+        const std::vector<uint8_t>& key = cursors[winner_idx].key;
+        const std::vector<uint8_t>& value = cursors[winner_idx].value;
+
+        // Deferred route flipping: the merge writes the .trl hash segment only.
+        // Routes keep pointing at the (published, readable) INPUT runs for the
+        // whole merge, so reads never hold a reference to the unregistered
+        // output — the post-registration sweep below flips them. (The old
+        // per-key Compact here put the index temporally AHEAD of the data:
+        // measured 0.4->2.7 wasted probes/get across one merge as covered keys
+        // fell back to recency walks.)
+        if (trl_map != nullptr) {
+            trl_map->AppendHashToSegment(trl_map->HashOfKey(key.data(), key.size()),
+                                         current_sstable_segment_id);
+        }
+        if (out.first_key.empty()) out.first_key = key;
+        ++keys_emitted;
+
+        // From here on: same as flush (page construction, kv_buf, separator/chunk, write)
+        size_t key_varint_size = VarintSize(key.size());
+        size_t value_varint_size = VarintSize(value.size());
+        size_t kv_size = key_varint_size + value_varint_size + key.size() + value.size();
+        // Serialize into the reused buffer directly (resize past the reserve
+        // grows its capacity once for the rare oversized record) — the old
+        // fresh-vector-then-copy paid an allocation plus a full kv copy per
+        // key. (cur_prefix removed: computed, never read.)
+        std::vector<uint8_t>& kv_buf = kv_buf_res;
+        kv_buf.resize(kv_size);
+        EncodeVarint(kv_buf.data(), key_varint_size, key.size());
+        std::memcpy(kv_buf.data() + key_varint_size, key.data(), key.size());
+        size_t bytes_after_key = key_varint_size + key.size();
+        EncodeVarint(kv_buf.data() + bytes_after_key, value_varint_size, value.size());
+        std::memcpy(kv_buf.data() + bytes_after_key + value_varint_size, value.data(), value.size());
+
+        if (ovp_acc[pages_written] == 0) {
+            size_t offset = last_byte_pos % kPageSize;
+            output_buffer[last_byte_pos - offset] = static_cast<uint8_t>(offset >> 8);
+            output_buffer[last_byte_pos - offset + 1] = static_cast<uint8_t>(offset & 0xFF);
+            if (!last_key.empty()) {
+                size_t diff_depth = 0;
+                size_t min_len = std::min(key.size(), last_key.size());
+                while (diff_depth < min_len && key[diff_depth] == last_key[diff_depth])
+                    diff_depth++;
+                std::vector<uint8_t> separator(key.begin(), key.begin() + static_cast<ptrdiff_t>(diff_depth + 1));
+                if (std::getenv("AXIOM_CHUNK_TRACE") && chunk_valid_pages >= chunk_num_pages) {
+                    fprintf(stderr,
+                            "[chunk-trace] event: cvp=%llu cnp=%zu global=%llu sst=%llu total=%zu pw=%zu num_seps=%zu\n",
+                            (unsigned long long)chunk_valid_pages, chunk_num_pages,
+                            (unsigned long long)(sstable_id * 16384 + total_pages_written + pages_written),
+                            (unsigned long long)sstable_id, (size_t)total_pages_written, (size_t)pages_written,
+                            (size_t)num_seps);
+                }
+                if (chunk_valid_pages == chunk_num_pages) {
+                    // This page begins a NEW chunk; the boundary separator IS the
+                    // inter-chunk separator, by definition.
+                    if (!close_current_chunk(sstable_id * 16384 + total_pages_written + pages_written)) {
+                        error = std::make_error_code(std::errc::invalid_argument);
+                        close(sstable_fd);
+                        return false;
+                    }
+                    chunk_seps.push_back(std::move(separator));
+                    chunk_valid_pages = 0;
+                } else {
+                    size_t separator_varint_size = VarintSize(separator.size());
+                    size_t old_size = separator_acc.size();
+                    separator_acc.resize(old_size + separator_varint_size + separator.size());
+                    EncodeVarint(separator_acc.data() + old_size, separator_varint_size, separator.size());
+                    std::memcpy(separator_acc.data() + old_size + separator_varint_size, separator.data(), separator.size());
+                    num_seps++;
+                }
+            }
+            chunk_valid_pages++;
+        }
+        ovp_acc[pages_written] = 1;
+        last_key = key;
+
+        size_t bytes_written = 0;
+        size_t bytes_to_write = kv_buf.size();
+        while (bytes_written < bytes_to_write) {
+            size_t rem_in_page = kPageSize - (last_byte_pos % kPageSize);
+            size_t to_copy = std::min(rem_in_page, bytes_to_write - bytes_written);
+            std::memcpy(output_buffer + last_byte_pos, kv_buf.data() + bytes_written, to_copy);
+            bytes_written += to_copy;
+            last_byte_pos += to_copy;
+            pages_written += (last_byte_pos % kPageSize == 0) ? 1 : 0;
+
+            if (pages_written == pages_before_flush) {
+                ssize_t bytes_written_out = write(sstable_fd, output_buffer, buffer_size);
+                if (bytes_written_out < 0) {
+                    { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
+                    close(sstable_fd);
+                    return false;
+                }
+                if (static_cast<size_t>(bytes_written_out) != buffer_size) {
+                    error = std::make_error_code(std::errc::io_error);
+                    close(sstable_fd);
+                    return false;
+                }
+                std::memset(output_buffer, 0, buffer_size);
+                for (size_t i = 0; i < pages_before_flush; i += 8) {
+                    uint8_t vp = 0;
+                    if (ovp_acc[i] != 0) vp |= (1 << 0);
+                    if (ovp_acc[i + 1] != 0) vp |= (1 << 1);
+                    if (ovp_acc[i + 2] != 0) vp |= (1 << 2);
+                    if (ovp_acc[i + 3] != 0) vp |= (1 << 3);
+                    if (ovp_acc[i + 4] != 0) vp |= (1 << 4);
+                    if (ovp_acc[i + 5] != 0) vp |= (1 << 5);
+                    if (ovp_acc[i + 6] != 0) vp |= (1 << 6);
+                    if (ovp_acc[i + 7] != 0) vp |= (1 << 7);
+                    output_valid_pages.push_back(vp);
+                }
+                std::memset(ovp_acc.data(), 0, ovp_acc.size());
+                last_byte_pos = 0;
+                pages_written = 0;
+                total_pages_written += pages_before_flush;
+            }
+            last_byte_pos += 2 * (last_byte_pos % kPageSize == 0 ? 1 : 0);
+
+            if (total_pages_written == 16384) {
+                if (fsync(sstable_fd) < 0) {
+                    { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
+                    close(sstable_fd);
+                    return false;
+                }
+                if (!WriteSstableTrlSegment(trl_map, data_directory, current_sstable_segment_id,
+                                            zstd_compression_level, error)) {
+                    close(sstable_fd);
+                    return false;
+                }
+                close(sstable_fd);
+                sstable_id++;
+                {
+                    std::ostringstream oss;
+                    oss << output_bucket_id << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id;
+                    current_sstable_segment_id = oss.str();
+                }
+                sstable_ids_created.push_back(sstable_id);
+                if (max_sstables != 0 && sstable_ids_created.size() > max_sstables) {
+                    // Partition overflowed its pre-assigned id block — never
+                    // silently spill into a neighbor's ids. Loud abort; the
+                    // caller retries unpartitioned.
+                    std::cerr << "[tiering] partition id-block OVERFLOW: " << output_bucket_id
+                              << " base=" << first_sstable_id << " block=" << max_sstables << std::endl;
+                    error = std::make_error_code(std::errc::result_out_of_range);
+                    return false;
+                }
+                std::ostringstream new_sstable_name;
+                new_sstable_name << data_directory << "/" << output_bucket_id << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id << ".sst";
+                sstable_file_path = new_sstable_name.str();
+                sstable_fd = open(sstable_file_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_DIRECT, 0644);
+                if (sstable_fd < 0) {
+                    { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
+                    return false;
+                }
+                total_pages_written = 0;
+                // NOTE: last_key is NOT cleared — the sorted key stream is continuous
+                // across sstable rollovers. Clearing it made the first first-key event
+                // of each new sstable skip separator/chunk-close logic entirely: the
+                // old num_seps trigger then closed chunks one page late per rollover
+                // (the original boundary read misses), and a page-count trigger
+                // overshoots its equality and never closes again.
+            }
+        }
+
+        // Advance all readers that had the winning key (recorded by index up
+        // front — key comparisons here would race this loop's own overwrites,
+        // including through the min_key reference).
+        for (size_t mi = 0; mi < matched_cursors.size(); ++mi) {
+            const size_t i = matched_cursors[mi];
+            cursors[i].has_current = cursors[i].reader->Next(cursors[i].key, cursors[i].value);
+            // NOTE: input ssts are NOT unlinked mid-merge. Progressive
+            // unlinking deleted a key's input data before the output was
+            // registered -- readable NOWHERE for the merge's remaining
+            // duration (measured: merge-length read-visibility holes under
+            // churn; fallbacks can't help when the files are gone). All input
+            // files are deleted at commit, after the output is registered and
+            // published -- the same ordering the markers and metadata follow.
+            // Trade: inputs+output coexist on disk during a merge (standard
+            // LSM transient space amplification).
+        }
+    }
+
+    // Close the final chunk unconditionally: a chunk exists from its first valid
+    // page, and zero accumulated separators is a legitimate single-page chunk.
+    // (The old guarded emit + end_page fixup silently folded a zero-separator
+    // final chunk into its predecessor, losing the boundary separator — the
+    // fence off-by-one behind the 10M-scale read misses.)
+    size_t actual_pages = (last_byte_pos + kPageSize - 1) / kPageSize;
+    if (chunk_valid_pages > 0) {
+        if (!close_current_chunk(sstable_id * 16384 + total_pages_written + actual_pages)) {
+            error = std::make_error_code(std::errc::invalid_argument);
+            close(sstable_fd);
+            return false;
+        }
+    }
+    if (actual_pages > 0) {
+        size_t bytes_to_write_final = actual_pages * kPageSize;
+        ssize_t n = write(sstable_fd, output_buffer, bytes_to_write_final);
+        if (n < 0 || static_cast<size_t>(n) != bytes_to_write_final) {
+            { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " short-or-err write, errno=" << e_ << std::endl; error = (n < 0) ? std::error_code(e_, std::system_category()) : std::make_error_code(std::errc::io_error); }
+            close(sstable_fd);
+            return false;
+        }
+        size_t pages_to_pack = ((actual_pages + 7) / 8) * 8;
+        for (size_t i = 0; i < pages_to_pack; i += 8) {
+            uint8_t vp = 0;
+            if (i < ovp_acc.size() && ovp_acc[i] != 0) vp |= (1 << 0);
+            if (i + 1 < ovp_acc.size() && ovp_acc[i + 1] != 0) vp |= (1 << 1);
+            if (i + 2 < ovp_acc.size() && ovp_acc[i + 2] != 0) vp |= (1 << 2);
+            if (i + 3 < ovp_acc.size() && ovp_acc[i + 3] != 0) vp |= (1 << 3);
+            if (i + 4 < ovp_acc.size() && ovp_acc[i + 4] != 0) vp |= (1 << 4);
+            if (i + 5 < ovp_acc.size() && ovp_acc[i + 5] != 0) vp |= (1 << 5);
+            if (i + 6 < ovp_acc.size() && ovp_acc[i + 6] != 0) vp |= (1 << 6);
+            if (i + 7 < ovp_acc.size() && ovp_acc[i + 7] != 0) vp |= (1 << 7);
+            output_valid_pages.push_back(vp);
+        }
+    }
+    if (fsync(sstable_fd) < 0) {
+        { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
+        close(sstable_fd);
+        return false;
+    }
+    if (!WriteSstableTrlSegment(trl_map, data_directory, current_sstable_segment_id,
+                                zstd_compression_level, error)) {
+        close(sstable_fd);
+        return false;
+    }
+    close(sstable_fd);
+
+    out.valid_pages = std::move(output_valid_pages);
+    out.chunk_objects = std::move(chunk_objects);
+    out.chunk_seps = std::move(chunk_seps);
+    out.sstable_ids = std::move(sstable_ids_created);
+    out.last_key = std::move(last_key);
+    {
+        const auto t_done = std::chrono::steady_clock::now();
+        std::cerr << "[tiering] partition " << output_bucket_id << " base=" << first_sstable_id
+                  << ": open=" << std::fixed << std::setprecision(2)
+                  << std::chrono::duration<double>(t_open - t_enter).count()
+                  << "s loop=" << std::chrono::duration<double>(t_done - t_open).count()
+                  << "s keys=" << keys_emitted
+                  << " ssts=" << out.sstable_ids.size() << std::endl;
+    }
+    return true;
+}
 
 }  // namespace
 
@@ -136,7 +649,9 @@ std::optional<BucketMetadata> CompactRuns(
     std::error_code& error,
     int output_tier,
     const std::function<void(const BucketMetadata&)>& on_output_registered,
-    const std::function<void(const std::string&)>& on_output_allocated) {
+    const std::function<void(const std::string&)>& on_output_allocated,
+    int merge_partitions) {
+    const auto t_f0 = std::chrono::steady_clock::now();
     error.clear();
     if (input_bucket_ids.empty()) {
         error = std::make_error_code(std::errc::invalid_argument);
@@ -191,26 +706,16 @@ std::optional<BucketMetadata> CompactRuns(
         }
     }
 
-    // Discover and open one reader per input run
-    std::vector<RunCursor> cursors;
-    cursors.reserve(input_bucket_ids.size());
+    // Discover each input run's files once, up front: the merge body opens
+    // its readers from these paths, and the commit tail below deletes exactly
+    // these paths (never a re-scan -- the directory has moved on by then).
+    std::vector<PartitionInputRun> input_runs;
+    input_runs.reserve(input_bucket_ids.size());
     for (const std::string& bucket_id : input_bucket_ids) {
-        std::vector<std::string> sst_paths;
-        std::string vpmeta_path;
-        if (!DiscoverRunPaths(data_directory, bucket_id, sst_paths, vpmeta_path, error))
+        PartitionInputRun run;
+        if (!DiscoverRunPaths(data_directory, bucket_id, run.sst_paths, run.vpmeta_path, error))
             return std::nullopt;
-        auto reader = std::make_unique<SortedRunReader>();
-        if (!reader->Open(sst_paths, vpmeta_path)) {
-            error = std::make_error_code(std::errc::io_error);
-            return std::nullopt;
-        }
-        RunCursor cur;
-        cur.reader = std::move(reader);
-        cur.sst_paths = std::move(sst_paths);
-        cur.last_sst_index = cur.reader->GetCurrentSstIndex();
-        cur.bucket_number = BucketIdToNumber(bucket_id);
-        cur.has_current = cur.reader->Next(cur.key, cur.value);
-        cursors.push_back(std::move(cur));
+        input_runs.push_back(std::move(run));
     }
 
     uint16_t output_bucket_uint16 = BucketIdToNumber(output_bucket_id);
@@ -219,522 +724,252 @@ std::optional<BucketMetadata> CompactRuns(
         // written under it (regeneration; see docs/trlmap_lookahead_registry.md).
         trl_map->NotifyBucketCreated(output_bucket_uint16);
     }
+    const auto t_f1 = std::chrono::steady_clock::now();  // alloc+seq+discover+notify
+
+    // ---- Stage B partition planning (docs/partitioned_merges.md) ----
+    // Splitters come from the largest input's per-sstable first keys
+    // (header-exact: see SstableFirstKey). P_eff collapses to 1 whenever
+    // there are no usable splitters (small merges) or any sstable first key
+    // is unreadable — never guess a subset boundary.
+    int P_eff = 1;
+    std::vector<std::vector<uint8_t>> splitters;
+    std::vector<std::vector<std::vector<uint8_t>>> input_first_keys;  // [input][sstable]; index 0 unused (-inf)
+    if (merge_partitions > 1 && input_runs.size() > 0) {
+        bool plan_ok = true;
+        input_first_keys.resize(input_runs.size());
+        size_t largest = 0;
+        for (size_t i = 0; i < input_runs.size(); ++i) {
+            const auto& paths = input_runs[i].sst_paths;
+            input_first_keys[i].resize(paths.size());
+            for (size_t s = 1; s < paths.size() && plan_ok; ++s) {
+                input_first_keys[i][s] = SstableFirstKey(paths[s]);
+                if (input_first_keys[i][s].empty()) plan_ok = false;
+            }
+            if (paths.size() > input_runs[largest].sst_paths.size()) largest = i;
+        }
+        const size_t m = input_runs[largest].sst_paths.size();
+        if (plan_ok && m >= 2) {
+            const auto& cands = input_first_keys[largest];  // ascending (key order == sstable order)
+            std::vector<std::vector<uint8_t>> picks;
+            for (int j = 1; j < merge_partitions; ++j) {
+                size_t idx = (static_cast<size_t>(j) * m) / static_cast<size_t>(merge_partitions);
+                if (idx < 1) idx = 1;
+                if (idx > m - 1) idx = m - 1;
+                picks.push_back(cands[idx]);
+            }
+            for (auto& k : picks) {
+                if (splitters.empty() || splitters.back() < k)
+                    splitters.push_back(std::move(k));  // strictly increasing: a key equal to a
+                                                        // splitter lands in exactly one partition
+            }
+            P_eff = static_cast<int>(splitters.size()) + 1;
+        }
+    }
+
+    // Id blocks: partition p writes sstable ids from p*id_block. Output
+    // sstables per partition can't exceed its input sstables (dedup only
+    // shrinks; page packing is identical), so the total input count plus
+    // slack bounds every partition. Overflow is a loud abort in the body.
+    uint64_t id_block = 4;
+    for (const auto& r : input_runs) id_block += r.sst_paths.size();
+
+    auto unlink_output_sstable = [&](uint64_t sid) {
+        std::ostringstream oss;
+        oss << data_directory << "/" << output_bucket_id << "-" << std::hex
+            << std::setfill('0') << std::setw(4) << sid << ".sst";
+        UnlinkSstAndTrl(oss.str());
+    };
+
+    std::vector<PartitionOutput> parts;
+    if (P_eff == 1) {
+        // Unpartitioned: one body call over the full range, id block base 0
+        // — byte-identical to the pre-extraction merge.
+        parts.resize(1);
+        if (!MergePartition(data_directory, output_bucket_id, input_runs,
+                            /*first_sstable_id=*/0, pages_before_flush,
+                            chunk_num_pages, zstd_compression_level, trl_map,
+                            parts[0], error))
+            return std::nullopt;
+    } else {
+        // Per-partition contiguous sstable subsets per input: records with
+        // keys in [lo, hi) can only START in sstables [s_lo, s_hi]; one extra
+        // sstable is included for a final record whose tail straddles out of
+        // s_hi (its key still belongs to this partition).
+        const std::vector<uint8_t> kNoBound;
+        auto subset_for = [&](size_t i, const std::vector<uint8_t>& lo,
+                              const std::vector<uint8_t>& hi) {
+            const auto& paths = input_runs[i].sst_paths;
+            const auto& fks = input_first_keys[i];
+            const size_t m = paths.size();
+            size_t s_lo = 0, s_hi = 0;
+            for (size_t s = 1; s < m; ++s) {
+                if (!lo.empty() && !(lo < fks[s])) s_lo = s;   // fks[s] <= lo
+                if (hi.empty() || fks[s] < hi) s_hi = s;
+            }
+            const size_t s_end = std::min(s_hi + 1, m - 1);
+            PartitionInputRun run;
+            run.vpmeta_path = input_runs[i].vpmeta_path;
+            run.skip_leading_partial = (s_lo > 0);
+            run.sst_paths.assign(paths.begin() + static_cast<ptrdiff_t>(s_lo),
+                                 paths.begin() + static_cast<ptrdiff_t>(s_end + 1));
+            return run;
+        };
+
+        parts.resize(static_cast<size_t>(P_eff));
+        std::vector<std::error_code> perrs(static_cast<size_t>(P_eff));
+        std::vector<char> pok(static_cast<size_t>(P_eff), 0);
+        {
+            std::vector<std::thread> workers;
+            workers.reserve(static_cast<size_t>(P_eff));
+            for (int p = 0; p < P_eff; ++p) {
+                workers.emplace_back([&, p]() {
+                    const std::vector<uint8_t>& lo =
+                        (p == 0) ? kNoBound : splitters[static_cast<size_t>(p - 1)];
+                    const std::vector<uint8_t>& hi =
+                        (p == P_eff - 1) ? kNoBound : splitters[static_cast<size_t>(p)];
+                    std::vector<PartitionInputRun> my_inputs;
+                    my_inputs.reserve(input_runs.size());
+                    for (size_t i = 0; i < input_runs.size(); ++i)
+                        my_inputs.push_back(subset_for(i, lo, hi));
+                    pok[static_cast<size_t>(p)] =
+                        MergePartition(data_directory, output_bucket_id, my_inputs,
+                                       static_cast<uint64_t>(p) * id_block,
+                                       pages_before_flush, chunk_num_pages,
+                                       zstd_compression_level, trl_map,
+                                       parts[static_cast<size_t>(p)],
+                                       perrs[static_cast<size_t>(p)],
+                                       lo, hi, id_block) ? 1 : 0;
+                });
+            }
+            for (auto& t : workers) t.join();
+        }
+        bool all_ok = true;
+        for (int p = 0; p < P_eff; ++p) {
+            if (!pok[static_cast<size_t>(p)]) all_ok = false;
+        }
+        if (!all_ok) {
+            // Clean every partition's output files and pending .trl segment
+            // memory, then retry unpartitioned with the SAME bucket id —
+            // stale block-id files would pollute this bucket's discovery.
+            std::cerr << "[tiering] partitioned merge FAILED (" << output_bucket_id
+                      << ", P=" << P_eff << "); retrying unpartitioned" << std::endl;
+            for (uint64_t sid = 0; sid < static_cast<uint64_t>(P_eff) * id_block; ++sid) {
+                unlink_output_sstable(sid);
+                if (trl_map != nullptr) {
+                    std::ostringstream oss;
+                    oss << output_bucket_id << "-" << std::hex << std::setfill('0')
+                        << std::setw(4) << sid;
+                    trl_map->TakeSstableSegment(oss.str());  // discard pending hashes
+                }
+            }
+            parts.clear();
+            parts.resize(1);
+            if (!MergePartition(data_directory, output_bucket_id, input_runs,
+                                /*first_sstable_id=*/0, pages_before_flush,
+                                chunk_num_pages, zstd_compression_level, trl_map,
+                                parts[0], error))
+                return std::nullopt;
+        }
+    }
+
+    const auto t_f2 = std::chrono::steady_clock::now();  // plan+merge body
+
+    // ---- commit assembly: concatenate partition outputs in partition order
+    // (= id order = key order). Chunk page indices rebase from each
+    // partition's id block to its SLOT base (the read path maps page/16384
+    // to a POSITION in sstable_ids; the id value only names the file, so id
+    // gaps are legal on disk). Every non-final partition's bitmap pads to
+    // full 16384-page slots — its last sstable is partial mid-run.
+    std::vector<uint8_t> output_valid_pages;
+    std::vector<uint64_t> all_sstable_ids;
+    std::vector<ChunkEntry> all_chunks;
+    std::vector<std::vector<uint8_t>> all_chunk_seps;
+    {
+        std::vector<size_t> live;
+        for (size_t p = 0; p < parts.size(); ++p) {
+            if (parts[p].chunk_objects.empty()) {
+                // Empty partition (skewed splitters): drop its empty files.
+                for (uint64_t sid : parts[p].sstable_ids) unlink_output_sstable(sid);
+                continue;
+            }
+            live.push_back(p);
+        }
+        if (live.empty()) {
+            error = std::make_error_code(std::errc::invalid_argument);
+            return std::nullopt;
+        }
+        uint64_t base_slot = 0;
+        const std::vector<uint8_t>* prev_last = nullptr;
+        for (size_t li = 0; li < live.size(); ++li) {
+            PartitionOutput& part = parts[live[li]];
+            const uint64_t delta_pages = (part.sstable_ids.front() - base_slot) * 16384ULL;
+            for (ChunkEntry& c : part.chunk_objects) {
+                c.start_page_index -= delta_pages;
+                c.end_page_index -= delta_pages;
+                all_chunks.push_back(std::move(c));
+            }
+            if (prev_last != nullptr) {
+                // Partition-boundary chunk separator: same rule as the writer's
+                // in-stream separators (common prefix plus one differentiating
+                // byte of the NEXT key).
+                const std::vector<uint8_t>& nk = part.first_key;
+                size_t diff_depth = 0;
+                const size_t min_len = std::min(nk.size(), prev_last->size());
+                while (diff_depth < min_len && nk[diff_depth] == (*prev_last)[diff_depth])
+                    diff_depth++;
+                all_chunk_seps.emplace_back(
+                    nk.begin(),
+                    nk.begin() + static_cast<ptrdiff_t>(std::min(diff_depth + 1, nk.size())));
+            }
+            for (auto& s : part.chunk_seps) all_chunk_seps.push_back(std::move(s));
+            if (li + 1 < live.size()) {
+                part.valid_pages.resize(part.sstable_ids.size() * (16384 / 8), 0);
+            }
+            output_valid_pages.insert(output_valid_pages.end(),
+                                      part.valid_pages.begin(), part.valid_pages.end());
+            base_slot += part.sstable_ids.size();
+            all_sstable_ids.insert(all_sstable_ids.end(),
+                                   part.sstable_ids.begin(), part.sstable_ids.end());
+            prev_last = &part.last_key;
+        }
+    }
+    std::vector<uint8_t> bmeta_buf;
+    {
+        size_t drained = 0;
+        DrainChunksToBmeta(all_chunks, drained, bmeta_buf);
+    }
+
+    // Commit end-writes: bmeta, then vpmeta, then csmeta, each opened only
+    // now (the merge body never touches these fds -- a shared O_APPEND fd
+    // would interleave partitions). Durability contract unchanged: the run
+    // only exists at RegisterCompactedRun, which follows all three fsyncs.
     const std::string bmeta_file_path = data_directory + "/" + output_bucket_id + ".bmeta";
     const std::string vpmeta_file_path = data_directory + "/" + output_bucket_id + ".vpmeta";
     const std::string csmeta_file_path = data_directory + "/" + output_bucket_id + ".csmeta";
 
-    uint64_t sstable_id = 0;
-    std::ostringstream sstable_name;
-    sstable_name << data_directory << "/" << output_bucket_id << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id << ".sst";
-    std::string sstable_file_path = sstable_name.str();
-
-    int sstable_fd = open(sstable_file_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_DIRECT, 0644);
-    if (sstable_fd < 0) {
-        { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
-        return std::nullopt;
-    }
     int bmeta_fd = open(bmeta_file_path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (bmeta_fd < 0) {
         { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
-        close(sstable_fd);
         return std::nullopt;
-    }
-    int csmeta_fd = open(csmeta_file_path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
-    if (csmeta_fd < 0) {
-        { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
-        close(sstable_fd);
-        close(bmeta_fd);
-        return std::nullopt;
-    }
-
-    const size_t buffer_size = kPageSize * pages_before_flush;
-    void* aligned_buffer_raw = nullptr;
-    if (posix_memalign(&aligned_buffer_raw, kPageSize, buffer_size) != 0) {
-        close(sstable_fd);
-        close(bmeta_fd);
-        close(csmeta_fd);
-        { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
-        return std::nullopt;
-    }
-    uint8_t* output_buffer = static_cast<uint8_t*>(aligned_buffer_raw);
-    std::unique_ptr<uint8_t[], decltype(&free)> output_buffer_guard(output_buffer, &free);
-    std::memset(output_buffer, 0, buffer_size);
-
-    std::vector<uint8_t> ovp_acc(pages_before_flush);
-    // bmeta chunk entries accumulate in memory and are written ONCE at the
-    // end (vpmeta and csmeta already work this way): all three metadata
-    // streams become per-partition buffers concatenated at commit, which is
-    // the prerequisite for partitioned merges (shared O_APPEND fds would
-    // interleave). Durability contract unchanged: the run only exists at
-    // RegisterCompactedRun, which follows all metadata fsyncs.
-    std::vector<uint8_t> bmeta_buf;
-    std::vector<uint8_t> output_valid_pages;
-    std::vector<uint8_t> separator_acc;
-    uint64_t num_seps = 0;
-    std::vector<ChunkEntry> chunk_objects;
-    std::vector<std::vector<uint8_t>> chunk_seps;
-    uint64_t chunk_start_page = 0;
-    uint64_t chunk_valid_pages = 0;  // valid pages in the CURRENT (open) chunk
-    std::vector<uint64_t> sstable_ids_created;
-    sstable_ids_created.push_back(0);
-
-    uint64_t last_byte_pos = 2;
-    uint64_t pages_written = 0;
-    uint64_t total_pages_written = 0;
-    std::vector<uint8_t> last_key;
-
-    std::string current_sstable_segment_id;
-    {
-        std::ostringstream oss;
-        oss << output_bucket_id << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id;
-        current_sstable_segment_id = oss.str();
-    }
-
-    std::vector<uint8_t> kv_buf_res;
-    kv_buf_res.reserve(4094);
-    size_t chunks_written = 0;
-
-    // Close the current chunk at end_page (exclusive, global page index).
-    // The ONLY way a ChunkEntry is created: called at the 1024th-valid-page
-    // boundary and at end-of-run, unconditionally. Zero accumulated separators
-    // is a legitimate single-valid-page chunk (its stream compresses to an
-    // empty frame). Invariants hold by construction: every chunk emitted
-    // exactly once with its final range; inter-chunk separators = chunks - 1.
-    auto close_current_chunk = [&](uint64_t end_page) -> bool {
-        static const uint8_t kEmpty = 0;
-        const void* src = separator_acc.empty() ? static_cast<const void*>(&kEmpty)
-                                                : static_cast<const void*>(separator_acc.data());
-        size_t max_compressed_size = ZSTD_compressBound(separator_acc.size());
-        if (max_compressed_size == 0) return false;
-        std::vector<uint8_t> compressed(max_compressed_size);
-        size_t compressed_size = ZSTD_compress(compressed.data(), max_compressed_size,
-                                               src, separator_acc.size(), zstd_compression_level);
-        if (ZSTD_isError(compressed_size)) return false;
-        compressed.resize(compressed_size);
-        ChunkEntry entry;
-        entry.start_page_index = chunk_start_page;
-        entry.end_page_index = end_page;
-        entry.num_separators = static_cast<uint32_t>(num_seps);
-        entry.compressed_size = compressed.size();
-        entry.compressed_data = std::move(compressed);
-        chunk_objects.push_back(std::move(entry));
-        chunk_start_page = end_page;
-        separator_acc.clear();
-        num_seps = 0;
-        return true;
-    };
-
-    // K-way merge loop (mirror flush, but with readers and the deferred
-    // route-flip's segment append instead of Put). No per-key vector copies:
-    // the min is tracked by cursor index and compared by reference, cursors
-    // holding the winning key are recorded as INDICES in the same pass (the
-    // advancement loop then needs no key comparisons — comparing against a
-    // reference there would read keys the loop itself is overwriting), and
-    // key/value alias the winner's buffers, valid until that advancement.
-    std::vector<size_t> matched_cursors;
-    matched_cursors.reserve(cursors.size());
-    while (true) {
-        int min_idx = -1;
-        for (size_t i = 0; i < cursors.size(); ++i) {
-            if (!cursors[i].has_current) continue;
-            if (min_idx == -1 || cursors[i].key < cursors[static_cast<size_t>(min_idx)].key)
-                min_idx = static_cast<int>(i);
-        }
-        if (min_idx == -1) break;
-
-        const std::vector<uint8_t>& min_key = cursors[static_cast<size_t>(min_idx)].key;
-        // All runs holding this key, in index order; winner = last of them
-        // (dedup: second-run-wins / more-recent-wins).
-        matched_cursors.clear();
-        for (size_t i = 0; i < cursors.size(); ++i) {
-            if (!cursors[i].has_current) continue;
-            if (static_cast<int>(i) != min_idx && cursors[i].key != min_key) continue;
-            matched_cursors.push_back(i);
-        }
-        const size_t winner_idx = matched_cursors.back();
-        const std::vector<uint8_t>& key = cursors[winner_idx].key;
-        const std::vector<uint8_t>& value = cursors[winner_idx].value;
-
-        // Deferred route flipping: the merge writes the .trl hash segment only.
-        // Routes keep pointing at the (published, readable) INPUT runs for the
-        // whole merge, so reads never hold a reference to the unregistered
-        // output — the post-registration sweep below flips them. (The old
-        // per-key Compact here put the index temporally AHEAD of the data:
-        // measured 0.4->2.7 wasted probes/get across one merge as covered keys
-        // fell back to recency walks.)
-        if (trl_map != nullptr) {
-            trl_map->AppendHashToSegment(trl_map->HashOfKey(key.data(), key.size()),
-                                         current_sstable_segment_id);
-        }
-
-        // From here on: same as flush (page construction, kv_buf, separator/chunk, write)
-        size_t key_varint_size = VarintSize(key.size());
-        size_t value_varint_size = VarintSize(value.size());
-        size_t kv_size = key_varint_size + value_varint_size + key.size() + value.size();
-        // Serialize into the reused buffer directly (resize past the reserve
-        // grows its capacity once for the rare oversized record) — the old
-        // fresh-vector-then-copy paid an allocation plus a full kv copy per
-        // key. (cur_prefix removed: computed, never read.)
-        std::vector<uint8_t>& kv_buf = kv_buf_res;
-        kv_buf.resize(kv_size);
-        EncodeVarint(kv_buf.data(), key_varint_size, key.size());
-        std::memcpy(kv_buf.data() + key_varint_size, key.data(), key.size());
-        size_t bytes_after_key = key_varint_size + key.size();
-        EncodeVarint(kv_buf.data() + bytes_after_key, value_varint_size, value.size());
-        std::memcpy(kv_buf.data() + bytes_after_key + value_varint_size, value.data(), value.size());
-
-        if (ovp_acc[pages_written] == 0) {
-            size_t offset = last_byte_pos % kPageSize;
-            output_buffer[last_byte_pos - offset] = static_cast<uint8_t>(offset >> 8);
-            output_buffer[last_byte_pos - offset + 1] = static_cast<uint8_t>(offset & 0xFF);
-            if (!last_key.empty()) {
-                size_t diff_depth = 0;
-                size_t min_len = std::min(key.size(), last_key.size());
-                while (diff_depth < min_len && key[diff_depth] == last_key[diff_depth])
-                    diff_depth++;
-                std::vector<uint8_t> separator(key.begin(), key.begin() + static_cast<ptrdiff_t>(diff_depth + 1));
-                if (std::getenv("AXIOM_CHUNK_TRACE") && chunk_valid_pages >= chunk_num_pages) {
-                    fprintf(stderr,
-                            "[chunk-trace] event: cvp=%llu cnp=%zu global=%llu sst=%llu total=%zu pw=%zu num_seps=%zu\n",
-                            (unsigned long long)chunk_valid_pages, chunk_num_pages,
-                            (unsigned long long)(sstable_id * 16384 + total_pages_written + pages_written),
-                            (unsigned long long)sstable_id, (size_t)total_pages_written, (size_t)pages_written,
-                            (size_t)num_seps);
-                }
-                if (chunk_valid_pages == chunk_num_pages) {
-                    // This page begins a NEW chunk; the boundary separator IS the
-                    // inter-chunk separator, by definition.
-                    if (!close_current_chunk(sstable_id * 16384 + total_pages_written + pages_written)) {
-                        error = std::make_error_code(std::errc::invalid_argument);
-                        return std::nullopt;
-                    }
-                    chunk_seps.push_back(std::move(separator));
-                    chunk_valid_pages = 0;
-                } else {
-                    size_t separator_varint_size = VarintSize(separator.size());
-                    size_t old_size = separator_acc.size();
-                    separator_acc.resize(old_size + separator_varint_size + separator.size());
-                    EncodeVarint(separator_acc.data() + old_size, separator_varint_size, separator.size());
-                    std::memcpy(separator_acc.data() + old_size + separator_varint_size, separator.data(), separator.size());
-                    num_seps++;
-                }
-            }
-            chunk_valid_pages++;
-        }
-        ovp_acc[pages_written] = 1;
-        last_key = key;
-
-        size_t bytes_written = 0;
-        size_t bytes_to_write = kv_buf.size();
-        while (bytes_written < bytes_to_write) {
-            size_t rem_in_page = kPageSize - (last_byte_pos % kPageSize);
-            size_t to_copy = std::min(rem_in_page, bytes_to_write - bytes_written);
-            std::memcpy(output_buffer + last_byte_pos, kv_buf.data() + bytes_written, to_copy);
-            bytes_written += to_copy;
-            last_byte_pos += to_copy;
-            pages_written += (last_byte_pos % kPageSize == 0) ? 1 : 0;
-
-            if (pages_written == pages_before_flush) {
-                ssize_t bytes_written_out = write(sstable_fd, output_buffer, buffer_size);
-                if (bytes_written_out < 0) {
-                    { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
-                    return std::nullopt;
-                }
-                if (static_cast<size_t>(bytes_written_out) != buffer_size) {
-                    error = std::make_error_code(std::errc::io_error);
-                    return std::nullopt;
-                }
-                std::memset(output_buffer, 0, buffer_size);
-                for (size_t i = 0; i < pages_before_flush; i += 8) {
-                    uint8_t vp = 0;
-                    if (ovp_acc[i] != 0) vp |= (1 << 0);
-                    if (ovp_acc[i + 1] != 0) vp |= (1 << 1);
-                    if (ovp_acc[i + 2] != 0) vp |= (1 << 2);
-                    if (ovp_acc[i + 3] != 0) vp |= (1 << 3);
-                    if (ovp_acc[i + 4] != 0) vp |= (1 << 4);
-                    if (ovp_acc[i + 5] != 0) vp |= (1 << 5);
-                    if (ovp_acc[i + 6] != 0) vp |= (1 << 6);
-                    if (ovp_acc[i + 7] != 0) vp |= (1 << 7);
-                    output_valid_pages.push_back(vp);
-                }
-                std::memset(ovp_acc.data(), 0, ovp_acc.size());
-                last_byte_pos = 0;
-                pages_written = 0;
-                total_pages_written += pages_before_flush;
-            }
-            last_byte_pos += 2 * (last_byte_pos % kPageSize == 0 ? 1 : 0);
-
-            if (total_pages_written == 16384) {
-                while (chunks_written < chunk_objects.size()) {
-                    const ChunkEntry& chunk = chunk_objects[chunks_written];
-                    size_t compressed_length_varint_size = VarintSize(chunk.compressed_size);
-                    size_t total_chunk_entry_size = 2 * sizeof(uint64_t) + sizeof(uint32_t) +
-                        compressed_length_varint_size + chunk.compressed_size;
-                    std::vector<uint8_t> chunk_entry(total_chunk_entry_size);
-                    size_t offset = 0;
-                    uint64_t start_page_le = chunk.start_page_index;
-                    std::memcpy(chunk_entry.data() + offset, &start_page_le, sizeof(uint64_t));
-                    offset += sizeof(uint64_t);
-                    uint64_t end_page_le = chunk.end_page_index;
-                    std::memcpy(chunk_entry.data() + offset, &end_page_le, sizeof(uint64_t));
-                    offset += sizeof(uint64_t);
-                    uint32_t num_separators_le = chunk.num_separators;
-                    std::memcpy(chunk_entry.data() + offset, &num_separators_le, sizeof(uint32_t));
-                    offset += sizeof(uint32_t);
-                    EncodeVarint(chunk_entry.data() + offset, compressed_length_varint_size, chunk.compressed_size);
-                    offset += compressed_length_varint_size;
-                    std::memcpy(chunk_entry.data() + offset, chunk.compressed_data.data(), chunk.compressed_size);
-                    bmeta_buf.insert(bmeta_buf.end(), chunk_entry.begin(), chunk_entry.end());
-                    chunks_written++;
-                }
-                if (fsync(sstable_fd) < 0) {
-                    { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
-                    return std::nullopt;
-                }
-                if (trl_map != nullptr) {
-                    std::vector<uint8_t> sstable_trlmap_segment = trl_map->TakeSstableSegment(current_sstable_segment_id);
-                    std::vector<uint8_t> to_write;
-                    if (!sstable_trlmap_segment.empty()) {
-                        size_t max_compressed = ZSTD_compressBound(sstable_trlmap_segment.size());
-                        if (max_compressed == 0) {
-                            error = std::make_error_code(std::errc::value_too_large);
-                            return std::nullopt;
-                        }
-                        to_write.resize(max_compressed);
-                        size_t compressed_size = ZSTD_compress(to_write.data(), max_compressed,
-                            sstable_trlmap_segment.data(), sstable_trlmap_segment.size(),
-                            zstd_compression_level);
-                        if (ZSTD_isError(compressed_size)) {
-                            error = std::make_error_code(std::errc::invalid_argument);
-                            return std::nullopt;
-                        }
-                        to_write.resize(compressed_size);
-                    }
-                    std::string trl_path = data_directory + "/" + current_sstable_segment_id + ".trl";
-                    int trl_fd = open(trl_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-                    if (trl_fd < 0) {
-                        { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
-                        return std::nullopt;
-                    }
-                    if (!to_write.empty()) {
-                        ssize_t nw = write(trl_fd, to_write.data(), to_write.size());
-                        if (nw < 0 || static_cast<size_t>(nw) != to_write.size()) {
-                            { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " short-or-err trl write, errno=" << e_ << std::endl; error = (nw < 0) ? std::error_code(e_, std::system_category()) : std::make_error_code(std::errc::io_error); }
-                            close(trl_fd);
-                            return std::nullopt;
-                        }
-                    }
-                    if (fsync(trl_fd) < 0) {
-                        { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
-                        close(trl_fd);
-                        return std::nullopt;
-                    }
-                    close(trl_fd);
-                }
-                close(sstable_fd);
-                sstable_id++;
-                {
-                    std::ostringstream oss;
-                    oss << output_bucket_id << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id;
-                    current_sstable_segment_id = oss.str();
-                }
-                sstable_ids_created.push_back(sstable_id);
-                std::ostringstream new_sstable_name;
-                new_sstable_name << data_directory << "/" << output_bucket_id << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id << ".sst";
-                sstable_file_path = new_sstable_name.str();
-                sstable_fd = open(sstable_file_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_DIRECT, 0644);
-                if (sstable_fd < 0) {
-                    { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
-                    close(bmeta_fd);
-                    close(csmeta_fd);
-                    return std::nullopt;
-                }
-                total_pages_written = 0;
-                // NOTE: last_key is NOT cleared — the sorted key stream is continuous
-                // across sstable rollovers. Clearing it made the first first-key event
-                // of each new sstable skip separator/chunk-close logic entirely: the
-                // old num_seps trigger then closed chunks one page late per rollover
-                // (the original boundary read misses), and a page-count trigger
-                // overshoots its equality and never closes again.
-            }
-        }
-
-        // Advance all readers that had the winning key (recorded by index up
-        // front — key comparisons here would race this loop's own overwrites,
-        // including through the min_key reference).
-        for (size_t mi = 0; mi < matched_cursors.size(); ++mi) {
-            const size_t i = matched_cursors[mi];
-
-            bool advanced = cursors[i].reader->Next(cursors[i].key, cursors[i].value);
-            cursors[i].has_current = advanced;
-
-            if (!advanced) {
-                // Reader exhausted; do not unlink the last SST here to avoid removing the file that
-                // may still be referenced by recovery logic. Earlier SSTs have already been unlinked
-                // as we advanced through them.
-                continue;
-            }
-
-            // NOTE: input ssts are NOT unlinked here anymore. Progressive
-            // mid-merge unlinking deleted a key's input data before the output
-            // was registered — readable NOWHERE for the merge's remaining
-            // duration (measured: merge-length read-visibility holes under
-            // churn; fallbacks can't help when the files are gone). All input
-            // files are deleted at commit, after the output is registered and
-            // published — the same ordering the markers and metadata follow.
-            // Trade: inputs+output coexist on disk during a merge (standard
-            // LSM transient space amplification).
-            cursors[i].last_sst_index = cursors[i].reader->GetCurrentSstIndex();
-        }
-    }
-
-    // Close the final chunk unconditionally: a chunk exists from its first valid
-    // page, and zero accumulated separators is a legitimate single-page chunk.
-    // (The old guarded emit + end_page fixup silently folded a zero-separator
-    // final chunk into its predecessor, losing the boundary separator — the
-    // fence off-by-one behind the 10M-scale read misses.)
-    size_t actual_pages = (last_byte_pos + kPageSize - 1) / kPageSize;
-    if (chunk_valid_pages > 0) {
-        if (!close_current_chunk(sstable_id * 16384 + total_pages_written + actual_pages)) {
-            error = std::make_error_code(std::errc::invalid_argument);
-            close(sstable_fd);
-            close(bmeta_fd);
-            close(csmeta_fd);
-            return std::nullopt;
-        }
-    }
-    if (actual_pages > 0) {
-        size_t bytes_to_write_final = actual_pages * kPageSize;
-        ssize_t n = write(sstable_fd, output_buffer, bytes_to_write_final);
-        if (n < 0 || static_cast<size_t>(n) != bytes_to_write_final) {
-            { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " short-or-err write, errno=" << e_ << std::endl; error = (n < 0) ? std::error_code(e_, std::system_category()) : std::make_error_code(std::errc::io_error); }
-            close(sstable_fd);
-            close(bmeta_fd);
-            close(csmeta_fd);
-            return std::nullopt;
-        }
-        size_t pages_to_pack = ((actual_pages + 7) / 8) * 8;
-        for (size_t i = 0; i < pages_to_pack; i += 8) {
-            uint8_t vp = 0;
-            if (i < ovp_acc.size() && ovp_acc[i] != 0) vp |= (1 << 0);
-            if (i + 1 < ovp_acc.size() && ovp_acc[i + 1] != 0) vp |= (1 << 1);
-            if (i + 2 < ovp_acc.size() && ovp_acc[i + 2] != 0) vp |= (1 << 2);
-            if (i + 3 < ovp_acc.size() && ovp_acc[i + 3] != 0) vp |= (1 << 3);
-            if (i + 4 < ovp_acc.size() && ovp_acc[i + 4] != 0) vp |= (1 << 4);
-            if (i + 5 < ovp_acc.size() && ovp_acc[i + 5] != 0) vp |= (1 << 5);
-            if (i + 6 < ovp_acc.size() && ovp_acc[i + 6] != 0) vp |= (1 << 6);
-            if (i + 7 < ovp_acc.size() && ovp_acc[i + 7] != 0) vp |= (1 << 7);
-            output_valid_pages.push_back(vp);
-        }
-    }
-    while (chunks_written < chunk_objects.size()) {
-        const ChunkEntry& chunk = chunk_objects[chunks_written];
-        size_t compressed_length_varint_size = VarintSize(chunk.compressed_size);
-        size_t total_chunk_entry_size = 2 * sizeof(uint64_t) + sizeof(uint32_t) +
-            compressed_length_varint_size + chunk.compressed_size;
-        std::vector<uint8_t> chunk_entry(total_chunk_entry_size);
-        size_t offset = 0;
-        uint64_t start_page_le = chunk.start_page_index;
-        std::memcpy(chunk_entry.data() + offset, &start_page_le, sizeof(uint64_t));
-        offset += sizeof(uint64_t);
-        uint64_t end_page_le = chunk.end_page_index;
-        std::memcpy(chunk_entry.data() + offset, &end_page_le, sizeof(uint64_t));
-        offset += sizeof(uint64_t);
-        uint32_t num_separators_le = chunk.num_separators;
-        std::memcpy(chunk_entry.data() + offset, &num_separators_le, sizeof(uint32_t));
-        offset += sizeof(uint32_t);
-        EncodeVarint(chunk_entry.data() + offset, compressed_length_varint_size, chunk.compressed_size);
-        offset += compressed_length_varint_size;
-        std::memcpy(chunk_entry.data() + offset, chunk.compressed_data.data(), chunk.compressed_size);
-        bmeta_buf.insert(bmeta_buf.end(), chunk_entry.begin(), chunk_entry.end());
-        chunks_written++;
-    }
-    if (fsync(sstable_fd) < 0) {
-        { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
-        close(sstable_fd);
-        close(bmeta_fd);
-        close(csmeta_fd);
-        return std::nullopt;
-    }
-    if (trl_map != nullptr) {
-        std::vector<uint8_t> sstable_trlmap_segment = trl_map->TakeSstableSegment(current_sstable_segment_id);
-        std::vector<uint8_t> to_write;
-        if (!sstable_trlmap_segment.empty()) {
-            size_t max_compressed = ZSTD_compressBound(sstable_trlmap_segment.size());
-            if (max_compressed == 0) {
-                error = std::make_error_code(std::errc::value_too_large);
-                close(sstable_fd);
-                close(bmeta_fd);
-                close(csmeta_fd);
-                return std::nullopt;
-            }
-            to_write.resize(max_compressed);
-            size_t compressed_size = ZSTD_compress(to_write.data(), max_compressed,
-                sstable_trlmap_segment.data(), sstable_trlmap_segment.size(),
-                zstd_compression_level);
-            if (ZSTD_isError(compressed_size)) {
-                error = std::make_error_code(std::errc::invalid_argument);
-                close(sstable_fd);
-                close(bmeta_fd);
-                close(csmeta_fd);
-                return std::nullopt;
-            }
-            to_write.resize(compressed_size);
-        }
-        std::string trl_path = data_directory + "/" + current_sstable_segment_id + ".trl";
-        int trl_fd = open(trl_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (trl_fd < 0) {
-            { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
-            close(sstable_fd);
-            close(bmeta_fd);
-            close(csmeta_fd);
-            return std::nullopt;
-        }
-        if (!to_write.empty()) {
-            ssize_t nw = write(trl_fd, to_write.data(), to_write.size());
-            if (nw < 0 || static_cast<size_t>(nw) != to_write.size()) {
-                { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " short-or-err trl write, errno=" << e_ << std::endl; error = (nw < 0) ? std::error_code(e_, std::system_category()) : std::make_error_code(std::errc::io_error); }
-                close(trl_fd);
-                close(sstable_fd);
-                close(bmeta_fd);
-                close(csmeta_fd);
-                return std::nullopt;
-            }
-        }
-        if (fsync(trl_fd) < 0) {
-            { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
-            close(trl_fd);
-            close(sstable_fd);
-            close(bmeta_fd);
-            close(csmeta_fd);
-            return std::nullopt;
-        }
-        close(trl_fd);
     }
     if (!bmeta_buf.empty()) {
         ssize_t bn = write(bmeta_fd, bmeta_buf.data(), bmeta_buf.size());
         if (bn < 0 || static_cast<size_t>(bn) != bmeta_buf.size()) {
             { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " short-or-err bmeta write, errno=" << e_ << std::endl; error = (bn < 0) ? std::error_code(e_, std::system_category()) : std::make_error_code(std::errc::io_error); }
-            close(sstable_fd);
             close(bmeta_fd);
-            close(csmeta_fd);
             return std::nullopt;
         }
     }
     if (fsync(bmeta_fd) < 0) {
         { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
-        close(sstable_fd);
         close(bmeta_fd);
-        close(csmeta_fd);
         return std::nullopt;
     }
-    close(sstable_fd);
     close(bmeta_fd);
 
     int vpmeta_fd = open(vpmeta_file_path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (vpmeta_fd < 0) {
         { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
-        close(csmeta_fd);
         return std::nullopt;
     }
     if (!output_valid_pages.empty()) {
@@ -742,25 +977,28 @@ std::optional<BucketMetadata> CompactRuns(
         if (n < 0 || static_cast<size_t>(n) != output_valid_pages.size()) {
             { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " short-or-err write, errno=" << e_ << std::endl; error = (n < 0) ? std::error_code(e_, std::system_category()) : std::make_error_code(std::errc::io_error); }
             close(vpmeta_fd);
-            close(csmeta_fd);
             return std::nullopt;
         }
     }
     if (fsync(vpmeta_fd) < 0) {
         { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
         close(vpmeta_fd);
-        close(csmeta_fd);
         return std::nullopt;
     }
     close(vpmeta_fd);
 
-    if (!chunk_seps.empty()) {
+    int csmeta_fd = open(csmeta_file_path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (csmeta_fd < 0) {
+        { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
+        return std::nullopt;
+    }
+    if (!all_chunk_seps.empty()) {
         size_t total_size = 0;
-        for (const auto& sep : chunk_seps)
+        for (const auto& sep : all_chunk_seps)
             total_size += VarintSize(sep.size()) + sep.size();
         std::vector<uint8_t> csmeta_buffer(total_size);
         size_t offset = 0;
-        for (const auto& sep : chunk_seps) {
+        for (const auto& sep : all_chunk_seps) {
             size_t varint_size = VarintSize(sep.size());
             EncodeVarint(csmeta_buffer.data() + offset, varint_size, sep.size());
             offset += varint_size;
@@ -780,15 +1018,16 @@ std::optional<BucketMetadata> CompactRuns(
         return std::nullopt;
     }
     close(csmeta_fd);
+    const auto t_f3 = std::chrono::steady_clock::now();  // assembly+end-writes
 
     BucketMetadata metadata;
     metadata.bucket_id = output_bucket_id;
     metadata.bucket_number = output_bucket_uint16;
     metadata.prefix_length = 2;
     metadata.valid_pages_bitmap = std::move(output_valid_pages);
-    metadata.sstable_ids = std::move(sstable_ids_created);
-    metadata.chunks = std::move(chunk_objects);
-    metadata.chunk_separators = std::move(chunk_seps);
+    metadata.sstable_ids = std::move(all_sstable_ids);
+    metadata.chunks = std::move(all_chunks);
+    metadata.chunk_separators = std::move(all_chunk_seps);
 
     // Only on success, commit in this order:
     //   1. Register the compacted run and let the caller publish its metadata — a concurrent
@@ -805,6 +1044,7 @@ std::optional<BucketMetadata> CompactRuns(
     release_guard.committed = true;
     if (on_output_registered)
         on_output_registered(metadata);
+    const auto t_f4 = std::chrono::steady_clock::now();  // register+publish
 
     // Route-flip sweep: NOW that the output is registered and readable, move
     // every merged key's route from the inputs to the output — then (and only
@@ -879,11 +1119,11 @@ std::optional<BucketMetadata> CompactRuns(
                   << "s total=" << sweep_s << "s" << std::endl;
     }
 
-    for (size_t j = 0; j < cursors.size(); ++j) {
+    for (size_t j = 0; j < input_bucket_ids.size(); ++j) {
         const std::string& bucket_id = input_bucket_ids[j];
-        // ALL input ssts are deleted here (none are unlinked mid-merge anymore).
-        for (size_t s = 0; s < cursors[j].sst_paths.size(); ++s)
-            UnlinkSstAndTrl(cursors[j].sst_paths[s]);
+        // ALL input ssts are deleted here (none are unlinked mid-merge).
+        for (size_t s = 0; s < input_runs[j].sst_paths.size(); ++s)
+            UnlinkSstAndTrl(input_runs[j].sst_paths[s]);
         std::error_code ec;
         std::filesystem::remove(data_directory + "/" + bucket_id + ".vpmeta", ec);
         std::filesystem::remove(data_directory + "/" + bucket_id + ".bmeta", ec);
@@ -899,16 +1139,33 @@ std::optional<BucketMetadata> CompactRuns(
         }
     }
 
+    {
+        const auto t_f5 = std::chrono::steady_clock::now();
+        auto sec = [](std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) {
+            return std::chrono::duration<double>(b - a).count();
+        };
+        std::cerr << "[tiering] merge " << output_bucket_id << " phases:"
+                  << std::fixed << std::setprecision(2)
+                  << " prep=" << sec(t_f0, t_f1)
+                  << " body=" << sec(t_f1, t_f2)
+                  << " endw=" << sec(t_f2, t_f3)
+                  << " reg=" << sec(t_f3, t_f4)
+                  << " sweep+del=" << sec(t_f4, t_f5)
+                  << " total=" << sec(t_f0, t_f5)
+                  << " P=" << P_eff << std::endl;
+    }
     return metadata;
 }
 
-// First key of an sstable file — the partition-splitter source for
-// partitioned merges (docs/partitioned_merges.md): every sstable begins a
-// fresh entry at byte 2 of page 0 (the writer opens each file at
-// last_byte_pos = 2), so the first key is varint(klen) + bytes from there.
+// First key of an sstable file — the partition-splitter and subset-selection
+// source for partitioned merges (docs/partitioned_merges.md). The KV stream
+// is continuous across a run's sstables (a record may straddle a rotation),
+// so byte 2 of page 0 is NOT always a record start. Page 0's 2-byte header
+// holds the in-page offset of the first record START (0 = the whole page is
+// the tail of a straddler) — parse the first FRESH record from there.
 // Reads two pages so a key spanning page 0's payload still parses. Returns
-// empty on any error — callers fall back to fewer/no splitters, never to a
-// wrong boundary.
+// empty on any error — callers fall back to fewer/no splitters or an
+// unpartitioned merge, never to a wrong boundary.
 std::vector<uint8_t> SstableFirstKey(const std::string& sst_path) {
     std::vector<uint8_t> key;
     const int fd = open(sst_path.c_str(), O_RDONLY);
@@ -917,10 +1174,12 @@ std::vector<uint8_t> SstableFirstKey(const std::string& sst_path) {
     const ssize_t n = read(fd, raw, sizeof(raw));
     close(fd);
     if (n < static_cast<ssize_t>(kPageSize)) return key;
-    // Strip the 2-byte per-page headers into the logical stream.
+    const size_t h = (static_cast<size_t>(raw[0]) << 8) | raw[1];
+    if (h < 2 || h >= kPageSize) return key;  // continuation-only or corrupt page
+    // Logical stream from the first fresh record (page 1's header stripped).
     std::vector<uint8_t> logical;
     logical.reserve(2 * (kPageSize - 2));
-    logical.insert(logical.end(), raw + 2, raw + kPageSize);
+    logical.insert(logical.end(), raw + h, raw + kPageSize);
     if (n >= static_cast<ssize_t>(2 * kPageSize)) {
         logical.insert(logical.end(), raw + kPageSize + 2, raw + 2 * kPageSize);
     }

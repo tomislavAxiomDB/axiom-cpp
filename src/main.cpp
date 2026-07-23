@@ -3402,6 +3402,7 @@ int main(int argc, char* argv[]) {
         long long memtable_kb = 512;  // default 512 KB; bump for large runs
         long long num_memtables_opt = 2;  // shards per set (per-shard rwlock)
         int compaction_threads = 1, flush_threads = 1;  // bump for large runs
+        int merge_partitions = 1;
         bool skip_verify = false;  // skip the slow post-load/at-rest/empty/structural/invariant scans
         int load_threads = 1;      // concurrent load writers (--load-threads N)
         bool no_wal = false;       // bypass WAL (--no-wal): scaling diagnosis / bulk load
@@ -3424,6 +3425,7 @@ int main(int argc, char* argv[]) {
             else if (arg == "--memtable-mb") memtable_kb = 1024 * next_val("--memtable-mb");
             else if (arg == "--num-memtables") num_memtables_opt = next_val("--num-memtables");
             else if (arg == "--compaction-threads") compaction_threads = (int)next_val("--compaction-threads");
+            else if (arg == "--merge-partitions") merge_partitions = (int)next_val("--merge-partitions");
             else if (arg == "--flush-threads") flush_threads = (int)next_val("--flush-threads");
             else if (arg == "--skip-verify") skip_verify = true;
             else if (arg == "--load-threads") load_threads = (int)next_val("--load-threads");
@@ -3443,6 +3445,7 @@ int main(int argc, char* argv[]) {
         config.zstd_compression_level = 3;
         config.num_flush_threads = flush_threads;
         config.num_compaction_threads = compaction_threads;
+        config.merge_partitions = merge_partitions;
         config.size_tiered = true;
         config.k_l0 = 4;
         config.k_general = 4;
