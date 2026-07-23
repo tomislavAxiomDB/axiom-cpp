@@ -832,9 +832,8 @@ std::optional<BucketMetadata> CompactRuns(
         // iterate the metadata's list (first sweep shipped reading the
         // moved-from husk: 0 iterations, no routes flipped, gauntlet FAILED).
         uint64_t flipped = 0;
-        static const std::vector<uint16_t> kNoRemovals;
         for (uint64_t sid : metadata.sstable_ids) {
-            const std::vector<uint64_t> hashes =
+            std::vector<uint64_t> hashes =
                 LoadRunTrlHashes(data_directory, output_bucket_id, {sid});
             if (hashes.empty()) {
                 std::ostringstream dbg;
@@ -846,9 +845,16 @@ std::optional<BucketMetadata> CompactRuns(
                           << " exists=" << (dbg_ec ? "NO" : "yes")
                           << " size=" << (dbg_ec ? 0 : sz) << std::endl;
             }
-            for (uint64_t h : hashes) {
-                trl_map->CompactHash(h, output_bucket_uint16, kNoRemovals);
-            }
+            // Dense insert pass: the per-key loop this replaces paid an
+            // O(chunk) head-prepend tail shift per hash (InsertFromHash 11.7%
+            // + ShiftBitsRight 11.6% in the 50M stall-window profile — a
+            // 60-100s chunk-lock storm colliding with flush traffic, and the
+            // source of 50M run-to-run variance). PutHashBatch is the flush-
+            // proven dense rebuild: one decode-merge-encode per touched chunk,
+            // migration redirects handled, no segment append (already on
+            // disk). Head-vs-tail run placement is probe-order cosmetics —
+            // recency resolution is by bucket seq, not run position.
+            trl_map->PutHashBatch(hashes.data(), hashes.size(), output_bucket_uint16);
             flipped += hashes.size();
         }
         const double insert_s = std::chrono::duration<double>(

@@ -1891,6 +1891,19 @@ bool Database::TryCompactOneTier() {
         // CompactRuns fails at allocation, before any I/O. Try the next
         // candidate this same pass; a deeper drain unblocks this tier.
         std::cerr << "Compaction of tier " << t << " failed: " << error.message() << std::endl;
+        // Storage exhaustion is not a retryable condition: retrying burned
+        // 2,406 failed merge attempts against a host-side ENOSPC while runs
+        // piled up and every measurement in flight turned to garbage. Fail
+        // the process loudly and immediately; the operator decides what to
+        // free. (Host-side thin-pool exhaustion presents as ENOSPC with the
+        // guest filesystem showing free space — trust the errno.)
+        if (error == std::errc::no_space_on_device) {
+            std::cerr << "FATAL: compaction hit ENOSPC — storage exhausted "
+                      << "(possibly host-side thin provisioning). Aborting: "
+                      << "retry loops on a full device corrupt every metric "
+                      << "and pile up unreclaimed runs." << std::endl;
+            std::abort();
+        }
         unclaim();
     }
     return false;
@@ -1969,6 +1982,15 @@ bool Database::EnsureTierExists(uint32_t tier) {
 
 std::string Database::CompactionStateString() const {
     std::ostringstream os;
+    // Device free space rides along on every drain tick: host-side storage
+    // sickness (thin-pool exhaustion measured 2026-07-23 — ENOSPC while df
+    // showed 393G free) must be visible in-band, not discovered post-mortem.
+    std::error_code se;
+    const auto space = std::filesystem::space(config_.data_directory, se);
+    if (!se) {
+        os << "diskFreeGB=" << std::fixed << std::setprecision(1)
+           << static_cast<double>(space.available) / (1u << 30) << " ";
+    }
     os << "inflight=" << in_flight_compactions_.load(std::memory_order_relaxed) << " tiers=[";
     const size_t num_tiers = bucket_id_allocator_->NumTiers();
     for (size_t t = 0; t < num_tiers; ++t) {
