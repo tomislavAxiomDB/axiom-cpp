@@ -113,13 +113,22 @@ private:
 class MemtableArena {
 public:
     explicit MemtableArena(size_t slab_size = 1u << 20) : slab_size_(slab_size) {}
-    ~MemtableArena() {
+    ~MemtableArena() { ReleaseSlabs(); }
+
+    // Return all slabs (standard ones recycle via SlabPool) and reset to
+    // empty — the arena is reusable afterward. Used by Memtable::Reset for
+    // whole-object recycling across set generations.
+    void ReleaseSlabs() {
         for (auto& [p, sz] : slabs_) {
             // Standard slabs recycle; oversized (and over-cap) slabs free.
             if (sz != slab_size_ || !SlabPool::Instance().Put(p, sz)) {
                 delete[] p;
             }
         }
+        slabs_.clear();
+        cur_ = nullptr;
+        cur_used_ = 0;
+        used_ = 0;
     }
     MemtableArena(const MemtableArena&) = delete;
     MemtableArena& operator=(const MemtableArena&) = delete;
@@ -158,10 +167,57 @@ private:
     size_t used_ = 0;
 };
 
+class Memtable;
+
+// Recycler for whole Memtable objects across set generations. The slab pool
+// stopped the ARENA churn, but each shard's flat_hash_map still freed and
+// re-allocated its multi-MB backing array every rotation — at 8 shards and
+// 700k+ puts/s that array churn left ~3-4 b/k of non-returnable heap
+// fragmentation at 100M (measured 29.5 vs 15.5+pool expected). Recycling the
+// object keeps the map's capacity alive across generations (absl clear()
+// retains backing), so rotation allocates nothing. Retention capped in
+// OBJECTS at one set's count (Database wires it from config).
+class MemtablePool {
+public:
+    static MemtablePool& Instance() {
+        static MemtablePool pool;
+        return pool;
+    }
+    void SetCapCount(size_t n) {
+        std::lock_guard<std::mutex> lock(m_);
+        cap_ = n;
+    }
+    Memtable* Get() {
+        std::lock_guard<std::mutex> lock(m_);
+        if (pool_.empty()) return nullptr;
+        Memtable* m = pool_.back();
+        pool_.pop_back();
+        return m;
+    }
+    bool Put(Memtable* m) {
+        std::lock_guard<std::mutex> lock(m_);
+        if (pool_.size() >= cap_) return false;
+        pool_.push_back(m);
+        return true;
+    }
+
+private:
+    MemtablePool() = default;
+    std::mutex m_;
+    std::vector<Memtable*> pool_;
+    size_t cap_ = 8;
+};
+
 class Memtable {
 public:
     explicit Memtable(size_t max_size = 64 * 1024 * 1024);
     ~Memtable();
+
+    // Recycle support: clear contents but KEEP the hash map's backing
+    // capacity (absl clear() semantics); arena slabs return to the SlabPool.
+    // Only called on dead sets (post-flush, post-publish) — no concurrent
+    // users, the lock is taken for discipline.
+    void Reset(size_t max_size);
 
     void Put(const uint8_t* key, size_t key_len,
              const uint8_t* value, size_t value_len,

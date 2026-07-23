@@ -48,6 +48,7 @@ Database::Database(const DatabaseConfig& config)
     // live set would hold anyway.
     SlabPool::Instance().SetRetentionCap(
         config_.num_memtables * config_.max_memtable_size);
+    MemtablePool::Instance().SetCapCount(config_.num_memtables);
 
     if (!config_.size_tiered) {
         // Legacy single-level layout: one value space, persistence enabled.

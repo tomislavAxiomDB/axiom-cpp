@@ -17,6 +17,14 @@ Memtable::Memtable(size_t max_size) : max_memtable_size_(max_size) {
 Memtable::~Memtable() {
 }
 
+void Memtable::Reset(size_t max_size) {
+    std::unique_lock<std::shared_mutex> lock(rw_lock_);
+    table_.clear();  // keeps backing capacity — the point of recycling
+    arena_.ReleaseSlabs();
+    total_on_disk_size_ = 0;
+    max_memtable_size_ = max_size;
+}
+
 void Memtable::Put(const uint8_t* key, size_t key_len,
                    const uint8_t* value, size_t value_len,
                    uint64_t sequence_number) {
@@ -115,14 +123,24 @@ MemtableSet::MemtableSet(size_t num_memtables, size_t max_size)
 
     memtables_.reserve(num_memtables);
     for (size_t i = 0; i < num_memtables; ++i) {
-        memtables_.push_back(new Memtable(max_size));
+        Memtable* m = MemtablePool::Instance().Get();
+        if (m != nullptr) {
+            m->Reset(max_size);  // clear contents, keep map capacity
+        } else {
+            m = new Memtable(max_size);
+        }
+        memtables_.push_back(m);
     }
 }
 
 MemtableSet::~MemtableSet() {
-    // Explicitly delete all memtables
+    // Recycle memtables (map capacity survives — see MemtablePool); over-cap
+    // ones are deleted. Sets die only after their run's metadata publishes,
+    // so there are no concurrent users here.
     for (Memtable* memtable : memtables_) {
-        delete memtable;
+        if (!MemtablePool::Instance().Put(memtable)) {
+            delete memtable;
+        }
     }
     memtables_.clear();
 }
