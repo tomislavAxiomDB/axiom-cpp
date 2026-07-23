@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <fstream>
 #include <thread>
+#include <atomic>
 #include <zstd.h>
 
 namespace axiom {
@@ -1073,44 +1074,66 @@ std::optional<BucketMetadata> CompactRuns(
         // NB: sstable_ids_created was std::move'd into metadata above —
         // iterate the metadata's list (first sweep shipped reading the
         // moved-from husk: 0 iterations, no routes flipped, gauntlet FAILED).
-        uint64_t flipped = 0;
-        for (uint64_t sid : metadata.sstable_ids) {
-            std::vector<uint64_t> hashes =
-                LoadRunTrlHashes(data_directory, output_bucket_id, {sid});
-            if (hashes.empty()) {
-                std::ostringstream dbg;
-                dbg << data_directory << "/" << output_bucket_id << "-" << std::hex
-                    << std::setfill('0') << std::setw(4) << sid << ".trl";
-                std::error_code dbg_ec;
-                const auto sz = std::filesystem::file_size(dbg.str(), dbg_ec);
-                std::cerr << "[tiering] sweep EMPTY segment: path=" << dbg.str()
-                          << " exists=" << (dbg_ec ? "NO" : "yes")
-                          << " size=" << (dbg_ec ? 0 : sz) << std::endl;
+        // Both passes parallelize across sstable segments (the join between
+        // them preserves the global insert-before-remove barrier). Inserts of
+        // disjoint hash sets commute — TRLMap batch mutation is the same
+        // concurrent path flushers and other merges already exercise — and
+        // LoadRunTrlHashes' decompress+sort is pure CPU that scales linearly.
+        const size_t sweep_workers =
+            std::min<size_t>(4, metadata.sstable_ids.size() > 0 ? metadata.sstable_ids.size() : 1);
+        std::atomic<uint64_t> flipped_at{0};
+        std::atomic<size_t> next_seg{0};
+        auto run_pass = [&](bool insert_pass) {
+            std::vector<std::thread> ws;
+            ws.reserve(sweep_workers);
+            next_seg.store(0);
+            for (size_t w = 0; w < sweep_workers; ++w) {
+                ws.emplace_back([&]() {
+                    while (true) {
+                        const size_t i = next_seg.fetch_add(1);
+                        if (i >= metadata.sstable_ids.size()) break;
+                        const uint64_t sid = metadata.sstable_ids[i];
+                        std::vector<uint64_t> hashes =
+                            LoadRunTrlHashes(data_directory, output_bucket_id, {sid});
+                        if (insert_pass) {
+                            if (hashes.empty()) {
+                                std::ostringstream dbg;
+                                dbg << data_directory << "/" << output_bucket_id << "-" << std::hex
+                                    << std::setfill('0') << std::setw(4) << sid << ".trl";
+                                std::error_code dbg_ec;
+                                const auto sz = std::filesystem::file_size(dbg.str(), dbg_ec);
+                                std::cerr << "[tiering] sweep EMPTY segment: path=" << dbg.str()
+                                          << " exists=" << (dbg_ec ? "NO" : "yes")
+                                          << " size=" << (dbg_ec ? 0 : sz) << std::endl;
+                            }
+                            // Dense insert pass: the per-key loop this replaces paid an
+                            // O(chunk) head-prepend tail shift per hash (InsertFromHash
+                            // 11.7% + ShiftBitsRight 11.6% in the 50M stall-window
+                            // profile). PutHashBatch is the flush-proven dense rebuild:
+                            // one decode-merge-encode per touched chunk, migration
+                            // redirects handled, no segment append (already on disk).
+                            // Head-vs-tail run placement is probe-order cosmetics —
+                            // recency resolution is by bucket seq, not run position.
+                            trl_map->PutHashBatch(hashes.data(), hashes.size(), output_bucket_uint16);
+                            flipped_at.fetch_add(hashes.size());
+                        } else {
+                            // Dense grouped removal: one chunk lock + one repack per
+                            // touched chunk. The per-hash loop this replaces convoyed
+                            // against flush-side chunk rebuilds at peak write traffic
+                            // (305s for one 5.5M-key pass; writers stalled to 6.7k
+                            // puts/s behind the held-open merge).
+                            trl_map->RemoveRoutesByHashBatch(hashes.data(), hashes.size(), input_numbers);
+                        }
+                    }
+                });
             }
-            // Dense insert pass: the per-key loop this replaces paid an
-            // O(chunk) head-prepend tail shift per hash (InsertFromHash 11.7%
-            // + ShiftBitsRight 11.6% in the 50M stall-window profile — a
-            // 60-100s chunk-lock storm colliding with flush traffic, and the
-            // source of 50M run-to-run variance). PutHashBatch is the flush-
-            // proven dense rebuild: one decode-merge-encode per touched chunk,
-            // migration redirects handled, no segment append (already on
-            // disk). Head-vs-tail run placement is probe-order cosmetics —
-            // recency resolution is by bucket seq, not run position.
-            trl_map->PutHashBatch(hashes.data(), hashes.size(), output_bucket_uint16);
-            flipped += hashes.size();
-        }
+            for (auto& t : ws) t.join();
+        };
+        run_pass(/*insert_pass=*/true);
+        const uint64_t flipped = flipped_at.load();
         const double insert_s = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - sweep_t0).count();
-        for (uint64_t sid : metadata.sstable_ids) {
-            std::vector<uint64_t> hashes =
-                LoadRunTrlHashes(data_directory, output_bucket_id, {sid});
-            // Dense grouped removal: one chunk lock + one repack per touched
-            // chunk (~170 requests/chunk at segment granularity). The per-hash
-            // loop this replaces convoyed against flush-side chunk rebuilds at
-            // peak write traffic (305s for one 5.5M-key pass; writers stalled
-            // to 6.7k puts/s behind the held-open merge).
-            trl_map->RemoveRoutesByHashBatch(hashes.data(), hashes.size(), input_numbers);
-        }
+        run_pass(/*insert_pass=*/false);
         const double sweep_s = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - sweep_t0).count();
         std::cerr << "[tiering] route-flip sweep: " << output_bucket_id << " keys="
