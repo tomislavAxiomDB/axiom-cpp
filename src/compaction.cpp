@@ -317,34 +317,36 @@ std::optional<BucketMetadata> CompactRuns(
         return true;
     };
 
-    // K-way merge loop (mirror flush, but with readers and Compact instead of Put)
+    // K-way merge loop (mirror flush, but with readers and the deferred
+    // route-flip's segment append instead of Put). No per-key vector copies:
+    // the min is tracked by cursor index and compared by reference, cursors
+    // holding the winning key are recorded as INDICES in the same pass (the
+    // advancement loop then needs no key comparisons — comparing against a
+    // reference there would read keys the loop itself is overwriting), and
+    // key/value alias the winner's buffers, valid until that advancement.
+    std::vector<size_t> matched_cursors;
+    matched_cursors.reserve(cursors.size());
     while (true) {
         int min_idx = -1;
-        std::vector<uint8_t> min_key_copy;
         for (size_t i = 0; i < cursors.size(); ++i) {
             if (!cursors[i].has_current) continue;
-            const std::vector<uint8_t>& current_key = cursors[i].key;
-            if (min_idx == -1) {
+            if (min_idx == -1 || cursors[i].key < cursors[static_cast<size_t>(min_idx)].key)
                 min_idx = static_cast<int>(i);
-                min_key_copy = current_key;
-            } else {
-                if (current_key < min_key_copy) {
-                    min_idx = static_cast<int>(i);
-                    min_key_copy = current_key;
-                }
-            }
         }
         if (min_idx == -1) break;
 
-        std::vector<uint8_t> min_key = std::move(min_key_copy);
-        // Winner: last run with that key (dedup: second-run-wins / more-recent-wins)
-        int winner_idx = min_idx;
+        const std::vector<uint8_t>& min_key = cursors[static_cast<size_t>(min_idx)].key;
+        // All runs holding this key, in index order; winner = last of them
+        // (dedup: second-run-wins / more-recent-wins).
+        matched_cursors.clear();
         for (size_t i = 0; i < cursors.size(); ++i) {
-            if (cursors[i].has_current && cursors[i].key == min_key)
-                winner_idx = static_cast<int>(i);
+            if (!cursors[i].has_current) continue;
+            if (static_cast<int>(i) != min_idx && cursors[i].key != min_key) continue;
+            matched_cursors.push_back(i);
         }
-        std::vector<uint8_t> key = cursors[winner_idx].key;
-        std::vector<uint8_t> value = cursors[winner_idx].value;
+        const size_t winner_idx = matched_cursors.back();
+        const std::vector<uint8_t>& key = cursors[winner_idx].key;
+        const std::vector<uint8_t>& value = cursors[winner_idx].value;
 
         // Deferred route flipping: the merge writes the .trl hash segment only.
         // Routes keep pointing at the (published, readable) INPUT runs for the
@@ -362,23 +364,18 @@ std::optional<BucketMetadata> CompactRuns(
         size_t key_varint_size = VarintSize(key.size());
         size_t value_varint_size = VarintSize(value.size());
         size_t kv_size = key_varint_size + value_varint_size + key.size() + value.size();
-        std::vector<uint8_t> kv_buf;
-        if (kv_size > 4094) {
-            kv_buf = std::vector<uint8_t>(key_varint_size + value_varint_size + key.size() + value.size());
-        } else {
-            kv_buf_res.resize(kv_size);
-            kv_buf = kv_buf_res;
-        }
+        // Serialize into the reused buffer directly (resize past the reserve
+        // grows its capacity once for the rare oversized record) — the old
+        // fresh-vector-then-copy paid an allocation plus a full kv copy per
+        // key. (cur_prefix removed: computed, never read.)
+        std::vector<uint8_t>& kv_buf = kv_buf_res;
+        kv_buf.resize(kv_size);
         EncodeVarint(kv_buf.data(), key_varint_size, key.size());
         std::memcpy(kv_buf.data() + key_varint_size, key.data(), key.size());
         size_t bytes_after_key = key_varint_size + key.size();
         EncodeVarint(kv_buf.data() + bytes_after_key, value_varint_size, value.size());
         std::memcpy(kv_buf.data() + bytes_after_key + value_varint_size, value.data(), value.size());
 
-        std::vector<uint8_t> cur_prefix(2);
-        size_t actual_bytes_consumed = std::min(key.size(), static_cast<size_t>(2));
-        for (size_t i = 0; i < actual_bytes_consumed; ++i)
-            cur_prefix[i] = key[i];
         if (ovp_acc[pages_written] == 0) {
             size_t offset = last_byte_pos % kPageSize;
             output_buffer[last_byte_pos - offset] = static_cast<uint8_t>(offset >> 8);
@@ -563,10 +560,11 @@ std::optional<BucketMetadata> CompactRuns(
             }
         }
 
-        // Advance all readers that had the winning key, and progressively unlink fully-passed SSTs.
-        for (size_t i = 0; i < cursors.size(); ++i) {
-            if (!cursors[i].has_current) continue;
-            if (cursors[i].key != min_key) continue;
+        // Advance all readers that had the winning key (recorded by index up
+        // front — key comparisons here would race this loop's own overwrites,
+        // including through the min_key reference).
+        for (size_t mi = 0; mi < matched_cursors.size(); ++mi) {
+            const size_t i = matched_cursors[mi];
 
             bool advanced = cursors[i].reader->Next(cursors[i].key, cursors[i].value);
             cursors[i].has_current = advanced;
