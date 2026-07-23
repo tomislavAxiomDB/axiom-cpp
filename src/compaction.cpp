@@ -902,6 +902,37 @@ std::optional<BucketMetadata> CompactRuns(
     return metadata;
 }
 
+// First key of an sstable file — the partition-splitter source for
+// partitioned merges (docs/partitioned_merges.md): every sstable begins a
+// fresh entry at byte 2 of page 0 (the writer opens each file at
+// last_byte_pos = 2), so the first key is varint(klen) + bytes from there.
+// Reads two pages so a key spanning page 0's payload still parses. Returns
+// empty on any error — callers fall back to fewer/no splitters, never to a
+// wrong boundary.
+std::vector<uint8_t> SstableFirstKey(const std::string& sst_path) {
+    std::vector<uint8_t> key;
+    const int fd = open(sst_path.c_str(), O_RDONLY);
+    if (fd < 0) return key;
+    uint8_t raw[2 * kPageSize];
+    const ssize_t n = read(fd, raw, sizeof(raw));
+    close(fd);
+    if (n < static_cast<ssize_t>(kPageSize)) return key;
+    // Strip the 2-byte per-page headers into the logical stream.
+    std::vector<uint8_t> logical;
+    logical.reserve(2 * (kPageSize - 2));
+    logical.insert(logical.end(), raw + 2, raw + kPageSize);
+    if (n >= static_cast<ssize_t>(2 * kPageSize)) {
+        logical.insert(logical.end(), raw + kPageSize + 2, raw + 2 * kPageSize);
+    }
+    const auto decoded = DecodeVarint(logical.data(), logical.size());
+    const uint32_t klen = decoded.first;
+    const size_t vbytes = decoded.second;
+    if (vbytes == 0 || klen == 0 || vbytes + klen > logical.size()) return key;
+    key.assign(logical.begin() + static_cast<long>(vbytes),
+               logical.begin() + static_cast<long>(vbytes + klen));
+    return key;
+}
+
 // Load a run's key hashes from its .trl segment files: sorted, deduplicated.
 // Only full-width (64-bit) records participate; unreadable or malformed files
 // contribute nothing. Consumer: the harness's entries==disk-KVs invariant.

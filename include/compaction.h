@@ -52,6 +52,9 @@ std::optional<BucketMetadata> CompactRuns(
     // can redirect routes that already point at the (not yet readable) output.
     const std::function<void(const std::string&)>& on_output_allocated = nullptr);
 
+// First key of an sstable file (partition-splitter source; empty on error).
+std::vector<uint8_t> SstableFirstKey(const std::string& sst_path);
+
 // Sorted, deduplicated full-hash list of a run, read from its .trl segments.
 // Records narrower than 64 bits are ignored. Used by the harness's
 // entries==disk-KVs invariant re-stream (and forensics/tests).
