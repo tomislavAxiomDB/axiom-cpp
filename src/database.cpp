@@ -254,10 +254,14 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
         }
     }
     
-    // Phase 2: Memtable Insertion
-    // Ensure active memtable set exists
-    EnsureActiveMemtableSet();
-    
+    // Phase 2: Memtable Insertion.
+    // (No per-Put EnsureActiveMemtableSet(): the constructor creates the initial
+    // set + WAL, and every rotation replaces the pointer under active_set_mutex_
+    // in the same critical section that nulls it — so a Put holding that mutex
+    // below never observes null. Dropping the call removes one global-mutex
+    // lock/unlock from every Put; it was a top pthread_mutex_lock caller at f20.
+    // The null-create in the select block remains as a belt-and-suspenders net.)
+
     // Select memtable atomically, swapping set if needed
     Memtable* memtable = nullptr;
     {

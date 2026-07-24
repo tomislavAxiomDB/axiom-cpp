@@ -89,11 +89,21 @@ std::vector<MemtableRecord> Memtable::SnapshotSorted() const {
             records.push_back(r);
         }
     }
-    std::sort(records.begin(), records.end(),
-              [](const MemtableRecord& a, const MemtableRecord& b) {
-                  return MemSpanLess(a.key, b.key);
+    // Sort indices, not the 40-byte MemtableRecords: the comparison sort does
+    // O(n log n) swaps, and swapping 4-byte indices instead of full records
+    // cuts the sort's memory traffic ~10x (a single gather pass reorders the
+    // records at the end). SnapshotSorted was ~2.4% of load CPU at flush time.
+    const size_t nrec = records.size();
+    if (nrec < 2) return records;
+    std::vector<uint32_t> idx(nrec);
+    for (size_t i = 0; i < nrec; ++i) idx[i] = static_cast<uint32_t>(i);
+    std::sort(idx.begin(), idx.end(),
+              [&records](uint32_t a, uint32_t b) {
+                  return MemSpanLess(records[a].key, records[b].key);
               });
-    return records;
+    std::vector<MemtableRecord> sorted(nrec);
+    for (size_t i = 0; i < nrec; ++i) sorted[i] = records[idx[i]];
+    return sorted;
 }
 
 size_t Memtable::GetSize() const {

@@ -3351,31 +3351,57 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value) {
         st.value_widths[static_cast<size_t>(value - st.cfg.valueMin)];
 
     struct BatchItem {
+        uint64_t slot;     // global slot = baseSlot + (hash top bsp bits)
         uint64_t chunkIdx;
         uint32_t bitOff;   // slot bit offset within the chunk
         uint32_t seq;      // batch order (per-slot prepend semantics)
         uint64_t la;       // extracted lookahead bits
         uint64_t hash;     // for the migration fallback path
     };
-    std::vector<BatchItem> items;
-    items.reserve(n);
+    // All hashes share one value → one level (routing is value-driven, not
+    // hash-driven), so the level is resolved ONCE above; compute each slot
+    // directly from the known level instead of re-walking the level vector
+    // per hash (LevelForValue was a per-hash call inside this hot function).
+    const uint64_t routeBase = st.baseSlot;
+    std::vector<BatchItem> items(n);
     for (size_t i = 0; i < n; ++i) {
-        uint32_t li = 0;
-        uint64_t ls = 0;
-        const uint64_t slot = GlobalSlotForHashAndValueWithLevels(hashes[i], value, lay.levels, &li, &ls);
-        BatchItem it;
+        const uint64_t local =
+            (bitSpacePower == 0) ? 0 : (hashes[i] >> (64 - bitSpacePower));
+        const uint64_t slot = routeBase + local;
+        BatchItem& it = items[i];
+        it.slot = slot;
         it.chunkIdx = TrlSlotChunkIndex(slot);
         it.bitOff = static_cast<uint32_t>(TrlSlotBitOffsetInChunk(slot));
         it.seq = static_cast<uint32_t>(i);
         it.la = ExtractLookahead(hashes[i], bitSpacePower, lookaheadBits, lookaheadConsumed_);
         it.hash = hashes[i];
-        items.push_back(it);
     }
-    std::sort(items.begin(), items.end(), [](const BatchItem& a, const BatchItem& b) {
-        if (a.chunkIdx != b.chunkIdx) return a.chunkIdx < b.chunkIdx;
-        if (a.bitOff != b.bitOff) return a.bitOff < b.bitOff;
-        return a.seq < b.seq;
-    });
+    // Sort by (chunkIdx, bitOff) == by slot, stable so per-slot order stays the
+    // build order (== seq). Stable LSD radix over the slot's non-zero bytes is
+    // O(passes·n) vs std::sort's O(n·log n) — the sort was ~2.5% of load CPU.
+    // Index radix (8-byte keys) then one gather, so the 48-byte structs move
+    // exactly once rather than per pass.
+    if (n > 1) {
+        uint64_t maxSlot = 0;
+        for (size_t i = 0; i < n; ++i) maxSlot |= items[i].slot;
+        std::vector<uint32_t> idx(n), tmp(n);
+        for (size_t i = 0; i < n; ++i) idx[i] = static_cast<uint32_t>(i);
+        uint32_t* src = idx.data();
+        uint32_t* dst = tmp.data();
+        for (int shift = 0; shift < 64 && (maxSlot >> shift) != 0; shift += 8) {
+            size_t count[256] = {0};
+            for (size_t i = 0; i < n; ++i)
+                ++count[(items[src[i]].slot >> shift) & 0xFF];
+            size_t sum = 0;
+            for (int b = 0; b < 256; ++b) { size_t c = count[b]; count[b] = sum; sum += c; }
+            for (size_t i = 0; i < n; ++i)
+                dst[count[(items[src[i]].slot >> shift) & 0xFF]++] = src[i];
+            std::swap(src, dst);
+        }
+        std::vector<BatchItem> sorted(n);
+        for (size_t i = 0; i < n; ++i) sorted[i] = items[src[i]];
+        items.swap(sorted);
+    }
 
     size_t g = 0;
     uint64_t inserted = 0;
