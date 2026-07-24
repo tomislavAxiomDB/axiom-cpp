@@ -3148,6 +3148,172 @@ int main(int argc, char* argv[]) {
         }
     }
 
+    // TRLMap concurrency torture: miniature of the sweep lifecycle, pinned to
+    // few chunks. Writers cycle values through NOTIFY -> batch-INSERT -> LIVE
+    // -> batch-REMOVE -> FREE (id recycling); a verifier continuously checks
+    // every LIVE value's hashes via GetByHash. A missing candidate for a LIVE
+    // (hash,value) is impossible by design => any miss is the ft4 corruption.
+    if (mode == "--test-batch-torture") {
+        using axiom::TRLMap;
+        uint64_t rounds_target = 300000;
+        int writers = 4;
+        bool perkey_remove = false, perkey_insert = false, selfcheck = false;
+        for (int i = 2; i < argc; i++) {
+            std::string a = argv[i];
+            if (a == "--rounds" && i + 1 < argc) rounds_target = std::stoull(argv[++i]);
+            else if (a == "--writers" && i + 1 < argc) writers = std::stoi(argv[++i]);
+            else if (a == "--perkey-remove") perkey_remove = true;
+            else if (a == "--perkey-insert") perkey_insert = true;
+            else if (a == "--selfcheck") selfcheck = true;
+        }
+        std::vector<TRLMap::LevelConfig> cfgs;
+        auto mk = [&](uint8_t bsp, uint8_t la, uint8_t vb, uint16_t lo, uint16_t hi) {
+            TRLMap::LevelConfig cc; cc.bitSpacePower = bsp; cc.lookaheadBits = la;
+            cc.valueBits = vb; cc.valueMin = lo; cc.valueMax = hi; cfgs.push_back(cc);
+        };
+        mk(13, 6, 3, 0, 7);      // K=19 uniform across levels
+        mk(14, 5, 3, 8, 15);
+        mk(16, 3, 3, 16, 23);    // L2-like: bpe 7, the shape where absorption was seen
+        TRLMap trl(cfgs);
+        std::mutex mu;                       // protects pool/live bookkeeping
+        std::vector<uint16_t> free_pool = {16, 17, 18, 19, 20, 21, 22, 23};
+        struct LiveVal { std::vector<uint64_t> hashes; };
+        std::unordered_map<uint16_t, LiveVal> live;   // only FULLY-inserted values
+        std::atomic<bool> stop{false};
+        std::atomic<uint64_t> rounds{0}, checks{0};
+        std::atomic<long> failures{0};
+        // Who-is-doing-what board: on any failure, dump every thread's op.
+        struct OpState { std::atomic<int> op{0}; std::atomic<uint16_t> val{0}; };  // 0 idle 1 insert 2 remove
+        std::vector<OpState> opstate(16);
+        const uint64_t kSlotRange = 2048;    // 2 chunks of the L2-like level
+        auto worker = [&](int wid) {
+            std::mt19937_64 rng(777 + wid);
+            while (!stop.load(std::memory_order_relaxed)) {
+                uint16_t v = 0;
+                {
+                    std::lock_guard<std::mutex> g(mu);
+                    if (free_pool.empty()) { continue; }
+                    v = free_pool.back(); free_pool.pop_back();
+                }
+                trl.NotifyBucketCreated(v);
+                const size_t n = 4000 + (rng() % 12000);
+                std::vector<uint64_t> hs(n);
+                for (size_t i = 0; i < n; i++) {
+                    const uint64_t slot = rng() % kSlotRange;      // L2 top bits
+                    hs[i] = (slot << 48) | (rng() & ((1ULL << 48) - 1));
+                }
+                {
+                    std::vector<uint64_t> tmp = hs;   // PutHashBatch sorts in place
+                    opstate[wid].val.store(v); opstate[wid].op.store(1);
+                    if (perkey_insert) {
+                        for (uint64_t h : tmp) trl.PutHashBatch(&h, 1, v, std::string());
+                    } else {
+                        trl.PutHashBatch(tmp.data(), tmp.size(), v, std::string());
+                    }
+                    opstate[wid].op.store(0);
+                }
+                // Self-check: every hash just inserted must be findable NOW.
+                // (Perturbs timing enough to SUPPRESS the race - opt-in only.)
+                for (size_t i = 0; selfcheck && i < hs.size(); i += 7) {
+                    auto cands = trl.GetByHash(hs[i]);
+                    bool ok = false;
+                    for (uint16_t cc2 : cands) if (cc2 == v) { ok = true; break; }
+                    if (!ok) {
+                        long f = failures.fetch_add(1) + 1;
+                        std::ostringstream os;
+                        os << "[torture] POST-INSERT-MISS v=" << v << " hash=" << std::hex
+                           << hs[i] << std::dec << " round=" << rounds.load() << " others=[";
+                        for (int t2 = 0; t2 < writers; t2++)
+                            if (t2 != wid && opstate[t2].op.load() != 0)
+                                os << " w" << t2 << (opstate[t2].op.load() == 1 ? ":ins:" : ":rem:")
+                                   << opstate[t2].val.load();
+                        os << " ]\n  rawscan:" << trl.DebugScanChunkForHash(hs[i]) << "\n";
+                        std::cerr << os.str();
+                        if (f >= 5) stop.store(true);
+                        break;
+                    }
+                }
+                {
+                    std::lock_guard<std::mutex> g(mu);
+                    live[v].hashes = hs;              // now LIVE (verifier may check)
+                }
+                for (int spin = 0; spin < 3 && !stop.load(std::memory_order_relaxed); spin++)
+                    std::this_thread::yield();
+                {
+                    std::lock_guard<std::mutex> g(mu);
+                    live.erase(v);                    // leaving LIVE before removal
+                }
+                std::vector<uint16_t> vals = {v};
+                opstate[wid].val.store(v); opstate[wid].op.store(2);
+                if (perkey_remove) {
+                    for (uint64_t h : hs) trl.RemoveRoutesByHash(h, vals);
+                } else {
+                    trl.RemoveRoutesByHashBatch(hs.data(), hs.size(), vals);
+                }
+                opstate[wid].op.store(0);
+                {
+                    std::lock_guard<std::mutex> g(mu);
+                    free_pool.push_back(v);           // id recycled
+                }
+                rounds.fetch_add(1, std::memory_order_relaxed);
+            }
+        };
+        auto verifier = [&]() {
+            std::mt19937_64 rng(31337);
+            while (!stop.load(std::memory_order_relaxed)) {
+                uint16_t v = 0; std::vector<uint64_t> snap;
+                {
+                    std::lock_guard<std::mutex> g(mu);
+                    if (live.empty()) { continue; }
+                    auto it = live.begin();
+                    std::advance(it, rng() % live.size());
+                    v = it->first; snap = it->second.hashes;
+                }
+                size_t probes = 0, missing = 0; uint64_t bad_hash = 0;
+                for (size_t t = 0; t < 200 && t < snap.size(); t++) {
+                    const uint64_t h = snap[rng() % snap.size()];
+                    // Re-check v is STILL live before judging (remove may have begun).
+                    auto cands = trl.GetByHash(h);
+                    bool found = false;
+                    for (uint16_t c : cands) if (c == v) { found = true; break; }
+                    probes++;
+                    if (!found) {
+                        std::lock_guard<std::mutex> g(mu);
+                        if (live.count(v)) { missing++; bad_hash = h; }
+                    }
+                }
+                checks.fetch_add(probes, std::memory_order_relaxed);
+                if (missing > 0) {
+                    long f = failures.fetch_add(1) + 1;
+                    std::ostringstream os;
+                    os << "[torture] MISSING v=" << v << " count=" << missing
+                       << "/" << probes << " hash=" << std::hex << bad_hash << std::dec
+                       << " round=" << rounds.load() << "\n  rawscan:"
+                       << trl.DebugScanChunkForHash(bad_hash) << "\n";
+                    std::cerr << os.str();
+                    if (f >= 5) { stop.store(true); }
+                }
+            }
+        };
+        std::vector<std::thread> ths;
+        for (int w = 0; w < writers; w++) ths.emplace_back(worker, w);
+        std::thread vt(verifier);
+        auto t0 = std::chrono::steady_clock::now();
+        while (!stop.load() && rounds.load() < rounds_target &&
+               std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < 600.0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            if (rounds.load() % 512 < 8)
+                std::cout << "  rounds=" << rounds.load() << " checks=" << checks.load()
+                          << " failures=" << failures.load() << std::endl;
+        }
+        stop.store(true);
+        for (auto& t : ths) t.join();
+        vt.join();
+        std::cout << "torture done: rounds=" << rounds.load() << " checks=" << checks.load()
+                  << " failures=" << failures.load() << std::endl;
+        return failures.load() ? 1 : 0;
+    }
+
     // Handle --test-sorted-run-reader
     if (mode == "--test-sorted-run-reader") {
         const std::string data_dir = "build/test-data";
