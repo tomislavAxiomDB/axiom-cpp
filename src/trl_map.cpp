@@ -3449,7 +3449,14 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value) {
             continue;
         }
         uint8_t* dst = PinEntries(newHandle);
-        std::memset(dst, 0, newHeap);
+        // No full-buffer memset: the emit below overwrites every bit of
+        // [0, newCount*bpe) via PackBits / CopyBitsAcross (both bit-overwriting,
+        // not OR-into-zeroed), and bytes past the last entry are padding that
+        // GetByHash's fast-scan never reads (it bounds at CalculateAllocationSize
+        // = ceil(usedBits/8)). Only the final used byte's high bits (above the
+        // last entry) are left untouched by the emit and DO get read by the
+        // fast-scan's continuation popcount — those are zeroed after the emit.
+        // Replaces an O(newHeap) memset per rebuild (hundreds of chunks/flush).
 
         const uint8_t* src = nullptr;
         if (chunk.entries_handle != 0) src = PinEntries(chunk.entries_handle);
@@ -3520,6 +3527,28 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value) {
                                    static_cast<size_t>(nOld) * bitsPerEntry);
                     dstEntry += nOld;
                 }
+            }
+        }
+
+        // Zero exactly the region the fast-scan READS but the emit did NOT
+        // write, and no more: [dstEntry*bpe, CalculateAllocationSize(dstEntry)*8).
+        // CalculateAllocationSize rounds the element count up to a multiple of 4,
+        // so up to 3 slack entry slots past the last entry fall inside the
+        // fast-scan's read extent — their continuation bits MUST read 0 or
+        // GetByHash's popcount-indexed run location shifts (silent read miss).
+        // Everything below usedBits was overwritten by the emit (PackBits /
+        // CopyBitsAcross are bit-overwriting), and bytes past the read extent
+        // are never read. This replaces the O(newHeap) memset with an O(1) tail
+        // zero (bpe*3 bits ~ a handful of bytes).
+        {
+            const size_t usedBits = static_cast<size_t>(dstEntry) * bitsPerEntry;
+            const size_t readBytes = CalculateAllocationSize(dstEntry, bitsPerEntry);
+            const size_t usedBytesCeil = (usedBits + 7) / 8;
+            if ((usedBits & 7) != 0) {
+                dst[usedBits >> 3] &= static_cast<uint8_t>((1u << (usedBits & 7)) - 1);
+            }
+            if (readBytes > usedBytesCeil) {
+                std::memset(dst + usedBytesCeil, 0, readBytes - usedBytesCeil);
             }
         }
 
