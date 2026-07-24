@@ -180,6 +180,7 @@ static void* rinne_pin_cold(uint64_t h) {
     uint32_t id = hid(h);
     HandleEntry& e = arena[id];
 
+#ifndef RINNE_NO_BIAS
     uint64_t lp = e.local_pins.load(std::memory_order_relaxed);
     uint32_t owner = static_cast<uint32_t>(lp >> LP_TID_SHIFT);
 
@@ -209,6 +210,7 @@ static void* rinne_pin_cold(uint64_t h) {
         return reinterpret_cast<uint8_t*>(arc & ADDR_MASK) + hoff(h);
     }
 
+#endif  // RINNE_NO_BIAS
 atomic_fallback:
     {
         HandleTable& ht = pool().handle_table();
@@ -234,7 +236,9 @@ void* rinne_pin_and_translate_v14(uint64_t h) {
 
     auto* arena = reinterpret_cast<HandleEntry*>(rinne_hte_base);
     if (__builtin_expect(!arena, 0)) return rinne_pin_cold(h);
-
+#ifdef RINNE_NO_BIAS
+    return rinne_pin_cold(h);
+#endif
     uint32_t id = hid(h);
     uint64_t lp = arena[id].local_pins.load(std::memory_order_relaxed);
 
@@ -262,7 +266,9 @@ void rinne_release_v14(uint64_t h) {
 
     auto* arena = reinterpret_cast<HandleEntry*>(rinne_hte_base);
     if (__builtin_expect(!arena, 0)) { rinne_release_cold(h); return; }
-
+#ifdef RINNE_NO_BIAS
+    rinne_release_cold(h); return;
+#endif
     uint32_t id = hid(h);
     uint64_t lp = arena[id].local_pins.load(std::memory_order_relaxed);
 

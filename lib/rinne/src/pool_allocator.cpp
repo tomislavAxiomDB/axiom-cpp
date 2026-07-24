@@ -1921,6 +1921,9 @@ bool PoolAllocator::maybeCloseFrontierTail(SizeClass& sc, std::uint64_t slab,
 }
 
 void PoolAllocator::TryRelocateOnRelease(Handle h) {
+#ifdef RINNE_NO_RELREL
+    (void)h; return;
+#endif
     std::uint64_t packed = 0;
     if (!handle_table_.try_load(h, &packed)) return;
     if (!PoolHandleWord::valid(packed)) return;
