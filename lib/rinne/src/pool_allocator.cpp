@@ -65,7 +65,19 @@ namespace axiom {
 
 static bool g_membarrier_registered = false;
 
+#ifdef RINNE_MEMBARRIER_COUNT
+static std::atomic<std::uint64_t> g_membarrier_calls{0};
+__attribute__((destructor))
+static void dump_membarrier_count() {
+    fprintf(stderr, "[Membarrier] total pool_membarrier() calls = %lu\n",
+            (unsigned long)g_membarrier_calls.load());
+}
+#endif
+
 static void pool_membarrier() {
+#ifdef RINNE_MEMBARRIER_COUNT
+    g_membarrier_calls.fetch_add(1, std::memory_order_relaxed);
+#endif
     if (__builtin_expect(!g_membarrier_registered, 0)) {
         syscall(__NR_membarrier, MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED, 0, 0);
         g_membarrier_registered = true;
