@@ -3947,15 +3947,27 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
                 continue;
             }
             const bool hasRemoves = ne > ni;
-            if (!hasRemoves && dstEntry == srcEntry) {
-                // Fast-skip a run that can't change and needs no shift.
+            if (!hasRemoves) {
+                // Run is unmodified. Find its extent (continuation-bit scan),
+                // then either skip it (no gap ahead) or bulk-shift the whole
+                // run left in one op when earlier drops opened a gap — instead
+                // of clearing+repacking each entry field-by-field. Interior
+                // continuation=0 and the runend=1 are carried verbatim by the
+                // shift, so no runend fixup is needed.
+                const uint32_t runStart = srcEntry;
                 while (srcEntry < ec) {
                     const size_t ebo = static_cast<size_t>(srcEntry) * bpe;
                     const uint8_t cont = (arr[ebo / 8] >> (ebo % 8)) & 1u;
                     ++srcEntry;
                     if (cont) break;
                 }
-                dstEntry = srcEntry;
+                if (dstEntry != runStart) {
+                    ShiftBitsLeft(arr, static_cast<size_t>(runStart) * bpe,
+                                  static_cast<size_t>(dstEntry) * bpe,
+                                  static_cast<size_t>(srcEntry - runStart) * bpe);
+                }
+                dstEntry += srcEntry - runStart;
+                ni = ne;
                 continue;
             }
             uint32_t keptInRun = 0;
