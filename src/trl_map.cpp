@@ -63,21 +63,62 @@ struct RcuReadGuard {
     RcuReadGuard& operator=(const RcuReadGuard&) = delete;
 };
 
+// Pipeline hint for a spin-wait iteration: costs tens of cycles, issues no bus
+// traffic (unlike a bare load loop, which keeps the cache line hot), and — the
+// point here — makes no syscall.
+inline void TrlCpuPause() {
+#if defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__)
+    __asm__ __volatile__("yield" ::: "memory");
+#else
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+#endif
+}
+
 // Per-chunk spinlock over an explicit lock array. One helper for live and
 // staging tables alike — the array is always taken from the Layout snapshot
 // (or its MigrationState), never from a mutable member, so a held lock always
 // matches the table being touched.
+//
+// Waiting strategy: uncontended CAS, else a PAUSE spin whose budget doubles up
+// to a cap, and only then sched_yield.
+//
+// The previous strategy spun just 4 relaxed loads (a few nanoseconds) before
+// calling std::this_thread::yield(). Under the flush fan-out — 20 flush threads
+// plus compaction workers all inserting into L0, whose bitspace spans only a
+// few hundred chunks, so collisions are the norm rather than the exception —
+// that produced a MEASURED 5.09 million sched_yield syscalls/sec, versus 369k
+// futex/sec and 4.6k write/sec in the same window. Every one of those syscalls
+// takes the kernel runqueue spinlock, which is what showed up in the profile as
+// ~10% of all load CPU (_raw_spin_lock 4.6% + __schedule 2.0% +
+// pv_queued_spin_unlock 2.0% + pv_queued_spin_lock_slowpath 1.2%). Waiting in
+// userspace keeps that CPU for real work.
+//
+// The yield is retained for the case it legitimately covers: the holder was
+// descheduled (more runnable threads than cores), where continuing to spin
+// burns a whole timeslice to no purpose. The cap bounds pre-yield spinning to
+// roughly the duration of one chunk rebuild, so a genuinely long hold still
+// surrenders the CPU.
 inline void LockChunkAt(std::atomic<uint8_t>* locks, uint64_t chunkIdx) {
+    std::atomic<uint8_t>& lk = locks[chunkIdx];
     uint8_t expected = 0;
-    while (!locks[chunkIdx].compare_exchange_weak(expected, 1, std::memory_order_acquire)) {
+    if (__builtin_expect(
+            lk.compare_exchange_strong(expected, 1, std::memory_order_acquire), 1)) {
+        return;  // uncontended fast path
+    }
+    constexpr unsigned kSpinStart = 16;
+    constexpr unsigned kSpinCap = 512;
+    unsigned budget = kSpinStart;
+    for (;;) {
+        for (unsigned i = 0; i < budget; ++i) {
+            if (lk.load(std::memory_order_relaxed) == 0) break;
+            TrlCpuPause();
+        }
         expected = 0;
-        int spinCount = 4;
-        while (spinCount > 0 && locks[chunkIdx].load(std::memory_order_relaxed) != 0) {
-            --spinCount;
-        }
-        if (spinCount == 0) {
-            std::this_thread::yield();
-        }
+        if (lk.compare_exchange_strong(expected, 1, std::memory_order_acquire)) return;
+        if (budget < kSpinCap) budget <<= 1;
+        else std::this_thread::yield();
     }
 }
 

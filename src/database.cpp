@@ -2229,11 +2229,30 @@ void Database::WalRingEnqueue(uint8_t kind, const uint8_t* key, size_t key_len,
     const uint64_t mask = kWalRingCells - 1;
     const uint64_t pos = wal_ring_enq_.fetch_add(1, std::memory_order_relaxed);
     WalRingCell& c = wal_ring_[pos & mask];
-    // Cell free when its sequence equals our position. Spinning here means the
+    // Cell free when its sequence equals our position. Waiting here means the
     // ring is FULL (drainer more than 32K entries behind) — deliberate bounded
     // backpressure, the ring never grows.
-    while (c.seq.load(std::memory_order_acquire) != pos) {
-        std::this_thread::yield();
+    //
+    // Waiting strategy matters enormously: this used to be a bare
+    // this_thread::yield() loop, which at 1.4M puts/s across 8 writers produced
+    // a MEASURED 5.09 million sched_yield syscalls/sec (vs 369k futex and 4.6k
+    // write in the same window). Each yield is a syscall that takes the kernel
+    // runqueue spinlock, so the spinning writers were burning the very CPU the
+    // drainer needed to catch up — and showed up in the profile as ~10% of load
+    // CPU in _raw_spin_lock/__schedule/pv_queued_spin_*. Now: a short PAUSE
+    // spin (covers the common case where the drainer frees a cell within
+    // microseconds) and then an actual sleep, which gets out of the drainer's
+    // way for a fixed cost instead of hammering the scheduler.
+    if (__builtin_expect(c.seq.load(std::memory_order_acquire) != pos, 0)) {
+        for (unsigned spins = 0; c.seq.load(std::memory_order_acquire) != pos; ++spins) {
+            if (spins < 512) {
+#if defined(__x86_64__) || defined(__i386__)
+                __builtin_ia32_pause();
+#endif
+            } else {
+                std::this_thread::sleep_for(std::chrono::microseconds(20));
+            }
+        }
     }
     c.kind = kind;
     c.op_seq = op_seq;
@@ -2291,16 +2310,42 @@ void Database::WalDrainThreadMain() {
             wal_config.wal_file_path = path;
             wal_ = std::make_unique<WAL>(wal_config);
             dirty_since_fsync = false;  // old file flushed+closed; new file empty
+            // Free the rotation cell and advance. (The data-cell path below does
+            // this inside its batch loop; the rotation cell is consumed alone,
+            // so it must be released here — omitting it deadlocks the drainer on
+            // this cell and, once the ring fills, every writer with it.)
+            c.seq.store(wal_ring_deq_ + kWalRingCells, std::memory_order_release);
+            wal_ring_deq_++;
         } else {
+            // Drain a RUN of ready data cells under ONE wal_mutex_ acquisition.
+            // This lock was previously taken and released per entry — 1.4M
+            // lock/unlock pairs per second at f20 — while the drainer is the
+            // one thread that must keep up with all 8 writers (when it falls
+            // behind the ring fills and every writer stalls in
+            // WalRingEnqueue). Batching cuts the drainer's per-entry overhead
+            // by up to kWalDrainBatch-fold. Ring order — and therefore WAL
+            // record order — is unchanged: cells are consumed strictly in
+            // sequence, and a rotation cell (kind==1) breaks the batch so it
+            // still swaps `wal_` on its own, after every prior entry has been
+            // appended to the old file.
+            constexpr unsigned kWalDrainBatch = 256;
             std::lock_guard<std::mutex> lock(wal_mutex_);
-            if (wal_) {
-                wal_->AppendRaw(c.payload, c.key_len, c.payload + c.key_len,
-                                c.value_len, c.op_seq);
-                dirty_since_fsync = true;
+            unsigned drained = 0;
+            for (;;) {
+                WalRingCell& cc = wal_ring_[wal_ring_deq_ & mask];
+                if (cc.seq.load(std::memory_order_acquire) != wal_ring_deq_ + 1) break;
+                if (cc.kind != 0) break;  // rotation: next outer pass handles it
+                if (wal_) {
+                    wal_->AppendRaw(cc.payload, cc.key_len, cc.payload + cc.key_len,
+                                    cc.value_len, cc.op_seq);
+                    dirty_since_fsync = true;
+                }
+                // Free the cell (writers may reuse it immediately).
+                cc.seq.store(wal_ring_deq_ + kWalRingCells, std::memory_order_release);
+                wal_ring_deq_++;
+                if (++drained >= kWalDrainBatch) break;
             }
         }
-        c.seq.store(wal_ring_deq_ + kWalRingCells, std::memory_order_release);
-        wal_ring_deq_++;
         maybe_fsync(/*force=*/false);
     }
 }
