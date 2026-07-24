@@ -1804,6 +1804,53 @@ static void ShiftBits(uint8_t* data, size_t srcBitOffset, size_t dstBitOffset, s
         ShiftBitsLeft(data, srcBitOffset, dstBitOffset, numBits);
 }
 
+// Cross-buffer bit-block copy: dst[dstBitOffset, +numBits) <- src[srcBitOffset, +numBits).
+// The two buffers MUST NOT overlap (forward-only, no overlap handling). Bits in
+// dst outside the target span are preserved. Byte-aligned spans fall to memcpy;
+// otherwise 32 bits are moved per iteration via an ≤5-byte load/mask/store
+// window (each iteration touches only bytes the copied bits actually occupy, so
+// there is no over-read of either buffer). This replaces the per-entry
+// Unpack×3 + Pack×3 that dominated the chunk-rebuild profile (36% of load CPU)
+// when copying runs verbatim.
+static void CopyBitsAcross(uint8_t* dst, size_t dstBitOffset,
+                           const uint8_t* src, size_t srcBitOffset,
+                           size_t numBits) {
+    if (numBits == 0) return;
+    if (((srcBitOffset | dstBitOffset | numBits) & 7) == 0) {
+        std::memcpy(dst + dstBitOffset / 8, src + srcBitOffset / 8, numBits / 8);
+        return;
+    }
+    size_t remaining = numBits;
+    size_t sBit = srcBitOffset;
+    size_t dBit = dstBitOffset;
+    while (remaining > 0) {
+        const size_t chunk = remaining < 32 ? remaining : 32;
+        const uint64_t chunkMask = (1ULL << chunk) - 1;  // chunk <= 32, no UB
+
+        const size_t sByte = sBit / 8;
+        const size_t sOff = sBit % 8;
+        const size_t nread = (sOff + chunk + 7) / 8;      // <= 5
+        uint64_t sword = 0;
+        for (size_t i = 0; i < nread; ++i)
+            sword |= static_cast<uint64_t>(src[sByte + i]) << (i * 8);
+        const uint64_t bits = (sword >> sOff) & chunkMask;
+
+        const size_t dByte = dBit / 8;
+        const size_t dOff = dBit % 8;
+        const size_t nwrite = (dOff + chunk + 7) / 8;     // <= 5
+        uint64_t dword = 0;
+        for (size_t i = 0; i < nwrite; ++i)
+            dword |= static_cast<uint64_t>(dst[dByte + i]) << (i * 8);
+        dword = (dword & ~(chunkMask << dOff)) | (bits << dOff);
+        for (size_t i = 0; i < nwrite; ++i)
+            dst[dByte + i] = static_cast<uint8_t>((dword >> (i * 8)) & 0xFF);
+
+        sBit += chunk;
+        dBit += chunk;
+        remaining -= chunk;
+    }
+}
+
 uint32_t TRLMap::LevelForGlobalSlotInLayout(uint64_t global_slot,
                                             const std::vector<LevelState>& lv) const {
     for (uint32_t i = 0; i < static_cast<uint32_t>(lv.size()); ++i) {
@@ -3420,27 +3467,32 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value) {
                         static_cast<uint8_t>(1U << (slotBit % 8));
                 }
             }
-            // Old run verbatim (its runend keeps continuation=1).
+            // Old run copied verbatim (interior continuation=0, runend=1 —
+            // both preserved by a bit-block copy). Scan continuation bits to
+            // find the runend (one 1-bit unpack per entry), then move the whole
+            // run in a single CopyBitsAcross instead of Unpack×3+Pack×3 per
+            // entry — the hot path in the load-CPU profile.
             if (oldOccupied) {
+                const uint32_t runStartSrc = srcEntry;
                 bool runDone = false;
-                while (!runDone) {
-                    if (srcEntry >= ec) {
-                        // Structural skew (bitmap bit without entries) would
-                        // loop forever; bail loudly like the validators do.
-                        std::fprintf(stderr,
-                                     "[trlmap] PutHashBatch: old stream underrun chunk %llu\n",
-                                     static_cast<unsigned long long>(cidx));
-                        runDone = true;
-                        break;
-                    }
+                while (srcEntry < ec) {
                     const size_t sbo = static_cast<size_t>(srcEntry) * bitsPerEntry;
                     const uint64_t cont = UnpackBits(src, sbo, 1);
-                    const uint64_t laBits =
-                        lookaheadBits > 0 ? UnpackBits(src, sbo + 1, lookaheadBits) : 0;
-                    const uint64_t val = UnpackBits(src, sbo + 1 + lookaheadBits, valueBits);
-                    emit(cont, laBits, val);
                     ++srcEntry;
-                    if (cont == 1) runDone = true;
+                    if (cont == 1) { runDone = true; break; }
+                }
+                if (!runDone) {
+                    // Structural skew (bitmap bit without a runend) — bail
+                    // loudly like the validators do rather than emit garbage.
+                    std::fprintf(stderr,
+                                 "[trlmap] PutHashBatch: old stream underrun chunk %llu\n",
+                                 static_cast<unsigned long long>(cidx));
+                } else {
+                    const uint32_t nOld = srcEntry - runStartSrc;
+                    CopyBitsAcross(dst, static_cast<size_t>(dstEntry) * bitsPerEntry,
+                                   src, static_cast<size_t>(runStartSrc) * bitsPerEntry,
+                                   static_cast<size_t>(nOld) * bitsPerEntry);
+                    dstEntry += nOld;
                 }
             }
         }
