@@ -64,6 +64,18 @@ std::error_code WAL::AppendRaw(const uint8_t* key, size_t key_len,
                         /*fsync_on_flush=*/false);
 }
 
+std::unique_lock<std::mutex> WAL::BeginBatch() {
+    return std::unique_lock<std::mutex>(buffer_.lock);
+}
+
+std::error_code WAL::AppendRawBatched(const uint8_t* key, size_t key_len,
+                                      const uint8_t* value, size_t value_len,
+                                      uint64_t sequence_number) {
+    // buffer_.lock is held by the caller's BeginBatch() guard for the whole run.
+    return AppendLocked(key, key_len, value, value_len, sequence_number,
+                        /*fsync_on_flush=*/false);
+}
+
 std::error_code WAL::FlushRaw(bool fsync_now) {
     std::lock_guard<std::mutex> lock(buffer_.lock);
     return FlushFlatLocked(fsync_now);

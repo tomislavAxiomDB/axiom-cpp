@@ -2330,14 +2330,20 @@ void Database::WalDrainThreadMain() {
             // appended to the old file.
             constexpr unsigned kWalDrainBatch = 256;
             std::lock_guard<std::mutex> lock(wal_mutex_);
+            // Hold the WAL's buffer lock for the whole run too: AppendRaw takes
+            // it per entry, which cost another 1.4M lock/unlock pairs per second
+            // even though this thread is the only appender. Scoped so it is
+            // released before maybe_fsync() below (which re-takes it).
+            std::unique_lock<std::mutex> wal_batch;
+            if (wal_) wal_batch = wal_->BeginBatch();
             unsigned drained = 0;
             for (;;) {
                 WalRingCell& cc = wal_ring_[wal_ring_deq_ & mask];
                 if (cc.seq.load(std::memory_order_acquire) != wal_ring_deq_ + 1) break;
                 if (cc.kind != 0) break;  // rotation: next outer pass handles it
                 if (wal_) {
-                    wal_->AppendRaw(cc.payload, cc.key_len, cc.payload + cc.key_len,
-                                    cc.value_len, cc.op_seq);
+                    wal_->AppendRawBatched(cc.payload, cc.key_len, cc.payload + cc.key_len,
+                                           cc.value_len, cc.op_seq);
                     dirty_since_fsync = true;
                 }
                 // Free the cell (writers may reuse it immediately).

@@ -95,15 +95,40 @@ std::vector<MemtableRecord> Memtable::SnapshotSorted() const {
     // records at the end). SnapshotSorted was ~2.4% of load CPU at flush time.
     const size_t nrec = records.size();
     if (nrec < 2) return records;
-    std::vector<uint32_t> idx(nrec);
+    // The index array is reused per-thread: at flush scale this is multiple MB,
+    // so allocating it per call went through mmap/munmap (syscall pair plus TLB
+    // shootdowns) and contended glibc's arena locks — and SnapshotSorted is
+    // called once per memtable per flush, across 20 flush threads. The buffer is
+    // CONSTANT in size (bounded by entries per memtable, a config constant), so
+    // it does not scale with the dataset.
+    static thread_local std::vector<uint32_t> idx_tls;
+    idx_tls.resize(nrec);
+    std::vector<uint32_t>& idx = idx_tls;
     for (size_t i = 0; i < nrec; ++i) idx[i] = static_cast<uint32_t>(i);
     std::sort(idx.begin(), idx.end(),
               [&records](uint32_t a, uint32_t b) {
                   return MemSpanLess(records[a].key, records[b].key);
               });
-    std::vector<MemtableRecord> sorted(nrec);
-    for (size_t i = 0; i < nrec; ++i) sorted[i] = records[idx[i]];
-    return sorted;
+    // Gather into a REUSED thread_local buffer, then swap it into `records` so
+    // the sorted data is what we return and the old buffer is retained as next
+    // call's scratch. Both buffers keep their capacity, so the steady state
+    // allocates only `records` itself (which must be allocated — it is returned
+    // by value); the previous code allocated a second records-sized vector on
+    // every call, multi-MB at flush scale.
+    //
+    // NOT an in-place cycle permutation: idx[i] is the ORIGINAL index of the
+    // element belonging at sorted position i, and the textbook
+    // swap(a[i],a[idx[i]]) / swap(idx[i],idx[idx[i]]) loop applies the INVERSE
+    // of that mapping. I shipped that briefly and it wrote SSTables with keys
+    // out of order — the 20M at-rest sweep reported 2.1M missing keys. Verified
+    // with a 3-element case: idx={1,2,0} on "ABC" must give "BCA"; the in-place
+    // loop gives "CAB" (scratchpad/permtest.cpp). A gather cannot get this
+    // wrong: dst[i] = src[idx[i]] is the definition.
+    static thread_local std::vector<MemtableRecord> sorted_tls;
+    sorted_tls.resize(nrec);
+    for (size_t i = 0; i < nrec; ++i) sorted_tls[i] = records[idx[i]];
+    records.swap(sorted_tls);
+    return records;
 }
 
 size_t Memtable::GetSize() const {

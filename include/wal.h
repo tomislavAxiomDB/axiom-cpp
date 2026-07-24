@@ -79,6 +79,23 @@ public:
                               const uint8_t* value, size_t value_len,
                               uint64_t sequence_number);
 
+    // Batch form of AppendRaw for the drain thread. AppendRaw takes buffer_.lock
+    // per entry, so draining N entries paid N lock/unlock pairs (1.4M/sec at
+    // f20) even though the drainer is the only appender and already holds
+    // Database::wal_mutex_ across its batch. BeginBatch() takes buffer_.lock
+    // once for the whole run; AppendRawBatched() then appends without
+    // re-locking. Serialization, flush thresholds, and the no-fsync policy are
+    // identical to AppendRaw — only the lock granularity changes.
+    //
+    // Usage (lock order is wal_mutex_ -> buffer_.lock, matching FlushRaw, so it
+    // cannot deadlock against the group-fsync path):
+    //   auto batch = wal->BeginBatch();
+    //   for (...) wal->AppendRawBatched(...);
+    [[nodiscard]] std::unique_lock<std::mutex> BeginBatch();
+    std::error_code AppendRawBatched(const uint8_t* key, size_t key_len,
+                                     const uint8_t* value, size_t value_len,
+                                     uint64_t sequence_number);
+
     // Flush buffered bytes to the file; fsync iff fsync_now.
     std::error_code FlushRaw(bool fsync_now);
 

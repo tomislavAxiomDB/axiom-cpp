@@ -3642,9 +3642,32 @@ int main(int argc, char* argv[]) {
         config.data_directory = data_dir;
         config.num_memtables = (size_t)num_memtables_opt;
         config.max_memtable_size = (size_t)memtable_kb * 1024;
+        // SSTable write-buffer size in 4KB pages (64KB default). Overridable for
+        // IO-shaping experiments: fio on this device shows 64KB writes cap near
+        // 331 MB/s regardless of thread count, while 1MB writes reach ~397 MB/s
+        // — block size is the lever here, not concurrency. Must stay a power of
+        // 2, divisible by 8, and divide 16384 (validated in FlushMemtables).
         config.pages_before_flush = 16;
+        if (const char* pbf = std::getenv("AXIOM_PAGES_BEFORE_FLUSH")) {
+            const long v = std::atol(pbf);
+            if (v > 0) config.pages_before_flush = (size_t)v;
+        }
         config.chunk_num_pages = 1024;
         config.zstd_compression_level = 3;
+        // WAL write-buffer threshold. Same IO-shaping logic as
+        // pages_before_flush: the WAL is ~half of our device bytes and also
+        // flushes in 64KB units by default, so it is subject to the same
+        // ~331 MB/s small-write cap. Durability is unaffected — the crash
+        // window is set by the drainer's 5ms group-fsync interval, not by the
+        // buffer size (a full buffer write()s without fsync either way).
+        if (const char* wmb = std::getenv("AXIOM_WAL_MAX_BYTES")) {
+            const long v = std::atol(wmb);
+            if (v > 0) config.wal_max_bytes_threshold = (size_t)v;
+        }
+        if (const char* wme = std::getenv("AXIOM_WAL_MAX_ENTRIES")) {
+            const long v = std::atol(wme);
+            if (v > 0) config.wal_max_entries_threshold = (size_t)v;
+        }
         config.num_flush_threads = flush_threads;
         config.num_compaction_threads = compaction_threads;
         config.merge_partitions = merge_partitions;
