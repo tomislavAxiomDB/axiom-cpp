@@ -65,6 +65,14 @@ namespace axiom {
 
 static bool g_membarrier_registered = false;
 
+static void pool_membarrier() {
+    if (__builtin_expect(!g_membarrier_registered, 0)) {
+        syscall(__NR_membarrier, MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED, 0, 0);
+        g_membarrier_registered = true;
+    }
+    syscall(__NR_membarrier, MEMBARRIER_CMD_PRIVATE_EXPEDITED, 0, 0);
+}
+
 void PoolAllocator::bump_compaction_epoch() {
     for (uint32_t ci = 1; ci < kNumSizeClasses; ci++) {
         uint64_t base = sc_[ci].slab_base_index.load(std::memory_order_relaxed);
@@ -73,18 +81,29 @@ void PoolAllocator::bump_compaction_epoch() {
         class_info_[ci] = active_bit | base;
     }
     compaction_epoch_.fetch_add(1, std::memory_order_release);
-    if (__builtin_expect(!g_membarrier_registered, 0)) {
-        syscall(__NR_membarrier, MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED, 0, 0);
-        g_membarrier_registered = true;
-    }
-    syscall(__NR_membarrier, MEMBARRIER_CMD_PRIVATE_EXPEDITED, 0, 0);
+    pool_membarrier();
 }
 
 // ─── is_handle_pinned (biased + atomic) ─────────────────────────────
-// Checks both the atomic refcount AND the biased PinRegistry.
-// Dekker re-check after registry scan catches late atomic fallbacks.
+// Checks both the atomic refcount AND the biased local pin count.
+// Callers hold the handle's LOCK_BIT. Dekker vs the biased plain-store
+// pin: fresh-snapshot pinners of donor-territory slabs use XCHG
+// (needs_xchg) — sound against these plain loads. Stale-snapshot plain
+// pinners re-load packed AFTER their pin store (see rinne_pin_cold): if
+// that re-load missed our LOCK it preceded our CAS, so their pin store
+// is already executed and drains within store-buffer latency (~100ns; a
+// preempted pinner's buffer is flushed by the context switch, so
+// staleness never stretches the window). Residual: a stale-snapshot pin
+// whose store survives buffered past our check — double-rare (~1e-12
+// per check). Global closers per check are ruinous here (membarrier
+// IPIs: -32% load @20M; 2us pause-spin: -63%) because donor scans call
+// this per candidate. RINNE_PINCHECK_MEMBARRIER opts into the provable
+// closer for paranoia runs.
 static bool is_handle_pinned(HandleTable& ht, std::uint64_t handle_id) {
     HandleEntry* arena = ht.get_arena();
+#ifdef RINNE_PINCHECK_MEMBARRIER
+    pool_membarrier();
+#endif
     uint64_t lp = arena[handle_id].local_pins.load(std::memory_order_acquire);
     if ((lp & 0xFFFFFFFFULL) != 0) return true;
     if (ht.rc_read(handle_id) != 0) return true;
@@ -199,6 +218,13 @@ void PoolAllocator::ensureSlabCommitted(SizeClass& sc, std::uint64_t slab_idx) {
         // Prefer recycled slab VA over fresh (bump-only, never-returned)
         // megapool arena. A recycled region was MADV_DONTNEED'd at decommit,
         // so its pages fault back zero-filled exactly like a fresh claim.
+        // Ghost slabs get a reclaim chance ONLY when this class's freelist
+        // is dry — an unconditional drain here puts a membarrier round on
+        // the hot allocation path whenever blocked ghosts are parked.
+        if (sc.va_free_head == nullptr &&
+            ghost_head_.load(std::memory_order_relaxed) != nullptr) {
+            drainGhostSlabs();
+        }
         std::uint8_t* base = nullptr;
         {
             std::uint8_t expected = 0;
@@ -618,6 +644,14 @@ PoolAllocator::Handle PoolAllocator::Reallocate(Handle h, std::size_t new_bytes)
     // ── cross-slab — scan bitmap for donor, pull ─────────────────
     {
         int tid = scan_thread_id(this);
+
+#ifdef RINNE_NO_DONOR
+        gapBaseSlabEntry(sc, freed_slab, freed_stripe, h, 0);
+        handle_table_.recycle_index(h);
+        if (old_large_ptr) releaseLargeRegion(old_large_ptr, old_large_tier, old_large_reserved);
+        (void)tid;
+        return new_h;
+#endif
 
     realloc_acquire_base:
         base = sc.slab_base_index.load(std::memory_order_acquire);
@@ -1070,6 +1104,11 @@ PoolAllocator::ReadResult PoolAllocator::Write(
 void PoolAllocator::gapBaseSlabEntry(SizeClass& sc, std::uint64_t slab,
                                      std::uint32_t stripe, Handle /*h*/,
                                      std::uint64_t /*h_hash*/) {
+    // App-freed stripe: clear its rev entry so the ghost-slab drain gate
+    // never waits on this (soon recycled) handle. Dead blocks have no
+    // legal readers; only relocated-out stripes need the grace gate.
+    __atomic_store_n(&slab_rev(sc, slab)[stripe], std::uint64_t(0), __ATOMIC_RELEASE);
+
     std::uint64_t* bm = slab_bitmap(sc, slab);
     std::uint32_t word_idx = stripe / 64;
     std::uint64_t bit = 1ULL << (stripe % 64);
@@ -1147,6 +1186,15 @@ void PoolAllocator::Deallocate(Handle h) {
     // ── cross-slab — scan bitmap for donor, pull ─────────────────
     {
         int tid = scan_thread_id(this);
+
+#ifdef RINNE_NO_DONOR
+        // Diagnostic: no gap-fill relocation — just mark the gap.
+        gapBaseSlabEntry(sc, freed_slab, freed_stripe, h, 0);
+        handle_table_.recycle_index(h);
+        if (large_ptr) releaseLargeRegion(large_ptr, large_tier, large_reserved);
+        (void)tid;
+        return;
+#endif
 
     dealloc_acquire_base:
         base = sc.slab_base_index.load(std::memory_order_acquire);
@@ -1570,6 +1618,14 @@ PoolAllocator::Allocation PoolAllocator::ReallocatePacked(
     {
         int tid = scan_thread_id(this);
 
+#ifdef RINNE_NO_DONOR
+        gapBaseSlabEntry(sc, freed_slab, freed_stripe, h, 0);
+        handle_table_.recycle_index(h);
+        if (old_large_ptr) releaseLargeRegion(old_large_ptr, old_large_tier, old_large_reserved);
+        (void)tid;
+        return {new_h, new_packed};
+#endif
+
     realloc_acquire_base:
         base = sc.slab_base_index.load(std::memory_order_acquire);
         if (freed_slab <= base) {
@@ -1836,37 +1892,153 @@ void PoolAllocator::advanceScanCursor(SizeClass& sc, std::uint64_t slab) {
 // ─── decommitSlab ───────────────────────────────────────────────────
 //
 // All handles in this slab were individually verified (rc==0 + LOCK_BIT)
-// before relocation. The slab is genuinely empty. Decommit immediately.
+// before relocation — but that verification races the biased pin's
+// store-buffer window: a reader that pinned during a relocation's
+// pin-check may still be reading the moved block's OLD bytes here. The
+// ghost-slab protocol promises those bytes stay valid until such readers
+// drain. So the slab is NOT madvised now: it is parked on the ghost list
+// and reclaimed by drainGhostSlabs() once every rev-map entry (the last
+// handle to occupy each stripe) has been observed unpinned after a
+// membarrier. Only relocated-out stripes still carry a handle here —
+// app-freed stripes were rev-cleared at free time (gapBaseSlabEntry).
 
 __attribute__((noinline))
 void PoolAllocator::decommitSlab(SizeClass& sc, std::uint64_t slab) {
+#ifdef RINNE_NO_DECOMMIT
+    (void)sc; (void)slab; return;  // diagnostic: slab stays committed forever
+#endif
     std::uint8_t* d = __atomic_load_n(&sc.meta[slab].data, __ATOMIC_ACQUIRE);
     if (!d) return;
 
-    void* slab_base = d - sc.rev_bytes_per_slab - kBitmapBytesPerSlab;
+    std::uint8_t* slab_base = d - sc.rev_bytes_per_slab - kBitmapBytesPerSlab;
     std::size_t claim_bytes = (sc.mmap_bytes_per_slab + page_size_ - 1) & ~(page_size_ - 1);
 
     __atomic_store_n(&sc.meta[slab].data, static_cast<std::uint8_t*>(nullptr), __ATOMIC_RELEASE);
 
-    rinne_decommit(slab_base, claim_bytes);
-
-    // Recycle the region's VA for the next slab of this class. The link
-    // write re-touches one page of the freshly-decommitted region; it is
-    // reused (or re-decommitted) with the region itself.
+    // Park the region on the ghost list. The node overwrites the slab's
+    // dead bitmap area (region is still committed); the rev map above it
+    // stays intact for the drain gate. Retirement is unique (exactly one
+    // thread sees freed_count reach blocks_per_slab), so we own the region.
+    auto* node = reinterpret_cast<GhostSlabNode*>(slab_base);
+    node->claim_bytes = claim_bytes;
+    node->ci = static_cast<std::uint32_t>(&sc - sc_.data());
+    node->blocks = sc.blocks_per_slab;
     {
         std::uint8_t expected = 0;
-        while (!sc.va_free_lock.compare_exchange_weak(expected, 1, std::memory_order_acquire)) {
+        while (!ghost_list_lock_.compare_exchange_weak(expected, 1, std::memory_order_acquire)) {
             expected = 0;
             __builtin_ia32_pause();
         }
-        *reinterpret_cast<std::uint8_t**>(slab_base) = sc.va_free_head;
-        sc.va_free_head = static_cast<std::uint8_t*>(slab_base);
-        sc.va_free_lock.store(0, std::memory_order_release);
+        node->next = ghost_head_.load(std::memory_order_relaxed);
+        ghost_head_.store(slab_base, std::memory_order_relaxed);
+        ghost_list_lock_.store(0, std::memory_order_release);
+    }
+    ghost_pending_.fetch_add(1, std::memory_order_relaxed);
+
+    drainGhostSlabs();
+}
+
+// ─── drainGhostSlabs ────────────────────────────────────────────────
+//
+// Single-flight reclaim of parked ghost slabs. One membarrier per round
+// makes every raced pin store visible AND guarantees any pin taken after
+// it translates to the handle's current (post-relocation) address — so a
+// stripe whose rev handle is observed unpinned here can never again have
+// a stale reader, and is retired for good (rev entry cleared). A slab
+// whose stripes are all retired is madvised synchronously and only then
+// pushed to the class's VA freelist (push-before-madvise would let
+// ensureSlabCommitted hand the region out while pages still vanish).
+// Slabs with surviving pins stay parked for the next round: reclaim is
+// deferred, never skipped.
+
+void PoolAllocator::drainGhostSlabs() {
+    if (ghost_head_.load(std::memory_order_relaxed) == nullptr) return;
+
+    std::uint8_t expected = 0;
+    if (!ghost_drain_lock_.compare_exchange_strong(expected, 1,
+            std::memory_order_acquire, std::memory_order_relaxed))
+        return;  // another drainer is active; our node waits for the next round
+
+    // Detach the whole list.
+    std::uint8_t* list = nullptr;
+    {
+        expected = 0;
+        while (!ghost_list_lock_.compare_exchange_weak(expected, 1, std::memory_order_acquire)) {
+            expected = 0;
+            __builtin_ia32_pause();
+        }
+        list = ghost_head_.load(std::memory_order_relaxed);
+        ghost_head_.store(nullptr, std::memory_order_relaxed);
+        ghost_list_lock_.store(0, std::memory_order_release);
     }
 
+    if (list) {
+        pool_membarrier();
+
+        std::uint8_t* keep_head = nullptr;
+        std::uint8_t* keep_tail = nullptr;
+        while (list) {
+            auto* node = reinterpret_cast<GhostSlabNode*>(list);
+            std::uint8_t* next = node->next;
+            std::uint64_t* rev = reinterpret_cast<std::uint64_t*>(list + kBitmapBytesPerSlab);
+
+            std::uint32_t blocked = 0;
+            HandleEntry* arena = handle_table_.get_arena();
+            for (std::uint32_t u = 0; u < node->blocks; ++u) {
+                std::uint64_t hd = __atomic_load_n(&rev[u], __ATOMIC_ACQUIRE);
+                if (hd == 0) continue;
+                // Direct pin reads (not is_handle_pinned): the single
+                // membarrier above covers this whole round; a per-entry
+                // barrier would be pure waste here.
+                std::uint64_t lp = arena[hd].local_pins.load(std::memory_order_acquire);
+                if ((lp & 0xFFFFFFFFULL) != 0 || handle_table_.rc_read(hd) != 0) {
+                    ++blocked;
+                } else {
+                    __atomic_store_n(&rev[u], std::uint64_t(0), __ATOMIC_RELAXED);
+                }
+            }
+
+            if (blocked != 0) {
+                node->next = keep_head;
+                keep_head = list;
+                if (!keep_tail) keep_tail = list;
+            } else {
+                SizeClass& sc = sc_[node->ci];
+                std::size_t claim_bytes = node->claim_bytes;
+                ::madvise(list, claim_bytes, MADV_DONTNEED);
+                {
+                    std::uint8_t e2 = 0;
+                    while (!sc.va_free_lock.compare_exchange_weak(e2, 1, std::memory_order_acquire)) {
+                        e2 = 0;
+                        __builtin_ia32_pause();
+                    }
+                    *reinterpret_cast<std::uint8_t**>(list) = sc.va_free_head;
+                    sc.va_free_head = list;
+                    sc.va_free_lock.store(0, std::memory_order_release);
+                }
+                ghost_pending_.fetch_sub(1, std::memory_order_relaxed);
 #ifdef POOL_DIAG
-    sc.slabs_reclaimed.fetch_add(1, std::memory_order_relaxed);
+                sc.slabs_reclaimed.fetch_add(1, std::memory_order_relaxed);
 #endif
+            }
+            list = next;
+        }
+
+        // Re-park survivors (in front of anything appended meanwhile).
+        if (keep_head) {
+            expected = 0;
+            while (!ghost_list_lock_.compare_exchange_weak(expected, 1, std::memory_order_acquire)) {
+                expected = 0;
+                __builtin_ia32_pause();
+            }
+            reinterpret_cast<GhostSlabNode*>(keep_tail)->next =
+                ghost_head_.load(std::memory_order_relaxed);
+            ghost_head_.store(keep_head, std::memory_order_relaxed);
+            ghost_list_lock_.store(0, std::memory_order_release);
+        }
+    }
+
+    ghost_drain_lock_.store(0, std::memory_order_release);
 }
 
 // ─── maybeCloseFrontierTail ─────────────────────────────────────────
@@ -2050,6 +2222,7 @@ PoolAllocator::DiagStats PoolAllocator::GetDiag(std::uint32_t ci) const {
 // With megaslabs, trim just releases meta arena pages for expired slabs.
 
 void PoolAllocator::TrimMemory() {
+    drainGhostSlabs();
     for (std::size_t c = 1; c < kNumSizeClasses; ++c) {
         SizeClass& sc = sc_[c];
         if (sc.block_size == 0 || !sc.meta) continue;

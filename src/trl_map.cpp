@@ -2925,7 +2925,8 @@ std::string TRLMap::DebugScanChunkForHash(uint64_t hash) {
         Chunk& ch = lay.chunks[cidx];
         const uint32_t ec = ch.elementCount;
         out << " L" << li << "(chunk=" << cidx << " slotoff=" << want_off
-            << " ec=" << ec << " bmap=" << (((ch.bitmap[want_off / 8] >> (want_off % 8)) & 1) != 0) << "):[";
+            << " ec=" << ec << " laq=" << la_q
+            << " bmap=" << (((ch.bitmap[want_off / 8] >> (want_off % 8)) & 1) != 0) << "):[";
         if (ec > 0 && ch.entries_handle != 0) {
             const uint8_t* src = PinEntries(ch.entries_handle);
             if (src != nullptr) {
@@ -2941,11 +2942,17 @@ std::string TRLMap::DebugScanChunkForHash(uint64_t hash) {
                         const bool la_match =
                             (laBits == 0 || w == 0) ? true
                                                     : (ela == (la_q >> (laBits - w)));
-                        if (la_match) {
+                        if (la_match || bit == want_off) {
+                            // Home-run entries print unconditionally (even
+                            // la-mismatched) so a corrupted-in-place entry is
+                            // distinguishable from a cleanly absent one.
                             out << " {slot=" << bit << " idx=" << entry_idx
+                                << " cont=" << cont
                                 << " la=" << ela << " w=" << static_cast<int>(w)
                                 << " v=" << (st.cfg.valueMin + evl)
-                                << (bit == want_off ? " HOME" : " ELSEWHERE") << "}";
+                                << (bit == want_off
+                                        ? (la_match ? " HOME" : " HOME-NOLA")
+                                        : " ELSEWHERE") << "}";
                         }
                         entry_idx++;
                         if (cont == 1) break;

@@ -3177,8 +3177,14 @@ int main(int argc, char* argv[]) {
         TRLMap trl(cfgs);
         std::mutex mu;                       // protects pool/live bookkeeping
         std::vector<uint16_t> free_pool = {16, 17, 18, 19, 20, 21, 22, 23};
-        struct LiveVal { std::vector<uint64_t> hashes; };
+        // gen disambiguates batch INSTANCES: values are recycled, and a
+        // liveness recheck that only tests live.count(v) accepts a NEW batch
+        // of the same value as proof that an OLD (correctly removed) batch's
+        // hash "should" still be readable — a false MISSING whenever the
+        // verifier is descheduled long enough for a full recycle turnaround.
+        struct LiveVal { std::vector<uint64_t> hashes; uint64_t gen = 0; };
         std::unordered_map<uint16_t, LiveVal> live;   // only FULLY-inserted values
+        std::atomic<uint64_t> batch_gen{0};
         std::atomic<bool> stop{false};
         std::atomic<uint64_t> rounds{0}, checks{0};
         std::atomic<long> failures{0};
@@ -3236,6 +3242,7 @@ int main(int argc, char* argv[]) {
                 {
                     std::lock_guard<std::mutex> g(mu);
                     live[v].hashes = hs;              // now LIVE (verifier may check)
+                    live[v].gen = batch_gen.fetch_add(1) + 1;
                 }
                 for (int spin = 0; spin < 3 && !stop.load(std::memory_order_relaxed); spin++)
                     std::this_thread::yield();
@@ -3261,15 +3268,16 @@ int main(int argc, char* argv[]) {
         auto verifier = [&]() {
             std::mt19937_64 rng(31337);
             while (!stop.load(std::memory_order_relaxed)) {
-                uint16_t v = 0; std::vector<uint64_t> snap;
+                uint16_t v = 0; std::vector<uint64_t> snap; uint64_t snap_gen = 0;
                 {
                     std::lock_guard<std::mutex> g(mu);
                     if (live.empty()) { continue; }
                     auto it = live.begin();
                     std::advance(it, rng() % live.size());
-                    v = it->first; snap = it->second.hashes;
+                    v = it->first; snap = it->second.hashes; snap_gen = it->second.gen;
                 }
                 size_t probes = 0, missing = 0; uint64_t bad_hash = 0;
+                std::string instant_scan, instant_ops;
                 for (size_t t = 0; t < 200 && t < snap.size(); t++) {
                     const uint64_t h = snap[rng() % snap.size()];
                     // Re-check v is STILL live before judging (remove may have begun).
@@ -3278,8 +3286,23 @@ int main(int argc, char* argv[]) {
                     for (uint16_t c : cands) if (c == v) { found = true; break; }
                     probes++;
                     if (!found) {
+                        // Capture the op board and chunk state at the instant of
+                        // the miss, BEFORE the liveness recheck — the batch
+                        // lifecycle is only a few yields long, so a deferred
+                        // scan always lands after the batch's own removal.
+                        std::ostringstream ob;
+                        for (int t2 = 0; t2 < writers; t2++)
+                            if (opstate[t2].op.load() != 0)
+                                ob << " w" << t2 << (opstate[t2].op.load() == 1 ? ":ins:" : ":rem:")
+                                   << opstate[t2].val.load();
+                        std::string scan_now = trl.DebugScanChunkForHash(h);
                         std::lock_guard<std::mutex> g(mu);
-                        if (live.count(v)) { missing++; bad_hash = h; }
+                        auto lit = live.find(v);
+                        if (lit != live.end() && lit->second.gen == snap_gen) {
+                            missing++; bad_hash = h;
+                            instant_scan = std::move(scan_now);
+                            instant_ops = ob.str();
+                        }
                     }
                 }
                 checks.fetch_add(probes, std::memory_order_relaxed);
@@ -3288,8 +3311,21 @@ int main(int argc, char* argv[]) {
                     std::ostringstream os;
                     os << "[torture] MISSING v=" << v << " count=" << missing
                        << "/" << probes << " hash=" << std::hex << bad_hash << std::dec
-                       << " round=" << rounds.load() << "\n  rawscan:"
+                       << " round=" << rounds.load() << " ops=[" << instant_ops
+                       << " ]\n  instant-scan:" << instant_scan << "\n  late-scan:"
                        << trl.DebugScanChunkForHash(bad_hash) << "\n";
+                    {
+                        auto c2 = trl.GetByHash(bad_hash);
+                        bool f2 = false;
+                        for (uint16_t c : c2) if (c == v) { f2 = true; break; }
+                        bool still_live;
+                        {
+                            std::lock_guard<std::mutex> g(mu);
+                            still_live = live.count(v) != 0;
+                        }
+                        os << "  reprobe=" << (f2 ? "FOUND" : "STILL-MISSING")
+                           << " live=" << (still_live ? "yes" : "no") << "\n";
+                    }
                     std::cerr << os.str();
                     if (f >= 5) { stop.store(true); }
                 }

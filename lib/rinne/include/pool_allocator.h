@@ -153,6 +153,9 @@ public:
     std::uint64_t class_info(std::uint32_t ci) const {
         return class_info_[ci];
     }
+    std::uint64_t ghost_pending() const {
+        return ghost_pending_.load(std::memory_order_relaxed);
+    }
     std::uint64_t sc_ghost_count(std::uint32_t ci) const {
         const SizeClass& sc = sc_[ci];
         if (!sc.meta) return 0;
@@ -347,6 +350,35 @@ private:
     // Packed per-class: [63]=compaction_active, [62:0]=base_index.
     alignas(64) std::uint64_t class_info_[256] = {};
     alignas(64) std::atomic<std::uint64_t> compaction_epoch_{0};
+
+    // ── Deferred ghost-slab reclaim ──────────────────────────────────
+    // A fully-drained slab is NOT madvised at retirement. The ghost-slab
+    // protocol tolerates a reader that raced a relocation's pin-check and
+    // still reads the moved block's OLD bytes; such a reader holds a pin
+    // on the moved handle for the whole access, and the dead slab's rev
+    // map still names that handle for the stripe (gap-fills only target
+    // slabs above base, so a retiring slab's rev entries are final).
+    // The slab is parked on ghost_head_ and reclaimed by drainGhostSlabs()
+    // once every non-zero rev entry has been observed unpinned at least
+    // once after a membarrier. Sticky per stripe: post-membarrier, a fresh
+    // pin can only translate to the handle's current location, so one
+    // unpinned observation retires the stripe forever. Reclaim is
+    // deferred, never skipped — the RSS bound is preserved.
+    // The node lives in the dead region's own (still-committed) bitmap
+    // area; the list needs no external allocation.
+    struct GhostSlabNode {
+        std::uint8_t* next;
+        std::size_t   claim_bytes;
+        std::uint32_t ci;
+        std::uint32_t blocks;
+    };
+    static_assert(sizeof(GhostSlabNode) <= kBitmapBytesPerSlab,
+                  "ghost node must fit in the dead slab's bitmap area");
+    alignas(64) std::atomic<std::uint8_t> ghost_list_lock_{0};
+    std::atomic<std::uint8_t*> ghost_head_{nullptr};
+    std::atomic<std::uint8_t> ghost_drain_lock_{0};
+    std::atomic<std::uint64_t> ghost_pending_{0};
+    void drainGhostSlabs();
 
     std::array<SizeClass, kNumSizeClasses> sc_;
     MegaslabPool megapool_;

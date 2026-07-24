@@ -200,6 +200,16 @@ static void* rinne_pin_cold(uint64_t h) {
             }
         } else {
             e.local_pins.store(new_lp, std::memory_order_relaxed);
+            // Re-load packed AFTER the pin store — the pre-store load can
+            // predate a relocator's LOCK and would miss it entirely. The
+            // signal fence stops the compiler sinking the store below this
+            // load; the remaining hardware StoreLoad reorder (pin store
+            // still in our buffer while the relocator checks pins) is
+            // closed by the relocator's membarrier after it takes LOCK:
+            // either we see its LOCK here and back off, or our store
+            // predates its membarrier and it sees our pin.
+            std::atomic_signal_fence(std::memory_order_seq_cst);
+            packed = e.packed.load(std::memory_order_acquire);
             if (__builtin_expect(packed & HandleTable::LOCK_BIT, 0)) {
                 e.local_pins.store(lp, std::memory_order_relaxed);
                 goto atomic_fallback;
@@ -220,10 +230,18 @@ atomic_fallback:
                 __builtin_ia32_pause();
                 continue;
             }
-            uint8_t* addr = ht.rc_acquire(id);
+            (void)ht.rc_acquire(id);
             packed = e.packed.load(std::memory_order_acquire);
-            if (!(packed & HandleTable::LOCK_BIT))
-                return addr + hoff(h);
+            if (!(packed & HandleTable::LOCK_BIT)) {
+                // Re-read the address AFTER the LOCK recheck: rc_acquire's
+                // return value can predate a relocation that completed
+                // between our fetch_add and this recheck (that relocation's
+                // addr store is visible here — its packed unlock-store is
+                // what this acquire load read). From this point our held rc
+                // forbids any further move, so the fresh read is stable.
+                uint64_t arc = e.addr_rc.load(std::memory_order_acquire);
+                return reinterpret_cast<uint8_t*>(arc & ADDR_MASK) + hoff(h);
+            }
             ht.rc_release(id);
             __builtin_ia32_pause();
         }
@@ -326,6 +344,8 @@ void rinne_dump_pool_stats(void) {
         total_window_bytes / (1024.0 * 1024.0));
     fprintf(stderr, "[PoolStats] megapool: megaslabs_used=%d  va_claimed=%.1f MB\n",
             mi + 1, claimed / (1024.0 * 1024.0));
+    fprintf(stderr, "[PoolStats] ghost slabs pending reclaim: %lu\n",
+            (unsigned long)p.ghost_pending());
     fprintf(stderr,
         "[PoolStats] large: cache_hits=%lu cache_misses=%lu realloc_inplace=%lu realloc_cross_tier=%lu\n",
         p.large_diag_.cache_hits.load(), p.large_diag_.cache_misses.load(),

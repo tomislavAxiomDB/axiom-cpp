@@ -152,12 +152,22 @@ public:
     }
 
     // ── update_and_unlock ───────────────────────────────────────────
+    // The address swap MUST be a CAS loop: rc_acquire/rc_release from the
+    // atomic pin fallback mutate the same word concurrently (a pinner that
+    // will recheck LOCK and back off still transiently bumps rc). A plain
+    // load/store pair here loses those RMWs — a wiped increment lets the
+    // block be relocated or gap-filled under a reader/writer that believes
+    // it holds a pin (route corruption); a wiped decrement underflows rc
+    // to 0xFFFF and the handle reads as pinned forever.
     void update_and_unlock(std::uint64_t key, std::uint64_t value,
                            std::uint8_t* addr) {
         std::uint64_t old_arc = arena_[key].addr_rc.load(std::memory_order_relaxed);
-        arena_[key].addr_rc.store((old_arc & ~ADDR_MASK) |
-                                  (reinterpret_cast<std::uint64_t>(addr) & ADDR_MASK),
-                                  std::memory_order_release);
+        while (!arena_[key].addr_rc.compare_exchange_weak(
+                   old_arc,
+                   (old_arc & ~ADDR_MASK) |
+                       (reinterpret_cast<std::uint64_t>(addr) & ADDR_MASK),
+                   std::memory_order_release, std::memory_order_relaxed)) {
+        }
         arena_[key].packed.store(value, std::memory_order_release);
     }
 
@@ -280,11 +290,16 @@ public:
         return reinterpret_cast<std::uint8_t*>(read_addr_rc(key) & ADDR_MASK);
     }
 
+    // CAS for the same reason as update_and_unlock: concurrent transient
+    // rc RMWs must not be wiped by a plain read-modify-write of the word.
     void set_address(std::uint64_t key, std::uint8_t* addr) {
         std::uint64_t old = arena_[key].addr_rc.load(std::memory_order_relaxed);
-        arena_[key].addr_rc.store((old & ~ADDR_MASK) |
-                                  (reinterpret_cast<std::uint64_t>(addr) & ADDR_MASK),
-                                  std::memory_order_release);
+        while (!arena_[key].addr_rc.compare_exchange_weak(
+                   old,
+                   (old & ~ADDR_MASK) |
+                       (reinterpret_cast<std::uint64_t>(addr) & ADDR_MASK),
+                   std::memory_order_release, std::memory_order_relaxed)) {
+        }
     }
 
     // ── refcount (top 16 bits of addr_rc) ────────────────────────────
@@ -357,6 +372,9 @@ private:
     }
 
     void free_index(std::uint64_t idx) {
+#ifdef RINNE_NO_HRECYCLE
+        (void)idx; return;  // diagnostic: handle indices are never reused
+#endif
         ThreadLocal& t = tl();
         t.bind(this);
         t.free_list.push_back(idx);
