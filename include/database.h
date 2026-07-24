@@ -111,6 +111,24 @@ struct DatabaseConfig {
     uint32_t k_general = 8;   // runs in tier i>0 that trigger a merge
     // Compaction worker poll interval when idle (ms).
     size_t compaction_poll_ms = 50;
+    // Periodic malloc_trim(0) interval in ms; 0 disables (default).
+    //
+    // MEASURED: ~93% of our reported RSS is glibc allocator slack, not data.
+    // At 50M keys, post-drain whole-DB delta was 5.21 GB, of which in_use was
+    // only 1.91 GB and free_bins 5.34 GB; a single malloc_trim(0) dropped the
+    // delta to 0.358 GB. Routing footprint was IDENTICAL (10.03 vs 9.95 b/k)
+    // across configurations whose RSS differed 2.6x, so the variation is
+    // allocator behavior, not structure.
+    //
+    // Mechanism: the flush/compaction paths allocate and free multi-MB
+    // transients. glibc's M_MMAP_THRESHOLD is dynamic — freeing large mmap'd
+    // blocks RAISES it, which pushes subsequent large allocations into the sbrk
+    // arena, and arena memory is only returnable from the top. The heap then
+    // fragments and stays resident (measured: arena+sbrk 7.25 GB vs mmap
+    // 1.22 GB). Trimming on a timer returns it; the interval must stay coarse
+    // (seconds) because trim walks the arenas and the freed pages must be
+    // re-faulted on next use.
+    size_t malloc_trim_interval_ms = 0;
     // Route Get through TRLMap candidate buckets (tiered mode, fresh database
     // only — a restarted tiered DB has a cold in-memory TRLMap until multi-level
     // replay exists, and falls back to the recency scan).
@@ -362,6 +380,9 @@ private:
     std::atomic<uint64_t> wal_ring_enq_{0};
     uint64_t wal_ring_deq_ = 0;      // drainer-only
     std::thread wal_drain_thread_;
+    // Periodic malloc_trim worker (see malloc_trim_interval_ms).
+    std::thread malloc_trim_thread_;
+    void MallocTrimThreadMain();
     std::atomic<bool> wal_drain_stop_{false};
     void WalRingEnqueue(uint8_t kind, const uint8_t* key, size_t key_len,
                         const uint8_t* value, size_t value_len, uint64_t op_seq);

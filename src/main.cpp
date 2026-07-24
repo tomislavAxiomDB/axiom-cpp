@@ -3668,6 +3668,14 @@ int main(int argc, char* argv[]) {
             const long v = std::atol(wme);
             if (v > 0) config.wal_max_entries_threshold = (size_t)v;
         }
+        // Periodic malloc_trim: ~93% of reported RSS was measured to be glibc
+        // free-bin slack (5.21 GB whole-DB delta vs 1.91 GB in_use; one
+        // malloc_trim(0) took the delta to 0.358 GB) while routing stayed at
+        // ~10 b/k. AXIOM_MALLOC_TRIM_MS=<ms> enables the trim worker.
+        if (const char* mt = std::getenv("AXIOM_MALLOC_TRIM_MS")) {
+            const long v = std::atol(mt);
+            if (v > 0) config.malloc_trim_interval_ms = (size_t)v;
+        }
         config.num_flush_threads = flush_threads;
         config.num_compaction_threads = compaction_threads;
         config.merge_partitions = merge_partitions;

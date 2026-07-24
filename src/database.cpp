@@ -1,4 +1,5 @@
 #include <sys/statvfs.h>
+#include <malloc.h>   // malloc_trim (periodic allocator trim; see DatabaseConfig)
 #include <cmath>
 #include "database.h"
 #include "compaction.h"
@@ -158,6 +159,11 @@ Database::Database(const DatabaseConfig& config)
             wal_ring_[i].seq.store(i, std::memory_order_relaxed);
         }
         wal_drain_thread_ = std::thread(&Database::WalDrainThreadMain, this);
+    }
+
+    // Periodic allocator trim (opt-in; see malloc_trim_interval_ms).
+    if (config_.malloc_trim_interval_ms > 0) {
+        malloc_trim_thread_ = std::thread(&Database::MallocTrimThreadMain, this);
     }
 
     // Start background flush threads
@@ -1620,6 +1626,10 @@ void Database::Shutdown() {
         wal_drain_stop_.store(true, std::memory_order_relaxed);
         wal_drain_thread_.join();
     }
+    // Trim worker exits on shutdown_flag_ (already set by the caller).
+    if (malloc_trim_thread_.joinable()) {
+        malloc_trim_thread_.join();
+    }
 
     // Flush WAL
     if (wal_) {
@@ -2261,6 +2271,20 @@ void Database::WalRingEnqueue(uint8_t kind, const uint8_t* key, size_t key_len,
     if (key_len) std::memcpy(c.payload, key, key_len);
     if (value_len) std::memcpy(c.payload + key_len, value, value_len);
     c.seq.store(pos + 1, std::memory_order_release);
+}
+
+void Database::MallocTrimThreadMain() {
+    // Return glibc's free bins to the OS on a coarse timer. Sleeps in short
+    // slices so shutdown is prompt without making the trim itself frequent.
+    const auto interval =
+        std::chrono::milliseconds(config_.malloc_trim_interval_ms);
+    auto next = std::chrono::steady_clock::now() + interval;
+    while (!shutdown_flag_.load(std::memory_order_acquire)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        if (std::chrono::steady_clock::now() < next) continue;
+        ::malloc_trim(0);
+        next = std::chrono::steady_clock::now() + interval;
+    }
 }
 
 void Database::WalDrainThreadMain() {
