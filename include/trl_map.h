@@ -197,6 +197,11 @@ public:
     // Same lookup from a precomputed hash (diagnostics: lets the harness
     // probe bit-flipped hashes to detect mis-addressed entries).
     std::vector<uint16_t> GetByHash(uint64_t hash);
+    // Diagnostic: raw linear scan of the hash's routed chunk in every level,
+    // bypassing run-location entirely. Reports every entry whose stored la
+    // matches this hash at the entry's value width, with its slot position.
+    // Distinguishes 'entry absent' from 'read cannot locate it'.
+    std::string DebugScanChunkForHash(uint64_t hash);
 
     void Put(const uint8_t* key, size_t keyLen, uint16_t value,
              const std::string& sstable_id = std::string());

@@ -3678,6 +3678,21 @@ int main(int argc, char* argv[]) {
                     reads.fetch_add(1, std::memory_order_relaxed);
                     if (!found) {
                         uint64_t mn = read_miss.fetch_add(1, std::memory_order_relaxed);
+                        // Atomic-ish forensic pair at FIRST detection, before any
+                        // retry sleeps: candidates and the raw chunk scan see the
+                        // same chunk state (the post-ladder autopsy below runs
+                        // seconds later, after merges may have reshaped things).
+                        if (mn < 6) {
+                            const uint64_t h0 =
+                                db.GetTRLMap()->HashOfKey(k.data(), k.size());
+                            std::ostringstream os0;
+                            os0 << "  [miss-now] t=" << elapsed() << " hash=" << std::hex << h0
+                                << std::dec << " cands=[";
+                            for (uint16_t cv : db.GetTRLMap()->GetByHash(h0)) os0 << " " << cv;
+                            os0 << " ] rawscan:" << db.GetTRLMap()->DebugScanChunkForHash(h0)
+                                << std::endl;
+                            std::cerr << os0.str();
+                        }
                         std::error_code rerr;
                         // Time-to-visibility ladder: fingerprints the transient window.
                         bool retry_found = false;
@@ -3741,6 +3756,7 @@ int main(int argc, char* argv[]) {
                                     }
                                 }
                                 os << " ]";
+                                os << " rawscan:" << db.GetTRLMap()->DebugScanChunkForHash(h);
                             }
                             os << std::endl;
                             std::cerr << os.str();

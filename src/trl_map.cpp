@@ -2906,6 +2906,60 @@ std::vector<uint16_t> TRLMap::Get(const uint8_t* key, size_t keyLen) {
     return GetByHash(HashKey(key, keyLen));
 }
 
+std::string TRLMap::DebugScanChunkForHash(uint64_t hash) {
+    std::ostringstream out;
+    RcuReadGuard rcu;
+    const Layout& lay = *rcu_dereference(layout_);
+    for (uint32_t li = 0; li < lay.levels.size(); ++li) {
+        const LevelState& st = lay.levels[li];
+        const uint8_t bsp = st.cfg.bitSpacePower;
+        const uint8_t laBits = st.cfg.lookaheadBits;
+        const uint8_t vBits = st.cfg.valueBits;
+        const uint32_t bpe = st.bitsPerEntry;
+        const uint64_t local = (bsp == 0) ? 0 : (hash >> (64 - bsp));
+        const uint64_t slot = st.baseSlot + local;
+        const uint64_t cidx = TrlSlotChunkIndex(slot);
+        const uint64_t want_off = TrlSlotBitOffsetInChunk(slot);
+        const uint64_t la_q = ExtractLookahead(hash, bsp, laBits, lookaheadConsumed_);
+        LockChunkAt(lay.lock_bitmap, cidx);
+        Chunk& ch = lay.chunks[cidx];
+        const uint32_t ec = ch.elementCount;
+        out << " L" << li << "(chunk=" << cidx << " slotoff=" << want_off
+            << " ec=" << ec << " bmap=" << (((ch.bitmap[want_off / 8] >> (want_off % 8)) & 1) != 0) << "):[";
+        if (ec > 0 && ch.entries_handle != 0) {
+            const uint8_t* src = PinEntries(ch.entries_handle);
+            if (src != nullptr) {
+                uint32_t entry_idx = 0;
+                for (uint64_t bit = 0; bit < kTrlSlotsPerChunk && entry_idx < ec; ++bit) {
+                    if ((ch.bitmap[bit / 8] & (1U << (bit % 8))) == 0) continue;
+                    while (entry_idx < ec) {
+                        const size_t ebo = static_cast<size_t>(entry_idx) * bpe;
+                        const uint64_t cont = UnpackBits(src, ebo, 1);
+                        const uint64_t ela = UnpackBits(src, ebo + 1, laBits);
+                        const uint64_t evl = UnpackBits(src, ebo + 1 + laBits, vBits);
+                        const uint8_t w = st.value_widths[static_cast<size_t>(evl)];
+                        const bool la_match =
+                            (laBits == 0 || w == 0) ? true
+                                                    : (ela == (la_q >> (laBits - w)));
+                        if (la_match) {
+                            out << " {slot=" << bit << " idx=" << entry_idx
+                                << " la=" << ela << " w=" << static_cast<int>(w)
+                                << " v=" << (st.cfg.valueMin + evl)
+                                << (bit == want_off ? " HOME" : " ELSEWHERE") << "}";
+                        }
+                        entry_idx++;
+                        if (cont == 1) break;
+                    }
+                }
+            }
+            ReleaseEntries(ch.entries_handle);
+        }
+        out << " ]";
+        UnlockChunkAt(lay.lock_bitmap, cidx);
+    }
+    return out.str();
+}
+
 std::vector<uint16_t> TRLMap::GetByHash(uint64_t hash) {
     std::vector<uint16_t> result;
 
@@ -3400,6 +3454,12 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value) {
         chunk.capacityBytes = HeapSizeToChunkCapacity(newHeap);
         chunk.elementCount = dstEntry;
         if (oldHandle != 0) TrlEntriesFree(oldHandle);
+        // Structure check: runends must equal set bitmap bits, or run
+        // location (popcount-indexed) shifts for every later slot in the
+        // chunk and reads permanently miss (measured: the ft4 route-loss).
+        if (!ValidateChunkLocked(chunk, bitsPerEntry, "put-batch-post", cidx)) {
+            std::abort();
+        }
         UnlockChunkAt(lay.lock_bitmap, cidx);
         inserted += m;
         g = ge;
