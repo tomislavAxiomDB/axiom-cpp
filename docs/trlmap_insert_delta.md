@@ -114,3 +114,65 @@ on crash is losing something already reconstructed from disk.
 Gate every step with the 5M full-verify protocol (post-load + at-rest existence
 sweeps, `system-FP`, chunk structure, at-rest FPR to six digits). Both TRLMap
 changes in `0017641` were proven output-neutral that way and this must be too.
+
+---
+
+# Addendum: the pipeline is serialized, and that is the bigger prize
+
+Measured at steady state (churn, 150M arbitrary-write ops): 556.3 MB/s device
+against a 700+ MB/s bracketed ceiling, and 6.75 of 8 cores. NEITHER saturated.
+Per-20s windows alternate — 716.5 MB/s at 6.23 cores, then 365.6 at 7.57 — which
+is the signature of a serialized dependency chain, not of either resource being
+exhausted. If the pipeline overlapped properly, both would sit near their limits
+simultaneously.
+
+## CPU behind which I/O stalls
+
+- `PutHashBatchSection` — the flush produces no pages during the index rebuild.
+- `Memtable::SnapshotSorted` — a hard barrier: nothing can be emitted until the
+  sort completes.
+- ZSTD on each `.trl` segment.
+- The route-flip sweep's insert+remove passes, which run AFTER the merge's
+  writes finish and before its ids are freed.
+- `LoadRunTrlHashes` decompress+sort.
+
+## I/O behind which CPU stalls
+
+- **`SortedRunReader::RefillBuffer` — a synchronous 1MB O_DIRECT read with the
+  merge thread completely idle for its duration.** This is the big one.
+- Rollover and end-of-flush `fsync`.
+- Get-path 4KB reads (8 threads).
+- `bmeta` / `vpmeta` / `.trl` loads at merge start.
+- The 5ms WAL group fsync.
+
+## The quantified one: reader prefetch
+
+A ~500MB input run is ~500 chunk reads at ~3ms each (1MB at ~350 MB/s), so
+**~1.5s of pure blocked time against a measured merge body of ~5.6s — about
+27%.** The thread has work available throughout; it is simply waiting on a read
+it could have issued earlier.
+
+Bigger chunks do NOT help: the transfer is bandwidth-bound, so 500MB costs
+~1.43s regardless of request size. Only OVERLAP recovers it, which requires a
+prefetch thread — `posix_fadvise`/`readahead` are inert under O_DIRECT.
+
+Design: two aligned buffers plus a prefetch worker. `RefillBuffer` waits on the
+pending prefetch, swaps buffers, then immediately issues the next. The care is
+in sst-file rollover: RefillBuffer currently advances `current_sst_index_` when
+a read returns 0, so the prefetcher must track its own read position rather than
+share the consumer's mutable state. Gate on merge-output equivalence, not just
+missing-key counts — a mis-sequenced prefetch corrupts merge output rather than
+losing a route.
+
+## A self-inflicted regression to reconsider
+
+Hoisting the flush's index insert to once-per-flush (commit `0017641`) cut total
+CPU but converted many short index stalls into ONE long contiguous stall at the
+end of the flush, during which that flush's async writer drains completely. That
+trades pipelining for total CPU and plausibly explains why the four hot-path
+commits netted only +2.9% (540.3 -> 556.3 MB/s).
+
+The right shape is neither: run the index rebuild CONCURRENTLY with page
+production. The rebuild needs only the hash list, and pages need only the
+records, so given the hashes the two are independent — hand the completed hash
+buffer to a helper thread and join before the flush reports completion.
