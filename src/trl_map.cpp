@@ -3456,6 +3456,13 @@ void TRLMap::PutHashBatchDirect(uint64_t* hashes, size_t n, uint16_t value,
     // rebuild is the serial bottleneck and cores really are idle -- and stay out of
     // the way at steady state, where flush concurrency already fills them.
     static std::atomic<int> parallel_inflight{0};
+    // MEASURED at 2. Raising to 4 to chase the ~2 cores this split itself freed
+    // gave 598.5 MB/s at 5.90 cores against 595.7 at 6.02 -- +0.5%, inside the
+    // noise band of a box whose bracketed ceiling drifts 638-750 MB/s. So the idle
+    // capacity is NOT harvestable by more index parallelism: fan-out 2 already
+    // takes the whole win, and the remaining stall is elsewhere (unoverlapped IO
+    // waits -- fsync, WAL group commit, merge-start metadata loads). Kept at 2
+    // because more threads for the same throughput is strictly worse.
     constexpr int kMaxParallelSplits = 2;   // <= 6 extra threads total
     bool take_parallel = false;
     if (n >= kParallelMinKeys) {
