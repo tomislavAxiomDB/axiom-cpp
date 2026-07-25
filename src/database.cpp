@@ -1056,11 +1056,37 @@ bool Database::Get(const uint8_t* key, size_t key_len,
     error = std::error_code{};
     std::vector<uint8_t> key_vec(key, key + key_len);
     
+    // Memtable probing registers as a READER and then releases the global locks
+    // before touching any memtable. Holding active_set_mutex_ / flush_queue_mutex_
+    // across the probes convoyed the entire write path: each probe takes a
+    // shard's rw_lock_ shared, so a Get could block on a shard a Put held
+    // exclusively WHILE still holding the global mutex, stalling every other
+    // Put behind it. Measured at 8 readers vs 0: futex 309k/s vs 10k/s,
+    // cpu-migrations 26k/s vs 264/s, sustained writes 364k vs 655k (-44%), with
+    // cpu at 5.06/8 cores and writes at 50% of achievable device bandwidth —
+    // idle CPU and idle disk simultaneously, the signature of a lock convoy.
+    // Registration happens under the global lock so a set cannot be
+    // unregistered and destroyed between the pointer load and the increment;
+    // destruction drains readers (WaitForReaders), which is what keeps a key in
+    // flight to disk continuously findable.
+    struct SetReaderGuard {
+        std::vector<MemtableSet*> sets;
+        ~SetReaderGuard() { for (MemtableSet* s : sets) s->ReleaseReader(); }
+    } reader_guard;
+
     // First, check memtables (newest first)
     {
-        std::lock_guard<std::mutex> lock(active_set_mutex_);
-        if (active_memtable_set_) {
-            auto memtables = active_memtable_set_->GetMemtables();
+        MemtableSet* active = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(active_set_mutex_);
+            if (active_memtable_set_) {
+                active_memtable_set_->AddReader();
+                reader_guard.sets.push_back(active_memtable_set_);
+                active = active_memtable_set_;
+            }
+        }
+        if (active) {
+            auto memtables = active->GetMemtables();
             // memtable_checks.fetch_add(memtables.size());
             // if (debug) {
             //     std::cout << "[Get #" << call_num << "] Checking " << memtables.size() << " memtables" << std::endl;
@@ -1089,17 +1115,27 @@ bool Database::Get(const uint8_t* key, size_t key_len,
     // run's metadata is published, so every key is readable at every moment of
     // its journey to disk. Searched under flush_queue_mutex_ (in-memory, fast).
     {
-        std::lock_guard<std::mutex> lock(flush_queue_mutex_);
-        for (auto it = flush_queue_.rbegin(); it != flush_queue_.rend(); ++it) {
-            auto memtables = it->first->GetMemtables();
-            for (auto mit = memtables.rbegin(); mit != memtables.rend(); ++mit) {
-                if ((*mit)->Get(key, key_len, value_out)) {
-                    return true;
-                }
+        // Same pattern: register readers under the lock, probe outside it.
+        // Newest-first order is preserved (flush_queue_ back-to-front, then
+        // flushing_sets_ back-to-front), which is what makes the newest value
+        // for a key win.
+        std::vector<MemtableSet*> rotated;
+        {
+            std::lock_guard<std::mutex> lock(flush_queue_mutex_);
+            rotated.reserve(flush_queue_.size() + flushing_sets_.size());
+            for (auto it = flush_queue_.rbegin(); it != flush_queue_.rend(); ++it) {
+                it->first->AddReader();
+                reader_guard.sets.push_back(it->first);
+                rotated.push_back(it->first);
+            }
+            for (auto it = flushing_sets_.rbegin(); it != flushing_sets_.rend(); ++it) {
+                (*it)->AddReader();
+                reader_guard.sets.push_back(*it);
+                rotated.push_back(*it);
             }
         }
-        for (auto it = flushing_sets_.rbegin(); it != flushing_sets_.rend(); ++it) {
-            auto memtables = (*it)->GetMemtables();
+        for (MemtableSet* s : rotated) {
+            auto memtables = s->GetMemtables();
             for (auto mit = memtables.rbegin(); mit != memtables.rend(); ++mit) {
                 if ((*mit)->Get(key, key_len, value_out)) {
                     return true;
@@ -1604,6 +1640,7 @@ void Database::ForceFlush() {
         while (!flush_queue_.empty()) {
             auto& front = flush_queue_.front();
             if (front.first) {
+                front.first->WaitForReaders();
                 delete front.first;
             }
             flush_queue_.pop_front();
@@ -2142,6 +2179,7 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
 
     if (memtables.empty()) {
         unregister_flushing();
+        memtable_set->WaitForReaders();
         delete memtable_set;
         return;
     }
@@ -2163,6 +2201,7 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
                 std::cerr << "[flush] DATA LOSS: no free L0 bucket ID (" << alloc_ec.message()
                           << "), dropping memtable set" << std::endl;
                 unregister_flushing();
+                memtable_set->WaitForReaders();
                 delete memtable_set;
                 return;
             }
@@ -2226,6 +2265,11 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
         pending_flush_buckets_.erase(flush_bucket_num);
     }
     unregister_flushing();
+    // Unregistered above, so no NEW reader can find this set; drain the ones
+    // already inside a probe before the destructor recycles its memtables into
+    // MemtablePool (a recycled+Reset memtable read under a stale pointer would
+    // be a false miss, i.e. a read-inviolability break).
+    memtable_set->WaitForReaders();
     delete memtable_set;
     
     // TODO: Handle error appropriately (log, metrics, etc.)

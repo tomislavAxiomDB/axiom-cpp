@@ -8,6 +8,7 @@
 #include <mutex>
 #include <shared_mutex>
 #include <atomic>
+#include <thread>
 #include <memory>
 #include "absl/container/flat_hash_map.h"
 
@@ -279,11 +280,41 @@ public:
     // Get number of memtables in the set
     size_t GetCount() const;
 
+    // ── Reader registration (read-path convoy fix) ──────────────────────────
+    //
+    // Database::Get used to hold a GLOBAL exclusive mutex (active_set_mutex_,
+    // and flush_queue_mutex_ for rotated sets) across its whole memtable scan.
+    // Each probe takes that shard's rw_lock_ shared, so a Get could BLOCK on a
+    // shard held exclusively by a Put *while still holding the global mutex* —
+    // and every other Put then piled up behind it. Measured signature at 8
+    // readers vs 0: futex 309k/s vs 10k/s, cpu-migrations 26k/s vs 264/s, with
+    // BOTH cpu (5.06/8 cores) and disk (writes at 50% of achievable) idle, and
+    // sustained writes down 44% (655k -> 364k).
+    //
+    // Fix: a Get snapshots the set pointers under the global lock, registers as
+    // a reader, RELEASES the lock, and only then probes. Deletion drains
+    // readers first, so the set (and the memtables it will return to
+    // MemtablePool) cannot be recycled underneath a probe — which preserves
+    // read inviolability: a key in flight to disk is never transiently
+    // unfindable. Registration must happen while the global lock is held, so a
+    // set can never be unregistered-and-deleted between the load and the
+    // increment.
+    void AddReader() const { readers_.fetch_add(1, std::memory_order_acquire); }
+    void ReleaseReader() const { readers_.fetch_sub(1, std::memory_order_release); }
+    // Called by the owner immediately before destruction, AFTER the set has been
+    // unregistered from every collection a Get could find it through.
+    void WaitForReaders() const {
+        while (readers_.load(std::memory_order_acquire) != 0) {
+            std::this_thread::yield();
+        }
+    }
+
 private:
     std::vector<Memtable*> memtables_;
     std::atomic<size_t> round_robin_counter_;
     std::atomic<bool> is_locked_;
     size_t num_memtables_;
+    mutable std::atomic<int> readers_{0};
 };
 
 } // namespace axiom
