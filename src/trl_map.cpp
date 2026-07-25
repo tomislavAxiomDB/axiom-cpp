@@ -2280,7 +2280,21 @@ void TRLMap::NotifyBucketCreated(uint16_t value) {
 }
 
 void TRLMap::WidenLevelBitspace(size_t level_index) {
-    std::unique_lock<std::shared_mutex> freeze(width_freeze_);  // no width change mid-sweep
+    // TRY, do not BLOCK. The route-flip sweep holds width_freeze_ SHARED for its
+    // entire insert-then-remove span (load-bearing for read safety -- shortening
+    // it caused measured route loss), and sweeps run 1.7-6.1s. Blocking here for
+    // the EXCLUSIVE lock therefore waited seconds -- off-cpu measurement caught a
+    // single 4826ms block in a 15s window -- and worse, std::shared_mutex gives
+    // writers preference, so once this call queued, EVERY subsequent sweep blocked
+    // behind it. One bit-reclamation operation serialized all of compaction, which
+    // stops L0 ids freeing, backs up flushes and paces writers. That is the shape
+    // of the weak throughput windows.
+    //
+    // Width changes are an optimization, not a correctness requirement, and the
+    // governor re-polls every trlmap_widen_poll_ms. So take the lock only if it is
+    // free and defer otherwise: no convoy, and the work still happens.
+    std::unique_lock<std::shared_mutex> freeze(width_freeze_, std::try_to_lock);
+    if (!freeze.owns_lock()) return;   // a sweep holds it; retry on the next poll
     std::lock_guard<std::mutex> lock(widen_mutex_);
 
     // Single writer: layout_ transitions are serialized by widen_mutex_, and
@@ -2331,7 +2345,21 @@ void TRLMap::WidenLevelBitspace(size_t level_index) {
 }
 
 void TRLMap::NarrowLevelBitspace(size_t level_index) {
-    std::unique_lock<std::shared_mutex> freeze(width_freeze_);  // no width change mid-sweep
+    // TRY, do not BLOCK. The route-flip sweep holds width_freeze_ SHARED for its
+    // entire insert-then-remove span (load-bearing for read safety -- shortening
+    // it caused measured route loss), and sweeps run 1.7-6.1s. Blocking here for
+    // the EXCLUSIVE lock therefore waited seconds -- off-cpu measurement caught a
+    // single 4826ms block in a 15s window -- and worse, std::shared_mutex gives
+    // writers preference, so once this call queued, EVERY subsequent sweep blocked
+    // behind it. One bit-reclamation operation serialized all of compaction, which
+    // stops L0 ids freeing, backs up flushes and paces writers. That is the shape
+    // of the weak throughput windows.
+    //
+    // Width changes are an optimization, not a correctness requirement, and the
+    // governor re-polls every trlmap_widen_poll_ms. So take the lock only if it is
+    // free and defer otherwise: no convoy, and the work still happens.
+    std::unique_lock<std::shared_mutex> freeze(width_freeze_, std::try_to_lock);
+    if (!freeze.owns_lock()) return;   // a sweep holds it; retry on the next poll
     std::lock_guard<std::mutex> lock(widen_mutex_);
 
     // Single writer (widen_mutex_ serializes all layout_ transitions).
