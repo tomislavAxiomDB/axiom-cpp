@@ -257,6 +257,19 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     // via PutHashBatch right before every TakeSstableSegment).
     std::vector<uint64_t> trl_batch;
     trl_batch.reserve(1u << 16);
+    // ONE index insert per FLUSH, not per sstable. A dense chunk rebuild costs
+    // O(occupied slots) in every chunk the batch touches, and a batch spanning
+    // the level touches all of them -- so the cost is per CALL, independent of
+    // how many hashes it carries. Every sstable of this flush inserts the same
+    // value (this bucket), so calling once per sstable paid that fixed cost N
+    // times. Measured at steady state: 15.85% of all CPU came from the flush
+    // side of PutHashBatchSection while the device sat at 46-52% with 7.4 of 8
+    // cores busy. The per-sstable SEGMENT append stays per-sstable (it is pure
+    // byte-copying into the .trl buffer, and TakeSstableSegment still needs it
+    // before the sstable's bytes are written) -- only the index insert is
+    // hoisted. Identical hashes and value go in, so index state, FPR and
+    // bits/entry are unchanged.
+    std::vector<uint64_t> flush_all_hashes;
 
     // K-way merge loop. Records are span views into the (immutable, rotated)
     // memtable arenas: min/winner scans compare in place — the only copies per
@@ -528,8 +541,10 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                 }
                 if (trl_map != nullptr) {
                     if (!trl_batch.empty()) {
-                        trl_map->PutHashBatch(trl_batch.data(), trl_batch.size(),
-                                              bucket_id_uint16, current_sstable_segment_id);
+                        trl_map->AppendHashesToSegment(trl_batch.data(), trl_batch.size(),
+                                                       current_sstable_segment_id);
+                        flush_all_hashes.insert(flush_all_hashes.end(),
+                                                trl_batch.begin(), trl_batch.end());
                         trl_batch.clear();
                     }
                     std::vector<uint8_t> sstable_trlmap_segment = trl_map->TakeSstableSegment(current_sstable_segment_id);
@@ -747,9 +762,16 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     }
     if (trl_map != nullptr) {
         if (!trl_batch.empty()) {
-            trl_map->PutHashBatch(trl_batch.data(), trl_batch.size(),
-                                  bucket_id_uint16, current_sstable_segment_id);
+            trl_map->AppendHashesToSegment(trl_batch.data(), trl_batch.size(),
+                                           current_sstable_segment_id);
+            flush_all_hashes.insert(flush_all_hashes.end(),
+                                    trl_batch.begin(), trl_batch.end());
             trl_batch.clear();
+        }
+        if (!flush_all_hashes.empty()) {
+            trl_map->PutHashBatch(flush_all_hashes.data(), flush_all_hashes.size(),
+                                  bucket_id_uint16);
+            flush_all_hashes.clear();
         }
         std::vector<uint8_t> sstable_trlmap_segment = trl_map->TakeSstableSegment(current_sstable_segment_id);
         std::vector<uint8_t> to_write;

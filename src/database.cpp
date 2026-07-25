@@ -72,7 +72,25 @@ Database::Database(const DatabaseConfig& config)
         // tiers are appended on demand by the compaction worker (EnsureTierExists) whenever a
         // merge promotes past the deepest level. All levels start at the same
         // bit_space_power/lookahead_bits — load-driven widening sizes each level at runtime.
-        const uint32_t s0 = 2 * config_.k_l0;
+        // L0's ID space must cover THREE populations, not one: k_l0 complete runs
+        // awaiting the merge trigger, every flush currently IN FLIGHT, and runs
+        // that complete while a merge is already running. At 2*k_l0 it covered
+        // only the first, so 20 flush threads contended for 8 IDs of which ~4 sit
+        // in complete-but-unmerged runs -- effective flush parallelism ~4 no
+        // matter how many workers exist. Measured at steady state: individual
+        // flushes stalled 10-50s awaiting an ID, continuously, and before the
+        // never-drop fix that starvation ran past the 120s deadline and
+        // DISCARDED a memtable set. It also explains why neither cpu (6.8 of 8)
+        // nor device (68% of a bracketed ceiling) was saturated: the write
+        // pipeline was starved of the token it needs to do any work at all.
+        //
+        // L0 is the cheapest level to buy this in. valueBits is per LEVEL --
+        // ceil(log2(range)) -- and L0 holds a small transient share of entries
+        // (measured 0 of 83M at rest, against 11.2M/47.5M/24.3M in L1/L2/L3), so
+        // the extra bits are charged against very few entries. Deeper tiers keep
+        // 2*k_general: they are merge-rate bound, not flush-parallelism bound.
+        const uint32_t s0 = 2 * config_.k_l0 +
+                            static_cast<uint32_t>(std::max<size_t>(1, config_.num_flush_threads));
         const uint32_t s = 2 * config_.k_general;
         size_t tiers_needed = 1;
         {
@@ -2192,20 +2210,51 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
     std::string bucket_id;
     uint64_t seq = 0;
     {
-        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
-        for (;;) {
-            std::tie(bucket_id, seq) = bucket_id_allocator_->AllocateForL0(alloc_ec);
-            if (!alloc_ec && !bucket_id.empty()) break;
-            if (shutdown_flag_.load(std::memory_order_acquire) ||
-                std::chrono::steady_clock::now() > deadline) {
-                std::cerr << "[flush] DATA LOSS: no free L0 bucket ID (" << alloc_ec.message()
-                          << "), dropping memtable set" << std::endl;
-                unregister_flushing();
-                memtable_set->WaitForReaders();
-                delete memtable_set;
-                return;
+        // WAIT, NEVER DROP. This previously gave up after 120s and discarded the
+        // whole memtable set -- silent data loss, reproduced twice under
+        // sustained arbitrary-write load (150M churn ops, ~190s in, both before
+        // and after the index-CPU work that merely lowered the pressure).
+        //
+        // The drop was protecting against nothing. Unbounded memtable growth is
+        // already prevented by flush_backlog_stop_sets bounding this queue, so a
+        // waiting queue head simply stops rotations, which blocks writers through
+        // the existing backpressure path -- the correct failure mode for a write
+        // burst outrunning compaction. Memory stays bounded either way; the only
+        // difference is whether the user's data survives.
+        //
+        // Cannot deadlock in the ordinary cascade: L0 IDs are freed by tier-0
+        // merges, and TryCompactOneTier orders candidates by range occupancy
+        // precisely so a full tier drains before its feeder, with the deepest
+        // tier able to create its output tier on demand. If this ever does stall
+        // indefinitely it is a loud, diagnosable scheduler bug rather than a
+        // silent loss of a user's writes.
+        {
+            auto t0 = std::chrono::steady_clock::now();
+            auto next_gripe = t0 + std::chrono::seconds(10);
+            for (;;) {
+                std::tie(bucket_id, seq) = bucket_id_allocator_->AllocateForL0(alloc_ec);
+                if (!alloc_ec && !bucket_id.empty()) break;
+                if (shutdown_flag_.load(std::memory_order_acquire)) {
+                    // Shutdown is the ONLY path that abandons the set, and the
+                    // caller is tearing the DB down.
+                    std::cerr << "[flush] shutdown while awaiting an L0 bucket ID; "
+                              << "abandoning memtable set" << std::endl;
+                    unregister_flushing();
+                    memtable_set->WaitForReaders();
+                    delete memtable_set;
+                    return;
+                }
+                const auto now = std::chrono::steady_clock::now();
+                if (now >= next_gripe) {
+                    std::cerr << "[flush] STALLED awaiting a free L0 bucket ID for "
+                              << std::chrono::duration_cast<std::chrono::seconds>(now - t0).count()
+                              << "s (" << alloc_ec.message()
+                              << ") -- writers are being backpressured, no data dropped"
+                              << std::endl;
+                    next_gripe = now + std::chrono::seconds(10);
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
     }
     if (config_.verbose_tiering) {

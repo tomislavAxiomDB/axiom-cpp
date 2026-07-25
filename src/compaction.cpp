@@ -1151,52 +1151,70 @@ std::optional<BucketMetadata> CompactRuns(
         const size_t sweep_workers =
             std::min<size_t>(4, metadata.sstable_ids.size() > 0 ? metadata.sstable_ids.size() : 1);
         std::atomic<uint64_t> flipped_at{0};
-        std::atomic<size_t> next_seg{0};
+        // CONSOLIDATED SWEEP. A dense chunk rebuild costs O(occupied slots) in
+        // every touched chunk, and a batch spanning a whole level touches every
+        // chunk -- so the cost is S*fill*bitsPerEntry per CALL, independent of
+        // how many hashes the call carries. Every segment of this run inserts
+        // the SAME value (the output bucket) and removes the SAME value list, so
+        // issuing one call per sstable paid that fixed cost N times and put 4
+        // workers on the same chunk locks simultaneously. Measured at steady
+        // state: PutHashBatchSection 22.73% of all CPU (7.96% from here) and
+        // RemoveMatchingBatchFromLevel 7.29%, while the device sat at 61-72%
+        // with 7.1-7.6 of 8 cores busy -- CPU-bound, not device-bound.
+        //
+        // Now: load segments in parallel waves, accumulate into one buffer, and
+        // issue ONE batch call per capped group. Amortization is
+        // cap/segment_size; memory is bounded by the cap, not by run size. The
+        // batch calls are serialized, which also removes the inter-worker chunk
+        // contention. Identical hashes and values go in, so the resulting index
+        // state -- and therefore FPR and bits/entry -- is unchanged.
+        constexpr size_t kSweepBatchHashes = 8u << 20;   // 8M hashes = 64 MB
         auto run_pass = [&](bool insert_pass) {
-            std::vector<std::thread> ws;
-            ws.reserve(sweep_workers);
-            next_seg.store(0);
-            for (size_t w = 0; w < sweep_workers; ++w) {
-                ws.emplace_back([&]() {
-                    while (true) {
-                        const size_t i = next_seg.fetch_add(1);
-                        if (i >= metadata.sstable_ids.size()) break;
-                        const uint64_t sid = metadata.sstable_ids[i];
-                        std::vector<uint64_t> hashes =
-                            LoadRunTrlHashes(data_directory, output_bucket_id, {sid});
-                        if (insert_pass) {
-                            if (hashes.empty()) {
-                                std::ostringstream dbg;
-                                dbg << data_directory << "/" << output_bucket_id << "-" << std::hex
-                                    << std::setfill('0') << std::setw(4) << sid << ".trl";
-                                std::error_code dbg_ec;
-                                const auto sz = std::filesystem::file_size(dbg.str(), dbg_ec);
-                                std::cerr << "[tiering] sweep EMPTY segment: path=" << dbg.str()
-                                          << " exists=" << (dbg_ec ? "NO" : "yes")
-                                          << " size=" << (dbg_ec ? 0 : sz) << std::endl;
-                            }
-                            // Dense insert pass: the per-key loop this replaces paid an
-                            // O(chunk) head-prepend tail shift per hash (InsertFromHash
-                            // 11.7% + ShiftBitsRight 11.6% in the 50M stall-window
-                            // profile). PutHashBatch is the flush-proven dense rebuild:
-                            // one decode-merge-encode per touched chunk, migration
-                            // redirects handled, no segment append (already on disk).
-                            // Head-vs-tail run placement is probe-order cosmetics —
-                            // recency resolution is by bucket seq, not run position.
-                            trl_map->PutHashBatch(hashes.data(), hashes.size(), output_bucket_uint16);
-                            flipped_at.fetch_add(hashes.size());
-                        } else {
-                            // Dense grouped removal: one chunk lock + one repack per
-                            // touched chunk. The per-hash loop this replaces convoyed
-                            // against flush-side chunk rebuilds at peak write traffic
-                            // (305s for one 5.5M-key pass; writers stalled to 6.7k
-                            // puts/s behind the held-open merge).
-                            trl_map->RemoveRoutesByHashBatch(hashes.data(), hashes.size(), input_numbers);
-                        }
+            const size_t nseg = metadata.sstable_ids.size();
+            std::vector<uint64_t> batch;
+            auto emit = [&]() {
+                if (batch.empty()) return;
+                if (insert_pass) {
+                    // Head-vs-tail run placement is probe-order cosmetics --
+                    // recency resolution is by bucket seq, not run position.
+                    trl_map->PutHashBatch(batch.data(), batch.size(), output_bucket_uint16);
+                    flipped_at.fetch_add(batch.size());
+                } else {
+                    trl_map->RemoveRoutesByHashBatch(batch.data(), batch.size(), input_numbers);
+                }
+                batch.clear();
+            };
+            for (size_t base = 0; base < nseg; base += sweep_workers) {
+                const size_t n = std::min(sweep_workers, nseg - base);
+                std::vector<std::vector<uint64_t>> loaded(n);
+                {
+                    std::vector<std::thread> ws;
+                    ws.reserve(n);
+                    for (size_t w = 0; w < n; ++w) {
+                        ws.emplace_back([&, w]() {
+                            loaded[w] = LoadRunTrlHashes(data_directory, output_bucket_id,
+                                                         {metadata.sstable_ids[base + w]});
+                        });
                     }
-                });
+                    for (auto& t : ws) t.join();
+                }
+                for (size_t w = 0; w < n; ++w) {
+                    if (insert_pass && loaded[w].empty()) {
+                        std::ostringstream dbg;
+                        dbg << data_directory << "/" << output_bucket_id << "-" << std::hex
+                            << std::setfill('0') << std::setw(4) << metadata.sstable_ids[base + w]
+                            << ".trl";
+                        std::error_code dbg_ec;
+                        const auto sz = std::filesystem::file_size(dbg.str(), dbg_ec);
+                        std::cerr << "[tiering] sweep EMPTY segment: path=" << dbg.str()
+                                  << " exists=" << (dbg_ec ? "NO" : "yes")
+                                  << " size=" << (dbg_ec ? 0 : sz) << std::endl;
+                    }
+                    batch.insert(batch.end(), loaded[w].begin(), loaded[w].end());
+                }
+                if (batch.size() >= kSweepBatchHashes) emit();
             }
-            for (auto& t : ws) t.join();
+            emit();
         };
         run_pass(/*insert_pass=*/true);
         const uint64_t flipped = flipped_at.load();

@@ -3727,10 +3727,25 @@ int main(int argc, char* argv[]) {
         auto do_put = [&](const std::vector<uint8_t>& key, std::mt19937_64& r) {
             // Local distributions: the shared ones are formally stateful, and
             // do_put now runs from concurrent loader threads.
-            std::uniform_int_distribution<int> vld(16, 128), bd(0, 255);
+            std::uniform_int_distribution<int> vld(16, 128);
             int vl = vld(r);
-            std::vector<uint8_t> value(vl);
-            for (int j = 0; j < vl; j++) value[j] = (uint8_t)bd(r);
+            // HARNESS COST, not database cost. This allocated a fresh vector per
+            // Put (~800k malloc/free per second at steady state) and drew every
+            // byte through a uniform_int_distribution -- measured 5.55% of ALL
+            // cpu in this lambda while the DB itself was cpu-starved at 7.4 of 8
+            // cores, so the benchmark was suppressing the throughput it exists
+            // to measure. Reuse a per-thread buffer and take bytes straight from
+            // the engine.
+            //
+            // ONE r() call per byte is deliberate: uniform_int_distribution<int>
+            // (0,255) over a 64-bit engine consumes exactly one draw (256 divides
+            // 2^64 with no rejection), so this preserves the RNG DRAW COUNT and
+            // therefore the downstream keys[r() % n] selection stream. Value
+            // bytes differ; which keys get touched does not, so runs stay
+            // comparable across this change.
+            static thread_local std::vector<uint8_t> value;
+            value.resize(static_cast<size_t>(vl));
+            for (int j = 0; j < vl; j++) value[static_cast<size_t>(j)] = (uint8_t)(r() & 0xFFu);
             std::error_code err = db.Put(key.data(), key.size(), value.data(), value.size());
             if (err) { std::cerr << "Put failed" << std::endl; exit(1); }
         };
