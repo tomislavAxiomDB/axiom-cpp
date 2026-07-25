@@ -312,6 +312,15 @@ private:
     // reserves its slot via fetch_add(cost) — multi-writer-correct token
     // bucket with no lock and no per-thread state.
     std::atomic<uint64_t> write_pace_ns_{0};
+    // OBSERVED flush drain rate (bytes/sec, EWMA). Write pacing exists to match
+    // admission to the rate flush can retire, so it must be DERIVED from that
+    // rate -- not frozen at a constant chosen for an assumed device. Measured:
+    // off-cpu profiling put 40% of all voluntary context switches inside
+    // Database::Put, i.e. in the pacing sleep itself, while the hardcoded
+    // delayed_write_bytes_per_sec of 32MB/s throttled a device sustaining ~300MB/s
+    // of writes. config_.delayed_write_bytes_per_sec is now a FLOOR: the measured
+    // rate can only lift it, so this cannot pace more aggressively than before.
+    std::atomic<uint64_t> observed_flush_bps_{0};
     
     // Background flush threads
     std::vector<std::thread> flush_threads_;

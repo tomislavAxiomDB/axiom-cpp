@@ -248,9 +248,15 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
             const uint64_t now_ns = static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now().time_since_epoch()).count());
+            // Pace against the OBSERVED drain rate, with the configured value as a
+            // floor. Pacing below what flush actually retires does not protect
+            // anything -- the flush-queue bound (stop_sets) is the hard limit --
+            // it just throttles writers for no reason.
+            uint64_t pace_bps = observed_flush_bps_.load(std::memory_order_relaxed);
+            if (pace_bps < config_.delayed_write_bytes_per_sec)
+                pace_bps = config_.delayed_write_bytes_per_sec;
             const uint64_t cost_ns =
-                static_cast<uint64_t>(key_len + value_len) * 1000000000ull /
-                config_.delayed_write_bytes_per_sec;
+                static_cast<uint64_t>(key_len + value_len) * 1000000000ull / pace_bps;
             // Reserve a slot on the pacing clock. If the clock lags real time
             // (pressure just began / long idle), pull it forward first so old
             // credit can't fund an unbounded burst.
@@ -2298,8 +2304,27 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
     // will occur, so we can flush directly from the secondary buffer
     
     // Call FlushMemtables with bucket_id, data_directory, pages_before_flush, and chunk_num_pages
+    // Size this set so the drain rate can be measured from real work.
+    uint64_t set_bytes = 0;
+    for (Memtable* mt : memtables) set_bytes += mt->GetSize();
+    const auto flush_t0 = std::chrono::steady_clock::now();
+
     std::error_code error;
     auto metadata_opt = FlushMemtables(memtables, bucket_id, config_.data_directory, config_.pages_before_flush, config_.chunk_num_pages, config_.zstd_compression_level, trl_map_.get(), error);
+
+    // EWMA the observed drain rate. Concurrent flushes each report their own
+    // bytes/sec, so this tracks PER-FLUSH throughput; with num_flush_threads
+    // running it understates aggregate drain, which keeps the pacing conservative.
+    if (set_bytes > 0) {
+        const double secs = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - flush_t0).count();
+        if (secs > 0.001) {
+            const uint64_t bps = static_cast<uint64_t>(set_bytes / secs);
+            uint64_t prev = observed_flush_bps_.load(std::memory_order_relaxed);
+            const uint64_t next = prev == 0 ? bps : (prev * 7 + bps) / 8;
+            observed_flush_bps_.store(next, std::memory_order_relaxed);
+        }
+    }
     
     // If flush succeeded, add BucketMetadata to in-memory map, then mark the run complete
     // (publish metadata first so the run is never schedulable for compaction before it is
