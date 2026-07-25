@@ -3607,6 +3607,7 @@ int main(int argc, char* argv[]) {
         int merge_partitions = 1;
         bool skip_verify = false;  // skip the slow post-load/at-rest/empty/structural/invariant scans
         int load_threads = 1;      // concurrent load writers (--load-threads N)
+        int churn_threads = 1;     // concurrent churn writers (--churn-threads N); 1 = historical single-threaded churn
         bool no_wal = false;       // bypass WAL (--no-wal): scaling diagnosis / bulk load
         for (int i = 2; i < argc; i++) {
             std::string arg = argv[i];
@@ -3629,6 +3630,7 @@ int main(int argc, char* argv[]) {
             else if (arg == "--compaction-threads") compaction_threads = (int)next_val("--compaction-threads");
             else if (arg == "--merge-partitions") merge_partitions = (int)next_val("--merge-partitions");
             else if (arg == "--flush-threads") flush_threads = (int)next_val("--flush-threads");
+            else if (arg == "--churn-threads") churn_threads = (int)next_val("--churn-threads");
             else if (arg == "--skip-verify") skip_verify = true;
             else if (arg == "--load-threads") load_threads = (int)next_val("--load-threads");
             else if (arg == "--no-wal") no_wal = true;
@@ -4062,10 +4064,38 @@ int main(int argc, char* argv[]) {
             }
         });
 
-        // Churn writer (this thread). Inserts consume pre-generated keys via a
-        // cursor starting past the load keys; updates re-Put an existing key.
+        // Churn writers. --churn-threads N (default 1) — the churn phase used to
+        // be SINGLE-THREADED while the load phase ran --load-threads writers,
+        // which made every load-vs-churn throughput comparison meaningless: the
+        // 1.8M/s load vs ~0.65M/s churn "regression" was 8 writers vs 1, and it
+        // is why neither CPU (5.4/8 cores) nor disk (474 of 696 MB/s) was
+        // saturated during churn — one thread cannot offer enough work.
+        //
+        // Thread 0 keeps the exact original behavior and remains the SOLE owner
+        // of insert_cursor and live_count: readers treat keys [0, live_count) as
+        // live, so if several threads advanced that watermark a reader could
+        // probe a key whose Put had not happened yet and report a false miss.
+        // The extra threads therefore do UPDATES ONLY (re-Put keys already
+        // live), which is what exercises the write path, flush and compaction;
+        // growth stays on thread 0.
+        const int cw = std::max(1, churn_threads);
+        std::atomic<int64_t> churn_remaining{churn_ops};
+        std::vector<std::thread> churners;
+        for (int t = 1; t < cw; t++) {
+            churners.emplace_back([&, t]() {
+                std::mt19937_64 r(seed * 7919ull + 104729ull * (uint64_t)t);
+                for (;;) {
+                    if (churn_remaining.fetch_sub(1, std::memory_order_relaxed) <= 0) break;
+                    const uint64_t n = live_count.load(std::memory_order_acquire);
+                    if (n == 0) continue;
+                    do_put(keys[r() % n], r);
+                    writes.fetch_add(1, std::memory_order_relaxed);
+                }
+            });
+        }
         size_t insert_cursor = (size_t)load_n;
-        for (int64_t i = 0; i < churn_ops; i++) {
+        for (;;) {
+            if (churn_remaining.fetch_sub(1, std::memory_order_relaxed) <= 0) break;
             uint64_t n = live_count.load(std::memory_order_acquire);
             bool update = (rng() % 1000) < (uint64_t)(update_frac * 1000) && n > 0;
             if (update) {
@@ -4077,6 +4107,7 @@ int main(int argc, char* argv[]) {
             }
             writes.fetch_add(1, std::memory_order_relaxed);
         }
+        for (auto& th : churners) th.join();
         const uint64_t live_keys = live_count.load(std::memory_order_acquire);
         std::cout << "  [" << elapsed() << " s] churn done (" << live_keys
                   << " live keys); draining..." << std::endl;
