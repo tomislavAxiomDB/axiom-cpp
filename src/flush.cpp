@@ -1,6 +1,7 @@
 #include "flush.h"
 #include "varint.h"
 #include "trl_map.h"
+#include "async_page_writer.h"
 #include <fstream>
 #include <algorithm>
 #include <vector>
@@ -45,134 +46,6 @@ const FlushErrorCategory& flush_error_category() {
     return category;
 }
 
-namespace {
-
-// ─── AsyncPageWriter: decouple SSTable page writes from the CPU producing them ─
-//
-// WHY. A flush thread alternated heavy CPU (record serialization, prefix
-// compression, TRLMap inserts — PutHashBatchSection alone is ~23% of load
-// cycles and runs HERE) with a BLOCKING O_DIRECT write(). So each thread was
-// either computing or waiting on the device, never both, and the device saw a
-// low average queue depth. Measured against a ceiling taken at this exact shape
-// (20 x 64KB O_DIRECT writers to separate files + 4 x 1MB sequential readers =
-// 366 MB/s write + 400 MB/s read = 766 MB/s total):
-//     load phase : 289 write + 40 read = 329 MB/s  (43% of the device)
-//     churn phase: 198 write + 114 read = 312 MB/s (41%)
-// with CPU simultaneously at only ~68% (5.4 of 8 cores). NEITHER resource
-// saturated — the classic signature of being latency-bound on serialized
-// compute-then-write rather than bandwidth-bound.
-//
-// HOW. One writer thread per flush drains a FIFO of filled buffers while the
-// flush thread fills the next from a small pool. Ordering is preserved because
-// there is a single consumer taking work FIFO — load-bearing, since these are
-// sequential appends and the SSTable's page order defines its fence pointers.
-// Buffers are zeroed by the writer before returning them to the pool, which
-// also moves the per-page memset off the produce path.
-//
-// DURABILITY. Drain() must be called before any fsync, before closing an fd at
-// an SSTable rollover, and before the final metadata is published: it blocks
-// until every queued write has completed and returns the first errno seen, so
-// no page can still be in flight when the run is declared durable.
-class AsyncPageWriter {
-public:
-    AsyncPageWriter(size_t buf_size, int nbuf) : buf_size_(buf_size) {
-        for (int i = 0; i < nbuf; ++i) {
-            void* p = nullptr;
-            if (posix_memalign(&p, 4096, buf_size) != 0) { alloc_failed_ = true; return; }
-            std::memset(p, 0, buf_size);
-            owned_.push_back(static_cast<uint8_t*>(p));
-            free_.push_back(static_cast<uint8_t*>(p));
-        }
-        thread_ = std::thread([this] { Run(); });
-    }
-    ~AsyncPageWriter() {
-        {
-            std::lock_guard<std::mutex> l(m_);
-            stop_ = true;
-        }
-        cv_work_.notify_all();
-        if (thread_.joinable()) thread_.join();
-        for (uint8_t* p : owned_) free(p);
-    }
-    AsyncPageWriter(const AsyncPageWriter&) = delete;
-    AsyncPageWriter& operator=(const AsyncPageWriter&) = delete;
-
-    bool alloc_failed() const { return alloc_failed_; }
-
-    // A zeroed, 4096-aligned buffer to fill. Blocks only when every buffer is
-    // still in flight — i.e. only when the device is genuinely behind.
-    uint8_t* Acquire() {
-        std::unique_lock<std::mutex> l(m_);
-        cv_free_.wait(l, [this] { return !free_.empty(); });
-        uint8_t* p = free_.back();
-        free_.pop_back();
-        return p;
-    }
-    // Hand a filled buffer over. nbytes must be a multiple of 4096 (O_DIRECT).
-    void Submit(int fd, uint8_t* buf, size_t nbytes) {
-        {
-            std::lock_guard<std::mutex> l(m_);
-            queue_.push_back(Item{fd, buf, nbytes});
-            ++inflight_;
-        }
-        cv_work_.notify_one();
-    }
-    // Block until all queued writes finished; returns first errno, 0 if clean.
-    int Drain() {
-        std::unique_lock<std::mutex> l(m_);
-        cv_done_.wait(l, [this] { return inflight_ == 0; });
-        return err_;
-    }
-
-private:
-    struct Item { int fd; uint8_t* buf; size_t n; };
-    void Run() {
-        for (;;) {
-            Item it{};
-            {
-                std::unique_lock<std::mutex> l(m_);
-                cv_work_.wait(l, [this] { return !queue_.empty() || stop_; });
-                if (queue_.empty()) return;  // stop_ and nothing left
-                it = queue_.front();
-                queue_.pop_front();
-            }
-            int e = 0;
-            size_t off = 0;
-            while (off < it.n) {
-                ssize_t w = write(it.fd, it.buf + off, it.n - off);
-                if (w < 0) { e = errno ? errno : EIO; break; }
-                off += static_cast<size_t>(w);
-            }
-            std::memset(it.buf, 0, buf_size_);
-            {
-                std::lock_guard<std::mutex> l(m_);
-                if (e && !err_) err_ = e;
-                free_.push_back(it.buf);
-                --inflight_;
-            }
-            cv_free_.notify_one();
-            cv_done_.notify_all();
-        }
-    }
-
-    size_t buf_size_;
-    std::vector<uint8_t*> owned_;
-    std::vector<uint8_t*> free_;
-    std::deque<Item> queue_;
-    std::mutex m_;
-    std::condition_variable cv_work_, cv_free_, cv_done_;
-    std::thread thread_;
-    int inflight_ = 0;
-    int err_ = 0;
-    bool stop_ = false;
-    bool alloc_failed_ = false;
-};
-
-// Pool depth: 4 x 64KB = 256KB per flush thread (constant, ~5MB at 20 threads).
-// Enough for the device to always have work queued while the producer computes.
-constexpr int kAsyncWriteBuffers = 4;
-
-}  // namespace
 
 namespace axiom {
 

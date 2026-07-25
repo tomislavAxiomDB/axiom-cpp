@@ -4,6 +4,7 @@
 #include "bucket_id_allocator.h"
 #include "varint.h"
 #include "trl_map.h"
+#include "async_page_writer.h"
 #include <fcntl.h>
 #include <unistd.h>
 #include <cstdlib>
@@ -289,15 +290,20 @@ bool MergePartition(const std::string& data_directory,
         return false;
     }
     const size_t buffer_size = kPageSize * pages_before_flush;
-    void* aligned_buffer_raw = nullptr;
-    if (posix_memalign(&aligned_buffer_raw, kPageSize, buffer_size) != 0) {
+    // Merge output pages go through AsyncPageWriter for the same reason as the
+    // flush path (see async_page_writer.h): this thread alternates heavy CPU
+    // (merge loop, prefix compression, TRLMap route-flip) with blocking
+    // O_DIRECT writes, so the device sat at ~41-63% of its capability. In churn
+    // compaction is the DOMINANT byte consumer -- its read traffic alone is
+    // 228 MB/s and it writes 2.5x the bytes per user op that a load does -- so
+    // decoupling here matters more in steady state than the flush side did.
+    AsyncPageWriter page_writer(buffer_size, kAsyncWriteBuffers);
+    if (page_writer.alloc_failed()) {
         close(sstable_fd);
-        { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
+        { std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " page buffer alloc" << std::endl; error = std::error_code(ENOMEM, std::system_category()); }
         return false;
     }
-    uint8_t* output_buffer = static_cast<uint8_t*>(aligned_buffer_raw);
-    std::unique_ptr<uint8_t[], decltype(&free)> output_buffer_guard(output_buffer, &free);
-    std::memset(output_buffer, 0, buffer_size);
+    uint8_t* output_buffer = page_writer.Acquire();  // zeroed by the pool
 
     std::vector<uint8_t> ovp_acc(pages_before_flush);
     // All metadata streams accumulate in memory and are end-written by the
@@ -491,18 +497,11 @@ bool MergePartition(const std::string& data_directory,
             pages_written += (last_byte_pos % kPageSize == 0) ? 1 : 0;
 
             if (pages_written == pages_before_flush) {
-                ssize_t bytes_written_out = write(sstable_fd, output_buffer, buffer_size);
-                if (bytes_written_out < 0) {
-                    { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
-                    close(sstable_fd);
-                    return false;
-                }
-                if (static_cast<size_t>(bytes_written_out) != buffer_size) {
-                    error = std::make_error_code(std::errc::io_error);
-                    close(sstable_fd);
-                    return false;
-                }
-                std::memset(output_buffer, 0, buffer_size);
+                // Hand off and take a fresh buffer; blocks only when every
+                // pooled buffer is still in flight. Errors surface at the next
+                // Drain(), which always precedes an fsync or a publish.
+                page_writer.Submit(sstable_fd, output_buffer, buffer_size);
+                output_buffer = page_writer.Acquire();  // already zeroed
                 for (size_t i = 0; i < pages_before_flush; i += 8) {
                     uint8_t vp = 0;
                     if (ovp_acc[i] != 0) vp |= (1 << 0);
@@ -523,6 +522,12 @@ bool MergePartition(const std::string& data_directory,
             last_byte_pos += 2 * (last_byte_pos % kPageSize == 0 ? 1 : 0);
 
             if (total_pages_written == 16384) {
+                // Every queued page must land before this file is synced+closed.
+                if (int de = page_writer.Drain(); de != 0) {
+                    { std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " async write errno=" << de << std::endl; error = std::error_code(de, std::system_category()); }
+                    close(sstable_fd);
+                    return false;
+                }
                 if (fsync(sstable_fd) < 0) {
                     { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
                     close(sstable_fd);
@@ -601,10 +606,11 @@ bool MergePartition(const std::string& data_directory,
         }
     }
     if (actual_pages > 0) {
-        size_t bytes_to_write_final = actual_pages * kPageSize;
-        ssize_t n = write(sstable_fd, output_buffer, bytes_to_write_final);
-        if (n < 0 || static_cast<size_t>(n) != bytes_to_write_final) {
-            { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " short-or-err write, errno=" << e_ << std::endl; error = (n < 0) ? std::error_code(e_, std::system_category()) : std::make_error_code(std::errc::io_error); }
+        size_t bytes_to_write_final = actual_pages * kPageSize;  // block-aligned
+        page_writer.Submit(sstable_fd, output_buffer, bytes_to_write_final);
+        output_buffer = nullptr;  // owned by the writer from here
+        if (int de = page_writer.Drain(); de != 0) {
+            { std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " async write errno=" << de << std::endl; error = std::error_code(de, std::system_category()); }
             close(sstable_fd);
             return false;
         }
@@ -621,6 +627,14 @@ bool MergePartition(const std::string& data_directory,
             if (i + 7 < ovp_acc.size() && ovp_acc[i + 7] != 0) vp |= (1 << 7);
             output_valid_pages.push_back(vp);
         }
+    }
+    // Unconditional drain: the final-write Drain sits inside
+    // "if (actual_pages > 0)", so with an empty last buffer mid-loop submits
+    // could still be in flight here. Nothing outstanding when we declare durable.
+    if (int de = page_writer.Drain(); de != 0) {
+        { std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " async write errno=" << de << std::endl; error = std::error_code(de, std::system_category()); }
+        close(sstable_fd);
+        return false;
     }
     if (fsync(sstable_fd) < 0) {
         { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
