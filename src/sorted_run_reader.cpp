@@ -80,6 +80,10 @@ bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std:
         return false;
     }
     read_buffer_ = static_cast<uint8_t*>(aligned);
+    void* aligned2 = nullptr;
+    if (posix_memalign(&aligned2, kPageSize, kReadChunkBytes) == 0) {
+        spare_buffer_ = static_cast<uint8_t*>(aligned2);   // prefetch target
+    }
 
     // Position at start_page. sst_page_offsets_ has one entry per path plus a
     // trailing total, so sstable s spans pages [offsets[s], offsets[s+1]).
@@ -118,6 +122,10 @@ bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std:
 }
 
 void SortedRunReader::Close() {
+    // ORDER IS LOAD-BEARING: the prefetch worker holds spare_buffer_ and the fd,
+    // so it must be stopped before either is released or it preads into freed
+    // memory / a closed descriptor.
+    StopPrefetchWorker();
     if (current_fd_ >= 0) {
         close(current_fd_);
         current_fd_ = -1;
@@ -126,6 +134,13 @@ void SortedRunReader::Close() {
         std::free(read_buffer_);
         read_buffer_ = nullptr;
     }
+    if (spare_buffer_) {
+        std::free(spare_buffer_);
+        spare_buffer_ = nullptr;
+    }
+    pf_fd_ = -1;
+    pf_off_ = 0;
+    pf_bytes_ = 0;
     logical_buffer_.clear();
     parse_pos_ = 0;
     run_stream_offset_ = 0;
@@ -169,6 +184,72 @@ size_t SortedRunReader::GetCurrentSstIndex() const {
     return sst_paths_.size() - 1;
 }
 
+void SortedRunReader::StartPrefetchWorker() {
+    if (pf_worker_.joinable()) return;
+    pf_worker_ = std::thread([this]() {
+        std::unique_lock<std::mutex> lk(pf_mu_);
+        for (;;) {
+            pf_cv_.wait(lk, [this]() { return pf_shutdown_ || pf_inflight_; });
+            if (pf_shutdown_) return;
+            const int fd = pf_fd_;
+            const off_t off = pf_off_;
+            const size_t bytes = pf_bytes_;
+            uint8_t* const dst = spare_buffer_;
+            lk.unlock();
+            // pread: no shared file offset, so the consumer can read the same fd
+            // concurrently without an lseek race.
+            const ssize_t n = (fd >= 0 && bytes > 0 && dst != nullptr)
+                                  ? pread(fd, dst, bytes, off)
+                                  : -1;
+            lk.lock();
+            pf_n_ = n;
+            pf_inflight_ = false;
+            pf_done_ = true;
+            pf_cv_.notify_all();
+        }
+    });
+}
+
+void SortedRunReader::StopPrefetchWorker() {
+    if (!pf_worker_.joinable()) return;
+    {
+        std::lock_guard<std::mutex> lk(pf_mu_);
+        pf_shutdown_ = true;
+        pf_cv_.notify_all();
+    }
+    pf_worker_.join();
+    std::lock_guard<std::mutex> lk(pf_mu_);
+    pf_shutdown_ = false;
+    pf_inflight_ = false;
+    pf_done_ = false;
+    pf_valid_ = false;
+}
+
+void SortedRunReader::IssuePrefetch(int fd, off_t off, size_t bytes) {
+    if (spare_buffer_ == nullptr || fd < 0 || bytes == 0) return;
+    StartPrefetchWorker();
+    std::lock_guard<std::mutex> lk(pf_mu_);
+    if (pf_inflight_ || pf_done_) return;   // one outstanding at a time
+    pf_fd_ = fd;
+    pf_off_ = off;
+    pf_bytes_ = bytes;
+    pf_n_ = 0;
+    pf_inflight_ = true;
+    pf_done_ = false;
+    pf_valid_ = true;
+    pf_cv_.notify_all();
+}
+
+ssize_t SortedRunReader::CollectPrefetch() {
+    std::unique_lock<std::mutex> lk(pf_mu_);
+    if (!pf_valid_) return -1;
+    pf_cv_.wait(lk, [this]() { return pf_done_ || pf_shutdown_; });
+    const ssize_t n = pf_done_ ? pf_n_ : -1;
+    pf_done_ = false;
+    pf_valid_ = false;
+    return n;
+}
+
 bool SortedRunReader::RefillBuffer() {
     if (global_page_ >= total_pages_) return false;
     if (current_fd_ < 0) return false;
@@ -182,10 +263,27 @@ bool SortedRunReader::RefillBuffer() {
     }
     size_t bytes_to_read = pages_to_read * kPageSize;
 
-    off_t seek_off = static_cast<off_t>(offset_in_file);
-    if (lseek(current_fd_, seek_off, SEEK_SET) != seek_off) return false;
+    const off_t seek_off = static_cast<off_t>(offset_in_file);
 
-    ssize_t n = read(current_fd_, read_buffer_, bytes_to_read);
+    // Consume the prefetched chunk only on an EXACT match; anything else
+    // (notably sstable rollover) discards it and reads directly.
+    ssize_t n;
+    bool used_prefetch = false;
+    {
+        std::unique_lock<std::mutex> lk(pf_mu_);
+        used_prefetch = pf_valid_ && pf_fd_ == current_fd_ && pf_off_ == seek_off &&
+                        pf_bytes_ == bytes_to_read;
+    }
+    if (used_prefetch) {
+        n = CollectPrefetch();
+        if (n > 0) std::swap(read_buffer_, spare_buffer_);
+    } else {
+        if (pf_valid_) CollectPrefetch();   // drain a stale one before reusing spare
+        n = -1;
+    }
+    if (!used_prefetch || n <= 0) {
+        n = pread(current_fd_, read_buffer_, bytes_to_read, seek_off);
+    }
     if (n <= 0) {
         if (n == 0 && current_sst_index_ + 1 < sst_paths_.size()) {
             close(current_fd_);
@@ -200,6 +298,24 @@ bool SortedRunReader::RefillBuffer() {
 
     size_t bytes_read = static_cast<size_t>(n);
     size_t num_pages = bytes_read / kPageSize;
+
+    // Overlap the NEXT chunk's read with parsing this one. Same file only --
+    // rollover changes the fd, and a wrong guess would simply be discarded.
+    {
+        const uint64_t next_page = global_page_ + num_pages;
+        const uint64_t file_end_page = sst_page_offsets_[current_sst_index_ + 1];
+        if (next_page < total_pages_ && next_page < file_end_page) {
+            size_t pf_pages = kReadChunkPages;
+            if (next_page + pf_pages > total_pages_)
+                pf_pages = static_cast<size_t>(total_pages_ - next_page);
+            if (next_page + pf_pages > file_end_page)
+                pf_pages = static_cast<size_t>(file_end_page - next_page);
+            if (pf_pages > 0)
+                IssuePrefetch(current_fd_,
+                              static_cast<off_t>((next_page - file_start_page) * kPageSize),
+                              pf_pages * kPageSize);
+        }
+    }
 
     const size_t data_start = 2;   // all pages reserve 2-byte header
     const size_t data_len = kPageSize - 2;

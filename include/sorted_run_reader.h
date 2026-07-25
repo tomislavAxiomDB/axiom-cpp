@@ -4,6 +4,9 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 
 namespace axiom {
 
@@ -77,6 +80,35 @@ private:
     std::vector<uint64_t> sst_page_offsets_;  // cumulative pages before each file
     uint64_t total_pages_ = 0;
     std::vector<uint8_t> vpmeta_;
+
+    // PREFETCH. RefillBuffer's 1MB O_DIRECT read left the merge thread idle for
+    // its whole duration: a ~500MB input run is ~500 such reads at ~3ms, ~1.5s
+    // blocked against a measured ~5.6s merge body (~27%). Bigger chunks cannot
+    // help -- the transfer is bandwidth-bound -- and fadvise/readahead are inert
+    // under O_DIRECT, so the only recovery is overlapping the read with the parse.
+    //
+    // A persistent worker preads the NEXT chunk into spare_buffer_ while the
+    // consumer parses read_buffer_; RefillBuffer then swaps. pread (not
+    // lseek+read) means the shared fd has no file offset to race on. The
+    // prefetch is consumed only on an EXACT (fd, offset, bytes) match with what
+    // RefillBuffer needs, so any mis-prediction -- notably sstable rollover --
+    // discards it and falls back to a direct read: degraded, never wrong.
+    uint8_t* spare_buffer_ = nullptr;
+    std::thread pf_worker_;
+    std::mutex pf_mu_;
+    std::condition_variable pf_cv_;
+    bool pf_shutdown_ = false;
+    bool pf_inflight_ = false;   // worker has a request it has not finished
+    bool pf_done_ = false;       // result ready to collect
+    bool pf_valid_ = false;      // a prefetch was issued and not yet consumed
+    ssize_t pf_n_ = 0;
+    int pf_fd_ = -1;
+    off_t pf_off_ = 0;
+    size_t pf_bytes_ = 0;
+    void StartPrefetchWorker();
+    void StopPrefetchWorker();
+    void IssuePrefetch(int fd, off_t off, size_t bytes);
+    ssize_t CollectPrefetch();
 
     size_t current_sst_index_ = 0;
     int current_fd_ = -1;
