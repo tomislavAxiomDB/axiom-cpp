@@ -3418,12 +3418,76 @@ void TRLMap::PutHashBatchDirect(uint64_t* hashes, size_t n, uint16_t value,
     // head in array order, so the final head is the batch's last key —
     // exactly the sequential per-key outcome.
     constexpr size_t kSectionKeys = 65536;
-    size_t done = 0;
-    while (done < n) {
-        const size_t take = std::min(kSectionKeys, n - done);
-        PutHashBatchSection(hashes + done, take, value);
-        done += take;
+    auto run_slices = [this, value, kSectionKeys](uint64_t* h, size_t cnt) {
+        size_t done = 0;
+        while (done < cnt) {
+            const size_t take = std::min(kSectionKeys, cnt - done);
+            PutHashBatchSection(h + done, take, value);
+            done += take;
+        }
+    };
+
+    // PARALLEL BY SLOT QUARTER. A chunk rebuild is independent of every other --
+    // disjoint bit ranges under per-chunk locks -- and concurrent
+    // PutHashBatchSection is already the path 20 flush threads exercise, so this
+    // adds no new concurrency contract. localSlot = hash >> (64 - bsp) with bsp
+    // 22-28, so the top 2 hash bits ARE the high bits of the slot: partitioning
+    // on them yields sub-batches over disjoint QUARTERS of the slot space, hence
+    // disjoint chunks and zero added lock contention.
+    //
+    // This is the only lever that removes the stall without touching the cost
+    // model. Same total work, same memory, same FPR, same read path -- it just
+    // stops one thread grinding O(M) while the other cores idle. Measured: 6.73
+    // of 8 cores during churn with the device at 571 of ~700 MB/s, and the weak
+    // windows are precisely where a single flush thread rebuilds while its writer
+    // has nothing queued. Contrast the sweep consolidation, where 4 workers each
+    // rebuilt the WHOLE level and contended; partitioning is the opposite.
+    //
+    // Below the threshold the split's own bookkeeping dominates, so stay serial.
+    constexpr size_t kParallelMinKeys = 4u * kSectionKeys;
+    // BOUND THE FAN-OUT. Up to num_flush_threads memtable flush workers already
+    // run their own rebuild concurrently, so an unconditional 4-way split per call
+    // would put ~80 threads on 8 cores -- oversubscription, not parallelism. Worse,
+    // the windows this targets show 7.2-7.6 of 8 cores busy: there is barely any
+    // idle capacity to harvest, and splitting cannot manufacture it.
+    //
+    // So split only while few splits are in flight. That makes this help exactly
+    // where it should -- the drain and early load, where ONE flush thread's O(M)
+    // rebuild is the serial bottleneck and cores really are idle -- and stay out of
+    // the way at steady state, where flush concurrency already fills them.
+    static std::atomic<int> parallel_inflight{0};
+    constexpr int kMaxParallelSplits = 2;   // <= 6 extra threads total
+    bool take_parallel = false;
+    if (n >= kParallelMinKeys) {
+        int cur = parallel_inflight.load(std::memory_order_relaxed);
+        while (cur < kMaxParallelSplits &&
+               !parallel_inflight.compare_exchange_weak(cur, cur + 1,
+                                                        std::memory_order_acq_rel)) {
+        }
+        take_parallel = (cur < kMaxParallelSplits);
     }
+    if (!take_parallel) {
+        run_slices(hashes, n);
+        return;
+    }
+    struct InflightGuard {
+        std::atomic<int>& c;
+        ~InflightGuard() { c.fetch_sub(1, std::memory_order_acq_rel); }
+    } guard{parallel_inflight};
+    std::array<std::vector<uint64_t>, 4> part;
+    for (auto& v : part) v.reserve(n / 3);
+    for (size_t i = 0; i < n; ++i)
+        part[static_cast<size_t>(hashes[i] >> 62)].push_back(hashes[i]);
+    std::vector<std::thread> ws;
+    ws.reserve(3);
+    for (size_t q = 1; q < 4; ++q) {
+        if (part[q].empty()) continue;
+        ws.emplace_back([&run_slices, &part, q]() {
+            run_slices(part[q].data(), part[q].size());
+        });
+    }
+    if (!part[0].empty()) run_slices(part[0].data(), part[0].size());
+    for (auto& t : ws) t.join();
 }
 
 // One slice: the snapshot is immutable within the section (only
