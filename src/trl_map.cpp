@@ -3516,9 +3516,21 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value) {
             ++dstEntry;
         };
 
+        // This loop walks every slot of every touched chunk, and it was 25% of
+        // ALL process cpu at steady state (perf annotate: `cmp $0x400` against
+        // kTrlSlotsPerChunk, with movzbl byte loads and shr $0x3 addressing
+        // dominating). Reloading one bitmap BYTE per slot -- ~67M loads per L2
+        // rebuild -- was pure overhead: hoist to one 64-bit load per 64 slots and
+        // test with a register shift. The body sets the current slot's bitmap bit,
+        // so the cached word is mirrored on that write to stay coherent for the
+        // remaining slots of the word.
+        // NOTE this does not address the deeper cost: the walk is O(chunk)
+        // regardless of how many items land in it. See docs/trlmap_insert_delta.md.
+        uint64_t bmWord = 0;
         for (uint32_t slotBit = 0; slotBit < kTrlSlotsPerChunk; ++slotBit) {
-            const bool oldOccupied =
-                (chunk.bitmap[slotBit / 8] >> (slotBit % 8)) & 1U;
+            if ((slotBit & 63u) == 0u)
+                std::memcpy(&bmWord, &chunk.bitmap[slotBit / 8], sizeof(bmWord));
+            const bool oldOccupied = (bmWord >> (slotBit & 63u)) & 1ULL;
             const bool hasNew = ni < ge && items[ni].bitOff == slotBit;
             if (!oldOccupied && !hasNew) continue;
 
@@ -3539,6 +3551,7 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value) {
                 if (!oldOccupied) {
                     chunk.bitmap[slotBit / 8] |=
                         static_cast<uint8_t>(1U << (slotBit % 8));
+                    bmWord |= (1ULL << (slotBit & 63u));   // keep the cache coherent
                 }
             }
             // Old run copied verbatim (interior continuation=0, runend=1 —
