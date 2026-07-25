@@ -741,6 +741,28 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         chunks_written++;
     }
 
+    // INDEX REBUILD BEFORE THE DRAIN, so it overlaps the writer flushing its
+    // queued pages instead of running with the device idle. PutHashBatch touches
+    // only memory; Drain waits on outstanding page writes; the two are
+    // independent. Hoisting the insert to once-per-flush cut total cpu but had
+    // parked it AFTER this drain, turning many short index stalls into one long
+    // one with zero pages in flight -- measured as the flush side of
+    // PutHashBatchSection (15.85% of all cpu) running while the device idled.
+    // The drain must still precede the SEGMENT append below (same fd, so page
+    // bytes have to land first) and the fsync -- but not this.
+    if (trl_map != nullptr && !trl_batch.empty()) {
+        trl_map->AppendHashesToSegment(trl_batch.data(), trl_batch.size(),
+                                       current_sstable_segment_id);
+        flush_all_hashes.insert(flush_all_hashes.end(),
+                                trl_batch.begin(), trl_batch.end());
+        trl_batch.clear();
+    }
+    if (trl_map != nullptr && !flush_all_hashes.empty()) {
+        trl_map->PutHashBatch(flush_all_hashes.data(), flush_all_hashes.size(),
+                              bucket_id_uint16);
+        flush_all_hashes.clear();
+    }
+
     // Unconditional drain before the final sync: the Drain above sits inside
     // "if (actual_pages > 0)", so when the last buffer happens to be empty
     // mid-loop submits could still be in flight here. Nothing may be
@@ -761,6 +783,9 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         return std::nullopt;
     }
     if (trl_map != nullptr) {
+        // Hashes were appended and the index rebuilt above (pre-drain), so the
+        // segment is complete and these are no-ops kept only as a safety net for
+        // any path that reaches here with a non-empty batch.
         if (!trl_batch.empty()) {
             trl_map->AppendHashesToSegment(trl_batch.data(), trl_batch.size(),
                                            current_sstable_segment_id);
