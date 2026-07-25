@@ -197,6 +197,17 @@ public:
     // Same lookup from a precomputed hash (diagnostics: lets the harness
     // probe bit-flipped hashes to detect mis-addressed entries).
     std::vector<uint16_t> GetByHash(uint64_t hash);
+    // LEVEL-SCOPED candidate lookup, for lazy newest-first reads. Tier order IS
+    // recency order (tier 0 is strictly newer than tier 1), so a caller can scan
+    // level 0, probe those buckets, and only descend when they miss -- instead of
+    // walking every level to build a candidate set it usually does not need.
+    // Candidates cannot simply be truncated: a deeper route is the fallback when
+    // the newest bucket was compacted away under the reader, which is why the
+    // CALLER must drive the descent (only it knows whether the disk probe hit).
+    // onlyLevel == kAllLevels reproduces the eager all-levels behaviour exactly.
+    static constexpr uint32_t kAllLevels = 0xFFFFFFFFu;
+    std::vector<uint16_t> GetByHashInLevel(uint64_t hash, uint32_t onlyLevel);
+    uint32_t LevelCount() const;
     // Diagnostic: raw linear scan of the hash's routed chunk in every level,
     // bypassing run-location entirely. Reports every entry whose stored la
     // matches this hash at the entry's value width, with its slot position.

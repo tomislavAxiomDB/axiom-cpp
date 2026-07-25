@@ -3056,6 +3056,10 @@ std::string TRLMap::DebugScanChunkForHash(uint64_t hash) {
 }
 
 std::vector<uint16_t> TRLMap::GetByHash(uint64_t hash) {
+    return GetByHashInLevel(hash, kAllLevels);
+}
+
+std::vector<uint16_t> TRLMap::GetByHashInLevel(uint64_t hash, uint32_t onlyLevel) {
     std::vector<uint16_t> result;
 
     // One read-side section + one snapshot for the whole operation. The
@@ -3216,11 +3220,20 @@ std::vector<uint16_t> TRLMap::GetByHash(uint64_t hash) {
     };
 
     if (!multi_level_enabled_) {
-        scan_level(0);
+        if (onlyLevel == kAllLevels || onlyLevel == 0) scan_level(0);
+    } else if (onlyLevel != kAllLevels) {
+        // Single level: the whole point -- do not touch the others.
+        if (onlyLevel < static_cast<uint32_t>(lay.levels.size())) scan_level(onlyLevel);
     } else {
         for (uint32_t li = 0; li < static_cast<uint32_t>(lay.levels.size()); li++) scan_level(li);
     }
     return result;
+}
+
+uint32_t TRLMap::LevelCount() const {
+    RcuReadGuard rcu;
+    const Layout& lay = *rcu_dereference(layout_);
+    return multi_level_enabled_ ? static_cast<uint32_t>(lay.levels.size()) : 1u;
 }
 
 TRLMap::ChunkContinuationStats TRLMap::GetChunkContinuationStats(uint64_t chunkIdx) {
@@ -3508,11 +3521,27 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value) {
         uint32_t srcEntry = 0;   // next entry index in the old stream
         uint32_t dstEntry = 0;   // next entry index in the new stream
         size_t ni = g;
-        auto emit = [&](uint64_t cont, uint64_t laBits, uint64_t val) {
+        // ONE PackBits per entry, not three. cont/lookahead/value are ADJACENT
+        // fields of one entry totalling bitsPerEntry (1 + la + vb, <= ~27 bits),
+        // so they compose into a single word and pack in one pass. Three calls
+        // meant three lots of byte addressing and shifting per entry -- the
+        // movzbl / shr $0x3 / shl cluster perf annotate flagged inside this
+        // function's write path. Bit order is unchanged: PackBits writes the low
+        // n bits of `value` at `bo`, so a field destined for bo+k sits at bit k
+        // of the composed word, which is exactly the layout below. Fields are
+        // masked to their widths so none bleeds into the next.
+        const uint64_t laMask =
+            (lookaheadBits == 0) ? 0ULL
+                                 : ((lookaheadBits >= 64) ? ~0ULL
+                                                          : ((1ULL << lookaheadBits) - 1ULL));
+        const uint64_t valMask =
+            (valueBits >= 64) ? ~0ULL : ((1ULL << valueBits) - 1ULL);
+        auto emit = [&, laMask, valMask](uint64_t cont, uint64_t laBits, uint64_t val) {
             const size_t bo = static_cast<size_t>(dstEntry) * bitsPerEntry;
-            PackBits(dst, bo, cont, 1);
-            if (lookaheadBits > 0) PackBits(dst, bo + 1, laBits, lookaheadBits);
-            PackBits(dst, bo + 1 + lookaheadBits, val, valueBits);
+            const uint64_t packed = (cont & 1ULL)
+                                  | ((laBits & laMask) << 1)
+                                  | ((val & valMask) << (1 + lookaheadBits));
+            PackBits(dst, bo, packed, bitsPerEntry);
             ++dstEntry;
         };
 
