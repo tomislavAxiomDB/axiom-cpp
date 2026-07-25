@@ -29,7 +29,7 @@ SortedRunReader::~SortedRunReader() {
 }
 
 bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std::string& vpmeta_path,
-                           bool skip_leading_partial) {
+                           bool skip_leading_partial, uint64_t start_page) {
     Close();
     if (sst_paths.empty()) {
         std::cerr << "[SortedRunReader::Open] sst_paths empty" << std::endl;
@@ -81,15 +81,33 @@ bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std:
     }
     read_buffer_ = static_cast<uint8_t*>(aligned);
 
-    current_sst_index_ = 0;
-    global_page_ = 0;
+    // Position at start_page. sst_page_offsets_ has one entry per path plus a
+    // trailing total, so sstable s spans pages [offsets[s], offsets[s+1]).
+    // An out-of-range hint is IGNORED, not clamped. Clamping to the last page
+    // would start the stream past records this partition still owns if the hint
+    // were ever too large (fence pointers and SstableFirstKey disagreeing by a
+    // page would do it); falling back to 0 costs the old scan and nothing else.
+    if (start_page >= total_pages_) start_page = 0;
+    size_t start_sst = 0;
+    for (size_t s = 0; s + 1 < sst_page_offsets_.size(); ++s) {
+        if (sst_page_offsets_[s] <= start_page) start_sst = s;
+        else break;
+    }
+    current_sst_index_ = start_sst;
+    global_page_ = start_page;
     logical_buffer_.clear();
     parse_pos_ = 0;
-    run_stream_offset_ = 0;
+    // run_stream_offset_ is the logical byte offset of the buffer start, the same
+    // page * payload_per_page relation the sstable-rollover path uses.
+    run_stream_offset_ = static_cast<size_t>(start_page) * (kPageSize - 2);
+    // Landing mid-run, the first page can hold the tail of a record that started
+    // on an earlier page; the page's 2-byte header points at the first fresh
+    // record, which is exactly what the leading-partial skip consumes.
+    if (start_page > 0) pending_initial_skip_ = true;
 
-    current_fd_ = open(sst_paths_[0].c_str(), kODirectFlags);
+    current_fd_ = open(sst_paths_[current_sst_index_].c_str(), kODirectFlags);
     if (current_fd_ < 0) {
-        std::cerr << "[SortedRunReader::Open] sst open(O_DIRECT) failed path=" << sst_paths_[0] << " errno=" << errno << " " << strerror(errno) << std::endl;
+        std::cerr << "[SortedRunReader::Open] sst open(O_DIRECT) failed path=" << sst_paths_[current_sst_index_] << " errno=" << errno << " " << strerror(errno) << std::endl;
         std::free(read_buffer_);
         read_buffer_ = nullptr;
         vpmeta_.clear();

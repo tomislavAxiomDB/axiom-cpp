@@ -3684,6 +3684,22 @@ int main(int argc, char* argv[]) {
         config.size_tiered = true;
         config.k_l0 = 4;
         config.k_general = 4;
+        // K is the gain of a feedback loop between compaction scheduling and
+        // TRLMap insert cost: until tier 0 has K complete runs no merge fires,
+        // and while runs accumulate each hash carries more values, so
+        // PutHashBatchSection gets more expensive per key and flush slows,
+        // which delays the trigger further. Measured: a load where compaction
+        // never engaged degraded from 261 to 77 MB/s of writes and then stalled
+        // the device dead for 4s, while a load where it engaged at t+8s held
+        // 293-390 MB/s. Exposed so the loop gain can be swept.
+        if (const char* kv = std::getenv("AXIOM_K_L0")) {
+            const long v = std::atol(kv);
+            if (v > 0) config.k_l0 = (uint32_t)v;
+        }
+        if (const char* kv = std::getenv("AXIOM_K_GENERAL")) {
+            const long v = std::atol(kv);
+            if (v > 0) config.k_general = (uint32_t)v;
+        }
         config.trlmap_bit_space_power = 14;
         config.trlmap_lookahead_bits = 8;
         config.trlmap_widen_fill_ratio = widen_ratio;
@@ -3849,6 +3865,12 @@ int main(int argc, char* argv[]) {
             std::cout << "  [" << elapsed() << " s] post-load drain "
                       << (stable >= 5 ? "quiesced" : "TIMED OUT (thrashing)") << std::endl;
             if (!skip_verify) {
+            // Read-amp scoped to THIS sweep. The whole-run aggregate mixes
+            // populations -- memtable-served Gets that read nothing and millions
+            // of negative probes that touch ~0.1 buckets each both drag it down,
+            // so it cannot answer "what does a positive lookup cost". This sweep
+            // is 100% positive keys against a freshly loaded, just-drained DB.
+            const auto rs_pl0 = db.GetReadStats();
             std::atomic<uint64_t> pl_missing{0};
             std::atomic<uint64_t> pl_swept{0};
             const int gt = std::max(1, get_threads);
@@ -3879,6 +3901,23 @@ int main(int argc, char* argv[]) {
                       << " keys, missing " << pl_missing.load()
                       << (pl_missing.load() ? "  <-- corruption is in LOAD-phase migrations" : "  (load clean)")
                       << std::endl;
+            {
+                const auto rs_pl1 = db.GetReadStats();
+                const double dg = double(rs_pl1.gets - rs_pl0.gets);
+                if (dg > 0) {
+                    const double dpr = double(rs_pl1.page_reads - rs_pl0.page_reads);
+                    const double dpb = double(rs_pl1.bucket_probes - rs_pl0.bucket_probes);
+                    const double dpm = double(rs_pl1.probe_misses - rs_pl0.probe_misses);
+                    std::cout << "  POST-LOAD read-amp (positive keys only): "
+                              << (dpr / dg) << " page reads/get, "
+                              << (dpb / dg) << " probes/get, "
+                              << (dpm / dg) << " WASTED reads/get, "
+                              << ((dpr - dpb) / dg) << " extra pages/get in-bucket"
+                              << "  [gets=" << (uint64_t)dg << " reads=" << (uint64_t)dpr
+                              << " probes=" << (uint64_t)dpb << " wasted=" << (uint64_t)dpm
+                              << "]" << std::endl;
+                }
+            }
             }
         }
 
@@ -4445,6 +4484,25 @@ int main(int argc, char* argv[]) {
         std::cout << "  churn reads: " << reads.load() << ", concurrent misses: " << misses
                   << " (immediate-retry recovered: " << miss_retry_ok.load()
                   << "), fallback passes: " << rs_final.fallback_passes << std::endl;
+        // READ AMPLIFICATION, decomposed. Measured 1.18 physical page reads per
+        // Get against ~1.09 predicted from the routing FPR alone, and the ~0.09
+        // gap must be attributed, not waved off:
+        //   bucket_probes/get - 1  = spurious bucket probes (the filter's cost)
+        //   page_reads/get - bucket_probes/get = extra pages INSIDE the right
+        //   bucket (value continuation, record straddling a page boundary,
+        //   forward scan past the nominated page)
+        if (rs_final.gets > 0) {
+            const double g = static_cast<double>(rs_final.gets);
+            std::cout << "  read-amp: " << (rs_final.page_reads / g) << " page reads/get, "
+                      << (rs_final.bucket_probes / g) << " bucket probes/get, "
+                      << (rs_final.probe_misses / g) << " wasted probes/get, "
+                      << ((rs_final.page_reads - rs_final.bucket_probes) / g)
+                      << " extra pages/get inside the probed bucket"
+                      << "  [gets=" << rs_final.gets
+                      << " page_reads=" << rs_final.page_reads
+                      << " probes=" << rs_final.bucket_probes
+                      << " misses=" << rs_final.probe_misses << "]" << std::endl;
+        }
         // Post-quiescence: full-population TRLMap sample + memory
         auto* trl = db.GetTRLMap();
         size_t empty = 0; uint64_t cands = 0, checked = 0;

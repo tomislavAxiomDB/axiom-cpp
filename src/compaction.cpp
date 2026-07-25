@@ -134,6 +134,11 @@ struct PartitionInputRun {
     // (a record started in the preceding, not-opened sstable) — the previous
     // partition's responsibility; skip to the first fresh record.
     bool skip_leading_partial = false;
+    // First page of the opened subset to actually read. Derived by the caller
+    // from the input run's fence pointers so the partition does not read-and-
+    // discard its way up to the lower bound. 0 = start at the subset's first
+    // page (previous behavior).
+    uint64_t start_page = 0;
 };
 
 // Everything a partition merge produces besides the sstable/.trl files it
@@ -263,7 +268,8 @@ bool MergePartition(const std::string& data_directory,
     cursors.reserve(input_runs.size());
     for (const PartitionInputRun& run : input_runs) {
         auto reader = std::make_unique<SortedRunReader>();
-        if (!reader->Open(run.sst_paths, run.vpmeta_path, run.skip_leading_partial)) {
+        if (!reader->Open(run.sst_paths, run.vpmeta_path, run.skip_leading_partial,
+                          run.start_page)) {
             error = std::make_error_code(std::errc::io_error);
             return false;
         }
@@ -827,6 +833,16 @@ std::optional<BucketMetadata> CompactRuns(
         // sstable is included for a final record whose tail straddles out of
         // s_hi (its key still belongs to this partition).
         const std::vector<uint8_t> kNoBound;
+        // Fence pointers for each input run, loaded once per merge (not per
+        // partition). Used only to pick a start page; a load failure degrades to
+        // the previous scan-from-the-subset-start behavior, never to a wrong
+        // result.
+        std::vector<BucketMetadata> input_meta(input_bucket_ids.size());
+        std::vector<char> input_meta_ok(input_bucket_ids.size(), 0);
+        for (size_t i = 0; i < input_bucket_ids.size(); ++i) {
+            std::error_code lec = input_meta[i].load_from_disk(data_directory, input_bucket_ids[i]);
+            input_meta_ok[i] = lec ? 0 : 1;
+        }
         auto subset_for = [&](size_t i, const std::vector<uint8_t>& lo,
                               const std::vector<uint8_t>& hi) {
             const auto& paths = input_runs[i].sst_paths;
@@ -843,6 +859,23 @@ std::optional<BucketMetadata> CompactRuns(
             run.skip_leading_partial = (s_lo > 0);
             run.sst_paths.assign(paths.begin() + static_cast<ptrdiff_t>(s_lo),
                                  paths.begin() + static_cast<ptrdiff_t>(s_end + 1));
+            // Skip straight to the page holding the lower bound instead of
+            // reading every page before it off the device to discard it.
+            // find_candidate_page returns the RIGHTMOST page whose fence key is
+            // <= lo, so it lands at or before the first needed record; page
+            // indices are run-global, the reader's are subset-relative, hence the
+            // s_lo rebase. SIZE_MAX means lo precedes every page => start at 0.
+            static const bool seek_disabled =
+                std::getenv("AXIOM_NO_MERGE_SEEK") != nullptr;
+            if (!lo.empty() && input_meta_ok[i] && !seek_disabled) {
+                const size_t cand = input_meta[i].find_candidate_page(lo);
+                if (cand != SIZE_MAX) {
+                    const uint64_t base =
+                        static_cast<uint64_t>(s_lo) * BucketMetadata::PAGES_PER_SSTABLE;
+                    if (static_cast<uint64_t>(cand) > base)
+                        run.start_page = static_cast<uint64_t>(cand) - base;
+                }
+            }
             return run;
         };
 

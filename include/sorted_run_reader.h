@@ -23,8 +23,19 @@ public:
     // 2-byte header (offset of the first record START in the page) to begin the
     // stream at the first fresh record instead of at byte 2. Used by partitioned
     // merges opening a contiguous mid-run sstable subset.
+    // start_page: begin the stream at this page of the OPENED SUBSET (0 = first
+    // page of sst_paths[0]), skipping the pages before it entirely instead of
+    // reading and discarding them. A partitioned merge previously scanned its
+    // inputs from the subset's first page up to the partition's lower bound,
+    // reading up to one sstable (64 MiB) per input per partition off the device
+    // purely to throw away -- measured at 4-11% of merge time, all of it O_DIRECT
+    // so none of it is absorbed by page cache. The caller derives the page from
+    // BucketMetadata::find_candidate_page, which returns the RIGHTMOST page whose
+    // fence key is <= the bound, so it can only land at or before the first
+    // needed record; MergePartition's existing advance-past-lower-bound loop
+    // remains as the correctness backstop.
     bool Open(const std::vector<std::string>& sst_paths, const std::string& vpmeta_path,
-              bool skip_leading_partial = false);
+              bool skip_leading_partial = false, uint64_t start_page = 0);
 
     void Close();
 
