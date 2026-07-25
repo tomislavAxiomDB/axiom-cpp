@@ -3527,9 +3527,43 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value) {
         // NOTE this does not address the deeper cost: the walk is O(chunk)
         // regardless of how many items land in it. See docs/trlmap_insert_delta.md.
         uint64_t bmWord = 0;
+        uint32_t bmWordIdx = UINT32_MAX;
+        auto loadWord = [&](uint32_t sb) {
+            const uint32_t w = sb >> 6;
+            if (w != bmWordIdx) {
+                std::memcpy(&bmWord, &chunk.bitmap[w * 8], sizeof(bmWord));
+                bmWordIdx = w;
+            }
+        };
         for (uint32_t slotBit = 0; slotBit < kTrlSlotsPerChunk; ++slotBit) {
-            if ((slotBit & 63u) == 0u)
-                std::memcpy(&bmWord, &chunk.bitmap[slotBit / 8], sizeof(bmWord));
+            // VISIT ONLY SLOTS THAT CAN DO WORK. The body is a no-op unless the
+            // slot owns a run (bitmap bit set) or receives a batch item. At
+            // target fill the level holds ~0.7 entries/slot and ~1.33 entries per
+            // run, so only ~0.53 bitmap bits per slot are set -- ~47% of the 1024
+            // iterations per touched chunk did nothing but a load, shift, mask and
+            // two branches. Step set bits with ctz over 64-bit bitmap words,
+            // merged against the already slot-sorted item list.
+            //
+            // Pure iteration-order change: every slot the old loop would have
+            // acted on is still visited, in the same ascending order, with the
+            // same slotBit semantics. Slots skipped are exactly those the old
+            // loop reached and `continue`d.
+            {
+                const uint32_t nextNew =
+                    (ni < ge) ? items[ni].bitOff : kTrlSlotsPerChunk;
+                while (slotBit < nextNew && slotBit < kTrlSlotsPerChunk) {
+                    loadWord(slotBit);
+                    const uint64_t rem = bmWord >> (slotBit & 63u);
+                    if (rem != 0) {
+                        slotBit += static_cast<uint32_t>(__builtin_ctzll(rem));
+                        break;
+                    }
+                    slotBit = (bmWordIdx + 1u) << 6;   // no set bits left in word
+                }
+                if (slotBit > nextNew) slotBit = nextNew;   // item comes first
+                if (slotBit >= kTrlSlotsPerChunk) break;
+            }
+            loadWord(slotBit);
             const bool oldOccupied = (bmWord >> (slotBit & 63u)) & 1ULL;
             const bool hasNew = ni < ge && items[ni].bitOff == slotBit;
             if (!oldOccupied && !hasNew) continue;
@@ -3551,7 +3585,8 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value) {
                 if (!oldOccupied) {
                     chunk.bitmap[slotBit / 8] |=
                         static_cast<uint8_t>(1U << (slotBit % 8));
-                    bmWord |= (1ULL << (slotBit & 63u));   // keep the cache coherent
+                    if (bmWordIdx == (slotBit >> 6))
+                        bmWord |= (1ULL << (slotBit & 63u));   // cache coherent
                 }
             }
             // Old run copied verbatim (interior continuation=0, runend=1 —
