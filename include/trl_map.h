@@ -226,6 +226,16 @@ public:
     // in-flight migration fall back to the per-key path (rare, correct).
     void PutHashBatch(uint64_t* hashes, size_t n, uint16_t value,
                       const std::string& sstable_id = std::string());
+    // The dense rebuild itself. PutHashBatch routes through the insert delta
+    // (below) and calls this when folding; nothing else should call it directly.
+    void PutHashBatchDirect(uint64_t* hashes, size_t n, uint16_t value,
+                            const std::string& sstable_id = std::string());
+    // Delta cap in entries. 0 = fold every batch immediately, i.e. behaviour
+    // identical to having no delta at all.
+    void SetInsertDeltaCap(size_t entries) { delta_cap_ = entries; }
+    size_t InsertDeltaEntries() const {
+        return delta_entries_.load(std::memory_order_relaxed);
+    }
     // Route-flip sweeps hold this SHARED across their whole insert+remove
     // span. LOAD-BEARING for read safety: the sweep's insert-before-remove
     // alias protection requires level widths pinned from the first insert to
@@ -684,6 +694,39 @@ private:
     // Grouped-by-chunk core: one in-place linear repack per touched chunk,
     // dropping ≤1 entry per (item, shared value). Migration-redirected chunks
     // and sparse groups fall back to per-hash RemoveMatchingFromLevel.
+    // INSERT DELTA (Bentley-Saxe applied to the index). PutHashBatchSection costs
+    // O(occupied slots) in every chunk a batch touches, and a 64-bit-hash batch
+    // spans the level, so cost is per CALL -- proven by intervention: consolidating
+    // sweep calls cut RemoveMatchingBatchFromLevel 7.29% -> 1.66%. Batching is now
+    // exhausted (one call per flush, one per merge), so the remaining O(M) term
+    // needs buffering: hold routes in a small EXACT map and fold into the main
+    // structure once per N flushes, paying O(M) once instead of every time.
+    //
+    // EXACT, deliberately NOT a second quotient filter. A CQF delta would
+    // duplicate the chunk table, runend encoding, lookahead registry, governor,
+    // migration redirects and the removal path -- in code that has produced route
+    // loss twice. An exact map contributes ZERO false positives, so this buys
+    // insert throughput without spending any of the FPR-vs-memory budget, and
+    // entries waiting in the delta are not yet loading the main filter.
+    //
+    // Sharded because a single mutex would serialise every flush thread against
+    // every reader. delta_cap_ == 0 folds immediately => identical behaviour.
+    static constexpr size_t kDeltaShards = 16;
+    struct DeltaShard {
+        std::mutex mu;
+        std::unordered_map<uint64_t, std::vector<uint16_t>> map;
+    };
+    std::array<DeltaShard, kDeltaShards> delta_;
+    std::atomic<size_t> delta_entries_{0};
+    size_t delta_cap_ = 0;
+    static size_t DeltaShardFor(uint64_t hash) {
+        return static_cast<size_t>(hash >> 58) & (kDeltaShards - 1);
+    }
+    void DeltaInsert(const uint64_t* hashes, size_t n, uint16_t value);
+    void DeltaFold();
+    void DeltaRemoveValues(const uint64_t* hashes, size_t n,
+                           const std::vector<uint16_t>& values);
+
     void RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
                                       const std::vector<uint16_t>& values,
                                       std::vector<RemoveBatchItem>& items);

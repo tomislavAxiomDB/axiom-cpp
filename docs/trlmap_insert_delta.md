@@ -176,3 +176,60 @@ The right shape is neither: run the index rebuild CONCURRENTLY with page
 production. The rebuild needs only the hash list, and pages need only the
 records, so given the hashes the two are independent — hand the completed hash
 buffer to a helper thread and join before the flush reports completion.
+
+
+---
+
+# VERDICT: the exact-map delta is memory-indefensible. Do not ship it.
+
+The design above is wrong for THIS system, and the number that kills it is one I
+wrote down without comparing it to anything.
+
+`unordered_map<uint64_t, vector<uint16_t>>` costs **~80 bytes per entry** (node +
+vector header + a heap allocation for the value list). The main structure costs
+**10.93 bits = 1.37 bytes per entry**, measured.
+
+```
+delta (exact map, as built)   ~80 B/entry    58x the structure it buffers
+delta (packed hash+value)     ~10 B/entry    7.3x
+main TRLMap level             ~1.37 B/entry  1x
+```
+
+So a 4M-entry delta holds in 320MB what the main structure holds in 5.5MB. The
+trade on offer is: spend ~120MB of RAM to avoid re-running an O(M) rebuild, on a
+project whose headline result is the memory bound. I had written "~140-220MB
+CONSTANT, within the line the author drew" as though a constant were
+automatically acceptable, without once dividing it by the per-entry cost of the
+thing being buffered.
+
+**This also explains why the textbook answer is a second quotient filter.** It
+was rejected above on complexity grounds -- chunk table, runend, lookahead
+registry, governor, migration redirects, removal path -- and that rejection chose
+a 7-58x memory penalty in order to avoid engineering work. Wrong axis. A delta in
+the LEVEL ENCODING costs ~1.4 B/entry, making the exchange ~1:1 and the idea
+actually cheap; the complexity is simply the price of it being memory-honest.
+
+## What is kept
+
+The plumbing is representation-independent and stays, dormant at cap 0:
+`PutHashBatch` -> `PutHashBatchDirect` indirection (the fold target), delta
+candidates placed at the FRONT of the read candidate list (correctness: unfolded
+routes are newer than any level and Get stops at the first hit), and the delta
+purge in `RemoveRoutesByHashBatch` (else a folded delta resurrects a route to a
+run whose files were unlinked). Any future delta reuses all three; only the
+storage changes.
+
+## Where the remaining wins actually are
+
+With the exchange rate exposed, the O(chunk)-per-call term may not be worth its
+price at all. Churn is device-bound at 571.6 MB/s, and of that the WRITE path is
+only ~305 MB/s -- the rest serves 8 concurrent get-threads. So the levers that
+matter are the ones that move BYTES, not cycles:
+
+- WAL is ~48% of load-phase write bytes and ~26% of churn write bytes. `--no-wal`
+  is an intended feature (legitimate for bulk loads per database.h) and is
+  currently broken -- it exits after keygen. Fixing it is small.
+- `.trl` files are 8.8% of sstable bytes.
+- Write amplification measured 3.97x, matching `1 + log_K(N/M)`, so there is no
+  anomaly to chase -- only the fanout/value-bits trade in
+  docs/fanout_memory_tradeoff.md.

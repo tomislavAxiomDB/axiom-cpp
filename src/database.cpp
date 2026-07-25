@@ -136,6 +136,26 @@ Database::Database(const DatabaseConfig& config)
         // Multi-level TRLMap is in-memory only for now (persistence is single-level only);
         // the map is rebuilt from run data by future replay work.
         trl_map_ = std::make_unique<TRLMap>(level_cfgs, 1, "", false);
+        // INSERT DELTA. PutHashBatchSection costs O(occupied slots) per CALL (a
+        // 64-bit-hash batch spans the level), so buffering routes and folding once
+        // per N flushes divides that cost by N. Default 4M entries ~= 3 flushes of
+        // headroom at a 128MB memtable set, so ~3x fewer folds.
+        //
+        // The cap is modest because the current shard representation --
+        // unordered_map<hash, vector<value>> -- costs ~80B/entry (node + vector
+        // header + a heap allocation for the values), so 4M entries is ~320MB.
+        // Raising it meaningfully needs a packed (hash:64,value:16) flat array at
+        // 10B/entry with binary search over a sorted region plus a small unsorted
+        // staging area; that is the change to make before increasing this.
+        {
+            size_t cap = 0;   // DISABLED by default -- see the memory-ratio
+                              // finding in docs/trlmap_insert_delta.md
+            if (const char* e = std::getenv("AXIOM_TRL_DELTA_CAP")) {
+                const long v = std::atol(e);
+                if (v >= 0) cap = static_cast<size_t>(v);   // 0 disables (fold immediately)
+            }
+            trl_map_->SetInsertDeltaCap(cap);
+        }
         bucket_id_allocator_ = std::make_unique<BucketIdAllocator>(
             config_.data_directory, next_id - 1, std::move(tier_ranges));
     }

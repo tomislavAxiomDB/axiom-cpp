@@ -3219,6 +3219,20 @@ std::vector<uint16_t> TRLMap::GetByHashInLevel(uint64_t hash, uint32_t onlyLevel
         UnlockChunkAt(lock_table, chunkIdx);
     };
 
+    // DELTA FIRST. Routes waiting in the insert delta are NEWER than anything in
+    // any level (they have not been folded yet), and Database::Get probes
+    // candidates in recency order and stops at the first hit -- so a delta route
+    // appended AFTER level routes would be probed too late and could serve a
+    // stale version. Order here is a correctness property, not an optimisation.
+    // Only for the newest-level request (or the eager all-levels call), so a
+    // caller descending level by level does not re-add them at every level.
+    if (delta_cap_ != 0 && (onlyLevel == kAllLevels || onlyLevel == 0)) {
+        DeltaShard& sh = delta_[DeltaShardFor(hash)];
+        std::lock_guard<std::mutex> lk(sh.mu);
+        auto it = sh.map.find(hash);
+        if (it != sh.map.end())
+            result.insert(result.end(), it->second.begin(), it->second.end());
+    }
     if (!multi_level_enabled_) {
         if (onlyLevel == kAllLevels || onlyLevel == 0) scan_level(0);
     } else if (onlyLevel != kAllLevels) {
@@ -3338,6 +3352,49 @@ void TRLMap::Put(const uint8_t* key, size_t keyLen, uint16_t value,
 }
 
 void TRLMap::PutHashBatch(uint64_t* hashes, size_t n, uint16_t value,
+                          const std::string& sstable_id) {
+    if (delta_cap_ == 0) {
+        PutHashBatchDirect(hashes, n, value, sstable_id);
+        return;
+    }
+    // The SEGMENT append must stay synchronous -- TakeSstableSegment reads it to
+    // build the .trl bytes for the sstable about to be written -- so only the
+    // index insert is deferred.
+    if (!sstable_id.empty()) AppendHashesToSegment(hashes, n, sstable_id);
+    DeltaInsert(hashes, n, value);
+    if (delta_entries_.load(std::memory_order_relaxed) >= delta_cap_) DeltaFold();
+}
+
+void TRLMap::DeltaInsert(const uint64_t* hashes, size_t n, uint16_t value) {
+    for (size_t i = 0; i < n; ++i) {
+        DeltaShard& sh = delta_[DeltaShardFor(hashes[i])];
+        std::lock_guard<std::mutex> lk(sh.mu);
+        auto& vals = sh.map[hashes[i]];
+        if (std::find(vals.begin(), vals.end(), value) == vals.end()) {
+            vals.push_back(value);
+            delta_entries_.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+}
+
+void TRLMap::DeltaFold() {
+    // Drain every shard, group by value, and pay the dense rebuild once per
+    // distinct value instead of once per batch.
+    std::unordered_map<uint16_t, std::vector<uint64_t>> by_value;
+    for (size_t s = 0; s < kDeltaShards; ++s) {
+        DeltaShard& sh = delta_[s];
+        std::lock_guard<std::mutex> lk(sh.mu);
+        for (auto& kv : sh.map)
+            for (uint16_t v : kv.second) by_value[v].push_back(kv.first);
+        sh.map.clear();
+    }
+    delta_entries_.store(0, std::memory_order_relaxed);
+    for (auto& e : by_value)
+        if (!e.second.empty())
+            PutHashBatchDirect(e.second.data(), e.second.size(), e.first);
+}
+
+void TRLMap::PutHashBatchDirect(uint64_t* hashes, size_t n, uint16_t value,
                           const std::string& sstable_id) {
     if (n == 0) return;
 
@@ -4017,6 +4074,31 @@ void TRLMap::AppendHashToSegment(uint64_t hash, const std::string& sstable_id) {
     AppendToSstableSegment(lay, hash, sstable_id);
 }
 
+void TRLMap::DeltaRemoveValues(const uint64_t* hashes, size_t n,
+                               const std::vector<uint16_t>& values) {
+    // A route-flip sweep retires input buckets; any of their routes still sitting
+    // in the delta must go too, or a folded delta would resurrect a route to a
+    // bucket whose files were unlinked -> read of a deleted run.
+    if (delta_cap_ == 0 || n == 0 || values.empty()) return;
+    for (size_t i = 0; i < n; ++i) {
+        DeltaShard& sh = delta_[DeltaShardFor(hashes[i])];
+        std::lock_guard<std::mutex> lk(sh.mu);
+        auto it = sh.map.find(hashes[i]);
+        if (it == sh.map.end()) continue;
+        auto& vals = it->second;
+        const size_t before = vals.size();
+        vals.erase(std::remove_if(vals.begin(), vals.end(),
+                                  [&](uint16_t v) {
+                                      return std::find(values.begin(), values.end(), v) !=
+                                             values.end();
+                                  }),
+                   vals.end());
+        if (vals.size() != before)
+            delta_entries_.fetch_sub(before - vals.size(), std::memory_order_relaxed);
+        if (vals.empty()) sh.map.erase(it);
+    }
+}
+
 void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
                                           const std::vector<uint16_t>& values,
                                           std::vector<RemoveBatchItem>& items) {
@@ -4226,6 +4308,12 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
 void TRLMap::RemoveRoutesByHashBatch(const uint64_t* hashes, size_t n,
                                      const std::vector<uint16_t>& values) {
     if (n == 0 || values.empty()) return;
+    // Purge these values from the insert delta FIRST. A route-flip sweep retires
+    // the input buckets and unlinks their files; a delta entry still naming one
+    // would, on the next fold, resurrect a route to a run that no longer exists.
+    // Doing it before the main removal keeps the window closed in the same order
+    // the sweep already relies on.
+    DeltaRemoveValues(hashes, n, values);
     // ONE read-side section for the WHOLE remove batch — deliberately NOT
     // sliced like PutHashBatch, and this is LOAD-BEARING for read safety:
     // removal matching is lookahead-lossy at each value's CURRENT registry
