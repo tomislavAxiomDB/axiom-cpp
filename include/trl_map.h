@@ -288,6 +288,19 @@ public:
     // and flush through this before the segment is Taken.
     void AppendHashesToSegment(const uint64_t* hashes, size_t n, const std::string& sstable_id);
 
+    // Assert the safety property behind the truncated .trl hash width: a segment
+    // must carry at least K bits, or removal matches on a SHORTER lookahead than
+    // the index stores and the alias net grows beyond what the sweep's insert pass
+    // covered -- the exact condition RemoveRoutesByHashBatch documents as measured
+    // route loss. Unreachable by construction (see trl_segment_hash_bits_), so
+    // this exists to make the impossible case loud instead of silent. Cheap: one
+    // RCU deref per loaded segment, not per hash. stored_bits == 64 returns
+    // immediately (pre-truncation segments).
+    void CheckSegmentHashWidth(uint32_t stored_bits) const;
+    uint64_t NarrowSegmentEvents() const {
+        return trl_narrow_segment_events_.load(std::memory_order_relaxed);
+    }
+
     // Remove up to one route per (hash, value) — the removal half of the
     // deferred flip's SECOND pass. Tolerates misses. Must only run after
     // every affected key's replacement route exists (sweep pass 1): removal
@@ -609,6 +622,33 @@ private:
     SegmentShard& SegmentShardFor(const std::string& sstable_id) {
         return segment_shards_[std::hash<std::string>{}(sstable_id) % kSegmentShards];
     }
+
+    // Hash bits written per record into the .trl segments. The stored hash is a
+    // TOP-bits prefix, and every consumer of these hashes reads only the top
+    // K = bitSpacePower + lookaheadBits bits of it: the slot is
+    // hash >> (64 - bsp), the lookahead is the field immediately below that, and
+    // the level comes from the VALUE (LevelForValue), never from the hash. So any
+    // stored width >= K makes routing and removal decisions bit-identical to
+    // storing the full 64 bits, while costing (64 - width)/8 fewer bytes per
+    // record on the write path.
+    //
+    // Sized roundup8(K + 8), floor 24: at least one whole spare byte beyond K.
+    // A segment is stamped once at write time and must stay >= K until its run is
+    // compacted away, while K itself grows with the database (K ~ log N, to hold
+    // FPR at a fixed bits-per-key). Burning the 8-15 bit buffer would take a
+    // ~256x expansion of the level inside a single tier-fill, which no run
+    // survives -- and every flush/merge restamps its segments at the then-current
+    // K with a fresh buffer. Records stay self-describing (leading width byte),
+    // so segments written before a K change remain readable after it.
+    //
+    // Monotone non-decreasing (max over every layout ever built, including
+    // staging builds that later abort), so a narrow or a failed rebuild can only
+    // leave this too WIDE -- which wastes bytes -- never too narrow, which would
+    // widen the removal alias net. 0 = not yet initialized; treat as 64.
+    mutable std::atomic<uint8_t> trl_segment_hash_bits_{0};
+    // Times a loaded segment was found narrower than the CURRENT K. Should stay
+    // 0; see CheckSegmentHashWidth.
+    mutable std::atomic<uint64_t> trl_narrow_segment_events_{0};
 
     std::string trlmap_dir_;
     uint64_t layout_epoch_ = 0;

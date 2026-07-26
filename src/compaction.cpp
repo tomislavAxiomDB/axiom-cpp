@@ -1187,16 +1187,25 @@ std::optional<BucketMetadata> CompactRuns(
             for (size_t base = 0; base < nseg; base += sweep_workers) {
                 const size_t n = std::min(sweep_workers, nseg - base);
                 std::vector<std::vector<uint64_t>> loaded(n);
+                std::vector<uint32_t> loaded_bits(n, 64u);
                 {
                     std::vector<std::thread> ws;
                     ws.reserve(n);
                     for (size_t w = 0; w < n; ++w) {
                         ws.emplace_back([&, w]() {
                             loaded[w] = LoadRunTrlHashes(data_directory, output_bucket_id,
-                                                         {metadata.sstable_ids[base + w]});
+                                                         {metadata.sstable_ids[base + w]},
+                                                         &loaded_bits[w]);
                         });
                     }
                     for (auto& t : ws) t.join();
+                }
+                if (!insert_pass) {
+                    // .trl hashes are stored truncated to roundup8(K + 8); removal
+                    // needs at least K. Unreachable here (these segments were
+                    // written by THIS merge at the current K), so the check is a
+                    // tripwire, not a branch we expect to take.
+                    for (size_t w = 0; w < n; ++w) trl_map->CheckSegmentHashWidth(loaded_bits[w]);
                 }
                 for (size_t w = 0; w < n; ++w) {
                     if (insert_pass && loaded[w].empty()) {
@@ -1314,9 +1323,11 @@ std::vector<uint8_t> SstableFirstKey(const std::string& sst_path) {
 // contribute nothing. Consumer: the harness's entries==disk-KVs invariant.
 std::vector<uint64_t> LoadRunTrlHashes(const std::string& data_directory,
                                        const std::string& bucket_id,
-                                       const std::vector<uint64_t>& sstable_ids) {
+                                       const std::vector<uint64_t>& sstable_ids,
+                                       uint32_t* out_min_bits) {
     constexpr size_t kMaxTrlFileSize = 64 * 1024 * 1024;
     std::vector<uint64_t> hashes;
+    uint32_t min_bits = 64;
     for (uint64_t sid : sstable_ids) {
         std::ostringstream oss;
         oss << data_directory << "/" << bucket_id << "-" << std::hex << std::setfill('0')
@@ -1342,18 +1353,32 @@ std::vector<uint64_t> LoadRunTrlHashes(const std::string& data_directory,
             if (num_bits == 0 || num_bits > 64) break;
             const size_t payload_bytes = (num_bits + 7) / 8;
             if (off + 1 + payload_bytes > buf.size()) break;
-            if (num_bits == 64) {
-                uint64_t h = 0;
-                for (size_t i = 0; i < payload_bytes; ++i) {
-                    h |= static_cast<uint64_t>(buf[off + 1 + i]) << (i * 8);
-                }
-                hashes.push_back(h);
+            uint64_t h = 0;
+            for (size_t i = 0; i < payload_bytes; ++i) {
+                h |= static_cast<uint64_t>(buf[off + 1 + i]) << (i * 8);
             }
+            // Stored value is the TOP num_bits of the hash, right-aligned. Put it
+            // back where routing expects it; the low bits stay zero and are never
+            // read (slot and lookahead both live above bit 64-K).
+            if (num_bits < 64) h <<= (64u - num_bits);
+            hashes.push_back(h);
+            if (num_bits < min_bits) min_bits = num_bits;
             off += 1 + payload_bytes;
         }
     }
     std::sort(hashes.begin(), hashes.end());
-    hashes.erase(std::unique(hashes.begin(), hashes.end()), hashes.end());
+    // NO dedup. At the old 64-bit width std::unique was a provable no-op (the
+    // sweep's hash count equalled the sum of its partitions' key counts exactly,
+    // in every pre-truncation log), because two distinct keys never share a full
+    // hash. At a truncated width it stops being a no-op and starts collapsing
+    // DISTINCT keys that happen to share the stored prefix -- and multiplicity is
+    // load-bearing: the flush inserts one route per key using full hashes, so a
+    // collapsed pair would have two routes inserted and only one removed by the
+    // sweep, leaking a stale route on every collision, permanently and
+    // cumulatively. Keeping duplicates makes insert and remove counts match the
+    // flush's exactly; a duplicate removal that finds nothing is explicitly
+    // tolerated (see RemoveRoutesByHashBatch).
+    if (out_min_bits) *out_min_bits = min_bits;
     return hashes;
 }
 

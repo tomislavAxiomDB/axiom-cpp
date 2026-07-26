@@ -60,12 +60,28 @@ std::optional<BucketMetadata> CompactRuns(
 // First key of an sstable file (partition-splitter source; empty on error).
 std::vector<uint8_t> SstableFirstKey(const std::string& sst_path);
 
-// Sorted, deduplicated full-hash list of a run, read from its .trl segments.
-// Records narrower than 64 bits are ignored. Used by the harness's
-// entries==disk-KVs invariant re-stream (and forensics/tests).
+// Sorted hash list of a run, read from its .trl segments -- NOT deduplicated;
+// multiplicity must match the flush's per-key inserts (see the .cpp). Records
+// carry their own width (leading byte) and store a TOP-bits prefix, so each is
+// returned left-aligned with the unstored low bits ZERO -- exactly the form the
+// routing and removal paths consume, since both read only the top
+// K = bsp + lookaheadBits bits. Callers that compare against a freshly computed
+// 64-bit hash must mask it to out_min_bits first (see TrlProbeMask).
+//
+// out_min_bits (optional) receives the NARROWEST width seen across the loaded
+// segments, or 64 if none. Pass it to TRLMap::CheckSegmentHashWidth before using
+// these hashes for removal: a width below the current K widens the alias net.
 std::vector<uint64_t> LoadRunTrlHashes(const std::string& data_directory,
                                        const std::string& bucket_id,
-                                       const std::vector<uint64_t>& sstable_ids);
+                                       const std::vector<uint64_t>& sstable_ids,
+                                       uint32_t* out_min_bits = nullptr);
+
+// Mask a full 64-bit hash down to the top `bits`, matching how LoadRunTrlHashes
+// returns stored hashes. For equality/binary_search against a loaded segment.
+inline uint64_t TrlProbeMask(uint64_t hash, uint32_t bits) {
+    if (bits == 0 || bits >= 64) return hash;
+    return hash & ~((1ULL << (64u - bits)) - 1ULL);
+}
 
 }  // namespace axiom
 

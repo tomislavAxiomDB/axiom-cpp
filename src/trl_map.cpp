@@ -886,6 +886,28 @@ void TRLMap::BuildLevelStatesFromConfigs(const std::vector<LevelConfig>& cfgs,
         base += st.slotCount;
     }
     *out_bit_space_size = base;
+
+    // Refresh the .trl segment hash width for the widest K in this layout. Every
+    // layout -- initial, rebuilt, and the staging build of a migration that may
+    // later abort -- passes through here, and the update is a monotone max, so an
+    // abort or a narrow can only leave the width too wide (wasted bytes) and never
+    // too narrow (a widened removal alias net). Segments already on disk keep
+    // whatever width they were stamped with; the leading width byte carries it.
+    {
+        uint32_t maxK = 0;
+        for (const auto& c : cfgs) {
+            maxK = std::max(maxK, static_cast<uint32_t>(c.bitSpacePower) +
+                                      static_cast<uint32_t>(c.lookaheadBits));
+        }
+        uint32_t want = (maxK + 8u + 7u) & ~7u;   // one whole spare byte past K
+        if (want < 24u) want = 24u;               // floor: never pay less than 3 bytes
+        if (want > 64u) want = 64u;
+        uint8_t prev = trl_segment_hash_bits_.load(std::memory_order_relaxed);
+        while (want > prev &&
+               !trl_segment_hash_bits_.compare_exchange_weak(
+                   prev, static_cast<uint8_t>(want), std::memory_order_relaxed)) {
+        }
+    }
 }
 
 void TRLMap::RebuildFromLevelConfigs(const std::vector<LevelConfig>& cfgs) {
@@ -4726,25 +4748,52 @@ void TRLMap::AppendToSstableSegment(const Layout& lay, uint64_t hash, const std:
 
 void TRLMap::AppendHashesToSegment(const uint64_t* hashes, size_t n, const std::string& sstable_id) {
     if (sstable_id.empty() || n == 0) return;
-    // Full 64-bit hashes: supersede-time removal decides membership of a key in
-    // a prior run from these segments, and any truncation aliases at exactly
-    // the granularity that would delete a colliding live key's entry. Records
-    // stay self-describing (leading width byte), so Replay handles any width.
-    const uint32_t num_bits = 64;
-    const size_t payload_bytes = (num_bits + 7) / 8;
+    // TOP-bits prefix, not the full 64. Supersede-time removal decides membership
+    // of a key in a prior run from these segments, and it decides it by routing
+    // the hash: slot = hash >> (64 - bsp), then the lookahead field directly
+    // below. Both live in the top K bits, and the level is chosen from the value,
+    // so storing any width >= K leaves every decision bit-identical -- the bits
+    // below K are never read by anything. Width is roundup8(K + 8) (see
+    // trl_segment_hash_bits_ for why one spare byte is enough and why it is
+    // monotone). Records stay self-describing via the leading width byte, so a
+    // segment written before a K change is still readable after it.
+    uint32_t num_bits = trl_segment_hash_bits_.load(std::memory_order_relaxed);
+    if (num_bits == 0 || num_bits > 64) num_bits = 64;   // uninitialized -> full width
+    const size_t payload_bytes = (num_bits + 7) / 8;     // num_bits is a multiple of 8
     SegmentShard& sh = SegmentShardFor(sstable_id);
     std::lock_guard<std::mutex> lock(sh.mu);
     std::vector<uint8_t>& vec = sh.map[sstable_id];
     size_t prev = vec.size();
     vec.resize(prev + n * (1 + payload_bytes));
     uint8_t* out = vec.data() + prev;
+    const uint32_t shift = 64u - num_bits;
     for (size_t k = 0; k < n; ++k) {
-        const uint64_t h = hashes[k];
+        const uint64_t h = (num_bits >= 64) ? hashes[k] : (hashes[k] >> shift);
         out[0] = static_cast<uint8_t>(num_bits);
         for (size_t i = 0; i < payload_bytes; ++i) {
             out[1 + i] = static_cast<uint8_t>(h >> (i * 8));
         }
         out += 1 + payload_bytes;
+    }
+}
+
+void TRLMap::CheckSegmentHashWidth(uint32_t stored_bits) const {
+    if (stored_bits == 0 || stored_bits >= 64) return;
+    RcuReadGuard rcu;
+    const Layout& lay = *rcu_dereference(layout_);
+    uint32_t maxK = 0;
+    for (const auto& st : lay.levels) {
+        maxK = std::max(maxK, static_cast<uint32_t>(st.cfg.bitSpacePower) +
+                                  static_cast<uint32_t>(st.cfg.lookaheadBits));
+    }
+    if (stored_bits >= maxK) return;
+    const uint64_t seen = trl_narrow_segment_events_.fetch_add(1, std::memory_order_relaxed);
+    if (seen < 16 || (seen & 0xFFFULL) == 0) {
+        std::cerr << "[trlmap] WARNING: .trl segment carries " << stored_bits
+                  << " hash bits but K is now " << maxK
+                  << " -- removal matches on a shorter lookahead than the index stores,"
+                     " widening the alias net past what the sweep's insert pass covered"
+                     " (route loss possible). events=" << (seen + 1) << std::endl;
     }
 }
 

@@ -4028,8 +4028,12 @@ int main(int argc, char* argv[]) {
                                         }
                                     }
                                     if (sids.empty()) continue;
-                                    auto seg = axiom::LoadRunTrlHashes(data_dir, bid, sids);
-                                    if (std::binary_search(seg.begin(), seg.end(), h))
+                                    uint32_t seg_bits = 64;
+                                    auto seg = axiom::LoadRunTrlHashes(data_dir, bid, sids, &seg_bits);
+                                    // Segment hashes are top-bit prefixes; mask the
+                                    // probe to the same width or every lookup misses.
+                                    if (std::binary_search(seg.begin(), seg.end(),
+                                                           axiom::TrlProbeMask(h, seg_bits)))
                                         os << " " << bid;
                                 }
                                 os << " ] flips=[";
@@ -4483,9 +4487,11 @@ int main(int argc, char* argv[]) {
                                     } catch (...) {}
                                 }
                             }
-                            auto seg = axiom::LoadRunTrlHashes(data_dir, b, sids);
+                            uint32_t seg_bits = 64;
+                            auto seg = axiom::LoadRunTrlHashes(data_dir, b, sids, &seg_bits);
                             const bool in_seg =
-                                std::binary_search(seg.begin(), seg.end(), h);
+                                std::binary_search(seg.begin(), seg.end(),
+                                                   axiom::TrlProbeMask(h, seg_bits));
                             line << " " << b << (in_seg ? "(seg:yes)" : "(seg:NO)");
                         }
                     }
