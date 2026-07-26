@@ -46,6 +46,16 @@ Database::Database(const DatabaseConfig& config)
     std::error_code ec;
     std::filesystem::create_directories(config_.data_directory, ec);
 
+    // Resolve num_memtables == 0 (AUTO) FIRST: it is the memtable shard count, and every
+    // use below -- the slab retention cap, the memtable pool cap, AdaptiveSetBytes(), and
+    // every MemtableSet construction -- divides or multiplies by it. Resolving into
+    // config_ means there is exactly one place that can be 0, and it is here.
+    // shards >= concurrent writers is the rule; see database.h for the measurements.
+    if (config_.num_memtables == 0) {
+        const unsigned hw = std::thread::hardware_concurrency();
+        config_.num_memtables = std::clamp<size_t>(hw ? hw : 4, 2, 16);
+    }
+
     // Slab recycling retention = one memtable-set budget: steady-state slab
     // turnover is syscall-free while idle residency never exceeds what one
     // live set would hold anyway.

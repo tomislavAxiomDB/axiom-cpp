@@ -1,0 +1,9 @@
+sampling dev=vda pid=1937210 every 2s -> /root/axiom-cpp/bench/results/d11_nm4_dev.csv
+=== summary (medians over 145 samples) ===
+  dev_rd_MBps             292.0
+  dev_wr_MBps             182.9
+  proc_rd_MBps            292.0
+  proc_wr_MBps            178.3
+  fs_overhead_wr_pct        2.1
+  qdepth                    5.0
+  util_pct                 65.1

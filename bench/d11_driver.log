@@ -1,0 +1,9 @@
+RUNSTART nm=2 log=/root/axiom-cpp/bench/results/d11_nm2.log
+RUNEND nm=2 rc=0
+RUNSTART nm=4 log=/root/axiom-cpp/bench/results/d11_nm4.log
+RUNEND nm=4 rc=0
+RUNSTART nm=8 log=/root/axiom-cpp/bench/results/d11_nm8.log
+RUNEND nm=8 rc=0
+RUNSTART nm=16 log=/root/axiom-cpp/bench/results/d11_nm16.log
+RUNEND nm=16 rc=0
+D11 SWEEP COMPLETE

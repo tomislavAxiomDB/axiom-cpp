@@ -1,0 +1,46 @@
+db pid=1930293; waiting for churn phase
+attaching perf for 60s
+[ perf record: Woken up 2876910 times to write data ]
+[ perf record: Captured and wrote 7.358 MB /root/axiom-cpp/bench/results/cpuhunt.perf (57248 samples) ]
+
+CORES BUSY during profile: 5.01 of 8 (63% of the machine)
+=== on-CPU profile (self time, >=0.7%) ===
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 57K of event 'cpu-clock'
+# Event count (approx.): 287678356000
+#
+# Overhead  Command    Shared Object        Symbol                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         
+# ........  .........  ...................  ............................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................
+#
+    24.64%  axiom-cpp  libc.so.6            [.] pthread_rwlock_wrlock@@GLIBC_2.34
+     9.59%  axiom-cpp  axiom-cpp            [.] axiom::TRLMap::PutHashBatchSection(unsigned long*, unsigned long, unsigned short)
+     6.88%  axiom-cpp  libc.so.6            [.] __memcmp_evex_movbe
+     5.62%  axiom-cpp  [kernel.kallsyms]    [k] _raw_spin_unlock_irqrestore
+     4.11%  axiom-cpp  [kernel.kallsyms]    [k] finish_task_switch.isra.0
+     3.94%  axiom-cpp  libc.so.6            [.] __memmove_avx512_unaligned_erms
+     3.76%  axiom-cpp  axiom-cpp            [.] main::{lambda()#8}::operator()() const
+     3.06%  axiom-cpp  axiom-cpp            [.] axiom::TRLMap::GetByHashInLevel(unsigned long, unsigned int)::{lambda(unsigned int)#1}::operator()(unsigned int) const
+     1.70%  axiom-cpp  axiom-cpp            [.] void std::__introsort_loop<__gnu_cxx::__normal_iterator<unsigned long*, std::vector<unsigned long, std::allocator<unsigned long> > >, long, __gnu_cxx::__ops::_Iter_less_iter>(__gnu_cxx::__normal_iterator<unsigned long*, std::vector<unsigned long, std::allocator<unsigned long> > >, __gnu_cxx::__normal_iterator<unsigned long*, std::vector<unsigned long, std::allocator<unsigned long> > >, long, __gnu_cxx::__ops::_Iter_less_iter) [clone .isra.0]
+     1.66%  axiom-cpp  libc.so.6            [.] pthread_rwlock_unlock@@GLIBC_2.34
+     1.54%  axiom-cpp  axiom-cpp            [.] axiom::Database::Get(unsigned char const*, unsigned long, std::vector<unsigned char, std::allocator<unsigned char> >&, std::error_code&)
+     1.49%  axiom-cpp  axiom-cpp            [.] axiom::Memtable::Put(unsigned char const*, unsigned long, unsigned char const*, unsigned long, unsigned long)
+     1.17%  axiom-cpp  libc.so.6            [.] __memmove_avx512_unaligned
+     1.03%  axiom-cpp  axiom-cpp            [.] void std::__introsort_loop<__gnu_cxx::__normal_iterator<unsigned int*, std::vector<unsigned int, std::allocator<unsigned int> > >, long, __gnu_cxx::__ops::_Iter_comp_iter<axiom::Memtable::SnapshotSorted() const::{lambda(unsigned int, unsigned int)#1}> >(__gnu_cxx::__normal_iterator<unsigned int*, std::vector<unsigned int, std::allocator<unsigned int> > >, __gnu_cxx::__normal_iterator<unsigned int*, std::vector<unsigned int, std::allocator<unsigned int> > >, long, __gnu_cxx::__ops::_Iter_comp_iter<axiom::Memtable::SnapshotSorted() const::{lambda(unsigned int, unsigned int)#1}>)
+     1.02%  axiom-cpp  axiom-cpp            [.] absl::lts_20240116::container_internal::raw_hash_set<absl::lts_20240116::container_internal::FlatHashMapPolicy<axiom::MemSpan, axiom::MemtableEntryRef>, axiom::MemSpanHash, std::equal_to<axiom::MemSpan>, std::allocator<std::pair<axiom::MemSpan const, axiom::MemtableEntryRef> > >::resize(unsigned long)
+     0.95%  axiom-cpp  axiom-cpp            [.] axiom::TRLMap::RemoveMatchingBatchFromLevel(axiom::TRLMap::Layout const&, unsigned int, std::vector<unsigned short, std::allocator<unsigned short> > const&, std::vector<axiom::TRLMap::RemoveBatchItem, std::allocator<axiom::TRLMap::RemoveBatchItem> >&)
+     0.83%  axiom-cpp  [kernel.kallsyms]    [k] irqentry_exit_to_user_mode
+     0.82%  axiom-cpp  [kernel.kallsyms]    [k] iowrite16
+     0.74%  axiom-cpp  axiom-cpp            [.] axiom::(anonymous namespace)::MergePartition(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::vector<axiom::(anonymous namespace)::PartitionInputRun, std::allocator<axiom::(anonymous namespace)::PartitionInputRun> > const&, unsigned long, unsigned long, unsigned long, int, axiom::TRLMap*, axiom::(anonymous namespace)::PartitionOutput&, std::error_code&, std::vector<unsigned char, std::allocator<unsigned char> > const&, std::vector<unsigned char, std::allocator<unsigned char> > const&, unsigned long)
+     0.72%  axiom-cpp  [kernel.kallsyms]    [k] smp_call_function_many_cond
+     0.71%  axiom-cpp  libc.so.6            [.] pthread_mutex_lock@@GLIBC_2.2.5
+     0.71%  axiom-cpp  axiom-cpp            [.] axiom::Memtable::SnapshotSorted() const
+     0.70%  axiom-cpp  axiom-cpp            [.] axiom::TRLMap::SplitRepackWidenedChunk(axiom::TRLMap::Layout&, axiom::TRLMap::MigrationState&, unsigned long, unsigned long)
+
+
+#
+# (Cannot load tips.txt file, please install perf!)
+#

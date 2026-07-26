@@ -3698,7 +3698,11 @@ int main(int argc, char* argv[]) {
         int get_threads = 8, report_s = 10;
         double update_frac = 0.5, widen_ratio = 0.5, narrow_ratio = 0.0, governor_fill = 0.0, governor_fpr = 0.0;
         long long memtable_kb = 512;  // default 512 KB; bump for large runs
-        long long num_memtables_opt = 2;  // shards per set (per-shard rwlock)
+        // 0 = let DatabaseConfig auto-size the shard count (cores, clamped 2..16). This
+        // was hardcoded to 2 while the harness ran 8 churn writers, so four writers sat
+        // permanently on each shard's exclusive rwlock -- 24.64% of all on-CPU time in
+        // pthread_rwlock_wrlock, and a churn rate 68% below what 8 shards delivers.
+        long long num_memtables_opt = 0;  // shards per set (per-shard rwlock)
         // compaction_threads 0 = let DatabaseConfig auto-size it (cores/2, clamped 1..8).
         // It was hardcoded to 1 here, which is how every churn measurement in this
         // project came to run one merge thread against --flush-threads 20, with four

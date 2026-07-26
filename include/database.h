@@ -31,8 +31,29 @@ namespace axiom {
 
 // Configuration options for the database
 struct DatabaseConfig {
-    // Number of memtables per MemtableSet
-    size_t num_memtables = 4;
+    // Number of memtables per MemtableSet. Each is its own shared_mutex + arena + map,
+    // and SelectMemtable() pins every writer thread to a sticky home shard, so this is
+    // the WRITE CONCURRENCY knob: a shard shared by k writers serialises those k writers
+    // on one exclusive rwlock.
+    //
+    // 0 = AUTO: resolved at construction to clamp(hardware_concurrency, 2, 16).
+    //
+    // Measured (8 vCPU, 8 churn writers, 50M load + 60M fixed-keyspace overwrite):
+    //   shards:        2         4         8        16
+    //   churn ops/s:   585,760   837,333   985,739  ~520,000
+    //   put p50:       1.28us    1.15us    1.02us
+    //   put p99.9:     1.84ms    0.85ms    0.59ms
+    // +68% from 2 to 8, monotone in both throughput and latency tail, then it REVERSES
+    // past 8 because with 8 writers there is already one shard per writer and no
+    // contention left to relieve -- only the cost of ever-smaller memtables. So the rule
+    // is shards >= concurrent writers, and nothing beyond that. hardware_concurrency is
+    // the proxy for writer count, since active writers cannot usefully exceed cores.
+    //
+    // A perf profile of the churn phase before this change put 24.64% of all on-CPU time
+    // in pthread_rwlock_wrlock, with the callchain 100% Database::Put -> Memtable::Put,
+    // while the device sat at 48-52% utilisation and cores at 5.01 of 8. Neither resource
+    // was saturated; the ceiling was this lock.
+    size_t num_memtables = 0;
     
     // Maximum size per memtable (default: 64 MiB)
     size_t max_memtable_size = 64 * 1024 * 1024;
