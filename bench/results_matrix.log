@@ -1,0 +1,20 @@
+=== D6 WRITE-SHAPE MATRIX (2026-07-26T08:31:18Z) — 30s per cell ===
+bs       streams          MB/s       IOPS       p99_us
+64k      1                 364       5687        11207
+64k      2                 389       6076        47448
+64k      4                 381       5956        79167
+64k      8                 386       6025        83362
+64k      20                369       5758        87556
+256k     1                 398       1555        84410
+256k     2                 396       1547        87556
+256k     4                 396       1546        90702
+256k     8                 395       1541       107479
+256k     20                399       1558       185598
+1m       1                 400        390        91750
+1m       2                 405        395       101188
+1m       4                 401        391       141558
+1m       8                 391        381       254804
+1m       20                401        390       463471
+
+Read the 20-stream column against the 1-stream column per block size.
+Collapse at high stream count => consolidate streams, do not enlarge blocks.

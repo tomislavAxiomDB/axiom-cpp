@@ -1,0 +1,514 @@
+=== Churn Test === load 50000000, churn 60000000 ops (update-frac 0.5), 8 reader thread(s)
+No buckets found in data directory.
+  pre-generated 110000000 keys; RSS baseline 5.75026 GB (empty DB + full key store), anon 5.74545 GB
+[tiering] alloc-out bucket-35
+[tiering] partition bucket-35 base=0: open=0.00s loop=0.01s keys=42751 ssts=1
+[tiering] route-flip sweep: bucket-35 keys=42751 remove-values=[ 25 26 27 24 ] inputs=4 insert=0.01s total=0.01s
+[tiering] free-inputs bucket-25 bucket-26 bucket-27 bucket-24 (out=bucket-35)
+[tiering] merge bucket-35 phases: prep=0.00 body=0.02 endw=0.00 reg=0.00 sweep+del=0.01 total=0.03 P=1
+[tiering] alloc-out bucket-34
+[tiering] partition bucket-34 base=0: open=0.00s loop=0.03s keys=107061 ssts=1
+[tiering] route-flip sweep: bucket-34 keys=107061 remove-values=[ 22 23 21 20 ] inputs=4 insert=0.01s total=0.03s
+[tiering] free-inputs bucket-22 bucket-23 bucket-21 bucket-20 (out=bucket-34)
+[tiering] merge bucket-34 phases: prep=0.00 body=0.03 endw=0.00 reg=0.00 sweep+del=0.03 total=0.06 P=1
+[tiering] alloc-out bucket-33
+[tiering] partition bucket-33 base=0: open=0.00s loop=0.16s keys=239507 ssts=1
+[tiering] route-flip sweep: bucket-33 keys=239507 remove-values=[ 24 27 26 20 ] inputs=4 insert=0.03s total=0.06s
+[tiering] free-inputs bucket-24 bucket-27 bucket-26 bucket-20 (out=bucket-33)
+[tiering] merge bucket-33 phases: prep=0.00 body=0.16 endw=0.00 reg=0.00 sweep+del=0.06 total=0.22 P=1
+[tiering] alloc-out bucket-32
+[tiering] alloc-out bucket-31
+[tiering] partition bucket-32 base=0: open=0.01s loop=0.20s keys=327154 ssts=1
+[tiering] route-flip sweep: bucket-32 keys=327154 remove-values=[ 21 22 23 25 ] inputs=4 insert=0.03s total=0.08s
+[tiering] free-inputs bucket-21 bucket-22 bucket-23 bucket-25 (out=bucket-32)
+[tiering] merge bucket-32 phases: prep=0.05 body=0.21 endw=0.00 reg=0.00 sweep+del=0.10 total=0.36 P=1
+[tiering] alloc-out bucket-43
+[tiering] partition bucket-31 base=0: open=0.01s loop=0.34s keys=475225 ssts=1
+[tiering] route-flip sweep: bucket-31 keys=475225 remove-values=[ 19 20 26 27 ] inputs=4 insert=0.04s total=0.10s
+[tiering] free-inputs bucket-19 bucket-20 bucket-26 bucket-27 (out=bucket-31)
+[tiering] merge bucket-31 phases: prep=0.02 body=0.35 endw=0.00 reg=0.00 sweep+del=0.10 total=0.47 P=1
+  [1.421 s] loaded 2000000/50000000 (1407459 puts/s)
+[tiering] alloc-out bucket-30
+[tiering] partition bucket-43 base=0: open=0.00s loop=0.61s keys=716473 ssts=2
+[tiering] route-flip sweep: bucket-43 keys=716473 remove-values=[ 35 34 33 32 ] inputs=4 insert=0.06s total=0.16s
+[tiering] free-inputs bucket-35 bucket-34 bucket-33 bucket-32 (out=bucket-43)
+[tiering] merge bucket-43 phases: prep=0.00 body=0.61 endw=0.00 reg=0.00 sweep+del=0.17 total=0.78 P=1
+[tiering] partition bucket-30 base=0: open=0.00s loop=0.45s keys=612861 ssts=1
+[tiering] route-flip sweep: bucket-30 keys=612861 remove-values=[ 24 18 25 23 ] inputs=4 insert=0.05s total=0.14s
+[tiering] free-inputs bucket-24 bucket-18 bucket-25 bucket-23 (out=bucket-30)
+[tiering] merge bucket-30 phases: prep=0.00 body=0.45 endw=0.00 reg=0.00 sweep+del=0.15 total=0.60 P=1
+[tiering] alloc-out bucket-32
+[tiering] partition bucket-32 base=0: open=0.00s loop=0.50s keys=819501 ssts=2
+  [2.905 s] loaded 4000000/50000000 (1347708 puts/s)
+[tiering] alloc-out bucket-33
+[tiering] route-flip sweep: bucket-32 keys=819501 remove-values=[ 27 20 26 19 ] inputs=4 insert=0.07s total=0.21s
+[tiering] free-inputs bucket-27 bucket-20 bucket-26 bucket-19 (out=bucket-32)
+[tiering] merge bucket-32 phases: prep=0.00 body=0.51 endw=0.00 reg=0.00 sweep+del=0.21 total=0.72 P=1
+[tiering] partition bucket-33 base=0: open=0.00s loop=0.57s keys=945597 ssts=2
+[tiering] alloc-out bucket-42
+[tiering] route-flip sweep: bucket-33 keys=945597 remove-values=[ 22 23 18 25 ] inputs=4 insert=0.07s total=0.22s
+[tiering] free-inputs bucket-22 bucket-23 bucket-18 bucket-25 (out=bucket-33)
+[tiering] merge bucket-33 phases: prep=0.03 body=0.58 endw=0.00 reg=0.00 sweep+del=0.22 total=0.83 P=1
+[tiering] alloc-out bucket-34
+  [4.669 s] loaded 6000000/50000000 (1133786 puts/s)
+[tiering] partition bucket-34 base=0: open=0.01s loop=1.16s keys=1098497 ssts=2
+[tiering] alloc-out bucket-35
+[tiering] route-flip sweep: bucket-34 keys=1098497 remove-values=[ 24 19 26 20 ] inputs=4 insert=0.15s total=0.33s
+[tiering] free-inputs bucket-24 bucket-19 bucket-26 bucket-20 (out=bucket-34)
+[tiering] merge bucket-34 phases: prep=0.00 body=1.17 endw=0.00 reg=0.00 sweep+del=0.39 total=1.57 P=1
+[tiering] partition bucket-42 base=0: open=0.00s loop=2.50s keys=2853184 ssts=5
+[tiering] partition bucket-35 base=0: open=0.00s loop=1.11s keys=1244807 ssts=2
+  [6.573 s] loaded 8000000/50000000 (1050420 puts/s)
+[tiering] alloc-out bucket-29
+[tiering] route-flip sweep: bucket-35 keys=1244807 remove-values=[ 25 18 22 23 ] inputs=4 insert=0.09s total=0.28s
+[tiering] free-inputs bucket-25 bucket-18 bucket-22 bucket-23 (out=bucket-35)
+[tiering] merge bucket-35 phases: prep=0.00 body=1.12 endw=0.00 reg=0.00 sweep+del=0.28 total=1.40 P=1
+[tiering] route-flip sweep: bucket-42 keys=2853184 remove-values=[ 31 30 32 33 ] inputs=4 insert=0.16s total=0.67s
+[tiering] free-inputs bucket-31 bucket-30 bucket-32 bucket-33 (out=bucket-42)
+[tiering] merge bucket-42 phases: prep=0.00 body=2.51 endw=0.00 reg=0.00 sweep+del=0.67 total=3.18 P=1
+[tiering] partition bucket-29 base=0: open=0.00s loop=0.91s keys=1405244 ssts=3
+[tiering] route-flip sweep: bucket-29 keys=1405244 remove-values=[ 27 20 21 26 ] inputs=4 insert=0.10s total=0.32s
+[tiering] free-inputs bucket-27 bucket-20 bucket-21 bucket-26 (out=bucket-29)
+[tiering] merge bucket-29 phases: prep=0.12 body=0.91 endw=0.00 reg=0.00 sweep+del=0.32 total=1.36 P=1
+  [8.045 s] loaded 10000000/50000000 (1358695 puts/s)
+[tiering] alloc-out bucket-33
+[tiering] alloc-out bucket-32
+  [9.52 s] loaded 12000000/50000000 (1355932 puts/s)
+[tiering] partition bucket-33 base=0: open=0.00s loop=1.88s keys=1802560 ssts=3
+[tiering] alloc-out bucket-41
+[tiering] route-flip sweep: bucket-33 keys=1802560 remove-values=[ 19 23 22 18 ] inputs=4 insert=0.14s total=0.38s
+[tiering] free-inputs bucket-19 bucket-23 bucket-22 bucket-18 (out=bucket-33)
+[tiering] merge bucket-33 phases: prep=0.00 body=1.88 endw=0.01 reg=0.00 sweep+del=0.38 total=2.27 P=1
+[tiering] partition bucket-32 base=0: open=0.00s loop=1.68s keys=1759501 ssts=3
+[tiering] alloc-out bucket-30
+  [11.532 s] loaded 14000000/50000000 (994035 puts/s)
+[tiering] route-flip sweep: bucket-32 keys=1759501 remove-values=[ 25 21 26 20 ] inputs=4 insert=0.16s total=0.44s
+[tiering] free-inputs bucket-25 bucket-21 bucket-26 bucket-20 (out=bucket-32)
+[tiering] merge bucket-32 phases: prep=0.00 body=1.69 endw=0.00 reg=0.00 sweep+del=0.44 total=2.13 P=1
+[tiering] partition bucket-30 base=0: open=0.00s loop=2.00s keys=1879956 ssts=3
+  [13.642 s] loaded 16000000/50000000 (947867 puts/s)
+[tiering] route-flip sweep: bucket-30 keys=1879956 remove-values=[ 24 27 17 16 ] inputs=4 insert=0.20s total=0.44s
+[tiering] free-inputs bucket-24 bucket-27 bucket-17 bucket-16 (out=bucket-30)
+[tiering] merge bucket-30 phases: prep=0.00 body=2.00 endw=0.00 reg=0.00 sweep+del=0.44 total=2.45 P=1
+[tiering] alloc-out bucket-31
+[tiering] partition bucket-41 base=0: open=0.01s loop=5.17s keys=5551108 ssts=9
+  [15.621 s] loaded 18000000/50000000 (1010611 puts/s)
+[tiering] alloc-out bucket-28
+[tiering] route-flip sweep: bucket-41 keys=5551108 remove-values=[ 34 35 29 33 ] inputs=4 insert=0.54s total=1.17s
+[tiering] free-inputs bucket-34 bucket-35 bucket-29 bucket-33 (out=bucket-41)
+[tiering] merge bucket-41 phases: prep=0.00 body=5.17 endw=0.00 reg=0.00 sweep+del=1.18 total=6.36 P=1
+[tiering] partition bucket-31 base=0: open=0.00s loop=1.96s keys=2115059 ssts=4
+[tiering] route-flip sweep: bucket-31 keys=2115059 remove-values=[ 18 22 20 26 ] inputs=4 insert=0.15s total=0.48s
+[tiering] free-inputs bucket-18 bucket-22 bucket-20 bucket-26 (out=bucket-31)
+[tiering] merge bucket-31 phases: prep=0.37 body=1.97 endw=0.00 reg=0.00 sweep+del=0.89 total=3.23 P=1
+  [17.609 s] loaded 20000000/50000000 (1006036 puts/s)
+[tiering] partition bucket-28 base=0: open=0.06s loop=1.83s keys=2240577 ssts=4
+[tiering] alloc-out bucket-40
+[tiering] route-flip sweep: bucket-28 keys=2240577 remove-values=[ 21 25 16 17 ] inputs=4 insert=0.18s total=0.56s
+[tiering] free-inputs bucket-21 bucket-25 bucket-16 bucket-17 (out=bucket-28)
+[tiering] merge bucket-28 phases: prep=0.00 body=1.89 endw=0.00 reg=0.00 sweep+del=0.83 total=2.72 P=1
+[tiering] alloc-out bucket-33
+  [19.625 s] loaded 22000000/50000000 (992063 puts/s)
+[tiering] alloc-out bucket-29
+  [21.738 s] loaded 24000000/50000000 (946521 puts/s)
+[tiering] partition bucket-33 base=0: open=0.00s loop=4.37s keys=2601290 ssts=4
+[tiering] route-flip sweep: bucket-33 keys=2601290 remove-values=[ 27 23 24 26 ] inputs=4 insert=0.17s total=0.51s
+[tiering] free-inputs bucket-27 bucket-23 bucket-24 bucket-26 (out=bucket-33)
+[tiering] merge bucket-33 phases: prep=0.00 body=4.38 endw=0.00 reg=0.00 sweep+del=0.52 total=4.90 P=1
+  [24.336 s] loaded 26000000/50000000 (769822 puts/s)
+[tiering] partition bucket-29 base=0: open=0.00s loop=3.40s keys=2626900 ssts=4
+[tiering] alloc-out bucket-35
+[tiering] route-flip sweep: bucket-29 keys=2626900 remove-values=[ 20 22 17 16 ] inputs=4 insert=0.20s total=0.57s
+[tiering] free-inputs bucket-20 bucket-22 bucket-17 bucket-16 (out=bucket-29)
+[tiering] merge bucket-29 phases: prep=0.00 body=3.40 endw=0.00 reg=0.00 sweep+del=0.57 total=3.97 P=1
+[tiering] partition bucket-40 base=0: open=0.01s loop=8.62s keys=7995093 ssts=12
+  [26.548 s] loaded 28000000/50000000 (904159 puts/s)
+[tiering] partition bucket-35 base=0: open=0.00s loop=2.31s keys=2745508 ssts=5
+[tiering] alloc-out bucket-34
+[tiering] route-flip sweep: bucket-40 keys=7995093 remove-values=[ 32 30 31 28 ] inputs=4 insert=0.63s total=1.66s
+[tiering] route-flip sweep: bucket-35 keys=2745508 remove-values=[ 25 21 18 19 ] inputs=4 insert=0.27s total=0.63s
+[tiering] alloc-out bucket-51
+[tiering] free-inputs bucket-25 bucket-21 bucket-18 bucket-19 (out=bucket-35)
+[tiering] merge bucket-35 phases: prep=0.00 body=2.31 endw=0.00 reg=0.00 sweep+del=0.64 total=2.96 P=1
+[tiering] free-inputs bucket-32 bucket-30 bucket-31 bucket-28 (out=bucket-40)
+[tiering] merge bucket-40 phases: prep=0.26 body=8.63 endw=0.00 reg=0.00 sweep+del=1.67 total=10.57 P=1
+  [28.244 s] loaded 30000000/50000000 (1179245 puts/s)
+  [30.533 s] loaded 32000000/50000000 (873743 puts/s)
+[tiering] partition bucket-34 base=0: open=0.00s loop=3.01s keys=2928419 ssts=5
+[tiering] alloc-out bucket-39
+[tiering] alloc-out bucket-28
+[tiering] route-flip sweep: bucket-34 keys=2928419 remove-values=[ 26 24 16 17 ] inputs=4 insert=0.29s total=0.74s
+[tiering] free-inputs bucket-26 bucket-24 bucket-16 bucket-17 (out=bucket-34)
+[tiering] merge bucket-34 phases: prep=0.00 body=3.02 endw=0.01 reg=0.00 sweep+del=0.75 total=3.77 P=1
+  [32.754 s] loaded 34000000/50000000 (900495 puts/s)
+  [35.305 s] loaded 36000000/50000000 (784006 puts/s)
+[tiering] partition bucket-28 base=0: open=0.02s loop=4.48s keys=3395189 ssts=5
+[tiering] alloc-out bucket-31
+[tiering] route-flip sweep: bucket-28 keys=3395189 remove-values=[ 22 19 20 18 ] inputs=4 insert=0.37s total=0.87s
+[tiering] free-inputs bucket-22 bucket-19 bucket-20 bucket-18 (out=bucket-28)
+[tiering] merge bucket-28 phases: prep=0.00 body=4.50 endw=0.00 reg=0.00 sweep+del=0.88 total=5.38 P=1
+  [37.643 s] loaded 38000000/50000000 (855431 puts/s)
+[tiering] alloc-out bucket-30
+  [40.015 s] loaded 40000000/50000000 (843170 puts/s)
+[tiering] partition bucket-31 base=0: open=0.01s loop=4.39s keys=3285239 ssts=5
+[tiering] route-flip sweep: bucket-31 keys=3285239 remove-values=[ 21 17 25 16 ] inputs=4 insert=0.37s total=0.84s
+[tiering] free-inputs bucket-21 bucket-17 bucket-25 bucket-16 (out=bucket-31)
+[tiering] merge bucket-31 phases: prep=0.00 body=4.40 endw=0.04 reg=0.00 sweep+del=0.85 total=5.28 P=1
+  [42.471 s] loaded 42000000/50000000 (814332 puts/s)
+[tiering] alloc-out bucket-32
+[tiering] partition bucket-30 base=0: open=0.01s loop=4.68s keys=3395283 ssts=5
+  [45.028 s] loaded 44000000/50000000 (782166 puts/s)
+[tiering] partition bucket-39 base=0: open=0.00s loop=14.22s keys=10902117 ssts=16
+[tiering] route-flip sweep: bucket-30 keys=3395283 remove-values=[ 24 26 18 20 ] inputs=4 insert=0.56s total=1.07s
+[tiering] free-inputs bucket-24 bucket-26 bucket-18 bucket-20 (out=bucket-30)
+[tiering] merge bucket-30 phases: prep=0.00 body=4.68 endw=0.00 reg=0.00 sweep+del=1.07 total=5.76 P=1
+  [47.049 s] loaded 46000000/50000000 (989609 puts/s)
+[tiering] partition bucket-32 base=0: open=0.00s loop=3.51s keys=3578227 ssts=6
+[tiering] alloc-out bucket-38
+  [48.922 s] loaded 48000000/50000000 (1067805 puts/s)
+[tiering] route-flip sweep: bucket-32 keys=3578227 remove-values=[ 19 22 23 16 ] inputs=4 insert=0.65s total=1.18s
+[tiering] free-inputs bucket-19 bucket-22 bucket-23 bucket-16 (out=bucket-32)
+[tiering] merge bucket-32 phases: prep=0.00 body=3.51 endw=0.01 reg=0.00 sweep+del=1.18 total=4.70 P=1
+[tiering] tier 0 output-ID wait (event 0; pool drains as merges retire)
+[tiering] route-flip sweep: bucket-39 keys=10902117 remove-values=[ 33 29 35 34 ] inputs=4 insert=1.99s total=3.90s
+[tiering] free-inputs bucket-33 bucket-29 bucket-35 bucket-34 (out=bucket-39)
+[tiering] merge bucket-39 phases: prep=0.00 body=14.22 endw=0.07 reg=0.00 sweep+del=3.91 total=18.21 P=1
+[tiering] alloc-out bucket-34
+  [50.968 s] loaded 50000000/50000000 (977517 puts/s)
+  [50.968 s] load done (50000000 keys, 1 writer(s), avg 981007 puts/s)
+[tiering] partition bucket-34 base=0: open=0.00s loop=4.32s keys=3873537 ssts=6
+[tiering] alloc-out bucket-35
+[tiering] route-flip sweep: bucket-34 keys=3873537 remove-values=[ 25 17 21 20 ] inputs=4 insert=0.61s total=1.14s
+[tiering] free-inputs bucket-25 bucket-17 bucket-21 bucket-20 (out=bucket-34)
+[tiering] merge bucket-34 phases: prep=0.00 body=4.33 endw=0.01 reg=0.00 sweep+del=1.14 total=5.48 P=1
+[tiering] partition bucket-35 base=0: open=0.00s loop=2.20s keys=3321388 ssts=5
+[tiering] partition bucket-51 base=0: open=0.00s loop=28.56s keys=17115858 ssts=26
+[tiering] route-flip sweep: bucket-35 keys=3321388 remove-values=[ 18 22 23 26 ] inputs=4 insert=0.58s total=1.06s
+[tiering] free-inputs bucket-18 bucket-22 bucket-23 bucket-26 (out=bucket-35)
+[tiering] merge bucket-35 phases: prep=0.03 body=2.21 endw=0.09 reg=0.00 sweep+del=1.06 total=3.39 P=1
+[tiering] partition bucket-38 base=0: open=0.00s loop=9.08s keys=13653938 ssts=20
+[tiering] route-flip sweep: bucket-51 keys=17115858 remove-values=[ 43 42 41 40 ] inputs=4 insert=1.36s total=5.14s
+[tiering] free-inputs bucket-43 bucket-42 bucket-41 bucket-40 (out=bucket-51)
+[tiering] merge bucket-51 phases: prep=0.00 body=28.56 endw=0.04 reg=0.00 sweep+del=5.15 total=33.75 P=1
+[tiering] route-flip sweep: bucket-38 keys=13653938 remove-values=[ 28 31 30 32 ] inputs=4 insert=2.49s total=4.73s
+[tiering] free-inputs bucket-28 bucket-31 bucket-30 bucket-32 (out=bucket-38)
+[tiering] merge bucket-38 phases: prep=1.25 body=9.09 endw=0.00 reg=0.00 sweep+del=4.74 total=15.07 P=1
+  [63.484 s] post-load drain quiesced
+[tiering] alloc-out bucket-32
+[tiering] partition bucket-32 base=0: open=0.00s loop=1.88s keys=4054761 ssts=6
+[tiering] route-flip sweep: bucket-32 keys=4054761 remove-values=[ 16 26 23 22 ] inputs=4 insert=0.47s total=1.21s
+[tiering] free-inputs bucket-16 bucket-26 bucket-23 bucket-22 (out=bucket-32)
+[tiering] merge bucket-32 phases: prep=0.00 body=1.89 endw=0.00 reg=0.01 sweep+del=1.22 total=3.12 P=1
+  [73.505 s] w/s=700102 r/s=44116 lat=181.557us wasted-probes/get=0.0405748 miss=0 L0:22+0..7 L1:26+3..7 L2:26+3..7 L3:26+7..7
+[tiering] alloc-out bucket-30
+[tiering] partition bucket-30 base=0: open=0.00s loop=2.38s keys=4114795 ssts=7
+[tiering] alloc-out bucket-40
+[tiering] route-flip sweep: bucket-30 keys=4114795 remove-values=[ 18 20 22 23 ] inputs=4 insert=0.71s total=1.28s
+[tiering] free-inputs bucket-18 bucket-20 bucket-22 bucket-23 (out=bucket-30)
+[tiering] merge bucket-30 phases: prep=0.00 body=2.39 endw=0.00 reg=0.00 sweep+del=1.32 total=3.71 P=1
+[tiering] alloc-out bucket-31
+  [83.518 s] w/s=614110 r/s=35133 lat=227.786us wasted-probes/get=0.0453525 miss=0 L0:22+0..7 L1:26+3..7 L2:26+3..7 L3:26+7..7
+[tiering] partition bucket-40 base=0: open=0.02s loop=7.91s keys=14042194 ssts=21
+[tiering] partition bucket-31 base=0: open=0.00s loop=3.08s keys=4275575 ssts=7
+[tiering] route-flip sweep: bucket-31 keys=4275575 remove-values=[ 26 16 22 23 ] inputs=4 insert=1.28s total=2.07s
+[tiering] free-inputs bucket-26 bucket-16 bucket-22 bucket-23 (out=bucket-31)
+[tiering] merge bucket-31 phases: prep=0.00 body=3.08 endw=0.00 reg=0.00 sweep+del=2.07 total=5.16 P=1
+[tiering] route-flip sweep: bucket-40 keys=14042194 remove-values=[ 34 35 32 30 ] inputs=4 insert=3.89s total=6.22s
+[tiering] free-inputs bucket-34 bucket-35 bucket-32 bucket-30 (out=bucket-40)
+[tiering] merge bucket-40 phases: prep=0.00 body=7.93 endw=0.01 reg=0.00 sweep+del=6.23 total=14.17 P=1
+  [93.535 s] w/s=440301 r/s=29903 lat=267.705us wasted-probes/get=0.0436167 miss=0 L0:22+0..7 L1:26+3..7 L2:26+3..7 L3:26+7..7
+[tiering] alloc-out bucket-30
+[tiering] partition bucket-30 base=0: open=0.00s loop=2.30s keys=4520125 ssts=7
+[tiering] route-flip sweep: bucket-30 keys=4520125 remove-values=[ 20 18 23 22 ] inputs=4 insert=0.64s total=1.22s
+[tiering] free-inputs bucket-20 bucket-18 bucket-23 bucket-22 (out=bucket-30)
+[tiering] merge bucket-30 phases: prep=0.00 body=2.30 endw=0.00 reg=0.00 sweep+del=1.23 total=3.53 P=1
+[tiering] alloc-out bucket-32
+  [103.554 s] w/s=585846 r/s=37686 lat=212.53us wasted-probes/get=0.047675 miss=0 L0:22+0..7 L1:26+3..7 L2:27+2..6 L3:26+7..7
+[tiering] partition bucket-32 base=0: open=0.00s loop=2.14s keys=4648129 ssts=7
+[tiering] route-flip sweep: bucket-32 keys=4648129 remove-values=[ 16 26 22 23 ] inputs=4 insert=0.66s total=1.52s
+[tiering] free-inputs bucket-16 bucket-26 bucket-22 bucket-23 (out=bucket-32)
+[tiering] merge bucket-32 phases: prep=0.00 body=2.14 endw=0.00 reg=0.00 sweep+del=1.53 total=3.68 P=1
+[tiering] alloc-out bucket-35
+  [113.571 s] w/s=523927 r/s=43371 lat=184.504us wasted-probes/get=0.0448222 miss=0 L0:22+0..7 L1:26+3..7 L2:27+2..6 L3:26+7..7
+[tiering] partition bucket-35 base=0: open=0.00s loop=2.34s keys=4688107 ssts=7
+[tiering] alloc-out bucket-41
+[tiering] route-flip sweep: bucket-35 keys=4688107 remove-values=[ 18 20 23 22 ] inputs=4 insert=0.78s total=1.41s
+[tiering] free-inputs bucket-18 bucket-20 bucket-23 bucket-22 (out=bucket-35)
+[tiering] merge bucket-35 phases: prep=0.00 body=2.34 endw=0.00 reg=0.06 sweep+del=1.41 total=3.82 P=1
+[tiering] alloc-out bucket-34
+[tiering] partition bucket-41 base=0: open=0.00s loop=7.66s keys=15813144 ssts=24
+[tiering] alloc-out bucket-50
+  [123.593 s] w/s=589221 r/s=30157 lat=265.626us wasted-probes/get=0.0569608 miss=0 L0:22+0..7 L1:26+3..7 L2:27+2..6 L3:26+7..7
+[tiering] partition bucket-34 base=0: open=0.00s loop=5.75s keys=4872406 ssts=8
+[tiering] route-flip sweep: bucket-34 keys=4872406 remove-values=[ 26 16 22 23 ] inputs=4 insert=1.34s total=2.05s
+[tiering] free-inputs bucket-26 bucket-16 bucket-22 bucket-23 (out=bucket-34)
+[tiering] merge bucket-34 phases: prep=0.00 body=5.75 endw=0.00 reg=0.08 sweep+del=2.06 total=7.89 P=1
+[tiering] route-flip sweep: bucket-41 keys=15813144 remove-values=[ 31 30 32 35 ] inputs=4 insert=5.90s total=8.57s
+[tiering] free-inputs bucket-31 bucket-30 bucket-32 bucket-35 (out=bucket-41)
+[tiering] merge bucket-41 phases: prep=0.00 body=7.67 endw=0.00 reg=0.00 sweep+del=8.59 total=16.26 P=1
+[tiering] alloc-out bucket-35
+  [133.608 s] w/s=462567 r/s=24780 lat=323.166us wasted-probes/get=0.0530821 miss=0 L0:22+0..7 L1:26+3..7 L2:27+2..6 L3:26+7..7
+[tiering] partition bucket-35 base=0: open=0.00s loop=3.96s keys=5233906 ssts=8
+[tiering] route-flip sweep: bucket-35 keys=5233906 remove-values=[ 18 20 21 23 ] inputs=4 insert=0.66s total=1.59s
+[tiering] free-inputs bucket-18 bucket-20 bucket-21 bucket-23 (out=bucket-35)
+[tiering] merge bucket-35 phases: prep=0.00 body=3.97 endw=0.00 reg=0.01 sweep+del=1.60 total=5.58 P=1
+[tiering] alloc-out bucket-32
+  [143.631 s] w/s=543859 r/s=26945 lat=297.302us wasted-probes/get=0.0539565 miss=0 L0:22+0..7 L1:26+3..7 L2:27+2..6 L3:26+7..7
+[tiering] partition bucket-50 base=0: open=0.00s loop=23.51s keys=39902594 ssts=59
+[tiering] partition bucket-32 base=0: open=0.00s loop=4.00s keys=5201539 ssts=8
+[tiering] route-flip sweep: bucket-32 keys=5201539 remove-values=[ 22 16 23 21 ] inputs=4 insert=1.18s total=2.06s
+[tiering] free-inputs bucket-22 bucket-16 bucket-23 bucket-21 (out=bucket-32)
+[tiering] merge bucket-32 phases: prep=0.00 body=4.01 endw=0.00 reg=0.01 sweep+del=2.07 total=6.09 P=1
+  [153.647 s] w/s=371719 r/s=28979 lat=276.266us wasted-probes/get=0.0547207 miss=0 L0:22+0..7 L1:26+3..7 L2:27+2..6 L3:26+7..7
+[tiering] alloc-out bucket-30
+[tiering] partition bucket-30 base=0: open=0.00s loop=2.24s keys=5501640 ssts=9
+[tiering] alloc-out bucket-42
+[tiering] route-flip sweep: bucket-30 keys=5501640 remove-values=[ 20 18 26 21 ] inputs=4 insert=1.22s total=1.85s
+[tiering] free-inputs bucket-20 bucket-18 bucket-26 bucket-21 (out=bucket-30)
+[tiering] merge bucket-30 phases: prep=0.00 body=2.24 endw=0.01 reg=0.02 sweep+del=1.85 total=4.12 P=1
+  [163.671 s] w/s=387404 r/s=29332 lat=273.081us wasted-probes/get=0.0547584 miss=0 L0:22+0..7 L1:26+3..7 L2:27+2..6 L3:26+7..7
+[tiering] route-flip sweep: bucket-50 keys=39902594 remove-values=[ 39 38 40 41 ] inputs=4 insert=11.16s total=19.18s
+[tiering] free-inputs bucket-39 bucket-38 bucket-40 bucket-41 (out=bucket-50)
+[tiering] merge bucket-50 phases: prep=0.00 body=23.52 endw=0.01 reg=0.00 sweep+del=19.25 total=42.78 P=1
+[tiering] partition bucket-42 base=0: open=0.01s loop=8.79s keys=17785423 ssts=26
+[tiering] alloc-out bucket-31
+[tiering] partition bucket-31 base=0: open=0.00s loop=2.62s keys=6026317 ssts=9
+[tiering] route-flip sweep: bucket-42 keys=17785423 remove-values=[ 34 35 32 30 ] inputs=4 insert=2.79s total=5.52s
+[tiering] free-inputs bucket-34 bucket-35 bucket-32 bucket-30 (out=bucket-42)
+[tiering] merge bucket-42 phases: prep=0.21 body=8.80 endw=0.00 reg=0.00 sweep+del=5.54 total=14.55 P=1
+  [173.705 s] w/s=474848 r/s=28758 lat=278.623us wasted-probes/get=0.051199 miss=0 L0:22+0..7 L1:26+3..7 L2:27+2..6 L3:27+6..6
+[tiering] route-flip sweep: bucket-31 keys=6026317 remove-values=[ 23 21 18 26 ] inputs=4 insert=0.60s total=1.40s
+[tiering] free-inputs bucket-23 bucket-21 bucket-18 bucket-26 (out=bucket-31)
+[tiering] merge bucket-31 phases: prep=0.00 body=2.63 endw=0.00 reg=0.01 sweep+del=1.41 total=4.04 P=1
+  [179.818 s] churn done (50000000 live keys); draining...
+  CHURN put-latency n=60000000 p50=1.28us p99=196.608us p99.9=2097.15us p99.99=5767.17us max=109052us
+  [183.722 s] w/s=306090 r/s=63125 lat=126.904us wasted-probes/get=0.0371897 miss=0 L0:22+0..7 L1:26+3..7 L2:27+2..6 L3:27+6..6
+[tiering] alloc-out bucket-30
+[tiering] partition bucket-30 base=0: open=0.00s loop=1.47s keys=4955771 ssts=8
+[tiering] route-flip sweep: bucket-30 keys=4955771 remove-values=[ 20 26 18 21 ] inputs=4 insert=0.54s total=1.03s
+[tiering] free-inputs bucket-20 bucket-26 bucket-18 bucket-21 (out=bucket-30)
+[tiering] merge bucket-30 phases: prep=0.00 body=1.47 endw=0.00 reg=0.00 sweep+del=1.04 total=2.51 P=1
+  GET  latency      n=4645271 p50=106.496us p99=2621.44us p99.9=11534.3us p99.99=41943us max=109052us
+  === RSS decomposition (post-drain, pre-verification), live keys 50000000 ===
+  VmRSS0 5.75026 GB, VmRSS1 9.37061 GB, VmHWM 10.0642 GB
+  delta whole-DB  : 3.62035 GB = 621.972 bits/key
+  delta anon(heap): 3.6195 GB = 621.825 bits/key  [real, non-reclaimable]
+  delta file-back : 0.000854492 GB = 0.146801 bits/key  [mmap'd SSTs, reclaimable OS cache]
+  anon attribution (analytical, resident~=allocated):
+    entry buffers 17.8774 b/k = value-payload 5.29508 b/k + filter[la+cont] 12.5823 b/k
+    chunk tables  7.6972 b/k | chunk locks 0.0530842 b/k | fences 1.19396 b/k
+    => TRLMap filter proper (filter-bits + tables + locks) 20.3326 b/k | value payload 5.29508 b/k | fences 1.19396 b/k | routing total 26.8217 b/k
+    memtable 0.000488281 GB | residual/frag 3.46289 GB = 594.92 b/k
+[glibc malloc] post-drain: arena+sbrk_heap=7197306880 B, mmap_heap=2816188416 B (heap_total=10013495296 B), in_use(uordblks)=4360925696 B, free_bins(fordblks)=2836381184 B — difference (heap_total - in_use) is allocator slack + fragmentation in resident heap
+[PoolStats] class | block_sz | base | frontier | ghost_slabs | window_slabs | slab_mmap_B | committed_MB
+[PoolStats]    1  |     16   |  466 |      470 |           0 |            5 |     24704 |     0.12
+[PoolStats]    2  |     32   |  385 |      385 |           0 |            1 |     41088 |     0.04
+[PoolStats]    3  |     48   |  385 |      385 |           0 |            1 |     57472 |     0.05
+[PoolStats]    4  |     64   |  379 |      379 |           0 |            1 |     73856 |     0.07
+[PoolStats]    5  |     80   |  511 |      511 |           0 |            1 |     90240 |     0.09
+[PoolStats]    7  |    112   |  525 |      525 |           0 |            1 |    123008 |     0.12
+[PoolStats]    8  |    128   |  560 |      560 |           0 |            1 |    139392 |     0.13
+[PoolStats]    9  |    144   |  579 |      582 |           0 |            4 |    155776 |     0.59
+[PoolStats]   10  |    160   |  673 |      705 |           0 |           33 |    172160 |     5.42
+[PoolStats]   11  |    176   |  529 |      579 |           0 |           51 |    188544 |     9.17
+[PoolStats]   12  |    192   |  323 |      357 |           0 |           35 |    204928 |     6.84
+[PoolStats]   13  |    208   |  399 |      412 |           0 |           14 |    221312 |     2.95
+[PoolStats]   14  |    224   |  398 |      413 |           0 |           16 |    237696 |     3.63
+[PoolStats]   15  |    240   |  386 |      408 |           0 |           23 |    254080 |     5.57
+[PoolStats]   16  |    256   |  335 |      351 |           0 |           17 |    270464 |     4.38
+[PoolStats]   17  |    272   |  336 |      341 |           0 |            6 |    286848 |     1.64
+[PoolStats]   18  |    288   |  359 |      360 |           0 |            2 |    303232 |     0.58
+[PoolStats]   19  |    304   |  379 |      379 |           0 |            1 |    319616 |     0.30
+[PoolStats]   20  |    320   |  416 |      416 |           0 |            1 |    336000 |     0.32
+[PoolStats]   21  |    336   |  461 |      461 |           0 |            1 |    352384 |     0.34
+[PoolStats]   23  |    368   |  518 |      518 |           0 |            1 |    385152 |     0.37
+[PoolStats]   24  |    384   |  784 |      784 |           0 |            1 |    401536 |     0.38
+[PoolStats]   26  |    416   |  892 |      892 |           0 |            1 |    434304 |     0.41
+[PoolStats]   27  |    432   |  865 |      865 |           0 |            1 |    450688 |     0.43
+[PoolStats]   28  |    448   |  803 |      803 |           0 |            1 |    467072 |     0.45
+[PoolStats]   29  |    464   |  757 |      757 |           0 |            1 |    483456 |     0.46
+[PoolStats]   30  |    480   |  793 |      795 |           0 |            3 |    499840 |     1.43
+[PoolStats]   31  |    496   |  639 |      643 |           0 |            5 |    516224 |     2.46
+[PoolStats]   32  |    512   |  581 |      591 |           0 |           11 |    532608 |     5.59
+[PoolStats]   33  |    528   |  514 |      532 |           0 |           19 |    548992 |     9.95
+[PoolStats]   34  |    544   |  345 |      370 |           0 |           26 |    565376 |    14.02
+[PoolStats]   35  |    560   |  403 |      436 |           0 |           34 |    581760 |    18.86
+[PoolStats]   36  |    576   |  342 |      361 |           0 |           20 |    598144 |    11.41
+[PoolStats]   37  |    592   |  326 |      336 |           0 |           11 |    614528 |     6.45
+[PoolStats]   38  |    608   |  331 |      335 |           0 |            5 |    630912 |     3.01
+[PoolStats]   39  |    624   |  330 |      332 |           0 |            3 |    647296 |     1.85
+[PoolStats]   40  |    640   |  319 |      319 |           0 |            1 |    663680 |     0.63
+[PoolStats]   41  |    656   |  306 |      306 |           0 |            1 |    680064 |     0.65
+[PoolStats]   42  |    672   |  298 |      298 |           0 |            1 |    696448 |     0.66
+[PoolStats]   43  |    688   |  272 |      272 |           0 |            1 |    712832 |     0.68
+[PoolStats]   72  |   1280   |   63 |       63 |           0 |            1 |   1319040 |     1.26
+[PoolStats]  100  |   2304   |   69 |       69 |           0 |            1 |   2367616 |     2.26
+[PoolStats]  112  |   3072   |   24 |       24 |           0 |            1 |   3154048 |     3.01
+[PoolStats]  117  |   3392   |    5 |        5 |           0 |            1 |   3481728 |     3.32
+[PoolStats]  119  |   3520   |    3 |        3 |           0 |            1 |   3612800 |     3.45
+[PoolStats]  120  |   3584   |    1 |        1 |           0 |            1 |   3678336 |     3.51
+[PoolStats] TOTAL committed=139.3 MB (ghosts below base: 0.0 MB, active window: 139.3 MB)
+[PoolStats] megapool: megaslabs_used=2  va_claimed=1334.2 MB
+[PoolStats] ghost slabs pending reclaim: 0
+[PoolStats] large: cache_hits=0 cache_misses=0 realloc_inplace=0 realloc_cross_tier=0
+  after malloc_trim(0): VmRSS 7.81989 GB | delta whole-DB 2.06963 GB = 355.559 b/k | delta anon 2.06877 GB = 355.412 b/k  (drop vs above = returnable allocator slack)
+[glibc malloc] post-trim: arena+sbrk_heap=7142821888 B, mmap_heap=2816188416 B (heap_total=9959010304 B), in_use(uordblks)=4360925696 B, free_bins(fordblks)=2781896192 B — difference (heap_total - in_use) is allocator slack + fragmentation in resident heap
+  post-trim resident regions (rss>=2MB): 
+    rss 3520 MB | va 3621 MB | [heap]
+    rss 2517 MB | va 2517 MB | [anon]
+    rss 135 MB | va 1572351 MB | [anon]
+    rss 85 MB | va 104 MB | [anon]
+    rss 80 MB | va 104 MB | [anon]
+    rss 63 MB | va 63 MB | [anon]
+    rss 59 MB | va 61 MB | [anon]
+    rss 52 MB | va 62 MB | [anon]
+    rss 52 MB | va 63 MB | [anon]
+    rss 47 MB | va 63 MB | [anon]
+    rss 45 MB | va 107 MB | [anon]
+    rss 45 MB | va 62 MB | [anon]
+    rss 44 MB | va 58 MB | [anon]
+    rss 43 MB | va 60 MB | [anon]
+    rss 42 MB | va 63 MB | [anon]
+    (top 16 regions cover 6835 MB resident)
+  negative FPR (under churn): probes 11352816, routing-FP 136780 (1.20481% of negatives get >=1 spurious candidate), mean spurious candidates/negative 0.0154506, system-FP (wrong found) 0
+  churn reads: 4645271, concurrent misses: 0 (immediate-retry recovered: 0), fallback passes: 16035
+  read-amp: 0.30407 page reads/get, 0.296998 bucket probes/get, 0.0135597 wasted probes/get, 0.00707232 extra pages/get inside the probed bucket  [gets=15843457 page_reads=4817523 probes=4705473 misses=214832]
+  L0: bsp 22 la 7 widths [0,7] bpe 13 entries 0 slots 4194304 fill 0 capB 65536 usedB 0 slack 0
+  L1: bsp 26 la 7 widths [3,7] bpe 11 entries 10982088 slots 67108864 fill 0.163646 capB 15820352 usedB 15100371 slack 1.04768
+  L2: bsp 27 la 6 widths [2,6] bpe 10 entries 17785423 slots 134217728 fill 0.132512 capB 23335088 usedB 22231778 slack 1.04963
+  L3: bsp 27 la 6 widths [6,6] bpe 10 entries 57018452 slots 134217728 fill 0.424821 capB 72512960 usedB 71273065 slack 1.0174
+  memory: 17.8774 bits/key buffers, 7.6972 chunk tables, 1.19396 fences
+  SWEEP p=0 filter_bpe=14.9061 routing_bpe=15.602 wholedb_bpe=837.418 routing_bpk=26.7686 wholedb_bpk=1436.77 fpr_churn_pct=1.20481 mean_fp_per_neg=0.0154506
+Churn test PASSED (50000000 live keys)
+[SlabStats] class | block_sz | base | frontier | gap
+[SlabStats]    1  |     16   |  470 |      470 |   0
+[SlabStats]    2  |     32   |  385 |      385 |   0
+[SlabStats]    3  |     48   |  385 |      385 |   0
+[SlabStats]    4  |     64   |  379 |      379 |   0
+[SlabStats]    5  |     80   |  511 |      511 |   0
+[SlabStats]    6  |     96   |  472 |      472 |   0
+[SlabStats]    7  |    112   |  526 |      526 |   0
+[SlabStats]    8  |    128   |  560 |      560 |   0
+[SlabStats]    9  |    144   |  583 |      583 |   0
+[SlabStats]   10  |    160   |  706 |      706 |   0
+[SlabStats]   11  |    176   |  580 |      580 |   0
+[SlabStats]   12  |    192   |  358 |      358 |   0
+[SlabStats]   13  |    208   |  413 |      413 |   0
+[SlabStats]   14  |    224   |  414 |      414 |   0
+[SlabStats]   15  |    240   |  409 |      409 |   0
+[SlabStats]   16  |    256   |  352 |      352 |   0
+[SlabStats]   17  |    272   |  342 |      342 |   0
+[SlabStats]   18  |    288   |  361 |      361 |   0
+[SlabStats]   19  |    304   |  379 |      379 |   0
+[SlabStats]   20  |    320   |  416 |      416 |   0
+[SlabStats]   21  |    336   |  461 |      461 |   0
+[SlabStats]   22  |    352   |  540 |      540 |   0
+[SlabStats]   23  |    368   |  518 |      518 |   0
+[SlabStats]   24  |    384   |  784 |      784 |   0
+[SlabStats]   25  |    400   |  950 |      950 |   0
+[SlabStats]   26  |    416   |  893 |      893 |   0
+[SlabStats]   27  |    432   |  865 |      865 |   0
+[SlabStats]   28  |    448   |  804 |      804 |   0
+[SlabStats]   29  |    464   |  758 |      758 |   0
+[SlabStats]   30  |    480   |  796 |      796 |   0
+[SlabStats]   31  |    496   |  644 |      644 |   0
+[SlabStats]   32  |    512   |  592 |      592 |   0
+[SlabStats]   33  |    528   |  533 |      533 |   0
+[SlabStats]   34  |    544   |  371 |      371 |   0
+[SlabStats]   35  |    560   |  437 |      437 |   0
+[SlabStats]   36  |    576   |  361 |      361 |   0
+[SlabStats]   37  |    592   |  337 |      337 |   0
+[SlabStats]   38  |    608   |  336 |      336 |   0
+[SlabStats]   39  |    624   |  333 |      333 |   0
+[SlabStats]   40  |    640   |  320 |      320 |   0
+[SlabStats]   41  |    656   |  307 |      307 |   0
+[SlabStats]   42  |    672   |  299 |      299 |   0
+[SlabStats]   43  |    688   |  273 |      273 |   0
+[SlabStats]   44  |    704   |  275 |      275 |   0
+[SlabStats]   45  |    720   |  191 |      191 |   0
+[SlabStats]   46  |    736   |  253 |      253 |   0
+[SlabStats]   47  |    752   |  249 |      249 |   0
+[SlabStats]   48  |    768   |  243 |      243 |   0
+[SlabStats]   49  |    784   |  225 |      225 |   0
+[SlabStats]   50  |    800   |  218 |      218 |   0
+[SlabStats]   51  |    816   |  190 |      190 |   0
+[SlabStats]   52  |    832   |  167 |      167 |   0
+[SlabStats]   53  |    848   |  144 |      144 |   0
+[SlabStats]   54  |    864   |  129 |      129 |   0
+[SlabStats]   55  |    880   |  121 |      121 |   0
+[SlabStats]   56  |    896   |   84 |       84 |   0
+[SlabStats]   57  |    912   |  112 |      112 |   0
+[SlabStats]   58  |    928   |  108 |      108 |   0
+[SlabStats]   59  |    944   |  110 |      110 |   0
+[SlabStats]   60  |    960   |  106 |      106 |   0
+[SlabStats]   61  |    976   |  108 |      108 |   0
+[SlabStats]   62  |    992   |  107 |      107 |   0
+[SlabStats]   63  |   1008   |  107 |      107 |   0
+[SlabStats]   64  |   1024   |  106 |      106 |   0
+[SlabStats]   65  |   1056   |  204 |      204 |   0
+[SlabStats]   66  |   1088   |  179 |      179 |   0
+[SlabStats]   67  |   1120   |  200 |      200 |   0
+[SlabStats]   68  |   1152   |  194 |      194 |   0
+[SlabStats]   69  |   1184   |  174 |      174 |   0
+[SlabStats]   70  |   1216   |  140 |      140 |   0
+[SlabStats]   71  |   1248   |   92 |       92 |   0
+[SlabStats]   72  |   1280   |   63 |       63 |   0
+[SlabStats]   73  |   1312   |   58 |       58 |   0
+[SlabStats]   74  |   1344   |   51 |       51 |   0
+[SlabStats]   75  |   1376   |   53 |       53 |   0
+[SlabStats]   76  |   1408   |   53 |       53 |   0
+[SlabStats]   77  |   1440   |   55 |       55 |   0
+[SlabStats]   78  |   1472   |   53 |       53 |   0
+[SlabStats]   79  |   1504   |   52 |       52 |   0
+[SlabStats]   80  |   1536   |   51 |       51 |   0
+[SlabStats]   81  |   1568   |   51 |       51 |   0
+[SlabStats]   82  |   1600   |   53 |       53 |   0
+[SlabStats]   83  |   1632   |   54 |       54 |   0
+[SlabStats]   84  |   1664   |   54 |       54 |   0
+[SlabStats]   85  |   1696   |   45 |       45 |   0
+[SlabStats]   86  |   1728   |   56 |       56 |   0
+[SlabStats]   87  |   1760   |   59 |       59 |   0
+[SlabStats]   88  |   1792   |   61 |       61 |   0
+[SlabStats]   89  |   1824   |   60 |       60 |   0
+[SlabStats]   90  |   1856   |   59 |       59 |   0
+[SlabStats]   91  |   1888   |   56 |       56 |   0
+[SlabStats]   92  |   1920   |   56 |       56 |   0
+[SlabStats]   93  |   1952   |   52 |       52 |   0
+[SlabStats]   94  |   1984   |   52 |       52 |   0
+[SlabStats]   95  |   2016   |   48 |       48 |   0
+[SlabStats]   96  |   2048   |   45 |       45 |   0
+[SlabStats]   97  |   2112   |   68 |       68 |   0
+[SlabStats]   98  |   2176   |   71 |       71 |   0
+[SlabStats]   99  |   2240   |   70 |       70 |   0
+[SlabStats]  100  |   2304   |   69 |       69 |   0
+[SlabStats]  101  |   2368   |   64 |       64 |   0
+[SlabStats]  102  |   2432   |   58 |       58 |   0
+[SlabStats]  103  |   2496   |   49 |       49 |   0
+[SlabStats]  104  |   2560   |   41 |       41 |   0
+[SlabStats]  105  |   2624   |   42 |       42 |   0
+[SlabStats]  106  |   2688   |   38 |       38 |   0
+[SlabStats]  107  |   2752   |   35 |       35 |   0
+[SlabStats]  108  |   2816   |   31 |       31 |   0
+[SlabStats]  109  |   2880   |   27 |       27 |   0
+[SlabStats]  110  |   2944   |   27 |       27 |   0
+[SlabStats]  111  |   3008   |   29 |       29 |   0
+[SlabStats]  112  |   3072   |   24 |       24 |   0
+[SlabStats]  113  |   3136   |   19 |       19 |   0
+[SlabStats]  114  |   3200   |   18 |       18 |   0
+[SlabStats]  115  |   3264   |   15 |       15 |   0
+[SlabStats]  116  |   3328   |   11 |       11 |   0
+[SlabStats]  117  |   3392   |    5 |        5 |   0
+[SlabStats]  118  |   3456   |    4 |        4 |   0
+[SlabStats]  119  |   3520   |    3 |        3 |   0
+[SlabStats]  120  |   3584   |    1 |        1 |   0
+[SlabStats]  121  |   3648   |    1 |        1 |   0
+[SlabStats]  134  |   4864   |    1 |        1 |   0
+[SlabStats]  135  |   4992   |    1 |        1 |   0
+[SlabStats]  136  |   5120   |    1 |        1 |   0
+[SlabStats]  140  |   5632   |    1 |        1 |   0
+[SlabStats]  146  |   6400   |    1 |        1 |   0
+[SlabStats]  147  |   6528   |    1 |        1 |   0
+[SlabStats]  148  |   6656   |    1 |        1 |   0
+[SlabStats]  152  |   7168   |    1 |        1 |   0
+[SlabStats]  155  |   7552   |    1 |        1 |   0
+[SlabStats]  156  |   7680   |    1 |        1 |   0

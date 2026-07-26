@@ -156,6 +156,102 @@ bool ReadLinuxVmRssKb(long long* out_kb) {
     return false;
 }
 
+// ─── Latency histogram (P7 metric block) ───────────────────────────────────────
+// Every latency figure this harness produced was a MEAN (read_ns / reads), which
+// cannot show a stall: a 4-second pause spread over a 10s window of 500k operations
+// moves the mean by 8us and is invisible. RocksDB reports p50/p99/p99.9/p99.99 for
+// every benchmark in its published suite, and stall behaviour only shows up out there
+// in the tail. DBTest'18 likewise says to report robust statistics rather than
+// averages, since "averages should only be used if there is no variance in the result
+// measurement, which is almost never the case in benchmarking".
+//
+// HdrHistogram-lite: 8 linear sub-buckets per octave, so ~12% worst-case bucket error,
+// in 512 buckets covering 1ns to ~10^18 ns. Instances are PER-THREAD and merged on
+// read -- a shared atomic array would serialise on a handful of hot cache lines at the
+// ~500k ops/s these paths run at, which would distort the very thing being measured.
+class LatencyHistogram {
+public:
+    static constexpr int kBuckets = 512;
+
+    static int IndexFor(uint64_t v) {
+        if (v < 8) return static_cast<int>(v);
+        const int oct = 63 - __builtin_clzll(v);
+        const int sub = static_cast<int>((v >> (oct - 3)) & 7);
+        const int idx = (oct - 2) * 8 + sub;
+        return idx < kBuckets ? idx : kBuckets - 1;
+    }
+    static uint64_t ValueFor(int idx) {
+        if (idx < 8) return static_cast<uint64_t>(idx);
+        const int oct = idx / 8 + 2;
+        const int sub = idx % 8;
+        return static_cast<uint64_t>(8 + sub) << (oct - 3);
+    }
+
+    void Add(uint64_t v) { buckets_[IndexFor(v)]++; }
+    void Merge(const LatencyHistogram& o) {
+        for (int i = 0; i < kBuckets; i++) buckets_[i] += o.buckets_[i];
+    }
+    uint64_t Count() const {
+        uint64_t n = 0;
+        for (int i = 0; i < kBuckets; i++) n += buckets_[i];
+        return n;
+    }
+    // Nearest-rank percentile. Returns the bucket's lower bound, so reported values
+    // are conservative (never overstate how fast we were).
+    uint64_t Percentile(double p) const {
+        const uint64_t total = Count();
+        if (total == 0) return 0;
+        const uint64_t target = static_cast<uint64_t>(p / 100.0 * static_cast<double>(total));
+        uint64_t acc = 0;
+        for (int i = 0; i < kBuckets; i++) {
+            acc += buckets_[i];
+            if (acc >= target) return ValueFor(i);
+        }
+        return ValueFor(kBuckets - 1);
+    }
+    uint64_t Max() const {
+        for (int i = kBuckets - 1; i >= 0; i--) if (buckets_[i]) return ValueFor(i);
+        return 0;
+    }
+
+private:
+    uint64_t buckets_[kBuckets] = {0};
+};
+
+// Registry of per-thread histograms. Snapshot() while threads are still running is a
+// benign race (torn reads of individual counters at worst); the reported end-of-phase
+// numbers are taken after the producing threads have joined.
+class HistogramRegistry {
+public:
+    LatencyHistogram* NewThreadHistogram() {
+        auto h = std::make_unique<LatencyHistogram>();
+        LatencyHistogram* raw = h.get();
+        std::lock_guard<std::mutex> l(mu_);
+        owned_.push_back(std::move(h));
+        return raw;
+    }
+    LatencyHistogram Snapshot() const {
+        LatencyHistogram out;
+        std::lock_guard<std::mutex> l(mu_);
+        for (const auto& h : owned_) out.Merge(*h);
+        return out;
+    }
+    // "  label  n=.. p50=..us p99=..us p99.9=..us p99.99=..us max=..us"
+    void Print(const char* label) const {
+        const LatencyHistogram h = Snapshot();
+        const double us = 1000.0;
+        std::cout << "  " << label << " n=" << h.Count()
+                  << " p50=" << h.Percentile(50) / us
+                  << "us p99=" << h.Percentile(99) / us
+                  << "us p99.9=" << h.Percentile(99.9) / us
+                  << "us p99.99=" << h.Percentile(99.99) / us
+                  << "us max=" << h.Max() / us << "us" << std::endl;
+    }
+private:
+    mutable std::mutex mu_;
+    std::vector<std::unique_ptr<LatencyHistogram>> owned_;
+};
+
 // glibc heap breakdown: complements VmRSS (which counts resident pages for the whole heap, including allocator
 // metadata, free-list memory, and padding). mallinfo2 is glibc-specific; fields are documented in mallinfo(3).
 void PrintGlibcMallocHeapStats(const char* label) {
@@ -3606,6 +3702,8 @@ int main(int argc, char* argv[]) {
         int compaction_threads = 1, flush_threads = 1;  // bump for large runs
         int merge_partitions = 1;
         bool skip_verify = false;  // skip the slow post-load/at-rest/empty/structural/invariant scans
+        bool fixed_keyspace = false;  // --fixed-keyspace: pure overwrite, DB size constant (RocksDB Test 5)
+        double write_rate_mb = 0.0;   // --write-rate-mb: cap writer bandwidth (RocksDB readwhilewriting uses 2)
         int load_threads = 1;      // concurrent load writers (--load-threads N)
         int churn_threads = 1;     // concurrent churn writers (--churn-threads N); 1 = historical single-threaded churn
         bool no_wal = false;       // bypass WAL (--no-wal): scaling diagnosis / bulk load
@@ -3632,6 +3730,8 @@ int main(int argc, char* argv[]) {
             else if (arg == "--flush-threads") flush_threads = (int)next_val("--flush-threads");
             else if (arg == "--churn-threads") churn_threads = (int)next_val("--churn-threads");
             else if (arg == "--skip-verify") skip_verify = true;
+            else if (arg == "--fixed-keyspace") fixed_keyspace = true;
+            else if (arg == "--write-rate-mb") { if (i+1>=argc) exit(1); write_rate_mb = std::stod(argv[++i]); }
             else if (arg == "--load-threads") load_threads = (int)next_val("--load-threads");
             else if (arg == "--no-wal") no_wal = true;
             else { std::cerr << "unknown: " << arg << std::endl; return 1; }
@@ -3946,6 +4046,9 @@ int main(int argc, char* argv[]) {
         // the drain-visibility safety net stays (misses during merges are
         // still caught) at ~1% of the IOPS cost.
         std::atomic<bool> drain_throttle{false};
+        // Per-thread latency histograms (P7). read_ns below stays for the running mean
+        // in the periodic reporter; these carry the tail, which is where stalls live.
+        HistogramRegistry get_lat_hist, put_lat_hist;
         std::atomic<uint64_t> reads{0}, read_miss{0}, miss_retry_ok{0};
         std::atomic<uint64_t> read_ns{0};
         std::vector<std::thread> readers;
@@ -3953,6 +4056,7 @@ int main(int argc, char* argv[]) {
             readers.emplace_back([&, t]() {
                 std::mt19937_64 r(seed * 7919 + t);
                 std::vector<uint8_t> got;
+                LatencyHistogram* lat = get_lat_hist.NewThreadHistogram();
                 while (!stop_readers.load(std::memory_order_relaxed)) {
                     if (drain_throttle.load(std::memory_order_relaxed))
                         std::this_thread::sleep_for(std::chrono::milliseconds(8));
@@ -3962,8 +4066,10 @@ int main(int argc, char* argv[]) {
                     std::error_code gerr;
                     auto s0 = std::chrono::steady_clock::now();
                     bool found = db.Get(k.data(), k.size(), got, gerr);
-                    read_ns.fetch_add((uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
-                        std::chrono::steady_clock::now() - s0).count(), std::memory_order_relaxed);
+                    const uint64_t dt_ns = (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now() - s0).count();
+                    read_ns.fetch_add(dt_ns, std::memory_order_relaxed);
+                    lat->Add(dt_ns);
                     reads.fetch_add(1, std::memory_order_relaxed);
                     if (!found) {
                         uint64_t mn = read_miss.fetch_add(1, std::memory_order_relaxed);
@@ -4138,24 +4244,60 @@ int main(int argc, char* argv[]) {
         // growth stays on thread 0.
         const int cw = std::max(1, churn_threads);
         std::atomic<int64_t> churn_remaining{churn_ops};
+        // --write-rate-mb: cap writer bandwidth. RocksDB's readwhilewriting (Test 6)
+        // pins its writer at MB_WRITE_PER_SEC=2 precisely so the reported number is READ
+        // throughput under a realistic background compaction load, rather than read
+        // throughput in a system whose writers are running flat out. Our "get threads
+        // are free" result was measured in the latter regime, which is why it needs
+        // re-testing here. Paced per thread against nominal logical bytes (mean kv is
+        // ~96B: key plus a 16-128B value), matching how MB_WRITE_PER_SEC is counted.
+        constexpr double kNominalKvBytes = 96.0;
+        auto pace_writer = [&](uint64_t my_ops, std::chrono::steady_clock::time_point t0) {
+            if (write_rate_mb <= 0.0) return;
+            const double per_thread_bps = write_rate_mb * 1e6 / std::max(1, cw);
+            const double target_s = double(my_ops) * kNominalKvBytes / per_thread_bps;
+            const double actual_s =
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            if (target_s > actual_s)
+                std::this_thread::sleep_for(std::chrono::duration<double>(target_s - actual_s));
+        };
+
         std::vector<std::thread> churners;
         for (int t = 1; t < cw; t++) {
             churners.emplace_back([&, t]() {
                 std::mt19937_64 r(seed * 7919ull + 104729ull * (uint64_t)t);
+                LatencyHistogram* lat = put_lat_hist.NewThreadHistogram();
+                const auto t0 = std::chrono::steady_clock::now();
+                uint64_t my_ops = 0;
                 for (;;) {
                     if (churn_remaining.fetch_sub(1, std::memory_order_relaxed) <= 0) break;
                     const uint64_t n = live_count.load(std::memory_order_acquire);
                     if (n == 0) continue;
+                    const auto s0 = std::chrono::steady_clock::now();
                     do_put(keys[r() % n], r);
+                    lat->Add((uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now() - s0).count());
                     writes.fetch_add(1, std::memory_order_relaxed);
+                    pace_writer(++my_ops, t0);
                 }
             });
         }
         size_t insert_cursor = (size_t)load_n;
+        LatencyHistogram* main_put_lat = put_lat_hist.NewThreadHistogram();
+        const auto main_put_t0 = std::chrono::steady_clock::now();
+        uint64_t main_put_ops = 0;
         for (;;) {
             if (churn_remaining.fetch_sub(1, std::memory_order_relaxed) <= 0) break;
             uint64_t n = live_count.load(std::memory_order_acquire);
-            bool update = (rng() % 1000) < (uint64_t)(update_frac * 1000) && n > 0;
+            // --fixed-keyspace forces pure overwrite: RocksDB's canonical `overwrite`
+            // (Test 5) holds the key space constant so DB size and LSM shape are stable
+            // for the whole measurement. Growing mid-run reshapes the tree underneath
+            // the numbers -- we watched L2 and L3 widen during the ABBA churn phases,
+            // which puts structural change inside what gets reported as steady state.
+            bool update = fixed_keyspace ||
+                          ((rng() % 1000) < (uint64_t)(update_frac * 1000) && n > 0);
+            if (update && n == 0) update = false;
+            const auto s0 = std::chrono::steady_clock::now();
             if (update) {
                 do_put(keys[rng() % n], rng);
             } else {
@@ -4163,12 +4305,19 @@ int main(int argc, char* argv[]) {
                 insert_cursor++;
                 live_count.store((uint64_t)insert_cursor, std::memory_order_release);
             }
+            main_put_lat->Add((uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - s0).count());
             writes.fetch_add(1, std::memory_order_relaxed);
+            pace_writer(++main_put_ops, main_put_t0);
         }
         for (auto& th : churners) th.join();
         const uint64_t live_keys = live_count.load(std::memory_order_acquire);
         std::cout << "  [" << elapsed() << " s] churn done (" << live_keys
                   << " live keys); draining..." << std::endl;
+        // Writers have joined, so the put histogram is stable here. Printed BEFORE the
+        // drain so it describes the churn phase alone -- the drain has no writers and
+        // folding it in would dilute exactly the tail we are trying to see.
+        put_lat_hist.Print("CHURN put-latency");
         db.ForceFlush();
         drain_throttle.store(true, std::memory_order_relaxed);
         {
@@ -4203,6 +4352,7 @@ int main(int argc, char* argv[]) {
         }
         stop_readers.store(true);
         for (auto& th : readers) th.join();
+        get_lat_hist.Print("GET  latency     ");
         for (auto& th : negprobers) th.join();
         stop_reporter.store(true);
         reporter.join();

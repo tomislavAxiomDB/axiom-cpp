@@ -1,0 +1,9 @@
+RUNSTART ct=1 log=/root/axiom-cpp/bench/results/d1_ct1.log
+RUNEND ct=1 rc=0
+RUNSTART ct=2 log=/root/axiom-cpp/bench/results/d1_ct2.log
+RUNEND ct=2 rc=0
+RUNSTART ct=4 log=/root/axiom-cpp/bench/results/d1_ct4.log
+RUNEND ct=4 rc=0
+RUNSTART ct=8 log=/root/axiom-cpp/bench/results/d1_ct8.log
+RUNEND ct=8 rc=0
+D1 SWEEP COMPLETE
