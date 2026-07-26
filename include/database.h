@@ -68,6 +68,26 @@ struct DatabaseConfig {
     // 0 disables the respective trigger.
     size_t flush_backlog_slowdown_sets = 2;
     size_t flush_backlog_stop_sets = 4;
+
+    // RUN-COUNT BACKPRESSURE: writers must not outpace COMPACTION, only flushes.
+    //
+    // flush_backlog_* above bounds memtables awaiting flush, and nothing else. Flush
+    // threads then emit L0 runs at will, so the flush queue drains, writers unblock, and
+    // compaction debt grows without limit -- observed at t0:17/4, seventeen complete runs
+    // against a merge trigger of four. The consequence is that a "throughput" measurement
+    // is really a measurement of how fast writers can outrun compaction, with the deferred
+    // work reappearing later as a multi-minute drain (3.9s to 142.4s observed across
+    // near-identical configs). RocksDB gates on level0_slowdown_writes_trigger /
+    // level0_stop_writes_trigger for exactly this reason.
+    //
+    // Expressed as a multiple of each tier's own merge trigger (k_l0 for tier 0,
+    // k_general below), so it scales with fanout instead of being an absolute run count:
+    //   >= slowdown_mult * trigger : pace writes through the existing token bucket
+    //   >= stop_mult     * trigger : block until compaction pulls the tier back down
+    // 0 disables either gate. With this on, the churn rate IS the sustainable rate and
+    // the drain is near-empty by construction.
+    size_t tier_runs_slowdown_mult = 2;
+    size_t tier_runs_stop_mult = 4;
     size_t delayed_write_bytes_per_sec = 32u * 1024 * 1024;
 
     // Skip the WAL entirely (durability = flush only). For benchmarking the
@@ -322,6 +342,21 @@ public:
     // TRLMap value ranges. Ceiling is a bounded constant per the memory
     // doctrine (reached past ~130GB on disk).
     size_t AdaptiveSetBytes() const;
+
+    // ─── Write admission control ────────────────────────────────────────────────
+    // ONE gate, not one per downstream stage. The write pipeline moves at the speed of
+    // its slowest stage, so admitting writes against the fastest one is precisely what
+    // manufactures deferred debt: bounding only the flush queue let writers outrun
+    // compaction to 17 runs against a trigger of 4, and that debt reappeared later as a
+    // multi-minute drain rather than as backpressure at the time it was incurred.
+    //
+    // WritePressurePct normalises every stage onto one scale so they can be compared:
+    //   100 == that stage's slowdown threshold, 200 == its stop threshold.
+    // Both stages happen to place stop at 2x slowdown (flush 4/2 sets, compaction 4/2
+    // trigger-multiples), so a single pair of thresholds governs all of them and adding a
+    // future stage means adding one term here, not another gate in Put.
+    uint32_t WritePressurePct() const;
+    void ApplyWriteBackpressure(size_t write_bytes);
     // Forensics for drain instrumentation: why is CompactionQuiescent false?
     // "inflight=N tiers=[t0:runs/k ...]" — tiers at/over their k are the busy
     // trigger; inflight>0 with all tiers under k means a merge is executing
@@ -351,6 +386,15 @@ private:
     // writers when a flush worker pops (and on shutdown).
     std::atomic<size_t> flush_queue_len_{0};
     std::condition_variable flush_backlog_cv_;
+    // Compaction backlog signal for run-count backpressure: max over tiers of
+    // (complete runs * 100 / that tier's merge trigger). 100 == exactly at trigger.
+    // Published by TryCompactOneTier, which already walks every tier computing both
+    // numbers on each poll, so maintaining this costs nothing. The Put fast path reads
+    // one relaxed atomic -- it must NOT call GetCompleteRunsInTier, which allocates a
+    // vector per tier. Staleness is bounded by compaction_poll_ms, which is fine for
+    // backpressure, and stop-waiters use a timed wait so a missed notify degrades to a
+    // re-check instead of a hang.
+    std::atomic<uint32_t> tier_runs_pct_{0};
     // Slowdown pacing clock (ns since steady_clock epoch): each paced write
     // reserves its slot via fetch_add(cost) — multi-writer-correct token
     // bucket with no lock and no per-thread state.

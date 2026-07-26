@@ -3696,7 +3696,27 @@ int main(int argc, char* argv[]) {
         uint64_t seed = 42;
         int64_t load_n = 2000000, churn_ops = 8000000;
         int get_threads = 8, report_s = 10;
-        double update_frac = 0.5, widen_ratio = 0.5, narrow_ratio = 0.0, governor_fill = 0.0, governor_fpr = 0.0;
+        // governor_fill / governor_fpr were BOTH 0, which disables the load-responsive K
+        // governor entirely and leaves only the Stage-1 fill-only path. That path is
+        // K-PRESERVING by construction: WidenLevelBitspace sets a level's lookahead to
+        // k_target - bsp_new where k_target is the max (bsp + lookaheadBits) over existing
+        // levels, so every level converges to the max and the max can never rise. K then
+        // only ratchets when a NEW level is born carrying a bigger bsp -- i.e. K ends up a
+        // function of how many tiers happened to be created, not of entry count.
+        //
+        // Consequence, measured: with fewer tiers (larger memtables -> 2 levels instead of
+        // 4) k_target never ratcheted past its birth value of bsp 14 + la 8 = 22. At ~52M
+        // entries K=22 gives 4.2M fingerprints, ~12-way aliasing, and wasted probes per Get
+        // went 0.05 -> 2.59. The 4-level config was only safe by accident, because deeper
+        // levels dragged k_target to 29-34.
+        //
+        // The FPR governor already computes the right thing (trl_map.cpp: K_target =
+        // ceil(log2(N_total / p))); it was simply never enabled. p = 0.05 gives K=30 at 52M
+        // entries, which is the geometry the healthy runs had and the 11.5-11.7 bits/key
+        // operating point -- so this restores the intended design point rather than
+        // spending extra memory.
+        double update_frac = 0.5, widen_ratio = 0.5, narrow_ratio = 0.0,
+               governor_fill = 0.5, governor_fpr = 0.05;
         long long memtable_kb = 512;  // default 512 KB; bump for large runs
         // 0 = let DatabaseConfig auto-size the shard count (cores, clamped 2..16). This
         // was hardcoded to 2 while the harness ran 8 churn writers, so four writers sat

@@ -242,52 +242,71 @@ Database::~Database() {
     Shutdown();
 }
 
+uint32_t Database::WritePressurePct() const {
+    // Normalise every downstream stage onto one scale: 100 == that stage's slowdown
+    // threshold, 200 == its stop threshold. Returns the worst stage, because the pipeline
+    // runs at the speed of its slowest one.
+    uint32_t worst = 0;
+    if (config_.flush_backlog_slowdown_sets > 0) {
+        const size_t q = flush_queue_len_.load(std::memory_order_relaxed);
+        const uint32_t p =
+            static_cast<uint32_t>(q * 100ull / config_.flush_backlog_slowdown_sets);
+        if (p > worst) worst = p;
+    }
+    if (config_.tier_runs_slowdown_mult > 0) {
+        // tier_runs_pct_ is already percent-of-merge-trigger (100 == at trigger), and the
+        // stage's limit is slowdown_mult trigger-multiples, so dividing lands it on the
+        // same 100-==-limit scale as the flush term.
+        const uint32_t rp = tier_runs_pct_.load(std::memory_order_relaxed);
+        const uint32_t p = rp / static_cast<uint32_t>(config_.tier_runs_slowdown_mult);
+        if (p > worst) worst = p;
+    }
+    return worst;
+}
+
+void Database::ApplyWriteBackpressure(size_t write_bytes) {
+    // Fast path: two relaxed loads and a compare. Unpressured writes pay nothing else.
+    uint32_t pressure = WritePressurePct();
+    if (pressure < 100) return;
+
+    if (pressure >= 200) {
+        // STOP. Timed wait, not an indefinite one: the compaction term is refreshed by a
+        // poller rather than by the event that relieves it, so an indefinite wait could
+        // sleep past a recovery whose notify it missed. A timeout degrades to a re-check.
+        std::unique_lock<std::mutex> lk(flush_queue_mutex_);
+        flush_backlog_cv_.wait_for(lk, std::chrono::milliseconds(50), [&] {
+            return WritePressurePct() < 200 ||
+                   shutdown_flag_.load(std::memory_order_relaxed);
+        });
+        pressure = WritePressurePct();
+    }
+
+    // SLOWDOWN: pace against the OBSERVED flush drain rate with the configured value as a
+    // floor. Pacing below what the pipeline actually retires protects nothing -- the stop
+    // gate above is the hard bound -- it just throttles writers for no reason.
+    if (config_.delayed_write_bytes_per_sec == 0 || pressure < 100) return;
+    const uint64_t now_ns = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+    uint64_t pace_bps = observed_flush_bps_.load(std::memory_order_relaxed);
+    if (pace_bps < config_.delayed_write_bytes_per_sec)
+        pace_bps = config_.delayed_write_bytes_per_sec;
+    const uint64_t cost_ns = static_cast<uint64_t>(write_bytes) * 1000000000ull / pace_bps;
+    // Reserve a slot on the pacing clock. If the clock lags real time (pressure just
+    // began / long idle), pull it forward first so old credit cannot fund a burst.
+    uint64_t prev = write_pace_ns_.load(std::memory_order_relaxed);
+    while (prev < now_ns &&
+           !write_pace_ns_.compare_exchange_weak(prev, now_ns, std::memory_order_relaxed)) {}
+    const uint64_t slot = write_pace_ns_.fetch_add(cost_ns, std::memory_order_relaxed);
+    if (slot > now_ns)
+        std::this_thread::sleep_for(std::chrono::nanoseconds(slot - now_ns));
+}
+
 std::error_code Database::Put(const uint8_t* key, size_t key_len,
                               const uint8_t* value, size_t value_len) {
-    // WRITE BACKPRESSURE (RocksDB slowdown/stop pattern), applied at entry
-    // while holding NO locks, so the flush backlog is bounded by construction:
-    //   stop:     backlog >= stop_sets  -> block until a flush worker drains
-    //   slowdown: backlog >= slowdown_sets -> pace this write to the
-    //             configured byte rate (lock-free token bucket)
-    // Fast path costs one relaxed atomic load.
-    {
-        const size_t backlog = flush_queue_len_.load(std::memory_order_relaxed);
-        if (config_.flush_backlog_stop_sets > 0 &&
-            backlog >= config_.flush_backlog_stop_sets) {
-            std::unique_lock<std::mutex> lk(flush_queue_mutex_);
-            flush_backlog_cv_.wait(lk, [&] {
-                return flush_queue_.size() < config_.flush_backlog_stop_sets ||
-                       shutdown_flag_.load(std::memory_order_relaxed);
-            });
-        }
-        if (config_.flush_backlog_slowdown_sets > 0 &&
-            config_.delayed_write_bytes_per_sec > 0 &&
-            flush_queue_len_.load(std::memory_order_relaxed) >=
-                config_.flush_backlog_slowdown_sets) {
-            const uint64_t now_ns = static_cast<uint64_t>(
-                std::chrono::duration_cast<std::chrono::nanoseconds>(
-                    std::chrono::steady_clock::now().time_since_epoch()).count());
-            // Pace against the OBSERVED drain rate, with the configured value as a
-            // floor. Pacing below what flush actually retires does not protect
-            // anything -- the flush-queue bound (stop_sets) is the hard limit --
-            // it just throttles writers for no reason.
-            uint64_t pace_bps = observed_flush_bps_.load(std::memory_order_relaxed);
-            if (pace_bps < config_.delayed_write_bytes_per_sec)
-                pace_bps = config_.delayed_write_bytes_per_sec;
-            const uint64_t cost_ns =
-                static_cast<uint64_t>(key_len + value_len) * 1000000000ull / pace_bps;
-            // Reserve a slot on the pacing clock. If the clock lags real time
-            // (pressure just began / long idle), pull it forward first so old
-            // credit can't fund an unbounded burst.
-            uint64_t prev = write_pace_ns_.load(std::memory_order_relaxed);
-            while (prev < now_ns &&
-                   !write_pace_ns_.compare_exchange_weak(prev, now_ns,
-                                                         std::memory_order_relaxed)) {}
-            const uint64_t slot = write_pace_ns_.fetch_add(cost_ns, std::memory_order_relaxed);
-            if (slot > now_ns)
-                std::this_thread::sleep_for(std::chrono::nanoseconds(slot - now_ns));
-        }
-    }
+    // Write admission control against the SLOWEST downstream stage. See
+    // WritePressurePct/ApplyWriteBackpressure. Applied at entry holding no locks.
+    ApplyWriteBackpressure(key_len + value_len);
 
     // No defensive copies: WAL::Append serializes into its own buffer before
     // returning, and Memtable::Put copies key/value into its arena — neither
@@ -1889,15 +1908,36 @@ bool Database::TryCompactOneTier() {
     // 10M scale as flush backpressure exhausting its deadline.)
     struct Cand { double occupancy; size_t tier; uint32_t k; };
     std::vector<Cand> cands;
+    uint32_t max_runs_pct = 0;   // published for write admission control below
     const size_t num_tiers = bucket_id_allocator_->NumTiers();
     for (size_t t = 0; t < num_tiers; ++t) {
         const uint32_t k = (t == 0) ? config_.k_l0 : config_.k_general;
         if (k == 0) continue;
         const size_t runs = bucket_id_allocator_->GetCompleteRunsInTier(static_cast<uint32_t>(t)).size();
+        // Publish run-count pressure for write backpressure BEFORE the under-trigger
+        // skip: a tier below its trigger still contributes (its pct is just < 100), and
+        // computing the max only over candidates would report zero pressure exactly when
+        // compaction has caught up -- which is correct -- but would also miss a tier
+        // sitting at 99% of trigger, and more importantly would leave the value stale
+        // whenever no tier qualifies.
+        if (k > 0) {
+            const uint32_t pct = static_cast<uint32_t>(runs * 100ull / k);
+            if (pct > max_runs_pct) max_runs_pct = pct;
+        }
         if (runs < k) continue;
         const auto [lo, hi] = bucket_id_allocator_->TierRange(static_cast<uint32_t>(t));
         const double range = static_cast<double>(hi - lo + 1);
         cands.push_back({static_cast<double>(runs) / range, t, k});
+    }
+    // Publish unconditionally, then wake stop-stalled writers only when pressure FELL.
+    // Shares flush_backlog_cv_ with the flush-queue term deliberately: one gate, one
+    // wait queue -- writers block on "the pipeline is behind", not on which stage it was.
+    {
+        const uint32_t prev = tier_runs_pct_.exchange(max_runs_pct, std::memory_order_relaxed);
+        if (max_runs_pct < prev) {
+            std::lock_guard<std::mutex> lk(flush_queue_mutex_);
+            flush_backlog_cv_.notify_all();
+        }
     }
     std::sort(cands.begin(), cands.end(),
               [](const Cand& a, const Cand& b) {
