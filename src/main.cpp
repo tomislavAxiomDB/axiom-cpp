@@ -4247,11 +4247,18 @@ int main(int argc, char* argv[]) {
                 for (const auto& ll : db.GetTRLMap()->GetLevelLayout())
                     widths << " L" << ll.levelIdx << ":" << (int)ll.cfg.bitSpacePower << "+"
                            << (int)ll.minValueWidth << ".." << (int)ll.maxValueWidth;
+                // Tier run counts and inflight-merge count were only ever printed during
+                // DRAINS, so compaction concurrency while writers are active -- the thing
+                // that decides whether compaction can saturate the device alongside the
+                // write path -- was invisible in exactly the phase that matters. Reuses
+                // the existing diag string; once per report_s, so its filesystem::space()
+                // call is irrelevant.
                 std::cout << "  [" << elapsed() << " s] w/s=" << (uint64_t)(dw / report_s)
                           << " r/s=" << (uint64_t)(dr / report_s)
                           << " lat=" << lat_us << "us"
                           << " wasted-probes/get=" << miss_rate
                           << " miss=" << read_miss.load()
+                          << " | " << db.CompactionStateString()
                           << widths.str() << std::endl;
                 last_r = r; last_w = w; last_rns = rns; rs_prev = rs;
             }

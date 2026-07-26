@@ -2830,13 +2830,39 @@ void TRLMap::LevelLoadWorkerMain() {
                 int la_t = la_cur;  // Stage 1 (no FPR target): leave la to widen/narrow.
 
                 if (K_target > 0) {
-                    // (a)+(b) constrained solve at fixed K.
-                    la_t = K_target - bsp_t;
-                    if (la_t < la_floor) { la_t = la_floor; bsp_t = K_target - la_floor; }
-                    if (la_t > la_ceil)  { la_t = la_ceil;  bsp_t = K_target - la_ceil; }
+                    // DECOUPLED, and the algebra is why. The FPR contract is
+                    //     K = log2(n/p)                       (a)
+                    // and the memory-optimal split pins slots to the fill target
+                    //     bsp = log2(n/f)                     (b)
+                    // Subtracting: la = K - bsp = log2(n/p) - log2(n/f) = log2(f/p).
+                    // n CANCELS. The lookahead width is a CONSTANT of (f, p) -- at
+                    // f=0.5, p=0.05 it is log2(10) = 3.32 -> 4 bits -- and only bsp
+                    // tracks the data. K = bsp + la is then an IDENTITY, not an
+                    // invariant some feedback loop has to hold.
+                    //
+                    // The previous form solved (a) and (b) as a CONSTRAINED pair at
+                    // fixed K, so the two fought: la_t = K - bsp_t, and if that fell
+                    // below the floor, bsp_t was OVERRIDDEN to K - la_floor. Sacrificing
+                    // bsp is sacrificing fill, i.e. holding a level overfull to protect a
+                    // width that the algebra says never needed protecting. It also made
+                    // la_t move whenever bsp_t was clamped for any other reason (notably
+                    // regeneration debt), producing a target the rela could not deliver
+                    // and a level that reported "needs migration" forever -- governor=
+                    // pending outliving compaction=quiescent, with drains riding their
+                    // 600s cap.
+                    //
+                    // Deleting the coupling deletes both failure modes and one whole
+                    // actuator's worth of chase: la is computed once from the targets and
+                    // does not move with n or with bsp.
+                    const double la_exact =
+                        std::log2(level_load_governor_target_ / level_load_governor_fpr_);
+                    la_t = static_cast<int>(std::ceil(la_exact));
+                    if (la_t < la_floor) la_t = la_floor;
+                    if (la_t > la_ceil)  la_t = la_ceil;
                 }
                 if (bsp_t < bsp_min) bsp_t = bsp_min;
                 if (bsp_t > 60) bsp_t = 60;
+                if (bsp_t + la_t > 64) bsp_t = 64 - la_t;   // physical hash budget
 
                 // DEBT-BLOCKED WAIT: when the widen is blocked by regeneration
                 // debt and compaction is still running, do NOT spend la to
@@ -2866,10 +2892,14 @@ void TRLMap::LevelLoadWorkerMain() {
                 int bsp_eff = bsp_t;
                 if (bsp_t > static_cast<int>(bsp_cur) && !can_widen)
                     bsp_eff = static_cast<int>(bsp_cur);
-                if (K_target > 0) {
-                    la_t = K_target - bsp_eff;
-                    if (la_t > la_ceil) la_t = la_ceil;
-                }
+                // la is NOT recomputed against bsp_eff. It is the constant log2(f/p) from
+                // above, so clamping bsp for reachability no longer drags la with it --
+                // which is exactly what made a debt-blocked level chase an la the rela
+                // could not deliver and stay unsettled forever. K temporarily reads lower
+                // than the FPR target while the widen is blocked; that is honest (the
+                // level really does have fewer fingerprint bits until it can widen) and it
+                // self-corrects on the next widen instead of being papered over by
+                // spending la.
                 if (bsp_eff + la_t > 64) la_t = 64 - bsp_eff;
                 if (la_t < la_floor) la_t = la_floor;
 
@@ -4153,10 +4183,20 @@ std::string TRLMap::DrainDiagString() const {
             if (w > wmax) wmax = w;
         }
         if (st.value_widths.empty()) wmin = 0;
+        // la/target/stable are here because "governor=pending" alone is undiagnosable:
+        // a drain can ride its 600s cap with compaction quiescent and no way to tell
+        // whether the governor is waiting on a target it cannot reach, oscillating so
+        // governor_stable_ never reaches kGovernorStable, or simply mid-episode.
+        // target_key is bsp_eff*1000 + la_t as stored by the debounce.
+        const int tk = (li < governor_prev_target_.size()) ? governor_prev_target_[li] : -1;
+        const int stbl = (li < governor_stable_.size()) ? governor_stable_[li] : -1;
         os << (li ? " " : "") << "L" << li << " bsp" << int(st.cfg.bitSpacePower)
+           << " la" << int(st.cfg.lookaheadBits)
            << " fill=" << std::fixed << std::setprecision(2)
            << (slots ? static_cast<double>(n) / static_cast<double>(slots) : 0.0)
-           << " w0=" << w0 << " wmin=" << int(wmin) << " wmax=" << int(wmax);
+           << " w0=" << w0 << " wmin=" << int(wmin) << " wmax=" << int(wmax)
+           << " tgt=" << (tk >= 0 ? tk / 1000 : -1) << "/" << (tk >= 0 ? tk % 1000 : -1)
+           << " stable=" << stbl;
     }
     return os.str();
 }
