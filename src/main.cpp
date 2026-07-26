@@ -3778,7 +3778,26 @@ int main(int argc, char* argv[]) {
         // 331 MB/s regardless of thread count, while 1MB writes reach ~397 MB/s
         // — block size is the lever here, not concurrency. Must stay a power of
         // 2, divisible by 8, and divide 16384 (validated in FlushMemtables).
-        config.pages_before_flush = 16;
+        // 64 pages = 256 KiB. Isolated A/B with ONLY this differing (both arms on the
+        // decoupled governor, 50M load + 60M fixed-keyspace overwrite):
+        //     unit    churn ops/s  dev_wr  TOTAL   read amp   put p99
+        //     64KiB       757,422     288    601      0.973      74us
+        //     256KiB      989,625     355    659      0.276      53us
+        // +30.7% throughput, +23% device writes, read amp 3.5x BETTER, p99 -28%.
+        //
+        // WHY IT WINS, and why an earlier ABBA said it did not. Throughput is
+        // qdepth x io_size / latency, and qdepth sits at ~7-10 of nr_requests=256 --
+        // concurrency is pinned (a compaction thread can only claim a tier at/above its
+        // merge trigger, so inflight caps at 2-4 regardless of thread count), so
+        // bytes-per-IO is the only free multiplier. The read-amp gain is indirect: larger
+        // flush units retire memtables faster, leaving fewer L0 runs for each Get to probe.
+        //
+        // The earlier ABBA measured -2% for 256KiB and I wrote the lever off. That run had
+        // ONE compaction thread and no admission control -- a pipeline starved upstream
+        // cannot exploit a bigger write unit, so it measured the starvation, not the unit.
+        // A device-level fio delta of 5.8% became +30.7% end-to-end once the pipeline could
+        // actually feed it.
+        config.pages_before_flush = 64;
         if (const char* pbf = std::getenv("AXIOM_PAGES_BEFORE_FLUSH")) {
             const long v = std::atol(pbf);
             if (v > 0) config.pages_before_flush = (size_t)v;

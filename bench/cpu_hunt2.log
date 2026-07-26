@@ -1,0 +1,7 @@
+db pid=1951758; waiting for churn phase
+FAILED: db exited before churn
+[tiering] route-flip sweep: bucket-32 keys=3388853 remove-values=[ 8 16 19 18 ] inputs=4 insert=0.24s total=0.72s
+[tiering] free-inputs bucket-8 bucket-16 bucket-19 bucket-18 (out=bucket-32)
+[tiering] merge bucket-32 phases: prep=0.00 body=5.43 endw=0.01 reg=0.00 sweep+del=0.72 total=6.16 P=1
+  [41.77 s] loaded 40000000/50000000 (707213 puts/s)
+[tiering] alloc-out bucket-31

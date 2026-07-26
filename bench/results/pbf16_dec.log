@@ -1,0 +1,292 @@
+=== Churn Test === load 50000000, churn 60000000 ops (update-frac 0.5), 8 reader thread(s)
+No buckets found in data directory.
+  pre-generated 110000000 keys; RSS baseline 5.75056 GB (empty DB + full key store), anon 5.74565 GB
+[tiering] alloc-out bucket-35
+[tiering] partition bucket-35 base=0: open=0.00s loop=0.12s keys=171196 ssts=1
+[tiering] route-flip sweep: bucket-35 keys=171196 remove-values=[ 26 27 25 24 ] inputs=4 insert=0.02s total=0.05s
+[tiering] free-inputs bucket-26 bucket-27 bucket-25 bucket-24 (out=bucket-35)
+[tiering] merge bucket-35 phases: prep=0.00 body=0.13 endw=0.00 reg=0.00 sweep+del=0.05 total=0.18 P=1
+[tiering] alloc-out bucket-34
+[tiering] partition bucket-34 base=0: open=0.01s loop=0.13s keys=223356 ssts=1
+[tiering] route-flip sweep: bucket-34 keys=223356 remove-values=[ 23 22 21 20 ] inputs=4 insert=0.02s total=0.05s
+[tiering] free-inputs bucket-23 bucket-22 bucket-21 bucket-20 (out=bucket-34)
+[tiering] merge bucket-34 phases: prep=0.00 body=0.13 endw=0.00 reg=0.00 sweep+del=0.06 total=0.19 P=1
+[tiering] alloc-out bucket-33
+[tiering] partition bucket-33 base=0: open=0.00s loop=0.34s keys=343251 ssts=1
+[tiering] route-flip sweep: bucket-33 keys=343251 remove-values=[ 19 24 25 27 ] inputs=4 insert=0.03s total=0.08s
+[tiering] free-inputs bucket-19 bucket-24 bucket-25 bucket-27 (out=bucket-33)
+[tiering] merge bucket-33 phases: prep=0.00 body=0.35 endw=0.03 reg=0.00 sweep+del=0.08 total=0.46 P=1
+[tiering] alloc-out bucket-32
+  [1.429 s] loaded 2000000/50000000 (1399580 puts/s)
+[tiering] alloc-out bucket-31
+[tiering] partition bucket-32 base=0: open=0.00s loop=0.39s keys=486062 ssts=1
+[tiering] route-flip sweep: bucket-32 keys=486062 remove-values=[ 20 21 22 23 ] inputs=4 insert=0.04s total=0.13s
+[tiering] alloc-out bucket-43
+[tiering] free-inputs bucket-20 bucket-21 bucket-22 bucket-23 (out=bucket-32)
+[tiering] merge bucket-32 phases: prep=0.00 body=0.39 endw=0.00 reg=0.00 sweep+del=0.13 total=0.53 P=1
+[tiering] partition bucket-31 base=0: open=0.00s loop=0.42s keys=645143 ssts=1
+[tiering] route-flip sweep: bucket-31 keys=645143 remove-values=[ 25 27 24 19 ] inputs=4 insert=0.05s total=0.16s
+[tiering] free-inputs bucket-25 bucket-27 bucket-24 bucket-19 (out=bucket-31)
+[tiering] merge bucket-31 phases: prep=0.00 body=0.42 endw=0.02 reg=0.00 sweep+del=0.16 total=0.60 P=1
+[tiering] alloc-out bucket-30
+[tiering] partition bucket-30 base=0: open=0.00s loop=0.70s keys=822251 ssts=2
+  [3.193 s] loaded 4000000/50000000 (1133786 puts/s)
+[tiering] partition bucket-43 base=0: open=0.05s loop=1.66s keys=1223865 ssts=2
+  [4.271 s] loaded 6000000/50000000 (1855287 puts/s)
+  [5.399 s] loaded 8000000/50000000 (1773049 puts/s)
+  [6.512 s] loaded 10000000/50000000 (1796945 puts/s)
+[tiering] route-flip sweep: bucket-30 keys=822251 remove-values=[ 26 22 23 19 ] inputs=4 insert=0.21s total=0.50s
+[tiering] free-inputs bucket-26 bucket-22 bucket-23 bucket-19 (out=bucket-30)
+[tiering] merge bucket-30 phases: prep=0.00 body=0.70 endw=0.00 reg=0.00 sweep+del=12.04 total=12.74 P=1
+[tiering] route-flip sweep: bucket-43 keys=1223865 remove-values=[ 35 34 33 32 ] inputs=4 insert=0.11s total=0.52s
+[tiering] free-inputs bucket-35 bucket-34 bucket-33 bucket-32 (out=bucket-43)
+[tiering] merge bucket-43 phases: prep=0.00 body=1.71 endw=0.00 reg=0.00 sweep+del=11.76 total=13.47 P=1
+[tiering] alloc-out bucket-32
+[tiering] alloc-out bucket-33
+[tiering] alloc-out bucket-34
+[tiering] alloc-out bucket-35
+[tiering] partition bucket-32 base=0: open=0.00s loop=2.39s keys=968668 ssts=2
+[tiering] partition bucket-33 base=0: open=0.00s loop=1.60s keys=1221395 ssts=2
+[tiering] partition bucket-34 base=0: open=0.01s loop=1.43s keys=1295760 ssts=2
+[tiering] partition bucket-35 base=0: open=0.00s loop=1.39s keys=1336741 ssts=2
+[tiering] route-flip sweep: bucket-32 keys=968668 remove-values=[ 24 27 25 21 ] inputs=4 insert=0.07s total=0.38s
+[tiering] free-inputs bucket-24 bucket-27 bucket-25 bucket-21 (out=bucket-32)
+[tiering] merge bucket-32 phases: prep=0.01 body=2.39 endw=0.00 reg=0.00 sweep+del=0.52 total=2.92 P=1
+[tiering] alloc-out bucket-29
+[tiering] route-flip sweep: bucket-33 keys=1221395 remove-values=[ 13 15 18 20 ] inputs=4 insert=0.07s total=0.39s
+[tiering] free-inputs bucket-13 bucket-15 bucket-18 bucket-20 (out=bucket-33)
+[tiering] merge bucket-33 phases: prep=0.00 body=1.61 endw=0.00 reg=0.00 sweep+del=0.52 total=2.13 P=1
+[tiering] alloc-out bucket-42
+[tiering] route-flip sweep: bucket-34 keys=1295760 remove-values=[ 5 8 12 17 ] inputs=4 insert=0.08s total=0.35s
+[tiering] free-inputs bucket-5 bucket-8 bucket-12 bucket-17 (out=bucket-34)
+[tiering] merge bucket-34 phases: prep=0.06 body=1.44 endw=0.08 reg=0.00 sweep+del=0.35 total=1.93 P=1
+[tiering] alloc-out bucket-28
+[tiering] route-flip sweep: bucket-35 keys=1336741 remove-values=[ 3 11 16 1 ] inputs=4 insert=0.08s total=0.34s
+[tiering] free-inputs bucket-3 bucket-11 bucket-16 bucket-1 (out=bucket-35)
+[tiering] merge bucket-35 phases: prep=0.05 body=1.39 endw=0.00 reg=0.00 sweep+del=0.34 total=1.78 P=1
+[tiering] partition bucket-28 base=0: open=0.00s loop=1.08s keys=1336501 ssts=2
+[tiering] route-flip sweep: bucket-28 keys=1336501 remove-values=[ 9 10 14 19 ] inputs=4 insert=0.10s total=0.33s
+[tiering] free-inputs bucket-9 bucket-10 bucket-14 bucket-19 (out=bucket-28)
+[tiering] merge bucket-28 phases: prep=0.06 body=1.08 endw=0.00 reg=0.00 sweep+del=0.50 total=1.65 P=1
+[tiering] partition bucket-29 base=0: open=0.00s loop=1.98s keys=1337135 ssts=2
+[tiering] alloc-out bucket-41
+[tiering] route-flip sweep: bucket-29 keys=1337135 remove-values=[ 2 4 6 7 ] inputs=4 insert=0.10s total=0.33s
+[tiering] free-inputs bucket-2 bucket-4 bucket-6 bucket-7 (out=bucket-29)
+[tiering] merge bucket-29 phases: prep=0.18 body=1.98 endw=0.00 reg=0.00 sweep+del=0.34 total=2.50 P=1
+[tiering] partition bucket-42 base=0: open=0.00s loop=2.83s keys=3657457 ssts=6
+[tiering] partition bucket-41 base=0: open=0.00s loop=2.91s keys=5306137 ssts=8
+[tiering] route-flip sweep: bucket-42 keys=3657457 remove-values=[ 31 30 32 33 ] inputs=4 insert=0.21s total=0.72s
+[tiering] free-inputs bucket-31 bucket-30 bucket-32 bucket-33 (out=bucket-42)
+[tiering] merge bucket-42 phases: prep=0.17 body=2.83 endw=0.00 reg=0.00 sweep+del=3.71 total=6.71 P=1
+[tiering] route-flip sweep: bucket-41 keys=5306137 remove-values=[ 28 29 34 35 ] inputs=4 insert=0.28s total=0.82s
+[tiering] free-inputs bucket-28 bucket-29 bucket-34 bucket-35 (out=bucket-41)
+[tiering] merge bucket-41 phases: prep=0.00 body=2.92 endw=0.00 reg=0.00 sweep+del=1.74 total=4.66 P=1
+  [25.63 s] loaded 12000000/50000000 (104613 puts/s)
+  [26.921 s] loaded 14000000/50000000 (1549186 puts/s)
+  [28.139 s] loaded 16000000/50000000 (1642036 puts/s)
+[tiering] alloc-out bucket-35
+  [29.562 s] loaded 18000000/50000000 (1405481 puts/s)
+  [31.834 s] loaded 20000000/50000000 (880281 puts/s)
+[tiering] alloc-out bucket-34
+[tiering] alloc-out bucket-29
+[tiering] alloc-out bucket-28
+[tiering] partition bucket-35 base=0: open=0.00s loop=3.24s keys=1473117 ssts=3
+[tiering] route-flip sweep: bucket-35 keys=1473117 remove-values=[ 23 22 19 7 ] inputs=4 insert=0.07s total=0.34s
+[tiering] free-inputs bucket-23 bucket-22 bucket-19 bucket-7 (out=bucket-35)
+[tiering] merge bucket-35 phases: prep=0.82 body=3.24 endw=0.03 reg=0.00 sweep+del=0.34 total=4.44 P=1
+[tiering] alloc-out bucket-33
+[tiering] partition bucket-33 base=0: open=0.00s loop=1.23s keys=1957142 ssts=3
+[tiering] partition bucket-29 base=0: open=0.00s loop=2.26s keys=1977163 ssts=3
+[tiering] partition bucket-34 base=0: open=0.00s loop=2.58s keys=1956709 ssts=3
+[tiering] route-flip sweep: bucket-33 keys=1957142 remove-values=[ 2 12 16 17 ] inputs=4 insert=0.07s total=0.42s
+[tiering] free-inputs bucket-2 bucket-12 bucket-16 bucket-17 (out=bucket-33)
+[tiering] merge bucket-33 phases: prep=0.00 body=1.23 endw=0.00 reg=0.00 sweep+del=0.42 total=1.66 P=1
+[tiering] alloc-out bucket-40
+[tiering] route-flip sweep: bucket-29 keys=1977163 remove-values=[ 11 5 8 20 ] inputs=4 insert=0.10s total=0.35s
+[tiering] free-inputs bucket-11 bucket-5 bucket-8 bucket-20 (out=bucket-29)
+[tiering] merge bucket-29 phases: prep=0.03 body=2.26 endw=0.00 reg=0.00 sweep+del=0.35 total=2.65 P=1
+[tiering] route-flip sweep: bucket-34 keys=1956709 remove-values=[ 3 6 9 10 ] inputs=4 insert=0.09s total=0.31s
+[tiering] free-inputs bucket-3 bucket-6 bucket-9 bucket-10 (out=bucket-34)
+[tiering] merge bucket-34 phases: prep=0.03 body=2.59 endw=0.00 reg=0.00 sweep+del=0.31 total=2.93 P=1
+[tiering] partition bucket-28 base=0: open=0.01s loop=3.13s keys=1967910 ssts=3
+[tiering] route-flip sweep: bucket-28 keys=1967910 remove-values=[ 1 4 14 18 ] inputs=4 insert=0.11s total=0.31s
+[tiering] free-inputs bucket-1 bucket-4 bucket-14 bucket-18 (out=bucket-28)
+[tiering] merge bucket-28 phases: prep=0.05 body=3.13 endw=0.00 reg=0.00 sweep+del=0.32 total=3.51 P=1
+  [37.22 s] loaded 22000000/50000000 (371333 puts/s)
+  [38.775 s] loaded 24000000/50000000 (1286173 puts/s)
+[tiering] alloc-out bucket-32
+  [40.732 s] loaded 26000000/50000000 (1021972 puts/s)
+[tiering] alloc-out bucket-30
+[tiering] partition bucket-40 base=0: open=0.04s loop=6.03s keys=7364131 ssts=11
+[tiering] partition bucket-32 base=0: open=0.00s loop=2.69s keys=2339753 ssts=4
+[tiering] route-flip sweep: bucket-32 keys=2339753 remove-values=[ 15 9 10 18 ] inputs=4 insert=0.18s total=0.49s
+[tiering] free-inputs bucket-15 bucket-9 bucket-10 bucket-18 (out=bucket-32)
+[tiering] merge bucket-32 phases: prep=0.00 body=2.70 endw=0.00 reg=0.00 sweep+del=0.51 total=3.21 P=1
+[tiering] route-flip sweep: bucket-40 keys=7364131 remove-values=[ 35 29 33 34 ] inputs=4 insert=0.58s total=1.46s
+[tiering] alloc-out bucket-51
+[tiering] free-inputs bucket-35 bucket-29 bucket-33 bucket-34 (out=bucket-40)
+[tiering] merge bucket-40 phases: prep=0.10 body=6.07 endw=0.05 reg=0.00 sweep+del=1.46 total=7.68 P=1
+[tiering] partition bucket-30 base=0: open=0.00s loop=3.44s keys=2671911 ssts=4
+  [44.354 s] loaded 28000000/50000000 (552181 puts/s)
+[tiering] route-flip sweep: bucket-30 keys=2671911 remove-values=[ 14 1 4 6 ] inputs=4 insert=0.16s total=0.43s
+[tiering] free-inputs bucket-14 bucket-1 bucket-4 bucket-6 (out=bucket-30)
+[tiering] merge bucket-30 phases: prep=0.00 body=3.44 endw=0.00 reg=0.00 sweep+del=1.37 total=4.82 P=1
+  [45.998 s] loaded 30000000/50000000 (1216545 puts/s)
+[tiering] alloc-out bucket-34
+[tiering] alloc-out bucket-33
+[tiering] partition bucket-34 base=0: open=0.00s loop=2.65s keys=2947329 ssts=5
+[tiering] alloc-out bucket-39
+[tiering] route-flip sweep: bucket-34 keys=2947329 remove-values=[ 3 20 10 18 ] inputs=4 insert=0.22s total=0.60s
+[tiering] free-inputs bucket-3 bucket-20 bucket-10 bucket-18 (out=bucket-34)
+[tiering] merge bucket-34 phases: prep=0.00 body=2.66 endw=0.00 reg=0.00 sweep+del=0.61 total=3.27 P=1
+  [50.365 s] loaded 32000000/50000000 (457980 puts/s)
+  [52.635 s] loaded 34000000/50000000 (881057 puts/s)
+[tiering] partition bucket-33 base=0: open=0.01s loop=6.30s keys=3100858 ssts=5
+[tiering] alloc-out bucket-29
+[tiering] route-flip sweep: bucket-33 keys=3100858 remove-values=[ 9 15 6 8 ] inputs=4 insert=0.21s total=0.60s
+[tiering] free-inputs bucket-9 bucket-15 bucket-6 bucket-8 (out=bucket-33)
+[tiering] merge bucket-33 phases: prep=0.00 body=6.31 endw=0.00 reg=0.00 sweep+del=0.60 total=6.92 P=1
+  [55.351 s] loaded 36000000/50000000 (736377 puts/s)
+  [57.733 s] loaded 38000000/50000000 (839630 puts/s)
+[tiering] alloc-out bucket-35
+[tiering] partition bucket-29 base=0: open=0.00s loop=4.20s keys=3192373 ssts=5
+[tiering] route-flip sweep: bucket-29 keys=3192373 remove-values=[ 4 10 18 20 ] inputs=4 insert=0.33s total=0.72s
+[tiering] free-inputs bucket-4 bucket-10 bucket-18 bucket-20 (out=bucket-29)
+[tiering] merge bucket-29 phases: prep=0.28 body=4.20 endw=0.02 reg=0.00 sweep+del=0.72 total=5.22 P=1
+  [60.657 s] loaded 40000000/50000000 (683994 puts/s)
+[tiering] partition bucket-39 base=0: open=0.00s loop=11.65s keys=9926903 ssts=15
+  [62.535 s] loaded 42000000/50000000 (1064962 puts/s)
+[tiering] route-flip sweep: bucket-39 keys=9926903 remove-values=[ 28 32 30 34 ] inputs=4 insert=1.13s total=2.36s
+[tiering] free-inputs bucket-28 bucket-32 bucket-30 bucket-34 (out=bucket-39)
+[tiering] merge bucket-39 phases: prep=0.00 body=11.65 endw=0.01 reg=0.00 sweep+del=2.37 total=14.03 P=1
+[tiering] alloc-out bucket-34
+[tiering] partition bucket-35 base=0: open=0.00s loop=6.98s keys=3397973 ssts=5
+[tiering] route-flip sweep: bucket-35 keys=3397973 remove-values=[ 3 1 8 6 ] inputs=4 insert=0.21s total=0.64s
+[tiering] free-inputs bucket-3 bucket-1 bucket-8 bucket-6 (out=bucket-35)
+[tiering] merge bucket-35 phases: prep=0.00 body=6.98 endw=0.00 reg=0.00 sweep+del=0.64 total=7.63 P=1
+  [66.751 s] loaded 44000000/50000000 (474383 puts/s)
+[tiering] partition bucket-34 base=0: open=0.00s loop=4.19s keys=3557961 ssts=6
+[tiering] alloc-out bucket-38
+[tiering] route-flip sweep: bucket-34 keys=3557961 remove-values=[ 15 10 18 20 ] inputs=4 insert=0.30s total=0.71s
+[tiering] free-inputs bucket-15 bucket-10 bucket-18 bucket-20 (out=bucket-34)
+[tiering] merge bucket-34 phases: prep=0.00 body=4.19 endw=0.00 reg=0.00 sweep+del=0.72 total=4.91 P=1
+  [68.754 s] loaded 46000000/50000000 (998502 puts/s)
+[tiering] partition bucket-51 base=0: open=0.00s loop=26.31s keys=17551590 ssts=26
+[tiering] alloc-out bucket-30
+  [70.773 s] loaded 48000000/50000000 (990589 puts/s)
+  [72.954 s] loaded 50000000/50000000 (917010 puts/s)
+  [72.954 s] load done (50000000 keys, 1 writer(s), avg 685363 puts/s)
+[tiering] partition bucket-30 base=0: open=0.00s loop=3.45s keys=4033867 ssts=6
+[tiering] route-flip sweep: bucket-51 keys=17551590 remove-values=[ 43 42 41 40 ] inputs=4 insert=1.54s total=3.87s
+[tiering] free-inputs bucket-43 bucket-42 bucket-41 bucket-40 (out=bucket-51)
+[tiering] merge bucket-51 phases: prep=0.00 body=26.32 endw=0.05 reg=0.00 sweep+del=3.89 total=30.25 P=1
+[tiering] alloc-out bucket-32
+[tiering] route-flip sweep: bucket-30 keys=4033867 remove-values=[ 4 9 6 8 ] inputs=4 insert=0.32s total=0.81s
+[tiering] free-inputs bucket-4 bucket-9 bucket-6 bucket-8 (out=bucket-30)
+[tiering] merge bucket-30 phases: prep=0.00 body=3.46 endw=0.03 reg=0.00 sweep+del=0.82 total=4.30 P=1
+[tiering] partition bucket-32 base=0: open=0.00s loop=3.26s keys=4086909 ssts=6
+[tiering] route-flip sweep: bucket-32 keys=4086909 remove-values=[ 1 20 18 10 ] inputs=4 insert=0.37s total=0.78s
+[tiering] free-inputs bucket-1 bucket-20 bucket-18 bucket-10 (out=bucket-32)
+[tiering] merge bucket-32 phases: prep=0.00 body=3.26 endw=0.00 reg=0.00 sweep+del=0.79 total=4.05 P=1
+[tiering] partition bucket-38 base=0: open=0.00s loop=14.24s keys=13249165 ssts=20
+[tiering] route-flip sweep: bucket-38 keys=13249165 remove-values=[ 33 29 35 34 ] inputs=4 insert=1.01s total=2.69s
+[tiering] free-inputs bucket-33 bucket-29 bucket-35 bucket-34 (out=bucket-38)
+[tiering] merge bucket-38 phases: prep=0.00 body=14.24 endw=0.00 reg=0.00 sweep+del=2.70 total=16.95 P=1
+  [85.311 s] post-load draining: flushq=0 compaction=quiescent governor=settled stable=4/5 ssts=75 diskMB=4965 diskFreeGB=368.2 inflight=0 tiers=[t0:1/4 t1:2/4 t2:2/4 t3:1/4] | L0 bsp19 la4 fill=2.20 w0=17 wmin=0 wmax=4 tgt=19/4 stable=9 L1 bsp24 la4 fill=0.48 w0=1 wmin=0 wmax=4 tgt=24/4 stable=291 L2 bsp25 la4 fill=0.69 w0=5 wmin=0 wmax=4 tgt=25/4 stable=57 L3 bsp25 la4 fill=0.52 w0=0 wmin=4 wmax=4 tgt=25/4 stable=221
+  [85.412 s] post-load drain quiesced
+[tiering] alloc-out bucket-34
+[tiering] alloc-out bucket-35
+  [95.424 s] w/s=1200574 r/s=25224 lat=317.091us wasted-probes/get=0.846595 miss=0 | diskFreeGB=366.4 inflight=2 tiers=[t0:11/4 t1:2/4 t2:2/4 t3:1/4] L0:19+0..4 L1:24+0..4 L2:25+0..4 L3:25+4..4
+[tiering] partition bucket-34 base=0: open=0.00s loop=7.91s keys=4229886 ssts=7
+[tiering] alloc-out bucket-29
+[tiering] partition bucket-35 base=0: open=0.00s loop=4.50s keys=4026469 ssts=6
+[tiering] alloc-out bucket-40
+[tiering] route-flip sweep: bucket-34 keys=4229886 remove-values=[ 15 10 18 20 ] inputs=4 insert=0.35s total=1.00s
+[tiering] free-inputs bucket-15 bucket-10 bucket-18 bucket-20 (out=bucket-34)
+[tiering] merge bucket-34 phases: prep=0.00 body=7.91 endw=0.00 reg=0.05 sweep+del=1.00 total=8.96 P=1
+[tiering] route-flip sweep: bucket-35 keys=4026469 remove-values=[ 1 8 6 9 ] inputs=4 insert=0.33s total=0.78s
+[tiering] free-inputs bucket-1 bucket-8 bucket-6 bucket-9 (out=bucket-35)
+[tiering] merge bucket-35 phases: prep=0.00 body=4.50 endw=0.00 reg=1.70 sweep+del=0.79 total=7.00 P=1
+[tiering] partition bucket-29 base=0: open=0.00s loop=5.86s keys=4153634 ssts=7
+[tiering] route-flip sweep: bucket-29 keys=4153634 remove-values=[ 4 3 14 5 ] inputs=4 insert=0.49s total=0.93s
+[tiering] free-inputs bucket-4 bucket-3 bucket-14 bucket-5 (out=bucket-29)
+[tiering] merge bucket-29 phases: prep=0.00 body=5.87 endw=0.00 reg=0.01 sweep+del=0.96 total=6.84 P=1
+[tiering] alloc-out bucket-33
+  [105.437 s] w/s=739672 r/s=23744 lat=337.522us wasted-probes/get=0.962437 miss=0 | diskFreeGB=365.4 inflight=2 tiers=[t0:4/4 t1:5/4 t2:2/4 t3:1/4] L0:19+0..4 L1:24+0..4 L2:25+0..4 L3:25+4..4
+[tiering] alloc-out bucket-28
+[tiering] partition bucket-40 base=0: open=0.00s loop=15.38s keys=14910421 ssts=22
+[tiering] partition bucket-33 base=0: open=0.00s loop=9.80s keys=4371259 ssts=7
+[tiering] alloc-out bucket-31
+  [115.46 s] w/s=712979 r/s=21298 lat=376.362us wasted-probes/get=1.21485 miss=0 | diskFreeGB=363.3 inflight=4 tiers=[t0:12/4 t1:6/4 t2:3/4 t3:1/4] L0:19+0..4 L1:24+4..4 L2:25+0..4 L3:25+4..4
+[tiering] partition bucket-28 base=0: open=0.00s loop=4.88s keys=4532825 ssts=7
+[tiering] route-flip sweep: bucket-33 keys=4371259 remove-values=[ 6 8 9 1 ] inputs=4 insert=0.69s total=1.41s
+[tiering] free-inputs bucket-6 bucket-8 bucket-9 bucket-1 (out=bucket-33)
+[tiering] merge bucket-33 phases: prep=0.00 body=9.80 endw=0.01 reg=0.19 sweep+del=1.42 total=11.42 P=1
+[tiering] partition bucket-31 base=0: open=0.01s loop=2.88s keys=4601602 ssts=7
+[tiering] alloc-out bucket-41
+[tiering] route-flip sweep: bucket-28 keys=4532825 remove-values=[ 5 3 14 20 ] inputs=4 insert=0.53s total=1.15s
+[tiering] free-inputs bucket-5 bucket-3 bucket-14 bucket-20 (out=bucket-28)
+[tiering] merge bucket-28 phases: prep=0.02 body=4.88 endw=0.00 reg=1.20 sweep+del=1.17 total=7.27 P=1
+[tiering] route-flip sweep: bucket-40 keys=14910421 remove-values=[ 30 32 34 35 ] inputs=4 insert=2.29s total=4.79s
+[tiering] free-inputs bucket-30 bucket-32 bucket-34 bucket-35 (out=bucket-40)
+[tiering] merge bucket-40 phases: prep=0.49 body=15.38 endw=0.05 reg=0.50 sweep+del=4.80 total=21.23 P=1
+[tiering] route-flip sweep: bucket-31 keys=4601602 remove-values=[ 4 18 10 15 ] inputs=4 insert=0.52s total=1.01s
+[tiering] free-inputs bucket-4 bucket-18 bucket-10 bucket-15 (out=bucket-31)
+[tiering] merge bucket-31 phases: prep=0.02 body=2.89 endw=0.00 reg=1.13 sweep+del=1.47 total=5.51 P=1
+[tiering] alloc-out bucket-35
+  [125.478 s] w/s=987765 r/s=23684 lat=338.148us wasted-probes/get=0.799746 miss=0 | diskFreeGB=364.3 inflight=2 tiers=[t0:5/4 t1:4/4 t2:3/4 t3:1/4] L0:19+0..4 L1:25+3..4 L2:25+0..4 L3:25+4..4
+[tiering] alloc-out bucket-34
+[tiering] partition bucket-35 base=0: open=0.00s loop=8.64s keys=4961624 ssts=8
+[tiering] partition bucket-34 base=0: open=0.00s loop=5.76s keys=4852104 ssts=8
+[tiering] route-flip sweep: bucket-34 keys=4852104 remove-values=[ 18 3 4 5 ] inputs=4 insert=0.81s total=1.60s
+Failed to open SSTable file build/churn-data/bucket-18-0001.sst (line 1108)
+[tiering] route-flip sweep: bucket-35 keys=4961624 remove-values=[ 14 15 20 10 ] inputs=4 insert=0.91s total=1.65s
+[tiering] free-inputs bucket-18 bucket-3 bucket-4 bucket-5 (out=bucket-34)
+[tiering] merge bucket-34 phases: prep=0.00 body=5.77 endw=0.01 reg=0.00 sweep+del=1.60 total=7.38 P=1
+[tiering] free-inputs bucket-14 bucket-15 bucket-20 bucket-10 (out=bucket-35)
+[tiering] merge bucket-35 phases: prep=0.00 body=8.64 endw=0.00 reg=0.50 sweep+del=1.66 total=10.80 P=1
+  [135.492 s] w/s=483162 r/s=19124 lat=418.707us wasted-probes/get=1.49993 miss=0 | diskFreeGB=363.5 inflight=1 tiers=[t0:3/4 t1:6/4 t2:3/4 t3:1/4] L0:19+0..4 L1:25+3..4 L2:25+0..4 L3:25+4..4
+[tiering] alloc-out bucket-32
+[tiering] alloc-out bucket-30
+  [145.506 s] w/s=1059552 r/s=21201 lat=377.721us wasted-probes/get=0.989189 miss=0 | diskFreeGB=361.2 inflight=3 tiers=[t0:9/4 t1:6/4 t2:3/4 t3:1/4] L0:19+0..4 L1:26+2..4 L2:25+0..4 L3:25+4..4
+[tiering] partition bucket-41 base=0: open=0.00s loop=28.84s keys=15456591 ssts=23
+[tiering] alloc-out bucket-50
+[tiering] partition bucket-32 base=0: open=0.00s loop=7.39s keys=5049981 ssts=8
+[tiering] partition bucket-30 base=0: open=0.00s loop=5.20s keys=5173814 ssts=8
+[tiering] route-flip sweep: bucket-32 keys=5049981 remove-values=[ 1 9 8 20 ] inputs=4 insert=1.46s total=2.43s
+[tiering] free-inputs bucket-1 bucket-9 bucket-8 bucket-20 (out=bucket-32)
+[tiering] merge bucket-32 phases: prep=0.00 body=7.40 endw=0.01 reg=3.13 sweep+del=2.44 total=12.98 P=1
+[tiering] route-flip sweep: bucket-30 keys=5173814 remove-values=[ 10 14 15 4 ] inputs=4 insert=1.82s total=2.54s
+[tiering] free-inputs bucket-10 bucket-14 bucket-15 bucket-4 (out=bucket-30)
+[tiering] merge bucket-30 phases: prep=0.00 body=5.20 endw=0.00 reg=1.78 sweep+del=2.54 total=9.52 P=1
+[tiering] alloc-out bucket-42
+[tiering] tier 0 output-ID wait (event 0; pool drains as merges retire)
+  [155.517 s] w/s=196496 r/s=15600 lat=512.325us wasted-probes/get=1.39456 miss=0 | diskFreeGB=360.4 inflight=3 tiers=[t0:4/4 t1:8/4 t2:4/4 t3:1/4] L0:19+0..4 L1:26+2..4 L2:25+0..4 L3:25+4..4
+[tiering] tier 0 output-ID wait (event 200; pool drains as merges retire)
+[tiering] route-flip sweep: bucket-41 keys=15456591 remove-values=[ 29 33 28 31 ] inputs=4 insert=7.12s total=9.74s
+[tiering] free-inputs bucket-29 bucket-33 bucket-28 bucket-31 (out=bucket-41)
+[tiering] merge bucket-41 phases: prep=0.61 body=28.84 endw=0.00 reg=3.24 sweep+del=9.75 total=42.45 P=1
+[tiering] alloc-out bucket-31
+  [164.628 s] churn done (50000000 live keys); draining...
+  CHURN put-latency n=60000000 p50=1.024us p99=73.728us p99.9=393.216us p99.99=6815.74us max=218104us
+  [165.53 s] w/s=619796 r/s=19527 lat=409.638us wasted-probes/get=1.01059 miss=0 | diskFreeGB=359.3 inflight=3 tiers=[t0:6/4 t1:4/4 t2:4/4 t3:1/4] L0:19+0..4 L1:26+2..4 L2:25+0..4 L3:25+4..4
+[tiering] partition bucket-31 base=0: open=0.00s loop=9.90s keys=5256164 ssts=8
+[tiering] partition bucket-42 base=0: open=0.00s loop=17.77s keys=17224593 ssts=26
+  [175.537 s] w/s=0 r/s=18562 lat=432.196us wasted-probes/get=0.905701 miss=0 | diskFreeGB=357.1 inflight=3 tiers=[t0:6/4 t1:5/4 t2:5/4 t3:1/4] L0:19+0..4 L1:26+2..4 L2:25+0..4 L3:25+4..4
+[tiering] partition bucket-50 base=0: open=0.02s loop=31.93s keys=39553595 ssts=58
+  [185.543 s] w/s=0 r/s=33372 lat=239.683us wasted-probes/get=0.892556 miss=0 | diskFreeGB=356.4 inflight=3 tiers=[t0:6/4 t1:5/4 t2:5/4 t3:2/4] L0:19+0..4 L1:26+2..4 L2:25+0..4 L3:25+4..4
+  [195.551 s] w/s=0 r/s=41271 lat=193.812us wasted-probes/get=0.8841 miss=0 | diskFreeGB=356.4 inflight=3 tiers=[t0:6/4 t1:5/4 t2:5/4 t3:2/4] L0:19+0..4 L1:26+2..4 L2:25+0..4 L3:25+4..4
+  [205.557 s] w/s=0 r/s=38911 lat=205.539us wasted-probes/get=0.887348 miss=0 | diskFreeGB=356.4 inflight=3 tiers=[t0:6/4 t1:5/4 t2:5/4 t3:2/4] L0:19+0..4 L1:26+2..4 L2:25+0..4 L3:25+4..4
+  [215.564 s] w/s=0 r/s=39692 lat=201.52us wasted-probes/get=0.888164 miss=0 | diskFreeGB=356.4 inflight=3 tiers=[t0:7/4 t1:5/4 t2:5/4 t3:2/4] L0:19+0..4 L1:26+2..4 L2:25+0..4 L3:25+4..4
+  [225.571 s] w/s=0 r/s=42006 lat=190.403us wasted-probes/get=0.887797 miss=0 | diskFreeGB=356.4 inflight=3 tiers=[t0:7/4 t1:5/4 t2:5/4 t3:2/4] L0:19+0..4 L1:26+2..4 L2:25+0..4 L3:25+4..4
+  [235.577 s] w/s=0 r/s=42082 lat=190.021us wasted-probes/get=0.883302 miss=0 | diskFreeGB=356.4 inflight=3 tiers=[t0:7/4 t1:5/4 t2:5/4 t3:2/4] L0:19+0..4 L1:26+2..4 L2:25+0..4 L3:25+4..4
+  [245.584 s] w/s=0 r/s=40682 lat=196.629us wasted-probes/get=0.888301 miss=0 | diskFreeGB=356.4 inflight=3 tiers=[t0:7/4 t1:5/4 t2:5/4 t3:2/4] L0:19+0..4 L1:26+2..4 L2:25+0..4 L3:25+4..4
+  [255.59 s] w/s=0 r/s=41037 lat=194.889us wasted-probes/get=0.887273 miss=0 | diskFreeGB=356.4 inflight=3 tiers=[t0:7/4 t1:5/4 t2:5/4 t3:2/4] L0:19+0..4 L1:26+2..4 L2:25+0..4 L3:25+4..4
+  [265.597 s] w/s=0 r/s=41332 lat=193.503us wasted-probes/get=0.889787 miss=0 | diskFreeGB=356.4 inflight=3 tiers=[t0:7/4 t1:5/4 t2:5/4 t3:2/4] L0:19+0..4 L1:26+2..4 L2:25+0..4 L3:25+4..4
+  [275.603 s] w/s=0 r/s=46065 lat=173.609us wasted-probes/get=0.879328 miss=0 | diskFreeGB=356.4 inflight=3 tiers=[t0:7/4 t1:5/4 t2:5/4 t3:2/4] L0:19+0..4 L1:26+2..4 L2:25+0..4 L3:25+4..4
+  [285.611 s] w/s=0 r/s=47450 lat=168.546us wasted-probes/get=0.878176 miss=0 | diskFreeGB=356.4 inflight=3 tiers=[t0:7/4 t1:5/4 t2:5/4 t3:2/4] L0:19+0..4 L1:26+2..4 L2:25+0..4 L3:25+4..4
+[tiering] alloc-out bucket-28
+  [295.617 s] w/s=0 r/s=41810 lat=191.288us wasted-probes/get=0.897287 miss=0 | diskFreeGB=356.5 inflight=4 tiers=[t0:8/4 t1:5/4 t2:5/4 t3:2/4] L0:19+0..4 L1:26+2..4 L2:25+0..4 L3:25+4..4
+[tiering] partition bucket-28 base=0: open=0.02s loop=3.06s keys=4292057 ssts=7
+  [305.624 s] w/s=0 r/s=40192 lat=199.006us wasted-probes/get=1.05336 miss=0 | diskFreeGB=356.2 inflight=4 tiers=[t0:8/4 t1:6/4 t2:5/4 t3:2/4] L0:19+0..4 L1:26+2..4 L2:25+0..4 L3:25+4..4
+  [315.63 s] w/s=0 r/s=44273 lat=180.626us wasted-probes/get=1.0484 miss=0 | diskFreeGB=356.2 inflight=4 tiers=[t0:8/4 t1:6/4 t2:5/4 t3:2/4] L0:19+0..4 L1:26+2..4 L2:25+0..4 L3:25+4..4
