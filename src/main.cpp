@@ -3699,7 +3699,12 @@ int main(int argc, char* argv[]) {
         double update_frac = 0.5, widen_ratio = 0.5, narrow_ratio = 0.0, governor_fill = 0.0, governor_fpr = 0.0;
         long long memtable_kb = 512;  // default 512 KB; bump for large runs
         long long num_memtables_opt = 2;  // shards per set (per-shard rwlock)
-        int compaction_threads = 1, flush_threads = 1;  // bump for large runs
+        // compaction_threads 0 = let DatabaseConfig auto-size it (cores/2, clamped 1..8).
+        // It was hardcoded to 1 here, which is how every churn measurement in this
+        // project came to run one merge thread against --flush-threads 20, with four
+        // tiers simultaneously over their merge trigger. Measured cost of that default:
+        // 280k vs 499k sustainable overwrite ops/s.
+        int compaction_threads = 0, flush_threads = 1;  // bump for large runs
         int merge_partitions = 1;
         bool skip_verify = false;  // skip the slow post-load/at-rest/empty/structural/invariant scans
         bool fixed_keyspace = false;  // --fixed-keyspace: pure overwrite, DB size constant (RocksDB Test 5)

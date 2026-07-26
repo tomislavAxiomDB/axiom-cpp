@@ -70,7 +70,29 @@ struct DatabaseConfig {
     // Number of background flush threads
     size_t num_flush_threads = 1;
     
-    // Number of background compaction threads (used with flush threads for TRLMap persistence semaphore count)
+    // Number of background compaction threads (used with flush threads for TRLMap
+    // persistence semaphore count).
+    //
+    // 0 = AUTO: resolved at construction to clamp(hardware_concurrency/2, 1, 8).
+    // This used to default to 0 meaning literally NO background compaction threads --
+    // Database's constructor loops num_compaction_threads times with no fallback, so an
+    // embedder using a default DatabaseConfig in size-tiered mode got no background
+    // compaction at all and unbounded tier growth. The benchmark harness masked it by
+    // always passing 1, which is why every steady-state measurement in this project
+    // until now ran with ONE merge thread against twenty flushers.
+    //
+    // Measured on an 8-vCPU box (50M load + 60M fixed-keyspace overwrite, sustainable
+    // ops/s over churn+drain, one run per arm):
+    //     threads:  1        2        4        8
+    //     ops/s:    280,147  460,532  499,010  460,656
+    // ...i.e. +78% from 1 to 4, essentially all of it in the drain (112.0s -> 3.9s),
+    // and a regression at 8 consistent with oversubscription on 8 vCPUs. Hence
+    // cores/2, capped at 8 because past 4 was already turning down here and larger
+    // core counts are unmeasured.
+    //
+    // Set explicitly to any nonzero value to override. There is no longer a way to run
+    // size-tiered mode with zero background compaction threads, which was never a
+    // sensible configuration -- drive Compact() directly if you need manual control.
     size_t num_compaction_threads = 0;
 
     // P-way partitioned merges: each merge splits its key range across P

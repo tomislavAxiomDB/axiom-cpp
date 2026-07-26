@@ -210,8 +210,17 @@ Database::Database(const DatabaseConfig& config)
         flush_threads_.emplace_back(&Database::FlushWorkerThread, this);
     }
 
-    // Start background compaction threads (tiered mode)
+    // Start background compaction threads (tiered mode).
+    // num_compaction_threads == 0 means AUTO, not "none" -- see database.h. Resolving it
+    // here rather than in the header keeps the default machine-dependent, and resolving
+    // it back into config_ means anything that reads the config later (logging, the
+    // TRLMap persistence semaphore count) sees the effective value rather than 0.
     if (config_.size_tiered) {
+        if (config_.num_compaction_threads == 0) {
+            const unsigned hw = std::thread::hardware_concurrency();
+            const size_t derived = hw ? static_cast<size_t>(hw) / 2 : 1;
+            config_.num_compaction_threads = std::clamp<size_t>(derived, 1, 8);
+        }
         compaction_threads_.reserve(config_.num_compaction_threads);
         for (size_t i = 0; i < config_.num_compaction_threads; ++i) {
             compaction_threads_.emplace_back(&Database::CompactionWorkerThread, this);
