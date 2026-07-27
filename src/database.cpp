@@ -56,6 +56,24 @@ Database::Database(const DatabaseConfig& config)
         config_.num_memtables = std::clamp<size_t>(hw ? hw : 4, 2, 16);
     }
 
+    // CLAMP FLUSH PARALLELISM TO TIER 0'S ID SPACE. Tier 0 owns exactly k_l0 bucket ids
+    // (see database.h: K_t is the id space, the merge trigger and the cap, one number),
+    // and every flush in flight holds one of them. More flush threads than ids is
+    // therefore unsatisfiable, not merely wasteful: the surplus workers can only sit in
+    // the allocator's wait loop. Measured symptom before the ranges were tightened -- 20
+    // flushers against 8 usable ids -- was individual flushes stalling 10-50s for an id,
+    // continuously, with neither CPU (6.8 of 8) nor device (68%) saturated, because the
+    // pipeline was starved of the token it needs to do any work at all.
+    // Resolved here, alongside the other AUTO resolutions, so there is exactly one place
+    // this can be wrong.
+    if (config_.size_tiered && config_.k_l0 > 0 &&
+        config_.num_flush_threads > config_.k_l0) {
+        std::cerr << "[config] num_flush_threads " << config_.num_flush_threads
+                  << " exceeds tier-0 id space k_l0=" << config_.k_l0
+                  << "; clamping (a flush without an id cannot proceed)" << std::endl;
+        config_.num_flush_threads = config_.k_l0;
+    }
+
     // Slab recycling retention = one memtable-set budget: steady-state slab
     // turnover is syscall-free while idle residency never exceeds what one
     // live set would hold anyway.
@@ -99,9 +117,20 @@ Database::Database(const DatabaseConfig& config)
         // (measured 0 of 83M at rest, against 11.2M/47.5M/24.3M in L1/L2/L3), so
         // the extra bits are charged against very few entries. Deeper tiers keep
         // 2*k_general: they are merge-rate bound, not flush-parallelism bound.
-        const uint32_t s0 = 2 * config_.k_l0 +
-                            static_cast<uint32_t>(std::max<size_t>(1, config_.num_flush_threads));
-        const uint32_t s = 2 * config_.k_general;
+        // K_t IS THE ID SPACE. No multiplier, no additive slack: a tier owns exactly K_t
+        // bucket ids, so ceil(log2(K_t)) value bits name every run it can ever hold, and
+        // the merge trigger, the hard cap and the routing range are one number. Anything
+        // added here (the old 2*K_t + num_flush_threads) makes every K_t-derived estimate
+        // -- bsp, FPR, valueBits, space amp -- describe a tier smaller than the one that
+        // actually exists.
+        //
+        // In-flight flushes draw from these SAME ids rather than from extra ones, which is
+        // why num_flush_threads is clamped to k_l0 above: a flush with no id cannot
+        // proceed, so more flushers than tier-0 ids is unsatisfiable by construction, and
+        // contention for the last free id is resolved by waiting (the flush gate), not by
+        // widening the range.
+        const uint32_t s0 = config_.k_l0;
+        const uint32_t s = config_.k_general;
         size_t tiers_needed = 1;
         {
             uint32_t max_marker_id = 0;
@@ -118,6 +147,47 @@ Database::Database(const DatabaseConfig& config)
                     any = true;
                 } catch (...) {
                 }
+            }
+            // LAYOUT GUARD. Tier membership is implicit in the bucket id, so the line
+            // below RECONSTRUCTS the tier count by inverting the id->tier mapping over
+            // whatever markers exist. That inversion is only valid under the SAME K_t the
+            // ids were minted with: the ranges are functions of K_t, so reopening with a
+            // different K_t silently re-partitions existing ids and maps live runs to the
+            // wrong tiers. Observed 2026-07-26 after K_t went 4 -> 8 (ranges 28/8 -> 8/8):
+            // markers from an earlier layout inverted to 9 tiers for 2.7M keys, where the
+            // cascade permits 3-4. That looked like a compaction bug and was not one.
+            //
+            // So the layout is PERSISTED and a mismatch is refused rather than re-derived.
+            // Silently continuing is data loss: runs become unreachable at their recorded
+            // tier and merges would consume the wrong inputs.
+            const std::string layout_path = config_.data_directory + "/layout.meta";
+            const std::string layout_now =
+                "k_l0=" + std::to_string(config_.k_l0) +
+                " k_general=" + std::to_string(config_.k_general) + "\n";
+            if (any) {
+                std::ifstream lin(layout_path);
+                std::string prev((std::istreambuf_iterator<char>(lin)),
+                                 std::istreambuf_iterator<char>());
+                if (prev.empty()) {
+                    std::cerr << "[layout] FATAL: data directory holds runs but no "
+                                 "layout.meta; its K_t is unknown, so tier membership "
+                                 "cannot be reconstructed safely. Refusing to open."
+                              << std::endl;
+                    std::abort();
+                }
+                if (prev != layout_now) {
+                    std::cerr << "[layout] FATAL: K_t mismatch. directory was written with '"
+                              << prev.substr(0, prev.find('\n'))
+                              << "', this process has '"
+                              << layout_now.substr(0, layout_now.find('\n'))
+                              << "'. Tier ranges are functions of K_t, so reopening would "
+                                 "map existing runs to the wrong tiers. Refusing to open."
+                              << std::endl;
+                    std::abort();
+                }
+            } else {
+                std::ofstream lout(layout_path, std::ios::trunc);
+                lout << layout_now;
             }
             if (any && max_marker_id >= s0) {
                 tiers_needed = 2 + static_cast<size_t>((max_marker_id - s0) / s);
@@ -242,6 +312,66 @@ Database::~Database() {
     Shutdown();
 }
 
+size_t Database::TierBacklogLocked(uint32_t tier) const {
+    // Complete runs in this tier that no merge has claimed. INFORMATIONAL ONLY (the
+    // diag prints backlog+claimed so a full tier's reason is visible); the invariant
+    // below is enforced on the PHYSICAL count. Caller must hold compacting_mutex_.
+    const auto runs = bucket_id_allocator_->GetCompleteRunsInTier(tier);
+    size_t backlog = 0;
+    for (const auto& r : runs)
+        if (!compacting_ids_.count(r.id)) ++backlog;
+    return backlog;
+}
+
+uint32_t Database::TierHardCap(uint32_t tier) const {
+    // The tier's HARD run limit, derived from its BUCKET-ID SPACE -- not from k, and not
+    // from bytes. Every physical run holds one id out of [lo,hi], and that range is what
+    // the TRLMap level's valueBits names; a run with no id cannot be addressed by the map
+    // at all. The allocator already enforces this downstream (AllocateForL0's
+    // wait-never-drop loop, merges failing resource_unavailable_try_again on a full output
+    // range), which converts a structural limit into retry storms. This is the same bound
+    // expressed upstream where it can be honoured by admission control.
+    //
+    // The range IS K_t (s0 = k_l0, s = k_general -- no multiplier, no additive slack), so
+    // this returns K_t and there is nothing to subtract. A reservation margin here would
+    // reintroduce exactly the discrepancy being removed: it would cap complete runs below
+    // the number the level's valueBits can name, so K_t would again mean two different
+    // things. In-flight flushes and merge outputs draw from these same K_t ids, and
+    // contention for the last free one is resolved by WAITING (the flush gate and the
+    // allocator's wait-never-drop loop), not by giving the tier more ids than K_t.
+    const auto [lo, hi] = bucket_id_allocator_->TierRange(tier);
+    return (hi >= lo) ? (hi - lo + 1) : 1u;
+}
+
+bool Database::TierHasRoomFor(uint32_t tier) const {
+    // THE INVARIANT (author, 2026-07-26): NO TIER MAY EXCEED ITS OWN K UNDER ANY
+    // CIRCUMSTANCES. Enforced at the only place it can be -- run CREATION -- because
+    // pacing is advisory: a token bucket slows arrivals but bounds nothing.
+    //   flush        -> creates a run in tier 0
+    //   merge of t   -> creates a run in tier t+1
+    //
+    // PHYSICAL count, not the unclaimed backlog. Two reasons, and the second is the
+    // decisive one:
+    //   1. Every physical run consumes a bucket id from the tier's range, and that range
+    //      is what the TRLMap's valueBits names. Addressability is a hard structural
+    //      limit -- exceed it and the map cannot route the run at all, which is why
+    //      AllocateForL0 already has a wait-never-drop loop and merges can fail with
+    //      resource_unavailable_try_again on a full output range.
+    //   2. INCREMENTAL COMPACTION (author's stated direction) relocates keys from
+    //      shallower to deeper runs and frees each input sstable as it is absorbed. Under
+    //      that model an input run is not "consumed at commit" but progressively, so
+    //      accounting that treats claimed runs as already-gone cannot be made correct.
+    //      Bounding the physical count is the precondition for it.
+    //
+    // The limit is TierHardCap (id space), NOT k. k is when a tier becomes MERGEABLE and
+    // pacing begins; the id range is how many runs can exist at all. Capping at k instead
+    // was 7x stricter than the structure requires for tier 0 (4 vs 28 ids) and cost
+    // 36% of steady-state throughput (857k -> 545k) for nothing structural.
+    const uint32_t k = (tier == 0) ? config_.k_l0 : config_.k_general;
+    if (k == 0) return true;
+    return bucket_id_allocator_->GetCompleteRunsInTier(tier).size() < TierHardCap(tier);
+}
+
 uint32_t Database::WritePressurePct() const {
     // Normalise every downstream stage onto one scale: 100 == that stage's slowdown
     // threshold, 200 == its stop threshold. Returns the worst stage, because the pipeline
@@ -253,12 +383,12 @@ uint32_t Database::WritePressurePct() const {
             static_cast<uint32_t>(q * 100ull / config_.flush_backlog_slowdown_sets);
         if (p > worst) worst = p;
     }
-    if (config_.tier_runs_slowdown_mult > 0) {
-        // tier_runs_pct_ is already percent-of-merge-trigger (100 == at trigger), and the
-        // stage's limit is slowdown_mult trigger-multiples, so dividing lands it on the
-        // same 100-==-limit scale as the flush term.
-        const uint32_t rp = tier_runs_pct_.load(std::memory_order_relaxed);
-        const uint32_t p = rp / static_cast<uint32_t>(config_.tier_runs_slowdown_mult);
+    {
+        // Already normalised by TryCompactOneTier (100 == at k, pace; 200 == at the id
+        // space cap, stop), per tier from that tier's own k and range. Nothing to scale
+        // here, and no threshold knobs: both thresholds are structural, so a config value
+        // could only misstate them.
+        const uint32_t p = tier_runs_pct_.load(std::memory_order_relaxed);
         if (p > worst) worst = p;
     }
     return worst;
@@ -268,6 +398,18 @@ void Database::ApplyWriteBackpressure(size_t write_bytes) {
     // Fast path: two relaxed loads and a compare. Unpressured writes pay nothing else.
     uint32_t pressure = WritePressurePct();
     if (pressure < 100) return;
+
+    // Pressured: from here every exit path may have slept, so time the whole
+    // remainder. RAII because there are three returns below.
+    struct Recorder {
+        StallSite& site;
+        std::chrono::steady_clock::time_point t0;
+        ~Recorder() {
+            site.Record(static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - t0).count()));
+        }
+    } rec{stall_backpressure_, std::chrono::steady_clock::now()};
 
     if (pressure >= 200) {
         // STOP. Timed wait, not an indefinite one: the compaction term is refreshed by a
@@ -353,8 +495,17 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
     // Select memtable atomically, swapping set if needed
     Memtable* memtable = nullptr;
     {
-        std::lock_guard<std::mutex> lock(active_set_mutex_);
-        
+        // try_lock first: an uncontended acquire is not timed at all, so the
+        // fast path keeps its cost and only a real wait is attributed.
+        std::unique_lock<std::mutex> lock(active_set_mutex_, std::try_to_lock);
+        if (!lock.owns_lock()) {
+            const auto wait_t0 = std::chrono::steady_clock::now();
+            lock.lock();
+            stall_setmutex_.Record(static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - wait_t0).count()));
+        }
+
         // Ensure we have an active set
         if (!active_memtable_set_) {
             active_memtable_set_ = new MemtableSet(
@@ -376,16 +527,35 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
         
         // If selection failed (all full or locked), atomically swap and select from new set
         if (!memtable) {
+            // Rotation: this runs holding the GLOBAL active_set_mutex_, so its
+            // duration is a hard floor on every other writer's stall (they show
+            // up in stall_setmutex_). Timed unconditionally because the branch
+            // is taken once per set, not once per Put.
+            const auto rot_t0 = std::chrono::steady_clock::now();
             // Lock the old set to prevent new writes
+            // Step timers: `step` closes the previous step and opens the next, so
+            // the seven sites sum to the whole critical section.
+            auto step_t = std::chrono::steady_clock::now();
+            auto step = [&](RotStep s) {
+                const auto now = std::chrono::steady_clock::now();
+                rot_steps_[s].Record(static_cast<uint64_t>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(now - step_t).count()));
+                step_t = now;
+            };
             active_memtable_set_->Lock();
-            
-            // Capture the WAL file path for this memtable set before creating a new one
+            step(kRotLock);
+
+            // Capture the WAL file path for this memtable set before creating a
+            // new one. Under wal_mutex_ because CreateNewWAL is the other writer
+            // of this field -- this IS the 137.9ms stall, kept deliberately until
+            // the decision itself can move off the rotation path.
             std::string wal_file_path;
             {
                 std::lock_guard<std::mutex> wal_lock(wal_mutex_);
                 wal_file_path = current_wal_file_path_;
             }
-            
+            step(kRotWalPath);
+
             // Move to flush queue with its WAL file path
             {
                 std::lock_guard<std::mutex> queue_lock(flush_queue_mutex_);
@@ -393,22 +563,30 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
                 flush_queue_len_.store(flush_queue_.size(), std::memory_order_relaxed);
                 active_memtable_set_ = nullptr;  // Transfer ownership to queue
             }
+            step(kRotQPush);
 
             // Create new active MemtableSet, sized adaptively (sqrt of on-disk
             // bytes, floored at config, capped 512MB) so run-creation rate
             // falls as the DB grows and the bucket-ID footprint stays bounded.
             const size_t set_bytes = AdaptiveSetBytes();
+            step(kRotBytes);
             SlabPool::Instance().SetRetentionCap(set_bytes);
+            step(kRotSlab);
             active_memtable_set_ = new MemtableSet(
                 config_.num_memtables,
                 set_bytes / config_.num_memtables
             );
+            step(kRotAlloc);
             // Rotate the WAL asynchronously: the marker rides the ring so all
             // enqueued entries land in the old set's file first.
             RotateWALAsync();
+            step(kRotWalRotate);
 
             // Select from new set (should always succeed since it's empty)
             memtable = active_memtable_set_->SelectMemtable();
+            stall_rotation_.Record(static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - rot_t0).count()));
         }
     }
     
@@ -1311,20 +1489,36 @@ bool Database::Get(const uint8_t* key, size_t key_len,
     for (int probe_attempt = 0; probe_attempt < 2; probe_attempt++) {
     bool saw_skip = false;
     {
-        std::shared_lock<std::shared_mutex> metadata_lock(bucket_metadata_mutex_);
-
         for (const std::string& bucket_id : bucket_order) {
-            auto metadata_it = bucket_metadata_.find(bucket_id);
-            if (metadata_it == bucket_metadata_.end()) {
-                // Marker resolved but metadata not yet published (the
-                // microsecond gap between RegisterCompactedRun and the
-                // metadata callback): a TRANSITION, not a stale candidate —
-                // flag it so the fallback/retry machinery engages instead of
-                // silently returning a false miss.
-                saw_skip = true;
-                continue;
+            // Resolve THIS candidate under a brief shared lock, copy the
+            // refcounted metadata out, and release before any page read. Two
+            // properties matter and they pull in opposite directions:
+            //   - the lock must not span I/O (it made publishers wait on reader
+            //     disk latency: rotation 138ms, drain-merge registration 57-70s),
+            //   - resolution must stay LAZY, one candidate at a time. Resolving
+            //     the whole candidate list up front widens the resolve->probe
+            //     window from instantaneous to the length of the entire probe,
+            //     so a run retired mid-probe still gets read; CompactRuns
+            //     deletes input files without taking this lock, so those reads
+            //     hit deleted files and cost a wasted probe plus a retry
+            //     (measured: read amp 0.31 -> 1.0).
+            // Per-candidate resolve-then-release satisfies both.
+            std::shared_ptr<const BucketMetadata> metadata_ptr;
+            {
+                std::shared_lock<std::shared_mutex> metadata_lock(bucket_metadata_mutex_);
+                auto metadata_it = bucket_metadata_.find(bucket_id);
+                if (metadata_it == bucket_metadata_.end()) {
+                    // Marker resolved but metadata not yet published (the
+                    // microsecond gap between RegisterCompactedRun and the
+                    // metadata callback): a TRANSITION, not a stale candidate —
+                    // flag it so the fallback/retry machinery engages instead of
+                    // silently returning a false miss.
+                    saw_skip = true;
+                    continue;
+                }
+                metadata_ptr = metadata_it->second;
             }
-            const BucketMetadata& metadata = metadata_it->second;
+            const BucketMetadata& metadata = *metadata_ptr;
 
             size_t candidate_page = metadata.find_candidate_page(key_vec);
             if (candidate_page == SIZE_MAX) {
@@ -1587,6 +1781,32 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                 return true;
             }
             stat_probe_misses_.fetch_add(1, std::memory_order_relaxed);
+            // WASTED-PROBE ATTRIBUTION. A single lumped miss counter cannot be acted on:
+            // the three causes have three different fixes, and the TRLMap is a MAPLET, so
+            // none of them should scale with how many runs a tier holds. Runs are
+            // IMMUTABLE, which is what makes the first two separable:
+            //
+            //   scan_result == 0  -> the run still exists and does NOT contain the key.
+            //       An immutable run either has the key or never did, and a route means
+            //       the map said it does, so this is a FINGERPRINT FALSE POSITIVE. Should
+            //       track n_total / 2^K_effective and nothing else.
+            //   scan_result == -1 -> a page read failed, i.e. the run's files are gone.
+            //       The route outlived its run: a STALE ROUTE, charged to sweep latency
+            //       (the route flip lags the file deletion), not to the filter.
+            //   probe_attempt > 0 -> this probe is a RE-PROBE from the transition retry
+            //       ladder, so one logical Get charged several probes. Charged to commit
+            //       races, not to the filter either.
+            //
+            // Only the first is the FPR the collision model predicts (n/2^K). At K=31 with
+            // 88.7M entries that model says 0.041 wasted probes/Get and we measure 0.181,
+            // so at most a quarter of the residual can be the filter -- these counters say
+            // which of the other two owns the rest.
+            if (scan_result == 0) {
+                stat_probe_fp_.fetch_add(1, std::memory_order_relaxed);
+            } else if (scan_result == -1) {
+                stat_probe_stale_.fetch_add(1, std::memory_order_relaxed);
+            }
+            if (probe_attempt > 0) stat_probe_reprobe_.fetch_add(1, std::memory_order_relaxed);
             // 0: not in this bucket; -1: bucket compacted away under us (data is in the
             // newer output run, which precedes this one in recency order). Either way,
             // keep looking in older buckets.
@@ -1830,7 +2050,7 @@ void Database::TriggerFlushIfNeeded() {
         std::lock_guard<std::mutex> wal_lock(wal_mutex_);
         wal_file_path = current_wal_file_path_;
     }
-    
+
     // Move to flush queue with its WAL file path
     {
         std::lock_guard<std::mutex> queue_lock(flush_queue_mutex_);
@@ -1920,9 +2140,26 @@ bool Database::TryCompactOneTier() {
         // compaction has caught up -- which is correct -- but would also miss a tier
         // sitting at 99% of trigger, and more importantly would leave the value stale
         // whenever no tier qualifies.
-        if (k > 0) {
-            const uint32_t pct = static_cast<uint32_t>(runs * 100ull / k);
-            if (pct > max_runs_pct) max_runs_pct = pct;
+        //
+        // Publish this tier's pressure ALREADY NORMALISED to the 100==pace / 200==stop
+        // scale, computed from the tier's OWN k and id-space cap. Publishing a raw
+        // percent-of-k and dividing later cannot express these two thresholds, because
+        // they come from different quantities: k (mergeable, pace) and TierHardCap (id
+        // space, stop). The pacing signal and the hard gate therefore measure the same
+        // thing by construction -- an earlier version paced on one and gated on the
+        // other, releasing writers straight into a gate that refused them.
+        {
+            const uint32_t cap = TierHardCap(static_cast<uint32_t>(t));
+            uint32_t p;
+            if (runs >= cap) {
+                p = 200;                                  // id space exhausted: stop
+            } else if (runs >= k) {
+                const uint32_t span = (cap > k) ? (cap - k) : 1u;
+                p = 100 + static_cast<uint32_t>((100ull * (runs - k)) / span);
+            } else {
+                p = static_cast<uint32_t>(100ull * runs / k);   // below k: no action
+            }
+            if (p > max_runs_pct) max_runs_pct = p;
         }
         if (runs < k) continue;
         const auto [lo, hi] = bucket_id_allocator_->TierRange(static_cast<uint32_t>(t));
@@ -1948,6 +2185,17 @@ bool Database::TryCompactOneTier() {
     for (const Cand& c : cands) {
         const size_t t = c.tier;
 
+        // INVARIANT GATE: this merge would create a run in t+1, so refuse if t+1 is
+        // already at its k. Skipping (not returning) is what keeps this livelock-free:
+        // the candidate list is sorted by ID-range occupancy descending with deeper
+        // tiers breaking ties, so a full t+1 sorts AHEAD of t and was already offered a
+        // merge this same pass -- capacity is freed from the bottom up. The deepest tier
+        // always has room because its output tier is created on demand
+        // (EnsureTierExists), so the chain can never be blocked end to end.
+        if (t + 1 < num_tiers && !TierHasRoomFor(static_cast<uint32_t>(t + 1))) {
+            continue;
+        }
+
         // Claim the K oldest complete runs of this tier not already being merged.
         std::vector<std::string> input_ids;
         std::vector<uint32_t> claimed;
@@ -1966,12 +2214,22 @@ bool Database::TryCompactOneTier() {
                                             trl_map_->GetValueWidth(static_cast<uint16_t>(b.id));
                                  });
             }
+            // ONE MERGE PER SOURCE TIER (see merging_tiers_). With this held, tier t is
+            // the sole producer into t+1 and has at most one unregistered output, so the
+            // destination check below is exact.
+            if (merging_tiers_.count(static_cast<uint32_t>(t))) continue;
+            // INVARIANT: the output lands in t+1, so t+1 must have room for one more
+            // PHYSICAL run. Checked under compacting_mutex_, the same lock the claim
+            // takes, so "there is room" and "I am taking it" cannot be separated.
+            if (t + 1 < num_tiers && !TierHasRoomFor(static_cast<uint32_t>(t + 1)))
+                continue;
             for (const auto& r : runs) {
                 if (compacting_ids_.count(r.id)) continue;
                 claimed.push_back(r.id);
                 if (claimed.size() == c.k) break;
             }
             if (claimed.size() < c.k) continue;
+            merging_tiers_.insert(static_cast<uint32_t>(t));  // released in unclaim
             // MERGE ORDER MUST REMAIN AGE ORDER regardless of selection order:
             // the k-way merge's dedup is last-cursor-wins (= newest wins), so
             // inputs are re-sorted by run min_seq before becoming cursors —
@@ -2012,6 +2270,7 @@ bool Database::TryCompactOneTier() {
             for (uint32_t id : claimed) compacting_ids_.erase(id);
             if (pending_output_num->has_value())
                 pending_merge_inputs_.erase(pending_output_num->value());
+            merging_tiers_.erase(static_cast<uint32_t>(t));
             in_flight_compactions_.fetch_sub(1, std::memory_order_relaxed);
         };
 
@@ -2042,7 +2301,7 @@ bool Database::TryCompactOneTier() {
                 // Publish the output run before CompactRuns removes the inputs, so readers
                 // never observe a window with neither visible.
                 std::unique_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
-                bucket_metadata_[out_meta.bucket_id] = out_meta;
+                PublishBucketMetadataLocked(out_meta.bucket_id, out_meta);
             },
             on_output_allocated,
             config_.merge_partitions);
@@ -2051,7 +2310,7 @@ bool Database::TryCompactOneTier() {
             {
                 std::unique_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
                 for (const std::string& bid : input_ids) {
-                    bucket_metadata_.erase(bid);
+                    RetireBucketMetadataLocked(bid);
                 }
             }
             if (config_.verbose_tiering) {
@@ -2152,7 +2411,11 @@ bool Database::EnsureTierExists(uint32_t tier) {
         // as widening, safe against concurrent readers/writers.
         const uint32_t last = static_cast<uint32_t>(bucket_id_allocator_->NumTiers()) - 1;
         const uint32_t hi = bucket_id_allocator_->TierRange(last).second;
-        const uint32_t range_size = 2 * config_.k_general;
+        // K_t exactly, matching the ranges the constructor hands out (s = k_general).
+        // A tier created on demand must have the SAME id space as one created at
+        // startup, or valueBits differs between levels holding the same tier depth and
+        // every K_t-derived estimate splits into two answers.
+        const uint32_t range_size = config_.k_general;
 
         // Size the new level from LIVE state, not config: fit the FIRST merge
         // (measured — the source level's packed entry count IS the incoming
@@ -2212,14 +2475,40 @@ bool Database::EnsureTierExists(uint32_t tier) {
     return true;
 }
 
-size_t Database::AdaptiveSetBytes() const {
-    uint64_t disk_bytes = 0;
-    {
-        std::shared_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
-        for (const auto& [id, md] : bucket_metadata_) {
-            disk_bytes += static_cast<uint64_t>(md.num_pages()) * 4096ull;
-        }
+void Database::PublishBucketMetadataLocked(const std::string& bucket_id, BucketMetadata md) {
+    const uint64_t new_pages = static_cast<uint64_t>(md.num_pages());
+    auto shared = std::make_shared<const BucketMetadata>(std::move(md));
+    auto it = bucket_metadata_.find(bucket_id);
+    if (it != bucket_metadata_.end()) {
+        // Re-publish of a live id (recovery/reload): discount the old extent
+        // first. Readers already holding the old pointer keep a valid object —
+        // it is immutable and outlives them by refcount, not by this lock.
+        disk_pages_total_.fetch_sub(static_cast<uint64_t>(it->second->num_pages()),
+                                    std::memory_order_relaxed);
+        it->second = std::move(shared);
+    } else {
+        bucket_metadata_.emplace(bucket_id, std::move(shared));
     }
+    disk_pages_total_.fetch_add(new_pages, std::memory_order_relaxed);
+}
+
+void Database::RetireBucketMetadataLocked(const std::string& bucket_id) {
+    auto it = bucket_metadata_.find(bucket_id);
+    if (it == bucket_metadata_.end()) return;  // already retired; counter untouched
+    disk_pages_total_.fetch_sub(static_cast<uint64_t>(it->second->num_pages()),
+                                std::memory_order_relaxed);
+    // Erasing drops this map's reference only: a reader mid-probe on the retired
+    // run holds its own, so its in-flight page reads stay valid to completion.
+    bucket_metadata_.erase(it);
+}
+
+size_t Database::AdaptiveSetBytes() const {
+    // ONE relaxed load. This runs inside the rotation critical section (under the
+    // global active_set_mutex_), so it must never touch bucket_metadata_mutex_ —
+    // readers hold that shared across O_DIRECT page reads, which turned rotation
+    // into a disk-latency-bound stall for every writer. See disk_pages_total_.
+    const uint64_t disk_bytes =
+        disk_pages_total_.load(std::memory_order_relaxed) * 4096ull;
     const double base = static_cast<double>(config_.num_memtables) *
                         static_cast<double>(config_.max_memtable_size);
     constexpr double kC = 2.0 * 1024 * 1024;      // S_total=128MB at ~8GB on disk
@@ -2241,12 +2530,120 @@ std::string Database::CompactionStateString() const {
     }
     os << "inflight=" << in_flight_compactions_.load(std::memory_order_relaxed) << " tiers=[";
     const size_t num_tiers = bucket_id_allocator_->NumTiers();
-    for (size_t t = 0; t < num_tiers; ++t) {
-        const uint32_t k = (t == 0) ? config_.k_l0 : config_.k_general;
-        const size_t runs = bucket_id_allocator_->GetCompleteRunsInTier(static_cast<uint32_t>(t)).size();
-        os << (t ? " " : "") << "t" << t << ":" << runs << "/" << k;
+    {
+        // "tN:backlog+merging/k". BACKLOG is what the invariant bounds (runs awaiting
+        // compaction); the +merging part is claimed by an in-flight merge and is work in
+        // progress, not debt. Printing only the total made the invariant unverifiable:
+        // one merge per tier claims k runs, so a total of up to 2k is legal and a
+        // violation is indistinguishable from healthy overlap.
+        std::lock_guard<std::mutex> lock(compacting_mutex_);
+        for (size_t t = 0; t < num_tiers; ++t) {
+            const uint32_t k = (t == 0) ? config_.k_l0 : config_.k_general;
+            const size_t total =
+                bucket_id_allocator_->GetCompleteRunsInTier(static_cast<uint32_t>(t)).size();
+            const size_t backlog = TierBacklogLocked(static_cast<uint32_t>(t));
+            os << (t ? " " : "") << "t" << t << ":" << backlog;
+            if (total > backlog) os << "+" << (total - backlog);
+            os << "/" << k;
+        }
     }
     os << "]";
+    return os.str();
+}
+
+std::string Database::EffectiveKDiagString() const {
+    // ENTRY-WEIGHTED effective K, and the false-candidate rate it implies.
+    //
+    // Why this is not just DrainDiagString's fc: that computes n/2^(bsp+la) at the FIELD
+    // width, i.e. what the level WOULD deliver if every entry carried the full lookahead.
+    // Entries actually carry the width they were written with, and K_target grows with
+    // n_total, so an old entry keeps the smaller K it was born with until compaction
+    // rewrites it. At 100M that gap was 4x: field-width fc said 0.018-0.040 while the
+    // read path measured 0.157, and 0.157 back-solves to an effective K of 30.0 -- exactly
+    // K_target from when the database was ~50M entries. This makes that visible directly.
+    //
+    // The weight is each RUN's size, because a TRLMap value IS a bucket id: value v names
+    // run v, so the entries carrying width w(v) are precisely the KVs in run v. That lets
+    // the whole thing be computed from existing accessors -- GetValueWidth(v) and the run's
+    // page count -- with no scan of TRLMap chunks and no chunk locks taken.
+    //
+    // Keys-per-page is derived globally (total entries / total pages) rather than assumed:
+    // record size varies with the workload, and a wrong constant here would silently
+    // rescale every level's contribution.
+    std::ostringstream os;
+    const auto levels = trl_map_->GetLevelLayout();
+    if (levels.empty()) return os.str();
+
+    struct RunInfo { uint64_t pages; uint32_t tier; uint16_t value; };
+    std::vector<RunInfo> runs;
+    uint64_t total_pages = 0;
+    {
+        std::shared_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
+        runs.reserve(bucket_metadata_.size());
+        for (const auto& [bid, md] : bucket_metadata_) {
+            const uint32_t id = bucket_id_allocator_->ParseBucketId(bid);
+            uint32_t tier = 0;
+            for (size_t t = 0; t < bucket_id_allocator_->NumTiers(); ++t) {
+                const auto [lo, hi] = bucket_id_allocator_->TierRange(static_cast<uint32_t>(t));
+                if (id >= lo && id <= hi) { tier = static_cast<uint32_t>(t); break; }
+            }
+            const uint64_t p = static_cast<uint64_t>(md->num_pages());
+            runs.push_back({p, tier, static_cast<uint16_t>(id)});
+            total_pages += p;
+        }
+    }
+    if (runs.empty() || total_pages == 0) return os.str();
+
+    uint64_t total_entries = 0;
+    for (const auto& ll : levels)
+        total_entries += trl_map_->GetLevelPackedEntryCount(ll.levelIdx);
+    if (total_entries == 0) return os.str();
+    const double keys_per_page = static_cast<double>(total_entries) / static_cast<double>(total_pages);
+
+    double fc_real = 0.0, weighted_k = 0.0, counted = 0.0;
+    for (const auto& r : runs) {
+        if (r.tier >= levels.size()) continue;
+        const auto& ll = levels[r.tier];
+        const double n_r = static_cast<double>(r.pages) * keys_per_page;
+        const uint32_t k_r = ll.cfg.bitSpacePower + trl_map_->GetValueWidth(r.value);
+        fc_real += n_r / std::pow(2.0, static_cast<double>(k_r));
+        weighted_k += n_r * static_cast<double>(k_r);
+        counted += n_r;
+    }
+    if (counted <= 0.0) return os.str();
+    os << "keff_weighted=" << std::fixed << std::setprecision(2) << (weighted_k / counted)
+       << " fc_real=" << std::setprecision(4) << fc_real
+       << " entries=" << total_entries;
+    return os.str();
+}
+
+std::string Database::WriteStallDiagString() const {
+    // Per-site MAX in ms plus the number of times the site blocked at all.
+    // Reported cumulatively (not per-interval) because the acceptance metric is
+    // the worst put over the whole run — a max that resets would hide it.
+    std::ostringstream os;
+    auto emit = [&os](const char* name, const StallSite& s) {
+        const uint64_t n = s.count.load(std::memory_order_relaxed);
+        os << name << "=" << std::fixed << std::setprecision(1)
+           << static_cast<double>(s.max_ns.load(std::memory_order_relaxed)) / 1e6 << "ms/" << n;
+        if (n) {
+            os << "(avg" << std::setprecision(2)
+               << static_cast<double>(s.total_ns.load(std::memory_order_relaxed)) / n / 1e6 << ")";
+        }
+        os << " ";
+    };
+    emit("bp", stall_backpressure_);
+    emit("set", stall_setmutex_);
+    emit("rot", stall_rotation_);
+    // Rotation step maxima (ms), summing to the rot figure above.
+    static const char* kRotNames[kRotStepCount] = {
+        "lock", "walpath", "qpush", "bytes", "slab", "alloc", "walrot"};
+    os << "rotsub=[";
+    for (int i = 0; i < kRotStepCount; ++i) {
+        os << (i ? " " : "") << kRotNames[i] << " " << std::setprecision(1)
+           << static_cast<double>(rot_steps_[i].max_ns.load(std::memory_order_relaxed)) / 1e6;
+    }
+    os << "]ms";
     return os.str();
 }
 
@@ -2313,6 +2710,31 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
         // tier able to create its output tier on demand. If this ever does stall
         // indefinitely it is a loud, diagnosable scheduler bug rather than a
         // silent loss of a user's writes.
+        // INVARIANT GATE (author: no tier may exceed its k): this flush is about to
+        // create a run in tier 0, so wait until tier 0 has room for it. Waiting here
+        // stops the flush queue draining, which stops rotations, which blocks writers
+        // through the existing backpressure path -- the correct cascade, and the reason
+        // pacing alone was never enough (it slows arrivals but bounds nothing).
+        // Termination is the same argument as the allocation wait below: tier-0 merges
+        // free tier-0 capacity, TryCompactOneTier drains a full output tier before its
+        // feeder, and the deepest tier creates its output tier on demand.
+        {
+            auto gate_t0 = std::chrono::steady_clock::now();
+            auto gate_gripe = gate_t0 + std::chrono::seconds(10);
+            while (!TierHasRoomFor(0)) {
+                if (shutdown_flag_.load(std::memory_order_acquire)) break;
+                const auto now = std::chrono::steady_clock::now();
+                if (now >= gate_gripe) {
+                    std::cerr << "[flush] tier-0 at cap ("
+                              << bucket_id_allocator_->GetCompleteRunsInTier(0).size()
+                              << "/" << config_.k_l0 << "), waiting "
+                              << std::chrono::duration_cast<std::chrono::seconds>(now - gate_t0).count()
+                              << "s for a merge" << std::endl;
+                    gate_gripe = now + std::chrono::seconds(10);
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
         {
             auto t0 = std::chrono::steady_clock::now();
             auto next_gripe = t0 + std::chrono::seconds(10);
@@ -2391,7 +2813,7 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
     if (!error && metadata_opt.has_value()) {
         {
             std::unique_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
-            bucket_metadata_[bucket_id] = std::move(*metadata_opt);
+            PublishBucketMetadataLocked(bucket_id, std::move(*metadata_opt));
         }
         {
             // Published: candidates to this bucket now resolve normally.
@@ -2580,6 +3002,10 @@ void Database::WalDrainThreadMain() {
 void Database::RotateWALAsync() {
     std::string new_path;
     {
+        // wal_mutex_ makes id-mint + name + publish ONE atomic decision against
+        // CreateNewWAL, which is the other writer of both fields. Removing it
+        // raced the two: measured single-writer load 918k -> 593k puts/s, L0 bsp
+        // stalled at 18-19 instead of 22, read amp 0.33 -> 1.0+.
         std::lock_guard<std::mutex> lock(wal_mutex_);
         const uint64_t wal_id = next_wal_id_.fetch_add(1, std::memory_order_relaxed);
         new_path = config_.data_directory + "/wal-" + std::to_string(wal_id) + ".wal";
@@ -2606,30 +3032,33 @@ void Database::CreateNewWAL() {
     }
     
     // Check if we should reuse an existing empty WAL file
-    if (!current_wal_file_path_.empty() && std::filesystem::exists(current_wal_file_path_)) {
-        auto range = WAL::ReadSequenceNumberRange(current_wal_file_path_);
+    const std::string existing_path = current_wal_file_path_;
+    if (!existing_path.empty() && std::filesystem::exists(existing_path)) {
+        auto range = WAL::ReadSequenceNumberRange(existing_path);
         if (range.first == 0 && range.second == 0) {
             // Reuse the empty WAL file
             WALConfig wal_config;
             wal_config.max_bytes_threshold = config_.wal_max_bytes_threshold;
             wal_config.max_entries_threshold = config_.wal_max_entries_threshold;
             wal_config.num_memtables = config_.num_memtables;
-            wal_config.wal_file_path = current_wal_file_path_;
+            wal_config.wal_file_path = existing_path;
             wal_ = std::make_unique<WAL>(wal_config);
             return;
         }
     }
-    
+
     // Generate a new WAL file path with sequential ID
     uint64_t wal_id = next_wal_id_.fetch_add(1, std::memory_order_relaxed);
-    current_wal_file_path_ = config_.data_directory + "/wal-" + std::to_string(wal_id) + ".wal";
-    
+    const std::string fresh_path =
+        config_.data_directory + "/wal-" + std::to_string(wal_id) + ".wal";
+    current_wal_file_path_ = fresh_path;
+
     // Create new WAL
     WALConfig wal_config;
     wal_config.max_bytes_threshold = config_.wal_max_bytes_threshold;
     wal_config.max_entries_threshold = config_.wal_max_entries_threshold;
     wal_config.num_memtables = config_.num_memtables;
-    wal_config.wal_file_path = current_wal_file_path_;
+    wal_config.wal_file_path = fresh_path;
     wal_ = std::make_unique<WAL>(wal_config);
 }
 
@@ -2727,7 +3156,7 @@ void Database::LoadBucketMetadata() {
             BucketMetadata metadata;
             std::error_code error = metadata.load_from_disk(config_.data_directory, bucket_id);
             if (!error) {
-                bucket_metadata_[bucket_id] = std::move(metadata);
+                PublishBucketMetadataLocked(bucket_id, std::move(metadata));
             }
         }
         
@@ -2748,7 +3177,8 @@ void Database::PrintBucketStats() const {
     std::cout << "Total buckets: " << bucket_metadata_.size() << std::endl;
     std::cout << std::endl;
     
-    for (const auto& [bucket_id, metadata] : bucket_metadata_) {
+    for (const auto& [bucket_id, metadata_ptr] : bucket_metadata_) {
+        const BucketMetadata& metadata = *metadata_ptr;
         std::cout << "Bucket: " << bucket_id << std::endl;
         std::cout << "  Bucket number: " << metadata.bucket_number << std::endl;
         std::cout << "  Prefix length: " << metadata.prefix_length << " bytes" << std::endl;

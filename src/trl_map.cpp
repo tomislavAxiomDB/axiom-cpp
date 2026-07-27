@@ -2792,7 +2792,27 @@ void TRLMap::LevelLoadWorkerMain() {
             uint32_t bpe;
             uint32_t bsp_cur;
             uint32_t la_cur;
-            bool can_widen = true;  // widen promotes a VALID la bit: needs every value width >= 1
+            // WIDEN REQUIRES THE LEVEL TO BE OUT OF REGENERATION DEBT ENTIRELY, i.e. every
+            // value already at the FIELD width. Widening decrements EVERY value's registry
+            // width, so this is what keeps registry == field for all values, and therefore
+            // effective K == field K.
+            //
+            // The old gate only refused when some value was ALREADY at 0, which let a widen
+            // take a value from 1 to 0 -- an entry with no fingerprint beyond the slot
+            // index. MEASURED consequence (probesplit.log, wasted probes split by cause):
+            // every wasted probe was a fingerprint false positive -- stale routes 0.0000,
+            // retry re-probes 0.0002 -- at 0.1248/Get against the map's own field-width
+            // prediction of 0.028-0.048. L1 was sitting at w0=2 wmin=0 against a field la
+            // of 6, so those values' entries discriminated on bsp alone (K=24, not 30), and
+            // a quarter of L1's 14.3M entries at K=24 is 0.21 false candidates by itself --
+            // more than the whole measured residual.
+            //
+            // Cost of the stricter gate: bsp cannot track n while any debt is outstanding,
+            // so fill runs higher. That is the right trade -- fill costs SLOTS (memory),
+            // drained width costs FPR, and the FPR-vs-memory guarantee is the contract the
+            // TRLMap exists to keep. Repayment comes from compaction (NotifyBucketCreated
+            // restores one value to full per bucket creation) and from narrow (+1 to all).
+            bool can_widen = true;
             {
                 RcuReadGuard rcu;
                 const Layout& lay = *rcu_dereference(layout_);
@@ -2801,6 +2821,12 @@ void TRLMap::LevelLoadWorkerMain() {
                 bpe = lay.levels[level_index].bitsPerEntry;
                 bsp_cur = lay.levels[level_index].cfg.bitSpacePower;
                 la_cur = lay.levels[level_index].cfg.lookaheadBits;
+                // >= 1, not >= field. Requiring full repayment blocked widen so hard that
+                // bsp starved: L1 sat at bsp21 with fill 6.66 (needs ~24). Measured
+                // widengate.log -- it did eliminate width drain (w0=0, measurement matched
+                // the field-width model) but the field itself collapsed, so wasted probes
+                // went 0.1248 -> 0.1968-0.2417. Net worse. bsp must be free to track n;
+                // the contract is held by la = K_target - bsp_eff instead.
                 for (uint8_t w : lay.levels[level_index].value_widths)
                     if (w < 1) { can_widen = false; break; }
             }
@@ -2830,33 +2856,47 @@ void TRLMap::LevelLoadWorkerMain() {
                 int la_t = la_cur;  // Stage 1 (no FPR target): leave la to widen/narrow.
 
                 if (K_target > 0) {
-                    // DECOUPLED, and the algebra is why. The FPR contract is
-                    //     K = log2(n/p)                       (a)
-                    // and the memory-optimal split pins slots to the fill target
-                    //     bsp = log2(n/f)                     (b)
-                    // Subtracting: la = K - bsp = log2(n/p) - log2(n/f) = log2(f/p).
-                    // n CANCELS. The lookahead width is a CONSTANT of (f, p) -- at
-                    // f=0.5, p=0.05 it is log2(10) = 3.32 -> 4 bits -- and only bsp
-                    // tracks the data. K = bsp + la is then an IDENTITY, not an
-                    // invariant some feedback loop has to hold.
+                    // la ABSORBS the per-level bsp difference so that K is UNIFORM
+                    // across levels at K_target = log2(n_TOTAL/p).
                     //
-                    // The previous form solved (a) and (b) as a CONSTRAINED pair at
-                    // fixed K, so the two fought: la_t = K - bsp_t, and if that fell
-                    // below the floor, bsp_t was OVERRIDDEN to K - la_floor. Sacrificing
-                    // bsp is sacrificing fill, i.e. holding a level overfull to protect a
-                    // width that the algebra says never needed protecting. It also made
-                    // la_t move whenever bsp_t was clamped for any other reason (notably
-                    // regeneration debt), producing a target the rela could not deliver
-                    // and a level that reported "needs migration" forever -- governor=
-                    // pending outliving compaction=quiescent, with drains riding their
-                    // 600s cap.
+                    // The previous form set la = log2(f/p) from the per-level algebra
+                    //     K = log2(n_level/p), bsp = log2(n_level/f)  =>  la = log2(f/p)
+                    // and concluded that n cancels, so la is a constant of (f,p). That
+                    // cancellation only holds if the level IS the whole map. Applied
+                    // per level it pins EVERY level's false-candidate rate to p, so a
+                    // query pays p at each of L levels and the map delivers L*p, not p:
+                    // at f=0.5, p=0.05, la=4 and four levels, that is 0.20 wasted
+                    // probes/Get BY DESIGN. Measured 0.33 (the rest being drained
+                    // registry widths) against a 5% contract.
                     //
-                    // Deleting the coupling deletes both failure modes and one whole
-                    // actuator's worth of chase: la is computed once from the targets and
-                    // does not move with n or with bsp.
-                    const double la_exact =
-                        std::log2(level_load_governor_target_ / level_load_governor_fpr_);
-                    la_t = static_cast<int>(std::ceil(la_exact));
+                    // The contract is global -- one FPR for a lookup, not per level --
+                    // so K must come from n_TOTAL and la is then whatever makes each
+                    // level reach it:
+                    //     K   = log2(n_total/p)          uniform, grows as the DB grows
+                    //     bsp = log2(n_level/f)          tracks THIS level's population
+                    //     la  = K - bsp = log2((n_total/n_level) * (f/p))
+                    // A shallow level holds fewer entries, so it gets a smaller bsp and
+                    // must carry MORE lookahead; the deepest level (n_level ~ n_total)
+                    // converges to log2(f/p). That is the geometry measured healthy on
+                    // this workload: L0 21+9, L1 24+6, L2 26+4, L3 25+5, K=30 uniform.
+                    //
+                    // This is NOT the old constrained pair that fought itself: bsp_t is
+                    // never overridden to protect la. bsp stays log2(n/f) unconditionally
+                    // and la takes the remainder, so fill is never sacrificed and the
+                    // target is always one the rela can deliver. The floor is
+                    // unreachable in practice -- bsp <= log2(n_total/f) < log2(n_total/p)
+                    // = K_target for any p < f -- so it only guards pathological configs.
+                    //
+                    // It also sizes the WIDEN BUDGET correctly, which is why L0 kept
+                    // running out. Widening does bsp+1/la-1, so K is INVARIANT under it:
+                    // it buys slots by spending fingerprint, and cannot raise K at all.
+                    // A level born at bsp_0 needing bsp_t must fund (bsp_t - bsp_0)
+                    // widens out of la. With la from K_target, la_0 = K - bsp_0 is
+                    // exactly that many bits plus the steady-state remainder, by
+                    // construction. With a fixed config la (8), L0 needed 9 widens to
+                    // climb 14 -> 23 against an 8-bit budget, spent all of it, and sat
+                    // at wmin=0 with 18 of 28 values carrying NO fingerprint.
+                    la_t = K_target - bsp_t;
                     if (la_t < la_floor) la_t = la_floor;
                     if (la_t > la_ceil)  la_t = la_ceil;
                 }
@@ -2894,12 +2934,25 @@ void TRLMap::LevelLoadWorkerMain() {
                     bsp_eff = static_cast<int>(bsp_cur);
                 // la is NOT recomputed against bsp_eff. It is the constant log2(f/p) from
                 // above, so clamping bsp for reachability no longer drags la with it --
-                // which is exactly what made a debt-blocked level chase an la the rela
-                // could not deliver and stay unsettled forever. K temporarily reads lower
-                // than the FPR target while the widen is blocked; that is honest (the
-                // level really does have fewer fingerprint bits until it can widen) and it
-                // self-corrects on the next widen instead of being papered over by
-                // spending la.
+                // ...but that reasoning belonged to the OLD la = log2(f/p) form, where la
+                // was a constant of (f,p) and had nothing to do with bsp. Now that
+                // la = K_target - bsp, sizing la against an UNREACHABLE bsp_t breaks the
+                // FPR contract outright: the level ends up with bsp_cur and an la chosen
+                // for bsp_t, so K = bsp_cur + la < K_target. MEASURED (widengate.log):
+                // L1 stuck at bsp21 with la5 -> K=26 against a target of 30, fill 6.66,
+                // and wasted probes 0.1968-0.2417 -- matching the field-width prediction
+                // exactly, i.e. the filter was honestly that weak.
+                //
+                // So recompute la against the bsp ACTUALLY IN FORCE. When slots cannot
+                // grow, the contract is held by spending PER-ENTRY BITS instead, which is
+                // the correct direction: bsp buys slots (memory in the chunk table), la
+                // buys discrimination, and the FPR-vs-memory guarantee is what the map
+                // exists to keep. K = bsp_eff + la = K_target at all times, reachable or
+                // not, and la falls back on its own once a widen unblocks.
+                if (K_target > 0) {
+                    la_t = K_target - bsp_eff;
+                    if (la_t > la_ceil) la_t = la_ceil;
+                }
                 if (bsp_eff + la_t > 64) la_t = 64 - bsp_eff;
                 if (la_t < la_floor) la_t = la_floor;
 
@@ -4171,6 +4224,7 @@ std::string TRLMap::DrainDiagString() const {
     RcuReadGuard rcu;
     const Layout& lay = *rcu_dereference(layout_);
     std::ostringstream os;
+    double fc_total = 0.0;
     for (size_t li = 0; li < lay.levels.size(); ++li) {
         const LevelState& st = lay.levels[li];
         const uint64_t slots = 1ULL << st.cfg.bitSpacePower;
@@ -4190,14 +4244,47 @@ std::string TRLMap::DrainDiagString() const {
         // target_key is bsp_eff*1000 + la_t as stored by the debounce.
         const int tk = (li < governor_prev_target_.size()) ? governor_prev_target_[li] : -1;
         const int stbl = (li < governor_stable_.size()) ? governor_stable_[li] : -1;
+        // EXPECTED FALSE CANDIDATES PER QUERY, from the widths entries ACTUALLY
+        // carry rather than from the field width. This closes the loop that was
+        // open all along: K_target is computed from cfg.lookaheadBits (the FIELD),
+        // while discrimination is set by value_widths (the REGISTRY), and widening
+        // drains the registry without touching the field. So the governor can
+        // report a 5.5% FPR while the read path pays 33% -- a value at width 0
+        // has NO fingerprint beyond the slot index, and its rate is n/2^bsp.
+        //   fc   = sum over values of n_v / 2^(bsp + w_v), uniform n_v = n/V
+        //   keff = log2(n / fc), i.e. the K that would produce the same rate,
+        //          directly comparable to tgt above. keff << tgt means drained.
+        // fc is computed at the FIELD width, i.e. what this level costs a query
+        // once regeneration has restored entries to cfg.lookaheadBits. It is NOT
+        // averaged over value_widths: a level's value range is K_t ids (s0 = k_l0,
+        // s = k_general) and not all of them hold a live run at any instant, so idle
+        // values hold nothing. Spreading n over all of them
+        // attributes a fifth of the level's entries to each width-0 idle value and
+        // overstates fc ~4x (measured 1.25 predicted vs 0.31-0.40 actual). w0/wmin
+        // above still show drain state; they just cannot be turned into a rate
+        // without per-value entry counts, which the map does not track.
+        const double fc =
+            n ? static_cast<double>(n) /
+                    std::pow(2.0, static_cast<double>(st.cfg.bitSpacePower) +
+                                      static_cast<double>(st.cfg.lookaheadBits))
+              : 0.0;
+        fc_total += fc;
+        const double keff = (fc > 0.0 && n) ? std::log2(static_cast<double>(n) / fc) : 0.0;
         os << (li ? " " : "") << "L" << li << " bsp" << int(st.cfg.bitSpacePower)
            << " la" << int(st.cfg.lookaheadBits)
            << " fill=" << std::fixed << std::setprecision(2)
            << (slots ? static_cast<double>(n) / static_cast<double>(slots) : 0.0)
            << " w0=" << w0 << " wmin=" << int(wmin) << " wmax=" << int(wmax)
            << " tgt=" << (tk >= 0 ? tk / 1000 : -1) << "/" << (tk >= 0 ? tk % 1000 : -1)
-           << " stable=" << stbl;
+           << " stable=" << stbl
+           << " n=" << n
+           << " fc=" << std::setprecision(3) << fc
+           << " keff=" << std::setprecision(1) << keff;
     }
+    // Predicted wasted probes per Get, to compare directly against the harness's
+    // measured wasted-probes/get. Agreement means the model explains the read amp;
+    // disagreement means there is a second source of wasted probes.
+    os << " | FC_TOTAL=" << std::setprecision(3) << fc_total;
     return os.str();
 }
 

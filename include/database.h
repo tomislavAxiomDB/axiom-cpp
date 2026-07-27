@@ -22,6 +22,7 @@
 #include <map>
 #include <set>
 #include <unordered_map>
+#include <unordered_set>
 #include <filesystem>
 #include <iostream>
 #include <condition_variable>
@@ -80,14 +81,37 @@ struct DatabaseConfig {
     // near-identical configs). RocksDB gates on level0_slowdown_writes_trigger /
     // level0_stop_writes_trigger for exactly this reason.
     //
-    // Expressed as a multiple of each tier's own merge trigger (k_l0 for tier 0,
-    // k_general below), so it scales with fanout instead of being an absolute run count:
-    //   >= slowdown_mult * trigger : pace writes through the existing token bucket
-    //   >= stop_mult     * trigger : block until compaction pulls the tier back down
-    // 0 disables either gate. With this on, the churn rate IS the sustainable rate and
-    // the drain is near-empty by construction.
-    size_t tier_runs_slowdown_mult = 2;
-    size_t tier_runs_stop_mult = 4;
+    // HARD INVARIANT (author, 2026-07-26): NO TIER MAY EVER EXCEED ITS OWN K.
+    // runs <= k_tier at all times. This is not a tuning target -- a tier holding more
+    // runs than its merge trigger IS deferred work, and deferred work is what turns a
+    // throughput number into a loan against a later drain.
+    //
+    // Expressed as PERCENT OF THE TIER'S OWN TRIGGER (100 == exactly at k), so it
+    // scales with fanout rather than being an absolute run count:
+    //   >= slowdown_pct : pace writes through the token bucket
+    //   >= stop_pct     : block until compaction pulls the tier back down
+    // stop_pct is 100 BY THE INVARIANT and should not be raised. Raising it above 100
+    // re-permits standing debt, which is what the previous mult-based form did: it
+    // computed pressure = (runs*100/k)/slowdown_mult with stop at pressure 200, placing
+    // stop at 2*slowdown_mult*k -- 4k with the old default of 2, i.e. sixteen runs
+    // against a trigger of four. MEASURED consequence at those defaults: only 1.05M of
+    // 60M puts (1.75%) ever saw backpressure, tiers sat at 1.5-2x trigger for the whole
+    // churn phase, and 6.8 GB of un-compacted redundancy (15.1 GB -> 8.3 GB) surfaced as
+    // a 33.7s trailing drain. Note also that the old tier_runs_stop_mult was DEAD for
+    // this term -- pressure was derived from slowdown_mult alone.
+    //
+    // BOTH THRESHOLDS ARE STRUCTURAL, so there are no knobs for them:
+    //   pace at k          -- the tier is mergeable (k_l0 / k_general below)
+    //   stop at TierHardCap -- the tier's BUCKET-ID SPACE is exhausted
+    // The stop bound is not a policy choice: every physical run holds one id from the
+    // tier's range, and that range is what the TRLMap level's valueBits names, so a run
+    // beyond it cannot be addressed at all. The constructor sizes those ranges as
+    // s0 = k_l0 and s = k_general -- K_t exactly, no multiplier -- so the cap, the merge
+    // trigger and the routing range are the same number.
+    //
+    // Pacing is advisory (a token bucket cannot bound anything by itself); the cap is
+    // ENFORCED at run creation, where a new run is refused entry to a full tier. See
+    // TierHardCap / TierHasRoomFor and the flush and merge-output gates.
     size_t delayed_write_bytes_per_sec = 32u * 1024 * 1024;
 
     // Skip the WAL entirely (durability = flush only). For benchmarking the
@@ -165,13 +189,30 @@ struct DatabaseConfig {
     // in tier t+1 — always the next tier. The tier count is not fixed: when a merge promotes
     // past the deepest tier, a new tier is created on demand (allocator ID range appended +
     // TRLMap level appended), so levels grow with data volume like a proper size-tiered LSM.
-    // Each tier owns a contiguous bucket-ID range of 2*K_t IDs, which is also its TRLMap
-    // level's value routing range — tier membership is implicit in the bucket ID. Every
-    // tier's TRLMap level starts at the same bit_space_power/lookahead_bits; load-driven
-    // widening sizes each level at runtime.
+    // K_t IS THE ONLY NUMBER PER TIER. A tier owns a contiguous bucket-ID range of
+    // EXACTLY K_t ids, which is also its TRLMap level's value routing range, which is
+    // also its merge trigger, which is also the hard cap on how many runs can exist in
+    // it. One quantity, four roles — tier membership is implicit in the bucket ID.
+    //
+    // There is deliberately NO MULTIPLIER anywhere in this. The ranges used to be 2*K_t
+    // ("K_t live runs plus headroom"), which meant every estimate derived from K_t — bsp
+    // sizing, FPR, valueBits, space amplification — described a tier holding K_t runs
+    // while the structure quietly permitted 2*K_t. Estimates and capacity must be the
+    // same number or the estimates are wrong by construction.
+    //
+    // Consequences that follow from K_t alone, with nothing else to tune:
+    //   valueBits  = ceil(log2(K_t))       -- 3 bits at K_t = 8
+    //   fanout     = K_t                   -- so WA = 1 + log_{K_t}(N/M)
+    //   merge fires when the tier is FULL, and consumes all K_t runs
+    //   num_flush_threads <= k_l0, because every in-flight flush holds one of tier 0's
+    //     ids; asking for more flush parallelism than tier 0 has ids is unsatisfiable
+    //     (it was 20 flushers against an 8-id tier, which is what inflated s0 to 28 and
+    //     cost L0 a 5th value bit).
+    // Every tier's TRLMap level starts at the same bit_space_power/lookahead_bits;
+    // load-driven widening sizes each level at runtime.
     bool size_tiered = false;
-    uint32_t k_l0 = 16;       // runs in tier 0 that trigger a merge
-    uint32_t k_general = 8;   // runs in tier i>0 that trigger a merge
+    uint32_t k_l0 = 8;        // tier 0: ids == merge trigger == hard cap
+    uint32_t k_general = 8;   // tier i>0: ids == merge trigger == hard cap
     // Compaction worker poll interval when idle (ms).
     size_t compaction_poll_ms = 50;
     // Periodic malloc_trim(0) interval in ms; 0 disables (default).
@@ -287,14 +328,14 @@ public:
         std::shared_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
         for (const auto& [id, md] : bucket_metadata_) {
             fm.buckets++;
-            fm.fence_pointers_raw += md.fence_pointers_raw.size();
-            fm.valid_bitmaps += md.valid_pages_bitmap.size();
-            fm.sstable_ids += md.sstable_ids.size() * sizeof(uint64_t);
-            for (const auto& c : md.chunks) {
+            fm.fence_pointers_raw += md->fence_pointers_raw.size();
+            fm.valid_bitmaps += md->valid_pages_bitmap.size();
+            fm.sstable_ids += md->sstable_ids.size() * sizeof(uint64_t);
+            for (const auto& c : md->chunks) {
                 fm.compressed_chunk_seps += c.compressed_data.size();
                 fm.chunk_structs += sizeof(c);
             }
-            for (const auto& sep : md.chunk_separators) fm.inter_chunk_seps += sep.size();
+            for (const auto& sep : md->chunk_separators) fm.inter_chunk_seps += sep.size();
         }
         fm.total = fm.compressed_chunk_seps + fm.inter_chunk_seps + fm.fence_pointers_raw +
                    fm.valid_bitmaps + fm.sstable_ids + fm.chunk_structs;
@@ -310,13 +351,19 @@ public:
         uint64_t probe_misses;
         uint64_t page_reads;
         uint64_t fallback_passes;  // second probe attempts (skip/unresolved triggers)
+        uint64_t probe_fp;         // wasted: fingerprint false positive (run lacks key)
+        uint64_t probe_stale;      // wasted: route outlived its run (read failed)
+        uint64_t probe_reprobe;    // wasted: re-probe from the retry ladder
     };
     ReadStats GetReadStats() const {
         return {stat_gets_.load(std::memory_order_relaxed),
                 stat_bucket_probes_.load(std::memory_order_relaxed),
                 stat_probe_misses_.load(std::memory_order_relaxed),
                 stat_page_reads_.load(std::memory_order_relaxed),
-                stat_fallback_passes_.load(std::memory_order_relaxed)};
+                stat_fallback_passes_.load(std::memory_order_relaxed),
+                stat_probe_fp_.load(std::memory_order_relaxed),
+                stat_probe_stale_.load(std::memory_order_relaxed),
+                stat_probe_reprobe_.load(std::memory_order_relaxed)};
     }
 
     // Get bucket IDs sorted by recency (newest first)
@@ -329,7 +376,7 @@ public:
         std::shared_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
         auto it = bucket_metadata_.find(bucket_id);
         if (it == bucket_metadata_.end()) return SIZE_MAX;
-        return it->second.find_candidate_page(key);
+        return it->second->find_candidate_page(key);
     }
 
     // True when no tier currently qualifies for a merge and no merge is in flight.
@@ -355,6 +402,15 @@ public:
     // Both stages happen to place stop at 2x slowdown (flush 4/2 sets, compaction 4/2
     // trigger-multiples), so a single pair of thresholds governs all of them and adding a
     // future stage means adding one term here, not another gate in Put.
+    // Hard run limit for `tier`, derived from its bucket-id range minus the ids that
+    // in-flight allocations may hold. Structural, not a policy knob.
+    uint32_t TierHardCap(uint32_t tier) const;
+    // True when `tier` can accept one more physical run without exceeding TierHardCap.
+    // Asked by every run-creating path (flush -> tier 0, merge of t -> tier t+1).
+    bool TierHasRoomFor(uint32_t tier) const;
+    // Runs in `tier` that no merge has claimed, i.e. work still deferred. Caller must
+    // hold compacting_mutex_.
+    size_t TierBacklogLocked(uint32_t tier) const;
     uint32_t WritePressurePct() const;
     void ApplyWriteBackpressure(size_t write_bytes);
     // Forensics for drain instrumentation: why is CompactionQuiescent false?
@@ -362,6 +418,17 @@ public:
     // trigger; inflight>0 with all tiers under k means a merge is executing
     // (or a leaked counter).
     std::string CompactionStateString() const;
+    // Put-path stall attribution. The interleaving contract is a bound on the
+    // WORST put, so each blocking site reports its own max: the site whose max
+    // tracks the harness's put max IS the stall. Means are useless here — one
+    // 200ms stop wait hides completely in a 1.15us mean.
+    // "bp=<max_ms>/<n> set=<max_ms>/<n> rot=<max_ms>/<n>"
+    std::string WriteStallDiagString() const;
+    // Entry-weighted effective K and the false-candidate rate it implies, weighted by
+    // each RUN's size (a TRLMap value IS a bucket id, so value v's entries are run v's
+    // KVs). DrainDiagString's fc is computed at the FIELD width and therefore understates
+    // whenever entries carry the smaller K they were born with.
+    std::string EffectiveKDiagString() const;
 
 private:
     // Configuration
@@ -427,6 +494,19 @@ private:
     // 0.45->2.7/get across one 2-minute merge without this). Registered at
     // output allocation, erased at unclaim.
     std::unordered_map<uint16_t, std::vector<uint16_t>> pending_merge_inputs_;
+    // Source tiers with a merge in flight. ONE MERGE PER SOURCE TIER, which is what
+    // makes the tier cap enforceable without any reservation bookkeeping: in size-tiered
+    // compaction tier i is the sole producer into tier i+1, so if at most one merge runs
+    // from tier i then at most one unregistered output exists for tier i+1, and checking
+    // tier i+1's backlog before starting is exact rather than racy.
+    //
+    // Concurrency is not lost -- merges from DIFFERENT tiers still overlap (up to one
+    // per tier, matching the inflight 2-4 observed), and in_flight_compactions_ was
+    // already capped near that by tier eligibility. The case this rules out is two
+    // merges from the SAME tier, which only becomes possible once a tier has 2k runs,
+    // i.e. only in the debt state the invariant forbids -- with the single exception of
+    // tier 0, whose backlog can refill from flushes while its merge is in flight.
+    std::unordered_set<uint32_t> merging_tiers_;
     // Pending FLUSH buckets (guarded by compacting_mutex_): routes are
     // inserted while the run is written, metadata publishes moments later.
     // Every key in that window is memtable-resident (active/queued/flushing
@@ -437,7 +517,7 @@ private:
     // Transient-ENOSPC backoff counter (host backend refusals with fs space
     // available; see the FATAL handler). Reset on any successful merge.
     std::atomic<uint32_t> enospc_retries_{0};
-    std::mutex compacting_mutex_;
+    mutable std::mutex compacting_mutex_;  // mutable: TierHasRoomFor is a const query
     // In-flight merges (for quiescence checks in tests/shutdown)
     std::atomic<size_t> in_flight_compactions_{0};
     // Serializes on-demand tier creation (TRLMap AddLevel + allocator AddTier must
@@ -454,6 +534,18 @@ private:
 
     // WAL for durability (one per active memtable set)
     std::unique_ptr<WAL> wal_;
+    // Path of the WAL segment currently accepting appends. Guarded by
+    // wal_mutex_, and it MUST stay that way: CreateNewWAL is a SECOND writer of
+    // both this field and next_wal_id_ (it decides whether to reuse an existing
+    // empty segment, else mints the next id itself), so wal_mutex_ is what makes
+    // "pick an id, name the file, publish the name" one atomic decision between
+    // the two. Publishing it lock-free instead let a rotation and a CreateNewWAL
+    // race: lost update, and the segment the drainer creates diverges from the
+    // one the flush queue recorded. MEASURED cost of that race: single-writer
+    // load 918k -> 593k puts/s, L0 bsp stuck at 18-19 instead of widening to 22,
+    // read amp 0.33 -> 1.0+. Taking wal_mutex_ on the rotation path is a real
+    // 137.9ms stall (rotsub walpath) and still needs fixing, but the fix has to
+    // move the DECISION off the rotation path, not remove its mutual exclusion.
     std::string current_wal_file_path_;
 
     // Decoupled WAL write path (docs/wal_design.md): writers enqueue into a
@@ -504,7 +596,28 @@ private:
     
     // Bucket metadata: bucket_id -> BucketMetadata
     // Loaded on startup, updated when new buckets are created
-    std::map<std::string, BucketMetadata> bucket_metadata_;
+    // Values are IMMUTABLE and refcounted (RocksDB's SuperVersion pattern, in
+    // miniature): a reader resolves its candidates under a brief shared lock,
+    // copies out the shared_ptrs, RELEASES the lock, and only then does I/O.
+    // Before this, Get held bucket_metadata_mutex_ shared across every O_DIRECT
+    // page read, so the lock's hold time was a disk distribution (p99.9 25ms,
+    // max 100ms) — which starved exclusive publishers for 57-70s during drains
+    // and, via AdaptiveSetBytes, put that tail inside the rotation critical
+    // section. RocksDB states the rule as: never do disk I/O under the mutex.
+    // Nothing mutates a published BucketMetadata in place, which is what makes
+    // handing readers a const pointer sound.
+    std::map<std::string, std::shared_ptr<const BucketMetadata>> bucket_metadata_;
+    // Sum of num_pages() over every published run, maintained incrementally so
+    // AdaptiveSetBytes() needs neither the lock below nor an O(runs) scan.
+    // MEASURED 2026-07-26: computing it by scanning under a shared_lock put
+    // bucket_metadata_mutex_ INSIDE the rotation critical section, which is
+    // itself under the global active_set_mutex_ — so a rotating writer waited on
+    // reader disk I/O while every other writer waited on it (rotation avg
+    // 19.9ms / max 105.6ms, put max 134ms). Publish/retire go through
+    // PublishBucketMetadataLocked/RetireBucketMetadataLocked, which move the map
+    // entry and this counter together; that lockstep is what makes an
+    // incremental counter safe where a cache would drift.
+    std::atomic<uint64_t> disk_pages_total_{0};
     // shared_mutex: Get holds it SHARED across its whole bucket-probe section
     // (including disk reads), so concurrent readers scale; flush/compaction
     // metadata updates take it exclusive for microseconds.
@@ -518,12 +631,52 @@ private:
     mutable std::atomic<uint64_t> stat_probe_misses_{0};
     mutable std::atomic<uint64_t> stat_page_reads_{0};
     mutable std::atomic<uint64_t> stat_fallback_passes_{0};
+    // Wasted-probe attribution (see the accounting in Get). Three causes, three fixes:
+    //   fp      -- fingerprint false positive; the run exists and lacks the key. This is
+    //              the only one the collision model n/2^K predicts.
+    //   stale   -- the route outlived its run (page read failed); sweep latency.
+    //   reprobe -- a re-probe charged by the transition retry ladder; commit races.
+    mutable std::atomic<uint64_t> stat_probe_fp_{0};
+    mutable std::atomic<uint64_t> stat_probe_stale_{0};
+    mutable std::atomic<uint64_t> stat_probe_reprobe_{0};
+
+    // Put-path stall attribution (see WriteStallDiagString). A site is timed
+    // ONLY when it actually blocks — try_lock failure, pressure >= 100, or the
+    // rotation branch being taken — so an uncontended Put pays nothing, not
+    // even a clock read. That matters: at ~1M puts/s an unconditional pair of
+    // steady_clock::now() calls per site would itself be ~8% of a 1.15us Put.
+    struct StallSite {
+        std::atomic<uint64_t> max_ns{0};
+        std::atomic<uint64_t> total_ns{0};
+        std::atomic<uint64_t> count{0};
+        void Record(uint64_t ns) {
+            total_ns.fetch_add(ns, std::memory_order_relaxed);
+            count.fetch_add(1, std::memory_order_relaxed);
+            uint64_t prev = max_ns.load(std::memory_order_relaxed);
+            while (ns > prev &&
+                   !max_ns.compare_exchange_weak(prev, ns, std::memory_order_relaxed)) {}
+        }
+    };
+    mutable StallSite stall_backpressure_;  // admission control: cv wait + pacing sleep
+    mutable StallSite stall_setmutex_;      // waiting to acquire active_set_mutex_
+    mutable StallSite stall_rotation_;      // the rotation critical section itself
+    // Rotation step breakdown, so the residual after a fix is attributable
+    // without another instrumentation round. Timed unconditionally: rotation
+    // fires ~once per memtable set (144 times in a 60M-op churn), not per Put.
+    enum RotStep { kRotLock = 0, kRotWalPath, kRotQPush, kRotBytes,
+                   kRotSlab, kRotAlloc, kRotWalRotate, kRotStepCount };
+    mutable StallSite rot_steps_[kRotStepCount];
 
     // True when the TRLMap provably indexes every persisted key (tiered mode,
     // no pre-existing runs at construction). Gates TRLMap-routed reads.
     bool trlmap_authoritative_ = false;
     
     // Internal methods
+    // Publish/retire a run's metadata. Caller MUST already hold
+    // bucket_metadata_mutex_ EXCLUSIVELY; both keep disk_pages_total_ in
+    // lockstep with the map, so every mutation path must go through them.
+    void PublishBucketMetadataLocked(const std::string& bucket_id, BucketMetadata md);
+    void RetireBucketMetadataLocked(const std::string& bucket_id);
     void EnsureActiveMemtableSet();
     void TriggerFlushIfNeeded();
     void FlushWorkerThread();

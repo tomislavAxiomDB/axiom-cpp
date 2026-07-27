@@ -3830,8 +3830,10 @@ int main(int argc, char* argv[]) {
         config.num_compaction_threads = compaction_threads;
         config.merge_partitions = merge_partitions;
         config.size_tiered = true;
-        config.k_l0 = 4;
-        config.k_general = 4;
+        // K_t: one number per tier -- id space == merge trigger == hard cap == the
+        // TRLMap level's value range, so ceil(log2(8)) = 3 value bits everywhere.
+        config.k_l0 = 8;
+        config.k_general = 8;
         // K is the gain of a feedback loop between compaction scheduling and
         // TRLMap insert cost: until tier 0 has K complete runs no merge fires,
         // and while runs accumulate each hash carries more values, so
@@ -4022,7 +4024,8 @@ int main(int argc, char* argv[]) {
                               << " stable=" << stable << "/5"
                               << " ssts=" << ssts << " diskMB=" << mb
                               << " " << db.CompactionStateString()
-                              << " | " << db.GetTRLMap()->DrainDiagString() << std::endl;
+                              << " | " << db.WriteStallDiagString()
+                              << "| " << db.GetTRLMap()->DrainDiagString() << std::endl;
                 }
             }
             std::cout << "  [" << elapsed() << " s] post-load drain "
@@ -4262,10 +4265,24 @@ int main(int argc, char* argv[]) {
                 double dr = double(r - last_r), dw = double(w - last_w);
                 double lat_us = dr > 0 ? double(rns - last_rns) / dr / 1000.0 : 0;
                 double miss_rate = dr > 0 ? double(rs.probe_misses - rs_prev.probe_misses) / dr : 0;
+                // Wasted probes SPLIT BY CAUSE, per Get, over this interval. fp is the only
+                // component the collision model predicts (n/2^K); stale is sweep latency;
+                // reprobe is the retry ladder. Whichever dominates names the fix, and none
+                // of them should grow with run count -- the map is a maplet, not a filter.
+                std::ostringstream probes;
+                if (dr > 0) {
+                    probes << " fp=" << std::fixed << std::setprecision(4)
+                           << double(rs.probe_fp - rs_prev.probe_fp) / dr
+                           << " stale=" << double(rs.probe_stale - rs_prev.probe_stale) / dr
+                           << " reprobe=" << double(rs.probe_reprobe - rs_prev.probe_reprobe) / dr;
+                }
+                // Full level diag rather than the old bsp+wmin..wmax compact form:
+                // it carries n / fc / keff / FC_TOTAL, so the PREDICTED wasted
+                // probes sit on the same line as the MEASURED wasted-probes/get.
+                // Reading them together is the only way to tell "the filter is
+                // sized wrong" from "something else is burning probes".
                 std::ostringstream widths;
-                for (const auto& ll : db.GetTRLMap()->GetLevelLayout())
-                    widths << " L" << ll.levelIdx << ":" << (int)ll.cfg.bitSpacePower << "+"
-                           << (int)ll.minValueWidth << ".." << (int)ll.maxValueWidth;
+                widths << " | " << db.GetTRLMap()->DrainDiagString();
                 // Tier run counts and inflight-merge count were only ever printed during
                 // DRAINS, so compaction concurrency while writers are active -- the thing
                 // that decides whether compaction can saturate the device alongside the
@@ -4276,8 +4293,10 @@ int main(int argc, char* argv[]) {
                           << " r/s=" << (uint64_t)(dr / report_s)
                           << " lat=" << lat_us << "us"
                           << " wasted-probes/get=" << miss_rate
+                          << probes.str()
                           << " miss=" << read_miss.load()
                           << " | " << db.CompactionStateString()
+                          << " | " << db.WriteStallDiagString()
                           << widths.str() << std::endl;
                 last_r = r; last_w = w; last_rns = rns; rs_prev = rs;
             }
@@ -4399,7 +4418,8 @@ int main(int argc, char* argv[]) {
                               << " stable=" << stable << "/5"
                               << " ssts=" << ssts << " diskMB=" << mb
                               << " " << db.CompactionStateString()
-                              << " | " << db.GetTRLMap()->DrainDiagString() << std::endl;
+                              << " | " << db.WriteStallDiagString()
+                              << "| " << db.GetTRLMap()->DrainDiagString() << std::endl;
                 }
             }
             if (stable < 5)
@@ -4456,6 +4476,18 @@ int main(int argc, char* argv[]) {
             const double d_anon  = (double)((int64_t)anon1_kb   - (int64_t)anon0_kb)   * 1024.0;
             const double d_file  = d_total - d_anon;
             const double residual = d_anon - routing_bytes - memtable_bytes;
+            // PER-ENTRY is the primary denominator. The map stores one entry per
+            // PHYSICAL KV on disk, so its size tracks the disk population, not the
+            // live-key count -- those differ by the LSM's space amplification
+            // (measured 1.67x here: 83.27M entries for 50M live keys, five runs
+            // live). Dividing by live keys reports 20.15 "b/k" for a structure that
+            // actually costs 12.10 bits per thing it stores, and invents a budget
+            // overrun that does not exist. Both are printed; per-entry leads.
+            double total_entries = 0.0;
+            for (const auto& ll : trl_p->GetLevelLayout())
+                total_entries += (double)trl_p->GetLevelPackedEntryCount(ll.levelIdx);
+            if (total_entries <= 0.0) total_entries = N;  // pre-insert safety
+            auto bpe = [&](double bytes) { return 8.0 * bytes / total_entries; };
             auto bpk = [&](double bytes) { return 8.0 * bytes / N; };
             std::cout << "  === RSS decomposition (post-drain, pre-verification), live keys "
                       << live_keys << " ===" << std::endl;
@@ -4467,13 +4499,23 @@ int main(int argc, char* argv[]) {
             std::cout << "  delta file-back : " << (d_file/GB) << " GB = " << bpk(d_file)
                       << " bits/key  [mmap'd SSTs, reclaimable OS cache]" << std::endl;
             std::cout << "  anon attribution (analytical, resident~=allocated):" << std::endl;
-            std::cout << "    entry buffers " << bpk(buffers_bytes) << " b/k = value-payload "
-                      << bpk(value_bytes) << " b/k + filter[la+cont] " << bpk(filter_bytes) << " b/k" << std::endl;
-            std::cout << "    chunk tables  " << bpk(tables_bytes) << " b/k | chunk locks " << bpk(locks_bytes)
-                      << " b/k | fences " << bpk(fences_bytes) << " b/k" << std::endl;
-            std::cout << "    => TRLMap filter proper (filter-bits + tables + locks) " << bpk(filter_bytes + tables_bytes + locks_bytes)
-                      << " b/k | value payload " << bpk(value_bytes) << " b/k | fences " << bpk(fences_bytes)
-                      << " b/k | routing total " << bpk(routing_bytes) << " b/k" << std::endl;
+            std::cout << "    entries " << (uint64_t)total_entries << " for " << live_keys
+                      << " live keys (space amp " << (total_entries / N) << "x)" << std::endl;
+            std::cout << "    PER ENTRY: entry buffers " << bpe(buffers_bytes)
+                      << " = value-payload " << bpe(value_bytes)
+                      << " + filter[la+cont] " << bpe(filter_bytes)
+                      << " | chunk tables " << bpe(tables_bytes)
+                      << " | locks " << bpe(locks_bytes)
+                      << " | fences " << bpe(fences_bytes) << std::endl;
+            std::cout << "    => TRLMap PROPER " << bpe(buffers_bytes + tables_bytes + locks_bytes)
+                      << " bits/entry (filter " << bpe(filter_bytes + tables_bytes + locks_bytes)
+                      << " + values " << bpe(value_bytes)
+                      << ") | routing total " << bpe(routing_bytes) << " bits/entry" << std::endl;
+            std::cout << "    per-live-key (space-amp inflated, NOT the budget metric):"
+                      << " filter proper " << bpk(filter_bytes + tables_bytes + locks_bytes)
+                      << " | values " << bpk(value_bytes)
+                      << " | fences " << bpk(fences_bytes)
+                      << " | routing total " << bpk(routing_bytes) << std::endl;
             std::cout << "    memtable " << (memtable_bytes/GB) << " GB | residual/frag "
                       << (residual/GB) << " GB = " << bpk(residual) << " b/k" << std::endl;
             PrintGlibcMallocHeapStats("post-drain");
@@ -4892,8 +4934,14 @@ int main(int argc, char* argv[]) {
         bool clear_data = false;
         uint64_t seed = 42;
         int num_insertions = 200000;
-        uint32_t k_l0 = 4;
-        uint32_t k_general = 4;
+        // K_t MUST MATCH DatabaseConfig's defaults (database.h): K_t is the id space, the
+        // merge trigger, the run cap and the TRLMap level's value range all at once, and
+        // the startup tier-count reconstruction inverts the id->tier mapping using it. A
+        // test running a different K_t than the library validates a layout that does not
+        // ship -- which is exactly what happened on 2026-07-26: these were left at 4 while
+        // the library moved to 8, so a "PASSED" here said nothing about the shipped config.
+        uint32_t k_l0 = 8;
+        uint32_t k_general = 8;
         int bit_space_power = 14;
         int lookahead_bits = 8;
         size_t memtable_bytes = 512 * 1024;
