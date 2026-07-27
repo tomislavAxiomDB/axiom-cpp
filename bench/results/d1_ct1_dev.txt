@@ -1,9 +1,0 @@
-sampling dev=vda pid=1901675 every 2s -> /root/axiom-cpp/bench/results/d1_ct1_dev.csv
-=== summary (medians over 167 samples) ===
-  dev_rd_MBps             170.5
-  dev_wr_MBps             150.1
-  proc_rd_MBps            170.0
-  proc_wr_MBps            145.8
-  fs_overhead_wr_pct        2.0
-  qdepth                    2.0
-  util_pct                 58.5
