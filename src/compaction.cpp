@@ -684,6 +684,7 @@ std::optional<BucketMetadata> CompactRuns(
     TRLMap* trl_map,
     std::error_code& error,
     int output_tier,
+    uint32_t output_tier_window,
     const std::function<void(const BucketMetadata&)>& on_output_registered,
     const std::function<void(const std::string&)>& on_output_allocated,
     int merge_partitions) {
@@ -702,7 +703,8 @@ std::optional<BucketMetadata> CompactRuns(
 
     // Allocate output bucket ID before touching any source runs.
     std::string output_bucket_id = (output_tier >= 0)
-        ? bucket_id_allocator->AllocateBucketInTier(static_cast<uint32_t>(output_tier), error)
+        ? bucket_id_allocator->AllocateBucketInTier(static_cast<uint32_t>(output_tier), error,
+                                                   output_tier_window)
         : bucket_id_allocator->AllocateBucket(error);
     if (output_bucket_id.empty())
         return std::nullopt;

@@ -46,6 +46,10 @@ std::optional<BucketMetadata> CompactRuns(
     TRLMap* trl_map,
     std::error_code& error,
     int output_tier = -1,
+    // Restrict the output id to the output tier's low `output_tier_window` ids (0 = whole
+    // range). The TRLMap level's valueBits mirrors that tier's current K_t, so an id
+    // outside the window would be a route the value field cannot encode.
+    uint32_t output_tier_window = 0,
     const std::function<void(const BucketMetadata&)>& on_output_registered = nullptr,
     // Invoked with the output bucket id immediately after allocation, BEFORE
     // any merging: lets the caller map pending-output -> input runs so reads

@@ -2221,7 +2221,14 @@ void TRLMap::ReLaRepackChunk(Layout& snap, MigrationState& mig,
 
     const uint8_t la_old = old_lv.cfg.lookaheadBits;
     const uint8_t la_new = new_lv.cfg.lookaheadBits;
-    const uint8_t vb = old_lv.cfg.valueBits;
+    // vb may CHANGE here, not just la. A tier's K_t re-grades upward as the tree deepens
+    // (deepest=2 -> 4 -> 8), and valueBits mirrors K_t, so the value field widens. The
+    // stored value is unchanged -- it is an index into the tier's id range and that range
+    // is fixed at the cap -- only the field it occupies gets wider, so reading with
+    // vb_old and writing with vb_new is the whole transformation. Narrowing vb is not
+    // supported and never requested: K_t only rises.
+    const uint8_t vb_old = old_lv.cfg.valueBits;
+    const uint8_t vb_new = new_lv.cfg.valueBits;
     const uint32_t bpe_old = old_lv.bitsPerEntry;
     const uint32_t bpe_new = new_lv.bitsPerEntry;
 
@@ -2250,7 +2257,7 @@ void TRLMap::ReLaRepackChunk(Layout& snap, MigrationState& mig,
         const size_t sbo = static_cast<size_t>(i) * bpe_old;
         const uint64_t cont = UnpackBits(src, sbo, 1);
         const uint64_t la = UnpackBits(src, sbo + 1, la_old);
-        const uint64_t val = UnpackBits(src, sbo + 1 + la_old, vb);
+        const uint64_t val = UnpackBits(src, sbo + 1 + la_old, vb_old);
         // Stored la holds w valid bits right-aligned (high bits zero), w =
         // this value's registry width. On decrease past w, keep the TOP la_new
         // of those w bits; otherwise the value is unchanged (zero-pad handles a
@@ -2266,7 +2273,7 @@ void TRLMap::ReLaRepackChunk(Layout& snap, MigrationState& mig,
         const size_t dbo = static_cast<size_t>(i) * bpe_new;
         PackBits(dst, dbo, cont, 1);
         if (la_new > 0) PackBits(dst, dbo + 1, la_new_bits, la_new);
-        PackBits(dst, dbo + 1 + la_new, val, vb);
+        PackBits(dst, dbo + 1 + la_new, val, vb_new);
     }
 
     child.elementCount = ec;
@@ -2283,6 +2290,15 @@ void TRLMap::NotifyBucketCreated(uint16_t value) {
     const LevelState& lv = cur->levels[li];
     if (value < lv.cfg.valueMin || value > lv.cfg.valueMax) return;
     const size_t idx = static_cast<size_t>(value - lv.cfg.valueMin);
+    // Regeneration diagnostics, BEFORE the width early-return: the caller's
+    // contract ("no live TRLMap entries carry `value`") holds either way, so
+    // this is the reconciliation point for the entry-weight counter, and the
+    // per-level replenish count is the debt-paydown rate DrainDiagString
+    // reports as rgn=.
+    if (value < kTrlMaxValueId)
+        value_entries_[value].store(0, std::memory_order_relaxed);
+    if (li < replenish_count_.size())
+        replenish_count_[li].fetch_add(1, std::memory_order_relaxed);
     const uint8_t full = lv.cfg.lookaheadBits;
     if (lv.value_widths[idx] == full) return;  // already at full width
 
@@ -2436,6 +2452,44 @@ void TRLMap::RelaLevelBitspace(size_t level_index, uint32_t la_new) {
                             static_cast<int>(level_index));
 }
 
+// Widen a level's VALUE field to `vb_new`, re-grading it to a larger K_t. Goes through
+// the same relad (repack-width) migration as a lookahead change: bsp is untouched, the
+// entry stream is rewritten at the new bitsPerEntry, and the stored value is copied
+// through unchanged (it indexes the tier's id range, which is fixed at the cap).
+//
+// Called when a merge cascade creates a new deepest tier: every tier's distance from the
+// bottom increases, so K_t rises and valueBits must follow or the tier's newly widened
+// allocation window would produce ids the field cannot encode. A cascade empties every
+// level it passes through, so in practice this repack copies few or no entries -- but it
+// is correct either way rather than relying on the level being empty.
+void TRLMap::WidenLevelValueSpace(size_t level_index, uint32_t k_new) {
+    std::unique_lock<std::shared_mutex> freeze(width_freeze_);
+    std::lock_guard<std::mutex> lock(widen_mutex_);
+    Layout* cur = layout_;
+    if (cur->levels.empty() || level_index >= cur->levels.size()) return;
+    const LevelState& lv = cur->levels[level_index];
+    const uint32_t span_old =
+        static_cast<uint32_t>(lv.cfg.valueMax - lv.cfg.valueMin) + 1u;
+    if (k_new <= span_old) return;                 // only ever widens
+    // The ROUTABLE span and the FIELD WIDTH must move together: valueBits has to be able
+    // to name every value in [valueMin, valueMax], and the allocation window is what keeps
+    // the two consistent (only the low K_t ids of the tier are ever handed out). Widening
+    // one without the other is rejected by the layout validator -- which is what caught
+    // this: a 1-bit field against an 8-value span failed AddLevel outright.
+    uint32_t vb_new = 0;
+    while ((1u << vb_new) < k_new) ++vb_new;
+    if (vb_new < 1u) vb_new = 1u;
+    if (vb_new > 16u) vb_new = 16u;               // value is a uint16 bucket id
+    std::vector<LevelConfig> new_cfgs;
+    new_cfgs.reserve(cur->levels.size());
+    for (const auto& l : cur->levels) new_cfgs.push_back(l.cfg);
+    new_cfgs[level_index].valueBits = static_cast<uint8_t>(vb_new);
+    new_cfgs[level_index].valueMax =
+        static_cast<uint16_t>(lv.cfg.valueMin + k_new - 1);
+    RebuildLayoutForConfigs(new_cfgs, /*widened_level=*/-1, /*narrowed_level=*/-1,
+                            static_cast<int>(level_index));
+}
+
 bool TRLMap::AddLevel(const LevelConfig& level) {
     std::unique_lock<std::shared_mutex> freeze(width_freeze_);  // no width change mid-sweep
     std::lock_guard<std::mutex> lock(widen_mutex_);
@@ -2444,7 +2498,15 @@ bool TRLMap::AddLevel(const LevelConfig& level) {
     if (cur->levels.size() >= kTrlMaxLevels) return false;  // counter-array capacity
     if (cur->mig != nullptr) return false;  // single writer: never true under widen_mutex_
     const LevelConfig& last = cur->levels.back().cfg;
-    if (level.valueMin != static_cast<uint16_t>(last.valueMax + 1)) return false;  // contiguous value space
+    // ASCENDING AND NON-OVERLAPPING, not strictly contiguous. A level's routable span is
+    // its tier's CURRENT K_t, while the allocator reserves the tier a full cap-sized id
+    // range so that K_t can re-grade upward (2 -> 4 -> 8) without any id moving. That
+    // leaves a gap between one level's valueMax and the next level's valueMin, covering
+    // ids the tier cannot yet name and which the allocation window therefore never hands
+    // out. LevelForValue is a linear scan over explicit [valueMin, valueMax] ranges, so a
+    // gap is unreachable rather than misrouted; requiring exact contiguity would force
+    // spans to equal the reserved ranges, which is what makes graded valueBits impossible.
+    if (level.valueMin <= last.valueMax) return false;
     if (level.valueMax < level.valueMin) return false;
     if (level.bitSpacePower == 0 || level.lookaheadBits == 0 || level.valueBits == 0) return false;
     const uint32_t range = static_cast<uint32_t>(level.valueMax - level.valueMin) + 1u;
@@ -2504,7 +2566,26 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
         // values each lose the promoted bit. An appended level (not present
         // in cur) keeps the degenerate full width — it holds no entries yet.
         for (size_t i = 0; i < cur->levels.size(); ++i) {
-            mig->staging_levels[i].value_widths = cur->levels[i].value_widths;
+            // Carry existing per-value widths forward, but DO NOT shrink the vector back
+            // to the old span. BuildLevelStatesFromConfigs sized it to the NEW span
+            // (valueMax-valueMin+1); a plain assignment overwrites that with the old
+            // size, so a level whose value SPACE just grew (K_t re-graded 2 -> 4) ends up
+            // with a 2-entry width registry while ids 2..3 are now nameable. Indexing
+            // value_widths[2] then reads out of bounds, the lookahead comparison uses a
+            // garbage width, and the filter REJECTS a key that is present -- a false
+            // negative, i.e. a missing key. MEASURED: 188-192 misses per 50M churn run,
+            // bisected to the re-grade; every pre-existing caller (widen/narrow/relad)
+            // keeps the span fixed, which is why this was safe until now.
+            // New values start at the full field width: they name runs that do not exist
+            // yet, so their entries will be written at the field width when they do.
+            {
+                const size_t want = mig->staging_levels[i].value_widths.size();
+                mig->staging_levels[i].value_widths = cur->levels[i].value_widths;
+                if (mig->staging_levels[i].value_widths.size() < want) {
+                    mig->staging_levels[i].value_widths.resize(
+                        want, mig->staging_levels[i].cfg.lookaheadBits);
+                }
+            }
         }
         if (widened_level >= 0) {
             // Every entry loses its promoted top valid bit to the slot index.
@@ -3486,6 +3567,11 @@ void TRLMap::Put(const uint8_t* key, size_t keyLen, uint16_t value,
 
 void TRLMap::PutHashBatch(uint64_t* hashes, size_t n, uint16_t value,
                           const std::string& sstable_id) {
+    // Per-value live entry weight for the regeneration-debt diagnostic. Top of
+    // the sole public insert, so the delta/fold split below cannot double-count
+    // (DeltaFold re-plays through PutHashBatchDirect, not through here).
+    if (n && value < kTrlMaxValueId)
+        value_entries_[value].fetch_add(n, std::memory_order_relaxed);
     if (delta_cap_ == 0) {
         PutHashBatchDirect(hashes, n, value, sstable_id);
         return;
@@ -4225,6 +4311,7 @@ std::string TRLMap::DrainDiagString() const {
     const Layout& lay = *rcu_dereference(layout_);
     std::ostringstream os;
     double fc_total = 0.0;
+    double fc_now_total = 0.0;
     for (size_t li = 0; li < lay.levels.size(); ++li) {
         const LevelState& st = lay.levels[li];
         const uint64_t slots = 1ULL << st.cfg.bitSpacePower;
@@ -4270,6 +4357,31 @@ std::string TRLMap::DrainDiagString() const {
               : 0.0;
         fc_total += fc;
         const double keff = (fc > 0.0 && n) ? std::log2(static_cast<double>(n) / fc) : 0.0;
+        // FC_NOW: the SAME rate computed from the widths entries ACTUALLY carry,
+        // weighted by per-value live entry counts -- the number the field-width
+        // fc above cannot be (its own comment says so: it needs per-value entry
+        // counts, which the map did not track until value_entries_). fcN/kN are
+        // the CURRENT expected false-candidate rate and effective K; fc/keff
+        // above are the post-regeneration bound. log2(fcN/fc) is this level's
+        // regeneration debt in bits. nv is the counter's own view of n -- a
+        // persistent nv-vs-n gap means an insert/remove path is not hooked.
+        double fc_now = 0.0;
+        uint64_t nv_sum = 0;
+        for (size_t vi = 0; vi < st.value_widths.size(); ++vi) {
+            const size_t vid = static_cast<size_t>(st.cfg.valueMin) + vi;
+            const uint64_t nv = (vid < kTrlMaxValueId)
+                ? value_entries_[vid].load(std::memory_order_relaxed) : 0;
+            if (!nv) continue;
+            nv_sum += nv;
+            fc_now += static_cast<double>(nv) /
+                      std::pow(2.0, static_cast<double>(st.cfg.bitSpacePower) +
+                                        static_cast<double>(st.value_widths[vi]));
+        }
+        fc_now_total += fc_now;
+        const double keff_now =
+            (fc_now > 0.0 && nv_sum) ? std::log2(static_cast<double>(nv_sum) / fc_now) : 0.0;
+        const uint64_t rgn = (li < replenish_count_.size())
+            ? replenish_count_[li].load(std::memory_order_relaxed) : 0;
         os << (li ? " " : "") << "L" << li << " bsp" << int(st.cfg.bitSpacePower)
            << " la" << int(st.cfg.lookaheadBits)
            << " fill=" << std::fixed << std::setprecision(2)
@@ -4279,12 +4391,21 @@ std::string TRLMap::DrainDiagString() const {
            << " stable=" << stbl
            << " n=" << n
            << " fc=" << std::setprecision(3) << fc
-           << " keff=" << std::setprecision(1) << keff;
+           << " keff=" << std::setprecision(1) << keff
+           << " nv=" << nv_sum
+           << " fcN=" << std::setprecision(3) << fc_now
+           << " kN=" << std::setprecision(1) << keff_now
+           << " rgn=" << rgn;
     }
     // Predicted wasted probes per Get, to compare directly against the harness's
     // measured wasted-probes/get. Agreement means the model explains the read amp;
     // disagreement means there is a second source of wasted probes.
-    os << " | FC_TOTAL=" << std::setprecision(3) << fc_total;
+    // FC_TOTAL is the post-regeneration bound (field width); FC_NOW is what the
+    // current widths + entry weights predict a Get pays TODAY. Measured
+    // wasted-probes fp= should track FC_NOW; the FC_NOW/FC_TOTAL ratio, in
+    // log2, is the whole tree's regeneration debt in bits.
+    os << " | FC_TOTAL=" << std::setprecision(3) << fc_total
+       << " FC_NOW=" << std::setprecision(3) << fc_now_total;
     return os.str();
 }
 
@@ -4577,6 +4698,14 @@ void TRLMap::RemoveRoutesByHashBatch(const uint64_t* hashes, size_t n,
     // (the 45-65s stall was the PUT path's migration fallback, fixed by
     // slicing THERE), so this section runs ~0.1-3s per segment worst case.
     RemoveRoutesByHashBatchSection(hashes, n, values);
+    // These values are being retired WHOLESALE (this is the route-flip sweep's
+    // remove pass), so their live-entry weight is zero regardless of how many
+    // individual matches the lossy per-hash removal made. Zeroing rather than
+    // decrementing is deliberate: alias-width leftovers are stale routes to
+    // deleted files, not live entries, and per-hash accounting would drift.
+    for (uint16_t v : values)
+        if (v < kTrlMaxValueId)
+            value_entries_[v].store(0, std::memory_order_relaxed);
 }
 
 void TRLMap::RemoveRoutesByHashBatchSection(const uint64_t* hashes, size_t n,

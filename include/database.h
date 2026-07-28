@@ -163,7 +163,18 @@ struct DatabaseConfig {
     // P-way partitioned merges: each merge splits its key range across P
     // concurrent workers writing one output run (docs/partitioned_merges.md).
     // 1 = classic single-threaded merge.
-    int merge_partitions = 1;
+    //
+    // DEFAULT 2, from the D18 anchored sweep (2026-07-28, 100M keys, 8 writers,
+    // anchors within 0.5%): P=2 cut the deepest merge bodies ~35% and bought
+    // +8.4% churn with bit-identical routing structure (verified: P=1/2/4 all
+    // produce the same tree, FPR counts equal to the last digit) and zero
+    // unpartitioned-retry fallbacks. P=4 gave part of the gain back -- past
+    // P=2 the merge's long pole is the SERIAL route-flip sweep (sweep+del,
+    // measured up to 72s of a 108s deep merge), so extra partitions shorten a
+    // phase that no longer bounds the merge; 4 compaction threads on 8 cores
+    // was net negative (-2.5%, writer starvation). Raise beyond 2 only with
+    // more cores AND a parallelized sweep.
+    int merge_partitions = 2;
     
     // WAL configuration
     // Maximum bytes before flushing WAL buffer (default: 64KB)
@@ -212,7 +223,66 @@ struct DatabaseConfig {
     // load-driven widening sizes each level at runtime.
     bool size_tiered = false;
     uint32_t k_l0 = 8;        // tier 0: ids == merge trigger == hard cap
-    uint32_t k_general = 8;   // tier i>0: ids == merge trigger == hard cap
+    uint32_t k_general = 8;   // CAP on K_t; the graded schedule never exceeds it
+
+    // GRADED RUN COUNTS: K_t grades by DISTANCE FROM THE DEEPEST tier -- the deepest
+    // holds 2 runs, the one above it 4, and everything above that k_general. The
+    // schedule therefore GROWS with the tree instead of sitting at a fixed depth:
+    //     3 tiers -> 8,4,2     4 tiers -> 8,8,4,2     5 tiers -> 8,8,8,4,2
+    // Tier 0 always keeps k_l0, so the flush-parallelism clamp has a single owner.
+    //
+    // WHY, and it is a reason that does not exist for Bloom-filtered LSMs. In a
+    // maplet the value field names a run WITHIN a level, so
+    // valueBits = ceil(log2(K_t)) -- the run count per level IS a filter-memory
+    // parameter. Capacity is geometric in depth, so the deepest levels hold almost
+    // all the data: with this schedule the bottom two levels hold ~91% and the
+    // bottom three ~99%. Giving those levels the FEWEST runs therefore puts the
+    // narrowest value field where nearly every entry is.
+    //   uniform K_t=8        3.000 bits/entry, entry-weighted
+    //   graded [.,.,8,4,2]   1.478 bits/entry
+    // The 1.52 bits go to fingerprint instead: ~2.87x better FPR at identical
+    // total memory. The weighting is a fixed point -- 1.462/1.476/1.478/1.478 at
+    // 3/4/5/6 levels -- because it is set by the bottom three levels alone, so it
+    // does not decay as the database grows.
+    //
+    // COST: a graded tree holds less per level count (3.29 TiB at 6 levels vs
+    // 18.29 TiB uniform), so it needs one more level for a given volume, and
+    // W-amp is one write per level. That is +20-25%, and it is the whole cost --
+    // the deepest level still PROMOTES into a new level rather than merging in
+    // place, so it stays one write per level rather than going to ~T like leveling.
+    //
+    // GRADED FROM THE BOTTOM, NOT FROM A FIXED ANCHOR DEPTH. K_t is a tier's capacity
+    // in runs, so whichever tier is graded to 2 fills and spills immediately and can
+    // never be the level that ACCUMULATES. Anchor the schedule to a fixed depth and the
+    // accumulator ends up wherever K_t happens to be large, which is outside the graded
+    // region entirely: measured as the graded level sitting EMPTY (n=0) while a k=8 tier
+    // below it held 56M of 81M entries, with the extra levels' chunk tables (sized by
+    // slot count, not entries) costing more than the value field saved. Grading by
+    // distance from the bottom keeps the narrowest field on the accumulator, which is
+    // the entire point.
+    //
+    // RE-GRADING MOVES NO IDS, which is what makes it safe. Every tier's bucket-id range
+    // is sized to the CAP (k_general) and only its low K_t ids are ever handed out, so a
+    // rising K_t widens the ALLOCATION WINDOW inside a range that never changes -- and
+    // the restart-time id->tier inversion, which is division by that fixed range width,
+    // stays valid. The TRLMap level's value span widens in step (WidenLevelValueSpace),
+    // and that happens at a cascade boundary where the level has just merged its
+    // contents downward, so there is little or nothing left to rewrite.
+    // FIXED-SIZE L0 RUNS. When true, a memtable set is exactly
+    // num_memtables * max_memtable_size and never scales with the database.
+    //
+    // WHY IT MATTERS FOR THE LEVEL GEOMETRY. AdaptiveSetBytes sizes the set as
+    // sqrt(disk_bytes * 2MB) capped at 512MB, so L0 runs GROW as the database grows and
+    // every level inherits that growth (run(t+1) = K_t * run(t)). The relation "a level's
+    // run is K_t times the level above" then only holds for runs created at the same
+    // moment: a run's size records WHEN it was written, not which level it is in.
+    // MEASURED in one 50M run -- consecutive tier-0 merge outputs grew monotonically
+    // 3.91M -> 9.37M keys, 2.4x -- and the consequence was an inverted tree: the DEEPEST
+    // level held a 10.5M run minted early from two ~5M inputs while the second-deepest
+    // held a 41.5M run minted late, so the deepest carried 12% of entries instead of the
+    // ~61% the capacity model predicts. Fixed runs make the geometry stationary, which is
+    // what the graded-K_t capacity model assumes.
+    bool fixed_run_size = false;
     // Compaction worker poll interval when idle (ms).
     size_t compaction_poll_ms = 50;
     // Periodic malloc_trim(0) interval in ms; 0 disables (default).
@@ -354,16 +424,26 @@ public:
         uint64_t probe_fp;         // wasted: fingerprint false positive (run lacks key)
         uint64_t probe_stale;      // wasted: route outlived its run (read failed)
         uint64_t probe_reprobe;    // wasted: re-probe from the retry ladder
+        // probe_fp split by the TIER whose run burned the probe. Compared
+        // against the per-level fcN prediction (TRLMap DrainDiagString): match
+        // confirms the filter model level by level; a per-tier excess names a
+        // second source (e.g. a merge's insert-before-remove duplicate window)
+        // and the tier it lives on.
+        std::array<uint64_t, 16> probe_fp_tier;
     };
     ReadStats GetReadStats() const {
-        return {stat_gets_.load(std::memory_order_relaxed),
-                stat_bucket_probes_.load(std::memory_order_relaxed),
-                stat_probe_misses_.load(std::memory_order_relaxed),
-                stat_page_reads_.load(std::memory_order_relaxed),
-                stat_fallback_passes_.load(std::memory_order_relaxed),
-                stat_probe_fp_.load(std::memory_order_relaxed),
-                stat_probe_stale_.load(std::memory_order_relaxed),
-                stat_probe_reprobe_.load(std::memory_order_relaxed)};
+        ReadStats rs{stat_gets_.load(std::memory_order_relaxed),
+                     stat_bucket_probes_.load(std::memory_order_relaxed),
+                     stat_probe_misses_.load(std::memory_order_relaxed),
+                     stat_page_reads_.load(std::memory_order_relaxed),
+                     stat_fallback_passes_.load(std::memory_order_relaxed),
+                     stat_probe_fp_.load(std::memory_order_relaxed),
+                     stat_probe_stale_.load(std::memory_order_relaxed),
+                     stat_probe_reprobe_.load(std::memory_order_relaxed),
+                     {}};
+        for (size_t t = 0; t < rs.probe_fp_tier.size(); ++t)
+            rs.probe_fp_tier[t] = stat_probe_fp_tier_[t].load(std::memory_order_relaxed);
+        return rs;
     }
 
     // Get bucket IDs sorted by recency (newest first)
@@ -402,8 +482,25 @@ public:
     // Both stages happen to place stop at 2x slowdown (flush 4/2 sets, compaction 4/2
     // trigger-multiples), so a single pair of thresholds governs all of them and adding a
     // future stage means adding one term here, not another gate in Put.
+    // True when `tier` is full AND something upstream needs room in it -- the
+    // demand-driven merge condition. Shared by the scheduler and CompactionQuiescent so
+    // "work remains" cannot mean two different things in the two places.
+    bool TierWantsMerge(uint32_t tier) const;
+    // K_t for `tier`: the graded run count, which is simultaneously that tier's
+    // bucket-id range, its merge trigger, its hard run cap, and (as
+    // ceil(log2 K_t)) its TRLMap level's value width. One number, four roles --
+    // every caller must use this rather than reading k_l0/k_general directly, or
+    // those roles drift apart.
+    uint32_t KForTier(uint32_t tier) const;
+    // K_t for `tier` given a tier COUNT, for use before bucket_id_allocator_ exists
+    // (construction) or when reasoning about a count other than the live one.
+    uint32_t KForTierOf(uint32_t tier, size_t num_tiers) const;
     // Hard run limit for `tier`, derived from its bucket-id range minus the ids that
     // in-flight allocations may hold. Structural, not a policy knob.
+    // Ids this tier can currently NAME (its TRLMap level's value span). The physical
+    // bound, taken from the structure that must encode it -- never from K_t, which is
+    // policy and moves first.
+    uint32_t TierAddressableWindow(uint32_t tier) const;
     uint32_t TierHardCap(uint32_t tier) const;
     // True when `tier` can accept one more physical run without exceeding TierHardCap.
     // Asked by every run-creating path (flush -> tier 0, merge of t -> tier t+1).
@@ -639,6 +736,8 @@ private:
     mutable std::atomic<uint64_t> stat_probe_fp_{0};
     mutable std::atomic<uint64_t> stat_probe_stale_{0};
     mutable std::atomic<uint64_t> stat_probe_reprobe_{0};
+    // fp by tier of the probed run (index clamped; see ReadStats::probe_fp_tier).
+    mutable std::array<std::atomic<uint64_t>, 16> stat_probe_fp_tier_{};
 
     // Put-path stall attribution (see WriteStallDiagString). A site is timed
     // ONLY when it actually blocks — try_lock failure, pressure >= 100, or the

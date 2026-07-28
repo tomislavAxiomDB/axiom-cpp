@@ -56,7 +56,9 @@ public:
   std::string AllocateBucket(std::error_code& ec);
 
   // Like AllocateBucket, but restricted to the given tier's ID range.
-  std::string AllocateBucketInTier(uint32_t tier, std::error_code& ec);
+  // `window` > 0 restricts allocation to the tier's LOW `window` ids (0 = whole range).
+  // Callers use it to keep ids inside what the TRLMap level's current valueBits can name.
+  std::string AllocateBucketInTier(uint32_t tier, std::error_code& ec, uint32_t window = 0);
 
   // Tier index owning this bucket ID, or -1 if the ID is out of every tier's range.
   int TierOfBucket(uint32_t bucket_id) const;

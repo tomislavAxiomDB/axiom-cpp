@@ -245,14 +245,23 @@ std::string BucketIdAllocator::AllocateBucket(std::error_code& ec) {
   return id_str;
 }
 
-std::string BucketIdAllocator::AllocateBucketInTier(uint32_t tier, std::error_code& ec) {
+std::string BucketIdAllocator::AllocateBucketInTier(uint32_t tier, std::error_code& ec,
+                                                   uint32_t window) {
   ec.clear();
   std::lock_guard<std::mutex> lock(mutex_);
   if (tier >= tier_ranges_.size()) {
     ec = std::make_error_code(std::errc::invalid_argument);
     return "";
   }
-  const auto [lo, hi] = tier_ranges_[tier];
+  auto [lo, hi] = tier_ranges_[tier];
+  // ALLOCATION WINDOW: the caller may restrict allocation to the tier's low `window` ids.
+  // Required for correctness, not just economy -- the TRLMap level's valueBits mirrors the
+  // tier's CURRENT K_t, so while a tier is the deepest its 1-bit value field can name only
+  // ids lo..lo+1. Handing out a third id would produce a route the field cannot encode.
+  // The window only ever GROWS (a tier's K_t rises as the tree deepens and it becomes an
+  // upper tier), so ids allocated under a narrow window stay encodable afterwards.
+  if (window > 0 && static_cast<uint64_t>(lo) + window - 1 < hi)
+    hi = lo + window - 1;
   std::string id_str = allocateFromRangeLocked(lo, hi, ec);
   if (!id_str.empty())
     pending_ids_.insert(ParseBucketNumberRaw(id_str));

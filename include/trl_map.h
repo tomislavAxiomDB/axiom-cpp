@@ -327,6 +327,13 @@ public:
     // Append a deeper level segment.
     // Multi-level mode only.
     bool AddLevel(const LevelConfig& level);
+    // Widen a level's value field (K_t re-graded upward as the tree deepened). Repacks the
+    // level's entries at the new width via the relad migration path; the stored value is
+    // unchanged. Only ever widens.
+    // Widen a level's value SPACE to k_new routable values, moving valueMax and valueBits
+    // together (the field must name every value in the span). Repacks entries via the
+    // relad path; the stored value is unchanged. Only ever widens.
+    void WidenLevelValueSpace(size_t level_index, uint32_t k_new);
 
     // Replenish the lookahead width for a freshly created bucket (run) ID.
     // Contract: the caller guarantees no live TRLMap entries carry `value`
@@ -595,6 +602,27 @@ private:
     // Serialized with widen_mutex_. Set to target cfg during intra-level widen; empty when steady.
     std::vector<std::optional<LevelConfig>> level_pending_cfg_;
     std::mutex widen_mutex_;
+    // ─── Regeneration-debt diagnostics ──────────────────────────────────────
+    // Live entry count per VALUE (bucket id), kept OUTSIDE the RCU layout so no
+    // migration/repack/re-grade has to carry it (repacks never change how many
+    // entries a value holds). Maintenance is three hooks only:
+    //   += n   at PutHashBatch      (the sole public insert; flush + merge both
+    //                                funnel through it)
+    //   = 0    at RemoveRoutesByHashBatch (the route-flip sweep retires its
+    //                                input values WHOLESALE)
+    //   = 0    at NotifyBucketCreated (contract: no live entries carry `value`)
+    // Known small drift vs the packed count: DeltaInsert dedups (hash,value)
+    // pairs and delta entries are counted before they fold; DrainDiagString
+    // prints nv= beside n= so the drift is visible, not hidden. These weights
+    // turn value_widths into a RATE: fcNow = sum nv/2^(bsp+w), the expected
+    // false candidates from the widths entries ACTUALLY carry, where the old
+    // field-width fc describes only the post-regeneration bound.
+    static constexpr size_t kTrlMaxValueId = 4096;
+    mutable std::array<std::atomic<uint64_t>, kTrlMaxValueId> value_entries_{};
+    // NotifyBucketCreated (width replenish == regeneration) events per level:
+    // the debt-PAYDOWN rate. Deep accumulator levels are expected to sit near
+    // zero under demand-driven merging — that expectation is the finding.
+    mutable std::array<std::atomic<uint64_t>, kTrlMaxLevels> replenish_count_{};
     // See AcquireSweepWidthFreeze(): shared = sweep in flight, exclusive =
     // layout/width transition (widen/narrow/rela/add-level). Always acquired
     // BEFORE widen_mutex_ by the exclusive side.

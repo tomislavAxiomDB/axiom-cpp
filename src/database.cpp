@@ -129,8 +129,6 @@ Database::Database(const DatabaseConfig& config)
         // proceed, so more flushers than tier-0 ids is unsatisfiable by construction, and
         // contention for the last free id is resolved by waiting (the flush gate), not by
         // widening the range.
-        const uint32_t s0 = config_.k_l0;
-        const uint32_t s = config_.k_general;
         size_t tiers_needed = 1;
         {
             uint32_t max_marker_id = 0;
@@ -161,6 +159,9 @@ Database::Database(const DatabaseConfig& config)
             // Silently continuing is data loss: runs become unreachable at their recorded
             // tier and merges would consume the wrong inputs.
             const std::string layout_path = config_.data_directory + "/layout.meta";
+            // k_l0 and k_general are the whole layout: the id ranges are functions of
+            // k_general alone, and the graded schedule is derived from the live tier COUNT
+            // rather than from any persisted parameter, so nothing else needs recording.
             const std::string layout_now =
                 "k_l0=" + std::to_string(config_.k_l0) +
                 " k_general=" + std::to_string(config_.k_general) + "\n";
@@ -189,8 +190,28 @@ Database::Database(const DatabaseConfig& config)
                 std::ofstream lout(layout_path, std::ios::trunc);
                 lout << layout_now;
             }
-            if (any && max_marker_id >= s0) {
-                tiers_needed = 2 + static_cast<size_t>((max_marker_id - s0) / s);
+            if (any) {
+                // WHICH TIER OWNS max_marker_id. Every tier's id range is exactly
+                // k_general wide -- see the range loop below, where range_size is the CAP
+                // precisely so K_t can re-grade without moving an id -- so the inversion
+                // is a division, and it MUST use the same constant the range loop uses or
+                // the two silently drift apart.
+                //
+                // DO NOT sum the graded schedule here. That was tried and was wrong twice
+                // over. First, the ranges do not differ per tier, so there is nothing to
+                // sum. Second, KForTier() reads bucket_id_allocator_->NumTiers(), and in
+                // this branch the allocator is not constructed until the end of the
+                // constructor -- so the call took its null fallback, treated every tier as
+                // the deepest, and walked 8,2,2,2,... A 3-tier database (marker ids 16-23)
+                // then reconstructed as 6 to 9 tiers, reproducing the "9 tiers for 2.7M
+                // keys" symptom the layout guard above was written for. The guard cannot
+                // catch this one: k_l0/k_general match, so the layout string matches.
+                // Neither bench exercises it either -- gate.sh passes --clear-data and the
+                // churn bench starts empty -- so it has to be right by construction.
+                constexpr size_t kMaxTiers = 64;
+                const uint32_t range_width = std::max(1u, config_.k_general);
+                tiers_needed = std::min(
+                    static_cast<size_t>(max_marker_id / range_width) + 1u, kMaxTiers);
             }
             // Fresh database: every future persisted key passes through this
             // TRLMap, so it can route reads. A restart leaves the in-memory
@@ -202,13 +223,37 @@ Database::Database(const DatabaseConfig& config)
         std::vector<std::pair<uint32_t, uint32_t>> tier_ranges;
         uint32_t next_id = 0;
         for (size_t t = 0; t < tiers_needed; ++t) {
-            const uint32_t range_size = (t == 0) ? s0 : s;
+            // The ID RANGE is the CAP, not the current K_t. K_t re-grades upward as the
+            // tree deepens (2 -> 4 -> 8), so a tier must own ids for the MAXIMUM it will
+            // ever hold; ranges are contiguous and positional, and the restart-time
+            // id->tier reconstruction inverts their boundaries, so they cannot move.
+            //
+            // The LEVEL's routable span is the current K_t, and valueBits mirrors it:
+            // allocation is restricted to the low K_t ids of the range, so a 1-bit field
+            // names ids 0..1 of an 8-id range while the tier is deepest, and both span and
+            // field widen as the tier re-grades (WidenLevelValueSpace). Widening is free
+            // because it happens at a cascade boundary, where the level is empty.
+            //
+            // SPAN AND FIELD MUST MOVE TOGETHER. This loop used to set valueMax to the
+            // full CAP span while taking valueBits from K_t, which is self-contradictory:
+            // the TRLMap constructor sizes the requirement as
+            // ceil(log2(valueMax - valueMin + 1)) and throws "valueBits is insufficient
+            // for the configured value range" when the field is narrower. Every tier with
+            // K_t < k_general therefore threw, which is EVERY multi-tier construction --
+            // i.e. reopening any database with 2+ tiers aborted the process. It survived
+            // unnoticed because a fresh database starts at one tier (K_0 = k_l0 = cap, so
+            // the two agreed) and no bench reopens: gate.sh passes --clear-data and the
+            // churn bench starts empty. The gap between span and range is intentional and
+            // the constructor allows it -- it requires ranges to be increasing and
+            // non-overlapping, not contiguous.
+            const uint32_t range_size = config_.k_general;
+            const uint32_t k_t = KForTierOf(static_cast<uint32_t>(t), tiers_needed);
             TRLMap::LevelConfig cfg;
             cfg.bitSpacePower = static_cast<uint8_t>(std::clamp(config_.trlmap_bit_space_power, 1, 63));
             cfg.lookaheadBits = static_cast<uint8_t>(std::clamp(config_.trlmap_lookahead_bits, 1, 255));
-            cfg.valueBits = BitsForRange(range_size);
+            cfg.valueBits = BitsForRange(k_t);
             cfg.valueMin = static_cast<uint16_t>(next_id);
-            cfg.valueMax = static_cast<uint16_t>(next_id + range_size - 1);
+            cfg.valueMax = static_cast<uint16_t>(next_id + k_t - 1);
             level_cfgs.push_back(cfg);
             tier_ranges.push_back({next_id, next_id + range_size - 1});
             next_id += range_size;
@@ -323,6 +368,88 @@ size_t Database::TierBacklogLocked(uint32_t tier) const {
     return backlog;
 }
 
+bool Database::TierWantsMerge(uint32_t tier) const {
+    // A tier merges iff it is FULL and something upstream needs room in it. Used by both
+    // the compaction scheduler and CompactionQuiescent, deliberately: they must agree on
+    // what "work remains" means, or the drain waits for a merge the scheduler will never
+    // run (a full-but-undemanded tier is now the normal resting state, so the old
+    // "any tier at/above k" test would never report quiescence and drains would ride
+    // their 600s cap).
+    const uint32_t k = KForTier(tier);
+    if (k == 0) return false;
+    if (bucket_id_allocator_->GetCompleteRunsInTier(tier).size() < k) return false;
+    if (tier == 0) return true;   // flushes need a tier-0 id: always under demand
+    const uint32_t k_above = KForTier(tier - 1);
+    return k_above > 0 &&
+           bucket_id_allocator_->GetCompleteRunsInTier(tier - 1).size() >= k_above;
+}
+
+uint32_t Database::KForTier(uint32_t tier) const {
+    // K_t graded by distance from the DEEPEST tier, floored at 2 and capped at k_general:
+    // 8,4,2 at three tiers, 8,8,4,2 at four, 8,8,8,4,2 at five. Tier 0 keeps k_l0 so the
+    // flush-parallelism clamp has a single owner. See DatabaseConfig for why it grades
+    // from the bottom rather than from a fixed anchor depth, and why re-grading moves no
+    // ids. NOTE the live dependence on NumTiers(): this is meaningless before
+    // bucket_id_allocator_ exists, so constructor-time code must not call it.
+    return KForTierOf(tier, bucket_id_allocator_
+                                ? bucket_id_allocator_->NumTiers()
+                                : static_cast<size_t>(tier) + 1);
+}
+
+uint32_t Database::KForTierOf(uint32_t tier, size_t num_tiers) const {
+    // K_t IS A FUNCTION OF DISTANCE FROM THE DEEPEST LEVEL, and therefore RE-GRADES as
+    // the tree deepens:
+    //     3 levels  ->  8, 4, 2
+    //     4 levels  ->  8, 8, 4, 2
+    //     5 levels  ->  8, 8, 8, 4, 2
+    // deepest gets 2, second-deepest 4, third-deepest 8, capped at k_general.
+    //
+    // Anchoring it to a FIXED depth instead (what this used to do) cannot work: a tier's
+    // K_t is its capacity in runs, so a tier graded to 2 fills and spills immediately and
+    // can never be the level that accumulates. The accumulator then ends up wherever K_t
+    // is large, which under a static schedule is OUTSIDE the graded region -- measured as
+    // the graded level sitting empty (n=0) while a k=8 tier below it held 56M of 81M
+    // entries, and the extra levels' chunk tables (sized by slot count, not entries) cost
+    // more than the value field saved.
+    //
+    // Re-grading is free at the moment it is needed. A new deepest level can only be
+    // created by a merge CASCADE, and a cascade empties every level it passes through:
+    // the deepest merges out (creating the new level), then each level above merges its
+    // full contents into the space just freed. Each ends up holding one freshly created
+    // run, so the levels whose K_t just changed have no entries to rewrite -- their TRLMap
+    // layout can simply be reset at the new valueBits.
+    if (tier == 0) return config_.k_l0;
+    const uint32_t cap = config_.k_general;
+    const size_t deepest = (num_tiers > 0) ? (num_tiers - 1) : 0;
+    if (deepest >= tier) {
+        const size_t dist = deepest - tier;           // 0 == deepest
+        const uint32_t graded = (dist >= 30) ? cap : (1u << (dist + 1));
+        return std::max(2u, std::min(cap, graded));
+    }
+    // tier deeper than the current deepest: only reachable transiently while a tier is
+    // being appended. Treat it as the new deepest.
+    return 2u;
+}
+
+uint32_t Database::TierAddressableWindow(uint32_t tier) const {
+    // How many ids this tier can currently NAME, read from the TRLMap level that has to
+    // encode them. NOT KForTier: K_t is policy and is computed live from the tier count,
+    // so it jumps the moment a tier is appended, whereas a level's span only widens when
+    // WidenLevelValueSpace actually runs. Deriving the window from K_t therefore opens it
+    // ahead of the span, and an id in that gap matches no level's [valueMin,valueMax] --
+    // LevelForValue falls through to its "misconfigured" default and the route is lost.
+    // MEASURED: 188-192 missing keys per 50M churn run with the re-grade enabled, and a
+    // hard "insert under an unroutable value" throw with it disabled.
+    // Taking the bound from the structure that must satisfy it makes the mismatch
+    // impossible rather than merely unlikely.
+    const auto levels = trl_map_->GetLevelLayout();
+    if (tier < levels.size()) {
+        const auto& c = levels[tier].cfg;
+        return static_cast<uint32_t>(c.valueMax - c.valueMin) + 1u;
+    }
+    return config_.k_general;
+}
+
 uint32_t Database::TierHardCap(uint32_t tier) const {
     // The tier's HARD run limit, derived from its BUCKET-ID SPACE -- not from k, and not
     // from bytes. Every physical run holds one id out of [lo,hi], and that range is what
@@ -339,8 +466,7 @@ uint32_t Database::TierHardCap(uint32_t tier) const {
     // things. In-flight flushes and merge outputs draw from these same K_t ids, and
     // contention for the last free one is resolved by WAITING (the flush gate and the
     // allocator's wait-never-drop loop), not by giving the tier more ids than K_t.
-    const auto [lo, hi] = bucket_id_allocator_->TierRange(tier);
-    return (hi >= lo) ? (hi - lo + 1) : 1u;
+    return TierAddressableWindow(tier);
 }
 
 bool Database::TierHasRoomFor(uint32_t tier) const {
@@ -367,7 +493,7 @@ bool Database::TierHasRoomFor(uint32_t tier) const {
     // pacing begins; the id range is how many runs can exist at all. Capping at k instead
     // was 7x stricter than the structure requires for tier 0 (4 vs 28 ids) and cost
     // 36% of steady-state throughput (857k -> 545k) for nothing structural.
-    const uint32_t k = (tier == 0) ? config_.k_l0 : config_.k_general;
+    const uint32_t k = KForTier(tier);
     if (k == 0) return true;
     return bucket_id_allocator_->GetCompleteRunsInTier(tier).size() < TierHardCap(tier);
 }
@@ -384,10 +510,14 @@ uint32_t Database::WritePressurePct() const {
         if (p > worst) worst = p;
     }
     {
-        // Already normalised by TryCompactOneTier (100 == at k, pace; 200 == at the id
-        // space cap, stop), per tier from that tier's own k and range. Nothing to scale
-        // here, and no threshold knobs: both thresholds are structural, so a config value
-        // could only misstate them.
+        // Already normalised by TryCompactOneTier: tier 0 ramps 100->199 from 3k/4 to
+        // full, deep tiers publish 199 only when full AND demanded (99 when resting).
+        // Tiers never reach 200 -- the STOP belongs solely to the flush-queue term
+        // above, because queued unflushed sets are the quantity that actually grows
+        // when tier 0 cannot accept a flush. A stop can still happen when the whole
+        // chain is full and a cascade is clearing (that is legitimate); the queue
+        // bound just makes it engage after ~4 sets of buffered ingest instead of
+        // instantly at t0 full. No threshold knobs: structural values only.
         const uint32_t p = tier_runs_pct_.load(std::memory_order_relaxed);
         if (p > worst) worst = p;
     }
@@ -1803,6 +1933,17 @@ bool Database::Get(const uint8_t* key, size_t key_len,
             // which of the other two owns the rest.
             if (scan_result == 0) {
                 stat_probe_fp_.fetch_add(1, std::memory_order_relaxed);
+                // Attribute the false positive to the TIER whose run we probed,
+                // so the measured rate can be compared level-by-level against
+                // the fcN prediction in the TRLMap diag line. Parse cost is
+                // paid only on this rare path (~0.2/get), never on hits.
+                if (bucket_id_allocator_) {
+                    const int t = bucket_id_allocator_->TierOfBucket(
+                        bucket_id_allocator_->ParseBucketId(bucket_id));
+                    if (t >= 0 && static_cast<size_t>(t) < stat_probe_fp_tier_.size())
+                        stat_probe_fp_tier_[static_cast<size_t>(t)].fetch_add(
+                            1, std::memory_order_relaxed);
+                }
             } else if (scan_result == -1) {
                 stat_probe_stale_.fetch_add(1, std::memory_order_relaxed);
             }
@@ -2131,7 +2272,7 @@ bool Database::TryCompactOneTier() {
     uint32_t max_runs_pct = 0;   // published for write admission control below
     const size_t num_tiers = bucket_id_allocator_->NumTiers();
     for (size_t t = 0; t < num_tiers; ++t) {
-        const uint32_t k = (t == 0) ? config_.k_l0 : config_.k_general;
+        const uint32_t k = KForTier(static_cast<uint32_t>(t));
         if (k == 0) continue;
         const size_t runs = bucket_id_allocator_->GetCompleteRunsInTier(static_cast<uint32_t>(t)).size();
         // Publish run-count pressure for write backpressure BEFORE the under-trigger
@@ -2152,16 +2293,70 @@ bool Database::TryCompactOneTier() {
             const uint32_t cap = TierHardCap(static_cast<uint32_t>(t));
             uint32_t p;
             if (runs >= cap) {
-                p = 200;                                  // id space exhausted: stop
-            } else if (runs >= k) {
-                const uint32_t span = (cap > k) ? (cap - k) : 1u;
-                p = 100 + static_cast<uint32_t>((100ull * (runs - k)) / span);
+                // NO TIER HARD-STOPS WRITERS ANY MORE -- not even tier 0. Graded K_t
+                // made cap == k, so the old pace-to-stop ramp above k collapsed and a
+                // full tier 0 went straight from unthrottled to p=200: writers ran
+                // 1.1-1.6M w/s and then sat in DEAD 10-second windows at t0:8/8 with
+                // the device 46% utilised (graded_8w_dev.csv). A full tier 0 does not
+                // actually block PUTS -- it blocks FLUSHES, which park on the id gate --
+                // so puts may keep filling memtable sets while the L0 merge clears.
+                // The memory bound moved with the stop: the flush-queue term of
+                // WritePressurePct paces at flush_backlog_slowdown_sets queued sets
+                // and STOPS at 2x that (default 4 sets = one bounded write buffer),
+                // which is the correct quantity to bound -- it is the thing that grows.
+                //
+                // Deep tiers: full-but-UNDEMANDED is the accumulator's normal resting
+                // state under demand-driven merging, so it must publish NO actionable
+                // pressure. The old unconditional 199 paced every writer to the 32MB/s
+                // floor whenever any deep tier rested at cap -- throttling for a state
+                // that is not a problem. Pressure from a deep tier is real only when
+                // TierWantsMerge(t): its upstream is full too, i.e. the chain is
+                // actually backing up toward tier 0.
+                if (t == 0) p = 199u;
+                else p = TierWantsMerge(static_cast<uint32_t>(t)) ? 199u : 99u;
+            } else if (t == 0 && k >= 2 && runs * 4u >= k * 3u) {
+                // SLOWDOWN BELOW k, tier 0 only -- the ramp the cap==k collapse removed,
+                // rebuilt on the other side of the trigger where it costs nothing (no
+                // extra ids, no value bits; RocksDB's slowdown<stop shape). Structural
+                // threshold at 3k/4: at k=8 pacing engages at 6/8, 149 at 7/8, and the
+                // full branch above takes 8/8 to 199. Writers decelerate toward the
+                // observed flush drain rate BEFORE the wall instead of hitting it.
+                const uint32_t sd = (3u * k) / 4u;
+                const uint32_t den = (k > sd) ? (k - sd) : 1u;
+                p = 100u + static_cast<uint32_t>((99ull * (runs - sd)) / den);
             } else {
-                p = static_cast<uint32_t>(100ull * runs / k);   // below k: no action
+                p = static_cast<uint32_t>(100ull * runs / k);   // below trigger: no action
             }
             if (p > max_runs_pct) max_runs_pct = p;
         }
         if (runs < k) continue;
+        // DEMAND-DRIVEN, NOT FILL-DRIVEN. Being full is necessary but NOT sufficient: a
+        // tier spills only when something upstream actually needs room in it.
+        //
+        // Fill-triggered merging empties a level the instant it fills. The output goes to
+        // t+1 (created on demand), so the moment the deepest tier reaches K_t it dumps
+        // everything into a brand-new tier that is then nearly empty -- and repeats. There
+        // is no terminal level and nothing ever accumulates, so every level runs
+        // perpetually part-full and depth grows to compensate. MEASURED at anchor=3 on 50M
+        // keys: five tiers for data that fits in three, two of them EMPTY, chunk tables
+        // (sized by slot count, not entries) 2.21 -> 6.02 bits/entry. It also inverts the
+        // premise the graded schedule rests on: the deepest tier ends up the emptiest, so
+        // the narrowest value field lands where the fewest entries are.
+        //
+        // Demand for space originates at the head and propagates down:
+        //   tier 0     -- driven by flushes, which need a tier-0 id to make any progress,
+        //                 so a full tier 0 is always under demand.
+        //   tier t > 0 -- under demand only if tier t-1 is ALSO full and therefore trying
+        //                 to promote into it.
+        // A full tier with a non-full tier above it simply STAYS FULL, which is the point:
+        // levels hold their data instead of flushing it downward on a timer, so the
+        // deepest tier becomes the accumulator the capacity model assumes.
+        //
+        // This composes with the deepest-occupancy-first ordering below rather than
+        // replacing it: when the chain is full end to end, every tier qualifies and the
+        // deepest is served first, freeing space from the bottom up. The recursion
+        // terminates because the deepest tier's output tier is created on demand.
+        if (!TierWantsMerge(static_cast<uint32_t>(t))) continue;
         const auto [lo, hi] = bucket_id_allocator_->TierRange(static_cast<uint32_t>(t));
         const double range = static_cast<double>(hi - lo + 1);
         cands.push_back({static_cast<double>(runs) / range, t, k});
@@ -2196,6 +2391,13 @@ bool Database::TryCompactOneTier() {
             continue;
         }
 
+        // A merge consumes the tier's FULL capacity K_t and writes one run into t+1 --
+        // standard size-tiered behaviour. Note the consequence, which is real and measured:
+        // run(t+1) = K_t * run(t), so when a tier's capacity re-grades (2 -> 4 -> 8 as the
+        // tree deepens) the runs it emits DOUBLE. Chronologically at tier 2:
+        //   bucket-17 keys=684,553 inputs=2 | bucket-16 keys=1,369,123 inputs=4
+        //   bucket-16 keys=2,739,262 inputs=8
+        // A level therefore holds a mix of run sizes reflecting when each was written.
         // Claim the K oldest complete runs of this tier not already being merged.
         std::vector<std::string> input_ids;
         std::vector<uint32_t> claimed;
@@ -2297,6 +2499,9 @@ bool Database::TryCompactOneTier() {
             config_.data_directory, input_ids, bucket_id_allocator_.get(),
             config_.pages_before_flush, config_.chunk_num_pages, config_.zstd_compression_level,
             trl_map_.get(), error, output_tier,
+            // Keep the output id inside what tier output_tier can currently NAME (its
+            // level's span), which only widens when the map's layout actually widens.
+            TierAddressableWindow(static_cast<uint32_t>(output_tier)),
             [this](const BucketMetadata& out_meta) {
                 // Publish the output run before CompactRuns removes the inputs, so readers
                 // never observe a window with neither visible.
@@ -2415,7 +2620,11 @@ bool Database::EnsureTierExists(uint32_t tier) {
         // A tier created on demand must have the SAME id space as one created at
         // startup, or valueBits differs between levels holding the same tier depth and
         // every K_t-derived estimate splits into two answers.
-        const uint32_t range_size = config_.k_general;
+        // K_t for the tier being CREATED, so a tier appended at runtime gets the same id
+        // range -- and therefore the same valueBits -- as one built at startup. Using a
+        // flat k_general here would give runtime-created deep tiers a wider value field
+        // than the schedule intends, silently undoing the graded saving.
+        const uint32_t range_size = config_.k_general;   // ranges are always the cap
 
         // Size the new level from LIVE state, not config: fit the FIRST merge
         // (measured — the source level's packed entry count IS the incoming
@@ -2458,9 +2667,49 @@ bool Database::EnsureTierExists(uint32_t tier) {
         TRLMap::LevelConfig cfg;
         cfg.bitSpacePower = static_cast<uint8_t>(std::min<uint32_t>(bsp_new, 63));
         cfg.lookaheadBits = static_cast<uint8_t>(std::min<uint32_t>(la_new, 56));
-        cfg.valueBits = BitsForRange(range_size);
+        // The new tier is the new DEEPEST, so its K_t is 2 and its value field is 1 bit --
+        // it can only ever hold 2 runs until the tree deepens again. Sized from K_t, not
+        // from range_size (which is the cap, reserved for when this tier re-grades upward).
+        cfg.valueBits = BitsForRange(
+            KForTierOf(last + 1, static_cast<size_t>(last) + 2));
         cfg.valueMin = static_cast<uint16_t>(hi + 1);
-        cfg.valueMax = static_cast<uint16_t>(hi + range_size);
+        // Routable span == this tier's K_t, matching valueBits. The allocator's range is
+        // the full cap (ids are positional and cannot move when K_t re-grades), but only
+        // the low K_t ids are ever allocated, so the unrouted tail is never referenced.
+        // Span and field widen together on re-grade -- see WidenLevelValueSpace.
+        cfg.valueMax = static_cast<uint16_t>(
+            hi + KForTierOf(last + 1, static_cast<size_t>(last) + 2));
+        // RE-GRADE BEFORE THE WINDOW OPENS. Every existing tier is about to move one step
+        // further from the bottom, so its K_t rises (deepest 2 -> 4, second-deepest 4 -> 8).
+        // K_t is computed live from NumTiers(), so the instant AddTier returns, each tier's
+        // ALLOCATION WINDOW widens -- while its TRLMap level still has the narrower span and
+        // valueBits. A merge allocating an id in that gap yields a value no level's
+        // [valueMin,valueMax] covers, LevelForValue falls through to its
+        // "default to last level if ranges are misconfigured" branch, and the route is lost.
+        // MEASURED as 188 missing keys in a 20s burst at 50M, appearing only at scale
+        // (the 3M test never created a tier while merges were in flight).
+        //
+        // So widen the value space FIRST, computed against the tier count we are about to
+        // have, and only then let AddTier open the windows. Cheap here: this is the cascade
+        // boundary, where each level has just merged its contents downward.
+        {
+            const size_t n_next = bucket_id_allocator_->NumTiers() + 1;
+            const auto levels = trl_map_->GetLevelLayout();
+            for (const auto& ll : levels) {
+                const uint32_t k_want = KForTierOf(ll.levelIdx, n_next);
+                const uint32_t span =
+                    static_cast<uint32_t>(ll.cfg.valueMax - ll.cfg.valueMin) + 1u;
+                if (k_want > span) {
+                    if (config_.verbose_tiering) {
+                        std::cerr << "[tiering] re-grade L" << ll.levelIdx << ": K_t " << span
+                                  << " -> " << k_want << " (entries "
+                                  << trl_map_->GetLevelPackedEntryCount(ll.levelIdx) << ")"
+                                  << std::endl;
+                    }
+                    trl_map_->WidenLevelValueSpace(ll.levelIdx, k_want);
+                }
+            }
+        }
         if (!trl_map_->AddLevel(cfg)) {
             std::cerr << "EnsureTierExists: TRLMap::AddLevel failed for tier "
                       << (last + 1) << std::endl;
@@ -2507,10 +2756,12 @@ size_t Database::AdaptiveSetBytes() const {
     // global active_set_mutex_), so it must never touch bucket_metadata_mutex_ —
     // readers hold that shared across O_DIRECT page reads, which turned rotation
     // into a disk-latency-bound stall for every writer. See disk_pages_total_.
-    const uint64_t disk_bytes =
-        disk_pages_total_.load(std::memory_order_relaxed) * 4096ull;
     const double base = static_cast<double>(config_.num_memtables) *
                         static_cast<double>(config_.max_memtable_size);
+    // Fixed: run sizes stay stationary so the level geometry holds (see fixed_run_size).
+    if (config_.fixed_run_size) return static_cast<size_t>(base);
+    const uint64_t disk_bytes =
+        disk_pages_total_.load(std::memory_order_relaxed) * 4096ull;
     constexpr double kC = 2.0 * 1024 * 1024;      // S_total=128MB at ~8GB on disk
     constexpr double kMax = 512.0 * 1024 * 1024;  // author-set ceiling
     const double adaptive = std::sqrt(static_cast<double>(disk_bytes) * kC);
@@ -2538,7 +2789,7 @@ std::string Database::CompactionStateString() const {
         // violation is indistinguishable from healthy overlap.
         std::lock_guard<std::mutex> lock(compacting_mutex_);
         for (size_t t = 0; t < num_tiers; ++t) {
-            const uint32_t k = (t == 0) ? config_.k_l0 : config_.k_general;
+            const uint32_t k = KForTier(static_cast<uint32_t>(t));
             const size_t total =
                 bucket_id_allocator_->GetCompleteRunsInTier(static_cast<uint32_t>(t)).size();
             const size_t backlog = TierBacklogLocked(static_cast<uint32_t>(t));
@@ -2650,12 +2901,11 @@ std::string Database::WriteStallDiagString() const {
 bool Database::CompactionQuiescent() const {
     if (in_flight_compactions_.load(std::memory_order_relaxed) != 0) return false;
     const size_t num_tiers = bucket_id_allocator_->NumTiers();
-    for (size_t t = 0; t < num_tiers; ++t) {
-        const uint32_t k = (t == 0) ? config_.k_l0 : config_.k_general;
-        if (k == 0) continue;
-        if (bucket_id_allocator_->GetCompleteRunsInTier(static_cast<uint32_t>(t)).size() >= k)
-            return false;
-    }
+    // "No merge the scheduler would actually run", not "no tier is full". Under
+    // demand-driven merging a full tier with a non-full tier above it is the normal
+    // resting state and must not be read as outstanding work -- see TierWantsMerge.
+    for (size_t t = 0; t < num_tiers; ++t)
+        if (TierWantsMerge(static_cast<uint32_t>(t))) return false;
     return true;
 }
 

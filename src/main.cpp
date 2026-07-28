@@ -3729,7 +3729,8 @@ int main(int argc, char* argv[]) {
         // tiers simultaneously over their merge trigger. Measured cost of that default:
         // 280k vs 499k sustainable overwrite ops/s.
         int compaction_threads = 0, flush_threads = 1;  // bump for large runs
-        int merge_partitions = 1;
+        int merge_partitions = 2;   // D18: +8.4% churn vs P=1, structure bit-identical
+        bool fixed_run_size = false;
         bool skip_verify = false;  // skip the slow post-load/at-rest/empty/structural/invariant scans
         bool fixed_keyspace = false;  // --fixed-keyspace: pure overwrite, DB size constant (RocksDB Test 5)
         double write_rate_mb = 0.0;   // --write-rate-mb: cap writer bandwidth (RocksDB readwhilewriting uses 2)
@@ -3756,6 +3757,12 @@ int main(int argc, char* argv[]) {
             else if (arg == "--num-memtables") num_memtables_opt = next_val("--num-memtables");
             else if (arg == "--compaction-threads") compaction_threads = (int)next_val("--compaction-threads");
             else if (arg == "--merge-partitions") merge_partitions = (int)next_val("--merge-partitions");
+            // No --tier-depth-anchor: the graded schedule is a function of the live tier
+            // COUNT (deepest gets 2, one above 4, the rest k_general), so there is nothing
+            // to configure. It was a knob that stopped affecting the schedule and only
+            // survived in layout.meta, where a stale value could refuse to open a
+            // perfectly compatible directory.
+            else if (arg == "--fixed-run-size") fixed_run_size = true;
             else if (arg == "--flush-threads") flush_threads = (int)next_val("--flush-threads");
             else if (arg == "--churn-threads") churn_threads = (int)next_val("--churn-threads");
             else if (arg == "--skip-verify") skip_verify = true;
@@ -3834,6 +3841,7 @@ int main(int argc, char* argv[]) {
         // TRLMap level's value range, so ceil(log2(8)) = 3 value bits everywhere.
         config.k_l0 = 8;
         config.k_general = 8;
+        config.fixed_run_size = fixed_run_size;
         // K is the gain of a feedback loop between compaction scheduling and
         // TRLMap insert cost: until tier 0 has K complete runs no merge fires,
         // and while runs accumulate each hash carries more values, so
@@ -4264,17 +4272,39 @@ int main(int argc, char* argv[]) {
                 auto rs = db.GetReadStats();
                 double dr = double(r - last_r), dw = double(w - last_w);
                 double lat_us = dr > 0 ? double(rns - last_rns) / dr / 1000.0 : 0;
-                double miss_rate = dr > 0 ? double(rs.probe_misses - rs_prev.probe_misses) / dr : 0;
+                // DENOMINATOR = ALL db.Get calls this interval (rs.gets), NOT the
+                // churn readers' counter. The probe-miss numerators are db-wide,
+                // and the negative probers run an unthrottled loop whose every
+                // spurious candidate burns a real probe -- dividing by reader
+                // gets alone charged their misses to a population that never
+                // made them and reported 0.17 wasted probes/get where the true
+                // rates were 0.02 (positive) / 0.085 (negative). Same error
+                // class as dividing two independently sampled rates.
+                double dg = double(rs.gets - rs_prev.gets);
+                double miss_rate = dg > 0 ? double(rs.probe_misses - rs_prev.probe_misses) / dg : 0;
                 // Wasted probes SPLIT BY CAUSE, per Get, over this interval. fp is the only
                 // component the collision model predicts (n/2^K); stale is sweep latency;
                 // reprobe is the retry ladder. Whichever dominates names the fix, and none
                 // of them should grow with run count -- the map is a maplet, not a filter.
                 std::ostringstream probes;
-                if (dr > 0) {
+                if (dg > 0) {
                     probes << " fp=" << std::fixed << std::setprecision(4)
-                           << double(rs.probe_fp - rs_prev.probe_fp) / dr
-                           << " stale=" << double(rs.probe_stale - rs_prev.probe_stale) / dr
-                           << " reprobe=" << double(rs.probe_reprobe - rs_prev.probe_reprobe) / dr;
+                           << double(rs.probe_fp - rs_prev.probe_fp) / dg
+                           << " stale=" << double(rs.probe_stale - rs_prev.probe_stale) / dg
+                           << " reprobe=" << double(rs.probe_reprobe - rs_prev.probe_reprobe) / dg;
+                    // fp by tier, per Get over this interval -- the measured side
+                    // of the per-level fcN prediction on the same line. Only
+                    // tiers that burned probes are printed.
+                    probes << " fpT=[";
+                    bool first_t = true;
+                    for (size_t t = 0; t < rs.probe_fp_tier.size(); ++t) {
+                        const uint64_t d = rs.probe_fp_tier[t] - rs_prev.probe_fp_tier[t];
+                        if (!d) continue;
+                        if (!first_t) probes << " ";
+                        first_t = false;
+                        probes << "t" << t << ":" << std::setprecision(4) << double(d) / dg;
+                    }
+                    probes << "]";
                 }
                 // Full level diag rather than the old bsp+wmin..wmax compact form:
                 // it carries n / fc / keff / FC_TOTAL, so the PREDICTED wasted
@@ -4835,17 +4865,33 @@ int main(int argc, char* argv[]) {
                       << " usedB " << lv_used
                       << " slack " << (lv_used ? (double)lv_cap / (double)lv_used : 0.0) << std::endl;
         }
-        const double buffers_bpk = 8.0 * trl->GetTotalEntriesCapacityBytes() / (double)live_keys;
-        const double tables_bpk = 8.0 * chunk_count * (sizeof(axiom::Chunk) + 1) / (double)live_keys;
-        const double fences_bpk = 8.0 * db.GetFenceMemory().total / (double)live_keys;
-        std::cout << "  memory: " << buffers_bpk << " bits/key buffers, " << tables_bpk
-                  << " chunk tables, " << fences_bpk << " fences" << std::endl;
+        // PER ENTRY, always. The map holds one entry per PHYSICAL KV, so its cost tracks
+        // the disk population; dividing by live keys multiplies everything by the LSM's
+        // space amplification and invents overruns. See feedback: bits per entry, not key.
+        uint64_t bpe_entries = 0;
+        for (const auto& ll : trl->GetLevelLayout())
+            bpe_entries += trl->GetLevelPackedEntryCount(ll.levelIdx);
+        if (bpe_entries == 0) bpe_entries = live_keys ? live_keys : 1;
+        const double buffers_bpk = 8.0 * trl->GetTotalEntriesCapacityBytes() / (double)bpe_entries;
+        const double tables_bpk = 8.0 * chunk_count * (sizeof(axiom::Chunk) + 1) / (double)bpe_entries;
+        const double fences_bpk = 8.0 * db.GetFenceMemory().total / (double)bpe_entries;
+        std::cout << "  memory (per ENTRY, " << bpe_entries << " entries): " << buffers_bpk
+                  << " buffers + " << tables_bpk << " chunk tables + " << fences_bpk
+                  << " fences = " << (buffers_bpk + tables_bpk + fences_bpk)
+                  << " bits/entry" << std::endl;
         // (whole-DB RSS decomposition was captured + printed post-drain, before
         // the verification sweeps — see the "=== RSS decomposition ===" block.)
         // Routing structures (RAM) vs whole-database (all on-disk files + routing
         // RAM), both bits/key, for the FPR-vs-bits/key sweep against RocksDB.
         {
-            const double routing_bpk = buffers_bpk + tables_bpk + fences_bpk;
+            // buffers_bpk/tables_bpk/fences_bpk are PER ENTRY (divided by
+            // bpe_entries above) despite the _bpk names -- the memory-line fix
+            // changed their denominator and this block kept converting as if
+            // they were per-key, double-discounting every *_bpe it printed
+            // (routing_bpe came out 8.60 when the true figure was 11.09, and
+            // routing_bpk printed the per-entry number). Sum them directly for
+            // per-entry; multiply by entries/live_keys for per-key.
+            const double routing_bpe = buffers_bpk + tables_bpk + fences_bpk;
             uint64_t disk_bytes = 0;
             for (const auto& ent : std::filesystem::directory_iterator(data_dir)) {
                 std::error_code ec2;
@@ -4856,14 +4902,15 @@ int main(int argc, char* argv[]) {
             // the in-RAM structure size (buffers+tables+fences).
             const double wholedb_bpk = 8.0 * (double)disk_bytes / (double)live_keys;
             // PER-ENTRY (per physical KV) is the index-weight metric: it factors
-            // out the 1.45x LSM space-amp (a compaction property, shared with
-            // rocks, not index weight). entries == physical on-disk KVs.
-            const double ent = std::max<uint64_t>(1, entries);
-            const double routing_bpe = routing_bpk * (double)live_keys / ent;
-            const double wholedb_bpe = wholedb_bpk * (double)live_keys / ent;
+            // out the LSM space-amp (a compaction property, shared with rocks,
+            // not index weight). bpe_entries == physical on-disk KVs, the same
+            // denominator the memory line above uses.
+            const double ent = std::max<uint64_t>(1, bpe_entries);
+            const double routing_bpk = routing_bpe * ent / (double)live_keys;
+            const double wholedb_bpe = 8.0 * (double)disk_bytes / ent;
             // Filter-only = the TRLMap itself (entry buffers incl. value payload +
             // occupancy tables), fences EXCLUDED as a separate within-run index.
-            const double filter_bpe = (buffers_bpk + tables_bpk) * (double)live_keys / ent;
+            const double filter_bpe = buffers_bpk + tables_bpk;
             const uint64_t nt = neg_total.load();
             const double fpr_churn = nt ? 100.0 * (double)neg_routing_fp.load() / (double)nt : 0.0;
             const double mean_cand = nt ? (double)neg_cand_sum.load() / (double)nt : 0.0;
@@ -5295,18 +5342,23 @@ int main(int argc, char* argv[]) {
                 std::cout << "  trlmap memory: " << total_entries << " entries, "
                           << cap_bytes << " B entry buffers ("
                           << (8.0 * static_cast<double>(cap_bytes) / static_cast<double>(total_entries))
-                          << " bits/key), ~" << chunk_bytes << " B chunk tables ("
+                          << " bits/ENTRY), ~" << chunk_bytes << " B chunk tables ("
                           << (8.0 * static_cast<double>(chunk_bytes) / static_cast<double>(total_entries))
-                          << " bits/key)" << std::endl;
+                          << " bits/ENTRY)" << std::endl;
             }
         }
 
         // Fence/metadata footprint + exact chunk-table bytes + allocator accounting.
         {
             const auto fm = db.GetFenceMemory();
-            const double keys = static_cast<double>(reference.size());
+            // PER ENTRY: one entry per physical KV. reference.size() is LIVE keys, which
+            // differs by space amplification.
+            double keys = 0.0;
+            for (const auto& ll : trl->GetLevelLayout())
+                keys += static_cast<double>(trl->GetLevelPackedEntryCount(ll.levelIdx));
+            if (keys <= 0.0) keys = static_cast<double>(reference.size());
             std::cout << "  fence memory: " << fm.total << " B over " << fm.buckets
-                      << " buckets (" << (8.0 * fm.total / keys) << " bits/key): "
+                      << " buckets (" << (8.0 * fm.total / keys) << " bits/ENTRY): "
                       << "zstd-seps " << fm.compressed_chunk_seps
                       << ", inter-seps " << fm.inter_chunk_seps
                       << ", fence-raw " << fm.fence_pointers_raw
@@ -5318,7 +5370,7 @@ int main(int argc, char* argv[]) {
             const uint64_t chunk_table_bytes = chunk_count * (sizeof(axiom::Chunk) + 1);  // +1: lock byte
             std::cout << "  trlmap chunk tables (exact): " << chunk_count << " chunks x ("
                       << sizeof(axiom::Chunk) << "+1) B = " << chunk_table_bytes << " B ("
-                      << (8.0 * chunk_table_bytes / keys) << " bits/key)" << std::endl;
+                      << (8.0 * chunk_table_bytes / keys) << " bits/ENTRY)" << std::endl;
             std::ifstream status("/proc/self/status");
             std::string line;
             while (std::getline(status, line)) {
