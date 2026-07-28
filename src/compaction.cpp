@@ -1179,7 +1179,44 @@ std::optional<BucketMetadata> CompactRuns(
                 if (insert_pass) {
                     // Head-vs-tail run placement is probe-order cosmetics --
                     // recency resolution is by bucket seq, not run position.
-                    trl_map->PutHashBatch(batch.data(), batch.size(), output_bucket_uint16);
+                    //
+                    // RANGE-PARTITIONED CONCURRENT INSERT. The sweep+del phase is the
+                    // majority of compaction wall time (D18: 157-220s body vs 172-187s
+                    // sweep across a 100M churn) and the insert pass is ~60% of it --
+                    // all CPU, device idle throughout. The per-sstable parallel form
+                    // tried earlier regressed because every worker's batch spanned
+                    // every chunk: T workers paid the O(occupied-slots) dense-rebuild
+                    // cost per chunk T times over and fought for the same chunk locks.
+                    // Splitting by HASH PREFIX instead keeps the consolidation's
+                    // amortization: a slot index is the hash's top bits, so contiguous
+                    // hash ranges touch disjoint chunk ranges in every level -- each
+                    // chunk is rebuilt exactly once, by exactly one worker (adjacent
+                    // ranges can share one boundary chunk; the per-chunk locks cover
+                    // that rare overlap). Identical hashes and values go in, so index
+                    // state, FPR, and bits/entry are unchanged -- only the wall clock
+                    // divides by T.
+                    const size_t T = sweep_workers;
+                    if (T <= 1 || batch.size() < (1u << 20)) {
+                        trl_map->PutHashBatch(batch.data(), batch.size(), output_bucket_uint16);
+                    } else {
+                        std::vector<std::vector<uint64_t>> parts(T);
+                        for (auto& p : parts) p.reserve(batch.size() / T + batch.size() / (T * 8) + 1);
+                        for (uint64_t h : batch) {
+                            size_t idx = static_cast<size_t>(h >> 56) * T / 256;
+                            if (idx >= T) idx = T - 1;
+                            parts[idx].push_back(h);
+                        }
+                        std::vector<std::thread> ws;
+                        ws.reserve(T);
+                        for (size_t w = 0; w < T; ++w) {
+                            ws.emplace_back([&, w]() {
+                                if (!parts[w].empty())
+                                    trl_map->PutHashBatch(parts[w].data(), parts[w].size(),
+                                                          output_bucket_uint16);
+                            });
+                        }
+                        for (auto& t : ws) t.join();
+                    }
                     flipped_at.fetch_add(batch.size());
                 } else {
                     trl_map->RemoveRoutesByHashBatch(batch.data(), batch.size(), input_numbers);
