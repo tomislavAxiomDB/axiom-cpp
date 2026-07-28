@@ -2,6 +2,8 @@
 #define DATABASE_H
 
 #include <cstdint>
+#include <fcntl.h>
+#include <unistd.h>
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -643,6 +645,100 @@ private:
     // eligible). Waiters: CompactionWorkerThread between empty polls.
     std::condition_variable compaction_cv_;
     mutable std::mutex compaction_cv_mutex_;
+
+    // ARCH V2 phase 3 tranche 2: read-side FD CACHE. Every page read was
+    // open/lseek/read/close on an O_DIRECT fd -- 4 syscalls per 4KB, with
+    // open() paying a full path walk (device bracketed at 52us/4KB @qd1, so
+    // syscall overhead was a real fraction of read latency). Cached fds +
+    // pread make it ONE syscall per page.
+    //
+    // The design is dictated by two hazards:
+    //  - FD-NUMBER REUSE: if eviction close()s an fd another reader is about
+    //    to pread, the kernel can hand that number to an unrelated open() and
+    //    the pread silently reads the WRONG FILE. Entries are therefore
+    //    REFCOUNTED: Acquire pins under the shard lock, pread happens
+    //    unpinned-of-locks, Release unpins; eviction/retire only marks the
+    //    entry doomed and the LAST unpinner closes. A pinned fd is never
+    //    closed, so a live pread can never alias a recycled number.
+    //  - UNLINKED-FILE RETENTION: a cached fd keeps a deleted run's blocks
+    //    allocated. RetireBucketMetadataLocked drops the bucket's entries at
+    //    the moment the run leaves the metadata map, so retention is bounded
+    //    by in-flight reads. (Reading an unlinked run through a still-pinned
+    //    fd is SAFE: candidates probe newest-first and the merge output's
+    //    routes are inserted before the inputs' are removed, so a hit lands
+    //    on the newer copy first; the stale run can only serve a key it
+    //    legitimately held at merge time.)
+    struct FdCache {
+        struct Ent {
+            int fd = -1;
+            int refs = 0;          // pins; guarded by the shard mutex
+            bool doomed = false;   // closed by the last releaser
+        };
+        struct Shard {
+            std::mutex mu;
+            std::unordered_map<uint64_t, Ent*> map;   // (bucket<<16)|sst -> entry
+        };
+        static constexpr size_t kShards = 16;
+        static constexpr size_t kPerShardCap = 24;    // <= 384 cached fds total
+        std::array<Shard, kShards> shards;
+
+        static size_t ShardOf(uint64_t key) { return (key * 0x9E3779B97F4A7C15ull) >> 60; }
+
+        // Returns a PINNED entry (caller must Release), or nullptr if open failed.
+        Ent* Acquire(uint64_t key, const char* path) {
+            Shard& s = shards[ShardOf(key)];
+            std::lock_guard<std::mutex> lk(s.mu);
+            auto it = s.map.find(key);
+            if (it != s.map.end()) { it->second->refs++; return it->second; }
+            int fd = ::open(path, O_RDONLY | O_DIRECT);
+            if (fd < 0) return nullptr;
+            if (s.map.size() >= kPerShardCap) {
+                // Evict exactly one entry, and ALWAYS erase what we doom: a
+                // doomed entry left in the map could be re-Acquired and then
+                // deleted by its last Release while the map still points at
+                // it. Unpinned -> close now; pinned -> doom + erase, the last
+                // Release closes and frees it.
+                auto e = s.map.begin();
+                if (e != s.map.end()) {
+                    if (e->second->refs == 0) {
+                        ::close(e->second->fd);
+                        delete e->second;
+                    } else {
+                        e->second->doomed = true;
+                    }
+                    s.map.erase(e);
+                }
+            }
+            Ent* ent = new Ent{fd, 1, false};
+            s.map.emplace(key, ent);
+            return ent;
+        }
+        void Release(uint64_t key, Ent* ent) {
+            Shard& s = shards[ShardOf(key)];
+            std::lock_guard<std::mutex> lk(s.mu);
+            if (--ent->refs == 0 && ent->doomed) { ::close(ent->fd); delete ent; }
+        }
+        // Doom (or close, if unpinned) every entry of `bucket`; called when a
+        // run's metadata is retired. Also used with doom-only semantics for a
+        // read error (possible truly-stale fd).
+        void DropBucket(uint64_t bucket_number) {
+            for (auto& s : shards) {
+                std::lock_guard<std::mutex> lk(s.mu);
+                for (auto it = s.map.begin(); it != s.map.end();) {
+                    if ((it->first >> 16) == bucket_number) {
+                        if (it->second->refs == 0) { ::close(it->second->fd); delete it->second; }
+                        else it->second->doomed = true;
+                        it = s.map.erase(it);
+                    } else ++it;
+                }
+            }
+        }
+        ~FdCache() {
+            for (auto& s : shards)
+                for (auto& kv : s.map) { ::close(kv.second->fd); delete kv.second; }
+        }
+    };
+    mutable FdCache fd_cache_;
     
     // Bucket ID allocator: bounded pool, marker-based recency, next-seq for L0
     std::unique_ptr<BucketIdAllocator> bucket_id_allocator_;

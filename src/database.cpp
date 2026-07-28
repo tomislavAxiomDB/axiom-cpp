@@ -1411,30 +1411,33 @@ bool Database::ReadBucketPage(
     }
 
     // Compute SSTable path and page offset
-    std::string sstable_path = metadata.get_sstable_path(page_index, config_.data_directory);
     size_t page_offset_in_sstable = metadata.get_page_offset_in_sstable(page_index);
 
-    // Open SSTable file
-    int fd = open(sstable_path.c_str(), O_RDONLY | O_DIRECT);
-    if (fd < 0) {
-        std::cerr << "Failed to open SSTable file " << sstable_path << " (line " << __LINE__ << ")" << std::endl;
+    // FD cache + pread: one syscall per page instead of four (arch v2 phase 3
+    // tranche 2). The entry is PINNED for the duration of the pread, so
+    // eviction can never close-and-recycle the fd under us; a failed open is
+    // the stale-run signal exactly as the per-read open() was.
+    const size_t sst_index = page_index / BucketMetadata::PAGES_PER_SSTABLE;
+    const uint64_t fd_key = (metadata.bucket_number << 16) |
+                            (sst_index & 0xFFFFu);
+    FdCache::Ent* ent = fd_cache_.Acquire(
+        fd_key,
+        metadata.get_sstable_path(page_index, config_.data_directory).c_str());
+    if (ent == nullptr) {
+        std::cerr << "Failed to open SSTable file for bucket "
+                  << metadata.bucket_id << " sst " << sst_index
+                  << " (line " << __LINE__ << ")" << std::endl;
         return false;
     }
-    
-    // Seek to the correct page offset
-    off_t seek_offset = static_cast<off_t>(page_offset_in_sstable * 4096);
-    if (lseek(fd, seek_offset, SEEK_SET) < 0) {
-        std::cerr << "Failed to seek to page offset: " << seek_offset << " (line " << __LINE__ << ")" << std::endl;
-        close(fd);
-        return false;
-    }
-    
-    // Read the page into the pre-allocated aligned buffer
-    ssize_t bytes_read = read(fd, aligned_buffer, 4096);
-    close(fd);
-    
+    ssize_t bytes_read = pread(ent->fd, aligned_buffer, 4096,
+                               static_cast<off_t>(page_offset_in_sstable * 4096));
+    fd_cache_.Release(fd_key, ent);
+
     if (bytes_read < 0) {
         std::cerr << "Failed to read page: " << bytes_read << " (line " << __LINE__ << ")" << std::endl;
+        // Possibly a truly-stale fd (file replaced); drop the bucket's cached
+        // fds so the retry reopens fresh.
+        fd_cache_.DropBucket(metadata.bucket_number);
         return false;
     }
     
@@ -2785,6 +2788,10 @@ void Database::RetireBucketMetadataLocked(const std::string& bucket_id) {
     if (it == bucket_metadata_.end()) return;  // already retired; counter untouched
     disk_pages_total_.fetch_sub(static_cast<uint64_t>(it->second->num_pages()),
                                 std::memory_order_relaxed);
+    // Drop the run's cached fds now: they keep the (about to be unlinked)
+    // files' blocks allocated otherwise. Pinned fds are doomed and closed by
+    // their last releaser, so in-flight preads still complete safely.
+    fd_cache_.DropBucket(it->second->bucket_number);
     // Erasing drops this map's reference only: a reader mid-probe on the retired
     // run holds its own, so its in-flight page reads stay valid to completion.
     bucket_metadata_.erase(it);
