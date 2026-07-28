@@ -106,10 +106,26 @@ Phase 4 — compaction overlap and the insert collision:
       bandwidth/bookkeeping-bound at ~3.7M keys/s, not thread-bound. More
       insert parallelism is a dead end on this hardware; the sweep levers that
       remain are 4b (overlap) and nothing else.
-  4b. dedicated sweeper with BOUNDED deferral (max 1 deferred sweep) +
-      range-alternating insert/remove per hash range: overlaps the next
-      merge's body I/O with the previous merge's sweep CPU while bounding the
-      double-route transient to one range slice (TRLMap memory guarantee).
+  4b. SHIPPED AS: inline INSERT during merge body + offline REMOVE.
+      The body streams each 8M-hash batch of emitted keys into
+      PutHashBatch(output) as it goes (no .trl read for inserts; the hashes
+      are in memory at emit time), so by merge end every output route exists
+      and the post-commit pass only REMOVES input routes. Kills ~60% of the
+      flip tail and the double-route transient is bounded to the in-flight
+      batch.
+      HARD INVARIANT (ladder-caught, 2026-07-28): removes must NOT interleave
+      with the body's inserts. Hash-driven removal is lookahead-lossy — a
+      removed hash can take an ALIASED key's input route — so
+      insert-before-remove holds per ALIAS CLASS, not per key: ALL inserts
+      must land before ANY remove. The interleaved variant (insert+remove per
+      8M batch) lost routes of not-yet-flipped aliased keys at ~3.7e-6/remove:
+      259 unrecovered read misses in one 100M churn, the first correctness
+      breach of the program. Do not retry with locks; the ordering is the fix.
+      ENDGAME (separate proposal): value-exact purge — one chunk-scan repack
+      dropping every entry whose value is in the input set. No hashes, no
+      aliasing, no width freeze, no .trl; and because it is order-free wrt
+      other values' inserts it can overlap the NEXT merge on a sweeper thread.
+      New map operation, needs its own validation ladder.
   4c. merge loop: single-pass K-way scan (today 3 passes/record) and, if the
       memcmp share warrants after 4a/4b, a loser tree for K=8.
 

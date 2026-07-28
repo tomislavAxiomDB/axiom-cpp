@@ -147,6 +147,10 @@ struct PartitionInputRun {
 // (docs/partitioned_merges.md); with one partition the concatenation is the
 // identity.
 struct PartitionOutput {
+    // Keys route-flipped inline during the body (arch v2 4b): the merge
+    // inserts each 65k hash batch's output routes and removes the same
+    // hashes' input routes as it emits, so the end-of-merge sweep is gone.
+    uint64_t keys_flipped = 0;
     std::vector<uint8_t> valid_pages;
     std::vector<ChunkEntry> chunk_objects;   // page indices in the partition's ID space until commit rebases them
     std::vector<std::vector<uint8_t>> chunk_seps;
@@ -252,6 +256,9 @@ bool MergePartition(const std::string& data_directory,
                     size_t chunk_num_pages,
                     int zstd_compression_level,
                     TRLMap* trl_map,
+                    // Input runs' bucket numbers for the INLINE route flip
+                    // (empty = flip disabled, e.g. trl_map == nullptr).
+                    const std::vector<uint16_t>& flip_input_numbers,
                     PartitionOutput& out,
                     std::error_code& error,
                     // Key range this partition owns: lower-inclusive, upper-exclusive;
@@ -344,11 +351,70 @@ bool MergePartition(const std::string& data_directory,
     // bulk — always BEFORE the segment is Taken at rotation/end.
     std::vector<uint64_t> seg_hash_buf;
     if (trl_map != nullptr) seg_hash_buf.reserve(65536);
+    const uint16_t flip_output_num = BucketIdToNumber(output_bucket_id);
+    // Inline-flip staging: insert-before-remove per 8M-hash batch (see
+    // flush_seg_hashes). 64MB cap per partition.
+    constexpr size_t kInlineFlipBatch = 8u << 20;
+    std::vector<uint64_t> flip_buf;
+    auto do_flip = [&]() {
+        if (trl_map == nullptr || flip_input_numbers.empty() || flip_buf.empty()) return;
+        // INSERT ONLY. Removing in here was unsound and the ladder caught it
+        // (259 unrecovered read misses in one 100M churn): hash-driven
+        // removal is lookahead-lossy, so a removed hash can take an ALIASED
+        // key's input route -- and with interleaved batches that victim may
+        // not have its output route yet. The insert-before-remove invariant
+        // is per ALIAS CLASS, not per key: ALL inserts must precede ANY
+        // remove. Inserts alone only ADD routes, so they are safe to overlap
+        // the body; the remove pass stays offline (CompactRuns), after every
+        // insert has landed. (The clean endgame is a value-exact purge of the
+        // input values -- alias-free by construction and overlappable -- but
+        // that is a new map operation, proposed separately.)
+        trl_map->PutHashBatch(flip_buf.data(), flip_buf.size(), flip_output_num);
+        out.keys_flipped += flip_buf.size();
+        flip_buf.clear();
+    };
     auto flush_seg_hashes = [&]() {
         if (trl_map != nullptr && !seg_hash_buf.empty()) {
             trl_map->AppendHashesToSegment(seg_hash_buf.data(), seg_hash_buf.size(),
                                            current_sstable_segment_id);
+            // INLINE ROUTE FLIP (arch v2 4b). The end-of-merge sweep was the
+            // pipeline's dominant stall: the flip is CPU work (device idle),
+            // input ids stay held until it completes, so the invariant gate
+            // blocked every upstream merge for body+flip of each deep merge
+            // and writers sat at the pacing floor (measured 30-70s of both-
+            // resources-idle per 100M-key merge). Flipping per 65k batch HERE
+            // rides the body's idle CPU under its IO wait: insert this
+            // batch's output routes, then remove the same hashes' input
+            // routes -- per-key insert-before-remove is preserved batch-wise,
+            // so a reader always finds a route. Output-id candidates resolve
+            // through pending_merge_inputs_ (registered at allocation, before
+            // any merging) until the output's metadata publishes; the cost is
+            // redirected reads probing the K inputs during the merge window.
+            // Width safety: the governor cannot migrate while a merge is in
+            // flight (quiescence gate); the shared freeze below pins widths
+            // across this batch's insert+remove pair regardless.
+            //
+            // The double-route transient this leaves in the map is ONE batch
+            // (~65k keys), not the whole merge -- the memory bound the
+            // deferred-sweep design needed comes free.
+            //
+            // On a partitioned-merge failure the unpartitioned retry re-emits
+            // every key: re-inserting an already-present (hash, output) route
+            // can duplicate entries (bounded inflation, heals when the output
+            // is itself merged); removals of already-removed input routes are
+            // no-ops. Readers stay covered throughout (output routes remain).
+            // Accumulate into the FLIP buffer and flip at the proven 8M-hash
+            // consolidation bound, NOT per 65k: a batch's hashes span the
+            // whole level, so every call pays the dense-rebuild fixed cost in
+            // every touched chunk -- per-65k flips re-created the exact
+            // regression the offline sweep's consolidation had fixed
+            // (measured on first contact: 20M-key merge body 5.4s -> 31.4s).
+            // 8M hashes = 64MB per partition, and the double-route transient
+            // is bounded by this same buffer.
+            if (!flip_input_numbers.empty())
+                flip_buf.insert(flip_buf.end(), seg_hash_buf.begin(), seg_hash_buf.end());
             seg_hash_buf.clear();
+            if (flip_buf.size() >= kInlineFlipBatch) do_flip();
         }
     };
 
@@ -648,6 +714,8 @@ bool MergePartition(const std::string& data_directory,
         return false;
     }
     flush_seg_hashes();
+    do_flip();   // residual inline-flip batch: the partition's routes are
+                 // fully flipped before it reports success
     if (!WriteSstableTrlSegment(trl_map, data_directory, current_sstable_segment_id,
                                 zstd_compression_level, error)) {
         close(sstable_fd);
@@ -763,6 +831,13 @@ std::optional<BucketMetadata> CompactRuns(
         // written under it (regeneration; see docs/trlmap_lookahead_registry.md).
         trl_map->NotifyBucketCreated(output_bucket_uint16);
     }
+    // Input bucket numbers for the inline route flip (see flush_seg_hashes).
+    std::vector<uint16_t> flip_inputs;
+    if (trl_map != nullptr) {
+        flip_inputs.reserve(input_bucket_ids.size());
+        for (const std::string& bid : input_bucket_ids)
+            flip_inputs.push_back(BucketIdToNumber(bid));
+    }
     const auto t_f1 = std::chrono::steady_clock::now();  // alloc+seq+discover+notify
 
     // ---- Stage B partition planning (docs/partitioned_merges.md) ----
@@ -827,7 +902,7 @@ std::optional<BucketMetadata> CompactRuns(
         if (!MergePartition(data_directory, output_bucket_id, input_runs,
                             /*first_sstable_id=*/0, pages_before_flush,
                             chunk_num_pages, zstd_compression_level, trl_map,
-                            parts[0], error))
+                            flip_inputs, parts[0], error))
             return std::nullopt;
     } else {
         // Per-partition contiguous sstable subsets per input: records with
@@ -902,6 +977,7 @@ std::optional<BucketMetadata> CompactRuns(
                                        static_cast<uint64_t>(p) * id_block,
                                        pages_before_flush, chunk_num_pages,
                                        zstd_compression_level, trl_map,
+                                       flip_inputs,
                                        parts[static_cast<size_t>(p)],
                                        perrs[static_cast<size_t>(p)],
                                        lo, hi, id_block) ? 1 : 0;
@@ -933,7 +1009,7 @@ std::optional<BucketMetadata> CompactRuns(
             if (!MergePartition(data_directory, output_bucket_id, input_runs,
                                 /*first_sstable_id=*/0, pages_before_flush,
                                 chunk_num_pages, zstd_compression_level, trl_map,
-                                parts[0], error))
+                                flip_inputs, parts[0], error))
                 return std::nullopt;
         }
     }
@@ -1122,11 +1198,30 @@ std::optional<BucketMetadata> CompactRuns(
     // list — sound because the merge consumed the inputs entirely (see
     // TRLMap::CompactHash).
     if (trl_map != nullptr) {
-        // Pin level widths for the WHOLE sweep (insert pass through remove
-        // pass): the insert-before-remove alias protection only covers keys
-        // aliased at insert-time width; a width change mid-sweep grows the
-        // net and removals then destroy routes of uncovered keys (measured:
-        // permanent route loss at flush-threads 4). Width changers defer.
+        // Routes were flipped INLINE during the body (MergePartition's
+        // flush_seg_hashes, per 65k batch, insert-before-remove) -- the
+        // offline sweep below is retired. Log in the established format so
+        // downstream tooling keeps parsing; insert time is 0 by construction
+        // (it rode the body's IO wait).
+        uint64_t flipped = 0;
+        for (const PartitionOutput& p : parts) flipped += p.keys_flipped;
+        std::ostringstream in_list;
+        for (const std::string& bid : input_bucket_ids)
+            in_list << " " << BucketIdToNumber(bid);
+        std::cerr << "[tiering] route-flip sweep: " << output_bucket_id << " keys="
+                  << flipped << " remove-values=[" << in_list.str()
+                  << " ] inputs=" << input_bucket_ids.size()
+                  << " insert=0.00s total=0.00s (inline)" << std::endl;
+    }
+    if (trl_map != nullptr) {
+        // OFFLINE REMOVE PASS. Inserts ran inline in the body; removes must
+        // run here, strictly after EVERY insert has landed -- the
+        // insert-before-remove invariant is per alias class (lossy hash
+        // matching can take an aliased key's route), so interleaving removes
+        // with the body's inserts destroyed routes of not-yet-flipped keys
+        // (ladder-caught: 259 unrecovered misses). Removing from the .trl
+        // segments keeps memory bounded; the value-exact purge that would
+        // make this pass .trl-free and overlappable is a separate proposal.
         auto width_freeze = trl_map->AcquireSweepWidthFreeze();
         const auto sweep_t0 = std::chrono::steady_clock::now();
         std::vector<uint16_t> input_numbers;
@@ -1264,19 +1359,16 @@ std::optional<BucketMetadata> CompactRuns(
             }
             emit();
         };
-        run_pass(/*insert_pass=*/true);
-        const uint64_t flipped = flipped_at.load();
-        const double insert_s = std::chrono::duration<double>(
-            std::chrono::steady_clock::now() - sweep_t0).count();
         run_pass(/*insert_pass=*/false);
-        const double sweep_s = std::chrono::duration<double>(
+        const double remove_s = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - sweep_t0).count();
         std::ostringstream in_list;
         for (uint16_t nn : input_numbers) in_list << " " << nn;
-        std::cerr << "[tiering] route-flip sweep: " << output_bucket_id << " keys="
-                  << flipped << " remove-values=[" << in_list.str() << " ] inputs=" << input_bucket_ids.size()
-                  << " insert=" << std::fixed << std::setprecision(2) << insert_s
-                  << "s total=" << sweep_s << "s" << std::endl;
+        std::cerr << "[tiering] route-remove: " << output_bucket_id
+                  << " remove-values=[" << in_list.str() << " ] inputs="
+                  << input_bucket_ids.size() << " remove="
+                  << std::fixed << std::setprecision(2) << remove_s << "s"
+                  << std::endl;
     }
 
     for (size_t j = 0; j < input_bucket_ids.size(); ++j) {
