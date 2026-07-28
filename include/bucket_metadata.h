@@ -1,6 +1,7 @@
 #ifndef BUCKET_METADATA_H
 #define BUCKET_METADATA_H
 
+#include <cstring>
 #include <cstdint>
 #include <cstddef>
 #include <climits>
@@ -206,11 +207,17 @@ struct BucketMetadata {
         }
         
         uint64_t sstable_id = sstable_ids[sstable_index];
-        
-        std::ostringstream oss;
-        oss << data_directory << "/" << bucket_id << "-" 
-            << std::hex << std::setfill('0') << std::setw(4) << sstable_id << ".sst";
-        return oss.str();
+
+        // snprintf on a stack buffer, not an ostringstream: this runs once per
+        // PHYSICAL PAGE READ (~1.18/get), and the stream variant constructed a
+        // locale-aware stream object plus a heap string on the hottest read
+        // path (arch v2 phase 3).
+        char buf[512];
+        const int len = snprintf(buf, sizeof(buf), "%s/%s-%04llx.sst",
+                                 data_directory.c_str(), bucket_id.c_str(),
+                                 static_cast<unsigned long long>(sstable_id));
+        if (len <= 0 || static_cast<size_t>(len) >= sizeof(buf)) return "";
+        return std::string(buf, static_cast<size_t>(len));
     }
     
     // Get page offset within SSTable for a given page index
@@ -334,15 +341,50 @@ struct BucketMetadata {
     // calls — the query hot path must not allocate per lookup (measured: the
     // allocating variants cost ~60% of all read-path CPU cycles).
     bool decompress_chunk_data_into(const ChunkEntry& chunk, std::vector<uint8_t>& out) const {
+        // ONE-ENTRY CHUNK CACHE + REUSED DCtx (arch v2 phase 3). Two facts make
+        // this safe and cheap: chunk blobs are IMMUTABLE (a ChunkEntry's
+        // compressed_data never changes after load, so its data pointer+size
+        // identify its content for the metadata object's lifetime, and the
+        // caller holds the metadata alive via shared_ptr for the whole probe),
+        // and readers exhibit locality (consecutive candidates in the same run
+        // hit the same chunk; re-decompressing identical bytes was pure waste).
+        // The plain ZSTD_decompress also constructed a DCtx PER CALL; the
+        // thread_local context removes that setup cost from every fence lookup.
+        // Keyed by CONTENT, not pointer: a retired run's blob can be freed and
+        // a new allocation land at the same address, and serving stale
+        // separators there would misroute a fence lookup into a false miss.
+        // The compressed blob is a few KB, so the hit-path memcmp is orders
+        // cheaper than the decompress it replaces, and immune to reuse.
+        struct TlZstd {
+            ZSTD_DCtx* dctx = nullptr;
+            std::vector<uint8_t> key_blob;
+            std::vector<uint8_t> cached;
+            ~TlZstd() { if (dctx) ZSTD_freeDCtx(dctx); }
+        };
+        static thread_local TlZstd tl;
+        if (!tl.cached.empty() &&
+            tl.key_blob.size() == chunk.compressed_data.size() &&
+            std::memcmp(tl.key_blob.data(), chunk.compressed_data.data(),
+                        tl.key_blob.size()) == 0) {
+            out = tl.cached;   // hit: one memcpy, no zstd work
+            return true;
+        }
         unsigned long long decompressed_size = ZSTD_getFrameContentSize(
             chunk.compressed_data.data(), chunk.compressed_data.size());
         if (decompressed_size == ZSTD_CONTENTSIZE_ERROR || decompressed_size == ZSTD_CONTENTSIZE_UNKNOWN) {
             return false;
         }
         out.resize(decompressed_size);  // grows capacity once, then reuses
-        size_t result = ZSTD_decompress(out.data(), decompressed_size,
-                                        chunk.compressed_data.data(), chunk.compressed_data.size());
-        return !ZSTD_isError(result) && result == decompressed_size;
+        if (!tl.dctx) tl.dctx = ZSTD_createDCtx();
+        size_t result = tl.dctx
+            ? ZSTD_decompressDCtx(tl.dctx, out.data(), decompressed_size,
+                                  chunk.compressed_data.data(), chunk.compressed_data.size())
+            : ZSTD_decompress(out.data(), decompressed_size,
+                              chunk.compressed_data.data(), chunk.compressed_data.size());
+        if (ZSTD_isError(result) || result != decompressed_size) return false;
+        tl.key_blob.assign(chunk.compressed_data.begin(), chunk.compressed_data.end());
+        tl.cached = out;
+        return true;
     }
 
     std::vector<uint8_t> decompress_chunk_data(const ChunkEntry& chunk) const {

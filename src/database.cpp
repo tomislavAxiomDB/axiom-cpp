@@ -1663,13 +1663,20 @@ bool Database::Get(const uint8_t* key, size_t key_len,
             // continuing until the key is found or the end of the
             // page is reached
 
-            void* aligned_buffer_raw = nullptr;
-            if (posix_memalign(&aligned_buffer_raw, 4096, 4096) != 0) {
+            // One aligned page buffer PER THREAD, allocated on first use and
+            // never freed: this ran posix_memalign + free once per candidate
+            // probe on the read hot path (arch v2 phase 3). Get is
+            // caller-threaded and the buffer is dead outside scan_bucket, so
+            // thread_local is exactly the right lifetime; cost is 4KB per
+            // reader thread.
+            static thread_local void* tl_page_buf = nullptr;
+            if (tl_page_buf == nullptr &&
+                posix_memalign(&tl_page_buf, 4096, 4096) != 0) {
                 std::cerr << "Failed to allocate aligned buffer" << std::endl;
                 error = std::error_code(errno, std::generic_category());
                 return false;
             }
-            uint8_t* page_buffer = static_cast<uint8_t*>(aligned_buffer_raw);
+            uint8_t* page_buffer = static_cast<uint8_t*>(tl_page_buf);
 
             // Scan one bucket. Returns 1 = found (value_out set), 0 = key not in this
             // bucket, -1 = a page read failed. A read failure means the run's files were
@@ -1909,7 +1916,7 @@ bool Database::Get(const uint8_t* key, size_t key_len,
             };  // scan_bucket
 
             int scan_result = scan_bucket();
-            free(aligned_buffer_raw);
+            // page buffer is thread_local now -- no per-probe free
             stat_bucket_probes_.fetch_add(1, std::memory_order_relaxed);
             if (scan_result == 1) {
                 return true;

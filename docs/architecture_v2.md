@@ -97,11 +97,15 @@ Phase 3 — read-path cost pack (#46 lite, before any block cache):
   Then evaluate an actual block cache with the measured residual.
 
 Phase 4 — compaction overlap and the insert collision:
-  4a. resolve the double-partitioning: sweep passes pre-partitioned batches
-      sized/aligned to the map's own split geometry (or a PutHashBatch flag
-      to skip internal splitting for already-partitioned callers); revisit
-      kMaxParallelSplits=2 as a config for the sweep context. (Insert-path
-      plumbing, not map internals.)
+  4a. RESOLVED WITHOUT CODE (2026-07-28): there is no collision. PutHashBatch
+      already fans large batches out 4-way by slot quarter internally, and the
+      sweep's outer range partitioning splits on the same quarter boundary
+      (h>>62), so the two paths reach identical effective parallelism — which
+      is why their times match. The inner cap's own comment records that
+      raising fan-out 2->4 measured +0.5% (noise): the insert pass is
+      bandwidth/bookkeeping-bound at ~3.7M keys/s, not thread-bound. More
+      insert parallelism is a dead end on this hardware; the sweep levers that
+      remain are 4b (overlap) and nothing else.
   4b. dedicated sweeper with BOUNDED deferral (max 1 deferred sweep) +
       range-alternating insert/remove per hash range: overlaps the next
       merge's body I/O with the previous merge's sweep CPU while bounding the
