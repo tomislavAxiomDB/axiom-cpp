@@ -151,6 +151,16 @@ struct PartitionOutput {
     // inserts each 65k hash batch's output routes and removes the same
     // hashes' input routes as it emits, so the end-of-merge sweep is gone.
     uint64_t keys_flipped = 0;
+    // Wait-site attribution for the merge body (seconds). Thread-state
+    // sampling showed partition workers ~40% CPU, ~0% disk-wait, ~55%
+    // SLEEPING mid-body; these accumulators name the sleep.
+    double t_flip = 0;        // flip JOIN waits on the merge thread (critical path)
+    double t_flip_worker = 0; // wall time inside PutHashBatch on the flip worker
+    double t_acquire = 0;  // AsyncPageWriter::Acquire backpressure
+    double t_drain = 0;    // AsyncPageWriter::Drain at rollover/end
+    double t_fsync = 0;    // fsync(sstable_fd)
+    double t_trlseg = 0;   // WriteSstableTrlSegment (compress+write+fsync .trl)
+    double t_refill = 0;   // SortedRunReader::RefillBuffer (incl. prefetch wait)
     std::vector<uint8_t> valid_pages;
     std::vector<ChunkEntry> chunk_objects;   // page indices in the partition's ID space until commit rebases them
     std::vector<std::vector<uint8_t>> chunk_seps;
@@ -302,6 +312,13 @@ bool MergePartition(const std::string& data_directory,
         { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
         return false;
     }
+    // MERGE WRITE UNIT: 1MB, independent of the flush path's unit. 64KB units
+    // left the async writer backpressured (Acquire = 2.8-3.9s of an 11.3s
+    // deep-merge loop) and this device measures 331 MB/s at 64KB writes vs
+    // 397 at 1MB -- merge output is strictly sequential, so take the large
+    // unit. All buffer-relative logic below is generic in the unit; 256
+    // divides 16384 and satisfies ValidateFlushParams' constraints.
+    pages_before_flush = 256;
     const size_t buffer_size = kPageSize * pages_before_flush;
     // Merge output pages go through AsyncPageWriter for the same reason as the
     // flush path (see async_page_writer.h): this thread alternates heavy CPU
@@ -310,7 +327,7 @@ bool MergePartition(const std::string& data_directory,
     // compaction is the DOMINANT byte consumer -- its read traffic alone is
     // 228 MB/s and it writes 2.5x the bytes per user op that a load does -- so
     // decoupling here matters more in steady state than the flush side did.
-    AsyncPageWriter page_writer(buffer_size, kAsyncWriteBuffers);
+    AsyncPageWriter page_writer(buffer_size, 8);  // 8x1MB: ride device bursts
     if (page_writer.alloc_failed()) {
         close(sstable_fd);
         { std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " page buffer alloc" << std::endl; error = std::error_code(ENOMEM, std::system_category()); }
@@ -356,61 +373,77 @@ bool MergePartition(const std::string& data_directory,
     // flush_seg_hashes). 64MB cap per partition.
     constexpr size_t kInlineFlipBatch = 8u << 20;
     std::vector<uint64_t> flip_buf;
-    auto do_flip = [&]() {
-        if (trl_map == nullptr || flip_input_numbers.empty() || flip_buf.empty()) return;
-        // INSERT ONLY. Removing in here was unsound and the ladder caught it
-        // (259 unrecovered read misses in one 100M churn): hash-driven
-        // removal is lookahead-lossy, so a removed hash can take an ALIASED
-        // key's input route -- and with interleaved batches that victim may
-        // not have its output route yet. The insert-before-remove invariant
-        // is per ALIAS CLASS, not per key: ALL inserts must precede ANY
-        // remove. Inserts alone only ADD routes, so they are safe to overlap
-        // the body; the remove pass stays offline (CompactRuns), after every
-        // insert has landed. (The clean endgame is a value-exact purge of the
-        // input values -- alias-free by construction and overlappable -- but
-        // that is a new map operation, proposed separately.)
-        trl_map->PutHashBatch(flip_buf.data(), flip_buf.size(), flip_output_num);
-        out.keys_flipped += flip_buf.size();
+    // INSERT ONLY, ASYNC. Removing in here was unsound and the ladder caught
+    // it (259 unrecovered read misses in one 100M churn): hash-driven removal
+    // is lookahead-lossy, so a removed hash can take an ALIASED key's input
+    // route -- and with interleaved batches that victim may not have its
+    // output route yet. The insert-before-remove invariant is per ALIAS
+    // CLASS, not per key: ALL inserts must precede ANY remove. Inserts alone
+    // only ADD routes, so they are safe to overlap the body; the remove pass
+    // stays offline (CompactRuns), after every insert has landed.
+    //
+    // ASYNC: wait-site attribution showed the body is ~96% waits on three
+    // INDEPENDENT resources serialized on one thread -- input reads (refill),
+    // output-write backpressure (acquire), and this flip. Running the flip's
+    // PutHashBatch on a worker overlaps it with both IO waits. Bound: ONE
+    // batch in flight (join before launching the next), so the transient is
+    // <= 2 x 64MB per partition and memory stays the same order as before.
+    // A worker failure is recorded and fails the merge at the next join --
+    // missing output routes would otherwise become reader misses.
+    std::thread flip_thread;
+    std::vector<uint64_t> flip_inflight;
+    std::atomic<bool> flip_failed{false};
+    double flip_worker_s = 0;  // wall time inside PutHashBatch on the worker
+    struct FlipJoinGuard {    // error paths must never leak a joinable thread
+        std::thread& t;
+        ~FlipJoinGuard() { if (t.joinable()) t.join(); }
+    } flip_join_guard{flip_thread};
+    auto join_flip = [&]() -> bool {
+        if (flip_thread.joinable()) {
+            const auto tj0 = std::chrono::steady_clock::now();
+            flip_thread.join();
+            out.t_flip += std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - tj0).count();
+        }
+        return !flip_failed.load(std::memory_order_acquire);
+    };
+    auto do_flip = [&]() -> bool {
+        if (trl_map == nullptr || flip_input_numbers.empty() || flip_buf.empty())
+            return true;
+        if (!join_flip()) { flip_buf.clear(); return false; }
+        flip_inflight = std::move(flip_buf);
         flip_buf.clear();
+        out.keys_flipped += flip_inflight.size();
+        flip_thread = std::thread([trl_map, &flip_inflight, flip_output_num,
+                                   &flip_failed, &flip_worker_s]() {
+            const auto tw0 = std::chrono::steady_clock::now();
+            try {
+                trl_map->PutHashBatch(flip_inflight.data(), flip_inflight.size(),
+                                      flip_output_num);
+            } catch (const std::exception& e) {
+                std::cerr << "[tiering] inline flip FAILED: " << e.what() << std::endl;
+                flip_failed.store(true, std::memory_order_release);
+            }
+            flip_worker_s += std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - tw0).count();
+        });
+        return true;
     };
     auto flush_seg_hashes = [&]() {
         if (trl_map != nullptr && !seg_hash_buf.empty()) {
             trl_map->AppendHashesToSegment(seg_hash_buf.data(), seg_hash_buf.size(),
                                            current_sstable_segment_id);
-            // INLINE ROUTE FLIP (arch v2 4b). The end-of-merge sweep was the
-            // pipeline's dominant stall: the flip is CPU work (device idle),
-            // input ids stay held until it completes, so the invariant gate
-            // blocked every upstream merge for body+flip of each deep merge
-            // and writers sat at the pacing floor (measured 30-70s of both-
-            // resources-idle per 100M-key merge). Flipping per 65k batch HERE
-            // rides the body's idle CPU under its IO wait: insert this
-            // batch's output routes, then remove the same hashes' input
-            // routes -- per-key insert-before-remove is preserved batch-wise,
-            // so a reader always finds a route. Output-id candidates resolve
-            // through pending_merge_inputs_ (registered at allocation, before
-            // any merging) until the output's metadata publishes; the cost is
-            // redirected reads probing the K inputs during the merge window.
-            // Width safety: the governor cannot migrate while a merge is in
-            // flight (quiescence gate); the shared freeze below pins widths
-            // across this batch's insert+remove pair regardless.
-            //
-            // The double-route transient this leaves in the map is ONE batch
-            // (~65k keys), not the whole merge -- the memory bound the
-            // deferred-sweep design needed comes free.
-            //
-            // On a partitioned-merge failure the unpartitioned retry re-emits
-            // every key: re-inserting an already-present (hash, output) route
-            // can duplicate entries (bounded inflation, heals when the output
-            // is itself merged); removals of already-removed input routes are
-            // no-ops. Readers stay covered throughout (output routes remain).
-            // Accumulate into the FLIP buffer and flip at the proven 8M-hash
-            // consolidation bound, NOT per 65k: a batch's hashes span the
-            // whole level, so every call pays the dense-rebuild fixed cost in
-            // every touched chunk -- per-65k flips re-created the exact
-            // regression the offline sweep's consolidation had fixed
-            // (measured on first contact: 20M-key merge body 5.4s -> 31.4s).
-            // 8M hashes = 64MB per partition, and the double-route transient
-            // is bounded by this same buffer.
+            // INLINE ROUTE FLIP (arch v2 4b): stage this batch's output-route
+            // INSERTS; do_flip runs them (async) at the 8M-hash consolidation
+            // bound, NOT per 65k -- a batch's hashes span the whole level, so
+            // every PutHashBatch call pays the dense-rebuild fixed cost in
+            // every touched chunk (per-65k flips measured 20M merge body
+            // 5.4s -> 31.4s). Output-id candidates resolve through
+            // pending_merge_inputs_ until the output publishes; input-route
+            // REMOVES stay offline in CompactRuns (alias-class invariant --
+            // see do_flip). On a partitioned-merge failure the unpartitioned
+            // retry re-emits every key: duplicate (hash, output) routes are
+            // bounded inflation that heals when the output is itself merged.
             if (!flip_input_numbers.empty())
                 flip_buf.insert(flip_buf.end(), seg_hash_buf.begin(), seg_hash_buf.end());
             seg_hash_buf.clear();
@@ -573,7 +606,12 @@ bool MergePartition(const std::string& data_directory,
                 // pooled buffer is still in flight. Errors surface at the next
                 // Drain(), which always precedes an fsync or a publish.
                 page_writer.Submit(sstable_fd, output_buffer, buffer_size);
-                output_buffer = page_writer.Acquire();  // already zeroed
+                {
+                    const auto ta0 = std::chrono::steady_clock::now();
+                    output_buffer = page_writer.Acquire();  // already zeroed
+                    out.t_acquire += std::chrono::duration<double>(
+                        std::chrono::steady_clock::now() - ta0).count();
+                }
                 for (size_t i = 0; i < pages_before_flush; i += 8) {
                     uint8_t vp = 0;
                     if (ovp_acc[i] != 0) vp |= (1 << 0);
@@ -595,22 +633,30 @@ bool MergePartition(const std::string& data_directory,
 
             if (total_pages_written == 16384) {
                 // Every queued page must land before this file is synced+closed.
+                const auto td0 = std::chrono::steady_clock::now();
                 if (int de = page_writer.Drain(); de != 0) {
                     { std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " async write errno=" << de << std::endl; error = std::error_code(de, std::system_category()); }
                     close(sstable_fd);
                     return false;
                 }
+                const auto td1 = std::chrono::steady_clock::now();
+                out.t_drain += std::chrono::duration<double>(td1 - td0).count();
                 if (fsync(sstable_fd) < 0) {
                     { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
                     close(sstable_fd);
                     return false;
                 }
+                const auto td2 = std::chrono::steady_clock::now();
+                out.t_fsync += std::chrono::duration<double>(td2 - td1).count();
                 flush_seg_hashes();
+                const auto td3 = std::chrono::steady_clock::now();
                 if (!WriteSstableTrlSegment(trl_map, data_directory, current_sstable_segment_id,
                                             zstd_compression_level, error)) {
                     close(sstable_fd);
                     return false;
                 }
+                out.t_trlseg += std::chrono::duration<double>(
+                    std::chrono::steady_clock::now() - td3).count();
                 close(sstable_fd);
                 sstable_id++;
                 {
@@ -681,11 +727,14 @@ bool MergePartition(const std::string& data_directory,
         size_t bytes_to_write_final = actual_pages * kPageSize;  // block-aligned
         page_writer.Submit(sstable_fd, output_buffer, bytes_to_write_final);
         output_buffer = nullptr;  // owned by the writer from here
+        const auto tfd0 = std::chrono::steady_clock::now();
         if (int de = page_writer.Drain(); de != 0) {
             { std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " async write errno=" << de << std::endl; error = std::error_code(de, std::system_category()); }
             close(sstable_fd);
             return false;
         }
+        out.t_drain += std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - tfd0).count();
         size_t pages_to_pack = ((actual_pages + 7) / 8) * 8;
         for (size_t i = 0; i < pages_to_pack; i += 8) {
             uint8_t vp = 0;
@@ -703,24 +752,38 @@ bool MergePartition(const std::string& data_directory,
     // Unconditional drain: the final-write Drain sits inside
     // "if (actual_pages > 0)", so with an empty last buffer mid-loop submits
     // could still be in flight here. Nothing outstanding when we declare durable.
+    const auto te0 = std::chrono::steady_clock::now();
     if (int de = page_writer.Drain(); de != 0) {
         { std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " async write errno=" << de << std::endl; error = std::error_code(de, std::system_category()); }
         close(sstable_fd);
         return false;
     }
+    const auto te1 = std::chrono::steady_clock::now();
+    out.t_drain += std::chrono::duration<double>(te1 - te0).count();
     if (fsync(sstable_fd) < 0) {
         { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
         close(sstable_fd);
         return false;
     }
+    const auto te2 = std::chrono::steady_clock::now();
+    out.t_fsync += std::chrono::duration<double>(te2 - te1).count();
     flush_seg_hashes();
-    do_flip();   // residual inline-flip batch: the partition's routes are
-                 // fully flipped before it reports success
+    // Residual inline-flip batch, then JOIN: the partition's routes are all
+    // in (or the merge fails) before it reports success.
+    if (!do_flip() || !join_flip()) {
+        { std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " inline flip failed" << std::endl; error = std::error_code(EIO, std::system_category()); }
+        close(sstable_fd);
+        return false;
+    }
+    out.t_flip_worker = flip_worker_s;
+    const auto te3 = std::chrono::steady_clock::now();
     if (!WriteSstableTrlSegment(trl_map, data_directory, current_sstable_segment_id,
                                 zstd_compression_level, error)) {
         close(sstable_fd);
         return false;
     }
+    out.t_trlseg += std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - te3).count();
     close(sstable_fd);
 
     out.valid_pages = std::move(output_valid_pages);
@@ -728,14 +791,29 @@ bool MergePartition(const std::string& data_directory,
     out.chunk_seps = std::move(chunk_seps);
     out.sstable_ids = std::move(sstable_ids_created);
     out.last_key = std::move(last_key);
+    for (const RunCursor& c : cursors)
+        if (c.reader) out.t_refill += c.reader->RefillSeconds();
     {
         const auto t_done = std::chrono::steady_clock::now();
+        const double loop_s = std::chrono::duration<double>(t_done - t_open).count();
+        const double waits = out.t_flip + out.t_acquire + out.t_drain +
+                             out.t_fsync + out.t_trlseg + out.t_refill;
         std::cerr << "[tiering] partition " << output_bucket_id << " base=" << first_sstable_id
                   << ": open=" << std::fixed << std::setprecision(2)
                   << std::chrono::duration<double>(t_open - t_enter).count()
-                  << "s loop=" << std::chrono::duration<double>(t_done - t_open).count()
+                  << "s loop=" << loop_s
                   << "s keys=" << keys_emitted
-                  << " ssts=" << out.sstable_ids.size() << std::endl;
+                  << " ssts=" << out.sstable_ids.size()
+                  << " | waits flip=" << out.t_flip
+                  << " (flipw=" << out.t_flip_worker << ")"
+                  << " acq=" << out.t_acquire
+                  << " drain=" << out.t_drain
+                  << " fsync=" << out.t_fsync
+                  << " trlseg=" << out.t_trlseg
+                  << " refill=" << out.t_refill
+                  << " sum=" << waits << " (" << std::setprecision(0)
+                  << (loop_s > 0 ? 100.0 * waits / loop_s : 0.0)
+                  << "% of loop)" << std::setprecision(2) << std::endl;
     }
     return true;
 }

@@ -126,8 +126,26 @@ Phase 4 — compaction overlap and the insert collision:
       aliasing, no width freeze, no .trl; and because it is order-free wrt
       other values' inserts it can overlap the NEXT merge on a sweeper thread.
       New map operation, needs its own validation ladder.
-  4c. merge loop: single-pass K-way scan (today 3 passes/record) and, if the
-      memcmp share warrants after 4a/4b, a loser tree for K=8.
+  4c. MERGE BODY DE-WAIT (shipped with 4b follow-up). Wait-site timers on
+      the body (printed per partition: "waits flip= acq= drain= fsync=
+      trlseg= refill= sum=") showed the deep-merge body was 96% WAITS on
+      three independent resources serialized on one thread: refill 4.0s,
+      acquire 3.4s, flip 3.1s of an 11.3s loop, ~0.5s actual merge compute.
+      Fixes: (1) merge output write unit 64KB -> 1MB with 8 async buffers
+      (device: 331 MB/s @64KB vs 397 @1MB writes) -- acquire collapsed to
+      ~0.1-0.2s; (2) the inline flip's PutHashBatch runs on an async worker,
+      ONE batch in flight (memory bound 2x64MB/partition), failure joins as
+      merge failure -- alias-class ordering unchanged (inserts still all
+      precede the offline remove).
+      MEASURED LIMITS (2026-07-28, do not re-litigate without new data):
+      quartered 256KB concurrent sub-reads did NOT move refill (cursor is
+      not qd-limited); deep-merge window runs 2.68/8 cores (not CPU-bound)
+      at ~390 of ~610 MB/s drifted mixed ceiling (not bandwidth-bound).
+      Device-limited floor for a 20M deep body is ~6.6s vs 10.5s actual.
+      REMAINING (sized, unbuilt): prefetch RING (depth ~4) so input reads
+      proceed during the merge's own write bursts, est. 2-3s/deep body; flip
+      tail join ~2.7s bounded by one 8M batch. The single-pass K-way scan /
+      loser tree idea is MOOT -- merge compute is ~0.5s.
 
 Phase 5 — pacing polish: clamp the observed_flush_bps EWMA staleness (decay
   toward the floor while flushes are gated) so paced windows track reality.

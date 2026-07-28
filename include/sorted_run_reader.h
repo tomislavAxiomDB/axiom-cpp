@@ -60,6 +60,11 @@ public:
     // When true, Next() logs each entry's key/value varint positions and decoded lengths to stderr.
     void SetEntryLogging(bool enable) { log_entries_ = enable; }
 
+    // Total seconds spent inside RefillBuffer (chunk reads + prefetch
+    // collect waits + page-header strip): the reader-side stall budget of a
+    // merge body. Per-chunk accounting, not per-record -- negligible overhead.
+    double RefillSeconds() const { return refill_seconds_; }
+
 private:
     static constexpr size_t kPageSize = 4096;
     // 1MB read chunks: merge reads are sequential, and the old 16KB requests
@@ -119,6 +124,7 @@ private:
     size_t parse_pos_ = 0;
     size_t run_stream_offset_ = 0;         // bytes consumed from run so far (for logging positions)
 
+    double refill_seconds_ = 0.0;           // cumulative RefillBuffer wall time
     bool last_key_spanned_pages_ = false;   // last returned KV had key that crossed pages
     bool last_value_spanned_pages_ = false; // last returned KV had value that crossed pages
     bool log_entries_ = false;             // when true, log each entry's varint/position info to stderr

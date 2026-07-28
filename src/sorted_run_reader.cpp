@@ -7,6 +7,7 @@
 #include <cerrno>
 #include <sys/stat.h>
 #include <algorithm>
+#include <chrono>
 #include <iostream>
 #include <iomanip>
 
@@ -184,6 +185,14 @@ size_t SortedRunReader::GetCurrentSstIndex() const {
     return sst_paths_.size() - 1;
 }
 
+// NOTE (measured, do not re-try): quartering each 1MB chunk read into 4
+// concurrent 256KB preads (qd4 per cursor) did NOT move refill (6.6s vs
+// 6.8s on the deep-merge body) -- the cursor is not queue-depth-limited,
+// and the device is not bandwidth-saturated during merges (~385 of ~766
+// MB/s mixed). The residual refill wait is device time-sharing with the
+// merge's own 1MB output writes plus CPU scheduling of the reader thread
+// under flip-worker fan-out.
+
 void SortedRunReader::StartPrefetchWorker() {
     if (pf_worker_.joinable()) return;
     pf_worker_ = std::thread([this]() {
@@ -251,6 +260,15 @@ ssize_t SortedRunReader::CollectPrefetch() {
 }
 
 bool SortedRunReader::RefillBuffer() {
+    const auto rf0 = std::chrono::steady_clock::now();
+    struct RefillTimer {
+        std::chrono::steady_clock::time_point t0;
+        double& acc;
+        ~RefillTimer() {
+            acc += std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - t0).count();
+        }
+    } rt{rf0, refill_seconds_};
     if (global_page_ >= total_pages_) return false;
     if (current_fd_ < 0) return false;
 
