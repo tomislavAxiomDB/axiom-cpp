@@ -693,6 +693,10 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
                 flush_queue_len_.store(flush_queue_.size(), std::memory_order_relaxed);
                 active_memtable_set_ = nullptr;  // Transfer ownership to queue
             }
+            // Wake an idle flush worker immediately (they used to discover the
+            // push by 10ms polling). Same CV the backpressure waiters use; the
+            // predicates differ, notify_all serves both.
+            flush_backlog_cv_.notify_all();
             step(kRotQPush);
 
             // Create new active MemtableSet, sized adaptively (sqrt of on-disk
@@ -2241,8 +2245,15 @@ void Database::FlushWorkerThread() {
                 flush_complete_cv_.notify_all();
             }
         } else {
-            // No work available, sleep briefly to avoid busy-waiting
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            // No work: wait for rotation's queue-push notify, with the old 10ms
+            // poll as the timeout fallback. The predicate re-checks under the
+            // queue mutex, so a wakeup between the pop above and this wait is
+            // never lost.
+            std::unique_lock<std::mutex> lk(flush_queue_mutex_);
+            flush_backlog_cv_.wait_for(lk, std::chrono::milliseconds(10), [&] {
+                return !flush_queue_.empty() ||
+                       shutdown_flag_.load(std::memory_order_acquire);
+            });
         }
     }
 }
@@ -2250,7 +2261,13 @@ void Database::FlushWorkerThread() {
 void Database::CompactionWorkerThread() {
     while (!shutdown_flag_.load(std::memory_order_acquire)) {
         if (!TryCompactOneTier()) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(config_.compaction_poll_ms));
+            // Wait for a flush publish or merge commit to change the picture;
+            // the old poll interval remains as the timeout fallback (the
+            // pressure publication in TryCompactOneTier must keep running even
+            // if a notify is missed, so this must never wait unboundedly).
+            std::unique_lock<std::mutex> lk(compaction_cv_mutex_);
+            compaction_cv_.wait_for(
+                lk, std::chrono::milliseconds(config_.compaction_poll_ms));
         }
     }
 }
@@ -2373,6 +2390,14 @@ bool Database::TryCompactOneTier() {
     }
     std::sort(cands.begin(), cands.end(),
               [](const Cand& a, const Cand& b) {
+                  // L0 FIRST when it qualifies. Tier 0 is the only merge writers
+                  // actually wait on (a flush needs a tier-0 id to exist at all),
+                  // and deepest-occupancy-first let it queue behind multi-GB deep
+                  // merges: paced/dead windows measured at 10s against a ~2.5s L0
+                  // merge (D18). If tier 1 is full, the invariant gate below skips
+                  // t0 and the old bottom-up order proceeds unchanged — so this
+                  // reorders only the case where t0's merge could actually run.
+                  if ((a.tier == 0) != (b.tier == 0)) return a.tier == 0;
                   if (a.occupancy != b.occupancy) return a.occupancy > b.occupancy;
                   return a.tier > b.tier;  // ties: deeper drains first
               });
@@ -2534,6 +2559,13 @@ bool Database::TryCompactOneTier() {
             // .trl segment loads + decompression + removal storms per merge.
             enospc_retries_.store(0, std::memory_order_relaxed);  // healthy again
             unclaim();
+            // Event-driven joints: this commit freed the input tier's ids
+            // (unblocks the flush gate / L0 id waiters when t == 0) and may
+            // have made the next cascade step eligible (a full t+1 with a
+            // full t above it). Notify both waiters; their timeout fallbacks
+            // cover the pre-commit races.
+            tier_ids_cv_.notify_all();
+            compaction_cv_.notify_all();
             return true;
         }
 
@@ -2982,7 +3014,10 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
                               << "s for a merge" << std::endl;
                     gate_gripe = now + std::chrono::seconds(10);
                 }
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                // Event-driven: the L0 merge's commit notifies tier_ids_cv_ the
+                // instant it frees ids; the old 1ms poll survives as the timeout.
+                std::unique_lock<std::mutex> lk(tier_ids_mutex_);
+                tier_ids_cv_.wait_for(lk, std::chrono::milliseconds(1));
             }
         }
         {
@@ -3010,7 +3045,8 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
                               << std::endl;
                     next_gripe = now + std::chrono::seconds(10);
                 }
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                std::unique_lock<std::mutex> lk(tier_ids_mutex_);
+                tier_ids_cv_.wait_for(lk, std::chrono::milliseconds(10));
             }
         }
     }
@@ -3071,7 +3107,10 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
             pending_flush_buckets_.erase(flush_bucket_num);
         }
         bucket_id_allocator_->NotifyL0Complete(bucket_id_allocator_->ParseBucketId(bucket_id));
-        
+        // A new complete tier-0 run may have reached the merge trigger: wake the
+        // compaction workers now instead of at their next 50ms poll.
+        compaction_cv_.notify_all();
+
         // Delete the WAL file for this memtable set
         if (!wal_file_path.empty()) {
             std::error_code ec;

@@ -625,6 +625,24 @@ private:
     std::atomic<size_t> in_flight_flushes_;
     std::condition_variable flush_complete_cv_;
     mutable std::mutex flush_complete_mutex_;
+    // ARCH V2 phase 1: event-driven pipeline joints. Every handoff used to be a
+    // sleep-poll (flush workers 10ms, tier-0 gate 1ms, id retry 10ms, compaction
+    // 50ms); with 2.6-4.6 of 8 cores busy and the device at 55-60%, those poll
+    // intervals were dead time at every stage boundary and ~6% of on-CPU samples
+    // were the scheduler churn they generate (docs/architecture_v2.md). The CVs
+    // below carry the wakeups; every wait keeps its old poll interval as a
+    // TIMEOUT fallback, so a missed notify degrades to exactly the old behavior
+    // rather than a hang.
+    // Signaled when tier-0 capacity may have been freed (a merge committed and
+    // released its input ids). Waiters: the flush gate and the L0 id-allocation
+    // retry loop in FlushMemtableSet.
+    std::condition_variable tier_ids_cv_;
+    mutable std::mutex tier_ids_mutex_;
+    // Signaled when compaction-relevant state changed (a flush published a new
+    // tier-0 run; a merge committed and may have made the next cascade step
+    // eligible). Waiters: CompactionWorkerThread between empty polls.
+    std::condition_variable compaction_cv_;
+    mutable std::mutex compaction_cv_mutex_;
     
     // Bucket ID allocator: bounded pool, marker-based recency, next-seq for L0
     std::unique_ptr<BucketIdAllocator> bucket_id_allocator_;

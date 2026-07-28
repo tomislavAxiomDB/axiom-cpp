@@ -1,0 +1,120 @@
+# Architecture v2: de-serializing the pipeline around the TRLMap
+
+2026-07-28. Grounded in: three subsystem maps (write path, read path,
+compaction/threads), a churn-phase cpu-clock profile (cpuhunt2), device truth
+(devsample CSVs, D18), and the day's D17/D18 sweeps. The TRLMap's INTERNALS —
+the packed data structure and how it buys its FPR at its bits/entry — are out
+of scope by owner decision. Everything around it is in scope: who calls it,
+when, on which thread, and what every other component does while waiting.
+
+## The constraint, measured
+
+At 100M keys / 8 writers / 8 readers, steady churn:
+
+    device:      495-530 MB/s combined, 55-60% util  (ceiling ~740)
+    CPU:         2.62-4.63 of 8 cores busy across profiled windows
+    throughput:  ~500k ops/s churn
+
+Neither resource is near saturation. The binding constraint is
+SERIALIZATION: threads spending most of their time blocked or asleep.
+The earlier "CPU-starved" reading (from a stale 7.5-core figure and the flat
+scaling of the sweep insert) is RETRACTED; the flat insert scaling has a
+different cause (below).
+
+On-CPU pie at 4.63 cores (cpuhunt2, churn only, >=1%):
+
+    12.45%  memcmp                (merge key compares + fence walks + read scans)
+    11.31%  TRLMap::PutHashBatchSection   (insert path; internal, callers ours)
+     6.43%  bench harness lambda
+     6.70%  memmove variants      (arena, ring, page buffers)
+     6.03%  kernel scheduler      (finish_task_switch + spin_unlock_irqrestore:
+                                   the poll/sleep/wake churn made visible)
+     3.63%  TRLMap::GetByHashInLevel      (probe path)
+     3.12%  Memtable::Get         + 2.26% Database::Get
+     3.00%  pthread_rwlock_unlock (shard locks)
+     2.59%  Memtable::Put         + 1.53% WalRingEnqueue
+     3.23%  SnapshotSorted sort   (flush-time)
+     1.82%  flat_hash resize      1.60% SplitRepackWidenedChunk (governor)
+     1.20%  introsort<u64>        (sweep's LoadRunTrlHashes)
+
+## The blocking inventory (why <5 cores)
+
+1. Every pipeline joint is a sleep-poll, not an event:
+   flush workers poll the queue at 10ms; the tier-0 flush gate spins at 1ms;
+   id allocation retries at 10ms; compaction workers poll at 50ms; the WAL
+   drainer at 50us. Each handoff adds up to its poll interval of dead time,
+   and the scheduler overhead of all this shows up as ~6% of on-CPU samples.
+2. Every Put crosses ONE global mutex (active_set_mutex_), and set rotation
+   runs INSIDE it — including a wal_mutex_ acquisition just to read the
+   current WAL path (the historical 137.9ms stall, #60), ~144 rotations per
+   60M-op churn.
+3. Readers live blocked: no block cache, no fd cache — every 4KB page is
+   open/lseek/read/close on O_DIRECT (4 syscalls), plus a posix_memalign per
+   candidate, a zstd decompress per fence lookup (fresh DCtx each call), an
+   ostringstream per page-path, a string-keyed std::map lookup and a linear
+   registry scan under a global mutex per candidate.
+4. The route-flip insert does not scale under load because of a parallelism
+   COLLISION, not core scarcity: PutHashBatch internally splits big batches
+   across slot-quarters on extra threads with a GLOBAL cap of 2 concurrent
+   splits (kMaxParallelSplits); the sweep's outer 4-way range partitioning
+   funnels into that cap and serializes. Two layers of partitioning, one
+   semaphore.
+5. One-merge-per-source-tier + deepest-first ordering lets the L0 merge (the
+   only merge writers actually wait on) queue behind multi-GB deep merges on
+   the 2 compaction threads: dead/paced windows measured at 10s against a
+   2.5s L0 merge.
+6. Writers sleep by design (the ramp) — correct, but the pace rate is fed by
+   an EWMA of flush drain that goes stale-high when flushes stall.
+
+## The plan (phases; each gated + full-verified + 100M A/B before the next)
+
+Phase 1 — event-driven joints (small diffs, no data-path change):
+  1a. flush_queue_: workers wait on a CV signaled by rotation's queue push
+      (the CV already exists for writers; workers still poll).
+  1b. tier-0 gate + AllocateForL0: CV signaled on id release (merge commit /
+      RemoveRun), replacing the 1ms/10ms spins.
+  1c. compaction workers: CV signaled on run-count transitions (flush publish,
+      merge commit), 50ms poll retained as fallback only.
+  1d. L0 PRIORITY: when tier 0 is at/over trigger, its merge goes first in
+      the candidate order (today: deepest-occupancy-first unconditionally).
+  Expected: handoff latency ~0, shorter paced stretches, scheduler share down.
+
+Phase 2 — Put path de-serialization:
+  2a. Pre-stage the next MemtableSet outside the mutex; rotation under the
+      mutex becomes a pointer swap + queue push.
+  2b. #60: WAL path for rotation pre-published outside wal_mutex_.
+  2c. active_set_mutex_ -> atomic shared_ptr acquire/CAS (Put takes no global
+      mutex; rotation is the only writer).
+
+Phase 3 — read-path cost pack (#46 lite, before any block cache):
+  3a. per-run fd cache (sharded, LRU, O_DIRECT fds) — kills 2 of 4 syscalls.
+  3b. thread_local aligned 4KB read buffer — kills posix_memalign/free per probe.
+  3c. thread_local cached ZSTD_DCtx + one-entry decompressed-chunk cache.
+  3d. get_sstable_path via snprintf on a stack buffer.
+  3e. bucket_metadata_ keyed by uint32 id (flat_hash_map) instead of
+      std::map<std::string>; GetRunSeqRange from a by-id index instead of a
+      linear scan under the allocator mutex.
+  Then evaluate an actual block cache with the measured residual.
+
+Phase 4 — compaction overlap and the insert collision:
+  4a. resolve the double-partitioning: sweep passes pre-partitioned batches
+      sized/aligned to the map's own split geometry (or a PutHashBatch flag
+      to skip internal splitting for already-partitioned callers); revisit
+      kMaxParallelSplits=2 as a config for the sweep context. (Insert-path
+      plumbing, not map internals.)
+  4b. dedicated sweeper with BOUNDED deferral (max 1 deferred sweep) +
+      range-alternating insert/remove per hash range: overlaps the next
+      merge's body I/O with the previous merge's sweep CPU while bounding the
+      double-route transient to one range slice (TRLMap memory guarantee).
+  4c. merge loop: single-pass K-way scan (today 3 passes/record) and, if the
+      memcmp share warrants after 4a/4b, a loser tree for K=8.
+
+Phase 5 — pacing polish: clamp the observed_flush_bps EWMA staleness (decay
+  toward the floor while flushes are gated) so paced windows track reality.
+
+Phase ordering is by certainty x cost: 1 is nearly free and pure unblocking;
+2 and 3 are localized; 4 carries the design risk (deferral bound, id
+lifetimes) and goes last with the strictest validation. Correctness bar for
+every phase: torture + 20M bit-line gate, one full-verification 20M churn,
+structure identity (bits/entry, FPR counts) against the previous phase, then
+the 100M A/B with device sampling.
