@@ -217,13 +217,17 @@ public:
     void Put(const uint8_t* key, size_t keyLen, uint16_t value,
              const std::string& sstable_id = std::string());
 
-    // Batched insert for flush/compaction: same result as calling Put once per
-    // hash (in array order), but each touched chunk is rebuilt in ONE linear
+    // Batched insert for flush/compaction: same candidate SET as calling Put
+    // once per hash, but each touched chunk is rebuilt in ONE linear
     // decode-merge-encode pass instead of per-key tail shifts — per-key insert
     // pays O(chunk bytes) in ShiftBits per key (measured ~20% of process
     // cycles under sustained load), the batch pays it once per chunk per
-    // batch. `hashes` is scratch (sorted in place). Chunks redirected by an
-    // in-flight migration fall back to the per-key path (rare, correct).
+    // batch. The batch is sorted by hash and sections are cut at CHUNK
+    // boundaries (arch v2 4d), so within a slot distinct hashes stack in hash
+    // order, not array order — probe order among same-slot aliases is the only
+    // observable difference. `hashes` is scratch (sorted in place). Chunks
+    // redirected by an in-flight migration fall back to the per-key path
+    // (rare, correct).
     void PutHashBatch(uint64_t* hashes, size_t n, uint16_t value,
                       const std::string& sstable_id = std::string());
     // The dense rebuild itself. PutHashBatch routes through the insert delta

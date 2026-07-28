@@ -147,6 +147,26 @@ Phase 4 — compaction overlap and the insert collision:
       tail join ~2.7s bounded by one 8M batch. The single-pass K-way scan /
       loser tree idea is MOOT -- merge compute is ~0.5s.
 
+  4d. SORTED CHUNK-ALIGNED SWEEP (author's insight: fold the insert into the
+      merge's re-witnessing; the literal per-element form re-creates the old
+      slow path — key order is not slot order — but the streaming spirit
+      leads here). Hash order IS slot order for every bsp, so
+      PutHashBatchDirect sorts the batch once (stable radix, in place, after
+      the segment append) and cuts sections at CHUNK boundaries: each touched
+      chunk is rebuilt exactly ONCE per call instead of once per 65k
+      arrival-order section. The rebuild is O(occupied slots) per touched
+      chunk regardless of items landed, so arrival-order sections paid ~550
+      packed-entry copies per key at deep levels; the sorted sweep pays the
+      ~11-copy floor for 8M flip batches and 4-10x less for flush batches.
+      RCU guards get SHORTER (fewer chunks per section). The quarter fan-out
+      becomes three binary searches over the sorted array (no copies).
+      Within-slot stacking becomes hash order rather than arrival order for
+      distinct same-slot hashes — candidate SET unchanged, probe order among
+      same-slot aliases is the only observable. PutHashBatchSection is
+      untouched. SMOKE (20M): deep-merge flipw 3.55-3.87s -> 0.36-0.46s
+      (8-10x); bodies 10.5 -> 7.8s (deep), 7.2 -> 5.3s (t0); the body's
+      residual wait is ~pure refill — the pump is pressed against the device.
+
 Phase 5 — pacing polish: clamp the observed_flush_bps EWMA staleness (decay
   toward the floor while flushes are gated) so paced windows track reality.
 

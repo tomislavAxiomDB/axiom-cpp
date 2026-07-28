@@ -3637,10 +3637,79 @@ void TRLMap::PutHashBatchDirect(uint64_t* hashes, size_t n, uint16_t value,
     // head in array order, so the final head is the batch's last key —
     // exactly the sequential per-key outcome.
     constexpr size_t kSectionKeys = 65536;
-    auto run_slices = [this, value, kSectionKeys](uint64_t* h, size_t cnt) {
+
+    // ── SORTED, CHUNK-ALIGNED SWEEP (arch v2 4d) ────────────────────────────
+    // Hash order IS slot order for every bitSpacePower (slot = the hash's top
+    // bsp bits), so sorting the batch ONCE lets the slicer below cut sections
+    // at CHUNK boundaries: each touched chunk is rebuilt exactly once per
+    // call instead of once per 65k arrival-order section. The rebuild is
+    // O(occupied slots) per touched chunk REGARDLESS of items landed in it
+    // (docs/trlmap_insert_delta.md), so arrival-order sections paid ~550
+    // packed-entry copies per inserted key at deep levels (65k hashes spread
+    // over ~131k chunks touch ~50k of them); the sorted sweep pays the
+    // ~11-copy floor for 8M merge-flip batches and cuts flush batches
+    // 4-10x. Sections also get SHORTER RCU guards (fewer chunks each), so
+    // the grace-period pressure that forced the 65k cap goes DOWN.
+    //
+    // Semantics: within one slot, distinct hashes now stack in hash order
+    // rather than arrival order. The candidate SET a read collects is
+    // unchanged (order only affects probe sequence among same-slot aliases);
+    // equal hashes keep arrival order via the stable radix. The caller's
+    // array is reordered IN PLACE -- segment bytes were appended above, so
+    // the .trl stream keeps arrival order.
+    if (n > 1) {
+        std::vector<uint64_t> tmp(n);
+        uint64_t ored = 0;
+        for (size_t i = 0; i < n; ++i) ored |= hashes[i];
+        uint64_t* srcb = hashes;
+        uint64_t* dstb = tmp.data();
+        for (int shift = 0; shift < 64 && (ored >> shift) != 0; shift += 8) {
+            size_t count[256] = {0};
+            for (size_t i = 0; i < n; ++i) ++count[(srcb[i] >> shift) & 0xFF];
+            size_t sum = 0;
+            for (int b = 0; b < 256; ++b) { size_t c = count[b]; count[b] = sum; sum += c; }
+            for (size_t i = 0; i < n; ++i)
+                dstb[count[(srcb[i] >> shift) & 0xFF]++] = srcb[i];
+            std::swap(srcb, dstb);
+        }
+        if (srcb != hashes) std::memcpy(hashes, srcb, n * sizeof(uint64_t));
+    }
+    // Chunk prefix for boundary alignment: chunk index changes exactly when
+    // the hash's top (bsp - slotsPerChunkLog2) bits change. Read once from
+    // the current layout; a mid-batch layout change only mis-aligns later
+    // slice boundaries (a chunk split across two sections is rebuilt twice
+    // -- a bounded perf blemish, never a correctness issue: the sections
+    // re-derive routing and PutHashBatchSection is order-agnostic).
+    unsigned chunk_prefix_bits = 0;
+    {
+        RcuReadGuard rcu0;
+        const Layout& lay0 = *rcu_dereference(layout_);
+        uint32_t li0 = 0;
+        uint64_t ls0 = 0;
+        (void)GlobalSlotForHashAndValueWithLevels(hashes[0], value, lay0.levels,
+                                                  &li0, &ls0);
+        const uint8_t bsp0 = lay0.levels[li0].cfg.bitSpacePower;
+        chunk_prefix_bits = (bsp0 > kTrlSlotsPerChunkLog2)
+                                ? static_cast<unsigned>(bsp0 - kTrlSlotsPerChunkLog2)
+                                : 0u;
+    }
+    auto same_chunk_prefix = [chunk_prefix_bits](uint64_t a, uint64_t b) {
+        return chunk_prefix_bits == 0 ||
+               (a >> (64u - chunk_prefix_bits)) == (b >> (64u - chunk_prefix_bits));
+    };
+    // Section budget 8x the old cap: the SORTED slice touches ~n/entries-
+    // per-chunk chunks (not ~n), so guards stay well under the old worst
+    // case even at this size; the boundary extension guarantees no chunk
+    // spans two sections.
+    const size_t kSweepSliceKeys = 8u * kSectionKeys;
+    auto run_slices = [this, value, kSweepSliceKeys, &same_chunk_prefix](
+                          uint64_t* h, size_t cnt) {
         size_t done = 0;
         while (done < cnt) {
-            const size_t take = std::min(kSectionKeys, cnt - done);
+            size_t take = std::min(kSweepSliceKeys, cnt - done);
+            while (done + take < cnt &&
+                   same_chunk_prefix(h[done + take - 1], h[done + take]))
+                ++take;
             PutHashBatchSection(h + done, take, value);
             done += take;
         }
@@ -3700,19 +3769,28 @@ void TRLMap::PutHashBatchDirect(uint64_t* hashes, size_t n, uint16_t value,
         std::atomic<int>& c;
         ~InflightGuard() { c.fetch_sub(1, std::memory_order_acq_rel); }
     } guard{parallel_inflight};
-    std::array<std::vector<uint64_t>, 4> part;
-    for (auto& v : part) v.reserve(n / 3);
-    for (size_t i = 0; i < n; ++i)
-        part[static_cast<size_t>(hashes[i] >> 62)].push_back(hashes[i]);
+    // Sorted input makes the slot quarters CONTIGUOUS SPANS: three binary
+    // searches replace the four copy-partitions (and their allocations).
+    // Quarter boundaries are chunk boundaries whenever the level has >= 4
+    // chunks (top 2 bits are part of the chunk prefix); below that the
+    // per-chunk locks still make overlap safe.
+    size_t qb[5];
+    qb[0] = 0;
+    qb[4] = n;
+    for (int q = 1; q < 4; ++q) {
+        const uint64_t key = static_cast<uint64_t>(q) << 62;
+        qb[q] = static_cast<size_t>(
+            std::lower_bound(hashes, hashes + n, key) - hashes);
+    }
     std::vector<std::thread> ws;
     ws.reserve(3);
     for (size_t q = 1; q < 4; ++q) {
-        if (part[q].empty()) continue;
-        ws.emplace_back([&run_slices, &part, q]() {
-            run_slices(part[q].data(), part[q].size());
+        if (qb[q + 1] == qb[q]) continue;
+        ws.emplace_back([&run_slices, hashes, &qb, q]() {
+            run_slices(hashes + qb[q], qb[q + 1] - qb[q]);
         });
     }
-    if (!part[0].empty()) run_slices(part[0].data(), part[0].size());
+    if (qb[1] > 0) run_slices(hashes, qb[1]);
     for (auto& t : ws) t.join();
 }
 
