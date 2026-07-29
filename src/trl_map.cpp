@@ -3084,7 +3084,8 @@ static std::vector<int> ComputeContractKeffs(const std::vector<uint64_t>& counts
     return out;
 }
 
-uint32_t TRLMap::ContractKeffForLevel(uint32_t level_index, uint64_t n_projected) const {
+uint32_t TRLMap::ContractKeffForLevel(uint32_t level_index, uint64_t n_projected,
+                                      const std::vector<uint32_t>& consumed) const {
     const double p = level_load_governor_fpr_;
     if (p <= 0.0) return 0;
     const size_t L = level_packed_entry_counts_len_;
@@ -3093,6 +3094,8 @@ uint32_t TRLMap::ContractKeffForLevel(uint32_t level_index, uint64_t n_projected
     for (size_t i = 0; i < L; ++i)
         counts[i] = level_packed_entry_counts_[i].load(std::memory_order_relaxed);
     counts[level_index] = n_projected;
+    for (uint32_t c : consumed)
+        if (c < L && c != level_index) counts[c] = 0;
     return static_cast<uint32_t>(ComputeContractKeffs(counts, p)[level_index]);
 }
 

@@ -2481,6 +2481,8 @@ bool Database::TryCompactOneTier() {
         uint8_t consumed_half = 0;
         bool bottom_flipped = false;
         int consumed_bottom_slot = -1;
+        int bottom_output_slot = -1;      // combined merges: the new resident's level
+        uint64_t combined_inputs_n = 0;   // combined merges: resident + batch entries
         {
             std::lock_guard<std::mutex> lock(compacting_mutex_);
             // ONE MERGE PER SOURCE TIER (see merging_tiers_). With this held, tier t is
@@ -2515,7 +2517,8 @@ bool Database::TryCompactOneTier() {
             // from the PROJECTED population at the governor's fill target,
             // keeping the sibling's keff (bsp+la) invariant.
             auto predicted_geo = [&](uint32_t src_li, uint32_t target_li,
-                                     uint64_t n_proj,
+                                     uint64_t n_slots, uint64_t n_contract,
+                                     const std::vector<uint32_t>& consumed,
                                      uint8_t* bsp_out, uint8_t* la_out,
                                      const std::vector<TRLMap::LevelLayout>& lls) {
                 const uint8_t sib_bsp = lls[src_li].cfg.bitSpacePower;
@@ -2525,7 +2528,7 @@ bool Database::TryCompactOneTier() {
                                         : 0.69;
                 uint32_t bsp = sib_bsp;
                 while (bsp < 60 &&
-                       (double)(1ULL << bsp) * fill < (double)n_proj)
+                       (double)(1ULL << bsp) * fill < (double)n_slots)
                     ++bsp;
                 // keff from the SAME budgeted contract the governor enforces
                 // (fractional floor/ceil mix, ComputeContractKeffs), NOT the
@@ -2535,7 +2538,7 @@ bool Database::TryCompactOneTier() {
                 // can repair the field. Sharing the helper means flip-site
                 // births and governor targets cannot disagree.
                 const uint32_t k_tgt =
-                    trl_map_->ContractKeffForLevel(target_li, n_proj);
+                    trl_map_->ContractKeffForLevel(target_li, n_contract, consumed);
                 const uint32_t keff =
                     (k_tgt > 0) ? k_tgt
                                 : static_cast<uint32_t>(sib_bsp) + sib_la;
@@ -2551,7 +2554,7 @@ bool Database::TryCompactOneTier() {
                     const uint64_t n_proj = std::max<uint64_t>(
                         1, trl_map_->GetLevelPackedEntryCount(sibling_li));
                     uint8_t bsp_t = 0, la_t = 0;
-                    predicted_geo(sibling_li, spare_li, n_proj, &bsp_t, &la_t, lls);
+                    predicted_geo(sibling_li, spare_li, n_proj, n_proj, {sibling_li}, &bsp_t, &la_t, lls);
                     if (!trl_map_->ResizeEmptyLevel(spare_li, bsp_t, la_t))
                         continue;   // freeze busy: retry next pass
                 }
@@ -2602,7 +2605,16 @@ bool Database::TryCompactOneTier() {
                     const uint32_t geo_src =
                         (bsib < lls.size() && n_resident > 0) ? bsib : sibling_li;
                     uint8_t bsp_b = 0, la_b = 0;
-                    predicted_geo(geo_src, bspare, n_resident + n_batch, &bsp_b, &la_b, lls);
+                    // Contract population: dedup-adjusted by the last cycle's
+                    // realized ratio, floored at each input alone (an output
+                    // can never be smaller than its largest deduped input).
+                    const double ratio = bottom_dedup_ratio_.load(std::memory_order_relaxed);
+                    const uint64_t n_sum = n_resident + n_batch;
+                    uint64_t n_k = static_cast<uint64_t>(ratio * (double)n_sum);
+                    n_k = std::max({n_k, n_resident, n_batch});
+                    combined_inputs_n = n_sum;
+                    bottom_output_slot = static_cast<int>(bspare);
+                    predicted_geo(geo_src, bspare, n_sum, n_k, {bsib, sibling_li}, &bsp_b, &la_b, lls);
                     ok = geo_src < lls.size() &&
                          trl_map_->ResizeEmptyLevel(bspare, bsp_b, la_b) &&
                          trl_map_->ActivateLevelSegments(bspare);
@@ -2647,7 +2659,7 @@ bool Database::TryCompactOneTier() {
                     const uint64_t k_out =
                         std::max<uint32_t>(1, KForTier(out_tier));
                     uint8_t bsp_o = 0, la_o = 0;
-                    predicted_geo(out_li, out_li, k_out * n_batch, &bsp_o, &la_o, lls_o);
+                    predicted_geo(out_li, out_li, k_out * n_batch, k_out * n_batch, {sibling_li}, &bsp_o, &la_o, lls_o);
                     (void)trl_map_->ResizeEmptyLevel(out_li, bsp_o, la_o);
                 }
             }
@@ -2755,6 +2767,20 @@ bool Database::TryCompactOneTier() {
             // sweep bought only that few-percent entry inflation and cost
             // .trl segment loads + decompression + removal storms per merge.
             enospc_retries_.store(0, std::memory_order_relaxed);  // healthy again
+            // Combined merge: record the realized dedup ratio for the next
+            // birth's contract sizing (see bottom_dedup_ratio_).
+            if (bottom_flipped && combined_inputs_n > 0 && bottom_output_slot >= 0 &&
+                trl_map_ != nullptr) {
+                const uint64_t actual = trl_map_->GetLevelPackedEntryCount(
+                    static_cast<uint32_t>(bottom_output_slot));
+                if (actual > 0) {
+                    double r = static_cast<double>(actual) /
+                               static_cast<double>(combined_inputs_n);
+                    if (r < 0.1) r = 0.1;
+                    if (r > 1.0) r = 1.0;
+                    bottom_dedup_ratio_.store(r, std::memory_order_relaxed);
+                }
+            }
             unclaim();
             // Event-driven joints: this commit freed the input tier's ids
             // (unblocks the flush gate / L0 id waiters when t == 0) and may

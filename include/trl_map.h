@@ -352,7 +352,13 @@ public:
     // fp budget holds and ceil to the rest; governor and flip-site resize
     // both use it, so they cannot disagree. Returns 0 when no FPR target
     // is configured (caller falls back to sibling geometry).
-    uint32_t ContractKeffForLevel(uint32_t level_index, uint64_t n_projected) const;
+    // `consumed` lists levels whose entries the projected population REPLACES
+    // (merge inputs): they are zeroed in the count so N reflects the
+    // post-merge tree. Without this, sizing the bottom spare during a
+    // resident rewrite double-counted the old resident (~2x N -> kd one bit
+    // high -> floor(kd) reproduced the old ceil geometry bit-for-bit).
+    uint32_t ContractKeffForLevel(uint32_t level_index, uint64_t n_projected,
+                                  const std::vector<uint32_t>& consumed = {}) const;
     // Empty every chunk of the slot (O(chunks), free-under-lock): the
     // merge's whole-tier consumption makes per-entry removal unnecessary.
     void ResetLevelSlot(uint32_t level_idx);
