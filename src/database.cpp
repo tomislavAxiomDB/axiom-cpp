@@ -2526,7 +2526,25 @@ bool Database::TryCompactOneTier() {
                 while (bsp < 60 &&
                        (double)(1ULL << bsp) * fill < (double)n_proj)
                     ++bsp;
-                const uint32_t keff = static_cast<uint32_t>(sib_bsp) + sib_la;
+                // keff from the governor's own contract, NOT the sibling.
+                // Inheriting sibling keff let bsp growth eat la to the floor
+                // (bsp25+la1 on a 14M-entry bottom = 21% fp/probe): fast
+                // cycling resets a generation before the debounced rela can
+                // grow the field, so keff could never climb past its
+                // construction value. K = ceil(log2(N_total/p)) — the same
+                // formula the governor uses (trl_map.cpp K_target) — makes
+                // every fresh generation born at the current FPR target.
+                const double p = (config_.trlmap_governor_fpr > 0.0)
+                                     ? config_.trlmap_governor_fpr
+                                     : 0.05;
+                uint64_t n_total = 0;
+                for (size_t li = 0; li < lls.size(); ++li)
+                    n_total += trl_map_->GetLevelPackedEntryCount(li);
+                if (n_total < n_proj) n_total = n_proj;
+                uint32_t k_tgt = static_cast<uint32_t>(
+                    std::ceil(std::log2((double)n_total / p)));
+                const uint32_t keff = std::max<uint32_t>(
+                    k_tgt, static_cast<uint32_t>(sib_bsp) + sib_la);
                 *bsp_out = static_cast<uint8_t>(bsp);
                 *la_out = static_cast<uint8_t>(
                     keff > bsp ? std::min<uint32_t>(keff - bsp, 56) : 1);
