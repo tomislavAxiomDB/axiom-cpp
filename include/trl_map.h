@@ -544,9 +544,19 @@ private:
     // that the retired snapshot references. Chunk/lock-bitmap arrays transfer
     // ownership between snapshots; they are freed exactly once, after the last
     // snapshot referencing them is retired.
+    // ─── Segmented chunk table (#43) ────────────────────────────────────────
+    // Chunk storage is a page table of fixed 4096-chunk segments. Global chunk
+    // indices and every caller's routing are unchanged; ChunkAt() is the only
+    // storage accessor. This makes a slot range attachable/detachable in O(1)
+    // (a segment pointer), which is what level ping-pong reset (arch v2 4e)
+    // and per-level migration staging need; in this commit every segment is
+    // still eagerly allocated, so behavior is identical to the flat table.
+    static constexpr unsigned kChunkSegLog2 = 12;
+    static constexpr size_t kChunksPerSeg = size_t{1} << kChunkSegLog2;
     struct MigrationState {
         std::vector<LevelState> staging_levels;
-        Chunk* staging_chunks = nullptr;
+        Chunk** staging_segs = nullptr;
+        size_t num_staging_segs = 0;
         std::atomic<uint8_t>* staging_lock_bitmap = nullptr;
         size_t num_staging_chunks = 0;
         // 1 = chunk c is still authoritative in the live (old) table; flips to
@@ -557,12 +567,27 @@ private:
     };
     struct Layout {
         std::vector<LevelState> levels;
-        Chunk* chunks = nullptr;
-        std::atomic<uint8_t>* lock_bitmap = nullptr;
+        Chunk** chunk_segs = nullptr;   // page table; segments own the Chunk storage
+        size_t num_segs = 0;
+        std::atomic<uint8_t>* lock_bitmap = nullptr;  // stays flat (1B/chunk, tiny)
         size_t num_chunks = 0;
         uint64_t bit_space_size = 0;
         MigrationState* mig = nullptr;  // non-null only while a widen is migrating
     };
+    static inline Chunk& SegAt(Chunk** segs, uint64_t cidx) {
+        return segs[cidx >> kChunkSegLog2][cidx & (kChunksPerSeg - 1)];
+    }
+    static inline Chunk& ChunkAt(const Layout& lay, uint64_t cidx) {
+        return SegAt(lay.chunk_segs, cidx);
+    }
+    static inline Chunk& StagingChunkAt(const MigrationState& mig, uint64_t cidx) {
+        return SegAt(mig.staging_segs, cidx);
+    }
+    // Allocate a fully-populated segment table for num_chunks chunks (all
+    // segments allocated, all Chunks default-constructed). Rounds storage up
+    // to whole segments; the padding chunks past num_chunks are never indexed.
+    static Chunk** AllocChunkSegs(size_t num_chunks, size_t* num_segs_out);
+    static void FreeChunkSegs(Chunk** segs, size_t num_segs);
     Layout* layout_ = nullptr;  // read via rcu_dereference inside read-side sections
     bool multi_level_enabled_ = false;
 
@@ -734,7 +759,7 @@ private:
     // (live or staging) with that side's LevelState (so matching predicates are
     // side-correct). Returns false iff recheck_mig showed the chunk flipped to
     // staging after locking — the caller then retries on the staging side.
-    bool RemoveMatchingFromLevelSide(const LevelState& st, Chunk* chunk_table,
+    bool RemoveMatchingFromLevelSide(const LevelState& st, Chunk** chunk_segs,
                                      std::atomic<uint8_t>* lock_table,
                                      uint32_t level_idx, uint64_t hash,
                                      std::unordered_map<uint16_t, int>& to_remove,
