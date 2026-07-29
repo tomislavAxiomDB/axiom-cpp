@@ -167,7 +167,19 @@ Phase 4 — compaction overlap and the insert collision:
       (8-10x); bodies 10.5 -> 7.8s (deep), 7.2 -> 5.3s (t0); the body's
       residual wait is ~pure refill — the pump is pressed against the device.
 
-  4e. LEVEL PING-PONG RESET (author's design, 2026-07-29): route removal is
+  4e. SHIPPED 60303df (2026-07-29). VERDICT at 100M: churn 780.2k ops/s
+      RECORD (+26% over 4d), load 1,007,100 puts/s RECORD (first >1M), fp
+      FLAT 0.032-0.047 through every merge window (redirect deleted AND
+      fresh generations inherit sibling geometry via ResizeEmptyLevel --
+      without that, spares alias-stormed at ~90% negative fp per cycle),
+      resets 0.0-0.26s typical / 4.3s worst under flush contention (was
+      12-28s remove passes), at-rest memory 11.65/12.37 b/e (0.74 UNDER
+      4d -- detached spares), anchors: 72,806 15th identical, misses 0/0.
+      Two gate-caught SIGSEGVs (rebuild walking detached ranges; teardown
+      stats walker) fixed with null-segment guards on every chunk walker.
+      Reads now SKIP pending-merge-output candidates (inputs stay live
+      until reset) -- pending_merge_inputs_ fan-out deleted.
+      LEVEL PING-PONG RESET (author's design, 2026-07-29): route removal is
       abolished as a per-entry operation. Every merge consumes its ENTIRE
       source tier, so after commit every route in the source level slot is
       dead BY CONSTRUCTION — express that at level granularity.
