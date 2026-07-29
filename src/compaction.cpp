@@ -833,6 +833,7 @@ std::optional<BucketMetadata> CompactRuns(
     uint32_t output_tier_window,
     const std::function<void(const BucketMetadata&)>& on_output_registered,
     int consumed_level_idx,
+    int consumed_level_idx2,
     const std::function<void(const std::string&)>& on_output_allocated,
     int merge_partitions) {
     const auto t_f0 = std::chrono::steady_clock::now();
@@ -1310,12 +1311,19 @@ std::optional<BucketMetadata> CompactRuns(
         trl_map->PurgeDeltaValues(input_numbers);
         trl_map->ResetLevelSlot(static_cast<uint32_t>(consumed_level_idx));
         trl_map->ReleaseLevelSegments(static_cast<uint32_t>(consumed_level_idx));
+        if (consumed_level_idx2 >= 0) {   // 4f: the bottom's consumed resident slot
+            trl_map->ResetLevelSlot(static_cast<uint32_t>(consumed_level_idx2));
+            trl_map->ReleaseLevelSegments(static_cast<uint32_t>(consumed_level_idx2));
+        }
         const double reset_s = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - reset_t0).count();
         std::ostringstream in_list;
         for (uint16_t nn : input_numbers) in_list << " " << nn;
         std::cerr << "[tiering] route-reset: " << output_bucket_id
                   << " level-slot=" << consumed_level_idx
+                  << (consumed_level_idx2 >= 0
+                          ? "+" + std::to_string(consumed_level_idx2)
+                          : std::string())
                   << " remove-values=[" << in_list.str() << " ] inputs="
                   << input_bucket_ids.size() << " reset="
                   << std::fixed << std::setprecision(2) << reset_s << "s"

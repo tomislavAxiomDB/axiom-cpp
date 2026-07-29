@@ -54,6 +54,9 @@ std::optional<BucketMetadata> CompactRuns(
     // Arch v2 4e: TRLMap level slot (2*tier + generation half) this merge
     // consumed; reset wholesale after commit. -1 = no reset (trl_map null).
     int consumed_level_idx = -1,
+    // 4f: second consumed slot (the growing bottom's resident) for the
+    // deepest graded tier's combined consolidation. -1 = none.
+    int consumed_level_idx2 = -1,
     // Invoked with the output bucket id immediately after allocation, BEFORE
     // any merging: lets the caller map pending-output -> input runs so reads
     // can redirect routes that already point at the (not yet readable) output.

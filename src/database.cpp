@@ -129,7 +129,16 @@ Database::Database(const DatabaseConfig& config)
         // proceed, so more flushers than tier-0 ids is unsatisfiable by construction, and
         // contention for the last free id is resolved by waiting (the flush gate), not by
         // widening the range.
-        size_t tiers_needed = 1;
+        // Arch v2 4f: FIXED graded depth. The tree never deepens at runtime --
+        // the growing bottom absorbs scale (memtable growth keeps ratios
+        // fixed), so every graded tier exists from construction; empty deep
+        // tiers cost nothing (both generation slots detached until first use).
+        // This also removes the append-only conflict a movable bottom id range
+        // would create: all ranges are positional and final from day one.
+        // Depth 2 graded (t0 K=k_l0, t1 K=2) + bottom reproduces the pre-4f
+        // effective cascade exactly, with the growing bottom replacing the old
+        // deepest tier: combined merges fire from ~2x t0-merge volume up.
+        size_t tiers_needed = 2;
         {
             uint32_t max_marker_id = 0;
             bool any = false;
@@ -165,7 +174,7 @@ Database::Database(const DatabaseConfig& config)
             const std::string layout_now =
                 "k_l0=" + std::to_string(config_.k_l0) +
                 " k_general=" + std::to_string(config_.k_general) +
-                " pp=2\n";   // arch v2 4e: two generation halves per tier range
+                " pp=2 gb=2\n";   // 4e halves + 4f growing bottom @ fixed graded depth 2
             if (any) {
                 std::ifstream lin(layout_path);
                 std::string prev((std::istreambuf_iterator<char>(lin)),
@@ -209,10 +218,10 @@ Database::Database(const DatabaseConfig& config)
                 // catch this one: k_l0/k_general match, so the layout string matches.
                 // Neither bench exercises it either -- gate.sh passes --clear-data and the
                 // churn bench starts empty -- so it has to be right by construction.
-                constexpr size_t kMaxTiers = 64;
-                const uint32_t range_width = 2u * std::max(1u, config_.k_general);  // 4e: two halves per tier
-                tiers_needed = std::min(
-                    static_cast<size_t>(max_marker_id / range_width) + 1u, kMaxTiers);
+                // 4f: depth is FIXED (graded tiers + bottom, layout-string
+                // guarded); no inversion from marker ids -- the bottom's two
+                // ids sit past the graded ranges and would skew a division.
+                (void)max_marker_id;
             }
             // Fresh database: every future persisted key passes through this
             // TRLMap, so it can route reads. A restart leaves the in-memory
@@ -266,12 +275,33 @@ Database::Database(const DatabaseConfig& config)
             tier_ranges.push_back({next_id, next_id + 2 * range_size - 1});
             next_id += 2 * range_size;
         }
+        // Arch v2 4f: THE GROWING BOTTOM. One additional rung below the graded
+        // tiers holding a SINGLE ever-growing resident run per generation half.
+        // Its value field is 0 bits (the level's sole id IS cfg.valueMin ==
+        // cfg.valueMax; every decode reconstructs valueMin + Unpack(0)), so the
+        // vast majority of all entries carry no value bit at all. The deepest
+        // GRADED tier's consolidation folds the resident in as an input and
+        // writes the new resident into the bottom's spare half -- nothing ever
+        // "spills" to the bottom, and the tree NEVER DEEPENS: scale is absorbed
+        // by memtable growth (growing_bottom_ratio) keeping every ratio fixed.
+        const size_t bottom_tier = tiers_needed;
+        for (uint32_t half = 0; half < 2; ++half) {
+            TRLMap::LevelConfig cfg;
+            cfg.bitSpacePower = static_cast<uint8_t>(std::clamp(config_.trlmap_bit_space_power, 1, 63));
+            cfg.lookaheadBits = static_cast<uint8_t>(std::clamp(config_.trlmap_lookahead_bits, 1, 255));
+            cfg.valueBits = 0;   // single-value level: derive path yields 0 bits
+            cfg.valueMin = static_cast<uint16_t>(next_id + half);
+            cfg.valueMax = cfg.valueMin;
+            level_cfgs.push_back(cfg);
+        }
+        tier_ranges.push_back({next_id, next_id + 1});   // one id per half
+        next_id += 2;
         // Multi-level TRLMap is in-memory only for now (persistence is single-level only);
         // the map is rebuilt from run data by future replay work.
         trl_map_ = std::make_unique<TRLMap>(level_cfgs, 1, "", false);
         // 4e: every tier's second generation slot is born empty -- detach its
         // storage so dormant spares cost a null pointer, not a skeleton.
-        for (size_t t = 0; t < tiers_needed; ++t)
+        for (size_t t = 0; t <= bottom_tier; ++t)
             trl_map_->ReleaseLevelSegments(static_cast<uint32_t>(2 * t + 1));
         // INSERT DELTA. PutHashBatchSection costs O(occupied slots) per CALL (a
         // 64-bit-hash batch spans the level), so buffering routes and folding once
@@ -397,6 +427,15 @@ bool Database::TierWantsMerge(uint32_t tier) const {
 }
 
 uint32_t Database::KForTier(uint32_t tier) const {
+    // Arch v2 4f: the LAST tier is the growing bottom -- a single resident
+    // run per generation half, never self-triggering (it is consumed by the
+    // deepest GRADED tier's consolidation). K=0 keeps TierWantsMerge false;
+    // grading applies to the tiers above it.
+    if (bucket_id_allocator_) {
+        const size_t n = bucket_id_allocator_->NumTiers();
+        if (n >= 2 && static_cast<size_t>(tier) + 1 == n) return 0;
+        return KForTierOf(tier, n - 1);
+    }
     // K_t graded by distance from the DEEPEST tier, floored at 2 and capped at k_general:
     // 8,4,2 at three tiers, 8,8,4,2 at four, 8,8,8,4,2 at five. Tier 0 keeps k_l0 so the
     // flush-parallelism clamp has a single owner. See DatabaseConfig for why it grades
@@ -2414,6 +2453,8 @@ bool Database::TryCompactOneTier() {
 
     for (const Cand& c : cands) {
         const size_t t = c.tier;
+        // 4f: deepest graded tier -> combined merge with the growing bottom.
+        const bool combined_bottom = (t + 2 == num_tiers);
 
         // INVARIANT GATE: this merge would create a run in t+1, so refuse if t+1 is
         // already at its k. Skipping (not returning) is what keeps this livelock-free:
@@ -2422,8 +2463,9 @@ bool Database::TryCompactOneTier() {
         // merge this same pass -- capacity is freed from the bottom up. The deepest tier
         // always has room because its output tier is created on demand
         // (EnsureTierExists), so the chain can never be blocked end to end.
-        if (t + 1 < num_tiers && !TierHasRoomFor(static_cast<uint32_t>(t + 1))) {
-            continue;
+        if (!combined_bottom && t + 1 < num_tiers &&
+            !TierHasRoomFor(static_cast<uint32_t>(t + 1))) {
+            continue;   // 4f: bottom output replaces the resident; no room test
         }
 
         // A merge consumes the tier's FULL capacity K_t and writes one run into t+1 --
@@ -2437,6 +2479,8 @@ bool Database::TryCompactOneTier() {
         std::vector<std::string> input_ids;
         std::vector<uint32_t> claimed;
         uint8_t consumed_half = 0;
+        bool bottom_flipped = false;
+        int consumed_bottom_slot = -1;
         {
             std::lock_guard<std::mutex> lock(compacting_mutex_);
             // ONE MERGE PER SOURCE TIER (see merging_tiers_). With this held, tier t is
@@ -2446,7 +2490,8 @@ bool Database::TryCompactOneTier() {
             // INVARIANT: the output lands in t+1, so t+1 must have room for one more
             // PHYSICAL run. Checked under compacting_mutex_, the same lock the claim
             // takes, so "there is room" and "I am taking it" cannot be separated.
-            if (t + 1 < num_tiers && !TierHasRoomFor(static_cast<uint32_t>(t + 1)))
+            if (!combined_bottom && t + 1 < num_tiers &&
+                !TierHasRoomFor(static_cast<uint32_t>(t + 1)))
                 continue;
             // ── Arch v2 4e: consume the tier's accepting HALF wholesale ─────
             // Activate the spare slot's storage BEFORE the flip (new runs land
@@ -2461,17 +2506,43 @@ bool Database::TryCompactOneTier() {
                 bucket_id_allocator_->TierHalf(static_cast<uint32_t>(t));
             const uint32_t sibling_li = 2u * static_cast<uint32_t>(t) + cur_half;
             const uint32_t spare_li = 2u * static_cast<uint32_t>(t) + (cur_half ^ 1u);
+            // PREDICTIVE spare sizing (4f postmortem): inheritance alone
+            // FREEZES an undersized state -- a fast-cycling tier consumes its
+            // slots quicker than the governor's debounced widen can catch
+            // them, each generation copies the last, and emergency widens eat
+            // the width registry (measured: t1 at bsp21 with 20M entries,
+            // fill 9.5, widths 0-1, 99% negative fp). Size the fresh slot
+            // from the PROJECTED population at the governor's fill target,
+            // keeping the sibling's keff (bsp+la) invariant.
+            auto predicted_geo = [&](uint32_t src_li, uint64_t n_proj,
+                                     uint8_t* bsp_out, uint8_t* la_out,
+                                     const std::vector<TRLMap::LevelLayout>& lls) {
+                const uint8_t sib_bsp = lls[src_li].cfg.bitSpacePower;
+                const uint8_t sib_la = lls[src_li].cfg.lookaheadBits;
+                const double fill = (config_.trlmap_governor_fill_target > 0.0)
+                                        ? config_.trlmap_governor_fill_target
+                                        : 0.69;
+                uint32_t bsp = sib_bsp;
+                while (bsp < 60 &&
+                       (double)(1ULL << bsp) * fill < (double)n_proj)
+                    ++bsp;
+                const uint32_t keff = static_cast<uint32_t>(sib_bsp) + sib_la;
+                *bsp_out = static_cast<uint8_t>(bsp);
+                *la_out = static_cast<uint8_t>(
+                    keff > bsp ? std::min<uint32_t>(keff - bsp, 56) : 1);
+            };
             if (trl_map_ != nullptr) {
-                // The fresh generation must START at its sibling's settled
-                // geometry: a spare left at construction bsp alias-stormed at
-                // ~90% negative fp each cycle until the governor re-widened
-                // it, and paid that widen migration every generation.
                 const auto lls = trl_map_->GetLevelLayout();
-                if (sibling_li < lls.size() &&
-                    !trl_map_->ResizeEmptyLevel(spare_li,
-                                                lls[sibling_li].cfg.bitSpacePower,
-                                                lls[sibling_li].cfg.lookaheadBits))
-                    continue;   // freeze busy: retry next pass
+                if (sibling_li < lls.size()) {
+                    // Incoming generation ~= what the sibling held (same-scale
+                    // runs replace it).
+                    const uint64_t n_proj = std::max<uint64_t>(
+                        1, trl_map_->GetLevelPackedEntryCount(sibling_li));
+                    uint8_t bsp_t = 0, la_t = 0;
+                    predicted_geo(sibling_li, n_proj, &bsp_t, &la_t, lls);
+                    if (!trl_map_->ResizeEmptyLevel(spare_li, bsp_t, la_t))
+                        continue;   // freeze busy: retry next pass
+                }
                 if (!trl_map_->ActivateLevelSegments(spare_li))
                     continue;   // allocation failure: retry next pass
             }
@@ -2496,6 +2567,51 @@ bool Database::TryCompactOneTier() {
                 continue;
             }
             merging_tiers_.insert(static_cast<uint32_t>(t));  // released in unclaim
+            // ── Arch v2 4f: the deepest GRADED tier folds the growing bottom
+            // in. Its consolidation consumes {this tier's flipped half} ∪
+            // {the bottom's resident run} and writes the new resident into the
+            // bottom's spare half. Nothing ever "spills" to the bottom, and
+            // the resident may be absent on the very first cycle.
+            if (combined_bottom) {
+                const uint32_t bt = static_cast<uint32_t>(num_tiers - 1);
+                const uint8_t bcur = bucket_id_allocator_->TierHalf(bt);
+                const uint32_t bsib = 2u * bt + bcur;
+                const uint32_t bspare = 2u * bt + (bcur ^ 1u);
+                bool ok = true;
+                if (trl_map_ != nullptr) {
+                    const auto lls = trl_map_->GetLevelLayout();
+                    // The spare inherits the RESIDENT slot's settled geometry
+                    // when it holds data; otherwise the deepest graded
+                    // sibling's (first generation).
+                    const uint64_t n_resident =
+                        bsib < lls.size() ? trl_map_->GetLevelPackedEntryCount(bsib) : 0;
+                    const uint64_t n_batch = std::max<uint64_t>(
+                        1, trl_map_->GetLevelPackedEntryCount(sibling_li));
+                    const uint32_t geo_src =
+                        (bsib < lls.size() && n_resident > 0) ? bsib : sibling_li;
+                    uint8_t bsp_b = 0, la_b = 0;
+                    predicted_geo(geo_src, n_resident + n_batch, &bsp_b, &la_b, lls);
+                    ok = geo_src < lls.size() &&
+                         trl_map_->ResizeEmptyLevel(bspare, bsp_b, la_b) &&
+                         trl_map_->ActivateLevelSegments(bspare);
+                }
+                uint8_t bottom_old = 0;
+                if (!ok ||
+                    !bucket_id_allocator_->FlipTierHalfIfQuiescent(bt, &bottom_old)) {
+                    (void)bucket_id_allocator_->FlipTierHalf(static_cast<uint32_t>(t));
+                    merging_tiers_.erase(static_cast<uint32_t>(t));
+                    claimed.clear();
+                    continue;
+                }
+                bottom_flipped = true;
+                consumed_bottom_slot = static_cast<int>(2u * bt + bottom_old);
+                auto bruns = bucket_id_allocator_->GetCompleteRunsInTierHalf(bt, bottom_old);
+                for (const auto& r : bruns) {
+                    if (compacting_ids_.count(r.id)) continue;
+                    claimed.push_back(r.id);
+                }
+                merging_tiers_.insert(bt);
+            }
             // MERGE ORDER MUST REMAIN AGE ORDER regardless of selection order:
             // the k-way merge's dedup is last-cursor-wins (= newest wins), so
             // inputs are re-sorted by run min_seq before becoming cursors —
@@ -2534,6 +2650,7 @@ bool Database::TryCompactOneTier() {
             if (pending_output_num->has_value())
                 pending_merge_outputs_.erase(pending_output_num->value());
             merging_tiers_.erase(static_cast<uint32_t>(t));
+            if (bottom_flipped) merging_tiers_.erase(static_cast<uint32_t>(num_tiers - 1));
             in_flight_compactions_.fetch_sub(1, std::memory_order_relaxed);
         };
 
@@ -2543,6 +2660,8 @@ bool Database::TryCompactOneTier() {
         if (!EnsureTierExists(static_cast<uint32_t>(output_tier))) {
             unclaim();
             (void)bucket_id_allocator_->FlipTierHalf(static_cast<uint32_t>(t));  // 4e: undo
+            if (bottom_flipped)
+                (void)bucket_id_allocator_->FlipTierHalf(static_cast<uint32_t>(num_tiers - 1));
             std::cerr << "Compaction of tier " << t << " aborted: could not create tier "
                       << output_tier << std::endl;
             continue;
@@ -2571,6 +2690,7 @@ bool Database::TryCompactOneTier() {
                 PublishBucketMetadataLocked(out_meta.bucket_id, out_meta);
             },
             static_cast<int>(2u * static_cast<uint32_t>(t) + consumed_half),
+            consumed_bottom_slot,
             on_output_allocated,
             config_.merge_partitions);
 
@@ -2628,6 +2748,8 @@ bool Database::TryCompactOneTier() {
             // 4e: undo the half flip -- the unmerged generation must keep
             // accepting (and be re-offered as merge input next pass).
             (void)bucket_id_allocator_->FlipTierHalf(static_cast<uint32_t>(t));
+            if (bottom_flipped)
+                (void)bucket_id_allocator_->FlipTierHalf(static_cast<uint32_t>(num_tiers - 1));
             continue;
         }
         std::cerr << "Compaction of tier " << t << " failed: " << error.message() << std::endl;

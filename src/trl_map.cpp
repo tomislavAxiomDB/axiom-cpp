@@ -2545,7 +2545,13 @@ bool TRLMap::AddLevel(const LevelConfig& level) {
     // spans to equal the reserved ranges, which is what makes graded valueBits impossible.
     if (level.valueMin <= last.valueMax) return false;
     if (level.valueMax < level.valueMin) return false;
-    if (level.bitSpacePower == 0 || level.lookaheadBits == 0 || level.valueBits == 0) return false;
+    if (level.bitSpacePower == 0 || level.lookaheadBits == 0) return false;
+    // Arch v2 4f: a SINGLE-VALUE level (growing bottom) legitimately has a
+    // 0-bit value field -- the value is the level's sole id (cfg.valueMin ==
+    // cfg.valueMax), reconstructed by every decode as valueMin + Unpack(0).
+    // Multi-value levels still require a field wide enough for their range
+    // (checked below and in BuildLevelStatesFromConfigs' derive path).
+    if (level.valueBits == 0 && level.valueMin != level.valueMax) return false;
     const uint32_t range = static_cast<uint32_t>(level.valueMax - level.valueMin) + 1u;
     if (level.valueBits < 16 && range > (1u << level.valueBits)) return false;
 
