@@ -3738,6 +3738,13 @@ int main(int argc, char* argv[]) {
         int merge_partitions = 2;   // D18: +8.4% churn vs P=1, structure bit-identical
         bool fixed_run_size = false;
         bool skip_verify = false;  // skip the slow post-load/at-rest/empty/structural/invariant scans
+        // --hunt-routes: load, quiesce, then assert every loaded key still has
+        // at least one TRLMap candidate, and exit. The load-phase loss we are
+        // chasing is a MISSING ROUTE, which is an in-memory property -- so this
+        // replaces a 230s 20M-Get disk sweep with a seconds-long map sweep and
+        // drops churn (which masks victims by overwriting them), the negative
+        // sweeps, the structure walk, the ledger and the 32M-KV disk invariant.
+        bool hunt_routes = false;
         bool fixed_keyspace = false;  // --fixed-keyspace: pure overwrite, DB size constant (RocksDB Test 5)
         double write_rate_mb = 0.0;   // --write-rate-mb: cap writer bandwidth (RocksDB readwhilewriting uses 2)
         int load_threads = 1;      // concurrent load writers (--load-threads N)
@@ -3772,6 +3779,7 @@ int main(int argc, char* argv[]) {
             else if (arg == "--flush-threads") flush_threads = (int)next_val("--flush-threads");
             else if (arg == "--churn-threads") churn_threads = (int)next_val("--churn-threads");
             else if (arg == "--skip-verify") skip_verify = true;
+            else if (arg == "--hunt-routes") hunt_routes = true;
             else if (arg == "--fixed-keyspace") fixed_keyspace = true;
             else if (arg == "--write-rate-mb") { if (i+1>=argc) exit(1); write_rate_mb = std::stod(argv[++i]); }
             else if (arg == "--load-threads") load_threads = (int)next_val("--load-threads");
@@ -4003,6 +4011,42 @@ int main(int argc, char* argv[]) {
                   << std::max(1, load_threads) << " writer(s), avg "
                   << (uint64_t)(elapsed() > 0 ? (double)load_n / elapsed() : 0.0)
                   << " puts/s)" << std::endl;
+
+        // ── --hunt-routes: fast route-loss detector ─────────────────────
+        // Every loaded key MUST have >= 1 TRLMap candidate. This is the exact
+        // invariant the load-phase loss violates, it needs no disk I/O, and it
+        // runs in seconds instead of the 230s Get sweep -- so attempts per hour
+        // go up ~8x while the load shape that reproduces stays identical.
+        // MAPSCAN prints the home chunk/slot per level for each victim, which
+        // separates a destroyed entry from a misplaced one.
+        if (hunt_routes) {
+            db.ForceFlush();
+            int hstable = 0, hwaited = 0;
+            while (hstable < 5 && hwaited < 6000) {
+                if (db.GetFlushQueueSize() == 0 && db.CompactionQuiescent() &&
+                    db.GetTRLMap()->GovernorSettled()) hstable++;
+                else hstable = 0;
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                if (++hwaited % 100 == 0)
+                    std::cout << "  [" << elapsed() << " s] hunt draining: stable="
+                              << hstable << "/5 " << db.CompactionStateString() << std::endl;
+            }
+            auto* trl = db.GetTRLMap();
+            size_t no_route = 0;
+            for (size_t i = 0; i < (size_t)load_n; i++) {
+                const uint64_t h = trl->HashOfKey(keys[i].data(), keys[i].size());
+                if (trl->GetByHash(h).empty()) {
+                    if (++no_route <= 20) {
+                        std::cout << "  ROUTELOSS idx " << i << " hash " << h << ":"
+                                  << trl->DebugScanChunkForHash(h) << std::endl;
+                    }
+                }
+            }
+            std::cout << "  [" << elapsed() << " s] HUNT: " << load_n
+                      << " keys, " << no_route << " with NO route" << std::endl;
+            std::cout << (no_route ? "HUNT HIT" : "HUNT CLEAN") << std::endl;
+            return no_route ? 1 : 0;
+        }
 
         // Post-load localization sweep: drain to quiescence, then verify every
         // loaded key is routable BEFORE any reader/churn concurrency. If keys are
