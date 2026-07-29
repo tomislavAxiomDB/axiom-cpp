@@ -519,6 +519,44 @@ uint64_t TRLMap::GetTotalEntriesCapacityBytes() const {
     return sum;
 }
 
+TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
+    MemoryBreakdown mb;
+    RcuReadGuard rcu;
+    const Layout& lay = *rcu_dereference(layout_);
+    uint64_t attached_total = 0;
+    for (const auto& lv : lay.levels) {
+        MemoryBreakdown::Level L;
+        L.nominal_chunks = lv.chunkCount;
+        L.entries = 0;
+        const uint64_t end = std::min<uint64_t>(lv.baseChunk + lv.chunkCount, lay.num_chunks);
+        for (uint64_t c = lv.baseChunk; c < end; ++c) {
+            if (lay.chunk_segs[c >> kChunkSegLog2] == nullptr) {
+                c = (((c >> kChunkSegLog2) + 1) << kChunkSegLog2) - 1;
+                continue;
+            }
+            const Chunk& ch = ChunkAt(lay, c);
+            ++L.attached_chunks;
+            L.entries += ch.elementCount;
+            L.cap_entry_bytes += ch.capacityBytes;
+            L.used_entry_bytes +=
+                (static_cast<uint64_t>(ch.elementCount) * lv.bitsPerEntry + 7) / 8;
+        }
+        attached_total += L.attached_chunks;
+        mb.entries += L.entries;
+        mb.buffer_cap_bytes += L.cap_entry_bytes;
+        mb.buffer_used_bytes += L.used_entry_bytes;
+        mb.levels.push_back(L);
+    }
+    for (size_t s = 0; s < lay.num_segs; ++s)
+        if (lay.chunk_segs[s] != nullptr) ++mb.attached_segs;
+    mb.table_bytes = attached_total * sizeof(Chunk);
+    const uint64_t seg_covered = mb.attached_segs * kChunksPerSeg;
+    mb.seg_slack_bytes =
+        seg_covered > attached_total ? (seg_covered - attached_total) * sizeof(Chunk) : 0;
+    mb.lock_bytes = lay.num_chunks;  // flat bitmap, allocated for the full space
+    return mb;
+}
+
 uint64_t TRLMap::GetLevelEntriesCapacityBytes(size_t level_index) const {
     RcuReadGuard rcu;
     const Layout& lay = *rcu_dereference(layout_);

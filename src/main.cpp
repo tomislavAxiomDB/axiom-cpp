@@ -4872,9 +4872,33 @@ int main(int argc, char* argv[]) {
         for (const auto& ll : trl->GetLevelLayout())
             bpe_entries += trl->GetLevelPackedEntryCount(ll.levelIdx);
         if (bpe_entries == 0) bpe_entries = live_keys ? live_keys : 1;
-        const double buffers_bpk = 8.0 * trl->GetTotalEntriesCapacityBytes() / (double)bpe_entries;
-        const double tables_bpk = 8.0 * chunk_count * (sizeof(axiom::Chunk) + 1) / (double)bpe_entries;
+        // EXACT ledger (attached segments only). The old accounting summed
+        // NOMINAL level ranges -- counting detached spare halves whose
+        // segments are freed (the bottom spare alone ~2.5 b/e of phantom at
+        // 100M) -- so historical routing_bpe figures are overstated by the
+        // detached delta printed below.
+        const auto mbk = trl->GetMemoryBreakdown();
+        const double buffers_bpk = 8.0 * mbk.buffer_cap_bytes / (double)bpe_entries;
+        const double tables_bpk =
+            8.0 * (mbk.table_bytes + mbk.seg_slack_bytes + mbk.lock_bytes) /
+            (double)bpe_entries;
         const double fences_bpk = 8.0 * db.GetFenceMemory().total / (double)bpe_entries;
+        {
+            const double phantom =
+                8.0 * ((double)chunk_count - (double)(mbk.table_bytes / sizeof(axiom::Chunk))) *
+                (sizeof(axiom::Chunk) + 1) / (double)bpe_entries;
+            std::cout << "  memory-exact: buffers used "
+                      << (8.0 * mbk.buffer_used_bytes / (double)bpe_entries)
+                      << " cap " << buffers_bpk << " b/e (slack "
+                      << (mbk.buffer_used_bytes
+                              ? (double)mbk.buffer_cap_bytes / (double)mbk.buffer_used_bytes
+                              : 0.0)
+                      << "x); tables " << (8.0 * mbk.table_bytes / (double)bpe_entries)
+                      << " + segslack " << (8.0 * mbk.seg_slack_bytes / (double)bpe_entries)
+                      << " + locks " << (8.0 * mbk.lock_bytes / (double)bpe_entries)
+                      << " b/e; PHANTOM detached (excluded, was counted) " << phantom
+                      << " b/e" << std::endl;
+        }
         std::cout << "  memory (per ENTRY, " << bpe_entries << " entries): " << buffers_bpk
                   << " buffers + " << tables_bpk << " chunk tables + " << fences_bpk
                   << " fences = " << (buffers_bpk + tables_bpk + fences_bpk)

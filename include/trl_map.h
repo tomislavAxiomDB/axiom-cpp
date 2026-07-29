@@ -463,6 +463,32 @@ public:
     // exact when the map is quiescent.
     uint64_t GetTotalEntriesCapacityBytes() const;
 
+    // Exact resident-memory ledger. Every prior estimate disagreed with the
+    // others: benches summed NOMINAL level chunk ranges (counting DETACHED
+    // spare halves whose segments are freed -- the bottom spare alone is
+    // ~2.5 b/e of phantom at 100M) with struct sizes of 176B here and 145B
+    // there, and buffer bytes were capacity without a used figure. One
+    // walk, attached-only, used-vs-capacity split; both benches print from
+    // this and nothing else.
+    struct MemoryBreakdown {
+        struct Level {
+            uint64_t nominal_chunks = 0;   // level's full chunk range
+            uint64_t attached_chunks = 0;  // chunks whose segment is allocated
+            uint64_t entries = 0;
+            uint64_t used_entry_bytes = 0; // entries * bitsPerEntry / 8
+            uint64_t cap_entry_bytes = 0;  // allocated buffer capacity
+        };
+        std::vector<Level> levels;
+        uint64_t attached_segs = 0;
+        uint64_t table_bytes = 0;      // attached chunks * sizeof(Chunk)
+        uint64_t seg_slack_bytes = 0;  // allocated seg space beyond attached walk
+        uint64_t lock_bytes = 0;       // flat lock bitmap (1 B / nominal chunk)
+        uint64_t buffer_cap_bytes = 0;
+        uint64_t buffer_used_bytes = 0;
+        uint64_t entries = 0;
+    };
+    MemoryBreakdown GetMemoryBreakdown() const;
+
     // Sum of chunk buffer capacityBytes for one level (main layout only, no staging).
     uint64_t GetLevelEntriesCapacityBytes(size_t level_index) const;
 
