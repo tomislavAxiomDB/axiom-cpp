@@ -114,9 +114,14 @@ void rinne_footprint(uint64_t* slab_committed, uint64_t* live_slabs,
     uint64_t sc = 0, ls = 0;
     for (uint32_t ci = 1; ci < 255; ci++) {
         auto d = pool().GetDiag(ci);
-        if (d.live_slabs == 0) continue;
-        ls += d.live_slabs;
-        sc += static_cast<uint64_t>(d.live_slabs) * d.mmap_bytes_per_slab;
+        // live_slabs is not maintained on this path; the active window is
+        // frontier - base, same derivation as the teardown SlabStats dump.
+        const uint64_t frontier = pool().sc_frontier(ci);
+        const uint64_t active =
+            frontier > d.slab_base_index ? frontier - d.slab_base_index : 0;
+        if (active == 0) continue;
+        ls += active;
+        sc += active * d.mmap_bytes_per_slab;
     }
     const uint64_t hw = pool().handle_table().high_water();
     const uint64_t raw = hw * sizeof(HandleEntry);
