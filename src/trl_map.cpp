@@ -3091,12 +3091,34 @@ uint32_t TRLMap::ContractKeffForLevel(uint32_t level_index, uint64_t n_projected
     const size_t L = level_packed_entry_counts_len_;
     if (level_index >= L) return 0;
     std::vector<uint64_t> counts(L, 0);
-    for (size_t i = 0; i < L; ++i)
-        counts[i] = level_packed_entry_counts_[i].load(std::memory_order_relaxed);
+    const uint64_t zero_mask = contract_zero_mask_.load(std::memory_order_relaxed);
+    for (size_t i = 0; i < L; ++i) {
+        counts[i] = (zero_mask >> i) & 1ULL
+                        ? 0   // pending output: transient copy of live inputs
+                        : level_packed_entry_counts_[i].load(std::memory_order_relaxed);
+    }
     counts[level_index] = n_projected;
     for (uint32_t c : consumed)
         if (c < L && c != level_index) counts[c] = 0;
     return static_cast<uint32_t>(ComputeContractKeffs(counts, p)[level_index]);
+}
+
+void TRLMap::MarkMergeTransition(const std::vector<uint32_t>& zero_levels,
+                                 const std::vector<uint32_t>& freeze_levels) {
+    uint64_t z = 0, f = 0;
+    for (uint32_t l : zero_levels)   if (l < 64) z |= (1ULL << l);
+    for (uint32_t l : freeze_levels) if (l < 64) f |= (1ULL << l);
+    contract_zero_mask_.fetch_or(z, std::memory_order_relaxed);
+    action_freeze_mask_.fetch_or(f, std::memory_order_relaxed);
+}
+
+void TRLMap::UnmarkMergeTransition(const std::vector<uint32_t>& zero_levels,
+                                   const std::vector<uint32_t>& freeze_levels) {
+    uint64_t z = 0, f = 0;
+    for (uint32_t l : zero_levels)   if (l < 64) z |= (1ULL << l);
+    for (uint32_t l : freeze_levels) if (l < 64) f |= (1ULL << l);
+    contract_zero_mask_.fetch_and(~z, std::memory_order_relaxed);
+    action_freeze_mask_.fetch_and(~f, std::memory_order_relaxed);
 }
 
 void TRLMap::LevelLoadWorkerMain() {
@@ -3136,9 +3158,18 @@ void TRLMap::LevelLoadWorkerMain() {
             // levels while the fp budget holds — see ComputeContractKeffs).
             if (level_load_governor_fpr_ > 0.0) {
                 std::vector<uint64_t> counts(nlevels, 0);
+                const uint64_t zmask =
+                    contract_zero_mask_.load(std::memory_order_relaxed);
                 uint64_t n_total = 0;
                 for (size_t j = 0; j < nlevels; ++j) {
-                    counts[j] = level_packed_entry_counts_[j].load(std::memory_order_relaxed);
+                    // Pending merge outputs hold transient COPIES of still-
+                    // live inputs (insert-before-remove); counting them
+                    // doubles the population mid-window and re-lifts floor
+                    // births. The inputs remain the authoritative count.
+                    counts[j] = (j < 64 && ((zmask >> j) & 1ULL))
+                                    ? 0
+                                    : level_packed_entry_counts_[j].load(
+                                          std::memory_order_relaxed);
                     n_total += counts[j];
                 }
                 if (n_total > 0) {
@@ -3198,6 +3229,17 @@ void TRLMap::LevelLoadWorkerMain() {
                     if (w < 1) { can_widen = false; break; }
             }
             if (c == 0) continue;
+            // In-transition level (merge input being consumed or output being
+            // filled): geometry actions deferred until the merge commits and
+            // the mask clears — a mid-window migration would act on the
+            // doubled overlap population and fight the flip-site birth.
+            if (level_index < 64 &&
+                ((action_freeze_mask_.load(std::memory_order_relaxed) >>
+                  level_index) & 1ULL)) {
+                if (level_index < governor_stable_.size())
+                    governor_stable_[level_index] = 0;
+                continue;
+            }
             const uint64_t n = level_packed_entry_counts_[level_index].load(std::memory_order_relaxed);
 
             // ── K-governor ────────────────────────────────────────────────────

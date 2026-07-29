@@ -626,13 +626,16 @@ private:
     mutable std::mutex compacting_mutex_;  // mutable: TierHasRoomFor is a const query
     // In-flight merges (for quiescence checks in tests/shutdown)
     std::atomic<size_t> in_flight_compactions_{0};
-    // Realized output/inputs entry ratio of the last combined bottom merge
-    // (dedup factor). Birth-time contract sizing uses it so the fp field
-    // reflects what actually arrives, not the dedup-blind sum: projecting
-    // n_res+n_batch (120M) busted the fp budget the actual resident (103M)
-    // fits, silently ceil-ing the bottom every cycle. Slot sizing (bsp)
-    // keeps the conservative sum. 1.0 = no history yet (conservative).
-    std::atomic<double> bottom_dedup_ratio_{1.0};
+    // Realized output/inputs entry ratio of the last merge INTO each tier
+    // (dedup factor), indexed by output tier. Birth-time sizing uses it so
+    // slot count and fp field both reflect what actually arrives, not the
+    // dedup-blind input sum: projecting n_res+n_batch (120M) busted the fp
+    // budget the actual resident (103M) fits (silent ceil), and sum-sized
+    // slots left the bottom at fill 0.186 vs the 0.785 optimum (+4 b/e in
+    // chunk tables). 0.0 = no history yet; callers treat <=0 as 1.0
+    // (conservative). The governor's widen is the safety net for
+    // underestimates -- that is its designed role.
+    std::array<std::atomic<double>, 16> tier_dedup_ratio_{};
     // Serializes on-demand tier creation (TRLMap AddLevel + allocator AddTier must
     // appear atomic to other workers).
     std::mutex tier_grow_mutex_;

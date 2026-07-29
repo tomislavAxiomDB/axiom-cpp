@@ -359,6 +359,16 @@ public:
     // high -> floor(kd) reproduced the old ceil geometry bit-for-bit).
     uint32_t ContractKeffForLevel(uint32_t level_index, uint64_t n_projected,
                                   const std::vector<uint32_t>& consumed = {}) const;
+
+    // Merge-transition marking (see contract_zero_mask_/action_freeze_mask_).
+    // zero_levels: pending outputs whose counts are transient input copies.
+    // freeze_levels: all in-transition levels (inputs + output). Bits are
+    // OR'd on mark and cleared on unmark; callers pair them exactly
+    // (unclaim runs on every merge exit path).
+    void MarkMergeTransition(const std::vector<uint32_t>& zero_levels,
+                             const std::vector<uint32_t>& freeze_levels);
+    void UnmarkMergeTransition(const std::vector<uint32_t>& zero_levels,
+                               const std::vector<uint32_t>& freeze_levels);
     // Empty every chunk of the slot (O(chunks), free-under-lock): the
     // merge's whole-tier consumption makes per-entry removal unnecessary.
     void ResetLevelSlot(uint32_t level_idx);
@@ -645,6 +655,19 @@ private:
     // (via rela) and the per-level bsp/la split is solved for memory. 0 = Stage 1
     // (bsp/fill targeting only; la left to the widen/narrow coupling).
     double level_load_governor_fpr_ = 0.0;
+
+    // Levels in merge transition (bit i = level i; kTrlMaxLevels = 64).
+    // The rewrite overlap (insert-before-remove) double-counts keys: a
+    // pending OUTPUT's entries are transient copies of still-live inputs,
+    // so the contract computation zeroes output levels
+    // (contract_zero_mask_), and geometry actions (widen/narrow/rela) are
+    // deferred on ALL in-transition levels (action_freeze_mask_) until the
+    // merge commits and the masks clear — otherwise the governor re-lifts
+    // floor-born levels from the doubled mid-window count and undoes the
+    // fractional-K assignment. Set by the DB scheduler at claim/output
+    // allocation, cleared in its unclaim path.
+    std::atomic<uint64_t> contract_zero_mask_{0};
+    std::atomic<uint64_t> action_freeze_mask_{0};
     std::vector<int> governor_prev_target_;   // per-level last (bsp,la) target key
     std::vector<int> governor_stable_;        // per-level consecutive-poll count
     std::vector<long long> governor_last_migrate_;  // per-level poll of last migration

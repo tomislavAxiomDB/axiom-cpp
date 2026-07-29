@@ -3716,7 +3716,7 @@ int main(int argc, char* argv[]) {
         // operating point -- so this restores the intended design point rather than
         // spending extra memory.
         double update_frac = 0.5, widen_ratio = 0.5, narrow_ratio = 0.0,
-               governor_fill = 0.5, governor_fpr = 0.05;
+               governor_fill = 0.785, governor_fpr = 0.05;
         long long memtable_kb = 512;  // default 512 KB; bump for large runs
         // 0 = let DatabaseConfig auto-size the shard count (cores, clamped 2..16). This
         // was hardcoded to 2 while the harness ran 8 churn writers, so four writers sat

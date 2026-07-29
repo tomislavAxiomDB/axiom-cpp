@@ -2481,8 +2481,16 @@ bool Database::TryCompactOneTier() {
         uint8_t consumed_half = 0;
         bool bottom_flipped = false;
         int consumed_bottom_slot = -1;
-        int bottom_output_slot = -1;      // combined merges: the new resident's level
-        uint64_t combined_inputs_n = 0;   // combined merges: resident + batch entries
+        // Merge-transition bookkeeping (masks + dedup-ratio update): input
+        // level(s), output level, its pre-merge count, and the output tier.
+        // Marked after the claim finalizes, unmarked in unclaim (every exit
+        // path), ratio recorded at commit.
+        uint32_t merge_input_li = 0;
+        uint64_t merge_inputs_n = 0;
+        int merge_out_li = -1;
+        uint64_t merge_out_prev_n = 0;
+        uint32_t merge_out_tier = 0;
+        bool transition_marked = false;
         {
             std::lock_guard<std::mutex> lock(compacting_mutex_);
             // ONE MERGE PER SOURCE TIER (see merging_tiers_). With this held, tier t is
@@ -2523,9 +2531,13 @@ bool Database::TryCompactOneTier() {
                                      const std::vector<TRLMap::LevelLayout>& lls) {
                 const uint8_t sib_bsp = lls[src_li].cfg.bitSpacePower;
                 const uint8_t sib_la = lls[src_li].cfg.lookaheadBits;
+                // Fill optimum: per-entry cost la + tables = log2(f) +
+                // 1.1328/f + const, minimized at f = 1.1328*ln2 = 0.785.
+                // The old 0.5 default ran the bottom at fill 0.19-0.37
+                // (with sum-sized slots), paying +2-4 b/e in chunk tables.
                 const double fill = (config_.trlmap_governor_fill_target > 0.0)
                                         ? config_.trlmap_governor_fill_target
-                                        : 0.69;
+                                        : 0.785;
                 uint32_t bsp = sib_bsp;
                 while (bsp < 60 &&
                        (double)(1ULL << bsp) * fill < (double)n_slots)
@@ -2605,16 +2617,24 @@ bool Database::TryCompactOneTier() {
                     const uint32_t geo_src =
                         (bsib < lls.size() && n_resident > 0) ? bsib : sibling_li;
                     uint8_t bsp_b = 0, la_b = 0;
-                    // Contract population: dedup-adjusted by the last cycle's
-                    // realized ratio, floored at each input alone (an output
-                    // can never be smaller than its largest deduped input).
-                    const double ratio = bottom_dedup_ratio_.load(std::memory_order_relaxed);
+                    // ONE projected population for slots AND contract:
+                    // dedup-adjusted by the last realized ratio into this
+                    // tier, floored at each input alone (an output can never
+                    // be smaller than its largest deduped input). Sum-sized
+                    // slots left the bottom at fill 0.186 (+4 b/e of chunk
+                    // tables vs the 0.785 optimum); the governor's widen
+                    // covers underestimates.
+                    const double r0 =
+                        tier_dedup_ratio_[bt < 16 ? bt : 15].load(std::memory_order_relaxed);
+                    const double ratio = (r0 > 0.0) ? r0 : 1.0;
                     const uint64_t n_sum = n_resident + n_batch;
                     uint64_t n_k = static_cast<uint64_t>(ratio * (double)n_sum);
                     n_k = std::max({n_k, n_resident, n_batch});
-                    combined_inputs_n = n_sum;
-                    bottom_output_slot = static_cast<int>(bspare);
-                    predicted_geo(geo_src, bspare, n_sum, n_k, {bsib, sibling_li}, &bsp_b, &la_b, lls);
+                    predicted_geo(geo_src, bspare, n_k, n_k, {bsib, sibling_li}, &bsp_b, &la_b, lls);
+                    std::cerr << "[gb-birth] bspare=" << bspare << " n_res=" << n_resident
+                              << " n_batch=" << n_batch << " ratio=" << ratio
+                              << " n_k=" << n_k
+                              << " -> bsp=" << int(bsp_b) << " la=" << int(la_b) << std::endl;
                     ok = geo_src < lls.size() &&
                          trl_map_->ResizeEmptyLevel(bspare, bsp_b, la_b) &&
                          trl_map_->ActivateLevelSegments(bspare);
@@ -2658,8 +2678,15 @@ bool Database::TryCompactOneTier() {
                         1, trl_map_->GetLevelPackedEntryCount(sibling_li));
                     const uint64_t k_out =
                         std::max<uint32_t>(1, KForTier(out_tier));
+                    const double r0 =
+                        tier_dedup_ratio_[out_tier < 16 ? out_tier : 15].load(
+                            std::memory_order_relaxed);
+                    const double r = (r0 > 0.0) ? r0 : 1.0;
+                    uint64_t n_o = static_cast<uint64_t>(
+                        r * (double)(k_out * n_batch));
+                    if (n_o < n_batch) n_o = n_batch;
                     uint8_t bsp_o = 0, la_o = 0;
-                    predicted_geo(out_li, out_li, k_out * n_batch, k_out * n_batch, {sibling_li}, &bsp_o, &la_o, lls_o);
+                    predicted_geo(out_li, out_li, n_o, n_o, {sibling_li}, &bsp_o, &la_o, lls_o);
                     (void)trl_map_->ResizeEmptyLevel(out_li, bsp_o, la_o);
                 }
             }
@@ -2679,6 +2706,37 @@ bool Database::TryCompactOneTier() {
                 compacting_ids_.insert(id);
                 input_ids.push_back(BucketIdAllocator::BucketIdToString(id));
             }
+            // Merge-transition marking: the output level's mid-window count
+            // is a transient COPY of still-live inputs (insert-before-remove)
+            // -- zero it in the governor's contract view and freeze geometry
+            // actions on every in-transition level, else the governor
+            // re-lifts floor births from the doubled overlap population.
+            // Unmarked in unclaim on every exit path.
+            merge_input_li = 2u * static_cast<uint32_t>(t) + consumed_half;
+            merge_out_tier = static_cast<uint32_t>(t) + 1u;
+            if (combined_bottom) {
+                merge_out_li = consumed_bottom_slot ^ 1;  // the bottom spare
+                merge_out_tier = static_cast<uint32_t>(num_tiers - 1);
+            } else {
+                merge_out_li = static_cast<int>(
+                    2u * merge_out_tier +
+                    bucket_id_allocator_->TierHalf(merge_out_tier));
+            }
+            if (trl_map_ != nullptr && merge_out_li >= 0) {
+                merge_inputs_n = trl_map_->GetLevelPackedEntryCount(merge_input_li);
+                if (combined_bottom && consumed_bottom_slot >= 0)
+                    merge_inputs_n += trl_map_->GetLevelPackedEntryCount(
+                        static_cast<uint32_t>(consumed_bottom_slot));
+                merge_out_prev_n = trl_map_->GetLevelPackedEntryCount(
+                    static_cast<uint32_t>(merge_out_li));
+                std::vector<uint32_t> fz = {merge_input_li,
+                                            static_cast<uint32_t>(merge_out_li)};
+                if (combined_bottom && consumed_bottom_slot >= 0)
+                    fz.push_back(static_cast<uint32_t>(consumed_bottom_slot));
+                trl_map_->MarkMergeTransition(
+                    {static_cast<uint32_t>(merge_out_li)}, fz);
+                transition_marked = true;
+            }
             in_flight_compactions_.fetch_add(1, std::memory_order_relaxed);
         }
 
@@ -2697,6 +2755,15 @@ bool Database::TryCompactOneTier() {
 
         auto unclaim = [&, pending_output_num]() {
             std::lock_guard<std::mutex> lock(compacting_mutex_);
+            if (transition_marked && trl_map_ != nullptr && merge_out_li >= 0) {
+                std::vector<uint32_t> fz = {merge_input_li,
+                                            static_cast<uint32_t>(merge_out_li)};
+                if (bottom_flipped && consumed_bottom_slot >= 0)
+                    fz.push_back(static_cast<uint32_t>(consumed_bottom_slot));
+                trl_map_->UnmarkMergeTransition(
+                    {static_cast<uint32_t>(merge_out_li)}, fz);
+                transition_marked = false;
+            }
             for (uint32_t id : claimed) compacting_ids_.erase(id);
             if (pending_output_num->has_value())
                 pending_merge_outputs_.erase(pending_output_num->value());
@@ -2767,18 +2834,24 @@ bool Database::TryCompactOneTier() {
             // sweep bought only that few-percent entry inflation and cost
             // .trl segment loads + decompression + removal storms per merge.
             enospc_retries_.store(0, std::memory_order_relaxed);  // healthy again
-            // Combined merge: record the realized dedup ratio for the next
-            // birth's contract sizing (see bottom_dedup_ratio_).
-            if (bottom_flipped && combined_inputs_n > 0 && bottom_output_slot >= 0 &&
-                trl_map_ != nullptr) {
-                const uint64_t actual = trl_map_->GetLevelPackedEntryCount(
-                    static_cast<uint32_t>(bottom_output_slot));
-                if (actual > 0) {
-                    double r = static_cast<double>(actual) /
-                               static_cast<double>(combined_inputs_n);
+            // Record the realized dedup ratio for the next birth into this
+            // tier (see tier_dedup_ratio_). Output gain = count delta on the
+            // output level (it may hold prior outputs).
+            if (merge_inputs_n > 0 && merge_out_li >= 0 && trl_map_ != nullptr) {
+                const uint64_t out_now = trl_map_->GetLevelPackedEntryCount(
+                    static_cast<uint32_t>(merge_out_li));
+                const uint64_t gained =
+                    out_now > merge_out_prev_n ? out_now - merge_out_prev_n : 0;
+                if (gained > 0) {
+                    double r = static_cast<double>(gained) /
+                               static_cast<double>(merge_inputs_n);
                     if (r < 0.1) r = 0.1;
                     if (r > 1.0) r = 1.0;
-                    bottom_dedup_ratio_.store(r, std::memory_order_relaxed);
+                    tier_dedup_ratio_[merge_out_tier < 16 ? merge_out_tier : 15]
+                        .store(r, std::memory_order_relaxed);
+                    std::cerr << "[gb-ratio] tier=" << merge_out_tier
+                              << " gained=" << gained << " inputs="
+                              << merge_inputs_n << " r=" << r << std::endl;
                 }
             }
             unclaim();
