@@ -2418,6 +2418,12 @@ void DumpPrefixInfo(const std::string& bucket_id, const std::string& data_direct
     }
 }
 
+// Missing-key forensics: sweeps record (index, key bytes); the invariant
+// disk scan then reports per-key on-disk presence, separating write-path
+// loss (absent from disk) from routing loss (present but unroutable).
+static std::mutex g_missing_keys_mu;
+static std::vector<std::pair<size_t, std::string>> g_missing_keys;
+
 int main(int argc, char* argv[]) {
     if (argc < 2) {
         PrintUsage(argv[0]);
@@ -4047,6 +4053,10 @@ int main(int argc, char* argv[]) {
             const auto rs_pl0 = db.GetReadStats();
             std::atomic<uint64_t> pl_missing{0};
             std::atomic<uint64_t> pl_swept{0};
+            {
+                std::lock_guard<std::mutex> fl(g_missing_keys_mu);
+                g_missing_keys.clear();
+            }
             const int gt = std::max(1, get_threads);
             std::vector<std::thread> pls;
             for (int t = 0; t < gt; t++) {
@@ -4055,8 +4065,13 @@ int main(int argc, char* argv[]) {
                     uint64_t local = 0;
                     for (size_t i = (size_t)t; i < (size_t)load_n; i += (size_t)gt) {
                         std::error_code e;
-                        if (!db.Get(keys[i].data(), keys[i].size(), g, e))
+                        if (!db.Get(keys[i].data(), keys[i].size(), g, e)) {
                             pl_missing.fetch_add(1, std::memory_order_relaxed);
+                            std::lock_guard<std::mutex> fl(g_missing_keys_mu);
+                            if (g_missing_keys.size() < 64)
+                                g_missing_keys.emplace_back(i, std::string(
+                                    reinterpret_cast<const char*>(keys[i].data()), keys[i].size()));
+                        }
                         if (++local >= (1u << 18)) {
                             uint64_t s = pl_swept.fetch_add(local, std::memory_order_relaxed) + local;
                             local = 0;
@@ -4674,6 +4689,13 @@ int main(int argc, char* argv[]) {
             const size_t rest_missing = rest_missing_a.load();
             std::cout << "  at-rest existence sweep: " << live_keys << " keys, missing "
                       << rest_missing << std::endl;
+            {
+                std::lock_guard<std::mutex> fl(g_missing_keys_mu);
+                for (size_t i : missing_idx)
+                    if (g_missing_keys.size() < 64)
+                        g_missing_keys.emplace_back(i, std::string(
+                            reinterpret_cast<const char*>(keys[i].data()), keys[i].size()));
+            }
             // Settled negative-FPR sweep (fully quiesced state, best case): the
             // contrast to the under-churn number above.
             {
@@ -4985,7 +5007,27 @@ int main(int argc, char* argv[]) {
                 axiom::SortedRunReader rd;
                 if (!rd.Open(ssts, ent.path().string())) continue;
                 std::vector<uint8_t> k2, v2;
-                while (rd.Next(k2, v2)) disk_kvs++;
+                while (rd.Next(k2, v2)) {
+                    disk_kvs++;
+                    if (!g_missing_keys.empty()) {
+                        for (auto& mk : g_missing_keys) {
+                            if (mk.second.size() == k2.size() &&
+                                std::memcmp(mk.second.data(), k2.data(), k2.size()) == 0) {
+                                std::cout << "  FORENSIC: missing key idx " << mk.first
+                                          << " IS ON DISK in run " << bid
+                                          << " (routing loss)" << std::endl;
+                            }
+                        }
+                    }
+                }
+            }
+            {
+                std::lock_guard<std::mutex> fl(g_missing_keys_mu);
+                std::cout << "  FORENSIC: " << g_missing_keys.size()
+                          << " missing keys recorded; any not reported above are "
+                             "ABSENT FROM DISK (write-path loss)" << std::endl;
+                for (auto& mk : g_missing_keys)
+                    std::cout << "  FORENSIC: missing idx " << mk.first << std::endl;
             }
             const double ratio = disk_kvs ? (double)entries / (double)disk_kvs : 0.0;
             invariant_ok = (entries == disk_kvs);
