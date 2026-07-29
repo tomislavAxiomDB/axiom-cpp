@@ -167,6 +167,67 @@ Phase 4 — compaction overlap and the insert collision:
       (8-10x); bodies 10.5 -> 7.8s (deep), 7.2 -> 5.3s (t0); the body's
       residual wait is ~pure refill — the pump is pressed against the device.
 
+  4e. LEVEL PING-PONG RESET (author's design, 2026-07-29): route removal is
+      abolished as a per-entry operation. Every merge consumes its ENTIRE
+      source tier, so after commit every route in the source level slot is
+      dead BY CONSTRUCTION — express that at level granularity.
+
+      Structure: each tier owns TWO level slots. New runs (flush replenish or
+      merge output) always land in the tier's ACCEPTING slot. When a merge of
+      tier T starts, T's accepting pointer flips to the spare slot, so the
+      merging slot receives nothing new; the merge's output value replenishes
+      into the DESTINATION tier's accepting slot (next tier, or this tier's
+      spare for the deepest-tier consolidation). At commit, the consumed slot
+      is reset wholesale — per chunk under its lock: free the entry handle,
+      clear the bitmap, zero counts — O(chunks), milliseconds; then its
+      skeleton (chunk structs + bitmaps, ~10-20MB) is freed. Two merges of
+      one tier cannot overlap (the tier must refill first), so one spare
+      suffices.
+
+      What this deletes: RemoveRoutesByHashBatch from the merge path, the
+      alias-class hazard (the operation it constrained no longer exists), the
+      steady-state .trl READ path (LoadRunTrlHashes at flip time), the flip
+      buffers (64-128MB transients per merge), the width-freeze coupling, and
+      the 12-28s remove tails. The merge body becomes pure scan+write; the
+      inline insert (4d sorted sweep) is unchanged and now the only index
+      work a merge does.
+
+      Value -> slot routing: value ids are allocated sequentially within a
+      tier's positional range; slot = the tier's generation parity at
+      allocation, flipped when a merge of that tier starts. Replay
+      reconstructs parity by replaying bucket creation in manifest order
+      (same order as live). Fresh generations get fresh governor state and
+      full-width replenish — no inherited-width debt (superior to the
+      relabel/remap alternatives, which truncate lookaheads).
+
+      Memory: at rest, ONE populated slot + ONE skeleton per tier — bits/entry
+      unchanged, enforced by the bench RSS decomposition. Transient during a
+      merge: the spare skeleton (~10-20MB) — net LOWER than the flip buffers
+      it replaces. Double-routes during the merge window are unchanged from
+      today (inputs + accumulating outputs both live through the body
+      already).
+
+      Reads: GetByHash probes per level slot; an active spare adds ~1 probe
+      during merge windows, an empty freed skeleton costs a null check.
+
+      Ordering at commit: publish output metadata -> reset consumed slot ->
+      release input ids -> unlink files. The [publish, reset] window where
+      stale routes point at retired buckets is the same window (much shorter)
+      as today's [publish, remove-done]; existing bucket-metadata retention
+      covers it.
+
+      VALIDATION NOTE: the at-rest FPR count-identity lineage (72,806, 10
+      consecutive runs) RETIRES with this change — terminal structure
+      legitimately differs (fresh-width generations, no remove residue). The
+      gate becomes: triple torture + bit-line + 20M full-verify with FPR
+      within band (3.5-4.0% at rest) and zero misses + 100M A/B, plus the
+      RSS decomposition proving the skeleton is transient.
+
+      .trl endgame: after burn-in nothing reads .trl in steady state; keep
+      writing them as the cold-start replay source (status quo), or drop
+      them for a ~0.4x WA reduction at the cost of SSTable-scan rebuild at
+      startup (~1 min at 100M) — author decision, separate change.
+
 Phase 5 — pacing polish: clamp the observed_flush_bps EWMA staleness (decay
   toward the floor while flushes are gated) so paced windows track reality.
 
