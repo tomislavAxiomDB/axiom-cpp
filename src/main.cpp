@@ -4042,10 +4042,53 @@ int main(int argc, char* argv[]) {
                     }
                 }
             }
-            std::cout << "  [" << elapsed() << " s] HUNT: " << load_n
+            std::cout << "  [" << elapsed() << " s] HUNT routes: " << load_n
                       << " keys, " << no_route << " with NO route" << std::endl;
-            std::cout << (no_route ? "HUNT HIT" : "HUNT CLEAN") << std::endl;
-            return no_route ? 1 : 0;
+
+            // 15 consecutive clean route sweeps (300M keys) against a ~20%
+            // per-run failure rate is a 3.5% coincidence -- so route EXISTENCE
+            // is not the broken invariant. The sweep that actually caught
+            // gb10/gb11/gb14 is a real Get, which additionally fails when the
+            // route names the wrong bucket or the probe misses inside the right
+            // one. Run it here (8 threads, ~230s) and, for every victim, report
+            // BOTH signals: whether the map had a route, and what MAPSCAN finds
+            // at its home slot. One hit then settles destroyed vs misplaced vs
+            // wrong-bucket without another round trip.
+            std::atomic<uint64_t> get_missing{0};
+            std::mutex vic_mu;
+            std::vector<size_t> victims;
+            {
+                const int gt = std::max(1, get_threads);
+                std::vector<std::thread> gs;
+                for (int t = 0; t < gt; t++) {
+                    gs.emplace_back([&, t]() {
+                        std::vector<uint8_t> g;
+                        for (size_t i = (size_t)t; i < (size_t)load_n; i += (size_t)gt) {
+                            std::error_code e;
+                            if (!db.Get(keys[i].data(), keys[i].size(), g, e)) {
+                                get_missing.fetch_add(1, std::memory_order_relaxed);
+                                std::lock_guard<std::mutex> lk(vic_mu);
+                                if (victims.size() < 20) victims.push_back(i);
+                            }
+                        }
+                    });
+                }
+                for (auto& th : gs) th.join();
+            }
+            std::cout << "  [" << elapsed() << " s] HUNT gets: " << load_n
+                      << " keys, " << get_missing.load() << " NOT FOUND" << std::endl;
+            for (size_t i : victims) {
+                const uint64_t h = trl->HashOfKey(keys[i].data(), keys[i].size());
+                auto cands = trl->GetByHash(h);
+                std::ostringstream cs;
+                for (uint16_t v : cands) cs << " " << v;
+                std::cout << "  VICTIM idx " << i << " hash " << h
+                          << " route_candidates[" << cands.size() << "]:" << cs.str()
+                          << " |" << trl->DebugScanChunkForHash(h) << std::endl;
+            }
+            const bool hit = (no_route != 0) || (get_missing.load() != 0);
+            std::cout << (hit ? "HUNT HIT" : "HUNT CLEAN") << std::endl;
+            return hit ? 1 : 0;
         }
 
         // Post-load localization sweep: drain to quiescence, then verify every
