@@ -6,6 +6,15 @@ set -u
 cd /root/axiom-cpp || exit 1
 SP=bench/results
 
+# Box IO policy: kyber + 200us read latency target (A/B'd 2026-07-29,
+# bench/results/fio_sched: reads 50.6k->70.5k IOPS, p99 1499->453us,
+# write bandwidth unchanged 394->413 MB/s vs 'none'). Resets on reboot.
+if grep -q kyber /sys/block/vda/queue/scheduler 2>/dev/null; then
+  echo kyber > /sys/block/vda/queue/scheduler 2>/dev/null || true
+  echo 200000 > /sys/block/vda/queue/iosched/read_lat_nsec 2>/dev/null || true
+fi
+echo "io sched: $(cat /sys/block/vda/queue/scheduler)"
+
 while pgrep -x axiom-cpp >/dev/null; do sleep 5; done
 echo "=== TORTURE ==="
 ./build/axiom-cpp --test-batch-torture > "$SP/gb_torture.log" 2>&1

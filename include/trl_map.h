@@ -343,6 +343,16 @@ public:
     // No-op unless the slot is empty. Returns false if the freeze is busy
     // (caller retries next pass).
     bool ResizeEmptyLevel(uint32_t level_idx, uint8_t bsp, uint8_t la);
+
+    // The integral keff (bsp+la) the FPR contract assigns THIS level, with
+    // its live count replaced by n_projected. Fractional-K mix: the global
+    // contract K = log2(N/p) is fractional; rounding every level up (ceil)
+    // overpays up to 1 bit/entry for fp below target. The minimum-memory
+    // integral assignment gives floor(K) to the largest levels while the
+    // fp budget holds and ceil to the rest; governor and flip-site resize
+    // both use it, so they cannot disagree. Returns 0 when no FPR target
+    // is configured (caller falls back to sibling geometry).
+    uint32_t ContractKeffForLevel(uint32_t level_index, uint64_t n_projected) const;
     // Empty every chunk of the slot (O(chunks), free-under-lock): the
     // merge's whole-tier consumption makes per-entry removal unnecessary.
     void ResetLevelSlot(uint32_t level_idx);

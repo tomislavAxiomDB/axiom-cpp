@@ -3027,6 +3027,75 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
     }
 }
 
+// Minimum-memory integral keff assignment under the fp budget. The global
+// contract K = log2(N/p) is generally fractional, but a level's field is
+// integral; all-ceil overpays up to 1 bit/entry for fp below target
+// (measured: kd=31.2 ceil'd to 32 delivered 2.82% against a 5% contract,
+// ~0.8 b/e of unasked-for la). The Lagrange optimum of "minimize total la
+// bits subject to sum n_i 2^-K_i <= p" is uniform REAL K; its integer form
+// is a floor/ceil mix, and since a level's cost of +1 bit is proportional
+// to n_i while every level's budget draw at fixed K is too, floors go to
+// the LARGEST levels first until the budget would burst.
+static std::vector<int> ComputeContractKeffs(const std::vector<uint64_t>& counts,
+                                             double p) {
+    const size_t L = counts.size();
+    std::vector<int> out(L, 0);
+    if (p <= 0.0 || L == 0) return out;
+    uint64_t N = 0;
+    for (uint64_t c : counts) N += c;
+    if (N == 0) return out;
+    // Relative tolerance on the budget. Strictly-below-p forces the bottom
+    // level (one field, ~80% of entries) to ceil whenever its single
+    // quantized draw would land a few percent over, wasting ~0.8 b/e to
+    // deliver HALF the contracted fp (measured 2.82% vs 5%). 10% relative
+    // slack (5% -> at most 5.5%) centers delivered fp ON the target instead
+    // of far below it; the author's contract reading is "about p", not
+    // "at most p at any memory cost".
+    constexpr double kContractTolerance = 0.10;
+    const double budget = p * (1.0 + kContractTolerance);
+    const double kd = std::log2(static_cast<double>(N) / p);
+    int kf = static_cast<int>(std::floor(kd));
+    if (kf < 2) kf = 2;
+    if (kf > 63) kf = 63;
+    const int kc = kf + 1;
+    std::vector<size_t> order(L);
+    for (size_t i = 0; i < L; ++i) order[i] = i;
+    std::sort(order.begin(), order.end(),
+              [&](size_t a, size_t b) { return counts[a] > counts[b]; });
+    const double pf = std::pow(2.0, -kf), pc = std::pow(2.0, -kc);
+    std::vector<double> suffix(L + 1, 0.0);  // desc-order suffix count sums
+    for (size_t i = L; i-- > 0;)
+        suffix[i] = suffix[i + 1] + static_cast<double>(counts[order[i]]);
+    double used = 0.0;
+    for (size_t i = 0; i < L; ++i) {
+        const double nj = static_cast<double>(counts[order[i]]);
+        // Feasibility bound: everything after this level at ceil (its
+        // cheapest). If this level can take the floor and the rest still
+        // fits, take it; the greedy is optimal because per-level floor
+        // savings and budget draws are both proportional to n.
+        if (used + nj * pf + suffix[i + 1] * pc <= budget) {
+            out[order[i]] = kf;
+            used += nj * pf;
+        } else {
+            out[order[i]] = kc;
+            used += nj * pc;
+        }
+    }
+    return out;
+}
+
+uint32_t TRLMap::ContractKeffForLevel(uint32_t level_index, uint64_t n_projected) const {
+    const double p = level_load_governor_fpr_;
+    if (p <= 0.0) return 0;
+    const size_t L = level_packed_entry_counts_len_;
+    if (level_index >= L) return 0;
+    std::vector<uint64_t> counts(L, 0);
+    for (size_t i = 0; i < L; ++i)
+        counts[i] = level_packed_entry_counts_[i].load(std::memory_order_relaxed);
+    counts[level_index] = n_projected;
+    return static_cast<uint32_t>(ComputeContractKeffs(counts, p)[level_index]);
+}
+
 void TRLMap::LevelLoadWorkerMain() {
     while (!level_load_stop_.load(std::memory_order_relaxed)) {
         std::this_thread::sleep_for(level_load_poll_period_);
@@ -3049,6 +3118,7 @@ void TRLMap::LevelLoadWorkerMain() {
         ++governor_poll_;  // global poll counter for per-level migration cooldown
         bool governor_pass_unsettled = false;  // any level needing an actionable migration this pass
         int K_target = 0;  // 0 = no FPR target (Stage 1: bsp/fill only)
+        std::vector<int> k_contract;  // per-level fractional-K mix (empty = use K_target)
         if (level_load_governor_target_ > 0.0) {
             if (governor_prev_target_.size() < nlevels) {
                 governor_prev_target_.resize(nlevels, -1);
@@ -3058,16 +3128,24 @@ void TRLMap::LevelLoadWorkerMain() {
             // K sets the FPR: FPR ~= N_total / 2^K, so K = ceil(log2(N_total/p)).
             // Independent of the per-level bsp/la split; the split is chosen for
             // memory below. Computed once per poll from the live total.
+            // K_target keeps the all-ceil value as the fallback; k_contract
+            // carries the per-level fractional mix (floor for the largest
+            // levels while the fp budget holds — see ComputeContractKeffs).
             if (level_load_governor_fpr_ > 0.0) {
+                std::vector<uint64_t> counts(nlevels, 0);
                 uint64_t n_total = 0;
-                for (size_t j = 0; j < nlevels; ++j)
-                    n_total += level_packed_entry_counts_[j].load(std::memory_order_relaxed);
+                for (size_t j = 0; j < nlevels; ++j) {
+                    counts[j] = level_packed_entry_counts_[j].load(std::memory_order_relaxed);
+                    n_total += counts[j];
+                }
                 if (n_total > 0) {
                     const double kd = std::log2(static_cast<double>(n_total) /
                                                 level_load_governor_fpr_);
                     K_target = static_cast<int>(std::ceil(kd));
                     if (K_target < 2) K_target = 2;
                     if (K_target > 64) K_target = 64;
+                    k_contract =
+                        ComputeContractKeffs(counts, level_load_governor_fpr_);
                 }
             }
         }
@@ -3182,7 +3260,16 @@ void TRLMap::LevelLoadWorkerMain() {
                     // construction. With a fixed config la (8), L0 needed 9 widens to
                     // climb 14 -> 23 against an 8-bit budget, spent all of it, and sat
                     // at wmin=0 with 18 of 28 values carrying NO fingerprint.
-                    la_t = K_target - bsp_t;
+                    // Fractional-K mix: this level's integral keff from the
+                    // budgeted assignment (floor(kd) for the largest levels
+                    // while sum n_i 2^-K_i <= p holds, ceil for the rest).
+                    // All-ceil overpaid ~0.8 b/e at kd=31.2 for fp 2.82%
+                    // against the 5% contract.
+                    const int k_here =
+                        (level_index < k_contract.size() && k_contract[level_index] > 0)
+                            ? k_contract[level_index]
+                            : K_target;
+                    la_t = k_here - bsp_t;
                     if (la_t < la_floor) la_t = la_floor;
                     if (la_t > la_ceil)  la_t = la_ceil;
                 }

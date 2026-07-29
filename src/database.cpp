@@ -2514,7 +2514,8 @@ bool Database::TryCompactOneTier() {
             // fill 9.5, widths 0-1, 99% negative fp). Size the fresh slot
             // from the PROJECTED population at the governor's fill target,
             // keeping the sibling's keff (bsp+la) invariant.
-            auto predicted_geo = [&](uint32_t src_li, uint64_t n_proj,
+            auto predicted_geo = [&](uint32_t src_li, uint32_t target_li,
+                                     uint64_t n_proj,
                                      uint8_t* bsp_out, uint8_t* la_out,
                                      const std::vector<TRLMap::LevelLayout>& lls) {
                 const uint8_t sib_bsp = lls[src_li].cfg.bitSpacePower;
@@ -2526,25 +2527,18 @@ bool Database::TryCompactOneTier() {
                 while (bsp < 60 &&
                        (double)(1ULL << bsp) * fill < (double)n_proj)
                     ++bsp;
-                // keff from the governor's own contract, NOT the sibling.
-                // Inheriting sibling keff let bsp growth eat la to the floor
-                // (bsp25+la1 on a 14M-entry bottom = 21% fp/probe): fast
-                // cycling resets a generation before the debounced rela can
-                // grow the field, so keff could never climb past its
-                // construction value. K = ceil(log2(N_total/p)) — the same
-                // formula the governor uses (trl_map.cpp K_target) — makes
-                // every fresh generation born at the current FPR target.
-                const double p = (config_.trlmap_governor_fpr > 0.0)
-                                     ? config_.trlmap_governor_fpr
-                                     : 0.05;
-                uint64_t n_total = 0;
-                for (size_t li = 0; li < lls.size(); ++li)
-                    n_total += trl_map_->GetLevelPackedEntryCount(li);
-                if (n_total < n_proj) n_total = n_proj;
-                uint32_t k_tgt = static_cast<uint32_t>(
-                    std::ceil(std::log2((double)n_total / p)));
-                const uint32_t keff = std::max<uint32_t>(
-                    k_tgt, static_cast<uint32_t>(sib_bsp) + sib_la);
+                // keff from the SAME budgeted contract the governor enforces
+                // (fractional floor/ceil mix, ComputeContractKeffs), NOT the
+                // sibling: inheriting sibling keff let bsp growth eat la to
+                // the floor (bsp25+la1 on a 14M-entry bottom = 21% fp/probe)
+                // because generations reset faster than the debounced rela
+                // can repair the field. Sharing the helper means flip-site
+                // births and governor targets cannot disagree.
+                const uint32_t k_tgt =
+                    trl_map_->ContractKeffForLevel(target_li, n_proj);
+                const uint32_t keff =
+                    (k_tgt > 0) ? k_tgt
+                                : static_cast<uint32_t>(sib_bsp) + sib_la;
                 *bsp_out = static_cast<uint8_t>(bsp);
                 *la_out = static_cast<uint8_t>(
                     keff > bsp ? std::min<uint32_t>(keff - bsp, 56) : 1);
@@ -2557,7 +2551,7 @@ bool Database::TryCompactOneTier() {
                     const uint64_t n_proj = std::max<uint64_t>(
                         1, trl_map_->GetLevelPackedEntryCount(sibling_li));
                     uint8_t bsp_t = 0, la_t = 0;
-                    predicted_geo(sibling_li, n_proj, &bsp_t, &la_t, lls);
+                    predicted_geo(sibling_li, spare_li, n_proj, &bsp_t, &la_t, lls);
                     if (!trl_map_->ResizeEmptyLevel(spare_li, bsp_t, la_t))
                         continue;   // freeze busy: retry next pass
                 }
@@ -2608,7 +2602,7 @@ bool Database::TryCompactOneTier() {
                     const uint32_t geo_src =
                         (bsib < lls.size() && n_resident > 0) ? bsib : sibling_li;
                     uint8_t bsp_b = 0, la_b = 0;
-                    predicted_geo(geo_src, n_resident + n_batch, &bsp_b, &la_b, lls);
+                    predicted_geo(geo_src, bspare, n_resident + n_batch, &bsp_b, &la_b, lls);
                     ok = geo_src < lls.size() &&
                          trl_map_->ResizeEmptyLevel(bspare, bsp_b, la_b) &&
                          trl_map_->ActivateLevelSegments(bspare);
@@ -2653,7 +2647,7 @@ bool Database::TryCompactOneTier() {
                     const uint64_t k_out =
                         std::max<uint32_t>(1, KForTier(out_tier));
                     uint8_t bsp_o = 0, la_o = 0;
-                    predicted_geo(out_li, k_out * n_batch, &bsp_o, &la_o, lls_o);
+                    predicted_geo(out_li, out_li, k_out * n_batch, &bsp_o, &la_o, lls_o);
                     (void)trl_map_->ResizeEmptyLevel(out_li, bsp_o, la_o);
                 }
             }
