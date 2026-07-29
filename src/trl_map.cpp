@@ -3626,7 +3626,14 @@ std::string TRLMap::DebugScanChunkForHash(uint64_t hash) {
         const uint64_t want_off = TrlSlotBitOffsetInChunk(slot);
         const uint64_t la_q = ExtractLookahead(hash, bsp, laBits, lookaheadConsumed_);
         LockChunkAt(lay.lock_bitmap, cidx);
-        if (lay.chunk_segs[cidx >> kChunkSegLog2] == nullptr) continue;  // detached
+        if (lay.chunk_segs[cidx >> kChunkSegLog2] == nullptr) {
+            // Detached (released spare) level: nothing to scan. MUST unlock --
+            // the old `continue` leaked this chunk's lock, and with 4f's
+            // routinely-detached halves that wedges every later access to it.
+            UnlockChunkAt(lay.lock_bitmap, cidx);
+            out << " L" << li << "(detached)";
+            continue;
+        }
         Chunk& ch = ChunkAt(lay, cidx);
         const uint32_t ec = ch.elementCount;
         out << " L" << li << "(chunk=" << cidx << " slotoff=" << want_off

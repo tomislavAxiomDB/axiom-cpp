@@ -4090,6 +4090,44 @@ int main(int argc, char* argv[]) {
                       << " keys, missing " << pl_missing.load()
                       << (pl_missing.load() ? "  <-- corruption is in LOAD-phase migrations" : "  (load clean)")
                       << std::endl;
+            // TRANSIENT vs PERMANENT. A key that misses in the sweep but is
+            // found on immediate re-probe was never lost -- it was briefly
+            // unroutable (read-inviolability breach during a migration).
+            // Distinguishing the two decides which subsystem is at fault, and
+            // the sweep counts alone cannot: gb10 missed 7 then 3, gb11 7 then
+            // 2, i.e. most keys returned.
+            {
+                std::lock_guard<std::mutex> fl(g_missing_keys_mu);
+                if (!g_missing_keys.empty()) {
+                    size_t back = 0;
+                    std::vector<uint8_t> rg;
+                    for (auto& mk : g_missing_keys) {
+                        std::error_code re;
+                        if (db.Get(reinterpret_cast<const uint8_t*>(mk.second.data()),
+                                   mk.second.size(), rg, re))
+                            ++back;
+                    }
+                    for (auto& mk : g_missing_keys) {
+                        const uint64_t h = db.GetTRLMap()->HashOfKey(
+                            reinterpret_cast<const uint8_t*>(mk.second.data()),
+                            mk.second.size());
+                        std::cout << "  MAPSCAN idx " << mk.first
+                                  << " hash " << h << ":"
+                                  << db.GetTRLMap()->DebugScanChunkForHash(h) << std::endl;
+                    }
+                    std::cout << "  ZEROCAND post-load: "
+                              << db.GetReadStats().zero_cand_reappear
+                              << " reads got no candidates then candidates on re-ask"
+                              << std::endl;
+                    std::cout << "  REPROBE post-load: " << back << "/"
+                              << g_missing_keys.size()
+                              << " missing keys now FOUND ("
+                              << (back == g_missing_keys.size()
+                                      ? "all TRANSIENT: read-path/migration visibility"
+                                      : "some PERMANENT: real route/data loss")
+                              << ")" << std::endl;
+                }
+            }
             {
                 const auto rs_pl1 = db.GetReadStats();
                 const double dg = double(rs_pl1.gets - rs_pl0.gets);
@@ -4695,6 +4733,29 @@ int main(int argc, char* argv[]) {
                     if (g_missing_keys.size() < 64)
                         g_missing_keys.emplace_back(i, std::string(
                             reinterpret_cast<const char*>(keys[i].data()), keys[i].size()));
+            }
+            if (!missing_idx.empty()) {
+                size_t back = 0;
+                std::vector<uint8_t> rg;
+                for (size_t i : missing_idx) {
+                    std::error_code re;
+                    if (db.Get(keys[i].data(), keys[i].size(), rg, re)) ++back;
+                }
+                for (size_t i : missing_idx) {
+                    const uint64_t h = db.GetTRLMap()->HashOfKey(keys[i].data(), keys[i].size());
+                    std::cout << "  MAPSCAN idx " << i << " hash " << h << ":"
+                              << db.GetTRLMap()->DebugScanChunkForHash(h) << std::endl;
+                }
+                std::cout << "  ZEROCAND at-rest: "
+                          << db.GetReadStats().zero_cand_reappear
+                          << " reads got no candidates then candidates on re-ask"
+                          << std::endl;
+                std::cout << "  REPROBE at-rest: " << back << "/" << missing_idx.size()
+                          << " missing keys now FOUND ("
+                          << (back == missing_idx.size()
+                                  ? "all TRANSIENT: read-path/migration visibility"
+                                  : "some PERMANENT: real route/data loss")
+                          << ")" << std::endl;
             }
             // Settled negative-FPR sweep (fully quiesced state, best case): the
             // contrast to the under-churn number above.

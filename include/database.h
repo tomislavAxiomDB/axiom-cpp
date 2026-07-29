@@ -426,6 +426,7 @@ public:
         uint64_t probe_fp;         // wasted: fingerprint false positive (run lacks key)
         uint64_t probe_stale;      // wasted: route outlived its run (read failed)
         uint64_t probe_reprobe;    // wasted: re-probe from the retry ladder
+        uint64_t zero_cand_reappear; // false misses: no candidates, then candidates
         // probe_fp split by the TIER whose run burned the probe. Compared
         // against the per-level fcN prediction (TRLMap DrainDiagString): match
         // confirms the filter model level by level; a per-tier excess names a
@@ -442,6 +443,7 @@ public:
                      stat_probe_fp_.load(std::memory_order_relaxed),
                      stat_probe_stale_.load(std::memory_order_relaxed),
                      stat_probe_reprobe_.load(std::memory_order_relaxed),
+                     stat_zero_cand_reappear_.load(std::memory_order_relaxed),
                      {}};
         for (size_t t = 0; t < rs.probe_fp_tier.size(); ++t)
             rs.probe_fp_tier[t] = stat_probe_fp_tier_[t].load(std::memory_order_relaxed);
@@ -867,6 +869,11 @@ private:
     mutable std::atomic<uint64_t> stat_probe_fp_{0};
     mutable std::atomic<uint64_t> stat_probe_stale_{0};
     mutable std::atomic<uint64_t> stat_probe_reprobe_{0};
+    // Reads that returned not-found with ZERO TRLMap candidates but whose
+    // immediate re-ask of the map DID return candidates: proof of transient
+    // route invisibility, the one miss class the retry ladder cannot see
+    // (it fires only on saw_skip/had_unresolved).
+    mutable std::atomic<uint64_t> stat_zero_cand_reappear_{0};
     // fp by tier of the probed run (index clamped; see ReadStats::probe_fp_tier).
     mutable std::array<std::atomic<uint64_t>, 16> stat_probe_fp_tier_{};
 

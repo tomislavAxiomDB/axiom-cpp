@@ -1650,8 +1650,10 @@ bool Database::Get(const uint8_t* key, size_t key_len,
             bucket_order.push_back(BucketIdAllocator::BucketIdToString(v));
         }
     };
+    bool zero_candidates = false;
     if (trlmap_authoritative_ && config_.trlmap_routed_reads) {
         auto candidates = trl_map_->Get(key, key_len);
+        zero_candidates = candidates.empty();
         resolve_candidates(candidates);
     } else {
         // Cold-map bootstrap (restart before the TRLMap is authoritative):
@@ -2031,6 +2033,18 @@ bool Database::Get(const uint8_t* key, size_t key_len,
     break;
     }
 
+    // The routed-read contract says "empty candidates = a definitive miss",
+    // and the retry ladder only fires on saw_skip/had_unresolved -- so a read
+    // that got ZERO candidates gets no retry at all. If the map can
+    // transiently hide a live route, that path returns a false miss with no
+    // recovery. Test the assumption where it is cheapest and least ambiguous:
+    // at the failure itself, re-ask the map. Candidates appearing on the
+    // immediate re-ask prove transient invisibility (and are counted, not
+    // acted on -- the fix belongs at the hiding site, not here).
+    if (zero_candidates && trlmap_authoritative_ && config_.trlmap_routed_reads) {
+        if (!trl_map_->Get(key, key_len).empty())
+            stat_zero_cand_reappear_.fetch_add(1, std::memory_order_relaxed);
+    }
     // Key was not found in any bucket (this is normal, not an error)
     return false;
 }
