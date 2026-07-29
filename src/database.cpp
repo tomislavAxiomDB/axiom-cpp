@@ -2630,6 +2630,33 @@ bool Database::TryCompactOneTier() {
                 }
                 merging_tiers_.insert(bt);
             }
+            // 4f: FIRST-CYCLE OUTPUT SIZING. A regular merge's output half is
+            // only predictively sized when its own tier flips -- which a
+            // first cycle has never done, leaving it at construction
+            // geometry. Dumping a full batch into that (measured: ~23M keys
+            // into bsp14) blows fill out and triggers a governor widen
+            // MID-MERGE, whose grace-period wait serializes the whole write
+            // path behind per-key staging inserts. Size it for the FULL half
+            // it will accumulate (k outputs of ~this batch), matching what
+            // the flip-site resize chooses at steady state. ResizeEmptyLevel
+            // refuses on non-empty levels, so this is a no-op after the
+            // first output lands.
+            if (!combined_bottom && trl_map_ != nullptr) {
+                const uint32_t out_tier = static_cast<uint32_t>(t) + 1u;
+                const uint32_t out_li =
+                    2u * out_tier + bucket_id_allocator_->TierHalf(out_tier);
+                const auto lls_o = trl_map_->GetLevelLayout();
+                if (out_li < lls_o.size() &&
+                    trl_map_->GetLevelPackedEntryCount(out_li) == 0) {
+                    const uint64_t n_batch = std::max<uint64_t>(
+                        1, trl_map_->GetLevelPackedEntryCount(sibling_li));
+                    const uint64_t k_out =
+                        std::max<uint32_t>(1, KForTier(out_tier));
+                    uint8_t bsp_o = 0, la_o = 0;
+                    predicted_geo(out_li, k_out * n_batch, &bsp_o, &la_o, lls_o);
+                    (void)trl_map_->ResizeEmptyLevel(out_li, bsp_o, la_o);
+                }
+            }
             // MERGE ORDER MUST REMAIN AGE ORDER regardless of selection order:
             // the k-way merge's dedup is last-cursor-wins (= newest wins), so
             // inputs are re-sorted by run min_seq before becoming cursors —

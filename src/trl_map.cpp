@@ -4027,6 +4027,15 @@ void TRLMap::PutHashBatchDirect(uint64_t* hashes, size_t n, uint16_t value,
 // mig->old_chunk_valid flips 1->0), the same guarantee the per-key insert
 // relies on. Route every hash, then process chunk groups under their locks.
 void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value) {
+    // Migration-redirected keys are NOT inserted under the section guard: a
+    // section spans up to ~half a million keys, and per-key staging inserts
+    // under one RCU read section starve a concurrent migration's
+    // synchronize_rcu (measured: governor widen held widen_mutex_ waiting on
+    // the grace period, every flush convoyed at NotifyBucketCreated, writers
+    // stalled at the L0 id gate 190s+). They are collected here and inserted
+    // after the guard drops, in bounded re-guarded groups.
+    std::vector<uint64_t> deferred;
+    {
     RcuReadGuard rcu;
     const Layout& lay = *rcu_dereference(layout_);
     const MigrationState* mig = lay.mig;
@@ -4134,8 +4143,11 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value) {
             }
         }
         if (redirected) {
+            // Deferred to the post-guard pass (see function top). Same-chunk
+            // order is preserved (items are slot-sorted and a chunk never
+            // spans two sections), so per-slot prepend semantics hold.
             for (size_t i = g; i < ge; ++i) {
-                InsertFromHash(items[i].hash, value, /*appendToLog=*/false);
+                deferred.push_back(items[i].hash);
             }
             g = ge;
             continue;
@@ -4358,6 +4370,20 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value) {
     }
     if (inserted > 0) {
         level_packed_entry_counts_[levelIdx].fetch_add(inserted, std::memory_order_relaxed);
+    }
+    }  // section guard released
+
+    // Redirected remainder: bounded groups, one fresh guard each, so grace
+    // periods complete between groups. Once the migration publishes, the
+    // remaining keys route to the NEW live layout and stop being redirected
+    // at all. InsertFromHash self-counts, so no counter bookkeeping here.
+    size_t di = 0;
+    while (di < deferred.size()) {
+        RcuReadGuard rcu;
+        const size_t de = std::min(di + 1024, deferred.size());
+        for (; di < de; ++di) {
+            InsertFromHash(deferred[di], value, /*appendToLog=*/false);
+        }
     }
 }
 
