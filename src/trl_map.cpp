@@ -2776,6 +2776,18 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
             for (uint8_t& w : mig->staging_levels[static_cast<size_t>(relad_level)].value_widths) {
                 if (w > la_new) w = la_new;
             }
+        } else if (resized_empty_level >= 0) {
+            // 4f postmortem: the generic carry above copied the DEAD
+            // generation's widths into the fresh slot -- decayed values
+            // persisted across resets, and a width EXCEEDING the (possibly
+            // narrowed) la field made the insert path's
+            // `la >> (laBits - w_ins)` shift by a negative count: UB, garbage
+            // stored lookaheads, the deterministic 99.14%/4.78 negative-fp
+            // wreckage in both gb gates. An EMPTY slot's new generation gets
+            // FRESH widths at the new full field, exactly like a new level.
+            auto& vw = mig->staging_levels[static_cast<size_t>(resized_empty_level)].value_widths;
+            std::fill(vw.begin(), vw.end(),
+                      new_cfgs[static_cast<size_t>(resized_empty_level)].lookaheadBits);
         }
         const size_t num_new_chunks =
             static_cast<size_t>((bit_space_new + kTrlSlotsPerChunk - 1) / kTrlSlotsPerChunk);
@@ -4043,8 +4055,9 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value) {
     const uint64_t localValue =
         static_cast<uint64_t>(value - st.cfg.valueMin) &
         ((valueBits >= 64) ? ~0ULL : ((1ULL << valueBits) - 1ULL));
-    const uint8_t w_ins =
-        st.value_widths[static_cast<size_t>(value - st.cfg.valueMin)];
+    const uint8_t w_ins = std::min<uint8_t>(
+        st.value_widths[static_cast<size_t>(value - st.cfg.valueMin)],
+        st.cfg.lookaheadBits);   // never exceed the field (negative-shift UB)
 
     struct BatchItem {
         uint64_t slot;     // global slot = baseSlot + (hash top bsp bits)
@@ -5749,7 +5762,9 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
     // Pack lookahead at this value's valid width (top-w bits, right-aligned;
     // see LevelState::value_widths). Degenerate registry: w == field width.
     const uint64_t localValueForWidth = static_cast<uint64_t>(value - st.cfg.valueMin);
-    const uint8_t w_ins = st.value_widths[static_cast<size_t>(localValueForWidth)];
+    const uint8_t w_ins = std::min<uint8_t>(
+        st.value_widths[static_cast<size_t>(localValueForWidth)],
+        st.cfg.lookaheadBits);   // never exceed the field (negative-shift UB)
     PackBits(base, entryBitOffset + bitPos, lookahead >> (lookaheadBits - w_ins), lookaheadBits);
     bitPos += lookaheadBits;
 
