@@ -483,6 +483,10 @@ void TRLMap::RecountLevelPackedEntryCountsFromChunks(const Layout& lay) {
         level_packed_entry_counts_[i].store(0, std::memory_order_relaxed);
     }
     for (size_t c = 0; c < lay.num_chunks; ++c) {
+        if (lay.chunk_segs[c >> kChunkSegLog2] == nullptr) {
+            c = (((c >> kChunkSegLog2) + 1) << kChunkSegLog2) - 1;
+            continue;
+        }
         const uint32_t li = LevelForChunkIdx(lay.levels, c);
         const uint32_t cnt = ChunkAt(lay, c).elementCount;
         if (cnt != 0 && level_packed_entry_counts_ && li < level_packed_entry_counts_len_) {
@@ -501,6 +505,10 @@ uint64_t TRLMap::GetTotalEntriesCapacityBytes() const {
     const Layout& lay = *rcu_dereference(layout_);
     uint64_t sum = 0;
     for (size_t c = 0; c < lay.num_chunks; ++c) {
+        if (lay.chunk_segs[c >> kChunkSegLog2] == nullptr) {
+            c = (((c >> kChunkSegLog2) + 1) << kChunkSegLog2) - 1;
+            continue;
+        }
         sum += ChunkAt(lay, c).capacityBytes;
     }
     if (lay.mig != nullptr) {
@@ -518,6 +526,10 @@ uint64_t TRLMap::GetLevelEntriesCapacityBytes(size_t level_index) const {
     const auto& ll = lay.levels[level_index];
     uint64_t sum = 0;
     for (uint64_t c = ll.baseChunk; c < ll.baseChunk + ll.chunkCount && c < lay.num_chunks; ++c) {
+        if (lay.chunk_segs[c >> kChunkSegLog2] == nullptr) {
+            c = (((c >> kChunkSegLog2) + 1) << kChunkSegLog2) - 1;
+            continue;
+        }
         sum += ChunkAt(lay, c).capacityBytes;
     }
     return sum;
@@ -2545,6 +2557,95 @@ bool TRLMap::AddLevel(const LevelConfig& level) {
     return true;
 }
 
+// ─── Arch v2 4e: level ping-pong reset ──────────────────────────────────────
+// A merge consumes its ENTIRE source tier, so removal is a level-granular
+// fact: ResetLevelSlot empties every chunk of the slot under its lock
+// (O(chunks), no per-entry decode -- the same free-under-lock protocol every
+// rebuild already uses), and ReleaseLevelSegments detaches the emptied
+// slot's storage so a dormant spare costs nothing. ActivateLevelSegments
+// re-attaches storage before the slot accepts its next generation. All
+// three serialize with layout writers via widen_mutex_, so no migration can
+// interleave. Readers are safe throughout: Get takes the chunk lock before
+// scanning, skips levels whose entry count is zero, and tolerates a null
+// segment (released spare) by treating it as empty.
+
+bool TRLMap::ActivateLevelSegments(uint32_t level_idx) {
+    std::lock_guard<std::mutex> lock(widen_mutex_);
+    Layout* cur = layout_;
+    if (level_idx >= cur->levels.size()) return false;
+    const LevelState& st = cur->levels[level_idx];
+    for (uint64_t c = st.baseChunk; c < st.baseChunk + st.chunkCount;) {
+        const uint64_t s = c >> kChunkSegLog2;
+        if (cur->chunk_segs[s] == nullptr) {
+            Chunk* seg = static_cast<Chunk*>(std::malloc(sizeof(Chunk) * kChunksPerSeg));
+            if (seg == nullptr) return false;
+            for (size_t i = 0; i < kChunksPerSeg; ++i) new (&seg[i]) Chunk();
+            cur->chunk_segs[s] = seg;   // visible before any entry is counted
+        }
+        c = (s + 1) << kChunkSegLog2;
+    }
+    return true;
+}
+
+void TRLMap::ResetLevelSlot(uint32_t level_idx) {
+    std::lock_guard<std::mutex> lock(widen_mutex_);   // excludes migrations
+    Layout* cur = layout_;
+    if (level_idx >= cur->levels.size()) return;
+    const LevelState& st = cur->levels[level_idx];
+    uint64_t removed = 0;
+    for (uint64_t c = st.baseChunk; c < st.baseChunk + st.chunkCount; ++c) {
+        Chunk* seg = cur->chunk_segs[c >> kChunkSegLog2];
+        if (seg == nullptr) {   // already detached: skip the whole segment
+            c = (((c >> kChunkSegLog2) + 1) << kChunkSegLog2) - 1;
+            continue;
+        }
+        Chunk& ch = seg[c & (kChunksPerSeg - 1)];
+        LockChunkAt(cur->lock_bitmap, c);
+        removed += ch.elementCount;
+        if (ch.entries_handle != 0) {
+            TrlEntriesFree(ch.entries_handle);
+            ch.entries_handle = 0;
+        }
+        ch.elementCount = 0;
+        ch.capacityBytes = 0;
+        ch.bitmap.fill(0);
+        UnlockChunkAt(cur->lock_bitmap, c);
+    }
+    if (removed != 0 && level_idx < level_packed_entry_counts_len_) {
+        level_packed_entry_counts_[level_idx].fetch_sub(removed,
+                                                        std::memory_order_release);
+    }
+}
+
+void TRLMap::ReleaseLevelSegments(uint32_t level_idx) {
+    std::vector<Chunk*> victims;
+    {
+        std::lock_guard<std::mutex> lock(widen_mutex_);
+        Layout* cur = layout_;
+        if (level_idx >= cur->levels.size()) return;
+        if (level_idx < level_packed_entry_counts_len_ &&
+            level_packed_entry_counts_[level_idx].load(std::memory_order_acquire) != 0)
+            return;   // only an EMPTY slot may be detached
+        const LevelState& st = cur->levels[level_idx];
+        // Only segments FULLY inside this level's chunk range are detached; a
+        // boundary segment shared with a neighbor (possible only at bsp < 22)
+        // stays resident -- bounded skeleton residue, never a double free.
+        for (uint64_t s = (st.baseChunk + kChunksPerSeg - 1) >> kChunkSegLog2;
+             ((s + 1) << kChunkSegLog2) <= st.baseChunk + st.chunkCount; ++s) {
+            if (cur->chunk_segs[s] != nullptr) {
+                victims.push_back(cur->chunk_segs[s]);
+                cur->chunk_segs[s] = nullptr;
+            }
+        }
+    }
+    if (victims.empty()) return;
+    urcu_memb_synchronize_rcu();   // readers may still hold pointers loaded pre-detach
+    for (Chunk* seg : victims) {
+        for (size_t i = 0; i < kChunksPerSeg; ++i) seg[i].~Chunk();
+        std::free(seg);
+    }
+}
+
 void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                                      int widened_level, int narrowed_level, int relad_level) {
     // widen_mutex_ held by the caller (single layout writer). At most one of
@@ -3310,6 +3411,14 @@ std::vector<uint16_t> TRLMap::GetByHashInLevel(uint64_t hash, uint32_t onlyLevel
     const Layout& lay = *rcu_dereference(layout_);
 
     auto scan_level = [&](uint32_t li) {
+        // Empty level: nothing to find, and (arch v2 4e) a RELEASED spare
+        // slot has no chunk segments to touch. Safe at publication
+        // boundaries: a run only becomes readable after its PutHashBatch
+        // returned, by which point every section's count is in (acquire
+        // pairs with the insert side's post-emit add).
+        if (li < level_packed_entry_counts_len_ &&
+            level_packed_entry_counts_[li].load(std::memory_order_acquire) == 0)
+            return;
         const auto& st_live = lay.levels[li];
         const uint8_t bsp_old = st_live.cfg.bitSpacePower;
         const uint64_t localSlotOld = (bsp_old == 0) ? 0 : (hash >> (64 - bsp_old));
@@ -3353,6 +3462,12 @@ std::vector<uint16_t> TRLMap::GetByHashInLevel(uint64_t hash, uint32_t onlyLevel
             stPtr = &lay.levels[li];
             chunk_segs = lay.chunk_segs;
             lock_table = lay.lock_bitmap;
+        }
+
+        // Released spare slot (arch v2 4e): no storage attached == empty.
+        if (chunk_segs[chunkIdx >> kChunkSegLog2] == nullptr) {
+            UnlockChunkAt(lock_table, chunkIdx);
+            return;
         }
 
         const auto& st = *stPtr;
@@ -3939,6 +4054,11 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value) {
         }
 
         // ── Merge-rebuild this chunk under its (held) lock ──────────────────
+        if (lay.chunk_segs[cidx >> kChunkSegLog2] == nullptr) {
+            std::fprintf(stderr, "[trlmap] FATAL: batch insert into released level slot (chunk %llu)\n",
+                         static_cast<unsigned long long>(cidx));
+            std::abort();
+        }
         Chunk& chunk = ChunkAt(lay, cidx);
         const uint32_t ec = chunk.elementCount;
         const uint32_t newCount = ec + static_cast<uint32_t>(m);
@@ -4219,6 +4339,10 @@ bool TRLMap::RemoveMatchingFromLevelSide(const LevelState& st, Chunk** chunk_seg
         recheck_mig->old_chunk_valid[chunkIdx].load(std::memory_order_acquire) == 0) {
         UnlockChunkAt(lock_table, chunkIdx);
         return false;
+    }
+    if (chunk_segs[chunkIdx >> kChunkSegLog2] == nullptr) {
+        UnlockChunkAt(lock_table, chunkIdx);
+        return true;   // released slot: nothing to remove
     }
     Chunk& chunk = SegAt(chunk_segs, chunkIdx);
     const size_t bmByte = static_cast<size_t>(bitOffset / 8);
@@ -5239,6 +5363,14 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
 
     Chunk** chunk_segs = use_staging_chunk ? mig->staging_segs : lay.chunk_segs;
 
+    if (chunk_segs[chunkIdx >> kChunkSegLog2] == nullptr) {
+        // Inserting into a detached slot is a 4e protocol violation
+        // (activation must precede the first value) -- fail loudly, a silent
+        // drop here is permanent route loss.
+        std::fprintf(stderr, "[trlmap] FATAL: insert into released level slot (chunk %llu)\n",
+                     static_cast<unsigned long long>(chunkIdx));
+        std::abort();
+    }
     Chunk& chunk = SegAt(chunk_segs, chunkIdx);
     const size_t bitOffsetInChunk = static_cast<size_t>(bitOffset);
     const size_t bitmapByte = bitOffsetInChunk / 8;

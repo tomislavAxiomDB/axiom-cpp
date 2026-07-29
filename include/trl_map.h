@@ -331,6 +331,17 @@ public:
     // Append a deeper level segment.
     // Multi-level mode only.
     bool AddLevel(const LevelConfig& level);
+
+    // Arch v2 4e: level ping-pong reset.
+    // Attach storage to a dormant level slot (call BEFORE any value lands in
+    // it). Idempotent; returns false only on allocation failure.
+    bool ActivateLevelSegments(uint32_t level_idx);
+    // Empty every chunk of the slot (O(chunks), free-under-lock): the
+    // merge's whole-tier consumption makes per-entry removal unnecessary.
+    void ResetLevelSlot(uint32_t level_idx);
+    // Detach an EMPTY slot's fully-owned segments (skeleton to zero); waits
+    // one grace period before freeing. No-op if the slot has entries.
+    void ReleaseLevelSegments(uint32_t level_idx);
     // Widen a level's value field (K_t re-graded upward as the tree deepened). Repacks the
     // level's entries at the new width via the relad migration path; the stored value is
     // unchanged. Only ever widens.
