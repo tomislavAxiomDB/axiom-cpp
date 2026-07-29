@@ -61,6 +61,7 @@ BucketIdAllocator::BucketIdAllocator(const std::string& data_directory, uint32_t
       next_seq_(0) {
   if (tier_ranges_.empty())
     tier_ranges_.push_back({0, max_bucket_id});
+  tier_half_.assign(tier_ranges_.size(), 0);
   for (uint32_t i = 0; i <= max_bucket_id; ++i)
     free_set_.push_back(i);
 }
@@ -94,6 +95,7 @@ uint32_t BucketIdAllocator::AddTier(uint32_t range_size) {
   const uint32_t lo = max_bucket_id_ + 1;
   const uint32_t hi = lo + range_size - 1;
   tier_ranges_.push_back({lo, hi});
+  tier_half_.push_back(0);
   for (uint32_t id = lo; id <= hi; ++id)
     free_set_.push_back(id);
   max_bucket_id_ = hi;
@@ -165,6 +167,29 @@ bool BucketIdAllocator::Load(std::error_code& ec) {
       next_seq_ = r.max_seq + 1;
   }
 
+  // Arch v2 4e: re-derive each tier's ACCEPTING generation half. New runs
+  // were landing in the half of the newest marker; a crash mid-merge leaves
+  // both halves populated, and choosing the newest-marker half means the
+  // retired inputs sit in the other half, exactly where the re-run merge
+  // will look for them. (The TRLMap itself restarts cold, so this is
+  // allocation-placement sanity, not index correctness.)
+  tier_half_.assign(tier_ranges_.size(), 0);
+  for (size_t t = 0; t < tier_ranges_.size(); ++t) {
+    uint64_t newest = 0;
+    bool any = false;
+    const auto [lo, hi] = tier_ranges_[t];
+    const uint32_t half_size = (hi - lo + 1) / 2;
+    if (half_size == 0) continue;
+    for (const auto& r : runs_) {
+      if (r.id < lo || r.id > hi) continue;
+      if (!any || r.max_seq >= newest) {
+        newest = r.max_seq;
+        tier_half_[t] = (r.id >= lo + half_size) ? 1 : 0;
+        any = true;
+      }
+    }
+  }
+
   return removeOrphanMarkers(ec);
 }
 
@@ -204,7 +229,8 @@ std::string BucketIdAllocator::markerPath(uint32_t id, uint64_t min_seq, uint64_
 std::pair<std::string, uint64_t> BucketIdAllocator::AllocateForL0(std::error_code& ec) {
   ec.clear();
   std::lock_guard<std::mutex> lock(mutex_);
-  const auto [lo, hi] = tier_ranges_[0];
+  const auto [lo, hi] =
+      halfRangeLocked(0, tier_half_.empty() ? 0 : tier_half_[0]);
   std::string id_str = allocateFromRangeLocked(lo, hi, ec);
   if (id_str.empty())
     return {"", 0};
@@ -253,8 +279,9 @@ std::string BucketIdAllocator::AllocateBucketInTier(uint32_t tier, std::error_co
     ec = std::make_error_code(std::errc::invalid_argument);
     return "";
   }
-  auto [lo, hi] = tier_ranges_[tier];
-  // ALLOCATION WINDOW: the caller may restrict allocation to the tier's low `window` ids.
+  auto [lo, hi] = halfRangeLocked(
+      tier, tier < tier_half_.size() ? tier_half_[tier] : 0);
+  // ALLOCATION WINDOW: the caller may restrict allocation to the half's low `window` ids.
   // Required for correctness, not just economy -- the TRLMap level's valueBits mirrors the
   // tier's CURRENT K_t, so while a tier is the deepest its 1-bit value field can name only
   // ids lo..lo+1. Handing out a third id would produce a route the field cannot encode.
@@ -268,12 +295,75 @@ std::string BucketIdAllocator::AllocateBucketInTier(uint32_t tier, std::error_co
   return id_str;
 }
 
+std::pair<uint32_t, uint32_t> BucketIdAllocator::halfRangeLocked(uint32_t tier, uint8_t half) const {
+  // Tier ranges are constructed with even width (2 generation halves of
+  // k_general ids each -- arch v2 4e). Half 0 = low ids, half 1 = high.
+  const auto [lo, hi] = tier_ranges_[tier];
+  const uint32_t half_size = (hi - lo + 1) / 2;
+  if (half_size == 0) return {lo, hi};   // degenerate 1-id range (tests)
+  const uint32_t hlo = lo + (half ? half_size : 0);
+  return {hlo, hlo + half_size - 1};
+}
+
+uint8_t BucketIdAllocator::FlipTierHalf(uint32_t tier) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (tier >= tier_half_.size()) tier_half_.resize(tier + 1, 0);
+  const uint8_t old = tier_half_[tier];
+  tier_half_[tier] = static_cast<uint8_t>(old ^ 1u);
+  return old;
+}
+
+bool BucketIdAllocator::FlipTierHalfIfQuiescent(uint32_t tier, uint8_t* old_half) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (tier >= tier_ranges_.size()) return false;
+  if (tier >= tier_half_.size()) tier_half_.resize(tier + 1, 0);
+  const uint8_t cur = tier_half_[tier];
+  const auto [lo, hi] = halfRangeLocked(tier, cur);
+  for (const auto& r : runs_) {
+    if (r.id >= lo && r.id <= hi && !r.complete) return false;
+  }
+  tier_half_[tier] = static_cast<uint8_t>(cur ^ 1u);
+  *old_half = cur;
+  return true;
+}
+
+uint8_t BucketIdAllocator::TierHalf(uint32_t tier) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return tier < tier_half_.size() ? tier_half_[tier] : 0;
+}
+
+uint8_t BucketIdAllocator::HalfOfBucket(uint32_t bucket_id) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const int t = tierOfLocked(bucket_id);
+  if (t < 0) return 0;
+  const auto [lo, hi] = tier_ranges_[static_cast<size_t>(t)];
+  const uint32_t half_size = (hi - lo + 1) / 2;
+  return (half_size > 0 && bucket_id >= lo + half_size) ? 1 : 0;
+}
+
+std::vector<BucketIdAllocator::TierRun> BucketIdAllocator::GetCompleteRunsInTierHalf(
+    uint32_t tier, uint8_t half) const {
+  std::vector<TierRun> out;
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (tier >= tier_ranges_.size()) return out;
+  const auto [lo, hi] = halfRangeLocked(tier, half);
+  for (const auto& r : runs_) {
+    if (r.complete && r.id >= lo && r.id <= hi)
+      out.push_back(TierRun{r.id, r.min_seq, r.max_seq});
+  }
+  std::sort(out.begin(), out.end(), [](const TierRun& a, const TierRun& b) {
+    return a.max_seq < b.max_seq;
+  });
+  return out;
+}
+
 std::vector<BucketIdAllocator::TierRun> BucketIdAllocator::GetCompleteRunsInTier(uint32_t tier) const {
   std::vector<TierRun> out;
   std::lock_guard<std::mutex> lock(mutex_);
   if (tier >= tier_ranges_.size())
     return out;
-  const auto [lo, hi] = tier_ranges_[tier];
+  const auto [lo, hi] = halfRangeLocked(
+      tier, tier < tier_half_.size() ? tier_half_[tier] : 0);
   for (const auto& r : runs_) {
     if (r.complete && r.id >= lo && r.id <= hi)
       out.push_back(TierRun{r.id, r.min_seq, r.max_seq});

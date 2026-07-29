@@ -832,6 +832,7 @@ std::optional<BucketMetadata> CompactRuns(
     int output_tier,
     uint32_t output_tier_window,
     const std::function<void(const BucketMetadata&)>& on_output_registered,
+    int consumed_level_idx,
     const std::function<void(const std::string&)>& on_output_allocated,
     int merge_partitions) {
     const auto t_f0 = std::chrono::steady_clock::now();
@@ -1291,161 +1292,33 @@ std::optional<BucketMetadata> CompactRuns(
                   << " ] inputs=" << input_bucket_ids.size()
                   << " insert=0.00s total=0.00s (inline)" << std::endl;
     }
-    if (trl_map != nullptr) {
-        // OFFLINE REMOVE PASS. Inserts ran inline in the body; removes must
-        // run here, strictly after EVERY insert has landed -- the
-        // insert-before-remove invariant is per alias class (lossy hash
-        // matching can take an aliased key's route), so interleaving removes
-        // with the body's inserts destroyed routes of not-yet-flipped keys
-        // (ladder-caught: 259 unrecovered misses). Removing from the .trl
-        // segments keeps memory bounded; the value-exact purge that would
-        // make this pass .trl-free and overlappable is a separate proposal.
-        auto width_freeze = trl_map->AcquireSweepWidthFreeze();
-        const auto sweep_t0 = std::chrono::steady_clock::now();
+    if (trl_map != nullptr && consumed_level_idx >= 0) {
+        // ARCH V2 4e: LEVEL PING-PONG RESET. The merge consumed its source
+        // tier's ENTIRE generation half (the scheduler flipped the accepting
+        // half before selecting inputs, atomically with allocation), so every
+        // route in that level slot is dead BY CONSTRUCTION. Empty the slot
+        // wholesale -- O(chunks) frees under chunk locks, no per-entry decode,
+        // no hash matching (the alias-class hazard has no operation left to
+        // constrain), no .trl read -- then detach its storage. Delta entries
+        // naming the retired values are purged first, or a later fold would
+        // resurrect a route to unlinked files.
+        const auto reset_t0 = std::chrono::steady_clock::now();
         std::vector<uint16_t> input_numbers;
         input_numbers.reserve(input_bucket_ids.size());
         for (const std::string& bid : input_bucket_ids)
             input_numbers.push_back(BucketIdToNumber(bid));
-        // TWO GLOBAL PASSES, never interleaved per key: removal matching is
-        // lookahead-lossy, so a removal can take an la-aliased NEIGHBOR's
-        // same-listed-value entry instead of this key's. Per-key flipping
-        // left such neighbors route-less until their own flip arrived
-        // (measured: 112 real read misses across one 20.7M-key sweep).
-        // Inserting EVERY output route first closes the window for every
-        // possible victim; pass 2's removals are then harmless regardless of
-        // which interchangeable entry they take. Transient: the map holds
-        // one merge's extra entries between the passes (bounded, ~1B/key).
-        // NB: sstable_ids_created was std::move'd into metadata above —
-        // iterate the metadata's list (first sweep shipped reading the
-        // moved-from husk: 0 iterations, no routes flipped, gauntlet FAILED).
-        // Both passes parallelize across sstable segments (the join between
-        // them preserves the global insert-before-remove barrier). Inserts of
-        // disjoint hash sets commute — TRLMap batch mutation is the same
-        // concurrent path flushers and other merges already exercise — and
-        // LoadRunTrlHashes' decompress+sort is pure CPU that scales linearly.
-        const size_t sweep_workers =
-            std::min<size_t>(4, metadata.sstable_ids.size() > 0 ? metadata.sstable_ids.size() : 1);
-        std::atomic<uint64_t> flipped_at{0};
-        // CONSOLIDATED SWEEP. A dense chunk rebuild costs O(occupied slots) in
-        // every touched chunk, and a batch spanning a whole level touches every
-        // chunk -- so the cost is S*fill*bitsPerEntry per CALL, independent of
-        // how many hashes the call carries. Every segment of this run inserts
-        // the SAME value (the output bucket) and removes the SAME value list, so
-        // issuing one call per sstable paid that fixed cost N times and put 4
-        // workers on the same chunk locks simultaneously. Measured at steady
-        // state: PutHashBatchSection 22.73% of all CPU (7.96% from here) and
-        // RemoveMatchingBatchFromLevel 7.29%, while the device sat at 61-72%
-        // with 7.1-7.6 of 8 cores busy -- CPU-bound, not device-bound.
-        //
-        // Now: load segments in parallel waves, accumulate into one buffer, and
-        // issue ONE batch call per capped group. Amortization is
-        // cap/segment_size; memory is bounded by the cap, not by run size. The
-        // batch calls are serialized, which also removes the inter-worker chunk
-        // contention. Identical hashes and values go in, so the resulting index
-        // state -- and therefore FPR and bits/entry -- is unchanged.
-        constexpr size_t kSweepBatchHashes = 8u << 20;   // 8M hashes = 64 MB
-        auto run_pass = [&](bool insert_pass) {
-            const size_t nseg = metadata.sstable_ids.size();
-            std::vector<uint64_t> batch;
-            auto emit = [&]() {
-                if (batch.empty()) return;
-                if (insert_pass) {
-                    // Head-vs-tail run placement is probe-order cosmetics --
-                    // recency resolution is by bucket seq, not run position.
-                    //
-                    // RANGE-PARTITIONED CONCURRENT INSERT. The sweep+del phase is the
-                    // majority of compaction wall time (D18: 157-220s body vs 172-187s
-                    // sweep across a 100M churn) and the insert pass is ~60% of it --
-                    // all CPU, device idle throughout. The per-sstable parallel form
-                    // tried earlier regressed because every worker's batch spanned
-                    // every chunk: T workers paid the O(occupied-slots) dense-rebuild
-                    // cost per chunk T times over and fought for the same chunk locks.
-                    // Splitting by HASH PREFIX instead keeps the consolidation's
-                    // amortization: a slot index is the hash's top bits, so contiguous
-                    // hash ranges touch disjoint chunk ranges in every level -- each
-                    // chunk is rebuilt exactly once, by exactly one worker (adjacent
-                    // ranges can share one boundary chunk; the per-chunk locks cover
-                    // that rare overlap). Identical hashes and values go in, so index
-                    // state, FPR, and bits/entry are unchanged -- only the wall clock
-                    // divides by T.
-                    const size_t T = sweep_workers;
-                    if (T <= 1 || batch.size() < (1u << 20)) {
-                        trl_map->PutHashBatch(batch.data(), batch.size(), output_bucket_uint16);
-                    } else {
-                        std::vector<std::vector<uint64_t>> parts(T);
-                        for (auto& p : parts) p.reserve(batch.size() / T + batch.size() / (T * 8) + 1);
-                        for (uint64_t h : batch) {
-                            size_t idx = static_cast<size_t>(h >> 56) * T / 256;
-                            if (idx >= T) idx = T - 1;
-                            parts[idx].push_back(h);
-                        }
-                        std::vector<std::thread> ws;
-                        ws.reserve(T);
-                        for (size_t w = 0; w < T; ++w) {
-                            ws.emplace_back([&, w]() {
-                                if (!parts[w].empty())
-                                    trl_map->PutHashBatch(parts[w].data(), parts[w].size(),
-                                                          output_bucket_uint16);
-                            });
-                        }
-                        for (auto& t : ws) t.join();
-                    }
-                    flipped_at.fetch_add(batch.size());
-                } else {
-                    trl_map->RemoveRoutesByHashBatch(batch.data(), batch.size(), input_numbers);
-                }
-                batch.clear();
-            };
-            for (size_t base = 0; base < nseg; base += sweep_workers) {
-                const size_t n = std::min(sweep_workers, nseg - base);
-                std::vector<std::vector<uint64_t>> loaded(n);
-                std::vector<uint32_t> loaded_bits(n, 64u);
-                {
-                    std::vector<std::thread> ws;
-                    ws.reserve(n);
-                    for (size_t w = 0; w < n; ++w) {
-                        ws.emplace_back([&, w]() {
-                            loaded[w] = LoadRunTrlHashes(data_directory, output_bucket_id,
-                                                         {metadata.sstable_ids[base + w]},
-                                                         &loaded_bits[w]);
-                        });
-                    }
-                    for (auto& t : ws) t.join();
-                }
-                if (!insert_pass) {
-                    // .trl hashes are stored truncated to roundup8(K + 8); removal
-                    // needs at least K. Unreachable here (these segments were
-                    // written by THIS merge at the current K), so the check is a
-                    // tripwire, not a branch we expect to take.
-                    for (size_t w = 0; w < n; ++w) trl_map->CheckSegmentHashWidth(loaded_bits[w]);
-                }
-                for (size_t w = 0; w < n; ++w) {
-                    if (insert_pass && loaded[w].empty()) {
-                        std::ostringstream dbg;
-                        dbg << data_directory << "/" << output_bucket_id << "-" << std::hex
-                            << std::setfill('0') << std::setw(4) << metadata.sstable_ids[base + w]
-                            << ".trl";
-                        std::error_code dbg_ec;
-                        const auto sz = std::filesystem::file_size(dbg.str(), dbg_ec);
-                        std::cerr << "[tiering] sweep EMPTY segment: path=" << dbg.str()
-                                  << " exists=" << (dbg_ec ? "NO" : "yes")
-                                  << " size=" << (dbg_ec ? 0 : sz) << std::endl;
-                    }
-                    batch.insert(batch.end(), loaded[w].begin(), loaded[w].end());
-                }
-                if (batch.size() >= kSweepBatchHashes) emit();
-            }
-            emit();
-        };
-        run_pass(/*insert_pass=*/false);
-        const double remove_s = std::chrono::duration<double>(
-            std::chrono::steady_clock::now() - sweep_t0).count();
+        trl_map->PurgeDeltaValues(input_numbers);
+        trl_map->ResetLevelSlot(static_cast<uint32_t>(consumed_level_idx));
+        trl_map->ReleaseLevelSegments(static_cast<uint32_t>(consumed_level_idx));
+        const double reset_s = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - reset_t0).count();
         std::ostringstream in_list;
         for (uint16_t nn : input_numbers) in_list << " " << nn;
-        std::cerr << "[tiering] route-remove: " << output_bucket_id
+        std::cerr << "[tiering] route-reset: " << output_bucket_id
+                  << " level-slot=" << consumed_level_idx
                   << " remove-values=[" << in_list.str() << " ] inputs="
-                  << input_bucket_ids.size() << " remove="
-                  << std::fixed << std::setprecision(2) << remove_s << "s"
+                  << input_bucket_ids.size() << " reset="
+                  << std::fixed << std::setprecision(2) << reset_s << "s"
                   << std::endl;
     }
 

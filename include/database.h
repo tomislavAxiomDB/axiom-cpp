@@ -592,7 +592,14 @@ private:
     // instead of the full recency walk (measured: wasted probes climbed
     // 0.45->2.7/get across one 2-minute merge without this). Registered at
     // output allocation, erased at unclaim.
-    std::unordered_map<uint16_t, std::vector<uint16_t>> pending_merge_inputs_;
+    // Arch v2: bucket ids allocated to an in-flight merge output, not yet
+    // registered. Reads SKIP candidates naming them -- the merge's input
+    // routes stay live until post-commit reset, so every real key still
+    // resolves through its input candidate; a candidate that is ONLY the
+    // pending output is an alias artifact and skipping it is a free negative.
+    // (Replaced the input-substitution redirect, which fanned every such
+    // read out to all K inputs -- the merge-window fp spikes.)
+    std::set<uint16_t> pending_merge_outputs_;
     // Source tiers with a merge in flight. ONE MERGE PER SOURCE TIER, which is what
     // makes the tier cap enforceable without any reservation bookkeeping: in size-tiered
     // compaction tier i is the sole producer into tier i+1, so if at most one merge runs

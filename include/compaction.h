@@ -51,6 +51,9 @@ std::optional<BucketMetadata> CompactRuns(
     // outside the window would be a route the value field cannot encode.
     uint32_t output_tier_window = 0,
     const std::function<void(const BucketMetadata&)>& on_output_registered = nullptr,
+    // Arch v2 4e: TRLMap level slot (2*tier + generation half) this merge
+    // consumed; reset wholesale after commit. -1 = no reset (trl_map null).
+    int consumed_level_idx = -1,
     // Invoked with the output bucket id immediately after allocation, BEFORE
     // any merging: lets the caller map pending-output -> input runs so reads
     // can redirect routes that already point at the (not yet readable) output.

@@ -1632,6 +1632,7 @@ bool TRLMap::Replay() {
 
 size_t TRLMap::GetSerializedChunkSizeLocked(const Layout& lay, uint64_t chunkIdx) const {
     if (chunkIdx >= lay.num_chunks) return 0;
+    if (lay.chunk_segs[chunkIdx >> kChunkSegLog2] == nullptr) return 0;  // detached
     uint32_t ec = ChunkAt(lay, chunkIdx).elementCount;
     const uint32_t li = LevelForChunkIdx(lay.levels, chunkIdx);
     const uint32_t bitsPerEntry = lay.levels.empty() ? 0 : lay.levels[li].bitsPerEntry;
@@ -2569,6 +2570,30 @@ bool TRLMap::AddLevel(const LevelConfig& level) {
 // scanning, skips levels whose entry count is zero, and tolerates a null
 // segment (released spare) by treating it as empty.
 
+bool TRLMap::ResizeEmptyLevel(uint32_t level_idx, uint8_t bsp, uint8_t la) {
+    // Same locking discipline as WidenLevelBitspace: never block behind a
+    // sweep's shared freeze -- the caller (merge scheduler) retries next pass.
+    std::unique_lock<std::shared_mutex> freeze(width_freeze_, std::try_to_lock);
+    if (!freeze.owns_lock()) return false;
+    std::lock_guard<std::mutex> lock(widen_mutex_);
+    Layout* cur = layout_;
+    if (cur->levels.empty() || level_idx >= cur->levels.size()) return false;
+    if (level_idx < level_packed_entry_counts_len_ &&
+        level_packed_entry_counts_[level_idx].load(std::memory_order_acquire) != 0)
+        return true;   // not empty: geometry is the governor's business
+    const LevelConfig& c = cur->levels[level_idx].cfg;
+    if (c.bitSpacePower == bsp && c.lookaheadBits == la) return true;  // already there
+    std::vector<LevelConfig> new_cfgs;
+    new_cfgs.reserve(cur->levels.size());
+    for (const auto& lv : cur->levels) new_cfgs.push_back(lv.cfg);
+    new_cfgs[level_idx].bitSpacePower = bsp;
+    new_cfgs[level_idx].lookaheadBits = la;
+    RebuildLayoutForConfigs(new_cfgs, /*widened_level=*/-1, /*narrowed_level=*/-1,
+                            /*relad_level=*/-1,
+                            /*resized_empty_level=*/static_cast<int>(level_idx));
+    return true;
+}
+
 bool TRLMap::ActivateLevelSegments(uint32_t level_idx) {
     std::lock_guard<std::mutex> lock(widen_mutex_);
     Layout* cur = layout_;
@@ -2647,14 +2672,19 @@ void TRLMap::ReleaseLevelSegments(uint32_t level_idx) {
 }
 
 void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
-                                     int widened_level, int narrowed_level, int relad_level) {
+                                     int widened_level, int narrowed_level, int relad_level,
+                                     int resized_empty_level) {
     // widen_mutex_ held by the caller (single layout writer). At most one of
-    // widened_level / narrowed_level / relad_level may be >= 0 (or none, for
-    // append). relad = lookahead-only change (bsp fixed, entries repack width).
+    // widened_level / narrowed_level / relad_level / resized_empty_level may
+    // be >= 0 (or none, for append). relad = lookahead-only change (bsp
+    // fixed, entries repack width). resized_empty_level (arch v2 4e) = an
+    // EMPTY spare slot jumping straight to its populated sibling's geometry
+    // at flip time -- nothing to migrate, any multi-bit delta allowed.
     Layout* cur = layout_;
-    const int mod_level = (widened_level >= 0) ? widened_level
+    const int mod_level = (widened_level >= 0)   ? widened_level
                           : (narrowed_level >= 0) ? narrowed_level
-                          : relad_level;
+                          : (relad_level >= 0)    ? relad_level
+                                                  : resized_empty_level;
     // Chunk-index shift for levels AFTER the modified one. Widen adds
     // 2^bsp slots to the level (later chunks shift up); narrow removes half its
     // slots, 2^(bsp-1) (later chunks shift down). Zero for append.
@@ -2668,6 +2698,14 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
         shift_chunks = ((1ULL << cur->levels[static_cast<size_t>(narrowed_level)].cfg.bitSpacePower) / 2ULL)
                        / kTrlSlotsPerChunk;
         shift_up = false;
+    } else if (resized_empty_level >= 0) {
+        const size_t rl = static_cast<size_t>(resized_empty_level);
+        const uint64_t old_ch =
+            (1ULL << cur->levels[rl].cfg.bitSpacePower) / kTrlSlotsPerChunk;
+        const uint64_t new_ch =
+            (1ULL << new_cfgs[rl].bitSpacePower) / kTrlSlotsPerChunk;
+        shift_up = new_ch >= old_ch;
+        shift_chunks = shift_up ? (new_ch - old_ch) : (old_ch - new_ch);
     }
     const size_t old_num_chunks = cur->num_chunks;
 
@@ -2812,6 +2850,27 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                 narrowed_level >= 0 && chunk_level == static_cast<uint32_t>(narrowed_level);
             const bool is_relad_level =
                 relad_level >= 0 && chunk_level == static_cast<uint32_t>(relad_level);
+
+            // Resized EMPTY slot (arch v2 4e): nothing to transfer; retire the
+            // old chunk. (It holds no entries by the caller's count==0 check.)
+            if (resized_empty_level >= 0 &&
+                chunk_level == static_cast<uint32_t>(resized_empty_level)) {
+                mig->old_chunk_valid[cidx].store(0, std::memory_order_release);
+                continue;
+            }
+
+            // DETACHED SLOT (arch v2 4e): a released spare level has no source
+            // segments -- nothing to migrate, and touching the null pointer was
+            // the pp2-gate SIGSEGV (widening LIVE level 3 walked ALL chunks and
+            // crashed on another level's detached range). Mark the old chunk
+            // non-authoritative and skip; the fully-allocated staging table
+            // leaves the level's new chunks empty, which is exactly what an
+            // empty level is. NOTE this re-attaches the skeleton in the new
+            // layout -- a transient; the slot's next reset detaches it again.
+            if (snap2->chunk_segs[cidx >> kChunkSegLog2] == nullptr) {
+                mig->old_chunk_valid[cidx].store(0, std::memory_order_release);
+                continue;
+            }
 
             // Narrow merges sibling pairs (2m, 2m+1) -> child m. The even chunk
             // is the pair leader; the odd sibling is consumed there, so skip it
@@ -3264,6 +3323,11 @@ void TRLMap::LevelLoadWorkerMain() {
                 continue;
             }
 
+            // Empty level (incl. a detached 4e spare): nothing to size. Widen
+            // needs n>0 anyway, but NARROW would otherwise fire on avg==0 and
+            // rebuild a slot that has no storage and no reason to change --
+            // its next activation replenishes it fresh.
+            if (n == 0) continue;
             const double slots_d = static_cast<double>(c) * static_cast<double>(kTrlSlotsPerChunk);
             bool should_widen = false;
             if (param <= 1.0) {
@@ -3352,6 +3416,7 @@ std::string TRLMap::DebugScanChunkForHash(uint64_t hash) {
         const uint64_t want_off = TrlSlotBitOffsetInChunk(slot);
         const uint64_t la_q = ExtractLookahead(hash, bsp, laBits, lookaheadConsumed_);
         LockChunkAt(lay.lock_bitmap, cidx);
+        if (lay.chunk_segs[cidx >> kChunkSegLog2] == nullptr) continue;  // detached
         Chunk& ch = ChunkAt(lay, cidx);
         const uint32_t ec = ch.elementCount;
         out << " L" << li << "(chunk=" << cidx << " slotoff=" << want_off
@@ -3613,6 +3678,9 @@ TRLMap::ChunkContinuationStats TRLMap::GetChunkContinuationStats(uint64_t chunkI
     RcuReadGuard rcu;
     const Layout& lay = *rcu_dereference(layout_);
     if (chunkIdx >= lay.num_chunks) return st;
+    // Detached slot (arch v2 4e): no storage == empty chunk. This walker is
+    // the one that segfaulted the bit-line's final stats pass at teardown.
+    if (lay.chunk_segs[chunkIdx >> kChunkSegLog2] == nullptr) return st;
 
     LockChunkAt(lay.lock_bitmap, chunkIdx);
 
@@ -3675,6 +3743,7 @@ std::vector<uint32_t> TRLMap::GetChunkContinuationPositions(uint64_t chunkIdx, b
     RcuReadGuard rcu;
     const Layout& lay = *rcu_dereference(layout_);
     if (chunkIdx >= lay.num_chunks) return positions;
+    if (lay.chunk_segs[chunkIdx >> kChunkSegLog2] == nullptr) return positions;  // detached
 
     LockChunkAt(lay.lock_bitmap, chunkIdx);
     const Chunk& chunk = ChunkAt(lay, chunkIdx);
@@ -4672,6 +4741,30 @@ void TRLMap::AppendHashToSegment(uint64_t hash, const std::string& sstable_id) {
     AppendToSstableSegment(lay, hash, sstable_id);
 }
 
+void TRLMap::PurgeDeltaValues(const std::vector<uint16_t>& values) {
+    // Value-only delta purge (arch v2 4e): the reset path has no hash list,
+    // so scan every shard. The delta is small by construction (capped; the
+    // default cap is 0 = empty), so the full scan is cheap and rare.
+    if (delta_cap_ == 0 || values.empty()) return;
+    for (auto& sh : delta_) {
+        std::lock_guard<std::mutex> lk(sh.mu);
+        for (auto it = sh.map.begin(); it != sh.map.end();) {
+            auto& vals = it->second;
+            const size_t before = vals.size();
+            vals.erase(std::remove_if(vals.begin(), vals.end(),
+                                      [&](uint16_t v) {
+                                          return std::find(values.begin(), values.end(), v) !=
+                                                 values.end();
+                                      }),
+                       vals.end());
+            if (vals.size() != before)
+                delta_entries_.fetch_sub(before - vals.size(), std::memory_order_relaxed);
+            if (vals.empty()) it = sh.map.erase(it);
+            else ++it;
+        }
+    }
+}
+
 void TRLMap::DeltaRemoveValues(const uint64_t* hashes, size_t n,
                                const std::vector<uint16_t>& values) {
     // A route-flip sweep retires input buckets; any of their routes still sitting
@@ -4755,6 +4848,11 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
         }
         if (redirected) {
             fallback();
+            g = ge;
+            continue;
+        }
+        if (lay.chunk_segs[cidx >> kChunkSegLog2] == nullptr) {
+            UnlockChunkAt(lay.lock_bitmap, cidx);   // detached slot: nothing here
             g = ge;
             continue;
         }
@@ -5056,6 +5154,11 @@ void TRLMap::CompactHashWithLayout(const Layout& lay, uint64_t hash,
         for (auto& fr : foreign_removals) {
             RemoveMatchingFromLevel(lay, fr.first, hash, fr.second);
         }
+        return;
+    }
+    if (lay.chunk_segs[chunkIdx >> kChunkSegLog2] == nullptr) {
+        UnlockChunkAt(lay.lock_bitmap, chunkIdx);   // detached slot
+        insert_then_foreign();
         return;
     }
     uint8_t* targetArray = PinEntries(ChunkAt(lay, chunkIdx).entries_handle);
@@ -5749,6 +5852,7 @@ bool TRLMap::DeserializeChunk(uint64_t chunkIdx, const uint8_t* data, size_t dat
     const Layout& lay = *rcu_dereference(layout_);
     if (chunkIdx >= lay.num_chunks || data == nullptr ||
         dataLen < TRLMAP_CHUNK_HEADER_SIZE + axiom::kTrlChunkBitmapBytes) return false;
+    if (lay.chunk_segs[chunkIdx >> kChunkSegLog2] == nullptr) return false;  // detached
     uint64_t storedChunkIdx = ReadUint64LE(data);
     uint8_t bitsPerEntry = data[8];
     uint32_t ec = ReadUint32LE(data + 9);
@@ -5797,6 +5901,7 @@ void TRLMap::DumpChunk(uint64_t chunkIdx) {
         // std::cerr << "[DUMP] Invalid chunk index: " << chunkIdx << std::endl;
         return;
     }
+    if (lay.chunk_segs[chunkIdx >> kChunkSegLog2] == nullptr) return;  // detached
 
     LockChunkAt(lay.lock_bitmap, chunkIdx);
 

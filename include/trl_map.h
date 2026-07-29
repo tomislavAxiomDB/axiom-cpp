@@ -336,6 +336,13 @@ public:
     // Attach storage to a dormant level slot (call BEFORE any value lands in
     // it). Idempotent; returns false only on allocation failure.
     bool ActivateLevelSegments(uint32_t level_idx);
+    // Jump an EMPTY (usually detached) spare slot straight to the given
+    // geometry -- called at flip time so a fresh generation starts at its
+    // sibling's settled widths instead of re-learning them (undersized fresh
+    // slots alias-stormed at ~90% negative fp until the governor caught up).
+    // No-op unless the slot is empty. Returns false if the freeze is busy
+    // (caller retries next pass).
+    bool ResizeEmptyLevel(uint32_t level_idx, uint8_t bsp, uint8_t la);
     // Empty every chunk of the slot (O(chunks), free-under-lock): the
     // merge's whole-tier consumption makes per-entry removal unnecessary.
     void ResetLevelSlot(uint32_t level_idx);
@@ -786,7 +793,7 @@ private:
     // level empty).
     void RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                                  int widened_level, int narrowed_level = -1,
-                                 int relad_level = -1);
+                                 int relad_level = -1, int resized_empty_level = -1);
     void RemoveMatchingFromLevel(const Layout& lay, uint32_t level_idx, uint64_t hash,
                                  std::unordered_map<uint16_t, int>& to_remove);
     // One batched removal request for RemoveRoutesByHashBatch: a hash routed
@@ -832,6 +839,11 @@ private:
     }
     void DeltaInsert(const uint64_t* hashes, size_t n, uint16_t value);
     void DeltaFold();
+    // Value-only delta purge (arch v2 4e reset path -- no hash list). Public:
+    // called by compaction before ResetLevelSlot.
+public:
+    void PurgeDeltaValues(const std::vector<uint16_t>& values);
+private:
     void DeltaRemoveValues(const uint64_t* hashes, size_t n,
                            const std::vector<uint16_t>& values);
 
