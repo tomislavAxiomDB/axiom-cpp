@@ -2908,10 +2908,32 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                 relad_level >= 0 && chunk_level == static_cast<uint32_t>(relad_level);
 
             // Resized EMPTY slot (arch v2 4e): nothing to transfer; retire the
-            // old chunk. (It holds no entries by the caller's count==0 check.)
+            // old chunk. The caller's count==0 test is ADVISORY, not
+            // authoritative: inserts bump level_packed_entry_counts_ AFTER
+            // writing the chunk and hold no lock this path excludes
+            // (width_freeze_ is taken unique by migrations only -- nothing
+            // acquires it shared), so an insert that has written but not yet
+            // counted is invisible to it. Discarding such a chunk drops the
+            // route permanently AND leaves a phantom counter, so
+            // entries==disk-KVs still balances -- which is exactly how 2-7
+            // unroutable keys per 20M run passed every aggregate gate. Flip
+            // under the chunk lock like every other branch, and abort naming
+            // the site if the scheduler's ownership contract (no inserts into
+            // a level while it is being resized) was violated.
             if (resized_empty_level >= 0 &&
                 chunk_level == static_cast<uint32_t>(resized_empty_level)) {
+                LockChunkAt(snap2->lock_bitmap, cidx);
+                const uint32_t ec_resized = ChunkAt(*snap2, cidx).elementCount;
+                if (ec_resized != 0) {
+                    std::fprintf(stderr,
+                                 "[trlmap] FATAL resize-empty would discard %u entries: "
+                                 "chunk %llu level %d (insert raced ResizeEmptyLevel)\n",
+                                 ec_resized, static_cast<unsigned long long>(cidx),
+                                 resized_empty_level);
+                    std::abort();
+                }
                 mig->old_chunk_valid[cidx].store(0, std::memory_order_release);
+                UnlockChunkAt(snap2->lock_bitmap, cidx);
                 continue;
             }
 
