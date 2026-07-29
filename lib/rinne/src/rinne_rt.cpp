@@ -109,6 +109,22 @@ size_t rinne_block_size(uint64_t h) {
 }
 void rinne_trim(void) { pool().TrimMemory(); }
 
+void rinne_footprint(uint64_t* slab_committed, uint64_t* live_slabs,
+                     uint64_t* hte_bytes) {
+    uint64_t sc = 0, ls = 0;
+    for (uint32_t ci = 1; ci < 255; ci++) {
+        auto d = pool().GetDiag(ci);
+        if (d.live_slabs == 0) continue;
+        ls += d.live_slabs;
+        sc += static_cast<uint64_t>(d.live_slabs) * d.mmap_bytes_per_slab;
+    }
+    const uint64_t hw = pool().handle_table().high_water();
+    const uint64_t raw = hw * sizeof(HandleEntry);
+    if (slab_committed) *slab_committed = sc;
+    if (live_slabs) *live_slabs = ls;
+    if (hte_bytes) *hte_bytes = (raw + 4095) & ~uint64_t{4095};
+}
+
 #ifdef RINNE_PIN_DIAG
 static uint64_t g_pin_by_class[256] = {};
 static uint64_t g_pin_fast_by_class[256] = {};

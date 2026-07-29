@@ -28,6 +28,13 @@ bool     rinne_is_pool_addr(void* addr);
  * callable at any point (e.g. mid-benchmark). */
 void rinne_dump_pool_stats(void);
 
+/* Exact committed footprint of the pool, for memory ledgers:
+ * slab_committed = sum over classes of live_slabs * mmap_bytes_per_slab
+ * (payload + slab bitmap + reverse map); hte_bytes = handle-table
+ * commit-on-touch high-water (entries * 24B, page-rounded). Read-only. */
+void rinne_footprint(uint64_t* slab_committed, uint64_t* live_slabs,
+                     uint64_t* hte_bytes);
+
 #ifdef __cplusplus
 }
 #endif

@@ -4898,6 +4898,18 @@ int main(int argc, char* argv[]) {
                       << " + locks " << (8.0 * mbk.lock_bytes / (double)bpe_entries)
                       << " b/e; PHANTOM detached (excluded, was counted) " << phantom
                       << " b/e" << std::endl;
+            // Allocator-side truth: what Rinne actually committed for the
+            // entry buffers vs what the map requested (class rounding + slab
+            // fragmentation + ghost slabs), plus the handle-table arena.
+            uint64_t rn_slab = 0, rn_slabs = 0, rn_hte = 0;
+            rinne_footprint(&rn_slab, &rn_slabs, &rn_hte);
+            std::cout << "  rinne-exact: slab committed "
+                      << (8.0 * rn_slab / (double)bpe_entries)
+                      << " b/e (" << rn_slabs << " slabs; map requested "
+                      << buffers_bpk << " -> allocator overhead "
+                      << (8.0 * rn_slab / (double)bpe_entries - buffers_bpk)
+                      << " b/e); handle table " << (8.0 * rn_hte / (double)bpe_entries)
+                      << " b/e" << std::endl;
         }
         std::cout << "  memory (per ENTRY, " << bpe_entries << " entries): " << buffers_bpk
                   << " buffers + " << tables_bpk << " chunk tables + " << fences_bpk

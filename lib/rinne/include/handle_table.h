@@ -382,4 +382,11 @@ private:
 
     HandleEntry*               arena_ = nullptr;
     std::atomic<std::uint64_t> next_handle_{1};
+public:
+    // High-water handle id: commit-on-touch arena footprint upper bound
+    // (recycled ids stay under it). Diagnostic only.
+    std::uint64_t high_water() const {
+        return next_handle_.load(std::memory_order_relaxed);
+    }
+private:
 };
