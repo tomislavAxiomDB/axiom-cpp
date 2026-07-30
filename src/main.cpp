@@ -4520,6 +4520,7 @@ int main(int argc, char* argv[]) {
             uint64_t wall_prev_cls[axiom::CpuAccount::kNumCpuClasses] = {0};
             auto lk_prev = axiom::Memtable::GetLockStats();
             auto st_prev = db.GetStallTotals();
+            uint64_t lk_prev_wait = axiom::Memtable::GetLockStats().ex_wait_ns;
             while (!stop_reporter.load()) {
                 for (int i = 0; i < report_s * 10 && !stop_reporter.load(); i++)
                     std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -4652,8 +4653,14 @@ int main(int argc, char* argv[]) {
                     const uint64_t dsn = st.set_n - st_prev.set_n;
                     const uint64_t drn = st.rot_n - st_prev.rot_n;
                     st_prev = st;
+                    const double wls = double(st.wal_ns - st_prev.wal_ns) / 1e9 / report_s;
+                    const uint64_t dwn = st.wal_n - st_prev.wal_n;
+                    const double mtl = double(lk.ex_wait_ns - lk_prev_wait) / 1e9 / report_s;
+                    lk_prev_wait = lk.ex_wait_ns;
                     cpublk << " blk[ bp=" << std::setprecision(2) << bps
                            << " setmx=" << sts << "thr(" << (uint64_t)(dsn / report_s) << "/s)"
+                           << " walring=" << wls << "thr(" << (uint64_t)(dwn / report_s) << "/s)"
+                           << " mtlock=" << mtl << "thr"
                            << " rot=" << rts << "thr(" << drn << ")" << " ]";
                     cpublk << " ]" << std::defaultfloat;
                     cpu_prev_s = pc_now;

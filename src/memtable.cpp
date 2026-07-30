@@ -1,4 +1,5 @@
 #include "memtable.h"
+#include <chrono>
 #include "varint.h"
 #include <algorithm>
 #include <cstring>
@@ -41,8 +42,16 @@ void Memtable::Put(const uint8_t* key, size_t key_len,
     ExAcq().fetch_add(1, std::memory_order_relaxed);
     std::unique_lock<std::shared_mutex> lock(rw_lock_, std::try_to_lock);
     if (!lock.owns_lock()) {
+        // Contention COUNT was measured; the TIME was not. With the global set
+        // mutex no longer serialising Puts, this is one of the two remaining
+        // places a writer can block.
         ExContend().fetch_add(1, std::memory_order_relaxed);
+        const auto t0 = std::chrono::steady_clock::now();
         lock.lock();
+        ExWaitNs().fetch_add(static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - t0).count()),
+            std::memory_order_relaxed);
     }
 
     auto it = table_.find(probe);

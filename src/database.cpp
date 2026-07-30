@@ -3632,6 +3632,11 @@ void Database::WalRingEnqueue(uint8_t kind, const uint8_t* key, size_t key_len,
     // microseconds) and then an actual sleep, which gets out of the drainer's
     // way for a fixed cost instead of hammering the scheduler.
     if (__builtin_expect(c.seq.load(std::memory_order_acquire) != pos, 0)) {
+        // TIMED: this wait was invisible to every stall counter, yet it is the
+        // one place a Put blocks on the WAL DRAINER rather than on a lock. At
+        // 1.5M puts/s a 32K-cell ring is ~21ms of slack, so a single drainer
+        // fsync stall can empty it and put every writer into 20us sleeps.
+        const auto wal_wait_t0 = std::chrono::steady_clock::now();
         for (unsigned spins = 0; c.seq.load(std::memory_order_acquire) != pos; ++spins) {
             if (spins < 512) {
 #if defined(__x86_64__) || defined(__i386__)
@@ -3641,6 +3646,9 @@ void Database::WalRingEnqueue(uint8_t kind, const uint8_t* key, size_t key_len,
                 std::this_thread::sleep_for(std::chrono::microseconds(20));
             }
         }
+        stall_walring_.Record(static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - wal_wait_t0).count()));
     }
     c.kind = kind;
     c.op_seq = op_seq;

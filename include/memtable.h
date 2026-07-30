@@ -376,14 +376,16 @@ private:
     static std::atomic<uint64_t>& ExContend() { static std::atomic<uint64_t> v{0}; return v; }
     static std::atomic<uint64_t>& ShAcq() { static std::atomic<uint64_t> v{0}; return v; }
     static std::atomic<uint64_t>& ShContend() { static std::atomic<uint64_t> v{0}; return v; }
+    static std::atomic<uint64_t>& ExWaitNs() { static std::atomic<uint64_t> v{0}; return v; }
 
 public:
-    struct LockStats { uint64_t ex_acq, ex_contend, sh_acq, sh_contend; };
+    struct LockStats { uint64_t ex_acq, ex_contend, sh_acq, sh_contend, ex_wait_ns; };
     static LockStats GetLockStats() {
         return {ExAcq().load(std::memory_order_relaxed),
                 ExContend().load(std::memory_order_relaxed),
                 ShAcq().load(std::memory_order_relaxed),
-                ShContend().load(std::memory_order_relaxed)};
+                ShContend().load(std::memory_order_relaxed),
+                ExWaitNs().load(std::memory_order_relaxed)};
     }
 private:
 };

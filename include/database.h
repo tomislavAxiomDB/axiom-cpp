@@ -915,15 +915,19 @@ private:
     // blocked per wall-second", which is directly comparable to the 8 writer
     // threads actually available.
 public:
-    struct StallTotals { uint64_t bp_ns, set_ns, rot_ns, bp_n, set_n, rot_n; };
+    struct StallTotals { uint64_t bp_ns, set_ns, rot_ns, wal_ns,
+                         bp_n, set_n, rot_n, wal_n; };
     StallTotals GetStallTotals() const {
         return {stall_backpressure_.total_ns.load(std::memory_order_relaxed),
                 stall_setmutex_.total_ns.load(std::memory_order_relaxed),
                 stall_rotation_.total_ns.load(std::memory_order_relaxed),
+                stall_walring_.total_ns.load(std::memory_order_relaxed),
                 stall_backpressure_.count.load(std::memory_order_relaxed),
                 stall_setmutex_.count.load(std::memory_order_relaxed),
-                stall_rotation_.count.load(std::memory_order_relaxed)};
+                stall_rotation_.count.load(std::memory_order_relaxed),
+                stall_walring_.count.load(std::memory_order_relaxed)};
     }
+
 private:
     struct StallSite {
         std::atomic<uint64_t> max_ns{0};
@@ -955,6 +959,14 @@ public:
                 get_segs_[i].max_ns.load(std::memory_order_relaxed)};
     }
 private:
+    // UNMEASURED WAITS, now closed. bp/setmx/rot covered admission control, the
+    // global set mutex and rotation -- but a Put can also block in
+    // WalRingEnqueue (ring full: 512 PAUSEs then repeated 20us sleeps, entirely
+    // uninstrumented) and on the memtable's own exclusive lock (its contention
+    // RATE was counted, never its TIME). With setmx now ~0 after c1ba5eb, these
+    // are the remaining candidates for why ingest cannot fill the device's write
+    // capacity in merge-free windows.
+    mutable StallSite stall_walring_;       // ring full -> drainer is behind
     mutable StallSite stall_backpressure_;  // admission control: cv wait + pacing sleep
     mutable StallSite stall_setmutex_;      // waiting to acquire active_set_mutex_
     mutable StallSite stall_rotation_;      // the rotation critical section itself
