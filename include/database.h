@@ -894,6 +894,24 @@ private:
                    !max_ns.compare_exchange_weak(prev, ns, std::memory_order_relaxed)) {}
         }
     };
+    // READ-PATH SEGMENTS. Reads cost 96us with no writers and 110-240us under
+    // write load, while the device serves in ~80us, CPU sits at 20% and
+    // runqueue wait is negligible -- so ~75us/read is unattributed. These four
+    // sites sum to the whole Get, turning that residual into a line item.
+    // get_resolve: TRLMap candidates + bucket_metadata_mutex_ + metadata copy
+    // get_open   : fd-cache pin (shard mutex) + fence/separator lookup
+    // get_pread  : the read syscall itself (device + kernel)
+    // get_total  : end-to-end Get
+    enum GetSeg { kGetResolve = 0, kGetOpen, kGetPread, kGetTotal, kGetSegCount };
+    mutable StallSite get_segs_[kGetSegCount];
+public:
+    struct GetSegStats { uint64_t count, total_ns, max_ns; };
+    GetSegStats GetSegment(int i) const {
+        return {get_segs_[i].count.load(std::memory_order_relaxed),
+                get_segs_[i].total_ns.load(std::memory_order_relaxed),
+                get_segs_[i].max_ns.load(std::memory_order_relaxed)};
+    }
+private:
     mutable StallSite stall_backpressure_;  // admission control: cv wait + pacing sleep
     mutable StallSite stall_setmutex_;      // waiting to acquire active_set_mutex_
     mutable StallSite stall_rotation_;      // the rotation critical section itself

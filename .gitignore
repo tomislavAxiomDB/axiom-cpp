@@ -17,3 +17,4 @@ build-malloc/
 
 # Benchmark run logs: large, machine-specific, regenerated per run.
 bench/results/
+build-*/

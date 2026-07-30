@@ -32,6 +32,7 @@
 #include "../tests/test_trlmap_serialize.h"
 #include "../tests/test_absl_btree_mem.h"
 #include "sorted_run_reader.h"
+#include <xxh3.h>
 #include "compaction.h"
 #include "rinne_rt.h"
 #if defined(__linux__) && defined(__GLIBC__)
@@ -3255,6 +3256,113 @@ int main(int argc, char* argv[]) {
     // -> batch-REMOVE -> FREE (id recycling); a verifier continuously checks
     // every LIVE value's hashes via GetByHash. A missing candidate for a LIVE
     // (hash,value) is impossible by design => any miss is the ft4 corruption.
+    // --find-hash <hex> --data-dir <dir>: which run (if any) physically holds the
+    // key whose XXH3 equals <hex>? Answers the one question the reproducing
+    // build's own [miss-now] dump leaves open -- if the key is ABSENT from every
+    // run, the row was lost by the write path and the index is innocent; if it is
+    // PRESENT while [miss-now] showed cands=[ ], the route was destroyed.
+    // Separate process by design: the reproducing binary must not be recompiled
+    // (instrumentation suppresses the bug).
+    if (mode == "--find-hash") {
+        uint64_t want = 0;
+        std::string dir = "build/churn-data";
+        for (int i = 2; i < argc; i++) {
+            std::string a = argv[i];
+            if (a == "--find-hash" && i + 1 < argc) want = std::stoull(argv[++i], nullptr, 16);
+            else if (a == "--data-dir" && i + 1 < argc) dir = argv[++i];
+            else if (want == 0) want = std::stoull(a, nullptr, 16);
+        }
+        if (want == 0) { std::cerr << "usage: --find-hash <hex> [--data-dir <dir>]\n"; return 2; }
+        std::cout << "searching " << dir << " for hash " << std::hex << want << std::dec << std::endl;
+        namespace fs = std::filesystem;
+        uint64_t scanned = 0; bool found = false;
+        for (const auto& ent : fs::directory_iterator(dir)) {
+            if (ent.path().extension() != ".vpmeta") continue;
+            const std::string bid = ent.path().stem().string();
+            std::vector<std::string> ssts;
+            for (const auto& e2 : fs::directory_iterator(dir)) {
+                const std::string fn = e2.path().filename().string();
+                if (fn.size() > 4 && fn.rfind(bid + "-", 0) == 0 &&
+                    e2.path().extension() == ".sst")
+                    ssts.push_back(e2.path().string());
+            }
+            std::sort(ssts.begin(), ssts.end());
+            if (ssts.empty()) continue;
+            axiom::SortedRunReader rd;
+            if (!rd.Open(ssts, ent.path().string())) continue;
+            std::vector<uint8_t> k2, v2;
+            while (rd.Next(k2, v2)) {
+                scanned++;
+                if (XXH3_64bits(k2.data(), k2.size()) != want) continue;
+                uint64_t idx = 0;
+                if (k2.size() >= 8)
+                    for (size_t j = k2.size() - 8; j < k2.size(); j++) idx = (idx << 8) | k2[j];
+                std::cout << "FOUND in run " << bid << " (key index " << idx
+                          << ", keylen " << k2.size() << ")" << std::endl;
+                found = true;
+            }
+        }
+        std::cout << (found ? "VERDICT: key IS on disk -> route was destroyed (index bug)"
+                            : "VERDICT: key ABSENT from disk -> write/flush lost the row")
+                  << " [scanned " << scanned << " physical KVs]" << std::endl;
+        return found ? 0 : 3;
+    }
+
+    // --audit-indices --data-dir <dir> [--n <count>]: offline, on a PRESERVED
+    // data directory, decide write-loss vs route-loss without needing the
+    // victim's hash. make_key encodes each key's index in its last 8 bytes, so
+    // scanning every run's physical KVs recovers exactly which indices reached
+    // disk. Absent index => the write path lost the row (and entries==disk-KVs
+    // still balances, which is why that invariant never caught this). All
+    // present => the rows are there and the ROUTES were destroyed.
+    if (mode == "--audit-indices") {
+        std::string dir = "build/churn-data";
+        uint64_t n = 20000000;
+        for (int i = 2; i < argc; i++) {
+            std::string a = argv[i];
+            if (a == "--data-dir" && i + 1 < argc) dir = argv[++i];
+            else if (a == "--n" && i + 1 < argc) n = std::stoull(argv[++i]);
+        }
+        std::vector<bool> seen(n, false);
+        namespace fs = std::filesystem;
+        uint64_t kvs = 0, oor = 0;
+        for (const auto& ent : fs::directory_iterator(dir)) {
+            if (ent.path().extension() != ".vpmeta") continue;
+            const std::string bid = ent.path().stem().string();
+            std::vector<std::string> ssts;
+            for (const auto& e2 : fs::directory_iterator(dir)) {
+                const std::string fn = e2.path().filename().string();
+                if (fn.size() > 4 && fn.rfind(bid + "-", 0) == 0 &&
+                    e2.path().extension() == ".sst")
+                    ssts.push_back(e2.path().string());
+            }
+            std::sort(ssts.begin(), ssts.end());
+            if (ssts.empty()) continue;
+            axiom::SortedRunReader rd;
+            if (!rd.Open(ssts, ent.path().string())) continue;
+            std::vector<uint8_t> k2, v2;
+            while (rd.Next(k2, v2)) {
+                kvs++;
+                if (k2.size() < 8) continue;
+                uint64_t idx = 0;
+                for (size_t j = k2.size() - 8; j < k2.size(); j++) idx = (idx << 8) | k2[j];
+                if (idx < n) seen[idx] = true; else oor++;
+            }
+        }
+        uint64_t missing = 0;
+        std::vector<uint64_t> first;
+        for (uint64_t i = 0; i < n; i++)
+            if (!seen[i]) { if (++missing <= 20) first.push_back(i); }
+        std::cout << "audited " << kvs << " physical KVs across runs in " << dir
+                  << " (out-of-range idx " << oor << ")" << std::endl;
+        std::cout << "indices ABSENT from disk: " << missing << " of " << n << std::endl;
+        for (uint64_t i : first) std::cout << "  absent idx " << i << std::endl;
+        std::cout << (missing ? "VERDICT: rows are MISSING FROM DISK -> write/flush path lost them"
+                              : "VERDICT: every index is on disk -> the ROUTES were destroyed (index bug)")
+                  << std::endl;
+        return missing ? 3 : 0;
+    }
+
     if (mode == "--test-batch-torture") {
         using axiom::TRLMap;
         uint64_t rounds_target = 300000;
@@ -5080,6 +5188,28 @@ int main(int argc, char* argv[]) {
                       << (8.0 * rn_slab / (double)bpe_entries - buffers_bpk)
                       << " b/e); handle table " << (8.0 * rn_hte / (double)bpe_entries)
                       << " b/e" << std::endl;
+        }
+        {
+            const char* nm[4] = {"resolve(TRLMap+metadata lock)", "fd-cache pin",
+                                 "pread(syscall+device)", "TOTAL Get"};
+            std::cout << "  GET SEGMENTS (mean us / max us / count):" << std::endl;
+            for (int i = 0; i < 4; i++) {
+                auto g = db.GetSegment(i);
+                if (!g.count) continue;
+                std::cout << "    " << nm[i] << ": mean "
+                          << (g.total_ns / (double)g.count / 1000.0) << "us  max "
+                          << (g.max_ns / 1000.0) << "us  n=" << g.count << std::endl;
+            }
+            auto tot = db.GetSegment(3); auto rs = db.GetSegment(0);
+            auto op = db.GetSegment(1);  auto pr = db.GetSegment(2);
+            if (tot.count) {
+                const double t = tot.total_ns / (double)tot.count / 1000.0;
+                const double acc = (rs.count ? rs.total_ns/(double)tot.count/1000.0 : 0)
+                                 + (op.count ? op.total_ns/(double)tot.count/1000.0 : 0)
+                                 + (pr.count ? pr.total_ns/(double)tot.count/1000.0 : 0);
+                std::cout << "    ACCOUNTED " << acc << "us of " << t
+                          << "us  -> UNATTRIBUTED " << (t - acc) << "us/get" << std::endl;
+            }
         }
         std::cout << "  memory (per ENTRY, " << bpe_entries << " entries): " << buffers_bpk
                   << " buffers + " << tables_bpk << " chunk tables + " << fences_bpk

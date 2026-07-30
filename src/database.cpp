@@ -1488,17 +1488,25 @@ bool Database::ReadBucketPage(
     const size_t sst_index = page_index / BucketMetadata::PAGES_PER_SSTABLE;
     const uint64_t fd_key = (metadata.bucket_number << 16) |
                             (sst_index & 0xFFFFu);
+    const auto t_open0 = std::chrono::steady_clock::now();
     FdCache::Ent* ent = fd_cache_.Acquire(
         fd_key,
         metadata.get_sstable_path(page_index, config_.data_directory).c_str());
+    get_segs_[kGetOpen].Record(static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - t_open0).count()));
     if (ent == nullptr) {
         std::cerr << "Failed to open SSTable file for bucket "
                   << metadata.bucket_id << " sst " << sst_index
                   << " (line " << __LINE__ << ")" << std::endl;
         return false;
     }
+    const auto t_pread0 = std::chrono::steady_clock::now();
     ssize_t bytes_read = pread(ent->fd, aligned_buffer, 4096,
                                static_cast<off_t>(page_offset_in_sstable * 4096));
+    get_segs_[kGetPread].Record(static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - t_pread0).count()));
     fd_cache_.Release(fd_key, ent);
 
     if (bytes_read < 0) {
@@ -1666,10 +1674,14 @@ bool Database::Get(const uint8_t* key, size_t key_len,
         }
     };
     bool zero_candidates = false;
+    const auto t_res0 = std::chrono::steady_clock::now();
     if (trlmap_authoritative_ && config_.trlmap_routed_reads) {
         auto candidates = trl_map_->Get(key, key_len);
         zero_candidates = candidates.empty();
         resolve_candidates(candidates);
+        get_segs_[kGetResolve].Record(static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - t_res0).count()));
     } else {
         // Cold-map bootstrap (restart before the TRLMap is authoritative):
         // the one remaining enumeration path, pending the Replay-gated-reads
@@ -1978,6 +1990,9 @@ bool Database::Get(const uint8_t* key, size_t key_len,
             // page buffer is thread_local now -- no per-probe free
             stat_bucket_probes_.fetch_add(1, std::memory_order_relaxed);
             if (scan_result == 1) {
+                get_segs_[kGetTotal].Record(static_cast<uint64_t>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now() - t_res0).count()));
                 return true;
             }
             stat_probe_misses_.fetch_add(1, std::memory_order_relaxed);
@@ -2060,6 +2075,9 @@ bool Database::Get(const uint8_t* key, size_t key_len,
         if (!trl_map_->Get(key, key_len).empty())
             stat_zero_cand_reappear_.fetch_add(1, std::memory_order_relaxed);
     }
+    get_segs_[kGetTotal].Record(static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - t_res0).count()));
     // Key was not found in any bucket (this is normal, not an error)
     return false;
 }
