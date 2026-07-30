@@ -4519,6 +4519,7 @@ int main(int argc, char* argv[]) {
             uint64_t cpu_prev_cls[axiom::CpuAccount::kNumCpuClasses] = {0};
             uint64_t wall_prev_cls[axiom::CpuAccount::kNumCpuClasses] = {0};
             auto lk_prev = axiom::Memtable::GetLockStats();
+            auto st_prev = db.GetStallTotals();
             while (!stop_reporter.load()) {
                 for (int i = 0; i < report_s * 10 && !stop_reporter.load(); i++)
                     std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -4639,6 +4640,21 @@ int main(int argc, char* argv[]) {
                            << (uint64_t)(dea / report_s) << "/s"
                            << " mt-sh=" << (dsa ? 100.0 * dsc / dsa : 0.0) << "%of"
                            << (uint64_t)(dsa / report_s) << "/s";
+                    // WRITE-PATH BLOCKED TIME for this window, in thread-seconds
+                    // per wall-second: directly comparable to the 8 writer
+                    // threads available. This is what says whether a collapse
+                    // window is writers waiting on the global active_set_mutex_,
+                    // on admission control, or inside a rotation.
+                    const auto st = db.GetStallTotals();
+                    const double bps = double(st.bp_ns  - st_prev.bp_ns)  / 1e9 / report_s;
+                    const double sts = double(st.set_ns - st_prev.set_ns) / 1e9 / report_s;
+                    const double rts = double(st.rot_ns - st_prev.rot_ns) / 1e9 / report_s;
+                    const uint64_t dsn = st.set_n - st_prev.set_n;
+                    const uint64_t drn = st.rot_n - st_prev.rot_n;
+                    st_prev = st;
+                    cpublk << " blk[ bp=" << std::setprecision(2) << bps
+                           << " setmx=" << sts << "thr(" << (uint64_t)(dsn / report_s) << "/s)"
+                           << " rot=" << rts << "thr(" << drn << ")" << " ]";
                     cpublk << " ]" << std::defaultfloat;
                     cpu_prev_s = pc_now;
                     cpu_prev_tp = now_tp;

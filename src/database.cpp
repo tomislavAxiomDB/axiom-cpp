@@ -713,17 +713,50 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
     // flight or it will seal and flush the set from under us (measured row
     // loss -- see MemtableSet::inflight_writers_).
     MemtableSet* sel_set = nullptr;
+    // ─── FAST PATH: SHARED lock ───
+    // MEASURED: active_set_mutex_ was a std::mutex, so every Put serialised on it
+    // just to CHOOSE a memtable. Per-window blocked-time accounting put writers at
+    // 2.0-3.0 thread-seconds of sleep per wall-second out of 8 available -- 25-37%
+    // of all writer capacity -- with 170k-346k blocked acquisitions/s (26% of
+    // Puts), while bp=0.00 and rot=0.00 ruled out admission control and rotation.
+    // pthread_mutex_trylock at 2.79% of profile cycles was the fast-path cost of
+    // the same lock. Neither CPU (6.6 of 8) nor device (60% of frontier) was the
+    // limit in those windows: this lock was.
+    //
+    // Selection only READS. SelectMemtable() touches is_locked_ (atomic load), a
+    // thread_local home index, an atomic round-robin counter and IsFull() loads --
+    // nothing non-atomic -- so all writers may be inside concurrently and none
+    // needs to sleep. The ordering invariant is UNCHANGED because rotation takes
+    // this same mutex EXCLUSIVELY and exclusive excludes shared: once rotation
+    // holds it, no new writer can enter, which is exactly what WriterEnter's
+    // contract requires (see MemtableSet::WriterEnter / DrainWriters, and the row
+    // loss that motivated them).
+    //
+    // Everything that MUTATES -- creating the first set, rotation -- stays on the
+    // exclusive path below.
     {
-        // try_lock first: an uncontended acquire is not timed at all, so the
-        // fast path keeps its cost and only a real wait is attributed.
-        std::unique_lock<std::mutex> lock(active_set_mutex_, std::try_to_lock);
-        if (!lock.owns_lock()) {
+        std::shared_lock<std::shared_mutex> slock(active_set_mutex_, std::try_to_lock);
+        if (!slock.owns_lock()) {
             const auto wait_t0 = std::chrono::steady_clock::now();
-            lock.lock();
+            slock.lock();
             stall_setmutex_.Record(static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now() - wait_t0).count()));
         }
+        MemtableSet* p = active_memtable_set_;
+        if (p && !p->IsLocked()) {
+            memtable = p->SelectMemtable();
+            if (memtable) {
+                sel_set = p;
+                // Ordered against rotation by the held SHARED lock, as before.
+                p->WriterEnter();
+            }
+        }
+    }
+
+    // ─── SLOW PATH: EXCLUSIVE lock (first set, or the set is full/locked) ───
+    if (!memtable) {
+        std::unique_lock<std::shared_mutex> lock(active_set_mutex_);
 
         // Ensure we have an active set
         if (!active_memtable_set_) {
@@ -887,7 +920,7 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
     
 //     // First, check memtables (newest first)
 //     {
-//         std::lock_guard<std::mutex> lock(active_set_mutex_);
+//         std::lock_guard<std::shared_mutex> lock(active_set_mutex_);
 //         if (active_memtable_set_) {
 //             auto memtables = active_memtable_set_->GetMemtables();
 //             memtable_checks.fetch_add(memtables.size());
@@ -1587,7 +1620,7 @@ bool Database::Get(const uint8_t* key, size_t key_len,
     {
         MemtableSet* active = nullptr;
         {
-            std::lock_guard<std::mutex> lock(active_set_mutex_);
+            std::lock_guard<std::shared_mutex> lock(active_set_mutex_);
             if (active_memtable_set_) {
                 active_memtable_set_->AddReader();
                 reader_guard.sets.push_back(active_memtable_set_);
@@ -2119,7 +2152,7 @@ bool Database::Get(const uint8_t* key, size_t key_len,
 }
 
 size_t Database::GetActiveMemtableCount() const {
-    std::lock_guard<std::mutex> lock(active_set_mutex_);
+    std::lock_guard<std::shared_mutex> lock(active_set_mutex_);
     if (active_memtable_set_) {
         return active_memtable_set_->GetCount();
     }
@@ -2139,7 +2172,7 @@ void Database::ForceFlush() {
     
     // Lock active set and move to flush queue if it exists and has data
     {
-        std::lock_guard<std::mutex> lock(active_set_mutex_);
+        std::lock_guard<std::shared_mutex> lock(active_set_mutex_);
         if (active_memtable_set_) {
             // Check if any memtables have data
             auto memtables = active_memtable_set_->GetMemtables();
@@ -2301,7 +2334,7 @@ void Database::Shutdown() {
 }
 
 void Database::EnsureActiveMemtableSet() {
-    std::lock_guard<std::mutex> lock(active_set_mutex_);
+    std::lock_guard<std::shared_mutex> lock(active_set_mutex_);
     if (!active_memtable_set_) {
         active_memtable_set_ = new MemtableSet(
             config_.num_memtables,
@@ -2313,7 +2346,7 @@ void Database::EnsureActiveMemtableSet() {
 }
 
 void Database::TriggerFlushIfNeeded() {
-    std::lock_guard<std::mutex> lock(active_set_mutex_);
+    std::lock_guard<std::shared_mutex> lock(active_set_mutex_);
     
     // Check if all memtables are full
     if (!active_memtable_set_ || !active_memtable_set_->AreAllFull()) {

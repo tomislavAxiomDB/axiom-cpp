@@ -537,7 +537,14 @@ private:
     
     // Active MemtableSet (for writes)
     MemtableSet* active_memtable_set_;
-    mutable std::mutex active_set_mutex_;
+    // SHARED_MUTEX, not mutex: the Put fast path only READS this pointer and calls
+    // SelectMemtable() (atomics only), so writers hold it SHARED and never queue on
+    // each other. Rotation and first-set creation hold it EXCLUSIVELY, which
+    // preserves the invariant WriterEnter depends on -- exclusive excludes shared,
+    // so once rotation owns it no new writer can enter the set being sealed.
+    // As a plain mutex this serialised every Put: 2.0-3.0 of 8 writer
+    // thread-seconds per wall-second were spent asleep here.
+    mutable std::shared_mutex active_set_mutex_;
     
     // Queue of MemtableSets awaiting flush, paired with their WAL file paths.
     // A deque so Get can iterate it (newest-first) — keys in rotated-but-unflushed
@@ -900,6 +907,24 @@ private:
     // rotation branch being taken — so an uncontended Put pays nothing, not
     // even a clock read. That matters: at ~1M puts/s an unconditional pair of
     // steady_clock::now() calls per site would itself be ~8% of a 1.15us Put.
+    // Per-window BLOCKED-TIME accounting for the write path. The emit() figures
+    // are cumulative max/count/avg, which cannot say how much of a COLLAPSE
+    // window is spent where -- and the collapse windows are the whole question:
+    // writes fall ~6x while CPU drops to 2.25 of 8 cores and lock traffic is
+    // quiet. Differencing total_ns per window turns these into "thread-seconds
+    // blocked per wall-second", which is directly comparable to the 8 writer
+    // threads actually available.
+public:
+    struct StallTotals { uint64_t bp_ns, set_ns, rot_ns, bp_n, set_n, rot_n; };
+    StallTotals GetStallTotals() const {
+        return {stall_backpressure_.total_ns.load(std::memory_order_relaxed),
+                stall_setmutex_.total_ns.load(std::memory_order_relaxed),
+                stall_rotation_.total_ns.load(std::memory_order_relaxed),
+                stall_backpressure_.count.load(std::memory_order_relaxed),
+                stall_setmutex_.count.load(std::memory_order_relaxed),
+                stall_rotation_.count.load(std::memory_order_relaxed)};
+    }
+private:
     struct StallSite {
         std::atomic<uint64_t> max_ns{0};
         std::atomic<uint64_t> total_ns{0};
