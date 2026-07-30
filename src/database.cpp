@@ -553,7 +553,7 @@ bool Database::TierHasRoomFor(uint32_t tier) const {
     return bucket_id_allocator_->GetCompleteRunsInTier(tier).size() < TierHardCap(tier);
 }
 
-uint32_t Database::WritePressurePct() const {
+uint32_t Database::WritePressurePct(uint8_t* src) const {
     // Normalise every downstream stage onto one scale: 100 == that stage's slowdown
     // threshold, 200 == its stop threshold. Returns the worst stage, because the pipeline
     // runs at the speed of its slowest one.
@@ -562,7 +562,7 @@ uint32_t Database::WritePressurePct() const {
         const size_t q = flush_queue_len_.load(std::memory_order_relaxed);
         const uint32_t p =
             static_cast<uint32_t>(q * 100ull / config_.flush_backlog_slowdown_sets);
-        if (p > worst) worst = p;
+        if (p > worst) { worst = p; if (src) *src = kBpSrcQueue; }
     }
     {
         // Already normalised by TryCompactOneTier: tier 0 ramps 100->199 from 3k/4 to
@@ -574,15 +574,19 @@ uint32_t Database::WritePressurePct() const {
         // bound just makes it engage after ~4 sets of buffered ingest instead of
         // instantly at t0 full. No threshold knobs: structural values only.
         const uint32_t p = tier_runs_pct_.load(std::memory_order_relaxed);
-        if (p > worst) worst = p;
+        if (p > worst) { worst = p; if (src) *src = kBpSrcTier; }
     }
     return worst;
 }
 
 void Database::ApplyWriteBackpressure(size_t write_bytes) {
     // Fast path: two relaxed loads and a compare. Unpressured writes pay nothing else.
-    uint32_t pressure = WritePressurePct();
+    uint8_t src = kBpSrcQueue;
+    uint32_t pressure = WritePressurePct(&src);
     if (pressure < 100) return;
+    // Charge the term that won, so "writers are paced" resolves to a stage.
+    (src == kBpSrcTier ? bp_src_tier_ : bp_src_queue_)
+        .fetch_add(1, std::memory_order_relaxed);
 
     // Pressured: from here every exit path may have slept, so time the whole
     // remainder. RAII because there are three returns below.
@@ -3387,6 +3391,12 @@ std::string Database::WriteStallDiagString() const {
     emit("bp", stall_backpressure_);
     emit("set", stall_setmutex_);
     emit("rot", stall_rotation_);
+    // Flush-side: writers are paced against the flush drain rate, so a flush
+    // parked here IS the cause of bp, not a separate symptom.
+    emit("fgate", stall_flushgate_);
+    emit("fid", stall_flushid_);
+    os << "bpsrc=[q=" << bp_src_queue_.load(std::memory_order_relaxed)
+       << " t=" << bp_src_tier_.load(std::memory_order_relaxed) << "] ";
     // Rotation step maxima (ms), summing to the rot figure above.
     static const char* kRotNames[kRotStepCount] = {
         "lock", "walpath", "qpush", "bytes", "slab", "alloc", "walrot"};
@@ -3472,7 +3482,9 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
         {
             auto gate_t0 = std::chrono::steady_clock::now();
             auto gate_gripe = gate_t0 + std::chrono::seconds(10);
+            bool gate_waited = false;
             while (!TierHasRoomFor(0)) {
+                gate_waited = true;
                 if (shutdown_flag_.load(std::memory_order_acquire)) break;
                 const auto now = std::chrono::steady_clock::now();
                 if (now >= gate_gripe) {
@@ -3488,13 +3500,22 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
                 std::unique_lock<std::mutex> lk(tier_ids_mutex_);
                 tier_ids_cv_.wait_for(lk, std::chrono::milliseconds(1));
             }
+            // Charged only when the gate actually blocked, so an unobstructed
+            // flush pays nothing -- not even the closing clock read.
+            if (gate_waited) {
+                stall_flushgate_.Record(static_cast<uint64_t>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now() - gate_t0).count()));
+            }
         }
         {
             auto t0 = std::chrono::steady_clock::now();
             auto next_gripe = t0 + std::chrono::seconds(10);
+            bool id_waited = false;
             for (;;) {
                 std::tie(bucket_id, seq) = bucket_id_allocator_->AllocateForL0(alloc_ec);
                 if (!alloc_ec && !bucket_id.empty()) break;
+                id_waited = true;
                 if (shutdown_flag_.load(std::memory_order_acquire)) {
                     // Shutdown is the ONLY path that abandons the set, and the
                     // caller is tearing the DB down.
@@ -3516,6 +3537,11 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
                 }
                 std::unique_lock<std::mutex> lk(tier_ids_mutex_);
                 tier_ids_cv_.wait_for(lk, std::chrono::milliseconds(10));
+            }
+            if (id_waited) {
+                stall_flushid_.Record(static_cast<uint64_t>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now() - t0).count()));
             }
         }
     }

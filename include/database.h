@@ -516,7 +516,11 @@ public:
     // Runs in `tier` that no merge has claimed, i.e. work still deferred. Caller must
     // hold compacting_mutex_.
     size_t TierBacklogLocked(uint32_t tier) const;
-    uint32_t WritePressurePct() const;
+    // `src`, when non-null, reports WHICH term was the max: kBpSrcQueue or
+    // kBpSrcTier. Only the pressured path asks, so the unpressured Put is
+    // unchanged.
+    enum : uint8_t { kBpSrcQueue = 0, kBpSrcTier = 1 };
+    uint32_t WritePressurePct(uint8_t* src = nullptr) const;
     void ApplyWriteBackpressure(size_t write_bytes);
     // Forensics for drain instrumentation: why is CompactionQuiescent false?
     // "inflight=N tiers=[t0:runs/k ...]" — tiers at/over their k are the busy
@@ -1038,6 +1042,23 @@ private:
     mutable StallSite stall_backpressure_;  // admission control: cv wait + pacing sleep
     mutable StallSite stall_setmutex_;      // waiting to acquire active_set_mutex_
     mutable StallSite stall_rotation_;      // the rotation critical section itself
+    // FLUSH-SIDE waits. Why flu-wr sits at qd 0.2-0.8 with 8 flush threads
+    // configured: both waits below are taken AFTER the set is popped off
+    // flush_queue_, and every flush thread blocks on the SAME condition, so
+    // flush's device concurrency is a switch (8 or 0), not a gradient -- which
+    // is burstiness by construction rather than by pacing policy. Neither wait
+    // was attributed, so "flush is slow" and "flush is parked" were
+    // indistinguishable. Timed with the now() the gripe timers already take.
+    mutable StallSite stall_flushgate_;     // tier-0 invariant gate (TierHasRoomFor(0))
+    mutable StallSite stall_flushid_;       // AllocateForL0 retry loop (id exhaustion)
+    // WHICH admission term paces the writers. bp proves writers are throttled,
+    // but the window line's tiers=[...] is an instant sampled at print time
+    // while bp accumulates over the whole window, so an empty tier snapshot
+    // does not clear the tier term -- neither candidate is falsifiable from the
+    // window line alone. Counted only where pressure >= 100, a path that
+    // already sleeps.
+    mutable std::atomic<uint64_t> bp_src_queue_{0};
+    mutable std::atomic<uint64_t> bp_src_tier_{0};
     // Rotation step breakdown, so the residual after a fix is attributable
     // without another instrumentation round. Timed unconditionally: rotation
     // fires ~once per memtable set (144 times in a 60M-op churn), not per Put.
