@@ -76,14 +76,14 @@ bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std:
     }
 
     void* aligned = nullptr;
-    if (posix_memalign(&aligned, kPageSize, kReadChunkBytes) != 0) {
+    if (posix_memalign(&aligned, kPageSize, ReadChunkBytes()) != 0) {
         std::cerr << "[SortedRunReader::Open] posix_memalign failed" << std::endl;
         vpmeta_.clear();
         return false;
     }
     read_buffer_ = static_cast<uint8_t*>(aligned);
     void* aligned2 = nullptr;
-    if (posix_memalign(&aligned2, kPageSize, kReadChunkBytes) == 0) {
+    if (posix_memalign(&aligned2, kPageSize, ReadChunkBytes()) == 0) {
         spare_buffer_ = static_cast<uint8_t*>(aligned2);   // prefetch target
     }
 
@@ -293,7 +293,7 @@ bool SortedRunReader::RefillBuffer() {
     uint64_t file_start_page = sst_page_offsets_[current_sst_index_];
     uint64_t offset_in_file = (global_page_ - file_start_page) * kPageSize;
 
-    size_t pages_to_read = kReadChunkPages;
+    size_t pages_to_read = ReadChunkPages();
     if (global_page_ + pages_to_read > total_pages_) {
         pages_to_read = static_cast<size_t>(total_pages_ - global_page_);
     }
@@ -343,7 +343,7 @@ bool SortedRunReader::RefillBuffer() {
         const uint64_t next_page = global_page_ + num_pages;
         const uint64_t file_end_page = sst_page_offsets_[current_sst_index_ + 1];
         if (next_page < total_pages_ && next_page < file_end_page) {
-            size_t pf_pages = kReadChunkPages;
+            size_t pf_pages = ReadChunkPages();
             if (next_page + pf_pages > total_pages_)
                 pf_pages = static_cast<size_t>(total_pages_ - next_page);
             if (next_page + pf_pages > file_end_page)

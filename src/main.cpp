@@ -4586,9 +4586,13 @@ int main(int argc, char* argv[]) {
                 // (a memtable hit performs no pread) cannot inflate the sum.
                 std::ostringstream gseg;
                 {
-                    static const char* gn[4] = {"res", "fd", "pread", "tot"};
-                    uint64_t dn[4], dns[4];
-                    for (int i = 0; i < 4; i++) {
+                    // COUNTS ARE PRINTED, not just means: the segments cover
+                    // DIFFERENT populations (a memtable hit performs no pread) and
+                    // omitting the counts is what let me compare a 44.2us mean
+                    // against a 166.0us harness latency and call it a finding.
+                    static const char* gn[5] = {"res", "fd", "pread", "tot", "mem"};
+                    uint64_t dn[5], dns[5];
+                    for (int i = 0; i < 5; i++) {
                         auto g = db.GetSegment(i);
                         dn[i]  = g.count    - gs_prev_n[i];
                         dns[i] = g.total_ns - gs_prev_ns[i];
@@ -4596,14 +4600,20 @@ int main(int argc, char* argv[]) {
                     }
                     if (dn[3]) {
                         gseg << " | gseg[";
-                        for (int i = 0; i < 4; i++)
+                        // Per-segment MEAN over that segment's OWN count, so each
+                        // figure is the real per-occurrence cost.
+                        for (int i = 0; i < 5; i++)
                             gseg << (i ? " " : "") << gn[i] << "="
                                  << std::fixed << std::setprecision(1)
-                                 << (dns[i] / (double)dn[3] / 1000.0) << "us";
-                        const double t = dns[3] / (double)dn[3] / 1000.0;
-                        const double acc = (dns[0] + dns[1] + dns[2]) / (double)dn[3] / 1000.0;
-                        gseg << " unatt=" << std::setprecision(1) << (t - acc) << "us"
-                             << " n=" << dn[3] << "]" << std::defaultfloat;
+                                 << (dn[i] ? dns[i] / (double)dn[i] / 1000.0 : 0.0)
+                                 << "us/" << dn[i];
+                        // Residual against the whole call, normalised by the total
+                        // count so the parts are commensurable with the whole.
+                        const double t   = dns[3] / (double)dn[3] / 1000.0;
+                        const double acc = (dns[4] + dns[0] + dns[1] + dns[2])
+                                         / (double)dn[3] / 1000.0;
+                        gseg << " unatt=" << std::setprecision(1) << (t - acc) << "us]"
+                             << std::defaultfloat;
                     }
                 }
                 std::ostringstream widths;
@@ -5329,10 +5339,14 @@ int main(int argc, char* argv[]) {
                       << " b/e" << std::endl;
         }
         {
-            const char* nm[4] = {"resolve(TRLMap+metadata lock)", "fd-cache pin",
-                                 "pread(syscall+device)", "TOTAL Get"};
+            const char* nm[5] = {"resolve(TRLMap+metadata lock)", "fd-cache pin",
+                                 "pread(syscall+device)", "TOTAL Get",
+                                 "memtable probe prefix (~30 shared locks/get)"};
+            // NOTE: these cumulative figures are dominated by the verification
+            // SWEEPS (~43M of ~45M samples run with no writers), so they describe an
+            // idle device. Use the per-window gseg deltas for anything about churn.
             std::cout << "  GET SEGMENTS (mean us / max us / count):" << std::endl;
-            for (int i = 0; i < 4; i++) {
+            for (int i = 0; i < 5; i++) {
                 auto g = db.GetSegment(i);
                 if (!g.count) continue;
                 std::cout << "    " << nm[i] << ": mean "
@@ -5341,9 +5355,11 @@ int main(int argc, char* argv[]) {
             }
             auto tot = db.GetSegment(3); auto rs = db.GetSegment(0);
             auto op = db.GetSegment(1);  auto pr = db.GetSegment(2);
+            auto mm = db.GetSegment(4);
             if (tot.count) {
                 const double t = tot.total_ns / (double)tot.count / 1000.0;
-                const double acc = (rs.count ? rs.total_ns/(double)tot.count/1000.0 : 0)
+                const double acc = (mm.count ? mm.total_ns/(double)tot.count/1000.0 : 0)
+                                 + (rs.count ? rs.total_ns/(double)tot.count/1000.0 : 0)
                                  + (op.count ? op.total_ns/(double)tot.count/1000.0 : 0)
                                  + (pr.count ? pr.total_ns/(double)tot.count/1000.0 : 0);
                 std::cout << "    ACCOUNTED " << acc << "us of " << t

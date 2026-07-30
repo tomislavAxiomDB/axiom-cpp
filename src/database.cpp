@@ -1688,6 +1688,19 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                    std::vector<uint8_t>& value_out,
                    std::error_code& error) {
     error = std::error_code{};
+    // True start of the call. t_res0 below starts AFTER the memtable probes, so it
+    // cannot see the prefix; this makes kGetMem and a whole-call kGetTotal possible.
+    const auto t_all0 = std::chrono::steady_clock::now();
+    // Charges the memtable-probe prefix and the whole call on a path that returns
+    // early from a memtable hit -- previously those Gets recorded nothing, which
+    // silently removed the cheapest population from every mean.
+    auto record_mem_hit = [this, &t_all0]() {
+        const uint64_t ns = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - t_all0).count());
+        get_segs_[kGetMem].Record(ns);
+        get_segs_[kGetTotal].Record(ns);
+    };
     std::vector<uint8_t> key_vec(key, key + key_len);
     
     // Memtable probing registers as a READER and then releases the global locks
@@ -1732,6 +1745,7 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                     // if (debug) {
                     //     std::cout << "[Get #" << call_num << "] Found in memtable!" << std::endl;
                     // }
+                    record_mem_hit();
                     return true;
                 }
             }
@@ -1772,6 +1786,7 @@ bool Database::Get(const uint8_t* key, size_t key_len,
             auto memtables = s->GetMemtables();
             for (auto mit = memtables.rbegin(); mit != memtables.rend(); ++mit) {
                 if ((*mit)->Get(key, key_len, value_out)) {
+                    record_mem_hit();
                     return true;
                 }
             }
@@ -1836,6 +1851,12 @@ bool Database::Get(const uint8_t* key, size_t key_len,
     };
     bool zero_candidates = false;
     const auto t_res0 = std::chrono::steady_clock::now();
+    // The memtable-probe prefix, for Gets that fell through it. Charged here so
+    // kGetMem covers the SAME population as kGetResolve/kGetOpen/kGetPread on this
+    // path, and the memtable-hit path charges it at its early return instead.
+    get_segs_[kGetMem].Record(static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            t_res0 - t_all0).count()));
     if (trlmap_authoritative_ && config_.trlmap_routed_reads) {
         auto candidates = trl_map_->Get(key, key_len);
         zero_candidates = candidates.empty();
@@ -2155,7 +2176,7 @@ bool Database::Get(const uint8_t* key, size_t key_len,
             if (scan_result == 1) {
                 get_segs_[kGetTotal].Record(static_cast<uint64_t>(
                     std::chrono::duration_cast<std::chrono::nanoseconds>(
-                        std::chrono::steady_clock::now() - t_res0).count()));
+                        std::chrono::steady_clock::now() - t_all0).count()));
                 return true;
             }
             stat_probe_misses_.fetch_add(1, std::memory_order_relaxed);
@@ -2239,7 +2260,7 @@ bool Database::Get(const uint8_t* key, size_t key_len,
     }
     get_segs_[kGetTotal].Record(static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now() - t_res0).count()));
+            std::chrono::steady_clock::now() - t_all0).count()));
     // Key was not found in any bucket (this is normal, not an error)
     return false;
 }

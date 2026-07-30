@@ -2,6 +2,7 @@
 #define SORTED_RUN_READER_H
 
 #include <cstdint>
+#include <cstdlib>
 #include <string>
 #include <vector>
 #include <condition_variable>
@@ -73,8 +74,26 @@ private:
     // moved ~120MB/s total against a 420MB/s device). Large requests amortize
     // the latency; memory cost is 1MB per open cursor (bounded: ~16 cursors
     // per merge worst case).
-    static constexpr size_t kReadChunkPages = 256;
-    static constexpr size_t kReadChunkBytes = kPageSize * kReadChunkPages;
+    // SIZE WAS NEVER SWEPT. The prior work quartered this chunk (4x256KB
+    // concurrent preads, no effect on refill) and from that concluded read DEPTH
+    // was a dead end -- correct, but it left read SIZE unexplored, and size is the
+    // only knob that changes bandwidth efficiency per request on a channel that is
+    // actually saturated. Measured 2026-07-30: in a deep-merge window cmp-rd 335 +
+    // get-rd 37 = 372 MiB/s against a ~360-386 read ceiling, with per-Get pread at
+    // 438us versus 39.6us in a window with no compaction reads (11x). Reads compete
+    // with READS there; the write channel is ~94% independent and has headroom.
+    // Runtime-tunable so one binary sweeps it. Memory is bounded by CURSORS, never
+    // by item count: 2 buffers x chunk x (K inputs x partitions), so ~32MB per merge
+    // at 1MB and ~128MB at 4MB -- check RSS before adopting anything above 2MB.
+    static size_t ReadChunkPages() {
+        static const size_t v = [] {
+            const char* e = std::getenv("AXIOM_CMP_READ_PAGES");
+            const long n = e ? std::strtol(e, nullptr, 10) : 256;
+            return static_cast<size_t>(n > 0 ? n : 256);
+        }();
+        return v;
+    }
+    static size_t ReadChunkBytes() { return kPageSize * ReadChunkPages(); }
 
     bool RefillBuffer();
     bool PageValid(uint64_t global_page) const;

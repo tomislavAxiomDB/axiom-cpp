@@ -84,10 +84,15 @@ k = (rb/rmax if rmax else 0) + (wb/wmax if wmax else 0)
 # limit). Either failure means a phase was sampled through a GC storm and the
 # denominator is fiction -- say SUSPECT loudly rather than emit a usable-looking
 # number, because cal6 (Rmax=265.2 with combined R=331.1, K=2.242) nearly got used.
+# TOLERANCE, sized from observed noise: the write axis repeats to ~1% run to run,
+# so a bare '>' false-flagged a 0.025% overshoot (396.1 vs 396.0) and a 0.9% one.
+# The failure this gate exists to catch was 25% (cal6: combined R 331.1 vs solo
+# Rmax 265.2). 3% separates those by an order of magnitude either way.
+TOL = 1.03
 bad = []
-if rb > rmax: bad.append('combined R %.1f > solo Rmax %.1f' % (rb, rmax))
-if wb > wmax: bad.append('combined W %.1f > solo Wmax %.1f' % (wb, wmax))
-if k > 2.0:   bad.append('K %.3f > 2.0' % k)
+if rb > rmax * TOL: bad.append('combined R %.1f > solo Rmax %.1f' % (rb, rmax))
+if wb > wmax * TOL: bad.append('combined W %.1f > solo Wmax %.1f' % (wb, wmax))
+if k > 2.0:         bad.append('K %.3f > 2.0' % k)
 tag = 'FIOCAL $TAG' + (' SUSPECT[' + '; '.join(bad) + ']' if bad else '')
 print('%s Rmax=%.1f Wmax=%.1f | both R=%.1f W=%.1f comb=%.1f | K_frontier=%.3f | r_p99 solo=%.0fus both=%.0fus'
       % (tag,rmax,wmax,rb,wb,rb+wb,k,$RP99,$RBP99))

@@ -1021,7 +1021,20 @@ private:
     // get_open   : fd-cache pin (shard mutex) + fence/separator lookup
     // get_pread  : the read syscall itself (device + kernel)
     // get_total  : end-to-end Get
-    enum GetSeg { kGetResolve = 0, kGetOpen, kGetPread, kGetTotal, kGetSegCount };
+    // kGetMem CLOSES THE BLIND SPOT THAT MADE THE OTHERS UNREADABLE. kGetTotal was
+    // timed from t_res0 -- i.e. from TRLMap resolution onward -- so the memtable
+    // probe prefix was never measured, and Gets satisfied FROM a memtable returned
+    // early without recording anything at all. That made the segments mutually
+    // inconsistent with the harness: a churn window reported 166.0us per reader Get
+    // while gseg reported tot=44.2us, and the reader subset alone accounted for
+    // 80.1 of the 80 available thread-seconds. The prefix is where the difference
+    // lives, and it is the expensive part: every Get probes every memtable of every
+    // live set under a shared lock, measured at ~30 lock acquisitions per Get. The
+    // same 8 threads do 92.7k Gets/s on a QUIESCED db (matching fio's 92.1k IOPS)
+    // and 48.3k during churn with no compaction reads at all, so the loss is
+    // contention with inserts, not device and not our disk path.
+    // kGetMem is appended, NOT inserted, so existing indices 0-3 keep their meaning.
+    enum GetSeg { kGetResolve = 0, kGetOpen, kGetPread, kGetTotal, kGetMem, kGetSegCount };
     mutable StallSite get_segs_[kGetSegCount];
 public:
     struct GetSegStats { uint64_t count, total_ns, max_ns; };
