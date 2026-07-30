@@ -539,7 +539,58 @@ private:
     DatabaseConfig config_;
     
     // Active MemtableSet (for writes)
-    MemtableSet* active_memtable_set_;
+    // Published for the hazard-slot fast path (acquire/release). Slow paths hold
+    // active_set_mutex_ and may use relaxed ordering, being already serialised by
+    // it. Atomic so a Put can read it without taking any lock.
+    std::atomic<MemtableSet*> active_memtable_set_{nullptr};
+    // ─── HAZARD SLOTS: writer admission WITHOUT shared cache lines ───
+    //
+    // MEASURED. Making active_set_mutex_ shared (c1ba5eb) bought +19.6% churn by
+    // ending futex sleeps, but it left every Put doing FOUR atomic RMWs on TWO
+    // shared cache lines: the rwlock's acquire+release, and inflight_writers_'
+    // add+sub. At ~1M Puts/s across 8 cores a profile puts
+    // pthread_rwlock_tryrdlock at 6.87% and pthread_rwlock_unlock at 7.81% --
+    // ~15% of CPU in the lock fast path itself. An attribution run proved these
+    // are NOT the memtable locks: cutting memtable probes 21x (via
+    // AXIOM_MT_NEGFILTER) moved them not at all.
+    //
+    // DESIGN. Each writer thread announces the set it is using in its OWN
+    // cache-line-padded slot, then validates against the published pointer. The
+    // slot IS the in-flight indicator, so inflight_writers_ is subsumed, and a
+    // set can never be retired while a slot names it -- so this also supplies
+    // safe reclamation, which is what blocked a plain atomic-pointer fast path
+    // (MemtableSet is delete'd, and this is C++17 with no atomic<shared_ptr>).
+    //
+    // Fast-path cost: two stores to a PRIVATE line plus one load of a read-mostly
+    // line that stays cached in every core. No shared-line RMW at all.
+    //
+    // ORDER IS LOAD-BEARING, and getting it wrong loses rows silently (see
+    // a2c903e). Announce THEN validate: a writer that validated before rotation
+    // republished is in flight and rotation waits for its slot; a writer that
+    // announces after republication validates against the new set and never
+    // touches the old one. And a writer whose selection fails MUST clear its slot
+    // BEFORE taking active_set_mutex_ -- otherwise rotation waits on the slot
+    // while the writer waits on the mutex, which is a deadlock.
+    static constexpr size_t kWriterSlots = 64;
+    struct alignas(64) WriterSlot {
+        std::atomic<MemtableSet*> set{nullptr};
+        char pad[64 - sizeof(std::atomic<MemtableSet*>)];
+    };
+    mutable WriterSlot writer_slots_[kWriterSlots];
+    std::atomic<size_t> next_writer_slot_{0};
+    // Block until no slot names this set. Terminates because Lock() bars new
+    // selections and every announced writer is one memtable store from clearing.
+    void WaitForWriterSlots(MemtableSet* target) const {
+        if (!target) return;
+        for (size_t i = 0; i < kWriterSlots; ++i) {
+            while (writer_slots_[i].set.load(std::memory_order_acquire) == target) {
+#if defined(__x86_64__) || defined(__i386__)
+                __builtin_ia32_pause();
+#endif
+            }
+        }
+    }
+
     // SHARED_MUTEX, not mutex: the Put fast path only READS this pointer and calls
     // SelectMemtable() (atomics only), so writers hold it SHARED and never queue on
     // each other. Rotation and first-set creation hold it EXCLUSIVELY, which

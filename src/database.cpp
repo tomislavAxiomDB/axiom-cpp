@@ -713,43 +713,35 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
     // flight or it will seal and flush the set from under us (measured row
     // loss -- see MemtableSet::inflight_writers_).
     MemtableSet* sel_set = nullptr;
-    // ─── FAST PATH: SHARED lock ───
-    // MEASURED: active_set_mutex_ was a std::mutex, so every Put serialised on it
-    // just to CHOOSE a memtable. Per-window blocked-time accounting put writers at
-    // 2.0-3.0 thread-seconds of sleep per wall-second out of 8 available -- 25-37%
-    // of all writer capacity -- with 170k-346k blocked acquisitions/s (26% of
-    // Puts), while bp=0.00 and rot=0.00 ruled out admission control and rotation.
-    // pthread_mutex_trylock at 2.79% of profile cycles was the fast-path cost of
-    // the same lock. Neither CPU (6.6 of 8) nor device (60% of frontier) was the
-    // limit in those windows: this lock was.
-    //
-    // Selection only READS. SelectMemtable() touches is_locked_ (atomic load), a
-    // thread_local home index, an atomic round-robin counter and IsFull() loads --
-    // nothing non-atomic -- so all writers may be inside concurrently and none
-    // needs to sleep. The ordering invariant is UNCHANGED because rotation takes
-    // this same mutex EXCLUSIVELY and exclusive excludes shared: once rotation
-    // holds it, no new writer can enter, which is exactly what WriterEnter's
-    // contract requires (see MemtableSet::WriterEnter / DrainWriters, and the row
-    // loss that motivated them).
-    //
-    // Everything that MUTATES -- creating the first set, rotation -- stays on the
-    // exclusive path below.
+    // ─── FAST PATH: HAZARD SLOT, no lock at all ───
+    // See Database::WriterSlot. Announce the set in this thread's own padded slot,
+    // then validate against the published pointer. Replaces both the shared_mutex
+    // acquire/release and inflight_writers_ add/sub -- four atomic RMWs on two
+    // SHARED cache lines per Put, measured at ~15% of CPU (tryrdlock 6.87% +
+    // unlock 7.81%) -- with two stores to a private line and one cached load.
+    static thread_local const size_t my_slot =
+        next_writer_slot_.fetch_add(1, std::memory_order_relaxed) % kWriterSlots;
+    std::atomic<MemtableSet*>& my_hazard = writer_slots_[my_slot].set;
     {
-        std::shared_lock<std::shared_mutex> slock(active_set_mutex_, std::try_to_lock);
-        if (!slock.owns_lock()) {
-            const auto wait_t0 = std::chrono::steady_clock::now();
-            slock.lock();
-            stall_setmutex_.Record(static_cast<uint64_t>(
-                std::chrono::duration_cast<std::chrono::nanoseconds>(
-                    std::chrono::steady_clock::now() - wait_t0).count()));
-        }
-        MemtableSet* p = active_memtable_set_;
-        if (p && !p->IsLocked()) {
-            memtable = p->SelectMemtable();
-            if (memtable) {
-                sel_set = p;
-                // Ordered against rotation by the held SHARED lock, as before.
-                p->WriterEnter();
+        MemtableSet* p = active_memtable_set_.load(std::memory_order_acquire);
+        if (p) {
+            my_hazard.store(p, std::memory_order_release);
+            // Validate AFTER announcing: if rotation republished in between, this
+            // fails and we retry on the slow path rather than touching a set that
+            // is being sealed.
+            if (active_memtable_set_.load(std::memory_order_acquire) == p &&
+                !p->IsLocked()) {
+                memtable = p->SelectMemtable();
+                if (memtable) {
+                    sel_set = p;   // slot stays held until the store completes
+                } else {
+                    // Home set full. CLEAR BEFORE TAKING THE MUTEX: rotation waits
+                    // on slots, so holding one while blocking on the mutex would
+                    // deadlock.
+                    my_hazard.store(nullptr, std::memory_order_release);
+                }
+            } else {
+                my_hazard.store(nullptr, std::memory_order_release);
             }
         }
     }
@@ -758,24 +750,23 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
     if (!memtable) {
         std::unique_lock<std::shared_mutex> lock(active_set_mutex_);
 
-        // Ensure we have an active set
-        if (!active_memtable_set_) {
-            active_memtable_set_ = new MemtableSet(
+        // Ensure we have an active set. Relaxed loads/stores suffice inside this
+        // critical section: the mutex already serialises every writer of the
+        // pointer. The RELEASE store is what publishes it to the lock-free fast
+        // path, so it is used wherever the pointer changes.
+        if (!active_memtable_set_.load(std::memory_order_relaxed)) {
+            active_memtable_set_.store(new MemtableSet(
                 config_.num_memtables,
                 AdaptiveSetBytes() / config_.num_memtables
-            );
+            ), std::memory_order_release);
         }
-        
-        // Round-robin across the set's memtables — each is its own
-        // shared_mutex + arena + map, so spreading writers divides write-lock
-        // contention by the shard count. (The old index-0 fast path dated to
-        // the synchronous WAL, which assigned a spreading index; the ring
-        // WAL left it hardcoded 0 and ALL writers serialized on one shard's
-        // exclusive lock — measured 65% of process cycles in
-        // pthread_rwlock_wrlock at 8 writers.)
-        if (!active_memtable_set_->IsLocked()) {
-            memtable = active_memtable_set_->SelectMemtable();
-            if (memtable) sel_set = active_memtable_set_;
+
+        // Another writer may have rotated while we waited for the mutex, so retry
+        // selection before deciding to rotate ourselves.
+        MemtableSet* cur = active_memtable_set_.load(std::memory_order_relaxed);
+        if (!cur->IsLocked()) {
+            memtable = cur->SelectMemtable();
+            if (memtable) sel_set = cur;
         }
         
         // If selection failed (all full or locked), atomically swap and select from new set
@@ -795,11 +786,13 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
                     std::chrono::duration_cast<std::chrono::nanoseconds>(now - step_t).count()));
                 step_t = now;
             };
-            active_memtable_set_->Lock();
-            // Wait for writers that selected from this set before Lock() to
-            // finish storing; otherwise their rows land in a set already queued
-            // for flush and are lost silently.
-            active_memtable_set_->DrainWriters();
+            cur->Lock();
+            // Wait for writers that announced this set before Lock() to finish
+            // storing; otherwise their rows land in a set already queued for flush
+            // and are lost silently (a2c903e). The hazard slots are that wait:
+            // Lock() bars new selections, and every announced writer is one
+            // memtable store from clearing its slot.
+            WaitForWriterSlots(cur);
             step(kRotLock);
 
             // Capture the WAL file path for this memtable set before creating a
@@ -816,9 +809,9 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
             // Move to flush queue with its WAL file path
             {
                 std::lock_guard<std::mutex> queue_lock(flush_queue_mutex_);
-                flush_queue_.push_back({active_memtable_set_, wal_file_path});
+                flush_queue_.push_back({cur, wal_file_path});
                 flush_queue_len_.store(flush_queue_.size(), std::memory_order_relaxed);
-                active_memtable_set_ = nullptr;  // Transfer ownership to queue
+                active_memtable_set_.store(nullptr, std::memory_order_release);  // ownership -> queue
             }
             // Wake an idle flush worker immediately (they used to discover the
             // push by 10ms polling). Same CV the backpressure waiters use; the
@@ -833,10 +826,10 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
             step(kRotBytes);
             SlabPool::Instance().SetRetentionCap(set_bytes);
             step(kRotSlab);
-            active_memtable_set_ = new MemtableSet(
+            active_memtable_set_.store(new MemtableSet(
                 config_.num_memtables,
                 set_bytes / config_.num_memtables
-            );
+            ), std::memory_order_release);
             step(kRotAlloc);
             // Rotate the WAL asynchronously: the marker rides the ring so all
             // enqueued entries land in the old set's file first.
@@ -844,20 +837,23 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
             step(kRotWalRotate);
 
             // Select from new set (should always succeed since it's empty)
-            memtable = active_memtable_set_->SelectMemtable();
-            if (memtable) sel_set = active_memtable_set_;
+            MemtableSet* fresh = active_memtable_set_.load(std::memory_order_relaxed);
+            memtable = fresh->SelectMemtable();
+            if (memtable) sel_set = fresh;
             stall_rotation_.Record(static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now() - rot_t0).count()));
         }
         // Register as in-flight WHILE STILL HOLDING active_set_mutex_ -- this is
         // what orders us against rotation.
-        if (sel_set) sel_set->WriterEnter();
+        // Announce through the hazard slot while still holding the mutex, which is
+        // what orders this writer against the NEXT rotation.
+        if (sel_set) my_hazard.store(sel_set, std::memory_order_release);
     }
 
     // Update memtable (memtable operations are thread-safe)
     memtable->Put(key, key_len, value, value_len, sequence_number);
-    if (sel_set) sel_set->WriterLeave();
+    if (sel_set) my_hazard.store(nullptr, std::memory_order_release);
 
     return std::error_code{};
 }
@@ -921,8 +917,8 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
 //     // First, check memtables (newest first)
 //     {
 //         std::lock_guard<std::shared_mutex> lock(active_set_mutex_);
-//         if (active_memtable_set_) {
-//             auto memtables = active_memtable_set_->GetMemtables();
+//         if (active_memtable_set_.load(std::memory_order_relaxed)) {
+//             auto memtables = active_memtable_set_.load(std::memory_order_relaxed)->GetMemtables();
 //             memtable_checks.fetch_add(memtables.size());
 //             if (debug) {
 //                 std::cout << "[Get #" << call_num << "] Checking " << memtables.size() << " memtables" << std::endl;
@@ -1621,8 +1617,8 @@ bool Database::Get(const uint8_t* key, size_t key_len,
         MemtableSet* active = nullptr;
         {
             std::lock_guard<std::shared_mutex> lock(active_set_mutex_);
-            if (active_memtable_set_) {
-                active_memtable_set_->AddReader();
+            if (active_memtable_set_.load(std::memory_order_relaxed)) {
+                active_memtable_set_.load(std::memory_order_relaxed)->AddReader();
                 reader_guard.sets.push_back(active_memtable_set_);
                 active = active_memtable_set_;
             }
@@ -2154,8 +2150,8 @@ bool Database::Get(const uint8_t* key, size_t key_len,
 
 size_t Database::GetActiveMemtableCount() const {
     std::lock_guard<std::shared_mutex> lock(active_set_mutex_);
-    if (active_memtable_set_) {
-        return active_memtable_set_->GetCount();
+    if (active_memtable_set_.load(std::memory_order_relaxed)) {
+        return active_memtable_set_.load(std::memory_order_relaxed)->GetCount();
     }
     return 0;
 }
@@ -2174,9 +2170,9 @@ void Database::ForceFlush() {
     // Lock active set and move to flush queue if it exists and has data
     {
         std::lock_guard<std::shared_mutex> lock(active_set_mutex_);
-        if (active_memtable_set_) {
+        if (active_memtable_set_.load(std::memory_order_relaxed)) {
             // Check if any memtables have data
-            auto memtables = active_memtable_set_->GetMemtables();
+            auto memtables = active_memtable_set_.load(std::memory_order_relaxed)->GetMemtables();
             bool has_data = false;
             for (Memtable* memtable : memtables) {
                 if (memtable->GetSize() > 0) {
@@ -2211,9 +2207,11 @@ void Database::ForceFlush() {
             
             if (has_data || wal_has_data) {
                 // Lock the set to prevent new writes
-                active_memtable_set_->Lock();
-                // ...and wait for already-selected writers to finish storing.
-                active_memtable_set_->DrainWriters();
+                MemtableSet* sealing = active_memtable_set_.load(std::memory_order_relaxed);
+                sealing->Lock();
+                // ...and wait for already-announced writers to finish storing.
+                // Hazard slots, not inflight_writers_ -- see WaitForWriterSlots.
+                WaitForWriterSlots(sealing);
 
                 // Move to flush queue with its WAL file path
                 {
@@ -2336,7 +2334,7 @@ void Database::Shutdown() {
 
 void Database::EnsureActiveMemtableSet() {
     std::lock_guard<std::shared_mutex> lock(active_set_mutex_);
-    if (!active_memtable_set_) {
+    if (!active_memtable_set_.load(std::memory_order_relaxed)) {
         active_memtable_set_ = new MemtableSet(
             config_.num_memtables,
             AdaptiveSetBytes() / config_.num_memtables
@@ -2350,15 +2348,16 @@ void Database::TriggerFlushIfNeeded() {
     std::lock_guard<std::shared_mutex> lock(active_set_mutex_);
     
     // Check if all memtables are full
-    if (!active_memtable_set_ || !active_memtable_set_->AreAllFull()) {
+    if (!active_memtable_set_ || !active_memtable_set_.load(std::memory_order_relaxed)->AreAllFull()) {
         return;
     }
     
     // Lock the MemtableSet to prevent new writes
-    active_memtable_set_->Lock();
-    // ...and drain writers that selected before the Lock, so their stores
-    // cannot land in a set already queued for flush (silent row loss).
-    active_memtable_set_->DrainWriters();
+    MemtableSet* sealing = active_memtable_set_.load(std::memory_order_relaxed);
+    sealing->Lock();
+    // ...and wait for writers that announced before the Lock, so their stores
+    // cannot land in a set already queued for flush (silent row loss, a2c903e).
+    WaitForWriterSlots(sealing);
 
     // Capture the WAL file path for this memtable set before creating a new one
     std::string wal_file_path;
