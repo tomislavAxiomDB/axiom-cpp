@@ -677,6 +677,11 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
 
     // Select memtable atomically, swapping set if needed
     Memtable* memtable = nullptr;
+    // The SET the memtable belongs to: the store below happens OUTSIDE
+    // active_set_mutex_, so rotation must be told this writer is still in
+    // flight or it will seal and flush the set from under us (measured row
+    // loss -- see MemtableSet::inflight_writers_).
+    MemtableSet* sel_set = nullptr;
     {
         // try_lock first: an uncontended acquire is not timed at all, so the
         // fast path keeps its cost and only a real wait is attributed.
@@ -706,6 +711,7 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
         // pthread_rwlock_wrlock at 8 writers.)
         if (!active_memtable_set_->IsLocked()) {
             memtable = active_memtable_set_->SelectMemtable();
+            if (memtable) sel_set = active_memtable_set_;
         }
         
         // If selection failed (all full or locked), atomically swap and select from new set
@@ -726,6 +732,10 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
                 step_t = now;
             };
             active_memtable_set_->Lock();
+            // Wait for writers that selected from this set before Lock() to
+            // finish storing; otherwise their rows land in a set already queued
+            // for flush and are lost silently.
+            active_memtable_set_->DrainWriters();
             step(kRotLock);
 
             // Capture the WAL file path for this memtable set before creating a
@@ -771,15 +781,20 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
 
             // Select from new set (should always succeed since it's empty)
             memtable = active_memtable_set_->SelectMemtable();
+            if (memtable) sel_set = active_memtable_set_;
             stall_rotation_.Record(static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now() - rot_t0).count()));
         }
+        // Register as in-flight WHILE STILL HOLDING active_set_mutex_ -- this is
+        // what orders us against rotation.
+        if (sel_set) sel_set->WriterEnter();
     }
-    
+
     // Update memtable (memtable operations are thread-safe)
     memtable->Put(key, key_len, value, value_len, sequence_number);
-    
+    if (sel_set) sel_set->WriterLeave();
+
     return std::error_code{};
 }
 
@@ -2109,7 +2124,9 @@ void Database::ForceFlush() {
             if (has_data || wal_has_data) {
                 // Lock the set to prevent new writes
                 active_memtable_set_->Lock();
-                
+                // ...and wait for already-selected writers to finish storing.
+                active_memtable_set_->DrainWriters();
+
                 // Move to flush queue with its WAL file path
                 {
                     std::lock_guard<std::mutex> queue_lock(flush_queue_mutex_);
@@ -2251,7 +2268,10 @@ void Database::TriggerFlushIfNeeded() {
     
     // Lock the MemtableSet to prevent new writes
     active_memtable_set_->Lock();
-    
+    // ...and drain writers that selected before the Lock, so their stores
+    // cannot land in a set already queued for flush (silent row loss).
+    active_memtable_set_->DrainWriters();
+
     // Capture the WAL file path for this memtable set before creating a new one
     std::string wal_file_path;
     {

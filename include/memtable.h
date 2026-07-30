@@ -277,6 +277,23 @@ public:
     // Check if set is locked
     bool IsLocked() const;
 
+    // Writer admission. Enter() is called while the caller still holds the
+    // database's active_set_mutex_, so it is ordered against rotation: once
+    // rotation holds that mutex, no new writer can enter this set.
+    void WriterEnter() { inflight_writers_.fetch_add(1, std::memory_order_acq_rel); }
+    void WriterLeave() { inflight_writers_.fetch_sub(1, std::memory_order_acq_rel); }
+    // Called by rotation after Lock(), before the set is handed to the flush
+    // queue. Terminates because Lock() + the held active_set_mutex_ prevent any
+    // further entries; only already-selected writers remain, and each is a
+    // single memtable store away from leaving.
+    void DrainWriters() const {
+        while (inflight_writers_.load(std::memory_order_acquire) != 0) {
+#if defined(__x86_64__) || defined(__i386__)
+            __builtin_ia32_pause();
+#endif
+        }
+    }
+
     // Get number of memtables in the set
     size_t GetCount() const;
 
@@ -313,6 +330,17 @@ private:
     std::vector<Memtable*> memtables_;
     std::atomic<size_t> round_robin_counter_;
     std::atomic<bool> is_locked_;
+    // In-flight writers that have SELECTED a memtable from this set but have
+    // not finished storing yet. Lock() only stops FUTURE selections; without
+    // this drain, a writer that selected just before rotation stores into a
+    // set that has already been sealed, queued and serialised to an SSTable --
+    // the row is lost, Put still returns success, and because routes are built
+    // from the flushed contents the index has no entry either, so
+    // entries==disk-KVs still balances. MEASURED: ~7 lost rows per 20M insert
+    // load (3.5e-7), and the window is only the few instructions between
+    // selection and store, which is why any recompilation that shifts timing
+    // changed the reproduction rate.
+    std::atomic<uint32_t> inflight_writers_{0};
     size_t num_memtables_;
     mutable std::atomic<int> readers_{0};
 };
