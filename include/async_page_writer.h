@@ -11,6 +11,8 @@
 #include <condition_variable>
 #include <unistd.h>
 
+#include "io_account.h"
+
 namespace axiom {
 
 // ─── AsyncPageWriter: decouple SSTable page writes from the CPU producing them ─
@@ -41,7 +43,12 @@ namespace axiom {
 // no page can still be in flight when the run is declared durable.
 class AsyncPageWriter {
 public:
-    AsyncPageWriter(size_t buf_size, int nbuf) : buf_size_(buf_size) {
+    // io_class attributes this instance's device writes: compaction output and
+    // flush output share this class but are different workloads with different
+    // latency consequences, and lumping them made the operating point unreadable.
+    AsyncPageWriter(size_t buf_size, int nbuf,
+                    IoAccount::Class io_class = IoAccount::kFlushWrite)
+        : buf_size_(buf_size), io_class_(io_class) {
         for (int i = 0; i < nbuf; ++i) {
             void* p = nullptr;
             if (posix_memalign(&p, 4096, buf_size) != 0) { alloc_failed_ = true; return; }
@@ -104,10 +111,14 @@ private:
             }
             int e = 0;
             size_t off = 0;
-            while (off < it.n) {
-                ssize_t w = write(it.fd, it.buf + off, it.n - off);
-                if (w < 0) { e = errno ? errno : EIO; break; }
-                off += static_cast<size_t>(w);
+            {
+                IoScope io(io_class_, it.n);
+                while (off < it.n) {
+                    ssize_t w = write(it.fd, it.buf + off, it.n - off);
+                    if (w < 0) { e = errno ? errno : EIO; break; }
+                    off += static_cast<size_t>(w);
+                }
+                io.Settle(static_cast<ssize_t>(off));
             }
             std::memset(it.buf, 0, buf_size_);
             {
@@ -122,6 +133,7 @@ private:
     }
 
     size_t buf_size_;
+    IoAccount::Class io_class_;
     std::vector<uint8_t*> owned_;
     std::vector<uint8_t*> free_;
     std::deque<Item> queue_;

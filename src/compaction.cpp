@@ -5,6 +5,7 @@
 #include "varint.h"
 #include "trl_map.h"
 #include "async_page_writer.h"
+#include "io_account.h"
 #include <fcntl.h>
 #include <unistd.h>
 #include <cstdlib>
@@ -327,7 +328,7 @@ bool MergePartition(const std::string& data_directory,
     // compaction is the DOMINANT byte consumer -- its read traffic alone is
     // 228 MB/s and it writes 2.5x the bytes per user op that a load does -- so
     // decoupling here matters more in steady state than the flush side did.
-    AsyncPageWriter page_writer(buffer_size, 8);  // 8x1MB: ride device bursts
+    AsyncPageWriter page_writer(buffer_size, 8, IoAccount::kCompactWrite);  // 8x1MB
     if (page_writer.alloc_failed()) {
         close(sstable_fd);
         { std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " page buffer alloc" << std::endl; error = std::error_code(ENOMEM, std::system_category()); }

@@ -17,6 +17,7 @@
 #include <unordered_map>
 #include "trl_map.h"
 #include "database.h"
+#include "io_account.h"
 #include "dump_metadata.h"
 #include "bucket_metadata.h"
 #include "varint.h"
@@ -4512,6 +4513,7 @@ int main(int argc, char* argv[]) {
         std::thread reporter([&]() {
             uint64_t last_r = 0, last_w = 0, last_rns = 0;
             auto rs_prev = db.GetReadStats();
+            auto io_prev = axiom::IoAccount::Instance().Snapshot();
             while (!stop_reporter.load()) {
                 for (int i = 0; i < report_s * 10 && !stop_reporter.load(); i++)
                     std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -4567,12 +4569,37 @@ int main(int argc, char* argv[]) {
                 // write path -- was invisible in exactly the phase that matters. Reuses
                 // the existing diag string; once per report_s, so its filesystem::space()
                 // call is irrelevant.
+                // PER-CLASS DEVICE IO for this window. External iostat gives the
+                // device total but cannot separate point lookups from merge input
+                // and flush output, and that attribution is the whole question:
+                // the good operating point (400 MiB/s read + 390 write at depth
+                // ~40, 1-3ms) and the bad one (same reads, 287 write, depth 145,
+                // 20-30ms) differ in how the classes share the queue, not in the
+                // total. qd is Little's-law concurrency (busy/wall), so these are
+                // directly comparable to iostat's aqu-sz, per class.
+                std::ostringstream ioblk;
+                {
+                    const auto io_now = axiom::IoAccount::Instance().Snapshot();
+                    ioblk << " | io[";
+                    for (int ic = 0; ic < axiom::IoAccount::kNumClasses; ++ic) {
+                        const auto k = static_cast<axiom::IoAccount::Class>(ic);
+                        const auto rr = axiom::IoAccount::RateBetween(io_prev, io_now, k);
+                        if (rr.ops_per_s < 1.0) continue;   // silent classes add noise
+                        ioblk << " " << axiom::IoAccount::Name(k) << "="
+                              << std::fixed << std::setprecision(0) << rr.mib_per_s << "MiB/s"
+                              << "/qd" << std::setprecision(1) << rr.concurrency
+                              << "/" << std::setprecision(0) << rr.avg_lat_us << "us";
+                    }
+                    ioblk << " ]" << std::defaultfloat;
+                    io_prev = io_now;
+                }
                 std::cout << "  [" << elapsed() << " s] w/s=" << (uint64_t)(dw / report_s)
                           << " r/s=" << (uint64_t)(dr / report_s)
                           << " lat=" << lat_us << "us"
                           << " wasted-probes/get=" << miss_rate
                           << probes.str()
                           << " miss=" << read_miss.load()
+                          << ioblk.str()
                           << " | " << db.CompactionStateString()
                           << " | " << db.WriteStallDiagString()
                           << widths.str() << std::endl;

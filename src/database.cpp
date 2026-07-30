@@ -2,6 +2,7 @@
 #include <malloc.h>   // malloc_trim (periodic allocator trim; see DatabaseConfig)
 #include <cmath>
 #include "database.h"
+#include "io_account.h"
 #include "compaction.h"
 #include "varint.h"
 #include <zstd.h>
@@ -621,7 +622,17 @@ void Database::ApplyWriteBackpressure(size_t write_bytes) {
     // time one flush should take at the estimate itself, so nothing is tuned:
     // every period of silence proves the estimate at least 2x high, and halving
     // per period walks it down to the configured floor.
-    const uint64_t stamp_ns = flush_bps_stamp_ns_.load(std::memory_order_relaxed);
+    // AXIOM_PACE_DECAY=0 disables the decay, leaving the historical stale-EWMA
+    // behaviour. Present so both arms of the A/B are the SAME BINARY on the same
+    // box back to back: the effect is only visible in configs where the SLOWDOWN
+    // band actually engages, and rebuilding between arms would put a compile in
+    // the middle of a paired measurement.
+    static const bool pace_decay = [] {
+        const char* e = std::getenv("AXIOM_PACE_DECAY");
+        return !(e && e[0] == '0');
+    }();
+    const uint64_t stamp_ns = pace_decay
+        ? flush_bps_stamp_ns_.load(std::memory_order_relaxed) : 0;
     const uint64_t last_bytes = observed_flush_bytes_.load(std::memory_order_relaxed);
     // The triple is read without a lock, so a concurrent flush completion can
     // pair a fresh rate with a stale stamp. That mis-scales one Put's sleep and
@@ -1521,8 +1532,13 @@ bool Database::ReadBucketPage(
         return false;
     }
     const auto t_pread0 = std::chrono::steady_clock::now();
-    ssize_t bytes_read = pread(ent->fd, aligned_buffer, 4096,
-                               static_cast<off_t>(page_offset_in_sstable * 4096));
+    ssize_t bytes_read;
+    {
+        IoScope io(IoAccount::kGetRead, 4096);
+        bytes_read = pread(ent->fd, aligned_buffer, 4096,
+                           static_cast<off_t>(page_offset_in_sstable * 4096));
+        io.Settle(bytes_read);
+    }
     get_segs_[kGetPread].Record(static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now() - t_pread0).count()));

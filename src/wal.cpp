@@ -1,4 +1,5 @@
 #include "wal.h"
+#include "io_account.h"
 #include "varint.h"
 #include <unistd.h>
 #include <fcntl.h>
@@ -158,7 +159,12 @@ std::error_code WAL::FlushFlatLocked(bool fsync_now) {
     }
     size_t off = 0;
     while (off < buffer_.flat.size()) {
-        ssize_t written = write(wal_fd_, buffer_.flat.data() + off, buffer_.flat.size() - off);
+        ssize_t written;
+        {
+            IoScope io(IoAccount::kWalWrite, buffer_.flat.size() - off);
+            written = write(wal_fd_, buffer_.flat.data() + off, buffer_.flat.size() - off);
+            io.Settle(written);
+        }
         if (written < 0) {
             return std::error_code(errno, std::system_category());
         }

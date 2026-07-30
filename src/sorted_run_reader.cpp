@@ -1,4 +1,5 @@
 #include "sorted_run_reader.h"
+#include "io_account.h"
 #include "varint.h"
 #include <fcntl.h>
 #include <unistd.h>
@@ -221,9 +222,12 @@ void SortedRunReader::StartPrefetchWorker() {
             lk.unlock();
             // pread: no shared file offset, so the consumer can read the same fd
             // concurrently without an lseek race.
-            const ssize_t n = (fd >= 0 && bytes > 0 && dst != nullptr)
-                                  ? pread(fd, dst, bytes, off)
-                                  : -1;
+            ssize_t n = -1;
+            if (fd >= 0 && bytes > 0 && dst != nullptr) {
+                IoScope io(IoAccount::kCompactRead, bytes);
+                n = pread(fd, dst, bytes, off);
+                io.Settle(n);
+            }
             lk.lock();
             pf_n_ = n;
             pf_inflight_ = false;
@@ -314,7 +318,9 @@ bool SortedRunReader::RefillBuffer() {
         n = -1;
     }
     if (!used_prefetch || n <= 0) {
+        IoScope io(IoAccount::kCompactRead, bytes_to_read);
         n = pread(current_fd_, read_buffer_, bytes_to_read, seek_off);
+        io.Settle(n);
     }
     if (n <= 0) {
         if (n == 0 && current_sst_index_ + 1 < sst_paths_.size()) {
