@@ -305,7 +305,9 @@ private:
             nf_bits_[i].store(0, std::memory_order_relaxed);
     }
     void NfSet(uint64_t h) {
-        if (!nf_words_) return;
+        // Default is DISABLED, so this used to burn an XXH3 hash and an atomic
+        // fetch_or on every Put for a structure nothing reads.
+        if (!nf_words_ || !NfEnabled()) return;
         const size_t bit = static_cast<size_t>(h % (nf_words_ * 64));
         nf_bits_[bit / 64].fetch_or(1ull << (bit % 64), std::memory_order_release);
     }
@@ -372,20 +374,38 @@ private:
     // try_lock first: uncontended acquisition costs one extra atomic, and a
     // failure is definitionally contention. No timers, so this is cheap enough to
     // leave compiled in.
-    static std::atomic<uint64_t>& ExAcq() { static std::atomic<uint64_t> v{0}; return v; }
-    static std::atomic<uint64_t>& ExContend() { static std::atomic<uint64_t> v{0}; return v; }
-    static std::atomic<uint64_t>& ShAcq() { static std::atomic<uint64_t> v{0}; return v; }
-    static std::atomic<uint64_t>& ShContend() { static std::atomic<uint64_t> v{0}; return v; }
-    static std::atomic<uint64_t>& ExWaitNs() { static std::atomic<uint64_t> v{0}; return v; }
+    // PER-THREAD, PADDED. These were plain shared atomics incremented on every
+    // Put and every probe -- ~2.5-3.5M shared-cache-line RMWs/s purely for
+    // diagnostics, i.e. the same cost class that c1ba5eb and dca9e80 existed to
+    // remove. Instrumentation must not perturb what it measures. Each thread now
+    // bumps its own cache line and the reader sums.
+    struct alignas(64) CounterBlock {
+        uint64_t ex_acq = 0, ex_contend = 0, sh_acq = 0, sh_contend = 0, ex_wait_ns = 0;
+        char pad[64 - (5 * sizeof(uint64_t)) % 64];
+    };
+    static constexpr size_t kCounterSlots = 64;
+    static CounterBlock* Counters() {
+        static CounterBlock blocks[kCounterSlots];
+        return blocks;
+    }
+    static CounterBlock& MyCounters() {
+        static std::atomic<size_t> next{0};
+        static thread_local const size_t slot =
+            next.fetch_add(1, std::memory_order_relaxed) % kCounterSlots;
+        return Counters()[slot];
+    }
 
 public:
     struct LockStats { uint64_t ex_acq, ex_contend, sh_acq, sh_contend, ex_wait_ns; };
     static LockStats GetLockStats() {
-        return {ExAcq().load(std::memory_order_relaxed),
-                ExContend().load(std::memory_order_relaxed),
-                ShAcq().load(std::memory_order_relaxed),
-                ShContend().load(std::memory_order_relaxed),
-                ExWaitNs().load(std::memory_order_relaxed)};
+        LockStats t{0, 0, 0, 0, 0};
+        const CounterBlock* b = Counters();
+        for (size_t i = 0; i < kCounterSlots; ++i) {
+            t.ex_acq += b[i].ex_acq;       t.ex_contend += b[i].ex_contend;
+            t.sh_acq += b[i].sh_acq;       t.sh_contend += b[i].sh_contend;
+            t.ex_wait_ns += b[i].ex_wait_ns;
+        }
+        return t;
     }
 private:
 };

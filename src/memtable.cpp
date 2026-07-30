@@ -37,21 +37,23 @@ void Memtable::Put(const uint8_t* key, size_t key_len,
     const size_t new_entry_size = key_varint_size + key_len + value_varint_size + value_len;
 
     // Set before inserting: a Get issued after this Put returns must see the bit.
-    NfSet(MemSpanHash{}(probe));
+    // NfSet itself checks NfEnabled(), but the HASH is computed here, so guard it
+    // too or the disabled path still pays for it on every Put.
+    if (NfEnabled()) NfSet(MemSpanHash{}(probe));
 
-    ExAcq().fetch_add(1, std::memory_order_relaxed);
+    CounterBlock& ctr = MyCounters();
+    ++ctr.ex_acq;
     std::unique_lock<std::shared_mutex> lock(rw_lock_, std::try_to_lock);
     if (!lock.owns_lock()) {
         // Contention COUNT was measured; the TIME was not. With the global set
         // mutex no longer serialising Puts, this is one of the two remaining
         // places a writer can block.
-        ExContend().fetch_add(1, std::memory_order_relaxed);
+        ++ctr.ex_contend;
         const auto t0 = std::chrono::steady_clock::now();
         lock.lock();
-        ExWaitNs().fetch_add(static_cast<uint64_t>(
+        ctr.ex_wait_ns += static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now() - t0).count()),
-            std::memory_order_relaxed);
+                std::chrono::steady_clock::now() - t0).count());
     }
 
     auto it = table_.find(probe);
@@ -93,10 +95,11 @@ bool Memtable::Get(const uint8_t* key, size_t key_len,
     }
 
     // Shared lock: a concurrent Put may rehash the table.
-    ShAcq().fetch_add(1, std::memory_order_relaxed);
+    CounterBlock& ctr = MyCounters();
+    ++ctr.sh_acq;
     std::shared_lock<std::shared_mutex> lock(rw_lock_, std::try_to_lock);
     if (!lock.owns_lock()) {
-        ShContend().fetch_add(1, std::memory_order_relaxed);
+        ++ctr.sh_contend;
         lock.lock();
     }
 
