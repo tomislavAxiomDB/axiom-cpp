@@ -321,9 +321,30 @@ private:
             // get-threads are unthrottled and absorb whatever is freed. Reads
             // +16% MiB/s and -26% latency, writes -28%, combined 494->467 MiB/s
             // (K 1.263->1.200), churn_wall 62.7->85.5s. Shipping that by default
-            // would silently trade write drain rate for read latency. Turn on
-            // with AXIOM_MT_NEGFILTER=1 once a bounded-read-load A/B shows the
-            // freed capacity can be steered to writes.
+            // would silently trade write drain rate for read latency.
+            //
+            // SUPERSEDED AND NOW MEASURED HARMFUL. That "steer the freed capacity"
+            // hypothesis is dead: c1ba5eb made the Put fast path take
+            // active_set_mutex_ SHARED, which removed the serialization that made
+            // lock contention matter. With that in place, running this filter ON
+            // TOP is strictly worse on every axis (20M/60M, full verify):
+            //     churn      52.408s -> 59.006s   (-12.6%)
+            //     ops/s    1,144,863 -> 1,016,845
+            //     meanR       23,833 -> 24,290    (+1.9%, noise)
+            //     meanLat      365us -> 514us     (+41%)
+            //     combined  508 MiB/s -> 459      K 1.294 -> 1.171
+            // The filter buys lock avoidance by SPENDING CPU: an extra XXH3 hash
+            // plus an atomic on every Put and every probe, plus 2MB of bitmap in
+            // cache. That paid when ~1.2 cores were burning in futex sleeps. It
+            // does not pay now, because CPU is the binding resource and the lock
+            // cost it removes is already gone. mt-sh at 87-136k/s (0.08-0.57%
+            // contended) shows the filter working perfectly and still losing --
+            // it optimises something that stopped mattering.
+            //
+            // Kept, not deleted: the mechanism and its instrumentation are the
+            // evidence for that conclusion, and it would become relevant again if
+            // memtable lock contention ever returns (e.g. many more reader threads
+            // than shards, or a workload where Gets dominate).
             const char* e = std::getenv("AXIOM_MT_NEGFILTER");
             return e && e[0] == '1';
         }();
