@@ -4518,6 +4518,18 @@ int main(int argc, char* argv[]) {
             auto cpu_prev_tp = std::chrono::steady_clock::now();
             uint64_t cpu_prev_cls[axiom::CpuAccount::kNumCpuClasses] = {0};
             uint64_t wall_prev_cls[axiom::CpuAccount::kNumCpuClasses] = {0};
+            // GET SEGMENTS PER WINDOW. The cumulative figures printed at exit are
+            // useless for churn: they sample ~45M Gets of which only ~2M are the
+            // churn readers -- the other ~43M are the post-load and at-rest
+            // verification sweeps, which run with NO concurrent writers. So the
+            // cumulative mean (86.4us, 86% of it pread) describes an idle device
+            // and says nothing about why a churn-window read costs 184-341us.
+            // Differencing per window fixes the population.
+            uint64_t gs_prev_n[4] = {0}, gs_prev_ns[4] = {0};
+            for (int i = 0; i < 4; i++) {
+                auto g = db.GetSegment(i);
+                gs_prev_n[i] = g.count; gs_prev_ns[i] = g.total_ns;
+            }
             auto lk_prev = axiom::Memtable::GetLockStats();
             auto st_prev = db.GetStallTotals();
             uint64_t lk_prev_wait = axiom::Memtable::GetLockStats().ex_wait_ns;
@@ -4568,8 +4580,34 @@ int main(int argc, char* argv[]) {
                 // probes sit on the same line as the MEASURED wasted-probes/get.
                 // Reading them together is the only way to tell "the filter is
                 // sized wrong" from "something else is burning probes".
+                // Per-window Get attribution: resolve / fd-pin / pread / total, over
+                // THIS window's reads only. "unatt" is total minus the three parts,
+                // each normalised by the TOTAL count so partial-population segments
+                // (a memtable hit performs no pread) cannot inflate the sum.
+                std::ostringstream gseg;
+                {
+                    static const char* gn[4] = {"res", "fd", "pread", "tot"};
+                    uint64_t dn[4], dns[4];
+                    for (int i = 0; i < 4; i++) {
+                        auto g = db.GetSegment(i);
+                        dn[i]  = g.count    - gs_prev_n[i];
+                        dns[i] = g.total_ns - gs_prev_ns[i];
+                        gs_prev_n[i] = g.count; gs_prev_ns[i] = g.total_ns;
+                    }
+                    if (dn[3]) {
+                        gseg << " | gseg[";
+                        for (int i = 0; i < 4; i++)
+                            gseg << (i ? " " : "") << gn[i] << "="
+                                 << std::fixed << std::setprecision(1)
+                                 << (dns[i] / (double)dn[3] / 1000.0) << "us";
+                        const double t = dns[3] / (double)dn[3] / 1000.0;
+                        const double acc = (dns[0] + dns[1] + dns[2]) / (double)dn[3] / 1000.0;
+                        gseg << " unatt=" << std::setprecision(1) << (t - acc) << "us"
+                             << " n=" << dn[3] << "]" << std::defaultfloat;
+                    }
+                }
                 std::ostringstream widths;
-                widths << " | " << db.GetTRLMap()->DrainDiagString();
+                widths << gseg.str() << " | " << db.GetTRLMap()->DrainDiagString();
                 // Tier run counts and inflight-merge count were only ever printed during
                 // DRAINS, so compaction concurrency while writers are active -- the thing
                 // that decides whether compaction can saturate the device alongside the
