@@ -1,5 +1,21 @@
 #pragma once
 
+// ─── AXIOM_INSTRUMENT: compile out ALL hot-path measurement ───
+//
+// Instrumentation on a hot path is a confound, not just an overhead. Measured:
+// per-Put diagnostic counters and a hash for a disabled filter cost ~10% of churn
+// throughput (54.051s -> 47.831s when removed, 22e3362), which is more than most
+// of the real optimisations gained. What remains is ~19 shared-cache-line atomic
+// RMWs and ~6 clock_gettime calls PER GET (four get_segs_ StallSite::Record calls
+// at 3-4 RMWs each, plus IoScope's five).
+//
+// Build with -DAXIOM_INSTRUMENT=0 to compile every scope and counter to nothing,
+// so any change can be measured with and without measurement and the two compared.
+// Default 1: the diagnostics are how this project finds anything.
+#ifndef AXIOM_INSTRUMENT
+#define AXIOM_INSTRUMENT 1
+#endif
+
 #include <atomic>
 #include <cstdio>
 #include <ctime>
@@ -136,12 +152,17 @@ private:
 // bytes are the bytes actually moved rather than the bytes hoped for.
 class IoScope {
 public:
+#if AXIOM_INSTRUMENT
     IoScope(IoAccount::Class c, size_t bytes)
         : c_(c), bytes_(bytes), t0_(std::chrono::steady_clock::now()) {
         IoAccount::Instance()[c_].inflight.fetch_add(1, std::memory_order_relaxed);
     }
+#else
+    IoScope(IoAccount::Class, size_t) {}
+#endif
     // Record what actually moved. Negative (error) accounts zero bytes but still
     // charges the time, which is correct: a failed read occupied the device.
+#if AXIOM_INSTRUMENT
     void Settle(ssize_t moved) { bytes_ = moved > 0 ? static_cast<size_t>(moved) : 0; }
     ~IoScope() {
         const uint64_t ns = static_cast<uint64_t>(
@@ -153,13 +174,18 @@ public:
         k.bytes.fetch_add(bytes_, std::memory_order_relaxed);
         k.busy_ns.fetch_add(ns, std::memory_order_relaxed);
     }
+#else
+    void Settle(ssize_t) {}
+#endif
     IoScope(const IoScope&) = delete;
     IoScope& operator=(const IoScope&) = delete;
 
 private:
+#if AXIOM_INSTRUMENT
     IoAccount::Class c_;
     size_t bytes_;
     std::chrono::steady_clock::time_point t0_;
+#endif
 };
 
 
@@ -216,10 +242,15 @@ private:
 // time to a class, so cpu/wall reveals whether the worker is executing or waiting.
 class CpuScope {
 public:
+#if AXIOM_INSTRUMENT
     explicit CpuScope(CpuAccount::Class c) : c_(c) {
         clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu0_);
         w0_ = std::chrono::steady_clock::now();
     }
+#else
+    explicit CpuScope(CpuAccount::Class) {}
+#endif
+#if AXIOM_INSTRUMENT
     ~CpuScope() {
         struct timespec cpu1;
         clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu1);
@@ -234,12 +265,15 @@ public:
         k.wall_ns.fetch_add(dwall, std::memory_order_relaxed);
         k.spans.fetch_add(1, std::memory_order_relaxed);
     }
+#endif
     CpuScope(const CpuScope&) = delete;
     CpuScope& operator=(const CpuScope&) = delete;
 private:
+#if AXIOM_INSTRUMENT
     CpuAccount::Class c_;
     struct timespec cpu0_;
     std::chrono::steady_clock::time_point w0_;
+#endif
 };
 
 }  // namespace axiom

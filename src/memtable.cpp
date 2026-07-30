@@ -41,19 +41,25 @@ void Memtable::Put(const uint8_t* key, size_t key_len,
     // too or the disabled path still pays for it on every Put.
     if (NfEnabled()) NfSet(MemSpanHash{}(probe));
 
+#if AXIOM_INSTRUMENT
     CounterBlock& ctr = MyCounters();
     ++ctr.ex_acq;
+#endif
     std::unique_lock<std::shared_mutex> lock(rw_lock_, std::try_to_lock);
     if (!lock.owns_lock()) {
         // Contention COUNT was measured; the TIME was not. With the global set
         // mutex no longer serialising Puts, this is one of the two remaining
         // places a writer can block.
+#if AXIOM_INSTRUMENT
         ++ctr.ex_contend;
         const auto t0 = std::chrono::steady_clock::now();
         lock.lock();
         ctr.ex_wait_ns += static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - t0).count());
+#else
+        lock.lock();
+#endif
     }
 
     auto it = table_.find(probe);
@@ -95,11 +101,15 @@ bool Memtable::Get(const uint8_t* key, size_t key_len,
     }
 
     // Shared lock: a concurrent Put may rehash the table.
+#if AXIOM_INSTRUMENT
     CounterBlock& ctr = MyCounters();
     ++ctr.sh_acq;
+#endif
     std::shared_lock<std::shared_mutex> lock(rw_lock_, std::try_to_lock);
     if (!lock.owns_lock()) {
+#if AXIOM_INSTRUMENT
         ++ctr.sh_contend;
+#endif
         lock.lock();
     }
 

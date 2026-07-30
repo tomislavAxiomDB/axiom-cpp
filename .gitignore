@@ -19,3 +19,4 @@ build-malloc/
 bench/results/
 build-*/
 test_data/
+build-noinst/

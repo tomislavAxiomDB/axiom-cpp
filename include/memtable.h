@@ -7,6 +7,7 @@
 #include <vector>
 #include <mutex>
 #include <shared_mutex>
+#include "io_account.h"
 #include <atomic>
 #include <cstdlib>
 #include <thread>
@@ -388,6 +389,8 @@ private:
         static CounterBlock blocks[kCounterSlots];
         return blocks;
     }
+    // Per-thread already, but still a load+add per Put and per probe; compiled out
+    // with the rest of the instrumentation.
     static CounterBlock& MyCounters() {
         static std::atomic<size_t> next{0};
         static thread_local const size_t slot =

@@ -15,6 +15,7 @@
 #include <thread>
 #include <atomic>
 #include <system_error>
+#include "io_account.h"
 #include "memtable.h"
 #include "flush.h"
 #include "wal.h"
@@ -994,12 +995,18 @@ private:
         std::atomic<uint64_t> max_ns{0};
         std::atomic<uint64_t> total_ns{0};
         std::atomic<uint64_t> count{0};
+        // 3-4 shared-cache-line RMWs per call. get_segs_ fires four of these per
+        // Get, so this is compiled out entirely under -DAXIOM_INSTRUMENT=0.
         void Record(uint64_t ns) {
+#if AXIOM_INSTRUMENT
             total_ns.fetch_add(ns, std::memory_order_relaxed);
             count.fetch_add(1, std::memory_order_relaxed);
             uint64_t prev = max_ns.load(std::memory_order_relaxed);
             while (ns > prev &&
                    !max_ns.compare_exchange_weak(prev, ns, std::memory_order_relaxed)) {}
+#else
+            (void)ns;
+#endif
         }
     };
     // READ-PATH SEGMENTS. Reads cost 96us with no writers and 110-240us under
