@@ -576,6 +576,24 @@ private:
     // of writes. config_.delayed_write_bytes_per_sec is now a FLOOR: the measured
     // rate can only lift it, so this cannot pace more aggressively than before.
     std::atomic<uint64_t> observed_flush_bps_{0};
+
+    // STALENESS OF THE ABOVE. observed_flush_bps_ is written only when a flush
+    // COMPLETES, so while flushes are gated it holds a rate the pipeline is no
+    // longer achieving -- and pacing against it means not pacing at all. Writers
+    // are then admitted at the last good rate until the backlog reaches the hard
+    // STOP at pressure>=200, which is the burst-then-wall shape rather than the
+    // gentle slowdown the SLOWDOWN band exists to provide.
+    //
+    // The fix decays the estimate toward the configured floor while no flush
+    // reports. The decay PERIOD needs no tuning constant because the estimate
+    // predicts it: one flush of observed_flush_bytes_ at observed_flush_bps_
+    // should take bytes/bps seconds, so if that long passes with nothing
+    // retiring, the estimate is demonstrably at least 2x too high -- halve it,
+    // once per elapsed period. Decay only ever runs inside the SLOWDOWN band,
+    // where flushes are supposed to be continuous, so silence there is evidence
+    // of gating rather than of an idle database.
+    std::atomic<uint64_t> observed_flush_bytes_{0};   // bytes in the last measured flush
+    std::atomic<uint64_t> flush_bps_stamp_ns_{0};     // steady_clock ns of that measurement
     
     // Background flush threads
     std::vector<std::thread> flush_threads_;

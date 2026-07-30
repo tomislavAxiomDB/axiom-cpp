@@ -614,6 +614,25 @@ void Database::ApplyWriteBackpressure(size_t write_bytes) {
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count());
     uint64_t pace_bps = observed_flush_bps_.load(std::memory_order_relaxed);
+    // DECAY A STALE ESTIMATE (see observed_flush_bytes_/flush_bps_stamp_ns_).
+    // Reached only inside the SLOWDOWN band, where flushes should be retiring
+    // continuously; silence here means they are gated, and a held-over rate
+    // would suppress the slowdown exactly when it is needed. The period is the
+    // time one flush should take at the estimate itself, so nothing is tuned:
+    // every period of silence proves the estimate at least 2x high, and halving
+    // per period walks it down to the configured floor.
+    const uint64_t stamp_ns = flush_bps_stamp_ns_.load(std::memory_order_relaxed);
+    const uint64_t last_bytes = observed_flush_bytes_.load(std::memory_order_relaxed);
+    // The triple is read without a lock, so a concurrent flush completion can
+    // pair a fresh rate with a stale stamp. That mis-scales one Put's sleep and
+    // self-corrects on the next; it cannot mis-order the pacing clock below.
+    if (pace_bps > 0 && stamp_ns > 0 && last_bytes > 0 && now_ns > stamp_ns) {
+        const uint64_t period_ns = last_bytes * 1000000000ull / pace_bps;
+        if (period_ns > 0) {
+            const uint64_t halvings = (now_ns - stamp_ns) / period_ns;
+            pace_bps = halvings >= 64 ? 0 : (pace_bps >> halvings);
+        }
+    }
     if (pace_bps < config_.delayed_write_bytes_per_sec)
         pace_bps = config_.delayed_write_bytes_per_sec;
     const uint64_t cost_ns = static_cast<uint64_t>(write_bytes) * 1000000000ull / pace_bps;
@@ -3466,6 +3485,14 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
             uint64_t prev = observed_flush_bps_.load(std::memory_order_relaxed);
             const uint64_t next = prev == 0 ? bps : (prev * 7 + bps) / 8;
             observed_flush_bps_.store(next, std::memory_order_relaxed);
+            // Stamp the measurement so the consumer can tell a live rate from a
+            // held-over one, and record the size it was measured over so the
+            // decay period derives from this flush rather than a constant.
+            observed_flush_bytes_.store(set_bytes, std::memory_order_relaxed);
+            flush_bps_stamp_ns_.store(static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count()),
+                std::memory_order_relaxed);
         }
     }
     
