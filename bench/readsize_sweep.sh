@@ -34,6 +34,14 @@ echo "=== GATE: reader + compaction tests at 256 and 1024 pages ===" >> "$D"
 for P in 256 1024; do
   for T in --test-sorted-run-reader --test-compaction; do
     while pgrep -x axiom-cpp >/dev/null; do sleep 2; done
+    # WIPE THE FIXED TEST DIR FIRST. These tests use build/test-data as a hardcoded
+    # path and do NOT clean it, so leftovers from any earlier test make the next one
+    # fail on stale buckets. That produced a FALSE "GATE FAILED pages=256" -- at the
+    # UNCHANGED default -- which looked exactly like a regression in the read-size
+    # change; `rm -rf build/test-data` then passed 8000 entries with the identical
+    # binary. A gate that can fail for reasons unrelated to what it gates is worse
+    # than no gate, because the abort is believable.
+    rm -rf build/test-data
     if AXIOM_CMP_READ_PAGES=$P ./build/axiom-cpp $T >> "$D" 2>&1; then
       echo "GATE ok pages=$P $T" >> "$D"
     else
