@@ -29,6 +29,7 @@
 #include <iostream>
 #include <condition_variable>
 #include "absl/container/btree_map.h"
+#include "absl/container/flat_hash_map.h"
 
 namespace axiom {
 
@@ -458,7 +459,9 @@ public:
     // (what Get actually consults). SIZE_MAX if bucket unknown / no candidate.
     size_t DebugCandidatePage(const std::string& bucket_id, const std::vector<uint8_t>& key) const {
         std::shared_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
-        auto it = bucket_metadata_.find(bucket_id);
+        if (!bucket_id_allocator_) return SIZE_MAX;
+        auto it = bucket_metadata_.find(
+            static_cast<uint16_t>(bucket_id_allocator_->ParseBucketId(bucket_id)));
         if (it == bucket_metadata_.end()) return SIZE_MAX;
         return it->second->find_candidate_page(key);
     }
@@ -861,7 +864,14 @@ private:
     // section. RocksDB states the rule as: never do disk I/O under the mutex.
     // Nothing mutates a published BucketMetadata in place, which is what makes
     // handing readers a const pointer sound.
-    std::map<std::string, std::shared_ptr<const BucketMetadata>> bucket_metadata_;
+    // KEYED BY BUCKET NUMBER, not by the "bucket-NNNN" string. This is on the Get
+    // hot path: every candidate probe used to build a std::string and then walk a
+    // red-black tree with STRING comparisons and pointer chasing. Bucket ids come
+    // from a bounded pool [0, max_bucket_id], so an integer hash map is O(1) with
+    // one cache miss and no allocation. On-disk names are unchanged -- this is
+    // purely the in-memory index, and callers that need the string form (logging,
+    // paths) convert at the point of use via BucketIdToString.
+    absl::flat_hash_map<uint16_t, std::shared_ptr<const BucketMetadata>> bucket_metadata_;
     // Sum of num_pages() over every published run, maintained incrementally so
     // AdaptiveSetBytes() needs neither the lock below nor an O(runs) scan.
     // MEASURED 2026-07-26: computing it by scanning under a shared_lock put
@@ -986,7 +996,9 @@ private:
     // bucket_metadata_mutex_ EXCLUSIVELY; both keep disk_pages_total_ in
     // lockstep with the map, so every mutation path must go through them.
     void PublishBucketMetadataLocked(const std::string& bucket_id, BucketMetadata md);
+    void PublishBucketMetadataLocked(uint16_t bucket_num, BucketMetadata md);
     void RetireBucketMetadataLocked(const std::string& bucket_id);
+    void RetireBucketMetadataLocked(uint16_t bucket_num);
     void EnsureActiveMemtableSet();
     void TriggerFlushIfNeeded();
     void FlushWorkerThread();

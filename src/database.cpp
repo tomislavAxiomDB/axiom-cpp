@@ -1702,7 +1702,7 @@ bool Database::Get(const uint8_t* key, size_t key_len,
     //                           publish, and memtables are searched first)
     //   stale / commit-race  -> skip + flag; a miss re-resolves on the
     //                           bounded retry ladder (races are microseconds)
-    std::vector<std::string> bucket_order;
+    std::vector<uint16_t> bucket_order;   // numeric: no per-candidate string
     bool had_unresolved = false;
     auto resolve_candidates = [&](std::vector<uint16_t>& candidates) {
         bucket_order.clear();
@@ -1739,7 +1739,7 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                   [](const auto& a, const auto& b) { return a.first > b.first; });
         bucket_order.reserve(by_recency.size());
         for (const auto& [sq, v] : by_recency) {
-            bucket_order.push_back(BucketIdAllocator::BucketIdToString(v));
+            bucket_order.push_back(v);
         }
     };
     bool zero_candidates = false;
@@ -1755,7 +1755,9 @@ bool Database::Get(const uint8_t* key, size_t key_len,
         // Cold-map bootstrap (restart before the TRLMap is authoritative):
         // the one remaining enumeration path, pending the Replay-gated-reads
         // decision. Never taken while the map is authoritative.
-        bucket_order = GetBucketsByRecency();
+        // Cold path: convert the recency strings to numbers once.
+        for (const std::string& b : GetBucketsByRecency())
+            bucket_order.push_back(static_cast<uint16_t>(bucket_id_allocator_->ParseBucketId(b)));
     }
     // Probe attempts: routed candidates, then bounded RE-RESOLUTIONS on
     // transition flags — never an enumeration retry.
@@ -1763,7 +1765,7 @@ bool Database::Get(const uint8_t* key, size_t key_len,
     for (int probe_attempt = 0; probe_attempt < 2; probe_attempt++) {
     bool saw_skip = false;
     {
-        for (const std::string& bucket_id : bucket_order) {
+        for (const uint16_t bucket_id : bucket_order) {
             // Resolve THIS candidate under a brief shared lock, copy the
             // refcounted metadata out, and release before any page read. Two
             // properties matter and they pull in opposite directions:
@@ -2092,8 +2094,7 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                 // the fcN prediction in the TRLMap diag line. Parse cost is
                 // paid only on this rare path (~0.2/get), never on hits.
                 if (bucket_id_allocator_) {
-                    const int t = bucket_id_allocator_->TierOfBucket(
-                        bucket_id_allocator_->ParseBucketId(bucket_id));
+                    const int t = bucket_id_allocator_->TierOfBucket(bucket_id);
                     if (t >= 0 && static_cast<size_t>(t) < stat_probe_fp_tier_.size())
                         stat_probe_fp_tier_[static_cast<size_t>(t)].fetch_add(
                             1, std::memory_order_relaxed);
@@ -3208,9 +3209,18 @@ bool Database::EnsureTierExists(uint32_t tier) {
 }
 
 void Database::PublishBucketMetadataLocked(const std::string& bucket_id, BucketMetadata md) {
+    // The metadata already carries its own number, so no parse and no dependency
+    // on bucket_id_allocator_ -- which matters because LoadBucketMetadata()
+    // publishes during construction and must not assume the allocator exists yet.
+    (void)bucket_id;
+    const auto num = static_cast<uint16_t>(md.bucket_number);
+    PublishBucketMetadataLocked(num, std::move(md));
+}
+
+void Database::PublishBucketMetadataLocked(uint16_t bucket_num, BucketMetadata md) {
     const uint64_t new_pages = static_cast<uint64_t>(md.num_pages());
     auto shared = std::make_shared<const BucketMetadata>(std::move(md));
-    auto it = bucket_metadata_.find(bucket_id);
+    auto it = bucket_metadata_.find(bucket_num);
     if (it != bucket_metadata_.end()) {
         // Re-publish of a live id (recovery/reload): discount the old extent
         // first. Readers already holding the old pointer keep a valid object —
@@ -3219,13 +3229,18 @@ void Database::PublishBucketMetadataLocked(const std::string& bucket_id, BucketM
                                     std::memory_order_relaxed);
         it->second = std::move(shared);
     } else {
-        bucket_metadata_.emplace(bucket_id, std::move(shared));
+        bucket_metadata_.emplace(bucket_num, std::move(shared));
     }
     disk_pages_total_.fetch_add(new_pages, std::memory_order_relaxed);
 }
 
 void Database::RetireBucketMetadataLocked(const std::string& bucket_id) {
-    auto it = bucket_metadata_.find(bucket_id);
+    RetireBucketMetadataLocked(
+        static_cast<uint16_t>(bucket_id_allocator_->ParseBucketId(bucket_id)));
+}
+
+void Database::RetireBucketMetadataLocked(uint16_t bucket_num) {
+    auto it = bucket_metadata_.find(bucket_num);
     if (it == bucket_metadata_.end()) return;  // already retired; counter untouched
     disk_pages_total_.fetch_sub(static_cast<uint64_t>(it->second->num_pages()),
                                 std::memory_order_relaxed);
@@ -3319,7 +3334,7 @@ std::string Database::EffectiveKDiagString() const {
         std::shared_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
         runs.reserve(bucket_metadata_.size());
         for (const auto& [bid, md] : bucket_metadata_) {
-            const uint32_t id = bucket_id_allocator_->ParseBucketId(bid);
+            const uint32_t id = bid;   // map is keyed by bucket number
             uint32_t tier = 0;
             for (size_t t = 0; t < bucket_id_allocator_->NumTiers(); ++t) {
                 const auto [lo, hi] = bucket_id_allocator_->TierRange(static_cast<uint32_t>(t));
@@ -4049,7 +4064,8 @@ std::vector<std::string> Database::GetBucketsByRecency() const {
     std::vector<std::string> result;
     result.reserve(order.size());
     for (const std::string& bucket_id : order) {
-        if (bucket_metadata_.find(bucket_id) != bucket_metadata_.end()) {
+        const auto num = static_cast<uint16_t>(bucket_id_allocator_->ParseBucketId(bucket_id));
+        if (bucket_metadata_.find(num) != bucket_metadata_.end()) {
             result.push_back(bucket_id);
         }
     }
