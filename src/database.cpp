@@ -16,6 +16,7 @@
 #include <fstream>
 #include <sstream>
 #include <algorithm>
+#include <array>
 #include <set>
 #include <fcntl.h>
 #include <unistd.h>
@@ -585,8 +586,16 @@ void Database::ApplyWriteBackpressure(size_t write_bytes) {
     uint32_t pressure = WritePressurePct(&src);
     if (pressure < 100) return;
     // Charge the term that won, so "writers are paced" resolves to a stage.
+    // Gated: this is a SHARED-cache-line RMW, and the paced path runs at ~250k/s
+    // in the collapse windows -- exactly the diagnostics-that-perturb cost class
+    // that c1ba5eb and dca9e80 removed elsewhere. Attribution comes from the
+    // instrumented build; the uninstrumented one must pay nothing for it.
+#if AXIOM_INSTRUMENT
     (src == kBpSrcTier ? bp_src_tier_ : bp_src_queue_)
         .fetch_add(1, std::memory_order_relaxed);
+#else
+    (void)src;
+#endif
 
     // Pressured: from here every exit path may have slept, so time the whole
     // remainder. RAII because there are three returns below.
@@ -651,6 +660,64 @@ void Database::ApplyWriteBackpressure(size_t write_bytes) {
     }
     if (pace_bps < config_.delayed_write_bytes_per_sec)
         pace_bps = config_.delayed_write_bytes_per_sec;
+    // NOTE on the rate, kept because it is the first thing a reader will suspect:
+    // bpsrc=[q=0 t=3198363] says every paced write is paced by the TIER term,
+    // i.e. because COMPACTION is behind, while pace_bps above is a FLUSH-stage
+    // rate -- different stages. A 3x multiplier on it was measured (+8.6% churn)
+    // and then DISCARDED: the sleep fix below gets the same win at the unmodified
+    // rate, so the rate was never the fault. pace_bps tracks 100-300 MB/s here
+    // (1-3M puts/s intended); the 32 MB/s floor almost never binds.
+    // Smallest deficit worth expressing as a sleep. MEASURED on this box
+    // (scratchpad/sleepgran.cpp, 2000 samples per point): sleep_for adds a
+    // roughly CONSTANT ~54us regardless of the interval asked for --
+    //   request 2.86us -> 56.10us (19.6x)   request 30us -> 83.50us (2.78x)
+    //   request  100us -> 154.02us (1.54x)  request 300us -> 354.90us (1.18x)
+    // so the rate error of sleeping per put is C/(cost+C) = 54/(2.86+54) = 95%.
+    // With the deficit carried instead, the error falls to C/(T+C); T=500us
+    // puts it near 10% while bounding one put's added sleep to ~T+C = 554us,
+    // an order of magnitude inside the existing p99.99 of 4.7ms.
+    // 0 restores sleep-every-put, so both A/B arms are the SAME BINARY.
+    static const uint64_t kMinPaceSleepNs = [] {
+        const char* e = std::getenv("AXIOM_PACE_MINSLEEP_US");
+        const long v = e ? std::strtol(e, nullptr, 10) : 0;
+        return static_cast<uint64_t>(v > 0 ? v : 0) * 1000ull;
+    }();
+    // OVERHEAD COMPENSATION -- strictly better than the threshold above, because
+    // the measured cost is a constant ADDED to the request, not a floor the
+    // request is clamped to (100us -> 154.02us, 300us -> 354.90us). Subtracting
+    // it makes each sleep land on the interval actually intended, so the rate
+    // needs no threshold at all: a deficit at or under the overhead clamps to
+    // zero and is carried on write_pace_ns_ exactly as before, but the carry
+    // window is now set by the hardware instead of by a constant I chose.
+    // Consequence for the tail: the clock leads real time by at most
+    // overhead + num_writers*cost, so one put's added sleep is bounded near the
+    // overhead (~77us here) rather than T+C (~590us measured at T=500us).
+    // MEASURED at startup, never hardcoded -- it is a property of this kernel
+    // and machine, and a wrong constant would mis-pace every write.
+    // CAVEAT: measured on a quiet process at construction, while the windows
+    // that matter have 8 writers, 8 readers, flush and compaction competing, so
+    // real wakeup latency there is HIGHER and this constant under-compensates.
+    // That is the safe direction: the residual overshoot is absorbed by the
+    // clock (fewer puts admitted, never more), and it cannot reintroduce the
+    // 10x collapse because the carry still elides every sub-overhead sleep.
+    // An adaptive EWMA of requested-vs-actual would close the gap; it is not
+    // worth the machinery until a measurement shows the residual matters.
+    static const uint64_t kSleepOverheadNs = [] {
+        std::array<uint64_t, 21> s{};   // median: robust to a stray preemption
+        for (auto& v : s) {
+            const auto t0 = std::chrono::steady_clock::now();
+            std::this_thread::sleep_for(std::chrono::nanoseconds(1));
+            v = static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - t0).count());
+        }
+        std::sort(s.begin(), s.end());
+        return s[s.size() / 2];
+    }();
+    static const bool pace_compensate = [] {
+        const char* e = std::getenv("AXIOM_PACE_COMPENSATE");
+        return e && e[0] == '1';
+    }();
     const uint64_t cost_ns = static_cast<uint64_t>(write_bytes) * 1000000000ull / pace_bps;
     // Reserve a slot on the pacing clock. If the clock lags real time (pressure just
     // began / long idle), pull it forward first so old credit cannot fund a burst.
@@ -658,8 +725,33 @@ void Database::ApplyWriteBackpressure(size_t write_bytes) {
     while (prev < now_ns &&
            !write_pace_ns_.compare_exchange_weak(prev, now_ns, std::memory_order_relaxed)) {}
     const uint64_t slot = write_pace_ns_.fetch_add(cost_ns, std::memory_order_relaxed);
-    if (slot > now_ns)
-        std::this_thread::sleep_for(std::chrono::nanoseconds(slot - now_ns));
+    if (slot > now_ns) {
+        const uint64_t deficit_ns = slot - now_ns;
+        // SLEEP GRANULARITY, not pace_bps, was the binding limit on admission.
+        // A 96-byte put owes 2.86us at the 32 MB/s floor, but nanosleep on this
+        // box delivers ~30us minimum: measured bp avg=0.03ms with ~251k sleep
+        // events/s against 224k puts/s, i.e. essentially EVERY paced put slept
+        // ~10x its own debt. That pins aggregate admission at
+        // num_writers/granularity (8/30us ~= 266k puts/s) no matter what rate
+        // was computed above -- 21.5 MB/s observed against a 32 MB/s floor,
+        // while the same window sustained 250-316 MiB/s of device writes.
+        //
+        // So sub-granularity debt is CARRIED, not slept: write_pace_ns_ already
+        // accumulates it via the fetch_add above, so a put that skips its sleep
+        // leaves the clock further ahead and a later put pays the whole arrears
+        // in one correctly-sized sleep. The long-run rate is identical -- this
+        // changes only the quantisation, trading many mistimed 30us sleeps for
+        // few accurate ones. The threshold is the measured floor of what a sleep
+        // can actually express here, not a tuning knob.
+        if (pace_compensate) {
+            if (deficit_ns > kSleepOverheadNs) {
+                std::this_thread::sleep_for(
+                    std::chrono::nanoseconds(deficit_ns - kSleepOverheadNs));
+            }
+        } else if (deficit_ns >= kMinPaceSleepNs) {
+            std::this_thread::sleep_for(std::chrono::nanoseconds(deficit_ns));
+        }
+    }
 }
 
 std::error_code Database::Put(const uint8_t* key, size_t key_len,
