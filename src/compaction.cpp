@@ -27,6 +27,16 @@ namespace {
 
 constexpr size_t kPageSize = 4096;
 
+// Input chunks (1MB each) a partition keeps in flight across ALL its cursors.
+// Sized against the device rather than the merge: fio on this box returns 19.1k
+// IOPS at queue depth 1 and 99.9k at 32, so a stream that holds one request open
+// gets a fraction of the drive no matter how fast the drive is. 8 chunks is
+// ~64 queued 128KB device requests per partition (max_sectors_kb=128 splits
+// them), which is the same order as the 8 synchronous point-lookup readers it
+// shares the device with -- enough to stop losing the arbitration, not enough to
+// take it over. Raising this trades read latency for compaction drain rate.
+constexpr size_t kPartitionReadChunks = 8;
+
 // Reuse same validation as flush: pages_before_flush constraints
 bool ValidateFlushParams(size_t pages_before_flush, std::error_code& error) {
     if (pages_before_flush == 0) {
@@ -283,10 +293,19 @@ bool MergePartition(const std::string& data_directory,
     // sstable's worth of skipping — the subset choice guarantees it).
     std::vector<RunCursor> cursors;
     cursors.reserve(input_runs.size());
+    // READ DEPTH IS A PER-PARTITION BUDGET, not a per-cursor constant. The
+    // consumer is one thread: it reads from whichever cursor runs dry, so what
+    // the device sees is the SUM of the cursors' outstanding chunks. Budget that
+    // sum (kPartitionReadChunks) and divide it across the inputs -- a 2-input
+    // deep merge gets depth 4 each, an 8-input shallow merge keeps depth 1 and so
+    // keeps its historical footprint. Memory is bounded by construction:
+    // (budget + inputs) * 1MB per partition, ~10MB, independent of input count.
+    const size_t read_depth = std::max<size_t>(
+        1, kPartitionReadChunks / std::max<size_t>(1, input_runs.size()));
     for (const PartitionInputRun& run : input_runs) {
         auto reader = std::make_unique<SortedRunReader>();
         if (!reader->Open(run.sst_paths, run.vpmeta_path, run.skip_leading_partial,
-                          run.start_page)) {
+                          run.start_page, read_depth)) {
             error = std::make_error_code(std::errc::io_error);
             return false;
         }
@@ -327,7 +346,10 @@ bool MergePartition(const std::string& data_directory,
     // compaction is the DOMINANT byte consumer -- its read traffic alone is
     // 228 MB/s and it writes 2.5x the bytes per user op that a load does -- so
     // decoupling here matters more in steady state than the flush side did.
-    AsyncPageWriter page_writer(buffer_size, 8);  // 8x1MB: ride device bursts
+    // 8x1MB buffers to ride device bursts, 4 writer threads so the partition can
+    // hold 4 writes open instead of 1 (see AsyncPageWriter: acq was 2.53s of a
+    // 5.13s loop, the producer stalling on a serial drain).
+    AsyncPageWriter page_writer(buffer_size, 8, 4);
     if (page_writer.alloc_failed()) {
         close(sstable_fd);
         { std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " page buffer alloc" << std::endl; error = std::error_code(ENOMEM, std::system_category()); }
@@ -605,7 +627,8 @@ bool MergePartition(const std::string& data_directory,
                 // Hand off and take a fresh buffer; blocks only when every
                 // pooled buffer is still in flight. Errors surface at the next
                 // Drain(), which always precedes an fsync or a publish.
-                page_writer.Submit(sstable_fd, output_buffer, buffer_size);
+                page_writer.Submit(sstable_fd, output_buffer, buffer_size,
+                                   static_cast<off_t>(total_pages_written * kPageSize));
                 {
                     const auto ta0 = std::chrono::steady_clock::now();
                     output_buffer = page_writer.Acquire();  // already zeroed
@@ -725,7 +748,8 @@ bool MergePartition(const std::string& data_directory,
     }
     if (actual_pages > 0) {
         size_t bytes_to_write_final = actual_pages * kPageSize;  // block-aligned
-        page_writer.Submit(sstable_fd, output_buffer, bytes_to_write_final);
+        page_writer.Submit(sstable_fd, output_buffer, bytes_to_write_final,
+                           static_cast<off_t>(total_pages_written * kPageSize));
         output_buffer = nullptr;  // owned by the writer from here
         const auto tfd0 = std::chrono::steady_clock::now();
         if (int de = page_writer.Drain(); de != 0) {

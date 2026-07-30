@@ -1,6 +1,7 @@
 #ifndef SORTED_RUN_READER_H
 #define SORTED_RUN_READER_H
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -37,8 +38,13 @@ public:
     // fence key is <= the bound, so it can only land at or before the first
     // needed record; MergePartition's existing advance-past-lower-bound loop
     // remains as the correctness backstop.
+    // prefetch_depth: chunks kept in flight ahead of the consumer (see PfSlot).
+    // 1 reproduces the historical double buffer. The CALLER owns this number
+    // because only it knows how many cursors share the device -- depth is a
+    // per-merge budget divided across inputs, not a per-reader preference.
     bool Open(const std::vector<std::string>& sst_paths, const std::string& vpmeta_path,
-              bool skip_leading_partial = false, uint64_t start_page = 0);
+              bool skip_leading_partial = false, uint64_t start_page = 0,
+              size_t prefetch_depth = 1);
 
     void Close();
 
@@ -71,8 +77,9 @@ private:
     // made every reader chain latency-bound (~0.08ms per 16KB = a ~200MB/s
     // ceiling per stream BEFORE interleaved merge CPU; measured merge bodies
     // moved ~120MB/s total against a 420MB/s device). Large requests amortize
-    // the latency; memory cost is 1MB per open cursor (bounded: ~16 cursors
-    // per merge worst case).
+    // the latency; memory cost is (prefetch_depth + 1) MB per open cursor, and
+    // the caller keeps the product bounded by dividing a per-merge chunk budget
+    // across its inputs (see kPartitionReadChunks).
     static constexpr size_t kReadChunkPages = 256;
     static constexpr size_t kReadChunkBytes = kPageSize * kReadChunkPages;
 
@@ -86,34 +93,63 @@ private:
     uint64_t total_pages_ = 0;
     std::vector<uint8_t> vpmeta_;
 
-    // PREFETCH. RefillBuffer's 1MB O_DIRECT read left the merge thread idle for
-    // its whole duration: a ~500MB input run is ~500 such reads at ~3ms, ~1.5s
-    // blocked against a measured ~5.6s merge body (~27%). Bigger chunks cannot
-    // help -- the transfer is bandwidth-bound -- and fadvise/readahead are inert
-    // under O_DIRECT, so the only recovery is overlapping the read with the parse.
+    // PREFETCH RING. A depth-1 double buffer left the merge thread blocked inside
+    // pread for 81% of a deep-merge body (measured: refill=11.28s of a 13.88s
+    // loop, reproduced within 6% across three runs), because the only overlap it
+    // can offer is the PARSE of one chunk against the READ of the next -- and
+    // parse is ~1ms against ~11ms. Two things that look like fixes are not:
+    // bigger chunks leave that ratio unchanged (both terms scale with size), and
+    // splitting one chunk into concurrent pieces leaves the consumer waiting for
+    // the whole chunk anyway (measured: 6.6s vs 6.8s, see the note in the .cpp).
+    // Only DEPTH fixes it. With D chunks continuously in flight the per-chunk wait
+    // amortizes toward read_time/D, and the stream's share of a device it contends
+    // for with 8 synchronous point-lookup readers rises in proportion, because
+    // throughput at fixed request size is outstanding-requests bound (Little's
+    // law), not bandwidth bound. This is what RocksDB's compaction_readahead_size
+    // (2MB default, forced nonzero under direct IO) buys with its
+    // FilePrefetchBuffer; the ring is the same idea stated explicitly.
     //
-    // A persistent worker preads the NEXT chunk into spare_buffer_ while the
-    // consumer parses read_buffer_; RefillBuffer then swaps. pread (not
-    // lseek+read) means the shared fd has no file offset to race on. The
-    // prefetch is consumed only on an EXACT (fd, offset, bytes) match with what
-    // RefillBuffer needs, so any mis-prediction -- notably sstable rollover --
-    // discards it and falls back to a direct read: degraded, never wrong.
-    uint8_t* spare_buffer_ = nullptr;
-    std::thread pf_worker_;
+    // ONE THREAD PER SLOT: a blocking pread holds exactly one request open, so
+    // depth costs threads (there is no io_uring in this build). Slots are issued
+    // in stream order and consumed from the head. Two rules are load-bearing:
+    //   - A head that does not match the exact (fd, offset, bytes) RefillBuffer
+    //     needs drains the ring and falls back to a direct read. Degraded, never
+    //     wrong. Only chunks lying wholly inside the current sstable are issued,
+    //     so in practice this fires once per rollover.
+    //   - The ring is DRAINED BEFORE EVERY close(current_fd_). A worker blocked in
+    //     pread on a closed descriptor is not merely an EBADF: the number can be
+    //     reused by another thread's open() and the read would then land in our
+    //     buffer from the wrong file.
+    static constexpr size_t kMaxPrefetchDepth = 8;
+    struct PfSlot {
+        uint8_t* buf = nullptr;   // owned by the worker while pending
+        int fd = -1;
+        off_t off = 0;
+        size_t bytes = 0;
+        ssize_t n = 0;
+        bool pending = false;     // issued, worker has not finished
+        bool done = false;        // result ready to collect
+        std::thread worker;       // started lazily on this slot's first issue
+    };
+    std::array<PfSlot, kMaxPrefetchDepth> pf_slots_;
+    size_t pf_depth_ = 1;         // slots in use
+    size_t pf_head_ = 0;          // next slot to consume
+    size_t pf_count_ = 0;         // slots issued and not yet consumed
+    uint64_t pf_next_page_ = 0;   // global page of the next chunk to issue
     std::mutex pf_mu_;
     std::condition_variable pf_cv_;
     bool pf_shutdown_ = false;
-    bool pf_inflight_ = false;   // worker has a request it has not finished
-    bool pf_done_ = false;       // result ready to collect
-    bool pf_valid_ = false;      // a prefetch was issued and not yet consumed
-    ssize_t pf_n_ = 0;
-    int pf_fd_ = -1;
-    off_t pf_off_ = 0;
-    size_t pf_bytes_ = 0;
-    void StartPrefetchWorker();
-    void StopPrefetchWorker();
-    void IssuePrefetch(int fd, off_t off, size_t bytes);
-    ssize_t CollectPrefetch();
+
+    // Top the ring up to pf_depth_ with the chunks that follow the stream
+    // position, issuing only whole chunks inside [file_start_page, file_end_page).
+    void PrefetchWorkerLoop(size_t slot);   // one slot's pread loop, until shutdown
+    void FillPrefetchRing(int fd, uint64_t file_start_page, uint64_t file_end_page);
+    // Take the head slot if it is exactly the request described; swaps its buffer
+    // into read_buffer_ and returns its byte count. Returns -1 on any mismatch
+    // (having drained the ring) so the caller reads directly.
+    ssize_t ConsumePrefetchHead(int fd, off_t off, size_t bytes);
+    void DrainPrefetchRing();     // await every pending slot, empty the ring
+    void StopPrefetchWorkers();   // drain, join, free slot buffers
 
     size_t current_sst_index_ = 0;
     int current_fd_ = -1;

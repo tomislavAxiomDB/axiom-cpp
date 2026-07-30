@@ -30,7 +30,8 @@ SortedRunReader::~SortedRunReader() {
 }
 
 bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std::string& vpmeta_path,
-                           bool skip_leading_partial, uint64_t start_page) {
+                           bool skip_leading_partial, uint64_t start_page,
+                           size_t prefetch_depth) {
     Close();
     if (sst_paths.empty()) {
         std::cerr << "[SortedRunReader::Open] sst_paths empty" << std::endl;
@@ -81,10 +82,21 @@ bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std:
         return false;
     }
     read_buffer_ = static_cast<uint8_t*>(aligned);
-    void* aligned2 = nullptr;
-    if (posix_memalign(&aligned2, kPageSize, kReadChunkBytes) == 0) {
-        spare_buffer_ = static_cast<uint8_t*>(aligned2);   // prefetch target
+
+    // Ring buffers. A slot that fails to allocate simply lowers the depth --
+    // memory pressure degrades prefetch, it never fails the merge.
+    pf_depth_ = std::clamp<size_t>(prefetch_depth, 1, kMaxPrefetchDepth);
+    for (size_t i = 0; i < pf_depth_; ++i) {
+        void* slot_buf = nullptr;
+        if (posix_memalign(&slot_buf, kPageSize, kReadChunkBytes) != 0) {
+            pf_depth_ = i;
+            break;
+        }
+        pf_slots_[i].buf = static_cast<uint8_t*>(slot_buf);
     }
+    pf_head_ = 0;
+    pf_count_ = 0;
+    pf_next_page_ = 0;
 
     // Position at start_page. sst_page_offsets_ has one entry per path plus a
     // trailing total, so sstable s spans pages [offsets[s], offsets[s+1]).
@@ -113,6 +125,7 @@ bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std:
     current_fd_ = open(sst_paths_[current_sst_index_].c_str(), kODirectFlags);
     if (current_fd_ < 0) {
         std::cerr << "[SortedRunReader::Open] sst open(O_DIRECT) failed path=" << sst_paths_[current_sst_index_] << " errno=" << errno << " " << strerror(errno) << std::endl;
+        StopPrefetchWorkers();   // releases the ring buffers allocated above
         std::free(read_buffer_);
         read_buffer_ = nullptr;
         vpmeta_.clear();
@@ -123,10 +136,10 @@ bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std:
 }
 
 void SortedRunReader::Close() {
-    // ORDER IS LOAD-BEARING: the prefetch worker holds spare_buffer_ and the fd,
-    // so it must be stopped before either is released or it preads into freed
+    // ORDER IS LOAD-BEARING: the prefetch workers hold slot buffers and the fd,
+    // so they must be stopped before either is released or they pread into freed
     // memory / a closed descriptor.
-    StopPrefetchWorker();
+    StopPrefetchWorkers();
     if (current_fd_ >= 0) {
         close(current_fd_);
         current_fd_ = -1;
@@ -135,13 +148,6 @@ void SortedRunReader::Close() {
         std::free(read_buffer_);
         read_buffer_ = nullptr;
     }
-    if (spare_buffer_) {
-        std::free(spare_buffer_);
-        spare_buffer_ = nullptr;
-    }
-    pf_fd_ = -1;
-    pf_off_ = 0;
-    pf_bytes_ = 0;
     logical_buffer_.clear();
     parse_pos_ = 0;
     run_stream_offset_ = 0;
@@ -186,77 +192,137 @@ size_t SortedRunReader::GetCurrentSstIndex() const {
 }
 
 // NOTE (measured, do not re-try): quartering each 1MB chunk read into 4
-// concurrent 256KB preads (qd4 per cursor) did NOT move refill (6.6s vs
-// 6.8s on the deep-merge body) -- the cursor is not queue-depth-limited,
-// and the device is not bandwidth-saturated during merges (~385 of ~766
-// MB/s mixed). The residual refill wait is device time-sharing with the
-// merge's own 1MB output writes plus CPU scheduling of the reader thread
-// under flip-worker fan-out.
+// concurrent 256KB preads did NOT move refill (6.6s vs 6.8s on the deep-merge
+// body). READ THE SCOPE OF THAT RESULT CAREFULLY -- it changed request SIZE at
+// constant PIPELINE DEPTH: the consumer still waited for the whole chunk before
+// parsing, so one chunk-time of latency stayed on the critical path either way.
+// It says splitting a chunk is pointless. It does NOT say the cursor is
+// queue-depth-limited-proof, and the earlier conclusion drawn from it ("the
+// cursor is not queue-depth-limited") was wrong: refill is 81% of a deep body,
+// which is a duty cycle, and duty cycle only responds to depth. See the ring.
 
-void SortedRunReader::StartPrefetchWorker() {
-    if (pf_worker_.joinable()) return;
-    pf_worker_ = std::thread([this]() {
-        std::unique_lock<std::mutex> lk(pf_mu_);
-        for (;;) {
-            pf_cv_.wait(lk, [this]() { return pf_shutdown_ || pf_inflight_; });
-            if (pf_shutdown_) return;
-            const int fd = pf_fd_;
-            const off_t off = pf_off_;
-            const size_t bytes = pf_bytes_;
-            uint8_t* const dst = spare_buffer_;
-            lk.unlock();
-            // pread: no shared file offset, so the consumer can read the same fd
-            // concurrently without an lseek race.
-            const ssize_t n = (fd >= 0 && bytes > 0 && dst != nullptr)
-                                  ? pread(fd, dst, bytes, off)
-                                  : -1;
-            lk.lock();
-            pf_n_ = n;
-            pf_inflight_ = false;
-            pf_done_ = true;
-            pf_cv_.notify_all();
-        }
-    });
+void SortedRunReader::PrefetchWorkerLoop(size_t slot) {
+    PfSlot& me = pf_slots_[slot];
+    std::unique_lock<std::mutex> lk(pf_mu_);
+    for (;;) {
+        pf_cv_.wait(lk, [this, &me]() { return pf_shutdown_ || me.pending; });
+        if (pf_shutdown_) return;
+        const int fd = me.fd;
+        const off_t off = me.off;
+        const size_t bytes = me.bytes;
+        uint8_t* const dst = me.buf;
+        lk.unlock();
+        // pread, not lseek+read: the fd's file offset belongs to the consumer and
+        // this thread must not disturb it.
+        const ssize_t n = pread(fd, dst, bytes, off);
+        lk.lock();
+        me.n = n;
+        me.pending = false;
+        me.done = true;
+        pf_cv_.notify_all();
+    }
 }
 
-void SortedRunReader::StopPrefetchWorker() {
-    if (!pf_worker_.joinable()) return;
+void SortedRunReader::FillPrefetchRing(int fd, uint64_t file_start_page, uint64_t file_end_page) {
+    if (pf_depth_ == 0 || fd < 0) return;
+    std::unique_lock<std::mutex> lk(pf_mu_);
+    // An empty ring re-anchors on the stream position: after a rollover or a
+    // discard, pf_next_page_ from the old file must not be believed.
+    if (pf_count_ == 0) pf_next_page_ = global_page_;
+    const uint64_t limit = std::min(file_end_page, total_pages_);
+    while (pf_count_ < pf_depth_ && pf_next_page_ + kReadChunkPages <= limit) {
+        const size_t slot = (pf_head_ + pf_count_) % pf_depth_;
+        PfSlot& s = pf_slots_[slot];
+        if (s.buf == nullptr || s.pending || s.done) break;   // cannot reuse yet
+        s.fd = fd;
+        s.off = static_cast<off_t>((pf_next_page_ - file_start_page) * kPageSize);
+        s.bytes = kReadChunkBytes;
+        s.n = 0;
+        s.pending = true;
+        if (!s.worker.joinable()) {
+            try {
+                s.worker = std::thread(&SortedRunReader::PrefetchWorkerLoop, this, slot);
+            } catch (const std::system_error&) {
+                // A slot left pending with no worker would never be cleared and
+                // the next consume would wait forever. Un-issue it and stop
+                // filling; the ring runs at whatever depth did start, and the
+                // slot is retried on a later fill. pf_depth_ must NOT shrink --
+                // the head/count indices are modular in it.
+                s.pending = false;
+                s.fd = -1;
+                s.bytes = 0;
+                break;
+            }
+        }
+        pf_next_page_ += kReadChunkPages;
+        ++pf_count_;
+    }
+    pf_cv_.notify_all();
+}
+
+ssize_t SortedRunReader::ConsumePrefetchHead(int fd, off_t off, size_t bytes) {
+    std::unique_lock<std::mutex> lk(pf_mu_);
+    if (pf_count_ == 0) return -1;
+    PfSlot& s = pf_slots_[pf_head_];
+    if (s.fd != fd || s.off != off || s.bytes != bytes) {
+        lk.unlock();
+        DrainPrefetchRing();   // stale stream position: start over from the read
+        return -1;
+    }
+    pf_cv_.wait(lk, [&s, this]() { return s.done || pf_shutdown_; });
+    if (!s.done) return -1;
+    const ssize_t n = s.n;
+    std::swap(read_buffer_, s.buf);   // the consumed chunk becomes the parse buffer
+    s.done = false;
+    s.fd = -1;
+    s.bytes = 0;
+    pf_head_ = (pf_head_ + 1) % pf_depth_;
+    --pf_count_;
+    return n;
+}
+
+void SortedRunReader::DrainPrefetchRing() {
+    std::unique_lock<std::mutex> lk(pf_mu_);
+    for (size_t i = 0; i < pf_depth_; ++i) {
+        PfSlot& s = pf_slots_[i];
+        pf_cv_.wait(lk, [&s, this]() { return !s.pending || pf_shutdown_; });
+        s.done = false;
+        s.fd = -1;
+        s.bytes = 0;
+    }
+    pf_head_ = 0;
+    pf_count_ = 0;
+}
+
+void SortedRunReader::StopPrefetchWorkers() {
+    DrainPrefetchRing();
     {
         std::lock_guard<std::mutex> lk(pf_mu_);
         pf_shutdown_ = true;
         pf_cv_.notify_all();
     }
-    pf_worker_.join();
+    for (size_t i = 0; i < kMaxPrefetchDepth; ++i) {
+        if (pf_slots_[i].worker.joinable()) pf_slots_[i].worker.join();
+    }
     std::lock_guard<std::mutex> lk(pf_mu_);
     pf_shutdown_ = false;
-    pf_inflight_ = false;
-    pf_done_ = false;
-    pf_valid_ = false;
-}
-
-void SortedRunReader::IssuePrefetch(int fd, off_t off, size_t bytes) {
-    if (spare_buffer_ == nullptr || fd < 0 || bytes == 0) return;
-    StartPrefetchWorker();
-    std::lock_guard<std::mutex> lk(pf_mu_);
-    if (pf_inflight_ || pf_done_) return;   // one outstanding at a time
-    pf_fd_ = fd;
-    pf_off_ = off;
-    pf_bytes_ = bytes;
-    pf_n_ = 0;
-    pf_inflight_ = true;
-    pf_done_ = false;
-    pf_valid_ = true;
-    pf_cv_.notify_all();
-}
-
-ssize_t SortedRunReader::CollectPrefetch() {
-    std::unique_lock<std::mutex> lk(pf_mu_);
-    if (!pf_valid_) return -1;
-    pf_cv_.wait(lk, [this]() { return pf_done_ || pf_shutdown_; });
-    const ssize_t n = pf_done_ ? pf_n_ : -1;
-    pf_done_ = false;
-    pf_valid_ = false;
-    return n;
+    for (size_t i = 0; i < kMaxPrefetchDepth; ++i) {
+        PfSlot& s = pf_slots_[i];
+        if (s.buf) {
+            std::free(s.buf);
+            s.buf = nullptr;
+        }
+        s.fd = -1;
+        s.off = 0;
+        s.bytes = 0;
+        s.n = 0;
+        s.pending = false;
+        s.done = false;
+    }
+    pf_depth_ = 1;
+    pf_head_ = 0;
+    pf_count_ = 0;
+    pf_next_page_ = 0;
 }
 
 bool SortedRunReader::RefillBuffer() {
@@ -282,28 +348,18 @@ bool SortedRunReader::RefillBuffer() {
     size_t bytes_to_read = pages_to_read * kPageSize;
 
     const off_t seek_off = static_cast<off_t>(offset_in_file);
+    const uint64_t file_end_page = sst_page_offsets_[current_sst_index_ + 1];
 
-    // Consume the prefetched chunk only on an EXACT match; anything else
-    // (notably sstable rollover) discards it and reads directly.
-    ssize_t n;
-    bool used_prefetch = false;
-    {
-        std::unique_lock<std::mutex> lk(pf_mu_);
-        used_prefetch = pf_valid_ && pf_fd_ == current_fd_ && pf_off_ == seek_off &&
-                        pf_bytes_ == bytes_to_read;
-    }
-    if (used_prefetch) {
-        n = CollectPrefetch();
-        if (n > 0) std::swap(read_buffer_, spare_buffer_);
-    } else {
-        if (pf_valid_) CollectPrefetch();   // drain a stale one before reusing spare
-        n = -1;
-    }
-    if (!used_prefetch || n <= 0) {
+    // Arm the ring before waiting on it, so the chunk needed now is issued
+    // together with the D-1 that follow it rather than alone.
+    FillPrefetchRing(current_fd_, file_start_page, file_end_page);
+    ssize_t n = ConsumePrefetchHead(current_fd_, seek_off, bytes_to_read);
+    if (n <= 0) {
         n = pread(current_fd_, read_buffer_, bytes_to_read, seek_off);
     }
     if (n <= 0) {
         if (n == 0 && current_sst_index_ + 1 < sst_paths_.size()) {
+            DrainPrefetchRing();   // no worker may hold this fd across the close
             close(current_fd_);
             current_fd_ = -1;
             current_sst_index_++;
@@ -316,24 +372,6 @@ bool SortedRunReader::RefillBuffer() {
 
     size_t bytes_read = static_cast<size_t>(n);
     size_t num_pages = bytes_read / kPageSize;
-
-    // Overlap the NEXT chunk's read with parsing this one. Same file only --
-    // rollover changes the fd, and a wrong guess would simply be discarded.
-    {
-        const uint64_t next_page = global_page_ + num_pages;
-        const uint64_t file_end_page = sst_page_offsets_[current_sst_index_ + 1];
-        if (next_page < total_pages_ && next_page < file_end_page) {
-            size_t pf_pages = kReadChunkPages;
-            if (next_page + pf_pages > total_pages_)
-                pf_pages = static_cast<size_t>(total_pages_ - next_page);
-            if (next_page + pf_pages > file_end_page)
-                pf_pages = static_cast<size_t>(file_end_page - next_page);
-            if (pf_pages > 0)
-                IssuePrefetch(current_fd_,
-                              static_cast<off_t>((next_page - file_start_page) * kPageSize),
-                              pf_pages * kPageSize);
-        }
-    }
 
     const size_t data_start = 2;   // all pages reserve 2-byte header
     const size_t data_len = kPageSize - 2;
@@ -355,6 +393,11 @@ bool SortedRunReader::RefillBuffer() {
     }
 
     global_page_ += num_pages;
+    // Re-arm AFTER the position advances: the slot just consumed is free again,
+    // and an empty ring anchors on global_page_, so filling any earlier would
+    // re-issue the chunk that was just parsed. At depth 1 this is exactly the
+    // historical behaviour (one chunk in flight during the parse).
+    FillPrefetchRing(current_fd_, file_start_page, file_end_page);
     return true;
 }
 
@@ -402,6 +445,9 @@ bool SortedRunReader::Next(std::vector<uint8_t>& key, std::vector<uint8_t>& valu
             // decoded 0x00.)
             if (current_sst_index_ + 1 < sst_paths_.size()) {
                 if (current_fd_ >= 0) {
+                    // Padding was reached with pages still left in this file, so
+                    // the ring can hold reads against the fd about to be closed.
+                    DrainPrefetchRing();
                     close(current_fd_);
                     current_fd_ = -1;
                 }
