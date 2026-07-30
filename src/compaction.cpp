@@ -278,6 +278,10 @@ bool MergePartition(const std::string& data_directory,
                     const std::vector<uint8_t>& lower_bound = {},
                     const std::vector<uint8_t>& upper_bound = {},
                     uint64_t max_sstables = 0) {
+    // Charges this partition's ON-CPU time against its wall time. cmp-rd/cmp-wr
+    // io time is already accounted, so wall - cpu - io is the merge's blocked
+    // time: the number that says whether the body is computing or waiting.
+    CpuScope cpu_span(CpuAccount::kCompactWork);
     const auto t_enter = std::chrono::steady_clock::now();
     // Open one reader per input run (paths discovered by the caller), then
     // advance past records below the partition's lower bound (bounded by one

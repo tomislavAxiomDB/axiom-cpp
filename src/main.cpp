@@ -4514,6 +4514,11 @@ int main(int argc, char* argv[]) {
             uint64_t last_r = 0, last_w = 0, last_rns = 0;
             auto rs_prev = db.GetReadStats();
             auto io_prev = axiom::IoAccount::Instance().Snapshot();
+            double cpu_prev_s = axiom::CpuAccount::ProcCpuSeconds();
+            auto cpu_prev_tp = std::chrono::steady_clock::now();
+            uint64_t cpu_prev_cls[axiom::CpuAccount::kNumCpuClasses] = {0};
+            uint64_t wall_prev_cls[axiom::CpuAccount::kNumCpuClasses] = {0};
+            auto lk_prev = axiom::Memtable::GetLockStats();
             while (!stop_reporter.load()) {
                 for (int i = 0; i < report_s * 10 && !stop_reporter.load(); i++)
                     std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -4593,6 +4598,51 @@ int main(int argc, char* argv[]) {
                     ioblk << " ]" << std::defaultfloat;
                     io_prev = io_now;
                 }
+                // CPU side, to settle whether the low-queue-depth classes are
+                // CPU-bound or blocked. cores = process on-CPU seconds per wall
+                // second (so 8.0 means the box is full); per class, cpu% is the
+                // fraction of the worker body's wall time spent executing.
+                std::ostringstream cpublk;
+                {
+                    const double pc_now = axiom::CpuAccount::ProcCpuSeconds();
+                    const auto now_tp = std::chrono::steady_clock::now();
+                    const double dwall =
+                        std::chrono::duration<double>(now_tp - cpu_prev_tp).count();
+                    cpublk << " | cpu[ cores=" << std::fixed << std::setprecision(2)
+                           << (dwall > 0 ? (pc_now - cpu_prev_s) / dwall : 0.0);
+                    for (int cc = 0; cc < axiom::CpuAccount::kNumCpuClasses; ++cc) {
+                        const auto k = static_cast<axiom::CpuAccount::Class>(cc);
+                        const auto& ctr = axiom::CpuAccount::Instance()[k];
+                        const uint64_t c_ns = ctr.cpu_ns.load(std::memory_order_relaxed);
+                        const uint64_t w_ns = ctr.wall_ns.load(std::memory_order_relaxed);
+                        const uint64_t dc = c_ns - cpu_prev_cls[cc];
+                        const uint64_t dw = w_ns - wall_prev_cls[cc];
+                        cpu_prev_cls[cc] = c_ns;
+                        wall_prev_cls[cc] = w_ns;
+                        if (dw == 0) continue;
+                        cpublk << " " << axiom::CpuAccount::Name(k) << "="
+                               << std::setprecision(0) << (100.0 * dc / dw) << "%cpu"
+                               << "/" << std::setprecision(1) << (dw / 1e9) << "s";
+                    }
+                    // Memtable lock contention, exact: contended/total for the
+                    // exclusive (Put) and shared (Get probe) directions. This is
+                    // what says whether the 18.4% of CPU in locks is writers
+                    // fighting readers, readers fighting writers, or neither.
+                    const auto lk = axiom::Memtable::GetLockStats();
+                    const uint64_t dea = lk.ex_acq - lk_prev.ex_acq;
+                    const uint64_t dec = lk.ex_contend - lk_prev.ex_contend;
+                    const uint64_t dsa = lk.sh_acq - lk_prev.sh_acq;
+                    const uint64_t dsc = lk.sh_contend - lk_prev.sh_contend;
+                    lk_prev = lk;
+                    cpublk << " mt-ex=" << std::setprecision(2)
+                           << (dea ? 100.0 * dec / dea : 0.0) << "%of"
+                           << (uint64_t)(dea / report_s) << "/s"
+                           << " mt-sh=" << (dsa ? 100.0 * dsc / dsa : 0.0) << "%of"
+                           << (uint64_t)(dsa / report_s) << "/s";
+                    cpublk << " ]" << std::defaultfloat;
+                    cpu_prev_s = pc_now;
+                    cpu_prev_tp = now_tp;
+                }
                 std::cout << "  [" << elapsed() << " s] w/s=" << (uint64_t)(dw / report_s)
                           << " r/s=" << (uint64_t)(dr / report_s)
                           << " lat=" << lat_us << "us"
@@ -4600,6 +4650,7 @@ int main(int argc, char* argv[]) {
                           << probes.str()
                           << " miss=" << read_miss.load()
                           << ioblk.str()
+                          << cpublk.str()
                           << " | " << db.CompactionStateString()
                           << " | " << db.WriteStallDiagString()
                           << widths.str() << std::endl;

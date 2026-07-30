@@ -8,6 +8,7 @@
 #include <mutex>
 #include <shared_mutex>
 #include <atomic>
+#include <cstdlib>
 #include <thread>
 #include <memory>
 #include "absl/container/flat_hash_map.h"
@@ -248,6 +249,122 @@ private:
     size_t max_memtable_size_;
     // Put exclusive (rehash vs concurrent find is UB), Get/snapshot shared.
     mutable std::shared_mutex rw_lock_;
+
+    // ─── LOCK-FREE NEGATIVE FILTER ───
+    //
+    // MEASURED PROBLEM. Writers are pinned to a sticky home shard, so a key can
+    // land in ANY shard and a Get must probe every memtable of every live set.
+    // That was 1.47-2.03M shared lock acquisitions/s for 45-59k gets/s -- about
+    // 30 locks per Get -- of which 1.2-4.6% blocked. At ~10us for a futex
+    // sleep/wake that is ~1.2 cores, matching the 18.4% of CPU a perf profile put
+    // in locks and wakeups (pthread_rwlock_unlock 5.86%, try_to_wake_up 4.09%).
+    // CPU is the binding resource here (6.65 of 8 cores while the device sits at
+    // 60% of its measured frontier), so those cores are the constraint itself.
+    //
+    // Nearly all of those probes are MISSES: the memtables hold a few hundred
+    // thousand recent keys out of a 20M keyspace. So the fix is not faster
+    // locking, it is not taking the lock. A bit per key hash is set BEFORE the
+    // insert and read with NO lock; a clear bit proves absence and the probe
+    // returns immediately.
+    //
+    // CORRECTNESS. The bit is set before the entry is inserted and both complete
+    // before Put returns, so any Get issued after a Put returns observes the bit
+    // -- no false negative for a completed write. A Get racing an in-flight Put
+    // may miss it, which is exactly what taking the shared lock a moment earlier
+    // would also have done: there is no cross-operation snapshot guarantee to
+    // break. Reset clears the bitmap while holding the lock exclusively, at which
+    // point the table is empty, so clearing can never hide a live key. Stale set
+    // bits are false POSITIVES: they cost one wasted locked probe, never an error.
+    //
+    // COST. bits = max_size/8, so a 4MB shard carries 64KB and a 32MB memtable-mb
+    // config across 8 shards and ~4 live sets is ~2MB total. At ~43k entries per
+    // shard that is ~8% fill, so ~92% of missing probes skip the lock entirely.
+    // Deliberate: 2MB of RSS to buy back ~1 core on a CPU-bound workload.
+    std::unique_ptr<std::atomic<uint64_t>[]> nf_bits_;
+    size_t nf_words_ = 0;
+
+    // ALLOCATES ONCE, EVER. Readers load nf_bits_ WITHOUT any lock, so
+    // reallocating it on Reset would be a use-after-free on a live reader --
+    // exactly the class of bug that costs missing keys. After construction this
+    // only zeroes in place. A later Reset with a different max_size keeps the
+    // original sizing, which shifts the false-positive rate slightly and nothing
+    // else; a false positive is one wasted locked probe.
+    //
+    // Zeroing concurrently with a lock-free reader is benign: the reader may see
+    // a cleared bit and report absence, which is correct, because Reset holds
+    // rw_lock_ exclusively and the table is empty at that moment.
+    void NfInit(size_t max_size) {
+        if (nf_words_ == 0) {
+            size_t bits = max_size / 8;
+            if (bits < 4096) bits = 4096;
+            const size_t words = (bits + 63) / 64;
+            nf_bits_.reset(new std::atomic<uint64_t>[words]);
+            nf_words_ = words;
+        }
+        for (size_t i = 0; i < nf_words_; ++i)
+            nf_bits_[i].store(0, std::memory_order_relaxed);
+    }
+    void NfSet(uint64_t h) {
+        if (!nf_words_) return;
+        const size_t bit = static_cast<size_t>(h % (nf_words_ * 64));
+        nf_bits_[bit / 64].fetch_or(1ull << (bit % 64), std::memory_order_release);
+    }
+    // AXIOM_MT_NEGFILTER=0 disables the skip so both A/B arms are ONE binary and
+    // no compile lands mid-measurement. Disabled still SETS bits (harmless) and
+    // simply never claims absence, which is byte-for-byte the old behaviour.
+    static bool NfEnabled() {
+        static const bool on = [] {
+            // DEFAULT OFF. The mechanism is proven (10x less lock traffic, 5.8x
+            // less writer contention, 40M verified reads with zero false
+            // negatives) but the A/B was net-neutral on device throughput: it
+            // REALLOCATES capacity from writes to reads because this harness's
+            // get-threads are unthrottled and absorb whatever is freed. Reads
+            // +16% MiB/s and -26% latency, writes -28%, combined 494->467 MiB/s
+            // (K 1.263->1.200), churn_wall 62.7->85.5s. Shipping that by default
+            // would silently trade write drain rate for read latency. Turn on
+            // with AXIOM_MT_NEGFILTER=1 once a bounded-read-load A/B shows the
+            // freed capacity can be steered to writes.
+            const char* e = std::getenv("AXIOM_MT_NEGFILTER");
+            return e && e[0] == '1';
+        }();
+        return on;
+    }
+    bool NfMaybePresent(uint64_t h) const {
+        if (!nf_words_ || !NfEnabled()) return true;   // never claim absence
+        const size_t bit = static_cast<size_t>(h % (nf_words_ * 64));
+        return (nf_bits_[bit / 64].load(std::memory_order_acquire) >>
+                (bit % 64)) & 1ull;
+    }
+    static std::atomic<uint64_t>& NfSkip() { static std::atomic<uint64_t> v{0}; return v; }
+public:
+    static uint64_t NfSkipped() { return NfSkip().load(std::memory_order_relaxed); }
+private:
+
+    // LOCK CONTENTION COUNTERS (diagnostic). Writers are pinned to a sticky home
+    // shard so they do not collide with each other, but a key can land in ANY
+    // shard, so every Get must probe all of them -- shared locks against
+    // exclusive inserts at ~1.2M/s. A perf profile put 18.4% of all CPU in locks
+    // and wakeups (pthread_rwlock_unlock 5.86%, try_to_wake_up 4.09%), and CPU is
+    // the binding resource at 6.65 of 8 cores, so the question of WHICH direction
+    // contends is worth an exact answer rather than an inference.
+    //
+    // try_lock first: uncontended acquisition costs one extra atomic, and a
+    // failure is definitionally contention. No timers, so this is cheap enough to
+    // leave compiled in.
+    static std::atomic<uint64_t>& ExAcq() { static std::atomic<uint64_t> v{0}; return v; }
+    static std::atomic<uint64_t>& ExContend() { static std::atomic<uint64_t> v{0}; return v; }
+    static std::atomic<uint64_t>& ShAcq() { static std::atomic<uint64_t> v{0}; return v; }
+    static std::atomic<uint64_t>& ShContend() { static std::atomic<uint64_t> v{0}; return v; }
+
+public:
+    struct LockStats { uint64_t ex_acq, ex_contend, sh_acq, sh_contend; };
+    static LockStats GetLockStats() {
+        return {ExAcq().load(std::memory_order_relaxed),
+                ExContend().load(std::memory_order_relaxed),
+                ShAcq().load(std::memory_order_relaxed),
+                ShContend().load(std::memory_order_relaxed)};
+    }
+private:
 };
 
 // Manages a set of memtables with round-robin selection

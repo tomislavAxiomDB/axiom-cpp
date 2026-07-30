@@ -12,6 +12,7 @@ Memtable::Memtable(size_t max_size) : max_memtable_size_(max_size) {
     // per doubling (unlike the old node-based unordered_map rehash), so the
     // handful of doublings on the way up cost the writer ~nothing.
     table_.reserve(1u << 14);
+    NfInit(max_size);
 }
 
 Memtable::~Memtable() {
@@ -23,6 +24,7 @@ void Memtable::Reset(size_t max_size) {
     arena_.ReleaseSlabs();
     total_on_disk_size_ = 0;
     max_memtable_size_ = max_size;
+    NfInit(max_size);   // safe: holding rw_lock_ exclusively and the table is empty
 }
 
 void Memtable::Put(const uint8_t* key, size_t key_len,
@@ -33,7 +35,15 @@ void Memtable::Put(const uint8_t* key, size_t key_len,
     const size_t value_varint_size = VarintSize(static_cast<uint32_t>(value_len));
     const size_t new_entry_size = key_varint_size + key_len + value_varint_size + value_len;
 
-    std::unique_lock<std::shared_mutex> lock(rw_lock_);
+    // Set before inserting: a Get issued after this Put returns must see the bit.
+    NfSet(MemSpanHash{}(probe));
+
+    ExAcq().fetch_add(1, std::memory_order_relaxed);
+    std::unique_lock<std::shared_mutex> lock(rw_lock_, std::try_to_lock);
+    if (!lock.owns_lock()) {
+        ExContend().fetch_add(1, std::memory_order_relaxed);
+        lock.lock();
+    }
 
     auto it = table_.find(probe);
     if (it != table_.end()) {
@@ -65,8 +75,21 @@ bool Memtable::Get(const uint8_t* key, size_t key_len,
                    std::vector<uint8_t>& value_out) const {
     const MemSpan probe{key, static_cast<uint32_t>(key_len)};
 
+    // A clear bit PROVES this shard never held the key: skip the lock entirely.
+    // This is the whole point -- ~30 shards are probed per Get and nearly all
+    // miss, so the lock traffic they generated was pure overhead.
+    if (!NfMaybePresent(MemSpanHash{}(probe))) {
+        NfSkip().fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+
     // Shared lock: a concurrent Put may rehash the table.
-    std::shared_lock<std::shared_mutex> lock(rw_lock_);
+    ShAcq().fetch_add(1, std::memory_order_relaxed);
+    std::shared_lock<std::shared_mutex> lock(rw_lock_, std::try_to_lock);
+    if (!lock.owns_lock()) {
+        ShContend().fetch_add(1, std::memory_order_relaxed);
+        lock.lock();
+    }
 
     auto it = table_.find(probe);
     if (it == table_.end()) {

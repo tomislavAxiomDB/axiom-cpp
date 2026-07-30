@@ -53,7 +53,9 @@ for L in bench/results/cmpwr_A_t1.log bench/results/cmpwr_B_t4.log; do
   printf "    bp="; grep -ao "bp=[0-9.]*ms/[0-9]*(avg[0-9.]*)" "$L" | tail -1
   echo "    per-class qd (mean over windows):"
   grep -ao "io\[[^]]*\]" "$L" | tr ' ' '\n' | grep -E "=.*MiB/s" | awk -F'[=/]' '
-    {cls=$1; mib[cls]+=$2+0; sub(/qd/,"",$3); qd[cls]+=$3+0; sub(/us/,"",$4); lat[cls]+=$4+0; n[cls]++}
+    # -F"[=/]" on "cmp-rd=193MiB/s/qd5.6/28632us" yields
+    #   $1=cmp-rd $2=193MiB $3=s $4=qd5.6 $5=28632us -- qd is $4, NOT $3.
+    {cls=$1; mib[cls]+=$2+0; g=$4; sub(/qd/,"",g); qd[cls]+=g+0; L=$5; sub(/us/,"",L); lat[cls]+=L+0; n[cls]++}
     END{for(c in n) printf "      %-7s %7.0f MiB/s  qd %5.2f  %8.0f us  (n=%d)\n", c, mib[c]/n[c], qd[c]/n[c], lat[c]/n[c], n[c]}' | sort
   grep -a "existence sweep\|POST-LOAD sweep:" "$L" | sed 's/^/    /'
 done

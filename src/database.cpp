@@ -1,6 +1,7 @@
 #include <sys/statvfs.h>
 #include <malloc.h>   // malloc_trim (periodic allocator trim; see DatabaseConfig)
 #include <cmath>
+#include <pthread.h>
 #include "database.h"
 #include "io_account.h"
 #include "compaction.h"
@@ -2350,6 +2351,11 @@ void Database::TriggerFlushIfNeeded() {
 }
 
 void Database::FlushWorkerThread() {
+    // Named so perf can attribute cycles PER THREAD CLASS: every thread shares
+    // the "axiom-cpp" comm otherwise, which makes "where does flush spend its
+    // 1.62 cores" unanswerable without call-graph unwinding (broken through libc
+    // here -- no frame pointers). With names, perf --sort comm,sym separates them.
+    pthread_setname_np(pthread_self(), "axiom-flush");
     while (!shutdown_flag_.load(std::memory_order_acquire)) {
         MemtableSet* memtable_set = nullptr;
         std::string wal_file_path;
@@ -2395,6 +2401,11 @@ void Database::FlushWorkerThread() {
 }
 
 void Database::CompactionWorkerThread() {
+    // Named so perf can attribute cycles PER THREAD CLASS: every thread shares
+    // the "axiom-cpp" comm otherwise, which makes "where does flush spend its
+    // 1.62 cores" unanswerable without call-graph unwinding (broken through libc
+    // here -- no frame pointers). With names, perf --sort comm,sym separates them.
+    pthread_setname_np(pthread_self(), "axiom-cmpct");
     while (!shutdown_flag_.load(std::memory_order_acquire)) {
         if (!TryCompactOneTier()) {
             // Wait for a flush publish or merge commit to change the picture;
@@ -3488,7 +3499,14 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
     const auto flush_t0 = std::chrono::steady_clock::now();
 
     std::error_code error;
-    auto metadata_opt = FlushMemtables(memtables, bucket_id, config_.data_directory, config_.pages_before_flush, config_.chunk_num_pages, config_.zstd_compression_level, trl_map_.get(), error);
+    std::optional<BucketMetadata> metadata_opt;
+    {
+        // Charges this flush's ON-CPU time and wall time. With flu-wr's io time
+        // already accounted, wall - cpu - io is the flush's blocked time, which
+        // is what distinguishes "flush is CPU-bound" from "flush is waiting".
+        CpuScope cpu(CpuAccount::kFlushWork);
+        metadata_opt = FlushMemtables(memtables, bucket_id, config_.data_directory, config_.pages_before_flush, config_.chunk_num_pages, config_.zstd_compression_level, trl_map_.get(), error);
+    }
 
     // EWMA the observed drain rate. Concurrent flushes each report their own
     // bytes/sec, so this tracks PER-FLUSH throughput; with num_flush_threads
@@ -3615,6 +3633,7 @@ void Database::MallocTrimThreadMain() {
 }
 
 void Database::WalDrainThreadMain() {
+    pthread_setname_np(pthread_self(), "axiom-wal");
     const uint64_t mask = kWalRingCells - 1;
     // Group fsync policy (docs/wal_design.md): entries append to the WAL's
     // flat buffer (size-triggered write() WITHOUT fsync); the drainer fsyncs

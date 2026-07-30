@@ -1,6 +1,10 @@
 #pragma once
 
 #include <atomic>
+#include <cstdio>
+#include <ctime>
+#include <unistd.h>
+#include <sys/resource.h>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -156,6 +160,86 @@ private:
     IoAccount::Class c_;
     size_t bytes_;
     std::chrono::steady_clock::time_point t0_;
+};
+
+
+// ─── CpuAccount: is a background class CPU-bound, IO-bound, or just blocked? ──
+//
+// WHY. Per-class IO accounting showed flu-wr at qd 0.2-0.4 with healthy per-op
+// latency, and get-rd reaching only qd 5.2-5.5 of 8 reader threads. Both are
+// consistent with "not waiting on the device" but they do NOT distinguish
+// CPU-bound from blocked-on-a-lock-or-a-producer, and those have opposite fixes.
+// This closes the accounting: for a class, wall = cpu + io + blocked, and we
+// already measure io. Anything left after cpu and io is serialization.
+//
+// CLOCK_THREAD_CPUTIME_ID is per-thread on-CPU time, so cpu/wall for the worker
+// body is the fraction of its life actually executing. Process-wide cores-busy
+// comes from /proc/self/stat and answers the separate question of whether the
+// BOX is saturated, which is the one thing that would invalidate a serialization
+// diagnosis outright.
+class CpuAccount {
+public:
+    enum Class : int { kFlushWork = 0, kCompactWork, kNumCpuClasses };
+    struct Counters {
+        std::atomic<uint64_t> cpu_ns{0};
+        std::atomic<uint64_t> wall_ns{0};
+        std::atomic<uint64_t> spans{0};
+        char pad[64 - ((3 * sizeof(std::atomic<uint64_t>)) % 64)];
+    };
+    static CpuAccount& Instance() { static CpuAccount i; return i; }
+    Counters& operator[](Class c) { return c_[static_cast<int>(c)]; }
+    const Counters& operator[](Class c) const { return c_[static_cast<int>(c)]; }
+    static const char* Name(Class c) {
+        return c == kFlushWork ? "flush" : (c == kCompactWork ? "cmpct" : "?");
+    }
+    // Process-wide on-CPU seconds (utime+stime). Difference over an interval,
+    // divided by that interval, is cores busy.
+    // Process-wide on-CPU seconds (user+sys, all threads). getrusage rather than
+    // parsing /proc/self/stat: the comm field can contain spaces and parens, so
+    // field-counting there is fragile -- my first attempt silently returned 0.
+    // Difference over an interval divided by that interval is CORES BUSY, and
+    // that single number decides whether a serialization diagnosis is even
+    // admissible: if it approaches the core count, the box is the wall.
+    static double ProcCpuSeconds() {
+        struct rusage ru;
+        if (getrusage(RUSAGE_SELF, &ru) != 0) return 0.0;
+        return (ru.ru_utime.tv_sec + ru.ru_utime.tv_usec / 1e6) +
+               (ru.ru_stime.tv_sec + ru.ru_stime.tv_usec / 1e6);
+    }
+
+private:
+    CpuAccount() = default;
+    Counters c_[kNumCpuClasses];
+};
+
+// RAII around a unit of background work: charges its on-CPU time and its wall
+// time to a class, so cpu/wall reveals whether the worker is executing or waiting.
+class CpuScope {
+public:
+    explicit CpuScope(CpuAccount::Class c) : c_(c) {
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu0_);
+        w0_ = std::chrono::steady_clock::now();
+    }
+    ~CpuScope() {
+        struct timespec cpu1;
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu1);
+        const uint64_t dcpu =
+            static_cast<uint64_t>((cpu1.tv_sec - cpu0_.tv_sec) * 1000000000ll +
+                                  (cpu1.tv_nsec - cpu0_.tv_nsec));
+        const uint64_t dwall = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - w0_).count());
+        CpuAccount::Counters& k = CpuAccount::Instance()[c_];
+        k.cpu_ns.fetch_add(dcpu, std::memory_order_relaxed);
+        k.wall_ns.fetch_add(dwall, std::memory_order_relaxed);
+        k.spans.fetch_add(1, std::memory_order_relaxed);
+    }
+    CpuScope(const CpuScope&) = delete;
+    CpuScope& operator=(const CpuScope&) = delete;
+private:
+    CpuAccount::Class c_;
+    struct timespec cpu0_;
+    std::chrono::steady_clock::time_point w0_;
 };
 
 }  // namespace axiom
