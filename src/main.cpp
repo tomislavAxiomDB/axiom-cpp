@@ -3566,7 +3566,6 @@ int main(int argc, char* argv[]) {
         bool clear_data = false;
         uint64_t seed = 42;
         int num_insertions = 8000;
-        size_t srr_prefetch_depth = 1;   // prefetch ring depth under test
         int min_key_len = 24;
         int max_key_len = 40;
         int min_value_len = 16;
@@ -3577,9 +3576,6 @@ int main(int argc, char* argv[]) {
             std::string arg = argv[i];
             if (arg == "--clear-data") {
                 clear_data = true;
-            } else if (arg == "--prefetch-depth") {
-                if (i + 1 >= argc) { std::cerr << "Error: --prefetch-depth requires a value" << std::endl; return 1; }
-                srr_prefetch_depth = static_cast<size_t>(std::atoi(argv[++i]));
             } else if (arg == "--num-insertions" || arg == "--insertions" || arg == "-n") {
                 if (i + 1 >= argc) { std::cerr << "Error: " << arg << " requires a value" << std::endl; return 1; }
                 num_insertions = std::atoi(argv[++i]);
@@ -3729,10 +3725,7 @@ int main(int argc, char* argv[]) {
             for (const auto& p : sst_list) sst_paths.push_back(p.second);
 
             auto reader = std::make_unique<axiom::SortedRunReader>();
-            // Depth is settable here because the prefetch ring's modular slot
-            // indexing only exists above depth 1; a default-depth test would
-            // never execute it. srr_prefetch_depth defaults to 1 (historical).
-            if (!reader->Open(sst_paths, vpmeta_path, false, 0, srr_prefetch_depth)) {
+            if (!reader->Open(sst_paths, vpmeta_path)) {
                 std::cerr << "SortedRunReader::Open failed for bucket " << bucket_id << std::endl;
                 return 1;
             }
