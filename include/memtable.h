@@ -240,11 +240,72 @@ public:
     bool IsFull() const;
 
 private:
-    // Single structure: flat (open-addressing) map keyed by arena spans.
-    // Probes build a MemSpan over the caller's buffer — no copy on lookup.
-    // Sorted iteration is produced on demand at flush (SnapshotSorted), off
-    // the writer's critical path.
-    absl::flat_hash_map<MemSpan, MemtableEntryRef, MemSpanHash> table_;
+    // ─── LOCK-FREE READS ───
+    //
+    // MEASURED (1dc2716, bench/results/split.log). A Get probes EVERY shard of
+    // EVERY live set because writers are sticky per shard but a key can land in
+    // any shard -- ~30 probes per Get. That fanout was 79-85% of the previously
+    // unattributed Get prefix:
+    //   w/s        prefix  probe   probe/prefix   per M puts/s
+    //   1,942,117  50.9us  43.4us      85%           22.3
+    //   1,486,050  41.5us  34.6us      83%           23.3
+    //   1,108,084  25.1us  19.8us      79%           17.9
+    // and of that 43.4us, mtlock accounts for ~27us as BLOCKED (1.11 of 1.79
+    // thread-s/s) with ~16us the probe work itself. The global set-list locks are
+    // innocent at <1.5us each (~6%). Three other explanations were measured and
+    // refuted first: the absl rehash (pre-sizing left it flat, tail worse), the
+    // exclusive active_set_mutex_ acquisition (converting it cost 6.4% of churn),
+    // and CPU/lock cycles (perf: whole read path 2.8%, which cannot see a blocked
+    // thread -- the blocked time was in mtlock all along).
+    //
+    // The shards exist for WRITER cache locality (sticky home shard; global
+    // round-robin cost ~50% of cycles in coherence traffic) so they must stay,
+    // and key-based placement was tried and cost 3.2x on writes. What CAN go is
+    // the reader's need to take a lock at all:
+    //   - the slot array is PRE-SIZED from the shard's byte budget and never
+    //     grows, so no rehash can ever move an entry under a reader;
+    //   - records live in the arena and are IMMUTABLE once written;
+    //   - a writer publishes a record with ONE release-store of its pointer, so a
+    //     reader's acquire-load sees either the previous record or the complete
+    //     new one, never a torn intermediate;
+    //   - writers keep rw_lock_ exclusively, so they still serialise against each
+    //     other and the write path is unchanged.
+    // Updates allocate a fresh record and store over the slot; the superseded one
+    // stays dead in the arena until Reset, which matches the existing
+    // "updates replace" accounting (the arena is bulk-freed).
+    struct MemSlot {
+        const uint8_t* key = nullptr;
+        const uint8_t* value = nullptr;
+        uint32_t key_len = 0;
+        uint32_t value_len = 0;
+        uint64_t sequence_number = 0;
+        uint64_t hash = 0;          // cached: skips memcmp on a hash mismatch
+    };
+    std::vector<std::atomic<const MemSlot*>> slots_;   // pre-sized, power of two
+    size_t slot_mask_ = 0;
+    size_t entries_ = 0;            // occupancy; guarded by rw_lock_ like the table was
+
+    // Records get their own block pool rather than the byte arena: MemSlot holds
+    // pointers, and the arena is a raw bump allocator whose offsets are not
+    // aligned (byte payloads never needed it), so carving records out of it would
+    // hand back misaligned objects. Blocks give natural alignment and stable
+    // addresses, which a lock-free reader requires — it may hold a record pointer
+    // across any number of subsequent writes. Freed in bulk by Reset, exactly
+    // like the arena slabs.
+    static constexpr size_t kRecordsPerBlock = 4096;
+    std::vector<std::unique_ptr<MemSlot[]>> rec_blocks_;
+    size_t rec_used_ = kRecordsPerBlock;   // forces a block on first use
+    MemSlot* NewRecord() {
+        if (rec_used_ == kRecordsPerBlock) {
+            rec_blocks_.emplace_back(new MemSlot[kRecordsPerBlock]);
+            rec_used_ = 0;
+        }
+        return &rec_blocks_.back()[rec_used_++];
+    }
+    // Linear probing with no deletion, so a null slot terminates a probe chain.
+    // Occupancy must stay well under capacity or probe chains lengthen; IsFull()
+    // trips on this as well as on bytes, and an early rotation is harmless.
+    static constexpr double kMaxLoad = 0.7;
     MemtableArena arena_;
     size_t total_on_disk_size_ = 0;   // varint(klen)+key+varint(vlen)+value, updates replace
     size_t max_memtable_size_;

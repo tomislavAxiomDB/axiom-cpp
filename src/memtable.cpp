@@ -7,34 +7,23 @@
 namespace axiom {
 
 Memtable::Memtable(size_t max_size) : max_memtable_size_(max_size) {
-    // Modest floor only: pre-sizing for the full expected count charged
-    // ~20 MB per memtable to EMPTY tables (the fresh active set alone held
-    // ~77 MB at rest — measured). SwissTable growth is a cheap linear move
-    // per doubling (unlike the old node-based unordered_map rehash), so the
-    // handful of doublings on the way up cost the writer ~nothing.
-    // CAUSAL PROBE (AXIOM_MT_RESERVE=1, default OFF). The comment above is right
-    // that a SwissTable doubling is cheap FOR THE WRITER -- and it accounted only
-    // for the writer. The move runs while holding rw_lock_ EXCLUSIVELY, so every
-    // reader probing this shard blocks for its whole duration. Measured 2026-07-31
-    // (bench/results/memseg3_churn.log, per-window gseg):
-    //   memtable-probe prefix = 23.4us per MILLION puts/s, linear across 5 windows
-    //     (47.1us at 1.99M puts/s ... 9.3us at 0.41M), spread <6%
-    //   mtlock blocked-time tracks it exactly: 1.32 -> 0.99 -> 0.58 -> 0.39 -> 0.02 thr
-    //   max prefix 105,534us -- one Get blocked 105ms, the shape of an O(n) rehash
-    //   Gets: ~100k/s quiesced (device gives 98k IOPS) vs 42-56k/s under write load
-    // So pre-sizing eliminates the rehash and should collapse `mem` toward zero. It
-    // costs the ~20 MB/memtable the note above rejects, which is why this is a PROBE
-    // and not the fix: if it confirms causality, the real change is to rebuild the
-    // table outside the reader-visible lock and publish it by RCU (as TRLMap does),
-    // which costs only a transient 2x during the rebuild instead of standing memory.
-    static const size_t reserve_n = [] {
-        const char* e = std::getenv("AXIOM_MT_RESERVE");
-        return (e && e[0] == '1') ? size_t(0) : size_t(1u << 14);
-    }();
-    // 32 B/entry is a conservative floor for on-disk entry size, so this bounds the
-    // count the byte budget can admit; if entries are smaller we take a doubling or
-    // two rather than none, still far fewer than growing from 16k.
-    table_.reserve(reserve_n ? reserve_n : (max_size / 32));
+    // Slot array sized from the shard's BYTE budget, so it never grows and no
+    // reader can ever have an entry moved under it. The shard budget is
+    // AdaptiveSetBytes()/num_memtables (~4 MiB at --memtable-mb 32 with 8
+    // shards), and 32 B is a conservative floor for an on-disk entry, so
+    // budget/32 bounds the entries the byte limit can admit. Capacity is that
+    // over the max load factor, rounded up to a power of two for masking.
+    // Cost: ~2 MiB of slot array per 4 MiB shard, comparable to the absl table
+    // it replaces (~36 B/slot there vs 8 B here plus a 40 B arena record).
+    // IsFull() also trips on slot occupancy, so exceeding capacity is
+    // impossible rather than merely unlikely; an early rotation is harmless.
+    size_t want = static_cast<size_t>((max_size / 32) / kMaxLoad) + 1;
+    size_t cap = 1024;
+    while (cap < want) cap <<= 1;
+    slots_ = std::vector<std::atomic<const MemSlot*>>(cap);
+    for (auto& sl : slots_) sl.store(nullptr, std::memory_order_relaxed);
+    slot_mask_ = cap - 1;
+    entries_ = 0;
     NfInit(max_size);
 }
 
@@ -43,7 +32,13 @@ Memtable::~Memtable() {
 
 void Memtable::Reset(size_t max_size) {
     std::unique_lock<std::shared_mutex> lock(rw_lock_);
-    table_.clear();  // keeps backing capacity — the point of recycling
+    // Clearing slots is O(capacity) but capacity is a config constant, and it
+    // must happen before the arena is released: a stale slot would point at
+    // freed slab memory and a lock-free reader has no way to know.
+    for (auto& sl : slots_) sl.store(nullptr, std::memory_order_relaxed);
+    entries_ = 0;
+    rec_blocks_.clear();
+    rec_used_ = kRecordsPerBlock;
     arena_.ReleaseSlabs();
     total_on_disk_size_ = 0;
     max_memtable_size_ = max_size;
@@ -84,29 +79,49 @@ void Memtable::Put(const uint8_t* key, size_t key_len,
 #endif
     }
 
-    auto it = table_.find(probe);
-    if (it != table_.end()) {
-        // Update: copy only the new value into the arena; the old value bytes
-        // stay dead in the arena until the memtable flushes (bounded by the
-        // arena-size fullness check below).
-        const size_t old_entry_size =
-            VarintSize(it->first.len) + it->first.len +
-            VarintSize(it->second.value_len) + it->second.value_len;
-        it->second.value = arena_.Copy(value, value_len);
-        it->second.value_len = static_cast<uint32_t>(value_len);
-        it->second.sequence_number = sequence_number;
-        total_on_disk_size_ = total_on_disk_size_ - old_entry_size + new_entry_size;
-    } else {
-        // New entry: one arena copy for key+value, one flat-map insert. The
-        // probe span points at the caller's buffer; the stored key must point
-        // at the arena copy.
-        MemSpan stored_key{arena_.Copy(key, key_len), static_cast<uint32_t>(key_len)};
-        MemtableEntryRef ref;
-        ref.value = arena_.Copy(value, value_len);
-        ref.value_len = static_cast<uint32_t>(value_len);
-        ref.sequence_number = sequence_number;
-        table_.emplace(stored_key, ref);
-        total_on_disk_size_ += new_entry_size;
+    // Linear probe. Writers hold rw_lock_ exclusively so they never race each
+    // other here; only the PUBLICATION has to be atomic, because readers walk
+    // this array with no lock at all.
+    const uint64_t h = MemSpanHash{}(probe);
+    size_t i = h & slot_mask_;
+    for (;;) {
+        const MemSlot* cur = slots_[i].load(std::memory_order_relaxed);
+        if (cur == nullptr) {
+            // New entry: key and value both copied into the arena, then one
+            // release-store publishes a fully-formed immutable record.
+            MemSlot* ns = NewRecord();
+            ns->key = arena_.Copy(key, key_len);
+            ns->key_len = static_cast<uint32_t>(key_len);
+            ns->value = arena_.Copy(value, value_len);
+            ns->value_len = static_cast<uint32_t>(value_len);
+            ns->sequence_number = sequence_number;
+            ns->hash = h;
+            slots_[i].store(ns, std::memory_order_release);
+            ++entries_;
+            total_on_disk_size_ += new_entry_size;
+            return;
+        }
+        if (cur->hash == h && cur->key_len == key_len &&
+            (key_len == 0 || std::memcmp(cur->key, key, key_len) == 0)) {
+            // Update: a FRESH record replaces the slot. The superseded one stays
+            // dead in the arena until Reset (bulk-freed), which is exactly the
+            // pre-existing "updates replace" accounting; a reader holding the old
+            // pointer sees the previous value, never a torn one.
+            const size_t old_entry_size =
+                VarintSize(cur->key_len) + cur->key_len +
+                VarintSize(cur->value_len) + cur->value_len;
+            MemSlot* ns = NewRecord();
+            ns->key = cur->key;                 // key bytes already in the arena
+            ns->key_len = cur->key_len;
+            ns->value = arena_.Copy(value, value_len);
+            ns->value_len = static_cast<uint32_t>(value_len);
+            ns->sequence_number = sequence_number;
+            ns->hash = h;
+            slots_[i].store(ns, std::memory_order_release);
+            total_on_disk_size_ = total_on_disk_size_ - old_entry_size + new_entry_size;
+            return;
+        }
+        i = (i + 1) & slot_mask_;
     }
 }
 
@@ -122,37 +137,47 @@ bool Memtable::Get(const uint8_t* key, size_t key_len,
         return false;
     }
 
-    // Shared lock: a concurrent Put may rehash the table.
+    // NO LOCK. The slot array never grows (pre-sized from the byte budget) and
+    // records are immutable once published by a single release-store, so an
+    // acquire-load yields either the previous record or the complete new one.
+    // This is the point of the whole change: the ~30-shard probe fanout was
+    // 79-85% of the Get prefix and ~27us of its 43us was blocking on this lock
+    // (1dc2716). Writers still hold rw_lock_ exclusively against each other, so
+    // the write path is untouched.
 #if AXIOM_INSTRUMENT
     CounterBlock& ctr = MyCounters();
-    ++ctr.sh_acq;
+    ++ctr.sh_acq;                       // now counts PROBES, not lock acquisitions
 #endif
-    std::shared_lock<std::shared_mutex> lock(rw_lock_, std::try_to_lock);
-    if (!lock.owns_lock()) {
-#if AXIOM_INSTRUMENT
-        ++ctr.sh_contend;
-#endif
-        lock.lock();
+    const uint64_t h = MemSpanHash{}(probe);
+    size_t i = h & slot_mask_;
+    for (;;) {
+        // A null slot terminates the chain: there are no deletions, so nothing
+        // can have been erased from the middle of a probe sequence.
+        const MemSlot* cur = slots_[i].load(std::memory_order_acquire);
+        if (cur == nullptr) return false;
+        if (cur->hash == h && cur->key_len == key_len &&
+            (key_len == 0 || std::memcmp(cur->key, key, key_len) == 0)) {
+            value_out.assign(cur->value, cur->value + cur->value_len);
+            return true;
+        }
+        i = (i + 1) & slot_mask_;
     }
-
-    auto it = table_.find(probe);
-    if (it == table_.end()) {
-        return false;
-    }
-    value_out.assign(it->second.value, it->second.value + it->second.value_len);
-    return true;
 }
 
 std::vector<MemtableRecord> Memtable::SnapshotSorted() const {
     std::vector<MemtableRecord> records;
     {
+        // Shared lock still taken: this runs on rotated (sealed) sets, and it
+        // excludes a concurrent Reset recycling the arena underneath us.
         std::shared_lock<std::shared_mutex> lock(rw_lock_);
-        records.reserve(table_.size());
-        for (const auto& kv : table_) {
+        records.reserve(entries_);
+        for (const auto& sl : slots_) {
+            const MemSlot* p = sl.load(std::memory_order_acquire);
+            if (p == nullptr) continue;
             MemtableRecord r;
-            r.key = kv.first;
-            r.value = MemSpan{kv.second.value, kv.second.value_len};
-            r.sequence_number = kv.second.sequence_number;
+            r.key = MemSpan{p->key, p->key_len};
+            r.value = MemSpan{p->value, p->value_len};
+            r.sequence_number = p->sequence_number;
             records.push_back(r);
         }
     }
@@ -213,6 +238,10 @@ bool Memtable::IsFull() const {
     // memtable's real memory footprint must stay bounded regardless.
     const size_t footprint =
         total_on_disk_size_ > arena_.Used() ? total_on_disk_size_ : arena_.Used();
+    // Slot occupancy is a hard second bound: linear probing degrades as load
+    // approaches 1 and the array cannot grow, so rotate before that. Rotating a
+    // little early only makes a slightly smaller flush.
+    if (entries_ >= static_cast<size_t>(slots_.size() * kMaxLoad)) return true;
     return footprint >= max_memtable_size_;
 }
 
