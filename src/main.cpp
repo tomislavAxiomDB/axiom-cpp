@@ -4525,8 +4525,15 @@ int main(int argc, char* argv[]) {
             // cumulative mean (86.4us, 86% of it pread) describes an idle device
             // and says nothing about why a churn-window read costs 184-341us.
             // Differencing per window fixes the population.
-            uint64_t gs_prev_n[4] = {0}, gs_prev_ns[4] = {0};
-            for (int i = 0; i < 4; i++) {
+            // SIZED FROM THE ENUM, not a literal. These were [4] while the reporting
+            // loop below iterates 5 segments (kGetMem was appended), so index 4 read
+            // AND WROTE one past the end -- a stack overrun that underflowed mem's
+            // count to 18446744045315002684 and corrupted the adjacent deltas too.
+            static_assert(axiom::Database::kGetSegPublicCount == 7,
+                          "gseg arrays must match the GetSeg enum");
+            uint64_t gs_prev_n[axiom::Database::kGetSegPublicCount] = {0};
+            uint64_t gs_prev_ns[axiom::Database::kGetSegPublicCount] = {0};
+            for (int i = 0; i < axiom::Database::kGetSegPublicCount; i++) {
                 auto g = db.GetSegment(i);
                 gs_prev_n[i] = g.count; gs_prev_ns[i] = g.total_ns;
             }
@@ -4590,9 +4597,9 @@ int main(int argc, char* argv[]) {
                     // DIFFERENT populations (a memtable hit performs no pread) and
                     // omitting the counts is what let me compare a 44.2us mean
                     // against a 166.0us harness latency and call it a finding.
-                    static const char* gn[5] = {"res", "fd", "pread", "tot", "mem"};
-                    uint64_t dn[5], dns[5];
-                    for (int i = 0; i < 5; i++) {
+                    static const char* gn[7] = {"res", "fd", "pread", "tot", "mem", "fqmx", "probe"};
+                    uint64_t dn[7], dns[7];
+                    for (int i = 0; i < 7; i++) {
                         auto g = db.GetSegment(i);
                         dn[i]  = g.count    - gs_prev_n[i];
                         dns[i] = g.total_ns - gs_prev_ns[i];
@@ -4602,7 +4609,7 @@ int main(int argc, char* argv[]) {
                         gseg << " | gseg[";
                         // Per-segment MEAN over that segment's OWN count, so each
                         // figure is the real per-occurrence cost.
-                        for (int i = 0; i < 5; i++)
+                        for (int i = 0; i < 7; i++)
                             gseg << (i ? " " : "") << gn[i] << "="
                                  << std::fixed << std::setprecision(1)
                                  << (dn[i] ? dns[i] / (double)dn[i] / 1000.0 : 0.0)
@@ -5339,14 +5346,16 @@ int main(int argc, char* argv[]) {
                       << " b/e" << std::endl;
         }
         {
-            const char* nm[5] = {"resolve(TRLMap+metadata lock)", "fd-cache pin",
+            const char* nm[7] = {"resolve(TRLMap+metadata lock)", "fd-cache pin",
                                  "pread(syscall+device)", "TOTAL Get",
-                                 "memtable probe prefix (~30 shared locks/get)"};
+                                 "memtable probe prefix (~30 shared locks/get)",
+                                 "  of which: global set-list mutex (flush_queue_mutex_)",
+                                 "  of which: per-shard rw_lock_ probes"};
             // NOTE: these cumulative figures are dominated by the verification
             // SWEEPS (~43M of ~45M samples run with no writers), so they describe an
             // idle device. Use the per-window gseg deltas for anything about churn.
             std::cout << "  GET SEGMENTS (mean us / max us / count):" << std::endl;
-            for (int i = 0; i < 5; i++) {
+            for (int i = 0; i < 7; i++) {
                 auto g = db.GetSegment(i);
                 if (!g.count) continue;
                 std::cout << "    " << nm[i] << ": mean "

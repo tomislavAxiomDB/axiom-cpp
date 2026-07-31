@@ -1725,7 +1725,29 @@ bool Database::Get(const uint8_t* key, size_t key_len,
     {
         MemtableSet* active = nullptr;
         {
+            // MEASURED, DO NOT "FIX" THIS TO shared_lock. It looks wrong -- an
+            // EXCLUSIVE acquisition for a pointer load plus a refcount bump, on a
+            // shared_mutex, while c1ba5eb converted the PUT path to shared/hazard
+            // slots for exactly this reason (+19.6% churn). Converting this site
+            // too was tried 2026-07-31 and REGRESSED on every axis:
+            //   churn 47.536 -> 50.775s (-6.4% ops/s), meanR 35,161 -> 30,822 (-12%)
+            //   memtable-prefix cost 23.4 -> 31.8us per M puts/s (+36%), and its
+            //   spread across windows blew out from 5% to 59% (19.4 .. 47.3)
+            // So the exclusion this removes is cheaper than shared acquisition plus
+            // whatever reader-writer fairness does to rotation latency here. The
+            // prefix cost is NOT this lock: it is ~23.4us per MILLION puts/s,
+            // linear over ten windows in two runs, tracking mtlock, and it is not
+            // the absl rehash either (pre-sizing left it flat -- AXIOM_MT_RESERVE).
+            // Whatever it is has not been isolated; kGetFqmx/kGetProbe exist to
+            // split it and are NOT yet wired to Record() calls.
+            // kGetFqmx: time spent ACQUIRING the global set-list locks, separated
+            // from the probe work that follows, because mem lumps them and so
+            // cannot say which to fix.
+            const auto fq0 = std::chrono::steady_clock::now();
             std::lock_guard<std::shared_mutex> lock(active_set_mutex_);
+            get_segs_[kGetFqmx].Record(static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - fq0).count()));
             if (active_memtable_set_.load(std::memory_order_relaxed)) {
                 active_memtable_set_.load(std::memory_order_relaxed)->AddReader();
                 reader_guard.sets.push_back(active_memtable_set_);
@@ -1733,6 +1755,16 @@ bool Database::Get(const uint8_t* key, size_t key_len,
             }
         }
         if (active) {
+            // kGetProbe: the per-shard rw_lock_ probes themselves.
+            const auto pr0 = std::chrono::steady_clock::now();
+            struct ProbeTimer {
+                Database* db; std::chrono::steady_clock::time_point t0;
+                ~ProbeTimer() {
+                    db->get_segs_[kGetProbe].Record(static_cast<uint64_t>(
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::steady_clock::now() - t0).count()));
+                }
+            } probe_timer{this, pr0};
             auto memtables = active->GetMemtables();
             // memtable_checks.fetch_add(memtables.size());
             // if (debug) {
@@ -1769,7 +1801,11 @@ bool Database::Get(const uint8_t* key, size_t key_len,
         // for a key win.
         std::vector<MemtableSet*> rotated;
         {
+            const auto fq1 = std::chrono::steady_clock::now();
             std::lock_guard<std::mutex> lock(flush_queue_mutex_);
+            get_segs_[kGetFqmx].Record(static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - fq1).count()));
             rotated.reserve(flush_queue_.size() + flushing_sets_.size());
             for (auto it = flush_queue_.rbegin(); it != flush_queue_.rend(); ++it) {
                 it->first->AddReader();

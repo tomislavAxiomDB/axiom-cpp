@@ -1034,10 +1034,37 @@ private:
     // and 48.3k during churn with no compaction reads at all, so the loss is
     // contention with inserts, not device and not our disk path.
     // kGetMem is appended, NOT inserted, so existing indices 0-3 keep their meaning.
-    enum GetSeg { kGetResolve = 0, kGetOpen, kGetPread, kGetTotal, kGetMem, kGetSegCount };
+    // kGetFqmx / kGetProbe SPLIT kGetMem, which lumps two unrelated waits and so
+    // cannot say which to fix. Measured: the prefix costs ~24us per MILLION puts/s
+    // (linear, ten windows, two runs), tracks mtlock exactly, and is NOT the absl
+    // rehash -- pre-sizing the table (AXIOM_MT_RESERVE=1) left the mean flat
+    // (47.1 -> 50.1us at matched write rate) and made the MAX worse
+    // (105,534 -> 153,811us). So something holds a lock for ~150ms and it is not
+    // table growth. The two candidates inside the prefix:
+    //   kGetFqmx  the brief flush_queue_mutex_ / active_set registration -- a PLAIN
+    //             exclusive std::mutex with 16 holders including the flush workers.
+    //             Held only to snapshot the set list, so it should be cheap; if it
+    //             is not, someone else is holding it long.
+    //   kGetProbe the ~30 per-shard rw_lock_ probes. Collision model: at 2M puts/s
+    //             a shard's lock is held ~3.75% of the time, so 30 probes give ~68%
+    //             chance of one contended acquisition, each a futex round-trip.
+    // The tension this settles: the negative filter cut shared acquisitions 10.9x
+    // and bought only 25% of latency, which the probe model cannot explain.
+    enum GetSeg { kGetResolve = 0, kGetOpen, kGetPread, kGetTotal, kGetMem,
+                  kGetFqmx, kGetProbe, kGetSegCount };
     mutable StallSite get_segs_[kGetSegCount];
 public:
     struct GetSegStats { uint64_t count, total_ns, max_ns; };
+    // Number of segments GetSegment() exposes. PUBLIC because callers size arrays
+    // from it: main.cpp's per-window differencing had them as a literal [4] while
+    // its loop iterated 5 after kGetMem was appended, so index 4 read AND WROTE one
+    // past the end -- a stack overrun that underflowed the count to
+    // 18446744045315002684 and progressively corrupted the neighbouring deltas
+    // (res read 48.2us and 264.1us against a true 1-2us). A static_assert against
+    // this constant makes that drift a compile error instead of plausible numbers.
+    static constexpr int kGetSegPublicCount = kGetSegCount;
+    static_assert(kGetSegPublicCount == 7,
+                  "GetSeg grew: update callers that size arrays from this");
     GetSegStats GetSegment(int i) const {
         return {get_segs_[i].count.load(std::memory_order_relaxed),
                 get_segs_[i].total_ns.load(std::memory_order_relaxed),

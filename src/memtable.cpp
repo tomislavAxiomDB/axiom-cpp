@@ -12,7 +12,29 @@ Memtable::Memtable(size_t max_size) : max_memtable_size_(max_size) {
     // ~77 MB at rest — measured). SwissTable growth is a cheap linear move
     // per doubling (unlike the old node-based unordered_map rehash), so the
     // handful of doublings on the way up cost the writer ~nothing.
-    table_.reserve(1u << 14);
+    // CAUSAL PROBE (AXIOM_MT_RESERVE=1, default OFF). The comment above is right
+    // that a SwissTable doubling is cheap FOR THE WRITER -- and it accounted only
+    // for the writer. The move runs while holding rw_lock_ EXCLUSIVELY, so every
+    // reader probing this shard blocks for its whole duration. Measured 2026-07-31
+    // (bench/results/memseg3_churn.log, per-window gseg):
+    //   memtable-probe prefix = 23.4us per MILLION puts/s, linear across 5 windows
+    //     (47.1us at 1.99M puts/s ... 9.3us at 0.41M), spread <6%
+    //   mtlock blocked-time tracks it exactly: 1.32 -> 0.99 -> 0.58 -> 0.39 -> 0.02 thr
+    //   max prefix 105,534us -- one Get blocked 105ms, the shape of an O(n) rehash
+    //   Gets: ~100k/s quiesced (device gives 98k IOPS) vs 42-56k/s under write load
+    // So pre-sizing eliminates the rehash and should collapse `mem` toward zero. It
+    // costs the ~20 MB/memtable the note above rejects, which is why this is a PROBE
+    // and not the fix: if it confirms causality, the real change is to rebuild the
+    // table outside the reader-visible lock and publish it by RCU (as TRLMap does),
+    // which costs only a transient 2x during the rebuild instead of standing memory.
+    static const size_t reserve_n = [] {
+        const char* e = std::getenv("AXIOM_MT_RESERVE");
+        return (e && e[0] == '1') ? size_t(0) : size_t(1u << 14);
+    }();
+    // 32 B/entry is a conservative floor for on-disk entry size, so this bounds the
+    // count the byte budget can admit; if entries are smaller we take a doubling or
+    // two rather than none, still far fewer than growing from 16k.
+    table_.reserve(reserve_n ? reserve_n : (max_size / 32));
     NfInit(max_size);
 }
 
