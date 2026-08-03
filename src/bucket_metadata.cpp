@@ -394,7 +394,8 @@ std::error_code BucketMetadata::load_from_disk(
     // one-in-10^5 read misses. Invariants the writers maintain by construction
     // (see close_current_chunk in flush/compaction):
     //   N chunks are joined by exactly N-1 inter-chunk separators, and every
-    //   valid page belongs to a chunk (ranges tile the page space in order).
+    //   valid page belongs to a chunk (ranges tile the page space in order,
+    //   except across a short sstable's unused address tail — see below).
     if (!chunks.empty()) {
         if (chunk_separators.size() + 1 != chunks.size()) {
             std::cerr << "[bucket_metadata] FENCE INVARIANT VIOLATION in " << bucket_id
@@ -404,7 +405,24 @@ std::error_code BucketMetadata::load_from_disk(
         }
         uint64_t prev_end = chunks.front().start_page_index;
         for (const auto& c : chunks) {
-            if (c.start_page_index != prev_end || c.end_page_index < c.start_page_index) {
+            // Page indices are sstable_id * PAGES_PER_SSTABLE + offset, so the
+            // address space has a hole after every sstable that closes short of
+            // PAGES_PER_SSTABLE pages. Partitioned merges produce these MID-RUN
+            // by construction (each partition's last sstable is partial), so a
+            // chunk may legally begin at the NEXT sstable's block base with the
+            // previous chunk ending inside the block before it. Demanding dense
+            // tiling there rejected healthy merge outputs, which silently cost
+            // those buckets their fence seek (merge fell back to scanning from
+            // the subset start) and their metadata at startup. Everything else
+            // is still a violation: overlaps, gaps inside an sstable, and jumps
+            // that skip a whole sstable all fail both branches.
+            const bool contiguous = (c.start_page_index == prev_end);
+            const bool sstable_boundary =
+                (c.start_page_index % PAGES_PER_SSTABLE == 0) &&
+                (prev_end < c.start_page_index) &&
+                (prev_end > c.start_page_index - PAGES_PER_SSTABLE);
+            if (!(contiguous || sstable_boundary) ||
+                c.end_page_index < c.start_page_index) {
                 std::cerr << "[bucket_metadata] FENCE INVARIANT VIOLATION in " << bucket_id
                           << ": chunk ranges do not tile (chunk [" << c.start_page_index
                           << "," << c.end_page_index << ") after end " << prev_end << ")" << std::endl;
