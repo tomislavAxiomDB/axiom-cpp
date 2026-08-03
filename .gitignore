@@ -21,3 +21,5 @@ build-*/
 test_data/
 build-noinst/
 fio_frontier_test
+fio*
+fsnoise/
