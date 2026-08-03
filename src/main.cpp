@@ -5323,7 +5323,8 @@ int main(int argc, char* argv[]) {
                                              sb.seg_slack_bytes + sb.lock_bytes) / ent)
                                   << " allocs=" << sb.seg_allocs
                                   << " frees=" << sb.seg_frees
-                                  << " rebuilds=" << sb.layout_rebuilds << std::endl;
+                                  << " rebuilds=" << sb.layout_rebuilds
+                                  << " mig=" << (sb.migrating ? 1 : 0) << std::endl;
                         const double tot_b = (double)(sb.buffer_cap_bytes + sb.table_bytes +
                                                       sb.seg_slack_bytes + sb.lock_bytes);
                         if (tot_b > s_peak_bytes) {
@@ -5335,6 +5336,28 @@ int main(int argc, char* argv[]) {
                                   << " entries=" << s_peak_entries
                                   << " be_at_peak=" << s_peak_be
                                   << " t=" << s_peak_t << std::endl;
+                        // WORST RATIO, WITH ITS MATERIALITY. SEGPEAK answers "how many
+                        // bytes at most"; this answers the other failure mode -- a high
+                        // bits/entry excursion -- while carrying the bytes and entry
+                        // count from the SAME sample, so a reader can tell a real
+                        // excursion (high be AND high MB) from a low-denominator
+                        // instant (high be, trivial MB) without a story. Now that the
+                        // breakdown includes migration staging, both sides of the
+                        // ratio are honest even mid-migration.
+                        static double s_worst_be = 0.0, s_worst_bytes = 0.0, s_worst_t = 0.0;
+                        static uint64_t s_worst_entries = 0;
+                        static bool s_worst_mig = false;
+                        const double be_now = 8.0 * tot_b / ent;
+                        if (be_now > s_worst_be) {
+                            s_worst_be = be_now; s_worst_bytes = tot_b;
+                            s_worst_entries = sb.entries; s_worst_t = elapsed();
+                            s_worst_mig = sb.migrating;
+                        }
+                        std::cout << "  SEGWORST be=" << s_worst_be
+                                  << " MB=" << (s_worst_bytes / 1e6)
+                                  << " entries=" << s_worst_entries
+                                  << " mig=" << (s_worst_mig ? 1 : 0)
+                                  << " t=" << s_worst_t << std::endl;
                     }
                 }
                 std::cout << "  [" << elapsed() << " s] w/s=" << (uint64_t)(dw / report_s)

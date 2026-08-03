@@ -576,6 +576,45 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
     for (size_t s = 0; s < lay.num_segs; ++s)
         if (lay.chunk_segs[s] != nullptr) ++mb.attached_segs;
     for (size_t s = 0; s < seg_used.size(); ++s) if (seg_used[s]) ++mb.useful_segs;
+    // MIGRATION STAGING SIDE. A migration's destination is real resident
+    // memory -- its segment skeleton plus every entry buffer the copy has
+    // filled -- and the loop frees+zeroes each OLD chunk under its lock the
+    // moment it is copied, so old and staging sums are disjoint: walking both
+    // counts every entry and byte exactly once (modulo the O(chunks in
+    // flight) transient). Walking only the published layout UNDERSTATED both
+    // sides mid-migration -- MEASURED at 200M, a sample mid-narrow read 51.7M
+    // entries / 83 MB while ~200M entries' routing sat in staging, invisible.
+    // That hid exactly the instant a migration doubles the skeleton, which is
+    // where a real bpe-AND-bytes excursion would live.
+    if (lay.mig != nullptr && lay.mig->staging_segs != nullptr) {
+        const MigrationState& mig = *lay.mig;
+        std::vector<uint8_t> sseg_used(mig.num_staging_segs, 0);
+        uint64_t staging_attached_chunks = 0;
+        for (const auto& lv : mig.staging_levels) {
+            const uint64_t end =
+                std::min<uint64_t>(lv.baseChunk + lv.chunkCount, mig.num_staging_chunks);
+            for (uint64_t c = lv.baseChunk; c < end; ++c) {
+                if (mig.staging_segs[c >> kChunkSegLog2] == nullptr) {
+                    c = (((c >> kChunkSegLog2) + 1) << kChunkSegLog2) - 1;
+                    continue;
+                }
+                const Chunk& ch = StagingChunkAt(mig, c);
+                ++staging_attached_chunks;
+                if (ch.elementCount != 0) sseg_used[c >> kChunkSegLog2] = 1;
+                mb.entries += ch.elementCount;
+                mb.buffer_cap_bytes += ch.capacityBytes;
+                mb.buffer_used_bytes +=
+                    (static_cast<uint64_t>(ch.elementCount) * lv.bitsPerEntry + 7) / 8;
+            }
+        }
+        attached_total += staging_attached_chunks;
+        uint64_t staging_attached_segs = 0;
+        for (size_t s = 0; s < mig.num_staging_segs; ++s)
+            if (mig.staging_segs[s] != nullptr) ++staging_attached_segs;
+        mb.attached_segs += staging_attached_segs;
+        for (size_t s = 0; s < sseg_used.size(); ++s) if (sseg_used[s]) ++mb.useful_segs;
+        mb.migrating = true;
+    }
     mb.seg_bytes       = sizeof(Chunk) * kChunksPerSeg;
     mb.seg_allocs      = g_seg_allocs.load(std::memory_order_relaxed);
     mb.seg_frees       = g_seg_frees.load(std::memory_order_relaxed);
@@ -587,6 +626,7 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
     mb.seg_slack_bytes =
         seg_covered > attached_total ? (seg_covered - attached_total) * sizeof(Chunk) : 0;
     mb.lock_bytes = lay.num_chunks;  // flat bitmap, allocated for the full space
+    if (mb.migrating) mb.lock_bytes += lay.mig->num_staging_chunks;  // staging bitmap too
     return mb;
 }
 

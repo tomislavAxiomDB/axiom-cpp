@@ -646,6 +646,11 @@ public:
         uint64_t layout_rebuilds = 0;
         uint64_t release_calls = 0;
         uint64_t release_skipped = 0;
+        // True while a migration was in flight during the walk. When set, the
+        // aggregates above INCLUDE the staging side (see GetMemoryBreakdown);
+        // per-sample consumers should carry this flag so a reader can tell a
+        // dual-skeleton instant from settled state.
+        bool migrating = false;
     };
     MemoryBreakdown GetMemoryBreakdown() const;
 
