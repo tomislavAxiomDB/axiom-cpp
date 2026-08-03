@@ -134,6 +134,37 @@ private:
     // File descriptor for WAL file
     int wal_fd_;
     
+    // ---- O_DIRECT WAL (AXIOM_WAL_DIRECT=1, default OFF) --------------------
+    // WHY. This WAL is the only BUFFERED writer in the system (flush.cpp:120 and
+    // compaction.cpp:315 both use O_DIRECT). Measured with fio on this device,
+    // foreground 4KiB O_DIRECT reads x8 qd1 against equal write bandwidth:
+    //     O_DIRECT 256K writes -> 12.2 reads/s lost per MiB/s
+    //     BUFFERED  64K writes -> 156.6 reads/s lost per MiB/s   (12.8x worse)
+    // At our 195-264 MiB/s WAL rate that predicts ~41k reads/s lost; ~31k observed.
+    // sync_file_range smoothing was tried first and FAILED (no read gain, +67.9%
+    // put p99.9, non-overlapping) -- which ruled out burst TIMING and left the
+    // page-cache write path itself as the cause. Hence O_DIRECT.
+    //
+    // LAYOUT CHANGE, safe because nothing replays entries today (LoadWALMetadata
+    // reads only an 8-byte header and a 16-byte footer; there is no entry-replay
+    // loop anywhere in src/). Block 0 is reserved for the header: sequence number
+    // in the first 8 bytes, zeros after. Data therefore starts at kDioBlock and
+    // every bulk write is block-aligned in offset AND length.
+    //
+    // The trailing partial block is written PADDED and its offset is NOT advanced,
+    // so the next flush rewrites that same block with more data. At most one block
+    // is rewritten per flush.
+    static constexpr size_t kDioBlock = 4096;   // multiple of any 512/4096 device
+    bool dio_enabled_ = false;
+    int meta_fd_ = -1;            // plain (non-O_DIRECT) fd for the 8-byte header ops,
+                                  // which cannot satisfy O_DIRECT alignment
+    off_t dio_pos_ = 0;           // file offset of the START of the current partial block
+    std::vector<uint8_t> dio_tail_;   // bytes already in that partial block (< kDioBlock)
+    uint8_t* dio_buf_ = nullptr;      // posix_memalign'd bounce buffer
+    size_t dio_buf_cap_ = 0;
+    // Append `data` through the O_DIRECT fd, maintaining dio_pos_/dio_tail_.
+    std::error_code DioAppend(const uint8_t* data, size_t len);
+
     // Sequence number tracking for WAL file
     uint64_t first_sequence_number_;  // First sequence number in this WAL file (written in header)
     uint64_t last_sequence_number_;   // Last sequence number written (tracked in memory)

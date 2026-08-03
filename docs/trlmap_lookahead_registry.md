@@ -170,3 +170,79 @@ improvement from n/2^34 toward n/2^39 in the fixture shape).
 - Whether Get should early-out comparisons for width-0 generations (match-all
   within slot) or treat them as slot-only discrimination; semantics identical,
   branch predictability may differ.
+
+---
+
+## Appendix: in-place generation flip (2026-08-02 session)
+
+GOAL: a bottom merge keeps its resident entries where they are and retargets the level,
+instead of filling a fresh sibling and resetting the old one. Saves the second slot space
+(measured: a newborn bsp28 bottom is 64 segments / 37.7 MB standing beside its bsp27 source
+for the whole fill).
+
+### Why every naive variant failed
+
+Width is a function of the VALUE (section 2), and a merge necessarily has TWO live
+generations for its duration. The bottom's two halves are what supply the two bucket ids,
+hence the two widths. Reassign-in-place deletes one of those ids, so one value would have to
+mean two widths at once. Measured consequences of trying:
+
+  - skip re-inserting resident keys  -> they keep their decayed width; at-rest mean spurious
+    candidates 0.0454 -> 0.1591 (3.50x), wmin 4 -> 2.
+  - widen more to compensate         -> widening is K-NEUTRAL (the promoted bit moves from
+    the lookahead field into the slot index, bsp+1 with w-1), so it never adds K; it only
+    spends w. Five reshapes took wmin 4 -> 0, at which point the lookahead carries NO
+    information and a bare slot match is a candidate.
+  - replace chunk content in place   -> deletes routes before their replacements arrive (the
+    merge streams ~8M-hash batches; the first batch to reach a chunk re-adds only its own
+    share). miss=108 transient, and a 3.70x entry LEAK (99.8M entries vs 26.9M on-disk KVs).
+    Caught ONLY by the entries==disk-KV invariant; both sweeps read back clean.
+
+### The design that works: accept either width during the transition
+
+A reader does not need to know which generation an entry belongs to. Let the level carry
+w_old and w_new and have the lookahead compare accept EITHER:
+
+    entry_la == (q >> (la - w_old)) || entry_la == (q >> (la - w_new))
+
+This is a SUPERSET test: no false negatives, so no misses at any instant. The only cost is
+extra false positives while both widths are live, and that window closes when the merge
+finishes and every entry has been re-witnessed at full width. Then w_old := w_new and the
+compare returns to a single test.
+
+Properties:
+  - no per-entry tag (the `consumed` bit stays deleted -- see section 1)
+  - no second bucket id, so the bottom keeps valueBits = 0
+  - no key plumbed into the hot scan (GetByHashInLevel keeps its hash-only signature)
+  - cheap to publish: two bytes and a flag per level, not an RCU layout rebuild
+
+Sequence per bottom merge:
+  1. widen the resident level to hold the merged population (EnsureLevelCapacity). NEVER
+     downsize, and never spend a value's last lookahead bit -- refuse the widen instead
+     (guard added this session).
+  2. mark the level in-transition: w_old = current width, w_new = full.
+  3. run the merge body. Every output key is re-witnessed, so each insert writes a FULL
+     width lookahead derived from the real hash. Old entries still decode via w_old.
+  4. collapse duplicates with the Compact path (insert one / remove one per old value) --
+     NOT by wiping chunks. Per-key insert-then-remove is safe even for aliased keys: the
+     removal is value-scoped and retires exactly one interchangeable entry, and each key's
+     own insert precedes the removal it triggers. The historical "all inserts before any
+     remove" rule was forced by do_flip's ASYNC batching, which decouples a key's insert
+     from its remove -- it is not a property of hash-driven removal itself.
+  5. flip identity (RelabelLevelValue, O(1) config swap), then clear the transition and set
+     w_old = w_new.
+
+### Constraints discovered, keep them
+
+  - Level value ranges need only be NON-OVERLAPPING. Ascending-by-level-index was a
+    construction-time tidiness check with no structural dependency (audited: only the check
+    itself and AddLevel's append guard compare values across levels; LevelForValue is a
+    linear scan). Demanding ascending order makes an id swap inexpressible, since swapping
+    an adjacent ascending pair is always descending. Relaxed this session.
+  - The resident bottom level must be identified by OCCUPANCY, not by `2*bt + half`
+    arithmetic: once an id moves between levels the arithmetic names the empty slot. Both
+    the birth site and `consumed_bottom_slot` were wrong; both fixed.
+  - Attach must not take widen_mutex_ (chunk-lock -> widen vs widen -> chunk-lock ABBA);
+    it has its own seg_attach_mutex_, order widen -> chunk -> seg_attach.
+  - Identity flip must happen BEFORE the graded level is reset, or non-resident keys briefly
+    hold a single route naming a run that does not contain them (measured miss=7).

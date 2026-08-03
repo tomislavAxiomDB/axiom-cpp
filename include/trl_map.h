@@ -124,6 +124,13 @@ public:
         uint8_t valueBits = 0;       // width of stored value bits for entries in this level
         uint16_t valueMin = 0;       // inclusive value routing range (to choose this level on Put)
         uint16_t valueMax = 0;       // inclusive
+        // Alternate valid lookahead width live in this level, or 0 when not mid-transition.
+        // MUST live on the CONFIG, not on LevelState: LevelState is rebuilt from the config
+        // by BuildLevelStatesFromConfigs on every widen/governor episode, so a LevelState
+        // field is silently dropped -- which left value_widths at full with narrow entries
+        // and no alternate to match them (measured: 10,144,002 of 11,272,192 keys
+        // unreadable). RebuildLayoutForConfigs copies cfg wholesale, so this survives.
+        uint8_t alt_width = 0;
     };
 
     // Continuation-bit stats for one chunk.
@@ -208,6 +215,53 @@ public:
     static constexpr uint32_t kAllLevels = 0xFFFFFFFFu;
     std::vector<uint16_t> GetByHashInLevel(uint64_t hash, uint32_t onlyLevel);
     uint32_t LevelCount() const;
+
+    // ── SAMPLED DUPLICATION OBSERVER ────────────────────────────────────────
+    // Read-only sizing input. It answers, BEFORE a merge runs: what fraction of
+    // the keys sitting in `src_level` is ALREADY routed in `dst_level`? The
+    // output of merging the two is n_dst + n_src*(1 - dup_rate), so this is
+    // exactly what the destination's slot count has to be sized from.
+    //
+    // The alternative — the realized gained/inputs of the PREVIOUS merge — is
+    // one merge stale and 1.00 on first use, and that default is what bought a
+    // spare slot bit at 100M (n_res 87.65M + n_batch 38.98M at ratio 1.00 sized
+    // bsp28 for a true output of 100M, doubling the slot space for the entire
+    // generation). Duplication is observable a whole generation earlier, at the
+    // moment each key is INSERTED into src and its hash is already in hand.
+    //
+    //     P(match) = P(true duplicate) + P(false match)
+    //
+    // The false term is NOT computed from n/2^K here. For every sampled hash a
+    // DECOY hash is probed against the same level at the same instant; a decoy
+    // is a non-member with probability 1 - n/2^64, so its match rate IS the
+    // empirical false-match rate at the destination's actual per-value widths.
+    // That matters because widths decay away from the configured K (see
+    // docs/trlmap_lookahead_registry.md), so the analytic term drifts while the
+    // measured one cannot. GetDupEstimate reports both for comparison.
+    //
+    // State is four counters per level: per-config, never per-item. Cost is one
+    // probe pair per `AXIOM_DUP_SAMPLE` (default 128) keys inserted into an
+    // ARMED level only; unarmed levels pay one relaxed load.
+    void ArmDupWatch(uint32_t src_level, uint32_t dst_level);
+    // Move the watch to a destination holding the SAME key population, keeping
+    // the samples already taken. A bottom merge rewrites its resident into the
+    // other half, so mid-generation the correct thing to probe changes level
+    // without changing content -- and the old half is emptied at commit, which
+    // would otherwise collapse the hit rate to zero for the rest of the
+    // generation. Not the same as re-arming: re-arming discards.
+    void RetargetDupWatch(uint32_t src_level, uint32_t dst_level);
+    void ClearDupWatch(uint32_t src_level);
+    struct DupEstimate {
+        uint64_t samples = 0;       // real hashes probed
+        uint64_t hits = 0;          // real hashes that matched in dst
+        uint64_t decoy_hits = 0;    // decoy hashes that matched (measured FPR)
+        double   dup_rate = 0.0;    // clamp01((hits - decoy_hits) / samples)
+        double   fpr_measured = 0.0;
+        double   fpr_analytic = 0.0;  // n_dst / 2^(bsp+la), for comparison only
+        uint32_t dst = kAllLevels;
+        bool     valid = false;     // enough samples to act on
+    };
+    DupEstimate GetDupEstimate(uint32_t src_level) const;
     // Diagnostic: raw linear scan of the hash's routed chunk in every level,
     // bypassing run-location entirely. Reports every entry whose stored la
     // matches this hash at the entry's value width, with its slot position.
@@ -229,11 +283,13 @@ public:
     // redirected by an in-flight migration fall back to the per-key path
     // (rare, correct).
     void PutHashBatch(uint64_t* hashes, size_t n, uint16_t value,
-                      const std::string& sstable_id = std::string());
+                      const std::string& sstable_id = std::string(),
+                      bool replace = false);
     // The dense rebuild itself. PutHashBatch routes through the insert delta
     // (below) and calls this when folding; nothing else should call it directly.
     void PutHashBatchDirect(uint64_t* hashes, size_t n, uint16_t value,
-                            const std::string& sstable_id = std::string());
+                            const std::string& sstable_id = std::string(),
+                            bool replace = false);
     // Delta cap in entries. 0 = fold every batch immediately, i.e. behaviour
     // identical to having no delta at all.
     void SetInsertDeltaCap(size_t entries) { delta_cap_ = entries; }
@@ -259,7 +315,8 @@ public:
     // grace period open for the batch's whole duration, and a widen's
     // RebuildLayoutForConfigs waits on that grace period (measured 45-65s
     // whole-system stall when a flush batch crossed an L0 migration).
-    void PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value);
+    void PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value,
+                             bool replace = false);
     // REMOVE batches are deliberately ONE section (never slice them): the
     // sweep's insert-before-remove protection needs registry widths pinned
     // across the whole batch — see RemoveRoutesByHashBatch in the .cpp.
@@ -336,6 +393,79 @@ public:
     // Attach storage to a dormant level slot (call BEFORE any value lands in
     // it). Idempotent; returns false only on allocation failure.
     bool ActivateLevelSegments(uint32_t level_idx);
+
+    // ─── Bottom relabel (in-place generation flip) ──────────────────────────
+    // Retarget an ENTIRE single-value level at a new run id without touching one entry.
+    //
+    // WHY THIS IS SOUND, AND ONLY HERE. The growing bottom is built with valueBits == 0 and
+    // valueMin == valueMax (database.cpp:284-296): the value is NOT stored in the entry
+    // stream, it is reconstructed as cfg.valueMin + Unpack(0). So for this level shape the
+    // run id is CONFIG, not data, and swapping it retargets every route at once. With
+    // valueBits > 0 the id is packed into every entry and a relabel would silently
+    // mis-decode the whole level -- hence the hard reject below.
+    //
+    // WHAT IT REPLACES. A bottom merge consumes its resident half entirely, so today the
+    // body inserts one route per output key into the spare half and the commit wipes the
+    // old half (ResetLevelSlot on consumed_level_idx2). MEASURED at 100M fixed keyspace:
+    // 90.8% of the destination's population is already resident, and source and destination
+    // geometry are identical (bsp27/la5 both ends). Relabel turns that whole exchange into
+    // an O(1) config swap; only keys NOT already resident still need an insert.
+    //
+    // The new id is swapped WITH the level that currently owns it (the empty sibling half),
+    // so ids stay unique and LevelForValue -- a linear scan over explicit ranges -- keeps
+    // resolving. Refuses unless that sibling is genuinely empty and unwritten.
+    //
+    // Returns false (changing nothing) if any precondition fails; callers fall back to the
+    // insert-and-reset path.
+    bool RelabelLevelValue(uint32_t level_idx, uint16_t new_value);
+
+    // Would RelabelLevelValue succeed right now? The merge must know BEFORE its body runs,
+    // because the body skips inserting the resident keys on the strength of the relabel
+    // happening later -- if the relabel then refuses at commit, those routes are simply
+    // gone. Same preconditions, no mutation.
+    //
+    // The ordering test is the one that actually bites: levels must have ASCENDING,
+    // non-overlapping value ranges by level index (BuildLevelStatesFromConfigs rejects
+    // otherwise), and the bottom's two ids alternate. So a relabel is only representable
+    // when the populated level's new id keeps it ordered against both neighbours -- roughly
+    // every other generation with a 2-id ping-pong. Refusing cleanly is correct; the caller
+    // falls back to the insert-and-reset path for that merge.
+    bool CanRelabelLevelValue(uint32_t level_idx, uint16_t new_value) const;
+
+    // Grow a level until it can hold n_projected entries at fill_target, widening one bit
+    // at a time through the existing incremental migration. Returns false (having possibly
+    // widened partway) if it cannot get there -- the regeneration-debt gate blocks widening
+    // once any live value's lookahead width has decayed to 0.
+    //
+    // REQUIRED BEFORE AN IN-PLACE GENERATION FLIP. Keeping a generation's entries in place
+    // means the level inherits the MERGED population, ~2x what it was sized for. Measured
+    // consequence of skipping it: bsp23 (8.39M slots) inheriting 10.95M entries, load
+    // factor 1.31, quotient-filter runs that never terminate, zero forward progress.
+    bool EnsureLevelCapacity(uint32_t level_idx, uint64_t n_projected,
+                             double fill_target = 0.785);
+
+    // ─── In-place generation flip: transition window ────────────────────────
+    // BeginWidthTransition parks the level's CURRENT width as the alternate and resets the
+    // registry to full, so inserts from here on write full-width lookaheads derived from the
+    // re-witnessed hash while pre-existing entries still decode via the alternate. Reads
+    // accept either (LaMatches) -- a superset, so no key can be missed mid-transition.
+    //
+    // EndWidthTransition clears the alternate once every entry has been re-witnessed. Call
+    // it ONLY after the merge has emitted every output key, or entries still carrying the
+    // old width stop matching and become invisible.
+    //
+    // Cheap: two bytes on the level, published through the same snapshot mechanism as
+    // value_widths, no layout rebuild.
+    bool BeginWidthTransition(uint32_t level_idx);
+    void EndWidthTransition(uint32_t level_idx);
+
+    // Start a replace epoch covering num_chunks chunks. Replace semantics must apply exactly
+    // ONCE per chunk per merge: the body streams hashes in ~8M batches and each batch is
+    // sorted by hash, so every batch spans every chunk -- replacing on each one would have
+    // batch 2 wipe batch 1. The epoch bitmap makes the first batch to reach a chunk rebuild
+    // it and every later batch merge into it. Bounded, per-config memory: one bit per chunk
+    // (bsp25 = 32768 chunks = 4 KB), never per item.
+    void BeginReplaceEpoch();
     // Jump an EMPTY (usually detached) spare slot straight to the given
     // geometry -- called at flip time so a fresh generation starts at its
     // sibling's settled widths instead of re-learning them (undersized fresh
@@ -375,6 +505,16 @@ public:
     // Detach an EMPTY slot's fully-owned segments (skeleton to zero); waits
     // one grace period before freeing. No-op if the slot has entries.
     void ReleaseLevelSegments(uint32_t level_idx);
+
+    // Detach every level that currently holds zero entries. ReleaseLevelSegments already
+    // does this per level and is already called after a merge consumes one, but MEASURED
+    // 2026-08-02: rebuilds outnumber releases 104:20, and every rebuild re-materialises the
+    // whole skeleton through AllocChunkSegs ("NOTE this re-attaches the skeleton in the new
+    // layout", trl_map.cpp), so detached spares come straight back. Sweeping after a rebuild
+    // is what makes the release stick. Gated by AXIOM_TRLMAP_LAZY_SEGS so the default is
+    // byte-identical to today.
+    void ReleaseEmptyLevelSegments();
+    static bool LazySegmentsEnabled();
     // Widen a level's value field (K_t re-graded upward as the tree deepened). Repacks the
     // level's entries at the new width via the relad migration path; the stored value is
     // unchanged. Only ever widens.
@@ -486,6 +626,26 @@ public:
         uint64_t buffer_cap_bytes = 0;
         uint64_t buffer_used_bytes = 0;
         uint64_t entries = 0;
+        // WOULD LAZY MATERIALIZATION PAY, AND HOW OFTEN WOULD IT FIRE?
+        // AllocChunkSegs currently allocates EVERY segment eagerly, for the initial layout
+        // and for every migration staging table, so a governor resize on any level
+        // re-materializes the skeleton of every level -- including spares that
+        // ReleaseLevelSegments had just detached ("NOTE this re-attaches the skeleton in the
+        // new layout -- a transient", trl_map.cpp:2986).
+        //   useful_segs   = attached segments holding >= 1 non-empty chunk. The gap to
+        //                   attached_segs is what lazy materialization would not allocate.
+        //   seg_allocs    = segments malloc'd over the run (eager cost today).
+        //   seg_frees     = segments freed by ReleaseLevelSegments (each one is a future
+        //                   attach if that slot is written again -- the churn rate that
+        //                   decides whether EnsureSegment lands on the write path).
+        //   layout_rebuilds / release_calls / release_skipped(non-empty) give the rates.
+        uint64_t useful_segs = 0;
+        uint64_t seg_bytes = 0;   // sizeof(Chunk) * kChunksPerSeg
+        uint64_t seg_allocs = 0;
+        uint64_t seg_frees = 0;
+        uint64_t layout_rebuilds = 0;
+        uint64_t release_calls = 0;
+        uint64_t release_skipped = 0;
     };
     MemoryBreakdown GetMemoryBreakdown() const;
 
@@ -595,7 +755,25 @@ private:
         // snapshot; mutations only via snapshot publication (widen decrements
         // the widened level's widths; run creation replenishes to full width).
         std::vector<uint8_t> value_widths;
+        // IN-PLACE GENERATION FLIP: alternate valid width live in this level, or 0 when the
+        // level is not mid-transition. A merge that keeps its resident entries in place has
+        // TWO generations live at once -- old entries at their widen-shortened width, and
+        // re-witnessed entries written at full width from the real hash. Width is a function
+        // of the VALUE (section 2 of docs/trlmap_lookahead_registry.md), so one value cannot
+        // carry two widths; instead the lookahead compare accepts EITHER. That is a superset
+        // test: no false negatives, so no reader ever misses, at the cost of extra false
+        // positives only until the merge finishes and every entry is at full width -- then
     };
+
+    // Lookahead match honouring a live transition. w is the value's registry width; wAlt is
+    // the level's alternate width (0 = none). Never narrows the match set, so it cannot
+    // introduce a miss.
+    static inline bool LaMatches(uint64_t entry_la, uint64_t q, uint8_t laBits,
+                                 uint8_t w, uint8_t wAlt) {
+        if (entry_la == (q >> (laBits - w))) return true;
+        return wAlt != 0 && wAlt != w && wAlt <= laBits &&
+               entry_la == (q >> (laBits - wAlt));
+    }
     // ─── RCU-published layout snapshot ──────────────────────────────────────
     // The entire mutable layout — levels, chunk table, lock bitmap, sizes, and
     // any in-flight migration state — lives behind a single immutable heap
@@ -653,10 +831,44 @@ private:
     static inline Chunk& StagingChunkAt(const MigrationState& mig, uint64_t cidx) {
         return SegAt(mig.staging_segs, cidx);
     }
-    // Allocate a fully-populated segment table for num_chunks chunks (all
-    // segments allocated, all Chunks default-constructed). Rounds storage up
-    // to whole segments; the padding chunks past num_chunks are never indexed.
+    // Allocate a segment table for num_chunks chunks. Rounds storage up to whole segments;
+    // the padding chunks past num_chunks are never indexed.
+    //
+    // With AXIOM_TRLMAP_LAZY_SEGS this allocates the PAGE TABLE ONLY and leaves every
+    // segment null for the write path to attach. Eager allocation materialises a merge
+    // destination at full width before a single route arrives -- MEASURED, a newborn L5 at
+    // bsp28 is 64 segments / 37.7 MB at fill 0.06 while its L4 source sits at 0.65 -- and
+    // that is the whole of the remaining peak bits/entry.
     static Chunk** AllocChunkSegs(size_t num_chunks, size_t* num_segs_out);
+
+    // Attach a chunk segment on demand, returning it (null only on allocation failure).
+    // Fast path is a single acquire load. See seg_attach_mutex_ for why the allocating path
+    // does NOT take widen_mutex_, and for the lock order.
+    // Shared precondition test for RelabelLevelValue / CanRelabelLevelValue. Keeping it in
+    // one place is load-bearing: the merge body skips inserting the resident keys on the
+    // strength of the predicate, so if the two could disagree those routes would be lost.
+    // sibling_out receives the level currently owning new_value (-1 = nobody).
+    static bool RelabelPreconditionsOk(const std::vector<LevelState>& levels,
+                                       uint32_t level_idx, uint16_t new_value,
+                                       const std::atomic<uint64_t>* packed_counts,
+                                       size_t packed_len,
+                                       const std::atomic<uint32_t>* writers,
+                                       int* sibling_out);
+    // Returns true if THIS call claimed the chunk (i.e. it had not been replaced yet in
+    // this epoch). Atomic: the rebuild runs 4-way parallel across hash quadrants.
+    bool ClaimChunkForReplace(uint64_t cidx);
+    std::unique_ptr<std::atomic<uint64_t>[]> replace_claim_;
+    size_t replace_claim_words_ = 0;
+    void PublishLevelMutation(const std::function<void(std::vector<LevelState>&)>& fn);
+    static size_t level_index_cast(uint32_t v);
+    static Chunk* AttachSegmentIn(Chunk** segs, uint64_t cidx, std::mutex& guard);
+    Chunk* EnsureSegment(const Layout& lay, uint64_t cidx);
+    Chunk* EnsureStagingSegment(const MigrationState& mig, uint64_t cidx);
+    // Staging chunk accessor for WRITE sites: attaches first. Read-only staging walks must
+    // keep using StagingChunkAt behind a null check -- treating an unwritten staging chunk
+    // as empty is correct, but silently skipping a WRITE is exactly the shape of the bug
+    // that lost 1733 routes.
+    Chunk& StagingChunkForWrite(const MigrationState& mig, uint64_t cidx);
     static void FreeChunkSegs(Chunk** segs, size_t num_segs);
     Layout* layout_ = nullptr;  // read via rcu_dereference inside read-side sections
     bool multi_level_enabled_ = false;
@@ -664,8 +876,41 @@ private:
     std::unique_ptr<std::atomic<uint64_t>[]> level_packed_entry_counts_;
     size_t level_packed_entry_counts_len_ = 0;
 
+    // IN-FLIGHT WRITERS PER LEVEL. level_packed_entry_counts_ is a POST-EMIT add
+    // (PutHashBatchSection:4726 adds once the whole section is written), so a level going
+    // empty -> populated has a window where its chunks already hold entries and the counter
+    // still reads zero. ReleaseLevelSegments gates on that counter, so a sweep landing in
+    // the window detaches and frees a segment a writer has already populated: ~1733 routes
+    // lost per 100M, MEASURED 2026-08-02, with no invariant tripped. RCU does not help --
+    // it keeps the writer from faulting, it does not keep the data.
+    //
+    // A writer registers here BEFORE loading the segment pointer and clears after its
+    // post-emit add. Release requires BOTH counters at zero. Both interleavings are then
+    // safe: if release sees the registration it declines; if it does not, it has already
+    // nulled the pointer, so the writer's own load returns null and EnsureSegment gives it
+    // a fresh segment that release is not holding.
+    //
+    // Fixed kTrlMaxLevels array: per-level, never per-item, so it does not scale with
+    // database size.
+    std::atomic<uint32_t> level_writers_[kTrlMaxLevels] = {};
+
+    // RAII registration for the above.
+    struct LevelWriterGuard {
+        std::atomic<uint32_t>* slot;
+        explicit LevelWriterGuard(std::atomic<uint32_t>* s) : slot(s) {
+            if (slot) slot->fetch_add(1, std::memory_order_acq_rel);
+        }
+        ~LevelWriterGuard() { if (slot) slot->fetch_sub(1, std::memory_order_acq_rel); }
+        LevelWriterGuard(const LevelWriterGuard&) = delete;
+        LevelWriterGuard& operator=(const LevelWriterGuard&) = delete;
+    };
+
     void LevelLoadWorkerMain();
-    void WidenLevelBitspace(size_t level_index);
+    // Returns true if the level actually widened. blocking=true waits for width_freeze_
+    // instead of skipping when a sweep holds it -- only EnsureLevelCapacity does that,
+    // where the widen is a precondition rather than an optimisation.
+    bool WidenLevelBitspace(size_t level_index, bool blocking = false);
+
     // Narrow trigger: fill (avg entries/slot) below this fraction of a full slot
     // triggers a halving of bitspace. Held strictly below the widen fill ratio
     // (hysteresis band) so a level cannot oscillate. <= 0 disables narrowing.
@@ -714,6 +959,20 @@ private:
     // Serialized with widen_mutex_. Set to target cfg during intra-level widen; empty when steady.
     std::vector<std::optional<LevelConfig>> level_pending_cfg_;
     std::mutex widen_mutex_;
+    // Guards on-demand segment attach for BOTH the live and staging chunk tables.
+    //
+    // WHY NOT widen_mutex_. Attach runs with the target CHUNK LOCK already held (see the
+    // PutHashBatchSection and InsertFromHash attach sites), while the migration loop holds
+    // widen_mutex_ and then takes chunk locks. Attaching under widen_mutex_ is therefore an
+    // ABBA deadlock: chunk->widen against widen->chunk. It never fired while attach was rare
+    // (MEASURED 0.75/s, only for released spare levels), but lazy AllocChunkSegs makes every
+    // first write to a chunk an attach, which would make it routine.
+    //
+    // LOCK ORDER: widen_mutex_ -> chunk lock -> seg_attach_mutex_. Nothing acquires in the
+    // other direction; ReleaseLevelSegments takes widen_mutex_ then this one (no chunk lock),
+    // which is consistent with that total order and preserves the attach-vs-release exclusion
+    // that widen_mutex_ used to provide.
+    std::mutex seg_attach_mutex_;
     // ─── Regeneration-debt diagnostics ──────────────────────────────────────
     // Live entry count per VALUE (bucket id), kept OUTSIDE the RCU layout so no
     // migration/repack/re-grade has to carry it (repacks never change how many
@@ -735,6 +994,20 @@ private:
     // the debt-PAYDOWN rate. Deep accumulator levels are expected to sit near
     // zero under demand-driven merging — that expectation is the finding.
     mutable std::array<std::atomic<uint64_t>, kTrlMaxLevels> replenish_count_{};
+    // Sampled duplication observer state (see ArmDupWatch). Per LEVEL, not per
+    // entry, so it is bounded by the layout and never scales with item count.
+    // `tick` carries the sampling phase ACROSS calls: resetting it per batch
+    // would sample index 0 of every batch, which correlates with whatever the
+    // producer happens to emit first.
+    struct DupWatch {
+        std::atomic<uint32_t> dst{kAllLevels};
+        std::atomic<uint64_t> samples{0};
+        std::atomic<uint64_t> hits{0};
+        std::atomic<uint64_t> decoy_hits{0};
+        std::atomic<uint64_t> tick{0};
+    };
+    mutable std::array<DupWatch, kTrlMaxLevels> dup_watch_{};
+    void ObserveDuplication(const uint64_t* hashes, size_t n, uint16_t value);
     // See AcquireSweepWidthFreeze(): shared = sweep in flight, exclusive =
     // layout/width transition (widen/narrow/rela/add-level). Always acquired
     // BEFORE widen_mutex_ by the exclusive side.

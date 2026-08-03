@@ -1,4 +1,5 @@
 #include "trl_map.h"
+#include <pthread.h>
 #include <zstd.h>
 #include <chrono>
 #include <cmath>
@@ -159,7 +160,15 @@ static inline void ReleaseEntries(uint64_t handle) {
 static bool TrlValidateEnabled() {
     static const bool enabled = [] {
         const char* v = std::getenv("AXIOM_TRLMAP_VALIDATE");
-        return v != nullptr && v[0] == '1';
+        const bool on = v != nullptr && v[0] == '1';
+        // ANNOUNCE IT. A clean run with validation on and a clean run with validation
+        // silently off are byte-identical in the log, so without this line "validated
+        // clean" is an unfalsifiable claim -- exactly the trap that let the six existing
+        // check sites sit disabled through the failure they were written to catch.
+        std::fprintf(stderr, "[trl-validate] structural validation %s\n",
+                     on ? "ENABLED (popcount(bitmap) == continuation-ones, per mutation)"
+                        : "disabled (set AXIOM_TRLMAP_VALIDATE=1)");
+        return on;
     }();
     return enabled;
 }
@@ -513,16 +522,32 @@ uint64_t TRLMap::GetTotalEntriesCapacityBytes() const {
     }
     if (lay.mig != nullptr) {
         for (size_t c = 0; c < lay.mig->num_staging_chunks; ++c) {
+            // Unattached staging segment: no storage, so no capacity. Skip the whole
+            // segment rather than the chunk -- this walk is O(num_chunks) and the staging
+            // table is mostly null early in a migration.
+            if (lay.mig->staging_segs[c >> kChunkSegLog2] == nullptr) {
+                c = (((c >> kChunkSegLog2) + 1) << kChunkSegLog2) - 1;
+                continue;
+            }
             sum += StagingChunkAt(*lay.mig, c).capacityBytes;
         }
     }
     return sum;
 }
 
+// Segment-materialization telemetry (see MemoryBreakdown in trl_map.h). Relaxed: these
+// are rates for a design decision, never read for correctness.
+static std::atomic<uint64_t> g_seg_allocs{0}, g_seg_frees{0}, g_layout_rebuilds{0},
+                             g_release_calls{0}, g_release_skipped{0};
+
 TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
     MemoryBreakdown mb;
+    // Which attached segments actually hold data. attached_segs - useful_segs is exactly
+    // what lazy materialization would never have allocated.
+    std::vector<uint8_t> seg_used;
     RcuReadGuard rcu;
     const Layout& lay = *rcu_dereference(layout_);
+    seg_used.assign(lay.num_segs, 0);
     uint64_t attached_total = 0;
     for (const auto& lv : lay.levels) {
         MemoryBreakdown::Level L;
@@ -536,6 +561,7 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
             }
             const Chunk& ch = ChunkAt(lay, c);
             ++L.attached_chunks;
+            if (ch.elementCount != 0) seg_used[c >> kChunkSegLog2] = 1;
             L.entries += ch.elementCount;
             L.cap_entry_bytes += ch.capacityBytes;
             L.used_entry_bytes +=
@@ -549,6 +575,13 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
     }
     for (size_t s = 0; s < lay.num_segs; ++s)
         if (lay.chunk_segs[s] != nullptr) ++mb.attached_segs;
+    for (size_t s = 0; s < seg_used.size(); ++s) if (seg_used[s]) ++mb.useful_segs;
+    mb.seg_bytes       = sizeof(Chunk) * kChunksPerSeg;
+    mb.seg_allocs      = g_seg_allocs.load(std::memory_order_relaxed);
+    mb.seg_frees       = g_seg_frees.load(std::memory_order_relaxed);
+    mb.layout_rebuilds = g_layout_rebuilds.load(std::memory_order_relaxed);
+    mb.release_calls   = g_release_calls.load(std::memory_order_relaxed);
+    mb.release_skipped = g_release_skipped.load(std::memory_order_relaxed);
     mb.table_bytes = attached_total * sizeof(Chunk);
     const uint64_t seg_covered = mb.attached_segs * kChunksPerSeg;
     mb.seg_slack_bytes =
@@ -908,8 +941,20 @@ void TRLMap::BuildLevelStatesFromConfigs(const std::vector<LevelConfig>& cfgs,
         }
         if (i > 0) {
             const auto& prev = cfgs[i - 1];
-            if (prev.valueMax >= st.cfg.valueMin) {
-                throw std::invalid_argument("TRLMap: value ranges must be non-overlapping and increasing (prev.valueMax < curr.valueMin)");
+            // NON-OVERLAPPING is the real requirement -- it is what keeps LevelForValue's
+            // linear scan unambiguous. ASCENDING-BY-LEVEL-INDEX is not required by anything:
+            // audited, the only cross-level value comparisons in this file are this check
+            // and AddLevel's append guard; LevelForValue scans explicit ranges, and the
+            // width registry, value_widths sizing, serialization and the k_t regrade all
+            // work strictly within one level's own range. Demanding ascending order made an
+            // in-place generation flip inexpressible (swapping an adjacent ascending pair
+            // always yields a descending one), which is a real capability lost for tidiness.
+            (void)prev;
+            for (size_t j = 0; j < i; ++j) {
+                const auto& other = cfgs[j];
+                if (st.cfg.valueMin <= other.valueMax && other.valueMin <= st.cfg.valueMax) {
+                    throw std::invalid_argument("TRLMap: value ranges must be non-overlapping");
+                }
             }
         }
         if (st.cfg.valueBits == 0) {
@@ -1021,10 +1066,53 @@ TRLMap::Layout* TRLMap::BuildLayoutOrThrow(std::vector<LevelState> levels, uint6
     return lay.release();
 }
 
+Chunk* TRLMap::AttachSegmentIn(Chunk** segs, uint64_t cidx, std::mutex& guard) {
+    const uint64_t si = cidx >> kChunkSegLog2;
+    Chunk** slot = &segs[si];
+    Chunk* cur = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
+    if (cur != nullptr) return cur;                       // fast path: already attached
+    std::lock_guard<std::mutex> lock(guard);
+    cur = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
+    if (cur != nullptr) return cur;                       // lost the race, fine
+    Chunk* fresh = static_cast<Chunk*>(std::malloc(sizeof(Chunk) * kChunksPerSeg));
+    if (fresh == nullptr) return nullptr;                 // caller falls back loudly
+    for (size_t i = 0; i < kChunksPerSeg; ++i) new (&fresh[i]) Chunk();
+    // Release store: readers that see the pointer must see constructed Chunks.
+    __atomic_store_n(slot, fresh, __ATOMIC_RELEASE);
+    g_seg_allocs.fetch_add(1, std::memory_order_relaxed);
+    return fresh;
+}
+
+Chunk* TRLMap::EnsureSegment(const Layout& lay, uint64_t cidx) {
+    return AttachSegmentIn(const_cast<Chunk**>(lay.chunk_segs), cidx, seg_attach_mutex_);
+}
+
+Chunk* TRLMap::EnsureStagingSegment(const MigrationState& mig, uint64_t cidx) {
+    return AttachSegmentIn(const_cast<Chunk**>(mig.staging_segs), cidx, seg_attach_mutex_);
+}
+
+Chunk& TRLMap::StagingChunkForWrite(const MigrationState& mig, uint64_t cidx) {
+    if (EnsureStagingSegment(mig, cidx) == nullptr) {
+        // A silent drop here is permanent route loss with no invariant to catch it, which is
+        // precisely how the v1 release race hid. Fail loudly instead.
+        std::fprintf(stderr, "[trlmap] FATAL: cannot attach staging segment for chunk %llu\n",
+                     static_cast<unsigned long long>(cidx));
+        std::abort();
+    }
+    return StagingChunkAt(mig, cidx);
+}
+
 Chunk** TRLMap::AllocChunkSegs(size_t num_chunks, size_t* num_segs_out) {
     const size_t num_segs = (num_chunks + kChunksPerSeg - 1) >> kChunkSegLog2;
     Chunk** segs = static_cast<Chunk**>(std::calloc(num_segs, sizeof(Chunk*)));
     if (segs == nullptr) return nullptr;
+    // LAZY: page table only. Segments attach on first write (AttachSegmentIn). The page
+    // table itself is 8 B per 4096 chunks -- 590 KB of Chunk storage per pointer -- so it
+    // is free to size for the full space.
+    if (LazySegmentsEnabled()) {
+        *num_segs_out = num_segs;
+        return segs;
+    }
     for (size_t s = 0; s < num_segs; ++s) {
         segs[s] = static_cast<Chunk*>(std::malloc(sizeof(Chunk) * kChunksPerSeg));
         if (segs[s] == nullptr) {
@@ -1033,6 +1121,7 @@ Chunk** TRLMap::AllocChunkSegs(size_t num_chunks, size_t* num_segs_out) {
         }
         for (size_t i = 0; i < kChunksPerSeg; ++i) new (&segs[s][i]) Chunk();
     }
+    g_seg_allocs.fetch_add(num_segs, std::memory_order_relaxed);
     *num_segs_out = num_segs;
     return segs;
 }
@@ -1561,6 +1650,12 @@ void TRLMap::RunCheckpoint(uint32_t chunks_per_batch) {
 void TRLMap::StartCheckpointWorker() {
     checkpoint_worker_stop_.store(false, std::memory_order_relaxed);
     checkpoint_worker_ = std::thread([this]() {
+        // Named for per-class scheduler attribution: 5 unnamed threads were measured
+        // burning 1.2-1.46 cores in windows with no merge running -- as much CPU as the
+        // entire write path -- and "axiom-cpp" (the process name) could not tell them
+        // apart. See project_axiom_reader_runqueue: reader runqueue wait is set by total
+        // CPU volume, so any core spent here is a core readers queue behind.
+        pthread_setname_np(pthread_self(), "axiom-ckpt");
         uint64_t threshold;
         {
             RcuReadGuard rcu;
@@ -2064,7 +2159,7 @@ void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
         if (n_child[side] == 0) continue;  // child stays virgin (empty chunk)
         const uint64_t gc = gc0 + static_cast<uint64_t>(side);
         LockChunkAt(mig.staging_lock_bitmap, gc);
-        Chunk& child = StagingChunkAt(mig, gc);
+        Chunk& child = StagingChunkForWrite(mig, gc);
         const size_t heap = HeapAllocationSize(n_child[side], bpe_new);
         child.entries_handle = TrlEntriesAlloc(heap);
         if (child.entries_handle == 0) {
@@ -2098,7 +2193,7 @@ void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
             const int side = bit_off < kHalf ? 0 : 1;
             const uint64_t child_slot_base = (bit_off * 2) - (side ? kTrlSlotsPerChunk : 0);
             const uint64_t gc = gc0 + static_cast<uint64_t>(side);
-            Chunk& child = StagingChunkAt(mig, gc);
+            Chunk& child = StagingChunkForWrite(mig, gc);
 
             for (int msb = 0; msb < 2; ++msb) {
                 uint32_t sub_n = 0;
@@ -2146,8 +2241,18 @@ void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
         for (int side = 0; side < 2; ++side) {
             if (dst[side] == nullptr) continue;
             const uint64_t gc = gc0 + static_cast<uint64_t>(side);
-            Chunk& child = StagingChunkAt(mig, gc);
+            Chunk& child = StagingChunkForWrite(mig, gc);
             child.elementCount = out_idx[side];
+            // COVERAGE GAP CLOSED. The six pre-existing ValidateChunkLocked sites are
+            // all in the Put/Remove paths. The migration paths build children, set
+            // child bitmap bits and runends by hand, and check ONLY entry counts --
+            // so a bitmap/runend skew created here is invisible to every existing
+            // check and first surfaces much later as a PutHashBatch old-stream
+            // underrun on an unrelated write. Validate the child while its staging
+            // lock is still held, so the corrupting op is named at its own site.
+            if (!ValidateChunkLocked(child, bpe_new, "widen-split-child", gc)) {
+                std::abort();
+            }
             ReleaseEntries(child.entries_handle);
             UnlockChunkAt(mig.staging_lock_bitmap, gc);
         }
@@ -2180,7 +2285,7 @@ void TRLMap::MergeRepackNarrowedChunk(Layout& snap, MigrationState& mig,
     // Narrow drops nothing — every parent entry is re-slotted — so the child is
     // sized exactly at the sum of the two parents' counts, one allocation.
     LockChunkAt(mig.staging_lock_bitmap, gc);
-    Chunk& child = StagingChunkAt(mig, gc);
+    Chunk& child = StagingChunkForWrite(mig, gc);
     const size_t heap = HeapAllocationSize(total_ec, bpe_new);
     child.entries_handle = TrlEntriesAlloc(heap);
     if (child.entries_handle == 0) {
@@ -2271,6 +2376,8 @@ void TRLMap::MergeRepackNarrowedChunk(Layout& snap, MigrationState& mig,
         }
     }
     child.elementCount = out_idx;
+    // Same coverage gap as widen-split: entry counts were checked, structure was not.
+    if (!ValidateChunkLocked(child, bpe_new, "narrow-merge-child", gc)) std::abort();
     ReleaseEntries(child.entries_handle);
     UnlockChunkAt(mig.staging_lock_bitmap, gc);
 }
@@ -2285,7 +2392,7 @@ void TRLMap::ReLaRepackChunk(Layout& snap, MigrationState& mig,
     // Identity mapping: the child sits at the same chunk index, same slots, same
     // bitmap, same element count. Only the entry stream changes width.
     LockChunkAt(mig.staging_lock_bitmap, cidx);
-    Chunk& child = StagingChunkAt(mig, cidx);
+    Chunk& child = StagingChunkForWrite(mig, cidx);
     child.bitmap = parent.bitmap;
     if (ec == 0) {
         child.elementCount = 0;
@@ -2351,6 +2458,8 @@ void TRLMap::ReLaRepackChunk(Layout& snap, MigrationState& mig,
     }
 
     child.elementCount = ec;
+    // Third migration path, same gap.
+    if (!ValidateChunkLocked(child, bpe_new, "rela-repack-child", cidx)) std::abort();
     ReleaseEntries(child.entries_handle);
     UnlockChunkAt(mig.staging_lock_bitmap, cidx);
 }
@@ -2392,7 +2501,73 @@ void TRLMap::NotifyBucketCreated(uint16_t value) {
     delete cur;  // struct only — tables transferred to the successor
 }
 
-void TRLMap::WidenLevelBitspace(size_t level_index) {
+bool TRLMap::EnsureLevelCapacity(uint32_t level_idx, uint64_t n_projected,
+                                 double fill_target) {
+    // RESHAPE BEFORE REASSIGN. A relabel keeps a generation's entries where they are, but
+    // the level then has to hold the MERGED population -- roughly double. MEASURED failure
+    // when this step was missing: level 5 sized bsp23 (8.39M slots) inherited 10.95M
+    // entries, load factor 1.31, and the quotient filter's runs stopped terminating -- the
+    // run burned 26% of a core with RSS flat and made zero progress for minutes. Capacity
+    // is not an optimisation here, it is a precondition.
+    if (fill_target <= 0.0 || fill_target > 1.0) fill_target = 0.785;
+    // Bounded: each pass adds one bit, and bsp is capped well under 60.
+    for (int guard = 0; guard < 24; ++guard) {
+        uint8_t bsp = 0;
+        {
+            RcuReadGuard rcu;
+            const Layout& lay = *rcu_dereference(layout_);
+            if (level_idx >= lay.levels.size()) return false;
+            bsp = lay.levels[level_idx].cfg.bitSpacePower;
+        }
+        if (bsp >= 60) return false;
+        if (static_cast<double>(1ULL << bsp) * fill_target >=
+            static_cast<double>(n_projected))
+            return true;                       // already wide enough
+
+        // NEVER DOWNSIZE, AND NEVER SPEND K. Shifting a generation deeper may keep K or add
+        // one bit; it must not shrink the routable space and must not trade lookahead away
+        // to do it. Widening promotes each entry's top VALID lookahead bit into the slot
+        // index, so K is only preserved while every live value still has a bit to give --
+        // once a width reaches 0 the lookahead carries NO information and a slot match alone
+        // becomes a candidate. MEASURED consequence of widening past that point: wmin 4 -> 0
+        // across five reshapes, mean spurious candidates 0.0454 -> 0.1534.
+        // So refuse the widen rather than buy slots with the last bit; the caller falls back
+        // to the path that writes fresh full-width entries.
+        {
+            RcuReadGuard rcu;
+            const Layout& lay = *rcu_dereference(layout_);
+            for (uint8_t w : lay.levels[level_idx].value_widths) {
+                if (w < 2) return false;   // widening would leave a value with no lookahead
+            }
+        }
+        if (!WidenLevelBitspace(level_index_cast(level_idx), /*blocking=*/true))
+            return false;                      // debt gate or contention: caller falls back
+    }
+    return false;
+}
+
+size_t TRLMap::level_index_cast(uint32_t v) { return static_cast<size_t>(v); }
+
+void TRLMap::BeginReplaceEpoch() {
+    uint64_t num_chunks = 0;
+    { RcuReadGuard rcu; num_chunks = rcu_dereference(layout_)->num_chunks; }
+    const size_t words = static_cast<size_t>((num_chunks + 63u) / 64u);
+    if (words > replace_claim_words_) {
+        replace_claim_ = std::make_unique<std::atomic<uint64_t>[]>(words);
+        replace_claim_words_ = words;
+    }
+    for (size_t i = 0; i < replace_claim_words_; ++i)
+        replace_claim_[i].store(0, std::memory_order_relaxed);
+}
+
+bool TRLMap::ClaimChunkForReplace(uint64_t cidx) {
+    const size_t w = static_cast<size_t>(cidx >> 6);
+    if (replace_claim_ == nullptr || w >= replace_claim_words_) return false;
+    const uint64_t bit = 1ULL << (cidx & 63u);
+    return (replace_claim_[w].fetch_or(bit, std::memory_order_acq_rel) & bit) == 0;
+}
+
+bool TRLMap::WidenLevelBitspace(size_t level_index, bool blocking) {
     // TRY, do not BLOCK. The route-flip sweep holds width_freeze_ SHARED for its
     // entire insert-then-remove span (load-bearing for read safety -- shortening
     // it caused measured route loss), and sweeps run 1.7-6.1s. Blocking here for
@@ -2406,14 +2581,19 @@ void TRLMap::WidenLevelBitspace(size_t level_index) {
     // Width changes are an optimization, not a correctness requirement, and the
     // governor re-polls every trlmap_widen_poll_ms. So take the lock only if it is
     // free and defer otherwise: no convoy, and the work still happens.
-    std::unique_lock<std::shared_mutex> freeze(width_freeze_, std::try_to_lock);
-    if (!freeze.owns_lock()) return;   // a sweep holds it; retry on the next poll
+    // blocking=true is used by EnsureLevelCapacity, where the widen is a PRECONDITION for
+    // an in-place generation flip rather than an optimisation -- deferring it there would
+    // leave the level over capacity. Everything else keeps the try-lock behaviour above.
+    std::unique_lock<std::shared_mutex> freeze =
+        blocking ? std::unique_lock<std::shared_mutex>(width_freeze_)
+                 : std::unique_lock<std::shared_mutex>(width_freeze_, std::try_to_lock);
+    if (!freeze.owns_lock()) return false;   // a sweep holds it; retry on the next poll
     std::lock_guard<std::mutex> lock(widen_mutex_);
 
     // Single writer: layout_ transitions are serialized by widen_mutex_, and
     // this thread performs them, so plain reads of layout_ are safe here.
     Layout* cur = layout_;
-    if (cur->levels.empty() || level_index >= cur->levels.size()) return;
+    if (cur->levels.empty() || level_index >= cur->levels.size()) return false;
     // Regeneration-debt gate: widening promotes each entry's top VALID
     // lookahead bit into the slot index, so every live value in the level
     // must have width >= 1. Compaction replenishment (NotifyBucketCreated)
@@ -2421,7 +2601,7 @@ void TRLMap::WidenLevelBitspace(size_t level_index) {
     {
         const auto& vw = cur->levels[level_index].value_widths;
         for (uint8_t w : vw) {
-            if (w < 1) return;
+            if (w < 1) return false;
         }
     }
 
@@ -2455,6 +2635,7 @@ void TRLMap::WidenLevelBitspace(size_t level_index) {
     // value_widths in the successor snapshot.
 
     RebuildLayoutForConfigs(new_cfgs, static_cast<int>(level_index));
+    return true;
 }
 
 void TRLMap::NarrowLevelBitspace(size_t level_index) {
@@ -2639,6 +2820,12 @@ bool TRLMap::ResizeEmptyLevel(uint32_t level_idx, uint8_t bsp, uint8_t la) {
 }
 
 bool TRLMap::ActivateLevelSegments(uint32_t level_idx) {
+    // With lazy segments there is nothing to pre-attach: every write site materialises its
+    // own segment. Eagerly attaching here would re-create the exact waste this change
+    // removes -- a freshly flipped spare would be born at full width holding no routes.
+    // Kept as a successful no-op so the callers' "activation failed, retry next pass"
+    // control flow is untouched.
+    if (LazySegmentsEnabled()) return true;
     std::lock_guard<std::mutex> lock(widen_mutex_);
     Layout* cur = layout_;
     if (level_idx >= cur->levels.size()) return false;
@@ -2656,7 +2843,174 @@ bool TRLMap::ActivateLevelSegments(uint32_t level_idx) {
     return true;
 }
 
+// Shared precondition test. `levels` is the candidate level vector; sibling_out receives the
+// index that currently owns new_value (-1 = nobody). Pure, no locks -- callers hold what
+// they need.
+bool TRLMap::RelabelPreconditionsOk(const std::vector<TRLMap::LevelState>& levels,
+                                    uint32_t level_idx, uint16_t new_value,
+                                    const std::atomic<uint64_t>* packed_counts,
+                                    size_t packed_len,
+                                    const std::atomic<uint32_t>* writers,
+                                    int* sibling_out) {
+    *sibling_out = -1;
+    if (level_idx >= levels.size()) return false;
+    const auto& c = levels[level_idx].cfg;
+    if (c.valueBits != 0 || c.valueMin != c.valueMax) return false;
+    if (new_value >= kTrlMaxValueId) return false;
+    if (new_value == c.valueMin) return true;
+
+    int sibling = -1;
+    for (uint32_t i = 0; i < static_cast<uint32_t>(levels.size()); ++i) {
+        if (i == level_idx) continue;
+        const auto& o = levels[i].cfg;
+        if (new_value >= o.valueMin && new_value <= o.valueMax) { sibling = static_cast<int>(i); break; }
+    }
+    if (sibling >= 0) {
+        const size_t si = static_cast<size_t>(sibling);
+        const auto& o = levels[si].cfg;
+        if (o.valueBits != 0 || o.valueMin != o.valueMax) return false;
+        if (si < packed_len && packed_counts[si].load(std::memory_order_acquire) != 0) return false;
+        if (si < kTrlMaxLevels && writers[si].load(std::memory_order_acquire) != 0) return false;
+    }
+
+    // NON-OVERLAP TEST on the post-swap assignment. Ordering by level index is deliberately
+    // NOT required (see BuildLevelStatesFromConfigs): a swap of two adjacent ids is always
+    // descending, so demanding ascending order would make the flip inexpressible. What must
+    // hold is that no id is claimed twice, or LevelForValue's scan resolves by scan order.
+    std::vector<uint32_t> vals;
+    vals.reserve(levels.size());
+    for (uint32_t i = 0; i < static_cast<uint32_t>(levels.size()); ++i) {
+        if (i == level_idx) vals.push_back(new_value);
+        else if (sibling >= 0 && i == static_cast<uint32_t>(sibling))
+            vals.push_back(levels[level_idx].cfg.valueMin);   // takes the retired id
+        else vals.push_back(levels[i].cfg.valueMax);
+    }
+    for (size_t i = 0; i < vals.size(); ++i)
+        for (size_t j = i + 1; j < vals.size(); ++j)
+            if (vals[i] == vals[j]) return false;
+
+    *sibling_out = sibling;
+    return true;
+}
+
+bool TRLMap::CanRelabelLevelValue(uint32_t level_idx, uint16_t new_value) const {
+    RcuReadGuard rcu;
+    const Layout& lay = *rcu_dereference(layout_);
+    int sib = -1;
+    return RelabelPreconditionsOk(lay.levels, level_idx, new_value,
+                                  level_packed_entry_counts_.get(),
+                                  level_packed_entry_counts_len_,
+                                  level_writers_, &sib);
+}
+
+// Publish a levels-vector mutation with no table changes (same shape as NotifyBucketCreated:
+// chunk table, lock bitmap and every entry buffer are SHARED with the current layout).
+void TRLMap::PublishLevelMutation(const std::function<void(std::vector<LevelState>&)>& fn) {
+    std::lock_guard<std::mutex> lock(widen_mutex_);
+    Layout* cur = layout_;
+    auto next = std::make_unique<Layout>();
+    next->levels = cur->levels;
+    next->chunk_segs = cur->chunk_segs;
+    next->num_segs = cur->num_segs;
+    next->lock_bitmap = cur->lock_bitmap;
+    next->num_chunks = cur->num_chunks;
+    next->bit_space_size = cur->bit_space_size;
+    next->mig = nullptr;
+    fn(next->levels);
+    Layout* published = next.release();
+    rcu_assign_pointer(layout_, published);
+    urcu_memb_synchronize_rcu();
+    delete cur;
+}
+
+bool TRLMap::BeginWidthTransition(uint32_t level_idx) {
+    bool ok = false;
+    PublishLevelMutation([&](std::vector<LevelState>& lv) {
+        if (level_idx >= lv.size()) return;
+        LevelState& st = lv[level_idx];
+        if (st.value_widths.empty()) return;
+        const uint8_t full = st.cfg.lookaheadBits;
+        uint8_t cur_w = st.value_widths[0];
+        for (uint8_t w : st.value_widths) cur_w = std::min(cur_w, w);
+        if (cur_w == 0 || cur_w >= full) return;   // nothing parked / already full
+        st.cfg.alt_width = cur_w;                      // old entries keep decoding
+        for (uint8_t& w : st.value_widths) w = full;   // new inserts write full width
+        ok = true;
+    });
+    return ok;
+}
+
+void TRLMap::EndWidthTransition(uint32_t level_idx) {
+    PublishLevelMutation([&](std::vector<LevelState>& lv) {
+        if (level_idx < lv.size()) lv[level_idx].cfg.alt_width = 0;
+    });
+}
+
+bool TRLMap::RelabelLevelValue(uint32_t level_idx, uint16_t new_value) {
+    // Same lock order as AddLevel: width_freeze_ (no width change mid-sweep) then
+    // widen_mutex_ (single layout writer).
+    std::unique_lock<std::shared_mutex> freeze(width_freeze_);
+    std::lock_guard<std::mutex> lock(widen_mutex_);
+    Layout* cur = layout_;
+    if (level_idx >= cur->levels.size()) return false;
+    if (cur->mig != nullptr) return false;   // never true under widen_mutex_, but explicit
+
+    const uint16_t old_value = cur->levels[level_idx].cfg.valueMin;
+    // ONE precondition test, shared with CanRelabelLevelValue -- the merge decides whether
+    // to skip resident inserts on the strength of that predicate, so if the two could
+    // disagree the body would skip inserts for a relabel that then refuses, losing the
+    // routes outright.
+    int sibling = -1;
+    if (!RelabelPreconditionsOk(cur->levels, level_idx, new_value,
+                                level_packed_entry_counts_.get(),
+                                level_packed_entry_counts_len_,
+                                level_writers_, &sibling))
+        return false;
+    if (new_value == old_value) return true;   // already there: nothing to do
+
+    // Config-only successor: the chunk table, lock bitmap and every entry buffer are SHARED
+    // with the current layout and are not touched. Only the levels vector is copied, which
+    // is what makes this O(levels) instead of O(entries).
+    auto next = std::make_unique<Layout>();
+    next->levels = cur->levels;
+    next->chunk_segs = cur->chunk_segs;
+    next->num_segs = cur->num_segs;
+    next->lock_bitmap = cur->lock_bitmap;
+    next->num_chunks = cur->num_chunks;
+    next->bit_space_size = cur->bit_space_size;
+    next->mig = nullptr;
+    next->levels[level_idx].cfg.valueMin = new_value;
+    next->levels[level_idx].cfg.valueMax = new_value;
+    if (sibling >= 0) {
+        // Swap, do not just overwrite: leaving the sibling on new_value would make
+        // LevelForValue's linear scan resolve that id to whichever level it hits first.
+        next->levels[static_cast<size_t>(sibling)].cfg.valueMin = old_value;
+        next->levels[static_cast<size_t>(sibling)].cfg.valueMax = old_value;
+    }
+    // value_widths stays WITH THE LEVEL, deliberately: it describes the lookahead width
+    // actually stored in these entries, and the entries are not moving. Attaching it to the
+    // id instead would hand this generation the dead sibling's widths -- the 4f postmortem
+    // failure (a width exceeding the la field makes the insert path shift by a negative
+    // count: UB, garbage lookaheads, wrecked fp).
+
+    Layout* published = next.release();
+    rcu_assign_pointer(layout_, published);
+    urcu_memb_synchronize_rcu();   // readers may still hold the old levels vector
+
+    // Per-VALUE live counts follow the entries to their new id. These live outside the RCU
+    // layout and are diagnostics only (regeneration debt), but leaving the population
+    // parked on a retired id reports permanent phantom debt.
+    const uint64_t moved = value_entries_[old_value].load(std::memory_order_relaxed);
+    value_entries_[new_value].store(moved, std::memory_order_relaxed);
+    value_entries_[old_value].store(0, std::memory_order_relaxed);
+
+    delete cur;   // struct only: every table it named is now owned by `published`
+    g_layout_rebuilds.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
 void TRLMap::ResetLevelSlot(uint32_t level_idx) {
+    {
     std::lock_guard<std::mutex> lock(widen_mutex_);   // excludes migrations
     Layout* cur = layout_;
     if (level_idx >= cur->levels.size()) return;
@@ -2678,24 +3032,74 @@ void TRLMap::ResetLevelSlot(uint32_t level_idx) {
         ch.elementCount = 0;
         ch.capacityBytes = 0;
         ch.bitmap.fill(0);
+        // VALIDATE THE RESET. This is the one bitmap-clearing mutation with no structural
+        // check, and it runs on the consumed level right after every merge commit -- which
+        // is where both observed corruptions appeared. The signature (elementCount ==
+        // bitmapOnes with contOnes == 1, and 713 bits vs 554 runends) reads as STALE BITMAP
+        // BITS over a correct entry stream, i.e. bits surviving a clear. If a concurrent
+        // writer sets a bit between fill(0) and this check, or the fill does not cover what
+        // an insert touched, this fires here instead of surfacing minutes later inside an
+        // unrelated PutHashBatch.
+        if (!ValidateChunkLocked(ch, cur->levels[level_idx].bitsPerEntry,
+                                 "reset-level-slot-post", c)) {
+            std::abort();
+        }
         UnlockChunkAt(cur->lock_bitmap, c);
     }
     if (removed != 0 && level_idx < level_packed_entry_counts_len_) {
         level_packed_entry_counts_[level_idx].fetch_sub(removed,
                                                         std::memory_order_release);
     }
+    }   // widen_mutex_ released -- ReleaseLevelSegments takes it, so it cannot run inside
+
+    // RECLAIM AT THE MOMENT OF EMPTYING, not at the next level-worker poll. Sweeping only
+    // per poll let emptied levels pile up between polls: MEASURED at the peak-memory instant
+    // of a lazy-segment run, 88 of 144 attached segments were empty -- 2.800 of 11.976
+    // bits/entry, and the sole reason that peak exceeded 10. This is the exact point where a
+    // slot becomes empty, so releasing here removes the lag rather than shortening it.
+    // Cheap: ReleaseLevelSegments re-checks both the entry count and the in-flight writer
+    // count and returns immediately if either is non-zero.
+    if (LazySegmentsEnabled()) ReleaseLevelSegments(level_idx);
+}
+
+bool TRLMap::LazySegmentsEnabled() {
+    static const bool on = [] {
+        const char* e = std::getenv("AXIOM_TRLMAP_LAZY_SEGS"); return e && e[0] == '1';
+    }();
+    return on;
+}
+
+void TRLMap::ReleaseEmptyLevelSegments() {
+    if (!LazySegmentsEnabled()) return;
+    size_t n;
+    { RcuReadGuard rcu; n = rcu_dereference(layout_)->levels.size(); }
+    for (uint32_t i = 0; i < n; ++i) ReleaseLevelSegments(i);   // each re-checks emptiness
 }
 
 void TRLMap::ReleaseLevelSegments(uint32_t level_idx) {
+    g_release_calls.fetch_add(1, std::memory_order_relaxed);
     std::vector<Chunk*> victims;
     {
         std::lock_guard<std::mutex> lock(widen_mutex_);
         Layout* cur = layout_;
         if (level_idx >= cur->levels.size()) return;
-        if (level_idx < level_packed_entry_counts_len_ &&
-            level_packed_entry_counts_[level_idx].load(std::memory_order_acquire) != 0)
-            return;   // only an EMPTY slot may be detached
+        // BOTH counters. The packed-entry count is a POST-EMIT add, so on its own it
+        // reports zero for a level whose chunks are already being written -- detaching
+        // there frees live routes (measured: ~1733 lost per 100M).
+        if ((level_idx < level_packed_entry_counts_len_ &&
+             level_packed_entry_counts_[level_idx].load(std::memory_order_acquire) != 0) ||
+            (level_idx < kTrlMaxLevels &&
+             level_writers_[level_idx].load(std::memory_order_acquire) != 0))
+        {
+            g_release_skipped.fetch_add(1, std::memory_order_relaxed);
+            return;   // only an EMPTY, UNWRITTEN slot may be detached
+        }
         const LevelState& st = cur->levels[level_idx];
+        // Attach no longer runs under widen_mutex_ (it would deadlock against the migration
+        // loop -- see seg_attach_mutex_), so take that lock here to keep the exclusion the
+        // release path depends on. Order widen_mutex_ -> seg_attach_mutex_ matches the
+        // global order; attach only ever holds seg_attach_mutex_.
+        std::lock_guard<std::mutex> attach_lock(seg_attach_mutex_);
         // Only segments FULLY inside this level's chunk range are detached; a
         // boundary segment shared with a neighbor (possible only at bsp < 22)
         // stays resident -- bounded skeleton residue, never a double free.
@@ -2708,6 +3112,7 @@ void TRLMap::ReleaseLevelSegments(uint32_t level_idx) {
         }
     }
     if (victims.empty()) return;
+    g_seg_frees.fetch_add(victims.size(), std::memory_order_relaxed);
     urcu_memb_synchronize_rcu();   // readers may still hold pointers loaded pre-detach
     for (Chunk* seg : victims) {
         for (size_t i = 0; i < kChunksPerSeg; ++i) seg[i].~Chunk();
@@ -2718,6 +3123,7 @@ void TRLMap::ReleaseLevelSegments(uint32_t level_idx) {
 void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                                      int widened_level, int narrowed_level, int relad_level,
                                      int resized_empty_level) {
+    g_layout_rebuilds.fetch_add(1, std::memory_order_relaxed);
     // widen_mutex_ held by the caller (single layout writer). At most one of
     // widened_level / narrowed_level / relad_level / resized_empty_level may
     // be >= 0 (or none, for append). relad = lookahead-only change (bsp
@@ -2923,6 +3329,19 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
             if (resized_empty_level >= 0 &&
                 chunk_level == static_cast<uint32_t>(resized_empty_level)) {
                 LockChunkAt(snap2->lock_bitmap, cidx);
+                // DETACHED CHUNK. With lazy segments an empty level holds no storage, and
+                // this is the path that resizes an EMPTY level -- so a null segment here is
+                // the normal case, not an error. It also cannot hide a dropped route: the
+                // check below exists to catch an insert racing the resize, and an insert
+                // would have attached the segment via EnsureSegment before emitting, so a
+                // still-null segment proves elementCount == 0. Skipping is exactly what the
+                // "leaves the level's new chunks empty" contract already specifies.
+                // (SIGSEGV here at trl_map.cpp:3022 on the first lazy-segment arm.)
+                if (snap2->chunk_segs[cidx >> kChunkSegLog2] == nullptr) {
+                    mig->old_chunk_valid[cidx].store(0, std::memory_order_release);
+                    UnlockChunkAt(snap2->lock_bitmap, cidx);
+                    continue;
+                }
                 const uint32_t ec_resized = ChunkAt(*snap2, cidx).elementCount;
                 if (ec_resized != 0) {
                     std::fprintf(stderr,
@@ -3004,7 +3423,7 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                     dst_idx = shift_up ? (cidx + shift_chunks) : (cidx - shift_chunks);
                 }
                 LockChunkAt(mig->staging_lock_bitmap, dst_idx);
-                Chunk& dst = StagingChunkAt(*mig, dst_idx);
+                Chunk& dst = StagingChunkForWrite(*mig, dst_idx);
                 dst.bitmap = ch.bitmap;
                 dst.entries_handle = ch.entries_handle;
                 dst.elementCount = ch.elementCount;
@@ -3185,6 +3604,15 @@ void TRLMap::LevelLoadWorkerMain() {
     while (!level_load_stop_.load(std::memory_order_relaxed)) {
         std::this_thread::sleep_for(level_load_poll_period_);
         if (level_load_stop_.load(std::memory_order_relaxed)) break;
+
+        // MAKE THE RELEASE STICK. ReleaseLevelSegments already detaches an emptied slot
+        // after a merge consumes it, but every layout rebuild re-materialises the whole
+        // skeleton via AllocChunkSegs, and rebuilds outnumber releases 104:20 (measured
+        // 2026-08-02), so spares come straight back. Sweeping once per poll from THIS
+        // thread is safe: it is the only layout writer and holds no lock here, so the
+        // widen_mutex_ that ReleaseLevelSegments takes cannot self-deadlock.
+        // No-op unless AXIOM_TRLMAP_LAZY_SEGS=1.
+        ReleaseEmptyLevelSegments();
 
         const double param = level_load_widen_threshold_;
         if (param <= 0.0 && level_load_governor_target_ <= 0.0) continue;
@@ -3603,7 +4031,10 @@ void TRLMap::StartLevelLoadWorkers(double widen_load_threshold, std::chrono::mil
     governor_settled_.store(governor_fill_target <= 0.0, std::memory_order_relaxed);
     level_load_poll_period_ = poll_period;
     level_load_stop_.store(false, std::memory_order_relaxed);
-    level_load_thread_ = std::thread([this]() { LevelLoadWorkerMain(); });
+    level_load_thread_ = std::thread([this]() {
+        pthread_setname_np(pthread_self(), "axiom-lvload");
+        LevelLoadWorkerMain();
+    });
 }
 
 std::vector<uint16_t> TRLMap::Get(const uint8_t* key, size_t keyLen) {
@@ -3828,7 +4259,7 @@ std::vector<uint16_t> TRLMap::GetByHashInLevel(uint64_t hash, uint32_t onlyLevel
                 // query lookahead bits, right-aligned (see LevelState::value_widths).
                 const uint64_t entryValueLocal = UnpackBits(targetArray, lookaheadBitOffset + laBits, vBits);
                 const uint8_t w = st.value_widths[static_cast<size_t>(entryValueLocal)];
-                if (entryLookahead == (lookahead >> (laBits - w))) {
+                if (LaMatches(entryLookahead, lookahead, laBits, w, st.cfg.alt_width)) {
                     const uint64_t entryValue = static_cast<uint64_t>(st.cfg.valueMin) + entryValueLocal;
                     result.push_back(static_cast<uint16_t>(entryValue));
                 }
@@ -3994,14 +4425,16 @@ void TRLMap::Put(const uint8_t* key, size_t keyLen, uint16_t value,
 }
 
 void TRLMap::PutHashBatch(uint64_t* hashes, size_t n, uint16_t value,
-                          const std::string& sstable_id) {
+                          const std::string& sstable_id, bool replace) {
     // Per-value live entry weight for the regeneration-debt diagnostic. Top of
     // the sole public insert, so the delta/fold split below cannot double-count
     // (DeltaFold re-plays through PutHashBatchDirect, not through here).
     if (n && value < kTrlMaxValueId)
         value_entries_[value].fetch_add(n, std::memory_order_relaxed);
-    if (delta_cap_ == 0) {
-        PutHashBatchDirect(hashes, n, value, sstable_id);
+    if (delta_cap_ == 0 || replace) {
+        // Replace bypasses the insert delta: a deferred fold would re-play these hashes
+        // AFTER the chunk was already rebuilt, re-inserting every key a second time.
+        PutHashBatchDirect(hashes, n, value, sstable_id, replace);
         return;
     }
     // The SEGMENT append must stay synchronous -- TakeSstableSegment reads it to
@@ -4041,9 +4474,132 @@ void TRLMap::DeltaFold() {
             PutHashBatchDirect(e.second.data(), e.second.size(), e.first);
 }
 
+// ── SAMPLED DUPLICATION OBSERVER ────────────────────────────────────────────
+// See ArmDupWatch in the header for what this measures and why it cannot be
+// read off tier_dedup_ratio_ instead.
+
+// 0 disables the observer. Read once: the value cannot change within a run, and
+// a static local's initialisation is thread-safe.
+static uint64_t DupSampleStride() {
+    static const uint64_t s = [] {
+        const char* e = std::getenv("AXIOM_DUP_SAMPLE");
+        if (e == nullptr) return uint64_t{128};
+        const long long v = std::atoll(e);
+        return v > 0 ? static_cast<uint64_t>(v) : uint64_t{0};
+    }();
+    return s;
+}
+
+void TRLMap::ArmDupWatch(uint32_t src_level, uint32_t dst_level) {
+    if (src_level >= kTrlMaxLevels || src_level == dst_level) return;
+    DupWatch& w = dup_watch_[src_level];
+    // A CHANGED destination invalidates every sample already taken: they
+    // describe membership in a level that is no longer the one this source will
+    // be merged into. Re-arming the SAME pair is a no-op so counts accumulate
+    // across the whole generation the source spends filling.
+    if (w.dst.load(std::memory_order_relaxed) == dst_level) return;
+    w.samples.store(0, std::memory_order_relaxed);
+    w.hits.store(0, std::memory_order_relaxed);
+    w.decoy_hits.store(0, std::memory_order_relaxed);
+    w.dst.store(dst_level, std::memory_order_relaxed);
+}
+
+void TRLMap::RetargetDupWatch(uint32_t src_level, uint32_t dst_level) {
+    if (src_level >= kTrlMaxLevels || src_level == dst_level) return;
+    DupWatch& w = dup_watch_[src_level];
+    // Only ever moves an ALREADY ARMED watch: retargeting an unarmed one would
+    // start sampling against a destination nobody asked for.
+    if (w.dst.load(std::memory_order_relaxed) == kAllLevels) return;
+    w.dst.store(dst_level, std::memory_order_relaxed);
+}
+
+void TRLMap::ClearDupWatch(uint32_t src_level) {
+    if (src_level >= kTrlMaxLevels) return;
+    DupWatch& w = dup_watch_[src_level];
+    w.dst.store(kAllLevels, std::memory_order_relaxed);
+    w.samples.store(0, std::memory_order_relaxed);
+    w.hits.store(0, std::memory_order_relaxed);
+    w.decoy_hits.store(0, std::memory_order_relaxed);
+}
+
+TRLMap::DupEstimate TRLMap::GetDupEstimate(uint32_t src_level) const {
+    DupEstimate e;
+    if (src_level >= kTrlMaxLevels) return e;
+    const DupWatch& w = dup_watch_[src_level];
+    e.dst = w.dst.load(std::memory_order_relaxed);
+    e.samples = w.samples.load(std::memory_order_relaxed);
+    e.hits = w.hits.load(std::memory_order_relaxed);
+    e.decoy_hits = w.decoy_hits.load(std::memory_order_relaxed);
+    if (e.dst == kAllLevels || e.samples == 0) return e;
+    const double s = static_cast<double>(e.samples);
+    e.fpr_measured = static_cast<double>(e.decoy_hits) / s;
+    double d = (static_cast<double>(e.hits) - static_cast<double>(e.decoy_hits)) / s;
+    if (d < 0.0) d = 0.0;
+    if (d > 1.0) d = 1.0;
+    e.dup_rate = d;
+    // The analytic term this replaces, reported for comparison only: n/2^(bsp+la)
+    // at the destination's CONFIGURED width, which entries drift below.
+    {
+        RcuReadGuard rcu;
+        const Layout& lay = *rcu_dereference(layout_);
+        if (e.dst < lay.levels.size()) {
+            const auto& cfg = lay.levels[e.dst].cfg;
+            const uint32_t k = static_cast<uint32_t>(cfg.bitSpacePower) + cfg.lookaheadBits;
+            const uint64_t nd = e.dst < level_packed_entry_counts_len_
+                                    ? level_packed_entry_counts_[e.dst].load(
+                                          std::memory_order_relaxed)
+                                    : 0;
+            if (k < 64) e.fpr_analytic = static_cast<double>(nd) / std::pow(2.0, (double)k);
+        }
+    }
+    // 4096 sampled probes puts the standard error of a ~0.5 rate near 0.8%,
+    // which is an order of magnitude below the margin the sizing applies.
+    e.valid = e.samples >= 4096;
+    return e;
+}
+
+void TRLMap::ObserveDuplication(const uint64_t* hashes, size_t n, uint16_t value) {
+    const uint64_t stride = DupSampleStride();
+    if (stride == 0 || n == 0) return;
+    uint32_t src;
+    {
+        RcuReadGuard rcu;
+        const Layout& lay = *rcu_dereference(layout_);
+        src = LevelForValue(lay.levels, value);
+    }
+    if (src >= kTrlMaxLevels) return;
+    DupWatch& w = dup_watch_[src];
+    const uint32_t dst = w.dst.load(std::memory_order_relaxed);
+    if (dst == kAllLevels || dst == src) return;
+    // Carry the sampling phase across calls so batches SHORTER than the stride
+    // still contribute, and so index 0 (whatever the producer emits first) is
+    // not the only slot ever sampled.
+    const uint64_t t = w.tick.fetch_add(n, std::memory_order_relaxed);
+    uint64_t samples = 0, hits = 0, dhits = 0;
+    for (uint64_t i = (stride - (t % stride)) % stride; i < n; i += stride) {
+        const uint64_t h = hashes[i];
+        ++samples;
+        if (!GetByHashInLevel(h, dst).empty()) ++hits;
+        // DECOY. Golden-ratio XOR: a different slot, a different lookahead, and
+        // a non-member with probability 1 - n/2^64. Probed against the same
+        // level at the same instant, so its match rate is the false-match rate
+        // at the widths those entries ACTUALLY carry right now.
+        if (!GetByHashInLevel(h ^ 0x9E3779B97F4A7C15ULL, dst).empty()) ++dhits;
+    }
+    if (samples == 0) return;
+    w.samples.fetch_add(samples, std::memory_order_relaxed);
+    w.hits.fetch_add(hits, std::memory_order_relaxed);
+    w.decoy_hits.fetch_add(dhits, std::memory_order_relaxed);
+}
+
 void TRLMap::PutHashBatchDirect(uint64_t* hashes, size_t n, uint16_t value,
-                          const std::string& sstable_id) {
+                          const std::string& sstable_id, bool replace) {
     if (n == 0) return;
+
+    // Duplication observation FIRST: before the in-place radix sort (so the
+    // stride walks arrival order) and outside every lock this function takes.
+    // Read-only — it probes a DIFFERENT level and mutates nothing here.
+    ObserveDuplication(hashes, n, value);
 
     // Segment appends up front (batch order, same bytes as per-key Puts); the
     // per-key fallback in the section passes an empty sstable_id so nothing
@@ -4130,7 +4686,7 @@ void TRLMap::PutHashBatchDirect(uint64_t* hashes, size_t n, uint16_t value,
     // case even at this size; the boundary extension guarantees no chunk
     // spans two sections.
     const size_t kSweepSliceKeys = 8u * kSectionKeys;
-    auto run_slices = [this, value, kSweepSliceKeys, &same_chunk_prefix](
+    auto run_slices = [this, value, replace, kSweepSliceKeys, &same_chunk_prefix](
                           uint64_t* h, size_t cnt) {
         size_t done = 0;
         while (done < cnt) {
@@ -4138,7 +4694,7 @@ void TRLMap::PutHashBatchDirect(uint64_t* hashes, size_t n, uint16_t value,
             while (done + take < cnt &&
                    same_chunk_prefix(h[done + take - 1], h[done + take]))
                 ++take;
-            PutHashBatchSection(h + done, take, value);
+            PutHashBatchSection(h + done, take, value, replace);
             done += take;
         }
     };
@@ -4225,7 +4781,7 @@ void TRLMap::PutHashBatchDirect(uint64_t* hashes, size_t n, uint16_t value,
 // One slice: the snapshot is immutable within the section (only
 // mig->old_chunk_valid flips 1->0), the same guarantee the per-key insert
 // relies on. Route every hash, then process chunk groups under their locks.
-void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value) {
+void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value, bool replace) {
     // Migration-redirected keys are NOT inserted under the section guard: a
     // section spans up to ~half a million keys, and per-key staging inserts
     // under one RCU read section starve a concurrent migration's
@@ -4245,6 +4801,10 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value) {
     uint64_t localSlot = 0;
     (void)GlobalSlotForHashAndValueWithLevels(hashes[0], value, lay.levels, &levelIdx, &localSlot);
     const LevelState& st = lay.levels[levelIdx];
+    // Register BEFORE any chunk_segs load: ReleaseLevelSegments must either see us and
+    // decline, or have already nulled the pointer so our load takes the EnsureSegment path
+    // into a segment it is not holding. Registering after the load would reopen the window.
+    LevelWriterGuard wguard(levelIdx < kTrlMaxLevels ? &level_writers_[levelIdx] : nullptr);
     if (value < st.cfg.valueMin || value > st.cfg.valueMax) {
         throw std::invalid_argument("TRLMap: PutHashBatch value out of routed level range");
     }
@@ -4353,13 +4913,38 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value) {
         }
 
         // ── Merge-rebuild this chunk under its (held) lock ──────────────────
-        if (lay.chunk_segs[cidx >> kChunkSegLog2] == nullptr) {
-            std::fprintf(stderr, "[trlmap] FATAL: batch insert into released level slot (chunk %llu)\n",
+        // Released level slot: materialise it rather than aborting. The abort here encoded
+        // the old invariant that a detached slot never receives a write before a rebuild
+        // re-attaches it; with lazy segments that is exactly the case we must handle.
+        if (lay.chunk_segs[cidx >> kChunkSegLog2] == nullptr &&
+            EnsureSegment(lay, cidx) == nullptr) {
+            std::fprintf(stderr, "[trlmap] FATAL: cannot attach segment for chunk %llu\n",
                          static_cast<unsigned long long>(cidx));
             std::abort();
         }
         Chunk& chunk = ChunkAt(lay, cidx);
-        const uint32_t ec = chunk.elementCount;
+        // REPLACE MODE (in-place generation rebuild). Clearing the bitmap here makes every
+        // `oldOccupied` test below false, so the existing two-cursor emit degenerates to
+        // "empty chunk + new items" -- a full rebuild of this chunk from the merge's hashes,
+        // reusing the runend/bitmap logic verbatim rather than duplicating it.
+        //
+        // WHY THIS EXISTS. Keeping a generation's entries in place preserves the K they were
+        // BORN with (bsp_initial + w_initial); widening is K-neutral (the promoted bit moves
+        // from the lookahead field into the slot index), so a relabeled level never recovers
+        // the bits. MEASURED: 3.50x worse mean spurious candidates than the control path,
+        // which gets full width for free by re-inserting at the final geometry. Re-witnessing
+        // every key here rewrites its lookahead at full width for the CURRENT bsp, which is
+        // the only way to refill what the widen borrowed -- and replacing (rather than
+        // merging) is also what collapses the superseded duplicates.
+        //
+        // Safe against concurrent readers: the swap happens under this chunk's lock, and the
+        // merge's inputs are still on disk, so a reader sees either the old content (naming
+        // the old run) or the new (naming the registered output) -- never a gap.
+        // FIRST TOUCH ONLY -- see BeginReplaceEpoch. Later batches in the same merge merge
+        // into what this one rebuilt.
+        const bool do_replace = replace && ClaimChunkForReplace(cidx);
+        if (do_replace) chunk.bitmap.fill(0);
+        const uint32_t ec = do_replace ? 0u : chunk.elementCount;
         const uint32_t newCount = ec + static_cast<uint32_t>(m);
         const size_t newHeap = HeapAllocationSize(newCount, bitsPerEntry);
         const uint64_t newHandle = TrlEntriesAlloc(newHeap);
@@ -4384,7 +4969,9 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value) {
         // Replaces an O(newHeap) memset per rebuild (hundreds of chunks/flush).
 
         const uint8_t* src = nullptr;
-        if (chunk.entries_handle != 0) src = PinEntries(chunk.entries_handle);
+        // Replace mode never reads the old stream (the cleared bitmap means the emit never
+        // visits an old run), so do not pin it.
+        if (!do_replace && chunk.entries_handle != 0) src = PinEntries(chunk.entries_handle);
 
         // Two-cursor emit over slots in ascending order: `oldSlotBit` walks the
         // bitmap's set bits (each owning a run in the old stream, runend marked
@@ -4504,11 +5091,42 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value) {
                     if (cont == 1) { runDone = true; break; }
                 }
                 if (!runDone) {
-                    // Structural skew (bitmap bit without a runend) — bail
-                    // loudly like the validators do rather than emit garbage.
+                    // STRUCTURAL SKEW: this slot's bitmap bit has no runend left in the
+                    // old stream. Abort HERE, at the first one, with the shape of the
+                    // damage.
+                    //
+                    // The previous version printed and continued. That was actively
+                    // misleading: once the first underrun consumes the stream tail,
+                    // every later occupied slot underruns too, so one fault produced 86
+                    // identical lines and the eventual conservation FATAL reported
+                    // "old=976 batch=318 emitted=1293" -- a deficit of ONE entry, which
+                    // reads like an off-by-one when the real damage is ~86 bitmap bits
+                    // with no runs behind them. The first underrun is the fault site;
+                    // everything after it is an echo.
+                    //
+                    // popcount(bitmap) vs continuation-ones is the same invariant
+                    // AXIOM_TRLMAP_VALIDATE checks, recomputed here so the shape is on
+                    // record even when validation is off (it is off by default).
+                    uint32_t bitmapOnes = 0;
+                    for (size_t bi = 0; bi < axiom::kTrlChunkBitmapBytes; ++bi)
+                        bitmapOnes += static_cast<uint32_t>(__builtin_popcount(chunk.bitmap[bi]));
+                    uint32_t contOnes = 0;
+                    for (uint32_t j = 0; j < ec; ++j)
+                        contOnes += static_cast<uint32_t>(
+                            UnpackBits(src, static_cast<size_t>(j) * bitsPerEntry, 1));
                     std::fprintf(stderr,
-                                 "[trlmap] PutHashBatch: old stream underrun chunk %llu\n",
-                                 static_cast<unsigned long long>(cidx));
+                                 "[trlmap] FATAL PutHashBatch old-stream underrun: chunk=%llu "
+                                 "level=%zu slot=%u srcEntry=%u runStart=%u ec=%u batch=%u "
+                                 "bitmapOnes=%u contOnes=%u skew=%d emittedSoFar=%u\n",
+                                 static_cast<unsigned long long>(cidx),
+                                 static_cast<size_t>(levelIdx), slotBit, srcEntry,
+                                 runStartSrc, ec, m, bitmapOnes, contOnes,
+                                 static_cast<int>(bitmapOnes) - static_cast<int>(contOnes),
+                                 dstEntry);
+                    std::fprintf(stderr,
+                                 "[trlmap] rerun with AXIOM_TRLMAP_VALIDATE=1 to name the "
+                                 "mutation that created the skew\n");
+                    std::abort();
                 } else {
                     const uint32_t nOld = srcEntry - runStartSrc;
                     CopyBitsAcross(dst, static_cast<size_t>(dstEntry) * bitsPerEntry,
@@ -4738,7 +5356,7 @@ bool TRLMap::RemoveMatchingFromLevelSide(const LevelState& st, Chunk** chunk_seg
         uint64_t entryLookahead = UnpackBits(targetArray, lbo, laBits);
         uint64_t entryValueLocal = UnpackBits(targetArray, lbo + laBits, vBits);
         const uint8_t w = st.value_widths[static_cast<size_t>(entryValueLocal)];
-        if (entryLookahead != (lookahead >> (laBits - w))) continue;
+        if (!LaMatches(entryLookahead, lookahead, laBits, w, st.cfg.alt_width)) continue;
         const uint16_t v = static_cast<uint16_t>(st.cfg.valueMin + entryValueLocal);
         auto it = to_remove.find(v);
         if (it != to_remove.end() && it->second > 0) {
@@ -5043,6 +5661,27 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
     const uint8_t vBits = st.cfg.valueBits;
     const uint32_t bpe = st.bitsPerEntry;
     const MigrationState* mig = lay.mig;
+    // HARD CAP, PREVIOUSLY SILENT. consumed_mask is a uint8_t indexing this vector, so
+    // four separate loops here stop at `vi < 8` and every value past the eighth is
+    // ignored -- meaning its routes are never retired. The flip sweep runs at merge
+    // commit and its inputs' files are unlinked immediately after ("free-inputs"), so a
+    // silently-skipped value leaves live routes pointing at deleted runs: precisely the
+    // failure DeltaRemoveValues' comment warns about, but arriving through the dense
+    // path instead of the delta.
+    //
+    // This is not hypothetical headroom: the merge observed in the crash log flipped
+    // EXACTLY 8 values (bucket-25, remove-values=[8 10 9 12 11 14 13 15]), sitting on
+    // the boundary. Tier width k_l0/k_general is config-driven, so a 9-input tier is a
+    // configuration change away from silent route loss. Fail loudly instead; widening
+    // consumed_mask past 8 is the real fix if a wider tier is ever wanted.
+    if (values.size() > 8) {
+        std::fprintf(stderr,
+                     "[trlmap] FATAL RemoveMatchingBatchFromLevel: %zu remove-values "
+                     "exceeds the 8 that consumed_mask can track; routes for the extras "
+                     "would be silently retained against deleted buckets (level=%u)\n",
+                     values.size(), level_idx);
+        std::abort();
+    }
     bool any_here = false;
     for (size_t i = 0; i < values.size() && i < 8; ++i) {
         if (LevelForValue(lay.levels, values[i]) == level_idx) { any_here = true; break; }
@@ -5170,10 +5809,29 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
             bool runDone = false;
             while (!runDone) {
                 if (srcEntry >= ec) {
+                    // Same class as the PutHashBatch underrun: this slot's bitmap bit has
+                    // no runend left. Printing and breaking left `runDone` false, fell
+                    // through to the keep/clear logic and carried on to the next slot,
+                    // so one fault became a stream of identical lines and the structure
+                    // kept degrading. Abort at the fault site with the skew shape.
+                    uint32_t bitmapOnes = 0;
+                    for (size_t bi = 0; bi < axiom::kTrlChunkBitmapBytes; ++bi)
+                        bitmapOnes += static_cast<uint32_t>(__builtin_popcount(chunk.bitmap[bi]));
+                    uint32_t contOnes = 0;
+                    for (uint32_t j = 0; j < ec; ++j)
+                        contOnes += static_cast<uint32_t>(
+                            UnpackBits(arr, static_cast<size_t>(j) * bpe, 1));
                     std::fprintf(stderr,
-                                 "[trlmap] RemoveRoutesBatch: stream underrun chunk %llu\n",
-                                 static_cast<unsigned long long>(cidx));
-                    break;
+                                 "[trlmap] FATAL RemoveRoutesBatch stream underrun: chunk=%llu "
+                                 "slot=%u srcEntry=%u ec=%u keptInRun=%u dstEntry=%u "
+                                 "bitmapOnes=%u contOnes=%u skew=%d\n",
+                                 static_cast<unsigned long long>(cidx), slotBit, srcEntry, ec,
+                                 keptInRun, dstEntry, bitmapOnes, contOnes,
+                                 static_cast<int>(bitmapOnes) - static_cast<int>(contOnes));
+                    std::fprintf(stderr,
+                                 "[trlmap] rerun with AXIOM_TRLMAP_VALIDATE=1 to name the "
+                                 "mutation that created the skew\n");
+                    std::abort();
                 }
                 const size_t sbo = static_cast<size_t>(srcEntry) * bpe;
                 const uint64_t cont = UnpackBits(arr, sbo, 1);
@@ -5479,7 +6137,7 @@ void TRLMap::CompactHashWithLayout(const Layout& lay, uint64_t hash,
         // Match each candidate at ITS value's valid lookahead width (top-w
         // query bits; see LevelState::value_widths).
         const uint8_t w = st.value_widths[static_cast<size_t>(entryValueLocal)];
-        if (entryLookahead != (lookahead >> (lookaheadBits - w))) continue;
+        if (!LaMatches(entryLookahead, lookahead, lookaheadBits, w, st.cfg.alt_width)) continue;
         uint64_t entryValue = static_cast<uint64_t>(st.cfg.valueMin) + entryValueLocal;
         uint16_t v = static_cast<uint16_t>(entryValue);
         auto it = to_remove.find(v);
@@ -5711,12 +6369,22 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
     Chunk** chunk_segs = use_staging_chunk ? mig->staging_segs : lay.chunk_segs;
 
     if (chunk_segs[chunkIdx >> kChunkSegLog2] == nullptr) {
-        // Inserting into a detached slot is a 4e protocol violation
-        // (activation must precede the first value) -- fail loudly, a silent
-        // drop here is permanent route loss.
-        std::fprintf(stderr, "[trlmap] FATAL: insert into released level slot (chunk %llu)\n",
-                     static_cast<unsigned long long>(chunkIdx));
-        std::abort();
+        // Was: abort, on the 4e premise that activation precedes the first value. With
+        // lazy segments a detached slot is reachable here by design, so materialise it.
+        // A silent drop would be permanent route loss, so failure to attach still aborts.
+        //
+        // ATTACH INTO THE TABLE WE ARE ABOUT TO INDEX. This used to call EnsureSegment(lay,
+        // ...) unconditionally, which attaches into the LIVE table -- correct only because
+        // staging was eagerly allocated and so never null here. With a lazy staging table
+        // that would leave chunk_segs[si] null and fault on the SegAt below.
+        Chunk* attached = use_staging_chunk ? EnsureStagingSegment(*mig, chunkIdx)
+                                            : EnsureSegment(lay, chunkIdx);
+        if (attached == nullptr) {
+            std::fprintf(stderr, "[trlmap] FATAL: cannot attach %s segment for chunk %llu\n",
+                         use_staging_chunk ? "staging" : "live",
+                         static_cast<unsigned long long>(chunkIdx));
+            std::abort();
+        }
     }
     Chunk& chunk = SegAt(chunk_segs, chunkIdx);
     const size_t bitOffsetInChunk = static_cast<size_t>(bitOffset);
@@ -5921,6 +6589,18 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
     const size_t physicalHeapCap =
         chunk.capacityBytes != 0 ? static_cast<size_t>(chunk.capacityBytes) : logicalCurrentHeap;
 
+    // BISECT THE LOSS. Signature is contOnes==1 regardless of entry count (13, 33, 37),
+    // i.e. every prior entry reads zero and only the newest keeps its bit. Count the
+    // continuation bits immediately BEFORE the realloc branch and immediately AFTER it: if
+    // the count survives, the realloc is innocent and the loss is in the shift or the write;
+    // if it collapses, the realloc lost the buffer.
+    uint32_t contBefore = 0;
+    for (uint32_t j = 0; j < *elementCount; ++j) {
+        const size_t ebo = static_cast<size_t>(j) * bitsPerEntry;
+        contBefore += static_cast<uint32_t>((base[ebo / 8] >> (ebo % 8)) & 1u);
+    }
+    const bool willRealloc = (newHeapSize > physicalHeapCap);
+
     if (newHeapSize > physicalHeapCap) {
         // Release the pin before realloc: Reallocate mints a new handle and
         // inline-frees the old one, so a pin on the old handle would strand.
@@ -5942,6 +6622,22 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
         base = PinEntries(chunk.entries_handle);
         chunk.capacityBytes = HeapSizeToChunkCapacity(newHeapSize);
         std::memset(base + logicalCurrentHeap, 0, newHeapSize - logicalCurrentHeap);
+    }
+
+    if (willRealloc) {
+        uint32_t contAfter = 0;
+        for (uint32_t j = 0; j < *elementCount; ++j) {
+            const size_t ebo = static_cast<size_t>(j) * bitsPerEntry;
+            contAfter += static_cast<uint32_t>((base[ebo / 8] >> (ebo % 8)) & 1u);
+        }
+        if (contAfter != contBefore) {
+            std::fprintf(stderr,
+                "[trlmap] FATAL REALLOC LOST DATA: chunk=%llu elementCount=%u bpe=%u "
+                "oldHeap=%zu newHeap=%zu physCap=%zu contBefore=%u contAfter=%u\n",
+                static_cast<unsigned long long>(chunkIdx), *elementCount, bitsPerEntry,
+                logicalCurrentHeap, newHeapSize, physicalHeapCap, contBefore, contAfter);
+            std::abort();
+        }
     }
 
     // Shift entries after insertion point to the right by one entry
@@ -6098,7 +6794,13 @@ bool TRLMap::DeserializeChunk(uint64_t chunkIdx, const uint8_t* data, size_t dat
     const Layout& lay = *rcu_dereference(layout_);
     if (chunkIdx >= lay.num_chunks || data == nullptr ||
         dataLen < TRLMAP_CHUNK_HEADER_SIZE + axiom::kTrlChunkBitmapBytes) return false;
-    if (lay.chunk_segs[chunkIdx >> kChunkSegLog2] == nullptr) return false;  // detached
+    // WRITE path: restoring a checkpoint into this chunk. Returning false on a null segment
+    // (what this did) silently drops the chunk's routes on replay -- with a lazy table every
+    // not-yet-written chunk is null, so that would be most of them. Attach instead.
+    if (lay.chunk_segs[chunkIdx >> kChunkSegLog2] == nullptr &&
+        EnsureSegment(lay, chunkIdx) == nullptr) {
+        return false;   // allocation failure: caller's restore fails loudly
+    }
     uint64_t storedChunkIdx = ReadUint64LE(data);
     uint8_t bitsPerEntry = data[8];
     uint32_t ec = ReadUint32LE(data + 9);

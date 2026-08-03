@@ -576,6 +576,54 @@ private:
     // touches the old one. And a writer whose selection fails MUST clear its slot
     // BEFORE taking active_set_mutex_ -- otherwise rotation waits on the slot
     // while the writer waits on the mutex, which is a deadlock.
+    // ─── READER SLOTS: remove active_set_mutex_ from the Get fast path ─────────
+    //
+    // WHY. Get took active_set_mutex_ EXCLUSIVELY, once per Get, for a pointer load
+    // plus a refcount bump. RocksDB hit exactly this and documented that per-read
+    // referencing of the memtable list "stopped RocksDB from scaling read throughput
+    // beyond 8 cores" -- and this benchmark runs 8 reader threads. Their fix is a
+    // thread-cached SuperVersion validated against a rarely-changing global version;
+    // this is the same idea, reusing the hazard-slot mechanism c1ba5eb already proved
+    // on the PUT path (+19.6% churn) rather than inventing a second one.
+    //
+    // NOT a shared_lock downgrade. That was tried 2026-07-31 and regressed on every
+    // axis (churn -6.4%, meanR -12%, prefix +36%, window spread 5% -> 59%): shared
+    // acquisition plus reader-writer fairness cost more than the exclusion it removed.
+    //
+    // SCOPE IS DELIBERATELY NARROW. The slot covers ONLY the load -> AddReader()
+    // window, then hands off to the existing refcount and clears. It is held for
+    // nanoseconds, not for the whole probe, so:
+    //   - every existing reclamation invariant (readers_ / WaitForReaders) is intact;
+    //   - retirement never waits on a reader that is actually probing.
+    // Retirement must drain SLOTS BEFORE draining the refcount, because a slot holder
+    // is about to increment that refcount. No new slot can name a set once it is no
+    // longer published, which is what makes the drain terminate -- the same argument
+    // the writer side uses.
+    //
+    // ANNOUNCE THEN VALIDATE, never the reverse: a2c903e lost rows silently by
+    // getting an equivalent order wrong.
+    static constexpr size_t kReaderSlots = 64;
+    struct alignas(64) ReaderSlot {
+        std::atomic<MemtableSet*> set{nullptr};
+        char pad[64 - sizeof(std::atomic<MemtableSet*>)];
+    };
+    mutable ReaderSlot reader_slots_[kReaderSlots];
+    std::atomic<size_t> next_reader_slot_{0};
+    // Block until no reader slot names this set. Terminates because the set is no
+    // longer the published active set by the time anything retires it, so no new
+    // announcement can validate against it, and every announced reader is one
+    // refcount bump (or one abandoned retry) away from clearing.
+    void WaitForReaderSlots(MemtableSet* target) const {
+        if (!target) return;
+        for (size_t i = 0; i < kReaderSlots; ++i) {
+            while (reader_slots_[i].set.load(std::memory_order_acquire) == target) {
+#if defined(__x86_64__) || defined(__i386__)
+                __builtin_ia32_pause();
+#endif
+            }
+        }
+    }
+
     static constexpr size_t kWriterSlots = 64;
     struct alignas(64) WriterSlot {
         std::atomic<MemtableSet*> set{nullptr};

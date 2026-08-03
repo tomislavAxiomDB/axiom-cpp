@@ -1,6 +1,7 @@
 #ifndef BUCKET_METADATA_H
 #define BUCKET_METADATA_H
 
+#include <atomic>   // FenceCounters: fence-resolution hit/miss/walk accounting
 #include <cstring>
 #include <cstdint>
 #include <cstddef>
@@ -366,9 +367,11 @@ struct BucketMetadata {
             tl.key_blob.size() == chunk.compressed_data.size() &&
             std::memcmp(tl.key_blob.data(), chunk.compressed_data.data(),
                         tl.key_blob.size()) == 0) {
+            Fence().chunk_hits.fetch_add(1, std::memory_order_relaxed);
             out = tl.cached;   // hit: one memcpy, no zstd work
             return true;
         }
+        Fence().chunk_misses.fetch_add(1, std::memory_order_relaxed);
         unsigned long long decompressed_size = ZSTD_getFrameContentSize(
             chunk.compressed_data.data(), chunk.compressed_data.size());
         if (decompressed_size == ZSTD_CONTENTSIZE_ERROR || decompressed_size == ZSTD_CONTENTSIZE_UNKNOWN) {
@@ -476,13 +479,45 @@ struct BucketMetadata {
         */
     }
     
+    // FENCE-RESOLUTION COUNTERS. Perf put ~23% of at-rest reader CPU in this one
+    // operation (find_candidate_page 8.25% + zstd 10.3% + DecodeVarint 2.28% + memcmp
+    // 2.33%), but that lumps three different costs whose fixes are unrelated:
+    //   - chunk-cache MISS -> a real zstd decompress (HUF table build dominates a
+    //     few-KB stream, and a reused DCtx cannot avoid it)
+    //   - chunk-cache HIT  -> a compressed-blob memcmp plus a FULL COPY of the
+    //     decompressed stream into the caller's scratch
+    //   - the SEPARATOR WALK -> linear, varint-framed, averaging half the chunk
+    // Optimising the wrong one is wasted work, so count them instead of guessing.
+    // Relaxed adds on a per-Get path, so they are reported but should be read as
+    // instrumented-build figures (see the 6.1% instrument overhead already measured).
+    struct FenceCounters {
+        std::atomic<uint64_t> calls{0};
+        std::atomic<uint64_t> chunk_hits{0};
+        std::atomic<uint64_t> chunk_misses{0};
+        std::atomic<uint64_t> seps_walked{0};   // separators compared, summed
+        std::atomic<uint64_t> linear_path{0};   // chunks.empty() fallback taken
+        // GEOMETRY, to resolve a contradiction: TARGET_CHUNK_SIZE is 64 pages
+        // (src/bucket_metadata.cpp:473) and the walk skips invalid pages BEFORE
+        // counting, so <=64 comparisons per call should be the ceiling -- yet
+        // seps/call measured 512.8. Either chunks are far larger than the target on
+        // disk, or the walk is not bounded the way the code reads. These say which.
+        std::atomic<uint64_t> span_total{0};    // (end_page_index - start_page_index) per call
+        std::atomic<uint64_t> chunks_total{0};  // chunks.size() per call
+    };
+    static FenceCounters& Fence() {
+        static FenceCounters f;
+        return f;
+    }
+
     // Find the single unique base page that might contain the given key
     // Returns the page index of the base page, or SIZE_MAX if not found
     size_t find_candidate_page(const std::vector<uint8_t>& key) const {
         if (key.empty()) return SIZE_MAX;
+        Fence().calls.fetch_add(1, std::memory_order_relaxed);
         
         // If chunks haven't been built, fall back to linear search over all pages
         if (chunks.empty()) {
+            Fence().linear_path.fetch_add(1, std::memory_order_relaxed);
             size_t num_pages = fence_pointers_raw.size() / entry_size();
             if (num_pages == 0) return SIZE_MAX;
             
@@ -556,6 +591,9 @@ struct BucketMetadata {
         }
         
         const ChunkEntry& chunk = chunks[chunk_index];
+        Fence().span_total.fetch_add(chunk.end_page_index - chunk.start_page_index,
+                                     std::memory_order_relaxed);
+        Fence().chunks_total.fetch_add(chunks.size(), std::memory_order_relaxed);
 
         // Decompress into a per-thread scratch buffer (capacity reused across
         // queries) and walk the varint-framed separator stream IN PLACE. The
@@ -575,6 +613,14 @@ struct BucketMetadata {
         // Separator N is the first key of valid page N+1 (page 0 has no separator):
         //   Page N contains keys < separator[N] and >= separator[N-1].
         size_t result = SIZE_MAX;
+        // Counting separators with an atomic INSIDE this loop cost ~512 shared-cache-line
+        // RMWs per Get across 8 threads and inflated the very t_nondev it was measuring
+        // from 13.5us to 21us. Accumulate locally, publish once at the end.
+        uint64_t local_seps = 0;
+        struct SepFlush {
+            uint64_t& n;
+            ~SepFlush() { if (n) Fence().seps_walked.fetch_add(n, std::memory_order_relaxed); }
+        } sep_flush{local_seps};
         for (size_t page_idx = chunk.start_page_index;
              page_idx < chunk.end_page_index;
              ++page_idx) {
@@ -598,6 +644,7 @@ struct BucketMetadata {
             }
 
             // Compare key to the separator (first key of the NEXT valid page)
+            ++local_seps;   // accumulated locally; ONE atomic per call, not per separator
             int cmp = compare_key_to_separator(key, sep_data + sep_off + varint_bytes, sep_len);
             if (cmp < 0) {
                 // key < separator: key belongs to this page

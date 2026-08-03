@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include "pool_allocator.h"
 #include "decommit_queue.h"
 
@@ -527,6 +528,36 @@ PoolAllocator::Handle PoolAllocator::AllocateInit(std::size_t bytes,
     return h;
 }
 
+// DO NOT PUBLISH THE DESTINATION BEFORE IT IS FILLED.
+//
+// new_dst is a raw address, and in a compacting allocator a raw address is only valid while
+// the block cannot move. Publishing new_h into slab_rev makes it reachable by the donor scan
+// further down, which relocates any block it finds that is unpinned and unlocked -- and a
+// block freshly minted by insert() is both. The nt_copy then lands in the stripe the block
+// just vacated, and the handle points at whatever the donor memcpy carried over, i.e. the
+// pre-copy contents.
+//
+// MEASURED, not theorised (RINNE_REALLOC_AUDIT=1, 2026-08-02):
+//   REALLOC DEST RELOCATED DURING COPY: h=991778 new_h=991779 n=16 ci=1
+//     dp_pre  = class 2 slab 284 stripe 1020
+//     dp_post = class 2 slab 285 stripe 0
+//     srcBefore==srcAfter (source stable), dst==srcAfter (our copy landed correctly)
+// The copy was byte-correct into an address that was no longer ours. Axiom saw the TRLMap
+// chunk lose its entry bytes: contBefore=29 -> contAfter=0 when the relocation completed
+// before the copy, and 927 -> 397 when it landed mid-copy.
+//
+// THE FIX is to defer the slab_rev store until after nt_copy. The donor scan finds candidates
+// ONLY through rev[stripe] and skips on candidate == 0, so an unpublished block is simply
+// invisible for the duration of the fill. The stripe comes from the monotonic next_slot
+// frontier and has never been handed out before, so its rev slot is still the zero page.
+//
+// Holding the handle lock across the fill (insert_locked/unlock_handle) would also work and
+// is more general, but it is NOT safe here: lookup_and_remove() below SPINS on LOCK_BIT, so
+// locking new_h first would create a hold-and-wait edge that does not exist today. Deferring
+// the publish adds no lock ordering at all.
+//
+// EVERY return path between the allocation and the copy must still publish, or the block
+// stays permanently unreachable to compaction and its slab can never be evacuated.
 PoolAllocator::Handle PoolAllocator::Reallocate(Handle h, std::size_t new_bytes) {
     if (__builtin_expect(!h, 0)) return 0;
 
@@ -545,6 +576,7 @@ PoolAllocator::Handle PoolAllocator::Reallocate(Handle h, std::size_t new_bytes)
     std::uint64_t new_packed;
     std::uint8_t* new_dst;
     std::size_t copy_bytes;
+    std::uint64_t* new_rev_slot;   // see the header comment: published only after the fill
 
     if (new_is_large) {
         const std::uint32_t used_pages = pagesForBytes(new_bytes);
@@ -571,7 +603,7 @@ PoolAllocator::Handle PoolAllocator::Reallocate(Handle h, std::size_t new_bytes)
         std::memcpy(dslab_data + std::size_t(dstripe) * sizeof(LargeDescriptor),
                     &desc, sizeof(LargeDescriptor));
 
-        __atomic_store_n(&slab_rev(dsc, dslab)[dstripe], new_h, __ATOMIC_RELEASE);
+        new_rev_slot = &slab_rev(dsc, dslab)[dstripe];   // published after the fill
 
         new_dst = static_cast<std::uint8_t*>(region);
         copy_bytes = std::size_t(used_pages) * kLargePageBytes;
@@ -588,19 +620,51 @@ PoolAllocator::Handle PoolAllocator::Reallocate(Handle h, std::size_t new_bytes)
         new_dst = new_sc.meta[new_slab].data
                 + static_cast<std::size_t>(new_stripe) * new_sc.block_size;
         new_h = handle_table_.insert(new_packed, new_dst);
-        __atomic_store_n(&slab_rev(new_sc, new_slab)[new_stripe], new_h, __ATOMIC_RELEASE);
+        new_rev_slot = &slab_rev(new_sc, new_slab)[new_stripe];  // published after the fill
         copy_bytes = new_sc.block_size;
     }
 
     // ── Step 2: Lock old h, copy data, inline dealloc ────────────
     const std::uint64_t h_hash = HandleTable::hash_key(h);
 
+    // AUDIT (RINNE_REALLOC_AUDIT=1). Which of the four ways can Reallocate hand back a
+    // block that does not carry the old bytes?
+    //   NO-COPY EXIT      -- lookup_and_remove missed, or the packed word was invalid, so
+    //                        the function returns a fresh uninitialised block and never
+    //                        copies at all. Caller sees every byte zero.
+    //   DEST RELOCATED    -- new_h is published into the handle table AND the rev map
+    //                        before nt_copy fills it, and it is not pinned, so a
+    //                        concurrent donor-pull can move it out from under the copy.
+    //                        Before-copy detection = total loss; after-copy = partial.
+    //   SOURCE MUTATED    -- the old block moved or was reused while we read it.
+    //   COPY DID NOT LAND -- nt_copy's non-temporal stores are not visible.
+    static const bool rr_audit = [] {
+        const char* e = std::getenv("RINNE_REALLOC_AUDIT"); return e && e[0] == '1';
+    }();
+
     {
     std::uint64_t packed = 0;
     if (!handle_table_.lookup_and_remove(h, &packed, h_hash)) {
+        if (rr_audit) {
+            std::fprintf(stderr, "[rinne] REALLOC NO-COPY EXIT: lookup_and_remove missed "
+                         "h=%llu new_bytes=%zu\n", (unsigned long long)h, new_bytes);
+            std::fflush(stderr);
+            std::abort();
+        }
+        // No copy happens on this path, so the block is final as-is: publish it now or it
+        // is never reachable by compaction.
+        __atomic_store_n(new_rev_slot, new_h, __ATOMIC_RELEASE);
         return new_h;
     }
     if (!PoolHandleWord::valid(packed)) {
+        if (rr_audit) {
+            std::fprintf(stderr, "[rinne] REALLOC NO-COPY EXIT: packed invalid h=%llu "
+                         "packed=%llu new_bytes=%zu\n", (unsigned long long)h,
+                         (unsigned long long)packed, new_bytes);
+            std::fflush(stderr);
+            std::abort();
+        }
+        __atomic_store_n(new_rev_slot, new_h, __ATOMIC_RELEASE);
         handle_table_.recycle_index(h);
         return new_h;
     }
@@ -642,8 +706,49 @@ PoolAllocator::Handle PoolAllocator::Reallocate(Handle h, std::size_t new_bytes)
                     + static_cast<std::size_t>(freed_stripe) * sc.block_size;
             old_usable = sc.block_size;
         }
-        nt_copy(new_dst, old_src, std::min(old_usable, copy_bytes));
+        const std::size_t n_copy = std::min(old_usable, copy_bytes);
+        if (rr_audit) {
+            // Strided sampling, not a full-block checksum: the full version dropped write
+            // throughput 1.4M -> 566k w/s and the defect stopped reproducing, i.e. the
+            // instrument was slow enough to close the race it was built to catch.
+            const std::size_t step = n_copy > 64 ? (n_copy / 64) : 1;
+            std::uint64_t dp = 0;
+            const bool dest_ok_pre = handle_table_.lookup(new_h, &dp) && dp == new_packed;
+            std::uint64_t sb = 0;
+            for (std::size_t i = 0; i < n_copy; i += step) sb = sb * 1315423911u + old_src[i];
+
+            nt_copy(new_dst, old_src, n_copy);
+
+            std::uint64_t dp2 = 0;
+            const bool dest_ok_post = handle_table_.lookup(new_h, &dp2) && dp2 == new_packed;
+            std::uint64_t sa = 0, da = 0;
+            for (std::size_t i = 0; i < n_copy; i += step) sa = sa * 1315423911u + old_src[i];
+            for (std::size_t i = 0; i < n_copy; i += step) da = da * 1315423911u + new_dst[i];
+
+            const char* verdict = nullptr;
+            if (!dest_ok_pre)       verdict = "DEST RELOCATED BEFORE COPY";
+            else if (!dest_ok_post) verdict = "DEST RELOCATED DURING COPY";
+            else if (sb != sa)      verdict = "SOURCE MUTATED DURING COPY";
+            else if (da != sa)      verdict = "COPY DID NOT LAND";
+            if (verdict) {
+                std::fprintf(stderr,
+                    "[rinne] REALLOC %s: h=%llu new_h=%llu n=%zu ci=%u new_packed=%llu "
+                    "dp_pre=%llu dp_post=%llu srcBefore=%llu srcAfter=%llu dst=%llu\n",
+                    verdict, (unsigned long long)h, (unsigned long long)new_h, n_copy, ci,
+                    (unsigned long long)new_packed, (unsigned long long)dp,
+                    (unsigned long long)dp2, (unsigned long long)sb,
+                    (unsigned long long)sa, (unsigned long long)da);
+                std::fflush(stderr);
+                std::abort();
+            }
+        } else {
+            nt_copy(new_dst, old_src, n_copy);
+        }
     }
+
+    // THE BLOCK IS NOW FILLED -- only now is it safe for the donor scan to see it and move
+    // it. Every return below this point is covered by this single store.
+    __atomic_store_n(new_rev_slot, new_h, __ATOMIC_RELEASE);
 
     // ── slab-0 free ──────────────────────────────────────────────
     if (freed_slab == base) {
@@ -1518,6 +1623,7 @@ PoolAllocator::Allocation PoolAllocator::ReallocatePacked(
     std::uint64_t new_packed;
     std::uint8_t* new_dst;
     std::size_t copy_bytes;
+    std::uint64_t* new_rev_slot;   // published only after the fill; see Reallocate's comment
 
     if (new_is_large) {
         const std::uint32_t used_pages = pagesForBytes(new_bytes);
@@ -1544,7 +1650,7 @@ PoolAllocator::Allocation PoolAllocator::ReallocatePacked(
         std::memcpy(dslab_data + std::size_t(dstripe) * sizeof(LargeDescriptor),
                     &desc, sizeof(LargeDescriptor));
 
-        __atomic_store_n(&slab_rev(dsc, dslab)[dstripe], new_h, __ATOMIC_RELEASE);
+        new_rev_slot = &slab_rev(dsc, dslab)[dstripe];   // published after the fill
 
         new_dst = static_cast<std::uint8_t*>(region);
         copy_bytes = std::size_t(used_pages) * kLargePageBytes;
@@ -1561,7 +1667,7 @@ PoolAllocator::Allocation PoolAllocator::ReallocatePacked(
         new_dst = new_sc.meta[new_slab].data
                 + static_cast<std::size_t>(new_stripe) * new_sc.block_size;
         new_h = handle_table_.insert(new_packed, new_dst);
-        __atomic_store_n(&slab_rev(new_sc, new_slab)[new_stripe], new_h, __ATOMIC_RELEASE);
+        new_rev_slot = &slab_rev(new_sc, new_slab)[new_stripe];  // published after the fill
         copy_bytes = new_sc.block_size;
     }
 
@@ -1571,9 +1677,13 @@ PoolAllocator::Allocation PoolAllocator::ReallocatePacked(
     {
     std::uint64_t packed = 0;
     if (!handle_table_.lookup_and_remove(h, &packed, h_hash)) {
+        // No copy on this path: the block is final, so publish it now or compaction can
+        // never reach it. See the comment on Reallocate for the measured defect.
+        __atomic_store_n(new_rev_slot, new_h, __ATOMIC_RELEASE);
         return {new_h, new_packed};
     }
     if (!PoolHandleWord::valid(packed)) {
+        __atomic_store_n(new_rev_slot, new_h, __ATOMIC_RELEASE);
         handle_table_.recycle_index(h);
         return {new_h, new_packed};
     }
@@ -1615,8 +1725,49 @@ PoolAllocator::Allocation PoolAllocator::ReallocatePacked(
                     + static_cast<std::size_t>(freed_stripe) * sc.block_size;
             old_usable = sc.block_size;
         }
-        nt_copy(new_dst, old_src, std::min(old_usable, copy_bytes));
+        const std::size_t n_copy = std::min(old_usable, copy_bytes);
+        // DIAGNOSTIC (RINNE_REALLOC_AUDIT=1): axiom measured ReallocatePacked losing buffer
+        // content -- growing 4288->4304 bytes dropped 530 of 927 set bits, PARTIAL not total.
+        // The copy LENGTH is provably correct, so either the SOURCE mutates while we copy
+        // (something relocating or reusing the block while its handle sits removed) or the
+        // copy does not land. Checksum source before, source after, destination after: that
+        // distinguishes the two in one run. Off unless the env var is set.
+        static const bool rr_audit = [] {
+            const char* e = std::getenv("RINNE_REALLOC_AUDIT");
+            return e && e[0] == '1';
+        }();
+        if (rr_audit) {
+            // SAMPLED, not full-block: hashing ~4KB three times per realloc dropped write
+            // throughput 1.4M -> 566k/s and the bug stopped reproducing (was 3/3 under
+            // scheduler=none). 64 strided samples still span the buffer, and the observed
+            // damage covers ~57% of it, so a miss is unlikely.
+            const std::size_t step = n_copy > 64 ? (n_copy / 64) : 1;
+            std::uint64_t sb = 0;
+            for (std::size_t i = 0; i < n_copy; i += step) sb = sb * 1315423911u + old_src[i];
+            nt_copy(new_dst, old_src, n_copy);
+            std::uint64_t sa = 0, da = 0;
+            for (std::size_t i = 0; i < n_copy; i += step) sa = sa * 1315423911u + old_src[i];
+            for (std::size_t i = 0; i < n_copy; i += step) da = da * 1315423911u + new_dst[i];
+            if (sb != sa) {
+                std::fprintf(stderr, "[rinne] REALLOC SOURCE MUTATED DURING COPY: bytes=%zu "
+                    "oldclass=%u newclass=%u freed_slab=%llu freed_stripe=%u base=%llu\n",
+                    n_copy, ci, new_ci, (unsigned long long)freed_slab, freed_stripe,
+                    (unsigned long long)base);
+                std::abort();
+            }
+            if (da != sa) {
+                std::fprintf(stderr, "[rinne] REALLOC COPY DID NOT LAND: bytes=%zu "
+                    "oldclass=%u newclass=%u\n", n_copy, ci, new_ci);
+                std::abort();
+            }
+        } else {
+            nt_copy(new_dst, old_src, n_copy);
+        }
     }
+
+    // THE BLOCK IS NOW FILLED -- only now is it safe for the donor scan to see it and move
+    // it. Every return below this point is covered by this single store.
+    __atomic_store_n(new_rev_slot, new_h, __ATOMIC_RELEASE);
 
     // ── slab-0 free ──────────────────────────────────────────────
     if (freed_slab == base) {

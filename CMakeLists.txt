@@ -123,6 +123,15 @@ if(NOT URCU_MEMB_LIBRARY)
         "liburcu-memb not found. Install liburcu-dev (e.g. apt install liburcu-dev).")
 endif()
 
+# liburing: per-thread ring for foreground page reads (include/uring_read.h).
+# The ring is runtime-gated by AXIOM_URING_READ; linking it is unconditional so
+# one binary serves both arms of an A/B.
+find_library(URING_LIBRARY NAMES uring)
+if(NOT URING_LIBRARY)
+    message(FATAL_ERROR
+        "liburing not found. Install liburing-dev (e.g. apt install liburing-dev).")
+endif()
+
 # Link Abseil, zstd, nlohmann_json
 if(AXIOM_USE_JEMALLOC)
     target_link_libraries(axiom-cpp PRIVATE ${JEMALLOC_LIBRARY})
@@ -130,6 +139,7 @@ endif()
 target_link_libraries(axiom-cpp PRIVATE absl::btree absl::flat_hash_map absl::base libzstd_static nlohmann_json::nlohmann_json)
 target_link_libraries(axiom-cpp PRIVATE rinne_rt)
 target_link_libraries(axiom-cpp PRIVATE ${URCU_MEMB_LIBRARY})
+target_link_libraries(axiom-cpp PRIVATE ${URING_LIBRARY})
 
 # TRLMap: slots per chunk = 2^N (default N=10 => 1024). Override: -DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=11
 set(AXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2 "10" CACHE STRING "TRLMap: log2(slots per chunk)")

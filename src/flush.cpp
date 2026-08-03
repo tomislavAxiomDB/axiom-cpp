@@ -1,3 +1,4 @@
+#include "sep_compress.h"   // separator-stream codec knob (read-path Huffman table cost)
 #include "flush.h"
 #include "varint.h"
 #include "trl_map.h"
@@ -200,8 +201,13 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         size_t max_compressed_size = ZSTD_compressBound(separator_acc.size());
         if (max_compressed_size == 0) return false;
         std::vector<uint8_t> compressed(max_compressed_size);
-        size_t compressed_size = ZSTD_compress(compressed.data(), max_compressed_size,
-                                               src, separator_acc.size(), zstd_compression_level);
+        // SEPARATOR stream only (not data pages, not TRLMap segments). Identical to
+        // ZSTD_compress unless AXIOM_SEP_NOHUF=1, which drops the per-block Huffman
+        // literal table so the READ path skips rebuilding it on every Get -- 4.2% of
+        // reader CPU that is per-block, not per-byte, so chunk size cannot reach it.
+        size_t compressed_size = axiom::CompressSeparators(
+            compressed.data(), max_compressed_size,
+            src, separator_acc.size(), zstd_compression_level);
         if (ZSTD_isError(compressed_size)) return false;
         compressed.resize(compressed_size);
         ChunkEntry entry;

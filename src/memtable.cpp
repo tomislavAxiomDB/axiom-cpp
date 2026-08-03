@@ -164,6 +164,47 @@ bool Memtable::Get(const uint8_t* key, size_t key_len,
     }
 }
 
+// Identical probe to Get(), additionally reporting the record's sequence number.
+// See the header comment on GetWithSeq for why the caller needs it: one key can
+// occupy several memtables of the same set (sticky per-WRITER-THREAD shard, not
+// per key), and only the sequence number distinguishes newer from older.
+bool Memtable::GetWithSeq(const uint8_t* key, size_t key_len,
+                          std::vector<uint8_t>& value_out,
+                          uint64_t& seq_out) const {
+    const MemSpan probe{key, static_cast<uint32_t>(key_len)};
+    if (!NfMaybePresent(MemSpanHash{}(probe))) {
+        NfSkip().fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+#if AXIOM_INSTRUMENT
+    CounterBlock& ctr = MyCounters();
+    ++ctr.sh_acq;
+#endif
+    const uint64_t h = MemSpanHash{}(probe);
+    size_t i = h & slot_mask_;
+    for (;;) {
+        const MemSlot* cur = slots_[i].load(std::memory_order_acquire);
+        if (cur == nullptr) return false;
+        if (cur->hash == h && cur->key_len == key_len &&
+            (key_len == 0 || std::memcmp(cur->key, key, key_len) == 0)) {
+            // Read the sequence BEFORE the value, and re-read the slot after, so a
+            // concurrent in-place replacement cannot pair one record's seq with
+            // another's bytes. Records are immutable once published, so a stable
+            // pointer across the copy means the pair is self-consistent.
+            const uint64_t seq = cur->sequence_number;
+            value_out.assign(cur->value, cur->value + cur->value_len);
+            if (slots_[i].load(std::memory_order_acquire) == cur) {
+                seq_out = seq;
+                return true;
+            }
+            // Slot was replaced mid-copy: retry this index, which now holds the
+            // newer record (probe chains never move an existing key).
+            continue;
+        }
+        i = (i + 1) & slot_mask_;
+    }
+}
+
 std::vector<MemtableRecord> Memtable::SnapshotSorted() const {
     std::vector<MemtableRecord> records;
     {

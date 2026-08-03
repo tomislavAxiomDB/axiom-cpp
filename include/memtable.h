@@ -229,6 +229,19 @@ public:
     bool Get(const uint8_t* key, size_t key_len,
              std::vector<uint8_t>& value_out) const;
 
+    // Same probe, but also reports the record's sequence number. REQUIRED for
+    // correctness when one key can live in several memtables of the SAME set:
+    // SelectMemtable assigns a sticky home shard PER WRITER THREAD (for rwlock
+    // cache locality), not per key, so two threads updating one key write two
+    // versions into two shards. Resolving that by shard index -- which is what
+    // iterating memtables newest-index-first and returning the first hit does --
+    // returns the older value whenever the newer write landed in a lower-indexed
+    // shard. Demonstrated deterministically by --test-memtable-order: 64/64 stale
+    // reads before this existed. The only correct discriminator is the sequence
+    // number, so Get has to hand it back.
+    bool GetWithSeq(const uint8_t* key, size_t key_len,
+                    std::vector<uint8_t>& value_out, uint64_t& seq_out) const;
+
     // Key-sorted view for flushing. Spans point into the arena and stay valid
     // for the memtable's lifetime. Intended for rotated (locked) sets; takes
     // the shared lock so it is also safe against stray writers.
@@ -488,6 +501,53 @@ public:
     // Returns nullptr if all memtables are full or if set is locked
     // Thread-safe: uses atomic counter for lock-free selection
     Memtable* SelectMemtable();
+
+    // ─── KEY-DETERMINISTIC SHARD SELECTION (AXIOM_MT_KEYSHARD=1, default off) ──
+    //
+    // WHY. SelectMemtable() picks by WRITER THREAD (sticky home shard, for rwlock
+    // cache locality). Two consequences, both bad for reads:
+    //   1. a key can occupy SEVERAL shards of one set, so Get must scan them all
+    //      and resolve by sequence number -- ~35 probes/Get measured (mt-sh
+    //      1,659,027/s against r/s 46,982), and `mem` is 8.5us of a Get's ~23us of
+    //      CPU, its single largest reducible component;
+    //   2. that duplicate is what made the stale-read bug possible in the first
+    //      place (Get used to resolve by shard INDEX -- 64/64 stale, see
+    //      --test-memtable-order).
+    // Routing by KEY puts each key in exactly one shard per set: the scan drops to
+    // one probe, and the duplicate becomes impossible by construction rather than
+    // repaired after the fact.
+    //
+    // THE INVARIANT: if the key's shard is full, return nullptr so the caller SEALS
+    // THE SET. NEVER fall back to another shard -- a fallback recreates the
+    // multi-shard duplicate and breaks single-shard reads. The Put slow path
+    // already treats nullptr as "rotate", so this needs no new machinery. Cost is
+    // sealing at ~99.5% of capacity instead of 100% (with ~300k entries per shard
+    // the fullest shard leads the mean by ~0.5%), which is negligible.
+    //
+    // THE BIT SPLIT IS NOT ARBITRARY. Memtable slots are indexed by (h &
+    // slot_mask_) -- LOW bits. Choosing the shard with (h % num_memtables_) would
+    // also use low bits, making every key in a shard congruent mod num_memtables_
+    // so their slots collide into 1/num_memtables_ of the table. Measured on 2M
+    // keys: (h % 8) used 1 of 8 slot-residue classes; ((h >> 32) % 8) used 8 of 8
+    // with 0.307% shard skew. Silent and catastrophic if got wrong, which is why
+    // it was unit-tested before being written (scratchpad/shardmap.cpp).
+    static bool KeyShardEnabled() {
+        static const bool on = [] {
+            const char* e = std::getenv("AXIOM_MT_KEYSHARD");
+            return e && e[0] == '1';
+        }();
+        return on;
+    }
+    size_t ShardForHash(uint64_t h) const {
+        return static_cast<size_t>((h >> 32) % num_memtables_);
+    }
+    // Returns the key's shard, or nullptr if that shard is full / the set is locked.
+    Memtable* SelectMemtableForKey(uint64_t h) {
+        if (is_locked_.load(std::memory_order_acquire)) return nullptr;
+        Memtable* m = memtables_[ShardForHash(h)];
+        return m->IsFull() ? nullptr : m;
+    }
+    Memtable* MemtableForHash(uint64_t h) const { return memtables_[ShardForHash(h)]; }
 
     // Check if all memtables are full
     bool AreAllFull() const;

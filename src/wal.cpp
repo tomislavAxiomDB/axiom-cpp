@@ -1,9 +1,13 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE   // O_DIRECT, sync_file_range
+#endif
 #include "wal.h"
 #include "io_account.h"
 #include "varint.h"
 #include <unistd.h>
 #include <fcntl.h>
 #include <cstring>
+#include <cstdlib>   // posix_memalign, free
 #include <algorithm>
 
 namespace axiom {
@@ -144,6 +148,51 @@ std::error_code WAL::AppendLocked(const uint8_t* key, size_t key_len,
     return std::error_code();
 }
 
+// Append through the O_DIRECT fd. Maintains dio_pos_ (start of the current partial
+// block) and dio_tail_ (bytes already in it). Every pwrite is block-aligned in offset
+// and length; the trailing partial block is written PADDED and dio_pos_ is not advanced
+// past it, so the next call rewrites that block with more data. At most one block is
+// rewritten per call, and the padding is inert because nothing replays WAL entries.
+std::error_code WAL::DioAppend(const uint8_t* data, size_t len) {
+    if (len == 0) return std::error_code();
+    const size_t total = dio_tail_.size() + len;
+    // Round up so the final partial block is covered by the same write.
+    const size_t need = ((total + kDioBlock - 1) / kDioBlock) * kDioBlock;
+    if (need > dio_buf_cap_) {
+        void* p = nullptr;
+        if (posix_memalign(&p, kDioBlock, need) != 0 || p == nullptr) {
+            return std::error_code(ENOMEM, std::system_category());
+        }
+        std::free(dio_buf_);
+        dio_buf_ = static_cast<uint8_t*>(p);
+        dio_buf_cap_ = need;
+    }
+    if (!dio_tail_.empty())
+        std::memcpy(dio_buf_, dio_tail_.data(), dio_tail_.size());
+    std::memcpy(dio_buf_ + dio_tail_.size(), data, len);
+    // Zero the padding so the tail block has deterministic content.
+    if (need > total) std::memset(dio_buf_ + total, 0, need - total);
+
+    size_t off = 0;
+    while (off < need) {
+        ssize_t w;
+        {
+            IoScope io(IoAccount::kWalWrite, need - off);
+            w = pwrite(wal_fd_, dio_buf_ + off, need - off,
+                       dio_pos_ + static_cast<off_t>(off));
+            io.Settle(w);
+        }
+        if (w < 0) return std::error_code(errno, std::system_category());
+        if (w == 0) break;
+        off += static_cast<size_t>(w);
+    }
+    // Advance only past COMPLETE blocks; carry the remainder as the new tail.
+    const size_t full = (total / kDioBlock) * kDioBlock;
+    dio_pos_ += static_cast<off_t>(full);
+    dio_tail_.assign(dio_buf_ + full, dio_buf_ + total);
+    return std::error_code();
+}
+
 std::error_code WAL::FlushFlatLocked(bool fsync_now) {
     if (buffer_.flat.empty()) {
         if (fsync_now && wal_fd_ >= 0 && fsync(wal_fd_) != 0) {
@@ -157,6 +206,11 @@ std::error_code WAL::FlushFlatLocked(bool fsync_now) {
             return error;
         }
     }
+    if (dio_enabled_) {
+        // O_DIRECT path: aligned, offset-tracked, partial tail rewritten next flush.
+        const std::error_code de = DioAppend(buffer_.flat.data(), buffer_.flat.size());
+        if (de) return de;
+    } else {
     size_t off = 0;
     while (off < buffer_.flat.size()) {
         ssize_t written;
@@ -169,6 +223,45 @@ std::error_code WAL::FlushFlatLocked(bool fsync_now) {
             return std::error_code(errno, std::system_category());
         }
         off += static_cast<size_t>(written);
+    }
+    }
+    // WRITEBACK SMOOTHING (AXIOM_WAL_SFR=1, default OFF).
+    //
+    // WHY. This WAL is the ONLY buffered writer in the system -- wal.cpp's open() has no
+    // O_DIRECT, while flush.cpp:120 and compaction.cpp:315 do -- so its bytes sit in the
+    // page cache and are pushed out in a BURST when fsync forces them. Measured with fio
+    // on this device, foreground 4KiB O_DIRECT reads x8 qd1:
+    //     + 398.5 MiB/s of O_DIRECT 256K writes ->  93,089 iops (-5.0%),  p50  65us
+    //     + 300.0 MiB/s of BUFFERED 64K writes  ->  50,995 iops (-47.9%), p50 105us
+    // i.e. buffered writeback costs 156.6 reads/s per MiB/s against O_DIRECT's 12.2 --
+    // 12.8x more hostile per byte. At our 195-264 MiB/s WAL rate that predicts ~41k reads/s
+    // lost, against ~31k observed (87,229 at rest -> 56,352 under load, zero compaction
+    // reads in flight either way).
+    //
+    // sync_file_range(SYNC_FILE_RANGE_WRITE) STARTS writeback for the range just written
+    // and does NOT wait, so the dirty set is drained continuously instead of accumulating
+    // until fsync. It changes neither the buffering nor the fsync semantics, and it does
+    // not put a synchronous device write on Put's path -- which is why this is the first
+    // thing to try, ahead of making the WAL O_DIRECT (that needs aligned buffers and turns
+    // small appends synchronous, on the Put latency path).
+    //
+    // NOT A REPEAT: earlier WAL experiments varied the FSYNC INTERVAL
+    // (AXIOM_WAL_FSYNC_MS). This changes the writeback BURST SHAPE, a different axis and
+    // the one that differs from fio.
+    //
+    // Best-effort: sync_file_range failing is not a correctness problem (fsync still
+    // provides durability), so the error is deliberately ignored rather than propagated.
+    static const bool sfr = [] {
+        const char* e = std::getenv("AXIOM_WAL_SFR");
+        return e && e[0] == '1';
+    }();
+    if (sfr && !dio_enabled_ && !buffer_.flat.empty()) {
+        const off_t end = lseek(wal_fd_, 0, SEEK_CUR);
+        if (end >= static_cast<off_t>(buffer_.flat.size())) {
+            sync_file_range(wal_fd_, end - static_cast<off_t>(buffer_.flat.size()),
+                            static_cast<off_t>(buffer_.flat.size()),
+                            SYNC_FILE_RANGE_WRITE);
+        }
     }
     if (fsync_now && fsync(wal_fd_) != 0) {
         return std::error_code(errno, std::system_category());
@@ -191,11 +284,30 @@ std::error_code WAL::WriteHeader(uint64_t first_sequence_number) {
     seq_buf[6] = static_cast<uint8_t>((first_sequence_number >> 48) & 0xFF);
     seq_buf[7] = static_cast<uint8_t>((first_sequence_number >> 56) & 0xFF);
     
+    if (dio_enabled_) {
+        // O_DIRECT cannot write 8 unaligned bytes. Use the plain metadata fd, and
+        // reserve ALL of block 0 for the header so the data stream that follows starts
+        // at kDioBlock and every bulk write is aligned in offset and length.
+        if (meta_fd_ < 0) return std::error_code(EBADF, std::system_category());
+        if (pwrite(meta_fd_, seq_buf, 8, 0) != 8) {
+            return std::error_code(errno, std::system_category());
+        }
+        // Materialise the rest of block 0 as zeros so the file has no hole and the
+        // first O_DIRECT write at kDioBlock does not extend past a sparse gap.
+        static const uint8_t zeros[kDioBlock] = {0};
+        if (pwrite(meta_fd_, zeros, kDioBlock - 8, 8) !=
+            static_cast<ssize_t>(kDioBlock - 8)) {
+            return std::error_code(errno, std::system_category());
+        }
+        dio_pos_ = static_cast<off_t>(kDioBlock);
+        dio_tail_.clear();
+        return std::error_code();
+    }
     ssize_t written = write(wal_fd_, seq_buf, 8);
     if (written != 8) {
         return std::error_code(errno, std::system_category());
     }
-    
+
     return std::error_code();
 }
 
@@ -212,19 +324,42 @@ std::error_code WAL::OpenWALFile() {
         return std::error_code();  // Already open
     }
     
+    // O_DIRECT mode: the WAL is the only buffered writer left, and buffered writeback
+    // costs 12.8x more foreground read throughput per byte than O_DIRECT (156.6 vs 12.2
+    // reads/s per MiB/s, measured). Default OFF -- unset is byte-identical to before.
+    dio_enabled_ = [] {
+        const char* e = std::getenv("AXIOM_WAL_DIRECT");
+        return e && e[0] == '1';
+    }();
+    const int dio_flag = dio_enabled_ ? O_DIRECT : 0;
     // Check if file exists to determine if we need to write header
     // Use O_CREAT | O_EXCL to detect new file, fall back to append if exists
-    wal_fd_ = open(config_.wal_file_path.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0644);
+    // NOTE: no O_APPEND in O_DIRECT mode -- DioAppend pwrites at explicit aligned
+    // offsets, and O_APPEND would force every write to the end and defeat the
+    // partial-tail rewrite.
+    wal_fd_ = open(config_.wal_file_path.c_str(),
+                   O_WRONLY | O_CREAT | O_EXCL | dio_flag, 0644);
+    if (wal_fd_ >= 0 && dio_enabled_) {
+        // Plain fd for the 8-byte header ops, which cannot meet O_DIRECT alignment.
+        meta_fd_ = open(config_.wal_file_path.c_str(), O_WRONLY, 0644);
+        if (meta_fd_ < 0) return std::error_code(errno, std::system_category());
+    }
     if (wal_fd_ < 0) {
         if (errno == EEXIST) {
             // File exists, open in append mode and read header
-            wal_fd_ = open(config_.wal_file_path.c_str(), O_RDWR | O_APPEND, 0644);
+            wal_fd_ = open(config_.wal_file_path.c_str(),
+                           O_RDWR | (dio_enabled_ ? 0 : O_APPEND) | dio_flag, 0644);
             if (wal_fd_ < 0) {
                 return std::error_code(errno, std::system_category());
             }
-            // Read existing header to get first_sequence_number
+            if (dio_enabled_ && meta_fd_ < 0) {
+                meta_fd_ = open(config_.wal_file_path.c_str(), O_RDWR, 0644);
+                if (meta_fd_ < 0) return std::error_code(errno, std::system_category());
+            }
+            // Read existing header to get first_sequence_number.
+            // Via meta_fd_ under O_DIRECT: an 8-byte pread on the direct fd is EINVAL.
             uint8_t seq_buf[8];
-            ssize_t read_bytes = pread(wal_fd_, seq_buf, 8, 0);
+            ssize_t read_bytes = pread(dio_enabled_ ? meta_fd_ : wal_fd_, seq_buf, 8, 0);
             if (read_bytes == 8) {
                 first_sequence_number_ = static_cast<uint64_t>(seq_buf[0]) |
                                         (static_cast<uint64_t>(seq_buf[1]) << 8) |
@@ -369,6 +504,21 @@ void WAL::CloseWALFile() {
         close(wal_fd_);
         wal_fd_ = -1;
     }
+    // O_DIRECT mode allocates a second fd and an aligned bounce buffer. A NEW WAL
+    // object is constructed per rotation (database.cpp:4085/4176/4193), so failing to
+    // release these here would leak one fd and one buffer PER ROTATION -- ~28 rotations
+    // in a single 20M/60M churn run, and unbounded over a long-lived process.
+    if (meta_fd_ >= 0) {
+        close(meta_fd_);
+        meta_fd_ = -1;
+    }
+    if (dio_buf_ != nullptr) {
+        std::free(dio_buf_);
+        dio_buf_ = nullptr;
+        dio_buf_cap_ = 0;
+    }
+    dio_tail_.clear();
+    dio_pos_ = 0;
 }
 
 } // namespace axiom

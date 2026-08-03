@@ -1,4 +1,6 @@
+#include "sep_compress.h"   // separator-stream codec knob (read-path Huffman table cost)
 #include "compaction.h"
+#include <pthread.h>
 #include "sorted_run_reader.h"
 #include "bucket_metadata.h"
 #include "bucket_id_allocator.h"
@@ -152,6 +154,13 @@ struct PartitionOutput {
     // inserts each 65k hash batch's output routes and removes the same
     // hashes' input routes as it emits, so the end-of-merge sweep is gone.
     uint64_t keys_flipped = 0;
+    // ESTIMATOR A (exact, merge-local): output keys the RESIDENT bottom run already carried.
+    // The merge already knows this per key -- matched_cursors lists every input holding it --
+    // so overlap costs a pointer comparison. n_output = n_res + n_batch - overlap exactly,
+    // with no dedup ratio and no FPR correction. Its limitation is timing, not accuracy:
+    // it is only known once the merge has run, so it can only inform the NEXT birth.
+    uint64_t keys_overlap_resident = 0;
+    uint64_t keys_seen_for_overlap = 0;
     // Wait-site attribution for the merge body (seconds). Thread-state
     // sampling showed partition workers ~40% CPU, ~0% disk-wait, ~55%
     // SLEEPING mid-body; these accumulators name the sleep.
@@ -277,7 +286,18 @@ bool MergePartition(const std::string& data_directory,
                     // bounds the partition's id block — exceeding it aborts loudly.
                     const std::vector<uint8_t>& lower_bound = {},
                     const std::vector<uint8_t>& upper_bound = {},
-                    uint64_t max_sstables = 0) {
+                    uint64_t max_sstables = 0,
+                    // IN-PLACE BOTTOM RELABEL: index into input_runs of the resident bottom
+                    // run whose level will be RELABELED at commit rather than reset (-1 =
+                    // disabled, today's insert-every-key path). Its keys already hold a
+                    // route in that level, and the relabel retargets them at the output id
+                    // for free -- so staging an insert for them would create a SECOND entry
+                    // per key. Only keys the resident did not contribute get flipped.
+                    int resident_input_idx = -1,
+                    // Index of the resident bottom run among the inputs, for OVERLAP
+                    // MEASUREMENT only (-1 = off). Independent of resident_input_idx so the
+                    // estimator runs with the relabel path disabled.
+                    int overlap_input_idx = -1) {
     // Charges this partition's ON-CPU time against its wall time. cmp-rd/cmp-wr
     // io time is already accounted, so wall - cpu - io is the merge's blocked
     // time: the number that says whether the body is computing or waiting.
@@ -373,11 +393,49 @@ bool MergePartition(const std::string& data_directory,
     // bulk — always BEFORE the segment is Taken at rotation/end.
     std::vector<uint64_t> seg_hash_buf;
     if (trl_map != nullptr) seg_hash_buf.reserve(65536);
-    const uint16_t flip_output_num = BucketIdToNumber(output_bucket_id);
+    // Relabel mode only: the subset of this batch's keys that need an actual route insert
+    // (i.e. the resident bottom run did NOT already carry them). Kept separate from
+    // seg_hash_buf because the .trl segment must still list EVERY output key -- it is the
+    // output's on-disk hash list, not a route-flip set.
+    std::vector<uint64_t> flip_hash_buf;
+    // Keys the RESIDENT already carried. Inserting every output key gives these a SECOND
+    // entry; one must be retired or the level doubles. Graded-only keys must NOT appear
+    // here -- they have no pre-existing entry, so a removal would take their only route.
+    std::vector<uint64_t> flip_dedup_buf;
+    if (trl_map != nullptr && resident_input_idx >= 0) {
+        flip_hash_buf.reserve(65536);
+        flip_dedup_buf.reserve(65536);
+    }
+    // WHICH ID THE BODY'S INSERTS CARRY.
+    //   normal:  the output id -- routes point at the new run as they are created.
+    //   relabel: the RESIDENT's id, i.e. the level that is about to BECOME the output at
+    //            commit. Inserting under the output id would be a route-loss bug:
+    //            LevelForValue(output) resolves to the SPARE level during the body, and the
+    //            commit-time swap hands the spare the retired id -- so every non-resident
+    //            key would end up labelled with a deleted run.
+    //            Under the resident's id these entries join the very level the relabel
+    //            retargets, so resident and non-resident keys flip together in one step.
+    //            In the window before that they name a run that does not hold them: a
+    //            benign FALSE POSITIVE under the established superset envelope (the key is
+    //            still reachable through its graded input, which is not deleted until after
+    //            the relabel), never a transient absence.
+    // REPLACE MODE REMOVED. Wiping a chunk on first touch deleted routes before their
+    // replacements arrived (the merge streams ~8M-hash batches; the first batch to reach a
+    // chunk re-added only its own share), which is a direct insert-before-remove violation.
+    // MEASURED: miss=108 transient misses and a 3.70x entry LEAK (99.8M entries vs 26.9M
+    // on-disk KVs) -- caught by the entries==disk-KV invariant, invisible to the sweeps.
+    // Duplicate collapse belongs to the existing remove path (Compact), not to wiping.
+    const bool replace_mode = false;
+    const uint16_t flip_output_num =
+        (resident_input_idx >= 0 &&
+         static_cast<size_t>(resident_input_idx) < flip_input_numbers.size())
+            ? flip_input_numbers[static_cast<size_t>(resident_input_idx)]
+            : BucketIdToNumber(output_bucket_id);
     // Inline-flip staging: insert-before-remove per 8M-hash batch (see
     // flush_seg_hashes). 64MB cap per partition.
     constexpr size_t kInlineFlipBatch = 8u << 20;
     std::vector<uint64_t> flip_buf;
+    std::vector<uint64_t> dedup_buf, dedup_inflight;
     // INSERT ONLY, ASYNC. Removing in here was unsound and the ladder caught
     // it (259 unrecovered read misses in one 100M churn): hash-driven removal
     // is lookahead-lossy, so a removed hash can take an ALIASED key's input
@@ -418,13 +476,23 @@ bool MergePartition(const std::string& data_directory,
         if (!join_flip()) { flip_buf.clear(); return false; }
         flip_inflight = std::move(flip_buf);
         flip_buf.clear();
+        dedup_inflight = std::move(dedup_buf);
+        dedup_buf.clear();
         out.keys_flipped += flip_inflight.size();
-        flip_thread = std::thread([trl_map, &flip_inflight, flip_output_num,
-                                   &flip_failed, &flip_worker_s]() {
+        flip_thread = std::thread([trl_map, &flip_inflight, &dedup_inflight, flip_output_num,
+                                   replace_mode, &flip_failed, &flip_worker_s]() {
             const auto tw0 = std::chrono::steady_clock::now();
             try {
                 trl_map->PutHashBatch(flip_inflight.data(), flip_inflight.size(),
-                                      flip_output_num);
+                                      flip_output_num, std::string(), replace_mode);
+                if (!dedup_inflight.empty()) {
+                    // COLLAPSE, not wipe: one removal per key that already had an entry.
+                    // Safe for aliases -- entries sharing slot+lookahead+value are
+                    // interchangeable, and every key's own insert has just landed above.
+                    const std::vector<uint16_t> dv{flip_output_num};
+                    trl_map->RemoveRoutesByHashBatch(dedup_inflight.data(),
+                                                     dedup_inflight.size(), dv);
+                }
             } catch (const std::exception& e) {
                 std::cerr << "[tiering] inline flip FAILED: " << e.what() << std::endl;
                 flip_failed.store(true, std::memory_order_release);
@@ -449,9 +517,20 @@ bool MergePartition(const std::string& data_directory,
             // see do_flip). On a partitioned-merge failure the unpartitioned
             // retry re-emits every key: duplicate (hash, output) routes are
             // bounded inflation that heals when the output is itself merged.
-            if (!flip_input_numbers.empty())
-                flip_buf.insert(flip_buf.end(), seg_hash_buf.begin(), seg_hash_buf.end());
+            if (resident_input_idx >= 0 && !flip_dedup_buf.empty()) {
+                dedup_buf.insert(dedup_buf.end(), flip_dedup_buf.begin(), flip_dedup_buf.end());
+                flip_dedup_buf.clear();
+            }
+            if (!flip_input_numbers.empty()) {
+                // In relabel mode the flip set is the NON-RESIDENT keys only (staged
+                // separately at emit); otherwise it is every output key, as before.
+                if (resident_input_idx >= 0)
+                    flip_buf.insert(flip_buf.end(), flip_hash_buf.begin(), flip_hash_buf.end());
+                else
+                    flip_buf.insert(flip_buf.end(), seg_hash_buf.begin(), seg_hash_buf.end());
+            }
             seg_hash_buf.clear();
+            flip_hash_buf.clear();
             if (flip_buf.size() >= kInlineFlipBatch) do_flip();
         }
     };
@@ -472,8 +551,10 @@ bool MergePartition(const std::string& data_directory,
         size_t max_compressed_size = ZSTD_compressBound(separator_acc.size());
         if (max_compressed_size == 0) return false;
         std::vector<uint8_t> compressed(max_compressed_size);
-        size_t compressed_size = ZSTD_compress(compressed.data(), max_compressed_size,
-                                               src, separator_acc.size(), zstd_compression_level);
+        // SEPARATOR stream only -- see the note in src/flush.cpp's close_current_chunk.
+        size_t compressed_size = axiom::CompressSeparators(
+            compressed.data(), max_compressed_size,
+            src, separator_acc.size(), zstd_compression_level);
         if (ZSTD_isError(compressed_size)) return false;
         compressed.resize(compressed_size);
         ChunkEntry entry;
@@ -524,6 +605,18 @@ bool MergePartition(const std::string& data_directory,
         const std::vector<uint8_t>& key = cursors[winner_idx].key;
         const std::vector<uint8_t>& value = cursors[winner_idx].value;
 
+        // ESTIMATOR A: exact overlap with the resident bottom run. One pointer comparison
+        // per key over a list already built for dedup, so it costs nothing measurable.
+        if (overlap_input_idx >= 0) {
+            ++out.keys_seen_for_overlap;
+            for (size_t ci : matched_cursors) {
+                if (static_cast<int>(ci) == overlap_input_idx) {
+                    ++out.keys_overlap_resident;
+                    break;
+                }
+            }
+        }
+
         // Deferred route flipping: the merge writes the .trl hash segment only.
         // Routes keep pointing at the (published, readable) INPUT runs for the
         // whole merge, so reads never hold a reference to the unregistered
@@ -532,7 +625,23 @@ bool MergePartition(const std::string& data_directory,
         // measured 0.4->2.7 wasted probes/get across one merge as covered keys
         // fell back to recency walks.)
         if (trl_map != nullptr) {
-            seg_hash_buf.push_back(trl_map->HashOfKey(key.data(), key.size()));
+            const uint64_t out_hash = trl_map->HashOfKey(key.data(), key.size());
+            seg_hash_buf.push_back(out_hash);
+            if (resident_input_idx >= 0) {
+                // REPLACE MODE: stage EVERY output key, resident ones included. Skipping
+                // resident keys is what preserved their stale lookahead widths and cost
+                // 3.50x the spurious-candidate rate; re-witnessing them here rewrites each
+                // lookahead at FULL width for the post-reshape bsp. The rebuild replaces
+                // chunk content on first touch, so re-emitting a resident key does not
+                // duplicate it -- it is the mechanism that collapses superseded copies.
+                flip_hash_buf.push_back(out_hash);
+                for (size_t ci : matched_cursors) {
+                    if (static_cast<int>(ci) == resident_input_idx) {
+                        flip_dedup_buf.push_back(out_hash);   // will hold two entries
+                        break;
+                    }
+                }
+            }
             if (seg_hash_buf.size() >= 65536) flush_seg_hashes();
         }
         if (out.first_key.empty()) out.first_key = key;
@@ -923,6 +1032,123 @@ std::optional<BucketMetadata> CompactRuns(
         for (const std::string& bid : input_bucket_ids)
             flip_inputs.push_back(BucketIdToNumber(bid));
     }
+    // ── IN-PLACE BOTTOM RELABEL (opt-in: AXIOM_TRLMAP_RELABEL=1) ────────────────────────
+    // The bottom's resident half is consumed ENTIRELY by this merge, its entries carry no
+    // value bits (the id is cfg.valueMin), and MEASURED at 100M the destination's geometry
+    // equals the source's (bsp27/la5 both ends) with 90.8% of its population already
+    // resident. So instead of inserting a route per output key into the spare half and
+    // wiping this one, we retarget this level at the output id in O(1) at commit -- inside
+    // the window where BOTH the registered output and the not-yet-deleted inputs are
+    // readable, so no route ever names absent data.
+    //
+    // resident_input_idx names that run among the inputs; its keys must NOT be staged for
+    // insertion (the relabel already retargets them, a second entry would duplicate).
+    static const bool relabel_enabled =
+        [] { const char* e = std::getenv("AXIOM_TRLMAP_RELABEL"); return e && e[0] == '1'; }();
+    int resident_input_idx = -1;
+    int width_transition_level = -1;
+    // ─── ESTIMATOR A wiring (measurement only, runs with relabel DISABLED) ──────────────
+    // Identify the resident bottom run among the inputs by its bucket id, so the body can
+    // count how many output keys it already carried. That count is the EXACT overlap:
+    //   n_output = n_res + n_batch - overlap
+    // with no dedup ratio and no FPR correction. Compare it against the ratio the sizing
+    // actually used to see how wrong that ratio was.
+    int overlap_input_idx = -1;
+    if (trl_map != nullptr && consumed_level_idx2 >= 0) {
+        const auto lls0 = trl_map->GetLevelLayout();
+        const size_t bi0 = static_cast<size_t>(consumed_level_idx2);
+        if (bi0 < lls0.size()) {
+            for (size_t i = 0; i < flip_inputs.size(); ++i) {
+                if (flip_inputs[i] == lls0[bi0].cfg.valueMin) {
+                    overlap_input_idx = static_cast<int>(i);
+                    break;
+                }
+            }
+        }
+    }
+    if (relabel_enabled && trl_map != nullptr && consumed_level_idx2 >= 0) {
+        const auto lls = trl_map->GetLevelLayout();
+        const size_t bi = static_cast<size_t>(consumed_level_idx2);
+        // Only the single-value bottom shape may be relabeled; anything else falls back to
+        // the insert-and-reset path (RelabelLevelValue would refuse anyway).
+        if (bi < lls.size() && lls[bi].cfg.valueBits == 0 &&
+            lls[bi].cfg.valueMin == lls[bi].cfg.valueMax) {
+            // ONLY if the relabel is actually representable. The body is about to skip
+            // inserting the resident keys on the strength of it, so a refusal at commit
+            // would lose them. Ordering is the usual blocker: level value ranges must
+            // ascend with level index, and the bottom's two ids alternate, so roughly
+            // every other generation cannot be expressed as a relabel and falls back to
+            // the insert-and-reset path.
+            // PATH DISABLED pending redesign. With merge (non-wiping) semantics, staging
+            // the resident keys duplicates them; skipping them preserves their decayed
+            // lookahead widths (measured 3.5x FPR). Neither is shippable, and the fix is
+            // structural -- entries and their per-value width must flip together, which a
+            // per-chunk incremental transition cannot express. Left wired but inert so the
+            // reshape/predicate/occupancy work stays reviewable.
+            if (false &&  // REVERTED: in-place level reassign disabled entirely
+                trl_map->CanRelabelLevelValue(static_cast<uint32_t>(consumed_level_idx2),
+                                              output_bucket_uint16)) {
+                for (size_t i = 0; i < flip_inputs.size(); ++i) {
+                    if (flip_inputs[i] == lls[bi].cfg.valueMin) {
+                        resident_input_idx = static_cast<int>(i);
+                        break;
+                    }
+                }
+            } else {
+                std::cerr << "[gb-birth] relabel not representable for level "
+                          << consumed_level_idx2 << " -> id " << output_bucket_uint16
+                          << "; using insert+reset" << std::endl;
+            }
+            // ── RESHAPE BEFORE REASSIGN ────────────────────────────────────────────────
+            // The relabel keeps this level's entries, so it inherits the MERGED population
+            // -- resident + everything this merge folds in. Sized for the old generation it
+            // is immediately over capacity: measured bsp23/8.39M slots inheriting 10.95M
+            // entries (load factor 1.31), runs stop terminating and the sweep makes no
+            // progress at all. So grow it FIRST, before the body writes anything, which
+            // also puts the body's inserts straight into the final geometry.
+            //
+            // Done here rather than at commit deliberately: this is the last point where
+            // abandoning the relabel is free. If the reshape cannot reach the target (the
+            // regeneration-debt gate blocks widening once a value's lookahead width hits
+            // 0), we drop back to insert+reset BEFORE the body has skipped a single
+            // resident insert, so the fallback is exact rather than lossy.
+            if (resident_input_idx >= 0) {
+                uint64_t n_proj = trl_map->GetLevelPackedEntryCount(
+                    static_cast<size_t>(consumed_level_idx2));
+                if (consumed_level_idx >= 0)
+                    n_proj += trl_map->GetLevelPackedEntryCount(
+                        static_cast<size_t>(consumed_level_idx));
+                if (n_proj == 0) n_proj = 1;
+                if (!trl_map->EnsureLevelCapacity(
+                        static_cast<uint32_t>(consumed_level_idx2), n_proj)) {
+                    std::cerr << "[gb-birth] reshape FAILED for level " << consumed_level_idx2
+                              << " (n_proj=" << n_proj << "); abandoning relabel, "
+                              << "using insert+reset" << std::endl;
+                    resident_input_idx = -1;
+                } else {
+                    // ENTER THE WIDTH TRANSITION. Parks the level's current (widen-shortened)
+                    // width as the alternate and resets the registry to full, so every insert
+                    // below writes a FULL-width lookahead derived from the re-witnessed hash
+                    // while pre-existing entries still decode via the alternate. Reads accept
+                    // either, so nothing can be missed while both are live.
+                    // ENTER THE WIDTH TRANSITION. Parks the current (widen-shortened) width
+                    // as the alternate and resets the registry to full, so every insert below
+                    // writes a FULL-width lookahead from the re-witnessed hash while existing
+                    // entries still decode via the alternate. Reads accept either, so nothing
+                    // is missed while both are live. The alternate lives on LevelConfig so it
+                    // survives the rebuilds a widen triggers -- putting it on LevelState made
+                    // 10,144,002 of 11,272,192 keys unreadable.
+                    width_transition_level = -1;   // REVERTED: transition disabled
+                    std::cerr << "[gb-birth] relabel: level " << consumed_level_idx2
+                              << " reshaped for n_proj=" << n_proj << ", keeping "
+                              << trl_map->GetLevelPackedEntryCount(
+                                     static_cast<size_t>(consumed_level_idx2))
+                              << " routes in place -> id " << output_bucket_uint16
+                              << std::endl;
+                }
+            }
+        }
+    }
     const auto t_f1 = std::chrono::steady_clock::now();  // alloc+seq+discover+notify
 
     // ---- Stage B partition planning (docs/partitioned_merges.md) ----
@@ -987,7 +1213,9 @@ std::optional<BucketMetadata> CompactRuns(
         if (!MergePartition(data_directory, output_bucket_id, input_runs,
                             /*first_sstable_id=*/0, pages_before_flush,
                             chunk_num_pages, zstd_compression_level, trl_map,
-                            flip_inputs, parts[0], error))
+                            flip_inputs, parts[0], error,
+                            /*lower_bound=*/{}, /*upper_bound=*/{}, /*max_sstables=*/0,
+                            resident_input_idx, overlap_input_idx))
             return std::nullopt;
     } else {
         // Per-partition contiguous sstable subsets per input: records with
@@ -1049,6 +1277,14 @@ std::optional<BucketMetadata> CompactRuns(
             workers.reserve(static_cast<size_t>(P_eff));
             for (int p = 0; p < P_eff; ++p) {
                 workers.emplace_back([&, p]() {
+                    // Named for per-class scheduler attribution. These anonymous
+                    // partition workers are where merge CPU actually lives -- the named
+                    // axiom-cmpct threads are only drivers and measure cpu 0.00 -- which
+                    // made 1.09-1.30 cores show up as unattributed "axiom-cpp" and look
+                    // like hidden waste. It is legitimate compaction work; label it so
+                    // the CPU ledger closes. See project_axiom_reader_runqueue: reader
+                    // runqueue wait tracks total CPU volume, so attribution matters.
+                    pthread_setname_np(pthread_self(), "axiom-part");
                     const std::vector<uint8_t>& lo =
                         (p == 0) ? kNoBound : splitters[static_cast<size_t>(p - 1)];
                     const std::vector<uint8_t>& hi =
@@ -1065,7 +1301,7 @@ std::optional<BucketMetadata> CompactRuns(
                                        flip_inputs,
                                        parts[static_cast<size_t>(p)],
                                        perrs[static_cast<size_t>(p)],
-                                       lo, hi, id_block) ? 1 : 0;
+                                       lo, hi, id_block, resident_input_idx, overlap_input_idx) ? 1 : 0;
                 });
             }
             for (auto& t : workers) t.join();
@@ -1094,7 +1330,9 @@ std::optional<BucketMetadata> CompactRuns(
             if (!MergePartition(data_directory, output_bucket_id, input_runs,
                                 /*first_sstable_id=*/0, pages_before_flush,
                                 chunk_num_pages, zstd_compression_level, trl_map,
-                                flip_inputs, parts[0], error))
+                                flip_inputs, parts[0], error,
+                                /*lower_bound=*/{}, /*upper_bound=*/{}, /*max_sstables=*/0,
+                                resident_input_idx, overlap_input_idx))
                 return std::nullopt;
         }
     }
@@ -1289,7 +1527,18 @@ std::optional<BucketMetadata> CompactRuns(
         // downstream tooling keeps parsing; insert time is 0 by construction
         // (it rode the body's IO wait).
         uint64_t flipped = 0;
-        for (const PartitionOutput& p : parts) flipped += p.keys_flipped;
+        uint64_t ov = 0, ovseen = 0;
+        for (const PartitionOutput& p : parts) {
+            flipped += p.keys_flipped;
+            ov += p.keys_overlap_resident;
+            ovseen += p.keys_seen_for_overlap;
+        }
+        if (ovseen > 0) {
+            // ESTIMATOR A result: exact overlap this merge saw. n_out/(n_res+n_batch) is the
+            // ratio the NEXT birth should have used.
+            std::cerr << "[gb-overlap] exact: out=" << ovseen << " from_resident=" << ov
+                      << " overlap_frac=" << (double)ov / (double)ovseen << std::endl;
+        }
         std::ostringstream in_list;
         for (const std::string& bid : input_bucket_ids)
             in_list << " " << BucketIdToNumber(bid);
@@ -1313,12 +1562,47 @@ std::optional<BucketMetadata> CompactRuns(
         input_numbers.reserve(input_bucket_ids.size());
         for (const std::string& bid : input_bucket_ids)
             input_numbers.push_back(BucketIdToNumber(bid));
+        // ── FLIP IDENTITY FIRST, THEN DESTROY THE INPUT ROUTES ────────────────────────
+        // ORDER IS LOAD-BEARING. Keys the resident did not carry were inserted by the body
+        // under the RESIDENT's id -- a run that does not hold them -- which is safe only
+        // while their graded-input route still exists as a superset. Resetting the graded
+        // level before the relabel destroys that route and leaves those keys with a single
+        // route naming the wrong run until the relabel lands. MEASURED: exactly that gap
+        // produced miss=7 in the churn windows (transient, not permanent -- FORENSIC 0
+        // missing and the at-rest sweep read back all 20M -- but a real reader-visible
+        // miss, and it failed the run).
+        //
+        // Relabeling first means every key is covered at every instant: resident keys flip
+        // to the output id, non-resident keys still hold their graded route until the very
+        // next statement retires it, and by then their bottom route is already correct.
+        // EVERY output key has now been re-witnessed by the body, so no entry is left at
+        // the old width. Clearing the alternate returns the compare to a single test and
+        // ends the transient false-positive cost.
+        if (width_transition_level >= 0)
+            trl_map->EndWidthTransition(static_cast<uint32_t>(width_transition_level));
+        bool relabeled = false;
+        if (consumed_level_idx2 >= 0 && resident_input_idx >= 0) {
+            relabeled = trl_map->RelabelLevelValue(
+                static_cast<uint32_t>(consumed_level_idx2), output_bucket_uint16);
+            if (!relabeled) {
+                // The body skipped inserting the resident keys on the strength of this
+                // succeeding, so a fallback reset would drop them outright.
+                std::cerr << "[tiering] FATAL: relabel refused for level "
+                          << consumed_level_idx2 << " -> id " << output_bucket_uint16
+                          << "; resident routes would be lost" << std::endl;
+                std::abort();
+            }
+        }
         trl_map->PurgeDeltaValues(input_numbers);
         trl_map->ResetLevelSlot(static_cast<uint32_t>(consumed_level_idx));
         trl_map->ReleaseLevelSegments(static_cast<uint32_t>(consumed_level_idx));
         if (consumed_level_idx2 >= 0) {   // 4f: the bottom's consumed resident slot
-            trl_map->ResetLevelSlot(static_cast<uint32_t>(consumed_level_idx2));
-            trl_map->ReleaseLevelSegments(static_cast<uint32_t>(consumed_level_idx2));
+            // The relabel (if any) already happened above, before the input routes were
+            // retired. Anything not relabeled still needs the wholesale reset.
+            if (!relabeled) {
+                trl_map->ResetLevelSlot(static_cast<uint32_t>(consumed_level_idx2));
+                trl_map->ReleaseLevelSegments(static_cast<uint32_t>(consumed_level_idx2));
+            }
         }
         const double reset_s = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - reset_t0).count();

@@ -1,35 +1,30 @@
-#!/usr/bin/env bash
-# IO scheduler A/B under the merge-window shape: 1MB seq write stream (qd8)
-# + 8 sync 4k random readers, 30s per scheduler. Judge: read p50/p99 lat
-# vs write bandwidth retained.
+#!/bin/bash
+# Is kyber costing us read depth? It shrinks in-flight allowance per DOMAIN to hit a
+# latency target, and its read domain cannot distinguish our 4KiB foreground Gets from
+# compaction's large sequential reads. read_lat_nsec on this box is 200us (10x tighter
+# than the 2ms default); compaction reads take 600us+, so the read domain misses its
+# target during every merge and kyber throttles depth for ALL reads.
+#
+# Restores kyber at the end regardless of outcome (trap on EXIT).
 set -u
-D=/root/axiom-cpp/bench/results/fio_sched
-mkdir -p "$D"
-run_one() {
-  local name="$1"
-  fio --name=mergewrite --filename=/root/fio_ab_w.bin --size=8G --rw=write \
-      --bs=1M --iodepth=8 --ioengine=libaio --direct=1 --time_based --runtime=30 \
-      --name=reads --filename=/root/fio_ab_r.bin --size=8G --rw=randread \
-      --bs=4k --numjobs=8 --iodepth=1 --ioengine=psync --direct=1 --time_based --runtime=30 \
-      --group_reporting --output="$D/$name.json" --output-format=json > /dev/null 2>&1
-  python3 - "$D/$name.json" "$name" <<'PY'
-import json,sys
-j=json.load(open(sys.argv[1]))
-w=[x for x in j["jobs"] if x["jobname"]=="mergewrite"][0]
-r=[x for x in j["jobs"] if x["jobname"]=="reads"][0]
-lat=r["read"]["clat_ns"]
-pct=lat.get("percentile",{})
-print(f'{sys.argv[2]}: write {w["write"]["bw_bytes"]/1e6:.0f} MB/s | reads {r["read"]["iops"]:.0f} IOPS, p50 {pct.get("50.000000",0)/1e3:.0f}us, p99 {pct.get("99.000000",0)/1e3:.0f}us, mean {lat["mean"]/1e3:.0f}us')
-PY
-}
-echo none > /sys/block/vda/queue/scheduler
-run_one none
-echo mq-deadline > /sys/block/vda/queue/scheduler
-run_one mqdl
-echo kyber > /sys/block/vda/queue/scheduler
-run_one kyber_default
-echo 200000 > /sys/block/vda/queue/iosched/read_lat_nsec
-run_one kyber_200us
-echo none > /sys/block/vda/queue/scheduler
-rm -f /root/fio_ab_w.bin /root/fio_ab_r.bin
-echo "SCHED AB DONE (scheduler restored to none)"
+cd /root/axiom-cpp
+ORIG=$(sed 's/.*\[\(.*\)\].*/\1/' /sys/block/vda/queue/scheduler)
+restore() { echo "$ORIG" > /sys/block/vda/queue/scheduler 2>/dev/null; \
+            echo "=== restored scheduler to $(cat /sys/block/vda/queue/scheduler)"; }
+trap restore EXIT
+echo "=== original scheduler: $ORIG"
+for sched in kyber none mq-deadline; do
+    while pgrep -x axiom-cpp > /dev/null || pgrep -x fio > /dev/null; do sleep 3; done
+    if ! echo "$sched" > /sys/block/vda/queue/scheduler 2>/dev/null; then
+        echo "=== ARM $sched SKIPPED (cannot set)"; continue
+    fi
+    rm -rf build/test-data
+    echo "=== ARM $sched  (now: $(cat /sys/block/vda/queue/scheduler))  $(date +%H:%M:%S)"
+    AXIOM_CMPRD_MAX=2 AXIOM_CMP_READ_PAGES=64 AXIOM_PACE_MINSLEEP_US=0 \
+      ./build/axiom-cpp --test-churn --load 20000000 --churn-ops 60000000 \
+      --fixed-keyspace --load-threads 8 --churn-threads 8 --get-threads 8 \
+      --flush-threads 8 --compaction-threads 2 --fixed-run-size --memtable-mb 32 \
+      --report-every-s 1 --skip-verify > "bench/results/sched_${sched}.log" 2>&1
+    echo "=== ARM $sched done $(date +%H:%M:%S)"
+done
+echo "=== SCHEDAB COMPLETE"

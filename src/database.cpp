@@ -4,6 +4,7 @@
 #include <pthread.h>
 #include "database.h"
 #include "io_account.h"
+#include "uring_read.h"   // per-thread io_uring for foreground page reads
 #include "compaction.h"
 #include "varint.h"
 #include <zstd.h>
@@ -766,6 +767,16 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
     // Generate global sequence number (before WAL and memtable operations)
     uint64_t sequence_number = next_sequence_number_.fetch_add(1, std::memory_order_relaxed);
 
+    // Key hash for KEY-DETERMINISTIC shard selection (AXIOM_MT_KEYSHARD). Computed
+    // once here and reused at all three SelectMemtable sites so a retry down the
+    // slow path cannot land the key in a different shard than the fast path chose
+    // -- that would recreate exactly the multi-shard duplicate this is removing.
+    // MUST be the same hash the memtable itself uses (MemSpanHash), because the Get
+    // side derives the shard from it too; any divergence is a silent lost read.
+    const uint64_t put_hash = MemtableSet::KeyShardEnabled()
+        ? static_cast<uint64_t>(MemSpanHash{}(MemSpan{key, static_cast<uint32_t>(key_len)}))
+        : 0;
+
     // Phase 1: WAL — decoupled (docs/wal_design.md). The writer enqueues into
     // the ring (one fetch_add + one memcpy, wait-free unless the ring is full)
     // and never touches the file; the drainer thread does the actual Append.
@@ -827,7 +838,7 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
             // is being sealed.
             if (active_memtable_set_.load(std::memory_order_acquire) == p &&
                 !p->IsLocked()) {
-                memtable = p->SelectMemtable();
+                memtable = (MemtableSet::KeyShardEnabled() ? p->SelectMemtableForKey(put_hash) : p->SelectMemtable());
                 if (memtable) {
                     sel_set = p;   // slot stays held until the store completes
                 } else {
@@ -861,7 +872,7 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
         // selection before deciding to rotate ourselves.
         MemtableSet* cur = active_memtable_set_.load(std::memory_order_relaxed);
         if (!cur->IsLocked()) {
-            memtable = cur->SelectMemtable();
+            memtable = (MemtableSet::KeyShardEnabled() ? cur->SelectMemtableForKey(put_hash) : cur->SelectMemtable());
             if (memtable) sel_set = cur;
         }
         
@@ -934,7 +945,7 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
 
             // Select from new set (should always succeed since it's empty)
             MemtableSet* fresh = active_memtable_set_.load(std::memory_order_relaxed);
-            memtable = fresh->SelectMemtable();
+            memtable = (MemtableSet::KeyShardEnabled() ? fresh->SelectMemtableForKey(put_hash) : fresh->SelectMemtable());
             if (memtable) sel_set = fresh;
             stall_rotation_.Record(static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -1661,8 +1672,16 @@ bool Database::ReadBucketPage(
     ssize_t bytes_read;
     {
         IoScope io(IoAccount::kGetRead, 4096);
-        bytes_read = pread(ent->fd, aligned_buffer, 4096,
-                           static_cast<off_t>(page_offset_in_sstable * 4096));
+        // SAME CONTRACT, DIFFERENT ISSUE PATH. UringRead::Pread is synchronous and
+        // returns pread(2)'s byte count, so nothing above this line changes --
+        // including Database::Get's signature, which is the constraint. Default OFF
+        // (AXIOM_URING_READ), and the disabled path calls ::pread directly, so one
+        // binary serves both arms of an A/B.
+        bytes_read = UringRead::Enabled()
+            ? UringRead::Pread(ent->fd, aligned_buffer, 4096,
+                               static_cast<off_t>(page_offset_in_sstable * 4096))
+            : pread(ent->fd, aligned_buffer, 4096,
+                    static_cast<off_t>(page_offset_in_sstable * 4096));
         io.Settle(bytes_read);
     }
     get_segs_[kGetPread].Record(static_cast<uint64_t>(
@@ -1701,8 +1720,12 @@ bool Database::Get(const uint8_t* key, size_t key_len,
         get_segs_[kGetMem].Record(ns);
         get_segs_[kGetTotal].Record(ns);
     };
-    std::vector<uint8_t> key_vec(key, key + key_len);
-    
+    // The key-as-vector for find_candidate_page is built LAZILY, just before the
+    // candidate loop that needs it (see kGetResolve below), not here. Built here it
+    // cost a malloc + memcpy + free on EVERY Get including the ~31% that hit a
+    // memtable and never reach a bucket at all, for a value used at exactly one
+    // call site on the disk path.
+
     // Memtable probing registers as a READER and then releases the global locks
     // before touching any memtable. Holding active_set_mutex_ / flush_queue_mutex_
     // across the probes convoyed the entire write path: each probe takes a
@@ -1720,6 +1743,12 @@ bool Database::Get(const uint8_t* key, size_t key_len,
         std::vector<MemtableSet*> sets;
         ~SetReaderGuard() { for (MemtableSet* s : sets) s->ReleaseReader(); }
     } reader_guard;
+
+    // Key hash for key-shard mode. MUST match the hash Put used to choose the
+    // shard (MemSpanHash) -- a divergence is a silent LOST READ, not a slow one.
+    const uint64_t get_hash = MemtableSet::KeyShardEnabled()
+        ? static_cast<uint64_t>(MemSpanHash{}(MemSpan{key, static_cast<uint32_t>(key_len)}))
+        : 0;
 
     // First, check memtables (newest first)
     {
@@ -1743,16 +1772,39 @@ bool Database::Get(const uint8_t* key, size_t key_len,
             // kGetFqmx: time spent ACQUIRING the global set-list locks, separated
             // from the probe work that follows, because mem lumps them and so
             // cannot say which to fix.
+            // LOCK-FREE ACQUISITION via a reader hazard slot. Replaces an EXCLUSIVE
+            // active_set_mutex_ acquisition per Get -- see the ReaderSlot comment in
+            // database.h for why this shape and not a shared_lock (that was tried and
+            // regressed 6.4%).
+            //
+            // ANNOUNCE THEN VALIDATE. If rotation republished between the load and the
+            // announce, the validate fails and we retry against the new set; a set that
+            // validates is still published, so it cannot yet have been retired, which
+            // makes AddReader() safe. The slot is released immediately after the
+            // refcount is taken -- from there the existing readers_ count protects the
+            // set exactly as before, so WaitForReaders and every retirement path keep
+            // their meaning.
             const auto fq0 = std::chrono::steady_clock::now();
-            std::lock_guard<std::shared_mutex> lock(active_set_mutex_);
+            static thread_local const size_t my_rslot =
+                next_reader_slot_.fetch_add(1, std::memory_order_relaxed) % kReaderSlots;
+            std::atomic<MemtableSet*>& my_rhazard = reader_slots_[my_rslot].set;
+            for (;;) {
+                MemtableSet* p = active_memtable_set_.load(std::memory_order_acquire);
+                if (p == nullptr) break;
+                my_rhazard.store(p, std::memory_order_release);
+                if (active_memtable_set_.load(std::memory_order_acquire) == p) {
+                    p->AddReader();                 // safe: slot pins p until now
+                    my_rhazard.store(nullptr, std::memory_order_release);
+                    reader_guard.sets.push_back(p);
+                    active = p;
+                    break;
+                }
+                // Rotation republished mid-announce: drop the slot and retry.
+                my_rhazard.store(nullptr, std::memory_order_release);
+            }
             get_segs_[kGetFqmx].Record(static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now() - fq0).count()));
-            if (active_memtable_set_.load(std::memory_order_relaxed)) {
-                active_memtable_set_.load(std::memory_order_relaxed)->AddReader();
-                reader_guard.sets.push_back(active_memtable_set_);
-                active = active_memtable_set_;
-            }
         }
         if (active) {
             // kGetProbe: the per-shard rw_lock_ probes themselves.
@@ -1770,17 +1822,75 @@ bool Database::Get(const uint8_t* key, size_t key_len,
             // if (debug) {
             //     std::cout << "[Get #" << call_num << "] Checking " << memtables.size() << " memtables" << std::endl;
             // }
-            // Iterate in reverse order (newest memtable first)
-            for (auto it = memtables.rbegin(); it != memtables.rend(); ++it) {
-                Memtable* memtable = *it;
-                if (memtable->Get(key, key_len, value_out)) {
-                    // if (debug) {
-                    //     std::cout << "[Get #" << call_num << "] Found in memtable!" << std::endl;
-                    // }
+            // RESOLVE BY SEQUENCE NUMBER, NOT BY SHARD INDEX.
+            //
+            // SelectMemtable hands each writer thread a sticky home shard (rwlock
+            // cache locality), so the shard a key lands in depends on WHICH THREAD
+            // wrote it, not on the key. Two threads updating one key therefore leave
+            // two versions in two shards of the SAME set, and "iterate newest-index
+            // first, return the first hit" then returns whichever version sits in the
+            // higher-numbered shard -- the OLDER one whenever the newer write went to
+            // a lower index. --test-memtable-order demonstrated this deterministically:
+            // 64/64 stale reads. The churn benchmark never caught it because its
+            // readers only check `found` and never compare the value.
+            //
+            // Within one set there is no index ordering that means anything, so scan
+            // every shard and keep the highest sequence number. Across sets, newest
+            // set first still holds (sets are strictly time-ordered), so returning as
+            // soon as this set yields a hit remains correct.
+            // KEY-SHARD MODE: the key can only be in ONE shard, so probe that
+            // one and skip the other N-1. This is the point of the mode: `mem`
+            // goes from ~8.5us (about 35 probes/Get across live sets) to one
+            // probe per set. No sequence resolution is needed because a
+            // duplicate within a set is impossible by construction; the
+            // scan-and-resolve below stays for the default thread-sharded mode,
+            // where it is REQUIRED for correctness.
+            // TEST AFFORDANCE ONLY: AXIOM_MT_STALE_BUG=1 restores the pre-fix
+            // behaviour (first hit in reverse INDEX order, no sequence comparison) so
+            // the ordered-write verifier can be validated against a known-bad build.
+            // A verifier that has never been shown to fail on the bug it targets is
+            // not evidence of anything. Never set this outside that validation.
+            static const bool stale_bug = [] {
+                const char* e = std::getenv("AXIOM_MT_STALE_BUG");
+                return e && e[0] == '1';
+            }();
+            if (stale_bug) {
+                for (auto it = memtables.rbegin(); it != memtables.rend(); ++it) {
+                    if ((*it)->Get(key, key_len, value_out)) {
+                        record_mem_hit();
+                        return true;
+                    }
+                }
+            } else
+            if (MemtableSet::KeyShardEnabled()) {
+                uint64_t ks_seq = 0;
+                if (active->MemtableForHash(get_hash)
+                        ->GetWithSeq(key, key_len, value_out, ks_seq)) {
                     record_mem_hit();
                     return true;
                 }
+            } else {
+            // (default mode: scan every shard, highest sequence wins)
+            std::vector<uint8_t> best_val;
+            uint64_t best_seq = 0;
+            bool have = false;
+            for (Memtable* memtable : memtables) {
+                std::vector<uint8_t> cand;
+                uint64_t cand_seq = 0;
+                if (memtable->GetWithSeq(key, key_len, cand, cand_seq)) {
+                    if (!have || cand_seq > best_seq) {
+                        best_seq = cand_seq;
+                        best_val.swap(cand);
+                        have = true;
+                    }
+                }
             }
+            if (have) {
+                value_out.swap(best_val);
+                record_mem_hit();
+                return true;
+            }
+            }   // end default-mode scan
         }
         //  else {
         //     if (debug) {
@@ -1818,13 +1928,38 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                 rotated.push_back(*it);
             }
         }
+        // Same rule as the active set: within one set, resolve by sequence number
+        // (shard index is meaningless -- it reflects which thread wrote, not when);
+        // across sets, newest set first is authoritative.
         for (MemtableSet* s : rotated) {
-            auto memtables = s->GetMemtables();
-            for (auto mit = memtables.rbegin(); mit != memtables.rend(); ++mit) {
-                if ((*mit)->Get(key, key_len, value_out)) {
+            if (MemtableSet::KeyShardEnabled()) {
+                uint64_t ks_seq = 0;
+                if (s->MemtableForHash(get_hash)
+                        ->GetWithSeq(key, key_len, value_out, ks_seq)) {
                     record_mem_hit();
                     return true;
                 }
+                continue;
+            }
+            auto memtables = s->GetMemtables();
+            std::vector<uint8_t> best_val;
+            uint64_t best_seq = 0;
+            bool have = false;
+            for (Memtable* memtable : memtables) {
+                std::vector<uint8_t> cand;
+                uint64_t cand_seq = 0;
+                if (memtable->GetWithSeq(key, key_len, cand, cand_seq)) {
+                    if (!have || cand_seq > best_seq) {
+                        best_seq = cand_seq;
+                        best_val.swap(cand);
+                        have = true;
+                    }
+                }
+            }
+            if (have) {
+                value_out.swap(best_val);
+                record_mem_hit();
+                return true;
             }
         }
     }
@@ -1893,6 +2028,16 @@ bool Database::Get(const uint8_t* key, size_t key_len,
     get_segs_[kGetMem].Record(static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             t_res0 - t_all0).count()));
+    // ONE key buffer PER READER THREAD, reused across calls: assign() keeps the
+    // capacity from the previous Get, so after the first call on a thread this is a
+    // memcpy with no allocator traffic. Same lifetime argument as the aligned page
+    // buffer below -- Get is caller-threaded and the buffer is dead on return.
+    // Nothing between here and the find_candidate_page call re-enters Database::Get
+    // on this thread, so reuse cannot alias a live value.
+    // Cost is one key's worth of bytes per reader thread, bounded by thread count,
+    // NOT by the number of items in the database.
+    static thread_local std::vector<uint8_t> key_vec;
+    key_vec.assign(key, key + key_len);
     if (trlmap_authoritative_ && config_.trlmap_routed_reads) {
         auto candidates = trl_map_->Get(key, key_len);
         zero_candidates = candidates.empty();
@@ -2406,6 +2551,7 @@ void Database::ForceFlush() {
         while (!flush_queue_.empty()) {
             auto& front = flush_queue_.front();
             if (front.first) {
+                WaitForReaderSlots(front.first);   // slot holders are about to AddReader
                 front.first->WaitForReaders();
                 delete front.first;
             }
@@ -2735,6 +2881,32 @@ bool Database::TryCompactOneTier() {
                   return a.tier > b.tier;  // ties: deeper drains first
               });
 
+    // ── BOOTSTRAP THE SAMPLED DUPLICATION OBSERVER (estimator B) ────────────
+    // The bottom flip below sizes its destination for n_res + n_batch MINUS the
+    // overlap, and tier_dedup_ratio_ reports that overlap one merge late (1.00
+    // on first use). Overlap is observable a generation earlier, as keys are
+    // inserted into the graded half that will become the batch.
+    //
+    // THIS SITE ONLY COVERS THE FIRST GENERATION. Steady-state arming happens
+    // at the flip, which knows the merge's destination outright. Inferring the
+    // destination by occupancy here is only valid BETWEEN bottom merges: DURING
+    // one, both halves are populated, so a per-pass re-arm alternates between
+    // them -- and every change of destination resets the counters. MEASURED at
+    // 100M: that reset thrash held samples at exactly 0 through two of four
+    // births, which silently fell back to the stale ratio. Hence the
+    // already-armed guard, and hence requiring EXACTLY ONE populated half.
+    if (trl_map_ != nullptr && num_tiers >= 2) {
+        const uint32_t gt = static_cast<uint32_t>(num_tiers) - 2u;   // deepest graded
+        const uint32_t bt = static_cast<uint32_t>(num_tiers) - 1u;   // bottom
+        const uint32_t src = 2u * gt + bucket_id_allocator_->TierHalf(gt);
+        if (trl_map_->GetDupEstimate(src).dst == TRLMap::kAllLevels) {
+            const uint64_t n_lo = trl_map_->GetLevelPackedEntryCount(2u * bt);
+            const uint64_t n_hi = trl_map_->GetLevelPackedEntryCount(2u * bt + 1u);
+            if ((n_lo != 0) != (n_hi != 0))
+                trl_map_->ArmDupWatch(src, (n_lo != 0) ? 2u * bt : 2u * bt + 1u);
+        }
+    }
+
     for (const Cand& c : cands) {
         const size_t t = c.tier;
         // 4f: deepest graded tier -> combined merge with the growing bottom.
@@ -2886,8 +3058,27 @@ bool Database::TryCompactOneTier() {
             if (combined_bottom) {
                 const uint32_t bt = static_cast<uint32_t>(num_tiers - 1);
                 const uint8_t bcur = bucket_id_allocator_->TierHalf(bt);
-                const uint32_t bsib = 2u * bt + bcur;
-                const uint32_t bspare = 2u * bt + (bcur ^ 1u);
+                // RESIDENT BY OCCUPANCY, NOT BY ARITHMETIC. 2*bt+bcur assumes each half's
+                // bucket id is pinned to its level index. An in-place generation flip moves
+                // an id BETWEEN levels, and the allocator's subsequent half flip then makes
+                // this arithmetic name the level that is now EMPTY -- the scheduler would
+                // size and merge against the spare while the data sat in the other slot.
+                // Exactly one bottom level holds data by construction, so occupancy names
+                // it regardless of which id currently sits where.
+                //
+                // No-op for the control path: before the flip, the accepting half IS the
+                // populated one, so occupancy and arithmetic agree. The fallback covers the
+                // first cycle, when both halves are legitimately empty.
+                uint32_t bsib = 2u * bt + bcur;
+                uint32_t bspare = 2u * bt + (bcur ^ 1u);
+                if (trl_map_ != nullptr) {
+                    const uint64_t n_lo = trl_map_->GetLevelPackedEntryCount(2u * bt);
+                    const uint64_t n_hi = trl_map_->GetLevelPackedEntryCount(2u * bt + 1u);
+                    if (n_lo != 0 && n_hi == 0) { bsib = 2u * bt; bspare = 2u * bt + 1u; }
+                    else if (n_hi != 0 && n_lo == 0) { bsib = 2u * bt + 1u; bspare = 2u * bt; }
+                    // Both populated should be unreachable; both empty is the first cycle.
+                    // Either way the arithmetic stands, which is the pre-existing behaviour.
+                }
                 bool ok = true;
                 if (trl_map_ != nullptr) {
                     const auto lls = trl_map_->GetLevelLayout();
@@ -2908,17 +3099,110 @@ bool Database::TryCompactOneTier() {
                     // slots left the bottom at fill 0.186 (+4 b/e of chunk
                     // tables vs the 0.785 optimum); the governor's widen
                     // covers underestimates.
+                    // Slack the birth projection must clear before it buys another slot bit.
+                    static constexpr double kFlipSizingMargin = 1.10;
                     const double r0 =
                         tier_dedup_ratio_[bt < 16 ? bt : 15].load(std::memory_order_relaxed);
                     const double ratio = (r0 > 0.0) ? r0 : 1.0;
                     const uint64_t n_sum = n_resident + n_batch;
                     uint64_t n_k = static_cast<uint64_t>(ratio * (double)n_sum);
+                    // ESTIMATOR B: prefer the overlap OBSERVED while this batch
+                    // was being inserted (TRLMap::ArmDupWatch) over the previous
+                    // merge's realized ratio. The output of merging a resident
+                    // with a batch is n_res + n_batch*(1 - dup), which is a
+                    // sharper statement than scaling their sum: the resident is
+                    // not deduped against itself, and it is the larger term.
+                    //
+                    // Only PART of the observed duplication is credited. The
+                    // asymmetry is the whole point of this sizing path: an
+                    // under-size is repaired by a governor widen, while an
+                    // over-credit sizes a level below the population it must
+                    // hold -- MEASURED once at bsp23 for 10.95M entries, fill
+                    // 1.31, the state in which runs stop terminating. So take
+                    // three quarters of it and let the margin below do the rest.
+                    const auto dup = trl_map_->GetDupEstimate(sibling_li);
+                    static constexpr double kDupCredit = 0.75;
+                    if (dup.valid && dup.dst == bsib) {
+                        const uint64_t n_obs =
+                            n_resident + static_cast<uint64_t>(
+                                             (1.0 - kDupCredit * dup.dup_rate) *
+                                             (double)n_batch);
+                        std::cerr << "[gb-dup] src=" << sibling_li << " dst=" << dup.dst
+                                  << " samples=" << dup.samples
+                                  << " hits=" << dup.hits
+                                  << " decoy=" << dup.decoy_hits
+                                  << " dup=" << dup.dup_rate
+                                  << " fpr_meas=" << dup.fpr_measured
+                                  << " fpr_calc=" << dup.fpr_analytic
+                                  << " n_k_obs=" << n_obs
+                                  << " n_k_ratio=" << n_k << std::endl;
+                        n_k = n_obs;
+                    } else {
+                        std::cerr << "[gb-dup] src=" << sibling_li
+                                  << " UNAVAILABLE dst=" << dup.dst
+                                  << " (want " << bsib << ") samples=" << dup.samples
+                                  << " -> falling back to ratio=" << ratio << std::endl;
+                    }
                     n_k = std::max({n_k, n_resident, n_batch});
+                    // NOTE ON OVERSHOOT (do not "fix" this by capping n_k at the resident).
+                    // On a SATURATED keyspace a generation flip adds no keys -- the batch's
+                    // keys are already routed -- so the output is ~n_resident and the sum
+                    // double-counts. But during LOAD the population genuinely grows and the
+                    // sum is correct: measured r=1.00 for the growth births, with true
+                    // outputs of 10.95M and 16.43M against residents of 5.48M and 10.95M.
+                    // Capping at max(n_resident, n_batch) unconditionally sized birth 2 at
+                    // bsp23 = 8.39M slots for 10.95M entries -- fill 1.31, past capacity,
+                    // which is the state whose runs stop terminating.
+                    //
+                    // The real defect is narrower: the projection only has to be RIGHT ABOUT
+                    // WHICH SIDE OF A POWER-OF-TWO BOUNDARY it lands on, and it crosses on a
+                    // few percent of error. MEASURED at 100M: predicted 110,093,548 against a
+                    // true 100,000,000, just 4.5% past the 2^27 x 0.785 = 105,360,916
+                    // threshold -- so the destination was born at bsp28 (64 segments,
+                    // 37.7 MB), filled the ENTIRE generation there, and only then narrowed
+                    // back to bsp27. Doubling the slot space for the whole fill is exactly
+                    // the window the memory peak is measured over.
+                    //
+                    // So require the projection to clear the boundary by a MARGIN before
+                    // buying another bit. The asymmetry justifies it: one bit narrow is
+                    // self-correcting (the governor widens), one bit wide costs 2x slots
+                    // until the generation completes and narrows. 10% keeps every growth
+                    // birth at the bsp it already chose (they exceed by 66% and 25%) while
+                    // holding the steady-state birth at bsp27 (4.5% < 10%).
+                    n_k = static_cast<uint64_t>((double)n_k / kFlipSizingMargin);
                     predicted_geo(geo_src, bspare, n_k, n_k, {bsib, sibling_li}, &bsp_b, &la_b, lls);
+                    // INHERIT THE SOURCE LAYOUT; GROW BY AT MOST ONE BIT.
+                    // A generation flip carries the same population forward, so the new level
+                    // wants the geometry the old one settled at -- measured, source and
+                    // destination both settle bsp27/la5 at 100M. The projection may only buy
+                    // ONE extra bit on top of that, never two: each bit doubles the slot space
+                    // for the entire fill, and an under-size is self-correcting because the
+                    // governor widens. Without this clamp a mispredicted birth compounds --
+                    // the observed sequence walked bsp25 -> 26 -> 27 off successive
+                    // overestimates while the true population never changed.
+                    if (geo_src < lls.size()) {
+                        const uint8_t src_bsp = lls[geo_src].cfg.bitSpacePower;
+                        const uint8_t cap_bsp = static_cast<uint8_t>(src_bsp + 1u);
+                        if (bsp_b > cap_bsp) {
+                            std::cerr << "[gb-birth] bsp " << int(bsp_b) << " -> " << int(cap_bsp)
+                                      << " (inherit source layout, at most +1)" << std::endl;
+                            bsp_b = cap_bsp;
+                        }
+                    }
                     std::cerr << "[gb-birth] bspare=" << bspare << " n_res=" << n_resident
                               << " n_batch=" << n_batch << " ratio=" << ratio
                               << " n_k=" << n_k
                               << " -> bsp=" << int(bsp_b) << " la=" << int(la_b) << std::endl;
+                    // NOTE: the spare is still sized and materialised even under relabel.
+                    // Skipping it here was wrong: the scheduler cannot yet know the output
+                    // bucket id, so it cannot know whether the relabel will be
+                    // representable (value ranges must ascend with level index, and the
+                    // bottom's two ids alternate). When it is not, the merge correctly
+                    // falls back to insert+reset -- which needs the spare to exist. Two
+                    // sites disagreeing about that is precisely how routes go missing
+                    // silently, so the spare stays until the relabel decision can be made
+                    // before allocation. Cost is transient: an unused spare is empty, so
+                    // prompt reclaim releases its segments.
                     ok = geo_src < lls.size() &&
                          trl_map_->ResizeEmptyLevel(bspare, bsp_b, la_b) &&
                          trl_map_->ActivateLevelSegments(bspare);
@@ -2932,7 +3216,35 @@ bool Database::TryCompactOneTier() {
                     continue;
                 }
                 bottom_flipped = true;
-                consumed_bottom_slot = static_cast<int>(2u * bt + bottom_old);
+                // HAND THE OBSERVER TO THE NEXT GENERATION.
+                // sibling_li's samples describe the generation ending here, so
+                // they go. Tier t flipped above, making spare_li the half that
+                // will accumulate the NEXT batch -- arm it now, against bsib.
+                //
+                // bsib and not bspare, even though bspare is where this merge
+                // writes: bspare is EMPTY and fills over the merge's whole
+                // duration, so probing it would read near-zero duplication for
+                // most of the generation. bsib holds the settled key population
+                // that bspare is about to become a copy of (a saturated
+                // keyspace merges to nearly the same key set -- MEASURED,
+                // 126.6M inputs to a 100.0M output), so it is both the correct
+                // proxy and fully populated the entire time. It is emptied at
+                // commit, which is exactly where RetargetDupWatch moves the
+                // watch across -- carrying the counts, since the population
+                // did not change, only the level holding it.
+                if (trl_map_ != nullptr) {
+                    trl_map_->ClearDupWatch(sibling_li);
+                    trl_map_->ArmDupWatch(spare_li, bsib);
+                }
+                // SAME OCCUPANCY RULE AS bsib -- and this is the site that actually reaches
+                // the merge. 2*bt + bottom_old assumes ids stay pinned to level indices; an
+                // in-place flip breaks that, and the mismatch is silent and total: MEASURED,
+                // the third bottom merge named level 4 as the consumed resident (route-reset
+                // level-slot=2+4) while the relabel had left every route in level 5, so the
+                // merge wiped an empty slot and the populated one was never cleared or
+                // reshaped -- it just kept accumulating until its runs stopped terminating.
+                // bsib is the level that actually holds the resident generation.
+                consumed_bottom_slot = static_cast<int>(bsib);
                 auto bruns = bucket_id_allocator_->GetCompleteRunsInTierHalf(bt, bottom_old);
                 for (const auto& r : bruns) {
                     if (compacting_ids_.count(r.id)) continue;
@@ -3137,6 +3449,20 @@ bool Database::TryCompactOneTier() {
                               << " gained=" << gained << " inputs="
                               << merge_inputs_n << " r=" << r << std::endl;
                 }
+            }
+            // A BOTTOM merge just replaced the resident: the level the observer
+            // has been probing is about to be reset, and its key population now
+            // lives in merge_out_li. Move the watch across WITHOUT discarding
+            // the samples -- same keys, different level. Without this the hit
+            // rate collapses to zero the moment the old half is emptied, and
+            // the estimate reads as "no duplication" precisely when duplication
+            // is at its highest.
+            if (trl_map_ != nullptr && merge_out_li >= 0 && num_tiers >= 2 &&
+                merge_out_tier == static_cast<uint32_t>(num_tiers) - 1u) {
+                const uint32_t gt = static_cast<uint32_t>(num_tiers) - 2u;
+                trl_map_->RetargetDupWatch(
+                    2u * gt + bucket_id_allocator_->TierHalf(gt),
+                    static_cast<uint32_t>(merge_out_li));
             }
             unclaim();
             // Event-driven joints: this commit freed the input tier's ids
@@ -3589,6 +3915,7 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
 
     if (memtables.empty()) {
         unregister_flushing();
+        WaitForReaderSlots(memtable_set);
         memtable_set->WaitForReaders();
         delete memtable_set;
         return;
@@ -3671,6 +3998,7 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
                     std::cerr << "[flush] shutdown while awaiting an L0 bucket ID; "
                               << "abandoning memtable set" << std::endl;
                     unregister_flushing();
+                    WaitForReaderSlots(memtable_set);
                     memtable_set->WaitForReaders();
                     delete memtable_set;
                     return;
@@ -3792,6 +4120,7 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
     // already inside a probe before the destructor recycles its memtables into
     // MemtablePool (a recycled+Reset memtable read under a stale pointer would
     // be a false miss, i.e. a read-inviolability break).
+    WaitForReaderSlots(memtable_set);
     memtable_set->WaitForReaders();
     delete memtable_set;
     
@@ -3869,7 +4198,32 @@ void Database::WalDrainThreadMain() {
     // flat buffer (size-triggered write() WITHOUT fsync); the drainer fsyncs
     // on this interval when anything is pending. Loss window on power failure
     // ~= the interval; process crash loses only the un-drained ring tail.
-    constexpr auto kFsyncInterval = std::chrono::milliseconds(5);
+    //
+    // DIAGNOSTIC KNOB, default 5 = unchanged behaviour. AXIOM_WAL_FSYNC_MS exists
+    // to separate two indistinguishable explanations for the light-window read
+    // deficit. Measured 2026-07-31 across 32 light (non-merge) 1s windows:
+    //   corr(wal-wr, get-rd) = -0.852   corr(wal-wr, per-Get pread) = +0.819
+    //   corr(flu-wr, get-rd) = +0.427   corr(flu-wr, per-Get pread) = -0.430
+    //   corr(cores,  get-rd) = -0.799   corr(cores,  per-Get pread) = +0.707
+    // Flush is exonerated (its correlation with reads is POSITIVE). But wal-wr is
+    // also a proxy for "write rate is high", and per-Get pread time is device
+    // service time PLUS the runqueue delay before the completing thread is
+    // rescheduled -- so its inflation is equally consistent with an fsync cache
+    // flush and with plain CPU contention. Correlation cannot separate them.
+    // Raising ONLY this interval holds bytes written and CPU per Put constant and
+    // changes just the cache-flush frequency, which is the discriminating
+    // intervention. Reads recovering => fsync. Reads flat => CPU.
+    //
+    // NOT a candidate default: the loss window on power failure is ~= this
+    // interval, so changing the shipped value is a durability decision for the
+    // author, not a performance one.
+    long fsync_ms = 5;
+    if (const char* e = std::getenv("AXIOM_WAL_FSYNC_MS")) {
+        char* end = nullptr;
+        const long v = std::strtol(e, &end, 10);
+        if (end != e && v >= 0) fsync_ms = v;
+    }
+    const auto kFsyncInterval = std::chrono::milliseconds(fsync_ms);
     auto last_fsync = std::chrono::steady_clock::now();
     bool dirty_since_fsync = false;
     auto maybe_fsync = [&](bool force) {

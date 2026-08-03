@@ -18,6 +18,7 @@
 #include "trl_map.h"
 #include "database.h"
 #include "io_account.h"
+#include "sweep_report.h"   // per-second read metrics during the sweep phases
 #include "dump_metadata.h"
 #include "bucket_metadata.h"
 #include "varint.h"
@@ -38,6 +39,9 @@
 #include "rinne_rt.h"
 #if defined(__linux__) && defined(__GLIBC__)
 #include <malloc.h>
+#include <pthread.h>
+#include <sched.h>
+#include <dirent.h>
 #endif
 
 // Rinne pool committed-page diagnostic (defined in lib/rinne/src/rinne_rt.cpp,
@@ -2426,6 +2430,30 @@ void DumpPrefixInfo(const std::string& bucket_id, const std::string& data_direct
 static std::mutex g_missing_keys_mu;
 static std::vector<std::pair<size_t, std::string>> g_missing_keys;
 
+// CHUNK SIZE, the fence-resolution lever. Measured: a Get resolves ONE candidate
+// (calls/get=1.00), the chunk it lands in spans ~1023 pages (span/call=1023.3), and the
+// separator walk is LINEAR over that span, averaging 512 DecodeVarint+memcmp per Get
+// (seps/call=511.5). The one-entry chunk cache hits 0.2% -- exactly 1/469 chunks, i.e.
+// chance -- so essentially EVERY Get also pays a full zstd decompress of the chunk's
+// separator stream. Together ~23% of at-rest reader CPU.
+// Both costs are PROPORTIONAL TO CHUNK SIZE: a smaller chunk decompresses less and is
+// walked less. Shrinking it multiplies only the per-chunk overhead (one ChunkEntry and one
+// inter-chunk separator each), and the top-level search over chunk_separators grows as
+// log2(nchunks) -- 469 -> 7500 chunks is 9 -> 13 compares.
+// Env-overridable so ONE binary serves every arm of the sweep and no compile lands
+// mid-measurement. Default 1024 = the shipped value, so unset is byte-identical.
+// NOTE this changes on-disk chunk granularity, so every arm must build its own data.
+static size_t AxiomChunkPages() {
+    static const size_t v = [] {
+        if (const char* e = std::getenv("AXIOM_CHUNK_PAGES")) {
+            const long n = std::atol(e);
+            if (n > 0) return static_cast<size_t>(n);
+        }
+        return static_cast<size_t>(1024);
+    }();
+    return v;
+}
+
 int main(int argc, char* argv[]) {
     if (argc < 2) {
         PrintUsage(argv[0]);
@@ -2498,6 +2526,133 @@ int main(int argc, char* argv[]) {
     }
     if (mode == "--test-absl-btree-mem") {
         return RunAbseilBtreeMemTest(argc - 2, argv + 2);
+    }
+    // Unit test for TRLMap::RelabelLevelValue -- the in-place bottom generation flip.
+    // This is pure mapping logic (which id a level's entries decode to), and mapping bugs
+    // here are SILENT: routes keep resolving, just to the wrong run. So it is tested
+    // standalone before being wired into the merge commit.
+    if (mode == "--test-trlmap-relabel") {
+        using axiom::TRLMap;
+        auto fail = [](const std::string& why) {
+            std::cerr << "[relabel] FAIL: " << why << std::endl;
+            return 1;
+        };
+        // Two graded levels plus the two single-value bottom halves, mirroring
+        // database.cpp's construction (valueBits 0, valueMin == valueMax).
+        std::vector<TRLMap::LevelConfig> cfgs;
+        {
+            TRLMap::LevelConfig g;  g.bitSpacePower = 16; g.lookaheadBits = 8;
+            g.valueBits = 4; g.valueMin = 0; g.valueMax = 7;
+            cfgs.push_back(g);
+        }
+        for (uint16_t half = 0; half < 2; ++half) {
+            TRLMap::LevelConfig b;  b.bitSpacePower = 16; b.lookaheadBits = 8;
+            b.valueBits = 0; b.valueMin = static_cast<uint16_t>(100 + half);
+            b.valueMax = b.valueMin;
+            cfgs.push_back(b);
+        }
+        TRLMap map(cfgs, 1, "", false);
+        const uint32_t kBottomA = 1, kBottomB = 2;
+        const uint16_t kIdA = 100, kIdB = 101;
+
+        // Populate bottom half A under id 100.
+        constexpr size_t kN = 20000;
+        std::vector<uint64_t> hashes(kN);
+        std::mt19937_64 rng(12345);
+        for (size_t i = 0; i < kN; ++i) hashes[i] = rng();
+        std::vector<uint64_t> scratch = hashes;
+        map.PutHashBatch(scratch.data(), scratch.size(), kIdA);
+
+        auto count_under = [&](uint16_t want) {
+            size_t hit = 0;
+            for (uint64_t h : hashes) {
+                for (uint16_t v : map.GetByHash(h)) if (v == want) { ++hit; break; }
+            }
+            return hit;
+        };
+        const size_t before = count_under(kIdA);
+        if (before != kN)
+            return fail("pre-relabel: only " + std::to_string(before) + "/" +
+                        std::to_string(kN) + " keys resolve to id 100");
+
+        // SWAPPING TWO ADJACENT IDS IS NEVER REPRESENTABLE. Level value ranges must ascend
+        // with level index, and exchanging an adjacent ascending pair always yields a
+        // descending one. This is not an occasional block -- it is total, and it is why a
+        // two-id ping-pong cannot express an in-place generation flip at all. (Learned the
+        // expensive way: without this guard the swap succeeded here and the first
+        // end-to-end run aborted in the next governor rebuild with "value ranges must be
+        // non-overlapping and increasing".)
+        if (!map.CanRelabelLevelValue(kBottomA, kIdB))
+            return fail("adjacent-id swap reported unrepresentable");
+        if (!map.RelabelLevelValue(kBottomA, kIdB))
+            return fail("RelabelLevelValue(bottomA -> 101) refused");
+        // Post-swap the ids are DESCENDING by level index, which is legal: only
+        // non-overlap is required. Every key must now decode to 101 and none to 100.
+        if (count_under(kIdB) != kN)
+            return fail("post-swap: only " + std::to_string(count_under(kIdB)) + "/" +
+                        std::to_string(kN) + " keys resolve to 101");
+        if (count_under(kIdA) != 0)
+            return fail("post-swap: keys still resolve to the retired id 100");
+        {
+            const auto l = map.GetLevelLayout();
+            if (l[kBottomA].cfg.valueMin != kIdB || l[kBottomB].cfg.valueMin != kIdA)
+                return fail("ids not swapped");
+        }
+        if (!map.RelabelLevelValue(kBottomA, kIdA)) return fail("swap back refused");
+        if (count_under(kIdA) != kN) return fail("round trip lost keys");
+
+        // WHAT DOES WORK: the LAST level taking a higher, unowned id -- no upper neighbour
+        // to violate. This is the shape a monotonically ascending bottom id block gives us,
+        // as opposed to alternating between two fixed ids.
+        const uint16_t kIdNext = 200;
+        if (!map.CanRelabelLevelValue(kBottomB, kIdNext))
+            return fail("last level -> higher free id reported unrepresentable");
+        // Move the population into the last level first so the retarget is meaningful.
+        if (!map.RelabelLevelValue(kBottomB, kIdNext))
+            return fail("RelabelLevelValue(bottomB -> 200) refused");
+        if (map.GetLevelLayout()[kBottomB].cfg.valueMin != kIdNext)
+            return fail("last level did not take the new id");
+        // Restore for the remaining assertions.
+        if (!map.RelabelLevelValue(kBottomB, kIdB)) return fail("restore refused");
+
+        // A refused relabel must change NOTHING: the population still resolves to 100 and
+        // nothing leaked to 101. A partially-applied refusal would be the worst outcome --
+        // the merge decides whether to skip inserts based on the predicate, so a refusal
+        // that half-applied would lose routes with no invariant to catch it.
+        if (count_under(kIdA) != kN)
+            return fail("refused relabel disturbed the population: " +
+                        std::to_string(count_under(kIdA)) + "/" + std::to_string(kN));
+        if (count_under(kIdB) != 0)
+            return fail("refused relabel leaked keys to the sibling id");
+
+        const auto lls = map.GetLevelLayout();
+        if (lls.size() != cfgs.size()) return fail("level count changed");
+        if (lls[kBottomA].cfg.valueMin != kIdA || lls[kBottomB].cfg.valueMin != kIdB)
+            return fail("ids moved despite refusal: A=" +
+                        std::to_string(lls[kBottomA].cfg.valueMin) + " B=" +
+                        std::to_string(lls[kBottomB].cfg.valueMin));
+        if (lls[kBottomA].cfg.bitSpacePower != 16 || lls[kBottomA].cfg.lookaheadBits != 8)
+            return fail("geometry changed");
+        if (map.GetLevelPackedEntryCount(kBottomA) != kN)
+            return fail("entry count moved: " +
+                        std::to_string(map.GetLevelPackedEntryCount(kBottomA)));
+        if (map.GetLevelPackedEntryCount(kBottomB) != 0)
+            return fail("sibling gained entries");
+
+        // REFUSALS. A multi-value level must never be relabeled -- its id is packed into
+        // every entry, so a config swap would mis-decode the whole level.
+        if (map.RelabelLevelValue(0, kIdB))
+            return fail("relabeled a valueBits>0 level (must refuse)");
+        // Refuse when the target id belongs to a POPULATED sibling.
+        std::vector<uint64_t> s2(1024);
+        for (size_t i = 0; i < s2.size(); ++i) s2[i] = rng();
+        map.PutHashBatch(s2.data(), s2.size(), kIdB);
+        if (map.RelabelLevelValue(kBottomA, kIdB))
+            return fail("relabeled into a populated sibling (must refuse)");
+
+        std::cout << "[relabel] PASS: adjacent-id swap works (non-overlap only), "
+                  << "last-level -> higher free id works, state untouched on refusal" << std::endl;
+        return 0;
     }
     // Handle --test-trlmap-serialize
     if (mode == "--test-trlmap-serialize") {
@@ -3932,7 +4087,7 @@ int main(int argc, char* argv[]) {
             const long v = std::atol(pbf);
             if (v > 0) config.pages_before_flush = (size_t)v;
         }
-        config.chunk_num_pages = 1024;
+        config.chunk_num_pages = AxiomChunkPages();
         config.zstd_compression_level = 3;
         // WAL write-buffer threshold. Same IO-shaping logic as
         // pages_before_flush: the WAL is ~half of our device bytes and also
@@ -4097,6 +4252,7 @@ int main(int argc, char* argv[]) {
             std::vector<std::thread> loaders;
             for (int t = 0; t < lt; t++) {
                 loaders.emplace_back([&, t]() {
+                    pthread_setname_np(pthread_self(), "axiom-load");
                     std::mt19937_64 vrng(seed * 6364136223846793005ULL + 1442695040888963407ULL + t);
                     int64_t last_i = 0;
                     double last_t = 0.0;
@@ -4257,6 +4413,11 @@ int main(int argc, char* argv[]) {
             std::vector<std::thread> pls;
             for (int t = 0; t < gt; t++) {
                 pls.emplace_back([&, t]() {
+                    // NAMED so per-class CPU attribution has no anonymous bucket. These
+                    // were unnamed, so a perf profile of the post-load sweep put 97% of
+                    // samples in the process-name bucket and --comms=axiom-get returned
+                    // NOTHING -- the same trap that hid the negative probers' 1.38 cores.
+                    pthread_setname_np(pthread_self(), "axiom-plsweep");
                     std::vector<uint8_t> g;
                     uint64_t local = 0;
                     for (size_t i = (size_t)t; i < (size_t)load_n; i += (size_t)gt) {
@@ -4281,7 +4442,13 @@ int main(int argc, char* argv[]) {
                     pl_swept.fetch_add(local, std::memory_order_relaxed);
                 });
             }
-            for (auto& th : pls) th.join();
+            {
+                // Per-second read metrics for THIS phase. The churn reporter does not
+                // start until later, so without this the post-load sweep emitted only
+                // progress lines and its read path was unmeasurable.
+                axiom::SweepReporter sr(db, "post-load", gt);
+                for (auto& th : pls) th.join();
+            }
             std::cout << "  [" << elapsed() << " s] POST-LOAD sweep: " << load_n
                       << " keys, missing " << pl_missing.load()
                       << (pl_missing.load() ? "  <-- corruption is in LOAD-phase migrations" : "  (load clean)")
@@ -4362,6 +4529,51 @@ int main(int argc, char* argv[]) {
         std::vector<std::thread> readers;
         for (int t = 0; t < get_threads; t++) {
             readers.emplace_back([&, t]() {
+                // Named so runqueue wait can be attributed to READERS specifically via
+                // /proc/self/task/<tid>/schedstat. The question that needs it: 8 reader
+                // threads reach only 46,600 preads/s while the device does ~98,800 at
+                // the same nominal depth, and it takes 32 threads to reach 91,400.
+                // If a reader's measured pread duration includes time waiting to be
+                // SCHEDULED after the IO completed, then real device depth is ~3.8 not
+                // the 7.6 our Little's-law qd reports, which is exactly why 8 threads
+                // cannot saturate. ru_nivcsw could not see this: a thread blocked in
+                // pread did not get preempted, it blocked voluntarily and then waited
+                // for a CPU, which increments no involuntary-switch counter.
+                pthread_setname_np(pthread_self(), "axiom-get");
+                // AXIOM_READER_CPUS=N: give readers their OWN N cores, disjoint from
+                // everything else. Attacks reader WAKE LATENCY, which is the largest
+                // remaining read cost: ~37us of every Get is runqueue wait -- time
+                // after the IO has already completed, spent waiting for a core.
+                //
+                // WHY PARTITION RATHER THAN SPIN. Polling for completion instead of
+                // sleeping would remove the wake entirely, but device p50 is 68us, so
+                // catching even half the completions costs ~70us of spin per read; at
+                // 8 readers x ~8,600 reads/s that is ~4.8 CORES of spin on an 8-core box
+                // already at 5.5-5.8. You would spend 70us of CPU to save 37us and
+                // starve the writers. Same arithmetic kills io_uring IOPOLL here.
+                //
+                // WHY IT SHOULD WORK. The wait is not capacity -- system CPU peaks at
+                // 81% with ~1.5 cores idle. It is BURSTINESS: 26.5% of 2ms samples had
+                // 16+ threads runnable on 8 cores while 34% had 1-3. A woken reader
+                // loses the race for a core during a burst. Reserving cores means the
+                // burst cannot reach them: readers use only 1.5-1.8 cores of CPU, so a
+                // 3-core reservation is ample and still leaves 5 for writers/flush/
+                // compaction, which together use ~3.
+                //
+                // COST TO WATCH: readers are hard-capped at N cores, so if N is too
+                // small this trades wake latency for a throughput ceiling.
+                if (const char* rc = std::getenv("AXIOM_READER_CPUS")) {
+                    const int ncpu = static_cast<int>(std::thread::hardware_concurrency());
+                    int n = std::atoi(rc);
+                    if (n > 0 && n < ncpu) {
+                        cpu_set_t set;
+                        CPU_ZERO(&set);
+                        // Readers take the TOP n cores; writers/flush/compaction are
+                        // confined to the rest below.
+                        for (int c = ncpu - n; c < ncpu; ++c) CPU_SET(c, &set);
+                        pthread_setaffinity_np(pthread_self(), sizeof(set), &set);
+                    }
+                }
                 std::mt19937_64 r(seed * 7919 + t);
                 std::vector<uint8_t> got;
                 LatencyHistogram* lat = get_lat_hist.NewThreadHistogram();
@@ -4484,15 +4696,191 @@ int main(int argc, char* argv[]) {
             static_cast<uint64_t>(load_n) + static_cast<uint64_t>(churn_ops) + 1000ULL;
         std::atomic<uint64_t> neg_total{0}, neg_routing_fp{0}, neg_cand_sum{0}, neg_system_fp{0};
         const int neg_threads = 2;
+        // PACED. Unthrottled, these two probers issued ~70,700 Get/s -- MORE than the
+        // 8-thread reader pool being measured (~58,000 r/s) -- and burned 1.02 cores
+        // (0.507 + 0.513, measured via /proc/self/task schedstat, identified by gdb
+        // backtrace to this lambda). That CPU is taken from the reader threads and shows
+        // up as reader runqueue wait, which is the read-side bottleneck
+        // (project_axiom_reader_runqueue: reader wait tracks total CPU volume). Their
+        // device reads also land in IoAccount::kGetRead, inflating get-rd relative to
+        // r/s. So the instrument was distorting both axes it exists to inform.
+        //
+        // The precision was never needed. For a binomial estimate of a ~3.3% FPR at
+        // +/-0.1% absolute (95% CI): n >= p(1-p)(1.96/0.001)^2 ~= 124,000 samples.
+        // 3.5M probes is ~28x that. 2,000/s total over a 50s churn yields ~100,000
+        // probes = +/-0.11%, indistinguishable for our purposes at ~1/35th the CPU.
+        //
+        // Paced against a CUMULATIVE schedule so the ~53us sleep_for granularity cannot
+        // eat the rate (overshoot is absorbed at the next iteration rather than
+        // compounding -- the mistake that cost the write pacer 90% of its target).
+        double neg_rate_total = 2000.0;
+        if (const char* e = std::getenv("AXIOM_NEG_PROBE_RATE")) {
+            const double v = std::atof(e);
+            if (v >= 0.0) neg_rate_total = v;   // 0 = unpaced (old behaviour)
+        }
+        const double neg_rate_per_thread =
+            neg_rate_total > 0.0 ? neg_rate_total / neg_threads : 0.0;
+        // ─── ORDERED-WRITE VERIFIER: catches STALE READS under real load ───────
+        //
+        // WHY THIS EXISTS. The churn readers check only `found`, never the value, so
+        // a Get that returns a correct-but-OLD value is invisible to them. That is
+        // exactly how the 2026-07-31 stale-read bug survived: Database::Get resolved
+        // same-key duplicates across a set's memtables by SHARD INDEX rather than
+        // sequence number, and MemtableSet::SelectMemtable assigns shards per WRITER
+        // THREAD, so two threads updating one key left two versions and the older one
+        // won whenever it sat in a higher-numbered shard. 64/64 deterministic, and
+        // every sweep and FORENSIC check passed throughout, because presence-only
+        // verification cannot see it.
+        //
+        // WHY NOT A PER-KEY STAMP ON THE CHURN KEYS. With several churn writers
+        // racing one key, the database legitimately holds whichever Put COMPLETED
+        // last, which is not necessarily the highest stamp -- so "returned stamp >=
+        // highest committed stamp" produces false positives. The check needs a
+        // known-order pair of writes, which needs exclusive ownership of the key.
+        //
+        // DESIGN. Two threads share a PRIVATE key range that no churn writer touches.
+        // Per round they write the same key in a barrier-enforced order (A then B),
+        // then assert the read sees B's value. Runs CONCURRENTLY with churn so it
+        // exercises real rotation/flush/merge states rather than a quiesced case.
+        // PACED (default 500 rounds/s, AXIOM_ORDER_PROBE_RATE=0 disables): an
+        // unthrottled probe is how the FPR prober came to burn 1.02 cores and distort
+        // the very read metrics it informed.
+        // DEFAULT OFF. I added this verifier, defaulted it ON, and it cost ~65% of
+        // write throughput (w/s 1,422,363 before it existed vs ~500,000 with it) while
+        // tripling churn wall. It also never demonstrated catching the bug it was built
+        // for. A benchmark addition must be off until its cost is bounded AND its
+        // detection power is proven; this had neither. AXIOM_ORDER_PROBE_RATE=500 to
+        // enable. The proven guard for the stale-read invariant is
+        // --test-memtable-order, which is deterministic and costs under a second.
+        double order_rate = 0.0;
+        if (const char* e = std::getenv("AXIOM_ORDER_PROBE_RATE")) {
+            const double v = std::atof(e);
+            if (v >= 0.0) order_rate = v;
+        }
+        std::atomic<uint64_t> order_rounds{0}, order_stale{0}, order_missing{0};
+        std::vector<std::thread> orderprobes;
+        if (order_rate > 0.0) {
+            // Private keyspace, disjoint from both the churn keys and the negative
+            // probers' counter range.
+            const uint64_t kOrderBase =
+                static_cast<uint64_t>(load_n) + static_cast<uint64_t>(churn_ops) + 500000000ULL;
+            // ONE atomic carries BOTH the round and the step: state = round*2 + step,
+            // step 0 = awaiting the first write, 1 = awaiting the second. Deriving the
+            // role from two separate atomics raced -- a thread could read the new round
+            // with the old step, both threads would conclude they write first, and the
+            // pair would stall (observed: 26 rounds completed instead of ~3000).
+            // Every decision below comes from a SINGLE read, and every transition is a
+            // CAS, so the two threads cannot disagree about whose turn it is.
+            static std::atomic<uint64_t> order_state{0};
+            const auto probe_t0 = std::chrono::steady_clock::now();
+            // EIGHT threads, not two, and each round picks an ordered PAIR from the
+            // round number so all 56 (first,second) combinations get exercised. With
+            // only two probe threads their home shards are fixed for the whole run, so
+            // if that single pair collides on one shard -- or sits in the order that
+            // reverse-index resolution happens to get right -- no round is ever
+            // bug-triggering. Measured: 6,469 rounds with the bug RESTORED produced
+            // zero detections. Cycling pairs is what makes the verifier able to fail.
+            const int kOrderThreads = 8;
+            for (int t = 0; t < kOrderThreads; t++) {
+                orderprobes.emplace_back([&, t]() {
+                    pthread_setname_np(pthread_self(), "axiom-ordp");
+                    std::mt19937_64 r(seed * 7919 + 5150 + t);
+                    std::vector<uint8_t> got;
+                    while (!stop_readers.load(std::memory_order_relaxed)) {
+                        const uint64_t st = order_state.load(std::memory_order_acquire);
+                        const uint64_t round = st >> 1;
+                        const int step = static_cast<int>(st & 1ull);
+                        // Alternate which thread writes first. NOT cosmetic: the stale
+                        // read only manifests when the LATER write lands in a LOWER
+                        // shard, and home shards are handed out in first-call order --
+                        // so a fixed order would always put the later write in the
+                        // higher shard and reverse-index resolution would look correct.
+                        // A verifier that passes on buggy code is worse than none.
+                        const int first_thread = static_cast<int>(round % 8ull);
+                        int second_thread = static_cast<int>((round / 8ull) % 8ull);
+                        if (second_thread == first_thread)
+                            second_thread = (second_thread + 1) % 8;
+                        const std::vector<uint8_t> k = make_key(kOrderBase + round, r);
+                        if (step == 0) {
+                            // SLEEP, DO NOT SPIN. With 8 probe threads and only 2 acting
+                            // per round, 6 sat in yield() loops and burned ~2.3 CORES --
+                            // measured as cores 7.78 against a ~5.5 baseline, which
+                            // silently contaminated an A/B I was running at the time.
+                            // This is the same defect as the unpaced FPR prober, and a
+                            // harness that distorts the machine cannot measure it. At
+                            // ~500 rounds/s a round is ~2ms, so 200us granularity costs
+                            // nothing in throughput and ~0 CPU.
+                            if (t != first_thread) {
+                                std::this_thread::sleep_for(std::chrono::microseconds(200));
+                                continue;
+                            }
+                            std::vector<uint8_t> val(48, 'A');   // the EARLIER write
+                            db.Put(k.data(), k.size(), val.data(), val.size());
+                            order_state.compare_exchange_strong(
+                                const_cast<uint64_t&>(st), st + 1,
+                                std::memory_order_acq_rel, std::memory_order_acquire);
+                        } else {
+                            if (t != second_thread) {
+                                std::this_thread::sleep_for(std::chrono::microseconds(200));
+                                continue;
+                            }
+                            std::vector<uint8_t> val(48, 'B');   // the LATER write: must win
+                            db.Put(k.data(), k.size(), val.data(), val.size());
+                            std::error_code ge;
+                            if (!db.Get(k.data(), k.size(), got, ge)) {
+                                order_missing.fetch_add(1, std::memory_order_relaxed);
+                            } else if (got.empty() || got[0] != 'B') {
+                                order_stale.fetch_add(1, std::memory_order_relaxed);
+                            }
+                            order_rounds.fetch_add(1, std::memory_order_relaxed);
+                            uint64_t expect = st;
+                            order_state.compare_exchange_strong(
+                                expect, (round + 1) << 1,
+                                std::memory_order_acq_rel, std::memory_order_acquire);
+                            // PACE ON THE GLOBAL ROUND COUNT, NOT A PER-THREAD ONE.
+                            // Charging the schedule to each thread's own `done` was
+                            // wrong: with 8 threads cycling pairs, a thread closes only
+                            // ~1/8 of rounds, so each paced ITSELF to order_rate and the
+                            // aggregate came out ~8x over. Measured 213,534 rounds where
+                            // 500/s x 126s = ~63,000 was intended (3.4x), and across
+                            // smoke runs the rate wandered 341-3,876/s -- an
+                            // uncontrolled-rate harness component, which is what made
+                            // the A/B baseline irreproducible (w/s 964,993 vs 490,201 on
+                            // identical configs three minutes apart).
+                            // round+1 rounds have completed when we get here.
+                            const double target_s = double(round + 1) / order_rate;
+                            const double actual_s = std::chrono::duration<double>(
+                                std::chrono::steady_clock::now() - probe_t0).count();
+                            if (target_s > actual_s)
+                                std::this_thread::sleep_for(
+                                    std::chrono::duration<double>(target_s - actual_s));
+                        }
+                    }
+                });
+            }
+        }
+
         std::vector<std::thread> negprobers;
         for (int t = 0; t < neg_threads; t++) {
             negprobers.emplace_back([&, t]() {
+                pthread_setname_np(pthread_self(), "axiom-negp");
                 std::mt19937_64 r(seed * 104729 + 17 + t);
                 std::vector<uint8_t> got;
                 uint64_t ctr = kNegBase + static_cast<uint64_t>(t) * 100000000ULL;
+                const auto neg_t0 = std::chrono::steady_clock::now();
+                uint64_t my_probes = 0;
                 while (!stop_readers.load(std::memory_order_relaxed)) {
                     if (drain_throttle.load(std::memory_order_relaxed))
                         std::this_thread::sleep_for(std::chrono::milliseconds(8));
+                    if (neg_rate_per_thread > 0.0) {
+                        const double target_s = double(my_probes) / neg_rate_per_thread;
+                        const double actual_s = std::chrono::duration<double>(
+                            std::chrono::steady_clock::now() - neg_t0).count();
+                        if (target_s > actual_s)
+                            std::this_thread::sleep_for(
+                                std::chrono::duration<double>(target_s - actual_s));
+                    }
+                    ++my_probes;
                     const std::vector<uint8_t> k = make_key(ctr++, r);
                     auto cands = db.GetTRLMap()->Get(k.data(), k.size());
                     std::error_code gerr;
@@ -4511,9 +4899,89 @@ int main(int argc, char* argv[]) {
         std::atomic<uint64_t> writes{0};
         std::atomic<bool> stop_reporter{false};
         std::thread reporter([&]() {
+            pthread_setname_np(pthread_self(), "axiom-report");
             uint64_t last_r = 0, last_w = 0, last_rns = 0;
             auto rs_prev = db.GetReadStats();
             auto io_prev = axiom::IoAccount::Instance().Snapshot();
+            auto cq_prev = axiom::IoAccount::Instance().HistSnapshot();
+            // Runqueue wait of the READER threads. schedstat field 2 is nanoseconds
+            // spent runnable-but-not-running. This is the counter ru_nivcsw could not
+            // provide: a thread that blocked in pread and then waits for a CPU after
+            // the IO completes records NO involuntary context switch, yet that wait
+            // lands inside the pread duration we measure -- inflating it and making
+            // our Little's-law qd overstate real device depth.
+            // Walks /proc/self/task once per window; only threads named axiom-get.
+            // PER-CLASS CPU time AND runqueue wait, from /proc/self/task/<tid>/
+            // schedstat: field 1 = ns on CPU, field 2 = ns runnable-but-not-running.
+            //
+            // WHY BOTH, AND WHY PER CLASS. Readers accumulate 2.6-3.6 thread-equivalents
+            // of runqueue wait while the process uses only 5.83 of 8 cores -- 2.17 cores
+            // apparently idle. Ruled out already: cgroup quota (none), cpuset (all 8),
+            // hypervisor steal (0.02%), IRQ funnelling (8 hw queues, one IRQ per CPU),
+            // and the IO scheduler (rq wait identical under kyber/none/mq-deadline).
+            // So the contention is in-guest and between OUR OWN threads -- but "cores
+            // busy" cannot say WHICH threads burn the CPU and WHICH pay the wait. This
+            // can: cpu and rq side by side, bucketed by thread name, with the count of
+            // threads per class. loadavg reports 223 tasks system-wide, so the
+            // assumption of ~28 threads also needs checking rather than asserting.
+            // PER-THREAD CPU time AND runqueue wait, from /proc/self/task/<tid>/
+            // schedstat: field 1 = ns on CPU, field 2 = ns runnable-but-not-running.
+            //
+            // KEYED BY TID, NOT BY NAME. The first version of this bucketed by thread
+            // name and differenced the buckets, which is wrong because the thread set
+            // changes: flush threads appeared (n 8 -> 9 -> 10) so a new thread's whole
+            // cumulative counter was charged as one window's delta, and an exiting
+            // compaction thread made a bucket go backwards into unsigned wraparound
+            // (cpu18446744072.23). The tell was arithmetic: summed classes gave 6.64
+            // thread-equivalents of CPU (matching cores=6.62) but 7.64 of runqueue wait,
+            // which is impossible -- a thread can only wait while every core is busy.
+            // So: diff per TID, and only for TIDs present in BOTH samples. Threads that
+            // appear or vanish mid-window contribute nothing rather than garbage, and
+            // the arrival/departure count is reported so that is visible too.
+            //
+            // WHY BOTH COLUMNS. cpu says who burns the cores; rq says who pays for it.
+            // A class with low cpu and high rq is a victim, not a cause. Already ruled
+            // out as causes of the readers' wait: cgroup quota (none), cpuset (all 8),
+            // hypervisor steal (0.02%), IRQ funnelling (8 hw queues, 1 IRQ per CPU),
+            // and the IO scheduler (rq identical under kyber/none/mq-deadline).
+            struct ThreadSched { unsigned long long cpu_ns, rq_ns; std::string name; };
+            auto sched_by_tid = []() {
+                std::map<int, ThreadSched> out;
+                DIR* d = opendir("/proc/self/task");
+                if (d == nullptr) return out;
+                while (struct dirent* e = readdir(d)) {
+                    if (e->d_name[0] == '.') continue;
+                    const int tid = std::atoi(e->d_name);
+                    if (tid <= 0) continue;
+                    char path[256];
+                    std::snprintf(path, sizeof(path), "/proc/self/task/%d/schedstat", tid);
+                    FILE* f = std::fopen(path, "r");
+                    if (f == nullptr) continue;
+                    unsigned long long cpu_ns = 0, rq_ns = 0, slices = 0;
+                    const int got = std::fscanf(f, "%llu %llu %llu", &cpu_ns, &rq_ns, &slices);
+                    std::fclose(f);
+                    if (got != 3) continue;
+                    std::snprintf(path, sizeof(path), "/proc/self/task/%d/comm", tid);
+                    f = std::fopen(path, "r");
+                    char comm[64] = {0};
+                    if (f != nullptr) {
+                        if (std::fgets(comm, sizeof(comm), f) != nullptr)
+                            for (char* c = comm; *c; ++c) if (*c == '\n') { *c = 0; break; }
+                        std::fclose(f);
+                    }
+                    out[tid] = ThreadSched{cpu_ns, rq_ns, std::string(comm)};
+                }
+                closedir(d);
+                return out;
+            };
+            auto sched_prev = sched_by_tid();
+            auto reader_rq_ns = [&sched_by_tid]() -> unsigned long long {
+                unsigned long long total = 0;
+                for (const auto& kv : sched_by_tid())
+                    if (kv.second.name.compare(0, 9, "axiom-get") == 0) total += kv.second.rq_ns;
+                return total;
+            };
+            unsigned long long rq_prev = reader_rq_ns();
             double cpu_prev_s = axiom::CpuAccount::ProcCpuSeconds();
             auto cpu_prev_tp = std::chrono::steady_clock::now();
             uint64_t cpu_prev_cls[axiom::CpuAccount::kNumCpuClasses] = {0};
@@ -4655,6 +5123,96 @@ int main(int argc, char* argv[]) {
                     ioblk << " ]" << std::defaultfloat;
                     io_prev = io_now;
                 }
+                // Foreground read latency AS A CURVE against compaction-read depth,
+                // replacing the merge/non-merge time bins. Each bucket is "a Get
+                // read was issued while N compaction reads were in flight"; the
+                // classification happens at issue inside IoScope, so no window can
+                // blend two regimes and no boundary alignment is needed. Emitted as
+                // per-window deltas: count, mean us, max us.
+                //
+                // Read it as a slope. Bucket 0 is the uncontended cost, and the
+                // spread from 0 to 8+ is exactly what a per-class admission gate
+                // would be buying back.
+                // Reader runqueue wait for this window, expressed two ways: as
+                // thread-equivalents (how many readers' worth of time was spent
+                // waiting for a CPU) and as microseconds per Get, which is directly
+                // comparable to the gseg pread figure. If rq/get is a large fraction
+                // of pread, then our measured "device time" is partly scheduling and
+                // the real device queue is shallower than qd suggests.
+                std::ostringstream rqblk;
+                {
+                    const unsigned long long rq_now = reader_rq_ns();
+                    const unsigned long long drq = rq_now - rq_prev;
+                    rq_prev = rq_now;
+                    const double dwall_s = 1.0;  // window cadence
+                    rqblk << " | rdrq[" << std::fixed << std::setprecision(2)
+                          << (double)drq / 1e9 / dwall_s << "thr";
+                    if (dr > 0)
+                        rqblk << " " << std::setprecision(1)
+                              << (double)drq / 1000.0 / dr << "us/get";
+                    rqblk << " ]" << std::defaultfloat;
+                }
+                // Per-class cpu vs runqueue wait, in thread-equivalents (ns/s / 1e9).
+                // cpu tells you who is burning the cores; rq tells you who is paying
+                // for it. A class with high rq and low cpu is a victim, not a cause.
+                std::ostringstream schblk;
+                {
+                    auto sched_now = sched_by_tid();
+                    struct Agg { double cpu, rq; int n; };
+                    std::map<std::string, Agg> agg;
+                    int arrived = 0, departed = 0;
+                    for (const auto& kv : sched_now) {
+                        auto pit = sched_prev.find(kv.first);
+                        if (pit == sched_prev.end()) { ++arrived; continue; }  // no baseline
+                        Agg& a = agg[kv.second.name];
+                        a.cpu += double(kv.second.cpu_ns - pit->second.cpu_ns) / 1e9;
+                        a.rq  += double(kv.second.rq_ns  - pit->second.rq_ns)  / 1e9;
+                        a.n   += 1;
+                    }
+                    for (const auto& kv : sched_prev)
+                        if (sched_now.find(kv.first) == sched_now.end()) ++departed;
+                    std::vector<std::pair<double, std::string>> rows;
+                    double tot_cpu = 0, tot_rq = 0;
+                    for (const auto& kv : agg) {
+                        tot_cpu += kv.second.cpu;
+                        tot_rq += kv.second.rq;
+                        if (kv.second.cpu < 0.005 && kv.second.rq < 0.005) continue;
+                        char buf[128];
+                        std::snprintf(buf, sizeof(buf), "%s:n%d/cpu%.2f/rq%.2f",
+                                      kv.first.c_str(), kv.second.n, kv.second.cpu, kv.second.rq);
+                        rows.emplace_back(kv.second.rq, std::string(buf));
+                    }
+                    std::sort(rows.begin(), rows.end(),
+                              [](const auto& a, const auto& b) { return a.first > b.first; });
+                    schblk << " | sched[";
+                    for (const auto& r : rows) schblk << " " << r.second;
+                    schblk << " || SUM cpu" << std::fixed << std::setprecision(2) << tot_cpu
+                           << "/rq" << tot_rq;
+                    if (arrived || departed)
+                        schblk << " churn+" << arrived << "/-" << departed;
+                    schblk << " ]" << std::defaultfloat;
+                    sched_prev = std::move(sched_now);
+                }
+                std::ostringstream cqblk;
+                {
+                    const auto h_now = axiom::IoAccount::Instance().HistSnapshot();
+                    bool any = false;
+                    std::ostringstream body;
+                    for (int b = 0; b < axiom::IoAccount::kCmpBuckets; ++b) {
+                        const uint64_t dn = h_now.n[b] - cq_prev.n[b];
+                        if (dn == 0) continue;
+                        const uint64_t dns = h_now.ns[b] - cq_prev.ns[b];
+                        any = true;
+                        body << " q" << b << (b == axiom::IoAccount::kCmpBuckets - 1 ? "+" : "")
+                             << "=" << std::fixed << std::setprecision(1)
+                             << (double)dns / (double)dn / 1000.0 << "us/" << dn
+                             << "/mx" << std::setprecision(0)
+                             << (double)h_now.max_ns[b] / 1000.0;
+                    }
+                    if (any) cqblk << " | getrd-vs-cmpq[" << body.str() << " ]"
+                                   << std::defaultfloat;
+                    cq_prev = h_now;
+                }
                 // CPU side, to settle whether the low-queue-depth classes are
                 // CPU-bound or blocked. cores = process on-CPU seconds per wall
                 // second (so 8.0 means the box is full); per class, cpu% is the
@@ -4721,6 +5279,64 @@ int main(int argc, char* argv[]) {
                     cpu_prev_s = pc_now;
                     cpu_prev_tp = now_tp;
                 }
+                // SEGMENT OCCUPANCY OVER TIME (AXIOM_SEG_TRACE=1).
+                // The end-of-run figure is a POST-DRAIN sample -- the instant with the fewest
+                // entries against unchanged slot space, so "empty segments" is at its maximum
+                // there (measured 56 of 97, 2.137 b/e). Mid-churn the spares are often
+                // populated, so the steady-state reclaim is smaller. Sampling per window is
+                // the only way to get the distribution rather than one favourable endpoint.
+                // Cost: one RCU-guarded walk of attached chunks (~400k reads, ~4 ms) per
+                // window, so it is opt-in and never on for a timed arm.
+                static const bool seg_trace = [] {
+                    const char* e = std::getenv("AXIOM_SEG_TRACE"); return e && e[0] == '1';
+                }();
+                // RUNNING MAXIMUM, not a sampled one. The peak-memory instant is the claim
+                // ("below 10 bits/entry at peak footprint"), and a 5s -- or even 1s -- grid
+                // only ever finds a lower bound on the peak: the true maximum can fall
+                // between samples. Tracking max(total_bytes) across every observation, and
+                // recording the entry count AT that instant, makes the reported peak exact
+                // to the sampling of this loop rather than approximate.
+                static double s_peak_bytes = 0.0, s_peak_be = 0.0, s_peak_t = 0.0;
+                static uint64_t s_peak_entries = 0;
+                if (seg_trace) {
+                    if (auto* tp = db.GetTRLMap()) {
+                        const auto sb = tp->GetMemoryBreakdown();
+                        const uint64_t empty_segs =
+                            sb.attached_segs > sb.useful_segs ? sb.attached_segs - sb.useful_segs : 0;
+                        const double ent = sb.entries ? (double)sb.entries : 1.0;
+                        std::cout << "  SEG [" << elapsed() << " s] entries=" << sb.entries
+                                  << " attached=" << sb.attached_segs
+                                  << " useful=" << sb.useful_segs
+                                  << " empty=" << empty_segs
+                                  << " empty_be=" << (8.0 * empty_segs * sb.seg_bytes / ent)
+                                  // FULL per-entry cost at THIS instant, not just the
+                                  // reclaimable part. The published 10.557 is a POST-DRAIN
+                                  // number -- fewest entries against unchanged slot space.
+                                  // buf_be varies with the level mix (bitsPerEntry spans
+                                  // la 4..10), so it must be measured per sample rather
+                                  // than carried over from the settled snapshot.
+                                  << " buf_be=" << (8.0 * sb.buffer_cap_bytes / ent)
+                                  << " tab_be=" << (8.0 * sb.table_bytes / ent)
+                                  << " lock_be=" << (8.0 * sb.lock_bytes / ent)
+                                  << " total_be="
+                                  << (8.0 * (sb.buffer_cap_bytes + sb.table_bytes +
+                                             sb.seg_slack_bytes + sb.lock_bytes) / ent)
+                                  << " allocs=" << sb.seg_allocs
+                                  << " frees=" << sb.seg_frees
+                                  << " rebuilds=" << sb.layout_rebuilds << std::endl;
+                        const double tot_b = (double)(sb.buffer_cap_bytes + sb.table_bytes +
+                                                      sb.seg_slack_bytes + sb.lock_bytes);
+                        if (tot_b > s_peak_bytes) {
+                            s_peak_bytes = tot_b; s_peak_entries = sb.entries;
+                            s_peak_be = 8.0 * tot_b / ent; s_peak_t = elapsed();
+                        }
+                        std::cout << "  SEGPEAK bytes=" << (uint64_t)s_peak_bytes
+                                  << " MB=" << (s_peak_bytes / 1e6)
+                                  << " entries=" << s_peak_entries
+                                  << " be_at_peak=" << s_peak_be
+                                  << " t=" << s_peak_t << std::endl;
+                    }
+                }
                 std::cout << "  [" << elapsed() << " s] w/s=" << (uint64_t)(dw / report_s)
                           << " r/s=" << (uint64_t)(dr / report_s)
                           << " lat=" << lat_us << "us"
@@ -4728,6 +5344,9 @@ int main(int argc, char* argv[]) {
                           << probes.str()
                           << " miss=" << read_miss.load()
                           << ioblk.str()
+                          << rqblk.str()
+                          << schblk.str()
+                          << cqblk.str()
                           << cpublk.str()
                           << " | " << db.CompactionStateString()
                           << " | " << db.WriteStallDiagString()
@@ -4773,6 +5392,20 @@ int main(int argc, char* argv[]) {
         std::vector<std::thread> churners;
         for (int t = 1; t < cw; t++) {
             churners.emplace_back([&, t]() {
+                pthread_setname_np(pthread_self(), "axiom-put");
+                // Complement of AXIOM_READER_CPUS: writers get the cores readers do not.
+                // Partitioning only works if BOTH sides are confined -- otherwise writers
+                // still land on the reserved cores and the reservation buys nothing.
+                if (const char* rc = std::getenv("AXIOM_READER_CPUS")) {
+                    const int ncpu = static_cast<int>(std::thread::hardware_concurrency());
+                    int n = std::atoi(rc);
+                    if (n > 0 && n < ncpu) {
+                        cpu_set_t set;
+                        CPU_ZERO(&set);
+                        for (int c = 0; c < ncpu - n; ++c) CPU_SET(c, &set);
+                        pthread_setaffinity_np(pthread_self(), sizeof(set), &set);
+                    }
+                }
                 std::mt19937_64 r(seed * 7919ull + 104729ull * (uint64_t)t);
                 LatencyHistogram* lat = put_lat_hist.NewThreadHistogram();
                 const auto t0 = std::chrono::steady_clock::now();
@@ -4820,8 +5453,48 @@ int main(int argc, char* argv[]) {
         }
         for (auto& th : churners) th.join();
         const uint64_t live_keys = live_count.load(std::memory_order_acquire);
+        axiom::IoAccount::Instance().DumpCmpPressurePercentiles(std::cout);
         std::cout << "  [" << elapsed() << " s] churn done (" << live_keys
                   << " live keys); draining..." << std::endl;
+        // ON-DISK BYTES, BROKEN OUT BY KIND, AT EXACTLY THIS INSTANT.
+        //
+        // WHY HERE AND NOT AFTER THE DRAIN. bench/rocks_churn reads
+        // rocksdb.total-sst-files-size immediately after its churners join, with no wait
+        // for compaction to quiesce, and that property counts obsolete-but-undeleted SSTs.
+        // Measuring axiom after ITS drain would compare a settled tree against a tree still
+        // carrying debt and would flatter us. Same instant, same inclusiveness.
+        //
+        // WHY BY EXTENSION. The existing diskMB field sums every file in the directory --
+        // SSTs, WAL and .trl routing segments together -- and it is sampled inside a drain
+        // loop. Quoting it as space amplification is wrong twice over (wrong contents,
+        // arbitrary phase); doing so produced a 2.636x figure against a true 1.236x.
+        // Only the .sst total is comparable to rocks; the rest is reported so the whole
+        // cost is visible rather than hidden.
+        {
+            uint64_t sst_b = 0, trl_b = 0, wal_b = 0, other_b = 0;
+            uint64_t sst_n = 0, trl_n = 0, wal_n = 0;
+            for (const auto& e : std::filesystem::directory_iterator(data_dir)) {
+                std::error_code ec2;
+                if (!e.is_regular_file(ec2)) continue;
+                const uint64_t sz = e.file_size(ec2);
+                const std::string ext = e.path().extension().string();
+                if (ext == ".sst")      { sst_b += sz; ++sst_n; }
+                else if (ext == ".trl") { trl_b += sz; ++trl_n; }
+                else if (ext == ".wal" || ext == ".log") { wal_b += sz; ++wal_n; }
+                else                     other_b += sz;
+            }
+            const double logical = static_cast<double>(live_keys) * 96.0;  // 24B key + 72B mean value
+            std::cout << "DISKBYTES sst=" << sst_b << " (" << sst_n << " files)"
+                      << " trl=" << trl_b << " (" << trl_n << ")"
+                      << " wal=" << wal_b << " (" << wal_n << ")"
+                      << " other=" << other_b
+                      << " total=" << (sst_b + trl_b + wal_b + other_b)
+                      << " live_keys=" << live_keys
+                      << " logical_bytes=" << static_cast<uint64_t>(logical)
+                      << " sst_spamp=" << (logical > 0 ? sst_b / logical : 0.0)
+                      << " total_spamp=" << (logical > 0 ? (sst_b + trl_b + wal_b + other_b) / logical : 0.0)
+                      << std::endl;
+        }
         // Writers have joined, so the put histogram is stable here. Printed BEFORE the
         // drain so it describes the churn phase alone -- the drain has no writers and
         // folding it in would dilute exactly the tail we are trying to see.
@@ -4863,6 +5536,7 @@ int main(int argc, char* argv[]) {
         for (auto& th : readers) th.join();
         get_lat_hist.Print("GET  latency     ");
         for (auto& th : negprobers) th.join();
+        for (auto& th : orderprobes) th.join();
         stop_reporter.store(true);
         reporter.join();
 
@@ -5034,6 +5708,15 @@ int main(int argc, char* argv[]) {
             const uint64_t nt = neg_total.load();
             const double routing_fpr = nt ? 100.0 * (double)neg_routing_fp.load() / (double)nt : 0.0;
             const double mean_cands = nt ? (double)neg_cand_sum.load() / (double)nt : 0.0;
+            {
+                const uint64_t orr = order_rounds.load(std::memory_order_relaxed);
+                const uint64_t ost = order_stale.load(std::memory_order_relaxed);
+                const uint64_t omi = order_missing.load(std::memory_order_relaxed);
+                std::cout << "  ORDERED-WRITE verifier: " << orr << " ordered same-key pairs"
+                          << ", stale reads " << ost << ", missing " << omi
+                          << (ost || omi ? "  *** STALE/LOST READ UNDER LOAD ***" : "  (clean)")
+                          << std::endl;
+            }
             std::cout << "  negative FPR (under churn): probes " << nt
                       << ", routing-FP " << neg_routing_fp.load() << " (" << routing_fpr
                       << "% of negatives get >=1 spurious candidate)"
@@ -5052,6 +5735,9 @@ int main(int argc, char* argv[]) {
             std::vector<std::thread> sweepers;
             for (int t = 0; t < gt; t++) {
                 sweepers.emplace_back([&, t]() {
+                    // NAMED: see the post-load sweep above. This is the quiesced regime,
+                    // the one most worth profiling, and it was anonymous.
+                    pthread_setname_np(pthread_self(), "axiom-arsweep");
                     std::vector<uint8_t> got2;
                     uint64_t local = 0;
                     for (size_t i = (size_t)t; i < (size_t)live_keys; i += (size_t)gt) {
@@ -5074,7 +5760,13 @@ int main(int argc, char* argv[]) {
                     rest_swept.fetch_add(local, std::memory_order_relaxed);
                 });
             }
-            for (auto& th : sweepers) th.join();
+            {
+                // Per-second read metrics for the QUIESCED phase. This is the one regime
+                // with zero write and zero compaction interference, and it was previously
+                // invisible: the churn reporter has already stopped by this point.
+                axiom::SweepReporter sr(db, "at-rest", gt);
+                for (auto& th : sweepers) th.join();
+            }
             const size_t rest_missing = rest_missing_a.load();
             std::cout << "  at-rest existence sweep: " << live_keys << " keys, missing "
                       << rest_missing << std::endl;
@@ -5332,6 +6024,25 @@ int main(int argc, char* argv[]) {
                       << " + locks " << (8.0 * mbk.lock_bytes / (double)bpe_entries)
                       << " b/e; PHANTOM detached (excluded, was counted) " << phantom
                       << " b/e" << std::endl;
+            // WOULD LAZY SEGMENT MATERIALIZATION PAY, AND HOW OFTEN WOULD IT FIRE?
+            // attached-useful is the segment count lazy allocation would never have made;
+            // seg_frees is how many detaches happened, i.e. how many future EnsureSegment
+            // calls would land on the WRITE path. rebuilds matters because every rebuild
+            // currently re-materialises the whole skeleton via AllocChunkSegs.
+            {
+                const double seg_bytes = (double)mbk.seg_bytes;
+                const uint64_t waste_segs =
+                    mbk.attached_segs > mbk.useful_segs ? mbk.attached_segs - mbk.useful_segs : 0;
+                std::cout << "  segments: attached " << mbk.attached_segs
+                          << " useful " << mbk.useful_segs
+                          << " empty " << waste_segs
+                          << " (" << (8.0 * waste_segs * seg_bytes / (double)bpe_entries)
+                          << " b/e reclaimable) | allocs " << mbk.seg_allocs
+                          << " frees " << mbk.seg_frees
+                          << " | rebuilds " << mbk.layout_rebuilds
+                          << " release_calls " << mbk.release_calls
+                          << " skipped_nonempty " << mbk.release_skipped << std::endl;
+            }
             // Allocator-side truth: what Rinne actually committed for the
             // entry buffers vs what the map requested (class rounding + slab
             // fragmentation + ghost slabs), plus the handle-table arena.
@@ -5496,6 +6207,92 @@ int main(int argc, char* argv[]) {
     // Sustained Puts drive flushes into tier 0; the background compaction worker cascades
     // merges through the tiers; afterwards every key is verified through Database::Get,
     // negative probes must miss, and the TRLMap must have no false negatives.
+    // ─── --test-memtable-order ───────────────────────────────────────────────
+    //
+    // Does a Get return the NEWEST value when one key lives in two memtables of the
+    // SAME set? MemtableSet::SelectMemtable picks by WRITER THREAD (sticky per-thread
+    // home shard, for rwlock cache locality), not by key. So thread A and thread B
+    // writing the same key land in DIFFERENT memtables of the same set. Database::Get
+    // then resolves the duplicate by REVERSE INDEX ORDER with no sequence-number
+    // comparison (src/database.cpp, `for (auto it = memtables.rbegin(); ...) if
+    // (memtable->Get(...)) return true;`), so whichever shard has the higher INDEX
+    // wins -- not whichever write was newer.
+    //
+    // DETERMINISTIC BY CONSTRUCTION. Home shards are handed out by
+    // `next_home.fetch_add(1)` in first-call order, so the thread that calls
+    // SelectMemtable first owns shard 0. This test makes the thread that owns the
+    // LOWER shard write SECOND. If Get scans high-index-first and returns the first
+    // hit, it must return the FIRST (stale) write.
+    //
+    // Why the churn benchmark cannot see this: its readers only check `found`, never
+    // compare the value.
+    if (mode == "--test-memtable-order") {
+        const std::string data_dir = "build/mtorder-data";
+        std::filesystem::remove_all(data_dir);
+        std::filesystem::create_directories(data_dir);
+        axiom::DatabaseConfig config;
+        config.data_directory = data_dir;
+        config.num_memtables = 8;              // 8 shards, as shipped
+        config.max_memtable_size = 64 * 1024 * 1024;   // large: never rotate mid-test
+        config.pages_before_flush = 1 << 20;           // never flush during the test
+        config.chunk_num_pages = AxiomChunkPages();
+        config.zstd_compression_level = 3;
+        config.num_flush_threads = 1;
+        config.num_compaction_threads = 1;
+        config.size_tiered = true;
+        axiom::Database db(config);
+
+        int failures = 0, tested = 0;
+        // Two writer threads. `low` claims its home shard FIRST (so it gets the lower
+        // index) but performs the SECOND write of each pair.
+        for (int trial = 0; trial < 64; ++trial) {
+            std::string ks = "orderkey-" + std::to_string(trial);
+            const std::vector<uint8_t> key(ks.begin(), ks.end());
+            const std::vector<uint8_t> v_old(32, 'A');   // written FIRST
+            const std::vector<uint8_t> v_new(32, 'B');   // written SECOND -> must win
+            std::atomic<int> phase{0};
+            auto writer = [&](bool is_low, const std::vector<uint8_t>& val,
+                              int claim_order, int write_order) {
+                // Claim a home shard in a controlled order via a throwaway key.
+                while (phase.load(std::memory_order_acquire) < claim_order) {
+                    std::this_thread::yield();
+                }
+                std::string wk = "warm-" + std::to_string(trial) + (is_low ? "-l" : "-h");
+                std::vector<uint8_t> warm(wk.begin(), wk.end());
+                db.Put(warm.data(), warm.size(), val.data(), val.size());
+                phase.fetch_add(1, std::memory_order_acq_rel);
+                // Now do the ordered write of the CONTESTED key.
+                while (phase.load(std::memory_order_acquire) < write_order) {
+                    std::this_thread::yield();
+                }
+                db.Put(key.data(), key.size(), val.data(), val.size());
+                phase.fetch_add(1, std::memory_order_acq_rel);
+            };
+            // claim order: low first (shard i), high second (shard i+1).
+            // write order: high writes first (v_old), low writes second (v_new).
+            std::thread tl(writer, true,  v_new, 0, 3);
+            std::thread th(writer, false, v_old, 1, 2);
+            tl.join(); th.join();
+
+            std::vector<uint8_t> got;
+            std::error_code ge;
+            const bool found = db.Get(key.data(), key.size(), got, ge);
+            ++tested;
+            if (!found) {
+                if (++failures <= 5) std::cout << "  trial " << trial << ": NOT FOUND\n";
+            } else if (got != v_new) {
+                if (++failures <= 5)
+                    std::cout << "  trial " << trial << ": STALE -- got '"
+                              << (got.empty() ? '?' : (char)got[0])
+                              << "' expected 'B' (the later write)\n";
+            }
+        }
+        std::cout << "--test-memtable-order: " << tested << " ordered same-key pairs, "
+                  << failures << " wrong-value reads -> "
+                  << (failures ? "FAILED" : "PASSED") << std::endl;
+        return failures ? 1 : 0;
+    }
+
     if (mode == "--test-tiered-db") {
         const std::string data_dir = "build/tiered-data";
         bool clear_data = false;
@@ -5569,7 +6366,7 @@ int main(int argc, char* argv[]) {
         config.num_memtables = 2;
         config.max_memtable_size = memtable_bytes;
         config.pages_before_flush = 16;
-        config.chunk_num_pages = 1024;
+        config.chunk_num_pages = AxiomChunkPages();
         config.zstd_compression_level = 3;
         config.num_flush_threads = 1;
         config.num_compaction_threads = 1;
@@ -6018,7 +6815,7 @@ int main(int argc, char* argv[]) {
         config.num_memtables = 4;
         config.max_memtable_size = 64 * 1024 * 1024;
         config.pages_before_flush = 16;
-        config.chunk_num_pages = 1024;
+        config.chunk_num_pages = AxiomChunkPages();
         config.zstd_compression_level = 3;
         config.num_flush_threads = 1;
         config.trlmap_bit_space_power = bit_space_power;
