@@ -321,7 +321,8 @@ public:
     // sweep's insert-before-remove protection needs registry widths pinned
     // across the whole batch — see RemoveRoutesByHashBatch in the .cpp.
     void RemoveRoutesByHashBatchSection(const uint64_t* hashes, size_t n,
-                                        const std::vector<uint16_t>& values);
+                                        const std::vector<uint16_t>& values,
+                                        bool exact_shrink = false);
 
     // Compaction primitive: for this key, remove one entry per old_value, then insert one entry
     // for new_value (the compacted output run). Call once per key during merge.
@@ -631,6 +632,12 @@ public:
         uint64_t buffer_cap_bytes = 0;
         uint64_t buffer_used_bytes = 0;
         uint64_t entries = 0;
+        uint64_t live_entries = 0;
+        uint64_t live_buffer_cap_bytes = 0;
+        uint64_t live_buffer_used_bytes = 0;
+        uint64_t staging_entries = 0;
+        uint64_t staging_buffer_cap_bytes = 0;
+        uint64_t staging_buffer_used_bytes = 0;
         // WOULD LAZY MATERIALIZATION PAY, AND HOW OFTEN WOULD IT FIRE?
         // AllocChunkSegs currently allocates EVERY segment eagerly, for the initial layout
         // and for every migration staging table, so a governor resize on any level
@@ -1208,7 +1215,8 @@ private:
 
     void RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
                                       const std::vector<uint16_t>& values,
-                                      std::vector<RemoveBatchItem>& items);
+                                      std::vector<RemoveBatchItem>& items,
+                                      bool exact_shrink);
     void CompactWithLayout(const Layout& lay, const uint8_t* key, size_t keyLen,
                            uint16_t new_value, const std::vector<uint16_t>& old_values,
                            const std::string& sstable_id);

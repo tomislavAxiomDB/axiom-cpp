@@ -5363,7 +5363,14 @@ int main(int argc, char* argv[]) {
                                   // buf_be varies with the level mix (bitsPerEntry spans
                                   // la 4..10), so it must be measured per sample rather
                                   // than carried over from the settled snapshot.
+                                  << " buf_used_be=" << (8.0 * sb.buffer_used_bytes / ent)
                                   << " buf_be=" << (8.0 * sb.buffer_cap_bytes / ent)
+                                  << " buf_slack_be="
+                                  << (8.0 * (sb.buffer_cap_bytes - sb.buffer_used_bytes) / ent)
+                                  << " live_e=" << sb.live_entries
+                                  << " stage_e=" << sb.staging_entries
+                                  << " live_bufMB=" << (sb.live_buffer_cap_bytes / 1e6)
+                                  << " stage_bufMB=" << (sb.staging_buffer_cap_bytes / 1e6)
                                   << " tab_be=" << (8.0 * sb.table_bytes / ent)
                                   << " lock_be=" << (8.0 * sb.lock_bytes / ent)
                                   << " total_be="

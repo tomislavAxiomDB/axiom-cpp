@@ -255,7 +255,8 @@ static inline uint32_t HeapSizeToChunkCapacity(size_t heapBytes) {
 // (hysteresis) so boundary oscillation never churns. Rinne frees the old block
 // inline; frontier-tail decommit then returns the pages — this is the
 // allocator's reclamation path doing its job on the read-optimized side.
-static void MaybeShrinkChunkEntries(axiom::Chunk& chunk, uint32_t bitsPerEntry) {
+static void MaybeShrinkChunkEntries(axiom::Chunk& chunk, uint32_t bitsPerEntry,
+                                    bool exact = false) {
     // Diagnostic gate: AXIOM_NO_SHRINK=1 disables removal-path shrinking to
     // isolate allocator interactions (churn SIGSEGV bisection).
     static const bool disabled = [] {
@@ -266,7 +267,8 @@ static void MaybeShrinkChunkEntries(axiom::Chunk& chunk, uint32_t bitsPerEntry) 
     if (chunk.entries_handle == 0) return;
     const size_t needed = HeapAllocationSize(chunk.elementCount, bitsPerEntry);
     const size_t current = static_cast<size_t>(chunk.capacityBytes);
-    if (current == 0 || needed >= current / 2) return;
+    if (current == 0 || needed >= current) return;
+    if (!exact && needed >= current / 2) return;
     uint64_t newHandle = axiom::TrlEntriesRealloc(chunk.entries_handle, needed);
     if (newHandle == 0) return;  // shrink failure keeps the old buffer — harmless
     chunk.entries_handle = newHandle;
@@ -579,6 +581,9 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
         mb.buffer_used_bytes += L.used_entry_bytes;
         mb.levels.push_back(L);
     }
+    mb.live_entries = mb.entries;
+    mb.live_buffer_cap_bytes = mb.buffer_cap_bytes;
+    mb.live_buffer_used_bytes = mb.buffer_used_bytes;
     for (size_t s = 0; s < lay.num_segs; ++s)
         if (lay.chunk_segs[s] != nullptr) ++mb.attached_segs;
     for (size_t s = 0; s < seg_used.size(); ++s) if (seg_used[s]) ++mb.useful_segs;
@@ -594,6 +599,9 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
     // where a real bpe-AND-bytes excursion would live.
     if (lay.mig != nullptr && lay.mig->staging_segs != nullptr) {
         const MigrationState& mig = *lay.mig;
+        const uint64_t entries_before_staging = mb.entries;
+        const uint64_t cap_before_staging = mb.buffer_cap_bytes;
+        const uint64_t used_before_staging = mb.buffer_used_bytes;
         std::vector<uint8_t> sseg_used(mig.num_staging_segs, 0);
         uint64_t staging_attached_chunks = 0;
         for (const auto& lv : mig.staging_levels) {
@@ -620,6 +628,9 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
         mb.attached_segs += staging_attached_segs;
         for (size_t s = 0; s < sseg_used.size(); ++s) if (sseg_used[s]) ++mb.useful_segs;
         mb.migrating = true;
+        mb.staging_entries = mb.entries - entries_before_staging;
+        mb.staging_buffer_cap_bytes = mb.buffer_cap_bytes - cap_before_staging;
+        mb.staging_buffer_used_bytes = mb.buffer_used_bytes - used_before_staging;
     }
     mb.seg_bytes       = sizeof(Chunk) * kChunksPerSeg;
     mb.seg_allocs      = g_seg_allocs.load(std::memory_order_relaxed);
@@ -3422,6 +3433,37 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
 
     const size_t num_new_chunks = mig->num_staging_chunks;
 
+    // Reclaim an old skeleton segment as soon as every chunk it covers has
+    // flipped to staging. The migration walks old chunks in increasing order,
+    // so a segment boundary proves the whole segment is non-authoritative.
+    // No RCU grace period is needed: readers test old_chunk_valid before
+    // touching ChunkAt and recheck it under the old chunk lock; the migration
+    // flips the bit under that same lock. A reader that observed 1 but had not
+    // acquired the lock can only acquire after us, recheck 0, and redirect.
+    auto release_completed_old_segment = [&](size_t completed_cidx) {
+        const size_t si = completed_cidx >> kChunkSegLog2;
+        const bool segment_done =
+            ((completed_cidx + 1) % kChunksPerSeg) == 0 ||
+            completed_cidx + 1 == old_num_chunks;
+        if (!segment_done || si >= snap2->num_segs) return;
+        Chunk* victim = __atomic_exchange_n(&snap2->chunk_segs[si], nullptr,
+                                             __ATOMIC_ACQ_REL);
+        if (victim == nullptr) return;
+        for (size_t i = 0; i < kChunksPerSeg; ++i) {
+            if (victim[i].entries_handle != 0 || victim[i].elementCount != 0) {
+                std::fprintf(stderr,
+                             "[trlmap] FATAL migration segment reclaim found live chunk: "
+                             "seg=%zu local=%zu entries=%u handle=%llu\n",
+                             si, i, victim[i].elementCount,
+                             static_cast<unsigned long long>(victim[i].entries_handle));
+                std::abort();
+            }
+            victim[i].~Chunk();
+        }
+        std::free(victim);
+        g_seg_frees.fetch_add(1, std::memory_order_relaxed);
+    };
+
     try {
         for (size_t cidx = 0; cidx < old_num_chunks; ++cidx) {
             const uint32_t chunk_level = LevelForChunkIdxInLayout(cidx, snap2->levels);
@@ -3459,6 +3501,7 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                 if (snap2->chunk_segs[cidx >> kChunkSegLog2] == nullptr) {
                     mig->old_chunk_valid[cidx].store(0, std::memory_order_release);
                     UnlockChunkAt(snap2->lock_bitmap, cidx);
+                    release_completed_old_segment(cidx);
                     continue;
                 }
                 const uint32_t ec_resized = ChunkAt(*snap2, cidx).elementCount;
@@ -3472,6 +3515,7 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                 }
                 mig->old_chunk_valid[cidx].store(0, std::memory_order_release);
                 UnlockChunkAt(snap2->lock_bitmap, cidx);
+                release_completed_old_segment(cidx);
                 continue;
             }
 
@@ -3485,6 +3529,7 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
             // layout -- a transient; the slot's next reset detaches it again.
             if (snap2->chunk_segs[cidx >> kChunkSegLog2] == nullptr) {
                 mig->old_chunk_valid[cidx].store(0, std::memory_order_release);
+                release_completed_old_segment(cidx);
                 continue;
             }
 
@@ -3493,7 +3538,10 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
             // entirely (the leader already retired it). Checked before locking.
             if (is_narrowed_level) {
                 const uint64_t local_i = cidx - snap2->levels[chunk_level].baseChunk;
-                if (local_i & 1ULL) continue;
+                if (local_i & 1ULL) {
+                    release_completed_old_segment(cidx);
+                    continue;
+                }
             }
 
             LockChunkAt(snap2->lock_bitmap, cidx);
@@ -3567,6 +3615,7 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
             ch.elementCount = 0;
             ch.bitmap = {};
             UnlockChunkAt(snap2->lock_bitmap, cidx);
+            release_completed_old_segment(cidx);
         }
 
         // ── Phase C: promote staging to live ────────────────────────────────
@@ -5781,7 +5830,8 @@ void TRLMap::DeltaRemoveValues(const uint64_t* hashes, size_t n,
 
 void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
                                           const std::vector<uint16_t>& values,
-                                          std::vector<RemoveBatchItem>& items) {
+                                          std::vector<RemoveBatchItem>& items,
+                                          bool exact_shrink) {
     if (items.empty()) return;
     const LevelState& st = lay.levels[level_idx];
     const uint8_t laBits = st.cfg.lookaheadBits;
@@ -6021,7 +6071,7 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
             level_packed_entry_counts_[level_idx].fetch_sub(drops, std::memory_order_relaxed);
         }
         ReleaseEntries(chunk.entries_handle);
-        if (drops > 0) MaybeShrinkChunkEntries(chunk, bpe);
+        if (drops > 0) MaybeShrinkChunkEntries(chunk, bpe, exact_shrink);
         if (!ValidateChunkLocked(chunk, bpe, "remove-batch-post", cidx)) {
             std::abort();
         }
@@ -6053,7 +6103,7 @@ void TRLMap::RemoveRoutesByHashBatch(const uint64_t* hashes, size_t n,
     // Stall risk is bounded: the dense remove has no per-key ShiftBits storm
     // (the 45-65s stall was the PUT path's migration fallback, fixed by
     // slicing THERE), so this section runs ~0.1-3s per segment worst case.
-    RemoveRoutesByHashBatchSection(hashes, n, values);
+    RemoveRoutesByHashBatchSection(hashes, n, values, false);
     // These values are being retired WHOLESALE (this is the route-flip sweep's
     // remove pass), so their live-entry weight is zero regardless of how many
     // individual matches the lossy per-hash removal made. Zeroing rather than
@@ -6068,11 +6118,12 @@ void TRLMap::RemoveRoutesByHashBatchIncremental(
     const uint64_t* hashes, size_t n, const std::vector<uint16_t>& values) {
     if (n == 0 || values.empty()) return;
     DeltaRemoveValues(hashes, n, values);
-    RemoveRoutesByHashBatchSection(hashes, n, values);
+    RemoveRoutesByHashBatchSection(hashes, n, values, true);
 }
 
 void TRLMap::RemoveRoutesByHashBatchSection(const uint64_t* hashes, size_t n,
-                                            const std::vector<uint16_t>& values) {
+                                            const std::vector<uint16_t>& values,
+                                            bool exact_shrink) {
     RcuReadGuard rcu;
     const Layout& lay = *rcu_dereference(layout_);
     // Partition the shared value list by level, then route every hash once
@@ -6106,7 +6157,7 @@ void TRLMap::RemoveRoutesByHashBatchSection(const uint64_t* hashes, size_t n,
             r.consumed_mask = 0;
             items.push_back(r);
         }
-        RemoveMatchingBatchFromLevel(lay, li, values, items);
+        RemoveMatchingBatchFromLevel(lay, li, values, items, exact_shrink);
     }
 }
 
