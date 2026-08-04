@@ -2155,7 +2155,18 @@ bool Database::Get(const uint8_t* key, size_t key_len,
         std::vector<std::pair<uint64_t, uint16_t>> by_recency;  // (max_seq, bucket)
         by_recency.reserve(candidates.size());
         std::vector<uint16_t> unresolved;
+        std::unordered_map<uint16_t, std::vector<uint16_t>> pending;
+        {
+            std::lock_guard<std::mutex> lock(compacting_mutex_);
+            for (uint16_t v : candidates) {
+                auto it = pending_merge_outputs_.find(v);
+                if (it != pending_merge_outputs_.end()) pending.emplace(v, it->second);
+            }
+        }
         for (uint16_t v : candidates) {
+            // A published eager-seal snapshot is still partial. Keep the
+            // output first, followed by its live inputs, until commit.
+            if (pending.count(v)) continue;
             auto range = bucket_id_allocator_->GetRunSeqRange(v);
             if (!range) {
                 unresolved.push_back(v);
@@ -2194,7 +2205,10 @@ bool Database::Get(const uint8_t* key, size_t key_len,
         }
         std::sort(by_recency.begin(), by_recency.end(),
                   [](const auto& a, const auto& b) { return a.first > b.first; });
-        bucket_order.reserve(by_recency.size() + pending_outputs.size());
+        size_t pending_input_count = 0;
+        for (const auto& [out, inputs] : pending) pending_input_count += inputs.size();
+        bucket_order.reserve(by_recency.size() + pending_outputs.size() +
+                             pending.size() + pending_input_count);
         // A pending output supersedes its inputs: probe it before every
         // registered run. Candidates arrive sorted ascending, so concurrent
         // pending outputs land shallower-tier-first (lower value bands are
@@ -2202,9 +2216,30 @@ bool Database::Get(const uint8_t* key, size_t key_len,
         for (uint16_t v : pending_outputs) {
             bucket_order.push_back(v);
         }
+        for (const auto& [out, inputs] : pending) {
+            bucket_order.push_back(out);
+            std::vector<std::pair<uint64_t, uint16_t>> input_recency;
+            input_recency.reserve(inputs.size());
+            for (uint16_t in : inputs) {
+                auto range = bucket_id_allocator_->GetRunSeqRange(in);
+                if (range) input_recency.push_back({range->second, in});
+            }
+            std::sort(input_recency.begin(), input_recency.end(),
+                      [](const auto& a, const auto& b) { return a.first > b.first; });
+            for (const auto& [seq, in] : input_recency) bucket_order.push_back(in);
+        }
         for (const auto& [sq, v] : by_recency) {
             bucket_order.push_back(v);
         }
+        // An input may already be a genuine TRL candidate. Preserve the first
+        // occurrence (output-before-input ordering) and avoid duplicate I/O.
+        std::vector<uint16_t> unique_order;
+        unique_order.reserve(bucket_order.size());
+        for (uint16_t v : bucket_order) {
+            if (std::find(unique_order.begin(), unique_order.end(), v) == unique_order.end())
+                unique_order.push_back(v);
+        }
+        bucket_order.swap(unique_order);
     };
     bool zero_candidates = false;
     const auto t_res0 = std::chrono::steady_clock::now();
@@ -3531,7 +3566,10 @@ bool Database::TryCompactOneTier() {
             const uint16_t out_num =
                 static_cast<uint16_t>(bucket_id_allocator_->ParseBucketId(out_id));
             std::lock_guard<std::mutex> lock(compacting_mutex_);
-            pending_merge_outputs_.insert(out_num);
+            auto& inputs = pending_merge_outputs_[out_num];
+            inputs.clear();
+            inputs.reserve(claimed.size());
+            for (uint32_t id : claimed) inputs.push_back(static_cast<uint16_t>(id));
             *pending_output_num = out_num;
         };
 
