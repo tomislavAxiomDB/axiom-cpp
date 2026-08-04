@@ -3999,7 +3999,10 @@ int main(int argc, char* argv[]) {
         // tiers simultaneously over their merge trigger. Measured cost of that default:
         // 280k vs 499k sustainable overwrite ops/s.
         int compaction_threads = 0, flush_threads = 1;  // bump for large runs
-        int merge_partitions = 2;   // D18: +8.4% churn vs P=1, structure bit-identical
+        // Four partitions keep merge CPU and I/O pipelines occupied. With
+        // eager provenance removal, P=4 measured 542K churn writes/s versus
+        // 485K at P=2 before removal pipelining, structure bit-identical.
+        int merge_partitions = 4;
         bool fixed_run_size = false;
         bool skip_verify = false;  // skip the slow post-load/at-rest/empty/structural/invariant scans
         // --hunt-routes: load, quiesce, then assert every loaded key still has

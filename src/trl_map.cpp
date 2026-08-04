@@ -2549,7 +2549,8 @@ void TRLMap::NotifyBucketCreated(uint16_t value) {
         replenish_count_[li].fetch_add(1, std::memory_order_relaxed);
     const uint8_t full = lv.cfg.lookaheadBits;
     if (lv.value_widths[idx] == full) return;  // already at full width
-    {
+    if (const char* trace = std::getenv("AXIOM_LAYOUT_TRACE");
+        trace != nullptr && trace[0] == '1') {
         struct timespec ts_rp{};
         clock_gettime(CLOCK_MONOTONIC, &ts_rp);
         fprintf(stderr, "[width-replenish] mono=%.3f value=%u level=%u w %u -> %u\n",
@@ -3148,6 +3149,15 @@ void TRLMap::ResetLevelSlot(uint32_t level_idx) {
         level_packed_entry_counts_[level_idx].fetch_sub(removed,
                                                         std::memory_order_release);
     }
+    // The entire slot is now empty, so none of the values it names can retain
+    // live main-index entries. Incremental eager removal intentionally does
+    // not zero these counters batch-by-batch; retirement at this exact reset
+    // boundary keeps regeneration accounting honest.
+    for (uint32_t value = st.cfg.valueMin; value <= st.cfg.valueMax; ++value) {
+        if (value < kTrlMaxValueId)
+            value_entries_[value].store(0, std::memory_order_relaxed);
+        if (value == UINT16_MAX) break;
+    }
     }   // widen_mutex_ released -- ReleaseLevelSegments takes it, so it cannot run inside
 
     // RECLAIM AT THE MOMENT OF EMPTYING, not at the next level-worker poll. Sweeping only
@@ -3222,7 +3232,8 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                                      int widened_level, int narrowed_level, int relad_level,
                                      int resized_empty_level) {
     g_layout_rebuilds.fetch_add(1, std::memory_order_relaxed);
-    {
+    if (const char* trace = std::getenv("AXIOM_LAYOUT_TRACE");
+        trace != nullptr && trace[0] == '1') {
         // MISS AUTOPSY: every migration (the ONLY value_widths mutator) with a
         // mono timestamp, so reader-side HOME-NOLA windows can be correlated.
         struct timespec ts_mg{};
@@ -6053,6 +6064,13 @@ void TRLMap::RemoveRoutesByHashBatch(const uint64_t* hashes, size_t n,
             value_entries_[v].store(0, std::memory_order_relaxed);
 }
 
+void TRLMap::RemoveRoutesByHashBatchIncremental(
+    const uint64_t* hashes, size_t n, const std::vector<uint16_t>& values) {
+    if (n == 0 || values.empty()) return;
+    DeltaRemoveValues(hashes, n, values);
+    RemoveRoutesByHashBatchSection(hashes, n, values);
+}
+
 void TRLMap::RemoveRoutesByHashBatchSection(const uint64_t* hashes, size_t n,
                                             const std::vector<uint16_t>& values) {
     RcuReadGuard rcu;
@@ -7416,4 +7434,3 @@ void TRLMap::CleanupChunk(uint64_t chunkIdx) {
 */
 
 } // namespace axiom
-

@@ -3605,7 +3605,8 @@ bool Database::TryCompactOneTier() {
                 // snapshot's shape, so a traced miss can be matched to the exact
                 // snapshot the reader saw. Chunks must tile contiguously except
                 // at sstable boundaries (non-final sstables pad to 16384).
-                {
+                if (const char* trace = std::getenv("AXIOM_EAGER_TRACE");
+                    trace != nullptr && trace[0] == '1') {
                     std::ostringstream ss;
                     struct timespec ts_pub{};
                     clock_gettime(CLOCK_MONOTONIC, &ts_pub);
@@ -4853,4 +4854,3 @@ std::vector<std::string> Database::GetBucketsByRecency() const {
 }
 
 } // namespace axiom
-

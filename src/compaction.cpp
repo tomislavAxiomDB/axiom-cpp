@@ -495,6 +495,25 @@ bool MergePartition(const std::string& data_directory,
         EagerSupersedeEnabled() && trl_map != nullptr && !flip_input_numbers.empty() &&
         flip_input_numbers.size() <= 64 && seal_shared != nullptr &&
         on_seal_publish != nullptr;
+    // Reused provenance buckets for eager removal. Build all source-specific
+    // batches in one pass over each pending hash batch; the old implementation
+    // rescanned every hash once per merge input (normally 8x).
+    std::vector<std::vector<uint64_t>> rm_hashes_by_input(flip_input_numbers.size());
+    std::vector<std::vector<uint64_t>> rm_hashes_inflight(flip_input_numbers.size());
+    if (eager_supersede) {
+        for (auto& hashes : rm_hashes_by_input) hashes.reserve(65536);
+        for (auto& hashes : rm_hashes_inflight) hashes.reserve(65536);
+    }
+    std::thread rm_thread;
+    std::atomic<bool> rm_failed{false};
+    struct RemovalJoinGuard {
+        std::thread& t;
+        ~RemovalJoinGuard() { if (t.joinable()) t.join(); }
+    } removal_join_guard{rm_thread};
+    auto join_removal = [&]() -> bool {
+        if (rm_thread.joinable()) rm_thread.join();
+        return !rm_failed.load(std::memory_order_acquire);
+    };
 
     std::string current_sstable_segment_id;
     {
@@ -919,6 +938,13 @@ bool MergePartition(const std::string& data_directory,
                 //     the frontier. Each hash is scoped only to the input
                 //     cursor values that actually contributed that key.
                 if (eager_supersede) {
+                    // The previous seal's removals have had a full SST write
+                    // interval to run. Join only before reusing their buffers;
+                    // this pipelines route retirement behind merge output.
+                    if (!join_removal()) {
+                        error = std::make_error_code(std::errc::io_error);
+                        return false;
+                    }
                     if (!do_flip() || !join_flip()) {
                         error = std::make_error_code(std::errc::io_error);
                         return false;
@@ -982,20 +1008,14 @@ bool MergePartition(const std::string& data_directory,
                             // one route instance. Within one value identical
                             // entries are count-interchangeable, including a
                             // deepest single-value level (valueBits == 0).
-                            std::vector<uint64_t> value_hashes;
-                            for (size_t vi = 0; vi < flip_input_numbers.size(); ++vi) {
-                                const uint16_t source_value = flip_input_numbers[vi];
-                                if (source_value == flip_output_num) continue;
-                                value_hashes.clear();
-                                for (size_t hi = 0; hi < pr.hashes.size(); ++hi) {
-                                    if (hi < pr.input_masks.size() &&
-                                        (pr.input_masks[hi] & (uint64_t{1} << vi)) != 0)
-                                        value_hashes.push_back(pr.hashes[hi]);
-                                }
-                                if (!value_hashes.empty()) {
-                                    const std::vector<uint16_t> one_value{source_value};
-                                    trl_map->RemoveRoutesByHashBatch(
-                                        value_hashes.data(), value_hashes.size(), one_value);
+                            for (size_t hi = 0; hi < pr.hashes.size(); ++hi) {
+                                uint64_t mask = hi < pr.input_masks.size()
+                                    ? pr.input_masks[hi] : 0;
+                                while (mask != 0) {
+                                    const unsigned vi = static_cast<unsigned>(__builtin_ctzll(mask));
+                                    mask &= mask - 1;
+                                    if (vi < rm_hashes_by_input.size())
+                                        rm_hashes_by_input[vi].push_back(pr.hashes[hi]);
                                 }
                             }
                             // RESTORATION JOURNAL: a partitioned-merge failure
@@ -1013,7 +1033,33 @@ bool MergePartition(const std::string& data_directory,
                         pr.hashes = {};
                         pending_rm_next++;
                     }
-                    {
+                    bool have_removals = false;
+                    for (const auto& hashes : rm_hashes_by_input)
+                        have_removals = have_removals || !hashes.empty();
+                    if (have_removals) {
+                        rm_hashes_inflight.swap(rm_hashes_by_input);
+                        for (auto& hashes : rm_hashes_by_input) hashes.clear();
+                        rm_thread = std::thread(
+                            [trl_map, &rm_hashes_inflight, &flip_input_numbers,
+                             flip_output_num, &rm_failed]() {
+                                try {
+                                    for (size_t vi = 0;
+                                         vi < flip_input_numbers.size(); ++vi) {
+                                        const uint16_t source_value = flip_input_numbers[vi];
+                                        if (source_value == flip_output_num) continue;
+                                        auto& hashes = rm_hashes_inflight[vi];
+                                        if (hashes.empty()) continue;
+                                        const std::vector<uint16_t> one_value{source_value};
+                                        trl_map->RemoveRoutesByHashBatchIncremental(
+                                            hashes.data(), hashes.size(), one_value);
+                                    }
+                                } catch (...) {
+                                    rm_failed.store(true, std::memory_order_release);
+                                }
+                            });
+                    }
+                    if (const char* trace = std::getenv("AXIOM_EAGER_TRACE");
+                        trace != nullptr && trace[0] == '1') {
                         std::ostringstream rmo;
                         struct timespec ts_rm{};
                         clock_gettime(CLOCK_MONOTONIC, &ts_rm);
@@ -1146,7 +1192,7 @@ bool MergePartition(const std::string& data_directory,
     flush_seg_hashes();
     // Residual inline-flip batch, then JOIN: the partition's routes are all
     // in (or the merge fails) before it reports success.
-    if (!do_flip() || !join_flip()) {
+    if (!do_flip() || !join_flip() || !join_removal()) {
         { std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " inline flip failed" << std::endl; error = std::error_code(EIO, std::system_category()); }
         close(sstable_fd);
         return false;

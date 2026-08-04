@@ -178,7 +178,7 @@ struct DatabaseConfig {
     // phase that no longer bounds the merge; 4 compaction threads on 8 cores
     // was net negative (-2.5%, writer starvation). Raise beyond 2 only with
     // more cores AND a parallelized sweep.
-    int merge_partitions = 2;
+    int merge_partitions = 4;
     
     // WAL configuration
     // Maximum bytes before flushing WAL buffer (default: 64KB)
@@ -1198,4 +1198,3 @@ private:
 } // namespace axiom
 
 #endif // DATABASE_H
-

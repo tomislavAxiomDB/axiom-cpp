@@ -384,6 +384,11 @@ public:
     // insert-before-remove). Sparse chunk groups fall back per-hash.
     void RemoveRoutesByHashBatch(const uint64_t* hashes, size_t n,
                                  const std::vector<uint16_t>& values);
+    // Incremental eager-supersession removal. Unlike the whole-run retirement
+    // API above, this must not zero per-value population accounting because
+    // later sealed batches still retain live entries under the same value.
+    void RemoveRoutesByHashBatchIncremental(const uint64_t* hashes, size_t n,
+                                            const std::vector<uint16_t>& values);
 
     // Append a deeper level segment.
     // Multi-level mode only.
