@@ -4160,7 +4160,28 @@ int main(int argc, char* argv[]) {
             for (int j = 0; j < 8; j++) key[key_len - 8 + j] = (uint8_t)(counter >> (8 * (7 - j)));
             return key;
         };
-        auto do_put = [&](const std::vector<uint8_t>& key, std::mt19937_64& r) {
+        // FLAT ARENA key store — one contiguous buffer at a fixed stride, NOT a
+        // vector per key. Keys are fixed-length, so per-key heap vectors bought
+        // nothing and cost ~64-90 B each (24 B header + separately malloc'd
+        // payload + allocator overhead): the 1B run was OOM-KILLED at 97 GB anon
+        // RSS inside the pre-generation loop, before the DB wrote a byte, on a
+        // key store the arena holds in 48 GB. Same lock-free contract as the
+        // old vector-of-vectors: the arena never reallocates after build,
+        // readers only index it. Declared before do_put (its parameter type).
+        struct KeyStore {
+            std::vector<uint8_t> arena;
+            size_t klen = 0;
+            struct Ref {
+                const uint8_t* ptr;
+                size_t len;
+                const uint8_t* data() const { return ptr; }
+                size_t size() const { return len; }
+                uint8_t operator[](size_t i) const { return ptr[i]; }
+            };
+            Ref operator[](size_t i) const { return {arena.data() + i * klen, klen}; }
+            size_t size() const { return klen ? arena.size() / klen : 0; }
+        };
+        auto do_put = [&](KeyStore::Ref key, std::mt19937_64& r) {
             // Local distributions: the shared ones are formally stateful, and
             // do_put now runs from concurrent loader threads.
             std::uniform_int_distribution<int> vld(16, 128);
@@ -4187,7 +4208,15 @@ int main(int argc, char* argv[]) {
         };
         // keys_ are append-only; readers index [0, live_count) — safe without locks
         // as long as capacity never reallocates: reserve the max up front.
-        std::vector<std::vector<uint8_t>> keys;
+        //
+        // FLAT ARENA, one contiguous buffer at a fixed stride — NOT a vector per
+        // key. Keys are fixed-length (key_len), so per-key heap vectors bought
+        // nothing and cost ~64-90 B each (24 B header + separately malloc'd
+        // payload + allocator overhead): the 1B run was OOM-KILLED at 97 GB anon
+        // RSS inside the pre-generation loop, before the DB wrote a byte, on a
+        // key store the arena holds in 24 GB. Same lock-free contract: the
+        // arena never reallocates after build, readers only index it.
+        KeyStore keys;
         std::atomic<uint64_t> live_count{0};
 
         // /proc/self/status VmRSS reader (kB), used for the whole-DB RSS delta.
@@ -4227,8 +4256,15 @@ int main(int argc, char* argv[]) {
         // distribution.
         {
             std::mt19937_64 keyrng(seed ^ 0x9E3779B97F4A7C15ULL);
-            keys.resize((size_t)(load_n + churn_ops));
-            for (size_t j = 0; j < keys.size(); j++) keys[j] = make_key((uint64_t)j, keyrng);
+            keys.klen = (size_t)key_len;
+            keys.arena.resize((size_t)(load_n + churn_ops) * keys.klen);
+            // Same make_key, same dedicated RNG, same draw count per key: the
+            // arena holds byte-identical keys to the vector-of-vectors store,
+            // so every prior run at every scale remains comparable.
+            for (size_t j = 0; j < keys.size(); j++) {
+                const auto k = make_key((uint64_t)j, keyrng);
+                std::memcpy(keys.arena.data() + j * keys.klen, k.data(), keys.klen);
+            }
         }
         const uint64_t rss0_kb = proc_kb("VmRSS");
         uint64_t rss0_smaps = 0, anon0_kb = 0; proc_smaps(rss0_smaps, anon0_kb);
@@ -5324,7 +5360,8 @@ int main(int argc, char* argv[]) {
                                   << " allocs=" << sb.seg_allocs
                                   << " frees=" << sb.seg_frees
                                   << " rebuilds=" << sb.layout_rebuilds
-                                  << " mig=" << (sb.migrating ? 1 : 0) << std::endl;
+                                  << " mig=" << (sb.migrating ? 1 : 0)
+                                  << " migd=" << sb.mig_flips_walk << std::endl;
                         const double tot_b = (double)(sb.buffer_cap_bytes + sb.table_bytes +
                                                       sb.seg_slack_bytes + sb.lock_bytes);
                         if (tot_b > s_peak_bytes) {
@@ -5863,7 +5900,10 @@ int main(int argc, char* argv[]) {
             if (!missing_idx.empty()) {
                 std::sort(missing_idx.begin(), missing_idx.end());
                 std::map<std::vector<uint8_t>, size_t> want;
-                for (size_t mi : missing_idx) want[keys[mi]] = mi;
+                for (size_t mi : missing_idx) {
+                    const auto kr = keys[mi];
+                    want[std::vector<uint8_t>(kr.data(), kr.data() + kr.size())] = mi;
+                }
                 std::map<size_t, std::vector<std::string>> located;
                 namespace fs = std::filesystem;
                 for (const auto& ent : fs::directory_iterator(data_dir)) {
