@@ -651,6 +651,12 @@ public:
         // per-sample consumers should carry this flag so a reader can tell a
         // dual-skeleton instant from settled state.
         bool migrating = false;
+        // Chunks the migration flipped WHILE the walk ran. Zero means the
+        // sample is exact (old and staging sums are disjoint); nonzero bounds
+        // a possible DOUBLE COUNT of the flipped chunks -- MEASURED, a peak
+        // sample with a hot flip read 655.7M entries against ~409M real. Treat
+        // nonzero-dirty samples as upper bounds, not readings.
+        uint64_t mig_flips_walk = 0;
     };
     MemoryBreakdown GetMemoryBreakdown() const;
 
@@ -817,6 +823,11 @@ private:
         // staging. Monotonic 1→0, so lock-then-recheck needs no loop.
         std::atomic<uint8_t>* old_chunk_valid = nullptr;
         size_t old_num_chunks = 0;
+        // Chunks flipped old->staging so far. Diagnostic only: the memory walk
+        // reads it before and after; a delta means the walk raced the copy and
+        // may have counted the moved chunks on BOTH sides (walk order is old
+        // then staging). The overcount is bounded by delta * entries/chunk.
+        std::atomic<uint64_t> flips{0};
     };
     struct Layout {
         std::vector<LevelState> levels;

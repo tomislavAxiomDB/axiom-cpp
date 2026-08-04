@@ -3742,9 +3742,23 @@ size_t Database::AdaptiveSetBytes() const {
     if (config_.fixed_run_size) return static_cast<size_t>(base);
     const uint64_t disk_bytes =
         disk_pages_total_.load(std::memory_order_relaxed) * 4096ull;
-    constexpr double kC = 2.0 * 1024 * 1024;      // S_total=128MB at ~8GB on disk
-    constexpr double kMax = 512.0 * 1024 * 1024;  // author-set ceiling
-    const double adaptive = std::sqrt(static_cast<double>(disk_bytes) * kC);
+    // LINEAR, not sqrt (2026-08-04). The growing bottom's fold cost is
+    // N_resident/B_batch, and B is proportional to the set size -- so sqrt
+    // growth left fold WA growing as sqrt(N): MEASURED, the sqrt formula's
+    // 395MB set at 500M (1.54x the 256MB floor) moved n_batch only
+    // 41.5M -> 56.8M and churn p50 not at all (179,890 vs 179,559). Only
+    // set ∝ disk keeps every ratio fixed, which is what this function's
+    // caller comment always promised ("the tree NEVER DEEPENS: scale is
+    // absorbed by memtable growth ... keeping every ratio fixed").
+    //
+    // kRatio = 66 is calibrated to the measured-healthy 100M operating point
+    // (17GB disk / 66 = 258MB ~= the 8x32MB floor it grew up with), so
+    // behavior below ~17GB is unchanged and every scale above behaves like
+    // 100M does: fold ratio ~2.3, structural WA ~6.5, flat in N. The price
+    // is memtable RAM ∝ 1.5% of on-disk data -- 2.4GB at 1B keys.
+    constexpr double kRatio = 66.0;
+    constexpr double kMax = 4096.0 * 1024 * 1024;  // author-set ceiling (binds ~1.7B keys)
+    const double adaptive = static_cast<double>(disk_bytes) / kRatio;
     return static_cast<size_t>(std::min(kMax, std::max(base, adaptive)));
 }
 

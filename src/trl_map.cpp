@@ -547,6 +547,12 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
     std::vector<uint8_t> seg_used;
     RcuReadGuard rcu;
     const Layout& lay = *rcu_dereference(layout_);
+    // Walk-race detector: the walk covers old then staging, not atomically. A
+    // chunk the migration flips in between is counted on BOTH sides. Capture
+    // the flip counter across the whole walk; a nonzero delta labels this
+    // sample an upper bound (mig_flips_walk bounds the double-counted chunks).
+    const uint64_t flips_before =
+        lay.mig != nullptr ? lay.mig->flips.load(std::memory_order_relaxed) : 0;
     seg_used.assign(lay.num_segs, 0);
     uint64_t attached_total = 0;
     for (const auto& lv : lay.levels) {
@@ -626,7 +632,11 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
     mb.seg_slack_bytes =
         seg_covered > attached_total ? (seg_covered - attached_total) * sizeof(Chunk) : 0;
     mb.lock_bytes = lay.num_chunks;  // flat bitmap, allocated for the full space
-    if (mb.migrating) mb.lock_bytes += lay.mig->num_staging_chunks;  // staging bitmap too
+    if (mb.migrating) {
+        mb.lock_bytes += lay.mig->num_staging_chunks;  // staging bitmap too
+        mb.mig_flips_walk =
+            lay.mig->flips.load(std::memory_order_relaxed) - flips_before;
+    }
     return mb;
 }
 
@@ -3432,6 +3442,7 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                 MergeRepackNarrowedChunk(*snap2, *mig, static_cast<size_t>(narrowed_level),
                                          local_i / 2);
                 mig->old_chunk_valid[sib].store(0, std::memory_order_release);
+                mig->flips.fetch_add(1, std::memory_order_relaxed);
                 if (sch.entries_handle != 0) TrlEntriesFree(sch.entries_handle);
                 sch.entries_handle = 0;
                 sch.capacityBytes = 0;
@@ -3478,6 +3489,7 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
             // cannot race it. Free the repack parent's buffer now (transfer
             // path nulled the handle) so we never hold a duplicate.
             mig->old_chunk_valid[cidx].store(0, std::memory_order_release);
+            mig->flips.fetch_add(1, std::memory_order_relaxed);
             if (ch.entries_handle != 0) {
                 TrlEntriesFree(ch.entries_handle);
             }
