@@ -2528,12 +2528,34 @@ void TRLMap::NotifyBucketCreated(uint16_t value) {
     // this is the reconciliation point for the entry-weight counter, and the
     // per-level replenish count is the debt-paydown rate DrainDiagString
     // reports as rgn=.
-    if (value < kTrlMaxValueId)
+    if (value < kTrlMaxValueId) {
+        // CONTRACT CHECK (was asserted, never verified): "no live TRLMap
+        // entries carry `value`". Eager supersession lags removals past the
+        // seal, widening any violation window. Loud line, replenish proceeds —
+        // the counter is diagnostics-grade (removals may not decrement), so it
+        // gates nothing until measured.
+        const uint64_t live = value_entries_[value].load(std::memory_order_relaxed);
+        if (live != 0) {
+            struct timespec ts_nc{};
+            clock_gettime(CLOCK_MONOTONIC, &ts_nc);
+            fprintf(stderr,
+                    "[replenish-contract] mono=%.3f value=%u level=%u live_entries=%llu\n",
+                    ts_nc.tv_sec + ts_nc.tv_nsec / 1e9, (unsigned)value, li,
+                    (unsigned long long)live);
+        }
         value_entries_[value].store(0, std::memory_order_relaxed);
+    }
     if (li < replenish_count_.size())
         replenish_count_[li].fetch_add(1, std::memory_order_relaxed);
     const uint8_t full = lv.cfg.lookaheadBits;
     if (lv.value_widths[idx] == full) return;  // already at full width
+    {
+        struct timespec ts_rp{};
+        clock_gettime(CLOCK_MONOTONIC, &ts_rp);
+        fprintf(stderr, "[width-replenish] mono=%.3f value=%u level=%u w %u -> %u\n",
+                ts_rp.tv_sec + ts_rp.tv_nsec / 1e9, (unsigned)value, li,
+                (unsigned)lv.value_widths[idx], (unsigned)full);
+    }
 
     auto next = std::make_unique<Layout>();
     next->levels = cur->levels;  // copies value_widths with the rest
@@ -2856,6 +2878,25 @@ bool TRLMap::ResizeEmptyLevel(uint32_t level_idx, uint8_t bsp, uint8_t la) {
     if (level_idx < level_packed_entry_counts_len_ &&
         level_packed_entry_counts_[level_idx].load(std::memory_order_acquire) != 0)
         return true;   // not empty: geometry is the governor's business
+    // STRUCTURAL emptiness, not advisory. The packed-entry counter is added
+    // AFTER a writer emits its bytes (:5264, :6779), so counter==0 admits an
+    // in-flight batch whose stream is already in the chunks. Resizing then
+    // changes bitsPerEntry with NO repack (resized_empty skips it by design) —
+    // the written stream keeps the old stride, the level reads with the new
+    // one, and every index>=1 entry's lookahead is displaced by the stride
+    // delta: the PROVEN corruption behind the supersession gate misses (all 7
+    // era-solver samples = correct K=27-era bits displaced +2). A registered
+    // writer means bytes may exist that the counter cannot see yet: refuse and
+    // let the caller retry next pass (its documented control flow).
+    if (level_idx < kTrlMaxLevels &&
+        level_writers_[level_idx].load(std::memory_order_acquire) != 0) {
+        struct timespec ts_rz{};
+        clock_gettime(CLOCK_MONOTONIC, &ts_rz);
+        fprintf(stderr,
+                "[resize-refused] mono=%.3f level=%u writers in flight\n",
+                ts_rz.tv_sec + ts_rz.tv_nsec / 1e9, level_idx);
+        return false;
+    }
     const LevelConfig& c = cur->levels[level_idx].cfg;
     if (c.bitSpacePower == bsp && c.lookaheadBits == la) return true;  // already there
     std::vector<LevelConfig> new_cfgs;
@@ -3056,6 +3097,13 @@ bool TRLMap::RelabelLevelValue(uint32_t level_idx, uint16_t new_value) {
 
     delete cur;   // struct only: every table it named is now owned by `published`
     g_layout_rebuilds.fetch_add(1, std::memory_order_relaxed);
+    {
+        struct timespec ts_rl{};
+        clock_gettime(CLOCK_MONOTONIC, &ts_rl);
+        fprintf(stderr, "[relabel] mono=%.3f value %u -> %u\n",
+                ts_rl.tv_sec + ts_rl.tv_nsec / 1e9, (unsigned)old_value,
+                (unsigned)new_value);
+    }
     return true;
 }
 
@@ -3174,6 +3222,16 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                                      int widened_level, int narrowed_level, int relad_level,
                                      int resized_empty_level) {
     g_layout_rebuilds.fetch_add(1, std::memory_order_relaxed);
+    {
+        // MISS AUTOPSY: every migration (the ONLY value_widths mutator) with a
+        // mono timestamp, so reader-side HOME-NOLA windows can be correlated.
+        struct timespec ts_mg{};
+        clock_gettime(CLOCK_MONOTONIC, &ts_mg);
+        fprintf(stderr,
+                "[layout-mig] mono=%.3f widened=%d narrowed=%d relad=%d resized=%d\n",
+                ts_mg.tv_sec + ts_mg.tv_nsec / 1e9, widened_level, narrowed_level,
+                relad_level, resized_empty_level);
+    }
     // widen_mutex_ held by the caller (single layout writer). At most one of
     // widened_level / narrowed_level / relad_level / resized_empty_level may
     // be >= 0 (or none, for append). relad = lookahead-only change (bsp
@@ -4181,9 +4239,15 @@ std::vector<uint16_t> TRLMap::GetByHashInLevel(uint64_t hash, uint32_t onlyLevel
         // boundaries: a run only becomes readable after its PutHashBatch
         // returned, by which point every section's count is in (acquire
         // pairs with the insert side's post-emit add).
-        if (li < level_packed_entry_counts_len_ &&
-            level_packed_entry_counts_[li].load(std::memory_order_acquire) == 0)
-            return;
+        // STRUCTURAL emptiness only. The packed-entry counter is ADVISORY on
+        // this path: inserts add AFTER writing their bytes and eager
+        // supersession's drains decrement MID-merge, so a transient zero (or
+        // drift) here skipped a level whose chunks held live routes — reads
+        // returned cands=[] while the debug scanner (no such check) showed the
+        // entries at HOME. The detached-segment check below (:4233) is the
+        // structural gate and stays; an attached-but-empty level costs one
+        // chunk lock + bitmap test, which the miss class does not justify
+        // avoiding.
         const auto& st_live = lay.levels[li];
         const uint8_t bsp_old = st_live.cfg.bitSpacePower;
         const uint64_t localSlotOld = (bsp_old == 0) ? 0 : (hash >> (64 - bsp_old));
@@ -6249,7 +6313,11 @@ void TRLMap::CompactHashWithLayout(const Layout& lay, uint64_t hash,
             (new_value < st.cfg.valueMin) ? 0ULL : static_cast<uint64_t>(new_value - st.cfg.valueMin);
         // Store the new entry's lookahead at ITS value's valid width
         // (top-w bits of the full-width query lookahead, right-aligned).
-        const uint8_t w_new = st.value_widths[static_cast<size_t>(localValue)];
+        // CLAMPED like every other insert site (:4902, :6763): a registry
+        // width above the field makes the shift count negative — UB, garbage
+        // stored lookaheads (the documented 4f wreckage class).
+        const uint8_t w_new = std::min<uint8_t>(
+            st.value_widths[static_cast<size_t>(localValue)], st.cfg.lookaheadBits);
         PackBits(targetArray, entryBitOffset + bitPos, lookahead >> (lookaheadBits - w_new), lookaheadBits);
         bitPos += lookaheadBits;
         PackBits(targetArray, entryBitOffset + bitPos, localValue & ((valueBits >= 64) ? ~0ULL : ((1ULL << valueBits) - 1ULL)), valueBits);

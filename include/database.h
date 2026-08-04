@@ -358,7 +358,12 @@ public:
     bool Get(const uint8_t* key, size_t key_len,
              std::vector<uint8_t>& value_out,
              std::error_code& error);
-    
+
+    // MISS AUTOPSY: re-walk the disk-probe chain for one key with per-stage
+    // tracing (candidates, metadata shape, fence result, file mapping, raw
+    // pread). Diagnostic only; returns a single-line report.
+    std::string DebugProbeKey(const uint8_t* key, size_t key_len);
+
     // Get configuration
     const DatabaseConfig& GetConfig() const { return config_; }
     

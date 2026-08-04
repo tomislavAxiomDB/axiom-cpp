@@ -144,6 +144,88 @@ struct PartitionInputRun {
     uint64_t start_page = 0;
 };
 
+// ── EAGER SUPERSESSION (docs/eager_supersede_design.md, rev 3) ──────────────
+// Remove old-generation routes behind the merge's SEAL frontier instead of
+// holding two full generations of entry buffers until commit. Ordering law:
+// seal (fsync+close) -> publish (metadata union snapshot) -> remove (old
+// routes for batches wholly behind the frontier). Default OFF.
+static bool EagerSupersedeEnabled() {
+    static const bool on = [] {
+        const char* e = std::getenv("AXIOM_EAGER_SUPERSEDE");
+        return e && e[0] == '1';
+    }();
+    return on;
+}
+
+// Cross-partition state for mid-merge metadata snapshots. Chunk page indices
+// live in each partition's ID space until commit rebases them, and partition
+// p's final slot base depends on every earlier partition's FINAL sstable
+// count -- unknowable mid-merge. So every seal RECOMPUTES the full union with
+// the partitions' CURRENT counts as bases: each published snapshot is
+// internally consistent at its instant (fences map a page to a POSITION in
+// the snapshot's own sstable_ids list), and publish replaces the whole
+// object atomically, so positions shifting between snapshots is invisible to
+// readers. A snapshot only ever covers SEALED sstables; keys ahead of the
+// frontier keep their old routes, so a probe against a snapshot that lacks
+// them degrades to the ordinary wasted-probe path, never a wrong result.
+struct SealShared {
+    std::mutex mu;
+    struct PerPart {
+        std::vector<ChunkEntry> chunks;              // partition-ID space, sealed only
+        std::vector<std::vector<uint8_t>> seps;      // in-stream separators, sealed only
+        std::vector<uint64_t> sstable_ids;           // sealed sstables, id order
+        std::vector<uint8_t> valid_pages;            // sealed pages' bitmap bytes
+        std::vector<uint8_t> first_key, last_key;    // for boundary separators
+        bool any = false;
+    };
+    std::vector<PerPart> parts;                       // indexed by partition ordinal
+    std::string output_bucket_id;
+    uint16_t output_bucket_number = 0;
+};
+
+// Build the union snapshot from every partition's SEALED content. Caller
+// holds ss.mu. Replicates the commit-time assembly (rebase to current-count
+// slot bases, partition-boundary separators) for the sealed prefix only:
+// sealed sstables are always full 16384-page files, so the non-final padding
+// rule never applies here. Each snapshot is internally consistent at its
+// instant; page->position mappings may shift between snapshots, which is
+// invisible because publish replaces the whole object atomically.
+static BucketMetadata BuildSealSnapshot(SealShared& ss) {
+    BucketMetadata m;
+    m.bucket_id = ss.output_bucket_id;
+    m.bucket_number = ss.output_bucket_number;
+    m.prefix_length = 2;
+    uint64_t base_slot = 0;
+    const std::vector<uint8_t>* prev_last = nullptr;
+    for (auto& part : ss.parts) {
+        if (!part.any || part.chunks.empty()) continue;
+        const uint64_t delta_pages = (part.sstable_ids.front() - base_slot) * 16384ULL;
+        for (const ChunkEntry& c : part.chunks) {
+            ChunkEntry rc = c;
+            rc.start_page_index -= delta_pages;
+            rc.end_page_index -= delta_pages;
+            m.chunks.push_back(std::move(rc));
+        }
+        if (prev_last != nullptr) {
+            // Partition-boundary separator: same rule as commit assembly.
+            const std::vector<uint8_t>& nk = part.first_key;
+            size_t d = 0;
+            const size_t ml = std::min(nk.size(), prev_last->size());
+            while (d < ml && nk[d] == (*prev_last)[d]) d++;
+            m.chunk_separators.emplace_back(
+                nk.begin(), nk.begin() + static_cast<ptrdiff_t>(std::min(d + 1, nk.size())));
+        }
+        for (const auto& s : part.seps) m.chunk_separators.push_back(s);
+        m.valid_pages_bitmap.insert(m.valid_pages_bitmap.end(),
+                                    part.valid_pages.begin(), part.valid_pages.end());
+        base_slot += part.sstable_ids.size();
+        m.sstable_ids.insert(m.sstable_ids.end(),
+                             part.sstable_ids.begin(), part.sstable_ids.end());
+        prev_last = &part.last_key;
+    }
+    return m;
+}
+
 // Everything a partition merge produces besides the sstable/.trl files it
 // writes itself: the run-level metadata streams. The caller concatenates
 // these across partitions IN PARTITION ORDER and end-writes them at commit
@@ -177,6 +259,11 @@ struct PartitionOutput {
     std::vector<uint64_t> sstable_ids;
     std::vector<uint8_t> first_key;          // first/last emitted key: commit derives the
     std::vector<uint8_t> last_key;           // partition-boundary chunk separators from these
+    // EAGER SUPERSESSION restoration journal: every old-route batch this
+    // partition removed (see the seal site). On partitioned-merge failure the
+    // caller re-inserts these under all input values BEFORE the unpartitioned
+    // retry, closing the no-route window a removal would otherwise leave.
+    std::vector<std::vector<uint64_t>> removed_hashes;
 };
 
 // Serialize every not-yet-drained chunk entry onto the bmeta byte stream.
@@ -297,7 +384,13 @@ bool MergePartition(const std::string& data_directory,
                     // Index of the resident bottom run among the inputs, for OVERLAP
                     // MEASUREMENT only (-1 = off). Independent of resident_input_idx so the
                     // estimator runs with the relabel path disabled.
-                    int overlap_input_idx = -1) {
+                    int overlap_input_idx = -1,
+                    // EAGER SUPERSESSION (all three non-null + flag => active): shared
+                    // seal-snapshot state, this partition's ordinal in it, and the
+                    // publish callback invoked with each union snapshot.
+                    SealShared* seal_shared = nullptr,
+                    size_t seal_part = 0,
+                    const std::function<void(const BucketMetadata&)>* on_seal_publish = nullptr) {
     // Charges this partition's ON-CPU time against its wall time. cmp-rd/cmp-wr
     // io time is already accounted, so wall - cpu - io is the merge's blocked
     // time: the number that says whether the body is computing or waiting.
@@ -381,6 +474,28 @@ bool MergePartition(const std::string& data_directory,
     uint64_t total_pages_written = 0;
     std::vector<uint8_t> last_key;
 
+    // EAGER SUPERSESSION pending-removal queue: each flushed hash batch,
+    // tagged with the absolute output page position at flush time. A batch's
+    // OLD-generation routes are removed only once every page at or before its
+    // tag is sealed AND published (seal -> publish -> remove; see the seal
+    // site below and docs/eager_supersede_design.md rev 3). Bounded: entries
+    // drain at every seal, so at most ~one sstable's worth of hashes pends.
+    struct PendingRemoval {
+        std::vector<uint64_t> hashes;
+        // Bit i means input cursor i actually contributed this output key.
+        // Removal must preserve this provenance: a truncated route matching
+        // the hash in some OTHER input value belongs to another key and must
+        // not be consumed. One bit therefore means one value-scoped decrement.
+        std::vector<uint64_t> input_masks;
+        uint64_t page_tag;
+    };
+    std::vector<PendingRemoval> pending_rm;
+    size_t pending_rm_next = 0;   // drained prefix cursor
+    const bool eager_supersede =
+        EagerSupersedeEnabled() && trl_map != nullptr && !flip_input_numbers.empty() &&
+        flip_input_numbers.size() <= 64 && seal_shared != nullptr &&
+        on_seal_publish != nullptr;
+
     std::string current_sstable_segment_id;
     {
         std::ostringstream oss;
@@ -393,6 +508,8 @@ bool MergePartition(const std::string& data_directory,
     // bulk — always BEFORE the segment is Taken at rotation/end.
     std::vector<uint64_t> seg_hash_buf;
     if (trl_map != nullptr) seg_hash_buf.reserve(65536);
+    std::vector<uint64_t> seg_rm_mask_buf;
+    if (eager_supersede) seg_rm_mask_buf.reserve(65536);
     // Relabel mode only: the subset of this batch's keys that need an actual route insert
     // (i.e. the resident bottom run did NOT already carry them). Kept separate from
     // seg_hash_buf because the .trl segment must still list EVERY output key -- it is the
@@ -529,7 +646,15 @@ bool MergePartition(const std::string& data_directory,
                 else
                     flip_buf.insert(flip_buf.end(), seg_hash_buf.begin(), seg_hash_buf.end());
             }
+            // EAGER SUPERSESSION: retain every emitted hash plus the exact
+            // contributing-input mask, tagged with the current absolute
+            // output page. Copied BEFORE the clear below.
+            if (eager_supersede) {
+                pending_rm.push_back({seg_hash_buf, seg_rm_mask_buf,
+                                      sstable_id * 16384 + total_pages_written + pages_written});
+            }
             seg_hash_buf.clear();
+            seg_rm_mask_buf.clear();
             flip_hash_buf.clear();
             if (flip_buf.size() >= kInlineFlipBatch) do_flip();
         }
@@ -627,6 +752,15 @@ bool MergePartition(const std::string& data_directory,
         if (trl_map != nullptr) {
             const uint64_t out_hash = trl_map->HashOfKey(key.data(), key.size());
             seg_hash_buf.push_back(out_hash);
+            if (eager_supersede) {
+                uint64_t input_mask = 0;
+                for (size_t ci : matched_cursors) {
+                    if (ci < flip_input_numbers.size() &&
+                        flip_input_numbers[ci] != flip_output_num)
+                        input_mask |= uint64_t{1} << ci;
+                }
+                seg_rm_mask_buf.push_back(input_mask);
+            }
             if (resident_input_idx >= 0) {
                 // REPLACE MODE: stage EVERY output key, resident ones included. Skipping
                 // resident keys is what preserved their stale lookahead widths and cost
@@ -772,6 +906,134 @@ bool MergePartition(const std::string& data_directory,
                 out.t_trlseg += std::chrono::duration<double>(
                     std::chrono::steady_clock::now() - td3).count();
                 close(sstable_fd);
+                // ── EAGER SUPERSESSION at the seal (seal -> publish -> remove) ──
+                // The just-sealed file is durable and closed; sstable_id still
+                // names it. Ordering inside this block is the correctness law:
+                //  1. FLIP first: a batch's new-generation INSERT rides flip_buf
+                //     to the async 8M-bound flip, so a sealed batch may not be
+                //     inserted yet — removing its old routes then would leave a
+                //     key with NO route. Force the flip and join it.
+                //  2. PUBLISH the union snapshot (fences through the frontier),
+                //     so the new routes lead to readable data.
+                //  3. REMOVE old-generation routes for batches wholly behind
+                //     the frontier. Each hash is scoped only to the input
+                //     cursor values that actually contributed that key.
+                if (eager_supersede) {
+                    if (!do_flip() || !join_flip()) {
+                        error = std::make_error_code(std::errc::io_error);
+                        return false;
+                    }
+                    const uint64_t frontier = (sstable_id + 1) * 16384ULL;
+                    BucketMetadata snap;
+                    {
+                        std::lock_guard<std::mutex> lk(seal_shared->mu);
+                        auto& pp = seal_shared->parts[seal_part];
+                        size_t n_ch = 0;
+                        while (n_ch < chunk_objects.size() &&
+                               chunk_objects[n_ch].end_page_index <= frontier)
+                            n_ch++;
+                        pp.chunks.assign(chunk_objects.begin(),
+                                         chunk_objects.begin() + static_cast<ptrdiff_t>(n_ch));
+                        const size_t n_sep = n_ch > 0 ? n_ch - 1 : 0;
+                        pp.seps.assign(chunk_seps.begin(),
+                                       chunk_seps.begin() +
+                                           static_cast<ptrdiff_t>(std::min(n_sep, chunk_seps.size())));
+                        pp.sstable_ids = sstable_ids_created;  // ends at the sealed id here
+                        pp.valid_pages.assign(
+                            output_valid_pages.begin(),
+                            output_valid_pages.begin() +
+                                static_cast<ptrdiff_t>(std::min<size_t>(
+                                    output_valid_pages.size(),
+                                    sstable_ids_created.size() * (16384 / 8))));
+                        pp.first_key = out.first_key;
+                        // Current last emitted key >= every sealed key and < the
+                        // next partition's first key (partitions are key-disjoint),
+                        // so it is a valid boundary-separator input for the prefix.
+                        pp.last_key = last_key;
+                        pp.any = n_ch > 0;
+                        snap = BuildSealSnapshot(*seal_shared);
+                    }
+                    (*on_seal_publish)(snap);
+                    // Drain boundary = PUBLISHED coverage, which ends at the last
+                    // CLOSED chunk (chunk_start_page), NOT the file frontier.
+                    // close_current_chunk fires only when the next chunk's first
+                    // page arrives, so the sealed file's last chunk is still open
+                    // here and its pages are fence-unaddressable until the next
+                    // seal; draining to the frontier removed those keys' old
+                    // routes anyway (gate failures 1+2: miss=359, single
+                    // candidate, probe clamped inside span [0,48128) with 49152
+                    // pages sealed). The open chunk also always holds the KV torn
+                    // across the file boundary (~every seal at 96B records),
+                    // whose continuation bytes aren't even written yet — so its
+                    // keys MUST keep their old routes. Strict <: a batch tagged T
+                    // can hold keys on partial page T itself.
+                    uint64_t rm_hashes = 0, rm_tag_lo = UINT64_MAX, rm_tag_hi = 0;
+                    const size_t rm_first = pending_rm_next;
+                    while (pending_rm_next < pending_rm.size() &&
+                           pending_rm[pending_rm_next].page_tag < chunk_start_page) {
+                        auto& pr = pending_rm[pending_rm_next];
+                        rm_tag_lo = std::min(rm_tag_lo, pr.page_tag);
+                        rm_tag_hi = std::max(rm_tag_hi, pr.page_tag);
+                        rm_hashes += pr.hashes.size();
+                        if (!pr.hashes.empty()) {
+                            // Preserve merge provenance. A truncated hash can
+                            // alias unrelated keys in several input values;
+                            // only a run that actually supplied this key owes
+                            // one route instance. Within one value identical
+                            // entries are count-interchangeable, including a
+                            // deepest single-value level (valueBits == 0).
+                            std::vector<uint64_t> value_hashes;
+                            for (size_t vi = 0; vi < flip_input_numbers.size(); ++vi) {
+                                const uint16_t source_value = flip_input_numbers[vi];
+                                if (source_value == flip_output_num) continue;
+                                value_hashes.clear();
+                                for (size_t hi = 0; hi < pr.hashes.size(); ++hi) {
+                                    if (hi < pr.input_masks.size() &&
+                                        (pr.input_masks[hi] & (uint64_t{1} << vi)) != 0)
+                                        value_hashes.push_back(pr.hashes[hi]);
+                                }
+                                if (!value_hashes.empty()) {
+                                    const std::vector<uint16_t> one_value{source_value};
+                                    trl_map->RemoveRoutesByHashBatch(
+                                        value_hashes.data(), value_hashes.size(), one_value);
+                                }
+                            }
+                            // RESTORATION JOURNAL: a partitioned-merge failure
+                            // retries unpartitioned after unlinking outputs, and a
+                            // removal cannot be un-run -- without this journal,
+                            // removed keys would have NO route until the retry
+                            // re-seals past them (a read-miss window). The caller
+                            // re-inserts these hashes under ALL input values on
+                            // failure: the true input's route is restored among
+                            // them; the rest are bounded alias inflation that
+                            // heals at the next merge. Cost: 8B/key for the
+                            // merge's duration (a .trl readback could replace it).
+                            out.removed_hashes.push_back(std::move(pr.hashes));
+                        }
+                        pr.hashes = {};
+                        pending_rm_next++;
+                    }
+                    {
+                        std::ostringstream rmo;
+                        struct timespec ts_rm{};
+                        clock_gettime(CLOCK_MONOTONIC, &ts_rm);
+                        rmo << "[seal-rm] mono="
+                            << (ts_rm.tv_sec + ts_rm.tv_nsec / 1e9)
+                            << " out=" << output_bucket_id
+                            << " flipnum=" << flip_output_num
+                            << " sst=" << sstable_id << " csp=" << chunk_start_page
+                            << " frontier=" << frontier
+                            << " drained_batches=" << (pending_rm_next - rm_first)
+                            << " hashes=" << rm_hashes;
+                        if (rm_hashes > 0)
+                            rmo << " tags=[" << rm_tag_lo << "," << rm_tag_hi << "]";
+                        rmo << " pending=" << (pending_rm.size() - pending_rm_next)
+                            << " rmvals=[";
+                        for (uint16_t v : flip_input_numbers) rmo << " " << v;
+                        rmo << " ]\n";
+                        std::cerr << rmo.str();
+                    }
+                }
                 sstable_id++;
                 {
                     std::ostringstream oss;
@@ -949,7 +1211,8 @@ std::optional<BucketMetadata> CompactRuns(
     int consumed_level_idx,
     int consumed_level_idx2,
     const std::function<void(const std::string&)>& on_output_allocated,
-    int merge_partitions) {
+    int merge_partitions,
+    const std::function<void(const BucketMetadata&)>& on_seal_publish) {
     const auto t_f0 = std::chrono::steady_clock::now();
     error.clear();
     if (input_bucket_ids.empty()) {
@@ -1205,6 +1468,18 @@ std::optional<BucketMetadata> CompactRuns(
         UnlinkSstAndTrl(oss.str());
     };
 
+    // EAGER SUPERSESSION shared state: one snapshot slot per partition, output
+    // identity for the metadata the seal sites publish. Inert unless the flag,
+    // the callback, and an active flip are all present.
+    SealShared seal_shared;
+    const bool seal_active = EagerSupersedeEnabled() && on_seal_publish != nullptr &&
+                             trl_map != nullptr && !flip_inputs.empty();
+    if (seal_active) {
+        seal_shared.output_bucket_id = output_bucket_id;
+        seal_shared.output_bucket_number = output_bucket_uint16;
+        seal_shared.parts.resize(static_cast<size_t>(std::max(1, P_eff)));
+    }
+
     std::vector<PartitionOutput> parts;
     if (P_eff == 1) {
         // Unpartitioned: one body call over the full range, id block base 0
@@ -1215,7 +1490,9 @@ std::optional<BucketMetadata> CompactRuns(
                             chunk_num_pages, zstd_compression_level, trl_map,
                             flip_inputs, parts[0], error,
                             /*lower_bound=*/{}, /*upper_bound=*/{}, /*max_sstables=*/0,
-                            resident_input_idx, overlap_input_idx))
+                            resident_input_idx, overlap_input_idx,
+                            seal_active ? &seal_shared : nullptr, 0,
+                            seal_active ? &on_seal_publish : nullptr))
             return std::nullopt;
     } else {
         // Per-partition contiguous sstable subsets per input: records with
@@ -1301,7 +1578,10 @@ std::optional<BucketMetadata> CompactRuns(
                                        flip_inputs,
                                        parts[static_cast<size_t>(p)],
                                        perrs[static_cast<size_t>(p)],
-                                       lo, hi, id_block, resident_input_idx, overlap_input_idx) ? 1 : 0;
+                                       lo, hi, id_block, resident_input_idx, overlap_input_idx,
+                                       seal_active ? &seal_shared : nullptr,
+                                       static_cast<size_t>(p),
+                                       seal_active ? &on_seal_publish : nullptr) ? 1 : 0;
                 });
             }
             for (auto& t : workers) t.join();
@@ -1316,6 +1596,29 @@ std::optional<BucketMetadata> CompactRuns(
             // stale block-id files would pollute this bucket's discovery.
             std::cerr << "[tiering] partitioned merge FAILED (" << output_bucket_id
                       << ", P=" << P_eff << "); retrying unpartitioned" << std::endl;
+            // EAGER SUPERSESSION failure recovery, BEFORE any file is unlinked:
+            // removals cannot be un-run, so re-insert every journaled batch
+            // under ALL input values — the true input's route is restored among
+            // them, the rest are bounded alias inflation healed at the next
+            // merge. Until the re-inserts land, reads are still served by the
+            // published snapshot over the (not yet unlinked) sealed files.
+            if (seal_active) {
+                uint64_t restored = 0;
+                for (auto& part : parts)
+                    for (auto& batch : part.removed_hashes)
+                        if (!batch.empty()) {
+                            for (uint16_t v : flip_inputs)
+                                trl_map->PutHashBatch(batch.data(), batch.size(), v,
+                                                      std::string(), false);
+                            restored += batch.size();
+                        }
+                if (restored != 0)
+                    std::cerr << "[tiering] eager-supersede RESTORED " << restored
+                              << " removed routes under " << flip_inputs.size()
+                              << " input values before retry" << std::endl;
+                seal_shared.parts.clear();
+                seal_shared.parts.resize(1);   // fresh snapshot state for the retry
+            }
             for (uint64_t sid = 0; sid < static_cast<uint64_t>(P_eff) * id_block; ++sid) {
                 unlink_output_sstable(sid);
                 if (trl_map != nullptr) {
@@ -1332,7 +1635,9 @@ std::optional<BucketMetadata> CompactRuns(
                                 chunk_num_pages, zstd_compression_level, trl_map,
                                 flip_inputs, parts[0], error,
                                 /*lower_bound=*/{}, /*upper_bound=*/{}, /*max_sstables=*/0,
-                                resident_input_idx, overlap_input_idx))
+                                resident_input_idx, overlap_input_idx,
+                                seal_active ? &seal_shared : nullptr, 0,
+                                seal_active ? &on_seal_publish : nullptr))
                 return std::nullopt;
         }
     }

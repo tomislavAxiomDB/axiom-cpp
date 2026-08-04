@@ -4637,10 +4637,18 @@ int main(int argc, char* argv[]) {
                             const uint64_t h0 =
                                 db.GetTRLMap()->HashOfKey(k.data(), k.size());
                             std::ostringstream os0;
-                            os0 << "  [miss-now] t=" << elapsed() << " hash=" << std::hex << h0
+                            struct timespec ts_mn{};
+                            clock_gettime(CLOCK_MONOTONIC, &ts_mn);
+                            os0 << "  [miss-now] t=" << elapsed()
+                                << " mono=" << (ts_mn.tv_sec + ts_mn.tv_nsec / 1e9)
+                                << " hash=" << std::hex << h0
                                 << std::dec << " cands=[";
                             for (uint16_t cv : db.GetTRLMap()->GetByHash(h0)) os0 << " " << cv;
-                            os0 << " ] rawscan:" << db.GetTRLMap()->DebugScanChunkForHash(h0)
+                            // IMMEDIATE probe, BEFORE the retry ladder: the post-ladder
+                            // probe runs ~1.1s late and has only ever seen the healed
+                            // post-commit state. This one sees the metadata that failed.
+                            os0 << " ] probe0{" << db.DebugProbeKey(k.data(), k.size())
+                                << "} rawscan:" << db.GetTRLMap()->DebugScanChunkForHash(h0)
                                 << std::endl;
                             std::cerr << os0.str();
                         }
@@ -4668,7 +4676,7 @@ int main(int argc, char* argv[]) {
                             // this key: scan every live run's .trl segments for its
                             // hash (ground truth for route membership). Expensive but
                             // the run has already failed — this is the autopsy.
-                            if (mn < 6) {
+                            if (mn < 30) {
                                 const uint64_t h =
                                     db.GetTRLMap()->HashOfKey(k.data(), k.size());
                                 os << " hash=" << std::hex << h << std::dec << " seg_in=[";
@@ -4710,7 +4718,8 @@ int main(int argc, char* argv[]) {
                                         os << " )";
                                     }
                                 }
-                                os << " ]";
+                                os << " ] probe{"
+                                   << db.DebugProbeKey(k.data(), k.size()) << "}";
                                 os << " rawscan:" << db.GetTRLMap()->DebugScanChunkForHash(h);
                             }
                             os << std::endl;

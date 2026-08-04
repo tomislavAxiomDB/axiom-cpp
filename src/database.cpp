@@ -1627,6 +1627,155 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
 // Computes SSTable path and page offset automatically from metadata
 // aligned_buffer must be a pre-allocated 4096-byte aligned buffer
 // Caller must already have metadata locked
+std::string Database::DebugProbeKey(const uint8_t* key, size_t key_len) {
+    // MISS AUTOPSY: re-walk the disk-probe chain for one key, printing every
+    // decision point, so a failed Get names WHICH stage lied — candidate set,
+    // metadata presence, fence lookup, file mapping, or page content.
+    std::ostringstream os;
+    if (trl_map_ == nullptr) return "no-map";
+    auto cands = trl_map_->Get(key, key_len);
+    std::vector<uint8_t> kv(key, key + key_len);
+    os << "ncand=" << cands.size();
+    for (uint16_t v : cands) {
+        os << " |v=" << v;
+        std::shared_ptr<const BucketMetadata> mp;
+        {
+            std::shared_lock<std::shared_mutex> l(bucket_metadata_mutex_);
+            auto it = bucket_metadata_.find(v);
+            if (it == bucket_metadata_.end()) { os << " META-ABSENT"; continue; }
+            mp = it->second;
+        }
+        const BucketMetadata& m = *mp;
+        os << " ch=" << m.chunks.size() << " sep=" << m.chunk_separators.size()
+           << " ids=" << m.sstable_ids.size() << " vpB=" << m.valid_pages_bitmap.size();
+        if (!m.chunks.empty())
+            os << " span=[" << m.chunks.front().start_page_index << ","
+               << m.chunks.back().end_page_index << ")";
+        const size_t cp = m.find_candidate_page(kv);
+        if (cp == SIZE_MAX) { os << " fcp=NONE"; continue; }
+        const size_t pos = cp / BucketMetadata::PAGES_PER_SSTABLE;
+        os << " pg=" << cp << " pos=" << pos
+           << " id=" << (pos < m.sstable_ids.size() ? (long long)m.sstable_ids[pos] : -1)
+           << " valid=" << m.is_page_valid(cp);
+        const std::string path = m.get_sstable_path(cp, config_.data_directory);
+        os << " f=" << path.substr(path.find_last_of('/') + 1);
+        int fd = ::open(path.c_str(), O_RDONLY);
+        if (fd < 0) { os << " OPEN-FAIL:" << errno; continue; }
+        std::vector<uint8_t> buf(4096);
+        const ssize_t r = ::pread(fd, buf.data(), 4096,
+                                  (off_t)m.get_page_offset_in_sstable(cp) * 4096);
+        ::close(fd);
+        if (r <= 0) { os << " PREAD-FAIL:" << r; continue; }
+        // Page header: big-endian start position of the first whole key.
+        const uint16_t sp = (uint16_t)(buf[0] << 8 | buf[1]);
+        os << " sp=" << sp;
+        // Single-page record walk: is the key ON the fence-resolved page?
+        // Distinguishes a lying fence (wrong page) from missing data.
+        {
+            size_t off = sp;
+            bool found = false, spilled = false;
+            size_t rec = 0;
+            std::vector<uint8_t> last_k;
+            while (off < 4096) {
+                uint32_t kl = 0;
+                bool more = true;
+                while (more && off < 4096) {
+                    kl = kl << 7 | (buf[off] & 0x7F);
+                    more = (buf[off] & 0x80) != 0;
+                    off++;
+                }
+                if (more || off + kl > 4096) { spilled = true; break; }
+                if (kl == key_len && std::memcmp(buf.data() + off, key, kl) == 0) {
+                    found = true;
+                    break;
+                }
+                last_k.assign(buf.begin() + (ptrdiff_t)off,
+                              buf.begin() + (ptrdiff_t)(off + kl));
+                off += kl;
+                uint32_t vl = 0;
+                more = true;
+                while (more && off < 4096) {
+                    vl = vl << 7 | (buf[off] & 0x7F);
+                    more = (buf[off] & 0x80) != 0;
+                    off++;
+                }
+                if (more) { spilled = true; break; }
+                off += vl;
+                rec++;
+            }
+            os << " scan=" << (found ? "FOUND" : (spilled ? "SPILL" : "ABSENT"))
+               << " recs=" << rec;
+            if (!found && !last_k.empty()) {
+                os << " last_tail=";
+                for (size_t i = last_k.size() >= 4 ? last_k.size() - 4 : 0;
+                     i < last_k.size(); i++)
+                    os << std::hex << std::setw(2) << std::setfill('0')
+                       << (int)last_k[i];
+                os << std::dec;
+            }
+        }
+        os << " want_tail=";
+        for (size_t i = kv.size() >= 4 ? kv.size() - 4 : 0; i < kv.size(); i++)
+            os << std::hex << std::setw(2) << std::setfill('0') << (int)kv[i];
+        os << std::dec;
+        // PRODUCTION-PATH read of the SAME page: fd cache + O_DIRECT, exactly
+        // what Get uses. A fresh-open success (above) with a prod FAIL or a
+        // byte DIFF here convicts the fd/read layer, not the metadata.
+        {
+            static thread_local void* dbg_buf = nullptr;
+            if (dbg_buf == nullptr &&
+                posix_memalign(&dbg_buf, 4096, 4096) != 0)
+                dbg_buf = nullptr;
+            if (dbg_buf != nullptr) {
+                ssize_t br = 0;
+                const bool ok = ReadBucketPage(m, cp, dbg_buf, &br);
+                os << " prod=" << (ok ? "OK" : "FAIL") << " br=" << br;
+                if (ok && r > 0) {
+                    const int cmpv = std::memcmp(dbg_buf, buf.data(), 4096);
+                    if (cmpv == 0) {
+                        os << " cmp=SAME";
+                    } else {
+                        size_t d = 0;
+                        const uint8_t* pb = static_cast<const uint8_t*>(dbg_buf);
+                        while (d < 4096 && pb[d] == buf[d]) d++;
+                        os << " cmp=DIFF@" << d;
+                    }
+                }
+            }
+        }
+        // Inode identity: the CACHED fd's inode vs the path's current inode.
+        // Divergence = the cache pins a prior generation of this filename.
+        {
+            const size_t pos2 = cp / BucketMetadata::PAGES_PER_SSTABLE;
+            const uint64_t fd_sst_id =
+                m.sstable_ids.empty()
+                    ? pos2
+                    : m.sstable_ids[std::min(pos2, m.sstable_ids.size() - 1)];
+            const uint64_t fdk = (m.bucket_number << 16) | (fd_sst_id & 0xFFFF);
+            struct stat stp{};
+            const bool have_path = (::stat(path.c_str(), &stp) == 0);
+            os << " path_ino=" << (have_path ? (long long)stp.st_ino : -1)
+               << " path_sz=" << (have_path ? (long long)stp.st_size : -1);
+            FdCache::Shard& sh = fd_cache_.shards[FdCache::ShardOf(fdk)];
+            std::lock_guard<std::mutex> lk(sh.mu);
+            auto fit = sh.map.find(fdk);
+            if (fit == sh.map.end()) {
+                os << " fdcache=ABSENT";
+            } else {
+                struct stat stf{};
+                if (::fstat(fit->second->fd, &stf) == 0)
+                    os << " fd_ino=" << (long long)stf.st_ino
+                       << " fd_sz=" << (long long)stf.st_size
+                       << (have_path && stf.st_ino != stp.st_ino
+                               ? " INODE-MISMATCH" : "");
+                else
+                    os << " fdcache=FSTAT-FAIL:" << errno;
+            }
+        }
+    }
+    return os.str();
+}
+
 bool Database::ReadBucketPage(
     const BucketMetadata& metadata,
     size_t page_index,
@@ -1653,8 +1802,24 @@ bool Database::ReadBucketPage(
     // eviction can never close-and-recycle the fd under us; a failed open is
     // the stale-run signal exactly as the per-read open() was.
     const size_t sst_index = page_index / BucketMetadata::PAGES_PER_SSTABLE;
+    // Key the fd cache by the FILE'S IDENTITY (the sstable id), never by the
+    // page POSITION: the path below resolves position -> sstable_ids[i] ->
+    // file, and position->id is only stable for metadata published exactly
+    // once. Eager-supersession seal snapshots republish with shifting
+    // positions, and a position-keyed entry then serves a pread from the
+    // WRONG FILE -- measured as 20-40% of reads missing during a fold
+    // (sup20.log, miss=57..490) while FORENSIC showed zero keys lost and the
+    // invariant held exact: pure stale-fd misdirection. Deriving the key from
+    // the same id the path uses makes key<->file a bijection by construction.
+    // (Committed P>=2 outputs already have id != index -- position keying was
+    // only ever safe because their position->id map never changed after its
+    // single publish.)
+    const uint64_t fd_sst_id =
+        metadata.sstable_ids.empty()
+            ? static_cast<uint64_t>(sst_index)
+            : metadata.sstable_ids[std::min(sst_index, metadata.sstable_ids.size() - 1)];
     const uint64_t fd_key = (metadata.bucket_number << 16) |
-                            (sst_index & 0xFFFFu);
+                            (fd_sst_id & 0xFFFFu);
     const auto t_open0 = std::chrono::steady_clock::now();
     FdCache::Ent* ent = fd_cache_.Acquire(
         fd_key,
@@ -1998,16 +2163,30 @@ bool Database::Get(const uint8_t* key, size_t key_len,
             }
             by_recency.push_back({range->second, v});
         }
+        std::vector<uint16_t> pending_outputs;
         if (!unresolved.empty()) {
             std::lock_guard<std::mutex> lock(compacting_mutex_);
             for (uint16_t v : unresolved) {
                 if (pending_flush_buckets_.count(v)) continue;   // memtable-covered
-                if (pending_merge_outputs_.count(v)) continue;   // merge in flight:
-                // the inputs' routes are still live (removal is post-commit),
-                // so every real key resolves through its input candidate and a
-                // probe of the unreadable output is never needed. This SKIP
-                // replaced the input-substitution redirect that fanned such
-                // reads out to all K inputs (the merge-window fp spikes).
+                if (pending_merge_outputs_.count(v)) {
+                    // Merge in flight: PROBE it. This was an unconditional SKIP
+                    // resting on "the inputs' routes are still live (removal is
+                    // post-commit)" — eager supersession breaks that premise:
+                    // the merge removes a batch's input routes once the output
+                    // SNAPSHOT covers it, so a covered key's ONLY route is this
+                    // output. Skipping it produced definitive misses for the
+                    // whole remaining merge (gate runs 1-3: miss=359/378,
+                    // healing exactly at commit; probe0 read the key back
+                    // through the very snapshot this gate refused to consult).
+                    // Probeability is decided by METADATA PRESENCE, not merge
+                    // state: unpublished output -> the metadata find fails and
+                    // saw_skip restores the old semantics; published snapshot
+                    // -> the key resolves. Uncovered keys clamp to a wrong
+                    // page, miss the page scan, and fall through to their
+                    // still-live input route (one bounded wasted probe).
+                    pending_outputs.push_back(v);
+                    continue;
+                }
                 // Stale route or commit-race straddle: skip; the retry ladder
                 // re-resolves if the probe misses.
                 had_unresolved = true;
@@ -2015,7 +2194,14 @@ bool Database::Get(const uint8_t* key, size_t key_len,
         }
         std::sort(by_recency.begin(), by_recency.end(),
                   [](const auto& a, const auto& b) { return a.first > b.first; });
-        bucket_order.reserve(by_recency.size());
+        bucket_order.reserve(by_recency.size() + pending_outputs.size());
+        // A pending output supersedes its inputs: probe it before every
+        // registered run. Candidates arrive sorted ascending, so concurrent
+        // pending outputs land shallower-tier-first (lower value bands are
+        // shallower tiers), which is newest-first among them.
+        for (uint16_t v : pending_outputs) {
+            bucket_order.push_back(v);
+        }
         for (const auto& [sq, v] : by_recency) {
             bucket_order.push_back(v);
         }
@@ -3406,7 +3592,59 @@ bool Database::TryCompactOneTier() {
             static_cast<int>(2u * static_cast<uint32_t>(t) + consumed_half),
             consumed_bottom_slot,
             on_output_allocated,
-            config_.merge_partitions);
+            config_.merge_partitions,
+            // EAGER SUPERSESSION seal publish (active only under
+            // AXIOM_EAGER_SUPERSEDE=1): each sealed-output snapshot replaces the
+            // output's metadata entry so reads resolve new-generation routes
+            // BEFORE the merge removes the corresponding old routes. Same
+            // publish mechanism as on_output_registered above; the commit-time
+            // registration later replaces the last snapshot with the final,
+            // complete metadata through the identical path.
+            [this](const BucketMetadata& seal_meta) {
+                // SEAL-SNAPSHOT AUTOPSY LINE + structural check: every published
+                // snapshot's shape, so a traced miss can be matched to the exact
+                // snapshot the reader saw. Chunks must tile contiguously except
+                // at sstable boundaries (non-final sstables pad to 16384).
+                {
+                    std::ostringstream ss;
+                    struct timespec ts_pub{};
+                    clock_gettime(CLOCK_MONOTONIC, &ts_pub);
+                    ss << "[seal-pub] mono="
+                       << (ts_pub.tv_sec + ts_pub.tv_nsec / 1e9)
+                       << " bkt=" << seal_meta.bucket_id
+                       << " num=" << seal_meta.bucket_number
+                       << " ch=" << seal_meta.chunks.size()
+                       << " sep=" << seal_meta.chunk_separators.size()
+                       << " ids=[";
+                    for (uint64_t id : seal_meta.sstable_ids) ss << " " << id;
+                    ss << " ] vpB=" << seal_meta.valid_pages_bitmap.size();
+                    size_t bad = 0;
+                    for (size_t ci = 0; ci + 1 < seal_meta.chunks.size(); ci++) {
+                        const auto& a = seal_meta.chunks[ci];
+                        const auto& b = seal_meta.chunks[ci + 1];
+                        if (a.end_page_index != b.start_page_index &&
+                            b.start_page_index % 16384 != 0) {
+                            if (bad < 3)
+                                ss << " TILE-VIOLATION ci=" << ci << " ["
+                                   << a.start_page_index << "," << a.end_page_index
+                                   << ")->[" << b.start_page_index << ","
+                                   << b.end_page_index << ")";
+                            bad++;
+                        }
+                    }
+                    if (!seal_meta.chunks.empty())
+                        ss << " span=[" << seal_meta.chunks.front().start_page_index
+                           << "," << seal_meta.chunks.back().end_page_index << ")";
+                    if (seal_meta.chunk_separators.size() + 1 !=
+                        seal_meta.chunks.size())
+                        ss << " SEP-COUNT-VIOLATION";
+                    if (bad) ss << " tile_bad=" << bad;
+                    ss << "\n";
+                    std::cerr << ss.str();
+                }
+                std::unique_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
+                PublishBucketMetadataLocked(seal_meta.bucket_id, seal_meta);
+            });
 
         if (!error && metadata_opt.has_value()) {
             {

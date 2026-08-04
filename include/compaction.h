@@ -65,7 +65,14 @@ std::optional<BucketMetadata> CompactRuns(
     // disjoint key ranges of the SAME merge concurrently into one output run.
     // Collapses to 1 when the inputs offer no usable splitters. 1 = classic
     // single-threaded merge, byte-identical output.
-    int merge_partitions = 1);
+    int merge_partitions = 1,
+    // EAGER SUPERSESSION (AXIOM_EAGER_SUPERSEDE=1 + non-null => active):
+    // invoked at every output-sstable SEAL with a metadata union snapshot
+    // covering all sealed content, after which the merge removes the sealed
+    // batches' OLD-generation routes (seal -> publish -> remove; see
+    // docs/eager_supersede_design.md). The callback must publish the snapshot
+    // so reads resolve the new routes before the old ones disappear.
+    const std::function<void(const BucketMetadata&)>& on_seal_publish = nullptr);
 
 // First key of an sstable file (partition-splitter source; empty on error).
 std::vector<uint8_t> SstableFirstKey(const std::string& sst_path);
