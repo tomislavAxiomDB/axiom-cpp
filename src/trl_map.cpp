@@ -5831,7 +5831,8 @@ void TRLMap::DeltaRemoveValues(const uint64_t* hashes, size_t n,
 void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
                                           const std::vector<uint16_t>& values,
                                           std::vector<RemoveBatchItem>& items,
-                                          bool exact_shrink) {
+                                          bool exact_shrink,
+                                          bool refresh_full_width) {
     if (items.empty()) return;
     const LevelState& st = lay.levels[level_idx];
     const uint8_t laBits = st.cfg.lookaheadBits;
@@ -5890,7 +5891,7 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
                 if (!m.empty()) RemoveMatchingFromLevel(lay, level_idx, items[i].hash, m);
             }
         };
-        if (ge - g < kDenseRemoveThreshold) {
+        if (!refresh_full_width && ge - g < kDenseRemoveThreshold) {
             fallback();
             g = ge;
             continue;
@@ -6012,7 +6013,7 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
                 }
                 const size_t sbo = static_cast<size_t>(srcEntry) * bpe;
                 const uint64_t cont = UnpackBits(arr, sbo, 1);
-                const uint64_t laE = laBits > 0 ? UnpackBits(arr, sbo + 1, laBits) : 0;
+                uint64_t laE = laBits > 0 ? UnpackBits(arr, sbo + 1, laBits) : 0;
                 const uint64_t vLocal = UnpackBits(arr, sbo + 1 + laBits, vBits);
                 ++srcEntry;
                 if (cont == 1) runDone = true;
@@ -6027,9 +6028,27 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
                         const uint8_t w = st.value_widths[static_cast<size_t>(vLocal)];
                         for (size_t k = ni; k < ne; ++k) {
                             if (items[k].consumed_mask & (1u << vbit)) continue;
-                            if (laBits > 0 && laE != (items[k].la >> (laBits - w))) continue;
+                            // A complete-generation refresh is a multiset rewrite, not
+                            // an identity lookup: after the widen's promoted bit has put
+                            // every old entry in its final slot, entries within that slot
+                            // are anonymous. Pair each output request with one distinct
+                            // physical entry. Trying to preserve truncated-lookahead
+                            // identity makes a greedy assignment incomplete because a
+                            // flexible old-width entry can steal a request needed by an
+                            // already-full entry.
+                            if (!refresh_full_width &&
+                                !LaMatches(laE, items[k].la, laBits, w,
+                                           st.cfg.alt_width)) continue;
                             items[k].consumed_mask |= static_cast<uint8_t>(1u << vbit);
-                            drop = true;
+                            if (refresh_full_width) {
+                                // One request consumes one entry. Rewriting in place keeps
+                                // slot/run multiplicity unchanged and cannot touch another
+                                // alias match. If old and full encodings happen to be equal,
+                                // this is an intentional idempotent refresh.
+                                laE = items[k].la;
+                            } else {
+                                drop = true;
+                            }
                             break;
                         }
                     }
@@ -6044,8 +6063,12 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
                     if (laBits > 0) PackBits(arr, dbo + 1, laE, laBits);
                     PackBits(arr, dbo + 1 + laBits, vLocal, vBits);
                 } else {
-                    // In place: clear the cont bit only (runend re-set below).
+                    // In place: clear the cont bit (runend re-set below). A
+                    // refresh has no drops, so this is its usual path; persist
+                    // the newly witnessed full-width lookahead as well.
                     arr[dbo / 8] &= static_cast<uint8_t>(~(1u << (dbo % 8)));
+                    if (refresh_full_width && laBits > 0)
+                        PackBits(arr, dbo + 1, laE, laBits);
                 }
                 lastKeptBit = dbo;
                 ++dstEntry;
@@ -6078,6 +6101,58 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
         UnlockChunkAt(lay.lock_bitmap, cidx);
         g = ge;
     }
+}
+
+bool TRLMap::RefreshRoutesByHashBatch(const uint64_t* hashes, size_t n,
+                                      uint16_t value) {
+    if (n == 0) return true;
+    if (!std::is_sorted(hashes, hashes + n)) return false;
+    // Exclude an already-running geometry migration and prevent a new one from
+    // publishing while request consumption is tied to this layout's chunks.
+    std::shared_lock<std::shared_mutex> freeze(width_freeze_);
+    RcuReadGuard rcu;
+    const Layout& lay = *rcu_dereference(layout_);
+    const uint32_t li = LevelForValue(lay.levels, value);
+    const LevelState& st = lay.levels[li];
+    const std::vector<uint16_t> values{value};
+    std::vector<RemoveBatchItem> items;
+    size_t begin = 0;
+    while (begin < n) {
+        const uint64_t first_local = st.cfg.bitSpacePower == 0
+            ? 0 : (hashes[begin] >> (64 - st.cfg.bitSpacePower));
+        const uint64_t first_slot = st.baseSlot + first_local;
+        const uint64_t group_chunk = TrlSlotChunkIndex(first_slot);
+        size_t end = begin;
+        while (end < n) {
+            const uint64_t local = st.cfg.bitSpacePower == 0
+                ? 0 : (hashes[end] >> (64 - st.cfg.bitSpacePower));
+            if (TrlSlotChunkIndex(st.baseSlot + local) != group_chunk) break;
+            ++end;
+        }
+        items.clear();
+        items.reserve(end - begin);
+        for (size_t i = begin; i < end; ++i) {
+        const uint64_t local = st.cfg.bitSpacePower == 0
+            ? 0 : (hashes[i] >> (64 - st.cfg.bitSpacePower));
+        const uint64_t slot = st.baseSlot + local;
+        RemoveBatchItem r;
+        r.chunkIdx = TrlSlotChunkIndex(slot);
+        r.bitOff = static_cast<uint32_t>(TrlSlotBitOffsetInChunk(slot));
+        r.la = ExtractLookahead(hashes[i], st.cfg.bitSpacePower,
+                                st.cfg.lookaheadBits, lookaheadConsumed_);
+        r.hash = hashes[i];
+        r.consumed_mask = 0;
+        items.push_back(r);
+        }
+        RemoveMatchingBatchFromLevel(lay, li, values, items,
+                                     /*exact_shrink=*/false,
+                                     /*refresh_full_width=*/true);
+        for (const RemoveBatchItem& item : items) {
+            if ((item.consumed_mask & 1u) == 0) return false;
+        }
+        begin = end;
+    }
+    return true;
 }
 
 void TRLMap::RemoveRoutesByHashBatch(const uint64_t* hashes, size_t n,

@@ -391,6 +391,13 @@ public:
     void RemoveRoutesByHashBatchIncremental(const uint64_t* hashes, size_t n,
                                             const std::vector<uint16_t>& values);
 
+    // Rewrite exactly one matching route per hash to this value's current full
+    // lookahead width. Hashes MUST be sorted: the implementation consumes all
+    // requests for a chunk in one visit, preventing a later batch from selecting
+    // an entry already refreshed through the alternate-width match. Returns
+    // false if any request could not consume one distinct entry.
+    bool RefreshRoutesByHashBatch(const uint64_t* hashes, size_t n, uint16_t value);
+
     // Append a deeper level segment.
     // Multi-level mode only.
     bool AddLevel(const LevelConfig& level);
@@ -772,9 +779,10 @@ private:
         // Per-value lookahead width registry (docs/trlmap_lookahead_registry.md):
         // value_widths[v - cfg.valueMin] = number of VALID lookahead bits for
         // entries carrying value v (runs are immutable, so width is uniform per
-        // value). Entries store their bits right-aligned from position bsp, so
-        // an entry of width w matches a full-width query lookahead q when
-        // entry_la == q >> (cfg.lookaheadBits - w). Lives inside the RCU
+        // value). Entries normally occupy the high-order valid portion of the
+        // lookahead field. During a live widen, however, the promoted routing
+        // bit is removed and the old generation is the low-order remainder of
+        // the new query lookahead. Lives inside the RCU
         // snapshot; mutations only via snapshot publication (widen decrements
         // the widened level's widths; run creation replenishes to full width).
         std::vector<uint8_t> value_widths;
@@ -794,7 +802,13 @@ private:
     static inline bool LaMatches(uint64_t entry_la, uint64_t q, uint8_t laBits,
                                  uint8_t w, uint8_t wAlt) {
         if (entry_la == (q >> (laBits - w))) return true;
-        return wAlt != 0 && wAlt != w && wAlt <= laBits &&
+        if (wAlt == 0 || wAlt == w || wAlt > laBits) return false;
+        const uint64_t low_mask = (uint64_t{1} << wAlt) - 1;
+        // A bsp widen promotes the old MSB into routing and leaves the low
+        // remainder; a lookahead-only growth leaves the old high prefix.
+        // Accept both only for the bounded transition window. The generation
+        // sweep rewrites every entry at full width before alt_width is cleared.
+        return entry_la == (q & low_mask) ||
                entry_la == (q >> (laBits - wAlt));
     }
     // ─── RCU-published layout snapshot ──────────────────────────────────────
@@ -1216,7 +1230,8 @@ private:
     void RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
                                       const std::vector<uint16_t>& values,
                                       std::vector<RemoveBatchItem>& items,
-                                      bool exact_shrink);
+                                      bool exact_shrink,
+                                      bool refresh_full_width = false);
     void CompactWithLayout(const Layout& lay, const uint8_t* key, size_t keyLen,
                            uint16_t new_value, const std::vector<uint16_t>& old_values,
                            const std::string& sstable_id);

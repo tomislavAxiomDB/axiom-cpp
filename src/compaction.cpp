@@ -494,7 +494,7 @@ bool MergePartition(const std::string& data_directory,
     const bool eager_supersede =
         EagerSupersedeEnabled() && trl_map != nullptr && !flip_input_numbers.empty() &&
         flip_input_numbers.size() <= 64 && seal_shared != nullptr &&
-        on_seal_publish != nullptr;
+        on_seal_publish != nullptr && resident_input_idx < 0;
     // Reused provenance buckets for eager removal. Build all source-specific
     // batches in one pass over each pending hash batch; the old implementation
     // rescanned every hash once per merge input (normally 8x).
@@ -534,13 +534,8 @@ bool MergePartition(const std::string& data_directory,
     // seg_hash_buf because the .trl segment must still list EVERY output key -- it is the
     // output's on-disk hash list, not a route-flip set.
     std::vector<uint64_t> flip_hash_buf;
-    // Keys the RESIDENT already carried. Inserting every output key gives these a SECOND
-    // entry; one must be retired or the level doubles. Graded-only keys must NOT appear
-    // here -- they have no pre-existing entry, so a removal would take their only route.
-    std::vector<uint64_t> flip_dedup_buf;
     if (trl_map != nullptr && resident_input_idx >= 0) {
         flip_hash_buf.reserve(65536);
-        flip_dedup_buf.reserve(65536);
     }
     // WHICH ID THE BODY'S INSERTS CARRY.
     //   normal:  the output id -- routes point at the new run as they are created.
@@ -571,7 +566,6 @@ bool MergePartition(const std::string& data_directory,
     // flush_seg_hashes). 64MB cap per partition.
     constexpr size_t kInlineFlipBatch = 8u << 20;
     std::vector<uint64_t> flip_buf;
-    std::vector<uint64_t> dedup_buf, dedup_inflight;
     // INSERT ONLY, ASYNC. Removing in here was unsound and the ladder caught
     // it (259 unrecovered read misses in one 100M churn): hash-driven removal
     // is lookahead-lossy, so a removed hash can take an ALIASED key's input
@@ -612,22 +606,14 @@ bool MergePartition(const std::string& data_directory,
         if (!join_flip()) { flip_buf.clear(); return false; }
         flip_inflight = std::move(flip_buf);
         flip_buf.clear();
-        dedup_inflight = std::move(dedup_buf);
-        dedup_buf.clear();
         out.keys_flipped += flip_inflight.size();
-        flip_thread = std::thread([trl_map, &flip_inflight, &dedup_inflight, flip_output_num,
+        flip_thread = std::thread([trl_map, &flip_inflight, flip_output_num,
                                    replace_mode, &flip_failed, &flip_worker_s]() {
             const auto tw0 = std::chrono::steady_clock::now();
             try {
-                trl_map->PutHashBatch(flip_inflight.data(), flip_inflight.size(),
-                                      flip_output_num, std::string(), replace_mode);
-                if (!dedup_inflight.empty()) {
-                    // COLLAPSE, not wipe: one removal per key that already had an entry.
-                    // Safe for aliases -- entries sharing slot+lookahead+value are
-                    // interchangeable, and every key's own insert has just landed above.
-                    const std::vector<uint16_t> dv{flip_output_num};
-                    trl_map->RemoveRoutesByHashBatch(dedup_inflight.data(),
-                                                     dedup_inflight.size(), dv);
+                if (!flip_inflight.empty()) {
+                    trl_map->PutHashBatch(flip_inflight.data(), flip_inflight.size(),
+                                          flip_output_num, std::string(), replace_mode);
                 }
             } catch (const std::exception& e) {
                 std::cerr << "[tiering] inline flip FAILED: " << e.what() << std::endl;
@@ -653,10 +639,6 @@ bool MergePartition(const std::string& data_directory,
             // see do_flip). On a partitioned-merge failure the unpartitioned
             // retry re-emits every key: duplicate (hash, output) routes are
             // bounded inflation that heals when the output is itself merged.
-            if (resident_input_idx >= 0 && !flip_dedup_buf.empty()) {
-                dedup_buf.insert(dedup_buf.end(), flip_dedup_buf.begin(), flip_dedup_buf.end());
-                flip_dedup_buf.clear();
-            }
             if (!flip_input_numbers.empty()) {
                 // In relabel mode the flip set is the NON-RESIDENT keys only (staged
                 // separately at emit); otherwise it is every output key, as before.
@@ -781,18 +763,19 @@ bool MergePartition(const std::string& data_directory,
                 seg_rm_mask_buf.push_back(input_mask);
             }
             if (resident_input_idx >= 0) {
-                // REPLACE MODE: stage EVERY output key, resident ones included. Skipping
-                // resident keys is what preserved their stale lookahead widths and cost
-                // 3.50x the spurious-candidate rate; re-witnessing them here rewrites each
-                // lookahead at FULL width for the post-reshape bsp. The rebuild replaces
-                // chunk content on first touch, so re-emitting a resident key does not
-                // duplicate it -- it is the mechanism that collapses superseded copies.
-                flip_hash_buf.push_back(out_hash);
+                bool resident_contributed = false;
                 for (size_t ci : matched_cursors) {
                     if (static_cast<int>(ci) == resident_input_idx) {
-                        flip_dedup_buf.push_back(out_hash);   // will hold two entries
+                        resident_contributed = true;
                         break;
                     }
+                }
+                if (resident_contributed) {
+                    // Retained in place. The commit-time transition-wide sweep rewrites
+                    // the complete bottom multiset exactly once after all genuine inserts.
+                    ++out.keys_flipped;
+                } else {
+                    flip_hash_buf.push_back(out_hash);   // genuinely new bottom route
                 }
             }
             if (seg_hash_buf.size() >= 65536) flush_seg_hashes();
@@ -1388,14 +1371,11 @@ std::optional<BucketMetadata> CompactRuns(
             // ascend with level index, and the bottom's two ids alternate, so roughly
             // every other generation cannot be expressed as a relabel and falls back to
             // the insert-and-reset path.
-            // PATH DISABLED pending redesign. With merge (non-wiping) semantics, staging
-            // the resident keys duplicates them; skipping them preserves their decayed
-            // lookahead widths (measured 3.5x FPR). Neither is shippable, and the fix is
-            // structural -- entries and their per-value width must flip together, which a
-            // per-chunk incremental transition cannot express. Left wired but inert so the
-            // reshape/predicate/occupancy work stays reviewable.
-            if (false &&  // REVERTED: in-place level reassign disabled entirely
-                trl_map->CanRelabelLevelValue(static_cast<uint32_t>(consumed_level_idx2),
+            // Retain resident routes and insert only genuine newcomers. After all output
+            // hashes are durable, one sorted generation sweep rewrites the complete bottom
+            // multiset at full width without ever duplicating resident entries; the
+            // bottom's chunk/bitmap table remains singular for the entire merge.
+            if (trl_map->CanRelabelLevelValue(static_cast<uint32_t>(consumed_level_idx2),
                                               output_bucket_uint16)) {
                 for (size_t i = 0; i < flip_inputs.size(); ++i) {
                     if (flip_inputs[i] == lls[bi].cfg.valueMin) {
@@ -1435,25 +1415,33 @@ std::optional<BucketMetadata> CompactRuns(
                               << "using insert+reset" << std::endl;
                     resident_input_idx = -1;
                 } else {
-                    // ENTER THE WIDTH TRANSITION. Parks the level's current (widen-shortened)
-                    // width as the alternate and resets the registry to full, so every insert
-                    // below writes a FULL-width lookahead derived from the re-witnessed hash
-                    // while pre-existing entries still decode via the alternate. Reads accept
-                    // either, so nothing can be missed while both are live.
-                    // ENTER THE WIDTH TRANSITION. Parks the current (widen-shortened) width
-                    // as the alternate and resets the registry to full, so every insert below
-                    // writes a FULL-width lookahead from the re-witnessed hash while existing
-                    // entries still decode via the alternate. Reads accept either, so nothing
-                    // is missed while both are live. The alternate lives on LevelConfig so it
-                    // survives the rebuilds a widen triggers -- putting it on LevelState made
-                    // 10,144,002 of 11,272,192 keys unreadable.
-                    width_transition_level = -1;   // REVERTED: transition disabled
-                    std::cerr << "[gb-birth] relabel: level " << consumed_level_idx2
-                              << " reshaped for n_proj=" << n_proj << ", keeping "
-                              << trl_map->GetLevelPackedEntryCount(
-                                     static_cast<size_t>(consumed_level_idx2))
-                              << " routes in place -> id " << output_bucket_uint16
-                              << std::endl;
+                    // Mixed-width window: old resident entries retain the parked alternate;
+                    // genuine newcomers use the restored full width. The alternate is
+                    // cleared only after the transition-wide output sweep has rewritten
+                    // every physical bottom entry exactly once.
+                    const auto prepared = trl_map->GetLevelLayout();
+                    const auto& prepared_bottom =
+                        prepared[static_cast<size_t>(consumed_level_idx2)];
+                    const bool already_full =
+                        prepared_bottom.minValueWidth == prepared_bottom.cfg.lookaheadBits;
+                    const bool transition_ok = already_full ||
+                        (prepared_bottom.minValueWidth != 0 &&
+                         trl_map->BeginWidthTransition(
+                             static_cast<uint32_t>(consumed_level_idx2)));
+                    if (!transition_ok) {
+                        std::cerr << "[gb-birth] width transition unavailable for level "
+                                  << consumed_level_idx2 << "; abandoning relabel, using "
+                                  << "insert+reset" << std::endl;
+                        resident_input_idx = -1;
+                    } else {
+                        width_transition_level = already_full ? -1 : consumed_level_idx2;
+                        std::cerr << "[gb-birth] relabel: level " << consumed_level_idx2
+                                  << " reshaped for n_proj=" << n_proj << ", keeping "
+                                  << trl_map->GetLevelPackedEntryCount(
+                                         static_cast<size_t>(consumed_level_idx2))
+                                  << " routes in place -> id " << output_bucket_uint16
+                                  << std::endl;
+                    }
                 }
             }
         }
@@ -1835,6 +1823,27 @@ std::optional<BucketMetadata> CompactRuns(
     }
     close(csmeta_fd);
     const auto t_f3 = std::chrono::steady_clock::now();  // assembly+end-writes
+
+    // In-place bottom birth: all genuine newcomers have now been inserted and every
+    // output .trl file is durable. Re-witness the COMPLETE output multiset in one
+    // hash-sorted sweep. TRLMap visits each chunk once, so an alternate-width alias
+    // cannot consume the same physical entry again in a later batch.
+    if (trl_map != nullptr && width_transition_level >= 0) {
+        uint32_t min_hash_bits = 64;
+        std::vector<uint64_t> output_hashes = LoadRunTrlHashes(
+            data_directory, output_bucket_id, all_sstable_ids, &min_hash_bits);
+        const uint64_t bottom_entries = trl_map->GetLevelPackedEntryCount(
+            static_cast<size_t>(width_transition_level));
+        if (output_hashes.size() != bottom_entries ||
+            !trl_map->RefreshRoutesByHashBatch(output_hashes.data(), output_hashes.size(),
+                                               flip_inputs[static_cast<size_t>(resident_input_idx)])) {
+            std::cerr << "[tiering] FATAL: in-place bottom refresh did not consume exactly "
+                      << "one distinct entry per output hash (hashes=" << output_hashes.size()
+                      << " entries=" << bottom_entries << " minbits=" << min_hash_bits << ")"
+                      << std::endl;
+            std::abort();
+        }
+    }
 
     BucketMetadata metadata;
     metadata.bucket_id = output_bucket_id;
