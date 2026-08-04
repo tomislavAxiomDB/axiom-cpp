@@ -381,6 +381,11 @@ bool MergePartition(const std::string& data_directory,
                     // for free -- so staging an insert for them would create a SECOND entry
                     // per key. Only keys the resident did not contribute get flipped.
                     int resident_input_idx = -1,
+                    // Level whose retained resident routes are in a mixed-width
+                    // transition. The merge already sees each resident key and its
+                    // full hash; refresh those routes inline in bounded batches instead
+                    // of reconstructing the generation from persistence at commit.
+                    int resident_refresh_level = -1,
                     // Index of the resident bottom run among the inputs, for OVERLAP
                     // MEASUREMENT only (-1 = off). Independent of resident_input_idx so the
                     // estimator runs with the relabel path disabled.
@@ -537,6 +542,9 @@ bool MergePartition(const std::string& data_directory,
     if (trl_map != nullptr && resident_input_idx >= 0) {
         flip_hash_buf.reserve(65536);
     }
+    std::vector<uint64_t> resident_refresh_buf;
+    if (trl_map != nullptr && resident_input_idx >= 0 && resident_refresh_level >= 0)
+        resident_refresh_buf.reserve(65536);
     // WHICH ID THE BODY'S INSERTS CARRY.
     //   normal:  the output id -- routes point at the new run as they are created.
     //   relabel: the RESIDENT's id, i.e. the level that is about to BECOME the output at
@@ -628,6 +636,22 @@ bool MergePartition(const std::string& data_directory,
         if (trl_map != nullptr && !seg_hash_buf.empty()) {
             trl_map->AppendHashesToSegment(seg_hash_buf.data(), seg_hash_buf.size(),
                                            current_sstable_segment_id);
+            // The full key hash is already in hand while merging. Refresh retained
+            // bottom routes here, while the input generation is still published and
+            // readable. Sorting is bounded to this 65K staging buffer; .trl files stay
+            // persistence-only and commit no longer rebuilds an O(bottom-size) vector.
+            if (!resident_refresh_buf.empty()) {
+                std::sort(resident_refresh_buf.begin(), resident_refresh_buf.end());
+                if (!trl_map->RefreshRoutesByHashBatch(
+                        resident_refresh_buf.data(), resident_refresh_buf.size(),
+                        flip_input_numbers[static_cast<size_t>(resident_input_idx)])) {
+                    std::cerr << "[tiering] FATAL: inline resident refresh could not "
+                              << "match one route per witnessed key (n="
+                              << resident_refresh_buf.size() << ")" << std::endl;
+                    std::abort();
+                }
+                resident_refresh_buf.clear();
+            }
             // INLINE ROUTE FLIP (arch v2 4b): stage this batch's output-route
             // INSERTS; do_flip runs them (async) at the 8M-hash consolidation
             // bound, NOT per 65k -- a batch's hashes span the whole level, so
@@ -771,8 +795,10 @@ bool MergePartition(const std::string& data_directory,
                     }
                 }
                 if (resident_contributed) {
-                    // Retained in place. The commit-time transition-wide sweep rewrites
-                    // the complete bottom multiset exactly once after all genuine inserts.
+                    // Retained in place. Re-witness its complete hash now; the bounded
+                    // segment flush refreshes exactly one matching physical route.
+                    if (resident_refresh_level >= 0)
+                        resident_refresh_buf.push_back(out_hash);
                     ++out.keys_flipped;
                 } else {
                     flip_hash_buf.push_back(out_hash);   // genuinely new bottom route
@@ -1524,7 +1550,7 @@ std::optional<BucketMetadata> CompactRuns(
                             chunk_num_pages, zstd_compression_level, trl_map,
                             flip_inputs, parts[0], error,
                             /*lower_bound=*/{}, /*upper_bound=*/{}, /*max_sstables=*/0,
-                            resident_input_idx, overlap_input_idx,
+                            resident_input_idx, width_transition_level, overlap_input_idx,
                             seal_active ? &seal_shared : nullptr, 0,
                             seal_active ? &on_seal_publish : nullptr))
             return std::nullopt;
@@ -1612,7 +1638,8 @@ std::optional<BucketMetadata> CompactRuns(
                                        flip_inputs,
                                        parts[static_cast<size_t>(p)],
                                        perrs[static_cast<size_t>(p)],
-                                       lo, hi, id_block, resident_input_idx, overlap_input_idx,
+                                       lo, hi, id_block, resident_input_idx,
+                                       width_transition_level, overlap_input_idx,
                                        seal_active ? &seal_shared : nullptr,
                                        static_cast<size_t>(p),
                                        seal_active ? &on_seal_publish : nullptr) ? 1 : 0;
@@ -1669,7 +1696,7 @@ std::optional<BucketMetadata> CompactRuns(
                                 chunk_num_pages, zstd_compression_level, trl_map,
                                 flip_inputs, parts[0], error,
                                 /*lower_bound=*/{}, /*upper_bound=*/{}, /*max_sstables=*/0,
-                                resident_input_idx, overlap_input_idx,
+                                resident_input_idx, width_transition_level, overlap_input_idx,
                                 seal_active ? &seal_shared : nullptr, 0,
                                 seal_active ? &on_seal_publish : nullptr))
                 return std::nullopt;
@@ -1824,26 +1851,10 @@ std::optional<BucketMetadata> CompactRuns(
     close(csmeta_fd);
     const auto t_f3 = std::chrono::steady_clock::now();  // assembly+end-writes
 
-    // In-place bottom birth: all genuine newcomers have now been inserted and every
-    // output .trl file is durable. Re-witness the COMPLETE output multiset in one
-    // hash-sorted sweep. TRLMap visits each chunk once, so an alternate-width alias
-    // cannot consume the same physical entry again in a later batch.
-    if (trl_map != nullptr && width_transition_level >= 0) {
-        uint32_t min_hash_bits = 64;
-        std::vector<uint64_t> output_hashes = LoadRunTrlHashes(
-            data_directory, output_bucket_id, all_sstable_ids, &min_hash_bits);
-        const uint64_t bottom_entries = trl_map->GetLevelPackedEntryCount(
-            static_cast<size_t>(width_transition_level));
-        if (output_hashes.size() != bottom_entries ||
-            !trl_map->RefreshRoutesByHashBatch(output_hashes.data(), output_hashes.size(),
-                                               flip_inputs[static_cast<size_t>(resident_input_idx)])) {
-            std::cerr << "[tiering] FATAL: in-place bottom refresh did not consume exactly "
-                      << "one distinct entry per output hash (hashes=" << output_hashes.size()
-                      << " entries=" << bottom_entries << " minbits=" << min_hash_bits << ")"
-                      << std::endl;
-            std::abort();
-        }
-    }
+    // Retained bottom routes were re-witnessed directly from full keys in the merge body.
+    // There is deliberately no .trl reload here: those files are persistence artifacts,
+    // not a runtime reconstruction source, and commit must not allocate or sort an
+    // O(bottom-generation) hash vector.
 
     BucketMetadata metadata;
     metadata.bucket_id = output_bucket_id;

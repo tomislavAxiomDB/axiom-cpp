@@ -6028,16 +6028,14 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
                         const uint8_t w = st.value_widths[static_cast<size_t>(vLocal)];
                         for (size_t k = ni; k < ne; ++k) {
                             if (items[k].consumed_mask & (1u << vbit)) continue;
-                            // A complete-generation refresh is a multiset rewrite, not
-                            // an identity lookup: after the widen's promoted bit has put
-                            // every old entry in its final slot, entries within that slot
-                            // are anonymous. Pair each output request with one distinct
-                            // physical entry. Trying to preserve truncated-lookahead
-                            // identity makes a greedy assignment incomplete because a
-                            // flexible old-width entry can steal a request needed by an
-                            // already-full entry.
-                            if (!refresh_full_width &&
-                                !LaMatches(laE, items[k].la, laBits, w,
+                            // Inline refreshes arrive in bounded merge-stream batches, so
+                            // they must identify the resident entry using the transition's
+                            // old-or-full lookahead match. The former commit-time whole-
+                            // generation pass could pair requests with anonymous entries
+                            // because it held the complete multiset at once; doing that in
+                            // successive batches would repeatedly rewrite the front of a
+                            // run and leave later resident entries at the old width.
+                            if (!LaMatches(laE, items[k].la, laBits, w,
                                            st.cfg.alt_width)) continue;
                             items[k].consumed_mask |= static_cast<uint8_t>(1u << vbit);
                             if (refresh_full_width) {
