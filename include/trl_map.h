@@ -284,12 +284,12 @@ public:
     // (rare, correct).
     void PutHashBatch(uint64_t* hashes, size_t n, uint16_t value,
                       const std::string& sstable_id = std::string(),
-                      bool replace = false);
+                      bool replace = false, bool append_to_run = false);
     // The dense rebuild itself. PutHashBatch routes through the insert delta
     // (below) and calls this when folding; nothing else should call it directly.
     void PutHashBatchDirect(uint64_t* hashes, size_t n, uint16_t value,
                             const std::string& sstable_id = std::string(),
-                            bool replace = false);
+                            bool replace = false, bool append_to_run = false);
     // Delta cap in entries. 0 = fold every batch immediately, i.e. behaviour
     // identical to having no delta at all.
     void SetInsertDeltaCap(size_t entries) { delta_cap_ = entries; }
@@ -316,7 +316,7 @@ public:
     // RebuildLayoutForConfigs waits on that grace period (measured 45-65s
     // whole-system stall when a flush batch crossed an L0 migration).
     void PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value,
-                             bool replace = false);
+                             bool replace = false, bool append_to_run = false);
     // REMOVE batches are deliberately ONE section (never slice them): the
     // sweep's insert-before-remove protection needs registry widths pinned
     // across the whole batch — see RemoveRoutesByHashBatch in the .cpp.
@@ -1226,7 +1226,6 @@ public:
 private:
     void DeltaRemoveValues(const uint64_t* hashes, size_t n,
                            const std::vector<uint16_t>& values);
-
     void RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
                                       const std::vector<uint16_t>& values,
                                       std::vector<RemoveBatchItem>& items,

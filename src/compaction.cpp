@@ -565,6 +565,7 @@ bool MergePartition(const std::string& data_directory,
     // on-disk KVs) -- caught by the entries==disk-KV invariant, invisible to the sweeps.
     // Duplicate collapse belongs to the existing remove path (Compact), not to wiping.
     const bool replace_mode = false;
+    const bool append_new_generation = resident_input_idx >= 0;
     const uint16_t flip_output_num =
         (resident_input_idx >= 0 &&
          static_cast<size_t>(resident_input_idx) < flip_input_numbers.size())
@@ -616,12 +617,14 @@ bool MergePartition(const std::string& data_directory,
         flip_buf.clear();
         out.keys_flipped += flip_inflight.size();
         flip_thread = std::thread([trl_map, &flip_inflight, flip_output_num,
-                                   replace_mode, &flip_failed, &flip_worker_s]() {
+                                   replace_mode, append_new_generation,
+                                   &flip_failed, &flip_worker_s]() {
             const auto tw0 = std::chrono::steady_clock::now();
             try {
                 if (!flip_inflight.empty()) {
                     trl_map->PutHashBatch(flip_inflight.data(), flip_inflight.size(),
-                                          flip_output_num, std::string(), replace_mode);
+                                          flip_output_num, std::string(), replace_mode,
+                                          append_new_generation);
                 }
             } catch (const std::exception& e) {
                 std::cerr << "[tiering] inline flip FAILED: " << e.what() << std::endl;

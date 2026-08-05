@@ -4601,16 +4601,17 @@ void TRLMap::Put(const uint8_t* key, size_t keyLen, uint16_t value,
 }
 
 void TRLMap::PutHashBatch(uint64_t* hashes, size_t n, uint16_t value,
-                          const std::string& sstable_id, bool replace) {
+                          const std::string& sstable_id, bool replace,
+                          bool append_to_run) {
     // Per-value live entry weight for the regeneration-debt diagnostic. Top of
     // the sole public insert, so the delta/fold split below cannot double-count
     // (DeltaFold re-plays through PutHashBatchDirect, not through here).
     if (n && value < kTrlMaxValueId)
         value_entries_[value].fetch_add(n, std::memory_order_relaxed);
-    if (delta_cap_ == 0 || replace) {
+    if (delta_cap_ == 0 || replace || append_to_run) {
         // Replace bypasses the insert delta: a deferred fold would re-play these hashes
         // AFTER the chunk was already rebuilt, re-inserting every key a second time.
-        PutHashBatchDirect(hashes, n, value, sstable_id, replace);
+        PutHashBatchDirect(hashes, n, value, sstable_id, replace, append_to_run);
         return;
     }
     // The SEGMENT append must stay synchronous -- TakeSstableSegment reads it to
@@ -4769,7 +4770,8 @@ void TRLMap::ObserveDuplication(const uint64_t* hashes, size_t n, uint16_t value
 }
 
 void TRLMap::PutHashBatchDirect(uint64_t* hashes, size_t n, uint16_t value,
-                          const std::string& sstable_id, bool replace) {
+                          const std::string& sstable_id, bool replace,
+                          bool append_to_run) {
     if (n == 0) return;
 
     // Duplication observation FIRST: before the in-place radix sort (so the
@@ -4862,7 +4864,8 @@ void TRLMap::PutHashBatchDirect(uint64_t* hashes, size_t n, uint16_t value,
     // case even at this size; the boundary extension guarantees no chunk
     // spans two sections.
     const size_t kSweepSliceKeys = 8u * kSectionKeys;
-    auto run_slices = [this, value, replace, kSweepSliceKeys, &same_chunk_prefix](
+    auto run_slices = [this, value, replace, append_to_run,
+                       kSweepSliceKeys, &same_chunk_prefix](
                           uint64_t* h, size_t cnt) {
         size_t done = 0;
         while (done < cnt) {
@@ -4870,7 +4873,7 @@ void TRLMap::PutHashBatchDirect(uint64_t* hashes, size_t n, uint16_t value,
             while (done + take < cnt &&
                    same_chunk_prefix(h[done + take - 1], h[done + take]))
                 ++take;
-            PutHashBatchSection(h + done, take, value, replace);
+            PutHashBatchSection(h + done, take, value, replace, append_to_run);
             done += take;
         }
     };
@@ -4957,7 +4960,8 @@ void TRLMap::PutHashBatchDirect(uint64_t* hashes, size_t n, uint16_t value,
 // One slice: the snapshot is immutable within the section (only
 // mig->old_chunk_valid flips 1->0), the same guarantee the per-key insert
 // relies on. Route every hash, then process chunk groups under their locks.
-void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value, bool replace) {
+void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value,
+                                 bool replace, bool append_to_run) {
     // Migration-redirected keys are NOT inserted under the section guard: a
     // section spans up to ~half a million keys, and per-key staging inserts
     // under one RCU read section starve a concurrent migration's
@@ -5230,6 +5234,59 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value, boo
             const bool oldOccupied = (bmWord >> (slotBit & 63u)) & 1ULL;
             const bool hasNew = ni < ge && items[ni].bitOff == slotBit;
             if (!oldOccupied && !hasNew) continue;
+
+            // Relabel-transition newcomer insertion: preserve the generation
+            // frontier encoded by run order. Every unretired old-width entry
+            // stays at the front; every newly witnessed full-width entry is
+            // appended at the tail. RefreshRoutesByHashBatch consumes from
+            // the front and appends its replacement atomically, so no side
+            // bitmap is needed to distinguish generations.
+            if (append_to_run && hasNew) {
+                size_t ne = ni;
+                while (ne < ge && items[ne].bitOff == slotBit) ++ne;
+                if (oldOccupied) {
+                    const uint32_t runStartSrc = srcEntry;
+                    bool runDone = false;
+                    while (srcEntry < ec) {
+                        const size_t sbo = static_cast<size_t>(srcEntry) * bitsPerEntry;
+                        const uint64_t cont = UnpackBits(src, sbo, 1);
+                        ++srcEntry;
+                        if (cont == 1) { runDone = true; break; }
+                    }
+                    if (!runDone) {
+                        std::fprintf(stderr,
+                                     "[trlmap] FATAL append insert old-stream underrun "
+                                     "chunk=%llu slot=%u ec=%u\n",
+                                     static_cast<unsigned long long>(cidx), slotBit, ec);
+                        std::abort();
+                    }
+                    const uint32_t nOld = srcEntry - runStartSrc;
+                    CopyBitsAcross(dst, static_cast<size_t>(dstEntry) * bitsPerEntry,
+                                   src, static_cast<size_t>(runStartSrc) * bitsPerEntry,
+                                   static_cast<size_t>(nOld) * bitsPerEntry);
+                    // The old runend is now interior; the last appended item
+                    // becomes the sole runend.
+                    const size_t oldEndBo =
+                        static_cast<size_t>(dstEntry + nOld - 1) * bitsPerEntry;
+                    PackBits(dst, oldEndBo, 0, 1);
+                    dstEntry += nOld;
+                } else {
+                    chunk.bitmap[slotBit / 8] |=
+                        static_cast<uint8_t>(1U << (slotBit % 8));
+                    if (bmWordIdx == (slotBit >> 6))
+                        bmWord |= (1ULL << (slotBit & 63u));
+                }
+                // Arrival order at the suffix is stable. Only the final item
+                // terminates the combined run.
+                for (size_t k = ni; k < ne; ++k) {
+                    const BatchItem& it = items[k];
+                    const uint64_t laStored = lookaheadBits > 0
+                        ? (it.la >> (lookaheadBits - w_ins)) : 0;
+                    emit(k + 1 == ne ? 1u : 0u, laStored, localValue);
+                }
+                ni = ne;
+                continue;
+            }
 
             // New items for this slot, reversed (later Put sits closer to the
             // run head). If the slot had no old run, the FIRST-batched item is
@@ -5929,6 +5986,175 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
         }
         uint8_t* arr = PinEntries(chunk.entries_handle);
         const uint32_t ec = chunk.elementCount;
+
+        if (refresh_full_width) {
+            // Ordered-generation replacement. The source run invariant is:
+            //   [ unretired old-width prefix ][ full-width suffix ]
+            // For each witnessed resident hash, consume the EARLIEST matching
+            // source entry and append its full-width replacement at the tail.
+            // Because an old match for the key still exists in the prefix, a
+            // previously appended suffix entry is never selected first. Build
+            // the whole successor buffer before swapping the handle, so a
+            // lock-free reader sees either the old route or the replacement.
+            const size_t heap = HeapAllocationSize(ec, bpe);
+            const uint64_t newHandle = TrlEntriesAlloc(heap);
+            if (newHandle == 0) {
+                std::fprintf(stderr,
+                             "[trlmap] FATAL: ordered refresh allocation failed\n");
+                std::abort();
+            }
+            uint8_t* dst = PinEntries(newHandle);
+            uint32_t srcEntry = 0, dstEntry = 0;
+            size_t req = g;
+            for (uint32_t slotBit = 0; slotBit < kTrlSlotsPerChunk &&
+                 srcEntry < ec; ++slotBit) {
+                const bool occupied =
+                    ((chunk.bitmap[slotBit / 8] >> (slotBit % 8)) & 1u) != 0;
+                size_t reqEnd = req;
+                while (reqEnd < ge && items[reqEnd].bitOff == slotBit) ++reqEnd;
+                if (!occupied) { req = reqEnd; continue; }
+
+                const uint32_t runBegin = srcEntry;
+                do {
+                    const size_t sbo = static_cast<size_t>(srcEntry) * bpe;
+                    const uint64_t cont = UnpackBits(arr, sbo, 1);
+                    ++srcEntry;
+                    if (cont != 0) break;
+                } while (srcEntry < ec);
+                const uint32_t runEnd = srcEntry;
+                std::vector<uint8_t> victim(runEnd - runBegin, 0);
+
+                // Requests are one occurrence each.  Refresh retirement is
+                // deliberately stricter than the read-side transition match:
+                // after routing with the CURRENT bsp, every pre-transition
+                // entry contains the high `alt_width` prefix of this `la`.
+                // (A bsp widen promotes the former leading bit into the slot,
+                // so its stored remainder is precisely that prefix in the new
+                // geometry.)  Accepting the low bits as well makes eligibility
+                // sets overlap and lets one key retire another key's route.
+                // Keep the small maximum matcher for duplicate occurrences,
+                // biased toward the old prefix at the run head.
+                const size_t nr = reqEnd - req;
+                const size_t ner = runEnd - runBegin;
+                std::vector<int> entryToReq(ner, -1);
+                std::vector<int> reqToEntry(nr, -1);
+                auto edge = [&](size_t ri, size_t eLocal) {
+                        const uint32_t ei = runBegin + static_cast<uint32_t>(eLocal);
+                        const size_t ebo = static_cast<size_t>(ei) * bpe;
+                        const uint64_t laE = laBits > 0
+                            ? UnpackBits(arr, ebo + 1, laBits) : 0;
+                        const uint64_t vLocal =
+                            UnpackBits(arr, ebo + 1 + laBits, vBits);
+                        const uint16_t v =
+                            static_cast<uint16_t>(st.cfg.valueMin + vLocal);
+                        int vbit = -1;
+                        for (size_t vi = 0; vi < values.size() && vi < 8; ++vi)
+                            if (values[vi] == v) { vbit = static_cast<int>(vi); break; }
+                        if (vbit < 0) return false;
+                        const uint8_t oldWidth = st.cfg.alt_width;
+                        if (oldWidth == 0 || oldWidth > laBits) return false;
+                        return laE ==
+                            (items[req + ri].la >> (laBits - oldWidth));
+                };
+                std::function<bool(size_t, std::vector<uint8_t>&)> augment;
+                augment = [&](size_t ri, std::vector<uint8_t>& seen) {
+                    for (size_t ei = 0; ei < ner; ++ei) {
+                        if (seen[ei] || !edge(ri, ei)) continue;
+                        seen[ei] = 1;
+                        const int prev = entryToReq[ei];
+                        if (prev < 0 || augment(static_cast<size_t>(prev), seen)) {
+                            entryToReq[ei] = static_cast<int>(ri);
+                            reqToEntry[ri] = static_cast<int>(ei);
+                            return true;
+                        }
+                    }
+                    return false;
+                };
+                for (size_t ri = 0; ri < nr; ++ri) {
+                    std::vector<uint8_t> seen(ner, 0);
+                    (void)augment(ri, seen);
+                }
+                for (size_t ri = 0; ri < nr; ++ri) {
+                    if (reqToEntry[ri] < 0) continue;
+                    const size_t eLocal = static_cast<size_t>(reqToEntry[ri]);
+                    const uint32_t ei = runBegin + static_cast<uint32_t>(eLocal);
+                    const size_t ebo = static_cast<size_t>(ei) * bpe;
+                    const uint64_t vLocal =
+                        UnpackBits(arr, ebo + 1 + laBits, vBits);
+                    const uint16_t v =
+                        static_cast<uint16_t>(st.cfg.valueMin + vLocal);
+                    for (size_t vi = 0; vi < values.size() && vi < 8; ++vi)
+                        if (values[vi] == v) {
+                            items[req + ri].consumed_mask |=
+                                static_cast<uint8_t>(1u << vi);
+                            break;
+                        }
+                    victim[eLocal] = 1;
+                }
+
+                auto emit = [&](uint64_t la, uint64_t val, bool end) {
+                    const size_t dbo = static_cast<size_t>(dstEntry) * bpe;
+                    PackBits(dst, dbo, end ? 1u : 0u, 1);
+                    if (laBits > 0) PackBits(dst, dbo + 1, la, laBits);
+                    PackBits(dst, dbo + 1 + laBits, val, vBits);
+                    ++dstEntry;
+                };
+                const uint32_t survivors = static_cast<uint32_t>(
+                    std::count(victim.begin(), victim.end(), uint8_t{0}));
+                uint32_t replacements = 0;
+                for (size_t ri = req; ri < reqEnd; ++ri)
+                    if (items[ri].consumed_mask != 0) ++replacements;
+                uint32_t emittedInRun = 0;
+                for (uint32_t ei = runBegin; ei < runEnd; ++ei) {
+                    if (victim[ei - runBegin]) continue;
+                    const size_t ebo = static_cast<size_t>(ei) * bpe;
+                    const uint64_t laE = laBits > 0
+                        ? UnpackBits(arr, ebo + 1, laBits) : 0;
+                    const uint64_t vLocal =
+                        UnpackBits(arr, ebo + 1 + laBits, vBits);
+                    ++emittedInRun;
+                    emit(laE, vLocal,
+                         emittedInRun == survivors && replacements == 0);
+                }
+                uint32_t appended = 0;
+                for (size_t ri = req; ri < reqEnd; ++ri) {
+                    if (items[ri].consumed_mask == 0) continue;
+                    uint16_t v = values[static_cast<size_t>(
+                        __builtin_ctz(items[ri].consumed_mask))];
+                    const uint64_t vLocal = static_cast<uint64_t>(v - st.cfg.valueMin);
+                    ++appended;
+                    emit(items[ri].la, vLocal, appended == replacements);
+                }
+                req = reqEnd;
+            }
+            if (dstEntry != ec) {
+                std::fprintf(stderr,
+                             "[trlmap] FATAL ordered refresh conservation "
+                             "chunk=%llu old=%u new=%u\n",
+                             static_cast<unsigned long long>(cidx), ec, dstEntry);
+                std::abort();
+            }
+            const size_t usedBits = static_cast<size_t>(dstEntry) * bpe;
+            const size_t readBytes = CalculateAllocationSize(dstEntry, bpe);
+            const size_t usedBytesCeil = (usedBits + 7) / 8;
+            if ((usedBits & 7) != 0)
+                dst[usedBits >> 3] &=
+                    static_cast<uint8_t>((1u << (usedBits & 7)) - 1);
+            if (readBytes > usedBytesCeil)
+                std::memset(dst + usedBytesCeil, 0, readBytes - usedBytesCeil);
+
+            ReleaseEntries(chunk.entries_handle);
+            ReleaseEntries(newHandle);
+            const uint64_t oldHandle = chunk.entries_handle;
+            chunk.entries_handle = newHandle;
+            chunk.capacityBytes = HeapSizeToChunkCapacity(heap);
+            TrlEntriesFree(oldHandle);
+            if (!ValidateChunkLocked(chunk, bpe, "refresh-ordered-post", cidx))
+                std::abort();
+            UnlockChunkAt(lay.lock_bitmap, cidx);
+            g = ge;
+            continue;
+        }
 
         // One in-place linear repack: walk occupied slots in stream order,
         // dropping matched entries and compacting survivors left.
