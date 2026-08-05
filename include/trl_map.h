@@ -131,6 +131,7 @@ public:
         // and no alternate to match them (measured: 10,144,002 of 11,272,192 keys
         // unreadable). RebuildLayoutForConfigs copies cfg wholesale, so this survives.
         uint8_t alt_width = 0;
+        bool read_suppressed = false;  // write-only spare during bottom birth
     };
 
     // Continuation-bit stats for one chunk.
@@ -431,6 +432,13 @@ public:
     // Returns false (changing nothing) if any precondition fails; callers fall back to the
     // insert-and-reset path.
     bool RelabelLevelValue(uint32_t level_idx, uint16_t new_value);
+    // Move every packed route from an equally-shaped staging level into a
+    // resident level, splicing corresponding quotient-filter runs.  Source is
+    // emptied chunk-by-chunk; peak duplication is one successor chunk, never
+    // another resident-sized level.  Used by in-place bottom birth after the
+    // output becomes readable.
+    bool SpliceLevelIntoLevel(uint32_t source_level, uint32_t resident_level);
+    void SetLevelReadSuppressed(uint32_t level_idx, bool suppressed);
 
     // Would RelabelLevelValue succeed right now? The merge must know BEFORE its body runs,
     // because the body skips inserting the resident keys on the strength of the relabel

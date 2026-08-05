@@ -2176,10 +2176,15 @@ bool Database::Get(const uint8_t* key, size_t key_len,
         }
         std::vector<uint16_t> pending_outputs;
         if (!unresolved.empty()) {
-            std::lock_guard<std::mutex> lock(compacting_mutex_);
             for (uint16_t v : unresolved) {
-                if (pending_flush_buckets_.count(v)) continue;   // memtable-covered
-                if (pending_merge_outputs_.count(v)) {
+                bool pending_flush = false, pending_merge = false;
+                {
+                    std::lock_guard<std::mutex> lock(compacting_mutex_);
+                    pending_flush = pending_flush_buckets_.count(v) != 0;
+                    pending_merge = pending_merge_outputs_.count(v) != 0;
+                }
+                if (pending_flush) continue;   // memtable-covered
+                if (pending_merge) {
                     // Merge in flight: PROBE it. This was an unconditional SKIP
                     // resting on "the inputs' routes are still live (removal is
                     // post-commit)" — eager supersession breaks that premise:
@@ -2195,7 +2200,21 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                     // -> the key resolves. Uncovered keys clamp to a wrong
                     // page, miss the page scan, and fall through to their
                     // still-live input route (one bounded wasted probe).
-                    pending_outputs.push_back(v);
+                    // A normal inline merge has no readable output metadata
+                    // until commit.  Do NOT probe that future bucket merely
+                    // because a staged route names it: the still-live input
+                    // route is authoritative and the speculative probe is a
+                    // guaranteed false positive (measured 0.80-1.06/Get at
+                    // bottom birth).  Eager supersession publishes a partial
+                    // metadata snapshot; only then is the pending output a
+                    // real probe target.
+                    bool published = false;
+                    {
+                        std::shared_lock<std::shared_mutex> metadata_lock(
+                            bucket_metadata_mutex_);
+                        published = bucket_metadata_.count(v) != 0;
+                    }
+                    if (published) pending_outputs.push_back(v);
                     continue;
                 }
                 // Stale route or commit-race straddle: skip; the retry ladder

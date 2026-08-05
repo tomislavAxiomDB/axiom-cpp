@@ -565,12 +565,12 @@ bool MergePartition(const std::string& data_directory,
     // on-disk KVs) -- caught by the entries==disk-KV invariant, invisible to the sweeps.
     // Duplicate collapse belongs to the existing remove path (Compact), not to wiping.
     const bool replace_mode = false;
-    const bool append_new_generation = resident_input_idx >= 0;
-    const uint16_t flip_output_num =
-        (resident_input_idx >= 0 &&
-         static_cast<size_t>(resident_input_idx) < flip_input_numbers.size())
-            ? flip_input_numbers[static_cast<size_t>(resident_input_idx)]
-            : BucketIdToNumber(output_bucket_id);
+    // In relabel mode newcomers stage in the empty spare under the future
+    // output id. That pending value is not readable before registration, so
+    // it cannot generate wrong-resident probes. Commit structurally splices
+    // the spare into the retained resident level before the O(1) relabel.
+    const bool append_new_generation = false;
+    const uint16_t flip_output_num = BucketIdToNumber(output_bucket_id);
     // Inline-flip staging: insert-before-remove per 8M-hash batch (see
     // flush_seg_hashes). 64MB cap per partition.
     constexpr size_t kInlineFlipBatch = 8u << 20;
@@ -1368,6 +1368,15 @@ std::optional<BucketMetadata> CompactRuns(
         [] { const char* e = std::getenv("AXIOM_TRLMAP_RELABEL"); return e && e[0] == '1'; }();
     int resident_input_idx = -1;
     int width_transition_level = -1;
+    int staging_newcomer_level = -1;
+    struct StagingReadGuard {
+        TRLMap* map;
+        int& level;
+        ~StagingReadGuard() {
+            if (map != nullptr && level >= 0)
+                map->SetLevelReadSuppressed(static_cast<uint32_t>(level), false);
+        }
+    } staging_read_guard{trl_map, staging_newcomer_level};
     // ─── ESTIMATOR A wiring (measurement only, runs with relabel DISABLED) ──────────────
     // Identify the resident bottom run among the inputs by its bucket id, so the body can
     // count how many output keys it already carried. That count is the EXACT overlap:
@@ -1464,6 +1473,24 @@ std::optional<BucketMetadata> CompactRuns(
                         resident_input_idx = -1;
                     } else {
                         width_transition_level = already_full ? -1 : consumed_level_idx2;
+                        for (size_t li = 0; li < prepared.size(); ++li) {
+                            if (static_cast<int>(li) != consumed_level_idx2 &&
+                                prepared[li].cfg.valueMin == output_bucket_uint16 &&
+                                prepared[li].cfg.valueMax == output_bucket_uint16) {
+                                staging_newcomer_level = static_cast<int>(li);
+                                break;
+                            }
+                        }
+                        if (staging_newcomer_level < 0) {
+                            std::cerr << "[gb-birth] no spare level names output id "
+                                      << output_bucket_uint16 << "; abandoning relabel"
+                                      << std::endl;
+                            resident_input_idx = -1;
+                            width_transition_level = -1;
+                        } else {
+                            trl_map->SetLevelReadSuppressed(
+                                static_cast<uint32_t>(staging_newcomer_level), true);
+                        }
                         std::cerr << "[gb-birth] relabel: level " << consumed_level_idx2
                                   << " reshaped for n_proj=" << n_proj << ", keeping "
                                   << trl_map->GetLevelPackedEntryCount(
@@ -1956,6 +1983,17 @@ std::optional<BucketMetadata> CompactRuns(
             trl_map->EndWidthTransition(static_cast<uint32_t>(width_transition_level));
         bool relabeled = false;
         if (consumed_level_idx2 >= 0 && resident_input_idx >= 0) {
+            if (staging_newcomer_level < 0 ||
+                !trl_map->SpliceLevelIntoLevel(
+                    static_cast<uint32_t>(staging_newcomer_level),
+                    static_cast<uint32_t>(consumed_level_idx2))) {
+                std::cerr << "[tiering] FATAL: staged newcomer splice failed "
+                          << staging_newcomer_level << " -> " << consumed_level_idx2
+                          << std::endl;
+                std::abort();
+            }
+            trl_map->SetLevelReadSuppressed(
+                static_cast<uint32_t>(staging_newcomer_level), false);
             relabeled = trl_map->RelabelLevelValue(
                 static_cast<uint32_t>(consumed_level_idx2), output_bucket_uint16);
             if (!relabeled) {

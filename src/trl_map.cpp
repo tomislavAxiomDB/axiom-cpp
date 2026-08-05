@@ -3119,6 +3119,118 @@ bool TRLMap::RelabelLevelValue(uint32_t level_idx, uint16_t new_value) {
     return true;
 }
 
+bool TRLMap::SpliceLevelIntoLevel(uint32_t source_level, uint32_t resident_level) {
+    if (source_level == resident_level) return true;
+    std::unique_lock<std::shared_mutex> freeze(width_freeze_);
+    std::lock_guard<std::mutex> layout_lock(widen_mutex_);
+    Layout& lay = *layout_;
+    if (source_level >= lay.levels.size() || resident_level >= lay.levels.size())
+        return false;
+    const LevelState& src_lv = lay.levels[source_level];
+    const LevelState& dst_lv = lay.levels[resident_level];
+    if (src_lv.cfg.bitSpacePower != dst_lv.cfg.bitSpacePower ||
+        src_lv.cfg.lookaheadBits != dst_lv.cfg.lookaheadBits ||
+        src_lv.cfg.valueBits != 0 || dst_lv.cfg.valueBits != 0 ||
+        src_lv.chunkCount != dst_lv.chunkCount ||
+        src_lv.bitsPerEntry != dst_lv.bitsPerEntry)
+        return false;
+
+    const uint32_t bpe = dst_lv.bitsPerEntry;
+    uint64_t moved = 0;
+    for (uint64_t local = 0; local < src_lv.chunkCount; ++local) {
+        const uint64_t sc = src_lv.baseChunk + local;
+        const uint64_t dc = dst_lv.baseChunk + local;
+        Chunk* sseg = lay.chunk_segs[sc >> kChunkSegLog2];
+        if (sseg == nullptr) continue;
+        Chunk& src = sseg[sc & (kChunksPerSeg - 1)];
+        if (src.elementCount == 0) continue;
+        if (EnsureSegment(lay, dc) == nullptr) return false;
+
+        const uint64_t first = std::min(sc, dc), second = std::max(sc, dc);
+        LockChunkAt(lay.lock_bitmap, first);
+        LockChunkAt(lay.lock_bitmap, second);
+        Chunk& dst = ChunkAt(lay, dc);
+        const uint32_t ns = src.elementCount, nd = dst.elementCount;
+        const uint32_t nt = ns + nd;
+        const size_t heap = HeapAllocationSize(nt, bpe);
+        const uint64_t nh = TrlEntriesAlloc(heap);
+        if (nh == 0) {
+            UnlockChunkAt(lay.lock_bitmap, second);
+            UnlockChunkAt(lay.lock_bitmap, first);
+            return false;
+        }
+        uint8_t* out = PinEntries(nh);
+        std::memset(out, 0, heap);
+        EntriesPin sp(src.entries_handle), dp(dst.entries_handle);
+        const uint8_t* sa = sp.ptr;
+        const uint8_t* da = dp.ptr;
+        uint32_t si = 0, di = 0, oi = 0;
+        std::array<uint8_t, kTrlSlotsPerChunk / 8> bitmap{};
+        for (uint32_t slot = 0; slot < kTrlSlotsPerChunk; ++slot) {
+            const bool hd = (dst.bitmap[slot / 8] & (1u << (slot % 8))) != 0;
+            const bool hs = (src.bitmap[slot / 8] & (1u << (slot % 8))) != 0;
+            if (!hd && !hs) continue;
+            bitmap[slot / 8] |= static_cast<uint8_t>(1u << (slot % 8));
+            uint32_t db = di, sb = si;
+            if (hd) {
+                do {
+                    const uint64_t end = UnpackBits(da, static_cast<size_t>(di) * bpe, 1);
+                    ++di;
+                    if (end) break;
+                } while (di < nd);
+                CopyBitsAcross(out, static_cast<size_t>(oi) * bpe,
+                               da, static_cast<size_t>(db) * bpe,
+                               static_cast<size_t>(di - db) * bpe);
+                oi += di - db;
+                if (hs) PackBits(out, static_cast<size_t>(oi - 1) * bpe, 0, 1);
+            }
+            if (hs) {
+                do {
+                    const uint64_t end = UnpackBits(sa, static_cast<size_t>(si) * bpe, 1);
+                    ++si;
+                    if (end) break;
+                } while (si < ns);
+                CopyBitsAcross(out, static_cast<size_t>(oi) * bpe,
+                               sa, static_cast<size_t>(sb) * bpe,
+                               static_cast<size_t>(si - sb) * bpe);
+                oi += si - sb;
+            }
+        }
+        if (si != ns || di != nd || oi != nt) std::abort();
+        ReleaseEntries(nh);
+        const uint64_t old_dst = dst.entries_handle;
+        dst.entries_handle = nh;
+        dst.capacityBytes = HeapSizeToChunkCapacity(heap);
+        dst.elementCount = nt;
+        dst.bitmap = bitmap;
+        if (old_dst != 0) TrlEntriesFree(old_dst);
+        const uint64_t old_src = src.entries_handle;
+        src.entries_handle = 0;
+        src.capacityBytes = 0;
+        src.elementCount = 0;
+        src.bitmap.fill(0);
+        if (old_src != 0) TrlEntriesFree(old_src);
+        if (!ValidateChunkLocked(dst, bpe, "splice-level-dst", dc) ||
+            !ValidateChunkLocked(src, bpe, "splice-level-src", sc))
+            std::abort();
+        moved += ns;
+        UnlockChunkAt(lay.lock_bitmap, second);
+        UnlockChunkAt(lay.lock_bitmap, first);
+    }
+    if (moved != 0) {
+        level_packed_entry_counts_[source_level].fetch_sub(moved, std::memory_order_release);
+        level_packed_entry_counts_[resident_level].fetch_add(moved, std::memory_order_release);
+    }
+    return true;
+}
+
+void TRLMap::SetLevelReadSuppressed(uint32_t level_idx, bool suppressed) {
+    PublishLevelMutation([&](std::vector<LevelState>& levels) {
+        if (level_idx < levels.size())
+            levels[level_idx].cfg.read_suppressed = suppressed;
+    });
+}
+
 void TRLMap::ResetLevelSlot(uint32_t level_idx) {
     {
     std::lock_guard<std::mutex> lock(widen_mutex_);   // excludes migrations
@@ -4294,6 +4406,7 @@ std::vector<uint16_t> TRLMap::GetByHashInLevel(uint64_t hash, uint32_t onlyLevel
     const Layout& lay = *rcu_dereference(layout_);
 
     auto scan_level = [&](uint32_t li) {
+        if (lay.levels[li].cfg.read_suppressed) return;
         // Empty level: nothing to find, and (arch v2 4e) a RELEASED spare
         // slot has no chunk segments to touch. Safe at publication
         // boundaries: a run only becomes readable after its PutHashBatch
