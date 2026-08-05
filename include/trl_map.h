@@ -132,6 +132,7 @@ public:
         // unreadable). RebuildLayoutForConfigs copies cfg wholesale, so this survives.
         uint8_t alt_width = 0;
         bool read_suppressed = false;  // write-only spare during bottom birth
+        uint64_t read_suppressed_values = 0;  // local-value mask for ordinary merges
     };
 
     // Continuation-bit stats for one chunk.
@@ -439,6 +440,7 @@ public:
     // output becomes readable.
     bool SpliceLevelIntoLevel(uint32_t source_level, uint32_t resident_level);
     void SetLevelReadSuppressed(uint32_t level_idx, bool suppressed);
+    void SetValueReadSuppressed(uint16_t value, bool suppressed);
 
     // Would RelabelLevelValue succeed right now? The merge must know BEFORE its body runs,
     // because the body skips inserting the resident keys on the strength of the relabel

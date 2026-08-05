@@ -3231,6 +3231,20 @@ void TRLMap::SetLevelReadSuppressed(uint32_t level_idx, bool suppressed) {
     });
 }
 
+void TRLMap::SetValueReadSuppressed(uint16_t value, bool suppressed) {
+    PublishLevelMutation([&](std::vector<LevelState>& levels) {
+        for (LevelState& st : levels) {
+            if (value < st.cfg.valueMin || value > st.cfg.valueMax) continue;
+            const uint32_t local = static_cast<uint32_t>(value - st.cfg.valueMin);
+            if (local >= 64) return;
+            const uint64_t bit = uint64_t{1} << local;
+            if (suppressed) st.cfg.read_suppressed_values |= bit;
+            else st.cfg.read_suppressed_values &= ~bit;
+            return;
+        }
+    });
+}
+
 void TRLMap::ResetLevelSlot(uint32_t level_idx) {
     {
     std::lock_guard<std::mutex> lock(widen_mutex_);   // excludes migrations
@@ -4550,7 +4564,10 @@ std::vector<uint16_t> TRLMap::GetByHashInLevel(uint64_t hash, uint32_t onlyLevel
                 const uint8_t w = st.value_widths[static_cast<size_t>(entryValueLocal)];
                 if (LaMatches(entryLookahead, lookahead, laBits, w, st.cfg.alt_width)) {
                     const uint64_t entryValue = static_cast<uint64_t>(st.cfg.valueMin) + entryValueLocal;
-                    result.push_back(static_cast<uint16_t>(entryValue));
+                    if (entryValueLocal >= 64 ||
+                        (st.cfg.read_suppressed_values &
+                         (uint64_t{1} << entryValueLocal)) == 0)
+                        result.push_back(static_cast<uint16_t>(entryValue));
                 }
                 if (jContinuation == 1) break;
             }

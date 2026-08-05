@@ -1341,10 +1341,20 @@ std::optional<BucketMetadata> CompactRuns(
     }
 
     uint16_t output_bucket_uint16 = BucketIdToNumber(output_bucket_id);
+    struct OutputValueReadGuard {
+        TRLMap* map;
+        uint16_t value;
+        bool active = false;
+        ~OutputValueReadGuard() {
+            if (map != nullptr && active) map->SetValueReadSuppressed(value, false);
+        }
+    } output_value_read_guard{trl_map, output_bucket_uint16};
     if (trl_map != nullptr) {
         // Fresh bucket: replenish its lookahead width before any entries are
         // written under it (regeneration; see docs/trlmap_lookahead_registry.md).
         trl_map->NotifyBucketCreated(output_bucket_uint16);
+        trl_map->SetValueReadSuppressed(output_bucket_uint16, true);
+        output_value_read_guard.active = true;
     }
     // Input bucket numbers for the inline route flip (see flush_seg_hashes).
     std::vector<uint16_t> flip_inputs;
@@ -1910,6 +1920,13 @@ std::optional<BucketMetadata> CompactRuns(
     release_guard.committed = true;
     if (on_output_registered)
         on_output_registered(metadata);
+    // Ordinary output routes become readable exactly with their metadata.
+    // Relabel mode keeps the value hidden in its spare until the staged runs
+    // are structurally spliced and the resident level changes identity.
+    if (trl_map != nullptr && resident_input_idx < 0) {
+        trl_map->SetValueReadSuppressed(output_bucket_uint16, false);
+        output_value_read_guard.active = false;
+    }
     const auto t_f4 = std::chrono::steady_clock::now();  // register+publish
 
     // Route-flip sweep: NOW that the output is registered and readable, move
