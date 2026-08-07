@@ -260,6 +260,13 @@ struct PartitionOutput {
     // it is only known once the merge has run, so it can only inform the NEXT birth.
     uint64_t keys_overlap_resident = 0;
     uint64_t keys_seen_for_overlap = 0;
+    // One bounded provenance stream per input run.  Every physical source KV
+    // contributes one full hash to its run's stream (including same-key
+    // duplicates).  After the complete output and all freshly witnessed
+    // destination routes publish, commit projects these hashes through each
+    // source value's own geometry and retires exactly that multiplicity.
+    std::vector<std::string> source_hash_paths;
+    std::vector<uint64_t> source_hash_counts;
     // Deep resident-retention path: hashes for output keys absent from the
     // retained resident generation. They are not inserted until the complete
     // output is registered, so no route can name unwritten output data.
@@ -517,6 +524,7 @@ bool MergePartition(const std::string& data_directory,
                     SealShared* seal_shared = nullptr,
                     size_t seal_part = 0,
                     const std::function<void(const BucketMetadata&)>* on_seal_publish = nullptr,
+                    bool spill_source_provenance = false,
                     bool emit_trl_segments = true) {
     // Charges this partition's ON-CPU time against its wall time. cmp-rd/cmp-wr
     // io time is already accounted, so wall - cpu - io is the merge's blocked
@@ -546,6 +554,47 @@ bool MergePartition(const std::string& data_directory,
     }
     const auto t_open = std::chrono::steady_clock::now();
     uint64_t keys_emitted = 0;
+
+    std::vector<int> source_hash_fds(input_runs.size(), -1);
+    std::vector<std::vector<uint64_t>> source_hash_bufs(input_runs.size());
+    out.source_hash_paths.resize(input_runs.size());
+    out.source_hash_counts.assign(input_runs.size(), 0);
+    if (spill_source_provenance) {
+        for (size_t i = 0; i < input_runs.size(); ++i) {
+            if (static_cast<int>(i) == resident_input_idx) continue;
+            source_hash_bufs[i].reserve(65536);
+            std::ostringstream name;
+            name << data_directory << "/" << output_bucket_id << "-" << std::hex
+                 << first_sstable_id << "-src" << i << ".provenance";
+            out.source_hash_paths[i] = name.str();
+            for (uint64_t attempt = 0;;) {
+                source_hash_fds[i] = open(out.source_hash_paths[i].c_str(),
+                                          O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                if (source_hash_fds[i] >= 0) break;
+                const int e = errno ? errno : EIO;
+                if (IoErrnoIsBug(e)) std::abort();
+                IoRetryBackoff("provenance-open", e, ++attempt, data_directory.c_str());
+            }
+        }
+    }
+    auto flush_source_hashes = [&](size_t i) {
+        auto& buf = source_hash_bufs[i];
+        const uint8_t* p = reinterpret_cast<const uint8_t*>(buf.data());
+        size_t left = buf.size() * sizeof(uint64_t);
+        while (left != 0) {
+            const ssize_t n = write(source_hash_fds[i], p, left);
+            if (n > 0) {
+                p += static_cast<size_t>(n);
+                left -= static_cast<size_t>(n);
+                continue;
+            }
+            const int e = errno ? errno : EIO;
+            if (e == EINTR) continue;
+            if (IoErrnoIsBug(e)) std::abort();
+            IoRetryBackoff("provenance-write", e, 1, data_directory.c_str());
+        }
+        buf.clear();
+    };
 
     uint64_t sstable_id = first_sstable_id;
     std::ostringstream sstable_name;
@@ -965,6 +1014,15 @@ bool MergePartition(const std::string& data_directory,
              refresh_resident_routes || refresh_source_values != nullptr)) {
             const uint64_t out_hash = trl_map->HashOfKey(key.data(), key.size());
             seg_hash_buf.push_back(out_hash);
+            if (spill_source_provenance) {
+                for (size_t ci : matched_cursors) {
+                    if (static_cast<int>(ci) == resident_input_idx) continue;
+                    source_hash_bufs[ci].push_back(out_hash);
+                    ++out.source_hash_counts[ci];
+                    if (source_hash_bufs[ci].size() >= 65536)
+                        flush_source_hashes(ci);
+                }
+            }
             for (size_t ci : matched_cursors) {
                 if (ci < source_refresh_enabled.size() && source_refresh_enabled[ci])
                     source_refresh_bufs[ci].push_back(out_hash);
@@ -1481,6 +1539,20 @@ bool MergePartition(const std::string& data_directory,
     out.t_trlseg += std::chrono::duration<double>(
         std::chrono::steady_clock::now() - te3).count();
     close(sstable_fd);
+    if (spill_source_provenance) {
+        for (size_t i = 0; i < source_hash_fds.size(); ++i) {
+            if (source_hash_fds[i] < 0) continue;
+            flush_source_hashes(i);
+            while (fsync(source_hash_fds[i]) != 0) {
+                const int e = errno ? errno : EIO;
+                if (e == EINTR) continue;
+                if (IoErrnoIsBug(e)) std::abort();
+                IoRetryBackoff("provenance-fsync", e, 1, data_directory.c_str());
+            }
+            close(source_hash_fds[i]);
+            source_hash_fds[i] = -1;
+        }
+    }
 
     // Final partition frontier: publish its complete durable shape, then move
     // every remaining route directly from inputs to the readable output. This
@@ -1734,12 +1806,10 @@ std::optional<BucketMetadata> CompactRuns(
         for (const std::string& bid : input_bucket_ids)
             flip_inputs.push_back(BucketIdToNumber(bid));
     }
-    const std::vector<uint16_t>& body_flip_inputs = flip_inputs;
-    // Level retirement consumes in-memory route generations directly. Its
-    // output hashes are never replayed, so serializing a second on-disk `.trl`
-    // copy is pure CPU, buffer, and device-write debt.
-    const bool emit_transfer_trl =
-        !(trl_map != nullptr && consumed_level_idx >= 0 && output_tier >= 0);
+    // Exact generation retirement: the merge re-witnesses surviving keys into
+    // the destination from their full hashes and journals each physical source
+    // copy by its contributing value.  Sources retire only after publication.
+    const bool exact_route_retirement = upper_route_transfer || bottom_route_transfer;
     // ── IN-PLACE BOTTOM RELABEL (opt-in: AXIOM_TRLMAP_RELABEL=1) ────────────────────────
     // The bottom's resident half is consumed ENTIRELY by this merge, its entries carry no
     // value bits (the id is cfg.valueMin), and MEASURED at 100M the destination's geometry
@@ -1773,6 +1843,10 @@ std::optional<BucketMetadata> CompactRuns(
             std::abort();
         }
     }
+    const std::vector<uint16_t>& body_flip_inputs = flip_inputs;
+    // Exact retirement still emits the output witness used by crash recovery.
+    const bool emit_transfer_trl = exact_route_retirement ||
+        !(trl_map != nullptr && consumed_level_idx >= 0 && output_tier >= 0);
     const auto t_f1 = std::chrono::steady_clock::now();  // alloc+seq+discover+notify
 
     // A stable bottom value is never recreated, so bitspace widens cannot rely
@@ -1990,6 +2064,7 @@ std::optional<BucketMetadata> CompactRuns(
                             overlap_input_idx,
                             seal_active ? &seal_shared : nullptr, 0,
                             seal_active ? &on_seal_publish : nullptr,
+                            exact_route_retirement,
                             emit_transfer_trl)) {
             // Environmental refusals block-and-retry INSIDE the body
             // (io_retry.h), so a false return can only be a violated
@@ -2090,6 +2165,7 @@ std::optional<BucketMetadata> CompactRuns(
                                        seal_active ? &seal_shared : nullptr,
                                        static_cast<size_t>(p),
                                        seal_active ? &on_seal_publish : nullptr,
+                                       exact_route_retirement,
                                        emit_transfer_trl) ? 1 : 0;
                 });
             }
@@ -2250,14 +2326,92 @@ std::optional<BucketMetadata> CompactRuns(
     }
     const auto t_f4 = std::chrono::steady_clock::now();  // register+publish
 
+    if (exact_route_retirement) {
+        uint64_t replayed = 0;
+        for (const PartitionOutput& part : parts) {
+            std::vector<int> fds;
+            std::vector<size_t> path_indices;
+            std::vector<uint64_t> remaining;
+            std::vector<std::vector<uint64_t>> hashes_by_value;
+            std::vector<uint16_t> source_values;
+            for (size_t i = 0; i < part.source_hash_paths.size(); ++i) {
+                if (part.source_hash_paths[i].empty()) continue;
+                int fd = open(part.source_hash_paths[i].c_str(), O_RDONLY);
+                if (fd < 0) {
+                    std::cerr << "[tiering] FATAL: cannot open source-provenance spill "
+                              << part.source_hash_paths[i] << std::endl;
+                    std::abort();
+                }
+                fds.push_back(fd);
+                path_indices.push_back(i);
+                remaining.push_back(part.source_hash_counts[i]);
+                hashes_by_value.emplace_back();
+                source_values.push_back(flip_inputs[i]);
+            }
+            // Keep replay memory independent of database size.  Each round is
+            // one coordinated, width-stable level pass with provenance still
+            // separated by value; 8M hashes bounds this transient at 64 MiB.
+            constexpr size_t kProvenanceRoundHashes = 8u << 20;
+            for (;;) {
+                size_t active = 0;
+                for (uint64_t n : remaining) active += (n != 0);
+                if (active == 0) break;
+                const size_t share = std::max<size_t>(1, kProvenanceRoundHashes / active);
+                for (size_t j = 0; j < fds.size(); ++j) {
+                    auto& hashes = hashes_by_value[j];
+                    hashes.resize(static_cast<size_t>(std::min<uint64_t>(remaining[j], share)));
+                    uint8_t* dst = reinterpret_cast<uint8_t*>(hashes.data());
+                    size_t left = hashes.size() * sizeof(uint64_t);
+                    while (left != 0) {
+                        const ssize_t n = read(fds[j], dst, left);
+                        if (n > 0) {
+                            dst += static_cast<size_t>(n);
+                            left -= static_cast<size_t>(n);
+                            continue;
+                        }
+                        if (n < 0 && errno == EINTR) continue;
+                        std::cerr << "[tiering] FATAL: short source-provenance spill read"
+                                  << std::endl;
+                        std::abort();
+                    }
+                    remaining[j] -= hashes.size();
+                    replayed += hashes.size();
+                }
+                trl_map->RemoveRoutesByHashBatchesIncremental(
+                    hashes_by_value, source_values);
+            }
+            for (size_t j = 0; j < fds.size(); ++j) {
+                uint8_t extra = 0;
+                ssize_t tail;
+                do { tail = read(fds[j], &extra, 1); } while (tail < 0 && errno == EINTR);
+                close(fds[j]);
+                if (tail != 0) {
+                    std::cerr << "[tiering] FATAL: source-provenance spill count mismatch"
+                              << std::endl;
+                    std::abort();
+                }
+                unlink(part.source_hash_paths[path_indices[j]].c_str());
+            }
+        }
+        const uint64_t remaining = trl_map->GetLevelPackedEntryCount(
+            static_cast<size_t>(consumed_level_idx));
+        if (remaining != 0) {
+            std::cerr << "[tiering] FATAL: exact source retirement left " << remaining
+                      << " routes in consumed level " << consumed_level_idx << std::endl;
+            std::abort();
+        }
+        std::cerr << "[tiering] exact-route-retirement committed source-level="
+                  << consumed_level_idx << " retired=" << replayed << std::endl;
+    }
+
     // Every emitted physical KV installed exactly one output route during the
     // merge body. Registration makes the complete output readable; only now
     // can the consumed source slot be cleared. This follows the disk merge's
     // same-key deduplication while retaining separate entries for distinct KVs
     // that happen to share a packed fingerprint.
-    if (upper_route_transfer) {
+    if (upper_route_transfer && !exact_route_retirement) {
         trl_map->ResetLevelSlot(static_cast<uint32_t>(consumed_level_idx));
-    } else if (bottom_route_transfer) {
+    } else if (bottom_route_transfer && !exact_route_retirement) {
         // The resident bottom already contributes exactly one route for each
         // resident output key. During the merge body we inserted exactly one
         // route for each output key absent from that resident. The complete

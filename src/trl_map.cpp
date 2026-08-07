@@ -5078,7 +5078,7 @@ void TRLMap::ObserveDuplication(const uint64_t* hashes, size_t n, uint16_t value
 
 void TRLMap::PutHashBatchDirect(uint64_t* hashes, size_t n, uint16_t value,
                           const std::string& sstable_id, bool replace,
-                          bool append_to_run, bool presorted) {
+                          bool append_to_run, bool presorted, bool width_frozen) {
     if (n == 0) return;
 
     // Duplication observation FIRST: before the in-place radix sort (so the
@@ -5171,7 +5171,7 @@ void TRLMap::PutHashBatchDirect(uint64_t* hashes, size_t n, uint16_t value,
     // case even at this size; the boundary extension guarantees no chunk
     // spans two sections.
     const size_t kSweepSliceKeys = 8u * kSectionKeys;
-    auto run_slices = [this, value, replace, append_to_run,
+    auto run_slices = [this, value, replace, append_to_run, width_frozen,
                        kSweepSliceKeys, &same_chunk_prefix](
                           uint64_t* h, size_t cnt) {
         size_t done = 0;
@@ -5180,7 +5180,8 @@ void TRLMap::PutHashBatchDirect(uint64_t* hashes, size_t n, uint16_t value,
             while (done + take < cnt &&
                    same_chunk_prefix(h[done + take - 1], h[done + take]))
                 ++take;
-            PutHashBatchSection(h + done, take, value, replace, append_to_run);
+            PutHashBatchSection(h + done, take, value, replace, append_to_run,
+                                width_frozen);
             done += take;
         }
     };
@@ -5268,7 +5269,11 @@ void TRLMap::PutHashBatchDirect(uint64_t* hashes, size_t n, uint16_t value,
 // mig->old_chunk_valid flips 1->0), the same guarantee the per-key insert
 // relies on. Route every hash, then process chunk groups under their locks.
 void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value,
-                                 bool replace, bool append_to_run) {
+                                 bool replace, bool append_to_run,
+                                 bool width_frozen) {
+    std::shared_lock<std::shared_mutex> freeze;
+    if (!width_frozen)
+        freeze = std::shared_lock<std::shared_mutex>(width_freeze_);
     // Migration-redirected keys are NOT inserted under the section guard: a
     // section spans up to ~half a million keys, and per-key staging inserts
     // under one RCU read section starve a concurrent migration's
@@ -6816,7 +6821,7 @@ bool TRLMap::TransferLevelFingerprints(uint32_t source_level,
             // source level remained unavailable to producers.
             PutHashBatchDirect(fingerprints.data(), fingerprints.size(),
                                destination_value, std::string(), false, false,
-                               true);
+                               true, true);
             const uint64_t after = destination_level < level_packed_entry_counts_len_
                 ? level_packed_entry_counts_[destination_level].load(
                       std::memory_order_relaxed)

@@ -292,7 +292,7 @@ public:
     void PutHashBatchDirect(uint64_t* hashes, size_t n, uint16_t value,
                             const std::string& sstable_id = std::string(),
                             bool replace = false, bool append_to_run = false,
-                            bool presorted = false);
+                            bool presorted = false, bool width_frozen = false);
     // Delta cap in entries. 0 = fold every batch immediately, i.e. behaviour
     // identical to having no delta at all.
     void SetInsertDeltaCap(size_t entries) { delta_cap_ = entries; }
@@ -319,7 +319,8 @@ public:
     // RebuildLayoutForConfigs waits on that grace period (measured 45-65s
     // whole-system stall when a flush batch crossed an L0 migration).
     void PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value,
-                             bool replace = false, bool append_to_run = false);
+                             bool replace = false, bool append_to_run = false,
+                             bool width_frozen = false);
     // REMOVE batches are deliberately ONE section (never slice them): the
     // sweep's insert-before-remove protection needs registry widths pinned
     // across the whole batch — see RemoveRoutesByHashBatch in the .cpp.
