@@ -293,6 +293,18 @@ public:
                             const std::string& sstable_id = std::string(),
                             bool replace = false, bool append_to_run = false,
                             bool presorted = false, bool width_frozen = false);
+    // Compaction domain transfer variant. The caller must hold
+    // AcquireSweepWidthFreeze(); this preserves ordinary live-entry accounting
+    // without recursively acquiring the width freeze.
+    void PutHashBatchWidthFrozen(uint64_t* hashes, size_t n, uint16_t value);
+    // Number of leading hash bits identifying a whole source chunk for all of
+    // `values`. The caller must hold AcquireSweepWidthFreeze(). A transfer
+    // domain using no more than this many bits cannot split an alias class.
+    unsigned MinChunkPrefixBitsWidthFrozen(const std::vector<uint16_t>& values) const;
+    // Exact commit check for a shared physical level. Returns the number of
+    // packed entries whose value is in `values`; caller holds the width freeze.
+    uint64_t CountPackedEntriesForValuesWidthFrozen(
+        const std::vector<uint16_t>& values) const;
     // Delta cap in entries. 0 = fold every batch immediately, i.e. behaviour
     // identical to having no delta at all.
     void SetInsertDeltaCap(size_t entries) { delta_cap_ = entries; }

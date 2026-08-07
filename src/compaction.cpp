@@ -23,6 +23,7 @@
 #include <fstream>
 #include <thread>
 #include <atomic>
+#include <array>
 #include <zstd.h>
 
 namespace axiom {
@@ -267,6 +268,8 @@ struct PartitionOutput {
     // source value's own geometry and retires exactly that multiplicity.
     std::vector<std::string> source_hash_paths;
     std::vector<uint64_t> source_hash_counts;
+    std::string output_hash_path;
+    uint64_t output_hash_count = 0;
     // Deep resident-retention path: hashes for output keys absent from the
     // retained resident generation. They are not inserted until the complete
     // output is registered, so no route can name unwritten output data.
@@ -557,9 +560,23 @@ bool MergePartition(const std::string& data_directory,
 
     std::vector<int> source_hash_fds(input_runs.size(), -1);
     std::vector<std::vector<uint64_t>> source_hash_bufs(input_runs.size());
+    int output_hash_fd = -1;
+    std::vector<uint64_t> output_hash_buf;
     out.source_hash_paths.resize(input_runs.size());
     out.source_hash_counts.assign(input_runs.size(), 0);
     if (spill_source_provenance) {
+        std::ostringstream output_name;
+        output_name << data_directory << "/" << output_bucket_id << "-" << std::hex
+                    << first_sstable_id << "-output.provenance";
+        out.output_hash_path = output_name.str();
+        output_hash_fd = open(out.output_hash_path.c_str(),
+                              O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (output_hash_fd < 0) {
+            std::cerr << "[tiering] FATAL: cannot open output-provenance spill "
+                      << out.output_hash_path << std::endl;
+            std::abort();
+        }
+        output_hash_buf.reserve(65536);
         for (size_t i = 0; i < input_runs.size(); ++i) {
             if (static_cast<int>(i) == resident_input_idx) continue;
             source_hash_bufs[i].reserve(65536);
@@ -594,6 +611,23 @@ bool MergePartition(const std::string& data_directory,
             IoRetryBackoff("provenance-write", e, 1, data_directory.c_str());
         }
         buf.clear();
+    };
+    auto flush_output_hashes = [&]() {
+        const uint8_t* p = reinterpret_cast<const uint8_t*>(output_hash_buf.data());
+        size_t left = output_hash_buf.size() * sizeof(uint64_t);
+        while (left != 0) {
+            const ssize_t n = write(output_hash_fd, p, left);
+            if (n > 0) {
+                p += static_cast<size_t>(n);
+                left -= static_cast<size_t>(n);
+                continue;
+            }
+            const int e = errno ? errno : EIO;
+            if (e == EINTR) continue;
+            if (IoErrnoIsBug(e)) std::abort();
+            IoRetryBackoff("output-provenance-write", e, 1, data_directory.c_str());
+        }
+        output_hash_buf.clear();
     };
 
     uint64_t sstable_id = first_sstable_id;
@@ -890,10 +924,11 @@ bool MergePartition(const std::string& data_directory,
             if (!flip_input_numbers.empty()) {
                 // In relabel mode the flip set is the NON-RESIDENT keys only (staged
                 // separately at emit); otherwise it is every output key, as before.
-                if (resident_input_idx >= 0 && !eager_supersede)
+                if (resident_input_idx >= 0 && !eager_supersede &&
+                    !spill_source_provenance)
                     flip_buf.insert(flip_buf.end(), flip_hash_buf.begin(),
                                     flip_hash_buf.end());
-                else if (!eager_supersede)
+                else if (!eager_supersede && !spill_source_provenance)
                     flip_buf.insert(flip_buf.end(), seg_hash_buf.begin(), seg_hash_buf.end());
             }
             // EAGER SUPERSESSION: retain every emitted hash plus the exact
@@ -1053,6 +1088,12 @@ bool MergePartition(const std::string& data_directory,
                 } else {
                     flip_hash_buf.push_back(out_hash);   // genuinely new bottom route
                 }
+            }
+            if (spill_source_provenance &&
+                (resident_input_idx < 0 || !resident_contributed)) {
+                output_hash_buf.push_back(out_hash);
+                ++out.output_hash_count;
+                if (output_hash_buf.size() >= 65536) flush_output_hashes();
             }
             if (seg_hash_buf.size() >= 65536) flush_seg_hashes();
         }
@@ -1540,6 +1581,15 @@ bool MergePartition(const std::string& data_directory,
         std::chrono::steady_clock::now() - te3).count();
     close(sstable_fd);
     if (spill_source_provenance) {
+        flush_output_hashes();
+        while (fsync(output_hash_fd) != 0) {
+            const int e = errno ? errno : EIO;
+            if (e == EINTR) continue;
+            if (IoErrnoIsBug(e)) std::abort();
+            IoRetryBackoff("provenance-fsync", e, 1, data_directory.c_str());
+        }
+        close(output_hash_fd);
+        output_hash_fd = -1;
         for (size_t i = 0; i < source_hash_fds.size(); ++i) {
             if (source_hash_fds[i] < 0) continue;
             flush_source_hashes(i);
@@ -2327,81 +2377,257 @@ std::optional<BucketMetadata> CompactRuns(
     const auto t_f4 = std::chrono::steady_clock::now();  // register+publish
 
     if (exact_route_retirement) {
-        uint64_t replayed = 0;
+        // A removal is lookahead-lossy, so a key-range partition is not a safe
+        // retirement frontier: hashes from two key ranges can alias. Rebucket
+        // both sides by the high hash nibble. Once the destination routes for
+        // one alias-closed domain are all installed, that domain's exact source
+        // provenance may retire without waiting for the rest of the database.
+        constexpr unsigned kBucketBits = 4;
+        constexpr size_t kBuckets = size_t{1} << kBucketBits;
+        constexpr size_t kIoRecords = 65536;
+        struct SourceRecord {
+            uint64_t hash;
+            uint16_t value;
+            uint16_t reserved16 = 0;
+            uint32_t reserved32 = 0;
+        };
+        static_assert(sizeof(SourceRecord) == 16);
+
+        std::array<std::string, kBuckets> output_paths;
+        std::array<std::string, kBuckets> source_paths;
+        std::array<int, kBuckets> output_fds;
+        std::array<int, kBuckets> source_fds;
+        std::array<std::vector<uint64_t>, kBuckets> output_bufs;
+        std::array<std::vector<SourceRecord>, kBuckets> source_bufs;
+        std::array<uint64_t, kBuckets> output_counts{};
+        std::array<uint64_t, kBuckets> source_counts{};
+        output_fds.fill(-1);
+        source_fds.fill(-1);
+        auto write_all = [&](int fd, const void* data, size_t bytes,
+                             const char* operation) {
+            const uint8_t* p = static_cast<const uint8_t*>(data);
+            while (bytes != 0) {
+                const ssize_t n = write(fd, p, bytes);
+                if (n > 0) {
+                    p += static_cast<size_t>(n);
+                    bytes -= static_cast<size_t>(n);
+                    continue;
+                }
+                const int e = errno ? errno : EIO;
+                if (e == EINTR) continue;
+                if (IoErrnoIsBug(e)) std::abort();
+                IoRetryBackoff(operation, e, 1, data_directory.c_str());
+            }
+        };
+        auto read_exact = [&](int fd, void* data, size_t bytes, const char* what) {
+            uint8_t* p = static_cast<uint8_t*>(data);
+            while (bytes != 0) {
+                const ssize_t n = read(fd, p, bytes);
+                if (n > 0) {
+                    p += static_cast<size_t>(n);
+                    bytes -= static_cast<size_t>(n);
+                    continue;
+                }
+                if (n < 0 && errno == EINTR) continue;
+                std::cerr << "[tiering] FATAL: short " << what << " read" << std::endl;
+                std::abort();
+            }
+        };
+        for (size_t b = 0; b < kBuckets; ++b) {
+            std::ostringstream base;
+            base << data_directory << "/" << output_bucket_id
+                 << "-transfer-domain-" << std::hex << b;
+            output_paths[b] = base.str() + ".out";
+            source_paths[b] = base.str() + ".src";
+            output_fds[b] = open(output_paths[b].c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            source_fds[b] = open(source_paths[b].c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            if (output_fds[b] < 0 || source_fds[b] < 0) {
+                std::cerr << "[tiering] FATAL: cannot create route-transfer domain"
+                          << std::endl;
+                std::abort();
+            }
+            output_bufs[b].reserve(kIoRecords);
+            source_bufs[b].reserve(kIoRecords);
+        }
+        auto flush_output_bucket = [&](size_t b) {
+            write_all(output_fds[b], output_bufs[b].data(),
+                      output_bufs[b].size() * sizeof(uint64_t),
+                      "transfer-domain-write");
+            output_bufs[b].clear();
+        };
+        auto flush_source_bucket = [&](size_t b) {
+            write_all(source_fds[b], source_bufs[b].data(),
+                      source_bufs[b].size() * sizeof(SourceRecord),
+                      "transfer-domain-write");
+            source_bufs[b].clear();
+        };
+
+        uint64_t expected_outputs = 0;
+        uint64_t expected_sources = 0;
+        std::vector<uint64_t> io_hashes(kIoRecords);
         for (const PartitionOutput& part : parts) {
-            std::vector<int> fds;
-            std::vector<size_t> path_indices;
-            std::vector<uint64_t> remaining;
-            std::vector<std::vector<uint64_t>> hashes_by_value;
-            std::vector<uint16_t> source_values;
+            expected_outputs += part.output_hash_count;
+            int fd = open(part.output_hash_path.c_str(), O_RDONLY);
+            if (fd < 0) std::abort();
+            uint64_t remaining = part.output_hash_count;
+            while (remaining != 0) {
+                const size_t n = static_cast<size_t>(
+                    std::min<uint64_t>(remaining, io_hashes.size()));
+                read_exact(fd, io_hashes.data(), n * sizeof(uint64_t),
+                           "output-provenance spill");
+                for (size_t i = 0; i < n; ++i) {
+                    const size_t b = io_hashes[i] >> (64 - kBucketBits);
+                    output_bufs[b].push_back(io_hashes[i]);
+                    ++output_counts[b];
+                    if (output_bufs[b].size() == kIoRecords) flush_output_bucket(b);
+                }
+                remaining -= n;
+            }
+            close(fd);
+            unlink(part.output_hash_path.c_str());
             for (size_t i = 0; i < part.source_hash_paths.size(); ++i) {
                 if (part.source_hash_paths[i].empty()) continue;
-                int fd = open(part.source_hash_paths[i].c_str(), O_RDONLY);
-                if (fd < 0) {
-                    std::cerr << "[tiering] FATAL: cannot open source-provenance spill "
-                              << part.source_hash_paths[i] << std::endl;
-                    std::abort();
-                }
-                fds.push_back(fd);
-                path_indices.push_back(i);
-                remaining.push_back(part.source_hash_counts[i]);
-                hashes_by_value.emplace_back();
-                source_values.push_back(flip_inputs[i]);
-            }
-            // Keep replay memory independent of database size.  Each round is
-            // one coordinated, width-stable level pass with provenance still
-            // separated by value; 8M hashes bounds this transient at 64 MiB.
-            constexpr size_t kProvenanceRoundHashes = 8u << 20;
-            for (;;) {
-                size_t active = 0;
-                for (uint64_t n : remaining) active += (n != 0);
-                if (active == 0) break;
-                const size_t share = std::max<size_t>(1, kProvenanceRoundHashes / active);
-                for (size_t j = 0; j < fds.size(); ++j) {
-                    auto& hashes = hashes_by_value[j];
-                    hashes.resize(static_cast<size_t>(std::min<uint64_t>(remaining[j], share)));
-                    uint8_t* dst = reinterpret_cast<uint8_t*>(hashes.data());
-                    size_t left = hashes.size() * sizeof(uint64_t);
-                    while (left != 0) {
-                        const ssize_t n = read(fds[j], dst, left);
-                        if (n > 0) {
-                            dst += static_cast<size_t>(n);
-                            left -= static_cast<size_t>(n);
-                            continue;
-                        }
-                        if (n < 0 && errno == EINTR) continue;
-                        std::cerr << "[tiering] FATAL: short source-provenance spill read"
-                                  << std::endl;
-                        std::abort();
+                expected_sources += part.source_hash_counts[i];
+                fd = open(part.source_hash_paths[i].c_str(), O_RDONLY);
+                if (fd < 0) std::abort();
+                remaining = part.source_hash_counts[i];
+                while (remaining != 0) {
+                    const size_t n = static_cast<size_t>(
+                        std::min<uint64_t>(remaining, io_hashes.size()));
+                    read_exact(fd, io_hashes.data(), n * sizeof(uint64_t),
+                               "source-provenance spill");
+                    for (size_t j = 0; j < n; ++j) {
+                        const size_t b = io_hashes[j] >> (64 - kBucketBits);
+                        source_bufs[b].push_back({io_hashes[j], flip_inputs[i]});
+                        ++source_counts[b];
+                        if (source_bufs[b].size() == kIoRecords) flush_source_bucket(b);
                     }
-                    remaining[j] -= hashes.size();
-                    replayed += hashes.size();
+                    remaining -= n;
                 }
-                trl_map->RemoveRoutesByHashBatchesIncremental(
-                    hashes_by_value, source_values);
-            }
-            for (size_t j = 0; j < fds.size(); ++j) {
-                uint8_t extra = 0;
-                ssize_t tail;
-                do { tail = read(fds[j], &extra, 1); } while (tail < 0 && errno == EINTR);
-                close(fds[j]);
-                if (tail != 0) {
-                    std::cerr << "[tiering] FATAL: source-provenance spill count mismatch"
-                              << std::endl;
-                    std::abort();
-                }
-                unlink(part.source_hash_paths[path_indices[j]].c_str());
+                close(fd);
+                unlink(part.source_hash_paths[i].c_str());
             }
         }
-        const uint64_t remaining = trl_map->GetLevelPackedEntryCount(
-            static_cast<size_t>(consumed_level_idx));
+        for (size_t b = 0; b < kBuckets; ++b) {
+            flush_output_bucket(b);
+            flush_source_bucket(b);
+            for (int fd : {output_fds[b], source_fds[b]}) {
+                while (fsync(fd) != 0) {
+                    const int e = errno ? errno : EIO;
+                    if (e == EINTR) continue;
+                    if (IoErrnoIsBug(e)) std::abort();
+                    IoRetryBackoff("transfer-domain-fsync", e, 1,
+                                   data_directory.c_str());
+                }
+            }
+            close(output_fds[b]);
+            close(source_fds[b]);
+        }
+
+        std::vector<uint16_t> source_values;
+        for (size_t i = 0; i < flip_inputs.size(); ++i) {
+            bool present = false;
+            for (const PartitionOutput& part : parts)
+                present = present || (i < part.source_hash_counts.size() &&
+                                      part.source_hash_counts[i] != 0);
+            if (present) source_values.push_back(flip_inputs[i]);
+        }
+        uint64_t inserted = 0;
+        uint64_t replayed = 0;
+        auto width_freeze = trl_map->AcquireSweepWidthFreeze();
+        const unsigned domain_bits = std::min<unsigned>(
+            kBucketBits, trl_map->MinChunkPrefixBitsWidthFrozen(source_values));
+        const size_t domain_count = size_t{1} << domain_bits;
+        const size_t buckets_per_domain = kBuckets / domain_count;
+        constexpr size_t kTransferBatch = 1u << 20;
+        std::vector<uint64_t> output_batch(kTransferBatch);
+        std::vector<std::vector<uint64_t>> hashes_by_value(source_values.size());
+        if (source_values.empty() && expected_sources != 0) std::abort();
+        for (auto& hashes : hashes_by_value)
+            hashes.reserve(kTransferBatch / std::max<size_t>(1, source_values.size()) + 1);
+        std::vector<SourceRecord> source_batch(kTransferBatch);
+        for (size_t domain = 0; domain < domain_count; ++domain) {
+            const size_t first_bucket = domain * buckets_per_domain;
+            const size_t last_bucket = first_bucket + buckets_per_domain;
+            // Publish complete replacement coverage for this alias-closed
+            // domain before retiring even one source route from it.
+            for (size_t b = first_bucket; b < last_bucket; ++b) {
+                int fd = open(output_paths[b].c_str(), O_RDONLY);
+                if (fd < 0) std::abort();
+                uint64_t left = output_counts[b];
+                while (left != 0) {
+                    const size_t n = static_cast<size_t>(
+                        std::min<uint64_t>(left, output_batch.size()));
+                    read_exact(fd, output_batch.data(), n * sizeof(uint64_t),
+                               "transfer-domain output");
+                    trl_map->PutHashBatchWidthFrozen(output_batch.data(), n,
+                                                     route_output_num);
+                    inserted += n;
+                    left -= n;
+                }
+                close(fd);
+                unlink(output_paths[b].c_str());
+            }
+            for (size_t b = first_bucket; b < last_bucket; ++b) {
+                int fd = open(source_paths[b].c_str(), O_RDONLY);
+                if (fd < 0) std::abort();
+                uint64_t left = source_counts[b];
+                while (left != 0) {
+                    const size_t n = static_cast<size_t>(
+                        std::min<uint64_t>(left, source_batch.size()));
+                    read_exact(fd, source_batch.data(), n * sizeof(SourceRecord),
+                               "transfer-domain source");
+                    for (auto& hashes : hashes_by_value) hashes.clear();
+                    for (size_t i = 0; i < n; ++i) {
+                        const auto it = std::find(source_values.begin(), source_values.end(),
+                                                  source_batch[i].value);
+                        if (it == source_values.end()) std::abort();
+                        hashes_by_value[static_cast<size_t>(it - source_values.begin())]
+                            .push_back(source_batch[i].hash);
+                    }
+                    trl_map->RemoveRoutesByHashBatchesIncremental(
+                        hashes_by_value, source_values);
+                    replayed += n;
+                    left -= n;
+                }
+                close(fd);
+                unlink(source_paths[b].c_str());
+            }
+        }
+        if (inserted != expected_outputs || replayed != expected_sources) {
+            std::cerr << "[tiering] FATAL: route-transfer provenance count mismatch"
+                      << " inserted=" << inserted << "/" << expected_outputs
+                      << " retired=" << replayed << "/" << expected_sources << std::endl;
+            std::abort();
+        }
+        const uint64_t remaining = upper_route_transfer
+            ? trl_map->GetLevelPackedEntryCount(static_cast<size_t>(consumed_level_idx))
+            : trl_map->CountPackedEntriesForValuesWidthFrozen(source_values);
         if (remaining != 0) {
             std::cerr << "[tiering] FATAL: exact source retirement left " << remaining
-                      << " routes in consumed level " << consumed_level_idx << std::endl;
+                      << (upper_route_transfer ? " routes in consumed level "
+                                               : " routes for retired source values in level ")
+                      << consumed_level_idx
+                      << " expected-sources=" << expected_sources
+                      << " replayed=" << replayed
+                      << " expected-outputs=" << expected_outputs
+                      << " inserted=" << inserted
+                      << " domains=" << domain_count << " per-value=[";
+            for (uint16_t value : source_values) {
+                uint64_t count = 0;
+                for (const PartitionOutput& part : parts)
+                    for (size_t i = 0; i < flip_inputs.size(); ++i)
+                        if (flip_inputs[i] == value && i < part.source_hash_counts.size())
+                            count += part.source_hash_counts[i];
+                std::cerr << " " << value << ":" << count;
+            }
+            std::cerr << " ]" << std::endl;
             std::abort();
         }
         std::cerr << "[tiering] exact-route-retirement committed source-level="
-                  << consumed_level_idx << " retired=" << replayed << std::endl;
+                  << consumed_level_idx << " retired=" << replayed
+                  << " inserted=" << inserted << " domains=" << domain_count
+                  << std::endl;
     }
 
     // Every emitted physical KV installed exactly one output route during the

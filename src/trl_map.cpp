@@ -4915,6 +4915,63 @@ void TRLMap::PutHashBatch(uint64_t* hashes, size_t n, uint16_t value,
     if (delta_entries_.load(std::memory_order_relaxed) >= delta_cap_) DeltaFold();
 }
 
+void TRLMap::PutHashBatchWidthFrozen(uint64_t* hashes, size_t n, uint16_t value) {
+    if (n && value < kTrlMaxValueId)
+        value_entries_[value].fetch_add(n, std::memory_order_relaxed);
+    PutHashBatchDirect(hashes, n, value, std::string(), false, false,
+                       false, true);
+}
+
+unsigned TRLMap::MinChunkPrefixBitsWidthFrozen(
+    const std::vector<uint16_t>& values) const {
+    RcuReadGuard rcu;
+    const Layout& lay = *rcu_dereference(layout_);
+    unsigned result = 64;
+    for (uint16_t value : values) {
+        const uint32_t li = LevelForValue(lay.levels, value);
+        const unsigned bsp = lay.levels[li].cfg.bitSpacePower;
+        result = std::min(result,
+                          bsp > kTrlSlotsPerChunkLog2
+                              ? bsp - kTrlSlotsPerChunkLog2
+                              : 0U);
+    }
+    return result == 64 ? 0 : result;
+}
+
+uint64_t TRLMap::CountPackedEntriesForValuesWidthFrozen(
+    const std::vector<uint16_t>& values) const {
+    if (values.empty()) return 0;
+    RcuReadGuard rcu;
+    const Layout& lay = *rcu_dereference(layout_);
+    uint64_t count = 0;
+    for (size_t li = 0; li < lay.levels.size(); ++li) {
+        const LevelState& st = lay.levels[li];
+        bool relevant = false;
+        for (uint16_t value : values)
+            relevant = relevant || LevelForValue(lay.levels, value) == li;
+        if (!relevant) continue;
+        for (uint64_t lc = 0; lc < st.chunkCount; ++lc) {
+            const uint64_t cidx = st.baseChunk + lc;
+            LockChunkAt(lay.lock_bitmap, cidx);
+            if (lay.chunk_segs[cidx >> kChunkSegLog2] != nullptr) {
+                const Chunk& chunk = ChunkAt(lay, cidx);
+                const uint8_t* entries = chunk.entries_handle
+                    ? PinEntries(chunk.entries_handle) : nullptr;
+                for (uint32_t ei = 0; entries != nullptr && ei < chunk.elementCount; ++ei) {
+                    const size_t bit = static_cast<size_t>(ei) * st.bitsPerEntry;
+                    const uint64_t local = UnpackBits(
+                        entries, bit + 1 + st.cfg.lookaheadBits, st.cfg.valueBits);
+                    const uint16_t value = static_cast<uint16_t>(st.cfg.valueMin + local);
+                    count += std::find(values.begin(), values.end(), value) != values.end();
+                }
+                if (entries != nullptr) ReleaseEntries(chunk.entries_handle);
+            }
+            UnlockChunkAt(lay.lock_bitmap, cidx);
+        }
+    }
+    return count;
+}
+
 void TRLMap::DeltaInsert(const uint64_t* hashes, size_t n, uint16_t value) {
     for (size_t i = 0; i < n; ++i) {
         DeltaShard& sh = delta_[DeltaShardFor(hashes[i])];
