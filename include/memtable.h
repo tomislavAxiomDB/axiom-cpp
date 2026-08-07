@@ -251,6 +251,7 @@ public:
     size_t GetSize() const;
     size_t GetMaxSize() const;
     size_t GetEntryCount() const;
+    std::optional<std::pair<uint64_t, uint64_t>> GetSequenceRange() const;
     bool IsFull() const;
 
 private:
@@ -323,6 +324,8 @@ private:
     MemtableArena arena_;
     size_t total_on_disk_size_ = 0;   // varint(klen)+key+varint(vlen)+value, updates replace
     size_t max_memtable_size_;
+    std::atomic<uint64_t> min_sequence_{UINT64_MAX};
+    std::atomic<uint64_t> max_sequence_{0};
     // Put exclusive (rehash vs concurrent find is UB), Get/snapshot shared.
     mutable std::shared_mutex rw_lock_;
 
@@ -582,6 +585,17 @@ public:
     // Get number of memtables in the set
     size_t GetCount() const;
 
+    // Logical placement is assigned when the set is created. Flush workers may
+    // finish out of order, so neither bucket ID nor flush completion order is a
+    // valid generation clock.
+    void AssignL0Position(uint64_t generation_seq, uint32_t slot) {
+        l0_generation_seq_ = generation_seq;
+        l0_generation_slot_ = slot;
+    }
+    uint64_t L0GenerationSeq() const { return l0_generation_seq_; }
+    uint32_t L0GenerationSlot() const { return l0_generation_slot_; }
+    std::optional<std::pair<uint64_t, uint64_t>> GetSequenceRange() const;
+
     // ── Reader registration (read-path convoy fix) ──────────────────────────
     //
     // Database::Get used to hold a GLOBAL exclusive mutex (active_set_mutex_,
@@ -627,6 +641,8 @@ private:
     // changed the reproduction rate.
     std::atomic<uint32_t> inflight_writers_{0};
     size_t num_memtables_;
+    uint64_t l0_generation_seq_ = 0;
+    uint32_t l0_generation_slot_ = 0;
     mutable std::atomic<int> readers_{0};
 };
 

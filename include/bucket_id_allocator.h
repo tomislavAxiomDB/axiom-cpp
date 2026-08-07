@@ -25,6 +25,8 @@ public:
     uint32_t id;
     uint64_t min_seq;
     uint64_t max_seq;
+    std::optional<uint64_t> generation_seq;
+    std::optional<uint32_t> generation_slot;
   };
 
   // data_directory: where marker files live (e.g. same as DB data dir).
@@ -43,7 +45,10 @@ public:
   // bucket-<id>-<seq>-<seq>.marker.
   // Does NOT increment next_seq; caller must call NotifyL0Complete(id) when the L0 run finishes.
   // Returns (bucket_id string e.g. "bucket-5", seq). On failure returns ("", 0) and sets ec.
-  std::pair<std::string, uint64_t> AllocateForL0(std::error_code& ec);
+  std::string AllocateForL0(uint64_t min_op_seq, uint64_t max_op_seq,
+                            uint64_t generation_seq, uint32_t generation_slot,
+                            uint32_t runs_per_generation,
+                            uint32_t max_generations, std::error_code& ec);
 
   // Call when an L0 run has completed (advances next_seq and marks the run complete,
   // making it eligible for tier compaction scheduling).
@@ -78,6 +83,8 @@ public:
   // Complete runs whose IDs fall in the given tier, oldest first
   // (max_seq ascending). Runs still being written are excluded.
   std::vector<TierRun> GetCompleteRunsInTier(uint32_t tier) const;
+  size_t GetPhysicalRunCountInTier(uint32_t tier) const;
+  uint64_t NextL0SetOrdinal(uint32_t slots_per_generation) const;
 
   // Release a reserved bucket ID (e.g. compaction failed after AllocateBucket). Puts ID back in free set.
   void ReleaseBucket(uint32_t bucket_id);
@@ -117,6 +124,8 @@ private:
     uint64_t min_seq;
     uint64_t max_seq;
     std::string marker_path;
+    std::optional<uint64_t> generation_seq;
+    std::optional<uint32_t> generation_slot;
     bool complete = true;  // false only for an L0 run between AllocateForL0 and NotifyL0Complete
   };
 
@@ -128,10 +137,10 @@ private:
   std::vector<RunInfo> runs_;           // all live runs (have a marker)
   std::vector<uint32_t> free_set_;     // IDs that do not have a marker
   std::set<uint32_t> pending_ids_;     // IDs reserved by AllocateBucket(), not yet registered
-  uint64_t next_seq_;                  // next sequence number to assign for L0
 
   bool removeOrphanMarkers(std::error_code& ec);
   std::string markerPath(uint32_t id, uint64_t min_seq, uint64_t max_seq) const;
+  std::string l0GenerationPath(uint32_t id) const;
   int tierOfLocked(uint32_t bucket_id) const;
   std::string allocateFromRangeLocked(uint32_t lo, uint32_t hi, std::error_code& ec);
 };

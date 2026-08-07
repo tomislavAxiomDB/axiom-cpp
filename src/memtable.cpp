@@ -42,12 +42,22 @@ void Memtable::Reset(size_t max_size) {
     arena_.ReleaseSlabs();
     total_on_disk_size_ = 0;
     max_memtable_size_ = max_size;
+    min_sequence_.store(UINT64_MAX, std::memory_order_relaxed);
+    max_sequence_.store(0, std::memory_order_relaxed);
     NfInit(max_size);   // safe: holding rw_lock_ exclusively and the table is empty
 }
 
 void Memtable::Put(const uint8_t* key, size_t key_len,
                    const uint8_t* value, size_t value_len,
                    uint64_t sequence_number) {
+    uint64_t old_min = min_sequence_.load(std::memory_order_relaxed);
+    while (sequence_number < old_min &&
+           !min_sequence_.compare_exchange_weak(old_min, sequence_number,
+                                                std::memory_order_relaxed)) {}
+    uint64_t old_max = max_sequence_.load(std::memory_order_relaxed);
+    while (sequence_number > old_max &&
+           !max_sequence_.compare_exchange_weak(old_max, sequence_number,
+                                                std::memory_order_relaxed)) {}
     const MemSpan probe{key, static_cast<uint32_t>(key_len)};
     const size_t key_varint_size = VarintSize(static_cast<uint32_t>(key_len));
     const size_t value_varint_size = VarintSize(static_cast<uint32_t>(value_len));
@@ -277,6 +287,12 @@ size_t Memtable::GetEntryCount() const {
     return entries_;
 }
 
+std::optional<std::pair<uint64_t, uint64_t>> Memtable::GetSequenceRange() const {
+    const uint64_t lo = min_sequence_.load(std::memory_order_relaxed);
+    if (lo == UINT64_MAX) return std::nullopt;
+    return std::make_pair(lo, max_sequence_.load(std::memory_order_relaxed));
+}
+
 bool Memtable::IsFull() const {
     // Fullness is the larger of the on-disk estimate and actual arena usage:
     // under same-key update churn the arena accumulates dead value versions
@@ -359,6 +375,19 @@ Memtable* MemtableSet::SelectMemtable() {
 
     // All memtables are full
     return nullptr;
+}
+
+std::optional<std::pair<uint64_t, uint64_t>> MemtableSet::GetSequenceRange() const {
+    uint64_t lo = UINT64_MAX;
+    uint64_t hi = 0;
+    for (const Memtable* memtable : memtables_) {
+        const auto range = memtable->GetSequenceRange();
+        if (!range) continue;
+        lo = std::min(lo, range->first);
+        hi = std::max(hi, range->second);
+    }
+    if (lo == UINT64_MAX) return std::nullopt;
+    return std::make_pair(lo, hi);
 }
 
 bool MemtableSet::AreAllFull() const {

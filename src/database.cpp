@@ -139,7 +139,10 @@ Database::Database(const DatabaseConfig& config)
         // Depth 2 graded (t0 K=k_l0, t1 K=2) + bottom reproduces the pre-4f
         // effective cascade exactly, with the growing bottom replacing the old
         // deepest tier: combined merges fire from ~2x t0-merge volume up.
-        size_t tiers_needed = 2;
+        // Four logical tiers: a four-slot L0 ring, L1 (four runs), L2
+        // (two runs), and the stable bottom. The four L0 routing levels are
+        // simultaneously live generations, never source/destination mirrors.
+        size_t tiers_needed = 3;
         {
             uint32_t max_marker_id = 0;
             bool any = false;
@@ -175,7 +178,8 @@ Database::Database(const DatabaseConfig& config)
             const std::string layout_now =
                 "k_l0=" + std::to_string(config_.k_l0) +
                 " k_general=" + std::to_string(config_.k_general) +
-                " levels=3 gb=2 bottom_vb=0\n";
+                " levels=4 l0gens=" + std::to_string(config_.l0_max_generations) +
+                " l1runs=4 l2runs=2 bottom_vb=0\n";
             if (any) {
                 std::ifstream lin(layout_path);
                 std::string prev((std::istreambuf_iterator<char>(lin)),
@@ -257,16 +261,30 @@ Database::Database(const DatabaseConfig& config)
             // churn bench starts empty. The gap between span and range is intentional and
             // the constructor allows it -- it requires ranges to be increasing and
             // non-overlapping, not contiguous.
-            const uint32_t range_size = config_.k_general;
+            const uint32_t range_size = t == 0
+                ? config_.k_l0 * config_.l0_max_generations
+                : (t == 1 ? config_.l0_max_generations : 2u);
             const uint32_t k_t = KForTierOf(static_cast<uint32_t>(t), tiers_needed);
             TRLMap::LevelConfig cfg;
             cfg.bitSpacePower = static_cast<uint8_t>(std::clamp(config_.trlmap_bit_space_power, 1, 63));
             cfg.lookaheadBits = static_cast<uint8_t>(
                 std::clamp(config_.trlmap_lookahead_bits, 1, 255));
-            cfg.valueBits = BitsForRange(k_t);
-            cfg.valueMin = static_cast<uint16_t>(next_id);
-            cfg.valueMax = static_cast<uint16_t>(next_id + k_t - 1);
-            level_cfgs.push_back(cfg);
+            if (t == 0) {
+                cfg.valueBits = BitsForRange(config_.k_l0);
+                for (uint32_t generation = 0;
+                     generation < config_.l0_max_generations; ++generation) {
+                    cfg.valueMin = static_cast<uint16_t>(
+                        next_id + generation * config_.k_l0);
+                    cfg.valueMax = static_cast<uint16_t>(
+                        cfg.valueMin + config_.k_l0 - 1);
+                    level_cfgs.push_back(cfg);
+                }
+            } else {
+                cfg.valueBits = BitsForRange(k_t);
+                cfg.valueMin = static_cast<uint16_t>(next_id);
+                cfg.valueMax = static_cast<uint16_t>(next_id + k_t - 1);
+                level_cfgs.push_back(cfg);
+            }
             tier_ranges.push_back({next_id, next_id + range_size - 1});
             next_id += range_size;
         }
@@ -343,6 +361,9 @@ Database::Database(const DatabaseConfig& config)
     if (!bucket_id_allocator_->Load(ec)) {
       // Non-fatal: proceed with empty allocator (no existing markers)
     }
+    next_l0_set_ordinal_.store(
+        bucket_id_allocator_->NextL0SetOrdinal(config_.k_l0),
+        std::memory_order_relaxed);
 
     // Load WAL metadata from existing WAL files
     LoadWALMetadata();
@@ -495,8 +516,9 @@ uint32_t Database::TierAddressableWindow(uint32_t tier) const {
     // Taking the bound from the structure that must satisfy it makes the mismatch
     // impossible rather than merely unlikely.
     const auto levels = trl_map_->GetLevelLayout();
-    if (tier < levels.size()) {
-        const auto& c = levels[tier].cfg;
+    const uint32_t routing_level = RoutingLevelForTier(tier);
+    if (routing_level < levels.size()) {
+        const auto& c = levels[routing_level].cfg;
         return static_cast<uint32_t>(c.valueMax - c.valueMin) + 1u;
     }
     return config_.k_general;
@@ -518,7 +540,19 @@ uint32_t Database::TierHardCap(uint32_t tier) const {
     // things. In-flight flushes and merge outputs draw from these same K_t ids, and
     // contention for the last free one is resolved by WAITING (the flush gate and the
     // allocator's wait-never-drop loop), not by giving the tier more ids than K_t.
+    if (tier == 0)
+        return config_.k_l0 * config_.l0_max_generations;
     return TierAddressableWindow(tier);
+}
+
+uint32_t Database::L0RoutingLevel(uint64_t generation_seq) const {
+    return static_cast<uint32_t>(
+        generation_seq % std::max<uint32_t>(1, config_.l0_max_generations));
+}
+
+uint32_t Database::RoutingLevelForTier(uint32_t tier) const {
+    if (tier == 0) return 0;  // callers handling L0 must select its generation
+    return config_.l0_max_generations + tier - 1;
 }
 
 bool Database::TierHasRoomFor(uint32_t tier) const {
@@ -547,7 +581,7 @@ bool Database::TierHasRoomFor(uint32_t tier) const {
     // 36% of steady-state throughput (857k -> 545k) for nothing structural.
     const uint32_t k = KForTier(tier);
     if (k == 0) return true;
-    return bucket_id_allocator_->GetCompleteRunsInTier(tier).size() < TierHardCap(tier);
+    return bucket_id_allocator_->GetPhysicalRunCountInTier(tier) < TierHardCap(tier);
 }
 
 uint32_t Database::WritePressurePct(uint8_t* src) const {
@@ -857,10 +891,8 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
         // pointer. The RELEASE store is what publishes it to the lock-free fast
         // path, so it is used wherever the pointer changes.
         if (!active_memtable_set_.load(std::memory_order_relaxed)) {
-            active_memtable_set_.store(new MemtableSet(
-                config_.num_memtables,
-                AdaptiveSetBytes() / config_.num_memtables
-            ), std::memory_order_release);
+            active_memtable_set_.store(NewMemtableSet(AdaptiveSetBytes()),
+                                       std::memory_order_release);
         }
 
         // Another writer may have rotated while we waited for the mutex, so retry
@@ -928,10 +960,8 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
             step(kRotBytes);
             SlabPool::Instance().SetRetentionCap(set_bytes);
             step(kRotSlab);
-            active_memtable_set_.store(new MemtableSet(
-                config_.num_memtables,
-                set_bytes / config_.num_memtables
-            ), std::memory_order_release);
+            active_memtable_set_.store(NewMemtableSet(set_bytes),
+                                       std::memory_order_release);
             step(kRotAlloc);
             // Rotate the WAL asynchronously: the marker rides the ring so all
             // enqueued entries land in the old set's file first.
@@ -2877,10 +2907,7 @@ void Database::ForceFlush() {
                 }
 
                 // Create new active MemtableSet
-                active_memtable_set_ = new MemtableSet(
-                    config_.num_memtables,
-                    AdaptiveSetBytes() / config_.num_memtables
-                );
+                active_memtable_set_ = NewMemtableSet(AdaptiveSetBytes());
                 // Rotate asynchronously (marker rides the ring).
                 RotateWALAsync();
             } else if (!wal_file_path.empty()) {
@@ -2991,10 +3018,7 @@ void Database::Shutdown() {
 void Database::EnsureActiveMemtableSet() {
     std::lock_guard<std::shared_mutex> lock(active_set_mutex_);
     if (!active_memtable_set_.load(std::memory_order_relaxed)) {
-        active_memtable_set_ = new MemtableSet(
-            config_.num_memtables,
-            AdaptiveSetBytes() / config_.num_memtables
-        );
+        active_memtable_set_ = NewMemtableSet(AdaptiveSetBytes());
         // Create a new WAL for this memtable set
         CreateNewWAL();
     }
@@ -3031,10 +3055,7 @@ void Database::TriggerFlushIfNeeded() {
     }
 
     // Create new active MemtableSet
-    active_memtable_set_ = new MemtableSet(
-        config_.num_memtables,
-        AdaptiveSetBytes() / config_.num_memtables
-    );
+    active_memtable_set_ = NewMemtableSet(AdaptiveSetBytes());
     // Rotate asynchronously (marker rides the ring).
     RotateWALAsync();
 }
@@ -3127,7 +3148,9 @@ bool Database::TryCompactOneTier() {
     for (size_t t = 0; t < num_tiers; ++t) {
         const uint32_t k = KForTier(static_cast<uint32_t>(t));
         if (k == 0) continue;
-        const size_t runs = bucket_id_allocator_->GetCompleteRunsInTier(static_cast<uint32_t>(t)).size();
+        const size_t runs = t == 0
+            ? bucket_id_allocator_->GetPhysicalRunCountInTier(0)
+            : bucket_id_allocator_->GetCompleteRunsInTier(static_cast<uint32_t>(t)).size();
         // Publish run-count pressure for write backpressure BEFORE the under-trigger
         // skip: a tier below its trigger still contributes (its pct is just < 100), and
         // computing the max only over candidates would report zero pressure exactly when
@@ -3145,7 +3168,14 @@ bool Database::TryCompactOneTier() {
         {
             const uint32_t cap = TierHardCap(static_cast<uint32_t>(t));
             uint32_t p;
-            if (runs >= cap) {
+            if (t == 0) {
+                // The four physical L0 generations are the admission ramp:
+                // two occupied generations slow, three slow harder, and four
+                // stop. A modulo slot is not reusable until its old generation
+                // has been retired completely.
+                p = static_cast<uint32_t>(std::min<uint64_t>(
+                    200, 50ull * runs / std::max<uint32_t>(1, config_.k_l0)));
+            } else if (runs >= cap) {
                 // NO TIER HARD-STOPS WRITERS ANY MORE -- not even tier 0. Graded K_t
                 // made cap == k, so the old pace-to-stop ramp above k collapsed and a
                 // full tier 0 went straight from unthrottled to p=200: writers ran
@@ -3165,18 +3195,7 @@ bool Database::TryCompactOneTier() {
                 // that is not a problem. Pressure from a deep tier is real only when
                 // TierWantsMerge(t): its upstream is full too, i.e. the chain is
                 // actually backing up toward tier 0.
-                if (t == 0) p = 199u;
-                else p = TierWantsMerge(static_cast<uint32_t>(t)) ? 199u : 99u;
-            } else if (t == 0 && k >= 2 && runs * 4u >= k * 3u) {
-                // SLOWDOWN BELOW k, tier 0 only -- the ramp the cap==k collapse removed,
-                // rebuilt on the other side of the trigger where it costs nothing (no
-                // extra ids, no value bits; RocksDB's slowdown<stop shape). Structural
-                // threshold at 3k/4: at k=8 pacing engages at 6/8, 149 at 7/8, and the
-                // full branch above takes 8/8 to 199. Writers decelerate toward the
-                // observed flush drain rate BEFORE the wall instead of hitting it.
-                const uint32_t sd = (3u * k) / 4u;
-                const uint32_t den = (k > sd) ? (k - sd) : 1u;
-                p = 100u + static_cast<uint32_t>((99ull * (runs - sd)) / den);
+                p = TierWantsMerge(static_cast<uint32_t>(t)) ? 199u : 99u;
             } else {
                 p = static_cast<uint32_t>(100ull * runs / k);   // below trigger: no action
             }
@@ -3226,16 +3245,12 @@ bool Database::TryCompactOneTier() {
     }
     std::sort(cands.begin(), cands.end(),
               [](const Cand& a, const Cand& b) {
-                  // L0 FIRST when it qualifies. Tier 0 is the only merge writers
-                  // actually wait on (a flush needs a tier-0 id to exist at all),
-                  // and deepest-occupancy-first let it queue behind multi-GB deep
-                  // merges: paced/dead windows measured at 10s against a ~2.5s L0
-                  // merge (D18). If tier 1 is full, the invariant gate below skips
-                  // t0 and the old bottom-up order proceeds unchanged — so this
-                  // reorders only the case where t0's merge could actually run.
-                  if ((a.tier == 0) != (b.tier == 0)) return a.tier == 0;
                   if (a.occupancy != b.occupancy) return a.occupancy > b.occupancy;
-                  return a.tier > b.tier;  // ties: deeper drains first
+                  // Deepest-ready-first frees destination capacity before an
+                  // upstream producer claims its batch. The L0 generation ring
+                  // supplies headroom; prioritising L0 here would recreate the
+                  // downstream blockage that the ring is meant to absorb.
+                  return a.tier > b.tier;
               });
 
     for (const Cand& c : cands) {
@@ -3278,6 +3293,7 @@ bool Database::TryCompactOneTier() {
         uint32_t merge_out_tier = 0;
         bool transition_marked = false;
         bool output_tier_reserved = false;
+        uint32_t source_routing_level = RoutingLevelForTier(static_cast<uint32_t>(t));
         {
             std::lock_guard<std::mutex> lock(compacting_mutex_);
             // ONE MERGE PER SOURCE TIER (see merging_tiers_). With this held, tier t is
@@ -3296,10 +3312,20 @@ bool Database::TryCompactOneTier() {
             auto runs = bucket_id_allocator_->GetCompleteRunsInTier(
                 static_cast<uint32_t>(t));
             if (runs.size() < c.k) continue;
-            for (const auto& r : runs) {
-                if (compacting_ids_.count(r.id)) continue;
-                claimed.push_back(r.id);
-                if (claimed.size() == c.k) break;
+            if (t == 0 && runs.front().generation_seq) {
+                const uint64_t generation = *runs.front().generation_seq;
+                for (const auto& r : runs) {
+                    if (!r.generation_seq || *r.generation_seq != generation) break;
+                    if (compacting_ids_.count(r.id)) continue;
+                    claimed.push_back(r.id);
+                }
+                source_routing_level = L0RoutingLevel(generation);
+            } else {
+                for (const auto& r : runs) {
+                    if (compacting_ids_.count(r.id)) continue;
+                    claimed.push_back(r.id);
+                    if (claimed.size() == c.k) break;
+                }
             }
             if (claimed.size() != c.k) {
                 claimed.clear();
@@ -3341,8 +3367,9 @@ bool Database::TryCompactOneTier() {
             // route is inserted; later populations grow and shrink online in
             // the same level and remain the governor's responsibility.
             if (trl_map_ != nullptr) {
-                const uint32_t src_li = static_cast<uint32_t>(t);
-                const uint32_t dst_li = src_li + 1u;
+                const uint32_t src_li = source_routing_level;
+                const uint32_t dst_li = RoutingLevelForTier(
+                    static_cast<uint32_t>(t) + 1u);
                 if (trl_map_->GetLevelPackedEntryCount(dst_li) == 0) {
                     const uint64_t n_bound = std::max<uint64_t>(
                         1, trl_map_->GetLevelPackedEntryCount(src_li));
@@ -3443,13 +3470,14 @@ bool Database::TryCompactOneTier() {
             // actions on every in-transition level, else the governor
             // re-lifts floor births from the doubled overlap population.
             // Unmarked in unclaim on every exit path.
-            merge_input_li = static_cast<uint32_t>(t);
+            merge_input_li = source_routing_level;
             merge_out_tier = static_cast<uint32_t>(t) + 1u;
-            merge_out_li = static_cast<int>(merge_out_tier);
+            merge_out_li = static_cast<int>(RoutingLevelForTier(merge_out_tier));
             if (trl_map_ != nullptr && merge_out_li >= 0) {
                 merge_inputs_n = trl_map_->GetLevelPackedEntryCount(merge_input_li);
                 if (combined_bottom)
-                    merge_inputs_n += trl_map_->GetLevelPackedEntryCount(merge_out_tier);
+                    merge_inputs_n += trl_map_->GetLevelPackedEntryCount(
+                        static_cast<uint32_t>(merge_out_li));
                 merge_out_prev_n = trl_map_->GetLevelPackedEntryCount(
                     static_cast<uint32_t>(merge_out_li));
                 std::vector<uint32_t> fz = {merge_input_li,
@@ -3546,7 +3574,7 @@ bool Database::TryCompactOneTier() {
         if (combined_bottom && trl_map_ != nullptr &&
             config_.trlmap_expected_live_entries != 0) {
             bottom_keff_floor = trl_map_->ContractKeffForLevel(
-                static_cast<uint32_t>(output_tier),
+                RoutingLevelForTier(static_cast<uint32_t>(output_tier)),
                 config_.trlmap_expected_live_entries,
                 {0, 1, 2}, /*diagnostics=*/false);
         }
@@ -3589,8 +3617,11 @@ bool Database::TryCompactOneTier() {
                         bucket_route_redirects_[in_num] = out_num;
                 }
             },
-            static_cast<int>(t),
-            combined_bottom ? output_tier : -1,
+            static_cast<int>(source_routing_level),
+            combined_bottom
+                ? static_cast<int>(RoutingLevelForTier(
+                      static_cast<uint32_t>(output_tier)))
+                : -1,
             on_output_allocated,
             config_.merge_partitions,
             // Seal-frontier route transfer: each sealed-output snapshot replaces the
@@ -3876,16 +3907,15 @@ bool Database::TryCompactOneTier() {
 }
 
 bool Database::EnsureTierExists(uint32_t tier) {
-    // Fixed architecture: two graded routing levels plus one stable growing
-    // bottom. Compaction must fold the deepest graded tier into L2; creating
-    // L3 would silently reintroduce the unbounded cascade/ping-pong design.
-    constexpr uint32_t kPhysicalRoutingLevels = 3;
+    // Fixed architecture: four logical tiers backed by four independently
+    // live L0 routing levels plus L1, L2 and the stable bottom.
+    constexpr uint32_t kLogicalTiers = 4;
     const size_t allocated_tiers = bucket_id_allocator_->NumTiers();
     const size_t routing_levels = trl_map_->GetLevelLayout().size();
-    if (allocated_tiers != kPhysicalRoutingLevels ||
-        routing_levels != kPhysicalRoutingLevels ||
-        tier >= kPhysicalRoutingLevels) {
-        std::cerr << "[tiering] FATAL: fixed three-level architecture violated: "
+    const size_t expected_routing_levels = config_.l0_max_generations + 3u;
+    if (allocated_tiers != kLogicalTiers ||
+        routing_levels != expected_routing_levels || tier >= kLogicalTiers) {
+        std::cerr << "[tiering] FATAL: fixed multi-L0 architecture violated: "
                   << "requested=" << tier << " allocator=" << allocated_tiers
                   << " routes=" << routing_levels << std::endl;
         std::abort();
@@ -3970,6 +4000,17 @@ size_t Database::AdaptiveSetBytes() const {
     constexpr double kMax = 4096.0 * 1024 * 1024;  // author-set ceiling (binds ~1.7B keys)
     const double adaptive = static_cast<double>(disk_bytes) / kRatio;
     return static_cast<size_t>(std::min(kMax, std::max(base, adaptive)));
+}
+
+MemtableSet* Database::NewMemtableSet(size_t set_bytes) {
+    auto* set = new MemtableSet(config_.num_memtables,
+                                set_bytes / config_.num_memtables);
+    const uint64_t ordinal = next_l0_set_ordinal_.fetch_add(
+        1, std::memory_order_relaxed);
+    const uint32_t runs = std::max<uint32_t>(1, config_.k_l0);
+    set->AssignL0Position(ordinal / runs,
+                          static_cast<uint32_t>(ordinal % runs));
+    return set;
 }
 
 std::string Database::CompactionStateString() const {
@@ -4152,6 +4193,15 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
     std::error_code alloc_ec;
     std::string bucket_id;
     uint64_t seq = 0;
+    const auto op_range = memtable_set->GetSequenceRange();
+    if (!op_range) {
+        unregister_flushing();
+        WaitForReaderSlots(memtable_set);
+        memtable_set->WaitForReaders();
+        delete memtable_set;
+        return;
+    }
+    seq = op_range->second;
     {
         // WAIT, NEVER DROP. This previously gave up after 120s and discarded the
         // whole memtable set -- silent data loss, reproduced twice under
@@ -4213,7 +4263,11 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
             auto next_gripe = t0 + std::chrono::seconds(10);
             bool id_waited = false;
             for (;;) {
-                std::tie(bucket_id, seq) = bucket_id_allocator_->AllocateForL0(alloc_ec);
+                bucket_id = bucket_id_allocator_->AllocateForL0(
+                    op_range->first, op_range->second,
+                    memtable_set->L0GenerationSeq(),
+                    memtable_set->L0GenerationSlot(), config_.k_l0,
+                    config_.l0_max_generations, alloc_ec);
                 if (!alloc_ec && !bucket_id.empty()) break;
                 id_waited = true;
                 if (shutdown_flag_.load(std::memory_order_acquire)) {
@@ -4258,7 +4312,11 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
     // empty layout, so no replay or resident rewrite is involved.
     {
     std::lock_guard<std::mutex> generation_birth_lock(trl_generation_birth_mutex_);
-    if (trl_map_->GetLevelPackedEntryCount(0) == 0) {
+    const uint32_t l0_li = L0RoutingLevel(memtable_set->L0GenerationSeq());
+    const uint32_t l1_li = RoutingLevelForTier(1);
+    const uint32_t l2_li = RoutingLevelForTier(2);
+    const uint32_t bottom_li = RoutingLevelForTier(3);
+    if (trl_map_->GetLevelPackedEntryCount(l0_li) == 0) {
         // Packed==0 alone is not a generation boundary: the bounded insert
         // delta may already contain the first routes of the live generation.
         // Fold only in this ambiguous case, then grade exclusively if both
@@ -4266,7 +4324,7 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
         // underneath delta-resident routes whose narrower width is permanent.
         trl_map_->DrainInsertDelta();
     }
-    if (trl_map_->GetLevelPackedEntryCount(0) == 0) {
+    if (trl_map_->GetLevelPackedEntryCount(l0_li) == 0) {
         uint64_t one_set_entries = 0;
         for (Memtable* mt : memtables) one_set_entries += mt->GetEntryCount();
         const uint64_t generation_entries =
@@ -4274,28 +4332,29 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
                 ? UINT64_MAX
                 : one_set_entries * std::max<uint32_t>(1, config_.k_l0);
         const uint32_t keff = trl_map_->ContractKeffForLevel(
-            0, std::max<uint64_t>(1, generation_entries));
+            l0_li, std::max<uint64_t>(1, generation_entries));
         // A later L0 generation must also remain expressible in the existing
         // L1 geometry.  Once L1 contains a transferred generation its minimum
         // known width is the exact lower bound for all subsequent sources.
         uint32_t l1_keff = 0;
         const auto transfer_levels = trl_map_->GetLevelLayout();
-        if (transfer_levels.size() > 1 &&
-            transfer_levels[1].cfg.valueBits != 0) {
+        if (transfer_levels.size() > l1_li &&
+            transfer_levels[l1_li].cfg.valueBits != 0) {
             l1_keff = static_cast<uint32_t>(
-                          transfer_levels[1].cfg.bitSpacePower) +
-                      transfer_levels[1].cfg.lookaheadBits;
+                          transfer_levels[l1_li].cfg.bitSpacePower) +
+                      transfer_levels[l1_li].cfg.lookaheadBits;
         }
         uint32_t bottom_keff = 0;
-        if (transfer_levels.size() > 2 &&
-            transfer_levels[2].cfg.valueBits == 0) {
-            const uint64_t bottom_n = trl_map_->GetLevelPackedEntryCount(2);
+        if (transfer_levels.size() > bottom_li &&
+            transfer_levels[bottom_li].cfg.valueBits == 0) {
+            const uint64_t bottom_n = trl_map_->GetLevelPackedEntryCount(bottom_li);
             // Include a currently populated L1 as well.  L0 may begin its
             // next generation while the first L1->bottom transfer is still
             // building the data output; at that instant L2 is still empty and
             // L1 is precisely the future resident bottom population.  Omitting
             // it births an irreversible one-bit deficit in that L0 generation.
-            const uint64_t l1_n = trl_map_->GetLevelPackedEntryCount(1);
+            const uint64_t l1_n = trl_map_->GetLevelPackedEntryCount(l1_li);
+            const uint64_t l2_n = trl_map_->GetLevelPackedEntryCount(l2_li);
             // L1 holds two complete promoted generations before its bottom
             // fold, and one additional L0 generation can already be in the
             // L0->L1 transfer pipeline while L1 is still reported empty.
@@ -4306,16 +4365,18 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
                 ? UINT64_MAX : generation_entries * 3;
             projected = projected > UINT64_MAX - l1_n
                 ? UINT64_MAX : projected + l1_n;
+            projected = projected > UINT64_MAX - l2_n
+                ? UINT64_MAX : projected + l2_n;
             projected = projected > UINT64_MAX - bottom_n
                 ? UINT64_MAX : projected + bottom_n;
             bottom_keff = trl_map_->ContractKeffForLevel(
-                2, std::max<uint64_t>(1, projected), {0, 1});
+                bottom_li, std::max<uint64_t>(1, projected));
             if (config_.trlmap_expected_live_entries != 0) {
                 bottom_keff = std::max<uint32_t>(
                     bottom_keff,
                     trl_map_->ContractKeffForLevel(
-                        2, config_.trlmap_expected_live_entries,
-                        {0, 1, 2}, /*diagnostics=*/false));
+                        bottom_li, config_.trlmap_expected_live_entries,
+                        {}, /*diagnostics=*/false));
             }
         }
         const uint32_t transfer_keff = std::max({keff, l1_keff, bottom_keff});
@@ -4326,12 +4387,12 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
                       << " chosen-k=" << transfer_keff << std::endl;
         }
         if (transfer_keff != 0) {
-            const uint8_t bsp0 = transfer_levels[0].cfg.bitSpacePower;
+            const uint8_t bsp0 = transfer_levels[l0_li].cfg.bitSpacePower;
             const uint8_t la0 = static_cast<uint8_t>(std::clamp<uint32_t>(
                 transfer_keff > bsp0 ? transfer_keff - bsp0 : 1u, 1u, 56u));
             // A refusal means an earlier flush worker has already begun this
             // generation; retain that generation's established geometry.
-            (void)trl_map_->ResizeEmptyLevel(0, bsp0, la0);
+            (void)trl_map_->ResizeEmptyLevel(l0_li, bsp0, la0);
         }
     }
     // Fresh bucket: replenish its TRLMap lookahead width before the flush

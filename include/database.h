@@ -118,6 +118,10 @@ struct DatabaseConfig {
     // TierHardCap / TierHasRoomFor and the flush and merge-output gates.
     size_t delayed_write_bytes_per_sec = 32u * 1024 * 1024;
 
+    // Independently live L0 generations. Each owns exactly k_l0 bucket IDs
+    // and a separate routing level, so headroom does not widen L0 values.
+    uint32_t l0_max_generations = 4;
+
     // Skip the WAL entirely (durability = flush only). For benchmarking the
     // write path's scaling without WAL serialization; also legitimate for
     // bulk loads that re-run on failure.
@@ -521,6 +525,8 @@ public:
     // policy and moves first.
     uint32_t TierAddressableWindow(uint32_t tier) const;
     uint32_t TierHardCap(uint32_t tier) const;
+    uint32_t L0RoutingLevel(uint64_t generation_seq) const;
+    uint32_t RoutingLevelForTier(uint32_t tier) const;
     // True when `tier` can accept one more physical run without exceeding TierHardCap.
     // Asked by every run-creating path (flush -> tier 0, merge of t -> tier t+1).
     bool TierHasRoomFor(uint32_t tier) const;
@@ -559,6 +565,9 @@ private:
     // active_set_mutex_ and may use relaxed ordering, being already serialised by
     // it. Atomic so a Put can read it without taking any lock.
     std::atomic<MemtableSet*> active_memtable_set_{nullptr};
+    // Assigned at MemtableSet creation, before parallel flush completion can
+    // reorder runs. Physical IDs are recyclable and are never an age source.
+    std::atomic<uint64_t> next_l0_set_ordinal_{0};
     // ─── HAZARD SLOTS: writer admission WITHOUT shared cache lines ───
     //
     // MEASURED. Making active_set_mutex_ shared (c1ba5eb) bought +19.6% churn by
@@ -1208,6 +1217,7 @@ private:
     void RetireBucketMetadataLocked(const std::string& bucket_id);
     void RetireBucketMetadataLocked(uint16_t bucket_num);
     void EnsureActiveMemtableSet();
+    MemtableSet* NewMemtableSet(size_t set_bytes);
     void TriggerFlushIfNeeded();
     void FlushWorkerThread();
     void FlushMemtableSet(MemtableSet* memtable_set, const std::string& wal_file_path);
