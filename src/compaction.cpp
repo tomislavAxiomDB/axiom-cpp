@@ -1700,6 +1700,17 @@ std::optional<BucketMetadata> CompactRuns(
         consumed_level_idx2 >= 0 && output_route_value.has_value() &&
         resident_input_value.has_value() &&
         output_tier == consumed_level_idx2;
+    uint32_t upper_source_known = 0;
+    if (upper_route_transfer) {
+        trl_map->DrainInsertDelta();
+        upper_source_known = trl_map->MinLiveKnownBits(
+            static_cast<uint32_t>(consumed_level_idx));
+        if (upper_source_known == 0) {
+            std::cerr << "[tiering] FATAL: upper source has no packed information"
+                      << std::endl;
+            std::abort();
+        }
+    }
     struct OutputValueReadGuard {
         TRLMap* map;
         uint16_t value;
@@ -1711,7 +1722,11 @@ std::optional<BucketMetadata> CompactRuns(
     if (trl_map != nullptr && !output_route_value.has_value()) {
         // Fresh bucket: replenish its lookahead width before any entries are
         // written under it (regeneration; see docs/trlmap_lookahead_registry.md).
-        trl_map->NotifyBucketCreated(route_output_num);
+        if (upper_route_transfer)
+            trl_map->NotifyBucketCreatedCapped(route_output_num,
+                                               upper_source_known);
+        else
+            trl_map->NotifyBucketCreated(route_output_num);
         trl_map->SetValueReadSuppressed(route_output_num, true);
         output_value_read_guard.active = true;
     }
