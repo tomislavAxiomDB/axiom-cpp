@@ -1862,18 +1862,6 @@ std::optional<BucketMetadata> CompactRuns(
         if (keff > 0) trl_map->SetLevelEffectiveK(bottom_level, keff);
         refresh_resident_routes = false;
     }
-    if (bottom_route_transfer) {
-        const uint32_t src_li = static_cast<uint32_t>(consumed_level_idx);
-        const uint32_t dst_li = static_cast<uint32_t>(output_tier);
-        const auto levels_now = trl_map->GetLevelLayout();
-        const uint32_t dst_known =
-            static_cast<uint32_t>(levels_now[dst_li].cfg.bitSpacePower) +
-            trl_map->GetValueWidth(route_output_num);
-        trl_map->SetLevelEffectiveK(src_li, dst_known);
-        refresh_source_values.clear();
-        refresh_source_routes = false;
-    }
-
     // ---- Stage B partition planning (docs/partitioned_merges.md) ----
     // Splitters come from the largest input's per-sstable first keys
     // (header-exact: see SstableFirstKey). P_eff collapses to 1 whenever
