@@ -2284,9 +2284,32 @@ std::optional<BucketMetadata> CompactRuns(
     // before clearing their source chunk.  No key-scaled merge hash buffer and
     // no runtime .trl read participates.
     if (upper_route_transfer || bottom_route_transfer) {
-        if (!trl_map->TransferLevelFingerprints(
-                static_cast<uint32_t>(consumed_level_idx),
-                static_cast<uint32_t>(output_tier), route_output_num)) {
+        uint64_t overlap_seen = 0;
+        uint64_t overlap_resident = 0;
+        for (const PartitionOutput& p : parts) {
+            overlap_seen += p.keys_seen_for_overlap;
+            overlap_resident += p.keys_overlap_resident;
+        }
+        const bool resident_covers_output =
+            bottom_route_transfer && overlap_seen != 0 &&
+            overlap_resident == overlap_seen;
+        if (resident_covers_output) {
+            // The complete output is published and every output key was
+            // already represented by the stable resident bottom. Therefore
+            // every consumed source predicate is redundant; adding/probing
+            // them cannot improve routing and only recreates churn debt.
+            trl_map->ResetLevelSlot(static_cast<uint32_t>(consumed_level_idx));
+            std::cerr << "[trl-transfer-counts] source=" << consumed_level_idx
+                      << " destination=" << output_tier
+                      << " value=" << route_output_num
+                      << " resident-covers-output=1 source-after=0"
+                      << " destination-after="
+                      << trl_map->GetLevelPackedEntryCount(
+                             static_cast<uint32_t>(output_tier))
+                      << " destination-added=0" << std::endl;
+        } else if (!trl_map->TransferLevelFingerprints(
+                       static_cast<uint32_t>(consumed_level_idx),
+                       static_cast<uint32_t>(output_tier), route_output_num)) {
             std::cerr << "[tiering] FATAL: preflighted route transfer refused"
                       << std::endl;
             std::abort();
