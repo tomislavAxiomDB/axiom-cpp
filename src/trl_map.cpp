@@ -6691,10 +6691,6 @@ bool TRLMap::TransferLevelFingerprints(uint32_t source_level,
         }
     }
 
-    const uint64_t source_entries_before =
-        GetLevelPackedEntryCount(source_level);
-    const uint64_t destination_entries_before =
-        GetLevelPackedEntryCount(destination_level);
     std::vector<uint64_t> fingerprints;
     std::vector<uint64_t> source_witnesses;
     uint64_t destination_entries_added = 0;
@@ -6812,18 +6808,12 @@ bool TRLMap::TransferLevelFingerprints(uint32_t source_level,
                 }
             }
         }
-        // Set-union against a pre-existing target value, in every geometry.
-        // Narrowing can collide with earlier source chunks, but an equal/wider
-        // transfer into a STABLE destination can collide with predicates
-        // retained from its previous rewrite. The old disjointness assumption
-        // applied only to an empty destination generation and accumulated one
-        // extra bottom predicate per churn rewrite. One existing destination
-        // predicate already represents the entire same-value alias class.
-        // Fresh upper-tier bucket values have no target predicates yet, so
-        // probing them would be pure O(N) lookup debt. A stable bottom value
-        // is non-empty and requires the union.
-        if (destination_value < kTrlMaxValueId &&
-            value_entries_[destination_value].load(std::memory_order_relaxed) != 0) {
+        if (dst_bsp < src_bsp) {
+            // Narrowing can map several source chunks onto one destination
+            // chunk. Earlier source chunks may therefore already have
+            // installed this exact (quotient,remainder,value) alias class.
+            // Filter only in that geometry; equal/widen mappings are disjoint
+            // by source chunk. Scratch remains bounded to this source chunk.
             size_t keep = 0;
             for (uint64_t fp : fingerprints) {
                 const auto candidates = GetByHash(fp);
@@ -6898,15 +6888,6 @@ bool TRLMap::TransferLevelFingerprints(uint32_t source_level,
     if (destination_entries_added != 0 && destination_value < kTrlMaxValueId)
         value_entries_[destination_value].fetch_add(
             destination_entries_added, std::memory_order_relaxed);
-    std::cerr << "[trl-transfer-counts] source=" << source_level
-              << " destination=" << destination_level
-              << " value=" << destination_value
-              << " source-before=" << source_entries_before
-              << " source-after=" << GetLevelPackedEntryCount(source_level)
-              << " destination-before=" << destination_entries_before
-              << " destination-after=" << GetLevelPackedEntryCount(destination_level)
-              << " destination-added=" << destination_entries_added
-              << std::endl;
     return true;
 }
 
