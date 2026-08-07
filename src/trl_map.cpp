@@ -6781,13 +6781,10 @@ bool TRLMap::TransferLevelFingerprints(uint32_t source_level,
             UnlockChunkAt(lay.lock_bitmap, cidx);
         }
         if (fingerprints.empty()) continue;
-        // Every source value now resolves to the same complete output. One
-        // destination fingerprint therefore represents the entire alias
-        // class; retaining multiplicity would preserve version/run debt after
-        // those versions have ceased to name distinct data.
+        // Preserve predicate multiplicity. Identical packed predicates may
+        // represent distinct physical KVs; deletion must be able to retire
+        // one instance without removing the other key's route.
         std::sort(fingerprints.begin(), fingerprints.end());
-        fingerprints.erase(std::unique(fingerprints.begin(), fingerprints.end()),
-                           fingerprints.end());
         if (validate_transfer) {
             RcuReadGuard verify_rcu;
             const Layout& verify_lay = *rcu_dereference(layout_);
@@ -6809,32 +6806,12 @@ bool TRLMap::TransferLevelFingerprints(uint32_t source_level,
             }
         }
         {
-            // Form a SET UNION with the resident destination. Source chunks
-            // can be disjoint from one another under equal/widening geometry,
-            // but they are not disjoint from an already-populated resident
-            // bottom generation. Once both generations name the same complete
-            // output, one identical destination predicate represents the whole
-            // alias class; preserving multiplicity is pure version debt.
-            // Scratch remains bounded to this source chunk.
-            size_t keep = 0;
-            for (uint64_t fp : fingerprints) {
-                const auto candidates = GetByHash(fp);
-                if (std::find(candidates.begin(), candidates.end(),
-                              destination_value) == candidates.end())
-                    fingerprints[keep++] = fp;
-            }
-            fingerprints.resize(keep);
-        }
-        if (fingerprints.empty()) {
-            // All source entries collapsed into alias classes installed by an
-            // earlier source chunk; the source chunk is still retired below.
-        } else {
             const uint64_t before = destination_level < level_packed_entry_counts_len_
                 ? level_packed_entry_counts_[destination_level].load(
                       std::memory_order_relaxed)
                 : 0;
             // Transfer's bounded source-chunk scratch is sorted immediately
-            // above for alias collapse. Re-running the eight-pass radix sort
+            // above. Re-running the eight-pass radix sort
             // here read and wrote the entire transfer a second time while the
             // source level remained unavailable to producers.
             PutHashBatchDirect(fingerprints.data(), fingerprints.size(),
@@ -6876,8 +6853,7 @@ bool TRLMap::TransferLevelFingerprints(uint32_t source_level,
     }
     // Transfer bypasses the public insertion/removal APIs, so reconcile the
     // per-value weights here. The source generation is consumed wholesale;
-    // the destination delta is the packed-count increase after alias collapse,
-    // not the number of attempted fingerprints.
+    // the destination delta is the actual packed-count increase.
     {
         RcuReadGuard rcu;
         const Layout& lay = *rcu_dereference(layout_);

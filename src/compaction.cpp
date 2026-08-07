@@ -1692,9 +1692,9 @@ std::optional<BucketMetadata> CompactRuns(
         output_tier == consumed_level_idx + 1;
     // A bottom fold already has a stable route identity for the resident run.
     // Keep the source level authoritative until the complete output is
-    // published, then move complete packed alias classes chunk-by-chunk into
-    // that identity. A key-order frontier cannot safely retire truncated hash
-    // aliases: members of one alias class can lie ahead of the frontier.
+    // published. The merge inserts one route only for keys absent from the
+    // resident bottom; publication is then the safe boundary for clearing the
+    // consumed source slot in one operation.
     const bool bottom_route_transfer =
         trl_map != nullptr && consumed_level_idx >= 0 &&
         consumed_level_idx2 >= 0 && output_route_value.has_value() &&
@@ -1750,9 +1750,8 @@ std::optional<BucketMetadata> CompactRuns(
     }
     const std::vector<uint16_t> no_flip_inputs;
     const std::vector<uint16_t>& body_flip_inputs =
-        (upper_route_transfer || bottom_route_transfer)
-            ? no_flip_inputs : flip_inputs;
-    // Packed transfer consumes in-memory route generations directly. Its
+        upper_route_transfer ? no_flip_inputs : flip_inputs;
+    // Level retirement consumes in-memory route generations directly. Its
     // output hashes are never replayed, so serializing a second on-disk `.trl`
     // copy is pure CPU, buffer, and device-write debt.
     const bool emit_transfer_trl =
@@ -2136,13 +2135,6 @@ std::optional<BucketMetadata> CompactRuns(
         trl_map->FinishValueWidthRefresh(route_output_num);
     if (refresh_source_routes)
         trl_map->FinishValueWidthRefresh(refresh_source_values.front());
-    if (bottom_route_transfer &&
-        !trl_map->CanTransferLevelFingerprints(
-            static_cast<uint32_t>(consumed_level_idx),
-            static_cast<uint32_t>(output_tier), route_output_num)) {
-        std::cerr << "[tiering] FATAL: bottom source cannot transfer" << std::endl;
-        std::abort();
-    }
     const auto t_f2 = std::chrono::steady_clock::now();  // plan+merge body
 
     // ---- commit assembly: concatenate partition outputs in partition order
@@ -2283,7 +2275,7 @@ std::optional<BucketMetadata> CompactRuns(
     // source fingerprints one chunk at a time, publishing destination entries
     // before clearing their source chunk.  No key-scaled merge hash buffer and
     // no runtime .trl read participates.
-    if (upper_route_transfer || bottom_route_transfer) {
+    if (upper_route_transfer) {
         if (!trl_map->TransferLevelFingerprints(
                 static_cast<uint32_t>(consumed_level_idx),
                 static_cast<uint32_t>(output_tier), route_output_num)) {
@@ -2291,6 +2283,13 @@ std::optional<BucketMetadata> CompactRuns(
                       << std::endl;
             std::abort();
         }
+    } else if (bottom_route_transfer) {
+        // The resident bottom already contributes exactly one route for each
+        // resident output key. During the merge body we inserted exactly one
+        // route for each output key absent from that resident. The complete
+        // output is now published, so every route in the consumed upper level
+        // is redundant and the whole source slot can retire atomically.
+        trl_map->ResetLevelSlot(static_cast<uint32_t>(consumed_level_idx));
     }
     const auto t_route_transfer_done = std::chrono::steady_clock::now();
 

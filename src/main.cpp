@@ -6223,13 +6223,9 @@ int main(int argc, char* argv[]) {
                       << " mean_fp_per_neg=" << mean_cand << std::endl;
         }
 
-        // Accounting check: every packed TRLMap predicate must have possible
-        // physical backing. TRLMap stores fingerprint/value predicates, not a
-        // one-record-per-physical-copy ledger: indistinguishable physical
-        // copies that now resolve to the same run intentionally share one
-        // predicate. The exhaustive live-key sweep above proves coverage;
-        // this independent cardinality check rejects the dangerous opposite
-        // condition, unbacked routing predicates.
+        // Exact multiplicity invariant: one packed TRLMap entry per physical
+        // KV copy. Identical predicates remain a multiset so deleting one KV
+        // can retire one route without removing another key's coverage.
         bool invariant_ok = true;
         if (!skip_verify) {
             namespace fs = std::filesystem;
@@ -6272,15 +6268,15 @@ int main(int argc, char* argv[]) {
                     std::cout << "  FORENSIC: missing idx " << mk.first << std::endl;
             }
             const double ratio = disk_kvs ? (double)entries / (double)disk_kvs : 0.0;
-            invariant_ok = (entries <= disk_kvs);
-            std::cout << "  accounting: packed trlmap predicates " << entries
+            invariant_ok = (entries == disk_kvs);
+            std::cout << "  invariant: trlmap entries " << entries
                       << ", on-disk physical KVs " << disk_kvs
-                      << ", predicates/disk-KV " << ratio
+                      << ", entries/disk-KV " << ratio
                       << (entries > disk_kvs
                               ? "  <-- LEAK: entries without on-disk backing"
                               : entries < disk_kvs
-                                    ? "  (fingerprint/value alias collapse; coverage checked above)"
-                                    : "  (one predicate per physical copy)")
+                                    ? "  <-- MISSING ROUTES: physical KVs without entries"
+                                    : "  (ok: every entry backed by a physical copy)")
                       << std::endl;
         }
         // The invariant is a FAIL condition: a run with ghost entries once
