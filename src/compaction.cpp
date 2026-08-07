@@ -1924,7 +1924,16 @@ std::optional<BucketMetadata> CompactRuns(
     // publish sealed output pages, insert their routes, then remove precisely
     // the contributing input values. This is safe across levels and when the
     // growing bottom is rewritten within one level.
-    const bool seal_active = consumed_level_idx >= 0 &&
+    // Whole-level transfers have their own exact commit protocol: every
+    // destination route is inserted while the complete source level remains
+    // authoritative, then the final output is published and the source slot
+    // is reset once.  Eager sealing is a different ownership protocol which
+    // publishes partial outputs and retires source routes by frontier.  Mixing
+    // the two lets the eager path remove a source route before the exact path's
+    // complete-output commit (observed as a sole partial-output candidate with
+    // no fence page).  They are therefore mutually exclusive.
+    const bool seal_active = !upper_route_transfer && !bottom_route_transfer &&
+                             consumed_level_idx >= 0 &&
                              on_seal_publish != nullptr && trl_map != nullptr &&
                              !flip_inputs.empty();
     if (seal_active) {
