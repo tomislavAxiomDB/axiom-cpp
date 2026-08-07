@@ -1688,8 +1688,7 @@ std::optional<BucketMetadata> CompactRuns(
     const uint16_t route_output_num = output_route_value.value_or(output_bucket_uint16);
     const bool upper_route_transfer =
         trl_map != nullptr && consumed_level_idx >= 0 &&
-        consumed_level_idx2 < 0 && !output_route_value.has_value() &&
-        output_tier == consumed_level_idx + 1;
+        consumed_level_idx2 < 0 && !output_route_value.has_value();
     // A bottom fold already has a stable route identity for the resident run.
     // Keep the source level authoritative until the complete output is
     // published. The merge inserts one route only for keys absent from the
@@ -1697,9 +1696,7 @@ std::optional<BucketMetadata> CompactRuns(
     // consumed source slot in one operation.
     const bool bottom_route_transfer =
         trl_map != nullptr && consumed_level_idx >= 0 &&
-        consumed_level_idx2 >= 0 && output_route_value.has_value() &&
-        resident_input_value.has_value() &&
-        output_tier == consumed_level_idx2;
+        consumed_level_idx2 >= 0 && output_route_value.has_value();
     uint32_t upper_source_known = 0;
     if (upper_route_transfer) {
         trl_map->DrainInsertDelta();
@@ -1786,7 +1783,7 @@ std::optional<BucketMetadata> CompactRuns(
     std::vector<uint16_t> refresh_source_values;
     bool refresh_source_routes = false;
     if (trl_map != nullptr && resident_input_value.has_value()) {
-        const uint32_t bottom_level = static_cast<uint32_t>(output_tier);
+        const uint32_t bottom_level = static_cast<uint32_t>(consumed_level_idx2);
         // Refresh consumes packed old-generation entries.  A bounded tail may
         // still be readable from the insert delta after the preceding fold;
         // make it packed before taking the resident count and opening the
