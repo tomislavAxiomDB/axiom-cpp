@@ -6808,12 +6808,14 @@ bool TRLMap::TransferLevelFingerprints(uint32_t source_level,
                 }
             }
         }
-        if (dst_bsp < src_bsp) {
-            // Narrowing can map several source chunks onto one destination
-            // chunk. Earlier source chunks may therefore already have
-            // installed this exact (quotient,remainder,value) alias class.
-            // Filter only in that geometry; equal/widen mappings are disjoint
-            // by source chunk. Scratch remains bounded to this source chunk.
+        {
+            // Form a SET UNION with the resident destination. Source chunks
+            // can be disjoint from one another under equal/widening geometry,
+            // but they are not disjoint from an already-populated resident
+            // bottom generation. Once both generations name the same complete
+            // output, one identical destination predicate represents the whole
+            // alias class; preserving multiplicity is pure version debt.
+            // Scratch remains bounded to this source chunk.
             size_t keep = 0;
             for (uint64_t fp : fingerprints) {
                 const auto candidates = GetByHash(fp);
