@@ -4145,6 +4145,8 @@ int main(int argc, char* argv[]) {
         config.trlmap_narrow_fill_ratio = narrow_ratio;
         config.trlmap_governor_fill_target = governor_fill;
         config.trlmap_governor_fpr = governor_fpr;
+        config.trlmap_expected_live_entries = static_cast<uint64_t>(
+            std::max<int64_t>(1, load_n));
         config.trlmap_widen_poll_ms = 50;
         config.compaction_poll_ms = 20;
         config.disable_wal = no_wal;
@@ -4249,8 +4251,15 @@ int main(int argc, char* argv[]) {
             }
         };
 
-        // Pre-generate EVERY key up front (all load keys + all potential churn
-        // insert keys) so the whole key store is allocated and RESIDENT before the
+        // Pre-generate every key the selected workload can address up front.  A
+        // fixed-keyspace churn performs overwrites only, so its addressable set is
+        // exactly the load set; allocating another churn_ops keys there inflated
+        // the supposedly-cancelled benchmark baseline in direct proportion to the
+        // requested measurement duration (especially pathological for equal
+        // load/churn runs).  Growing churn still needs the conservative
+        // load+churn upper bound so it can index a new key on every operation.
+        // This keeps the whole required key store allocated and RESIDENT before the
+        // RSS baseline. The workload below only INDEXES into this vector, never
         // RSS baseline. The workload below only INDEXES into this vector, never
         // grows it, so the key store is byte-for-byte identical at both RSS
         // snapshots and cancels exactly in the delta — no estimate. Writing the
@@ -4260,7 +4269,10 @@ int main(int argc, char* argv[]) {
         {
             std::mt19937_64 keyrng(seed ^ 0x9E3779B97F4A7C15ULL);
             keys.klen = (size_t)key_len;
-            keys.arena.resize((size_t)(load_n + churn_ops) * keys.klen);
+            const uint64_t addressable_keys = fixed_keyspace
+                ? static_cast<uint64_t>(load_n)
+                : static_cast<uint64_t>(load_n) + static_cast<uint64_t>(churn_ops);
+            keys.arena.resize(static_cast<size_t>(addressable_keys) * keys.klen);
             // Same make_key, same dedicated RNG, same draw count per key: the
             // arena holds byte-identical keys to the vector-of-vectors store,
             // so every prior run at every scale remains comparable.
@@ -4563,7 +4575,7 @@ int main(int argc, char* argv[]) {
         // Per-thread latency histograms (P7). read_ns below stays for the running mean
         // in the periodic reporter; these carry the tail, which is where stalls live.
         HistogramRegistry get_lat_hist, put_lat_hist;
-        std::atomic<uint64_t> reads{0}, read_miss{0}, miss_retry_ok{0};
+        std::atomic<uint64_t> reads{0}, read_miss{0};
         std::atomic<uint64_t> read_ns{0};
         std::vector<std::thread> readers;
         for (int t = 0; t < get_threads; t++) {
@@ -4655,61 +4667,19 @@ int main(int argc, char* argv[]) {
                                 << std::endl;
                             std::cerr << os0.str();
                         }
-                        std::error_code rerr;
-                        // Time-to-visibility ladder: fingerprints the transient window.
-                        bool retry_found = false;
-                        int visible_after_ms = -1;
-                        const int ladder[4] = {1, 10, 100, 1000};
-                        for (int li = 0; li < 4 && !retry_found; li++) {
-                            std::this_thread::sleep_for(std::chrono::milliseconds(ladder[li]));
-                            retry_found = db.Get(k.data(), k.size(), got, rerr);
-                            if (retry_found) visible_after_ms = ladder[li];
-                        }
-                        if (retry_found) miss_retry_ok.fetch_add(1, std::memory_order_relaxed);
                         if (mn < 30) {
                             uint64_t idx = 0;
                             for (size_t j = k.size() - 8; j < k.size(); j++) idx = (idx << 8) | k[j];
                             std::ostringstream os;
                             os << "  [miss] t=" << elapsed() << " idx=" << idx
-                               << " visible-after-ms=" << visible_after_ms
                                << " quiescent=" << db.CompactionQuiescent() << " cands=[";
                             for (uint16_t cv : db.GetTRLMap()->Get(k.data(), k.size())) os << " " << cv;
                             os << " ]";
-                            // For the first few misses, name the run that SHOULD hold
-                            // this key: scan every live run's .trl segments for its
-                            // hash (ground truth for route membership). Expensive but
-                            // the run has already failed — this is the autopsy.
                             if (mn < 30) {
                                 const uint64_t h =
                                     db.GetTRLMap()->HashOfKey(k.data(), k.size());
-                                os << " hash=" << std::hex << h << std::dec << " seg_in=[";
-                                namespace fs = std::filesystem;
-                                for (const auto& ent : fs::directory_iterator(data_dir)) {
-                                    if (ent.path().extension() != ".vpmeta") continue;
-                                    const std::string bid = ent.path().stem().string();
-                                    std::vector<uint64_t> sids;
-                                    for (const auto& e3 : fs::directory_iterator(data_dir)) {
-                                        const std::string fn = e3.path().filename().string();
-                                        if (fn.rfind(bid + "-", 0) == 0 &&
-                                            e3.path().extension() == ".trl") {
-                                            try {
-                                                sids.push_back(std::stoull(
-                                                    fn.substr(bid.size() + 1,
-                                                              fn.size() - bid.size() - 5),
-                                                    nullptr, 16));
-                                            } catch (...) {}
-                                        }
-                                    }
-                                    if (sids.empty()) continue;
-                                    uint32_t seg_bits = 64;
-                                    auto seg = axiom::LoadRunTrlHashes(data_dir, bid, sids, &seg_bits);
-                                    // Segment hashes are top-bit prefixes; mask the
-                                    // probe to the same width or every lookup misses.
-                                    if (std::binary_search(seg.begin(), seg.end(),
-                                                           axiom::TrlProbeMask(h, seg_bits)))
-                                        os << " " << bid;
-                                }
-                                os << " ] flips=[";
+                                os << " hash=" << std::hex << h << std::dec
+                                   << " flips=[";
                                 // Probe single-bit-flipped hashes: a hit means the
                                 // entry EXISTS but is mis-addressed; the bit position
                                 // names the transition that mis-filed it.
@@ -5345,14 +5315,27 @@ int main(int argc, char* argv[]) {
                 // recording the entry count AT that instant, makes the reported peak exact
                 // to the sampling of this loop rather than approximate.
                 static double s_peak_bytes = 0.0, s_peak_be = 0.0, s_peak_t = 0.0;
-                static uint64_t s_peak_entries = 0;
+                static uint64_t s_peak_entries = 0, s_peak_accounting_entries = 0;
+                static uint64_t s_peak_dup_entries = 0, s_peak_stage_entries = 0;
+                static uint64_t s_peak_retire_entries = 0, s_peak_retire_buf = 0;
+                static uint64_t s_peak_retire_tab = 0, s_peak_stage_tab = 0;
+                static uint64_t s_peak_empty_tab = 0;
                 if (seg_trace) {
                     if (auto* tp = db.GetTRLMap()) {
                         const auto sb = tp->GetMemoryBreakdown();
                         const uint64_t empty_segs =
                             sb.attached_segs > sb.useful_segs ? sb.attached_segs - sb.useful_segs : 0;
-                        const double ent = sb.entries ? (double)sb.entries : 1.0;
+                        // Migration staging is a MOVE: copied old chunks are
+                        // freed as staging fills, so those entries remain part
+                        // of the logical denominator.  Only source routes that
+                        // coexist with replacements are inflation.
+                        const uint64_t accounting_entries =
+                            sb.entries > sb.duplicate_entries
+                                ? sb.entries - sb.duplicate_entries : 1;
+                        const double ent = static_cast<double>(accounting_entries);
                         std::cout << "  SEG [" << elapsed() << " s] entries=" << sb.entries
+                                  << " accounting_e=" << accounting_entries
+                                  << " dup_e=" << sb.duplicate_entries
                                   << " attached=" << sb.attached_segs
                                   << " useful=" << sb.useful_segs
                                   << " empty=" << empty_segs
@@ -5369,6 +5352,12 @@ int main(int argc, char* argv[]) {
                                   << (8.0 * (sb.buffer_cap_bytes - sb.buffer_used_bytes) / ent)
                                   << " live_e=" << sb.live_entries
                                   << " stage_e=" << sb.staging_entries
+                                  << " retire_e=" << sb.retiring_entries
+                                  << " retire_bufMB=" << (sb.retiring_buffer_cap_bytes / 1e6)
+                                  << " retire_tabMB=" << (sb.retiring_table_bytes / 1e6)
+                                  << " tab_mainMB=" << (sb.main_table_bytes / 1e6)
+                                  << " tab_stageMB=" << (sb.staging_table_bytes / 1e6)
+                                  << " tab_emptyMB=" << (sb.empty_table_bytes / 1e6)
                                   << " live_bufMB=" << (sb.live_buffer_cap_bytes / 1e6)
                                   << " stage_bufMB=" << (sb.staging_buffer_cap_bytes / 1e6)
                                   << " tab_be=" << (8.0 * sb.table_bytes / ent)
@@ -5385,11 +5374,27 @@ int main(int argc, char* argv[]) {
                                                       sb.seg_slack_bytes + sb.lock_bytes);
                         if (tot_b > s_peak_bytes) {
                             s_peak_bytes = tot_b; s_peak_entries = sb.entries;
+                            s_peak_accounting_entries = accounting_entries;
+                            s_peak_dup_entries = sb.duplicate_entries;
+                            s_peak_stage_entries = sb.staging_entries;
+                            s_peak_retire_entries = sb.retiring_entries;
+                            s_peak_retire_buf = sb.retiring_buffer_cap_bytes;
+                            s_peak_retire_tab = sb.retiring_table_bytes;
+                            s_peak_stage_tab = sb.staging_table_bytes;
+                            s_peak_empty_tab = sb.empty_table_bytes;
                             s_peak_be = 8.0 * tot_b / ent; s_peak_t = elapsed();
                         }
                         std::cout << "  SEGPEAK bytes=" << (uint64_t)s_peak_bytes
                                   << " MB=" << (s_peak_bytes / 1e6)
                                   << " entries=" << s_peak_entries
+                                  << " accounting_e=" << s_peak_accounting_entries
+                                  << " dup_e=" << s_peak_dup_entries
+                                  << " stage_e=" << s_peak_stage_entries
+                                  << " retire_e=" << s_peak_retire_entries
+                                  << " retire_bufMB=" << (s_peak_retire_buf / 1e6)
+                                  << " retire_tabMB=" << (s_peak_retire_tab / 1e6)
+                                  << " stage_tabMB=" << (s_peak_stage_tab / 1e6)
+                                  << " empty_tabMB=" << (s_peak_empty_tab / 1e6)
                                   << " be_at_peak=" << s_peak_be
                                   << " t=" << s_peak_t << std::endl;
                         // WORST RATIO, WITH ITS MATERIALITY. SEGPEAK answers "how many
@@ -5401,17 +5406,37 @@ int main(int argc, char* argv[]) {
                         // breakdown includes migration staging, both sides of the
                         // ratio are honest even mid-migration.
                         static double s_worst_be = 0.0, s_worst_bytes = 0.0, s_worst_t = 0.0;
-                        static uint64_t s_worst_entries = 0;
+                        static uint64_t s_worst_entries = 0, s_worst_accounting_entries = 0;
+                        static uint64_t s_worst_dup_entries = 0, s_worst_stage_entries = 0;
+                        static uint64_t s_worst_retire_entries = 0, s_worst_retire_buf = 0;
+                        static uint64_t s_worst_retire_tab = 0, s_worst_stage_tab = 0;
+                        static uint64_t s_worst_empty_tab = 0;
                         static bool s_worst_mig = false;
                         const double be_now = 8.0 * tot_b / ent;
                         if (be_now > s_worst_be) {
                             s_worst_be = be_now; s_worst_bytes = tot_b;
                             s_worst_entries = sb.entries; s_worst_t = elapsed();
+                            s_worst_accounting_entries = accounting_entries;
+                            s_worst_dup_entries = sb.duplicate_entries;
+                            s_worst_stage_entries = sb.staging_entries;
+                            s_worst_retire_entries = sb.retiring_entries;
+                            s_worst_retire_buf = sb.retiring_buffer_cap_bytes;
+                            s_worst_retire_tab = sb.retiring_table_bytes;
+                            s_worst_stage_tab = sb.staging_table_bytes;
+                            s_worst_empty_tab = sb.empty_table_bytes;
                             s_worst_mig = sb.migrating;
                         }
                         std::cout << "  SEGWORST be=" << s_worst_be
                                   << " MB=" << (s_worst_bytes / 1e6)
                                   << " entries=" << s_worst_entries
+                                  << " accounting_e=" << s_worst_accounting_entries
+                                  << " dup_e=" << s_worst_dup_entries
+                                  << " stage_e=" << s_worst_stage_entries
+                                  << " retire_e=" << s_worst_retire_entries
+                                  << " retire_bufMB=" << (s_worst_retire_buf / 1e6)
+                                  << " retire_tabMB=" << (s_worst_retire_tab / 1e6)
+                                  << " stage_tabMB=" << (s_worst_stage_tab / 1e6)
+                                  << " empty_tabMB=" << (s_worst_empty_tab / 1e6)
                                   << " mig=" << (s_worst_mig ? 1 : 0)
                                   << " t=" << s_worst_t << std::endl;
                     }
@@ -5911,11 +5936,8 @@ int main(int argc, char* argv[]) {
                           << ((double)csum.load() / (double)n_neg)
                           << ", system-FP " << sfp.load() << std::endl;
             }
-            // Forensics for wrongly-unrouted keys: stream every run once to find
-            // where each missing key's data actually lives, then report its hash,
-            // surviving TRL candidates, and whether the hash is present in the
-            // holding run's .trl segment (membership proof for whichever
-            // removal path last touched the route).
+            // Forensics for wrongly-unrouted keys stream SST data only. Runtime
+            // .trl reads are forbidden, including on diagnostic failure paths.
             if (!missing_idx.empty()) {
                 std::sort(missing_idx.begin(), missing_idx.end());
                 std::map<std::vector<uint8_t>, size_t> want;
@@ -5961,23 +5983,7 @@ int main(int argc, char* argv[]) {
                     auto lit = located.find(mi);
                     if (lit != located.end()) {
                         for (const auto& b : lit->second) {
-                            std::vector<uint64_t> sids;
-                            for (const auto& e3 : fs::directory_iterator(data_dir)) {
-                                const std::string fn = e3.path().filename().string();
-                                if (fn.rfind(b + "-", 0) == 0 && e3.path().extension() == ".trl") {
-                                    try {
-                                        sids.push_back(std::stoull(
-                                            fn.substr(b.size() + 1,
-                                                      fn.size() - b.size() - 5), nullptr, 16));
-                                    } catch (...) {}
-                                }
-                            }
-                            uint32_t seg_bits = 64;
-                            auto seg = axiom::LoadRunTrlHashes(data_dir, b, sids, &seg_bits);
-                            const bool in_seg =
-                                std::binary_search(seg.begin(), seg.end(),
-                                                   axiom::TrlProbeMask(h, seg_bits));
-                            line << " " << b << (in_seg ? "(seg:yes)" : "(seg:NO)");
+                            line << " " << b;
                         }
                     }
                     line << " ]";
@@ -5988,8 +5994,8 @@ int main(int argc, char* argv[]) {
         const uint64_t misses = read_miss.load();
         const auto rs_final = db.GetReadStats();
         std::cout << "  churn reads: " << reads.load() << ", concurrent misses: " << misses
-                  << " (immediate-retry recovered: " << miss_retry_ok.load()
-                  << "), fallback passes: " << rs_final.fallback_passes << std::endl;
+                  << ", reader transition re-probe passes: "
+                  << rs_final.fallback_passes << std::endl;
         // READ AMPLIFICATION, decomposed. Measured 1.18 physical page reads per
         // Get against ~1.09 predicted from the routing FPR alone, and the ~0.09
         // gap must be attributed, not waved off:

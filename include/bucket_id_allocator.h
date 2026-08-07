@@ -75,30 +75,9 @@ public:
   // Inclusive [lo, hi] bucket-ID range owned by a tier.
   std::pair<uint32_t, uint32_t> TierRange(uint32_t tier) const;
 
-  // Complete runs whose IDs fall in the given tier's ACCEPTING half, oldest
-  // first (max_seq ascending). Runs still being written are excluded.
-  // (Arch v2 4e: each tier's id range holds two generation halves; new runs
-  // land in the accepting half, a merge consumes the other one wholesale.)
+  // Complete runs whose IDs fall in the given tier, oldest first
+  // (max_seq ascending). Runs still being written are excluded.
   std::vector<TierRun> GetCompleteRunsInTier(uint32_t tier) const;
-
-  // Complete runs in a SPECIFIC half of the tier's range (0 or 1) -- merge
-  // input selection reads the retired half after FlipTierHalf.
-  std::vector<TierRun> GetCompleteRunsInTierHalf(uint32_t tier, uint8_t half) const;
-
-  // Flip the tier's accepting half; returns the OLD half (the one a merge is
-  // about to consume). New allocations land in the new half immediately.
-  uint8_t FlipTierHalf(uint32_t tier);
-
-  // Flip ONLY if every run in the accepting half is complete (atomic with
-  // allocation, so nothing can land in the old half after the flip). A merge
-  // must consume the WHOLE half -- a mid-flight L0 run left behind would have
-  // its routes reset with nothing merged. Returns false (no flip) if an
-  // incomplete run exists; the caller retries on a later scheduler pass.
-  bool FlipTierHalfIfQuiescent(uint32_t tier, uint8_t* old_half);
-
-  // Accepting half of a tier / half owning a bucket id.
-  uint8_t TierHalf(uint32_t tier) const;
-  uint8_t HalfOfBucket(uint32_t bucket_id) const;
 
   // Release a reserved bucket ID (e.g. compaction failed after AllocateBucket). Puts ID back in free set.
   void ReleaseBucket(uint32_t bucket_id);
@@ -107,6 +86,14 @@ public:
   // bucket_id must be free or reserved via AllocateBucket().
   // Returns false on error (ec set).
   bool RegisterCompactedRun(uint32_t bucket_id, uint64_t min_seq, uint64_t max_seq, std::error_code& ec);
+
+  // Atomically withdraw consumed runs from compaction selection without yet
+  // freeing their IDs or discarding their sequence metadata.  This is the
+  // retirement boundary: files may be quiesced/unlinked only after it.  Keeping
+  // the IDs occupied prevents a replacement from reusing a pathname while the
+  // old generation is still being deleted.
+  bool MarkRunsRetiring(const std::vector<uint32_t>& bucket_ids,
+                        std::error_code& ec);
 
   // Remove a run's marker and free its ID (e.g. after compacting it away).
   // Deletes the marker file only; caller is responsible for deleting run files (.sst, .vpmeta, etc.).
@@ -136,7 +123,6 @@ private:
   std::string data_directory_;
   uint32_t max_bucket_id_;
   std::vector<std::pair<uint32_t, uint32_t>> tier_ranges_;  // inclusive [lo, hi] per tier
-  std::vector<uint8_t> tier_half_;  // accepting generation half per tier (4e)
   mutable std::mutex mutex_;
 
   std::vector<RunInfo> runs_;           // all live runs (have a marker)
@@ -148,8 +134,6 @@ private:
   std::string markerPath(uint32_t id, uint64_t min_seq, uint64_t max_seq) const;
   int tierOfLocked(uint32_t bucket_id) const;
   std::string allocateFromRangeLocked(uint32_t lo, uint32_t hi, std::error_code& ec);
-  // [lo, hi] of one generation half of a tier's (even-width) range.
-  std::pair<uint32_t, uint32_t> halfRangeLocked(uint32_t tier, uint8_t half) const;
 };
 
 }  // namespace axiom

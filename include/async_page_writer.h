@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 #include "io_account.h"
+#include "io_retry.h"
 
 namespace axiom {
 
@@ -51,7 +52,11 @@ public:
         : buf_size_(buf_size), io_class_(io_class) {
         for (int i = 0; i < nbuf; ++i) {
             void* p = nullptr;
-            if (posix_memalign(&p, 4096, buf_size) != 0) { alloc_failed_ = true; return; }
+            // ENOMEM is environmental: block and retry (memory frees as
+            // in-flight merges and flushes complete). alloc_failed_ is
+            // retained for call-site compatibility but can no longer be set.
+            for (uint64_t attempt = 0; posix_memalign(&p, 4096, buf_size) != 0; )
+                IoRetryBackoff("pagewriter-alloc", ENOMEM, ++attempt);
             std::memset(p, 0, buf_size);
             owned_.push_back(static_cast<uint8_t*>(p));
             free_.push_back(static_cast<uint8_t*>(p));
@@ -113,9 +118,33 @@ private:
             size_t off = 0;
             {
                 IoScope io(io_class_, it.n);
+                // ENVIRONMENTAL refusals BLOCK AND RETRY HERE, with the buffer
+                // in hand — this is the only place these bytes still exist
+                // (the old break path memset the buffer and returned it to the
+                // pool, destroying the sole copy while callers had already
+                // moved on: proceeding past a failed write is how a run's page
+                // order — and everything fenced on it — would silently break).
+                // Bug-class errnos abort at the fault site instead. See
+                // io_retry.h for the taxonomy.
+                uint64_t attempt = 0;
                 while (off < it.n) {
+                    if (InjectIoFailure("async-pwrite")) {
+                        IoRetryBackoff("async-pwrite", EIO, ++attempt);
+                        continue;
+                    }
                     ssize_t w = write(it.fd, it.buf + off, it.n - off);
-                    if (w < 0) { e = errno ? errno : EIO; break; }
+                    if (w < 0) {
+                        const int err = errno ? errno : EIO;
+                        if (IoErrnoIsBug(err)) {
+                            std::fprintf(stderr,
+                                         "[async-pwrite] FATAL bug-class errno=%d at off=%zu/%zu\n",
+                                         err, off, it.n);
+                            std::abort();
+                        }
+                        IoRetryBackoff("async-pwrite", err, ++attempt);
+                        continue;
+                    }
+                    attempt = 0;
                     off += static_cast<size_t>(w);
                 }
                 io.Settle(static_cast<ssize_t>(off));

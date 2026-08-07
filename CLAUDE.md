@@ -2,20 +2,32 @@
 
 These are corrections the author has had to repeat. They override default behavior.
 
-## 1. Never end a turn with a stated future action
+## 1. Replies the author must SEE go at turn end; work continues only within a turn
 
-If the last substantive line of a message is "now X", "next I'll X", "starting on X",
-"running it now", "integrating it now" — **either the tool call is in that same message,
-or delete the sentence.** Report actions in PAST tense with their output.
+Two facts (2026-08-05, three unseen answers in one session) define the discipline:
+- Text between tool calls DOES render in the scrollback (author demonstrated it) but
+  has near-zero salience in live flow — a paragraph sandwiched between tool blocks
+  and monitor notifications goes unseen. The one guaranteed-salient position is the
+  FINAL message of a turn, with no tool calls after it. (An earlier claim here that
+  interleaved text is "not shown" was a mechanism story asserted without evidence —
+  rule 2 applies to harness behavior too.)
+- Ending a turn pauses all work until the author replies or a background event (task
+  completion, monitor event) re-invokes the agent. Auto/permission mode removes
+  approval prompts; it does not grant extra turns.
 
-This is checkable in one glance without reading intent, which is why it is rule one.
-It failed three times in one session: "re-running it now" (no command issued), describing
-an instrumentation split as implemented when only the enum and reporting existed (the run
-emitted `fqmx=0.0us/0`), and "now integrating it into Memtable" (no edit followed).
-
-Root cause: prose and code both feel like "responding", but prose is nearly free and code
-is expensive and risky, so the cheap artifact wins. A forward-looking sentence is
-*rhetorically* perfect as a closer — it ends the paragraph, so it feels finished. It isn't.
+Therefore:
+- Forward-looking sentences mid-turn are fine WHEN the action follows immediately in
+  the same turn — they are breadcrumbs, invisible and harmless.
+- Anything the author must SEE goes at the end of a turn, nothing after it.
+- Time turn-ends to coincide with in-flight background work (a build, a run, a
+  monitor): the completion notification resumes the loop, so visible updates cost no
+  momentum. During long pure-editing stretches, batch edits within the turn and
+  surface visible status at the next background boundary.
+- Never end a turn promising an action with NO re-invocation armed — that promise
+  cannot keep itself. (Original failures: "re-running it now" with no command issued;
+  an instrumentation split described as implemented while the run emitted
+  `fqmx=0.0us/0`; "now integrating it into Memtable" with no edit following.)
+- Report completed actions in PAST tense with their output.
 
 ## 2. Measure before proposing a mechanism
 

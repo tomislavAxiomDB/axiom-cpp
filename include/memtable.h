@@ -250,6 +250,7 @@ public:
     // Thread-safe size queries (read-only)
     size_t GetSize() const;
     size_t GetMaxSize() const;
+    size_t GetEntryCount() const;
     bool IsFull() const;
 
 private:

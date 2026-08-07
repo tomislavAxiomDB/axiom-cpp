@@ -96,14 +96,11 @@ Database::Database(const DatabaseConfig& config)
             (1u << static_cast<unsigned>(std::clamp(config_.trlmap_value_bits, 1, 16))) - 1;
         bucket_id_allocator_ = std::make_unique<BucketIdAllocator>(config_.data_directory, max_bucket_id);
     } else {
-        // Size-tiered layout: one TRLMap level per tier, one contiguous bucket-ID range per
-        // tier of 2*K_t IDs (K_t live runs awaiting merge + headroom for runs arriving while
-        // a merge is in flight). The tier count is NOT fixed: construction starts with tier 0
-        // plus however many tiers existing run markers imply (ranges are deterministic
-        // functions of K_L0/K_general, so a restart reconstructs the same partition); deeper
-        // tiers are appended on demand by the compaction worker (EnsureTierExists) whenever a
-        // merge promotes past the deepest level. All levels start at the same
-        // bit_space_power/lookahead_bits — load-driven widening sizes each level at runtime.
+        // Size-tiered layout: exactly three physical routing levels. The first
+        // two are graded and the third is the stable bottom; deep compaction
+        // rewrites that bottom instead of growing another tier. Each level has
+        // one deterministic contiguous bucket-ID range, reconstructed identically
+        // on restart. Load-driven resizing changes geometry, never tree depth.
         // L0's ID space must cover THREE populations, not one: k_l0 complete runs
         // awaiting the merge trigger, every flush currently IN FLIGHT, and runs
         // that complete while a merge is already running. At 2*k_l0 it covered
@@ -178,7 +175,7 @@ Database::Database(const DatabaseConfig& config)
             const std::string layout_now =
                 "k_l0=" + std::to_string(config_.k_l0) +
                 " k_general=" + std::to_string(config_.k_general) +
-                " pp=2 gb=2\n";   // 4e halves + 4f growing bottom @ fixed graded depth 2
+                " levels=3 gb=2 bottom_vb=0\n";
             if (any) {
                 std::ifstream lin(layout_path);
                 std::string prev((std::istreambuf_iterator<char>(lin)),
@@ -262,51 +259,43 @@ Database::Database(const DatabaseConfig& config)
             // non-overlapping, not contiguous.
             const uint32_t range_size = config_.k_general;
             const uint32_t k_t = KForTierOf(static_cast<uint32_t>(t), tiers_needed);
-            // Arch v2 4e: a tier owns TWO level slots (generation halves) so a
-            // merge can consume one wholesale (ResetLevelSlot) while the other
-            // accepts. Level indices: tier t -> (2t, 2t+1). Each half's id
-            // sub-range is cap-sized so K_t re-grades without moving an id,
-            // exactly as before; the tier's allocator range covers both halves.
-            for (uint32_t half = 0; half < 2; ++half) {
-                TRLMap::LevelConfig cfg;
-                cfg.bitSpacePower = static_cast<uint8_t>(std::clamp(config_.trlmap_bit_space_power, 1, 63));
-                cfg.lookaheadBits = static_cast<uint8_t>(std::clamp(config_.trlmap_lookahead_bits, 1, 255));
-                cfg.valueBits = BitsForRange(k_t);
-                cfg.valueMin = static_cast<uint16_t>(next_id + half * range_size);
-                cfg.valueMax = static_cast<uint16_t>(next_id + half * range_size + k_t - 1);
-                level_cfgs.push_back(cfg);
-            }
-            tier_ranges.push_back({next_id, next_id + 2 * range_size - 1});
-            next_id += 2 * range_size;
+            TRLMap::LevelConfig cfg;
+            cfg.bitSpacePower = static_cast<uint8_t>(std::clamp(config_.trlmap_bit_space_power, 1, 63));
+            cfg.lookaheadBits = static_cast<uint8_t>(
+                std::clamp(config_.trlmap_lookahead_bits, 1, 255));
+            cfg.valueBits = BitsForRange(k_t);
+            cfg.valueMin = static_cast<uint16_t>(next_id);
+            cfg.valueMax = static_cast<uint16_t>(next_id + k_t - 1);
+            level_cfgs.push_back(cfg);
+            tier_ranges.push_back({next_id, next_id + range_size - 1});
+            next_id += range_size;
         }
         // Arch v2 4f: THE GROWING BOTTOM. One additional rung below the graded
-        // tiers holding a SINGLE ever-growing resident run per generation half.
+        // tiers holding a SINGLE ever-growing resident run.
         // Its value field is 0 bits (the level's sole id IS cfg.valueMin ==
         // cfg.valueMax; every decode reconstructs valueMin + Unpack(0)), so the
         // vast majority of all entries carry no value bit at all. The deepest
         // GRADED tier's consolidation folds the resident in as an input and
-        // writes the new resident into the bottom's spare half -- nothing ever
+        // rewrites that resident in place -- nothing ever
         // "spills" to the bottom, and the tree NEVER DEEPENS: scale is absorbed
         // by memtable growth (growing_bottom_ratio) keeping every ratio fixed.
-        const size_t bottom_tier = tiers_needed;
-        for (uint32_t half = 0; half < 2; ++half) {
-            TRLMap::LevelConfig cfg;
-            cfg.bitSpacePower = static_cast<uint8_t>(std::clamp(config_.trlmap_bit_space_power, 1, 63));
-            cfg.lookaheadBits = static_cast<uint8_t>(std::clamp(config_.trlmap_lookahead_bits, 1, 255));
-            cfg.valueBits = 0;   // single-value level: derive path yields 0 bits
-            cfg.valueMin = static_cast<uint16_t>(next_id + half);
-            cfg.valueMax = cfg.valueMin;
-            level_cfgs.push_back(cfg);
-        }
-        tier_ranges.push_back({next_id, next_id + 1});   // one id per half
+        TRLMap::LevelConfig bottom_cfg;
+        bottom_cfg.bitSpacePower = static_cast<uint8_t>(std::clamp(config_.trlmap_bit_space_power, 1, 63));
+        bottom_cfg.lookaheadBits = static_cast<uint8_t>(std::clamp(config_.trlmap_lookahead_bits, 1, 255));
+        // Two physical file ids permit replacement SSTs to be built while the
+        // resident remains readable. Routing has one stable, value-less L2
+        // identity; a bounded key-range transition chooses the physical run.
+        bottom_cfg.valueBits = 0;
+        bottom_cfg.valueMin = static_cast<uint16_t>(next_id);
+        bottom_cfg.valueMax = static_cast<uint16_t>(next_id);
+        bottom_route_value_ = static_cast<uint16_t>(next_id);
+        bottom_transition_.route_value = bottom_route_value_;
+        level_cfgs.push_back(bottom_cfg);
+        tier_ranges.push_back({next_id, next_id + 1});
         next_id += 2;
         // Multi-level TRLMap is in-memory only for now (persistence is single-level only);
         // the map is rebuilt from run data by future replay work.
         trl_map_ = std::make_unique<TRLMap>(level_cfgs, 1, "", false);
-        // 4e: every tier's second generation slot is born empty -- detach its
-        // storage so dormant spares cost a null pointer, not a skeleton.
-        for (size_t t = 0; t <= bottom_tier; ++t)
-            trl_map_->ReleaseLevelSegments(static_cast<uint32_t>(2 * t + 1));
         // INSERT DELTA. PutHashBatchSection costs O(occupied slots) per CALL (a
         // 64-bit-hash batch spans the level), so buffering routes and folding once
         // per N flushes divides that cost by N. Default 4M entries ~= 3 flushes of
@@ -329,6 +318,14 @@ Database::Database(const DatabaseConfig& config)
         }
         bucket_id_allocator_ = std::make_unique<BucketIdAllocator>(
             config_.data_directory, next_id - 1, std::move(tier_ranges));
+        const auto bottom_runs = bucket_id_allocator_->GetCompleteRunsInTier(
+            static_cast<uint32_t>(tiers_needed));
+        if (bottom_runs.size() > 1) {
+            std::cerr << "[tiering] FATAL: multiple resident bottom runs" << std::endl;
+            std::abort();
+        }
+        if (!bottom_runs.empty())
+            bottom_resident_bucket_ = static_cast<uint16_t>(bottom_runs.front().id);
     }
     if (config_.trlmap_widen_fill_ratio > 0.0 || config_.trlmap_governor_fill_target > 0.0) {
         trl_map_->StartLevelLoadWorkers(config_.trlmap_widen_fill_ratio,
@@ -498,10 +495,8 @@ uint32_t Database::TierAddressableWindow(uint32_t tier) const {
     // Taking the bound from the structure that must satisfy it makes the mismatch
     // impossible rather than merely unlikely.
     const auto levels = trl_map_->GetLevelLayout();
-    // 4e: level indices are (2*tier + half); both halves share one span (the
-    // re-grade widens them together), so slot A answers for the tier.
-    if (2u * tier < levels.size()) {
-        const auto& c = levels[2u * tier].cfg;
+    if (tier < levels.size()) {
+        const auto& c = levels[tier].cfg;
         return static_cast<uint32_t>(c.valueMax - c.valueMin) + 1u;
     }
     return config_.k_general;
@@ -2154,16 +2149,73 @@ bool Database::Get(const uint8_t* key, size_t key_len,
         candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
         std::vector<std::pair<uint64_t, uint16_t>> by_recency;  // (max_seq, bucket)
         by_recency.reserve(candidates.size());
+        // L2 has one stable route identity. Resolve it from the full lookup key
+        // and the published partition frontiers to exactly one physical run.
+        auto bottom_it = std::find(candidates.begin(), candidates.end(),
+                                   bottom_route_value_);
+        if (bottom_it != candidates.end()) {
+            std::optional<uint16_t> selected;
+            bool selected_new = false;
+            {
+                std::shared_lock<std::shared_mutex> metadata_lock(
+                    bucket_metadata_mutex_);
+                if (bottom_transition_.active) {
+                    bool covered = bottom_transition_.output_complete;
+                    if (!covered) {
+                        for (const auto& range : bottom_transition_.ranges) {
+                            const bool lookup_before_first =
+                                std::lexicographical_compare(
+                                    key, key + key_len,
+                                    range.first.begin(), range.first.end());
+                            const bool last_before_lookup =
+                                std::lexicographical_compare(
+                                    range.second.begin(), range.second.end(),
+                                    key, key + key_len);
+                            if (!lookup_before_first && !last_before_lookup) {
+                                covered = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (covered) {
+                        selected = bottom_transition_.new_bucket;
+                        selected_new = true;
+                    } else {
+                        selected = bottom_transition_.old_bucket;
+                    }
+                } else {
+                    selected = bottom_resident_bucket_;
+                }
+            }
+            candidates.erase(bottom_it);
+            if (selected.has_value()) {
+                if (selected_new) {
+                    // A covered output interval contains the newest merged
+                    // version and must precede every still-live source route.
+                    by_recency.push_back({UINT64_MAX, *selected});
+                } else if (auto range = bucket_id_allocator_->GetRunSeqRange(*selected)) {
+                    by_recency.push_back({range->second, *selected});
+                }
+            }
+        }
         std::vector<uint16_t> unresolved;
         std::unordered_map<uint16_t, std::vector<uint16_t>> pending;
+        std::unordered_set<uint16_t> pending_flush_values;
         {
             std::lock_guard<std::mutex> lock(compacting_mutex_);
             for (uint16_t v : candidates) {
+                if (pending_flush_buckets_.count(v) != 0)
+                    pending_flush_values.insert(v);
                 auto it = pending_merge_outputs_.find(v);
                 if (it != pending_merge_outputs_.end()) pending.emplace(v, it->second);
             }
         }
         for (uint16_t v : candidates) {
+            // Flush routes are built before metadata publication, while the
+            // corresponding immutable memtable remains authoritative and was
+            // already searched above. This is a primary lifecycle state, not
+            // an unresolved-route retry condition.
+            if (pending_flush_values.count(v) != 0) continue;
             // A published eager-seal snapshot is still partial. Keep the
             // output first, followed by its live inputs, until commit.
             if (pending.count(v)) continue;
@@ -2240,6 +2292,17 @@ bool Database::Get(const uint8_t* key, size_t key_len,
             std::vector<std::pair<uint64_t, uint16_t>> input_recency;
             input_recency.reserve(inputs.size());
             for (uint16_t in : inputs) {
+                // The pending-merge descriptor outlives physical input
+                // retirement by the short CompactRuns commit tail. Do not
+                // resurrect an already-retired input as an alias candidate;
+                // the destination route is authoritative once that metadata
+                // has gone. route_lifetime_lock makes this presence test and
+                // the later physical prelease one retirement generation.
+                {
+                    std::shared_lock<std::shared_mutex> metadata_lock(
+                        bucket_metadata_mutex_);
+                    if (bucket_metadata_.count(in) == 0) continue;
+                }
                 auto range = bucket_id_allocator_->GetRunSeqRange(in);
                 if (range) input_recency.push_back({range->second, in});
             }
@@ -2260,7 +2323,6 @@ bool Database::Get(const uint8_t* key, size_t key_len,
         }
         bucket_order.swap(unique_order);
     };
-    bool zero_candidates = false;
     const auto t_res0 = std::chrono::steady_clock::now();
     // The memtable-probe prefix, for Gets that fell through it. Charged here so
     // kGetMem covers the SAME population as kGetResolve/kGetOpen/kGetPread on this
@@ -2278,13 +2340,54 @@ bool Database::Get(const uint8_t* key, size_t key_len,
     // NOT by the number of items in the database.
     static thread_local std::vector<uint8_t> key_vec;
     key_vec.assign(key, key + key_len);
+    uint32_t held_resolver_epoch = 0;
+    bool resolver_snapshot_held = false;
+    std::shared_lock<std::shared_mutex> route_lifetime_lock;
+    auto release_resolver_snapshot = [&]() {
+        if (!resolver_snapshot_held) return;
+        resolver_snapshot_held = false;
+        if (routed_resolver_refs_[held_resolver_epoch % 3u].fetch_sub(
+                1, std::memory_order_seq_cst) == 1)
+            reader_quiesce_cv_.notify_all();
+    };
     if (trlmap_authoritative_ && config_.trlmap_routed_reads) {
+        route_lifetime_lock = std::shared_lock<std::shared_mutex>(
+            routed_resolver_lifetime_mutex_);
+        uint32_t resolver_epoch;
+        for (;;) {
+            resolver_epoch = routed_resolver_epoch_.load(
+                std::memory_order_seq_cst);
+            routed_resolver_refs_[resolver_epoch % 3u].fetch_add(
+                1, std::memory_order_seq_cst);
+            if (routed_resolver_epoch_.load(std::memory_order_seq_cst) ==
+                resolver_epoch)
+                break;
+            if (routed_resolver_refs_[resolver_epoch % 3u].fetch_sub(
+                    1, std::memory_order_seq_cst) == 1)
+                reader_quiesce_cv_.notify_all();
+        }
         auto candidates = trl_map_->Get(key, key_len);
-        zero_candidates = candidates.empty();
         resolve_candidates(candidates);
+        if (had_unresolved) {
+            std::cerr << "[get] FATAL: unresolved authoritative route"
+                      << std::endl;
+            std::abort();
+        }
+
+        // The candidate vector remains a reference to this resolver
+        // generation until every candidate has either acquired and released
+        // its physical-run lease or been rejected by metadata. Releasing here
+        // created a resolver->lease gap: compaction could drain the epoch,
+        // retire metadata, and leave this Get holding an orphaned bucket id.
+        // Holding the generation across the bounded candidate probe adds no
+        // item-scaled memory and makes retirement wait for the actual reader
+        // lifetime instead of an approximation of it.
+        held_resolver_epoch = resolver_epoch;
+        resolver_snapshot_held = true;
         get_segs_[kGetResolve].Record(static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - t_res0).count()));
+
     } else {
         // Cold-map bootstrap (restart before the TRLMap is authoritative):
         // the one remaining enumeration path, pending the Replay-gated-reads
@@ -2293,45 +2396,63 @@ bool Database::Get(const uint8_t* key, size_t key_len,
         for (const std::string& b : GetBucketsByRecency())
             bucket_order.push_back(static_cast<uint16_t>(bucket_id_allocator_->ParseBucketId(b)));
     }
-    // Probe attempts: routed candidates, then bounded RE-RESOLUTIONS on
-    // transition flags — never an enumeration retry.
-    int transition_retries = 0;
-    for (int probe_attempt = 0; probe_attempt < 2; probe_attempt++) {
-    bool saw_skip = false;
+    // Resolve every bounded candidate and acquire its physical lease under the
+    // same metadata snapshot. Numeric-id-only resolution followed by a later
+    // metadata lookup left a retirement gap. Candidate count is ~1, so this is
+    // bounded per Get and introduces neither item-scaled memory nor extra I/O.
+    struct PreleasedCandidate {
+        std::shared_ptr<const BucketMetadata> metadata;
+        uint16_t physical = 0;
+        bool active = false;
+    };
+    std::unordered_map<uint16_t, PreleasedCandidate> preleased;
+    preleased.reserve(bucket_order.size());
+    {
+        std::shared_lock<std::shared_mutex> metadata_lock(bucket_metadata_mutex_);
+        for (uint16_t bucket_id : bucket_order) {
+            uint16_t resolved = bucket_id;
+            for (unsigned hop = 0; hop < 4; ++hop) {
+                auto rd = bucket_route_redirects_.find(resolved);
+                if (rd == bucket_route_redirects_.end() || rd->second == resolved) break;
+                resolved = rd->second;
+            }
+            auto it = bucket_metadata_.find(resolved);
+            if (it == bucket_metadata_.end()) {
+                std::cerr << "[get] FATAL: resolved candidate " << resolved
+                          << " has no published metadata" << std::endl;
+                std::abort();
+            }
+            bucket_reader_refs_[resolved].fetch_add(1, std::memory_order_acq_rel);
+            preleased.emplace(bucket_id,
+                              PreleasedCandidate{it->second, resolved, true});
+        }
+    }
+    if (route_lifetime_lock.owns_lock()) route_lifetime_lock.unlock();
+    auto release_prelease = [this](PreleasedCandidate& p) {
+        if (!p.active) return;
+        p.active = false;
+        if (bucket_reader_refs_[p.physical].fetch_sub(
+                1, std::memory_order_acq_rel) == 1)
+            reader_quiesce_cv_.notify_all();
+    };
+    auto release_all_preleases = [&]() {
+        for (auto& kv : preleased) release_prelease(kv.second);
+    };
+
+    // Exactly one resolution and one probe pass. Publication precedes route
+    // retirement, and the preleases keep selected physical files alive.
     {
         for (const uint16_t bucket_id : bucket_order) {
-            // Resolve THIS candidate under a brief shared lock, copy the
-            // refcounted metadata out, and release before any page read. Two
-            // properties matter and they pull in opposite directions:
-            //   - the lock must not span I/O (it made publishers wait on reader
-            //     disk latency: rotation 138ms, drain-merge registration 57-70s),
-            //   - resolution must stay LAZY, one candidate at a time. Resolving
-            //     the whole candidate list up front widens the resolve->probe
-            //     window from instantaneous to the length of the entire probe,
-            //     so a run retired mid-probe still gets read; CompactRuns
-            //     deletes input files without taking this lock, so those reads
-            //     hit deleted files and cost a wasted probe plus a retry
-            //     (measured: read amp 0.31 -> 1.0).
-            // Per-candidate resolve-then-release satisfies both.
-            std::shared_ptr<const BucketMetadata> metadata_ptr;
-            {
-                std::shared_lock<std::shared_mutex> metadata_lock(bucket_metadata_mutex_);
-                auto metadata_it = bucket_metadata_.find(bucket_id);
-                if (metadata_it == bucket_metadata_.end()) {
-                    // Marker resolved but metadata not yet published (the
-                    // microsecond gap between RegisterCompactedRun and the
-                    // metadata callback): a TRANSITION, not a stale candidate —
-                    // flag it so the fallback/retry machinery engages instead of
-                    // silently returning a false miss.
-                    saw_skip = true;
-                    continue;
-                }
-                metadata_ptr = metadata_it->second;
-            }
+            auto& lease = preleased.at(bucket_id);
+            std::shared_ptr<const BucketMetadata> metadata_ptr = lease.metadata;
+            auto release_reader_lease = [&]() {
+                release_prelease(lease);
+            };
             const BucketMetadata& metadata = *metadata_ptr;
 
             size_t candidate_page = metadata.find_candidate_page(key_vec);
             if (candidate_page == SIZE_MAX) {
+                release_reader_lease();
                 continue;  // Key not found in this bucket
             }
 
@@ -2350,6 +2471,8 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                 posix_memalign(&tl_page_buf, 4096, 4096) != 0) {
                 std::cerr << "Failed to allocate aligned buffer" << std::endl;
                 error = std::error_code(errno, std::generic_category());
+                release_all_preleases();
+                release_resolver_snapshot();
                 return false;
             }
             uint8_t* page_buffer = static_cast<uint8_t*>(tl_page_buf);
@@ -2359,13 +2482,18 @@ bool Database::Get(const uint8_t* key, size_t key_len,
             // deleted under us (it was compacted away after we captured the recency order);
             // its data lives in the newer output run, so skip to the remaining buckets
             // rather than failing the Get.
+            const char* scan_failure = nullptr;
             auto scan_bucket = [&]() -> int {
+            auto fail = [&](const char* why) -> int {
+                scan_failure = why;
+                return -1;
+            };
             ssize_t bytes_read = 0;
 
             size_t cur_page_index = candidate_page;
 
             if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read)) {
-                return -1;
+                return fail("candidate-read");
             }
             cur_page_index++;
 
@@ -2390,12 +2518,12 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                         break;  // no entry starts anywhere after this point
                     }
                     if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read)) {
-                        return -1;
+                        return fail("next-valid-read");
                     }
                     cur_page_index++;
                     uint16_t next_start = page_buffer[0] << 8 | page_buffer[1];
                     if (next_start < 2 || next_start >= 4096) {
-                        return -1;  // corrupt page header
+                        return fail("next-valid-header");
                     }
                     offset = next_start;
                     exited_first_page = true;
@@ -2409,10 +2537,10 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                         // (no entry starts there), so skip the validity check; payload
                         // resumes at byte 2 after the reserved header.
                         if (cur_page_index >= metadata.num_pages()) {
-                            return -1;  // truncated entry
+                            return fail("keylen-varint-eof");
                         }
                         if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read, false)) {
-                            return -1;
+                            return fail("keylen-varint-read");
                         }
                         cur_page_index++;
                         offset = 2;
@@ -2437,10 +2565,15 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                     // the key's tail bytes and misparse them as the value-length varint.
                     while (offset >= 4096) {
                         if (cur_page_index >= metadata.num_pages()) {
-                            return -1;  // truncated entry
+                            // We already proved this entry's key length differs
+                            // from the lookup key.  With no later page there is
+                            // no possible matching entry left in this immutable
+                            // sorted run: this is an ordinary false-positive
+                            // candidate termination, not an unreadable lease.
+                            return 0;
                         }
                         if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read, false)) {
-                            return -1;
+                            return fail("skip-key-read");
                         }
                         cur_page_index++;
                         offset = offset - 4096 + 2;
@@ -2453,10 +2586,12 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                         if (offset >= 4096) {
                             // Mid-varint crossing: continuation page, exact boundary.
                             if (cur_page_index >= metadata.num_pages()) {
-                                return -1;  // truncated entry
+                                // Same nonmatching-entry end-of-run case after
+                                // its value-length prefix crosses the boundary.
+                                return 0;
                             }
                             if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read, false)) {
-                                return -1;
+                                return fail("skip-vallen-read");
                             }
                             cur_page_index++;
                             offset = 2;
@@ -2493,10 +2628,10 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                             // Mid-key crossing: continuation page (may be invalid).
                             exited_first_page = true;
                             if (cur_page_index >= metadata.num_pages()) {
-                                return -1;  // truncated entry
+                                return fail("compare-key-eof");
                             }
                             if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read, false)) {
-                                return -1;
+                                return fail("compare-key-read");
                             }
                             cur_page_index++;
                             offset = 2;
@@ -2511,10 +2646,10 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                             // continues on the next page): load it like the value bytes do.
                             if (offset >= 4096) {
                                 if (cur_page_index >= metadata.num_pages()) {
-                                    return -1;  // truncated run
+                                    return fail("match-vallen-eof");
                                 }
                                 if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read, false)) {
-                                    return -1;
+                                    return fail("match-vallen-read");
                                 }
                                 cur_page_index++;
                                 offset = 2;
@@ -2547,11 +2682,11 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                                 // Only check if we're beyond the total page count
                                 if (cur_page_index >= metadata.num_pages()) {
                                     // End of all pages with the value incomplete: truncated run
-                                    return -1;
+                                    return fail("match-value-eof");
                                 }
                                 // Try to read the next page (don't check is_page_valid - values can span to non-valid pages)
                                 if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read, false)) {
-                                    return -1;
+                                    return fail("match-value-read");
                                 }
                                 cur_page_index++;
                                 offset = 2;
@@ -2595,11 +2730,15 @@ bool Database::Get(const uint8_t* key, size_t key_len,
             // page buffer is thread_local now -- no per-probe free
             stat_bucket_probes_.fetch_add(1, std::memory_order_relaxed);
             if (scan_result == 1) {
+                release_reader_lease();
+                release_all_preleases();
+                release_resolver_snapshot();
                 get_segs_[kGetTotal].Record(static_cast<uint64_t>(
                     std::chrono::duration_cast<std::chrono::nanoseconds>(
                         std::chrono::steady_clock::now() - t_all0).count()));
                 return true;
             }
+            release_reader_lease();
             stat_probe_misses_.fetch_add(1, std::memory_order_relaxed);
             // WASTED-PROBE ATTRIBUTION. A single lumped miss counter cannot be acted on:
             // the three causes have three different fixes, and the TRLMap is a MAPLET, so
@@ -2636,35 +2775,15 @@ bool Database::Get(const uint8_t* key, size_t key_len,
             } else if (scan_result == -1) {
                 stat_probe_stale_.fetch_add(1, std::memory_order_relaxed);
             }
-            if (probe_attempt > 0) stat_probe_reprobe_.fetch_add(1, std::memory_order_relaxed);
-            // 0: not in this bucket; -1: bucket compacted away under us (data is in the
-            // newer output run, which precedes this one in recency order). Either way,
-            // keep looking in older buckets.
-            if (scan_result == -1) saw_skip = true;
+            if (scan_result == -1) {
+                std::cerr << "[get] FATAL: leased-run scan failure reason="
+                          << (scan_failure ? scan_failure : "unknown")
+                          << " bucket=" << lease.physical
+                          << " candidate-page=" << candidate_page
+                          << " pages=" << metadata.num_pages() << std::endl;
+                std::abort();
+            }
         }
-    }
-    // Transition retry — NEVER an enumeration. The read samples TRLMap
-    // candidates, markers, and metadata at different instants; a commit's
-    // publish steps can be straddled (measured ~5e-5 of reads under churn,
-    // self-healing in 1-10ms). On a miss with a transition DETECTED
-    // (saw_skip: files/metadata swapped mid-probe; had_unresolved: a stale/
-    // racing candidate was skipped), RE-RESOLVE the candidates — the pending
-    // maps and registry converge within the ladder — and re-probe. Attempt 0
-    // retries immediately (the common torn-instant case needs no sleep);
-    // attempts beyond that back off 1ms, bounded at 3.
-    if ((saw_skip || had_unresolved) &&
-        (probe_attempt == 0 || transition_retries < 3)) {
-        stat_fallback_passes_.fetch_add(1, std::memory_order_relaxed);
-        if (probe_attempt != 0) {
-            transition_retries++;
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-        probe_attempt = 0;  // loop ++ makes the next pass attempt 1
-        std::vector<uint16_t> cand2 = trl_map_->Get(key, key_len);
-        resolve_candidates(cand2);
-        continue;
-    }
-    break;
     }
 
     // The routed-read contract says "empty candidates = a definitive miss",
@@ -2675,13 +2794,11 @@ bool Database::Get(const uint8_t* key, size_t key_len,
     // at the failure itself, re-ask the map. Candidates appearing on the
     // immediate re-ask prove transient invisibility (and are counted, not
     // acted on -- the fix belongs at the hiding site, not here).
-    if (zero_candidates && trlmap_authoritative_ && config_.trlmap_routed_reads) {
-        if (!trl_map_->Get(key, key_len).empty())
-            stat_zero_cand_reappear_.fetch_add(1, std::memory_order_relaxed);
-    }
     get_segs_[kGetTotal].Record(static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now() - t_all0).count()));
+    release_all_preleases();
+    release_resolver_snapshot();
     // Key was not found in any bucket (this is normal, not an error)
     return false;
 }
@@ -3121,32 +3238,6 @@ bool Database::TryCompactOneTier() {
                   return a.tier > b.tier;  // ties: deeper drains first
               });
 
-    // ── BOOTSTRAP THE SAMPLED DUPLICATION OBSERVER (estimator B) ────────────
-    // The bottom flip below sizes its destination for n_res + n_batch MINUS the
-    // overlap, and tier_dedup_ratio_ reports that overlap one merge late (1.00
-    // on first use). Overlap is observable a generation earlier, as keys are
-    // inserted into the graded half that will become the batch.
-    //
-    // THIS SITE ONLY COVERS THE FIRST GENERATION. Steady-state arming happens
-    // at the flip, which knows the merge's destination outright. Inferring the
-    // destination by occupancy here is only valid BETWEEN bottom merges: DURING
-    // one, both halves are populated, so a per-pass re-arm alternates between
-    // them -- and every change of destination resets the counters. MEASURED at
-    // 100M: that reset thrash held samples at exactly 0 through two of four
-    // births, which silently fell back to the stale ratio. Hence the
-    // already-armed guard, and hence requiring EXACTLY ONE populated half.
-    if (trl_map_ != nullptr && num_tiers >= 2) {
-        const uint32_t gt = static_cast<uint32_t>(num_tiers) - 2u;   // deepest graded
-        const uint32_t bt = static_cast<uint32_t>(num_tiers) - 1u;   // bottom
-        const uint32_t src = 2u * gt + bucket_id_allocator_->TierHalf(gt);
-        if (trl_map_->GetDupEstimate(src).dst == TRLMap::kAllLevels) {
-            const uint64_t n_lo = trl_map_->GetLevelPackedEntryCount(2u * bt);
-            const uint64_t n_hi = trl_map_->GetLevelPackedEntryCount(2u * bt + 1u);
-            if ((n_lo != 0) != (n_hi != 0))
-                trl_map_->ArmDupWatch(src, (n_lo != 0) ? 2u * bt : 2u * bt + 1u);
-        }
-    }
-
     for (const Cand& c : cands) {
         const size_t t = c.tier;
         // 4f: deepest graded tier -> combined merge with the growing bottom.
@@ -3174,9 +3265,8 @@ bool Database::TryCompactOneTier() {
         // Claim the K oldest complete runs of this tier not already being merged.
         std::vector<std::string> input_ids;
         std::vector<uint32_t> claimed;
-        uint8_t consumed_half = 0;
-        bool bottom_flipped = false;
-        int consumed_bottom_slot = -1;
+        bool bottom_claimed = false;
+        std::optional<uint16_t> resident_bottom_value;
         // Merge-transition bookkeeping (masks + dedup-ratio update): input
         // level(s), output level, its pre-merge count, and the output tier.
         // Marked after the claim finalizes, unmarked in unclaim (every exit
@@ -3187,343 +3277,148 @@ bool Database::TryCompactOneTier() {
         uint64_t merge_out_prev_n = 0;
         uint32_t merge_out_tier = 0;
         bool transition_marked = false;
+        bool output_tier_reserved = false;
         {
             std::lock_guard<std::mutex> lock(compacting_mutex_);
             // ONE MERGE PER SOURCE TIER (see merging_tiers_). With this held, tier t is
             // the sole producer into t+1 and has at most one unregistered output, so the
             // destination check below is exact.
-            if (merging_tiers_.count(static_cast<uint32_t>(t))) continue;
+            if (merging_tiers_.count(static_cast<uint32_t>(t)) ||
+                (!combined_bottom &&
+                 merging_tiers_.count(static_cast<uint32_t>(t + 1))))
+                continue;
             // INVARIANT: the output lands in t+1, so t+1 must have room for one more
             // PHYSICAL run. Checked under compacting_mutex_, the same lock the claim
             // takes, so "there is room" and "I am taking it" cannot be separated.
             if (!combined_bottom && t + 1 < num_tiers &&
                 !TierHasRoomFor(static_cast<uint32_t>(t + 1)))
                 continue;
-            // ── Arch v2 4e: consume the tier's accepting HALF wholesale ─────
-            // Activate the spare slot's storage BEFORE the flip (new runs land
-            // there the instant the flip publishes), then flip atomically with
-            // allocation, refusing while any run in the half is still being
-            // written -- a mid-flight run left behind would have its routes
-            // reset with nothing merged. Inputs are then EVERYTHING in the old
-            // half: that totality is what makes the post-commit ResetLevelSlot
-            // sound. (Debt-priority selection retired with selection itself --
-            // the whole half goes.)
-            const uint8_t cur_half =
-                bucket_id_allocator_->TierHalf(static_cast<uint32_t>(t));
-            const uint32_t sibling_li = 2u * static_cast<uint32_t>(t) + cur_half;
-            const uint32_t spare_li = 2u * static_cast<uint32_t>(t) + (cur_half ^ 1u);
-            // PREDICTIVE spare sizing (4f postmortem): inheritance alone
-            // FREEZES an undersized state -- a fast-cycling tier consumes its
-            // slots quicker than the governor's debounced widen can catch
-            // them, each generation copies the last, and emergency widens eat
-            // the width registry (measured: t1 at bsp21 with 20M entries,
-            // fill 9.5, widths 0-1, 99% negative fp). Size the fresh slot
-            // from the PROJECTED population at the governor's fill target,
-            // keeping the sibling's keff (bsp+la) invariant.
-            auto predicted_geo = [&](uint32_t src_li, uint32_t target_li,
-                                     uint64_t n_slots, uint64_t n_contract,
-                                     const std::vector<uint32_t>& consumed,
-                                     uint8_t* bsp_out, uint8_t* la_out,
-                                     const std::vector<TRLMap::LevelLayout>& lls) {
-                const uint8_t sib_bsp = lls[src_li].cfg.bitSpacePower;
-                const uint8_t sib_la = lls[src_li].cfg.lookaheadBits;
-                // Fill optimum: per-entry cost la + tables = log2(f) +
-                // 1.1328/f + const, minimized at f = 1.1328*ln2 = 0.785.
-                // The old 0.5 default ran the bottom at fill 0.19-0.37
-                // (with sum-sized slots), paying +2-4 b/e in chunk tables.
-                const double fill = (config_.trlmap_governor_fill_target > 0.0)
-                                        ? config_.trlmap_governor_fill_target
-                                        : 0.785;
-                uint32_t bsp = sib_bsp;
-                while (bsp < 60 &&
-                       (double)(1ULL << bsp) * fill < (double)n_slots)
-                    ++bsp;
-                // keff from the SAME budgeted contract the governor enforces
-                // (fractional floor/ceil mix, ComputeContractKeffs), NOT the
-                // sibling: inheriting sibling keff let bsp growth eat la to
-                // the floor (bsp25+la1 on a 14M-entry bottom = 21% fp/probe)
-                // because generations reset faster than the debounced rela
-                // can repair the field. Sharing the helper means flip-site
-                // births and governor targets cannot disagree.
-                const uint32_t k_tgt =
-                    trl_map_->ContractKeffForLevel(target_li, n_contract, consumed);
-                const uint32_t keff =
-                    (k_tgt > 0) ? k_tgt
-                                : static_cast<uint32_t>(sib_bsp) + sib_la;
-                *bsp_out = static_cast<uint8_t>(bsp);
-                *la_out = static_cast<uint8_t>(
-                    keff > bsp ? std::min<uint32_t>(keff - bsp, 56) : 1);
-            };
-            if (trl_map_ != nullptr) {
-                const auto lls = trl_map_->GetLevelLayout();
-                if (sibling_li < lls.size()) {
-                    // Incoming generation ~= what the sibling held (same-scale
-                    // runs replace it).
-                    const uint64_t n_proj = std::max<uint64_t>(
-                        1, trl_map_->GetLevelPackedEntryCount(sibling_li));
-                    uint8_t bsp_t = 0, la_t = 0;
-                    predicted_geo(sibling_li, spare_li, n_proj, n_proj, {sibling_li}, &bsp_t, &la_t, lls);
-                    if (!trl_map_->ResizeEmptyLevel(spare_li, bsp_t, la_t))
-                        continue;   // freeze busy: retry next pass
-                }
-                if (!trl_map_->ActivateLevelSegments(spare_li))
-                    continue;   // allocation failure: retry next pass
-            }
-            if (!bucket_id_allocator_->FlipTierHalfIfQuiescent(
-                    static_cast<uint32_t>(t), &consumed_half))
-                continue;   // an L0 run is mid-write in this half: next pass
-            auto runs = bucket_id_allocator_->GetCompleteRunsInTierHalf(
-                static_cast<uint32_t>(t), consumed_half);
-            if (runs.size() < c.k) {
-                // Not actually full (raced with TierWantsMerge's earlier read):
-                // undo the flip so the half keeps accumulating.
-                (void)bucket_id_allocator_->FlipTierHalf(static_cast<uint32_t>(t));
-                continue;
-            }
+            auto runs = bucket_id_allocator_->GetCompleteRunsInTier(
+                static_cast<uint32_t>(t));
+            if (runs.size() < c.k) continue;
             for (const auto& r : runs) {
                 if (compacting_ids_.count(r.id)) continue;
                 claimed.push_back(r.id);
+                if (claimed.size() == c.k) break;
             }
-            if (claimed.size() != runs.size()) {
-                (void)bucket_id_allocator_->FlipTierHalf(static_cast<uint32_t>(t));
+            if (claimed.size() != c.k) {
                 claimed.clear();
                 continue;
             }
             merging_tiers_.insert(static_cast<uint32_t>(t));  // released in unclaim
-            // ── Arch v2 4f: the deepest GRADED tier folds the growing bottom
-            // in. Its consolidation consumes {this tier's flipped half} ∪
-            // {the bottom's resident run} and writes the new resident into the
-            // bottom's spare half. Nothing ever "spills" to the bottom, and
-            // the resident may be absent on the very first cycle.
+            if (!combined_bottom) {
+                // Whole-level fingerprint transfer requires the destination
+                // level to remain stable until every source chunk commits.
+                // Reserve the adjacent output tier under the same claim lock;
+                // non-adjacent merges remain concurrent.
+                merging_tiers_.insert(static_cast<uint32_t>(t + 1));
+                output_tier_reserved = true;
+            }
+            // The deepest graded tier folds the single growing-bottom run in.
+            // Both old and replacement routes occupy the same physical TRL
+            // level; CompactRuns removes only the claimed values, never the
+            // level, so concurrent/new routes cannot be swept away.
             if (combined_bottom) {
                 const uint32_t bt = static_cast<uint32_t>(num_tiers - 1);
-                const uint8_t bcur = bucket_id_allocator_->TierHalf(bt);
-                // RESIDENT BY OCCUPANCY, NOT BY ARITHMETIC. 2*bt+bcur assumes each half's
-                // bucket id is pinned to its level index. An in-place generation flip moves
-                // an id BETWEEN levels, and the allocator's subsequent half flip then makes
-                // this arithmetic name the level that is now EMPTY -- the scheduler would
-                // size and merge against the spare while the data sat in the other slot.
-                // Exactly one bottom level holds data by construction, so occupancy names
-                // it regardless of which id currently sits where.
-                //
-                // No-op for the control path: before the flip, the accepting half IS the
-                // populated one, so occupancy and arithmetic agree. The fallback covers the
-                // first cycle, when both halves are legitimately empty.
-                uint32_t bsib = 2u * bt + bcur;
-                uint32_t bspare = 2u * bt + (bcur ^ 1u);
-                if (trl_map_ != nullptr) {
-                    const uint64_t n_lo = trl_map_->GetLevelPackedEntryCount(2u * bt);
-                    const uint64_t n_hi = trl_map_->GetLevelPackedEntryCount(2u * bt + 1u);
-                    if (n_lo != 0 && n_hi == 0) { bsib = 2u * bt; bspare = 2u * bt + 1u; }
-                    else if (n_hi != 0 && n_lo == 0) { bsib = 2u * bt + 1u; bspare = 2u * bt; }
-                    // Both populated should be unreachable; both empty is the first cycle.
-                    // Either way the arithmetic stands, which is the pre-existing behaviour.
+                auto bruns = bucket_id_allocator_->GetCompleteRunsInTier(bt);
+                for (const auto& r : bruns) {
+                    if (compacting_ids_.count(r.id)) continue;
+                    claimed.push_back(r.id);
+                    resident_bottom_value = static_cast<uint16_t>(r.id);
                 }
-                bool ok = true;
-                if (trl_map_ != nullptr) {
-                    const auto lls = trl_map_->GetLevelLayout();
-                    // The spare inherits the RESIDENT slot's settled geometry
-                    // when it holds data; otherwise the deepest graded
-                    // sibling's (first generation).
-                    const uint64_t n_resident =
-                        bsib < lls.size() ? trl_map_->GetLevelPackedEntryCount(bsib) : 0;
-                    const uint64_t n_batch = std::max<uint64_t>(
-                        1, trl_map_->GetLevelPackedEntryCount(sibling_li));
-                    const uint32_t geo_src =
-                        (bsib < lls.size() && n_resident > 0) ? bsib : sibling_li;
-                    uint8_t bsp_b = 0, la_b = 0;
-                    // ONE projected population for slots AND contract:
-                    // dedup-adjusted by the last realized ratio into this
-                    // tier, floored at each input alone (an output can never
-                    // be smaller than its largest deduped input). Sum-sized
-                    // slots left the bottom at fill 0.186 (+4 b/e of chunk
-                    // tables vs the 0.785 optimum); the governor's widen
-                    // covers underestimates.
-                    // Slack the birth projection must clear before it buys another slot bit.
-                    static constexpr double kFlipSizingMargin = 1.10;
-                    const double r0 =
-                        tier_dedup_ratio_[bt < 16 ? bt : 15].load(std::memory_order_relaxed);
-                    const double ratio = (r0 > 0.0) ? r0 : 1.0;
-                    const uint64_t n_sum = n_resident + n_batch;
-                    uint64_t n_k = static_cast<uint64_t>(ratio * (double)n_sum);
-                    // ESTIMATOR B: prefer the overlap OBSERVED while this batch
-                    // was being inserted (TRLMap::ArmDupWatch) over the previous
-                    // merge's realized ratio. The output of merging a resident
-                    // with a batch is n_res + n_batch*(1 - dup), which is a
-                    // sharper statement than scaling their sum: the resident is
-                    // not deduped against itself, and it is the larger term.
-                    //
-                    // Only PART of the observed duplication is credited. The
-                    // asymmetry is the whole point of this sizing path: an
-                    // under-size is repaired by a governor widen, while an
-                    // over-credit sizes a level below the population it must
-                    // hold -- MEASURED once at bsp23 for 10.95M entries, fill
-                    // 1.31, the state in which runs stop terminating. So take
-                    // three quarters of it and let the margin below do the rest.
-                    const auto dup = trl_map_->GetDupEstimate(sibling_li);
-                    static constexpr double kDupCredit = 0.75;
-                    if (dup.valid && dup.dst == bsib) {
-                        const uint64_t n_obs =
-                            n_resident + static_cast<uint64_t>(
-                                             (1.0 - kDupCredit * dup.dup_rate) *
-                                             (double)n_batch);
-                        std::cerr << "[gb-dup] src=" << sibling_li << " dst=" << dup.dst
-                                  << " samples=" << dup.samples
-                                  << " hits=" << dup.hits
-                                  << " decoy=" << dup.decoy_hits
-                                  << " dup=" << dup.dup_rate
-                                  << " fpr_meas=" << dup.fpr_measured
-                                  << " fpr_calc=" << dup.fpr_analytic
-                                  << " n_k_obs=" << n_obs
-                                  << " n_k_ratio=" << n_k << std::endl;
-                        n_k = n_obs;
-                    } else {
-                        std::cerr << "[gb-dup] src=" << sibling_li
-                                  << " UNAVAILABLE dst=" << dup.dst
-                                  << " (want " << bsib << ") samples=" << dup.samples
-                                  << " -> falling back to ratio=" << ratio << std::endl;
-                    }
-                    n_k = std::max({n_k, n_resident, n_batch});
-                    // NOTE ON OVERSHOOT (do not "fix" this by capping n_k at the resident).
-                    // On a SATURATED keyspace a generation flip adds no keys -- the batch's
-                    // keys are already routed -- so the output is ~n_resident and the sum
-                    // double-counts. But during LOAD the population genuinely grows and the
-                    // sum is correct: measured r=1.00 for the growth births, with true
-                    // outputs of 10.95M and 16.43M against residents of 5.48M and 10.95M.
-                    // Capping at max(n_resident, n_batch) unconditionally sized birth 2 at
-                    // bsp23 = 8.39M slots for 10.95M entries -- fill 1.31, past capacity,
-                    // which is the state whose runs stop terminating.
-                    //
-                    // The real defect is narrower: the projection only has to be RIGHT ABOUT
-                    // WHICH SIDE OF A POWER-OF-TWO BOUNDARY it lands on, and it crosses on a
-                    // few percent of error. MEASURED at 100M: predicted 110,093,548 against a
-                    // true 100,000,000, just 4.5% past the 2^27 x 0.785 = 105,360,916
-                    // threshold -- so the destination was born at bsp28 (64 segments,
-                    // 37.7 MB), filled the ENTIRE generation there, and only then narrowed
-                    // back to bsp27. Doubling the slot space for the whole fill is exactly
-                    // the window the memory peak is measured over.
-                    //
-                    // So require the projection to clear the boundary by a MARGIN before
-                    // buying another bit. The asymmetry justifies it: one bit narrow is
-                    // self-correcting (the governor widens), one bit wide costs 2x slots
-                    // until the generation completes and narrows. 10% keeps every growth
-                    // birth at the bsp it already chose (they exceed by 66% and 25%) while
-                    // holding the steady-state birth at bsp27 (4.5% < 10%).
-                    n_k = static_cast<uint64_t>((double)n_k / kFlipSizingMargin);
-                    predicted_geo(geo_src, bspare, n_k, n_k, {bsib, sibling_li}, &bsp_b, &la_b, lls);
-                    // INHERIT THE SOURCE LAYOUT; GROW BY AT MOST ONE BIT.
-                    // A generation flip carries the same population forward, so the new level
-                    // wants the geometry the old one settled at -- measured, source and
-                    // destination both settle bsp27/la5 at 100M. The projection may only buy
-                    // ONE extra bit on top of that, never two: each bit doubles the slot space
-                    // for the entire fill, and an under-size is self-correcting because the
-                    // governor widens. Without this clamp a mispredicted birth compounds --
-                    // the observed sequence walked bsp25 -> 26 -> 27 off successive
-                    // overestimates while the true population never changed.
-                    if (geo_src < lls.size()) {
-                        const uint8_t src_bsp = lls[geo_src].cfg.bitSpacePower;
-                        const uint8_t cap_bsp = static_cast<uint8_t>(src_bsp + 1u);
-                        if (bsp_b > cap_bsp) {
-                            std::cerr << "[gb-birth] bsp " << int(bsp_b) << " -> " << int(cap_bsp)
-                                      << " (inherit source layout, at most +1)" << std::endl;
-                            bsp_b = cap_bsp;
-                        }
-                    }
-                    std::cerr << "[gb-birth] bspare=" << bspare << " n_res=" << n_resident
-                              << " n_batch=" << n_batch << " ratio=" << ratio
-                              << " n_k=" << n_k
-                              << " -> bsp=" << int(bsp_b) << " la=" << int(la_b) << std::endl;
-                    // NOTE: the spare is still sized and materialised even under relabel.
-                    // Skipping it here was wrong: the scheduler cannot yet know the output
-                    // bucket id, so it cannot know whether the relabel will be
-                    // representable (value ranges must ascend with level index, and the
-                    // bottom's two ids alternate). When it is not, the merge correctly
-                    // falls back to insert+reset -- which needs the spare to exist. Two
-                    // sites disagreeing about that is precisely how routes go missing
-                    // silently, so the spare stays until the relabel decision can be made
-                    // before allocation. Cost is transient: an unused spare is empty, so
-                    // prompt reclaim releases its segments.
-                    ok = geo_src < lls.size() &&
-                         trl_map_->ResizeEmptyLevel(bspare, bsp_b, la_b) &&
-                         trl_map_->ActivateLevelSegments(bspare);
-                }
-                uint8_t bottom_old = 0;
-                if (!ok ||
-                    !bucket_id_allocator_->FlipTierHalfIfQuiescent(bt, &bottom_old)) {
-                    (void)bucket_id_allocator_->FlipTierHalf(static_cast<uint32_t>(t));
+                if (bruns.size() > 1 || claimed.size() != c.k + bruns.size()) {
                     merging_tiers_.erase(static_cast<uint32_t>(t));
                     claimed.clear();
                     continue;
                 }
-                bottom_flipped = true;
-                // HAND THE OBSERVER TO THE NEXT GENERATION.
-                // sibling_li's samples describe the generation ending here, so
-                // they go. Tier t flipped above, making spare_li the half that
-                // will accumulate the NEXT batch -- arm it now, against bsib.
-                //
-                // bsib and not bspare, even though bspare is where this merge
-                // writes: bspare is EMPTY and fills over the merge's whole
-                // duration, so probing it would read near-zero duplication for
-                // most of the generation. bsib holds the settled key population
-                // that bspare is about to become a copy of (a saturated
-                // keyspace merges to nearly the same key set -- MEASURED,
-                // 126.6M inputs to a 100.0M output), so it is both the correct
-                // proxy and fully populated the entire time. It is emptied at
-                // commit, which is exactly where RetargetDupWatch moves the
-                // watch across -- carrying the counts, since the population
-                // did not change, only the level holding it.
-                if (trl_map_ != nullptr) {
-                    trl_map_->ClearDupWatch(sibling_li);
-                    trl_map_->ArmDupWatch(spare_li, bsib);
-                }
-                // SAME OCCUPANCY RULE AS bsib -- and this is the site that actually reaches
-                // the merge. 2*bt + bottom_old assumes ids stay pinned to level indices; an
-                // in-place flip breaks that, and the mismatch is silent and total: MEASURED,
-                // the third bottom merge named level 4 as the consumed resident (route-reset
-                // level-slot=2+4) while the relabel had left every route in level 5, so the
-                // merge wiped an empty slot and the populated one was never cleared or
-                // reshaped -- it just kept accumulating until its runs stopped terminating.
-                // bsib is the level that actually holds the resident generation.
-                consumed_bottom_slot = static_cast<int>(bsib);
-                auto bruns = bucket_id_allocator_->GetCompleteRunsInTierHalf(bt, bottom_old);
-                for (const auto& r : bruns) {
-                    if (compacting_ids_.count(r.id)) continue;
-                    claimed.push_back(r.id);
-                }
                 merging_tiers_.insert(bt);
+                bottom_claimed = true;
             }
-            // 4f: FIRST-CYCLE OUTPUT SIZING. A regular merge's output half is
-            // only predictively sized when its own tier flips -- which a
-            // first cycle has never done, leaving it at construction
-            // geometry. Dumping a full batch into that (measured: ~23M keys
-            // into bsp14) blows fill out and triggers a governor widen
-            // MID-MERGE, whose grace-period wait serializes the whole write
-            // path behind per-key staging inserts. Size it for the FULL half
-            // it will accumulate (k outputs of ~this batch), matching what
-            // the flip-site resize chooses at steady state. ResizeEmptyLevel
-            // refuses on non-empty levels, so this is a no-op after the
-            // first output lands.
-            if (!combined_bottom && trl_map_ != nullptr) {
-                const uint32_t out_tier = static_cast<uint32_t>(t) + 1u;
-                const uint32_t out_li =
-                    2u * out_tier + bucket_id_allocator_->TierHalf(out_tier);
-                const auto lls_o = trl_map_->GetLevelLayout();
-                if (out_li < lls_o.size() &&
-                    trl_map_->GetLevelPackedEntryCount(out_li) == 0) {
-                    const uint64_t n_batch = std::max<uint64_t>(
-                        1, trl_map_->GetLevelPackedEntryCount(sibling_li));
-                    const uint64_t k_out =
-                        std::max<uint32_t>(1, KForTier(out_tier));
-                    const double r0 =
-                        tier_dedup_ratio_[out_tier < 16 ? out_tier : 15].load(
-                            std::memory_order_relaxed);
-                    const double r = (r0 > 0.0) ? r0 : 1.0;
-                    uint64_t n_o = static_cast<uint64_t>(
-                        r * (double)(k_out * n_batch));
-                    if (n_o < n_batch) n_o = n_batch;
-                    uint8_t bsp_o = 0, la_o = 0;
-                    predicted_geo(out_li, out_li, n_o, n_o, {sibling_li}, &bsp_o, &la_o, lls_o);
-                    (void)trl_map_->ResizeEmptyLevel(out_li, bsp_o, la_o);
+            // Empty-destination birth from a measured bound, not a projected
+            // generation. Every output key comes from the claimed source
+            // entries, so their current packed count is an exact upper bound
+            // on the first population. Establish the geometry once before any
+            // route is inserted; later populations grow and shrink online in
+            // the same level and remain the governor's responsibility.
+            if (trl_map_ != nullptr) {
+                const uint32_t src_li = static_cast<uint32_t>(t);
+                const uint32_t dst_li = src_li + 1u;
+                if (trl_map_->GetLevelPackedEntryCount(dst_li) == 0) {
+                    const uint64_t n_bound = std::max<uint64_t>(
+                        1, trl_map_->GetLevelPackedEntryCount(src_li));
+                    const double fill = config_.trlmap_governor_fill_target > 0.0
+                        ? config_.trlmap_governor_fill_target : 0.785;
+                    uint8_t bsp = 1;
+                    while (bsp < 60 &&
+                           static_cast<double>(uint64_t{1} << bsp) * fill <
+                               static_cast<double>(n_bound))
+                        ++bsp;
+                    // A bounded fingerprint transfer cannot invent hash bits.
+                    // Empty-destination geometry therefore preserves the
+                    // weakest information actually carried by live source
+                    // entries.  The destination receives at most its graded
+                    // run cap before folding, and alias collapse never grows
+                    // the transferred population, so this preserves (rather
+                    // than dilutes) the source false-positive contribution.
+                    const uint32_t source_keff =
+                        trl_map_->MinLiveKnownBits(src_li);
+                    uint32_t contract_keff = trl_map_->ContractKeffForLevel(
+                        dst_li, n_bound, {src_li});
+                    // If this empty destination is the penultimate level, its
+                    // next lifecycle event is a full packed transfer into the
+                    // stable bottom.  Grade the fingerprints at birth for the
+                    // resident+incoming bottom population; waiting until that
+                    // fold would require inventing hash bits that no longer
+                    // exist.  This changes only information width, never route
+                    // count or chunk-table capacity.
+                    const auto transfer_layout = trl_map_->GetLevelLayout();
+                    if (dst_li + 1 < transfer_layout.size() &&
+                        transfer_layout[dst_li + 1].cfg.valueBits == 0) {
+                        const uint64_t bottom_n =
+                            trl_map_->GetLevelPackedEntryCount(dst_li + 1);
+                        const uint64_t projected = n_bound > UINT64_MAX - bottom_n
+                            ? UINT64_MAX : n_bound + bottom_n;
+                        contract_keff = std::max<uint32_t>(
+                            contract_keff,
+                            trl_map_->ContractKeffForLevel(
+                                dst_li + 1, projected, {src_li, dst_li}));
+                    }
+                    if (transfer_layout[dst_li].cfg.valueBits == 0 &&
+                        config_.trlmap_expected_live_entries != 0) {
+                        contract_keff = std::max<uint32_t>(
+                            contract_keff,
+                            trl_map_->ContractKeffForLevel(
+                                dst_li, config_.trlmap_expected_live_entries,
+                                {0, 1, 2}, /*diagnostics=*/false));
+                    }
+                    const bool packed_upper_destination =
+                        transfer_layout[dst_li].cfg.valueBits != 0;
+                    // Packed upper transfer must preserve every witnessed bit;
+                    // using min(source, local-contract) silently threw away K
+                    // just because the empty destination was temporarily
+                    // small (observed L0 K=25 -> L1 K=23).  A stable-bottom
+                    // birth is rebuilt from the live hash stream and may use
+                    // its freshly computed contract.  A packed destination
+                    // has no such authority to regenerate discarded bits.
+                    const uint32_t keff = packed_upper_destination
+                        ? (source_keff == 0 ? contract_keff : source_keff)
+                        : contract_keff;
+                    const uint8_t la = static_cast<uint8_t>(
+                        std::clamp<uint32_t>(keff > bsp ? keff - bsp : 1, 1, 56));
+                    if (std::getenv("AXIOM_TRANSFER_TRACE") != nullptr) {
+                        std::cerr << "[empty-destination-birth] src=" << src_li
+                                  << " dst=" << dst_li << " n=" << n_bound
+                                  << " source-k=" << source_keff
+                                  << " contract-k=" << contract_keff
+                                  << " bsp=" << static_cast<unsigned>(bsp)
+                                  << " la=" << static_cast<unsigned>(la)
+                                  << std::endl;
+                    }
+                    if (!trl_map_->ResizeEmptyLevel(dst_li, bsp, la)) {
+                        merging_tiers_.erase(static_cast<uint32_t>(t));
+                        claimed.clear();
+                        continue;
+                    }
                 }
             }
             // MERGE ORDER MUST REMAIN AGE ORDER regardless of selection order:
@@ -3548,27 +3443,17 @@ bool Database::TryCompactOneTier() {
             // actions on every in-transition level, else the governor
             // re-lifts floor births from the doubled overlap population.
             // Unmarked in unclaim on every exit path.
-            merge_input_li = 2u * static_cast<uint32_t>(t) + consumed_half;
+            merge_input_li = static_cast<uint32_t>(t);
             merge_out_tier = static_cast<uint32_t>(t) + 1u;
-            if (combined_bottom) {
-                merge_out_li = consumed_bottom_slot ^ 1;  // the bottom spare
-                merge_out_tier = static_cast<uint32_t>(num_tiers - 1);
-            } else {
-                merge_out_li = static_cast<int>(
-                    2u * merge_out_tier +
-                    bucket_id_allocator_->TierHalf(merge_out_tier));
-            }
+            merge_out_li = static_cast<int>(merge_out_tier);
             if (trl_map_ != nullptr && merge_out_li >= 0) {
                 merge_inputs_n = trl_map_->GetLevelPackedEntryCount(merge_input_li);
-                if (combined_bottom && consumed_bottom_slot >= 0)
-                    merge_inputs_n += trl_map_->GetLevelPackedEntryCount(
-                        static_cast<uint32_t>(consumed_bottom_slot));
+                if (combined_bottom)
+                    merge_inputs_n += trl_map_->GetLevelPackedEntryCount(merge_out_tier);
                 merge_out_prev_n = trl_map_->GetLevelPackedEntryCount(
                     static_cast<uint32_t>(merge_out_li));
                 std::vector<uint32_t> fz = {merge_input_li,
                                             static_cast<uint32_t>(merge_out_li)};
-                if (combined_bottom && consumed_bottom_slot >= 0)
-                    fz.push_back(static_cast<uint32_t>(consumed_bottom_slot));
                 trl_map_->MarkMergeTransition(
                     {static_cast<uint32_t>(merge_out_li)}, fz);
                 transition_marked = true;
@@ -3584,31 +3469,59 @@ bool Database::TryCompactOneTier() {
         auto on_output_allocated = [&, pending_output_num](const std::string& out_id) {
             const uint16_t out_num =
                 static_cast<uint16_t>(bucket_id_allocator_->ParseBucketId(out_id));
-            std::lock_guard<std::mutex> lock(compacting_mutex_);
-            auto& inputs = pending_merge_outputs_[out_num];
-            inputs.clear();
-            inputs.reserve(claimed.size());
-            for (uint32_t id : claimed) inputs.push_back(static_cast<uint16_t>(id));
-            *pending_output_num = out_num;
+            {
+                std::lock_guard<std::mutex> lock(compacting_mutex_);
+                auto& inputs = pending_merge_outputs_[out_num];
+                inputs.clear();
+                inputs.reserve(claimed.size());
+                for (uint32_t id : claimed) inputs.push_back(static_cast<uint16_t>(id));
+                *pending_output_num = out_num;
+            }
+            if (combined_bottom) {
+                std::unique_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
+                bottom_transition_.active = true;
+                bottom_transition_.output_complete = false;
+                bottom_transition_.route_value = bottom_route_value_;
+                bottom_transition_.old_bucket = resident_bottom_value;
+                bottom_transition_.new_bucket = out_num;
+                bottom_transition_.ranges.clear();
+            }
         };
 
         auto unclaim = [&, pending_output_num]() {
-            std::lock_guard<std::mutex> lock(compacting_mutex_);
-            if (transition_marked && trl_map_ != nullptr && merge_out_li >= 0) {
-                std::vector<uint32_t> fz = {merge_input_li,
-                                            static_cast<uint32_t>(merge_out_li)};
-                if (bottom_flipped && consumed_bottom_slot >= 0)
-                    fz.push_back(static_cast<uint32_t>(consumed_bottom_slot));
-                trl_map_->UnmarkMergeTransition(
-                    {static_cast<uint32_t>(merge_out_li)}, fz);
-                transition_marked = false;
+            {
+                std::lock_guard<std::mutex> lock(compacting_mutex_);
+                if (transition_marked && trl_map_ != nullptr && merge_out_li >= 0) {
+                    std::vector<uint32_t> fz = {merge_input_li,
+                                                static_cast<uint32_t>(merge_out_li)};
+                    trl_map_->UnmarkMergeTransition(
+                        {static_cast<uint32_t>(merge_out_li)}, fz);
+                    transition_marked = false;
+                }
+                for (uint32_t id : claimed) compacting_ids_.erase(id);
+                if (pending_output_num->has_value())
+                    pending_merge_outputs_.erase(pending_output_num->value());
+                merging_tiers_.erase(static_cast<uint32_t>(t));
+                if (output_tier_reserved)
+                    merging_tiers_.erase(static_cast<uint32_t>(t + 1));
+                if (bottom_claimed)
+                    merging_tiers_.erase(static_cast<uint32_t>(num_tiers - 1));
+                in_flight_compactions_.fetch_sub(1, std::memory_order_relaxed);
             }
-            for (uint32_t id : claimed) compacting_ids_.erase(id);
-            if (pending_output_num->has_value())
-                pending_merge_outputs_.erase(pending_output_num->value());
-            merging_tiers_.erase(static_cast<uint32_t>(t));
-            if (bottom_flipped) merging_tiers_.erase(static_cast<uint32_t>(num_tiers - 1));
-            in_flight_compactions_.fetch_sub(1, std::memory_order_relaxed);
+            // A failed bottom build must not leave readers resolving the stable
+            // bottom route through a transition whose output will never advance.
+            // Match the allocated output so a later transition can never be cleared
+            // by stale cleanup from an earlier attempt.
+            if (combined_bottom && pending_output_num->has_value()) {
+                std::unique_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
+                if (bottom_transition_.active &&
+                    bottom_transition_.new_bucket == pending_output_num->value()) {
+                    bottom_transition_.active = false;
+                    bottom_transition_.output_complete = false;
+                    bottom_transition_.old_bucket.reset();
+                    bottom_transition_.ranges.clear();
+                }
+            }
         };
 
         // Size-tiered: the merged run always goes to the NEXT tier, created on
@@ -3616,9 +3529,6 @@ bool Database::TryCompactOneTier() {
         const int output_tier = static_cast<int>(t + 1);
         if (!EnsureTierExists(static_cast<uint32_t>(output_tier))) {
             unclaim();
-            (void)bucket_id_allocator_->FlipTierHalf(static_cast<uint32_t>(t));  // 4e: undo
-            if (bottom_flipped)
-                (void)bucket_id_allocator_->FlipTierHalf(static_cast<uint32_t>(num_tiers - 1));
             std::cerr << "Compaction of tier " << t << " aborted: could not create tier "
                       << output_tier << std::endl;
             continue;
@@ -3632,6 +3542,24 @@ bool Database::TryCompactOneTier() {
             std::cerr << os.str() << std::endl;
         }
 
+        uint32_t bottom_keff_floor = 0;
+        if (combined_bottom && trl_map_ != nullptr &&
+            config_.trlmap_expected_live_entries != 0) {
+            bottom_keff_floor = trl_map_->ContractKeffForLevel(
+                static_cast<uint32_t>(output_tier),
+                config_.trlmap_expected_live_entries,
+                {0, 1, 2}, /*diagnostics=*/false);
+        }
+
+        struct RouteRetirementWindow {
+            std::unique_ptr<std::unique_lock<std::mutex>> serial;
+            uint32_t pre_epoch = 0;
+            uint32_t mid_epoch = 0;
+            uint16_t output_route_num = 0;
+            bool begun = false;
+        };
+        auto route_retirement = std::make_shared<RouteRetirementWindow>();
+
         std::error_code error;
         auto metadata_opt = CompactRuns(
             config_.data_directory, input_ids, bucket_id_allocator_.get(),
@@ -3639,25 +3567,39 @@ bool Database::TryCompactOneTier() {
             trl_map_.get(), error, output_tier,
             // Keep the output id inside what tier output_tier can currently NAME (its
             // level's span), which only widens when the map's layout actually widens.
-            TierAddressableWindow(static_cast<uint32_t>(output_tier)),
-            [this](const BucketMetadata& out_meta) {
+            combined_bottom ? 2u
+                            : TierAddressableWindow(static_cast<uint32_t>(output_tier)),
+            [this, &input_ids, combined_bottom, route_retirement](
+                const BucketMetadata& out_meta) {
                 // Publish the output run before CompactRuns resets the consumed
                 // slot, so readers never observe a window with neither visible.
                 std::unique_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
                 PublishBucketMetadataLocked(out_meta.bucket_id, out_meta);
+                if (combined_bottom) {
+                    bottom_transition_.ranges = out_meta.published_key_ranges;
+                    bottom_transition_.output_complete = true;
+                }
+                const uint16_t out_num = static_cast<uint16_t>(out_meta.bucket_number);
+                route_retirement->output_route_num =
+                    combined_bottom ? bottom_route_value_ : out_num;
+                for (const std::string& input_id : input_ids) {
+                    const uint16_t in_num = static_cast<uint16_t>(
+                        bucket_id_allocator_->ParseBucketId(input_id));
+                    if (!combined_bottom && in_num != out_num)
+                        bucket_route_redirects_[in_num] = out_num;
+                }
             },
-            static_cast<int>(2u * static_cast<uint32_t>(t) + consumed_half),
-            consumed_bottom_slot,
+            static_cast<int>(t),
+            combined_bottom ? output_tier : -1,
             on_output_allocated,
             config_.merge_partitions,
-            // EAGER SUPERSESSION seal publish (active only under
-            // AXIOM_EAGER_SUPERSEDE=1): each sealed-output snapshot replaces the
+            // Seal-frontier route transfer: each sealed-output snapshot replaces the
             // output's metadata entry so reads resolve new-generation routes
             // BEFORE the merge removes the corresponding old routes. Same
             // publish mechanism as on_output_registered above; the commit-time
             // registration later replaces the last snapshot with the final,
             // complete metadata through the identical path.
-            [this](const BucketMetadata& seal_meta) {
+            [this, combined_bottom](const BucketMetadata& seal_meta) {
                 // SEAL-SNAPSHOT AUTOPSY LINE + structural check: every published
                 // snapshot's shape, so a traced miss can be matched to the exact
                 // snapshot the reader saw. Chunks must tile contiguously except
@@ -3702,11 +3644,116 @@ bool Database::TryCompactOneTier() {
                 }
                 std::unique_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
                 PublishBucketMetadataLocked(seal_meta.bucket_id, seal_meta);
-            });
+                if (combined_bottom)
+                    bottom_transition_.ranges = seal_meta.published_key_ranges;
+            },
+            combined_bottom ? std::optional<uint16_t>(bottom_route_value_)
+                            : std::nullopt,
+            resident_bottom_value,
+            [this, route_retirement](
+                const std::vector<std::string>& retired_inputs) {
+                if (!route_retirement->begun) {
+                    std::cerr << "[tiering] FATAL: route retirement ended without begin"
+                              << std::endl;
+                    std::abort();
+                }
+                std::unique_lock<std::mutex> wait_lock(reader_quiesce_mutex_);
+                const uint32_t observed_mid = routed_resolver_epoch_.fetch_add(
+                    1, std::memory_order_seq_cst);
+                if (observed_mid != route_retirement->mid_epoch) {
+                    std::cerr << "[tiering] FATAL: resolver retirement epoch stolen"
+                              << std::endl;
+                    std::abort();
+                }
+                // Readers that began before the mutation and readers that
+                // began while chunks were moving may both hold an old input
+                // candidate. Post-transfer readers use the third epoch slot.
+                reader_quiesce_cv_.wait(wait_lock, [this, route_retirement] {
+                    return routed_resolver_refs_[route_retirement->pre_epoch % 3u].load(
+                               std::memory_order_seq_cst) == 0 &&
+                           routed_resolver_refs_[route_retirement->mid_epoch % 3u].load(
+                               std::memory_order_seq_cst) == 0;
+                });
+                reader_quiesce_cv_.wait(wait_lock, [this, &retired_inputs] {
+                    for (const std::string& id : retired_inputs) {
+                        const uint32_t n = bucket_id_allocator_->ParseBucketId(id);
+                        if (n < bucket_reader_refs_.size() &&
+                            bucket_reader_refs_[n].load(
+                                std::memory_order_acquire) != 0)
+                            return false;
+                    }
+                    return true;
+                });
+                // The resolver epoch is not a lease on work performed after
+                // this callback returns. Retiring metadata later in the caller
+                // left a window in which another compaction could advance the
+                // two-slot epoch before these inputs actually became
+                // unreachable. Close the commit domain here: while the
+                // writer-serialization guard is still held and every old
+                // resolver/physical lease is drained, erase input metadata.
+                // Redirects remain published until the caller's atomic cleanup,
+                // so even a defensive stale id continues to name the output.
+                {
+                    std::unique_lock<std::shared_mutex> lifetime_lock(
+                        routed_resolver_lifetime_mutex_);
+                    // TRLMap is approximate: transferring/removing every live
+                    // fingerprint can still leave an alias that decodes to a
+                    // retired value.  Make value retirement an exact routing
+                    // boundary before its physical metadata disappears.  A
+                    // subsequently reused bucket is explicitly suppressed and
+                    // then unsuppressed by the fresh-output publication path.
+                    // The stable destination identity of a bottom fold may
+                    // also be one of its physical inputs, so never suppress it.
+                    for (const std::string& id : retired_inputs) {
+                        const uint16_t in_num = static_cast<uint16_t>(
+                            bucket_id_allocator_->ParseBucketId(id));
+                        if (in_num != route_retirement->output_route_num)
+                            trl_map_->SetValueReadSuppressed(in_num, true);
+                    }
+                    std::unique_lock<std::shared_mutex> metadata_lock(
+                        bucket_metadata_mutex_);
+                    for (const std::string& id : retired_inputs) {
+                        RetireBucketMetadataLocked(id);
+                        const uint16_t in_num = static_cast<uint16_t>(
+                            bucket_id_allocator_->ParseBucketId(id));
+                        bucket_route_redirects_.erase(in_num);
+                    }
+                }
+                // RetireBucketMetadataLocked also dooms/drops cached fds before
+                // CompactRuns unlinks files and returns the IDs to the pool, so
+                // no old inode can survive the reuse boundary.
+                wait_lock.unlock();
+                route_retirement->serial.reset();
+            },
+            [this, route_retirement]() {
+                // Serialize both publication edges. The first edge precedes
+                // any source-chunk clearing; the second is advanced by the
+                // quiesce callback after the last destination publication.
+                route_retirement->serial =
+                    std::make_unique<std::unique_lock<std::mutex>>(
+                        routed_resolver_retire_mutex_);
+                route_retirement->pre_epoch = routed_resolver_epoch_.fetch_add(
+                    1, std::memory_order_seq_cst);
+                route_retirement->mid_epoch = route_retirement->pre_epoch + 1;
+                route_retirement->begun = true;
+            },
+            bottom_keff_floor);
+
+        // Input metadata and redirects retire atomically inside the reader
+        // epoch barrier above. Keeping a second, post-return redirect cleanup
+        // created a resolve->probe gap in which an old ID lost its redirect.
 
         if (!error && metadata_opt.has_value()) {
             {
                 std::unique_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
+                if (combined_bottom) {
+                    bottom_resident_bucket_ = static_cast<uint16_t>(
+                        metadata_opt->bucket_number);
+                    bottom_transition_.active = false;
+                    bottom_transition_.output_complete = false;
+                    bottom_transition_.old_bucket.reset();
+                    bottom_transition_.ranges.clear();
+                }
                 for (const std::string& bid : input_ids) {
                     RetireBucketMetadataLocked(bid);
                 }
@@ -3746,20 +3793,6 @@ bool Database::TryCompactOneTier() {
                               << merge_inputs_n << " r=" << r << std::endl;
                 }
             }
-            // A BOTTOM merge just replaced the resident: the level the observer
-            // has been probing is about to be reset, and its key population now
-            // lives in merge_out_li. Move the watch across WITHOUT discarding
-            // the samples -- same keys, different level. Without this the hit
-            // rate collapses to zero the moment the old half is emptied, and
-            // the estimate reads as "no duplication" precisely when duplication
-            // is at its highest.
-            if (trl_map_ != nullptr && merge_out_li >= 0 && num_tiers >= 2 &&
-                merge_out_tier == static_cast<uint32_t>(num_tiers) - 1u) {
-                const uint32_t gt = static_cast<uint32_t>(num_tiers) - 2u;
-                trl_map_->RetargetDupWatch(
-                    2u * gt + bucket_id_allocator_->TierHalf(gt),
-                    static_cast<uint32_t>(merge_out_li));
-            }
             unclaim();
             // Event-driven joints: this commit freed the input tier's ids
             // (unblocks the flush gate / L0 id waiters when t == 0) and may
@@ -3789,14 +3822,12 @@ bool Database::TryCompactOneTier() {
                           << n << "; pool drains as merges retire)" << std::endl;
             }
             unclaim();
-            // 4e: undo the half flip -- the unmerged generation must keep
-            // accepting (and be re-offered as merge input next pass).
-            (void)bucket_id_allocator_->FlipTierHalf(static_cast<uint32_t>(t));
-            if (bottom_flipped)
-                (void)bucket_id_allocator_->FlipTierHalf(static_cast<uint32_t>(num_tiers - 1));
             continue;
         }
-        std::cerr << "Compaction of tier " << t << " failed: " << error.message() << std::endl;
+        std::cerr << "Compaction of tier " << t << " failed: " << error.message()
+                  << " inputs=[";
+        for (const auto& bid : input_ids) std::cerr << " " << bid;
+        std::cerr << " ] output_tier=" << output_tier << std::endl;
         // Storage exhaustion is not a retryable condition: retrying burned
         // 2,406 failed merge attempts against a host-side ENOSPC while runs
         // piled up and every measurement in flight turned to garbage. Fail
@@ -3845,140 +3876,23 @@ bool Database::TryCompactOneTier() {
 }
 
 bool Database::EnsureTierExists(uint32_t tier) {
-    // Fast path without the growth lock: NumTiers only grows.
-    if (bucket_id_allocator_->NumTiers() > tier) return true;
-    std::lock_guard<std::mutex> grow_lock(tier_grow_mutex_);
-    while (bucket_id_allocator_->NumTiers() <= tier) {
-        // Order matters: the TRLMap level must be routable BEFORE any bucket ID
-        // from the new range can be allocated (an insert under an unroutable
-        // value throws). AddLevel publishes via the same RCU migration protocol
-        // as widening, safe against concurrent readers/writers.
-        const uint32_t last = static_cast<uint32_t>(bucket_id_allocator_->NumTiers()) - 1;
-        const uint32_t hi = bucket_id_allocator_->TierRange(last).second;
-        // K_t exactly, matching the ranges the constructor hands out (s = k_general).
-        // A tier created on demand must have the SAME id space as one created at
-        // startup, or valueBits differs between levels holding the same tier depth and
-        // every K_t-derived estimate splits into two answers.
-        // K_t for the tier being CREATED, so a tier appended at runtime gets the same id
-        // range -- and therefore the same valueBits -- as one built at startup. Using a
-        // flat k_general here would give runtime-created deep tiers a wider value field
-        // than the schedule intends, silently undoing the graded saving.
-        const uint32_t range_size = config_.k_general;   // ranges are always the cap
-
-        // Size the new level from LIVE state, not config: fit the FIRST merge
-        // (measured — the source level's packed entry count IS the incoming
-        // volume) at half the widen threshold. Full-cycle headroom would cost a
-        // scale-independent ~2*K slots/key at birth (~22 bits/key of chunk
-        // tables on the dominant level — unacceptable against an 11-12 bits/key
-        // RSS target); fit+1 caps structural overhead at ~4 slots/key and trades
-        // it for ~2 widens per fill cycle, i.e. <= 2 bits of standing width debt
-        // healed at the level's own merge-out (the design's log2(K) regime).
-        // The la field is sized to the uniform output space: bsp + la = K_target,
-        // the max output size any live level currently delivers.
-        const auto live = trl_map_->GetLevelLayout();
-        uint32_t k_target = 0;
-        for (const auto& ll : live) {
-            k_target = std::max(k_target, static_cast<uint32_t>(ll.cfg.bitSpacePower) +
-                                              static_cast<uint32_t>(ll.cfg.lookaheadBits));
-        }
-        // Source = the deepest TIER's populated slot (4e: two slots per tier;
-        // the spare is empty, so pick whichever generation holds the entries).
-        const uint32_t src_a = 2u * last;
-        const uint32_t src_b = 2u * last + 1u;
-        const uint64_t n_a = trl_map_->GetLevelPackedEntryCount(src_a);
-        const uint64_t n_b = trl_map_->GetLevelPackedEntryCount(src_b);
-        const uint32_t src_level = (n_b > n_a) ? src_b : src_a;
-        const uint32_t src_bsp = live[src_level].cfg.bitSpacePower;
-        const uint64_t n_src = std::max<uint64_t>(1, std::max(n_a, n_b));
-        const double ratio = (config_.trlmap_widen_fill_ratio > 0.0 && config_.trlmap_widen_fill_ratio <= 1.0)
-                                 ? config_.trlmap_widen_fill_ratio
-                                 : 0.5;
-        // Birth fill ~= 0.7 * threshold (1.4/2.0): one widen per fill cycle in
-        // exchange for ~2 bits/key less bitmap across the level's whole life.
-        // Positional cost 1.13/f + log2(f) optimizes near f ~= ln2 keys/slot;
-        // the old 2.0/ratio margin manufactured f ~= 0.25 at birth (measured
-        // 5.7 bits/key of chunk tables at churn snapshots).
-        const double slots_needed = 1.4 * static_cast<double>(n_src) / ratio;
-        uint32_t bsp_new = static_cast<uint32_t>(std::clamp(config_.trlmap_bit_space_power, 1, 63));
-        while ((1ULL << bsp_new) < static_cast<uint64_t>(slots_needed) && bsp_new < 63) ++bsp_new;
-        bsp_new = std::max(bsp_new, static_cast<uint32_t>(src_bsp));  // never below the settled source
-        // A new level's output size can exceed every existing level's: raise the
-        // target so la stays at least the configured field width.
-        const uint32_t la_min = static_cast<uint32_t>(std::clamp(config_.trlmap_lookahead_bits, 1, 255));
-        k_target = std::max(k_target, bsp_new + la_min);
-        // Physical ceiling: slot index and lookahead both come from one 64-bit hash.
-        uint32_t la_new = std::min(k_target - bsp_new, 64u - bsp_new);
-
-        TRLMap::LevelConfig cfg;
-        cfg.bitSpacePower = static_cast<uint8_t>(std::min<uint32_t>(bsp_new, 63));
-        cfg.lookaheadBits = static_cast<uint8_t>(std::min<uint32_t>(la_new, 56));
-        // The new tier is the new DEEPEST, so its K_t is 2 and its value field is 1 bit --
-        // it can only ever hold 2 runs until the tree deepens again. Sized from K_t, not
-        // from range_size (which is the cap, reserved for when this tier re-grades upward).
-        cfg.valueBits = BitsForRange(
-            KForTierOf(last + 1, static_cast<size_t>(last) + 2));
-        cfg.valueMin = static_cast<uint16_t>(hi + 1);
-        // Routable span == this tier's K_t, matching valueBits. The allocator's range is
-        // the full cap (ids are positional and cannot move when K_t re-grades), but only
-        // the low K_t ids are ever allocated, so the unrouted tail is never referenced.
-        // Span and field widen together on re-grade -- see WidenLevelValueSpace.
-        cfg.valueMax = static_cast<uint16_t>(
-            hi + KForTierOf(last + 1, static_cast<size_t>(last) + 2));
-        // RE-GRADE BEFORE THE WINDOW OPENS. Every existing tier is about to move one step
-        // further from the bottom, so its K_t rises (deepest 2 -> 4, second-deepest 4 -> 8).
-        // K_t is computed live from NumTiers(), so the instant AddTier returns, each tier's
-        // ALLOCATION WINDOW widens -- while its TRLMap level still has the narrower span and
-        // valueBits. A merge allocating an id in that gap yields a value no level's
-        // [valueMin,valueMax] covers, LevelForValue falls through to its
-        // "default to last level if ranges are misconfigured" branch, and the route is lost.
-        // MEASURED as 188 missing keys in a 20s burst at 50M, appearing only at scale
-        // (the 3M test never created a tier while merges were in flight).
-        //
-        // So widen the value space FIRST, computed against the tier count we are about to
-        // have, and only then let AddTier open the windows. Cheap here: this is the cascade
-        // boundary, where each level has just merged its contents downward.
-        {
-            const size_t n_next = bucket_id_allocator_->NumTiers() + 1;
-            const auto levels = trl_map_->GetLevelLayout();
-            for (const auto& ll : levels) {
-                // 4e: level indices are (2*tier + half); K_t grades by TIER.
-                const uint32_t k_want = KForTierOf(ll.levelIdx / 2, n_next);
-                const uint32_t span =
-                    static_cast<uint32_t>(ll.cfg.valueMax - ll.cfg.valueMin) + 1u;
-                if (k_want > span) {
-                    if (config_.verbose_tiering) {
-                        std::cerr << "[tiering] re-grade L" << ll.levelIdx << ": K_t " << span
-                                  << " -> " << k_want << " (entries "
-                                  << trl_map_->GetLevelPackedEntryCount(ll.levelIdx) << ")"
-                                  << std::endl;
-                    }
-                    trl_map_->WidenLevelValueSpace(ll.levelIdx, k_want);
-                }
-            }
-        }
-        if (!trl_map_->AddLevel(cfg)) {
-            std::cerr << "EnsureTierExists: TRLMap::AddLevel failed for tier "
-                      << (last + 1) << std::endl;
-            return false;
-        }
-        // 4e: the tier's second generation slot. Same shape, id sub-range one
-        // cap further; its segments are detached until its first generation.
-        TRLMap::LevelConfig cfg_b = cfg;
-        cfg_b.valueMin = static_cast<uint16_t>(cfg.valueMin + range_size);
-        cfg_b.valueMax = static_cast<uint16_t>(cfg.valueMax + range_size);
-        if (!trl_map_->AddLevel(cfg_b)) {
-            std::cerr << "EnsureTierExists: TRLMap::AddLevel (slot B) failed for tier "
-                      << (last + 1) << std::endl;
-            return false;
-        }
-        trl_map_->ReleaseLevelSegments(2u * (last + 1) + 1u);
-        bucket_id_allocator_->AddTier(2 * range_size);
-        if (config_.verbose_tiering) {
-            std::cerr << "[tiering] tier " << (last + 1) << " created (values ["
-                      << cfg.valueMin << "," << cfg.valueMax << "] + spare ["
-                      << cfg_b.valueMin << "," << cfg_b.valueMax << "])" << std::endl;
-        }
+    // Fixed architecture: two graded routing levels plus one stable growing
+    // bottom. Compaction must fold the deepest graded tier into L2; creating
+    // L3 would silently reintroduce the unbounded cascade/ping-pong design.
+    constexpr uint32_t kPhysicalRoutingLevels = 3;
+    const size_t allocated_tiers = bucket_id_allocator_->NumTiers();
+    const size_t routing_levels = trl_map_->GetLevelLayout().size();
+    if (allocated_tiers != kPhysicalRoutingLevels ||
+        routing_levels != kPhysicalRoutingLevels ||
+        tier >= kPhysicalRoutingLevels) {
+        std::cerr << "[tiering] FATAL: fixed three-level architecture violated: "
+                  << "requested=" << tier << " allocator=" << allocated_tiers
+                  << " routes=" << routing_levels << std::endl;
+        std::abort();
     }
+    // The invariant above proves the requested tier already exists. There is
+    // deliberately no dynamic AddTier/AddLevel path: retaining dead growth
+    // machinery here made a forbidden fourth level look architecturally valid.
     return true;
 }
 
@@ -4335,9 +4249,95 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
     if (config_.verbose_tiering) {
         std::cerr << "[tiering] flush start: " << bucket_id << " seq " << seq << std::endl;
     }
+    // When L0 is empty, establish K for the complete next L0 generation
+    // before its first bucket lands.  Widening later can preserve known bits,
+    // but it cannot recover bits that were never stored; sizing from one
+    // measured memtable-set population times the fixed L0 run cap makes every
+    // route losslessly transferable into L1 and prices the configured FPR at
+    // the population that will actually be promoted.  This changes only an
+    // empty layout, so no replay or resident rewrite is involved.
+    {
+    std::lock_guard<std::mutex> generation_birth_lock(trl_generation_birth_mutex_);
+    if (trl_map_->GetLevelPackedEntryCount(0) == 0) {
+        // Packed==0 alone is not a generation boundary: the bounded insert
+        // delta may already contain the first routes of the live generation.
+        // Fold only in this ambiguous case, then grade exclusively if both
+        // representations were empty.  This avoids repeatedly rebirthing K
+        // underneath delta-resident routes whose narrower width is permanent.
+        trl_map_->DrainInsertDelta();
+    }
+    if (trl_map_->GetLevelPackedEntryCount(0) == 0) {
+        uint64_t one_set_entries = 0;
+        for (Memtable* mt : memtables) one_set_entries += mt->GetEntryCount();
+        const uint64_t generation_entries =
+            one_set_entries > UINT64_MAX / std::max<uint32_t>(1, config_.k_l0)
+                ? UINT64_MAX
+                : one_set_entries * std::max<uint32_t>(1, config_.k_l0);
+        const uint32_t keff = trl_map_->ContractKeffForLevel(
+            0, std::max<uint64_t>(1, generation_entries));
+        // A later L0 generation must also remain expressible in the existing
+        // L1 geometry.  Once L1 contains a transferred generation its minimum
+        // known width is the exact lower bound for all subsequent sources.
+        uint32_t l1_keff = 0;
+        const auto transfer_levels = trl_map_->GetLevelLayout();
+        if (transfer_levels.size() > 1 &&
+            transfer_levels[1].cfg.valueBits != 0) {
+            l1_keff = static_cast<uint32_t>(
+                          transfer_levels[1].cfg.bitSpacePower) +
+                      transfer_levels[1].cfg.lookaheadBits;
+        }
+        uint32_t bottom_keff = 0;
+        if (transfer_levels.size() > 2 &&
+            transfer_levels[2].cfg.valueBits == 0) {
+            const uint64_t bottom_n = trl_map_->GetLevelPackedEntryCount(2);
+            // Include a currently populated L1 as well.  L0 may begin its
+            // next generation while the first L1->bottom transfer is still
+            // building the data output; at that instant L2 is still empty and
+            // L1 is precisely the future resident bottom population.  Omitting
+            // it births an irreversible one-bit deficit in that L0 generation.
+            const uint64_t l1_n = trl_map_->GetLevelPackedEntryCount(1);
+            // L1 holds two complete promoted generations before its bottom
+            // fold, and one additional L0 generation can already be in the
+            // L0->L1 transfer pipeline while L1 is still reported empty.
+            // Grade for those three bounded generations.  This is the actual
+            // pipeline horizon, not a live-key projection, and prevents an
+            // irreversible one-bit deficit without storing any extra routes.
+            uint64_t projected = generation_entries > UINT64_MAX / 3
+                ? UINT64_MAX : generation_entries * 3;
+            projected = projected > UINT64_MAX - l1_n
+                ? UINT64_MAX : projected + l1_n;
+            projected = projected > UINT64_MAX - bottom_n
+                ? UINT64_MAX : projected + bottom_n;
+            bottom_keff = trl_map_->ContractKeffForLevel(
+                2, std::max<uint64_t>(1, projected), {0, 1});
+            if (config_.trlmap_expected_live_entries != 0) {
+                bottom_keff = std::max<uint32_t>(
+                    bottom_keff,
+                    trl_map_->ContractKeffForLevel(
+                        2, config_.trlmap_expected_live_entries,
+                        {0, 1, 2}, /*diagnostics=*/false));
+            }
+        }
+        const uint32_t transfer_keff = std::max({keff, l1_keff, bottom_keff});
+        if (std::getenv("AXIOM_TRANSFER_TRACE") != nullptr) {
+            std::cerr << "[generation-birth] entries=" << generation_entries
+                      << " own-k=" << keff << " l1-k=" << l1_keff
+                      << " bottom-k=" << bottom_keff
+                      << " chosen-k=" << transfer_keff << std::endl;
+        }
+        if (transfer_keff != 0) {
+            const uint8_t bsp0 = transfer_levels[0].cfg.bitSpacePower;
+            const uint8_t la0 = static_cast<uint8_t>(std::clamp<uint32_t>(
+                transfer_keff > bsp0 ? transfer_keff - bsp0 : 1u, 1u, 56u));
+            // A refusal means an earlier flush worker has already begun this
+            // generation; retain that generation's established geometry.
+            (void)trl_map_->ResizeEmptyLevel(0, bsp0, la0);
+        }
+    }
     // Fresh bucket: replenish its TRLMap lookahead width before the flush
     // inserts entries under it (docs/trlmap_lookahead_registry.md).
     trl_map_->NotifyBucketCreated(bucket_id_allocator_->ParseBucketId(bucket_id));
+    }
 
     // Routes appear during FlushMemtables; metadata publishes after. Mark the
     // bucket pending so candidate resolution skips it (keys stay memtable-
@@ -4398,6 +4398,10 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
             std::unique_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
             PublishBucketMetadataLocked(bucket_id, std::move(*metadata_opt));
         }
+        // Bucket-ID reuse becomes readable only after its new physical
+        // metadata is published. This clears the exact retirement fence for
+        // packed and delta candidates together.
+        trl_map_->SetValueReadSuppressed(flush_bucket_num, false);
         {
             // Published: candidates to this bucket now resolve normally.
             std::lock_guard<std::mutex> lock(compacting_mutex_);

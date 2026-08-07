@@ -1,5 +1,6 @@
 #include "sep_compress.h"   // separator-stream codec knob (read-path Huffman table cost)
 #include "compaction.h"
+#include "io_retry.h"
 #include <pthread.h>
 #include "sorted_run_reader.h"
 #include "bucket_metadata.h"
@@ -147,14 +148,29 @@ struct PartitionInputRun {
 // ── EAGER SUPERSESSION (docs/eager_supersede_design.md, rev 3) ──────────────
 // Remove old-generation routes behind the merge's SEAL frontier instead of
 // holding two full generations of entry buffers until commit. Ordering law:
-// seal (fsync+close) -> publish (metadata union snapshot) -> remove (old
-// routes for batches wholly behind the frontier). Default OFF.
-static bool EagerSupersedeEnabled() {
-    static const bool on = [] {
-        const char* e = std::getenv("AXIOM_EAGER_SUPERSEDE");
-        return e && e[0] == '1';
+// seal (fsync+close) -> publish (in-memory metadata union snapshot) ->
+// remove (old routes for batches wholly behind the frontier). Truncated
+// fingerprints make this unsafe for the authoritative transfer path: members
+// of one hash alias class are unrelated in key order, so a frontier removal
+// can consume a future member. Kept only for non-transfer diagnostics; runtime
+// .trl replay and algorithm recovery are forbidden.
+// bottom fold retains almost a complete old generation while building the
+// replacement (measured 216M excess routes at 200M live keys). This is the
+// only compaction route-transfer algorithm, not an optional optimization.
+
+static size_t EagerSupersedeSstQuantum() {
+    static const size_t quantum = [] {
+        const char* e = std::getenv("AXIOM_EAGER_SST_QUANTUM");
+        if (e != nullptr) {
+            const long v = std::strtol(e, nullptr, 10);
+            if (v > 0) return static_cast<size_t>(v);
+        }
+        // Two durable SSTs amortize the dense route-table work without the
+        // q1 table churn seen at 100M. Packed provenance makes this q2 bound
+        // smaller than the former q1 representation (9B/key versus 16B/key).
+        return size_t{2};
     }();
-    return on;
+    return quantum;
 }
 
 // Cross-partition state for mid-merge metadata snapshots. Chunk page indices
@@ -199,6 +215,7 @@ static BucketMetadata BuildSealSnapshot(SealShared& ss) {
     const std::vector<uint8_t>* prev_last = nullptr;
     for (auto& part : ss.parts) {
         if (!part.any || part.chunks.empty()) continue;
+        m.published_key_ranges.emplace_back(part.first_key, part.last_key);
         const uint64_t delta_pages = (part.sstable_ids.front() - base_slot) * 16384ULL;
         for (const ChunkEntry& c : part.chunks) {
             ChunkEntry rc = c;
@@ -243,6 +260,9 @@ struct PartitionOutput {
     // it is only known once the merge has run, so it can only inform the NEXT birth.
     uint64_t keys_overlap_resident = 0;
     uint64_t keys_seen_for_overlap = 0;
+    // Deep resident-retention path: hashes for output keys absent from the
+    // retained resident generation. They are not inserted until the complete
+    // output is registered, so no route can name unwritten output data.
     // Wait-site attribution for the merge body (seconds). Thread-state
     // sampling showed partition workers ~40% CPU, ~0% disk-wait, ~55%
     // SLEEPING mid-body; these accumulators name the sleep.
@@ -259,11 +279,6 @@ struct PartitionOutput {
     std::vector<uint64_t> sstable_ids;
     std::vector<uint8_t> first_key;          // first/last emitted key: commit derives the
     std::vector<uint8_t> last_key;           // partition-boundary chunk separators from these
-    // EAGER SUPERSESSION restoration journal: every old-route batch this
-    // partition removed (see the seal site). On partitioned-merge failure the
-    // caller re-inserts these under all input values BEFORE the unpartitioned
-    // retry, closing the no-route window a removal would otherwise leave.
-    std::vector<std::vector<uint64_t>> removed_hashes;
 };
 
 // Serialize every not-yet-drained chunk entry onto the bmeta byte stream.
@@ -295,54 +310,162 @@ void DrainChunksToBmeta(const std::vector<ChunkEntry>& chunk_objects,
     }
 }
 
+// Atomically persist a run's three metadata files (bmeta/vpmeta/csmeta) from
+// an assembled BucketMetadata: write-temp + fsync + rename per file, so a
+// failure or crash mid-write leaves the previous files intact and the
+// on-disk metadata always describes a complete readable prefix of the run.
+// One writer for BOTH the per-seal persist (PERSIST-BEFORE-REMOVE, below)
+// and the commit-time finale — an append-mode commit over seal-persisted
+// files would corrupt them, so append-mode metadata writes no longer exist.
+bool WriteRunMetaFilesAtomic(const std::string& data_directory,
+                             const std::string& bucket_id,
+                             const BucketMetadata& meta,
+                             std::error_code& error) {
+    std::vector<uint8_t> bmeta_buf;
+    {
+        size_t drained = 0;
+        DrainChunksToBmeta(meta.chunks, drained, bmeta_buf);
+    }
+    std::vector<uint8_t> csmeta_buf;
+    {
+        size_t total_size = 0;
+        for (const auto& sep : meta.chunk_separators)
+            total_size += VarintSize(sep.size()) + sep.size();
+        csmeta_buf.resize(total_size);
+        size_t offset = 0;
+        for (const auto& sep : meta.chunk_separators) {
+            const size_t varint_size = VarintSize(sep.size());
+            EncodeVarint(csmeta_buf.data() + offset, varint_size, sep.size());
+            offset += varint_size;
+            std::memcpy(csmeta_buf.data() + offset, sep.data(), sep.size());
+            offset += sep.size();
+        }
+    }
+    struct OneFile {
+        std::string path;
+        const uint8_t* data;
+        size_t size;
+    };
+    const std::string base = data_directory + "/" + bucket_id;
+    const OneFile files[3] = {
+        {base + ".bmeta", bmeta_buf.data(), bmeta_buf.size()},
+        {base + ".vpmeta", meta.valid_pages_bitmap.data(), meta.valid_pages_bitmap.size()},
+        {base + ".csmeta", csmeta_buf.data(), csmeta_buf.size()},
+    };
+    for (const OneFile& f : files) {
+        const std::string tmp = f.path + ".tmp";
+        int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd < 0) {
+            const int e_ = errno;
+            std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__
+                      << " errno=" << e_ << std::endl;
+            error = std::error_code(e_, std::system_category());
+            return false;
+        }
+        if (f.size != 0) {
+            const ssize_t n = write(fd, f.data, f.size);
+            if (n < 0 || static_cast<size_t>(n) != f.size) {
+                const int e_ = errno;
+                std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__
+                          << " short-or-err meta write, errno=" << e_ << std::endl;
+                error = (n < 0) ? std::error_code(e_, std::system_category())
+                                : std::make_error_code(std::errc::io_error);
+                close(fd);
+                std::error_code ec;
+                std::filesystem::remove(tmp, ec);
+                return false;
+            }
+        }
+        if (fsync(fd) < 0) {
+            const int e_ = errno;
+            std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__
+                      << " errno=" << e_ << std::endl;
+            error = std::error_code(e_, std::system_category());
+            close(fd);
+            std::error_code ec;
+            std::filesystem::remove(tmp, ec);
+            return false;
+        }
+        close(fd);
+        std::error_code rec;
+        std::filesystem::rename(tmp, f.path, rec);
+        if (rec) {
+            std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__
+                      << " meta rename: " << rec.message() << std::endl;
+            error = rec;
+            std::error_code ec;
+            std::filesystem::remove(tmp, ec);
+            return false;
+        }
+    }
+    return true;
+}
+
 // Compress and write one finished sstable's .trl hash segment (fsync'd).
 // No-op without a TRLMap. Closes its own fd on every path; never touches
 // the sstable fd. (Was duplicated at the rotation and end-of-run sites.)
+// Environmental refusals block-and-retry internally by REWRITING the whole
+// file from the in-memory compressed bytes (O_TRUNC each attempt — after a
+// failed fsync the kernel may have marked dropped dirty pages clean, so a
+// bare fsync retry can lie); the segment is Taken exactly once. Always
+// returns true; compression failures on in-memory bytes are bugs and abort.
 bool WriteSstableTrlSegment(TRLMap* trl_map,
                             const std::string& data_directory,
                             const std::string& segment_id,
                             int zstd_compression_level,
                             std::error_code& error) {
+    (void)error;
     if (trl_map == nullptr) return true;
     std::vector<uint8_t> sstable_trlmap_segment = trl_map->TakeSstableSegment(segment_id);
     std::vector<uint8_t> to_write;
     if (!sstable_trlmap_segment.empty()) {
         size_t max_compressed = ZSTD_compressBound(sstable_trlmap_segment.size());
         if (max_compressed == 0) {
-            error = std::make_error_code(std::errc::value_too_large);
-            return false;
+            std::cerr << "[compaction] FATAL: ZSTD_compressBound == 0 for trl segment "
+                      << segment_id << std::endl;
+            std::abort();
         }
         to_write.resize(max_compressed);
         size_t compressed_size = ZSTD_compress(to_write.data(), max_compressed,
             sstable_trlmap_segment.data(), sstable_trlmap_segment.size(),
             zstd_compression_level);
         if (ZSTD_isError(compressed_size)) {
-            error = std::make_error_code(std::errc::invalid_argument);
-            return false;
+            std::cerr << "[compaction] FATAL: ZSTD_compress failed for trl segment "
+                      << segment_id << std::endl;
+            std::abort();
         }
         to_write.resize(compressed_size);
     }
-    std::string trl_path = data_directory + "/" + segment_id + ".trl";
-    int trl_fd = open(trl_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (trl_fd < 0) {
-        { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
-        return false;
-    }
-    if (!to_write.empty()) {
-        ssize_t nw = write(trl_fd, to_write.data(), to_write.size());
-        if (nw < 0 || static_cast<size_t>(nw) != to_write.size()) {
-            { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " short-or-err trl write, errno=" << e_ << std::endl; error = (nw < 0) ? std::error_code(e_, std::system_category()) : std::make_error_code(std::errc::io_error); }
+    const std::string trl_path = data_directory + "/" + segment_id + ".trl";
+    for (uint64_t attempt = 0;; ) {
+        int e_ = 0;
+        do {
+            if (InjectIoFailure("trl-write")) { e_ = EIO; break; }
+            int trl_fd = open(trl_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            if (trl_fd < 0) { e_ = errno ? errno : EIO; break; }
+            if (!to_write.empty()) {
+                ssize_t nw = write(trl_fd, to_write.data(), to_write.size());
+                if (nw < 0 || static_cast<size_t>(nw) != to_write.size()) {
+                    e_ = (nw < 0 && errno) ? errno : EIO;
+                    close(trl_fd);
+                    break;
+                }
+            }
+            if (fsync(trl_fd) < 0) {
+                e_ = errno ? errno : EIO;
+                close(trl_fd);
+                break;
+            }
             close(trl_fd);
-            return false;
+        } while (false);
+        if (e_ == 0) return true;
+        if (IoErrnoIsBug(e_)) {
+            std::cerr << "[compaction] FATAL bug-class errno=" << e_ << " writing "
+                      << trl_path << std::endl;
+            std::abort();
         }
+        IoRetryBackoff("trl-write", e_, ++attempt, data_directory.c_str());
     }
-    if (fsync(trl_fd) < 0) {
-        { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
-        close(trl_fd);
-        return false;
-    }
-    close(trl_fd);
-    return true;
 }
 
 // The merge body of a compaction (Stage A2 extraction,
@@ -366,6 +489,7 @@ bool MergePartition(const std::string& data_directory,
                     // Input runs' bucket numbers for the INLINE route flip
                     // (empty = flip disabled, e.g. trl_map == nullptr).
                     const std::vector<uint16_t>& flip_input_numbers,
+                    uint16_t flip_output_num,
                     PartitionOutput& out,
                     std::error_code& error,
                     // Key range this partition owns: lower-inclusive, upper-exclusive;
@@ -381,11 +505,8 @@ bool MergePartition(const std::string& data_directory,
                     // for free -- so staging an insert for them would create a SECOND entry
                     // per key. Only keys the resident did not contribute get flipped.
                     int resident_input_idx = -1,
-                    // Level whose retained resident routes are in a mixed-width
-                    // transition. The merge already sees each resident key and its
-                    // full hash; refresh those routes inline in bounded batches instead
-                    // of reconstructing the generation from persistence at commit.
-                    int resident_refresh_level = -1,
+                    bool refresh_resident_routes = false,
+                    const std::vector<uint16_t>* refresh_source_values = nullptr,
                     // Index of the resident bottom run among the inputs, for OVERLAP
                     // MEASUREMENT only (-1 = off). Independent of resident_input_idx so the
                     // estimator runs with the relabel path disabled.
@@ -395,7 +516,8 @@ bool MergePartition(const std::string& data_directory,
                     // publish callback invoked with each union snapshot.
                     SealShared* seal_shared = nullptr,
                     size_t seal_part = 0,
-                    const std::function<void(const BucketMetadata&)>* on_seal_publish = nullptr) {
+                    const std::function<void(const BucketMetadata&)>* on_seal_publish = nullptr,
+                    bool emit_trl_segments = true) {
     // Charges this partition's ON-CPU time against its wall time. cmp-rd/cmp-wr
     // io time is already accounted, so wall - cpu - io is the merge's blocked
     // time: the number that says whether the body is computing or waiting.
@@ -430,10 +552,20 @@ bool MergePartition(const std::string& data_directory,
     sstable_name << data_directory << "/" << output_bucket_id << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id << ".sst";
     std::string sstable_file_path = sstable_name.str();
 
-    int sstable_fd = open(sstable_file_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_DIRECT, 0644);
-    if (sstable_fd < 0) {
-        { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
-        return false;
+    int sstable_fd = -1;
+    for (uint64_t attempt = 0;; ) {
+        if (!InjectIoFailure("sst-open")) {
+            sstable_fd = open(sstable_file_path.c_str(),
+                              O_WRONLY | O_CREAT | O_TRUNC | O_DIRECT, 0644);
+            if (sstable_fd >= 0) break;
+        }
+        const int e_ = errno ? errno : EIO;
+        if (IoErrnoIsBug(e_)) {
+            std::cerr << "[compaction] FATAL bug-class open errno=" << e_ << " "
+                      << sstable_file_path << std::endl;
+            std::abort();
+        }
+        IoRetryBackoff("sst-open", e_, ++attempt, data_directory.c_str());
     }
     // MERGE WRITE UNIT: 1MB, independent of the flush path's unit. 64KB units
     // left the async writer backpressured (Acquire = 2.8-3.9s of an 11.3s
@@ -478,28 +610,33 @@ bool MergePartition(const std::string& data_directory,
     uint64_t pages_written = 0;
     uint64_t total_pages_written = 0;
     std::vector<uint8_t> last_key;
+    std::vector<uint8_t> closed_last_key;
 
     // EAGER SUPERSESSION pending-removal queue: each flushed hash batch,
     // tagged with the absolute output page position at flush time. A batch's
     // OLD-generation routes are removed only once every page at or before its
-    // tag is sealed AND published (seal -> publish -> remove; see the seal
-    // site below and docs/eager_supersede_design.md rev 3). Bounded: entries
-    // drain at every seal, so at most ~one sstable's worth of hashes pends.
+    // tag is sealed AND persisted+published (seal -> persist -> publish ->
+    // remove; see the seal site below). Bounded: entries drain at every
+    // quantum frontier, so at most ~EagerSupersedeSstQuantum() sstables'
+    // worth of hashes pends per partition; drained husks are freed.
     struct PendingRemoval {
         std::vector<uint64_t> hashes;
+        std::vector<uint64_t> output_hashes;
         // Bit i means input cursor i actually contributed this output key.
         // Removal must preserve this provenance: a truncated route matching
         // the hash in some OTHER input value belongs to another key and must
         // not be consumed. One bit therefore means one value-scoped decrement.
-        std::vector<uint64_t> input_masks;
+        // Packed little-endian bitsets, mask_bytes bytes per hash. Typical
+        // merges have <=8 inputs, reducing provenance from 8B/key to 1B/key
+        // without imposing a width limit or selecting another algorithm.
+        std::vector<uint8_t> input_masks;
         uint64_t page_tag;
     };
     std::vector<PendingRemoval> pending_rm;
     size_t pending_rm_next = 0;   // drained prefix cursor
     const bool eager_supersede =
-        EagerSupersedeEnabled() && trl_map != nullptr && !flip_input_numbers.empty() &&
-        flip_input_numbers.size() <= 64 && seal_shared != nullptr &&
-        on_seal_publish != nullptr && resident_input_idx < 0;
+        trl_map != nullptr && !flip_input_numbers.empty() && seal_shared != nullptr &&
+        on_seal_publish != nullptr;
     // Reused provenance buckets for eager removal. Build all source-specific
     // batches in one pass over each pending hash batch; the old implementation
     // rescanned every hash once per merge input (normally 8x).
@@ -532,8 +669,9 @@ bool MergePartition(const std::string& data_directory,
     // bulk — always BEFORE the segment is Taken at rotation/end.
     std::vector<uint64_t> seg_hash_buf;
     if (trl_map != nullptr) seg_hash_buf.reserve(65536);
-    std::vector<uint64_t> seg_rm_mask_buf;
-    if (eager_supersede) seg_rm_mask_buf.reserve(65536);
+    const size_t rm_mask_bytes = (flip_input_numbers.size() + 7) / 8;
+    std::vector<uint8_t> seg_rm_mask_buf;
+    if (eager_supersede) seg_rm_mask_buf.reserve(65536 * rm_mask_bytes);
     // Relabel mode only: the subset of this batch's keys that need an actual route insert
     // (i.e. the resident bottom run did NOT already carry them). Kept separate from
     // seg_hash_buf because the .trl segment must still list EVERY output key -- it is the
@@ -543,8 +681,19 @@ bool MergePartition(const std::string& data_directory,
         flip_hash_buf.reserve(65536);
     }
     std::vector<uint64_t> resident_refresh_buf;
-    if (trl_map != nullptr && resident_input_idx >= 0 && resident_refresh_level >= 0)
+    if (trl_map != nullptr && refresh_resident_routes)
         resident_refresh_buf.reserve(65536);
+    std::vector<std::vector<uint64_t>> source_refresh_bufs(input_runs.size());
+    std::vector<uint8_t> source_refresh_enabled(input_runs.size(), 0);
+    if (refresh_source_values != nullptr) {
+        for (size_t i = 0; i < input_runs.size() && i < flip_input_numbers.size(); ++i) {
+            if (std::find(refresh_source_values->begin(), refresh_source_values->end(),
+                          flip_input_numbers[i]) != refresh_source_values->end()) {
+                source_refresh_enabled[i] = 1;
+                source_refresh_bufs[i].reserve(65536);
+            }
+        }
+    }
     // WHICH ID THE BODY'S INSERTS CARRY.
     //   normal:  the output id -- routes point at the new run as they are created.
     //   relabel: the RESIDENT's id, i.e. the level that is about to BECOME the output at
@@ -570,7 +719,10 @@ bool MergePartition(const std::string& data_directory,
     // it cannot generate wrong-resident probes. Commit structurally splices
     // the spare into the retained resident level before the O(1) relabel.
     const bool append_new_generation = false;
-    const uint16_t flip_output_num = BucketIdToNumber(output_bucket_id);
+    // A retained bottom generation is the output's routing container.  Newcomers
+    // join that same physical level under its current identity, then the whole
+    // level changes identity at commit.  Their graded-source routes remain live
+    // until then, so the temporary resident probe is only a false positive.
     // Inline-flip staging: insert-before-remove per 8M-hash batch (see
     // flush_seg_hashes). 64MB cap per partition.
     constexpr size_t kInlineFlipBatch = 8u << 20;
@@ -627,34 +779,54 @@ bool MergePartition(const std::string& data_directory,
                                           append_new_generation);
                 }
             } catch (const std::exception& e) {
-                std::cerr << "[tiering] inline flip FAILED: " << e.what() << std::endl;
-                flip_failed.store(true, std::memory_order_release);
+                // A TRLMap insert of in-memory hashes cannot environmentally
+                // fail; an exception here is a violated invariant. Missing
+                // output routes would otherwise become reader misses.
+                std::cerr << "[tiering] FATAL: inline flip threw: " << e.what()
+                          << std::endl;
+                std::abort();
             }
             flip_worker_s += std::chrono::duration<double>(
                 std::chrono::steady_clock::now() - tw0).count();
         });
         return true;
     };
+    auto flush_resident_refresh = [&]() {
+        if (!refresh_resident_routes || resident_refresh_buf.empty()) return;
+        std::sort(resident_refresh_buf.begin(), resident_refresh_buf.end());
+        if (!trl_map->RefreshRoutesByHashBatch(
+                resident_refresh_buf.data(), resident_refresh_buf.size(),
+                flip_output_num)) {
+            std::cerr << "[tiering] FATAL: resident width refresh lost correspondence"
+                      << std::endl;
+            std::abort();
+        }
+        resident_refresh_buf.clear();
+    };
+    auto flush_source_refresh = [&]() {
+        for (size_t i = 0; i < source_refresh_bufs.size(); ++i) {
+            auto& hashes = source_refresh_bufs[i];
+            if (hashes.empty()) continue;
+            std::sort(hashes.begin(), hashes.end());
+            if (!trl_map->RefreshRoutesByHashBatch(
+                    hashes.data(), hashes.size(), flip_input_numbers[i])) {
+                std::cerr << "[tiering] FATAL: source width refresh lost correspondence"
+                          << std::endl;
+                std::abort();
+            }
+            hashes.clear();
+        }
+    };
     auto flush_seg_hashes = [&]() {
         if (trl_map != nullptr && !seg_hash_buf.empty()) {
-            trl_map->AppendHashesToSegment(seg_hash_buf.data(), seg_hash_buf.size(),
-                                           current_sstable_segment_id);
-            // The full key hash is already in hand while merging. Refresh retained
-            // bottom routes here, while the input generation is still published and
-            // readable. Sorting is bounded to this 65K staging buffer; .trl files stay
-            // persistence-only and commit no longer rebuilds an O(bottom-size) vector.
-            if (!resident_refresh_buf.empty()) {
-                std::sort(resident_refresh_buf.begin(), resident_refresh_buf.end());
-                if (!trl_map->RefreshRoutesByHashBatch(
-                        resident_refresh_buf.data(), resident_refresh_buf.size(),
-                        flip_input_numbers[static_cast<size_t>(resident_input_idx)])) {
-                    std::cerr << "[tiering] FATAL: inline resident refresh could not "
-                              << "match one route per witnessed key (n="
-                              << resident_refresh_buf.size() << ")" << std::endl;
-                    std::abort();
-                }
-                resident_refresh_buf.clear();
+            if (emit_trl_segments) {
+                trl_map->AppendHashesToSegment(seg_hash_buf.data(), seg_hash_buf.size(),
+                                               current_sstable_segment_id);
             }
+            // Retire surplus graded multiplicity at the existing bounded
+            // segment cadence; retained anonymous fingerprints are not rewritten.
+            flush_resident_refresh();
+            flush_source_refresh();
             // INLINE ROUTE FLIP (arch v2 4b): stage this batch's output-route
             // INSERTS; do_flip runs them (async) at the 8M-hash consolidation
             // bound, NOT per 65k -- a batch's hashes span the whole level, so
@@ -669,17 +841,24 @@ bool MergePartition(const std::string& data_directory,
             if (!flip_input_numbers.empty()) {
                 // In relabel mode the flip set is the NON-RESIDENT keys only (staged
                 // separately at emit); otherwise it is every output key, as before.
-                if (resident_input_idx >= 0)
-                    flip_buf.insert(flip_buf.end(), flip_hash_buf.begin(), flip_hash_buf.end());
-                else
+                if (resident_input_idx >= 0 && !eager_supersede)
+                    flip_buf.insert(flip_buf.end(), flip_hash_buf.begin(),
+                                    flip_hash_buf.end());
+                else if (!eager_supersede)
                     flip_buf.insert(flip_buf.end(), seg_hash_buf.begin(), seg_hash_buf.end());
             }
             // EAGER SUPERSESSION: retain every emitted hash plus the exact
             // contributing-input mask, tagged with the current absolute
             // output page. Copied BEFORE the clear below.
             if (eager_supersede) {
-                pending_rm.push_back({seg_hash_buf, seg_rm_mask_buf,
+                pending_rm.push_back({std::move(seg_hash_buf),
+                                      std::move(flip_hash_buf),
+                                      std::move(seg_rm_mask_buf),
                                       sstable_id * 16384 + total_pages_written + pages_written});
+                seg_hash_buf = {};
+                seg_hash_buf.reserve(65536);
+                seg_rm_mask_buf = {};
+                seg_rm_mask_buf.reserve(65536 * rm_mask_bytes);
             }
             seg_hash_buf.clear();
             seg_rm_mask_buf.clear();
@@ -717,6 +896,10 @@ bool MergePartition(const std::string& data_directory,
         entry.compressed_size = compressed.size();
         entry.compressed_data = std::move(compressed);
         chunk_objects.push_back(std::move(entry));
+        // last_key is the final key in the chunk being closed: this callback
+        // runs immediately before the first page of the successor chunk is
+        // populated. It is therefore the exact readable key frontier.
+        closed_last_key = last_key;
         chunk_start_page = end_page;
         separator_acc.clear();
         num_seps = 0;
@@ -777,20 +960,28 @@ bool MergePartition(const std::string& data_directory,
         // per-key Compact here put the index temporally AHEAD of the data:
         // measured 0.4->2.7 wasted probes/get across one merge as covered keys
         // fell back to recency walks.)
-        if (trl_map != nullptr) {
+        if (trl_map != nullptr &&
+            (emit_trl_segments || !flip_input_numbers.empty() ||
+             refresh_resident_routes || refresh_source_values != nullptr)) {
             const uint64_t out_hash = trl_map->HashOfKey(key.data(), key.size());
             seg_hash_buf.push_back(out_hash);
+            for (size_t ci : matched_cursors) {
+                if (ci < source_refresh_enabled.size() && source_refresh_enabled[ci])
+                    source_refresh_bufs[ci].push_back(out_hash);
+            }
             if (eager_supersede) {
-                uint64_t input_mask = 0;
+                const size_t mask_base = seg_rm_mask_buf.size();
+                seg_rm_mask_buf.resize(mask_base + rm_mask_bytes, 0);
                 for (size_t ci : matched_cursors) {
                     if (ci < flip_input_numbers.size() &&
+                        static_cast<int>(ci) != resident_input_idx &&
                         flip_input_numbers[ci] != flip_output_num)
-                        input_mask |= uint64_t{1} << ci;
+                        seg_rm_mask_buf[mask_base + ci / 8] |=
+                            static_cast<uint8_t>(uint8_t{1} << (ci % 8));
                 }
-                seg_rm_mask_buf.push_back(input_mask);
             }
+            bool resident_contributed = false;
             if (resident_input_idx >= 0) {
-                bool resident_contributed = false;
                 for (size_t ci : matched_cursors) {
                     if (static_cast<int>(ci) == resident_input_idx) {
                         resident_contributed = true;
@@ -798,11 +989,9 @@ bool MergePartition(const std::string& data_directory,
                     }
                 }
                 if (resident_contributed) {
-                    // Retained in place. Re-witness its complete hash now; the bounded
-                    // segment flush refreshes exactly one matching physical route.
-                    if (resident_refresh_level >= 0)
-                        resident_refresh_buf.push_back(out_hash);
                     ++out.keys_flipped;
+                    if (refresh_resident_routes)
+                        resident_refresh_buf.push_back(out_hash);
                 } else {
                     flip_hash_buf.push_back(out_hash);   // genuinely new bottom route
                 }
@@ -914,25 +1103,40 @@ bool MergePartition(const std::string& data_directory,
                 // Every queued page must land before this file is synced+closed.
                 const auto td0 = std::chrono::steady_clock::now();
                 if (int de = page_writer.Drain(); de != 0) {
-                    { std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " async write errno=" << de << std::endl; error = std::error_code(de, std::system_category()); }
-                    close(sstable_fd);
-                    return false;
+                    // The writer worker blocks-and-retries environmental
+                    // refusals internally; a surfaced errno is a bug.
+                    std::cerr << "[compaction] FATAL: async writer surfaced errno="
+                              << de << std::endl;
+                    std::abort();
                 }
                 const auto td1 = std::chrono::steady_clock::now();
                 out.t_drain += std::chrono::duration<double>(td1 - td0).count();
-                if (fsync(sstable_fd) < 0) {
-                    { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
-                    close(sstable_fd);
-                    return false;
+                for (uint64_t attempt = 0;; ) {
+                    if (!InjectIoFailure("sst-fsync") && fsync(sstable_fd) == 0) break;
+                    const int e_ = errno ? errno : EIO;
+                    if (IoErrnoIsBug(e_)) {
+                        std::cerr << "[compaction] FATAL bug-class fsync errno=" << e_
+                                  << std::endl;
+                        std::abort();
+                    }
+                    // O_DIRECT data bypassed the page cache, so a retried
+                    // fsync here only re-requests device/metadata flush —
+                    // the fsyncgate dirty-page-loss hazard is the buffered
+                    // metadata writer's problem, handled by whole-file
+                    // rewrite there.
+                    IoRetryBackoff("sst-fsync", e_, ++attempt, data_directory.c_str());
                 }
                 const auto td2 = std::chrono::steady_clock::now();
                 out.t_fsync += std::chrono::duration<double>(td2 - td1).count();
                 flush_seg_hashes();
                 const auto td3 = std::chrono::steady_clock::now();
-                if (!WriteSstableTrlSegment(trl_map, data_directory, current_sstable_segment_id,
-                                            zstd_compression_level, error)) {
-                    close(sstable_fd);
-                    return false;
+                if (emit_trl_segments) {
+                    if (!WriteSstableTrlSegment(
+                            trl_map, data_directory, current_sstable_segment_id,
+                            zstd_compression_level, error)) {
+                        close(sstable_fd);
+                        return false;
+                    }
                 }
                 out.t_trlseg += std::chrono::duration<double>(
                     std::chrono::steady_clock::now() - td3).count();
@@ -949,15 +1153,18 @@ bool MergePartition(const std::string& data_directory,
                 //  3. REMOVE old-generation routes for batches wholly behind
                 //     the frontier. Each hash is scoped only to the input
                 //     cursor values that actually contributed that key.
-                if (eager_supersede) {
+                // Publishing every 64MiB SST was correct but over-fine: four
+                // partitions repeatedly serialized snapshot construction and
+                // dense removal, making a 20M shallow merge 2.5x slower.  A
+                // four-SST (256MiB) frontier bounds aggregate lag near 10M
+                // routes at P=4 while amortizing that fixed work fourfold.
+                const bool eager_frontier = eager_supersede &&
+                    (sstable_ids_created.size() % EagerSupersedeSstQuantum() == 0);
+                if (eager_frontier) {
                     // The previous seal's removals have had a full SST write
                     // interval to run. Join only before reusing their buffers;
                     // this pipelines route retirement behind merge output.
                     if (!join_removal()) {
-                        error = std::make_error_code(std::errc::io_error);
-                        return false;
-                    }
-                    if (!do_flip() || !join_flip()) {
                         error = std::make_error_code(std::errc::io_error);
                         return false;
                     }
@@ -987,11 +1194,18 @@ bool MergePartition(const std::string& data_directory,
                         // Current last emitted key >= every sealed key and < the
                         // next partition's first key (partitions are key-disjoint),
                         // so it is a valid boundary-separator input for the prefix.
-                        pp.last_key = last_key;
+                        pp.last_key = closed_last_key;
                         pp.any = n_ch > 0;
                         snap = BuildSealSnapshot(*seal_shared);
                     }
                     (*on_seal_publish)(snap);
+                    // Fresh output values are write-only until their first
+                    // durable metadata snapshot exists.  From this point the
+                    // routes already inserted for the sealed prefix are safe
+                    // to read; routes slightly ahead of the snapshot are only
+                    // benign false candidates because their old source route
+                    // remains until its own seal frontier drains.
+                    trl_map->SetValueReadSuppressed(flip_output_num, false);
                     // Drain boundary = PUBLISHED coverage, which ends at the last
                     // CLOSED chunk (chunk_start_page), NOT the file frontier.
                     // close_current_chunk fires only when the next chunk's first
@@ -1006,6 +1220,7 @@ bool MergePartition(const std::string& data_directory,
                     // keys MUST keep their old routes. Strict <: a batch tagged T
                     // can hold keys on partial page T itself.
                     uint64_t rm_hashes = 0, rm_tag_lo = UINT64_MAX, rm_tag_hi = 0;
+                    std::vector<uint64_t> sealed_output_hashes;
                     const size_t rm_first = pending_rm_next;
                     while (pending_rm_next < pending_rm.size() &&
                            pending_rm[pending_rm_next].page_tag < chunk_start_page) {
@@ -1013,6 +1228,11 @@ bool MergePartition(const std::string& data_directory,
                         rm_tag_lo = std::min(rm_tag_lo, pr.page_tag);
                         rm_tag_hi = std::max(rm_tag_hi, pr.page_tag);
                         rm_hashes += pr.hashes.size();
+                        const auto& publish_hashes = resident_input_idx >= 0
+                            ? pr.output_hashes : pr.hashes;
+                        sealed_output_hashes.insert(sealed_output_hashes.end(),
+                                                    publish_hashes.begin(),
+                                                    publish_hashes.end());
                         if (!pr.hashes.empty()) {
                             // Preserve merge provenance. A truncated hash can
                             // alias unrelated keys in several input values;
@@ -1021,29 +1241,39 @@ bool MergePartition(const std::string& data_directory,
                             // entries are count-interchangeable, including a
                             // deepest single-value level (valueBits == 0).
                             for (size_t hi = 0; hi < pr.hashes.size(); ++hi) {
-                                uint64_t mask = hi < pr.input_masks.size()
-                                    ? pr.input_masks[hi] : 0;
-                                while (mask != 0) {
-                                    const unsigned vi = static_cast<unsigned>(__builtin_ctzll(mask));
-                                    mask &= mask - 1;
-                                    if (vi < rm_hashes_by_input.size())
-                                        rm_hashes_by_input[vi].push_back(pr.hashes[hi]);
+                                const size_t base = hi * rm_mask_bytes;
+                                for (size_t bi = 0; bi < rm_mask_bytes; ++bi) {
+                                    uint8_t mask = base + bi < pr.input_masks.size()
+                                        ? pr.input_masks[base + bi] : 0;
+                                    while (mask != 0) {
+                                        const unsigned bit =
+                                            static_cast<unsigned>(__builtin_ctz(mask));
+                                        mask = static_cast<uint8_t>(mask & (mask - 1));
+                                        const size_t vi = bi * 8 + bit;
+                                        if (vi < rm_hashes_by_input.size())
+                                            rm_hashes_by_input[vi].push_back(pr.hashes[hi]);
+                                    }
                                 }
                             }
-                            // RESTORATION JOURNAL: a partitioned-merge failure
-                            // retries unpartitioned after unlinking outputs, and a
-                            // removal cannot be un-run -- without this journal,
-                            // removed keys would have NO route until the retry
-                            // re-seals past them (a read-miss window). The caller
-                            // re-inserts these hashes under ALL input values on
-                            // failure: the true input's route is restored among
-                            // them; the rest are bounded alias inflation that
-                            // heals at the next merge. Cost: 8B/key for the
-                            // merge's duration (a .trl readback could replace it).
-                            out.removed_hashes.push_back(std::move(pr.hashes));
                         }
+                        // Drained: free the batch storage now. Retaining it to
+                        // merge end held 8B/key of dead hashes plus 8B/key of
+                        // consumed masks across the whole fold (~1.4GB at a
+                        // 87M-key bottom merge) for no reader.
                         pr.hashes = {};
+                        pr.output_hashes = {};
+                        pr.input_masks = {};
                         pending_rm_next++;
+                    }
+                    // Metadata and data are readable before these routes exist;
+                    // source routes remain live throughout the insertion. Only
+                    // after every sealed output route is visible may removals run.
+                    if (!sealed_output_hashes.empty()) {
+                        std::sort(sealed_output_hashes.begin(), sealed_output_hashes.end());
+                        trl_map->PutHashBatch(sealed_output_hashes.data(),
+                                              sealed_output_hashes.size(),
+                                              flip_output_num);
+                        out.keys_flipped += sealed_output_hashes.size();
                     }
                     bool have_removals = false;
                     for (const auto& hashes : rm_hashes_by_input)
@@ -1055,18 +1285,25 @@ bool MergePartition(const std::string& data_directory,
                             [trl_map, &rm_hashes_inflight, &flip_input_numbers,
                              flip_output_num, &rm_failed]() {
                                 try {
+                                    std::vector<std::vector<uint64_t>> batches;
+                                    std::vector<uint16_t> values;
+                                    batches.reserve(flip_input_numbers.size());
+                                    values.reserve(flip_input_numbers.size());
                                     for (size_t vi = 0;
                                          vi < flip_input_numbers.size(); ++vi) {
-                                        const uint16_t source_value = flip_input_numbers[vi];
-                                        if (source_value == flip_output_num) continue;
-                                        auto& hashes = rm_hashes_inflight[vi];
-                                        if (hashes.empty()) continue;
-                                        const std::vector<uint16_t> one_value{source_value};
-                                        trl_map->RemoveRoutesByHashBatchIncremental(
-                                            hashes.data(), hashes.size(), one_value);
+                                        if (flip_input_numbers[vi] == flip_output_num ||
+                                            rm_hashes_inflight[vi].empty()) continue;
+                                        batches.push_back(std::move(rm_hashes_inflight[vi]));
+                                        values.push_back(flip_input_numbers[vi]);
                                     }
+                                    trl_map->RemoveRoutesByHashBatchesIncremental(
+                                        batches, values);
                                 } catch (...) {
-                                    rm_failed.store(true, std::memory_order_release);
+                                    // In-memory route retirement cannot
+                                    // environmentally fail; this is a bug.
+                                    std::cerr << "[tiering] FATAL: eager removal "
+                                                 "worker threw" << std::endl;
+                                    std::abort();
                                 }
                             });
                     }
@@ -1091,6 +1328,14 @@ bool MergePartition(const std::string& data_directory,
                         rmo << " ]\n";
                         std::cerr << rmo.str();
                     }
+                    // Drop the drained-husk prefix; only the (quantum-bounded)
+                    // undrained tail carries live batches.
+                    if (pending_rm_next > 0) {
+                        pending_rm.erase(pending_rm.begin(),
+                                         pending_rm.begin() +
+                                             static_cast<ptrdiff_t>(pending_rm_next));
+                        pending_rm_next = 0;
+                    }
                 }
                 sstable_id++;
                 {
@@ -1111,10 +1356,20 @@ bool MergePartition(const std::string& data_directory,
                 std::ostringstream new_sstable_name;
                 new_sstable_name << data_directory << "/" << output_bucket_id << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id << ".sst";
                 sstable_file_path = new_sstable_name.str();
-                sstable_fd = open(sstable_file_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_DIRECT, 0644);
-                if (sstable_fd < 0) {
-                    { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
-                    return false;
+                sstable_fd = -1;
+                for (uint64_t attempt = 0;; ) {
+                    if (!InjectIoFailure("sst-open")) {
+                        sstable_fd = open(sstable_file_path.c_str(),
+                                          O_WRONLY | O_CREAT | O_TRUNC | O_DIRECT, 0644);
+                        if (sstable_fd >= 0) break;
+                    }
+                    const int e_ = errno ? errno : EIO;
+                    if (IoErrnoIsBug(e_)) {
+                        std::cerr << "[compaction] FATAL bug-class open errno=" << e_
+                                  << " " << sstable_file_path << std::endl;
+                        std::abort();
+                    }
+                    IoRetryBackoff("sst-open", e_, ++attempt, data_directory.c_str());
                 }
                 total_pages_written = 0;
                 // NOTE: last_key is NOT cleared — the sorted key stream is continuous
@@ -1163,9 +1418,9 @@ bool MergePartition(const std::string& data_directory,
         output_buffer = nullptr;  // owned by the writer from here
         const auto tfd0 = std::chrono::steady_clock::now();
         if (int de = page_writer.Drain(); de != 0) {
-            { std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " async write errno=" << de << std::endl; error = std::error_code(de, std::system_category()); }
-            close(sstable_fd);
-            return false;
+            std::cerr << "[compaction] FATAL: async writer surfaced errno=" << de
+                      << std::endl;
+            std::abort();
         }
         out.t_drain += std::chrono::duration<double>(
             std::chrono::steady_clock::now() - tfd0).count();
@@ -1188,16 +1443,20 @@ bool MergePartition(const std::string& data_directory,
     // could still be in flight here. Nothing outstanding when we declare durable.
     const auto te0 = std::chrono::steady_clock::now();
     if (int de = page_writer.Drain(); de != 0) {
-        { std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " async write errno=" << de << std::endl; error = std::error_code(de, std::system_category()); }
-        close(sstable_fd);
-        return false;
+        std::cerr << "[compaction] FATAL: async writer surfaced errno=" << de
+                  << std::endl;
+        std::abort();
     }
     const auto te1 = std::chrono::steady_clock::now();
     out.t_drain += std::chrono::duration<double>(te1 - te0).count();
-    if (fsync(sstable_fd) < 0) {
-        { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
-        close(sstable_fd);
-        return false;
+    for (uint64_t attempt = 0;; ) {
+        if (!InjectIoFailure("sst-fsync") && fsync(sstable_fd) == 0) break;
+        const int e_ = errno ? errno : EIO;
+        if (IoErrnoIsBug(e_)) {
+            std::cerr << "[compaction] FATAL bug-class fsync errno=" << e_ << std::endl;
+            std::abort();
+        }
+        IoRetryBackoff("sst-fsync", e_, ++attempt, data_directory.c_str());
     }
     const auto te2 = std::chrono::steady_clock::now();
     out.t_fsync += std::chrono::duration<double>(te2 - te1).count();
@@ -1211,14 +1470,82 @@ bool MergePartition(const std::string& data_directory,
     }
     out.t_flip_worker = flip_worker_s;
     const auto te3 = std::chrono::steady_clock::now();
-    if (!WriteSstableTrlSegment(trl_map, data_directory, current_sstable_segment_id,
-                                zstd_compression_level, error)) {
-        close(sstable_fd);
-        return false;
+    if (emit_trl_segments) {
+        if (!WriteSstableTrlSegment(trl_map, data_directory,
+                                    current_sstable_segment_id,
+                                    zstd_compression_level, error)) {
+            close(sstable_fd);
+            return false;
+        }
     }
     out.t_trlseg += std::chrono::duration<double>(
         std::chrono::steady_clock::now() - te3).count();
     close(sstable_fd);
+
+    // Final partition frontier: publish its complete durable shape, then move
+    // every remaining route directly from inputs to the readable output. This
+    // is the same ordering as an intermediate seal and leaves no tail debt for
+    // the commit coordinator.
+    if (eager_supersede) {
+        if (!join_removal()) std::abort();
+        BucketMetadata snap;
+        {
+            std::lock_guard<std::mutex> lk(seal_shared->mu);
+            auto& pp = seal_shared->parts[seal_part];
+            pp.chunks = chunk_objects;
+            pp.seps = chunk_seps;
+            pp.sstable_ids = sstable_ids_created;
+            pp.valid_pages = output_valid_pages;
+            pp.first_key = out.first_key;
+            pp.last_key = last_key;
+            pp.any = !chunk_objects.empty();
+            snap = BuildSealSnapshot(*seal_shared);
+        }
+        (*on_seal_publish)(snap);
+        trl_map->SetValueReadSuppressed(flip_output_num, false);
+
+        std::vector<uint64_t> tail_output_hashes;
+        for (; pending_rm_next < pending_rm.size(); ++pending_rm_next) {
+            auto& pr = pending_rm[pending_rm_next];
+            const auto& publish_hashes = resident_input_idx >= 0
+                ? pr.output_hashes : pr.hashes;
+            tail_output_hashes.insert(tail_output_hashes.end(),
+                                      publish_hashes.begin(), publish_hashes.end());
+            for (size_t hi = 0; hi < pr.hashes.size(); ++hi) {
+                const size_t base = hi * rm_mask_bytes;
+                for (size_t bi = 0; bi < rm_mask_bytes; ++bi) {
+                    uint8_t mask = base + bi < pr.input_masks.size()
+                        ? pr.input_masks[base + bi] : 0;
+                    while (mask != 0) {
+                        const unsigned bit = static_cast<unsigned>(__builtin_ctz(mask));
+                        mask = static_cast<uint8_t>(mask & (mask - 1));
+                        const size_t vi = bi * 8 + bit;
+                        if (vi < rm_hashes_by_input.size())
+                            rm_hashes_by_input[vi].push_back(pr.hashes[hi]);
+                    }
+                }
+            }
+        }
+        if (!tail_output_hashes.empty()) {
+            std::sort(tail_output_hashes.begin(), tail_output_hashes.end());
+            trl_map->PutHashBatch(tail_output_hashes.data(), tail_output_hashes.size(),
+                                  flip_output_num);
+            out.keys_flipped += tail_output_hashes.size();
+        }
+        std::vector<std::vector<uint64_t>> tail_batches;
+        std::vector<uint16_t> tail_values;
+        tail_batches.reserve(rm_hashes_by_input.size());
+        tail_values.reserve(rm_hashes_by_input.size());
+        for (size_t vi = 0; vi < rm_hashes_by_input.size(); ++vi) {
+            if (rm_hashes_by_input[vi].empty() ||
+                flip_input_numbers[vi] == flip_output_num) continue;
+            tail_batches.push_back(std::move(rm_hashes_by_input[vi]));
+            tail_values.push_back(flip_input_numbers[vi]);
+        }
+        trl_map->RemoveRoutesByHashBatchesIncremental(tail_batches, tail_values);
+        pending_rm.clear();
+        pending_rm_next = 0;
+    }
 
     out.valid_pages = std::move(output_valid_pages);
     out.chunk_objects = std::move(chunk_objects);
@@ -1270,7 +1597,13 @@ std::optional<BucketMetadata> CompactRuns(
     int consumed_level_idx2,
     const std::function<void(const std::string&)>& on_output_allocated,
     int merge_partitions,
-    const std::function<void(const BucketMetadata&)>& on_seal_publish) {
+    const std::function<void(const BucketMetadata&)>& on_seal_publish,
+    std::optional<uint16_t> output_route_value,
+    std::optional<uint16_t> resident_input_value,
+    const std::function<void(const std::vector<std::string>&)>&
+        on_inputs_quiesce,
+    const std::function<void()>& on_route_retirement_begin,
+    uint32_t bottom_keff_floor) {
     const auto t_f0 = std::chrono::steady_clock::now();
     error.clear();
     if (input_bucket_ids.empty()) {
@@ -1307,6 +1640,7 @@ std::optional<BucketMetadata> CompactRuns(
     if (on_output_allocated)
         on_output_allocated(output_bucket_id);
     std::cerr << "[tiering] alloc-out " << output_bucket_id << std::endl;
+    const uint32_t output_id = bucket_id_allocator->ParseBucketId(output_bucket_id);
 
     // Seq range for the compacted run (union of input runs).
     uint64_t min_seq = 0, max_seq = 0;
@@ -1315,6 +1649,10 @@ std::optional<BucketMetadata> CompactRuns(
         uint32_t id = bucket_id_allocator->ParseBucketId(bid);
         auto range = bucket_id_allocator->GetRunSeqRange(id);
         if (!range) {
+            std::cerr << "[compact-enoent] stage=seq-range input=" << bid
+                      << " id=" << id << " inputs=[";
+            for (const auto& x : input_bucket_ids) std::cerr << " " << x;
+            std::cerr << " ] output=" << output_bucket_id << std::endl;
             error = std::make_error_code(std::errc::no_such_file_or_directory);
             return std::nullopt;
         }
@@ -1335,12 +1673,44 @@ std::optional<BucketMetadata> CompactRuns(
     input_runs.reserve(input_bucket_ids.size());
     for (const std::string& bucket_id : input_bucket_ids) {
         PartitionInputRun run;
-        if (!DiscoverRunPaths(data_directory, bucket_id, run.sst_paths, run.vpmeta_path, error))
+        if (!DiscoverRunPaths(data_directory, bucket_id, run.sst_paths, run.vpmeta_path, error)) {
+            std::cerr << "[compact-enoent] stage=discover input=" << bucket_id
+                      << " inputs=[";
+            for (const auto& x : input_bucket_ids) std::cerr << " " << x;
+            std::cerr << " ] output=" << output_bucket_id
+                      << " error=" << error.message() << std::endl;
             return std::nullopt;
+        }
         input_runs.push_back(std::move(run));
     }
 
     uint16_t output_bucket_uint16 = BucketIdToNumber(output_bucket_id);
+    const uint16_t route_output_num = output_route_value.value_or(output_bucket_uint16);
+    const bool upper_route_transfer =
+        trl_map != nullptr && consumed_level_idx >= 0 &&
+        consumed_level_idx2 < 0 && !output_route_value.has_value() &&
+        output_tier == consumed_level_idx + 1;
+    // A bottom fold already has a stable route identity for the resident run.
+    // Keep the source level authoritative until the complete output is
+    // published, then move complete packed alias classes chunk-by-chunk into
+    // that identity. A key-order frontier cannot safely retire truncated hash
+    // aliases: members of one alias class can lie ahead of the frontier.
+    const bool bottom_route_transfer =
+        trl_map != nullptr && consumed_level_idx >= 0 &&
+        consumed_level_idx2 >= 0 && output_route_value.has_value() &&
+        resident_input_value.has_value() &&
+        output_tier == consumed_level_idx2;
+    uint32_t upper_source_known = 0;
+    if (upper_route_transfer) {
+        trl_map->DrainInsertDelta();
+        upper_source_known = trl_map->MinLiveKnownBits(
+            static_cast<uint32_t>(consumed_level_idx));
+        if (upper_source_known == 0) {
+            std::cerr << "[tiering] FATAL: upper transfer source has no packed "
+                         "information" << std::endl;
+            std::abort();
+        }
+    }
     struct OutputValueReadGuard {
         TRLMap* map;
         uint16_t value;
@@ -1348,13 +1718,28 @@ std::optional<BucketMetadata> CompactRuns(
         ~OutputValueReadGuard() {
             if (map != nullptr && active) map->SetValueReadSuppressed(value, false);
         }
-    } output_value_read_guard{trl_map, output_bucket_uint16};
-    if (trl_map != nullptr) {
+    } output_value_read_guard{trl_map, route_output_num};
+    if (trl_map != nullptr && !output_route_value.has_value()) {
         // Fresh bucket: replenish its lookahead width before any entries are
         // written under it (regeneration; see docs/trlmap_lookahead_registry.md).
-        trl_map->NotifyBucketCreated(output_bucket_uint16);
-        trl_map->SetValueReadSuppressed(output_bucket_uint16, true);
+        if (upper_route_transfer)
+            trl_map->NotifyBucketCreatedCapped(route_output_num,
+                                               upper_source_known);
+        else
+            trl_map->NotifyBucketCreated(route_output_num);
+        trl_map->SetValueReadSuppressed(route_output_num, true);
         output_value_read_guard.active = true;
+    }
+    if (upper_route_transfer) {
+        if (!trl_map->CanTransferLevelFingerprints(
+                static_cast<uint32_t>(consumed_level_idx),
+                static_cast<uint32_t>(output_tier), route_output_num)) {
+            std::cerr << "[tiering] FATAL: upper route transfer geometry cannot "
+                         "express destination contract source="
+                      << consumed_level_idx << " destination=" << output_tier
+                      << " value=" << route_output_num << std::endl;
+            std::abort();
+        }
     }
     // Input bucket numbers for the inline route flip (see flush_seg_hashes).
     std::vector<uint16_t> flip_inputs;
@@ -1363,6 +1748,15 @@ std::optional<BucketMetadata> CompactRuns(
         for (const std::string& bid : input_bucket_ids)
             flip_inputs.push_back(BucketIdToNumber(bid));
     }
+    const std::vector<uint16_t> no_flip_inputs;
+    const std::vector<uint16_t>& body_flip_inputs =
+        (upper_route_transfer || bottom_route_transfer)
+            ? no_flip_inputs : flip_inputs;
+    // Packed transfer consumes in-memory route generations directly. Its
+    // output hashes are never replayed, so serializing a second on-disk `.trl`
+    // copy is pure CPU, buffer, and device-write debt.
+    const bool emit_transfer_trl =
+        !(trl_map != nullptr && consumed_level_idx >= 0 && output_tier >= 0);
     // ── IN-PLACE BOTTOM RELABEL (opt-in: AXIOM_TRLMAP_RELABEL=1) ────────────────────────
     // The bottom's resident half is consumed ENTIRELY by this merge, its entries carry no
     // value bits (the id is cfg.valueMin), and MEASURED at 100M the destination's geometry
@@ -1374,19 +1768,7 @@ std::optional<BucketMetadata> CompactRuns(
     //
     // resident_input_idx names that run among the inputs; its keys must NOT be staged for
     // insertion (the relabel already retargets them, a second entry would duplicate).
-    static const bool relabel_enabled =
-        [] { const char* e = std::getenv("AXIOM_TRLMAP_RELABEL"); return e && e[0] == '1'; }();
     int resident_input_idx = -1;
-    int width_transition_level = -1;
-    int staging_newcomer_level = -1;
-    struct StagingReadGuard {
-        TRLMap* map;
-        int& level;
-        ~StagingReadGuard() {
-            if (map != nullptr && level >= 0)
-                map->SetLevelReadSuppressed(static_cast<uint32_t>(level), false);
-        }
-    } staging_read_guard{trl_map, staging_newcomer_level};
     // ─── ESTIMATOR A wiring (measurement only, runs with relabel DISABLED) ──────────────
     // Identify the resident bottom run among the inputs by its bucket id, so the body can
     // count how many output keys it already carried. That count is the EXACT overlap:
@@ -1394,125 +1776,117 @@ std::optional<BucketMetadata> CompactRuns(
     // with no dedup ratio and no FPR correction. Compare it against the ratio the sizing
     // actually used to see how wrong that ratio was.
     int overlap_input_idx = -1;
-    if (trl_map != nullptr && consumed_level_idx2 >= 0) {
-        const auto lls0 = trl_map->GetLevelLayout();
-        const size_t bi0 = static_cast<size_t>(consumed_level_idx2);
-        if (bi0 < lls0.size()) {
-            for (size_t i = 0; i < flip_inputs.size(); ++i) {
-                if (flip_inputs[i] == lls0[bi0].cfg.valueMin) {
-                    overlap_input_idx = static_cast<int>(i);
-                    break;
-                }
+    if (resident_input_value.has_value()) {
+        for (size_t i = 0; i < flip_inputs.size(); ++i) {
+            if (flip_inputs[i] == *resident_input_value) {
+                overlap_input_idx = static_cast<int>(i);
+                resident_input_idx = static_cast<int>(i);
+                break;
             }
         }
-    }
-    if (relabel_enabled && trl_map != nullptr && consumed_level_idx2 >= 0) {
-        const auto lls = trl_map->GetLevelLayout();
-        const size_t bi = static_cast<size_t>(consumed_level_idx2);
-        // Only the single-value bottom shape may be relabeled; anything else falls back to
-        // the insert-and-reset path (RelabelLevelValue would refuse anyway).
-        if (bi < lls.size() && lls[bi].cfg.valueBits == 0 &&
-            lls[bi].cfg.valueMin == lls[bi].cfg.valueMax) {
-            // ONLY if the relabel is actually representable. The body is about to skip
-            // inserting the resident keys on the strength of it, so a refusal at commit
-            // would lose them. Ordering is the usual blocker: level value ranges must
-            // ascend with level index, and the bottom's two ids alternate, so roughly
-            // every other generation cannot be expressed as a relabel and falls back to
-            // the insert-and-reset path.
-            // Retain resident routes and insert only genuine newcomers. After all output
-            // hashes are durable, one sorted generation sweep rewrites the complete bottom
-            // multiset at full width without ever duplicating resident entries; the
-            // bottom's chunk/bitmap table remains singular for the entire merge.
-            if (trl_map->CanRelabelLevelValue(static_cast<uint32_t>(consumed_level_idx2),
-                                              output_bucket_uint16)) {
-                for (size_t i = 0; i < flip_inputs.size(); ++i) {
-                    if (flip_inputs[i] == lls[bi].cfg.valueMin) {
-                        resident_input_idx = static_cast<int>(i);
-                        break;
-                    }
-                }
-            } else {
-                std::cerr << "[gb-birth] relabel not representable for level "
-                          << consumed_level_idx2 << " -> id " << output_bucket_uint16
-                          << "; using insert+reset" << std::endl;
-            }
-            // ── RESHAPE BEFORE REASSIGN ────────────────────────────────────────────────
-            // The relabel keeps this level's entries, so it inherits the MERGED population
-            // -- resident + everything this merge folds in. Sized for the old generation it
-            // is immediately over capacity: measured bsp23/8.39M slots inheriting 10.95M
-            // entries (load factor 1.31), runs stop terminating and the sweep makes no
-            // progress at all. So grow it FIRST, before the body writes anything, which
-            // also puts the body's inserts straight into the final geometry.
-            //
-            // Done here rather than at commit deliberately: this is the last point where
-            // abandoning the relabel is free. If the reshape cannot reach the target (the
-            // regeneration-debt gate blocks widening once a value's lookahead width hits
-            // 0), we drop back to insert+reset BEFORE the body has skipped a single
-            // resident insert, so the fallback is exact rather than lossy.
-            if (resident_input_idx >= 0) {
-                uint64_t n_proj = trl_map->GetLevelPackedEntryCount(
-                    static_cast<size_t>(consumed_level_idx2));
-                if (consumed_level_idx >= 0)
-                    n_proj += trl_map->GetLevelPackedEntryCount(
-                        static_cast<size_t>(consumed_level_idx));
-                if (n_proj == 0) n_proj = 1;
-                if (!trl_map->EnsureLevelCapacity(
-                        static_cast<uint32_t>(consumed_level_idx2), n_proj)) {
-                    std::cerr << "[gb-birth] reshape FAILED for level " << consumed_level_idx2
-                              << " (n_proj=" << n_proj << "); abandoning relabel, "
-                              << "using insert+reset" << std::endl;
-                    resident_input_idx = -1;
-                } else {
-                    // Mixed-width window: old resident entries retain the parked alternate;
-                    // genuine newcomers use the restored full width. The alternate is
-                    // cleared only after the transition-wide output sweep has rewritten
-                    // every physical bottom entry exactly once.
-                    const auto prepared = trl_map->GetLevelLayout();
-                    const auto& prepared_bottom =
-                        prepared[static_cast<size_t>(consumed_level_idx2)];
-                    const bool already_full =
-                        prepared_bottom.minValueWidth == prepared_bottom.cfg.lookaheadBits;
-                    const bool transition_ok = already_full ||
-                        (prepared_bottom.minValueWidth != 0 &&
-                         trl_map->BeginWidthTransition(
-                             static_cast<uint32_t>(consumed_level_idx2)));
-                    if (!transition_ok) {
-                        std::cerr << "[gb-birth] width transition unavailable for level "
-                                  << consumed_level_idx2 << "; abandoning relabel, using "
-                                  << "insert+reset" << std::endl;
-                        resident_input_idx = -1;
-                    } else {
-                        width_transition_level = already_full ? -1 : consumed_level_idx2;
-                        for (size_t li = 0; li < prepared.size(); ++li) {
-                            if (static_cast<int>(li) != consumed_level_idx2 &&
-                                prepared[li].cfg.valueMin == output_bucket_uint16 &&
-                                prepared[li].cfg.valueMax == output_bucket_uint16) {
-                                staging_newcomer_level = static_cast<int>(li);
-                                break;
-                            }
-                        }
-                        if (staging_newcomer_level < 0) {
-                            std::cerr << "[gb-birth] no spare level names output id "
-                                      << output_bucket_uint16 << "; abandoning relabel"
-                                      << std::endl;
-                            resident_input_idx = -1;
-                            width_transition_level = -1;
-                        } else {
-                            trl_map->SetLevelReadSuppressed(
-                                static_cast<uint32_t>(staging_newcomer_level), true);
-                        }
-                        std::cerr << "[gb-birth] relabel: level " << consumed_level_idx2
-                                  << " reshaped for n_proj=" << n_proj << ", keeping "
-                                  << trl_map->GetLevelPackedEntryCount(
-                                         static_cast<size_t>(consumed_level_idx2))
-                                  << " routes in place -> id " << output_bucket_uint16
-                                  << std::endl;
-                    }
-                }
-            }
+        if (resident_input_idx < 0) {
+            std::cerr << "[tiering] FATAL: resident bottom input not found"
+                      << std::endl;
+            std::abort();
         }
     }
     const auto t_f1 = std::chrono::steady_clock::now();  // alloc+seq+discover+notify
+
+    // A stable bottom value is never recreated, so bitspace widens cannot rely
+    // on bucket-id turnover to replenish its lookahead width.  The merge already
+    // streams every resident hash: open a mixed-width epoch and re-witness those
+    // resident entries in place while newcomers are inserted normally.
+    bool refresh_resident_routes = false;
+    std::vector<uint16_t> refresh_source_values;
+    bool refresh_source_routes = false;
+    if (trl_map != nullptr && resident_input_value.has_value()) {
+        const uint32_t bottom_level = static_cast<uint32_t>(output_tier);
+        // Refresh consumes packed old-generation entries.  A bounded tail may
+        // still be readable from the insert delta after the preceding fold;
+        // make it packed before taking the resident count and opening the
+        // mixed-width epoch.  Once this merge starts, every bottom newcomer is
+        // full-width, so no old-generation bottom route can enter the delta.
+        trl_map->DrainInsertDelta();
+        // Size from the resident population that exists NOW, never from a
+        // duplicate-laden resident+source projection.  The next fold catches
+        // up any growth after its exact committed count is known.
+        const uint64_t resident_routes = std::max<uint64_t>(
+            1, trl_map->GetLevelPackedEntryCount(bottom_level));
+        if (!trl_map->EnsureLevelCapacity(bottom_level, resident_routes)) {
+            std::cerr << "[tiering] FATAL: bottom resident geometry is undersized"
+                      << std::endl;
+            std::abort();
+        }
+        // Capacity is based only on resident entries above: allocating for a
+        // resident+source projection would turn on-disk version inflation into
+        // RAM inflation. Field width is different: it allocates no routes, and
+        // its probability contract must cover every source route that can
+        // become a genuine bottom newcomer.  resident+source is therefore the
+        // safe no-replay upper bound; overlap may buy a conservative integral
+        // bit, but can never make the configured FPR silently fail.
+        uint64_t contract_routes = resident_routes;
+        if (consumed_level_idx >= 0 &&
+            static_cast<uint32_t>(consumed_level_idx) != bottom_level) {
+            const uint64_t source_routes = trl_map->GetLevelPackedEntryCount(
+                static_cast<uint32_t>(consumed_level_idx));
+            contract_routes = source_routes > UINT64_MAX - contract_routes
+                                  ? UINT64_MAX
+                                  : contract_routes + source_routes;
+        }
+        const uint32_t desired_keff = std::max<uint32_t>(
+            bottom_keff_floor, trl_map->ContractKeffForLevel(
+            bottom_level, contract_routes,
+            consumed_level_idx >= 0
+                ? std::vector<uint32_t>{static_cast<uint32_t>(consumed_level_idx)}
+                : std::vector<uint32_t>{}));
+        // A packed fingerprint can be narrowed but never strengthened without
+        // its original hash. Contract this fold to the weakest generation that
+        // must survive it; generation birth starts later populations at the
+        // desired K without an item-scaled witness map.
+        const uint32_t resident_keff = trl_map->MinLiveKnownBits(bottom_level);
+        const auto bottom_geom = trl_map->GetLevelLayout();
+        uint32_t available_keff = resident_keff;
+        uint32_t incoming_keff = 0;
+        if (consumed_level_idx >= 0 &&
+            static_cast<uint32_t>(consumed_level_idx) != bottom_level) {
+            const uint32_t source_keff = trl_map->MinLiveKnownBits(
+                static_cast<uint32_t>(consumed_level_idx));
+            incoming_keff = source_keff;
+            if (available_keff == 0 || source_keff == 0) {
+                std::cerr << "[tiering] FATAL: bottom transfer generation has no "
+                             "packed information" << std::endl;
+                std::abort();
+            }
+            available_keff = std::min(available_keff, source_keff);
+        }
+        const uint32_t keff = std::min(desired_keff, available_keff);
+        std::cerr << "[tiering] bottom live-stream contract resident="
+                  << resident_routes << " bound=" << contract_routes
+                  << " desired-keff=" << desired_keff
+                  << " resident-keff=" << resident_keff
+                  << " resident-bsp="
+                  << static_cast<unsigned>(bottom_geom[bottom_level].cfg.bitSpacePower)
+                  << " resident-field="
+                  << static_cast<unsigned>(bottom_geom[bottom_level].cfg.lookaheadBits)
+                  << " resident-width="
+                  << static_cast<unsigned>(trl_map->GetValueWidth(route_output_num))
+                  << " incoming-keff=" << incoming_keff
+                  << " available-keff=" << available_keff
+                  << " keff=" << keff << std::endl;
+        if (keff > 0) trl_map->SetLevelEffectiveK(bottom_level, keff);
+        refresh_resident_routes = false;
+    }
+    if (bottom_route_transfer) {
+        const uint32_t src_li = static_cast<uint32_t>(consumed_level_idx);
+        const uint32_t dst_li = static_cast<uint32_t>(output_tier);
+        const auto levels_now = trl_map->GetLevelLayout();
+        const uint32_t dst_known =
+            static_cast<uint32_t>(levels_now[dst_li].cfg.bitSpacePower) +
+            trl_map->GetValueWidth(route_output_num);
+        trl_map->SetLevelEffectiveK(src_li, dst_known);
+        refresh_source_values.clear();
+        refresh_source_routes = false;
+    }
 
     // ---- Stage B partition planning (docs/partitioned_merges.md) ----
     // Splitters come from the largest input's per-sstable first keys
@@ -1572,13 +1946,54 @@ std::optional<BucketMetadata> CompactRuns(
     // identity for the metadata the seal sites publish. Inert unless the flag,
     // the callback, and an active flip are all present.
     SealShared seal_shared;
-    const bool seal_active = EagerSupersedeEnabled() && on_seal_publish != nullptr &&
-                             trl_map != nullptr && !flip_inputs.empty();
+    // The seal frontier is the route-transfer mechanism for every merge:
+    // publish sealed output pages, insert their routes, then remove precisely
+    // the contributing input values. This is safe across levels and when the
+    // growing bottom is rewritten within one level.
+    const bool seal_active = consumed_level_idx >= 0 &&
+                             on_seal_publish != nullptr && trl_map != nullptr &&
+                             !flip_inputs.empty();
     if (seal_active) {
         seal_shared.output_bucket_id = output_bucket_id;
         seal_shared.output_bucket_number = output_bucket_uint16;
         seal_shared.parts.resize(static_cast<size_t>(std::max(1, P_eff)));
     }
+
+    // Label the source-generation storage that survives beside the output
+    // until commit. This is bounded per level (no per-key state) and is
+    // telemetry only. In relabel mode the resident bottom level survives and
+    // changes identity, so it is not retirement debt; the graded source is.
+    struct RetiringLevelGuard {
+        TRLMap* map = nullptr;
+        std::vector<uint32_t> levels;
+        bool active = true;
+        ~RetiringLevelGuard() {
+            if (!active || map == nullptr) return;
+            for (uint32_t level : levels) map->AdjustRetiringLevel(level, -1);
+        }
+        void Retired() {
+            if (!active || map == nullptr) return;
+            for (uint32_t level : levels) map->AdjustRetiringLevel(level, -1);
+            active = false;
+        }
+    } retiring_level_guard;
+    retiring_level_guard.map = trl_map;
+    if (trl_map != nullptr && consumed_level_idx >= 0) {
+        retiring_level_guard.levels.push_back(static_cast<uint32_t>(consumed_level_idx));
+        trl_map->AdjustRetiringLevel(static_cast<uint32_t>(consumed_level_idx), 1);
+    }
+    if (trl_map != nullptr && consumed_level_idx2 >= 0 && resident_input_idx < 0 &&
+        consumed_level_idx2 != consumed_level_idx) {
+        retiring_level_guard.levels.push_back(static_cast<uint32_t>(consumed_level_idx2));
+        trl_map->AdjustRetiringLevel(static_cast<uint32_t>(consumed_level_idx2), 1);
+    }
+
+    // Establish the reader-generation boundary before ANY route mutation.
+    // First-bottom creation flips routes behind sealed output during the body;
+    // established-bottom and upper transfers mutate them at commit. One
+    // bracket covers both without making their different timings observable
+    // to the lifetime protocol.
+    if (on_route_retirement_begin) on_route_retirement_begin();
 
     std::vector<PartitionOutput> parts;
     if (P_eff == 1) {
@@ -1588,12 +2003,22 @@ std::optional<BucketMetadata> CompactRuns(
         if (!MergePartition(data_directory, output_bucket_id, input_runs,
                             /*first_sstable_id=*/0, pages_before_flush,
                             chunk_num_pages, zstd_compression_level, trl_map,
-                            flip_inputs, parts[0], error,
+                            body_flip_inputs, route_output_num, parts[0], error,
                             /*lower_bound=*/{}, /*upper_bound=*/{}, /*max_sstables=*/0,
-                            resident_input_idx, width_transition_level, overlap_input_idx,
+                            resident_input_idx, refresh_resident_routes,
+                            refresh_source_routes ? &refresh_source_values : nullptr,
+                            overlap_input_idx,
                             seal_active ? &seal_shared : nullptr, 0,
-                            seal_active ? &on_seal_publish : nullptr))
-            return std::nullopt;
+                            seal_active ? &on_seal_publish : nullptr,
+                            emit_transfer_trl)) {
+            // Environmental refusals block-and-retry INSIDE the body
+            // (io_retry.h), so a false return can only be a violated
+            // invariant. Removals may already have fired behind published
+            // snapshots; there is no consistent state to continue from.
+            std::cerr << "[tiering] FATAL: merge body failed (" << output_bucket_id
+                      << "): " << error.message() << std::endl;
+            std::abort();
+        }
     } else {
         // Per-partition contiguous sstable subsets per input: records with
         // keys in [lo, hi) can only START in sstables [s_lo, s_hi]; one extra
@@ -1675,74 +2100,49 @@ std::optional<BucketMetadata> CompactRuns(
                                        static_cast<uint64_t>(p) * id_block,
                                        pages_before_flush, chunk_num_pages,
                                        zstd_compression_level, trl_map,
-                                       flip_inputs,
+                                       body_flip_inputs, route_output_num,
                                        parts[static_cast<size_t>(p)],
                                        perrs[static_cast<size_t>(p)],
                                        lo, hi, id_block, resident_input_idx,
-                                       width_transition_level, overlap_input_idx,
+                                       refresh_resident_routes,
+                                       refresh_source_routes ? &refresh_source_values : nullptr,
+                                       overlap_input_idx,
                                        seal_active ? &seal_shared : nullptr,
                                        static_cast<size_t>(p),
-                                       seal_active ? &on_seal_publish : nullptr) ? 1 : 0;
+                                       seal_active ? &on_seal_publish : nullptr,
+                                       emit_transfer_trl) ? 1 : 0;
                 });
             }
             for (auto& t : workers) t.join();
         }
-        bool all_ok = true;
+        // Environmental refusals block-and-retry INSIDE the body (io_retry.h),
+        // so a false return can only be a violated invariant (id-block
+        // overflow, a TRLMap worker exception). Removals may already have
+        // fired behind published snapshots; there is no consistent state to
+        // continue from, and the unpartitioned same-id retry that used to
+        // live here (with its removal-restoration hazard) is retired with
+        // the failure mode itself.
         for (int p = 0; p < P_eff; ++p) {
-            if (!pok[static_cast<size_t>(p)]) all_ok = false;
-        }
-        if (!all_ok) {
-            // Clean every partition's output files and pending .trl segment
-            // memory, then retry unpartitioned with the SAME bucket id —
-            // stale block-id files would pollute this bucket's discovery.
-            std::cerr << "[tiering] partitioned merge FAILED (" << output_bucket_id
-                      << ", P=" << P_eff << "); retrying unpartitioned" << std::endl;
-            // EAGER SUPERSESSION failure recovery, BEFORE any file is unlinked:
-            // removals cannot be un-run, so re-insert every journaled batch
-            // under ALL input values — the true input's route is restored among
-            // them, the rest are bounded alias inflation healed at the next
-            // merge. Until the re-inserts land, reads are still served by the
-            // published snapshot over the (not yet unlinked) sealed files.
-            if (seal_active) {
-                uint64_t restored = 0;
-                for (auto& part : parts)
-                    for (auto& batch : part.removed_hashes)
-                        if (!batch.empty()) {
-                            for (uint16_t v : flip_inputs)
-                                trl_map->PutHashBatch(batch.data(), batch.size(), v,
-                                                      std::string(), false);
-                            restored += batch.size();
-                        }
-                if (restored != 0)
-                    std::cerr << "[tiering] eager-supersede RESTORED " << restored
-                              << " removed routes under " << flip_inputs.size()
-                              << " input values before retry" << std::endl;
-                seal_shared.parts.clear();
-                seal_shared.parts.resize(1);   // fresh snapshot state for the retry
+            if (!pok[static_cast<size_t>(p)]) {
+                std::cerr << "[tiering] FATAL: merge partition " << p << " of "
+                          << P_eff << " failed (" << output_bucket_id << "): "
+                          << perrs[static_cast<size_t>(p)].message() << std::endl;
+                std::abort();
             }
-            for (uint64_t sid = 0; sid < static_cast<uint64_t>(P_eff) * id_block; ++sid) {
-                unlink_output_sstable(sid);
-                if (trl_map != nullptr) {
-                    std::ostringstream oss;
-                    oss << output_bucket_id << "-" << std::hex << std::setfill('0')
-                        << std::setw(4) << sid;
-                    trl_map->TakeSstableSegment(oss.str());  // discard pending hashes
-                }
-            }
-            parts.clear();
-            parts.resize(1);
-            if (!MergePartition(data_directory, output_bucket_id, input_runs,
-                                /*first_sstable_id=*/0, pages_before_flush,
-                                chunk_num_pages, zstd_compression_level, trl_map,
-                                flip_inputs, parts[0], error,
-                                /*lower_bound=*/{}, /*upper_bound=*/{}, /*max_sstables=*/0,
-                                resident_input_idx, width_transition_level, overlap_input_idx,
-                                seal_active ? &seal_shared : nullptr, 0,
-                                seal_active ? &on_seal_publish : nullptr))
-                return std::nullopt;
         }
     }
 
+    if (refresh_resident_routes)
+        trl_map->FinishValueWidthRefresh(route_output_num);
+    if (refresh_source_routes)
+        trl_map->FinishValueWidthRefresh(refresh_source_values.front());
+    if (bottom_route_transfer &&
+        !trl_map->CanTransferLevelFingerprints(
+            static_cast<uint32_t>(consumed_level_idx),
+            static_cast<uint32_t>(output_tier), route_output_num)) {
+        std::cerr << "[tiering] FATAL: bottom source cannot transfer" << std::endl;
+        std::abort();
+    }
     const auto t_f2 = std::chrono::steady_clock::now();  // plan+merge body
 
     // ---- commit assembly: concatenate partition outputs in partition order
@@ -1804,98 +2204,6 @@ std::optional<BucketMetadata> CompactRuns(
             prev_last = &part.last_key;
         }
     }
-    std::vector<uint8_t> bmeta_buf;
-    {
-        size_t drained = 0;
-        DrainChunksToBmeta(all_chunks, drained, bmeta_buf);
-    }
-
-    // Commit end-writes: bmeta, then vpmeta, then csmeta, each opened only
-    // now (the merge body never touches these fds -- a shared O_APPEND fd
-    // would interleave partitions). Durability contract unchanged: the run
-    // only exists at RegisterCompactedRun, which follows all three fsyncs.
-    const std::string bmeta_file_path = data_directory + "/" + output_bucket_id + ".bmeta";
-    const std::string vpmeta_file_path = data_directory + "/" + output_bucket_id + ".vpmeta";
-    const std::string csmeta_file_path = data_directory + "/" + output_bucket_id + ".csmeta";
-
-    int bmeta_fd = open(bmeta_file_path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
-    if (bmeta_fd < 0) {
-        { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
-        return std::nullopt;
-    }
-    if (!bmeta_buf.empty()) {
-        ssize_t bn = write(bmeta_fd, bmeta_buf.data(), bmeta_buf.size());
-        if (bn < 0 || static_cast<size_t>(bn) != bmeta_buf.size()) {
-            { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " short-or-err bmeta write, errno=" << e_ << std::endl; error = (bn < 0) ? std::error_code(e_, std::system_category()) : std::make_error_code(std::errc::io_error); }
-            close(bmeta_fd);
-            return std::nullopt;
-        }
-    }
-    if (fsync(bmeta_fd) < 0) {
-        { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
-        close(bmeta_fd);
-        return std::nullopt;
-    }
-    close(bmeta_fd);
-
-    int vpmeta_fd = open(vpmeta_file_path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
-    if (vpmeta_fd < 0) {
-        { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
-        return std::nullopt;
-    }
-    if (!output_valid_pages.empty()) {
-        ssize_t n = write(vpmeta_fd, output_valid_pages.data(), output_valid_pages.size());
-        if (n < 0 || static_cast<size_t>(n) != output_valid_pages.size()) {
-            { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " short-or-err write, errno=" << e_ << std::endl; error = (n < 0) ? std::error_code(e_, std::system_category()) : std::make_error_code(std::errc::io_error); }
-            close(vpmeta_fd);
-            return std::nullopt;
-        }
-    }
-    if (fsync(vpmeta_fd) < 0) {
-        { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
-        close(vpmeta_fd);
-        return std::nullopt;
-    }
-    close(vpmeta_fd);
-
-    int csmeta_fd = open(csmeta_file_path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
-    if (csmeta_fd < 0) {
-        { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
-        return std::nullopt;
-    }
-    if (!all_chunk_seps.empty()) {
-        size_t total_size = 0;
-        for (const auto& sep : all_chunk_seps)
-            total_size += VarintSize(sep.size()) + sep.size();
-        std::vector<uint8_t> csmeta_buffer(total_size);
-        size_t offset = 0;
-        for (const auto& sep : all_chunk_seps) {
-            size_t varint_size = VarintSize(sep.size());
-            EncodeVarint(csmeta_buffer.data() + offset, varint_size, sep.size());
-            offset += varint_size;
-            std::memcpy(csmeta_buffer.data() + offset, sep.data(), sep.size());
-            offset += sep.size();
-        }
-        ssize_t n = write(csmeta_fd, csmeta_buffer.data(), csmeta_buffer.size());
-        if (n < 0 || static_cast<size_t>(n) != csmeta_buffer.size()) {
-            { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " short-or-err write, errno=" << e_ << std::endl; error = (n < 0) ? std::error_code(e_, std::system_category()) : std::make_error_code(std::errc::io_error); }
-            close(csmeta_fd);
-            return std::nullopt;
-        }
-    }
-    if (fsync(csmeta_fd) < 0) {
-        { const int e_ = errno; std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " errno=" << e_ << std::endl; error = std::error_code(e_, std::system_category()); }
-        close(csmeta_fd);
-        return std::nullopt;
-    }
-    close(csmeta_fd);
-    const auto t_f3 = std::chrono::steady_clock::now();  // assembly+end-writes
-
-    // Retained bottom routes were re-witnessed directly from full keys in the merge body.
-    // There is deliberately no .trl reload here: those files are persistence artifacts,
-    // not a runtime reconstruction source, and commit must not allocate or sort an
-    // O(bottom-generation) hash vector.
-
     BucketMetadata metadata;
     metadata.bucket_id = output_bucket_id;
     metadata.bucket_number = output_bucket_uint16;
@@ -1904,6 +2212,32 @@ std::optional<BucketMetadata> CompactRuns(
     metadata.sstable_ids = std::move(all_sstable_ids);
     metadata.chunks = std::move(all_chunks);
     metadata.chunk_separators = std::move(all_chunk_seps);
+
+    // Commit end-writes through the atomic writer (write-temp + fsync +
+    // rename per file): the idempotent-from-memory retry unit — after a
+    // failed fsync on a buffered file the kernel may have dropped the dirty
+    // pages and marked them clean, so retrying the fsync alone can report
+    // success without durability; rewriting the whole file cannot.
+    // Environmental refusals block and retry here; the merge is not
+    // committed until all three files are durably renamed in.
+    {
+        uint64_t attempt = 0;
+        for (;;) {
+            std::error_code mec;
+            if (!InjectIoFailure("commit-meta") &&
+                WriteRunMetaFilesAtomic(data_directory, output_bucket_id, metadata, mec))
+                break;
+            if (mec && IoErrnoIsBug(mec.value())) {
+                std::cerr << "[compaction] FATAL bug-class errno=" << mec.value()
+                          << " writing commit metadata for " << output_bucket_id
+                          << std::endl;
+                std::abort();
+            }
+            IoRetryBackoff("commit-meta", mec ? mec.value() : EIO, ++attempt,
+                           data_directory.c_str());
+        }
+    }
+    const auto t_f3 = std::chrono::steady_clock::now();  // assembly+end-writes
 
     // Only on success, commit in this order:
     //   1. Register the compacted run and let the caller publish its metadata — a concurrent
@@ -1914,20 +2248,51 @@ std::optional<BucketMetadata> CompactRuns(
     //      ID must never re-enter the free pool while files bearing its name still exist: a
     //      concurrent flush could reuse the ID and write fresh files that step 2 would then
     //      clobber (observed as whole flush runs vanishing).
-    uint32_t output_id = bucket_id_allocator->ParseBucketId(output_bucket_id);
-    if (!bucket_id_allocator->RegisterCompactedRun(output_id, min_seq, max_seq, error))
-        return std::nullopt;
+    {
+        uint64_t attempt = 0;
+        for (;;) {
+            std::error_code rec2;
+            if (!InjectIoFailure("register-run") &&
+                bucket_id_allocator->RegisterCompactedRun(output_id, min_seq, max_seq, rec2))
+                break;
+            // io_error = the marker write refused (the id returns to pending,
+            // so the retry re-consumes it); anything else is a lifecycle bug.
+            if (rec2 && rec2 != std::errc::io_error) {
+                std::cerr << "[tiering] FATAL: registration rejected for "
+                          << output_bucket_id << ": " << rec2.message() << std::endl;
+                std::abort();
+            }
+            IoRetryBackoff("register-run", EIO, ++attempt, data_directory.c_str());
+        }
+    }
     release_guard.committed = true;
     if (on_output_registered)
         on_output_registered(metadata);
     // Ordinary output routes become readable exactly with their metadata.
-    // Relabel mode keeps the value hidden in its spare until the staged runs
-    // are structurally spliced and the resident level changes identity.
-    if (trl_map != nullptr && resident_input_idx < 0) {
-        trl_map->SetValueReadSuppressed(output_bucket_uint16, false);
+    // Relabel mode keeps the future value hidden until the resident level
+    // atomically changes identity below.
+    if (trl_map != nullptr && output_value_read_guard.active) {
+        trl_map->SetValueReadSuppressed(route_output_num, false);
         output_value_read_guard.active = false;
     }
     const auto t_f4 = std::chrono::steady_clock::now();  // register+publish
+
+    // Upper tiers do not build a second route generation during the merge.
+    // Registration publishes the complete output and the owner simultaneously
+    // redirects every consumed input value to it.  Convert the already-packed
+    // source fingerprints one chunk at a time, publishing destination entries
+    // before clearing their source chunk.  No key-scaled merge hash buffer and
+    // no runtime .trl read participates.
+    if (upper_route_transfer || bottom_route_transfer) {
+        if (!trl_map->TransferLevelFingerprints(
+                static_cast<uint32_t>(consumed_level_idx),
+                static_cast<uint32_t>(output_tier), route_output_num)) {
+            std::cerr << "[tiering] FATAL: preflighted route transfer refused"
+                      << std::endl;
+            std::abort();
+        }
+    }
+    const auto t_route_transfer_done = std::chrono::steady_clock::now();
 
     // Route-flip sweep: NOW that the output is registered and readable, move
     // every merged key's route from the inputs to the output — then (and only
@@ -1965,89 +2330,30 @@ std::optional<BucketMetadata> CompactRuns(
                   << " ] inputs=" << input_bucket_ids.size()
                   << " insert=0.00s total=0.00s (inline)" << std::endl;
     }
-    if (trl_map != nullptr && consumed_level_idx >= 0) {
-        // ARCH V2 4e: LEVEL PING-PONG RESET. The merge consumed its source
-        // tier's ENTIRE generation half (the scheduler flipped the accepting
-        // half before selecting inputs, atomically with allocation), so every
-        // route in that level slot is dead BY CONSTRUCTION. Empty the slot
-        // wholesale -- O(chunks) frees under chunk locks, no per-entry decode,
-        // no hash matching (the alias-class hazard has no operation left to
-        // constrain), no .trl read -- then detach its storage. Delta entries
-        // naming the retired values are purged first, or a later fold would
-        // resurrect a route to unlinked files.
-        const auto reset_t0 = std::chrono::steady_clock::now();
-        std::vector<uint16_t> input_numbers;
-        input_numbers.reserve(input_bucket_ids.size());
+    retiring_level_guard.Retired();
+    // Commit allocator visibility before physical retirement. Previously the
+    // runs stayed `complete` until after unlink, so another scheduler could
+    // legally rediscover a marker whose vpmeta/SSTs had already disappeared.
+    // Withdraw the entire input set atomically, but retain IDs and seq ranges
+    // until RemoveRun below: readers holding the published transition can still
+    // resolve age, and no pathname can be reused across the unlink boundary.
+    {
+        std::vector<uint32_t> retiring_ids;
+        retiring_ids.reserve(input_bucket_ids.size());
         for (const std::string& bid : input_bucket_ids)
-            input_numbers.push_back(BucketIdToNumber(bid));
-        // ── FLIP IDENTITY FIRST, THEN DESTROY THE INPUT ROUTES ────────────────────────
-        // ORDER IS LOAD-BEARING. Keys the resident did not carry were inserted by the body
-        // under the RESIDENT's id -- a run that does not hold them -- which is safe only
-        // while their graded-input route still exists as a superset. Resetting the graded
-        // level before the relabel destroys that route and leaves those keys with a single
-        // route naming the wrong run until the relabel lands. MEASURED: exactly that gap
-        // produced miss=7 in the churn windows (transient, not permanent -- FORENSIC 0
-        // missing and the at-rest sweep read back all 20M -- but a real reader-visible
-        // miss, and it failed the run).
-        //
-        // Relabeling first means every key is covered at every instant: resident keys flip
-        // to the output id, non-resident keys still hold their graded route until the very
-        // next statement retires it, and by then their bottom route is already correct.
-        // EVERY output key has now been re-witnessed by the body, so no entry is left at
-        // the old width. Clearing the alternate returns the compare to a single test and
-        // ends the transient false-positive cost.
-        if (width_transition_level >= 0)
-            trl_map->EndWidthTransition(static_cast<uint32_t>(width_transition_level));
-        bool relabeled = false;
-        if (consumed_level_idx2 >= 0 && resident_input_idx >= 0) {
-            if (staging_newcomer_level < 0 ||
-                !trl_map->SpliceLevelIntoLevel(
-                    static_cast<uint32_t>(staging_newcomer_level),
-                    static_cast<uint32_t>(consumed_level_idx2))) {
-                std::cerr << "[tiering] FATAL: staged newcomer splice failed "
-                          << staging_newcomer_level << " -> " << consumed_level_idx2
-                          << std::endl;
-                std::abort();
-            }
-            trl_map->SetLevelReadSuppressed(
-                static_cast<uint32_t>(staging_newcomer_level), false);
-            relabeled = trl_map->RelabelLevelValue(
-                static_cast<uint32_t>(consumed_level_idx2), output_bucket_uint16);
-            if (!relabeled) {
-                // The body skipped inserting the resident keys on the strength of this
-                // succeeding, so a fallback reset would drop them outright.
-                std::cerr << "[tiering] FATAL: relabel refused for level "
-                          << consumed_level_idx2 << " -> id " << output_bucket_uint16
-                          << "; resident routes would be lost" << std::endl;
-                std::abort();
-            }
+            retiring_ids.push_back(bucket_id_allocator->ParseBucketId(bid));
+        std::error_code retire_ec;
+        if (!bucket_id_allocator->MarkRunsRetiring(retiring_ids, retire_ec)) {
+            std::cerr << "[tiering] FATAL: allocator retirement boundary failed: "
+                      << retire_ec.message() << std::endl;
+            std::abort();
         }
-        trl_map->PurgeDeltaValues(input_numbers);
-        trl_map->ResetLevelSlot(static_cast<uint32_t>(consumed_level_idx));
-        trl_map->ReleaseLevelSegments(static_cast<uint32_t>(consumed_level_idx));
-        if (consumed_level_idx2 >= 0) {   // 4f: the bottom's consumed resident slot
-            // The relabel (if any) already happened above, before the input routes were
-            // retired. Anything not relabeled still needs the wholesale reset.
-            if (!relabeled) {
-                trl_map->ResetLevelSlot(static_cast<uint32_t>(consumed_level_idx2));
-                trl_map->ReleaseLevelSegments(static_cast<uint32_t>(consumed_level_idx2));
-            }
-        }
-        const double reset_s = std::chrono::duration<double>(
-            std::chrono::steady_clock::now() - reset_t0).count();
-        std::ostringstream in_list;
-        for (uint16_t nn : input_numbers) in_list << " " << nn;
-        std::cerr << "[tiering] route-reset: " << output_bucket_id
-                  << " level-slot=" << consumed_level_idx
-                  << (consumed_level_idx2 >= 0
-                          ? "+" + std::to_string(consumed_level_idx2)
-                          : std::string())
-                  << " remove-values=[" << in_list.str() << " ] inputs="
-                  << input_bucket_ids.size() << " reset="
-                  << std::fixed << std::setprecision(2) << reset_s << "s"
-                  << std::endl;
     }
-
+    // Routes now name the published output.  Readers that resolved an input
+    // before that publication may still be between metadata resolution and
+    // their page read; let the owner drain those leases before unlinking.
+    if (on_inputs_quiesce) on_inputs_quiesce(input_bucket_ids);
+    const auto t_input_quiesce_done = std::chrono::steady_clock::now();
     for (size_t j = 0; j < input_bucket_ids.size(); ++j) {
         const std::string& bucket_id = input_bucket_ids[j];
         // ALL input ssts are deleted here (none are unlinked mid-merge).
@@ -2084,6 +2390,9 @@ std::optional<BucketMetadata> CompactRuns(
                   << " body=" << sec(t_f1, t_f2)
                   << " endw=" << sec(t_f2, t_f3)
                   << " reg=" << sec(t_f3, t_f4)
+                  << " transfer=" << sec(t_f4, t_route_transfer_done)
+                  << " quiesce=" << sec(t_route_transfer_done, t_input_quiesce_done)
+                  << " delete=" << sec(t_input_quiesce_done, t_f5)
                   << " sweep+del=" << sec(t_f4, t_f5)
                   << " total=" << sec(t_f0, t_f5)
                   << " P=" << P_eff << std::endl;
@@ -2124,70 +2433,6 @@ std::vector<uint8_t> SstableFirstKey(const std::string& sst_path) {
     key.assign(logical.begin() + static_cast<long>(vbytes),
                logical.begin() + static_cast<long>(vbytes + klen));
     return key;
-}
-
-// Load a run's key hashes from its .trl segment files: sorted, deduplicated.
-// Only full-width (64-bit) records participate; unreadable or malformed files
-// contribute nothing. Consumer: the harness's entries==disk-KVs invariant.
-std::vector<uint64_t> LoadRunTrlHashes(const std::string& data_directory,
-                                       const std::string& bucket_id,
-                                       const std::vector<uint64_t>& sstable_ids,
-                                       uint32_t* out_min_bits) {
-    constexpr size_t kMaxTrlFileSize = 64 * 1024 * 1024;
-    std::vector<uint64_t> hashes;
-    uint32_t min_bits = 64;
-    for (uint64_t sid : sstable_ids) {
-        std::ostringstream oss;
-        oss << data_directory << "/" << bucket_id << "-" << std::hex << std::setfill('0')
-            << std::setw(4) << sid << ".trl";
-        const std::string path = oss.str();
-        std::error_code ec;
-        auto file_sz = std::filesystem::file_size(path, ec);
-        if (ec || file_sz == 0 || file_sz > kMaxTrlFileSize) continue;
-        std::ifstream f(path, std::ios::binary);
-        if (!f) continue;
-        std::vector<uint8_t> compressed(static_cast<size_t>(file_sz));
-        f.read(reinterpret_cast<char*>(compressed.data()), static_cast<std::streamsize>(file_sz));
-        if (!f) continue;
-        unsigned long long orig_size = ZSTD_getFrameContentSize(compressed.data(), compressed.size());
-        if (orig_size == ZSTD_CONTENTSIZE_ERROR || orig_size == ZSTD_CONTENTSIZE_UNKNOWN) continue;
-        if (orig_size > kMaxTrlFileSize) continue;
-        std::vector<uint8_t> buf(static_cast<size_t>(orig_size));
-        size_t dec = ZSTD_decompress(buf.data(), buf.size(), compressed.data(), compressed.size());
-        if (ZSTD_isError(dec) || dec != orig_size) continue;
-        size_t off = 0;
-        while (off + 1 <= buf.size()) {
-            const uint32_t num_bits = static_cast<uint32_t>(buf[off]);
-            if (num_bits == 0 || num_bits > 64) break;
-            const size_t payload_bytes = (num_bits + 7) / 8;
-            if (off + 1 + payload_bytes > buf.size()) break;
-            uint64_t h = 0;
-            for (size_t i = 0; i < payload_bytes; ++i) {
-                h |= static_cast<uint64_t>(buf[off + 1 + i]) << (i * 8);
-            }
-            // Stored value is the TOP num_bits of the hash, right-aligned. Put it
-            // back where routing expects it; the low bits stay zero and are never
-            // read (slot and lookahead both live above bit 64-K).
-            if (num_bits < 64) h <<= (64u - num_bits);
-            hashes.push_back(h);
-            if (num_bits < min_bits) min_bits = num_bits;
-            off += 1 + payload_bytes;
-        }
-    }
-    std::sort(hashes.begin(), hashes.end());
-    // NO dedup. At the old 64-bit width std::unique was a provable no-op (the
-    // sweep's hash count equalled the sum of its partitions' key counts exactly,
-    // in every pre-truncation log), because two distinct keys never share a full
-    // hash. At a truncated width it stops being a no-op and starts collapsing
-    // DISTINCT keys that happen to share the stored prefix -- and multiplicity is
-    // load-bearing: the flush inserts one route per key using full hashes, so a
-    // collapsed pair would have two routes inserted and only one removed by the
-    // sweep, leaking a stale route on every collision, permanently and
-    // cumulatively. Keeping duplicates makes insert and remove counts match the
-    // flush's exactly; a duplicate removal that finds nothing is explicitly
-    // tolerated (see RemoveRoutesByHashBatch).
-    if (out_min_bits) *out_min_bits = min_bits;
-    return hashes;
 }
 
 }  // namespace axiom

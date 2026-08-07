@@ -71,6 +71,12 @@ struct BucketMetadata {
     // Chunks for hierarchical binary search
     // Built from page metadata to enable efficient key lookups
     std::vector<ChunkEntry> chunks;
+
+    // In-memory only: exact key intervals covered by a partial, durably
+    // published compaction output. One interval advances per merge partition.
+    // Empty on ordinary/final metadata. Never serialized.
+    std::vector<std::pair<std::vector<uint8_t>, std::vector<uint8_t>>>
+        published_key_ranges;
     
     // Pages per SSTable (constant: all SSTables except last have 16384 pages)
     static constexpr size_t PAGES_PER_SSTABLE = 16384;
@@ -778,4 +784,3 @@ struct BucketMetadata {
 } // namespace axiom
 
 #endif // BUCKET_METADATA_H
-

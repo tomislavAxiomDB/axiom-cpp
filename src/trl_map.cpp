@@ -265,6 +265,16 @@ static void MaybeShrinkChunkEntries(axiom::Chunk& chunk, uint32_t bitsPerEntry,
     }();
     if (disabled) return;
     if (chunk.entries_handle == 0) return;
+    // Zero entries own no payload. Keeping the allocator's four-entry minimum
+    // here creates one tiny allocation per emptied chunk and violates the
+    // migration ownership invariant (an old segment can be logically retired
+    // yet still contain thousands of empty handles). Release it outright.
+    if (chunk.elementCount == 0) {
+        axiom::TrlEntriesFree(chunk.entries_handle);
+        chunk.entries_handle = 0;
+        chunk.capacityBytes = 0;
+        return;
+    }
     const size_t needed = HeapAllocationSize(chunk.elementCount, bitsPerEntry);
     const size_t current = static_cast<size_t>(chunk.capacityBytes);
     if (current == 0 || needed >= current) return;
@@ -544,6 +554,10 @@ static std::atomic<uint64_t> g_seg_allocs{0}, g_seg_frees{0}, g_layout_rebuilds{
 
 TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
     MemoryBreakdown mb;
+    const int64_t duplicate_entries =
+        transient_duplicate_entries_.load(std::memory_order_relaxed);
+    mb.duplicate_entries = duplicate_entries > 0
+        ? static_cast<uint64_t>(duplicate_entries) : 0;
     // Which attached segments actually hold data. attached_segs - useful_segs is exactly
     // what lazy materialization would never have allocated.
     std::vector<uint8_t> seg_used;
@@ -557,10 +571,13 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
         lay.mig != nullptr ? lay.mig->flips.load(std::memory_order_relaxed) : 0;
     seg_used.assign(lay.num_segs, 0);
     uint64_t attached_total = 0;
-    for (const auto& lv : lay.levels) {
+    for (size_t level_idx = 0; level_idx < lay.levels.size(); ++level_idx) {
+        const auto& lv = lay.levels[level_idx];
         MemoryBreakdown::Level L;
         L.nominal_chunks = lv.chunkCount;
         L.entries = 0;
+        L.retiring = level_idx < retiring_level_refs_.size() &&
+            retiring_level_refs_[level_idx].load(std::memory_order_relaxed) != 0;
         const uint64_t end = std::min<uint64_t>(lv.baseChunk + lv.chunkCount, lay.num_chunks);
         for (uint64_t c = lv.baseChunk; c < end; ++c) {
             if (lay.chunk_segs[c >> kChunkSegLog2] == nullptr) {
@@ -570,15 +587,26 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
             const Chunk& ch = ChunkAt(lay, c);
             ++L.attached_chunks;
             if (ch.elementCount != 0) seg_used[c >> kChunkSegLog2] = 1;
+            else L.empty_table_bytes += sizeof(Chunk);
             L.entries += ch.elementCount;
             L.cap_entry_bytes += ch.capacityBytes;
             L.used_entry_bytes +=
                 (static_cast<uint64_t>(ch.elementCount) * lv.bitsPerEntry + 7) / 8;
         }
+        L.table_bytes = L.attached_chunks * sizeof(Chunk);
         attached_total += L.attached_chunks;
         mb.entries += L.entries;
         mb.buffer_cap_bytes += L.cap_entry_bytes;
         mb.buffer_used_bytes += L.used_entry_bytes;
+        mb.main_table_bytes += L.table_bytes;
+        mb.empty_table_bytes += L.empty_table_bytes;
+        if (L.retiring) {
+            mb.retiring_entries += L.entries;
+            mb.retiring_buffer_cap_bytes += L.cap_entry_bytes;
+            mb.retiring_buffer_used_bytes += L.used_entry_bytes;
+            mb.retiring_table_bytes += L.table_bytes;
+            mb.retiring_empty_table_bytes += L.empty_table_bytes;
+        }
         mb.levels.push_back(L);
     }
     mb.live_entries = mb.entries;
@@ -615,6 +643,7 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
                 const Chunk& ch = StagingChunkAt(mig, c);
                 ++staging_attached_chunks;
                 if (ch.elementCount != 0) sseg_used[c >> kChunkSegLog2] = 1;
+                else mb.empty_table_bytes += sizeof(Chunk);
                 mb.entries += ch.elementCount;
                 mb.buffer_cap_bytes += ch.capacityBytes;
                 mb.buffer_used_bytes +=
@@ -631,6 +660,7 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
         mb.staging_entries = mb.entries - entries_before_staging;
         mb.staging_buffer_cap_bytes = mb.buffer_cap_bytes - cap_before_staging;
         mb.staging_buffer_used_bytes = mb.buffer_used_bytes - used_before_staging;
+        mb.staging_table_bytes = staging_attached_chunks * sizeof(Chunk);
     }
     mb.seg_bytes       = sizeof(Chunk) * kChunksPerSeg;
     mb.seg_allocs      = g_seg_allocs.load(std::memory_order_relaxed);
@@ -649,6 +679,27 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
             lay.mig->flips.load(std::memory_order_relaxed) - flips_before;
     }
     return mb;
+}
+
+void TRLMap::AdjustTransientDuplicateEntries(int64_t delta) {
+    transient_duplicate_entries_.fetch_add(delta, std::memory_order_relaxed);
+}
+
+void TRLMap::AdjustRetiringLevel(uint32_t level_idx, int delta) {
+    if (level_idx >= retiring_level_refs_.size() || delta == 0) return;
+    if (delta > 0) {
+        retiring_level_refs_[level_idx].fetch_add(static_cast<uint32_t>(delta),
+                                                   std::memory_order_relaxed);
+        return;
+    }
+    const uint32_t amount = static_cast<uint32_t>(-delta);
+    const uint32_t old = retiring_level_refs_[level_idx].fetch_sub(
+        amount, std::memory_order_relaxed);
+    if (old < amount) {
+        std::cerr << "[TRLMap] FATAL: retiring-level ref underflow level="
+                  << level_idx << " old=" << old << " delta=" << delta << std::endl;
+        std::abort();
+    }
 }
 
 uint64_t TRLMap::GetLevelEntriesCapacityBytes(size_t level_index) const {
@@ -2559,7 +2610,11 @@ void TRLMap::NotifyBucketCreated(uint16_t value) {
     if (li < replenish_count_.size())
         replenish_count_[li].fetch_add(1, std::memory_order_relaxed);
     const uint8_t full = lv.cfg.lookaheadBits;
-    if (lv.value_widths[idx] == full) return;  // already at full width
+    const uint32_t local = static_cast<uint32_t>(value - lv.cfg.valueMin);
+    const uint64_t read_bit = local < 64 ? (uint64_t{1} << local) : 0;
+    const bool was_suppressed =
+        read_bit != 0 && (lv.cfg.read_suppressed_values & read_bit) != 0;
+    if (lv.value_widths[idx] == full && !was_suppressed) return;
     if (const char* trace = std::getenv("AXIOM_LAYOUT_TRACE");
         trace != nullptr && trace[0] == '1') {
         struct timespec ts_rp{};
@@ -2578,11 +2633,133 @@ void TRLMap::NotifyBucketCreated(uint16_t value) {
     next->bit_space_size = cur->bit_space_size;
     next->mig = nullptr;
     next->levels[li].value_widths[idx] = full;
+    next->levels[li].cfg.read_suppressed_values &= ~read_bit;
 
     Layout* published = next.release();
     rcu_assign_pointer(layout_, published);
     urcu_memb_synchronize_rcu();
     delete cur;  // struct only — tables transferred to the successor
+}
+
+void TRLMap::NotifyBucketCreatedCapped(uint16_t value,
+                                       uint32_t max_known_bits) {
+    std::lock_guard<std::mutex> lock(widen_mutex_);
+    Layout* cur = layout_;
+    const uint32_t li = LevelForValue(cur->levels, value);
+    if (li >= cur->levels.size()) return;
+    const LevelState& lv = cur->levels[li];
+    if (value < lv.cfg.valueMin || value > lv.cfg.valueMax) return;
+    const size_t idx = static_cast<size_t>(value - lv.cfg.valueMin);
+    const uint32_t bsp = lv.cfg.bitSpacePower;
+    const uint8_t capped = static_cast<uint8_t>(std::min<uint32_t>(
+        lv.cfg.lookaheadBits,
+        max_known_bits > bsp ? max_known_bits - bsp : 0u));
+    if (std::getenv("AXIOM_TRANSFER_TRACE") != nullptr) {
+        std::cerr << "[transfer-width-birth] value=" << value
+                  << " level=" << li << " bsp=" << bsp
+                  << " field=" << static_cast<unsigned>(lv.cfg.lookaheadBits)
+                  << " source_known=" << max_known_bits
+                  << " old=" << static_cast<unsigned>(lv.value_widths[idx])
+                  << " new=" << static_cast<unsigned>(capped) << std::endl;
+    }
+    if (value < kTrlMaxValueId)
+        value_entries_[value].store(0, std::memory_order_relaxed);
+    if (li < replenish_count_.size())
+        replenish_count_[li].fetch_add(1, std::memory_order_relaxed);
+    if (idx >= lv.value_widths.size()) return;
+    const uint32_t local = static_cast<uint32_t>(value - lv.cfg.valueMin);
+    const uint64_t read_bit = local < 64 ? (uint64_t{1} << local) : 0;
+    const bool was_suppressed =
+        read_bit != 0 && (lv.cfg.read_suppressed_values & read_bit) != 0;
+    if (lv.value_widths[idx] == capped && !was_suppressed) return;
+    auto next = std::make_unique<Layout>();
+    next->levels = cur->levels;
+    next->chunk_segs = cur->chunk_segs;
+    next->num_segs = cur->num_segs;
+    next->lock_bitmap = cur->lock_bitmap;
+    next->num_chunks = cur->num_chunks;
+    next->bit_space_size = cur->bit_space_size;
+    next->mig = nullptr;
+    next->levels[li].value_widths[idx] = capped;
+    next->levels[li].cfg.read_suppressed_values &= ~read_bit;
+    Layout* published = next.release();
+    rcu_assign_pointer(layout_, published);
+    urcu_memb_synchronize_rcu();
+    delete cur;
+}
+
+bool TRLMap::BeginValueWidthRefresh(uint16_t value) {
+    return BeginValueWidthRefreshGroup({value});
+}
+
+bool TRLMap::BeginValueWidthRefreshGroup(const std::vector<uint16_t>& values) {
+    if (values.empty()) return false;
+    std::unique_lock<std::shared_mutex> freeze(width_freeze_);
+    std::lock_guard<std::mutex> lock(widen_mutex_);
+    Layout* cur = layout_;
+    const uint32_t li = LevelForValue(cur->levels, values.front());
+    if (li >= cur->levels.size()) return false;
+    const LevelState& lv = cur->levels[li];
+    if (lv.cfg.alt_width != 0) return false;
+    const uint8_t full_width = lv.cfg.lookaheadBits;
+    uint8_t old_width = 0;
+    for (uint16_t value : values) {
+        if (LevelForValue(cur->levels, value) != li ||
+            value < lv.cfg.valueMin || value > lv.cfg.valueMax) return false;
+        const size_t vi = static_cast<size_t>(value - lv.cfg.valueMin);
+        if (vi >= lv.value_widths.size() || lv.value_widths[vi] >= full_width)
+            return false;
+        if (old_width == 0) old_width = lv.value_widths[vi];
+        else if (lv.value_widths[vi] != old_width) return false;
+    }
+
+    auto next = std::make_unique<Layout>();
+    next->levels = cur->levels;
+    next->chunk_segs = cur->chunk_segs;
+    next->num_segs = cur->num_segs;
+    next->lock_bitmap = cur->lock_bitmap;
+    next->num_chunks = cur->num_chunks;
+    next->bit_space_size = cur->bit_space_size;
+    next->mig = nullptr;
+    // The registry names the completed encoding.  alt_width identifies only
+    // the pre-epoch resident prefix.  New writes use the registry's full width
+    // and append behind that prefix, preserving every run as [old][full].
+    // RefreshRoutesByHashBatch consumes only the old resident population and
+    // moves each refreshed entry to the full-width suffix.  Writing newcomers
+    // at old width would create [old][full][old] after the first refresh and
+    // make the generation boundary unknowable without per-entry state.
+    next->levels[li].cfg.alt_width = old_width;
+    for (uint16_t value : values) {
+        const size_t vi = static_cast<size_t>(value - lv.cfg.valueMin);
+        next->levels[li].value_widths[vi] = full_width;
+    }
+    Layout* published = next.release();
+    rcu_assign_pointer(layout_, published);
+    urcu_memb_synchronize_rcu();
+    delete cur;
+    return true;
+}
+
+void TRLMap::FinishValueWidthRefresh(uint16_t value) {
+    std::unique_lock<std::shared_mutex> freeze(width_freeze_);
+    std::lock_guard<std::mutex> lock(widen_mutex_);
+    Layout* cur = layout_;
+    const uint32_t li = LevelForValue(cur->levels, value);
+    if (li >= cur->levels.size() || cur->levels[li].cfg.alt_width == 0) return;
+
+    auto next = std::make_unique<Layout>();
+    next->levels = cur->levels;
+    next->chunk_segs = cur->chunk_segs;
+    next->num_segs = cur->num_segs;
+    next->lock_bitmap = cur->lock_bitmap;
+    next->num_chunks = cur->num_chunks;
+    next->bit_space_size = cur->bit_space_size;
+    next->mig = nullptr;
+    next->levels[li].cfg.alt_width = 0;
+    Layout* published = next.release();
+    rcu_assign_pointer(layout_, published);
+    urcu_memb_synchronize_rcu();
+    delete cur;
 }
 
 bool TRLMap::EnsureLevelCapacity(uint32_t level_idx, uint64_t n_projected,
@@ -2608,24 +2785,18 @@ bool TRLMap::EnsureLevelCapacity(uint32_t level_idx, uint64_t n_projected,
             static_cast<double>(n_projected))
             return true;                       // already wide enough
 
-        // NEVER DOWNSIZE, AND NEVER SPEND K. Shifting a generation deeper may keep K or add
-        // one bit; it must not shrink the routable space and must not trade lookahead away
-        // to do it. Widening promotes each entry's top VALID lookahead bit into the slot
-        // index, so K is only preserved while every live value still has a bit to give --
-        // once a width reaches 0 the lookahead carries NO information and a slot match alone
-        // becomes a candidate. MEASURED consequence of widening past that point: wmin 4 -> 0
-        // across five reshapes, mean spurious candidates 0.0454 -> 0.1534.
-        // So refuse the widen rather than buy slots with the last bit; the caller falls back
-        // to the path that writes fresh full-width entries.
-        {
-            RcuReadGuard rcu;
-            const Layout& lay = *rcu_dereference(layout_);
-            for (uint8_t w : lay.levels[level_idx].value_widths) {
-                if (w < 2) return false;   // widening would leave a value with no lookahead
-            }
-        }
+        // NEVER DOWNSIZE, AND NEVER SPEND K.  One quotient widen promotes one
+        // witnessed lookahead bit into the slot.  Width 1 -> 0 is still
+        // K-neutral: the query gains exactly the slot bit it stops comparing
+        // in the remainder.  The old `w < 2` guard incorrectly required a
+        // permanent remainder bit and therefore coupled capacity to FPR
+        // information, aborting a perfectly representable bsp==K layout.
+        // Inspect LIVE packed entries, not dead registry values; generation
+        // transfer deliberately leaves historical value widths behind.
+        const uint32_t live_k = MinLiveKnownBits(level_idx);
+        if (live_k == 0 || live_k <= bsp) return false;
         if (!WidenLevelBitspace(level_index_cast(level_idx), /*blocking=*/true))
-            return false;                      // debt gate or contention: caller falls back
+            return false;
     }
     return false;
 }
@@ -3026,29 +3197,6 @@ void TRLMap::PublishLevelMutation(const std::function<void(std::vector<LevelStat
     delete cur;
 }
 
-bool TRLMap::BeginWidthTransition(uint32_t level_idx) {
-    bool ok = false;
-    PublishLevelMutation([&](std::vector<LevelState>& lv) {
-        if (level_idx >= lv.size()) return;
-        LevelState& st = lv[level_idx];
-        if (st.value_widths.empty()) return;
-        const uint8_t full = st.cfg.lookaheadBits;
-        uint8_t cur_w = st.value_widths[0];
-        for (uint8_t w : st.value_widths) cur_w = std::min(cur_w, w);
-        if (cur_w == 0 || cur_w >= full) return;   // nothing parked / already full
-        st.cfg.alt_width = cur_w;                      // old entries keep decoding
-        for (uint8_t& w : st.value_widths) w = full;   // new inserts write full width
-        ok = true;
-    });
-    return ok;
-}
-
-void TRLMap::EndWidthTransition(uint32_t level_idx) {
-    PublishLevelMutation([&](std::vector<LevelState>& lv) {
-        if (level_idx < lv.size()) lv[level_idx].cfg.alt_width = 0;
-    });
-}
-
 bool TRLMap::RelabelLevelValue(uint32_t level_idx, uint16_t new_value) {
     // Same lock order as AddLevel: width_freeze_ (no width change mid-sweep) then
     // widen_mutex_ (single layout writer).
@@ -3119,111 +3267,6 @@ bool TRLMap::RelabelLevelValue(uint32_t level_idx, uint16_t new_value) {
     return true;
 }
 
-bool TRLMap::SpliceLevelIntoLevel(uint32_t source_level, uint32_t resident_level) {
-    if (source_level == resident_level) return true;
-    std::unique_lock<std::shared_mutex> freeze(width_freeze_);
-    std::lock_guard<std::mutex> layout_lock(widen_mutex_);
-    Layout& lay = *layout_;
-    if (source_level >= lay.levels.size() || resident_level >= lay.levels.size())
-        return false;
-    const LevelState& src_lv = lay.levels[source_level];
-    const LevelState& dst_lv = lay.levels[resident_level];
-    if (src_lv.cfg.bitSpacePower != dst_lv.cfg.bitSpacePower ||
-        src_lv.cfg.lookaheadBits != dst_lv.cfg.lookaheadBits ||
-        src_lv.cfg.valueBits != 0 || dst_lv.cfg.valueBits != 0 ||
-        src_lv.chunkCount != dst_lv.chunkCount ||
-        src_lv.bitsPerEntry != dst_lv.bitsPerEntry)
-        return false;
-
-    const uint32_t bpe = dst_lv.bitsPerEntry;
-    uint64_t moved = 0;
-    for (uint64_t local = 0; local < src_lv.chunkCount; ++local) {
-        const uint64_t sc = src_lv.baseChunk + local;
-        const uint64_t dc = dst_lv.baseChunk + local;
-        Chunk* sseg = lay.chunk_segs[sc >> kChunkSegLog2];
-        if (sseg == nullptr) continue;
-        Chunk& src = sseg[sc & (kChunksPerSeg - 1)];
-        if (src.elementCount == 0) continue;
-        if (EnsureSegment(lay, dc) == nullptr) return false;
-
-        const uint64_t first = std::min(sc, dc), second = std::max(sc, dc);
-        LockChunkAt(lay.lock_bitmap, first);
-        LockChunkAt(lay.lock_bitmap, second);
-        Chunk& dst = ChunkAt(lay, dc);
-        const uint32_t ns = src.elementCount, nd = dst.elementCount;
-        const uint32_t nt = ns + nd;
-        const size_t heap = HeapAllocationSize(nt, bpe);
-        const uint64_t nh = TrlEntriesAlloc(heap);
-        if (nh == 0) {
-            UnlockChunkAt(lay.lock_bitmap, second);
-            UnlockChunkAt(lay.lock_bitmap, first);
-            return false;
-        }
-        uint8_t* out = PinEntries(nh);
-        std::memset(out, 0, heap);
-        EntriesPin sp(src.entries_handle), dp(dst.entries_handle);
-        const uint8_t* sa = sp.ptr;
-        const uint8_t* da = dp.ptr;
-        uint32_t si = 0, di = 0, oi = 0;
-        std::array<uint8_t, kTrlSlotsPerChunk / 8> bitmap{};
-        for (uint32_t slot = 0; slot < kTrlSlotsPerChunk; ++slot) {
-            const bool hd = (dst.bitmap[slot / 8] & (1u << (slot % 8))) != 0;
-            const bool hs = (src.bitmap[slot / 8] & (1u << (slot % 8))) != 0;
-            if (!hd && !hs) continue;
-            bitmap[slot / 8] |= static_cast<uint8_t>(1u << (slot % 8));
-            uint32_t db = di, sb = si;
-            if (hd) {
-                do {
-                    const uint64_t end = UnpackBits(da, static_cast<size_t>(di) * bpe, 1);
-                    ++di;
-                    if (end) break;
-                } while (di < nd);
-                CopyBitsAcross(out, static_cast<size_t>(oi) * bpe,
-                               da, static_cast<size_t>(db) * bpe,
-                               static_cast<size_t>(di - db) * bpe);
-                oi += di - db;
-                if (hs) PackBits(out, static_cast<size_t>(oi - 1) * bpe, 0, 1);
-            }
-            if (hs) {
-                do {
-                    const uint64_t end = UnpackBits(sa, static_cast<size_t>(si) * bpe, 1);
-                    ++si;
-                    if (end) break;
-                } while (si < ns);
-                CopyBitsAcross(out, static_cast<size_t>(oi) * bpe,
-                               sa, static_cast<size_t>(sb) * bpe,
-                               static_cast<size_t>(si - sb) * bpe);
-                oi += si - sb;
-            }
-        }
-        if (si != ns || di != nd || oi != nt) std::abort();
-        ReleaseEntries(nh);
-        const uint64_t old_dst = dst.entries_handle;
-        dst.entries_handle = nh;
-        dst.capacityBytes = HeapSizeToChunkCapacity(heap);
-        dst.elementCount = nt;
-        dst.bitmap = bitmap;
-        if (old_dst != 0) TrlEntriesFree(old_dst);
-        const uint64_t old_src = src.entries_handle;
-        src.entries_handle = 0;
-        src.capacityBytes = 0;
-        src.elementCount = 0;
-        src.bitmap.fill(0);
-        if (old_src != 0) TrlEntriesFree(old_src);
-        if (!ValidateChunkLocked(dst, bpe, "splice-level-dst", dc) ||
-            !ValidateChunkLocked(src, bpe, "splice-level-src", sc))
-            std::abort();
-        moved += ns;
-        UnlockChunkAt(lay.lock_bitmap, second);
-        UnlockChunkAt(lay.lock_bitmap, first);
-    }
-    if (moved != 0) {
-        level_packed_entry_counts_[source_level].fetch_sub(moved, std::memory_order_release);
-        level_packed_entry_counts_[resident_level].fetch_add(moved, std::memory_order_release);
-    }
-    return true;
-}
-
 void TRLMap::SetLevelReadSuppressed(uint32_t level_idx, bool suppressed) {
     PublishLevelMutation([&](std::vector<LevelState>& levels) {
         if (level_idx < levels.size())
@@ -3243,6 +3286,15 @@ void TRLMap::SetValueReadSuppressed(uint16_t value, bool suppressed) {
             return;
         }
     });
+    if (value < kTrlMaxValueId) {
+        const uint64_t bit = uint64_t{1} << (value & 63u);
+        if (suppressed)
+            read_suppressed_value_words_[value >> 6].fetch_or(
+                bit, std::memory_order_release);
+        else
+            read_suppressed_value_words_[value >> 6].fetch_and(
+                ~bit, std::memory_order_release);
+    }
 }
 
 void TRLMap::ResetLevelSlot(uint32_t level_idx) {
@@ -3309,7 +3361,12 @@ void TRLMap::ResetLevelSlot(uint32_t level_idx) {
 
 bool TRLMap::LazySegmentsEnabled() {
     static const bool on = [] {
-        const char* e = std::getenv("AXIOM_TRLMAP_LAZY_SEGS"); return e && e[0] == '1';
+        // Lazy materialisation is the production policy: attaching the full
+        // chunk-table skeleton at every geometry migration creates large,
+        // purely empty transient debt. Keep an explicit zero-valued opt-out
+        // for eager-vs-lazy diagnostics.
+        const char* e = std::getenv("AXIOM_TRLMAP_LAZY_SEGS");
+        return e == nullptr || e[0] != '0';
     }();
     return on;
 }
@@ -3576,13 +3633,22 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                                              __ATOMIC_ACQ_REL);
         if (victim == nullptr) return;
         for (size_t i = 0; i < kChunksPerSeg; ++i) {
-            if (victim[i].entries_handle != 0 || victim[i].elementCount != 0) {
+            if (victim[i].elementCount != 0) {
                 std::fprintf(stderr,
                              "[trlmap] FATAL migration segment reclaim found live chunk: "
                              "seg=%zu local=%zu entries=%u handle=%llu\n",
                              si, i, victim[i].elementCount,
                              static_cast<unsigned long long>(victim[i].entries_handle));
                 std::abort();
+            }
+            // A concurrent exact retirement may have taken the count to zero
+            // after this migration moved past the chunk. The old-valid bit is
+            // already clear and the entire segment is complete, so this handle
+            // is an empty old-table husk owned solely by the retiring segment.
+            if (victim[i].entries_handle != 0) {
+                TrlEntriesFree(victim[i].entries_handle);
+                victim[i].entries_handle = 0;
+                victim[i].capacityBytes = 0;
             }
             victim[i].~Chunk();
         }
@@ -3804,9 +3870,7 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
 
 // Minimum-memory integral keff assignment under the fp budget. The global
 // contract K = log2(N/p) is generally fractional, but a level's field is
-// integral; all-ceil overpays up to 1 bit/entry for fp below target
-// (measured: kd=31.2 ceil'd to 32 delivered 2.82% against a 5% contract,
-// ~0.8 b/e of unasked-for la). The Lagrange optimum of "minimize total la
+// integral. The Lagrange optimum of "minimize total la
 // bits subject to sum n_i 2^-K_i <= p" is uniform REAL K; its integer form
 // is a floor/ceil mix, and since a level's cost of +1 bit is proportional
 // to n_i while every level's budget draw at fixed K is too, floors go to
@@ -3819,15 +3883,11 @@ static std::vector<int> ComputeContractKeffs(const std::vector<uint64_t>& counts
     uint64_t N = 0;
     for (uint64_t c : counts) N += c;
     if (N == 0) return out;
-    // Relative tolerance on the budget. Strictly-below-p forces the bottom
-    // level (one field, ~80% of entries) to ceil whenever its single
-    // quantized draw would land a few percent over, wasting ~0.8 b/e to
-    // deliver HALF the contracted fp (measured 2.82% vs 5%). 10% relative
-    // slack (5% -> at most 5.5%) centers delivered fp ON the target instead
-    // of far below it; the author's contract reading is "about p", not
-    // "at most p at any memory cost".
-    constexpr double kContractTolerance = 0.10;
-    const double budget = p * (1.0 + kContractTolerance);
+    // The configured probability is a hard upper bound.  Integral fields can
+    // undershoot it, but must never spend an invented tolerance that turns a
+    // nominal 5% contract into a larger one.  The floor/ceil mix below is the
+    // minimum-memory integral assignment that actually satisfies p.
+    const double budget = p;
     const double kd = std::log2(static_cast<double>(N) / p);
     int kf = static_cast<int>(std::floor(kd));
     if (kf < 2) kf = 2;
@@ -3860,7 +3920,8 @@ static std::vector<int> ComputeContractKeffs(const std::vector<uint64_t>& counts
 }
 
 uint32_t TRLMap::ContractKeffForLevel(uint32_t level_index, uint64_t n_projected,
-                                      const std::vector<uint32_t>& consumed) const {
+                                      const std::vector<uint32_t>& consumed,
+                                      bool diagnostics) const {
     const double p = level_load_governor_fpr_;
     if (p <= 0.0) return 0;
     const size_t L = level_packed_entry_counts_len_;
@@ -3875,7 +3936,38 @@ uint32_t TRLMap::ContractKeffForLevel(uint32_t level_index, uint64_t n_projected
     counts[level_index] = n_projected;
     for (uint32_t c : consumed)
         if (c < L && c != level_index) counts[c] = 0;
-    return static_cast<uint32_t>(ComputeContractKeffs(counts, p)[level_index]);
+    const std::vector<int> ks = ComputeContractKeffs(counts, p);
+    bool stable_value_level = false;
+    {
+        RcuReadGuard rcu;
+        const Layout& lay = *rcu_dereference(layout_);
+        if (level_index < lay.levels.size()) {
+            const LevelConfig& cfg = lay.levels[level_index].cfg;
+            stable_value_level = cfg.valueBits == 0 && cfg.valueMin == cfg.valueMax;
+        }
+    }
+    if (stable_value_level && diagnostics) {
+        std::cerr << "[trl-contract] level=" << level_index << " p=" << p
+                  << " counts=[";
+        for (uint64_t c : counts) std::cerr << " " << c;
+        std::cerr << " ] ks=[";
+        for (int k : ks) std::cerr << " " << k;
+        std::cerr << " ]" << std::endl;
+    }
+    return static_cast<uint32_t>(ks[level_index]);
+}
+
+void TRLMap::SetLevelEffectiveK(uint32_t level_index, uint32_t keff) {
+    uint32_t bsp = 0;
+    {
+        RcuReadGuard rcu;
+        const Layout& lay = *rcu_dereference(layout_);
+        if (level_index >= lay.levels.size()) return;
+        bsp = lay.levels[level_index].cfg.bitSpacePower;
+    }
+    uint32_t la = keff > bsp ? keff - bsp : 1u;
+    if (bsp + la > 64u) la = 64u - bsp;
+    RelaLevelBitspace(level_index, la);
 }
 
 void TRLMap::MarkMergeTransition(const std::vector<uint32_t>& zero_levels,
@@ -3974,6 +4066,9 @@ void TRLMap::LevelLoadWorkerMain() {
             uint32_t bpe;
             uint32_t bsp_cur;
             uint32_t la_cur;
+            uint32_t transfer_k_floor = 0;
+            bool transfer_to_stable_bottom = false;
+            bool stable_value_level = false;
             // WIDEN REQUIRES THE LEVEL TO BE OUT OF REGENERATION DEBT ENTIRELY, i.e. every
             // value already at the FIELD width. Widening decrements EVERY value's registry
             // width, so this is what keeps registry == field for all values, and therefore
@@ -4003,6 +4098,20 @@ void TRLMap::LevelLoadWorkerMain() {
                 bpe = lay.levels[level_index].bitsPerEntry;
                 bsp_cur = lay.levels[level_index].cfg.bitSpacePower;
                 la_cur = lay.levels[level_index].cfg.lookaheadBits;
+                stable_value_level =
+                    lay.levels[level_index].cfg.valueBits == 0 &&
+                    lay.levels[level_index].cfg.valueMin ==
+                        lay.levels[level_index].cfg.valueMax;
+                if (level_index + 1 < lay.levels.size() &&
+                    lay.levels[level_index + 1].cfg.valueBits != 0) {
+                    transfer_k_floor =
+                        static_cast<uint32_t>(
+                            lay.levels[level_index + 1].cfg.bitSpacePower) +
+                        lay.levels[level_index + 1].cfg.lookaheadBits;
+                } else if (level_index + 1 < lay.levels.size() &&
+                           lay.levels[level_index + 1].cfg.valueBits == 0) {
+                    transfer_to_stable_bottom = true;
+                }
                 // >= 1, not >= field. Requiring full repayment blocked widen so hard that
                 // bsp starved: L1 sat at bsp21 with fill 6.66 (needs ~24). Measured
                 // widengate.log -- it did eliminate width drain (w0=0, measurement matched
@@ -4013,6 +4122,31 @@ void TRLMap::LevelLoadWorkerMain() {
                     if (w < 1) { can_widen = false; break; }
             }
             if (c == 0) continue;
+            if (transfer_to_stable_bottom) {
+                // The next bottom fold consumes this entire level into the
+                // adjacent stable-value level without replaying full hashes.
+                // Grade the source for that post-fold population now.  The
+                // total population is already present across the two levels,
+                // so this spends no extra routes or hidden memory; it merely
+                // preserves the hash information the eventual packed transfer
+                // will require instead of trying to invent a bit at fold time.
+                const uint64_t src_n = level_packed_entry_counts_[level_index].load(
+                    std::memory_order_relaxed);
+                const uint64_t dst_n = level_packed_entry_counts_[level_index + 1].load(
+                    std::memory_order_relaxed);
+                const uint64_t projected = src_n > UINT64_MAX - dst_n
+                    ? UINT64_MAX : src_n + dst_n;
+                transfer_k_floor = std::max<uint32_t>(
+                    transfer_k_floor,
+                    ContractKeffForLevel(static_cast<uint32_t>(level_index + 1),
+                                         projected,
+                                         {static_cast<uint32_t>(level_index)},
+                                         /*diagnostics=*/false));
+            }
+            // Stable-value levels have no bucket-creation event that can repay a
+            // widen.  Their exact replacement merge owns geometry changes and
+            // immediately re-witnesses the complete output hash stream.
+            if (stable_value_level) continue;
             // In-transition level (merge input being consumed or output being
             // filled): geometry actions deferred until the merge commits and
             // the mask clears — a mid-window migration would act on the
@@ -4047,6 +4181,7 @@ void TRLMap::LevelLoadWorkerMain() {
                     static_cast<double>(n) / level_load_governor_target_;
                 int bsp_t = static_cast<int>(std::llround(std::log2(slots_needed)));
                 int la_t = la_cur;  // Stage 1 (no FPR target): leave la to widen/narrow.
+                int protected_k = static_cast<int>(bsp_cur + la_cur);
 
                 if (K_target > 0) {
                     // la ABSORBS the per-level bsp difference so that K is UNIFORM
@@ -4094,10 +4229,26 @@ void TRLMap::LevelLoadWorkerMain() {
                     // while sum n_i 2^-K_i <= p holds, ceil for the rest).
                     // All-ceil overpaid ~0.8 b/e at kd=31.2 for fp 2.82%
                     // against the 5% contract.
-                    const int k_here =
+                    const int contract_k_here =
                         (level_index < k_contract.size() && k_contract[level_index] > 0)
                             ? k_contract[level_index]
                             : K_target;
+                    // A whole-level upper transfer may move this level into
+                    // its adjacent non-bottom destination without full hashes.
+                    // Never let the governor shrink the source below the
+                    // destination field K; doing so makes the next lossless
+                    // transfer information-theoretically impossible.
+                    // Never discard witnessed hash information from a live
+                    // generation. Empty-level birth/reset may choose a lower
+                    // K for the next generation, but an in-place rela shrink
+                    // is irreversible and can make a later packed transfer
+                    // impossible even when today's local FPR budget permits
+                    // it. Widening still trades bsp for la at constant K.
+                    const int k_here = std::max<int>(
+                        std::max<int>(contract_k_here,
+                                      static_cast<int>(transfer_k_floor)),
+                        static_cast<int>(bsp_cur + la_cur));
+                    protected_k = k_here;
                     la_t = k_here - bsp_t;
                     if (la_t < la_floor) la_t = la_floor;
                     if (la_t > la_ceil)  la_t = la_ceil;
@@ -4152,7 +4303,12 @@ void TRLMap::LevelLoadWorkerMain() {
                 // exists to keep. K = bsp_eff + la = K_target at all times, reachable or
                 // not, and la falls back on its own once a widen unblocks.
                 if (K_target > 0) {
-                    la_t = K_target - bsp_eff;
+                    // Preserve the same floor used above.  Reverting to the
+                    // bare global target here discarded transfer/birth K and
+                    // irreversibly truncated live generations (observed:
+                    // freshly born K=25 bottom became K=23 before its first
+                    // fold).  Reachability changes only the bsp/la split.
+                    la_t = protected_k - bsp_eff;
                     if (la_t > la_ceil) la_t = la_ceil;
                 }
                 if (bsp_eff + la_t > 64) la_t = 64 - bsp_eff;
@@ -4560,7 +4716,8 @@ std::vector<uint16_t> TRLMap::GetByHashInLevel(uint64_t hash, uint32_t onlyLevel
                 const uint64_t entryLookahead = UnpackBits(targetArray, lookaheadBitOffset, laBits);
                 // Per-value valid width: an entry of width w stores the top w
                 // query lookahead bits, right-aligned (see LevelState::value_widths).
-                const uint64_t entryValueLocal = UnpackBits(targetArray, lookaheadBitOffset + laBits, vBits);
+                const uint64_t entryValueLocal = UnpackBits(
+                    targetArray, lookaheadBitOffset + laBits, vBits);
                 const uint8_t w = st.value_widths[static_cast<size_t>(entryValueLocal)];
                 if (LaMatches(entryLookahead, lookahead, laBits, w, st.cfg.alt_width)) {
                     const uint64_t entryValue = static_cast<uint64_t>(st.cfg.valueMin) + entryValueLocal;
@@ -4616,6 +4773,12 @@ std::vector<uint16_t> TRLMap::GetByHashInLevel(uint64_t hash, uint32_t onlyLevel
     } else {
         for (uint32_t li = 0; li < static_cast<uint32_t>(lay.levels.size()); li++) scan_level(li);
     }
+    result.erase(std::remove_if(result.begin(), result.end(), [this](uint16_t value) {
+        if (value >= kTrlMaxValueId) return false;
+        const uint64_t word = read_suppressed_value_words_[value >> 6].load(
+            std::memory_order_acquire);
+        return (word & (uint64_t{1} << (value & 63u))) != 0;
+    }), result.end());
     return result;
 }
 
@@ -4768,17 +4931,31 @@ void TRLMap::DeltaFold() {
     // Drain every shard, group by value, and pay the dense rebuild once per
     // distinct value instead of once per batch.
     std::unordered_map<uint16_t, std::vector<uint64_t>> by_value;
+    uint64_t drained = 0;
     for (size_t s = 0; s < kDeltaShards; ++s) {
         DeltaShard& sh = delta_[s];
         std::lock_guard<std::mutex> lk(sh.mu);
         for (auto& kv : sh.map)
-            for (uint16_t v : kv.second) by_value[v].push_back(kv.first);
+            for (uint16_t v : kv.second) {
+                by_value[v].push_back(kv.first);
+                ++drained;
+            }
         sh.map.clear();
     }
-    delta_entries_.store(0, std::memory_order_relaxed);
+    // Inserts may land in a shard already visited above, and another folder
+    // may drain later shards concurrently.  Only subtract entries this pass
+    // actually removed; store(0) erased the accounting for those concurrent
+    // survivors and could leave the bounded delta permanently above its
+    // intended population without triggering another fold.
+    if (drained != 0)
+        delta_entries_.fetch_sub(drained, std::memory_order_relaxed);
     for (auto& e : by_value)
         if (!e.second.empty())
             PutHashBatchDirect(e.second.data(), e.second.size(), e.first);
+}
+
+void TRLMap::DrainInsertDelta() {
+    if (delta_cap_ != 0) DeltaFold();
 }
 
 // ── SAMPLED DUPLICATION OBSERVER ────────────────────────────────────────────
@@ -4901,7 +5078,7 @@ void TRLMap::ObserveDuplication(const uint64_t* hashes, size_t n, uint16_t value
 
 void TRLMap::PutHashBatchDirect(uint64_t* hashes, size_t n, uint16_t value,
                           const std::string& sstable_id, bool replace,
-                          bool append_to_run) {
+                          bool append_to_run, bool presorted) {
     if (n == 0) return;
 
     // Duplication observation FIRST: before the in-place radix sort (so the
@@ -4949,7 +5126,7 @@ void TRLMap::PutHashBatchDirect(uint64_t* hashes, size_t n, uint16_t value,
     // equal hashes keep arrival order via the stable radix. The caller's
     // array is reordered IN PLACE -- segment bytes were appended above, so
     // the .trl stream keeps arrival order.
-    if (n > 1) {
+    if (!presorted && n > 1) {
         std::vector<uint64_t> tmp(n);
         uint64_t ored = 0;
         for (size_t i = 0; i < n; ++i) ored |= hashes[i];
@@ -6056,7 +6233,15 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
     std::sort(items.begin(), items.end(),
               [](const RemoveBatchItem& a, const RemoveBatchItem& b) {
                   if (a.chunkIdx != b.chunkIdx) return a.chunkIdx < b.chunkIdx;
-                  return a.bitOff < b.bitOff;
+                  if (a.bitOff != b.bitOff) return a.bitOff < b.bitOff;
+                  // Width refresh relies on monotone full lookaheads within
+                  // one slot: all requests sharing an old-width prefix are
+                  // consumed before a refreshed suffix entry can equal a
+                  // later request's prefix. std::sort is not stable, so the
+                  // former two-field comparator silently destroyed the
+                  // already-sorted hash order.
+                  if (a.la != b.la) return a.la < b.la;
+                  return a.hash < b.hash;
               });
 
     constexpr size_t kDenseRemoveThreshold = 8;
@@ -6118,169 +6303,94 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
         const uint32_t ec = chunk.elementCount;
 
         if (refresh_full_width) {
-            // Ordered-generation replacement. The source run invariant is:
-            //   [ unretired old-width prefix ][ full-width suffix ]
-            // For each witnessed resident hash, consume the EARLIEST matching
-            // source entry and append its full-width replacement at the tail.
-            // Because an old match for the key still exists in the prefix, a
-            // previously appended suffix entry is never selected first. Build
-            // the whole successor buffer before swapping the handle, so a
-            // lock-free reader sees either the old route or the replacement.
-            const size_t heap = HeapAllocationSize(ec, bpe);
-            const uint64_t newHandle = TrlEntriesAlloc(heap);
-            if (newHandle == 0) {
-                std::fprintf(stderr,
-                             "[trlmap] FATAL: ordered refresh allocation failed\n");
-                std::abort();
-            }
-            uint8_t* dst = PinEntries(newHandle);
-            uint32_t srcEntry = 0, dstEntry = 0;
-            size_t req = g;
-            for (uint32_t slotBit = 0; slotBit < kTrlSlotsPerChunk &&
-                 srcEntry < ec; ++slotBit) {
-                const bool occupied =
-                    ((chunk.bitmap[slotBit / 8] >> (slotBit % 8)) & 1u) != 0;
-                size_t reqEnd = req;
-                while (reqEnd < ge && items[reqEnd].bitOff == slotBit) ++reqEnd;
-                if (!occupied) { req = reqEnd; continue; }
-
-                const uint32_t runBegin = srcEntry;
-                do {
-                    const size_t sbo = static_cast<size_t>(srcEntry) * bpe;
-                    const uint64_t cont = UnpackBits(arr, sbo, 1);
-                    ++srcEntry;
-                    if (cont != 0) break;
-                } while (srcEntry < ec);
-                const uint32_t runEnd = srcEntry;
-                std::vector<uint8_t> victim(runEnd - runBegin, 0);
-
-                // Requests are one occurrence each.  Refresh retirement is
-                // deliberately stricter than the read-side transition match:
-                // after routing with the CURRENT bsp, every pre-transition
-                // entry contains the high `alt_width` prefix of this `la`.
-                // (A bsp widen promotes the former leading bit into the slot,
-                // so its stored remainder is precisely that prefix in the new
-                // geometry.)  Accepting the low bits as well makes eligibility
-                // sets overlap and lets one key retire another key's route.
-                // Keep the small maximum matcher for duplicate occurrences,
-                // biased toward the old prefix at the run head.
-                const size_t nr = reqEnd - req;
-                const size_t ner = runEnd - runBegin;
-                std::vector<int> entryToReq(ner, -1);
-                std::vector<int> reqToEntry(nr, -1);
-                auto edge = [&](size_t ri, size_t eLocal) {
-                        const uint32_t ei = runBegin + static_cast<uint32_t>(eLocal);
-                        const size_t ebo = static_cast<size_t>(ei) * bpe;
-                        const uint64_t laE = laBits > 0
-                            ? UnpackBits(arr, ebo + 1, laBits) : 0;
-                        const uint64_t vLocal =
-                            UnpackBits(arr, ebo + 1 + laBits, vBits);
-                        const uint16_t v =
-                            static_cast<uint16_t>(st.cfg.valueMin + vLocal);
-                        int vbit = -1;
-                        for (size_t vi = 0; vi < values.size() && vi < 8; ++vi)
-                            if (values[vi] == v) { vbit = static_cast<int>(vi); break; }
-                        if (vbit < 0) return false;
-                        const uint8_t oldWidth = st.cfg.alt_width;
-                        if (oldWidth == 0 || oldWidth > laBits) return false;
-                        return laE ==
-                            (items[req + ri].la >> (laBits - oldWidth));
-                };
-                std::function<bool(size_t, std::vector<uint8_t>&)> augment;
-                augment = [&](size_t ri, std::vector<uint8_t>& seen) {
-                    for (size_t ei = 0; ei < ner; ++ei) {
-                        if (seen[ei] || !edge(ri, ei)) continue;
-                        seen[ei] = 1;
-                        const int prev = entryToReq[ei];
-                        if (prev < 0 || augment(static_cast<size_t>(prev), seen)) {
-                            entryToReq[ei] = static_cast<int>(ri);
-                            reqToEntry[ri] = static_cast<int>(ei);
-                            return true;
-                        }
-                    }
+            // Point refresh. Readers already take this chunk lock (GetByHashWithLayout),
+            // so moving one entry inside its run is atomic with respect to lookup and
+            // needs neither a successor chunk buffer nor a whole-chunk repack.
+            //
+            // Each run stays [old-width prefix][full-width suffix]. Consuming the first
+            // strict old-prefix match and moving its full-width replacement to the tail
+            // prevents a later alias-equivalent request from selecting it twice.
+            auto locate_run = [&](uint32_t slotBit, uint32_t* runBegin,
+                                  uint32_t* runEnd) -> bool {
+                if (((chunk.bitmap[slotBit / 8] >> (slotBit % 8)) & 1u) == 0)
                     return false;
-                };
-                for (size_t ri = 0; ri < nr; ++ri) {
-                    std::vector<uint8_t> seen(ner, 0);
-                    (void)augment(ri, seen);
+                uint32_t ordinal = 0;
+                const uint32_t wholeBytes = slotBit / 8;
+                for (uint32_t bi = 0; bi < wholeBytes; ++bi)
+                    ordinal += static_cast<uint32_t>(PopCount8(chunk.bitmap[bi]));
+                const uint32_t rem = slotBit % 8;
+                if (rem != 0)
+                    ordinal += static_cast<uint32_t>(PopCount8(
+                        static_cast<uint8_t>(chunk.bitmap[wholeBytes] & ((1u << rem) - 1))));
+                uint32_t seen = 0;
+                uint32_t begin = 0;
+                for (uint32_t ei = 0; ei < ec; ++ei) {
+                    const bool end = UnpackBits(arr, static_cast<size_t>(ei) * bpe, 1) != 0;
+                    if (!end) continue;
+                    if (seen == ordinal) {
+                        *runBegin = begin;
+                        *runEnd = ei + 1;
+                        return true;
+                    }
+                    ++seen;
+                    begin = ei + 1;
                 }
-                for (size_t ri = 0; ri < nr; ++ri) {
-                    if (reqToEntry[ri] < 0) continue;
-                    const size_t eLocal = static_cast<size_t>(reqToEntry[ri]);
-                    const uint32_t ei = runBegin + static_cast<uint32_t>(eLocal);
-                    const size_t ebo = static_cast<size_t>(ei) * bpe;
-                    const uint64_t vLocal =
-                        UnpackBits(arr, ebo + 1 + laBits, vBits);
-                    const uint16_t v =
-                        static_cast<uint16_t>(st.cfg.valueMin + vLocal);
-                    for (size_t vi = 0; vi < values.size() && vi < 8; ++vi)
-                        if (values[vi] == v) {
-                            items[req + ri].consumed_mask |=
-                                static_cast<uint8_t>(1u << vi);
-                            break;
-                        }
-                    victim[eLocal] = 1;
-                }
+                return false;
+            };
 
-                auto emit = [&](uint64_t la, uint64_t val, bool end) {
-                    const size_t dbo = static_cast<size_t>(dstEntry) * bpe;
-                    PackBits(dst, dbo, end ? 1u : 0u, 1);
-                    if (laBits > 0) PackBits(dst, dbo + 1, la, laBits);
-                    PackBits(dst, dbo + 1 + laBits, val, vBits);
-                    ++dstEntry;
-                };
-                const uint32_t survivors = static_cast<uint32_t>(
-                    std::count(victim.begin(), victim.end(), uint8_t{0}));
-                uint32_t replacements = 0;
-                for (size_t ri = req; ri < reqEnd; ++ri)
-                    if (items[ri].consumed_mask != 0) ++replacements;
-                uint32_t emittedInRun = 0;
-                for (uint32_t ei = runBegin; ei < runEnd; ++ei) {
-                    if (victim[ei - runBegin]) continue;
-                    const size_t ebo = static_cast<size_t>(ei) * bpe;
-                    const uint64_t laE = laBits > 0
-                        ? UnpackBits(arr, ebo + 1, laBits) : 0;
-                    const uint64_t vLocal =
-                        UnpackBits(arr, ebo + 1 + laBits, vBits);
-                    ++emittedInRun;
-                    emit(laE, vLocal,
-                         emittedInRun == survivors && replacements == 0);
-                }
-                uint32_t appended = 0;
-                for (size_t ri = req; ri < reqEnd; ++ri) {
-                    if (items[ri].consumed_mask == 0) continue;
-                    uint16_t v = values[static_cast<size_t>(
-                        __builtin_ctz(items[ri].consumed_mask))];
-                    const uint64_t vLocal = static_cast<uint64_t>(v - st.cfg.valueMin);
-                    ++appended;
-                    emit(items[ri].la, vLocal, appended == replacements);
+            size_t req = g;
+            while (req < ge) {
+                size_t reqEnd = req + 1;
+                while (reqEnd < ge && items[reqEnd].bitOff == items[req].bitOff)
+                    ++reqEnd;
+                uint32_t runBegin = 0, runEnd = 0;
+                if (locate_run(items[req].bitOff, &runBegin, &runEnd)) {
+                    for (size_t ri = req; ri < reqEnd; ++ri) {
+                        int match = -1;
+                        uint64_t matchValue = 0;
+                        for (uint32_t ei = runBegin; ei < runEnd; ++ei) {
+                            const size_t ebo = static_cast<size_t>(ei) * bpe;
+                            const uint64_t laE = laBits > 0
+                                ? UnpackBits(arr, ebo + 1, laBits) : 0;
+                            const uint64_t vLocal =
+                                UnpackBits(arr, ebo + 1 + laBits, vBits);
+                            const uint16_t v =
+                                static_cast<uint16_t>(st.cfg.valueMin + vLocal);
+                            bool wanted = false;
+                            for (uint16_t want : values) wanted = wanted || want == v;
+                            const uint8_t oldWidth = st.cfg.alt_width;
+                            if (oldWidth == 0 || oldWidth > laBits) std::abort();
+                            const uint64_t oldPrefix =
+                                items[ri].la >> (laBits - oldWidth);
+                            if (wanted && laE == oldPrefix) {
+                                match = static_cast<int>(ei);
+                                matchValue = vLocal;
+                                break;
+                            }
+                        }
+                        if (match < 0) continue;
+                        const uint32_t mi = static_cast<uint32_t>(match);
+                        if (mi + 1 < runEnd) {
+                            ShiftBitsLeft(arr, static_cast<size_t>(mi + 1) * bpe,
+                                          static_cast<size_t>(mi) * bpe,
+                                          static_cast<size_t>(runEnd - mi - 1) * bpe);
+                            PackBits(arr, static_cast<size_t>(runEnd - 2) * bpe, 0, 1);
+                        }
+                        const size_t tail = static_cast<size_t>(runEnd - 1) * bpe;
+                        PackBits(arr, tail, 1, 1);
+                        if (laBits > 0) PackBits(arr, tail + 1, items[ri].la, laBits);
+                        PackBits(arr, tail + 1 + laBits, matchValue, vBits);
+                        for (size_t vi = 0; vi < values.size() && vi < 8; ++vi)
+                            if (values[vi] == st.cfg.valueMin + matchValue) {
+                                items[ri].consumed_mask |= static_cast<uint8_t>(1u << vi);
+                                break;
+                            }
+                    }
                 }
                 req = reqEnd;
             }
-            if (dstEntry != ec) {
-                std::fprintf(stderr,
-                             "[trlmap] FATAL ordered refresh conservation "
-                             "chunk=%llu old=%u new=%u\n",
-                             static_cast<unsigned long long>(cidx), ec, dstEntry);
-                std::abort();
-            }
-            const size_t usedBits = static_cast<size_t>(dstEntry) * bpe;
-            const size_t readBytes = CalculateAllocationSize(dstEntry, bpe);
-            const size_t usedBytesCeil = (usedBits + 7) / 8;
-            if ((usedBits & 7) != 0)
-                dst[usedBits >> 3] &=
-                    static_cast<uint8_t>((1u << (usedBits & 7)) - 1);
-            if (readBytes > usedBytesCeil)
-                std::memset(dst + usedBytesCeil, 0, readBytes - usedBytesCeil);
-
             ReleaseEntries(chunk.entries_handle);
-            ReleaseEntries(newHandle);
-            const uint64_t oldHandle = chunk.entries_handle;
-            chunk.entries_handle = newHandle;
-            chunk.capacityBytes = HeapSizeToChunkCapacity(heap);
-            TrlEntriesFree(oldHandle);
-            if (!ValidateChunkLocked(chunk, bpe, "refresh-ordered-post", cidx))
-                std::abort();
+            if (!ValidateChunkLocked(chunk, bpe, "refresh-point-post", cidx)) std::abort();
             UnlockChunkAt(lay.lock_bitmap, cidx);
             g = ge;
             continue;
@@ -6498,15 +6608,357 @@ bool TRLMap::RefreshRoutesByHashBatch(const uint64_t* hashes, size_t n,
         r.consumed_mask = 0;
         items.push_back(r);
         }
+        // All slots in this group belong to one physical chunk. Serialize only
+        // that chunk's old-prefix/full-suffix frontier; other chunks continue
+        // in parallel across merge partitions.
+        std::lock_guard<std::mutex> refresh_chunk(
+            value_width_refresh_locks_[group_chunk % kWidthRefreshLockStripes]);
         RemoveMatchingBatchFromLevel(lay, li, values, items,
                                      /*exact_shrink=*/false,
                                      /*refresh_full_width=*/true);
         for (const RemoveBatchItem& item : items) {
-            if ((item.consumed_mask & 1u) == 0) return false;
+            if ((item.consumed_mask & 1u) == 0) {
+                std::cerr << "[trl-refresh] unconsumed hash=" << item.hash
+                          << " chunk=" << item.chunkIdx
+                          << " slotbit=" << item.bitOff
+                          << " la=" << item.la
+                          << " alt=" << static_cast<unsigned>(st.cfg.alt_width)
+                          << " full="
+                          << static_cast<unsigned>(st.cfg.lookaheadBits)
+                          << " group=" << (end - begin) << std::endl;
+                return false;
+            }
+            if (TrlValidateEnabled()) {
+                const auto cands = GetByHash(item.hash);
+                if (std::find(cands.begin(), cands.end(), value) == cands.end()) {
+                    std::cerr << "[trl-refresh] rewritten route does not match full hash="
+                              << item.hash << " value=" << value << std::endl;
+                    std::abort();
+                }
+            }
         }
         begin = end;
     }
     return true;
+}
+
+bool TRLMap::TransferLevelFingerprints(uint32_t source_level,
+                                       uint32_t destination_level,
+                                       uint16_t destination_value) {
+    if (source_level == destination_level) return false;
+    // Exclude geometry migrations for the complete preflight+move. Compaction
+    // owns the consumed source level, so no new source inserts are permitted.
+    std::unique_lock<std::shared_mutex> freeze(width_freeze_);
+
+    uint8_t src_bsp = 0, src_la = 0, src_vb = 0;
+    uint8_t dst_bsp = 0, dst_w = 0;
+    uint32_t src_bpe = 0;
+    uint64_t src_base_chunk = 0, src_chunk_count = 0;
+    {
+        RcuReadGuard rcu;
+        const Layout& lay = *rcu_dereference(layout_);
+        if (lay.mig != nullptr || source_level >= lay.levels.size() ||
+            destination_level >= lay.levels.size()) return false;
+        const LevelState& src = lay.levels[source_level];
+        const LevelState& dst = lay.levels[destination_level];
+        if (destination_value < dst.cfg.valueMin ||
+            destination_value > dst.cfg.valueMax) return false;
+        src_bsp = src.cfg.bitSpacePower;
+        src_la = src.cfg.lookaheadBits;
+        src_vb = src.cfg.valueBits;
+        src_bpe = src.bitsPerEntry;
+        src_base_chunk = src.baseChunk;
+        src_chunk_count = src.chunkCount;
+        dst_bsp = dst.cfg.bitSpacePower;
+        const size_t dv = static_cast<size_t>(destination_value - dst.cfg.valueMin);
+        if (dv >= dst.value_widths.size()) return false;
+        dst_w = dst.value_widths[dv];
+    }
+
+    const uint32_t dst_known = static_cast<uint32_t>(dst_bsp) + dst_w;
+    // Atomic refusal preflight from generation metadata. Width is a property
+    // of a value generation, not an individual packed entry, so scanning every
+    // entry here merely repeated the transfer's full source read. Checking the
+    // complete configured value span is conservative for dormant values and
+    // proves every entry reconstructible before the first source mutation.
+    {
+        RcuReadGuard rcu;
+        const Layout& lay = *rcu_dereference(layout_);
+        const LevelState& src = lay.levels[source_level];
+        for (uint8_t w : src.value_widths) {
+            if (static_cast<uint32_t>(src_bsp) + w < dst_known)
+                return false;
+        }
+    }
+
+    std::vector<uint64_t> fingerprints;
+    std::vector<uint64_t> source_witnesses;
+    uint64_t destination_entries_added = 0;
+    const bool validate_transfer = TrlValidateEnabled();
+    for (uint64_t lc = 0; lc < src_chunk_count; ++lc) {
+        uint64_t cidx = 0;
+        uint32_t source_count = 0;
+        fingerprints.clear();
+        source_witnesses.clear();
+        {
+            RcuReadGuard rcu;
+            const Layout& lay = *rcu_dereference(layout_);
+            const LevelState& src = lay.levels[source_level];
+            cidx = src_base_chunk + lc;
+            LockChunkAt(lay.lock_bitmap, cidx);
+            if (lay.chunk_segs[cidx >> kChunkSegLog2] != nullptr) {
+                const Chunk& ch = ChunkAt(lay, cidx);
+                source_count = ch.elementCount;
+                fingerprints.reserve(source_count);
+                const uint8_t* a = ch.entries_handle ? PinEntries(ch.entries_handle) : nullptr;
+                uint32_t ei = 0;
+                for (uint32_t slot_bit = 0;
+                     a != nullptr && slot_bit < kTrlSlotsPerChunk && ei < ch.elementCount;
+                     ++slot_bit) {
+                    if ((ch.bitmap[slot_bit / 8] & (1u << (slot_bit % 8))) == 0) continue;
+                    // Chunks are global-layout storage.  Recover the hash's
+                    // level-local quotient from the actual global slot; using
+                    // a chunk-relative offset silently assumes baseSlot is
+                    // chunk-aligned and is not the inverse of insertion.
+                    const uint64_t global_slot =
+                        cidx * kTrlSlotsPerChunk + slot_bit;
+                    if (global_slot < src.baseSlot ||
+                        global_slot >= src.baseSlot + src.slotCount) {
+                        std::cerr << "[trl-transfer] FATAL occupied slot outside source level"
+                                  << std::endl;
+                        std::abort();
+                    }
+                    const uint64_t local_slot = global_slot - src.baseSlot;
+                    for (;;) {
+                        const size_t bo = static_cast<size_t>(ei) * src_bpe;
+                        const uint64_t cont = UnpackBits(a, bo, 1);
+                        const uint64_t la = src_la ? UnpackBits(a, bo + 1, src_la) : 0;
+                        const uint64_t vl =
+                            UnpackBits(a, bo + 1 + src_la, src_vb);
+                        const uint8_t w = src.value_widths[vl];
+                        const uint32_t known = static_cast<uint32_t>(src_bsp) + w;
+                        uint64_t prefix = local_slot;
+                        if (w != 0) {
+                            // Insertion stores the top w extracted bits
+                            // right-aligned in the physical lookahead field
+                            // (the unused high field bits are zero).  Thus the
+                            // packed value itself is the witnessed suffix of
+                            // the quotient; no field-width shift belongs in
+                            // the inverse mapping.
+                            const uint64_t witnessed =
+                                w >= 64 ? la : (la & ((uint64_t{1} << w) - 1));
+                            prefix = (prefix << w) | witnessed;
+                        }
+                        if (known >= dst_known) {
+                            // Preserve the complete source predicate for the
+                            // reconstruction invariant.  A destination prefix
+                            // may be shorter; filling its discarded suffix
+                            // with zero and probing the stronger source would
+                            // be an invalid test and can reject a correct
+                            // transfer.
+                            if (validate_transfer) {
+                                source_witnesses.push_back(known == 64
+                                    ? prefix : (prefix << (64 - known)));
+                            }
+                            // Discard only low bits the destination does not
+                            // compare. The retained prefix is exact.
+                            const uint32_t drop = known - dst_known;
+                            const uint64_t p = drop == 0 ? prefix : (prefix >> drop);
+                            fingerprints.push_back(dst_known == 64
+                                ? p : (p << (64 - dst_known)));
+                        } else {
+                            // The complete preflight above makes this
+                            // unreachable. Never manufacture branch variants:
+                            // those are duplicate debt, not a transfer.
+                            std::abort();
+                        }
+                        ++ei;
+                        if (cont != 0 || ei == ch.elementCount) break;
+                    }
+                }
+                if (a != nullptr) ReleaseEntries(ch.entries_handle);
+            }
+            UnlockChunkAt(lay.lock_bitmap, cidx);
+        }
+        if (fingerprints.empty()) continue;
+        // Every source value now resolves to the same complete output. One
+        // destination fingerprint therefore represents the entire alias
+        // class; retaining multiplicity would preserve version/run debt after
+        // those versions have ceased to name distinct data.
+        std::sort(fingerprints.begin(), fingerprints.end());
+        fingerprints.erase(std::unique(fingerprints.begin(), fingerprints.end()),
+                           fingerprints.end());
+        if (validate_transfer) {
+            RcuReadGuard verify_rcu;
+            const Layout& verify_lay = *rcu_dereference(layout_);
+            for (uint64_t fp : source_witnesses) {
+                const auto cands = GetByHash(fp);
+                bool source_match = false;
+                for (uint16_t cand : cands) {
+                    if (LevelForValue(verify_lay.levels, cand) == source_level) {
+                        source_match = true;
+                        break;
+                    }
+                }
+                if (!source_match) {
+                    std::cerr << "[trl-transfer] FATAL reconstructed fingerprint "
+                                 "does not match its source fp=" << fp
+                              << " source_chunk=" << cidx << std::endl;
+                    std::abort();
+                }
+            }
+        }
+        if (dst_bsp < src_bsp) {
+            // Narrowing can map several source chunks onto one destination
+            // chunk. Earlier source chunks may therefore already have
+            // installed this exact (quotient,remainder,value) alias class.
+            // Filter only in that geometry; equal/widen mappings are disjoint
+            // by source chunk. Scratch remains bounded to this source chunk.
+            size_t keep = 0;
+            for (uint64_t fp : fingerprints) {
+                const auto candidates = GetByHash(fp);
+                if (std::find(candidates.begin(), candidates.end(),
+                              destination_value) == candidates.end())
+                    fingerprints[keep++] = fp;
+            }
+            fingerprints.resize(keep);
+        }
+        if (fingerprints.empty()) {
+            // All source entries collapsed into alias classes installed by an
+            // earlier source chunk; the source chunk is still retired below.
+        } else {
+            const uint64_t before = destination_level < level_packed_entry_counts_len_
+                ? level_packed_entry_counts_[destination_level].load(
+                      std::memory_order_relaxed)
+                : 0;
+            // Transfer's bounded source-chunk scratch is sorted immediately
+            // above for alias collapse. Re-running the eight-pass radix sort
+            // here read and wrote the entire transfer a second time while the
+            // source level remained unavailable to producers.
+            PutHashBatchDirect(fingerprints.data(), fingerprints.size(),
+                               destination_value, std::string(), false, false,
+                               true);
+            const uint64_t after = destination_level < level_packed_entry_counts_len_
+                ? level_packed_entry_counts_[destination_level].load(
+                      std::memory_order_relaxed)
+                : before;
+            destination_entries_added += after > before ? after - before : 0;
+        }
+
+        if (validate_transfer) {
+            for (uint64_t fp : fingerprints) {
+                const auto cands = GetByHash(fp);
+                if (std::find(cands.begin(), cands.end(), destination_value) ==
+                    cands.end()) {
+                    std::cerr << "[trl-transfer] FATAL destination publication lost fp="
+                              << fp << " source_chunk=" << cidx << std::endl;
+                    std::abort();
+                }
+            }
+        }
+
+        // Destination routes are visible before this source chunk disappears.
+        RcuReadGuard rcu;
+        const Layout& lay = *rcu_dereference(layout_);
+        LockChunkAt(lay.lock_bitmap, cidx);
+        Chunk& ch = ChunkAt(lay, cidx);
+        if (ch.entries_handle != 0) TrlEntriesFree(ch.entries_handle);
+        ch.entries_handle = 0;
+        ch.capacityBytes = 0;
+        ch.elementCount = 0;
+        ch.bitmap = {};
+        UnlockChunkAt(lay.lock_bitmap, cidx);
+        if (source_count != 0 && source_level < level_packed_entry_counts_len_)
+            level_packed_entry_counts_[source_level].fetch_sub(
+                source_count, std::memory_order_relaxed);
+    }
+    // Transfer bypasses the public insertion/removal APIs, so reconcile the
+    // per-value weights here. The source generation is consumed wholesale;
+    // the destination delta is the packed-count increase after alias collapse,
+    // not the number of attempted fingerprints.
+    {
+        RcuReadGuard rcu;
+        const Layout& lay = *rcu_dereference(layout_);
+        const LevelState& src = lay.levels[source_level];
+        for (uint32_t v = src.cfg.valueMin; v <= src.cfg.valueMax; ++v) {
+            if (v < kTrlMaxValueId)
+                value_entries_[v].store(0, std::memory_order_relaxed);
+        }
+    }
+    if (destination_entries_added != 0 && destination_value < kTrlMaxValueId)
+        value_entries_[destination_value].fetch_add(
+            destination_entries_added, std::memory_order_relaxed);
+    return true;
+}
+
+bool TRLMap::CanTransferLevelFingerprints(uint32_t source_level,
+                                          uint32_t destination_level,
+                                          uint16_t destination_value) {
+    if (source_level == destination_level) return false;
+    std::shared_lock<std::shared_mutex> freeze(width_freeze_);
+    RcuReadGuard rcu;
+    const Layout& lay = *rcu_dereference(layout_);
+    if (lay.mig != nullptr || source_level >= lay.levels.size() ||
+        destination_level >= lay.levels.size()) return false;
+    const LevelState& src = lay.levels[source_level];
+    const LevelState& dst = lay.levels[destination_level];
+    if (destination_value < dst.cfg.valueMin ||
+        destination_value > dst.cfg.valueMax) return false;
+    const size_t dv = static_cast<size_t>(destination_value - dst.cfg.valueMin);
+    if (dv >= dst.value_widths.size()) return false;
+    const uint32_t dst_known =
+        static_cast<uint32_t>(dst.cfg.bitSpacePower) + dst.value_widths[dv];
+    for (uint8_t w : src.value_widths) {
+        if (static_cast<uint32_t>(src.cfg.bitSpacePower) + w < dst_known) {
+            std::cerr << "[trl-transfer-preflight] source=" << source_level
+                      << " destination=" << destination_level
+                      << " src_bsp="
+                      << static_cast<unsigned>(src.cfg.bitSpacePower)
+                      << " src_width=" << static_cast<unsigned>(w)
+                      << " dst_bsp="
+                      << static_cast<unsigned>(dst.cfg.bitSpacePower)
+                      << " dst_width=" << static_cast<unsigned>(dst.value_widths[dv])
+                      << " dst_known=" << dst_known << " value="
+                      << destination_value << std::endl;
+            return false;
+        }
+    }
+    return true;
+}
+
+uint32_t TRLMap::MinLiveKnownBits(uint32_t level_idx) {
+    std::shared_lock<std::shared_mutex> freeze(width_freeze_);
+    RcuReadGuard rcu;
+    const Layout& lay = *rcu_dereference(layout_);
+    if (lay.mig != nullptr || level_idx >= lay.levels.size()) return 0;
+    const LevelState& st = lay.levels[level_idx];
+    uint32_t minimum = 64;
+    bool any = false;
+    for (uint64_t lc = 0; lc < st.chunkCount; ++lc) {
+        const uint64_t cidx = st.baseChunk + lc;
+        LockChunkAt(lay.lock_bitmap, cidx);
+        if (lay.chunk_segs[cidx >> kChunkSegLog2] != nullptr) {
+            const Chunk& ch = ChunkAt(lay, cidx);
+            const uint8_t* a = ch.entries_handle ? PinEntries(ch.entries_handle) : nullptr;
+            for (uint32_t ei = 0; a != nullptr && ei < ch.elementCount; ++ei) {
+                const size_t bo = static_cast<size_t>(ei) * st.bitsPerEntry;
+                const uint64_t vl = UnpackBits(
+                    a, bo + 1 + st.cfg.lookaheadBits, st.cfg.valueBits);
+                if (vl >= st.value_widths.size()) {
+                    ReleaseEntries(ch.entries_handle);
+                    UnlockChunkAt(lay.lock_bitmap, cidx);
+                    return 0;
+                }
+                minimum = std::min<uint32_t>(
+                    minimum, static_cast<uint32_t>(st.cfg.bitSpacePower) +
+                                 st.value_widths[vl]);
+                any = true;
+            }
+            if (a != nullptr) ReleaseEntries(ch.entries_handle);
+        }
+        UnlockChunkAt(lay.lock_bitmap, cidx);
+    }
+    return any ? minimum : 0;
 }
 
 void TRLMap::RemoveRoutesByHashBatch(const uint64_t* hashes, size_t n,
@@ -6548,6 +7000,80 @@ void TRLMap::RemoveRoutesByHashBatchIncremental(
     if (n == 0 || values.empty()) return;
     DeltaRemoveValues(hashes, n, values);
     RemoveRoutesByHashBatchSection(hashes, n, values, true);
+}
+
+void TRLMap::RemoveRoutesByHashBatchesIncremental(
+    const std::vector<std::vector<uint64_t>>& hashes_by_value,
+    const std::vector<uint16_t>& values) {
+    if (hashes_by_value.size() != values.size()) {
+        std::fprintf(stderr,
+                     "[trlmap] FATAL provenance removal shape mismatch: hashes=%zu values=%zu\n",
+                     hashes_by_value.size(), values.size());
+        std::abort();
+    }
+    if (values.empty()) return;
+
+    RcuReadGuard rcu;
+    const Layout& lay = *rcu_dereference(layout_);
+    std::vector<uint32_t> levels;
+    for (uint16_t value : values) {
+        const uint32_t li = LevelForValue(lay.levels, value);
+        if (std::find(levels.begin(), levels.end(), li) == levels.end())
+            levels.push_back(li);
+    }
+
+    for (uint32_t li : levels) {
+        std::vector<uint16_t> level_values;
+        std::vector<size_t> source_indices;
+        for (size_t i = 0; i < values.size(); ++i) {
+            if (LevelForValue(lay.levels, values[i]) == li) {
+                level_values.push_back(values[i]);
+                source_indices.push_back(i);
+            }
+        }
+        if (level_values.size() > 8) {
+            std::fprintf(stderr,
+                         "[trlmap] FATAL provenance removal has %zu values in level %u\n",
+                         level_values.size(), li);
+            std::abort();
+        }
+
+        // Delta entries retain full hashes and values, so retire only the
+        // value that actually contributed each output key.
+        for (size_t vi = 0; vi < source_indices.size(); ++vi) {
+            const auto& hashes = hashes_by_value[source_indices[vi]];
+            const std::vector<uint16_t> one_value{level_values[vi]};
+            DeltaRemoveValues(hashes.data(), hashes.size(), one_value);
+        }
+
+        const LevelState& st = lay.levels[li];
+        std::vector<RemoveBatchItem> items;
+        size_t total = 0;
+        for (size_t si : source_indices) total += hashes_by_value[si].size();
+        items.reserve(total);
+        const uint8_t all_bits = static_cast<uint8_t>(
+            level_values.size() == 8 ? 0xffu : ((1u << level_values.size()) - 1u));
+        for (size_t vi = 0; vi < source_indices.size(); ++vi) {
+            const uint8_t disallowed = static_cast<uint8_t>(all_bits & ~(1u << vi));
+            for (uint64_t hash : hashes_by_value[source_indices[vi]]) {
+                const uint64_t local = st.cfg.bitSpacePower == 0
+                    ? 0 : (hash >> (64 - st.cfg.bitSpacePower));
+                const uint64_t slot = st.baseSlot + local;
+                RemoveBatchItem item;
+                item.chunkIdx = TrlSlotChunkIndex(slot);
+                item.bitOff = static_cast<uint32_t>(TrlSlotBitOffsetInChunk(slot));
+                item.la = ExtractLookahead(hash, st.cfg.bitSpacePower,
+                                           st.cfg.lookaheadBits, lookaheadConsumed_);
+                item.hash = hash;
+                // Bits for every non-contributing value start consumed. The
+                // dense matcher can therefore remove only this key's source.
+                item.consumed_mask = disallowed;
+                items.push_back(item);
+            }
+        }
+        RemoveMatchingBatchFromLevel(lay, li, level_values, items,
+                                     /*exact_shrink=*/true);
+    }
 }
 
 void TRLMap::RemoveRoutesByHashBatchSection(const uint64_t* hashes, size_t n,
@@ -6747,7 +7273,8 @@ void TRLMap::CompactHashWithLayout(const Layout& lay, uint64_t hash,
     for (uint32_t j = runStart; j < runEnd; j++) {
         size_t lookaheadBitOffset = j * bitsPerEntry + 1;
         uint64_t entryLookahead = UnpackBits(targetArray, lookaheadBitOffset, lookaheadBits);
-        uint64_t entryValueLocal = UnpackBits(targetArray, lookaheadBitOffset + lookaheadBits, valueBits);
+        uint64_t entryValueLocal = UnpackBits(
+            targetArray, lookaheadBitOffset + lookaheadBits, valueBits);
         // Match each candidate at ITS value's valid lookahead width (top-w
         // query bits; see LevelState::value_widths).
         const uint8_t w = st.value_widths[static_cast<size_t>(entryValueLocal)];
@@ -7309,7 +7836,8 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
 
     // Pack value (truncated to valueBits_ width)
     const uint64_t localValue = localValueForWidth;
-    uint64_t truncatedValue = localValue & ((valueBits >= 64) ? ~0ULL : ((1ULL << valueBits) - 1ULL));
+    uint64_t truncatedValue = localValue &
+        ((valueBits >= 64) ? ~0ULL : ((1ULL << valueBits) - 1ULL));
     PackBits(base, entryBitOffset + bitPos, truncatedValue, valueBits);
     bitPos += valueBits;
     

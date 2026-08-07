@@ -1,5 +1,6 @@
 #include "sorted_run_reader.h"
 #include "io_account.h"
+#include "io_retry.h"
 #include "varint.h"
 #include <fcntl.h>
 #include <unistd.h>
@@ -302,7 +303,9 @@ bool SortedRunReader::RefillBuffer() {
     const off_t seek_off = static_cast<off_t>(offset_in_file);
 
     // Consume the prefetched chunk only on an EXACT match; anything else
-    // (notably sstable rollover) discards it and reads directly.
+    // (notably sstable rollover) discards it and reads directly. A FAILED
+    // prefetch is not retried — it degrades to the sync pread below, which
+    // is where environmental refusals block and retry (io_retry.h).
     ssize_t n;
     bool used_prefetch = false;
     {
@@ -318,9 +321,24 @@ bool SortedRunReader::RefillBuffer() {
         n = -1;
     }
     if (!used_prefetch || n <= 0) {
-        IoScope io(IoAccount::kCompactRead, bytes_to_read);
-        n = pread(current_fd_, read_buffer_, bytes_to_read, seek_off);
-        io.Settle(n);
+        for (uint64_t attempt = 0;; ) {
+            int e_ = 0;
+            if (InjectIoFailure("cmp-pread")) {
+                e_ = EIO;
+            } else {
+                IoScope io(IoAccount::kCompactRead, bytes_to_read);
+                n = pread(current_fd_, read_buffer_, bytes_to_read, seek_off);
+                io.Settle(n);
+                if (n >= 0) break;
+                e_ = errno ? errno : EIO;
+            }
+            if (IoErrnoIsBug(e_)) {
+                std::cerr << "[SortedRunReader] FATAL bug-class pread errno=" << e_
+                          << " page=" << global_page_ << std::endl;
+                std::abort();
+            }
+            IoRetryBackoff("cmp-pread", e_, ++attempt);
+        }
     }
     if (n <= 0) {
         if (n == 0 && current_sst_index_ + 1 < sst_paths_.size()) {
@@ -328,10 +346,34 @@ bool SortedRunReader::RefillBuffer() {
             current_fd_ = -1;
             current_sst_index_++;
             global_page_ = sst_page_offsets_[current_sst_index_];
-            current_fd_ = open(sst_paths_[current_sst_index_].c_str(), kODirectFlags);
-            if (current_fd_ >= 0) return RefillBuffer();
+            // Rollover open of a file we own mid-merge: ENOENT is impossible
+            // by lifecycle (inputs are deleted only at commit) — a vanish
+            // here is the [compact-enoent] anomaly class and silently ending
+            // the cursor would DROP its remaining keys from the merge while
+            // the inputs still get deleted at commit. Fail loudly instead;
+            // genuine environmental refusals block and retry.
+            for (uint64_t attempt = 0;; ) {
+                current_fd_ = open(sst_paths_[current_sst_index_].c_str(), kODirectFlags);
+                if (current_fd_ >= 0) break;
+                const int e_ = errno ? errno : EIO;
+                if (e_ == ENOENT || IoErrnoIsBug(e_)) {
+                    std::cerr << "[SortedRunReader] FATAL: mid-merge input open "
+                              << "errno=" << e_ << " path="
+                              << sst_paths_[current_sst_index_] << std::endl;
+                    std::abort();
+                }
+                IoRetryBackoff("sst-rollover-open", e_, ++attempt);
+            }
+            return RefillBuffer();
         }
-        return false;
+        // pread returned 0 below total_pages_ with no next file: the file is
+        // shorter than its metadata claims. Returning false here silently
+        // ended the cursor and dropped its remaining keys from the merge
+        // output — while commit still deleted the inputs. Loud abort.
+        std::cerr << "[SortedRunReader] FATAL: unexpected EOF at page " << global_page_
+                  << " of " << total_pages_ << " (" << sst_paths_[current_sst_index_]
+                  << ")" << std::endl;
+        std::abort();
     }
 
     size_t bytes_read = static_cast<size_t>(n);

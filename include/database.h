@@ -328,6 +328,12 @@ struct DatabaseConfig {
     // target set), the governor maintains K = ceil(log2(N_total/this)) and solves
     // the per-level bsp/la split for memory. 0 = fill targeting only.
     double trlmap_governor_fpr = 0.0;
+    // Optional upper bound for a stable, non-regenerating bottom generation.
+    // Packed fingerprints cannot acquire hash bits after birth without either
+    // a duplicate rebuild or per-entry generation metadata.  Supplying the
+    // intended live-key horizon lets empty-generation birth pay exactly the
+    // final FPR contract once, while leaving memtable/run sizing adaptive.
+    uint64_t trlmap_expected_live_entries = 0;
     size_t trlmap_widen_poll_ms = 100;
     // Log every flush and every tier merge (start + commit) to stderr. For tests/debugging.
     bool verbose_tiering = false;
@@ -778,6 +784,10 @@ private:
     // Serializes on-demand tier creation (TRLMap AddLevel + allocator AddTier must
     // appear atomic to other workers).
     std::mutex tier_grow_mutex_;
+    // Serializes empty-L0 generation grading with fresh-value width birth.
+    // Without this, parallel flush workers can publish a bucket at the old K
+    // while another worker is still resizing the empty level.
+    std::mutex trl_generation_birth_mutex_;
     
     // Counter for in-flight flushes (incremented when popping from queue, decremented when flush completes)
     std::atomic<size_t> in_flight_flushes_;
@@ -981,6 +991,10 @@ private:
     // purely the in-memory index, and callers that need the string form (logging,
     // paths) convert at the point of use via BucketIdToString.
     absl::flat_hash_map<uint16_t, std::shared_ptr<const BucketMetadata>> bucket_metadata_;
+    // Commit-window redirects used while packed routes move from consumed
+    // levels into a compacted output. Bounded by merge-input count; protected
+    // by bucket_metadata_mutex_.
+    absl::flat_hash_map<uint16_t, uint16_t> bucket_route_redirects_;
     // Sum of num_pages() over every published run, maintained incrementally so
     // AdaptiveSetBytes() needs neither the lock below nor an O(runs) scan.
     // MEASURED 2026-07-26: computing it by scanning under a shared_lock put
@@ -996,6 +1010,28 @@ private:
     // (including disk reads), so concurrent readers scale; flush/compaction
     // metadata updates take it exclusive for microseconds.
     mutable std::shared_mutex bucket_metadata_mutex_;
+    // Per-physical-run read leases. Compaction changes routes first, then
+    // waits for the old generation's leases to drain before unlinking it.
+    // The fixed 16-bit ID domain costs 256 KiB independent of database size.
+    std::array<std::atomic<uint32_t>, 1u << 16> bucket_reader_refs_{};
+    std::atomic<uint32_t> routed_resolver_epoch_{0};
+    // Three generations are required because retirement has two publication
+    // edges: before the first route mutation and after the last. Readers from
+    // both intervening generations must drain while post-transfer readers use
+    // a third, non-aliased slot.
+    std::array<std::atomic<uint32_t>, 3> routed_resolver_refs_{};
+    // Direct route-resolution lifetime boundary. Readers hold shared only
+    // from TRL lookup through physical lease acquisition (never across I/O);
+    // retirement takes exclusive before erasing metadata/redirects.
+    mutable std::shared_mutex routed_resolver_lifetime_mutex_;
+    // The two-slot epoch scheme requires writer serialization across the
+    // complete advance-and-drain barrier. condition_variable::wait releases
+    // reader_quiesce_mutex_, so that mutex cannot provide this property: two
+    // compactions could otherwise advance twice and reuse a still-live slot.
+    // Readers never take this mutex; its cost and storage are constant.
+    mutable std::mutex routed_resolver_retire_mutex_;
+    mutable std::mutex reader_quiesce_mutex_;
+    mutable std::condition_variable reader_quiesce_cv_;
     
     // TRLMap for key-to-bucket mapping (Temporally-Regenerative Lookahead map)
     // Default bitSpaceSize: 2^24 (16,777,216)
@@ -1185,6 +1221,17 @@ private:
     void LoadWALMetadata();
     void UpdateWALMetadata(const std::string& wal_file_path, uint64_t first_seq, uint64_t last_seq);
     void LoadBucketMetadata();
+
+    struct BottomTransition {
+        bool active = false;
+        bool output_complete = false;
+        uint16_t route_value = 0;
+        std::optional<uint16_t> old_bucket;
+        uint16_t new_bucket = 0;
+        std::vector<std::pair<std::vector<uint8_t>, std::vector<uint8_t>>> ranges;
+    } bottom_transition_;
+    uint16_t bottom_route_value_ = 0;
+    std::optional<uint16_t> bottom_resident_bucket_;
 
     // Helper function to read a page from a bucket by page index
     // Computes SSTable path and page offset automatically from metadata

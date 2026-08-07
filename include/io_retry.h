@@ -1,0 +1,146 @@
+#pragma once
+
+// ─── Environmental I/O refusals BLOCK AND RETRY at the failed step ─────────
+//
+// Failure taxonomy (author ruling, 2026-08-05): nothing caused by US may
+// fail — those are bugs and they abort loudly at the fault site. What remains
+// is the ENVIRONMENT refusing a syscall (ENOSPC, EIO, a host-side storage
+// hiccup — observed for real on this box: thin-pool refusals with 391 GiB
+// free, cleared within seconds). Correctness cannot make a syscall succeed,
+// and proceeding PAST a failed step would mis-order the protocol (seal ->
+// publish -> remove; data before metadata; metadata before registration).
+// So the failed step blocks and retries until the environment yields; the
+// stall propagates as ordinary backpressure (tier caps -> pacing -> writers)
+// and everything resumes in order. No process aborts on a failed fsync, no
+// stopped merges, no recovery writes.
+//
+// Retry granularity is the smallest step that is idempotent FROM MEMORY:
+// a raw O_DIRECT write retries with its buffer in hand; a buffered metadata
+// file retries by REWRITING the whole file (after a failed fsync the kernel
+// may have dropped the dirty pages and marked them clean — retrying the
+// fsync alone can report success without durability).
+//
+// Errno classification: EBADF/EFAULT and (on our own live files) ENOENT are
+// impossible by construction — lifecycle bugs, not weather. Callers abort on
+// those instead of retrying; see IoErrnoIsBug.
+
+#include <atomic>
+#include <cerrno>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <thread>
+#include <sys/statvfs.h>
+
+namespace axiom {
+
+inline bool IoErrnoIsBug(int err) {
+    return err == EBADF || err == EFAULT;
+}
+
+// TEST-ONLY: AXIOM_INJECT_IO_FAILS=N makes the next N attempts at retryable
+// I/O sites fail with a simulated EIO before touching the device, proving
+// the block-and-recover behavior end to end (the only failure class no
+// organic gate can produce on demand). AXIOM_INJECT_IO_SITES=a,b restricts
+// firing to sites whose name contains one of the comma-separated substrings
+// — without it, the flush writers' first N pwrites consume the whole budget
+// before any merge-path site is reached (measured: 50/50 at async-pwrite).
+// Announces itself at arm time — a check you cannot observe having run is
+// not a check. Default: inert.
+inline bool InjectIoFailure(const char* site) {
+    static std::atomic<long> budget{[] {
+        const char* e = std::getenv("AXIOM_INJECT_IO_FAILS");
+        const long v = e != nullptr ? std::strtol(e, nullptr, 10) : 0L;
+        if (v > 0) {
+            const char* s = std::getenv("AXIOM_INJECT_IO_SITES");
+            std::fprintf(stderr,
+                         "[io-inject] armed: next %ld retryable I/O attempts fail (EIO)"
+                         " sites=%s\n", v, s != nullptr ? s : "*");
+        }
+        return v > 0 ? v : 0L;
+    }()};
+    if (budget.load(std::memory_order_relaxed) <= 0) return false;
+    // Per-site fire cap (default 4, AXIOM_INJECT_IO_PER_SITE to override):
+    // the retry loop consumes one injection per ATTEMPT, so without a cap the
+    // first hot site eats the whole budget as one long outage (measured: all
+    // 40 fires at cmp-pread, ~30s continuous, other sites never exercised).
+    // Site identity is the literal's pointer — one slot per call site.
+    static const long per_site_cap = [] {
+        const char* e = std::getenv("AXIOM_INJECT_IO_PER_SITE");
+        const long v = e != nullptr ? std::strtol(e, nullptr, 10) : 4L;
+        return v > 0 ? v : 4L;
+    }();
+    {
+        constexpr size_t kMaxSites = 32;
+        static std::atomic<const char*> slot_site[kMaxSites];
+        static std::atomic<long> slot_count[kMaxSites];
+        size_t i = 0;
+        for (; i < kMaxSites; ++i) {
+            const char* cur = slot_site[i].load(std::memory_order_acquire);
+            if (cur == site) break;
+            if (cur == nullptr) {
+                const char* expected = nullptr;
+                if (slot_site[i].compare_exchange_strong(expected, site,
+                                                         std::memory_order_acq_rel))
+                    break;
+                if (expected == site) break;
+            }
+        }
+        if (i < kMaxSites &&
+            slot_count[i].fetch_add(1, std::memory_order_relaxed) >= per_site_cap)
+            return false;
+    }
+    static const char* const site_filter = std::getenv("AXIOM_INJECT_IO_SITES");
+    if (site_filter != nullptr) {
+        bool match = false;
+        const char* p = site_filter;
+        while (*p != '\0' && !match) {
+            const char* comma = std::strchr(p, ',');
+            const size_t len = comma != nullptr ? static_cast<size_t>(comma - p)
+                                                : std::strlen(p);
+            if (len > 0) {
+                const std::string tok(p, len);
+                if (std::strstr(site, tok.c_str()) != nullptr) match = true;
+            }
+            p = comma != nullptr ? comma + 1 : p + len;
+        }
+        if (!match) return false;
+    }
+    if (budget.fetch_sub(1, std::memory_order_relaxed) > 0) {
+        std::fprintf(stderr, "[io-inject] injected EIO at %s\n", site);
+        return true;
+    }
+    return false;
+}
+
+// One blocking-retry step: rate-limited loud logging (attempts 1..4, then
+// every power of two), ENOSPC forensics (statvfs convicted the host once
+// already — f_bavail=391.62 GiB at a refused write, 2026-07-23), exponential
+// backoff 10ms -> 1s cap. The caller loops; this never throws or exits.
+inline void IoRetryBackoff(const char* site, int err, uint64_t attempt,
+                           const char* statvfs_path = nullptr) {
+    if (attempt <= 4 || (attempt & (attempt - 1)) == 0) {
+        std::fprintf(stderr,
+                     "[io-retry] %s errno=%d (%s) attempt=%llu — blocking until the "
+                     "environment yields\n",
+                     site, err, std::strerror(err),
+                     static_cast<unsigned long long>(attempt));
+        if (err == ENOSPC && statvfs_path != nullptr) {
+            struct statvfs v {};
+            if (statvfs(statvfs_path, &v) == 0) {
+                const double gib = static_cast<double>(v.f_frsize) / (1ull << 30);
+                std::fprintf(stderr,
+                             "[io-retry] ENOSPC forensics: f_bavail=%.2f GiB f_bfree=%.2f GiB "
+                             "f_ffree=%llu\n",
+                             static_cast<double>(v.f_bavail) * gib,
+                             static_cast<double>(v.f_bfree) * gib,
+                             static_cast<unsigned long long>(v.f_ffree));
+            }
+        }
+    }
+    const uint64_t shift = attempt < 7 ? attempt : 7;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10ull << shift));
+}
+
+}  // namespace axiom

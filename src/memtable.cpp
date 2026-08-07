@@ -272,6 +272,11 @@ size_t Memtable::GetMaxSize() const {
     return max_memtable_size_;
 }
 
+size_t Memtable::GetEntryCount() const {
+    std::shared_lock<std::shared_mutex> lock(rw_lock_);
+    return entries_;
+}
+
 bool Memtable::IsFull() const {
     // Fullness is the larger of the on-disk estimate and actual arena usage:
     // under same-key update churn the arena accumulates dead value versions

@@ -252,17 +252,6 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         return std::nullopt;
     }
 
-    std::string current_sstable_segment_id;
-    {
-        std::ostringstream oss;
-        oss << bucket_id << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id;
-        current_sstable_segment_id = oss.str();
-    }
-
-    // Batched TRLMap inserts for the current SST segment (hashes only; drained
-    // via PutHashBatch right before every TakeSstableSegment).
-    std::vector<uint64_t> trl_batch;
-    trl_batch.reserve(1u << 16);
     // ONE index insert per FLUSH, not per sstable. A dense chunk rebuild costs
     // O(occupied slots) in every chunk the batch touches, and a batch spanning
     // the level touches all of them -- so the cost is per CALL, independent of
@@ -274,7 +263,9 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     // byte-copying into the .trl buffer, and TakeSstableSegment still needs it
     // before the sstable's bytes are written) -- only the index insert is
     // hoisted. Identical hashes and value go in, so index state, FPR and
-    // bits/entry are unchanged.
+    // bits/entry are unchanged. The authoritative three-level architecture
+    // never replays .trl files, so the same hash vector is not serialized into
+    // per-SST segments: that was duplicate RAM, compression, I/O and fsync debt.
     std::vector<uint64_t> flush_all_hashes;
 
     // K-way merge loop. Records are span views into the (immutable, rotated)
@@ -325,7 +316,8 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         // touched chunk once per segment. Flushed right before each
         // TakeSstableSegment so the segment bytes match the per-key behavior.
         if (trl_map != nullptr) {
-            trl_batch.push_back(trl_map->HashOfKey(key.data(), key.size()));
+            flush_all_hashes.push_back(
+                trl_map->HashOfKey(key.data(), key.size()));
         }
 
         // Use key and value for page construction
@@ -545,68 +537,6 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                     close(csmeta_fd);
                     return std::nullopt;
                 }
-                if (trl_map != nullptr) {
-                    if (!trl_batch.empty()) {
-                        trl_map->AppendHashesToSegment(trl_batch.data(), trl_batch.size(),
-                                                       current_sstable_segment_id);
-                        flush_all_hashes.insert(flush_all_hashes.end(),
-                                                trl_batch.begin(), trl_batch.end());
-                        trl_batch.clear();
-                    }
-                    std::vector<uint8_t> sstable_trlmap_segment = trl_map->TakeSstableSegment(current_sstable_segment_id);
-                    std::vector<uint8_t> to_write;
-                    if (!sstable_trlmap_segment.empty()) {
-                        size_t max_compressed = ZSTD_compressBound(sstable_trlmap_segment.size());
-                        if (max_compressed == 0) {
-                            error = std::make_error_code(std::errc::value_too_large);
-                            close(sstable_fd);
-                            close(bmeta_fd);
-                            close(csmeta_fd);
-                            return std::nullopt;
-                        }
-                        to_write.resize(max_compressed);
-                        size_t compressed_size = ZSTD_compress(to_write.data(), max_compressed,
-                            sstable_trlmap_segment.data(), sstable_trlmap_segment.size(),
-                            zstd_compression_level);
-                        if (ZSTD_isError(compressed_size)) {
-                            error = std::make_error_code(std::errc::invalid_argument);
-                            close(sstable_fd);
-                            close(bmeta_fd);
-                            close(csmeta_fd);
-                            return std::nullopt;
-                        }
-                        to_write.resize(compressed_size);
-                    }
-                    std::string trl_path = data_directory + "/" + current_sstable_segment_id + ".trl";
-                    int trl_fd = open(trl_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-                    if (trl_fd < 0) {
-                        error = std::error_code(errno, std::system_category());
-                        close(sstable_fd);
-                        close(bmeta_fd);
-                        close(csmeta_fd);
-                        return std::nullopt;
-                    }
-                    if (!to_write.empty()) {
-                        ssize_t n = write(trl_fd, to_write.data(), to_write.size());
-                        if (n < 0 || static_cast<size_t>(n) != to_write.size()) {
-                            error = (n < 0) ? std::error_code(errno, std::system_category()) : std::make_error_code(std::errc::io_error);
-                            close(trl_fd);
-                            close(sstable_fd);
-                            close(bmeta_fd);
-                            close(csmeta_fd);
-                            return std::nullopt;
-                        }
-                    }
-                    if (fsync(trl_fd) < 0) {
-                        error = std::error_code(errno, std::system_category());
-                        close(trl_fd);
-                        close(sstable_fd);
-                        close(bmeta_fd);
-                        close(csmeta_fd);
-                        return std::nullopt;
-                    }
-                    close(trl_fd);
-                }
                 if (fsync(bmeta_fd) < 0) {
                     error = std::error_code(errno, std::system_category()); // Sync bmeta failed
                     close(sstable_fd);
@@ -617,11 +547,6 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                 close(sstable_fd);
                 // open a new sstable file
                 sstable_id++;
-                {
-                    std::ostringstream oss;
-                    oss << bucket_id << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id;
-                    current_sstable_segment_id = oss.str();
-                }
                 sstable_ids_created.push_back(sstable_id);  // Track new SSTable ID
                 std::ostringstream new_sstable_name;
                 new_sstable_name << data_directory << "/" << bucket_id << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id << ".sst";
@@ -754,15 +679,8 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     // parked it AFTER this drain, turning many short index stalls into one long
     // one with zero pages in flight -- measured as the flush side of
     // PutHashBatchSection (15.85% of all cpu) running while the device idled.
-    // The drain must still precede the SEGMENT append below (same fd, so page
-    // bytes have to land first) and the fsync -- but not this.
-    if (trl_map != nullptr && !trl_batch.empty()) {
-        trl_map->AppendHashesToSegment(trl_batch.data(), trl_batch.size(),
-                                       current_sstable_segment_id);
-        flush_all_hashes.insert(flush_all_hashes.end(),
-                                trl_batch.begin(), trl_batch.end());
-        trl_batch.clear();
-    }
+    // The drain must still precede the SST fsync, but not this in-memory index
+    // publication.
     if (trl_map != nullptr && !flush_all_hashes.empty()) {
         trl_map->PutHashBatch(flush_all_hashes.data(), flush_all_hashes.size(),
                               bucket_id_uint16);
@@ -787,76 +705,6 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         close(bmeta_fd);
         close(csmeta_fd);
         return std::nullopt;
-    }
-    if (trl_map != nullptr) {
-        // Hashes were appended and the index rebuilt above (pre-drain), so the
-        // segment is complete and these are no-ops kept only as a safety net for
-        // any path that reaches here with a non-empty batch.
-        if (!trl_batch.empty()) {
-            trl_map->AppendHashesToSegment(trl_batch.data(), trl_batch.size(),
-                                           current_sstable_segment_id);
-            flush_all_hashes.insert(flush_all_hashes.end(),
-                                    trl_batch.begin(), trl_batch.end());
-            trl_batch.clear();
-        }
-        if (!flush_all_hashes.empty()) {
-            trl_map->PutHashBatch(flush_all_hashes.data(), flush_all_hashes.size(),
-                                  bucket_id_uint16);
-            flush_all_hashes.clear();
-        }
-        std::vector<uint8_t> sstable_trlmap_segment = trl_map->TakeSstableSegment(current_sstable_segment_id);
-        std::vector<uint8_t> to_write;
-        if (!sstable_trlmap_segment.empty()) {
-            size_t max_compressed = ZSTD_compressBound(sstable_trlmap_segment.size());
-            if (max_compressed == 0) {
-                error = std::make_error_code(std::errc::value_too_large);
-                close(sstable_fd);
-                close(bmeta_fd);
-                close(csmeta_fd);
-                return std::nullopt;
-            }
-            to_write.resize(max_compressed);
-            size_t compressed_size = ZSTD_compress(to_write.data(), max_compressed,
-                sstable_trlmap_segment.data(), sstable_trlmap_segment.size(),
-                zstd_compression_level);
-            if (ZSTD_isError(compressed_size)) {
-                error = std::make_error_code(std::errc::invalid_argument);
-                close(sstable_fd);
-                close(bmeta_fd);
-                close(csmeta_fd);
-                return std::nullopt;
-            }
-            to_write.resize(compressed_size);
-        }
-        std::string trl_path = data_directory + "/" + current_sstable_segment_id + ".trl";
-        int trl_fd = open(trl_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (trl_fd < 0) {
-            error = std::error_code(errno, std::system_category());
-            close(sstable_fd);
-            close(bmeta_fd);
-            close(csmeta_fd);
-            return std::nullopt;
-        }
-        if (!to_write.empty()) {
-            ssize_t n = write(trl_fd, to_write.data(), to_write.size());
-            if (n < 0 || static_cast<size_t>(n) != to_write.size()) {
-                error = (n < 0) ? std::error_code(errno, std::system_category()) : std::make_error_code(std::errc::io_error);
-                close(trl_fd);
-                close(sstable_fd);
-                close(bmeta_fd);
-                close(csmeta_fd);
-                return std::nullopt;
-            }
-        }
-        if (fsync(trl_fd) < 0) {
-            error = std::error_code(errno, std::system_category());
-            close(trl_fd);
-            close(sstable_fd);
-            close(bmeta_fd);
-            close(csmeta_fd);
-            return std::nullopt;
-        }
-        close(trl_fd);
     }
     if (fsync(bmeta_fd) < 0) {
         error = std::error_code(errno, std::system_category()); // Final sync bmeta failed

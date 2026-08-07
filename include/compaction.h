@@ -51,11 +51,11 @@ std::optional<BucketMetadata> CompactRuns(
     // outside the window would be a route the value field cannot encode.
     uint32_t output_tier_window = 0,
     const std::function<void(const BucketMetadata&)>& on_output_registered = nullptr,
-    // Arch v2 4e: TRLMap level slot (2*tier + generation half) this merge
-    // consumed; reset wholesale after commit. -1 = no reset (trl_map null).
+    // TRLMap source level consumed by this merge. Routes for the exact input
+    // values are removed progressively after their output pages are sealed.
     int consumed_level_idx = -1,
-    // 4f: second consumed slot (the growing bottom's resident) for the
-    // deepest graded tier's combined consolidation. -1 = none.
+    // Second source level for the growing-bottom consolidation. It may equal
+    // the output level; removal remains value-specific, never level-wide.
     int consumed_level_idx2 = -1,
     // Invoked with the output bucket id immediately after allocation, BEFORE
     // any merging: lets the caller map pending-output -> input runs so reads
@@ -66,39 +66,36 @@ std::optional<BucketMetadata> CompactRuns(
     // Collapses to 1 when the inputs offer no usable splitters. 1 = classic
     // single-threaded merge, byte-identical output.
     int merge_partitions = 1,
-    // EAGER SUPERSESSION (AXIOM_EAGER_SUPERSEDE=1 + non-null => active):
+    // Seal-frontier route transfer:
     // invoked at every output-sstable SEAL with a metadata union snapshot
     // covering all sealed content, after which the merge removes the sealed
     // batches' OLD-generation routes (seal -> publish -> remove; see
     // docs/eager_supersede_design.md). The callback must publish the snapshot
     // so reads resolve the new routes before the old ones disappear.
-    const std::function<void(const BucketMetadata&)>& on_seal_publish = nullptr);
+    const std::function<void(const BucketMetadata&)>& on_seal_publish = nullptr,
+    // A value-less bottom level has one stable routing identity even though
+    // replacement SST generations use alternating physical bucket ids.
+    std::optional<uint16_t> output_route_value = std::nullopt,
+    // Physical resident input id, used only to distinguish resident keys from
+    // genuine newcomers while building a bottom replacement.
+    std::optional<uint16_t> resident_input_value = std::nullopt,
+    // Called after the last input route has been replaced, but before any
+    // input file is unlinked.  A concurrent database reader uses this barrier
+    // to drain readers that resolved the old generation before the route
+    // publication.  This is a lifetime barrier, not a retry path.
+    const std::function<void(const std::vector<std::string>&)>&
+        on_inputs_quiesce = nullptr,
+    // Called immediately before the first authoritative source-route mutation.
+    // Paired with on_inputs_quiesce so the owner can bracket the whole mutation
+    // window, including readers that enter while chunks are transferred.
+    const std::function<void()>& on_route_retirement_begin = nullptr,
+    // Information-width floor for a stable bottom generation. Capacity still
+    // follows resident entries; this only prevents a rewrite from discarding
+    // bits required by the caller's explicit final-population FPR horizon.
+    uint32_t bottom_keff_floor = 0);
 
 // First key of an sstable file (partition-splitter source; empty on error).
 std::vector<uint8_t> SstableFirstKey(const std::string& sst_path);
-
-// Sorted hash list of a run, read from its .trl segments -- NOT deduplicated;
-// multiplicity must match the flush's per-key inserts (see the .cpp). Records
-// carry their own width (leading byte) and store a TOP-bits prefix, so each is
-// returned left-aligned with the unstored low bits ZERO -- exactly the form the
-// routing and removal paths consume, since both read only the top
-// K = bsp + lookaheadBits bits. Callers that compare against a freshly computed
-// 64-bit hash must mask it to out_min_bits first (see TrlProbeMask).
-//
-// out_min_bits (optional) receives the NARROWEST width seen across the loaded
-// segments, or 64 if none. Pass it to TRLMap::CheckSegmentHashWidth before using
-// these hashes for removal: a width below the current K widens the alias net.
-std::vector<uint64_t> LoadRunTrlHashes(const std::string& data_directory,
-                                       const std::string& bucket_id,
-                                       const std::vector<uint64_t>& sstable_ids,
-                                       uint32_t* out_min_bits = nullptr);
-
-// Mask a full 64-bit hash down to the top `bits`, matching how LoadRunTrlHashes
-// returns stored hashes. For equality/binary_search against a loaded segment.
-inline uint64_t TrlProbeMask(uint64_t hash, uint32_t bits) {
-    if (bits == 0 || bits >= 64) return hash;
-    return hash & ~((1ULL << (64u - bits)) - 1ULL);
-}
 
 }  // namespace axiom
 
