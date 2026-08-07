@@ -1686,31 +1686,6 @@ std::optional<BucketMetadata> CompactRuns(
 
     uint16_t output_bucket_uint16 = BucketIdToNumber(output_bucket_id);
     const uint16_t route_output_num = output_route_value.value_or(output_bucket_uint16);
-    const bool upper_route_transfer =
-        trl_map != nullptr && consumed_level_idx >= 0 &&
-        consumed_level_idx2 < 0 && !output_route_value.has_value() &&
-        output_tier == consumed_level_idx + 1;
-    // A bottom fold already has a stable route identity for the resident run.
-    // Keep the source level authoritative until the complete output is
-    // published, then move complete packed alias classes chunk-by-chunk into
-    // that identity. A key-order frontier cannot safely retire truncated hash
-    // aliases: members of one alias class can lie ahead of the frontier.
-    const bool bottom_route_transfer =
-        trl_map != nullptr && consumed_level_idx >= 0 &&
-        consumed_level_idx2 >= 0 && output_route_value.has_value() &&
-        resident_input_value.has_value() &&
-        output_tier == consumed_level_idx2;
-    uint32_t upper_source_known = 0;
-    if (upper_route_transfer) {
-        trl_map->DrainInsertDelta();
-        upper_source_known = trl_map->MinLiveKnownBits(
-            static_cast<uint32_t>(consumed_level_idx));
-        if (upper_source_known == 0) {
-            std::cerr << "[tiering] FATAL: upper transfer source has no packed "
-                         "information" << std::endl;
-            std::abort();
-        }
-    }
     struct OutputValueReadGuard {
         TRLMap* map;
         uint16_t value;
@@ -1722,24 +1697,9 @@ std::optional<BucketMetadata> CompactRuns(
     if (trl_map != nullptr && !output_route_value.has_value()) {
         // Fresh bucket: replenish its lookahead width before any entries are
         // written under it (regeneration; see docs/trlmap_lookahead_registry.md).
-        if (upper_route_transfer)
-            trl_map->NotifyBucketCreatedCapped(route_output_num,
-                                               upper_source_known);
-        else
-            trl_map->NotifyBucketCreated(route_output_num);
+        trl_map->NotifyBucketCreated(route_output_num);
         trl_map->SetValueReadSuppressed(route_output_num, true);
         output_value_read_guard.active = true;
-    }
-    if (upper_route_transfer) {
-        if (!trl_map->CanTransferLevelFingerprints(
-                static_cast<uint32_t>(consumed_level_idx),
-                static_cast<uint32_t>(output_tier), route_output_num)) {
-            std::cerr << "[tiering] FATAL: upper route transfer geometry cannot "
-                         "express destination contract source="
-                      << consumed_level_idx << " destination=" << output_tier
-                      << " value=" << route_output_num << std::endl;
-            std::abort();
-        }
     }
     // Input bucket numbers for the inline route flip (see flush_seg_hashes).
     std::vector<uint16_t> flip_inputs;
@@ -1748,15 +1708,12 @@ std::optional<BucketMetadata> CompactRuns(
         for (const std::string& bid : input_bucket_ids)
             flip_inputs.push_back(BucketIdToNumber(bid));
     }
-    const std::vector<uint16_t> no_flip_inputs;
-    const std::vector<uint16_t>& body_flip_inputs =
-        (upper_route_transfer || bottom_route_transfer)
-            ? no_flip_inputs : flip_inputs;
-    // Packed transfer consumes in-memory route generations directly. Its
-    // output hashes are never replayed, so serializing a second on-disk `.trl`
-    // copy is pure CPU, buffer, and device-write debt.
-    const bool emit_transfer_trl =
-        !(trl_map != nullptr && consumed_level_idx >= 0 && output_tier >= 0);
+    // The merge stream is the sole route-transfer witness. Each durable,
+    // reader-visible output frontier installs its destination routes and then
+    // consumes only the contributing source values recorded in its packed
+    // provenance masks. Never replace this with a post-commit whole-level
+    // transfer: new arrivals may share the source level and must survive.
+    const std::vector<uint16_t>& body_flip_inputs = flip_inputs;
     // ── IN-PLACE BOTTOM RELABEL (opt-in: AXIOM_TRLMAP_RELABEL=1) ────────────────────────
     // The bottom's resident half is consumed ENTIRELY by this merge, its entries carry no
     // value bits (the id is cfg.valueMin), and MEASURED at 100M the destination's geometry
@@ -1876,18 +1833,6 @@ std::optional<BucketMetadata> CompactRuns(
         if (keff > 0) trl_map->SetLevelEffectiveK(bottom_level, keff);
         refresh_resident_routes = false;
     }
-    if (bottom_route_transfer) {
-        const uint32_t src_li = static_cast<uint32_t>(consumed_level_idx);
-        const uint32_t dst_li = static_cast<uint32_t>(output_tier);
-        const auto levels_now = trl_map->GetLevelLayout();
-        const uint32_t dst_known =
-            static_cast<uint32_t>(levels_now[dst_li].cfg.bitSpacePower) +
-            trl_map->GetValueWidth(route_output_num);
-        trl_map->SetLevelEffectiveK(src_li, dst_known);
-        refresh_source_values.clear();
-        refresh_source_routes = false;
-    }
-
     // ---- Stage B partition planning (docs/partitioned_merges.md) ----
     // Splitters come from the largest input's per-sstable first keys
     // (header-exact: see SstableFirstKey). P_eff collapses to 1 whenever
@@ -2010,7 +1955,7 @@ std::optional<BucketMetadata> CompactRuns(
                             overlap_input_idx,
                             seal_active ? &seal_shared : nullptr, 0,
                             seal_active ? &on_seal_publish : nullptr,
-                            emit_transfer_trl)) {
+                            /*emit_trl_segments=*/true)) {
             // Environmental refusals block-and-retry INSIDE the body
             // (io_retry.h), so a false return can only be a violated
             // invariant. Removals may already have fired behind published
@@ -2110,7 +2055,7 @@ std::optional<BucketMetadata> CompactRuns(
                                        seal_active ? &seal_shared : nullptr,
                                        static_cast<size_t>(p),
                                        seal_active ? &on_seal_publish : nullptr,
-                                       emit_transfer_trl) ? 1 : 0;
+                                       /*emit_trl_segments=*/true) ? 1 : 0;
                 });
             }
             for (auto& t : workers) t.join();
@@ -2136,13 +2081,6 @@ std::optional<BucketMetadata> CompactRuns(
         trl_map->FinishValueWidthRefresh(route_output_num);
     if (refresh_source_routes)
         trl_map->FinishValueWidthRefresh(refresh_source_values.front());
-    if (bottom_route_transfer &&
-        !trl_map->CanTransferLevelFingerprints(
-            static_cast<uint32_t>(consumed_level_idx),
-            static_cast<uint32_t>(output_tier), route_output_num)) {
-        std::cerr << "[tiering] FATAL: bottom source cannot transfer" << std::endl;
-        std::abort();
-    }
     const auto t_f2 = std::chrono::steady_clock::now();  // plan+merge body
 
     // ---- commit assembly: concatenate partition outputs in partition order
@@ -2277,21 +2215,8 @@ std::optional<BucketMetadata> CompactRuns(
     }
     const auto t_f4 = std::chrono::steady_clock::now();  // register+publish
 
-    // Upper tiers do not build a second route generation during the merge.
-    // Registration publishes the complete output and the owner simultaneously
-    // redirects every consumed input value to it.  Convert the already-packed
-    // source fingerprints one chunk at a time, publishing destination entries
-    // before clearing their source chunk.  No key-scaled merge hash buffer and
-    // no runtime .trl read participates.
-    if (upper_route_transfer || bottom_route_transfer) {
-        if (!trl_map->TransferLevelFingerprints(
-                static_cast<uint32_t>(consumed_level_idx),
-                static_cast<uint32_t>(output_tier), route_output_num)) {
-            std::cerr << "[tiering] FATAL: preflighted route transfer refused"
-                      << std::endl;
-            std::abort();
-        }
-    }
+    // All route ownership has already moved at durable seal frontiers in the
+    // merge body. There is no post-commit replay or whole-level transfer.
     const auto t_route_transfer_done = std::chrono::steady_clock::now();
 
     // Route-flip sweep: NOW that the output is registered and readable, move
