@@ -1700,17 +1700,6 @@ std::optional<BucketMetadata> CompactRuns(
         consumed_level_idx2 >= 0 && output_route_value.has_value() &&
         resident_input_value.has_value() &&
         output_tier == consumed_level_idx2;
-    uint32_t upper_source_known = 0;
-    if (upper_route_transfer) {
-        trl_map->DrainInsertDelta();
-        upper_source_known = trl_map->MinLiveKnownBits(
-            static_cast<uint32_t>(consumed_level_idx));
-        if (upper_source_known == 0) {
-            std::cerr << "[tiering] FATAL: upper transfer source has no packed "
-                         "information" << std::endl;
-            std::abort();
-        }
-    }
     struct OutputValueReadGuard {
         TRLMap* map;
         uint16_t value;
@@ -1722,24 +1711,9 @@ std::optional<BucketMetadata> CompactRuns(
     if (trl_map != nullptr && !output_route_value.has_value()) {
         // Fresh bucket: replenish its lookahead width before any entries are
         // written under it (regeneration; see docs/trlmap_lookahead_registry.md).
-        if (upper_route_transfer)
-            trl_map->NotifyBucketCreatedCapped(route_output_num,
-                                               upper_source_known);
-        else
-            trl_map->NotifyBucketCreated(route_output_num);
+        trl_map->NotifyBucketCreated(route_output_num);
         trl_map->SetValueReadSuppressed(route_output_num, true);
         output_value_read_guard.active = true;
-    }
-    if (upper_route_transfer) {
-        if (!trl_map->CanTransferLevelFingerprints(
-                static_cast<uint32_t>(consumed_level_idx),
-                static_cast<uint32_t>(output_tier), route_output_num)) {
-            std::cerr << "[tiering] FATAL: upper route transfer geometry cannot "
-                         "express destination contract source="
-                      << consumed_level_idx << " destination=" << output_tier
-                      << " value=" << route_output_num << std::endl;
-            std::abort();
-        }
     }
     // Input bucket numbers for the inline route flip (see flush_seg_hashes).
     std::vector<uint16_t> flip_inputs;
@@ -1748,9 +1722,7 @@ std::optional<BucketMetadata> CompactRuns(
         for (const std::string& bid : input_bucket_ids)
             flip_inputs.push_back(BucketIdToNumber(bid));
     }
-    const std::vector<uint16_t> no_flip_inputs;
-    const std::vector<uint16_t>& body_flip_inputs =
-        upper_route_transfer ? no_flip_inputs : flip_inputs;
+    const std::vector<uint16_t>& body_flip_inputs = flip_inputs;
     // Level retirement consumes in-memory route generations directly. Its
     // output hashes are never replayed, so serializing a second on-disk `.trl`
     // copy is pure CPU, buffer, and device-write debt.
@@ -2269,20 +2241,13 @@ std::optional<BucketMetadata> CompactRuns(
     }
     const auto t_f4 = std::chrono::steady_clock::now();  // register+publish
 
-    // Upper tiers do not build a second route generation during the merge.
-    // Registration publishes the complete output and the owner simultaneously
-    // redirects every consumed input value to it.  Convert the already-packed
-    // source fingerprints one chunk at a time, publishing destination entries
-    // before clearing their source chunk.  No key-scaled merge hash buffer and
-    // no runtime .trl read participates.
+    // Every emitted physical KV installed exactly one output route during the
+    // merge body. Registration makes the complete output readable; only now
+    // can the consumed source slot be cleared. This follows the disk merge's
+    // same-key deduplication while retaining separate entries for distinct KVs
+    // that happen to share a packed fingerprint.
     if (upper_route_transfer) {
-        if (!trl_map->TransferLevelFingerprints(
-                static_cast<uint32_t>(consumed_level_idx),
-                static_cast<uint32_t>(output_tier), route_output_num)) {
-            std::cerr << "[tiering] FATAL: preflighted route transfer refused"
-                      << std::endl;
-            std::abort();
-        }
+        trl_map->ResetLevelSlot(static_cast<uint32_t>(consumed_level_idx));
     } else if (bottom_route_transfer) {
         // The resident bottom already contributes exactly one route for each
         // resident output key. During the merge body we inserted exactly one
