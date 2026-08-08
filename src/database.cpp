@@ -3447,6 +3447,36 @@ bool Database::TryCompactOneTier() {
                         continue;
                     }
                 }
+                // A resident-bottom fold freezes both participating levels
+                // below. Capacity growth is part of establishing that
+                // transition, so it must happen before MarkMergeTransition;
+                // attempting it later from CompactRuns is correctly rejected
+                // by the action-freeze mask. Size only for the resident
+                // population here. Genuine newcomers are installed while old
+                // source routes retire, so projecting resident+source would
+                // turn on-disk version inflation into routing RAM inflation.
+                if (combined_bottom && resident_bottom_value.has_value()) {
+                    const uint64_t resident_routes = std::max<uint64_t>(
+                        1, trl_map_->GetLevelPackedEntryCount(dst_li));
+                    if (!trl_map_->EnsureLevelCapacity(dst_li, resident_routes)) {
+                        // An exhausted stable bottom cannot quotient-widen from
+                        // packed fingerprints alone.  This merge is already a
+                        // full-hash regeneration boundary, so establish its
+                        // mixed-width epoch before spending one regenerated bit
+                        // on capacity. CompactRuns completes the same epoch after
+                        // it has re-witnessed every resident route.
+                        const uint16_t bottom_value = resident_bottom_value.value();
+                        if ((!trl_map_->ValueWidthRefreshActive(bottom_value) &&
+                             !trl_map_->BeginValueWidthRefresh(bottom_value)) ||
+                            !trl_map_->EnsureLevelCapacity(dst_li, resident_routes)) {
+                            std::cerr << "[tiering] FATAL: cannot establish resident-bottom "
+                                         "capacity at full-hash regeneration boundary: level="
+                                      << dst_li << " routes=" << resident_routes
+                                      << std::endl;
+                            std::abort();
+                        }
+                    }
+                }
             }
             // MERGE ORDER MUST REMAIN AGE ORDER regardless of selection order:
             // the k-way merge's dedup is last-cursor-wins (= newest wins), so

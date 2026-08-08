@@ -2700,7 +2700,7 @@ bool TRLMap::BeginValueWidthRefreshGroup(const std::vector<uint16_t>& values) {
     const uint32_t li = LevelForValue(cur->levels, values.front());
     if (li >= cur->levels.size()) return false;
     const LevelState& lv = cur->levels[li];
-    if (lv.cfg.alt_width != 0) return false;
+    if (lv.cfg.alt_width_active) return false;
     const uint8_t full_width = lv.cfg.lookaheadBits;
     uint8_t old_width = 0;
     for (uint16_t value : values) {
@@ -2729,6 +2729,7 @@ bool TRLMap::BeginValueWidthRefreshGroup(const std::vector<uint16_t>& values) {
     // at old width would create [old][full][old] after the first refresh and
     // make the generation boundary unknowable without per-entry state.
     next->levels[li].cfg.alt_width = old_width;
+    next->levels[li].cfg.alt_width_active = true;
     for (uint16_t value : values) {
         const size_t vi = static_cast<size_t>(value - lv.cfg.valueMin);
         next->levels[li].value_widths[vi] = full_width;
@@ -2740,12 +2741,19 @@ bool TRLMap::BeginValueWidthRefreshGroup(const std::vector<uint16_t>& values) {
     return true;
 }
 
+bool TRLMap::ValueWidthRefreshActive(uint16_t value) const {
+    RcuReadGuard rcu;
+    const Layout& lay = *rcu_dereference(layout_);
+    const uint32_t li = LevelForValue(lay.levels, value);
+    return li < lay.levels.size() && lay.levels[li].cfg.alt_width_active;
+}
+
 void TRLMap::FinishValueWidthRefresh(uint16_t value) {
     std::unique_lock<std::shared_mutex> freeze(width_freeze_);
     std::lock_guard<std::mutex> lock(widen_mutex_);
     Layout* cur = layout_;
     const uint32_t li = LevelForValue(cur->levels, value);
-    if (li >= cur->levels.size() || cur->levels[li].cfg.alt_width == 0) return;
+    if (li >= cur->levels.size() || !cur->levels[li].cfg.alt_width_active) return;
 
     auto next = std::make_unique<Layout>();
     next->levels = cur->levels;
@@ -2756,6 +2764,7 @@ void TRLMap::FinishValueWidthRefresh(uint16_t value) {
     next->bit_space_size = cur->bit_space_size;
     next->mig = nullptr;
     next->levels[li].cfg.alt_width = 0;
+    next->levels[li].cfg.alt_width_active = false;
     Layout* published = next.release();
     rcu_assign_pointer(layout_, published);
     urcu_memb_synchronize_rcu();
@@ -3518,6 +3527,10 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
             for (uint8_t& w : mig->staging_levels[static_cast<size_t>(widened_level)].value_widths) {
                 w = static_cast<uint8_t>(w - 1u);
             }
+            LevelConfig& widened_cfg =
+                mig->staging_levels[static_cast<size_t>(widened_level)].cfg;
+            if (widened_cfg.alt_width_active && widened_cfg.alt_width > 0)
+                --widened_cfg.alt_width;
         } else if (narrowed_level >= 0) {
             // Every entry gains the demoted slot-parity bit as a new valid bit
             // (mirror of widen; also repays regeneration debt). Bounded by the
@@ -4238,16 +4251,19 @@ void TRLMap::LevelLoadWorkerMain() {
                     // Never let the governor shrink the source below the
                     // destination field K; doing so makes the next lossless
                     // transfer information-theoretically impossible.
-                    // Never discard witnessed hash information from a live
-                    // generation. Empty-level birth/reset may choose a lower
-                    // K for the next generation, but an in-place rela shrink
-                    // is irreversible and can make a later packed transfer
-                    // impossible even when today's local FPR budget permits
-                    // it. Widening still trades bsp for la at constant K.
+                    // Retain exactly the information that has a consumer:
+                    // today's lookup contract and the next packed-transfer
+                    // requirement.  Keeping max(current K) here made K
+                    // monotonically ratchet upward: temporary global targets
+                    // were preserved forever, NotifyBucketCreated refilled
+                    // later generations to that oversized field, and upper
+                    // levels climbed from required K=31 to K=45 during one
+                    // 100M churn run.  Shrinking surplus fingerprint bits is
+                    // lookup-safe; transfer_k_floor is the bound that prevents
+                    // shrinking below what a no-hash downstream transfer can
+                    // actually consume.
                     const int k_here = std::max<int>(
-                        std::max<int>(contract_k_here,
-                                      static_cast<int>(transfer_k_floor)),
-                        static_cast<int>(bsp_cur + la_cur));
+                        contract_k_here, static_cast<int>(transfer_k_floor));
                     protected_k = k_here;
                     la_t = k_here - bsp_t;
                     if (la_t < la_floor) la_t = la_floor;
@@ -4719,7 +4735,8 @@ std::vector<uint16_t> TRLMap::GetByHashInLevel(uint64_t hash, uint32_t onlyLevel
                 const uint64_t entryValueLocal = UnpackBits(
                     targetArray, lookaheadBitOffset + laBits, vBits);
                 const uint8_t w = st.value_widths[static_cast<size_t>(entryValueLocal)];
-                if (LaMatches(entryLookahead, lookahead, laBits, w, st.cfg.alt_width)) {
+                if (LaMatches(entryLookahead, lookahead, laBits, w, st.cfg.alt_width,
+                              st.cfg.alt_width_active)) {
                     const uint64_t entryValue = static_cast<uint64_t>(st.cfg.valueMin) + entryValueLocal;
                     if (entryValueLocal >= 64 ||
                         (st.cfg.read_suppressed_values &
@@ -5958,7 +5975,8 @@ bool TRLMap::RemoveMatchingFromLevelSide(const LevelState& st, Chunk** chunk_seg
         uint64_t entryLookahead = UnpackBits(targetArray, lbo, laBits);
         uint64_t entryValueLocal = UnpackBits(targetArray, lbo + laBits, vBits);
         const uint8_t w = st.value_widths[static_cast<size_t>(entryValueLocal)];
-        if (!LaMatches(entryLookahead, lookahead, laBits, w, st.cfg.alt_width)) continue;
+        if (!LaMatches(entryLookahead, lookahead, laBits, w, st.cfg.alt_width,
+                       st.cfg.alt_width_active)) continue;
         const uint16_t v = static_cast<uint16_t>(st.cfg.valueMin + entryValueLocal);
         auto it = to_remove.find(v);
         if (it != to_remove.end() && it->second > 0) {
@@ -6421,9 +6439,10 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
                             bool wanted = false;
                             for (uint16_t want : values) wanted = wanted || want == v;
                             const uint8_t oldWidth = st.cfg.alt_width;
-                            if (oldWidth == 0 || oldWidth > laBits) std::abort();
-                            const uint64_t oldPrefix =
-                                items[ri].la >> (laBits - oldWidth);
+                            if (!st.cfg.alt_width_active || oldWidth > laBits)
+                                std::abort();
+                            const uint64_t oldPrefix = oldWidth == 0
+                                ? 0 : items[ri].la >> (laBits - oldWidth);
                             if (wanted && laE == oldPrefix) {
                                 match = static_cast<int>(ei);
                                 matchValue = vLocal;
@@ -6564,7 +6583,8 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
                             // successive batches would repeatedly rewrite the front of a
                             // run and leave later resident entries at the old width.
                             if (!LaMatches(laE, items[k].la, laBits, w,
-                                           st.cfg.alt_width)) continue;
+                                           st.cfg.alt_width,
+                                           st.cfg.alt_width_active)) continue;
                             items[k].consumed_mask |= static_cast<uint8_t>(1u << vbit);
                             if (refresh_full_width) {
                                 // One request consumes one entry. Rewriting in place keeps
@@ -7318,7 +7338,8 @@ void TRLMap::CompactHashWithLayout(const Layout& lay, uint64_t hash,
         // Match each candidate at ITS value's valid lookahead width (top-w
         // query bits; see LevelState::value_widths).
         const uint8_t w = st.value_widths[static_cast<size_t>(entryValueLocal)];
-        if (!LaMatches(entryLookahead, lookahead, lookaheadBits, w, st.cfg.alt_width)) continue;
+        if (!LaMatches(entryLookahead, lookahead, lookaheadBits, w, st.cfg.alt_width,
+                       st.cfg.alt_width_active)) continue;
         uint64_t entryValue = static_cast<uint64_t>(st.cfg.valueMin) + entryValueLocal;
         uint16_t v = static_cast<uint16_t>(entryValue);
         auto it = to_remove.find(v);

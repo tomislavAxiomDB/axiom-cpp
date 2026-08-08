@@ -1946,10 +1946,9 @@ std::optional<BucketMetadata> CompactRuns(
             consumed_level_idx >= 0
                 ? std::vector<uint32_t>{static_cast<uint32_t>(consumed_level_idx)}
                 : std::vector<uint32_t>{}));
-        // A packed fingerprint can be narrowed but never strengthened without
-        // its original hash. Contract this fold to the weakest generation that
-        // must survive it; generation birth starts later populations at the
-        // desired K without an item-scaled witness map.
+        // This merge re-witnesses every resident and incoming key from disk,
+        // so it is a regeneration boundary: unlike a packed-only transfer it
+        // can and must repay K consumed by earlier quotient widens.
         const uint32_t resident_keff = trl_map->MinLiveKnownBits(bottom_level);
         const auto bottom_geom = trl_map->GetLevelLayout();
         uint32_t available_keff = resident_keff;
@@ -1966,7 +1965,7 @@ std::optional<BucketMetadata> CompactRuns(
             }
             available_keff = std::min(available_keff, source_keff);
         }
-        const uint32_t keff = std::min(desired_keff, available_keff);
+        const uint32_t keff = desired_keff;
         std::cerr << "[tiering] bottom live-stream contract resident="
                   << resident_routes << " bound=" << contract_routes
                   << " desired-keff=" << desired_keff
@@ -1981,7 +1980,19 @@ std::optional<BucketMetadata> CompactRuns(
                   << " available-keff=" << available_keff
                   << " keff=" << keff << std::endl;
         if (keff > 0) trl_map->SetLevelEffectiveK(bottom_level, keff);
-        refresh_resident_routes = false;
+        const uint32_t widened_resident_keff = trl_map->MinLiveKnownBits(bottom_level);
+        refresh_resident_routes =
+            trl_map->ValueWidthRefreshActive(route_output_num);
+        if (widened_resident_keff < keff && !refresh_resident_routes) {
+            if (!trl_map->BeginValueWidthRefresh(route_output_num)) {
+                std::cerr << "[tiering] FATAL: cannot begin resident full-hash K refresh"
+                          << " value=" << route_output_num
+                          << " current-k=" << widened_resident_keff
+                          << " desired-k=" << keff << std::endl;
+                std::abort();
+            }
+            refresh_resident_routes = true;
+        }
     }
     // ---- Stage B partition planning (docs/partitioned_merges.md) ----
     // Splitters come from the largest input's per-sstable first keys

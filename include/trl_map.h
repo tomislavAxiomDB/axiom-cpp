@@ -124,13 +124,16 @@ public:
         uint8_t valueBits = 0;       // width of stored value bits for entries in this level
         uint16_t valueMin = 0;       // inclusive value routing range (to choose this level on Put)
         uint16_t valueMax = 0;       // inclusive
-        // Alternate valid lookahead width live in this level, or 0 when not mid-transition.
+        // Alternate valid lookahead width live in this level.  Activity is a
+        // separate bit because zero is a real (and important) exhausted-width
+        // generation that a full-hash compaction must be able to regenerate.
         // MUST live on the CONFIG, not on LevelState: LevelState is rebuilt from the config
         // by BuildLevelStatesFromConfigs on every widen/governor episode, so a LevelState
         // field is silently dropped -- which left value_widths at full with narrow entries
         // and no alternate to match them (measured: 10,144,002 of 11,272,192 keys
         // unreadable). RebuildLayoutForConfigs copies cfg wholesale, so this survives.
         uint8_t alt_width = 0;
+        bool alt_width_active = false;
         bool read_suppressed = false;  // write-only spare during bottom birth
         uint64_t read_suppressed_values = 0;  // local-value mask for ordinary merges
     };
@@ -433,6 +436,7 @@ public:
     // accept both encodings until FinishValueWidthRefresh publishes the all-full registry.
     bool BeginValueWidthRefresh(uint16_t value);
     bool BeginValueWidthRefreshGroup(const std::vector<uint16_t>& values);
+    bool ValueWidthRefreshActive(uint16_t value) const;
     void FinishValueWidthRefresh(uint16_t value);
 
     // Move the complete fingerprint set of a quiescent consumed level into an
@@ -868,12 +872,13 @@ private:
     };
 
     // Lookahead match honouring a live transition. w is the value's registry width; wAlt is
-    // the level's alternate width (0 = none). Never narrows the match set, so it cannot
+    // the level's alternate width. Never narrows the match set, so it cannot
     // introduce a miss.
     static inline bool LaMatches(uint64_t entry_la, uint64_t q, uint8_t laBits,
-                                 uint8_t w, uint8_t wAlt) {
+                                 uint8_t w, uint8_t wAlt, bool wAltActive) {
         if (entry_la == (q >> (laBits - w))) return true;
-        if (wAlt == 0 || wAlt == w || wAlt > laBits) return false;
+        if (!wAltActive || wAlt == w || wAlt > laBits) return false;
+        if (wAlt == 0) return entry_la == 0;
         const uint64_t low_mask = (uint64_t{1} << wAlt) - 1;
         // A bsp widen promotes the old MSB into routing and leaves the low
         // remainder; a lookahead-only growth leaves the old high prefix.
