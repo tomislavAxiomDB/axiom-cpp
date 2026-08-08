@@ -932,6 +932,14 @@ private:
         // staging. Monotonic 1→0, so lock-then-recheck needs no loop.
         std::atomic<uint8_t>* old_chunk_valid = nullptr;
         size_t old_num_chunks = 0;
+        // Widen-only, level-local descending authority frontier. Parents with
+        // local index <= frontier remain authoritative; parents above it have
+        // published children 2i/2i+1 and retired their buffers. -1 means the
+        // widened level is fully migrated. old_chunk_valid remains the general
+        // redirect mechanism for narrow/rela and for lock-then-recheck.
+        std::atomic<int64_t> widen_frontier{-1};
+        uint64_t widen_old_base_chunk = 0;
+        uint64_t widen_old_chunk_count = 0;
         // Chunks flipped old->staging so far. Diagnostic only: the memory walk
         // reads it before and after; a delta means the walk raced the copy and
         // may have counted the moved chunks on BOTH sides (walk order is old

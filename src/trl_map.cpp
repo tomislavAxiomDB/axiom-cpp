@@ -3627,6 +3627,15 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
         if (mig->old_chunk_valid == nullptr) throw std::bad_alloc();
         for (size_t i = 0; i < old_num_chunks; ++i) new (&mig->old_chunk_valid[i]) std::atomic<uint8_t>(1);
         mig->old_num_chunks = old_num_chunks;
+        if (widened_level >= 0) {
+            const LevelState& old_widened = cur->levels[static_cast<size_t>(widened_level)];
+            mig->widen_old_base_chunk = old_widened.baseChunk;
+            mig->widen_old_chunk_count = old_widened.chunkCount;
+            mig->widen_frontier.store(
+                old_widened.chunkCount == 0
+                    ? -1 : static_cast<int64_t>(old_widened.chunkCount - 1),
+                std::memory_order_relaxed);
+        }
 
         snap2_owner = std::make_unique<Layout>();
         snap2_owner->levels = cur->levels;  // copy: readers of `cur` may still hold refs
@@ -3678,18 +3687,22 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
     const size_t num_new_chunks = mig->num_staging_chunks;
 
     // Reclaim an old skeleton segment as soon as every chunk it covers has
-    // flipped to staging. The migration walks old chunks in increasing order,
-    // so a segment boundary proves the whole segment is non-authoritative.
+    // flipped to staging. Widening deliberately walks back-to-front, while
+    // narrow/rela retain their natural forward order, so completion must be
+    // derived from authority bits rather than traversal position.
     // No RCU grace period is needed: readers test old_chunk_valid before
     // touching ChunkAt and recheck it under the old chunk lock; the migration
     // flips the bit under that same lock. A reader that observed 1 but had not
     // acquired the lock can only acquire after us, recheck 0, and redirect.
     auto release_completed_old_segment = [&](size_t completed_cidx) {
         const size_t si = completed_cidx >> kChunkSegLog2;
-        const bool segment_done =
-            ((completed_cidx + 1) % kChunksPerSeg) == 0 ||
-            completed_cidx + 1 == old_num_chunks;
-        if (!segment_done || si >= snap2->num_segs) return;
+        if (si >= snap2->num_segs) return;
+        const size_t begin = si << kChunkSegLog2;
+        const size_t end = std::min(begin + kChunksPerSeg, old_num_chunks);
+        for (size_t i = begin; i < end; ++i) {
+            if (mig->old_chunk_valid[i].load(std::memory_order_acquire) != 0)
+                return;
+        }
         Chunk* victim = __atomic_exchange_n(&snap2->chunk_segs[si], nullptr,
                                              __ATOMIC_ACQ_REL);
         if (victim == nullptr) return;
@@ -3718,7 +3731,14 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
     };
 
     try {
-        for (size_t cidx = 0; cidx < old_num_chunks; ++cidx) {
+        // Widen back-to-front. This is the ordering required by eventual
+        // in-place index reuse: parent i publishes children 2i/2i+1 only after
+        // every old parent occupying those higher indices has retired. Other
+        // migration kinds retain forward order (narrow depends on even-pair
+        // leaders consuming their odd sibling).
+        for (size_t step = 0; step < old_num_chunks; ++step) {
+            const size_t cidx = widened_level >= 0
+                ? old_num_chunks - 1 - step : step;
             const uint32_t chunk_level = LevelForChunkIdxInLayout(cidx, snap2->levels);
             const bool is_widened_level =
                 widened_level >= 0 && chunk_level == static_cast<uint32_t>(widened_level);
@@ -3800,6 +3820,20 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
             LockChunkAt(snap2->lock_bitmap, cidx);
             Chunk& ch = ChunkAt(*snap2, cidx);
 
+            if (is_widened_level) {
+                const uint64_t local_i = cidx - mig->widen_old_base_chunk;
+                const int64_t frontier = mig->widen_frontier.load(
+                    std::memory_order_acquire);
+                if (frontier != static_cast<int64_t>(local_i)) {
+                    std::fprintf(stderr,
+                                 "[trlmap] FATAL unordered widen frontier: "
+                                 "local=%llu frontier=%lld\n",
+                                 static_cast<unsigned long long>(local_i),
+                                 static_cast<long long>(frontier));
+                    std::abort();
+                }
+            }
+
             if (is_narrowed_level) {
                 // ── Merge-repack (pair leader) ───────────────────────────
                 // Lock the odd sibling, merge both live chunks into one child,
@@ -3859,6 +3893,15 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
             // cannot race it. Free the repack parent's buffer now (transfer
             // path nulled the handle) so we never hold a duplicate.
             mig->old_chunk_valid[cidx].store(0, std::memory_order_release);
+            if (is_widened_level) {
+                const uint64_t local_i = cidx - mig->widen_old_base_chunk;
+                // Splits are strictly descending within this level. Publishing
+                // the frontier after the children and valid-bit flip gives a
+                // compact ownership description usable by the in-place path.
+                mig->widen_frontier.store(
+                    local_i == 0 ? -1 : static_cast<int64_t>(local_i - 1),
+                    std::memory_order_release);
+            }
             mig->flips.fetch_add(1, std::memory_order_relaxed);
             if (ch.entries_handle != 0) {
                 TrlEntriesFree(ch.entries_handle);
