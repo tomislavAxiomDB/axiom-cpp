@@ -505,7 +505,6 @@ void TRLMap::RecountLevelPackedEntryCountsFromChunks(const Layout& lay) {
     }
     for (size_t c = 0; c < lay.num_chunks; ++c) {
         if (!LayoutChunkSegmentAttached(lay, c)) {
-            c = (((c >> kChunkSegLog2) + 1) << kChunkSegLog2) - 1;
             continue;
         }
         const uint32_t li = LevelForChunkIdx(lay.levels, c);
@@ -527,21 +526,21 @@ uint64_t TRLMap::GetTotalEntriesCapacityBytes() const {
     uint64_t sum = 0;
     for (size_t c = 0; c < lay.num_chunks; ++c) {
         if (!LayoutChunkSegmentAttached(lay, c)) {
-            c = (((c >> kChunkSegLog2) + 1) << kChunkSegLog2) - 1;
             continue;
         }
         sum += ChunkAt(lay, c).capacityBytes;
     }
     if (lay.mig != nullptr) {
-        for (size_t c = 0; c < lay.mig->num_staging_chunks; ++c) {
-            // Unattached staging segment: no storage, so no capacity. Skip the whole
-            // segment rather than the chunk -- this walk is O(num_chunks) and the staging
-            // table is mostly null early in a migration.
-            if (lay.mig->staging_segs[c >> kChunkSegLog2] == nullptr) {
-                c = (((c >> kChunkSegLog2) + 1) << kChunkSegLog2) - 1;
-                continue;
+        for (size_t li = 0; li < lay.mig->staging_levels.size(); ++li) {
+            const LevelState& lv = lay.mig->staging_levels[li];
+            if (li < lay.levels.size() && lv.storage == lay.levels[li].storage) continue;
+            for (uint64_t local = 0; local < lv.chunkCount; ++local) {
+                if (lv.storage->chunk_segs[local >> kChunkSegLog2] == nullptr) {
+                    local = (((local >> kChunkSegLog2) + 1) << kChunkSegLog2) - 1;
+                    continue;
+                }
+                sum += SegAt(lv.storage->chunk_segs, local).capacityBytes;
             }
-            sum += StagingChunkAt(*lay.mig, c).capacityBytes;
         }
     }
     return sum;
@@ -560,7 +559,6 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
         ? static_cast<uint64_t>(duplicate_entries) : 0;
     // Which attached segments actually hold data. attached_segs - useful_segs is exactly
     // what lazy materialization would never have allocated.
-    std::vector<uint8_t> seg_used;
     RcuReadGuard rcu;
     const Layout& lay = *rcu_dereference(layout_);
     // Walk-race detector: the walk covers old then staging, not atomically. A
@@ -569,7 +567,6 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
     // sample an upper bound (mig_flips_walk bounds the double-counted chunks).
     const uint64_t flips_before =
         lay.mig != nullptr ? lay.mig->flips.load(std::memory_order_relaxed) : 0;
-    seg_used.assign(lay.num_segs, 0);
     uint64_t attached_total = 0;
     for (size_t level_idx = 0; level_idx < lay.levels.size(); ++level_idx) {
         const auto& lv = lay.levels[level_idx];
@@ -581,13 +578,11 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
         const uint64_t end = std::min<uint64_t>(lv.baseChunk + lv.chunkCount, lay.num_chunks);
         for (uint64_t c = lv.baseChunk; c < end; ++c) {
             if (!LayoutChunkSegmentAttached(lay, c)) {
-                c = (((c >> kChunkSegLog2) + 1) << kChunkSegLog2) - 1;
                 continue;
             }
             const Chunk& ch = ChunkAt(lay, c);
             ++L.attached_chunks;
-            if (ch.elementCount != 0) seg_used[c >> kChunkSegLog2] = 1;
-            else L.empty_table_bytes += sizeof(Chunk);
+            if (ch.elementCount == 0) L.empty_table_bytes += sizeof(Chunk);
             L.entries += ch.elementCount;
             L.cap_entry_bytes += ch.capacityBytes;
             L.used_entry_bytes +=
@@ -612,9 +607,18 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
     mb.live_entries = mb.entries;
     mb.live_buffer_cap_bytes = mb.buffer_cap_bytes;
     mb.live_buffer_used_bytes = mb.buffer_used_bytes;
-    for (size_t s = 0; s < lay.num_segs; ++s)
-        if (lay.chunk_segs[s] != nullptr) ++mb.attached_segs;
-    for (size_t s = 0; s < seg_used.size(); ++s) if (seg_used[s]) ++mb.useful_segs;
+    for (const LevelState& lv : lay.levels) {
+        for (size_t s = 0; s < lv.storage->num_segs; ++s) {
+            Chunk* seg = lv.storage->chunk_segs[s];
+            if (seg == nullptr) continue;
+            ++mb.attached_segs;
+            bool useful = false;
+            const size_t limit = std::min(kChunksPerSeg,
+                lv.storage->num_chunks - std::min(lv.storage->num_chunks, s * kChunksPerSeg));
+            for (size_t i = 0; i < limit; ++i) useful |= seg[i].elementCount != 0;
+            if (useful) ++mb.useful_segs;
+        }
+    }
     // MIGRATION STAGING SIDE. A migration's destination is real resident
     // memory -- its segment skeleton plus every entry buffer the copy has
     // filled -- and the loop frees+zeroes each OLD chunk under its lock the
@@ -625,25 +629,24 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
     // entries / 83 MB while ~200M entries' routing sat in staging, invisible.
     // That hid exactly the instant a migration doubles the skeleton, which is
     // where a real bpe-AND-bytes excursion would live.
-    if (lay.mig != nullptr && lay.mig->staging_segs != nullptr) {
+    if (lay.mig != nullptr) {
         const MigrationState& mig = *lay.mig;
         const uint64_t entries_before_staging = mb.entries;
         const uint64_t cap_before_staging = mb.buffer_cap_bytes;
         const uint64_t used_before_staging = mb.buffer_used_bytes;
-        std::vector<uint8_t> sseg_used(mig.num_staging_segs, 0);
         uint64_t staging_attached_chunks = 0;
-        for (const auto& lv : mig.staging_levels) {
-            const uint64_t end =
-                std::min<uint64_t>(lv.baseChunk + lv.chunkCount, mig.num_staging_chunks);
-            for (uint64_t c = lv.baseChunk; c < end; ++c) {
-                if (mig.staging_segs[c >> kChunkSegLog2] == nullptr) {
-                    c = (((c >> kChunkSegLog2) + 1) << kChunkSegLog2) - 1;
+        for (size_t li = 0; li < mig.staging_levels.size(); ++li) {
+            const auto& lv = mig.staging_levels[li];
+            if (li < lay.levels.size() && lv.storage == lay.levels[li].storage) continue;
+            for (uint64_t local = 0; local < lv.chunkCount; ++local) {
+                if (lv.storage->chunk_segs[local >> kChunkSegLog2] == nullptr) {
+                    local = (((local >> kChunkSegLog2) + 1) << kChunkSegLog2) - 1;
                     continue;
                 }
+                const uint64_t c = lv.baseChunk + local;
                 const Chunk& ch = StagingChunkAt(mig, c);
                 ++staging_attached_chunks;
-                if (ch.elementCount != 0) sseg_used[c >> kChunkSegLog2] = 1;
-                else mb.empty_table_bytes += sizeof(Chunk);
+                if (ch.elementCount == 0) mb.empty_table_bytes += sizeof(Chunk);
                 mb.entries += ch.elementCount;
                 mb.buffer_cap_bytes += ch.capacityBytes;
                 mb.buffer_used_bytes +=
@@ -651,11 +654,21 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
             }
         }
         attached_total += staging_attached_chunks;
-        uint64_t staging_attached_segs = 0;
-        for (size_t s = 0; s < mig.num_staging_segs; ++s)
-            if (mig.staging_segs[s] != nullptr) ++staging_attached_segs;
-        mb.attached_segs += staging_attached_segs;
-        for (size_t s = 0; s < sseg_used.size(); ++s) if (sseg_used[s]) ++mb.useful_segs;
+        for (size_t li = 0; li < mig.staging_levels.size(); ++li) {
+            const LevelState& lv = mig.staging_levels[li];
+            if (li < lay.levels.size() && lv.storage == lay.levels[li].storage) continue;
+            for (size_t s = 0; s < lv.storage->num_segs; ++s) {
+                Chunk* seg = lv.storage->chunk_segs[s];
+                if (seg == nullptr) continue;
+                ++mb.attached_segs;
+                bool useful = false;
+                const size_t limit = std::min(kChunksPerSeg,
+                    lv.storage->num_chunks - std::min(lv.storage->num_chunks,
+                                                       s * kChunksPerSeg));
+                for (size_t i = 0; i < limit; ++i) useful |= seg[i].elementCount != 0;
+                if (useful) ++mb.useful_segs;
+            }
+        }
         mb.migrating = true;
         mb.staging_entries = mb.entries - entries_before_staging;
         mb.staging_buffer_cap_bytes = mb.buffer_cap_bytes - cap_before_staging;
@@ -672,9 +685,13 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
     const uint64_t seg_covered = mb.attached_segs * kChunksPerSeg;
     mb.seg_slack_bytes =
         seg_covered > attached_total ? (seg_covered - attached_total) * sizeof(Chunk) : 0;
-    mb.lock_bytes = lay.num_chunks;  // flat bitmap, allocated for the full space
+    mb.lock_bytes = lay.num_chunks;  // one byte per chunk across level-local stores
     if (mb.migrating) {
-        mb.lock_bytes += lay.mig->num_staging_chunks;  // staging bitmap too
+        for (size_t li = 0; li < lay.mig->staging_levels.size(); ++li) {
+            const LevelState& lv = lay.mig->staging_levels[li];
+            if (li < lay.levels.size() && lv.storage == lay.levels[li].storage) continue;
+            mb.lock_bytes += lv.storage->num_chunks;
+        }
         mb.mig_flips_walk =
             lay.mig->flips.load(std::memory_order_relaxed) - flips_before;
     }
@@ -710,7 +727,6 @@ uint64_t TRLMap::GetLevelEntriesCapacityBytes(size_t level_index) const {
     uint64_t sum = 0;
     for (uint64_t c = ll.baseChunk; c < ll.baseChunk + ll.chunkCount && c < lay.num_chunks; ++c) {
         if (!LayoutChunkSegmentAttached(lay, c)) {
-            c = (((c >> kChunkSegLog2) + 1) << kChunkSegLog2) - 1;
             continue;
         }
         sum += ChunkAt(lay, c).capacityBytes;
@@ -1153,58 +1169,64 @@ TRLMap::Layout* TRLMap::BuildLayoutOrThrow(std::vector<LevelState> levels, uint6
     }
 
     auto lay = std::make_unique<Layout>();
-
-    auto* locks = static_cast<std::atomic<uint8_t>*>(
-        std::malloc(sizeof(std::atomic<uint8_t>) * num_chunks));
-    if (locks == nullptr) {
-        throw std::bad_alloc();
+    for (LevelState& lv : levels) {
+        lv.storage = BuildLevelStorageOrThrow(static_cast<size_t>(lv.chunkCount));
     }
-    for (size_t i = 0; i < num_chunks; ++i) new (&locks[i]) std::atomic<uint8_t>(0);
-
-    size_t num_segs = 0;
-    Chunk** segs = AllocChunkSegs(num_chunks, &num_segs);
-    if (segs == nullptr) {
-        for (size_t i = 0; i < num_chunks; ++i) locks[i].~atomic();
-        std::free(locks);
-        throw std::bad_alloc();
-    }
-
     lay->levels = std::move(levels);
-    lay->chunk_segs = segs;
-    lay->num_segs = num_segs;
-    lay->lock_bitmap = locks;
     lay->num_chunks = num_chunks;
     lay->bit_space_size = bit_space_size;
     return lay.release();
 }
 
+std::shared_ptr<TRLMap::LevelStorage> TRLMap::BuildLevelStorageOrThrow(size_t num_chunks) {
+    auto storage = std::make_shared<LevelStorage>();
+    storage->num_chunks = num_chunks;
+    storage->lock_bitmap = static_cast<std::atomic<uint8_t>*>(
+        std::malloc(sizeof(std::atomic<uint8_t>) * num_chunks));
+    if (storage->lock_bitmap == nullptr) throw std::bad_alloc();
+    for (size_t i = 0; i < num_chunks; ++i)
+        new (&storage->lock_bitmap[i]) std::atomic<uint8_t>(0);
+    storage->chunk_segs = AllocChunkSegs(num_chunks, &storage->num_segs);
+    if (storage->chunk_segs == nullptr) throw std::bad_alloc();
+    return storage;
+}
+
+TRLMap::LevelStorage::~LevelStorage() {
+    TRLMap::FreeChunkSegs(chunk_segs, num_segs);
+    if (lock_bitmap != nullptr) {
+        for (size_t i = 0; i < num_chunks; ++i) lock_bitmap[i].~atomic();
+        std::free(lock_bitmap);
+    }
+}
+
 void TRLMap::LockLayoutChunk(const Layout& lay, uint64_t chunk_idx) {
     const uint32_t li = LevelForChunkIdxStatic(lay.levels, chunk_idx);
     const LevelState& lv = lay.levels[li];
-    if (lv.storage != nullptr) {
-        LockChunkAt(lv.storage->lock_bitmap, chunk_idx - lv.baseChunk);
-        return;
-    }
-    LockChunkAt(lay.lock_bitmap, chunk_idx);
+    LockChunkAt(lv.storage->lock_bitmap, chunk_idx - lv.baseChunk);
 }
 
 void TRLMap::UnlockLayoutChunk(const Layout& lay, uint64_t chunk_idx) {
     const uint32_t li = LevelForChunkIdxStatic(lay.levels, chunk_idx);
     const LevelState& lv = lay.levels[li];
-    if (lv.storage != nullptr) {
-        UnlockChunkAt(lv.storage->lock_bitmap, chunk_idx - lv.baseChunk);
-        return;
-    }
-    UnlockChunkAt(lay.lock_bitmap, chunk_idx);
+    UnlockChunkAt(lv.storage->lock_bitmap, chunk_idx - lv.baseChunk);
 }
 
 bool TRLMap::LayoutChunkSegmentAttached(const Layout& lay, uint64_t chunk_idx) {
     const uint32_t li = LevelForChunkIdxStatic(lay.levels, chunk_idx);
     const LevelState& lv = lay.levels[li];
-    if (lv.storage != nullptr) {
-        return lv.storage->chunk_segs[(chunk_idx - lv.baseChunk) >> kChunkSegLog2] != nullptr;
-    }
-    return lay.chunk_segs[chunk_idx >> kChunkSegLog2] != nullptr;
+    return lv.storage->chunk_segs[(chunk_idx - lv.baseChunk) >> kChunkSegLog2] != nullptr;
+}
+
+void TRLMap::LockStagingChunk(const MigrationState& mig, uint64_t chunk_idx) {
+    const uint32_t li = LevelForChunkIdxStatic(mig.staging_levels, chunk_idx);
+    const LevelState& lv = mig.staging_levels[li];
+    LockChunkAt(lv.storage->lock_bitmap, chunk_idx - lv.baseChunk);
+}
+
+void TRLMap::UnlockStagingChunk(const MigrationState& mig, uint64_t chunk_idx) {
+    const uint32_t li = LevelForChunkIdxStatic(mig.staging_levels, chunk_idx);
+    const LevelState& lv = mig.staging_levels[li];
+    UnlockChunkAt(lv.storage->lock_bitmap, chunk_idx - lv.baseChunk);
 }
 
 Chunk* TRLMap::AttachSegmentIn(Chunk** segs, uint64_t cidx, std::mutex& guard) {
@@ -1227,15 +1249,15 @@ Chunk* TRLMap::AttachSegmentIn(Chunk** segs, uint64_t cidx, std::mutex& guard) {
 Chunk* TRLMap::EnsureSegment(const Layout& lay, uint64_t cidx) {
     const uint32_t li = LevelForChunkIdxStatic(lay.levels, cidx);
     const LevelState& lv = lay.levels[li];
-    if (lv.storage != nullptr) {
-        return AttachSegmentIn(lv.storage->chunk_segs, cidx - lv.baseChunk,
-                               seg_attach_mutex_);
-    }
-    return AttachSegmentIn(const_cast<Chunk**>(lay.chunk_segs), cidx, seg_attach_mutex_);
+    return AttachSegmentIn(lv.storage->chunk_segs, cidx - lv.baseChunk,
+                           seg_attach_mutex_);
 }
 
 Chunk* TRLMap::EnsureStagingSegment(const MigrationState& mig, uint64_t cidx) {
-    return AttachSegmentIn(const_cast<Chunk**>(mig.staging_segs), cidx, seg_attach_mutex_);
+    const uint32_t li = LevelForChunkIdxStatic(mig.staging_levels, cidx);
+    const LevelState& lv = mig.staging_levels[li];
+    return AttachSegmentIn(lv.storage->chunk_segs, cidx - lv.baseChunk,
+                           seg_attach_mutex_);
 }
 
 Chunk& TRLMap::StagingChunkForWrite(const MigrationState& mig, uint64_t cidx) {
@@ -1284,35 +1306,12 @@ void TRLMap::FreeChunkSegs(Chunk** segs, size_t num_segs) {
 }
 
 void TRLMap::FreeLayoutTables(Layout* lay) noexcept {
-    if (lay == nullptr) return;
-    if (lay->chunk_segs != nullptr) {
-        FreeChunkSegs(lay->chunk_segs, lay->num_segs);
-        lay->chunk_segs = nullptr;
-        lay->num_segs = 0;
-    }
-    if (lay->lock_bitmap != nullptr) {
-        for (size_t i = 0; i < lay->num_chunks; ++i) {
-            lay->lock_bitmap[i].~atomic();
-        }
-        std::free(lay->lock_bitmap);
-        lay->lock_bitmap = nullptr;
-    }
+    if (lay != nullptr) lay->levels.clear();
 }
 
 void TRLMap::FreeMigrationState(MigrationState* mig) noexcept {
     if (mig == nullptr) return;
-    if (mig->staging_segs != nullptr) {
-        FreeChunkSegs(mig->staging_segs, mig->num_staging_segs);
-        mig->staging_segs = nullptr;
-        mig->num_staging_segs = 0;
-    }
-    if (mig->staging_lock_bitmap != nullptr) {
-        for (size_t i = 0; i < mig->num_staging_chunks; ++i) {
-            mig->staging_lock_bitmap[i].~atomic();
-        }
-        std::free(mig->staging_lock_bitmap);
-        mig->staging_lock_bitmap = nullptr;
-    }
+    mig->staging_levels.clear();
     if (mig->old_chunk_valid != nullptr) {
         for (size_t i = 0; i < mig->old_num_chunks; ++i) {
             mig->old_chunk_valid[i].~atomic();
@@ -2305,12 +2304,12 @@ void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
     for (int side = 0; side < 2; ++side) {
         if (n_child[side] == 0) continue;  // child stays virgin (empty chunk)
         const uint64_t gc = gc0 + static_cast<uint64_t>(side);
-        LockChunkAt(mig.staging_lock_bitmap, gc);
+        LockStagingChunk(mig, gc);
         Chunk& child = StagingChunkForWrite(mig, gc);
         const size_t heap = HeapAllocationSize(n_child[side], bpe_new);
         child.entries_handle = TrlEntriesAlloc(heap);
         if (child.entries_handle == 0) {
-            UnlockChunkAt(mig.staging_lock_bitmap, gc);
+            UnlockStagingChunk(mig, gc);
             throw std::bad_alloc();
         }
         child.capacityBytes = HeapSizeToChunkCapacity(heap);
@@ -2401,7 +2400,7 @@ void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
                 std::abort();
             }
             ReleaseEntries(child.entries_handle);
-            UnlockChunkAt(mig.staging_lock_bitmap, gc);
+            UnlockStagingChunk(mig, gc);
         }
     }
 }
@@ -2431,12 +2430,12 @@ void TRLMap::MergeRepackNarrowedChunk(Layout& snap, MigrationState& mig,
 
     // Narrow drops nothing — every parent entry is re-slotted — so the child is
     // sized exactly at the sum of the two parents' counts, one allocation.
-    LockChunkAt(mig.staging_lock_bitmap, gc);
+    LockStagingChunk(mig, gc);
     Chunk& child = StagingChunkForWrite(mig, gc);
     const size_t heap = HeapAllocationSize(total_ec, bpe_new);
     child.entries_handle = TrlEntriesAlloc(heap);
     if (child.entries_handle == 0) {
-        UnlockChunkAt(mig.staging_lock_bitmap, gc);
+        UnlockStagingChunk(mig, gc);
         throw std::bad_alloc();
     }
     child.capacityBytes = HeapSizeToChunkCapacity(heap);
@@ -2526,7 +2525,7 @@ void TRLMap::MergeRepackNarrowedChunk(Layout& snap, MigrationState& mig,
     // Same coverage gap as widen-split: entry counts were checked, structure was not.
     if (!ValidateChunkLocked(child, bpe_new, "narrow-merge-child", gc)) std::abort();
     ReleaseEntries(child.entries_handle);
-    UnlockChunkAt(mig.staging_lock_bitmap, gc);
+    UnlockStagingChunk(mig, gc);
 }
 
 void TRLMap::ReLaRepackChunk(Layout& snap, MigrationState& mig,
@@ -2538,12 +2537,12 @@ void TRLMap::ReLaRepackChunk(Layout& snap, MigrationState& mig,
 
     // Identity mapping: the child sits at the same chunk index, same slots, same
     // bitmap, same element count. Only the entry stream changes width.
-    LockChunkAt(mig.staging_lock_bitmap, cidx);
+    LockStagingChunk(mig, cidx);
     Chunk& child = StagingChunkForWrite(mig, cidx);
     child.bitmap = parent.bitmap;
     if (ec == 0) {
         child.elementCount = 0;
-        UnlockChunkAt(mig.staging_lock_bitmap, cidx);
+        UnlockStagingChunk(mig, cidx);
         return;
     }
 
@@ -2563,7 +2562,7 @@ void TRLMap::ReLaRepackChunk(Layout& snap, MigrationState& mig,
     const size_t heap = HeapAllocationSize(ec, bpe_new);
     child.entries_handle = TrlEntriesAlloc(heap);
     if (child.entries_handle == 0) {
-        UnlockChunkAt(mig.staging_lock_bitmap, cidx);
+        UnlockStagingChunk(mig, cidx);
         throw std::bad_alloc();
     }
     child.capacityBytes = HeapSizeToChunkCapacity(heap);
@@ -2577,7 +2576,7 @@ void TRLMap::ReLaRepackChunk(Layout& snap, MigrationState& mig,
         // rather than fabricate entries (validated elsewhere).
         child.elementCount = 0;
         ReleaseEntries(child.entries_handle);
-        UnlockChunkAt(mig.staging_lock_bitmap, cidx);
+        UnlockStagingChunk(mig, cidx);
         return;
     }
 
@@ -2608,7 +2607,7 @@ void TRLMap::ReLaRepackChunk(Layout& snap, MigrationState& mig,
     // Third migration path, same gap.
     if (!ValidateChunkLocked(child, bpe_new, "rela-repack-child", cidx)) std::abort();
     ReleaseEntries(child.entries_handle);
-    UnlockChunkAt(mig.staging_lock_bitmap, cidx);
+    UnlockStagingChunk(mig, cidx);
 }
 
 void TRLMap::NotifyBucketCreated(uint16_t value) {
@@ -2661,9 +2660,6 @@ void TRLMap::NotifyBucketCreated(uint16_t value) {
 
     auto next = std::make_unique<Layout>();
     next->levels = cur->levels;  // copies value_widths with the rest
-    next->chunk_segs = cur->chunk_segs;
-    next->num_segs = cur->num_segs;
-    next->lock_bitmap = cur->lock_bitmap;
     next->num_chunks = cur->num_chunks;
     next->bit_space_size = cur->bit_space_size;
     next->mig = nullptr;
@@ -2709,9 +2705,6 @@ void TRLMap::NotifyBucketCreatedCapped(uint16_t value,
     if (lv.value_widths[idx] == capped && !was_suppressed) return;
     auto next = std::make_unique<Layout>();
     next->levels = cur->levels;
-    next->chunk_segs = cur->chunk_segs;
-    next->num_segs = cur->num_segs;
-    next->lock_bitmap = cur->lock_bitmap;
     next->num_chunks = cur->num_chunks;
     next->bit_space_size = cur->bit_space_size;
     next->mig = nullptr;
@@ -2750,9 +2743,6 @@ bool TRLMap::BeginValueWidthRefreshGroup(const std::vector<uint16_t>& values) {
 
     auto next = std::make_unique<Layout>();
     next->levels = cur->levels;
-    next->chunk_segs = cur->chunk_segs;
-    next->num_segs = cur->num_segs;
-    next->lock_bitmap = cur->lock_bitmap;
     next->num_chunks = cur->num_chunks;
     next->bit_space_size = cur->bit_space_size;
     next->mig = nullptr;
@@ -2792,9 +2782,6 @@ void TRLMap::FinishValueWidthRefresh(uint16_t value) {
 
     auto next = std::make_unique<Layout>();
     next->levels = cur->levels;
-    next->chunk_segs = cur->chunk_segs;
-    next->num_segs = cur->num_segs;
-    next->lock_bitmap = cur->lock_bitmap;
     next->num_chunks = cur->num_chunks;
     next->bit_space_size = cur->bit_space_size;
     next->mig = nullptr;
@@ -3148,15 +3135,15 @@ bool TRLMap::ActivateLevelSegments(uint32_t level_idx) {
     Layout* cur = layout_;
     if (level_idx >= cur->levels.size()) return false;
     const LevelState& st = cur->levels[level_idx];
-    for (uint64_t c = st.baseChunk; c < st.baseChunk + st.chunkCount;) {
-        const uint64_t s = c >> kChunkSegLog2;
-        if (cur->chunk_segs[s] == nullptr) {
+    for (uint64_t local = 0; local < st.chunkCount;) {
+        const uint64_t s = local >> kChunkSegLog2;
+        if (st.storage->chunk_segs[s] == nullptr) {
             Chunk* seg = static_cast<Chunk*>(std::malloc(sizeof(Chunk) * kChunksPerSeg));
             if (seg == nullptr) return false;
             for (size_t i = 0; i < kChunksPerSeg; ++i) new (&seg[i]) Chunk();
-            cur->chunk_segs[s] = seg;   // visible before any entry is counted
+            st.storage->chunk_segs[s] = seg;   // visible before any entry is counted
         }
-        c = (s + 1) << kChunkSegLog2;
+        local = (s + 1) << kChunkSegLog2;
     }
     return true;
 }
@@ -3228,9 +3215,6 @@ void TRLMap::PublishLevelMutation(const std::function<void(std::vector<LevelStat
     Layout* cur = layout_;
     auto next = std::make_unique<Layout>();
     next->levels = cur->levels;
-    next->chunk_segs = cur->chunk_segs;
-    next->num_segs = cur->num_segs;
-    next->lock_bitmap = cur->lock_bitmap;
     next->num_chunks = cur->num_chunks;
     next->bit_space_size = cur->bit_space_size;
     next->mig = nullptr;
@@ -3268,9 +3252,6 @@ bool TRLMap::RelabelLevelValue(uint32_t level_idx, uint16_t new_value) {
     // is what makes this O(levels) instead of O(entries).
     auto next = std::make_unique<Layout>();
     next->levels = cur->levels;
-    next->chunk_segs = cur->chunk_segs;
-    next->num_segs = cur->num_segs;
-    next->lock_bitmap = cur->lock_bitmap;
     next->num_chunks = cur->num_chunks;
     next->bit_space_size = cur->bit_space_size;
     next->mig = nullptr;
@@ -3348,13 +3329,14 @@ void TRLMap::ResetLevelSlot(uint32_t level_idx) {
     if (level_idx >= cur->levels.size()) return;
     const LevelState& st = cur->levels[level_idx];
     uint64_t removed = 0;
-    for (uint64_t c = st.baseChunk; c < st.baseChunk + st.chunkCount; ++c) {
-        Chunk* seg = cur->chunk_segs[c >> kChunkSegLog2];
+    for (uint64_t local = 0; local < st.chunkCount; ++local) {
+        const uint64_t c = st.baseChunk + local;
+        Chunk* seg = st.storage->chunk_segs[local >> kChunkSegLog2];
         if (seg == nullptr) {   // already detached: skip the whole segment
-            c = (((c >> kChunkSegLog2) + 1) << kChunkSegLog2) - 1;
+            local = (((local >> kChunkSegLog2) + 1) << kChunkSegLog2) - 1;
             continue;
         }
-        Chunk& ch = seg[c & (kChunksPerSeg - 1)];
+        Chunk& ch = seg[local & (kChunksPerSeg - 1)];
         LockLayoutChunk(*cur, c);
         removed += ch.elementCount;
         if (ch.entries_handle != 0) {
@@ -3446,14 +3428,10 @@ void TRLMap::ReleaseLevelSegments(uint32_t level_idx) {
         // release path depends on. Order widen_mutex_ -> seg_attach_mutex_ matches the
         // global order; attach only ever holds seg_attach_mutex_.
         std::lock_guard<std::mutex> attach_lock(seg_attach_mutex_);
-        // Only segments FULLY inside this level's chunk range are detached; a
-        // boundary segment shared with a neighbor (possible only at bsp < 22)
-        // stays resident -- bounded skeleton residue, never a double free.
-        for (uint64_t s = (st.baseChunk + kChunksPerSeg - 1) >> kChunkSegLog2;
-             ((s + 1) << kChunkSegLog2) <= st.baseChunk + st.chunkCount; ++s) {
-            if (cur->chunk_segs[s] != nullptr) {
-                victims.push_back(cur->chunk_segs[s]);
-                cur->chunk_segs[s] = nullptr;
+        for (uint64_t s = 0; s < st.storage->num_segs; ++s) {
+            if (st.storage->chunk_segs[s] != nullptr) {
+                victims.push_back(st.storage->chunk_segs[s]);
+                st.storage->chunk_segs[s] = nullptr;
             }
         }
     }
@@ -3484,12 +3462,8 @@ size_t TRLMap::ReleaseEmptySegmentsInLevel(uint32_t level_idx) {
         }
         const LevelState& st = cur->levels[level_idx];
         std::lock_guard<std::mutex> attach_lock(seg_attach_mutex_);
-        // Only whole segments owned by this level are candidates. Exact
-        // retirement processes alias-closed hash prefixes, so completed
-        // prefixes commonly make these segments entirely empty.
-        for (uint64_t s = (st.baseChunk + kChunksPerSeg - 1) >> kChunkSegLog2;
-             ((s + 1) << kChunkSegLog2) <= st.baseChunk + st.chunkCount; ++s) {
-            Chunk* seg = cur->chunk_segs[s];
+        for (uint64_t s = 0; s < st.storage->num_segs; ++s) {
+            Chunk* seg = st.storage->chunk_segs[s];
             if (seg == nullptr) continue;
             bool empty = true;
             for (size_t i = 0; i < kChunksPerSeg; ++i) {
@@ -3501,7 +3475,7 @@ size_t TRLMap::ReleaseEmptySegmentsInLevel(uint32_t level_idx) {
             }
             if (!empty) continue;
             victims.push_back(seg);
-            cur->chunk_segs[s] = nullptr;
+            st.storage->chunk_segs[s] = nullptr;
         }
     }
     if (victims.empty()) return 0;
@@ -3540,29 +3514,8 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                           : (narrowed_level >= 0) ? narrowed_level
                           : (relad_level >= 0)    ? relad_level
                                                   : resized_empty_level;
-    // Chunk-index shift for levels AFTER the modified one. Widen adds
-    // 2^bsp slots to the level (later chunks shift up); narrow removes half its
-    // slots, 2^(bsp-1) (later chunks shift down). Zero for append.
-    uint64_t shift_chunks = 0;
-    bool shift_up = true;
-    if (widened_level >= 0) {
-        shift_chunks = (1ULL << cur->levels[static_cast<size_t>(widened_level)].cfg.bitSpacePower)
-                       / kTrlSlotsPerChunk;
-        shift_up = true;
-    } else if (narrowed_level >= 0) {
-        shift_chunks = ((1ULL << cur->levels[static_cast<size_t>(narrowed_level)].cfg.bitSpacePower) / 2ULL)
-                       / kTrlSlotsPerChunk;
-        shift_up = false;
-    } else if (resized_empty_level >= 0) {
-        const size_t rl = static_cast<size_t>(resized_empty_level);
-        const uint64_t old_ch =
-            (1ULL << cur->levels[rl].cfg.bitSpacePower) / kTrlSlotsPerChunk;
-        const uint64_t new_ch =
-            (1ULL << new_cfgs[rl].bitSpacePower) / kTrlSlotsPerChunk;
-        shift_up = new_ch >= old_ch;
-        shift_chunks = shift_up ? (new_ch - old_ch) : (old_ch - new_ch);
-    }
-    const size_t old_num_chunks = cur->num_chunks;
+    // Logical bases after the modified level may shift, but physical storage
+    // is level-local, so unrelated levels require no index relocation.
 
     // ── Phase A: build EVERYTHING before publishing anything ────────────────
     // Staging tables, the valid array, and all three candidate snapshots
@@ -3648,20 +3601,30 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
             throw std::invalid_argument("TRLMap: staging num_chunks is 0");
         }
 
-        mig->staging_lock_bitmap = static_cast<std::atomic<uint8_t>*>(
-            std::malloc(sizeof(std::atomic<uint8_t>) * num_new_chunks));
-        if (mig->staging_lock_bitmap == nullptr) throw std::bad_alloc();
-        for (size_t i = 0; i < num_new_chunks; ++i) new (&mig->staging_lock_bitmap[i]) std::atomic<uint8_t>(0);
         mig->num_staging_chunks = num_new_chunks;
+        // Unchanged levels retain the exact same physical chunks and locks.
+        // Only a geometry/encoding change receives a successor store; an
+        // appended level receives its first store. This is the ownership fact
+        // that makes widening local instead of a whole-map relocation.
+        for (size_t i = 0; i < mig->staging_levels.size(); ++i) {
+            if (i < cur->levels.size() && static_cast<int>(i) != mod_level) {
+                mig->staging_levels[i].storage = cur->levels[i].storage;
+            } else {
+                mig->staging_levels[i].storage = BuildLevelStorageOrThrow(
+                    static_cast<size_t>(mig->staging_levels[i].chunkCount));
+            }
+        }
 
-        mig->staging_segs = AllocChunkSegs(num_new_chunks, &mig->num_staging_segs);
-        if (mig->staging_segs == nullptr) throw std::bad_alloc();
-
-        mig->old_chunk_valid = static_cast<std::atomic<uint8_t>*>(
-            std::malloc(sizeof(std::atomic<uint8_t>) * old_num_chunks));
-        if (mig->old_chunk_valid == nullptr) throw std::bad_alloc();
-        for (size_t i = 0; i < old_num_chunks; ++i) new (&mig->old_chunk_valid[i]) std::atomic<uint8_t>(1);
-        mig->old_num_chunks = old_num_chunks;
+        if (mod_level >= 0) {
+            const LevelState& old_modified = cur->levels[static_cast<size_t>(mod_level)];
+            mig->old_chunk_base = old_modified.baseChunk;
+            mig->old_num_chunks = static_cast<size_t>(old_modified.chunkCount);
+            mig->old_chunk_valid = static_cast<std::atomic<uint8_t>*>(
+                std::malloc(sizeof(std::atomic<uint8_t>) * mig->old_num_chunks));
+            if (mig->old_chunk_valid == nullptr) throw std::bad_alloc();
+            for (size_t i = 0; i < mig->old_num_chunks; ++i)
+                new (&mig->old_chunk_valid[i]) std::atomic<uint8_t>(1);
+        }
         if (widened_level >= 0) {
             const LevelState& old_widened = cur->levels[static_cast<size_t>(widened_level)];
             mig->widen_old_base_chunk = old_widened.baseChunk;
@@ -3674,27 +3637,18 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
 
         snap2_owner = std::make_unique<Layout>();
         snap2_owner->levels = cur->levels;  // copy: readers of `cur` may still hold refs
-        snap2_owner->chunk_segs = cur->chunk_segs;
-        snap2_owner->num_segs = cur->num_segs;
-        snap2_owner->lock_bitmap = cur->lock_bitmap;
         snap2_owner->num_chunks = cur->num_chunks;
         snap2_owner->bit_space_size = cur->bit_space_size;
         snap2_owner->mig = mig;
 
         snap3_owner = std::make_unique<Layout>();
         snap3_owner->levels = mig->staging_levels;  // copy: snap2 readers may hold refs into mig's
-        snap3_owner->chunk_segs = mig->staging_segs;
-        snap3_owner->num_segs = mig->num_staging_segs;
-        snap3_owner->lock_bitmap = mig->staging_lock_bitmap;
         snap3_owner->num_chunks = mig->num_staging_chunks;
         snap3_owner->bit_space_size = bit_space_new;
         snap3_owner->mig = nullptr;
 
         restore_owner = std::make_unique<Layout>();
         restore_owner->levels = cur->levels;  // copy
-        restore_owner->chunk_segs = cur->chunk_segs;
-        restore_owner->num_segs = cur->num_segs;
-        restore_owner->lock_bitmap = cur->lock_bitmap;
         restore_owner->num_chunks = cur->num_chunks;
         restore_owner->bit_space_size = cur->bit_space_size;
         restore_owner->mig = nullptr;
@@ -3719,8 +3673,6 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
     urcu_memb_synchronize_rcu();
     delete cur;  // struct only — its tables live on in snap2 (and restore/snap3 candidates)
 
-    const size_t num_new_chunks = mig->num_staging_chunks;
-
     // Reclaim an old skeleton segment as soon as every chunk it covers has
     // flipped to staging. Widening deliberately walks back-to-front, while
     // narrow/rela retain their natural forward order, so completion must be
@@ -3730,39 +3682,23 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
     // flips the bit under that same lock. A reader that observed 1 but had not
     // acquired the lock can only acquire after us, recheck 0, and redirect.
     auto release_completed_old_segment = [&](size_t completed_cidx) {
-        const size_t si = completed_cidx >> kChunkSegLog2;
-        if (si >= snap2->num_segs) return;
-        const size_t begin = si << kChunkSegLog2;
-        const size_t end = std::min(begin + kChunksPerSeg, old_num_chunks);
+        if (mod_level < 0) return;
+        const LevelState& old_lv = snap2->levels[static_cast<size_t>(mod_level)];
+        if (completed_cidx < old_lv.baseChunk ||
+            completed_cidx >= old_lv.baseChunk + old_lv.chunkCount) return;
+        const size_t local = completed_cidx - old_lv.baseChunk;
+        const size_t si = local >> kChunkSegLog2;
+        const size_t begin = old_lv.baseChunk + (si << kChunkSegLog2);
+        const size_t end = std::min<uint64_t>(begin + kChunksPerSeg,
+                                              old_lv.baseChunk + old_lv.chunkCount);
         for (size_t i = begin; i < end; ++i) {
-            if (mig->old_chunk_valid[i].load(std::memory_order_acquire) != 0)
+            if (MigrationAuthority(mig, i) != 0)
                 return;
         }
-        Chunk* victim = __atomic_exchange_n(&snap2->chunk_segs[si], nullptr,
-                                             __ATOMIC_ACQ_REL);
-        if (victim == nullptr) return;
-        for (size_t i = 0; i < kChunksPerSeg; ++i) {
-            if (victim[i].elementCount != 0) {
-                std::fprintf(stderr,
-                             "[trlmap] FATAL migration segment reclaim found live chunk: "
-                             "seg=%zu local=%zu entries=%u handle=%llu\n",
-                             si, i, victim[i].elementCount,
-                             static_cast<unsigned long long>(victim[i].entries_handle));
-                std::abort();
-            }
-            // A concurrent exact retirement may have taken the count to zero
-            // after this migration moved past the chunk. The old-valid bit is
-            // already clear and the entire segment is complete, so this handle
-            // is an empty old-table husk owned solely by the retiring segment.
-            if (victim[i].entries_handle != 0) {
-                TrlEntriesFree(victim[i].entries_handle);
-                victim[i].entries_handle = 0;
-                victim[i].capacityBytes = 0;
-            }
-            victim[i].~Chunk();
-        }
-        std::free(victim);
-        g_seg_frees.fetch_add(1, std::memory_order_relaxed);
+        // Entry payloads are already released parent-by-parent. Keep the tiny
+        // metadata segment until snap2's grace period: diagnostics traverse
+        // chunk metadata without locks, so freeing the segment here would turn
+        // their attach-check/ChunkAt pair into a UAF race.
     };
 
     try {
@@ -3771,9 +3707,15 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
         // every old parent occupying those higher indices has retired. Other
         // migration kinds retain forward order (narrow depends on even-pair
         // leaders consuming their odd sibling).
-        for (size_t step = 0; step < old_num_chunks; ++step) {
+        const size_t migrate_begin = mod_level >= 0
+            ? static_cast<size_t>(snap2->levels[static_cast<size_t>(mod_level)].baseChunk)
+            : 0;
+        const size_t migrate_count = mod_level >= 0
+            ? static_cast<size_t>(snap2->levels[static_cast<size_t>(mod_level)].chunkCount)
+            : 0;
+        for (size_t step = 0; step < migrate_count; ++step) {
             const size_t cidx = widened_level >= 0
-                ? old_num_chunks - 1 - step : step;
+                ? migrate_begin + migrate_count - 1 - step : migrate_begin + step;
             const uint32_t chunk_level = LevelForChunkIdxInLayout(cidx, snap2->levels);
             const bool is_widened_level =
                 widened_level >= 0 && chunk_level == static_cast<uint32_t>(widened_level);
@@ -3807,7 +3749,7 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                 // "leaves the level's new chunks empty" contract already specifies.
                 // (SIGSEGV here at trl_map.cpp:3022 on the first lazy-segment arm.)
                 if (!LayoutChunkSegmentAttached(*snap2, cidx)) {
-                    mig->old_chunk_valid[cidx].store(0, std::memory_order_release);
+                    RetireMigrationChunk(mig, cidx);
                     UnlockLayoutChunk(*snap2, cidx);
                     release_completed_old_segment(cidx);
                     continue;
@@ -3821,22 +3763,17 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                                  resized_empty_level);
                     std::abort();
                 }
-                mig->old_chunk_valid[cidx].store(0, std::memory_order_release);
+                RetireMigrationChunk(mig, cidx);
                 UnlockLayoutChunk(*snap2, cidx);
                 release_completed_old_segment(cidx);
                 continue;
             }
 
-            // DETACHED SLOT (arch v2 4e): a released spare level has no source
-            // segments -- nothing to migrate, and touching the null pointer was
-            // the pp2-gate SIGSEGV (widening LIVE level 3 walked ALL chunks and
-            // crashed on another level's detached range). Mark the old chunk
-            // non-authoritative and skip; the fully-allocated staging table
-            // leaves the level's new chunks empty, which is exactly what an
-            // empty level is. NOTE this re-attaches the skeleton in the new
-            // layout -- a transient; the slot's next reset detaches it again.
+            // DETACHED SLOT: the changed level has no source segment for this
+            // chunk, so retire its authority byte without allocating either
+            // side. Lazy successor storage remains detached until first write.
             if (!LayoutChunkSegmentAttached(*snap2, cidx)) {
-                mig->old_chunk_valid[cidx].store(0, std::memory_order_release);
+                RetireMigrationChunk(mig, cidx);
                 release_completed_old_segment(cidx);
                 continue;
             }
@@ -3880,7 +3817,7 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                 Chunk& sch = ChunkAt(*snap2, sib);
                 MergeRepackNarrowedChunk(*snap2, *mig, static_cast<size_t>(narrowed_level),
                                          local_i / 2);
-                mig->old_chunk_valid[sib].store(0, std::memory_order_release);
+                RetireMigrationChunk(mig, sib);
                 mig->flips.fetch_add(1, std::memory_order_relaxed);
                 if (sch.entries_handle != 0) TrlEntriesFree(sch.entries_handle);
                 sch.entries_handle = 0;
@@ -3899,27 +3836,6 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                 // ── La-repack ────────────────────────────────────────────
                 // Same slots/bitmap/count; entries repacked to the new bpe.
                 ReLaRepackChunk(*snap2, *mig, static_cast<size_t>(relad_level), cidx);
-            } else {
-                // ── Handle transfer ──────────────────────────────────────
-                // A non-modified chunk's packed stream is bit-identical in
-                // the new layout (same local slots, same bpe); only its table
-                // position shifts. Move the struct instead of copying entries.
-                // Levels before the modified one keep their index; levels after
-                // shift up (widen) or down (narrow). Append: no shift at all.
-                uint64_t dst_idx;
-                if (mod_level < 0 || chunk_level < static_cast<uint32_t>(mod_level)) {
-                    dst_idx = cidx;
-                } else {
-                    dst_idx = shift_up ? (cidx + shift_chunks) : (cidx - shift_chunks);
-                }
-                LockChunkAt(mig->staging_lock_bitmap, dst_idx);
-                Chunk& dst = StagingChunkForWrite(*mig, dst_idx);
-                dst.bitmap = ch.bitmap;
-                dst.entries_handle = ch.entries_handle;
-                dst.elementCount = ch.elementCount;
-                dst.capacityBytes = ch.capacityBytes;
-                ch.entries_handle = 0;  // ownership moved: nothing to free below
-                UnlockChunkAt(mig->staging_lock_bitmap, dst_idx);
             }
 
             // Old-table chunk is no longer authoritative: Get/Put route to
@@ -3927,7 +3843,7 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
             // lock, so a reader that locked the chunk and rechecked valid
             // cannot race it. Free the repack parent's buffer now (transfer
             // path nulled the handle) so we never hold a duplicate.
-            mig->old_chunk_valid[cidx].store(0, std::memory_order_release);
+            RetireMigrationChunk(mig, cidx);
             if (is_widened_level) {
                 const uint64_t local_i = cidx - mig->widen_old_base_chunk;
                 // Splits are strictly descending within this level. Publishing
@@ -3959,10 +3875,7 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
         rcu_assign_pointer(layout_, snap3);
         urcu_memb_synchronize_rcu();
 
-        FreeLayoutTables(snap2);  // old chunk table + old lock bitmap
-        mig->staging_segs = nullptr;          // transferred to snap3
-        mig->num_staging_segs = 0;
-        mig->staging_lock_bitmap = nullptr;   // transferred to snap3
+        FreeLayoutTables(snap2);  // releases old level stores after last shared reference
         mig->num_staging_chunks = 0;
         FreeMigrationState(mig);  // old_chunk_valid array
         delete mig;
@@ -4660,16 +4573,15 @@ std::vector<uint16_t> TRLMap::GetByHashInLevel(uint64_t hash, uint32_t onlyLevel
         const uint64_t chunkIdxOld = TrlSlotChunkIndex(slotOld);
 
         const MigrationState* mig = lay.mig;
-        bool use_staging_chunk =
-            mig != nullptr && chunkIdxOld < mig->old_num_chunks &&
-            mig->old_chunk_valid[chunkIdxOld].load(std::memory_order_acquire) == 0;
+        bool use_staging_chunk = MigrationTracks(mig, chunkIdxOld) &&
+                                 MigrationAuthority(mig, chunkIdxOld) == 0;
 
         if (!use_staging_chunk) {
             LockLayoutChunk(lay, chunkIdxOld);
             // The migration loop flips valid 1→0 under this same chunk lock;
             // recheck once now that we hold it. Monotonic, so no loop.
-            if (mig != nullptr && chunkIdxOld < mig->old_num_chunks &&
-                mig->old_chunk_valid[chunkIdxOld].load(std::memory_order_acquire) == 0) {
+            if (MigrationTracks(mig, chunkIdxOld) &&
+                MigrationAuthority(mig, chunkIdxOld) == 0) {
                 UnlockLayoutChunk(lay, chunkIdxOld);
                 use_staging_chunk = true;
             }
@@ -4680,6 +4592,7 @@ std::vector<uint16_t> TRLMap::GetByHashInLevel(uint64_t hash, uint32_t onlyLevel
         const LevelState* stPtr;
         Chunk** chunk_segs;
         std::atomic<uint8_t>* lock_table;
+        uint64_t physicalChunkIdx;
         if (use_staging_chunk) {
             const LevelState& st_st = mig->staging_levels[li];
             const uint8_t bspN = st_st.cfg.bitSpacePower;
@@ -4687,20 +4600,22 @@ std::vector<uint16_t> TRLMap::GetByHashInLevel(uint64_t hash, uint32_t onlyLevel
             slot = st_st.baseSlot + localNew;
             chunkIdx = TrlSlotChunkIndex(slot);
             stPtr = &st_st;
-            chunk_segs = mig->staging_segs;
-            lock_table = mig->staging_lock_bitmap;
-            LockChunkAt(lock_table, chunkIdx);
+            chunk_segs = st_st.storage->chunk_segs;
+            lock_table = st_st.storage->lock_bitmap;
+            physicalChunkIdx = chunkIdx - st_st.baseChunk;
+            LockChunkAt(lock_table, physicalChunkIdx);
         } else {
             slot = slotOld;
             chunkIdx = chunkIdxOld;
             stPtr = &lay.levels[li];
-            chunk_segs = lay.chunk_segs;
-            lock_table = lay.lock_bitmap;
+            chunk_segs = stPtr->storage->chunk_segs;
+            lock_table = stPtr->storage->lock_bitmap;
+            physicalChunkIdx = chunkIdx - stPtr->baseChunk;
         }
 
         // Released spare slot (arch v2 4e): no storage attached == empty.
-        if (chunk_segs[chunkIdx >> kChunkSegLog2] == nullptr) {
-            UnlockChunkAt(lock_table, chunkIdx);
+        if (chunk_segs[physicalChunkIdx >> kChunkSegLog2] == nullptr) {
+            UnlockChunkAt(lock_table, physicalChunkIdx);
             return;
         }
 
@@ -4712,12 +4627,12 @@ std::vector<uint16_t> TRLMap::GetByHashInLevel(uint64_t hash, uint32_t onlyLevel
         const uint64_t bitOffset = TrlSlotBitOffsetInChunk(slot);
         const uint64_t lookahead = ExtractLookahead(hash, bsp, laBits, lookaheadConsumed_);
 
-        const Chunk& chunk = SegAt(chunk_segs, chunkIdx);
+        const Chunk& chunk = SegAt(chunk_segs, physicalChunkIdx);
         const uint64_t slotByte = bitOffset / 8;
         const uint64_t slotBit = bitOffset % 8;
         const bool bitmapSet = (chunk.bitmap[slotByte] & (1U << slotBit)) != 0;
         if (!bitmapSet) {
-            UnlockChunkAt(lock_table, chunkIdx);
+            UnlockChunkAt(lock_table, physicalChunkIdx);
             return;
         }
 
@@ -4725,7 +4640,7 @@ std::vector<uint16_t> TRLMap::GetByHashInLevel(uint64_t hash, uint32_t onlyLevel
         const uint32_t elementCount = chunk.elementCount;
         if (targetArray == nullptr || elementCount == 0) {
             ReleaseEntries(chunk.entries_handle);
-            UnlockChunkAt(lock_table, chunkIdx);
+            UnlockChunkAt(lock_table, physicalChunkIdx);
             return;
         }
 
@@ -4811,7 +4726,7 @@ std::vector<uint16_t> TRLMap::GetByHashInLevel(uint64_t hash, uint32_t onlyLevel
             }
         }
         ReleaseEntries(chunk.entries_handle);
-        UnlockChunkAt(lock_table, chunkIdx);
+        UnlockChunkAt(lock_table, physicalChunkIdx);
     };
 
     // DELTA FIRST. Routes waiting in the insert delta are NEWER than anything in
@@ -5502,13 +5417,11 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value,
 
         // Migration-redirected chunk: rare; the per-key path handles staging
         // routing/locking. Segment bytes were already appended above.
-        bool redirected =
-            mig != nullptr && cidx < mig->old_num_chunks &&
-            mig->old_chunk_valid[cidx].load(std::memory_order_acquire) == 0;
+        bool redirected = MigrationTracks(mig, cidx) &&
+                          MigrationAuthority(mig, cidx) == 0;
         if (!redirected) {
             LockLayoutChunk(lay, cidx);
-            if (mig != nullptr && cidx < mig->old_num_chunks &&
-                mig->old_chunk_valid[cidx].load(std::memory_order_acquire) == 0) {
+            if (MigrationTracks(mig, cidx) && MigrationAuthority(mig, cidx) == 0) {
                 UnlockLayoutChunk(lay, cidx);
                 redirected = true;
             }
@@ -5885,8 +5798,9 @@ void TRLMap::RemoveMatchingFromLevel(const Layout& lay, uint32_t level_idx,
     // width-clamped comparison are automatically in staging terms.
     const MigrationState* mig = lay.mig;
     if (mig == nullptr) {
-        (void)RemoveMatchingFromLevelSide(lay.levels[level_idx], lay.chunk_segs,
-                                          lay.lock_bitmap, level_idx, hash,
+        const LevelState& only = lay.levels[level_idx];
+        (void)RemoveMatchingFromLevelSide(only, only.storage->chunk_segs,
+                                          only.storage->lock_bitmap, level_idx, hash,
                                           to_remove, nullptr);
         return;
     }
@@ -5894,19 +5808,19 @@ void TRLMap::RemoveMatchingFromLevel(const Layout& lay, uint32_t level_idx,
     const uint64_t local =
         (st.cfg.bitSpacePower == 0) ? 0 : (hash >> (64 - st.cfg.bitSpacePower));
     const uint64_t chunkIdx = TrlSlotChunkIndex(st.baseSlot + local);
-    const bool flipped =
-        chunkIdx < mig->old_num_chunks &&
-        mig->old_chunk_valid[chunkIdx].load(std::memory_order_acquire) == 0;
+    const bool flipped = MigrationTracks(mig, chunkIdx) &&
+                         MigrationAuthority(mig, chunkIdx) == 0;
     if (!flipped) {
-        if (RemoveMatchingFromLevelSide(st, lay.chunk_segs, lay.lock_bitmap,
+        if (RemoveMatchingFromLevelSide(st, st.storage->chunk_segs,
+                                        st.storage->lock_bitmap,
                                         level_idx, hash, to_remove, mig)) {
             return;  // handled on the live side (authoritative under its lock)
         }
         // flipped between routing and locking: fall through to staging
     }
-    (void)RemoveMatchingFromLevelSide(mig->staging_levels[level_idx],
-                                      mig->staging_segs,
-                                      mig->staging_lock_bitmap, level_idx, hash,
+    const LevelState& staging = mig->staging_levels[level_idx];
+    (void)RemoveMatchingFromLevelSide(staging, staging.storage->chunk_segs,
+                                      staging.storage->lock_bitmap, level_idx, hash,
                                       to_remove, nullptr);
 }
 
@@ -5925,27 +5839,28 @@ bool TRLMap::RemoveMatchingFromLevelSide(const LevelState& st, Chunk** chunk_seg
     const uint64_t slot = st.baseSlot + local;
     const uint64_t bitOffset = TrlSlotBitOffsetInChunk(slot);
     const uint64_t chunkIdx = TrlSlotChunkIndex(slot);
+    const uint64_t physicalChunkIdx = chunkIdx - st.baseChunk;
 
-    LockChunkAt(lock_table, chunkIdx);
+    LockChunkAt(lock_table, physicalChunkIdx);
     // Live-side authority recheck: the migration loop flips old_chunk_valid
     // under this same lock, so holding it and seeing valid==1 makes this chunk
     // authoritative for the whole operation. If it flipped before we locked,
     // the entries now live in staging — the caller retries there.
-    if (recheck_mig != nullptr && chunkIdx < recheck_mig->old_num_chunks &&
-        recheck_mig->old_chunk_valid[chunkIdx].load(std::memory_order_acquire) == 0) {
-        UnlockChunkAt(lock_table, chunkIdx);
+    if (MigrationTracks(recheck_mig, chunkIdx) &&
+        MigrationAuthority(recheck_mig, chunkIdx) == 0) {
+        UnlockChunkAt(lock_table, physicalChunkIdx);
         return false;
     }
-    if (chunk_segs[chunkIdx >> kChunkSegLog2] == nullptr) {
-        UnlockChunkAt(lock_table, chunkIdx);
+    if (chunk_segs[physicalChunkIdx >> kChunkSegLog2] == nullptr) {
+        UnlockChunkAt(lock_table, physicalChunkIdx);
         return true;   // released slot: nothing to remove
     }
-    Chunk& chunk = SegAt(chunk_segs, chunkIdx);
+    Chunk& chunk = SegAt(chunk_segs, physicalChunkIdx);
     const size_t bmByte = static_cast<size_t>(bitOffset / 8);
     const size_t bmBit = bitOffset % 8;
     if ((chunk.bitmap[bmByte] & (1u << bmBit)) == 0 || chunk.elementCount == 0 ||
         chunk.entries_handle == 0) {
-        UnlockChunkAt(lock_table, chunkIdx);
+        UnlockChunkAt(lock_table, physicalChunkIdx);
         return true;
     }
     if (!ValidateChunkLocked(chunk, bpe, "remove-pre", chunkIdx)) {
@@ -6033,7 +5948,7 @@ bool TRLMap::RemoveMatchingFromLevelSide(const LevelState& st, Chunk** chunk_seg
     const uint32_t K = static_cast<uint32_t>(indices.size());
     if (K == 0) {
         ReleaseEntries(chunk.entries_handle);
-        UnlockChunkAt(lock_table, chunkIdx);
+        UnlockChunkAt(lock_table, physicalChunkIdx);
         return true;
     }
     const uint32_t keptCount = (runEnd - runStart) - K;
@@ -6113,7 +6028,7 @@ bool TRLMap::RemoveMatchingFromLevelSide(const LevelState& st, Chunk** chunk_seg
         }
         std::abort();
     }
-    UnlockChunkAt(lock_table, chunkIdx);
+    UnlockChunkAt(lock_table, physicalChunkIdx);
     return true;
 }
 
@@ -6408,12 +6323,11 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
             continue;
         }
 
-        bool redirected = mig != nullptr && cidx < mig->old_num_chunks &&
-                          mig->old_chunk_valid[cidx].load(std::memory_order_acquire) == 0;
+        bool redirected = MigrationTracks(mig, cidx) &&
+                          MigrationAuthority(mig, cidx) == 0;
         if (!redirected) {
             LockLayoutChunk(lay, cidx);
-            if (mig != nullptr && cidx < mig->old_num_chunks &&
-                mig->old_chunk_valid[cidx].load(std::memory_order_acquire) == 0) {
+            if (MigrationTracks(mig, cidx) && MigrationAuthority(mig, cidx) == 0) {
                 UnlockLayoutChunk(lay, cidx);
                 redirected = true;
             }
@@ -7327,8 +7241,8 @@ void TRLMap::CompactHashWithLayout(const Layout& lay, uint64_t hash,
     // apply. Decompose onto the redirect-aware general paths, preserving the
     // insert-before-remove superset envelope: insert first, then same-level
     // removals, then foreign.
-    if (lay.mig != nullptr && chunkIdx < lay.mig->old_num_chunks &&
-        lay.mig->old_chunk_valid[chunkIdx].load(std::memory_order_acquire) == 0) {
+    if (MigrationTracks(lay.mig, chunkIdx) &&
+        MigrationAuthority(lay.mig, chunkIdx) == 0) {
         UnlockLayoutChunk(lay, chunkIdx);
         InsertFromHash(hash, new_value, /*appendToLog=*/false, sstable_id,
                        /*acquire_lock=*/true);
@@ -7603,9 +7517,8 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
     uint64_t slot = GlobalSlotForHashAndValueWithLevels(hash, value, lay.levels, &levelIdx, &localSlot);
     uint64_t chunkIdxOld = TrlSlotChunkIndex(slot);
 
-    bool use_staging_chunk =
-        mig != nullptr && chunkIdxOld < mig->old_num_chunks &&
-        mig->old_chunk_valid[chunkIdxOld].load(std::memory_order_acquire) == 0;
+    bool use_staging_chunk = MigrationTracks(mig, chunkIdxOld) &&
+                             MigrationAuthority(mig, chunkIdxOld) == 0;
 
     bool live_lock_held = false;
     if (acquire_lock && !use_staging_chunk) {
@@ -7613,8 +7526,8 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
         live_lock_held = true;
         // The migration loop flips valid 1→0 under this same chunk lock;
         // recheck once now that we hold it. Monotonic, so no loop.
-        if (mig != nullptr && chunkIdxOld < mig->old_num_chunks &&
-            mig->old_chunk_valid[chunkIdxOld].load(std::memory_order_acquire) == 0) {
+        if (MigrationTracks(mig, chunkIdxOld) &&
+            MigrationAuthority(mig, chunkIdxOld) == 0) {
             UnlockLayoutChunk(lay, chunkIdxOld);
             live_lock_held = false;
             use_staging_chunk = true;
@@ -7640,9 +7553,10 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
     uint64_t bitOffset = TrlSlotBitOffsetInChunk(slot);
     uint64_t chunkIdx = TrlSlotChunkIndex(slot);
 
-    std::atomic<uint8_t>* lock_table = use_staging_chunk ? mig->staging_lock_bitmap : lay.lock_bitmap;
+    std::atomic<uint8_t>* lock_table = st.storage->lock_bitmap;
+    const uint64_t physicalChunkIdx = chunkIdx - st.baseChunk;
     if (acquire_lock && use_staging_chunk) {
-        LockChunkAt(lock_table, chunkIdx);
+        LockChunkAt(lock_table, physicalChunkIdx);
     }
 
     if (appendToLog) {
@@ -7652,9 +7566,9 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
         AppendToSstableSegment(lay, hash, sstable_id);
     }
 
-    Chunk** chunk_segs = use_staging_chunk ? mig->staging_segs : lay.chunk_segs;
+    Chunk** chunk_segs = st.storage->chunk_segs;
 
-    if (chunk_segs[chunkIdx >> kChunkSegLog2] == nullptr) {
+    if (chunk_segs[physicalChunkIdx >> kChunkSegLog2] == nullptr) {
         // Was: abort, on the 4e premise that activation precedes the first value. With
         // lazy segments a detached slot is reachable here by design, so materialise it.
         // A silent drop would be permanent route loss, so failure to attach still aborts.
@@ -7672,7 +7586,7 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
             std::abort();
         }
     }
-    Chunk& chunk = SegAt(chunk_segs, chunkIdx);
+    Chunk& chunk = SegAt(chunk_segs, physicalChunkIdx);
     const size_t bitOffsetInChunk = static_cast<size_t>(bitOffset);
     const size_t bitmapByte = bitOffsetInChunk / 8;
     const size_t bitmapBit = bitOffsetInChunk % 8;
@@ -7695,7 +7609,7 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
             std::fprintf(stderr, "[trlmap] insert DROPPED: initial alloc failed, chunk %llu\n",
                          static_cast<unsigned long long>(chunkIdx));
             if (acquire_lock) {
-                UnlockChunkAt(lock_table, chunkIdx);
+                UnlockChunkAt(lock_table, physicalChunkIdx);
             }
             return; // Allocation failure
         }
@@ -7900,7 +7814,7 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
             std::fprintf(stderr, "[trlmap] insert DROPPED: realloc failed, chunk %llu heap %zu\n",
                          static_cast<unsigned long long>(chunkIdx), newHeapSize);
             if (acquire_lock) {
-                UnlockChunkAt(lock_table, chunkIdx);
+                UnlockChunkAt(lock_table, physicalChunkIdx);
             }
             return; // Allocation failure
         }
@@ -8014,7 +7928,7 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
     // std::cerr << std::flush;
 
     if (acquire_lock) {
-        UnlockChunkAt(lock_table, chunkIdx);
+        UnlockChunkAt(lock_table, physicalChunkIdx);
     }
 }
 

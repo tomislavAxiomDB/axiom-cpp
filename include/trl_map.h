@@ -855,6 +855,7 @@ private:
         size_t num_segs = 0;
         std::atomic<uint8_t>* lock_bitmap = nullptr;
         size_t num_chunks = 0;
+        ~LevelStorage();
     };
     struct LevelState {
         LevelConfig cfg;
@@ -905,8 +906,8 @@ private:
                entry_la == (q >> (laBits - wAlt));
     }
     // ─── RCU-published layout snapshot ──────────────────────────────────────
-    // The entire mutable layout — levels, chunk table, lock bitmap, sizes, and
-    // any in-flight migration state — lives behind a single immutable heap
+    // The mutable routing geometry and any in-flight migration state live
+    // behind a single immutable heap
     // snapshot published via userspace-RCU (urcu-memb flavor).
     //
     // Readers (Get/Put/Compact/serialize/diagnostics): enter a read-side
@@ -919,28 +920,22 @@ private:
     // Writer (WidenLevelBitspace, serialized by widen_mutex_): builds the
     // successor snapshot off to the side, publishes it with rcu_assign_pointer,
     // waits one grace period (synchronize_rcu), and only then frees storage
-    // that the retired snapshot references. Chunk/lock-bitmap arrays transfer
-    // ownership between snapshots; they are freed exactly once, after the last
-    // snapshot referencing them is retired.
+    // that the retired snapshot references. Each level owns a reference-counted
+    // physical store; unchanged levels share that store across snapshots, while
+    // only the level whose geometry changes receives a successor store.
     // ─── Segmented chunk table (#43) ────────────────────────────────────────
-    // Chunk storage is a page table of fixed 4096-chunk segments. Global chunk
-    // indices and every caller's routing are unchanged; ChunkAt() is the only
-    // storage accessor. This makes a slot range attachable/detachable in O(1)
-    // (a segment pointer), which is what level ping-pong reset (arch v2 4e)
-    // and per-level migration staging need; in this commit every segment is
-    // still eagerly allocated, so behavior is identical to the flat table.
+    // Each level's physical store is a page table of fixed 4096-chunk segments.
+    // Global chunk indices remain the logical routing namespace; ChunkAt()
+    // resolves them to a level-local index. Segments attach lazily when enabled.
     static constexpr unsigned kChunkSegLog2 = 12;
     static constexpr size_t kChunksPerSeg = size_t{1} << kChunkSegLog2;
     struct MigrationState {
         std::vector<LevelState> staging_levels;
-        Chunk** staging_segs = nullptr;
-        size_t num_staging_segs = 0;
-        std::atomic<uint8_t>* staging_lock_bitmap = nullptr;
         size_t num_staging_chunks = 0;
-        // 1 = chunk c is still authoritative in the live (old) table; flips to
-        // 0 (under chunk c's lock) once its entries have been migrated into
-        // staging. Monotonic 1→0, so lock-then-recheck needs no loop.
+        // Authority bytes exist only for the level being changed. The byte for
+        // global chunk (old_chunk_base + i) flips 1→0 under that chunk's lock.
         std::atomic<uint8_t>* old_chunk_valid = nullptr;
+        uint64_t old_chunk_base = 0;
         size_t old_num_chunks = 0;
         // Widen-only, level-local descending authority frontier. Parents with
         // local index <= frontier remain authoritative; parents above it have
@@ -958,13 +953,22 @@ private:
     };
     struct Layout {
         std::vector<LevelState> levels;
-        Chunk** chunk_segs = nullptr;   // page table; segments own the Chunk storage
-        size_t num_segs = 0;
-        std::atomic<uint8_t>* lock_bitmap = nullptr;  // stays flat (1B/chunk, tiny)
         size_t num_chunks = 0;
         uint64_t bit_space_size = 0;
         MigrationState* mig = nullptr;  // non-null only while a widen is migrating
     };
+    static inline bool MigrationTracks(const MigrationState* mig, uint64_t cidx) {
+        return mig != nullptr && cidx >= mig->old_chunk_base &&
+               cidx - mig->old_chunk_base < mig->old_num_chunks;
+    }
+    static inline uint8_t MigrationAuthority(const MigrationState* mig, uint64_t cidx) {
+        return mig->old_chunk_valid[cidx - mig->old_chunk_base].load(
+            std::memory_order_acquire);
+    }
+    static inline void RetireMigrationChunk(MigrationState* mig, uint64_t cidx) {
+        mig->old_chunk_valid[cidx - mig->old_chunk_base].store(
+            0, std::memory_order_release);
+    }
     static inline Chunk& SegAt(Chunk** segs, uint64_t cidx) {
         return segs[cidx >> kChunkSegLog2][cidx & (kChunksPerSeg - 1)];
     }
@@ -979,13 +983,12 @@ private:
     static inline Chunk& ChunkAt(const Layout& lay, uint64_t cidx) {
         const uint32_t li = LevelForChunkIdxStatic(lay.levels, cidx);
         const LevelState& lv = lay.levels[li];
-        if (lv.storage != nullptr) {
-            return SegAt(lv.storage->chunk_segs, cidx - lv.baseChunk);
-        }
-        return SegAt(lay.chunk_segs, cidx);
+        return SegAt(lv.storage->chunk_segs, cidx - lv.baseChunk);
     }
     static inline Chunk& StagingChunkAt(const MigrationState& mig, uint64_t cidx) {
-        return SegAt(mig.staging_segs, cidx);
+        const uint32_t li = LevelForChunkIdxStatic(mig.staging_levels, cidx);
+        const LevelState& lv = mig.staging_levels[li];
+        return SegAt(lv.storage->chunk_segs, cidx - lv.baseChunk);
     }
     // Allocate a segment table for num_chunks chunks. Rounds storage up to whole segments;
     // the padding chunks past num_chunks are never indexed.
@@ -1270,19 +1273,21 @@ private:
     // Allocates the chunk table + lock bitmap for the given level set and wraps
     // them in a heap Layout (mig = nullptr). Throws std::bad_alloc on failure.
     static Layout* BuildLayoutOrThrow(std::vector<LevelState> levels, uint64_t bit_space_size);
+    static std::shared_ptr<LevelStorage> BuildLevelStorageOrThrow(size_t num_chunks);
     // Centralized physical access seam. Callers route with a global logical
-    // chunk id; these helpers resolve the storage/lock namespace. Today that
-    // namespace is layout-global. The incremental geometry implementation
-    // changes only these helpers when a level owns a replacement store.
+    // chunk id; these helpers resolve it into the owning level's local
+    // storage/lock namespace.
     static void LockLayoutChunk(const Layout& lay, uint64_t chunk_idx);
     static void UnlockLayoutChunk(const Layout& lay, uint64_t chunk_idx);
     static bool LayoutChunkSegmentAttached(const Layout& lay, uint64_t chunk_idx);
+    static void LockStagingChunk(const MigrationState& mig, uint64_t chunk_idx);
+    static void UnlockStagingChunk(const MigrationState& mig, uint64_t chunk_idx);
     // Frees a snapshot's OWN storage: chunk table (destructing chunks) and lock
     // bitmap. Does not touch MigrationState. Safe only after no reader can hold
     // the snapshot (post-grace-period, destructor, or never-published).
     static void FreeLayoutTables(Layout* lay) noexcept;
-    // Frees staging tables + valid array owned by a MigrationState. Safe only
-    // when the staging tables did NOT transfer into a successor snapshot.
+    // Drops staging level-store references and frees the changed level's
+    // authority array. Shared stores survive in any published successor.
     static void FreeMigrationState(MigrationState* mig) noexcept;
     void InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog = true,
                        const std::string& sstable_id = std::string(),

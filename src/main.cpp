@@ -4166,11 +4166,11 @@ int main(int argc, char* argv[]) {
             const uint64_t churn_routes = static_cast<uint64_t>(std::max<int64_t>(0, churn_ops));
             const uint64_t originated = load_routes > UINT64_MAX - churn_routes
                 ? UINT64_MAX : load_routes + churn_routes;
-            // Compaction publishes replacement routes before retiring their
-            // inputs. In the strict worst case every originated route is
-            // duplicated during that transition, so price 2x from startup.
-            config.trlmap_expected_live_entries = originated > UINT64_MAX / 2
-                ? UINT64_MAX : std::max<uint64_t>(1, originated * 2);
+            // Contract for every route the workload can originate. Progressive
+            // compaction overlaps source and destination only for its active
+            // chunk; charging a map-wide 2x duplication here overprovisioned K
+            // by one bit and drove a nominal 5% target below 1% in practice.
+            config.trlmap_expected_live_entries = std::max<uint64_t>(1, originated);
         }
         config.trlmap_widen_poll_ms = 50;
         config.compaction_poll_ms = 20;
