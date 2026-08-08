@@ -4027,7 +4027,11 @@ size_t Database::AdaptiveSetBytes() const {
     // 100M does: fold ratio ~2.3, structural WA ~6.5, flat in N. The price
     // is memtable RAM ∝ 1.5% of on-disk data -- 2.4GB at 1B keys.
     constexpr double kRatio = 66.0;
-    constexpr double kMax = 4096.0 * 1024 * 1024;  // author-set ceiling (binds ~1.7B keys)
+    constexpr double kDefaultMax = 4096.0 * 1024 * 1024;
+    const double kMax = config_.max_adaptive_memtable_size == 0
+        ? kDefaultMax
+        : static_cast<double>(config_.num_memtables) *
+              static_cast<double>(config_.max_adaptive_memtable_size);
     const double adaptive = static_cast<double>(disk_bytes) / kRatio;
     return static_cast<size_t>(std::min(kMax, std::max(base, adaptive)));
 }

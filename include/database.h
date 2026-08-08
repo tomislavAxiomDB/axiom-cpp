@@ -63,6 +63,10 @@ struct DatabaseConfig {
     // Maximum size per memtable (default: 64 MiB)
     size_t max_memtable_size = 64 * 1024 * 1024;
 
+    // Optional adaptive-growth ceiling per memtable shard. Zero preserves the
+    // historical 4 GiB aggregate ceiling.
+    size_t max_adaptive_memtable_size = 0;
+
     // Write backpressure (RocksDB-style slowdown/stop), bounding the flush
     // backlog so a write burst can never queue unbounded memtable memory
     // (measured failure: a 100M load outran flush and silently held ~22 GB).

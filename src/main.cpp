@@ -3988,6 +3988,7 @@ int main(int argc, char* argv[]) {
         double update_frac = 0.5, widen_ratio = 0.5, narrow_ratio = 0.0,
                governor_fill = 0.785, governor_fpr = 0.05;
         long long memtable_kb = 512;  // default 512 KB; bump for large runs
+        long long max_memtable_kb = 0;  // 0 preserves the adaptive policy's legacy cap
         // 0 = let DatabaseConfig auto-size the shard count (cores, clamped 2..16). This
         // was hardcoded to 2 while the harness ran 8 churn writers, so four writers sat
         // permanently on each shard's exclusive rwlock -- 24.64% of all on-CPU time in
@@ -4034,6 +4035,8 @@ int main(int argc, char* argv[]) {
             else if (arg == "--governor-fill") { if (i+1>=argc) exit(1); governor_fill = std::stod(argv[++i]); }
             else if (arg == "--governor-fpr") { if (i+1>=argc) exit(1); governor_fpr = std::stod(argv[++i]); }
             else if (arg == "--memtable-mb") memtable_kb = 1024 * next_val("--memtable-mb");
+            else if (arg == "--max-memtable-mb")
+                max_memtable_kb = 1024 * next_val("--max-memtable-mb");
             else if (arg == "--num-memtables") num_memtables_opt = next_val("--num-memtables");
             else if (arg == "--compaction-threads") compaction_threads = (int)next_val("--compaction-threads");
             else if (arg == "--merge-partitions") merge_partitions = (int)next_val("--merge-partitions");
@@ -4061,6 +4064,14 @@ int main(int argc, char* argv[]) {
         config.data_directory = data_dir;
         config.num_memtables = (size_t)num_memtables_opt;
         config.max_memtable_size = (size_t)memtable_kb * 1024;
+        if (max_memtable_kb != 0) {
+            if (max_memtable_kb < memtable_kb) {
+                std::cerr << "--max-memtable-mb must be >= --memtable-mb" << std::endl;
+                return 1;
+            }
+            config.max_adaptive_memtable_size =
+                static_cast<size_t>(max_memtable_kb) * 1024;
+        }
         // SSTable write-buffer size in 4KB pages (64KB default). Overridable for
         // IO-shaping experiments: fio on this device shows 64KB writes cap near
         // 331 MB/s regardless of thread count, while 1MB writes reach ~397 MB/s
