@@ -850,6 +850,12 @@ private:
 
     // Multi-level directory (level segmentation).
     // levels_[i] owns slots [baseSlot, baseSlot + (1<<bitSpacePower)).
+    struct LevelStorage {
+        Chunk** chunk_segs = nullptr;
+        size_t num_segs = 0;
+        std::atomic<uint8_t>* lock_bitmap = nullptr;
+        size_t num_chunks = 0;
+    };
     struct LevelState {
         LevelConfig cfg;
         uint64_t baseSlot = 0;
@@ -857,6 +863,10 @@ private:
         uint64_t baseChunk = 0;      // baseSlot / kTrlSlotsPerChunk
         uint64_t chunkCount = 0;     // slotCount / kTrlSlotsPerChunk
         uint32_t bitsPerEntry = 0;   // == 1 + cfg.lookaheadBits + cfg.valueBits
+        // Null for legacy/global storage. Geometry successors install a
+        // level-local store here, indexed from zero, so unrelated levels can
+        // retain their existing physical storage across a reshape.
+        std::shared_ptr<LevelStorage> storage;
         std::vector<uint64_t> continuationBitMask;
         // Per-value lookahead width registry (docs/trlmap_lookahead_registry.md):
         // value_widths[v - cfg.valueMin] = number of VALID lookahead bits for
@@ -958,7 +968,20 @@ private:
     static inline Chunk& SegAt(Chunk** segs, uint64_t cidx) {
         return segs[cidx >> kChunkSegLog2][cidx & (kChunksPerSeg - 1)];
     }
+    static inline uint32_t LevelForChunkIdxStatic(
+        const std::vector<LevelState>& levels, uint64_t cidx) {
+        for (uint32_t i = 0; i < static_cast<uint32_t>(levels.size()); ++i) {
+            const LevelState& lv = levels[i];
+            if (cidx >= lv.baseChunk && cidx < lv.baseChunk + lv.chunkCount) return i;
+        }
+        return static_cast<uint32_t>(levels.size() - 1);
+    }
     static inline Chunk& ChunkAt(const Layout& lay, uint64_t cidx) {
+        const uint32_t li = LevelForChunkIdxStatic(lay.levels, cidx);
+        const LevelState& lv = lay.levels[li];
+        if (lv.storage != nullptr) {
+            return SegAt(lv.storage->chunk_segs, cidx - lv.baseChunk);
+        }
         return SegAt(lay.chunk_segs, cidx);
     }
     static inline Chunk& StagingChunkAt(const MigrationState& mig, uint64_t cidx) {
@@ -1247,6 +1270,13 @@ private:
     // Allocates the chunk table + lock bitmap for the given level set and wraps
     // them in a heap Layout (mig = nullptr). Throws std::bad_alloc on failure.
     static Layout* BuildLayoutOrThrow(std::vector<LevelState> levels, uint64_t bit_space_size);
+    // Centralized physical access seam. Callers route with a global logical
+    // chunk id; these helpers resolve the storage/lock namespace. Today that
+    // namespace is layout-global. The incremental geometry implementation
+    // changes only these helpers when a level owns a replacement store.
+    static void LockLayoutChunk(const Layout& lay, uint64_t chunk_idx);
+    static void UnlockLayoutChunk(const Layout& lay, uint64_t chunk_idx);
+    static bool LayoutChunkSegmentAttached(const Layout& lay, uint64_t chunk_idx);
     // Frees a snapshot's OWN storage: chunk table (destructing chunks) and lock
     // bitmap. Does not touch MigrationState. Safe only after no reader can hold
     // the snapshot (post-grace-period, destructor, or never-published).
