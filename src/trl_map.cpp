@@ -3923,19 +3923,13 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
 // One map, one hash-output space. Every nonempty level uses this same integral
 // K, so a lookup behaves as probing partitions of one quotient-maplet rather
 // than summing independently tuned per-level filters.
-static int ComputeGlobalContractK(const std::vector<uint64_t>& counts, double p,
-                                  uint64_t population_floor = 0) {
+static int ComputeGlobalContractK(const std::vector<uint64_t>& counts, double p) {
     if (p <= 0.0 || counts.empty()) return 0;
     uint64_t N = 0;
     for (uint64_t c : counts) {
         if (N > UINT64_MAX - c) { N = UINT64_MAX; break; }
         N += c;
     }
-    // A declared horizon is an immutable contract, not a lower bound for an
-    // adaptive target. It already includes worst-case transition overlap.
-    // Letting transient counters exceed it change K would strand older routes
-    // in a different hash space—the exact failure fixed-first is preventing.
-    if (population_floor != 0) N = population_floor;
     if (N == 0) return 0;
     int k = static_cast<int>(std::ceil(
         std::log2(static_cast<double>(N) / p)));
@@ -3961,7 +3955,7 @@ uint32_t TRLMap::ContractKeffForLevel(uint32_t level_index, uint64_t n_projected
     counts[level_index] = n_projected;
     for (uint32_t c : consumed)
         if (c < L && c != level_index) counts[c] = 0;
-    const int global_k = ComputeGlobalContractK(counts, p, fixed_contract_entries_);
+    const int global_k = ComputeGlobalContractK(counts, p);
     bool stable_value_level = false;
     {
         RcuReadGuard rcu;
@@ -4069,8 +4063,6 @@ void TRLMap::LevelLoadWorkerMain() {
                     n_total += counts[j];
                 }
                 if (n_total > 0) {
-                    if (fixed_contract_entries_ != 0)
-                        n_total = fixed_contract_entries_;
                     const double kd = std::log2(static_cast<double>(n_total) /
                                                 level_load_governor_fpr_);
                     K_target = static_cast<int>(std::ceil(kd));
@@ -4438,7 +4430,7 @@ void TRLMap::LevelLoadWorkerMain() {
 
 void TRLMap::StartLevelLoadWorkers(double widen_load_threshold, std::chrono::milliseconds poll_period,
                                    double narrow_fill_threshold, double governor_fill_target,
-                                   double governor_fpr, uint64_t fixed_contract_entries,
+                                   double governor_fpr,
                                    std::function<bool()> compaction_ok) {
     StopLevelLoadWorkers();
     {
@@ -4449,7 +4441,6 @@ void TRLMap::StartLevelLoadWorkers(double widen_load_threshold, std::chrono::mil
     level_load_narrow_threshold_ = narrow_fill_threshold;
     level_load_governor_target_ = governor_fill_target;
     level_load_governor_fpr_ = governor_fpr;
-    fixed_contract_entries_ = fixed_contract_entries;
     level_load_compaction_ok_ = std::move(compaction_ok);
     governor_prev_target_.clear();
     governor_stable_.clear();
@@ -6055,11 +6046,13 @@ std::string TRLMap::DrainDiagString() const {
     double fc_now_total = 0.0;
     int field_k_drift_levels = 0;
     int global_k = 0;
-    if (level_load_governor_fpr_ > 0.0 && fixed_contract_entries_ > 0) {
-        global_k = static_cast<int>(std::ceil(std::log2(
-            static_cast<double>(fixed_contract_entries_) /
-            level_load_governor_fpr_)));
-        global_k = std::clamp(global_k, 2, 64);
+    if (level_load_governor_fpr_ > 0.0) {
+        std::vector<uint64_t> counts(lay.levels.size(), 0);
+        const uint64_t zmask = contract_zero_mask_.load(std::memory_order_relaxed);
+        for (size_t li = 0; li < lay.levels.size(); ++li)
+            if (li >= 64 || ((zmask >> li) & 1ULL) == 0)
+                counts[li] = GetLevelPackedEntryCount(li);
+        global_k = ComputeGlobalContractK(counts, level_load_governor_fpr_);
     }
     for (size_t li = 0; li < lay.levels.size(); ++li) {
         const LevelState& st = lay.levels[li];

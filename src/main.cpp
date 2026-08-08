@@ -4161,17 +4161,6 @@ int main(int argc, char* argv[]) {
         // per loaded key plus one route per churn Put. Using live keys alone
         // made K rise mid-run (29 -> 30), after older fingerprints had already
         // been irreversibly encoded at 29 bits.
-        {
-            const uint64_t load_routes = static_cast<uint64_t>(std::max<int64_t>(0, load_n));
-            const uint64_t churn_routes = static_cast<uint64_t>(std::max<int64_t>(0, churn_ops));
-            const uint64_t originated = load_routes > UINT64_MAX - churn_routes
-                ? UINT64_MAX : load_routes + churn_routes;
-            // Contract for every route the workload can originate. Progressive
-            // compaction overlaps source and destination only for its active
-            // chunk; charging a map-wide 2x duplication here overprovisioned K
-            // by one bit and drove a nominal 5% target below 1% in practice.
-            config.trlmap_expected_live_entries = std::max<uint64_t>(1, originated);
-        }
         config.trlmap_widen_poll_ms = 50;
         config.compaction_poll_ms = 20;
         config.disable_wal = no_wal;
@@ -4179,12 +4168,6 @@ int main(int argc, char* argv[]) {
         std::cout << "=== Churn Test === load " << load_n << ", churn " << churn_ops
                   << " ops (update-frac " << update_frac << "), " << get_threads
                   << " reader thread(s)" << std::endl;
-        const uint32_t fixed_global_k = config.trlmap_governor_fpr > 0.0
-            ? static_cast<uint32_t>(std::clamp(
-                  static_cast<int>(std::ceil(std::log2(
-                      static_cast<double>(config.trlmap_expected_live_entries) /
-                      config.trlmap_governor_fpr))), 2, 64))
-            : 0;
         std::cout << "  RUN_CONFIG load=" << load_n
                   << " churn_ops=" << churn_ops
                   << " fixed_keyspace=" << (fixed_keyspace ? 1 : 0)
@@ -4200,8 +4183,7 @@ int main(int argc, char* argv[]) {
                   << " max_adaptive_memtable_bytes="
                   << config.max_adaptive_memtable_size
                   << " target_mean_candidates=" << config.trlmap_governor_fpr
-                  << " fixed_contract_entries=" << config.trlmap_expected_live_entries
-                  << " fixed_global_k=" << fixed_global_k
+                  << " k_policy=adaptive-current-route-population"
                   << " lazy_segments="
                   << (std::getenv("AXIOM_TRLMAP_LAZY_SEGS") ? 1 : 0)
                   << " structural_validation="

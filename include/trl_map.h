@@ -786,7 +786,6 @@ public:
                                double narrow_fill_threshold = 0.0,
                                double governor_fill_target = 0.0,
                                double governor_fpr = 0.0,
-                               uint64_t fixed_contract_entries = 0,
                                std::function<bool()> compaction_ok = nullptr);
     void StopLevelLoadWorkers();
 
@@ -1087,7 +1086,6 @@ private:
     double level_load_governor_fpr_ = 0.0;
     // Nonzero fixes the unified hash-space K for the declared population
     // horizon. This prevents K from changing as an online load ramps up.
-    uint64_t fixed_contract_entries_ = 0;
 
     // Levels in merge transition (bit i = level i; kTrlMaxLevels = 64).
     // The rewrite overlap (insert-before-remove) double-counts keys: a

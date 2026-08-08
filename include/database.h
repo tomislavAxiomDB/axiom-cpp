@@ -340,7 +340,6 @@ struct DatabaseConfig {
     // This includes versions awaiting compaction, not merely live user keys:
     // packed fingerprints cannot acquire a new hash bit after birth. Supplying
     // the conservative route horizon establishes one K before the first route.
-    uint64_t trlmap_expected_live_entries = 0;
     size_t trlmap_widen_poll_ms = 100;
     // Log every flush and every tier merge (start + commit) to stderr. For tests/debugging.
     bool verbose_tiering = false;

@@ -351,7 +351,6 @@ Database::Database(const DatabaseConfig& config)
                                         config_.trlmap_narrow_fill_ratio,
                                         config_.trlmap_governor_fill_target,
                                         config_.trlmap_governor_fpr,
-                                        config_.trlmap_expected_live_entries,
                                         // Compaction-headroom gate: the governor migrates only when
                                         // flush+compaction are caught up, so it never stalls a busy
                                         // compaction (which caused the thrash/data-loss at 100M).
@@ -3407,14 +3406,6 @@ bool Database::TryCompactOneTier() {
                             trl_map_->ContractKeffForLevel(
                                 dst_li + 1, projected, {src_li, dst_li}));
                     }
-                    if (transfer_layout[dst_li].cfg.valueBits == 0 &&
-                        config_.trlmap_expected_live_entries != 0) {
-                        contract_keff = std::max<uint32_t>(
-                            contract_keff,
-                            trl_map_->ContractKeffForLevel(
-                                dst_li, config_.trlmap_expected_live_entries,
-                                {0, 1, 2}, /*diagnostics=*/false));
-                    }
                     // Every surviving output key is re-witnessed from its full
                     // hash by CompactRuns.  Size the new destination for its
                     // own contract; source information bounds only retirement
@@ -3596,13 +3587,6 @@ bool Database::TryCompactOneTier() {
         }
 
         uint32_t bottom_keff_floor = 0;
-        if (combined_bottom && trl_map_ != nullptr &&
-            config_.trlmap_expected_live_entries != 0) {
-            bottom_keff_floor = trl_map_->ContractKeffForLevel(
-                RoutingLevelForTier(static_cast<uint32_t>(output_tier)),
-                config_.trlmap_expected_live_entries,
-                {0, 1, 2}, /*diagnostics=*/false);
-        }
 
         struct RouteRetirementWindow {
             std::unique_ptr<std::unique_lock<std::mutex>> serial;
@@ -4400,13 +4384,6 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
                 ? UINT64_MAX : projected + bottom_n;
             bottom_keff = trl_map_->ContractKeffForLevel(
                 bottom_li, std::max<uint64_t>(1, projected));
-            if (config_.trlmap_expected_live_entries != 0) {
-                bottom_keff = std::max<uint32_t>(
-                    bottom_keff,
-                    trl_map_->ContractKeffForLevel(
-                        bottom_li, config_.trlmap_expected_live_entries,
-                        {}, /*diagnostics=*/false));
-            }
         }
         const uint32_t transfer_keff = std::max({keff, l1_keff, bottom_keff});
         if (std::getenv("AXIOM_TRANSFER_TRACE") != nullptr) {
