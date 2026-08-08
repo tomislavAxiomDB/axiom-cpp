@@ -264,7 +264,7 @@ Database::Database(const DatabaseConfig& config)
             const uint32_t range_size = t == 0
                 ? config_.k_l0 * config_.l0_max_generations
                 : (t == 1 ? config_.l0_max_generations : 2u);
-            const uint32_t k_t = KForTierOf(static_cast<uint32_t>(t), tiers_needed);
+            const uint32_t k_t = RunsPerMergeForTierOf(static_cast<uint32_t>(t), tiers_needed);
             TRLMap::LevelConfig cfg;
             cfg.bitSpacePower = static_cast<uint8_t>(std::clamp(config_.trlmap_bit_space_power, 1, 63));
             cfg.lookaheadBits = static_cast<uint8_t>(
@@ -351,6 +351,7 @@ Database::Database(const DatabaseConfig& config)
                                         config_.trlmap_narrow_fill_ratio,
                                         config_.trlmap_governor_fill_target,
                                         config_.trlmap_governor_fpr,
+                                        config_.trlmap_expected_live_entries,
                                         // Compaction-headroom gate: the governor migrates only when
                                         // flush+compaction are caught up, so it never stalls a busy
                                         // compaction (which caused the thrash/data-loss at 100M).
@@ -439,16 +440,16 @@ bool Database::TierWantsMerge(uint32_t tier) const {
     // run (a full-but-undemanded tier is now the normal resting state, so the old
     // "any tier at/above k" test would never report quiescence and drains would ride
     // their 600s cap).
-    const uint32_t k = KForTier(tier);
+    const uint32_t k = RunsPerMergeForTier(tier);
     if (k == 0) return false;
     if (bucket_id_allocator_->GetCompleteRunsInTier(tier).size() < k) return false;
     if (tier == 0) return true;   // flushes need a tier-0 id: always under demand
-    const uint32_t k_above = KForTier(tier - 1);
+    const uint32_t k_above = RunsPerMergeForTier(tier - 1);
     return k_above > 0 &&
            bucket_id_allocator_->GetCompleteRunsInTier(tier - 1).size() >= k_above;
 }
 
-uint32_t Database::KForTier(uint32_t tier) const {
+uint32_t Database::RunsPerMergeForTier(uint32_t tier) const {
     // Arch v2 4f: the LAST tier is the growing bottom -- a single resident
     // run per generation half, never self-triggering (it is consumed by the
     // deepest GRADED tier's consolidation). K=0 keeps TierWantsMerge false;
@@ -456,7 +457,7 @@ uint32_t Database::KForTier(uint32_t tier) const {
     if (bucket_id_allocator_) {
         const size_t n = bucket_id_allocator_->NumTiers();
         if (n >= 2 && static_cast<size_t>(tier) + 1 == n) return 0;
-        return KForTierOf(tier, n - 1);
+        return RunsPerMergeForTierOf(tier, n - 1);
     }
     // K_t graded by distance from the DEEPEST tier, floored at 2 and capped at k_general:
     // 8,4,2 at three tiers, 8,8,4,2 at four, 8,8,8,4,2 at five. Tier 0 keeps k_l0 so the
@@ -464,12 +465,12 @@ uint32_t Database::KForTier(uint32_t tier) const {
     // from the bottom rather than from a fixed anchor depth, and why re-grading moves no
     // ids. NOTE the live dependence on NumTiers(): this is meaningless before
     // bucket_id_allocator_ exists, so constructor-time code must not call it.
-    return KForTierOf(tier, bucket_id_allocator_
+    return RunsPerMergeForTierOf(tier, bucket_id_allocator_
                                 ? bucket_id_allocator_->NumTiers()
                                 : static_cast<size_t>(tier) + 1);
 }
 
-uint32_t Database::KForTierOf(uint32_t tier, size_t num_tiers) const {
+uint32_t Database::RunsPerMergeForTierOf(uint32_t tier, size_t num_tiers) const {
     // K_t IS A FUNCTION OF DISTANCE FROM THE DEEPEST LEVEL, and therefore RE-GRADES as
     // the tree deepens:
     //     3 levels  ->  8, 4, 2
@@ -579,7 +580,7 @@ bool Database::TierHasRoomFor(uint32_t tier) const {
     // pacing begins; the id range is how many runs can exist at all. Capping at k instead
     // was 7x stricter than the structure requires for tier 0 (4 vs 28 ids) and cost
     // 36% of steady-state throughput (857k -> 545k) for nothing structural.
-    const uint32_t k = KForTier(tier);
+    const uint32_t k = RunsPerMergeForTier(tier);
     if (k == 0) return true;
     return bucket_id_allocator_->GetPhysicalRunCountInTier(tier) < TierHardCap(tier);
 }
@@ -3146,7 +3147,7 @@ bool Database::TryCompactOneTier() {
     uint32_t max_runs_pct = 0;   // published for write admission control below
     const size_t num_tiers = bucket_id_allocator_->NumTiers();
     for (size_t t = 0; t < num_tiers; ++t) {
-        const uint32_t k = KForTier(static_cast<uint32_t>(t));
+        const uint32_t k = RunsPerMergeForTier(static_cast<uint32_t>(t));
         if (k == 0) continue;
         const size_t runs = t == 0
             ? bucket_id_allocator_->GetPhysicalRunCountInTier(0)
@@ -3380,15 +3381,12 @@ bool Database::TryCompactOneTier() {
                            static_cast<double>(uint64_t{1} << bsp) * fill <
                                static_cast<double>(n_bound))
                         ++bsp;
-                    // A bounded fingerprint transfer cannot invent hash bits.
-                    // Empty-destination geometry therefore preserves the
-                    // weakest information actually carried by live source
-                    // entries.  The destination receives at most its graded
-                    // run cap before folding, and alias collapse never grows
-                    // the transferred population, so this preserves (rather
-                    // than dilutes) the source false-positive contribution.
-                    const uint32_t source_keff =
-                        trl_map_->MinLiveKnownBits(src_li);
+                    // The output replaces the consumed source in one unified
+                    // quotient-maplet hash space. Compute the contract from
+                    // that post-merge population: every nonempty level must
+                    // use the same global K = ceil(log2(N_total/p)). Physical
+                    // run fanout is unrelated and must not alter hash width.
+                    const auto transfer_layout = trl_map_->GetLevelLayout();
                     uint32_t contract_keff = trl_map_->ContractKeffForLevel(
                         dst_li, n_bound, {src_li});
                     // If this empty destination is the penultimate level, its
@@ -3398,7 +3396,6 @@ bool Database::TryCompactOneTier() {
                     // fold would require inventing hash bits that no longer
                     // exist.  This changes only information width, never route
                     // count or chunk-table capacity.
-                    const auto transfer_layout = trl_map_->GetLevelLayout();
                     if (dst_li + 1 < transfer_layout.size() &&
                         transfer_layout[dst_li + 1].cfg.valueBits == 0) {
                         const uint64_t bottom_n =
@@ -3418,24 +3415,16 @@ bool Database::TryCompactOneTier() {
                                 dst_li, config_.trlmap_expected_live_entries,
                                 {0, 1, 2}, /*diagnostics=*/false));
                     }
-                    const bool packed_upper_destination =
-                        transfer_layout[dst_li].cfg.valueBits != 0;
-                    // Packed upper transfer must preserve every witnessed bit;
-                    // using min(source, local-contract) silently threw away K
-                    // just because the empty destination was temporarily
-                    // small (observed L0 K=25 -> L1 K=23).  A stable-bottom
-                    // birth is rebuilt from the live hash stream and may use
-                    // its freshly computed contract.  A packed destination
-                    // has no such authority to regenerate discarded bits.
-                    const uint32_t keff = packed_upper_destination
-                        ? (source_keff == 0 ? contract_keff : source_keff)
-                        : contract_keff;
+                    // Every surviving output key is re-witnessed from its full
+                    // hash by CompactRuns.  Size the new destination for its
+                    // own contract; source information bounds only retirement
+                    // matching and must never cap the freshly encoded output.
+                    const uint32_t keff = contract_keff;
                     const uint8_t la = static_cast<uint8_t>(
                         std::clamp<uint32_t>(keff > bsp ? keff - bsp : 1, 1, 56));
                     if (std::getenv("AXIOM_TRANSFER_TRACE") != nullptr) {
                         std::cerr << "[empty-destination-birth] src=" << src_li
                                   << " dst=" << dst_li << " n=" << n_bound
-                                  << " source-k=" << source_keff
                                   << " contract-k=" << contract_keff
                                   << " bsp=" << static_cast<unsigned>(bsp)
                                   << " la=" << static_cast<unsigned>(la)
@@ -3443,6 +3432,12 @@ bool Database::TryCompactOneTier() {
                     }
                     if (!trl_map_->ResizeEmptyLevel(dst_li, bsp, la)) {
                         merging_tiers_.erase(static_cast<uint32_t>(t));
+                        // The claim reserved both source and destination
+                        // tiers above. This pre-unclaim retry path must roll
+                        // both back; leaking t+1 permanently suppresses every
+                        // later merge through that tier while inflight==0.
+                        if (output_tier_reserved)
+                            merging_tiers_.erase(static_cast<uint32_t>(t + 1));
                         claimed.clear();
                         continue;
                     }
@@ -4068,7 +4063,7 @@ std::string Database::CompactionStateString() const {
         // violation is indistinguishable from healthy overlap.
         std::lock_guard<std::mutex> lock(compacting_mutex_);
         for (size_t t = 0; t < num_tiers; ++t) {
-            const uint32_t k = KForTier(static_cast<uint32_t>(t));
+            const uint32_t k = RunsPerMergeForTier(static_cast<uint32_t>(t));
             const size_t total =
                 bucket_id_allocator_->GetCompleteRunsInTier(static_cast<uint32_t>(t)).size();
             const size_t backlog = TierBacklogLocked(static_cast<uint32_t>(t));
@@ -4421,12 +4416,29 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
                       << " chosen-k=" << transfer_keff << std::endl;
         }
         if (transfer_keff != 0) {
-            const uint8_t bsp0 = transfer_levels[l0_li].cfg.bitSpacePower;
+            // Empty L0 slots are recycled physical layouts. Keeping the old
+            // slot's bsp while only increasing lookahead leaves a small slot
+            // (observed bsp17) to receive a complete ~3M-entry generation;
+            // its K can be nominally adequate while n/2^K and run lengths
+            // explode during the fill. Establish both capacity and K from the
+            // bounded generation before the first route is written.
+            const double fill = config_.trlmap_governor_fill_target > 0.0
+                ? config_.trlmap_governor_fill_target : 0.785;
+            uint8_t bsp0 = 1;
+            while (bsp0 < 60 &&
+                   static_cast<double>(uint64_t{1} << bsp0) * fill <
+                       static_cast<double>(std::max<uint64_t>(1, generation_entries)))
+                ++bsp0;
             const uint8_t la0 = static_cast<uint8_t>(std::clamp<uint32_t>(
                 transfer_keff > bsp0 ? transfer_keff - bsp0 : 1u, 1u, 56u));
-            // A refusal means an earlier flush worker has already begun this
-            // generation; retain that generation's established geometry.
-            (void)trl_map_->ResizeEmptyLevel(l0_li, bsp0, la0);
+            // A try-lock refusal is not permission to write with stale spare
+            // geometry. Wait until either we establish this birth contract or
+            // an earlier flush worker has populated the already-contracted
+            // generation (ResizeEmptyLevel then returns true without changing
+            // a nonempty level). This is outside the write path proper and is
+            // bounded by the active width-freeze operation.
+            while (!trl_map_->ResizeEmptyLevel(l0_li, bsp0, la0))
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     }
     // Fresh bucket: replenish its TRLMap lookahead width before the flush

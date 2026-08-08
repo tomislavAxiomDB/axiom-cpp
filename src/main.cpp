@@ -4156,8 +4156,22 @@ int main(int argc, char* argv[]) {
         config.trlmap_narrow_fill_ratio = narrow_ratio;
         config.trlmap_governor_fill_target = governor_fill;
         config.trlmap_governor_fpr = governor_fpr;
-        config.trlmap_expected_live_entries = static_cast<uint64_t>(
-            std::max<int64_t>(1, load_n));
+        // Physical routing entries include superseded versions until their
+        // owning runs compact. The strict workload bound is one initial route
+        // per loaded key plus one route per churn Put. Using live keys alone
+        // made K rise mid-run (29 -> 30), after older fingerprints had already
+        // been irreversibly encoded at 29 bits.
+        {
+            const uint64_t load_routes = static_cast<uint64_t>(std::max<int64_t>(0, load_n));
+            const uint64_t churn_routes = static_cast<uint64_t>(std::max<int64_t>(0, churn_ops));
+            const uint64_t originated = load_routes > UINT64_MAX - churn_routes
+                ? UINT64_MAX : load_routes + churn_routes;
+            // Compaction publishes replacement routes before retiring their
+            // inputs. In the strict worst case every originated route is
+            // duplicated during that transition, so price 2x from startup.
+            config.trlmap_expected_live_entries = originated > UINT64_MAX / 2
+                ? UINT64_MAX : std::max<uint64_t>(1, originated * 2);
+        }
         config.trlmap_widen_poll_ms = 50;
         config.compaction_poll_ms = 20;
         config.disable_wal = no_wal;
@@ -4165,6 +4179,35 @@ int main(int argc, char* argv[]) {
         std::cout << "=== Churn Test === load " << load_n << ", churn " << churn_ops
                   << " ops (update-frac " << update_frac << "), " << get_threads
                   << " reader thread(s)" << std::endl;
+        const uint32_t fixed_global_k = config.trlmap_governor_fpr > 0.0
+            ? static_cast<uint32_t>(std::clamp(
+                  static_cast<int>(std::ceil(std::log2(
+                      static_cast<double>(config.trlmap_expected_live_entries) /
+                      config.trlmap_governor_fpr))), 2, 64))
+            : 0;
+        std::cout << "  RUN_CONFIG load=" << load_n
+                  << " churn_ops=" << churn_ops
+                  << " fixed_keyspace=" << (fixed_keyspace ? 1 : 0)
+                  << " load_threads=" << load_threads
+                  << " churn_threads=" << churn_threads
+                  << " get_threads=" << get_threads
+                  << " flush_threads_requested=" << flush_threads
+                  << " flush_threads_effective="
+                  << std::min<uint32_t>(static_cast<uint32_t>(std::max(1, flush_threads)),
+                                        config.k_l0)
+                  << " compaction_threads=" << compaction_threads
+                  << " memtable_bytes=" << config.max_memtable_size
+                  << " max_adaptive_memtable_bytes="
+                  << config.max_adaptive_memtable_size
+                  << " target_mean_candidates=" << config.trlmap_governor_fpr
+                  << " fixed_contract_entries=" << config.trlmap_expected_live_entries
+                  << " fixed_global_k=" << fixed_global_k
+                  << " lazy_segments="
+                  << (std::getenv("AXIOM_TRLMAP_LAZY_SEGS") ? 1 : 0)
+                  << " structural_validation="
+                  << (std::getenv("AXIOM_TRLMAP_VALIDATE") ? 1 : 0)
+                  << " verification=" << (skip_verify ? "skipped" : "full")
+                  << std::endl;
         axiom::Database db(config);
         const int key_len = 24;
         std::mt19937_64 rng(seed);
@@ -5037,6 +5080,9 @@ int main(int argc, char* argv[]) {
             auto lk_prev = axiom::Memtable::GetLockStats();
             auto st_prev = db.GetStallTotals();
             uint64_t lk_prev_wait = axiom::Memtable::GetLockStats().ex_wait_ns;
+            uint64_t neg_prev_total = neg_total.load(std::memory_order_relaxed);
+            uint64_t neg_prev_fp = neg_routing_fp.load(std::memory_order_relaxed);
+            uint64_t neg_prev_cands = neg_cand_sum.load(std::memory_order_relaxed);
             while (!stop_reporter.load()) {
                 for (int i = 0; i < report_s * 10 && !stop_reporter.load(); i++)
                     std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -5045,6 +5091,12 @@ int main(int argc, char* argv[]) {
                 auto rs = db.GetReadStats();
                 double dr = double(r - last_r), dw = double(w - last_w);
                 double lat_us = dr > 0 ? double(rns - last_rns) / dr / 1000.0 : 0;
+                const uint64_t neg_now_total = neg_total.load(std::memory_order_relaxed);
+                const uint64_t neg_now_fp = neg_routing_fp.load(std::memory_order_relaxed);
+                const uint64_t neg_now_cands = neg_cand_sum.load(std::memory_order_relaxed);
+                const uint64_t neg_dn = neg_now_total - neg_prev_total;
+                const uint64_t neg_dfp = neg_now_fp - neg_prev_fp;
+                const uint64_t neg_dc = neg_now_cands - neg_prev_cands;
                 // DENOMINATOR = ALL db.Get calls this interval (rs.gets), NOT the
                 // churn readers' counter. The probe-miss numerators are db-wide,
                 // and the negative probers run an unthrottled loop whose every
@@ -5457,6 +5509,10 @@ int main(int argc, char* argv[]) {
                           << " lat=" << lat_us << "us"
                           << " wasted-probes/get=" << miss_rate
                           << probes.str()
+                          << " negwin[n=" << neg_dn
+                          << " query-fpr=" << (neg_dn ? 100.0 * neg_dfp / neg_dn : 0.0)
+                          << "% mean-cands=" << (neg_dn ? double(neg_dc) / neg_dn : 0.0)
+                          << "]"
                           << " miss=" << read_miss.load()
                           << ioblk.str()
                           << rqblk.str()
@@ -5467,6 +5523,9 @@ int main(int argc, char* argv[]) {
                           << " | " << db.WriteStallDiagString()
                           << widths.str() << std::endl;
                 last_r = r; last_w = w; last_rns = rns; rs_prev = rs;
+                neg_prev_total = neg_now_total;
+                neg_prev_fp = neg_now_fp;
+                neg_prev_cands = neg_now_cands;
             }
         });
 
@@ -6224,14 +6283,15 @@ int main(int argc, char* argv[]) {
             const uint64_t nt = neg_total.load();
             const double fpr_churn = nt ? 100.0 * (double)neg_routing_fp.load() / (double)nt : 0.0;
             const double mean_cand = nt ? (double)neg_cand_sum.load() / (double)nt : 0.0;
-            std::cout << "  SWEEP p=" << governor_fpr
-                      << " filter_bpe=" << filter_bpe
-                      << " routing_bpe=" << routing_bpe
+            std::cout << "  SWEEP target_mean_candidates=" << governor_fpr
+                      << " trlmap_bpe_excl_fences=" << filter_bpe
+                      << " routing_bpe_incl_fences=" << routing_bpe
                       << " wholedb_bpe=" << wholedb_bpe
                       << " routing_bpk=" << routing_bpk
                       << " wholedb_bpk=" << wholedb_bpk
-                      << " fpr_churn_pct=" << fpr_churn
-                      << " mean_fp_per_neg=" << mean_cand << std::endl;
+                      << " churn_query_fpr_pct=" << fpr_churn
+                      << " churn_mean_false_candidates_per_neg=" << mean_cand
+                      << " churn_negative_probes=" << nt << std::endl;
         }
 
         // Exact multiplicity invariant: one packed TRLMap entry per physical

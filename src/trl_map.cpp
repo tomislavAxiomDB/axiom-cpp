@@ -3431,6 +3431,54 @@ void TRLMap::ReleaseLevelSegments(uint32_t level_idx) {
     }
 }
 
+size_t TRLMap::ReleaseEmptySegmentsInLevel(uint32_t level_idx) {
+    if (!LazySegmentsEnabled()) return 0;
+    std::vector<Chunk*> victims;
+    {
+        std::lock_guard<std::mutex> lock(widen_mutex_);
+        Layout* cur = layout_;
+        if (level_idx >= cur->levels.size() || cur->mig != nullptr) return 0;
+        // The packed count may be nonzero by design: this is incremental
+        // reclamation during retirement. Writers are the actual exclusion we
+        // need. They register before loading a segment pointer, so either we
+        // observe them and decline or they observe our null and reattach.
+        if (level_idx < kTrlMaxLevels &&
+            level_writers_[level_idx].load(std::memory_order_acquire) != 0) {
+            g_release_skipped.fetch_add(1, std::memory_order_relaxed);
+            return 0;
+        }
+        const LevelState& st = cur->levels[level_idx];
+        std::lock_guard<std::mutex> attach_lock(seg_attach_mutex_);
+        // Only whole segments owned by this level are candidates. Exact
+        // retirement processes alias-closed hash prefixes, so completed
+        // prefixes commonly make these segments entirely empty.
+        for (uint64_t s = (st.baseChunk + kChunksPerSeg - 1) >> kChunkSegLog2;
+             ((s + 1) << kChunkSegLog2) <= st.baseChunk + st.chunkCount; ++s) {
+            Chunk* seg = cur->chunk_segs[s];
+            if (seg == nullptr) continue;
+            bool empty = true;
+            for (size_t i = 0; i < kChunksPerSeg; ++i) {
+                if (seg[i].elementCount != 0 || seg[i].entries_handle != 0 ||
+                    seg[i].capacityBytes != 0) {
+                    empty = false;
+                    break;
+                }
+            }
+            if (!empty) continue;
+            victims.push_back(seg);
+            cur->chunk_segs[s] = nullptr;
+        }
+    }
+    if (victims.empty()) return 0;
+    g_seg_frees.fetch_add(victims.size(), std::memory_order_relaxed);
+    urcu_memb_synchronize_rcu();
+    for (Chunk* seg : victims) {
+        for (size_t i = 0; i < kChunksPerSeg; ++i) seg[i].~Chunk();
+        std::free(seg);
+    }
+    return victims.size();
+}
+
 void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                                      int widened_level, int narrowed_level, int relad_level,
                                      int resized_empty_level) {
@@ -3881,55 +3929,28 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
     }
 }
 
-// Minimum-memory integral keff assignment under the fp budget. The global
-// contract K = log2(N/p) is generally fractional, but a level's field is
-// integral. The Lagrange optimum of "minimize total la
-// bits subject to sum n_i 2^-K_i <= p" is uniform REAL K; its integer form
-// is a floor/ceil mix, and since a level's cost of +1 bit is proportional
-// to n_i while every level's budget draw at fixed K is too, floors go to
-// the LARGEST levels first until the budget would burst.
-static std::vector<int> ComputeContractKeffs(const std::vector<uint64_t>& counts,
-                                             double p) {
-    const size_t L = counts.size();
-    std::vector<int> out(L, 0);
-    if (p <= 0.0 || L == 0) return out;
+// One map, one hash-output space. Every nonempty level uses this same integral
+// K, so a lookup behaves as probing partitions of one quotient-maplet rather
+// than summing independently tuned per-level filters.
+static int ComputeGlobalContractK(const std::vector<uint64_t>& counts, double p,
+                                  uint64_t population_floor = 0) {
+    if (p <= 0.0 || counts.empty()) return 0;
     uint64_t N = 0;
-    for (uint64_t c : counts) N += c;
-    if (N == 0) return out;
-    // The configured probability is a hard upper bound.  Integral fields can
-    // undershoot it, but must never spend an invented tolerance that turns a
-    // nominal 5% contract into a larger one.  The floor/ceil mix below is the
-    // minimum-memory integral assignment that actually satisfies p.
-    const double budget = p;
-    const double kd = std::log2(static_cast<double>(N) / p);
-    int kf = static_cast<int>(std::floor(kd));
-    if (kf < 2) kf = 2;
-    if (kf > 63) kf = 63;
-    const int kc = kf + 1;
-    std::vector<size_t> order(L);
-    for (size_t i = 0; i < L; ++i) order[i] = i;
-    std::sort(order.begin(), order.end(),
-              [&](size_t a, size_t b) { return counts[a] > counts[b]; });
-    const double pf = std::pow(2.0, -kf), pc = std::pow(2.0, -kc);
-    std::vector<double> suffix(L + 1, 0.0);  // desc-order suffix count sums
-    for (size_t i = L; i-- > 0;)
-        suffix[i] = suffix[i + 1] + static_cast<double>(counts[order[i]]);
-    double used = 0.0;
-    for (size_t i = 0; i < L; ++i) {
-        const double nj = static_cast<double>(counts[order[i]]);
-        // Feasibility bound: everything after this level at ceil (its
-        // cheapest). If this level can take the floor and the rest still
-        // fits, take it; the greedy is optimal because per-level floor
-        // savings and budget draws are both proportional to n.
-        if (used + nj * pf + suffix[i + 1] * pc <= budget) {
-            out[order[i]] = kf;
-            used += nj * pf;
-        } else {
-            out[order[i]] = kc;
-            used += nj * pc;
-        }
+    for (uint64_t c : counts) {
+        if (N > UINT64_MAX - c) { N = UINT64_MAX; break; }
+        N += c;
     }
-    return out;
+    // A declared horizon is an immutable contract, not a lower bound for an
+    // adaptive target. It already includes worst-case transition overlap.
+    // Letting transient counters exceed it change K would strand older routes
+    // in a different hash space—the exact failure fixed-first is preventing.
+    if (population_floor != 0) N = population_floor;
+    if (N == 0) return 0;
+    int k = static_cast<int>(std::ceil(
+        std::log2(static_cast<double>(N) / p)));
+    if (k < 2) k = 2;
+    if (k > 64) k = 64;
+    return k;
 }
 
 uint32_t TRLMap::ContractKeffForLevel(uint32_t level_index, uint64_t n_projected,
@@ -3949,7 +3970,7 @@ uint32_t TRLMap::ContractKeffForLevel(uint32_t level_index, uint64_t n_projected
     counts[level_index] = n_projected;
     for (uint32_t c : consumed)
         if (c < L && c != level_index) counts[c] = 0;
-    const std::vector<int> ks = ComputeContractKeffs(counts, p);
+    const int global_k = ComputeGlobalContractK(counts, p, fixed_contract_entries_);
     bool stable_value_level = false;
     {
         RcuReadGuard rcu;
@@ -3963,11 +3984,9 @@ uint32_t TRLMap::ContractKeffForLevel(uint32_t level_index, uint64_t n_projected
         std::cerr << "[trl-contract] level=" << level_index << " p=" << p
                   << " counts=[";
         for (uint64_t c : counts) std::cerr << " " << c;
-        std::cerr << " ] ks=[";
-        for (int k : ks) std::cerr << " " << k;
-        std::cerr << " ]" << std::endl;
+        std::cerr << " ] global-k=" << global_k << std::endl;
     }
-    return static_cast<uint32_t>(ks[level_index]);
+    return static_cast<uint32_t>(global_k);
 }
 
 void TRLMap::SetLevelEffectiveK(uint32_t level_index, uint32_t keff) {
@@ -4032,7 +4051,6 @@ void TRLMap::LevelLoadWorkerMain() {
         ++governor_poll_;  // global poll counter for per-level migration cooldown
         bool governor_pass_unsettled = false;  // any level needing an actionable migration this pass
         int K_target = 0;  // 0 = no FPR target (Stage 1: bsp/fill only)
-        std::vector<int> k_contract;  // per-level fractional-K mix (empty = use K_target)
         if (level_load_governor_target_ > 0.0) {
             if (governor_prev_target_.size() < nlevels) {
                 governor_prev_target_.resize(nlevels, -1);
@@ -4042,9 +4060,7 @@ void TRLMap::LevelLoadWorkerMain() {
             // K sets the FPR: FPR ~= N_total / 2^K, so K = ceil(log2(N_total/p)).
             // Independent of the per-level bsp/la split; the split is chosen for
             // memory below. Computed once per poll from the live total.
-            // K_target keeps the all-ceil value as the fallback; k_contract
-            // carries the per-level fractional mix (floor for the largest
-            // levels while the fp budget holds — see ComputeContractKeffs).
+            // The contract is one integral K shared by every level.
             if (level_load_governor_fpr_ > 0.0) {
                 std::vector<uint64_t> counts(nlevels, 0);
                 const uint64_t zmask =
@@ -4062,13 +4078,13 @@ void TRLMap::LevelLoadWorkerMain() {
                     n_total += counts[j];
                 }
                 if (n_total > 0) {
+                    if (fixed_contract_entries_ != 0)
+                        n_total = fixed_contract_entries_;
                     const double kd = std::log2(static_cast<double>(n_total) /
                                                 level_load_governor_fpr_);
                     K_target = static_cast<int>(std::ceil(kd));
                     if (K_target < 2) K_target = 2;
                     if (K_target > 64) K_target = 64;
-                    k_contract =
-                        ComputeContractKeffs(counts, level_load_governor_fpr_);
                 }
             }
         }
@@ -4079,8 +4095,6 @@ void TRLMap::LevelLoadWorkerMain() {
             uint32_t bpe;
             uint32_t bsp_cur;
             uint32_t la_cur;
-            uint32_t transfer_k_floor = 0;
-            bool transfer_to_stable_bottom = false;
             bool stable_value_level = false;
             // WIDEN REQUIRES THE LEVEL TO BE OUT OF REGENERATION DEBT ENTIRELY, i.e. every
             // value already at the FIELD width. Widening decrements EVERY value's registry
@@ -4115,16 +4129,6 @@ void TRLMap::LevelLoadWorkerMain() {
                     lay.levels[level_index].cfg.valueBits == 0 &&
                     lay.levels[level_index].cfg.valueMin ==
                         lay.levels[level_index].cfg.valueMax;
-                if (level_index + 1 < lay.levels.size() &&
-                    lay.levels[level_index + 1].cfg.valueBits != 0) {
-                    transfer_k_floor =
-                        static_cast<uint32_t>(
-                            lay.levels[level_index + 1].cfg.bitSpacePower) +
-                        lay.levels[level_index + 1].cfg.lookaheadBits;
-                } else if (level_index + 1 < lay.levels.size() &&
-                           lay.levels[level_index + 1].cfg.valueBits == 0) {
-                    transfer_to_stable_bottom = true;
-                }
                 // >= 1, not >= field. Requiring full repayment blocked widen so hard that
                 // bsp starved: L1 sat at bsp21 with fill 6.66 (needs ~24). Measured
                 // widengate.log -- it did eliminate width drain (w0=0, measurement matched
@@ -4135,27 +4139,6 @@ void TRLMap::LevelLoadWorkerMain() {
                     if (w < 1) { can_widen = false; break; }
             }
             if (c == 0) continue;
-            if (transfer_to_stable_bottom) {
-                // The next bottom fold consumes this entire level into the
-                // adjacent stable-value level without replaying full hashes.
-                // Grade the source for that post-fold population now.  The
-                // total population is already present across the two levels,
-                // so this spends no extra routes or hidden memory; it merely
-                // preserves the hash information the eventual packed transfer
-                // will require instead of trying to invent a bit at fold time.
-                const uint64_t src_n = level_packed_entry_counts_[level_index].load(
-                    std::memory_order_relaxed);
-                const uint64_t dst_n = level_packed_entry_counts_[level_index + 1].load(
-                    std::memory_order_relaxed);
-                const uint64_t projected = src_n > UINT64_MAX - dst_n
-                    ? UINT64_MAX : src_n + dst_n;
-                transfer_k_floor = std::max<uint32_t>(
-                    transfer_k_floor,
-                    ContractKeffForLevel(static_cast<uint32_t>(level_index + 1),
-                                         projected,
-                                         {static_cast<uint32_t>(level_index)},
-                                         /*diagnostics=*/false));
-            }
             // Stable-value levels have no bucket-creation event that can repay a
             // widen.  Their exact replacement merge owns geometry changes and
             // immediately re-witnesses the complete output hash stream.
@@ -4237,35 +4220,8 @@ void TRLMap::LevelLoadWorkerMain() {
                     // construction. With a fixed config la (8), L0 needed 9 widens to
                     // climb 14 -> 23 against an 8-bit budget, spent all of it, and sat
                     // at wmin=0 with 18 of 28 values carrying NO fingerprint.
-                    // Fractional-K mix: this level's integral keff from the
-                    // budgeted assignment (floor(kd) for the largest levels
-                    // while sum n_i 2^-K_i <= p holds, ceil for the rest).
-                    // All-ceil overpaid ~0.8 b/e at kd=31.2 for fp 2.82%
-                    // against the 5% contract.
-                    const int contract_k_here =
-                        (level_index < k_contract.size() && k_contract[level_index] > 0)
-                            ? k_contract[level_index]
-                            : K_target;
-                    // A whole-level upper transfer may move this level into
-                    // its adjacent non-bottom destination without full hashes.
-                    // Never let the governor shrink the source below the
-                    // destination field K; doing so makes the next lossless
-                    // transfer information-theoretically impossible.
-                    // Retain exactly the information that has a consumer:
-                    // today's lookup contract and the next packed-transfer
-                    // requirement.  Keeping max(current K) here made K
-                    // monotonically ratchet upward: temporary global targets
-                    // were preserved forever, NotifyBucketCreated refilled
-                    // later generations to that oversized field, and upper
-                    // levels climbed from required K=31 to K=45 during one
-                    // 100M churn run.  Shrinking surplus fingerprint bits is
-                    // lookup-safe; transfer_k_floor is the bound that prevents
-                    // shrinking below what a no-hash downstream transfer can
-                    // actually consume.
-                    const int k_here = std::max<int>(
-                        contract_k_here, static_cast<int>(transfer_k_floor));
-                    protected_k = k_here;
-                    la_t = k_here - bsp_t;
+                    protected_k = K_target;
+                    la_t = K_target - bsp_t;
                     if (la_t < la_floor) la_t = la_floor;
                     if (la_t > la_ceil)  la_t = la_ceil;
                 }
@@ -4410,15 +4366,25 @@ void TRLMap::LevelLoadWorkerMain() {
                         NarrowLevelBitspace(level_index); migrated = true;
                     }
                     if (K_target > 0) {
-                        uint32_t la_now;
+                        uint32_t bsp_now, la_now;
                         {
                             RcuReadGuard rcu;
                             const Layout& lay2 = *rcu_dereference(layout_);
+                            bsp_now = level_index < lay2.levels.size()
+                                ? lay2.levels[level_index].cfg.bitSpacePower : bsp_cur;
                             la_now = level_index < lay2.levels.size()
                                 ? lay2.levels[level_index].cfg.lookaheadBits : la_cur;
                         }
-                        if (static_cast<int>(la_now) != la_t) {
-                            RelaLevelBitspace(level_index, static_cast<uint32_t>(la_t));
+                        // A widen/narrow attempt may legitimately no-op after
+                        // rechecking writers, debt, or the chunk floor. Never
+                        // apply lookahead computed for geometry that did not
+                        // commit: doing so makes the level's hash output space
+                        // diverge from global K until a later poll.
+                        const uint32_t la_for_actual = static_cast<uint32_t>(
+                            std::clamp(K_target - static_cast<int>(bsp_now),
+                                       la_floor, la_ceil));
+                        if (la_now != la_for_actual) {
+                            RelaLevelBitspace(level_index, la_for_actual);
                             migrated = true;
                         }
                     }
@@ -4481,7 +4447,8 @@ void TRLMap::LevelLoadWorkerMain() {
 
 void TRLMap::StartLevelLoadWorkers(double widen_load_threshold, std::chrono::milliseconds poll_period,
                                    double narrow_fill_threshold, double governor_fill_target,
-                                   double governor_fpr, std::function<bool()> compaction_ok) {
+                                   double governor_fpr, uint64_t fixed_contract_entries,
+                                   std::function<bool()> compaction_ok) {
     StopLevelLoadWorkers();
     {
         RcuReadGuard rcu;
@@ -4491,6 +4458,7 @@ void TRLMap::StartLevelLoadWorkers(double widen_load_threshold, std::chrono::mil
     level_load_narrow_threshold_ = narrow_fill_threshold;
     level_load_governor_target_ = governor_fill_target;
     level_load_governor_fpr_ = governor_fpr;
+    fixed_contract_entries_ = fixed_contract_entries;
     level_load_compaction_ok_ = std::move(compaction_ok);
     governor_prev_target_.clear();
     governor_stable_.clear();
@@ -6092,6 +6060,14 @@ std::string TRLMap::DrainDiagString() const {
     std::ostringstream os;
     double fc_total = 0.0;
     double fc_now_total = 0.0;
+    int field_k_drift_levels = 0;
+    int global_k = 0;
+    if (level_load_governor_fpr_ > 0.0 && fixed_contract_entries_ > 0) {
+        global_k = static_cast<int>(std::ceil(std::log2(
+            static_cast<double>(fixed_contract_entries_) /
+            level_load_governor_fpr_)));
+        global_k = std::clamp(global_k, 2, 64);
+    }
     for (size_t li = 0; li < lay.levels.size(); ++li) {
         const LevelState& st = lay.levels[li];
         const uint64_t slots = 1ULL << st.cfg.bitSpacePower;
@@ -6137,6 +6113,9 @@ std::string TRLMap::DrainDiagString() const {
               : 0.0;
         fc_total += fc;
         const double keff = (fc > 0.0 && n) ? std::log2(static_cast<double>(n) / fc) : 0.0;
+        if (n && global_k > 0 &&
+            static_cast<int>(st.cfg.bitSpacePower + st.cfg.lookaheadBits) != global_k)
+            ++field_k_drift_levels;
         // FC_NOW: the SAME rate computed from the widths entries ACTUALLY carry,
         // weighted by per-value live entry counts -- the number the field-width
         // fc above cannot be (its own comment says so: it needs per-value entry
@@ -6184,7 +6163,9 @@ std::string TRLMap::DrainDiagString() const {
     // current widths + entry weights predict a Get pays TODAY. Measured
     // wasted-probes fp= should track FC_NOW; the FC_NOW/FC_TOTAL ratio, in
     // log2, is the whole tree's regeneration debt in bits.
-    os << " | FC_TOTAL=" << std::setprecision(3) << fc_total
+    os << " | K_GLOBAL=" << global_k
+       << " K_FIELD_DRIFT_LEVELS=" << field_k_drift_levels
+       << " FC_TOTAL=" << std::setprecision(3) << fc_total
        << " FC_NOW=" << std::setprecision(3) << fc_now_total;
     return os.str();
 }
@@ -7133,6 +7114,27 @@ void TRLMap::RemoveRoutesByHashBatchesIncremental(
         }
         RemoveMatchingBatchFromLevel(lay, li, level_values, items,
                                      /*exact_shrink=*/true);
+        // Provenance batches contain exactly one source record per physical
+        // route and disallow cross-value consumption above. Keep FC_NOW's
+        // per-value population ledger on the same exact boundary as the
+        // packed level count; leaving these counters untouched made empty
+        // levels report millions of phantom entries and rendered the FPR-debt
+        // telemetry unusable.
+        for (size_t vi = 0; vi < source_indices.size(); ++vi) {
+            const uint16_t value = level_values[vi];
+            const uint64_t removed = hashes_by_value[source_indices[vi]].size();
+            if (removed == 0 || value >= kTrlMaxValueId) continue;
+            const uint64_t old = value_entries_[value].fetch_sub(
+                removed, std::memory_order_relaxed);
+            if (old < removed) {
+                std::fprintf(stderr,
+                             "[trlmap] FATAL value-entry underflow value=%u old=%llu remove=%llu\n",
+                             static_cast<unsigned>(value),
+                             static_cast<unsigned long long>(old),
+                             static_cast<unsigned long long>(removed));
+                std::abort();
+            }
+        }
     }
 }
 

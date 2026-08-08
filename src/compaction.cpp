@@ -1819,12 +1819,10 @@ std::optional<BucketMetadata> CompactRuns(
     const bool bottom_route_transfer =
         trl_map != nullptr && consumed_level_idx >= 0 &&
         consumed_level_idx2 >= 0 && output_route_value.has_value();
-    uint32_t upper_source_known = 0;
     if (upper_route_transfer) {
         trl_map->DrainInsertDelta();
-        upper_source_known = trl_map->MinLiveKnownBits(
-            static_cast<uint32_t>(consumed_level_idx));
-        if (upper_source_known == 0) {
+        if (trl_map->MinLiveKnownBits(
+                static_cast<uint32_t>(consumed_level_idx)) == 0) {
             std::cerr << "[tiering] FATAL: upper source has no packed information"
                       << std::endl;
             std::abort();
@@ -1841,11 +1839,14 @@ std::optional<BucketMetadata> CompactRuns(
     if (trl_map != nullptr && !output_route_value.has_value()) {
         // Fresh bucket: replenish its lookahead width before any entries are
         // written under it (regeneration; see docs/trlmap_lookahead_registry.md).
-        if (upper_route_transfer)
-            trl_map->NotifyBucketCreatedCapped(route_output_num,
-                                               upper_source_known);
-        else
-            trl_map->NotifyBucketCreated(route_output_num);
+        // The merge body re-witnesses every surviving output key and persists
+        // its full 64-bit hash.  Therefore the destination is a fresh witness,
+        // not a bounded transfer of the source fingerprint.  Capping this new
+        // value at MinLiveKnownBits(source) caused repeated upper compactions
+        // to carry width debt forward until L5 values retained only 0-1 bits
+        // (configured K=31, effective K=24.3, 0.42 false candidates/Get).
+        // Source width is used only to identify/remove the old routes below.
+        trl_map->NotifyBucketCreated(route_output_num);
         trl_map->SetValueReadSuppressed(route_output_num, true);
         output_value_read_guard.active = true;
     }
@@ -2604,6 +2605,16 @@ std::optional<BucketMetadata> CompactRuns(
                 close(fd);
                 unlink(source_paths[b].c_str());
             }
+            // Lazy materialisation prevents never-written segments, but this
+            // exact retirement pass creates empty segments as each alias-closed
+            // hash domain drains. Do not retain those skeletons until the whole
+            // source level reaches zero.
+            if (consumed_level_idx >= 0)
+                trl_map->ReleaseEmptySegmentsInLevel(
+                    static_cast<uint32_t>(consumed_level_idx));
+            if (consumed_level_idx2 >= 0 && consumed_level_idx2 != consumed_level_idx)
+                trl_map->ReleaseEmptySegmentsInLevel(
+                    static_cast<uint32_t>(consumed_level_idx2));
         }
         if (inserted != expected_outputs || replayed != expected_sources) {
             std::cerr << "[tiering] FATAL: route-transfer provenance count mismatch"

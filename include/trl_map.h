@@ -570,6 +570,12 @@ public:
     // Detach an EMPTY slot's fully-owned segments (skeleton to zero); waits
     // one grace period before freeing. No-op if the slot has entries.
     void ReleaseLevelSegments(uint32_t level_idx);
+    // Reclaim fully empty, fully level-owned segments while a retiring level is
+    // only partially drained. Lazy allocation prevents empty segments at birth;
+    // exact retirement can create them later, before the whole level reaches zero.
+    // Returns the number detached. Boundary segments shared with another level
+    // remain attached.
+    size_t ReleaseEmptySegmentsInLevel(uint32_t level_idx);
 
     // Detach every level that currently holds zero entries. ReleaseLevelSegments already
     // does this per level and is already called after a merge consumes one, but MEASURED
@@ -780,6 +786,7 @@ public:
                                double narrow_fill_threshold = 0.0,
                                double governor_fill_target = 0.0,
                                double governor_fpr = 0.0,
+                               uint64_t fixed_contract_entries = 0,
                                std::function<bool()> compaction_ok = nullptr);
     void StopLevelLoadWorkers();
 
@@ -1044,6 +1051,9 @@ private:
     // (via rela) and the per-level bsp/la split is solved for memory. 0 = Stage 1
     // (bsp/fill targeting only; la left to the widen/narrow coupling).
     double level_load_governor_fpr_ = 0.0;
+    // Nonzero fixes the unified hash-space K for the declared population
+    // horizon. This prevents K from changing as an online load ramps up.
+    uint64_t fixed_contract_entries_ = 0;
 
     // Levels in merge transition (bit i = level i; kTrlMaxLevels = 64).
     // The rewrite overlap (insert-before-remove) double-counts keys: a

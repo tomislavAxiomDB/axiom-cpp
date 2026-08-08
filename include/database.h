@@ -336,11 +336,10 @@ struct DatabaseConfig {
     // target set), the governor maintains K = ceil(log2(N_total/this)) and solves
     // the per-level bsp/la split for memory. 0 = fill targeting only.
     double trlmap_governor_fpr = 0.0;
-    // Optional upper bound for a stable, non-regenerating bottom generation.
-    // Packed fingerprints cannot acquire hash bits after birth without either
-    // a duplicate rebuild or per-entry generation metadata.  Supplying the
-    // intended live-key horizon lets empty-generation birth pay exactly the
-    // final FPR contract once, while leaving memtable/run sizing adaptive.
+    // Fixed physical-route population horizon for the unified hash-space K.
+    // This includes versions awaiting compaction, not merely live user keys:
+    // packed fingerprints cannot acquire a new hash bit after birth. Supplying
+    // the conservative route horizon establishes one K before the first route.
     uint64_t trlmap_expected_live_entries = 0;
     size_t trlmap_widen_poll_ms = 100;
     // Log every flush and every tier merge (start + commit) to stderr. For tests/debugging.
@@ -518,10 +517,13 @@ public:
     // ceil(log2 K_t)) its TRLMap level's value width. One number, four roles --
     // every caller must use this rather than reading k_l0/k_general directly, or
     // those roles drift apart.
-    uint32_t KForTier(uint32_t tier) const;
+    // Compaction run fanout. This is deliberately not called K: K is the
+    // TRLMap-wide hash output width (bsp + lookahead), whereas this quantity
+    // controls how many physical runs a tier accumulates before merging.
+    uint32_t RunsPerMergeForTier(uint32_t tier) const;
     // K_t for `tier` given a tier COUNT, for use before bucket_id_allocator_ exists
     // (construction) or when reasoning about a count other than the live one.
-    uint32_t KForTierOf(uint32_t tier, size_t num_tiers) const;
+    uint32_t RunsPerMergeForTierOf(uint32_t tier, size_t num_tiers) const;
     // Hard run limit for `tier`, derived from its bucket-id range minus the ids that
     // in-flight allocations may hold. Structural, not a policy knob.
     // Ids this tier can currently NAME (its TRLMap level's value span). The physical
