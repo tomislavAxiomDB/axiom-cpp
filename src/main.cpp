@@ -5729,12 +5729,12 @@ int main(int argc, char* argv[]) {
         {
             uint64_t rss1_smaps = 0, anon1_kb = 0; proc_smaps(rss1_smaps, anon1_kb);
             auto* trl_p = db.GetTRLMap();
-            uint64_t rc_chunks = 0;
-            for (const auto& ll : trl_p->GetLevelLayout()) rc_chunks += ll.chunkCount;
-            // Routing breakdown (analytical; dense touched heap so resident~=alloc).
+            const auto trl_mem = trl_p->GetMemoryBreakdown();
+            // TRLMap breakdown. SST fences belong to the storage layer and are
+            // deliberately excluded from every TRLMap bit-cost calculation.
             // Entry buffer per-entry bits: bpe = 1 continuation + lookaheadBits +
             // valueBits. Split the buffer into value payload vs filter bits by that
-            // ratio, per level, then chunk tables and fences separately.
+            // ratio per level, then add physically attached chunk metadata.
             double value_bytes = 0.0, filter_bytes = 0.0;
             for (const auto& ll : trl_p->GetLevelLayout()) {
                 const double cap = (double)trl_p->GetLevelEntriesCapacityBytes(ll.levelIdx);
@@ -5744,20 +5744,20 @@ int main(int argc, char* argv[]) {
                 filter_bytes += cap * (1.0 - vshare);  // continuation + lookahead
             }
             const double buffers_bytes = value_bytes + filter_bytes;  // == GetTotalEntriesCapacityBytes()
-            const double tables_bytes  = (double)rc_chunks * (double)(sizeof(axiom::Chunk) + 1);
+            const double tables_bytes = static_cast<double>(
+                trl_mem.table_bytes + trl_mem.seg_slack_bytes);
             // Per-chunk lock array (one atomic<uint8_t> per chunk) — TRLMap-internal
             // concurrency state, so it counts toward the map's cost even though the
             // analytical GetTotalEntriesCapacityBytes excludes it. Tiny (~1 B/chunk).
-            const double locks_bytes   = (double)rc_chunks * (double)sizeof(std::atomic<uint8_t>);
-            const double fences_bytes  = (double)db.GetFenceMemory().total;
-            const double routing_bytes = buffers_bytes + tables_bytes + locks_bytes + fences_bytes;
+            const double locks_bytes = static_cast<double>(trl_mem.lock_bytes);
+            const double trlmap_bytes = buffers_bytes + tables_bytes + locks_bytes;
             const double memtable_bytes = (double)config.max_memtable_size;
             const double GB = 1073741824.0;
             const double N = (double)live_keys;
             const double d_total = (double)((int64_t)rss1_smaps - (int64_t)rss0_smaps) * 1024.0;
             const double d_anon  = (double)((int64_t)anon1_kb   - (int64_t)anon0_kb)   * 1024.0;
             const double d_file  = d_total - d_anon;
-            const double residual = d_anon - routing_bytes - memtable_bytes;
+            const double residual = d_anon - trlmap_bytes - memtable_bytes;
             // PER-ENTRY is the primary denominator. The map stores one entry per
             // PHYSICAL KV on disk, so its size tracks the disk population, not the
             // live-key count -- those differ by the LSM's space amplification
@@ -5787,17 +5787,14 @@ int main(int argc, char* argv[]) {
                       << " = value-payload " << bpe(value_bytes)
                       << " + filter[la+cont] " << bpe(filter_bytes)
                       << " | chunk tables " << bpe(tables_bytes)
-                      << " | locks " << bpe(locks_bytes)
-                      << " | fences " << bpe(fences_bytes) << std::endl;
-            std::cout << "    => TRLMap PROPER " << bpe(buffers_bytes + tables_bytes + locks_bytes)
+                      << " | locks " << bpe(locks_bytes) << std::endl;
+            std::cout << "    => TRLMap TOTAL " << bpe(trlmap_bytes)
                       << " bits/entry (filter " << bpe(filter_bytes + tables_bytes + locks_bytes)
-                      << " + values " << bpe(value_bytes)
-                      << ") | routing total " << bpe(routing_bytes) << " bits/entry" << std::endl;
+                      << " + values " << bpe(value_bytes) << ")" << std::endl;
             std::cout << "    per-live-key (space-amp inflated, NOT the budget metric):"
                       << " filter proper " << bpk(filter_bytes + tables_bytes + locks_bytes)
                       << " | values " << bpk(value_bytes)
-                      << " | fences " << bpk(fences_bytes)
-                      << " | routing total " << bpk(routing_bytes) << std::endl;
+                      << " | TRLMap total " << bpk(trlmap_bytes) << std::endl;
             std::cout << "    memtable " << (memtable_bytes/GB) << " GB | residual/frag "
                       << (residual/GB) << " GB = " << bpk(residual) << " b/k" << std::endl;
             PrintGlibcMallocHeapStats("post-drain");
@@ -6159,14 +6156,13 @@ int main(int argc, char* argv[]) {
         // EXACT ledger (attached segments only). The old accounting summed
         // NOMINAL level ranges -- counting detached spare halves whose
         // segments are freed (the bottom spare alone ~2.5 b/e of phantom at
-        // 100M) -- so historical routing_bpe figures are overstated by the
+        // 100M) -- so historical TRLMap bpe figures are overstated by the
         // detached delta printed below.
         const auto mbk = trl->GetMemoryBreakdown();
         const double buffers_bpk = 8.0 * mbk.buffer_cap_bytes / (double)bpe_entries;
         const double tables_bpk =
             8.0 * (mbk.table_bytes + mbk.seg_slack_bytes + mbk.lock_bytes) /
             (double)bpe_entries;
-        const double fences_bpk = 8.0 * db.GetFenceMemory().total / (double)bpe_entries;
         {
             const double phantom =
                 8.0 * ((double)chunk_count - (double)(mbk.table_bytes / sizeof(axiom::Chunk))) *
@@ -6244,50 +6240,45 @@ int main(int argc, char* argv[]) {
                           << "us  -> UNATTRIBUTED " << (t - acc) << "us/get" << std::endl;
             }
         }
-        std::cout << "  memory (per ENTRY, " << bpe_entries << " entries): " << buffers_bpk
-                  << " buffers + " << tables_bpk << " chunk tables + " << fences_bpk
-                  << " fences = " << (buffers_bpk + tables_bpk + fences_bpk)
+        std::cout << "  TRLMap memory (per physical route ENTRY, " << bpe_entries << "): "
+                  << buffers_bpk << " buffers + " << tables_bpk
+                  << " chunk metadata = " << (buffers_bpk + tables_bpk)
                   << " bits/entry" << std::endl;
         // (whole-DB RSS decomposition was captured + printed post-drain, before
         // the verification sweeps — see the "=== RSS decomposition ===" block.)
         // Routing structures (RAM) vs whole-database (all on-disk files + routing
         // RAM), both bits/key, for the FPR-vs-bits/key sweep against RocksDB.
         {
-            // buffers_bpk/tables_bpk/fences_bpk are PER ENTRY (divided by
+            // buffers_bpk/tables_bpk are PER ENTRY (divided by
             // bpe_entries above) despite the _bpk names -- the memory-line fix
             // changed their denominator and this block kept converting as if
             // they were per-key, double-discounting every *_bpe it printed
-            // (routing_bpe came out 8.60 when the true figure was 11.09, and
-            // routing_bpk printed the per-entry number). Sum them directly for
+            // (the reported bpe came out 8.60 when the true figure was 11.09,
+            // and the bpk field printed the per-entry number). Sum directly for
             // per-entry; multiply by entries/live_keys for per-key.
-            const double routing_bpe = buffers_bpk + tables_bpk + fences_bpk;
+            const double trlmap_bpe = buffers_bpk + tables_bpk;
             uint64_t disk_bytes = 0;
             for (const auto& ent : std::filesystem::directory_iterator(data_dir)) {
                 std::error_code ec2;
                 if (ent.is_regular_file(ec2)) disk_bytes += ent.file_size(ec2);
             }
             // Whole-DB = total on-disk footprint (all files: SST data + .trl +
-            // sidecar meta), symmetric with rocks' total-SST size. Routing =
-            // the in-RAM structure size (buffers+tables+fences).
+            // sidecar meta), symmetric with rocks' total-SST size.
             const double wholedb_bpk = 8.0 * (double)disk_bytes / (double)live_keys;
             // PER-ENTRY (per physical KV) is the index-weight metric: it factors
             // out the LSM space-amp (a compaction property, shared with rocks,
             // not index weight). bpe_entries == physical on-disk KVs, the same
             // denominator the memory line above uses.
             const double ent = std::max<uint64_t>(1, bpe_entries);
-            const double routing_bpk = routing_bpe * ent / (double)live_keys;
+            const double trlmap_bpk = trlmap_bpe * ent / (double)live_keys;
             const double wholedb_bpe = 8.0 * (double)disk_bytes / ent;
-            // Filter-only = the TRLMap itself (entry buffers incl. value payload +
-            // occupancy tables), fences EXCLUDED as a separate within-run index.
-            const double filter_bpe = buffers_bpk + tables_bpk;
             const uint64_t nt = neg_total.load();
             const double fpr_churn = nt ? 100.0 * (double)neg_routing_fp.load() / (double)nt : 0.0;
             const double mean_cand = nt ? (double)neg_cand_sum.load() / (double)nt : 0.0;
             std::cout << "  SWEEP target_mean_candidates=" << governor_fpr
-                      << " trlmap_bpe_excl_fences=" << filter_bpe
-                      << " routing_bpe_incl_fences=" << routing_bpe
+                      << " trlmap_bpe=" << trlmap_bpe
                       << " wholedb_bpe=" << wholedb_bpe
-                      << " routing_bpk=" << routing_bpk
+                      << " trlmap_bpk=" << trlmap_bpk
                       << " wholedb_bpk=" << wholedb_bpk
                       << " churn_query_fpr_pct=" << fpr_churn
                       << " churn_mean_false_candidates_per_neg=" << mean_cand

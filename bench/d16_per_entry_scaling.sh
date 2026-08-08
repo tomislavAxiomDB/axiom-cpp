@@ -50,8 +50,8 @@ for N in 50000000 200000000; do
   awk '/merge .* phases:/ { for (i=1;i<=NF;i++) if ($i ~ /^body=/) { split($i,a,"="); bt+=a[2] } }
        /route-flip sweep:/ { for (i=1;i<=NF;i++) if ($i ~ /^keys=/) { split($i,b,"="); bk+=b[2] } }
        END { if (bk) printf "  body       %7.1f ns/key\n", bt*1e9/bk }' "$LOG"
-  grep -oE "TRLMap filter proper[^|]*" "$LOG" | tail -1 | sed 's/^/  /'
-  grep -oE "routing total [0-9.]+ b\/k" "$LOG" | tail -1 | sed 's/^/  /'
+  grep -oE "TRLMap TOTAL [0-9.]+ bits/entry" "$LOG" | tail -1 | sed 's/^/  /'
+  grep -oE "TRLMap total [0-9.]+" "$LOG" | tail -1 | sed 's/^/  /'
   # Read amp: phase average over churn lines, not a peak window.
   awk '/wasted-probes\/get=/ { for (i=1;i<=NF;i++) if ($i ~ /^wasted-probes/) {
            split($i,a,"="); if (a[2]+0>0) { s+=a[2]; n++ } } }
