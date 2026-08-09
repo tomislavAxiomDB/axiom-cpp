@@ -2622,9 +2622,36 @@ std::optional<BucketMetadata> CompactRuns(
                       << " retired=" << replayed << "/" << expected_sources << std::endl;
             std::abort();
         }
-        const uint64_t remaining = upper_route_transfer
+        uint64_t remaining = upper_route_transfer
             ? trl_map->GetLevelPackedEntryCount(static_cast<size_t>(consumed_level_idx))
             : trl_map->CountPackedEntriesForValuesWidthFrozen(source_values);
+        if (upper_route_transfer && remaining != 0) {
+            // Hash/fingerprint retirement is deliberately lossy: two physical
+            // source routes with the same (slot, witnessed-lookahead, value)
+            // are anonymous multiplicity. The provenance sweep normally
+            // consumes that multiplicity exactly, but it is not a sound
+            // terminal ownership proof. At this point the complete output is
+            // registered and every bucket represented by this source level is
+            // consumed. Verify that the tail contains ONLY those source
+            // values, then perform the level's exact ownership transition.
+            // A foreign value still aborts; we never clear concurrent work.
+            const uint64_t source_tail =
+                trl_map->CountPackedEntriesForValuesWidthFrozen(source_values);
+            if (source_tail != remaining) {
+                std::cerr << "[tiering] FATAL: consumed upper level contains "
+                          << (remaining - source_tail)
+                          << " foreign routes at exact-retirement commit: level="
+                          << consumed_level_idx << " total-tail=" << remaining
+                          << " source-tail=" << source_tail << std::endl;
+                std::abort();
+            }
+            std::cerr << "[tiering] exact-retirement terminal source tail="
+                      << source_tail << " level=" << consumed_level_idx
+                      << " (verified source values only)" << std::endl;
+            trl_map->ResetLevelSlot(static_cast<uint32_t>(consumed_level_idx));
+            remaining = trl_map->GetLevelPackedEntryCount(
+                static_cast<size_t>(consumed_level_idx));
+        }
         if (remaining != 0) {
             std::cerr << "[tiering] FATAL: exact source retirement left " << remaining
                       << (upper_route_transfer ? " routes in consumed level "
