@@ -78,9 +78,9 @@ FetchContent_MakeAvailable(nlohmann_json)
 # Rinne v14 pool allocator (vendored, built as a static lib target)
 add_subdirectory(lib/rinne)
 
-# Add source files
-add_executable(axiom-cpp
-    src/main.cpp
+# Core library: benchmark adapters and other embedders must exercise the exact
+# same implementation as the CLI, rather than maintaining copied source lists.
+add_library(axiom_core STATIC
     src/trl_map.cpp
     src/varint.cpp
     src/memtable.cpp
@@ -92,13 +92,18 @@ add_executable(axiom-cpp
     src/bucket_metadata.cpp
     src/compaction.cpp
     src/bucket_id_allocator.cpp
+)
+
+# Add source files
+add_executable(axiom-cpp
+    src/main.cpp
     tests/test_shift_bits.cpp
     tests/test_trlmap_serialize.cpp
     tests/test_absl_btree_mem.cpp
 )
 
 # Include directories
-target_include_directories(axiom-cpp PRIVATE
+target_include_directories(axiom_core PUBLIC
     include
     src
     ${xxhash_SOURCE_DIR}
@@ -134,21 +139,19 @@ endif()
 
 # Link Abseil, zstd, nlohmann_json
 if(AXIOM_USE_JEMALLOC)
-    target_link_libraries(axiom-cpp PRIVATE ${JEMALLOC_LIBRARY})
+    target_link_libraries(axiom_core PUBLIC ${JEMALLOC_LIBRARY})
 endif()
-target_link_libraries(axiom-cpp PRIVATE absl::btree absl::flat_hash_map absl::base libzstd_static nlohmann_json::nlohmann_json)
-target_link_libraries(axiom-cpp PRIVATE rinne_rt)
-target_link_libraries(axiom-cpp PRIVATE ${URCU_MEMB_LIBRARY})
-target_link_libraries(axiom-cpp PRIVATE ${URING_LIBRARY})
+target_link_libraries(axiom_core PUBLIC absl::btree absl::flat_hash_map absl::base libzstd_static nlohmann_json::nlohmann_json)
+target_link_libraries(axiom_core PUBLIC rinne_rt ${URCU_MEMB_LIBRARY} ${URING_LIBRARY})
+target_link_libraries(axiom-cpp PRIVATE axiom_core)
 
 # TRLMap: slots per chunk = 2^N (default N=10 => 1024). Override: -DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=11
 set(AXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2 "10" CACHE STRING "TRLMap: log2(slots per chunk)")
-target_compile_definitions(axiom-cpp PRIVATE AXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=${AXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2})
+target_compile_definitions(axiom_core PUBLIC AXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=${AXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2})
 
 # Allocator A/B: back TRLMap entries buffers with plain malloc instead of the
 # Rinne pool (benchmarking only; TRLMap code identical, pins pass through).
 option(AXIOM_TRLMAP_MALLOC_ENTRIES "TRLMap entries buffers via malloc (allocator A/B benchmark)" OFF)
 if(AXIOM_TRLMAP_MALLOC_ENTRIES)
-    target_compile_definitions(axiom-cpp PRIVATE AXIOM_TRLMAP_MALLOC_ENTRIES)
+    target_compile_definitions(axiom_core PUBLIC AXIOM_TRLMAP_MALLOC_ENTRIES)
 endif()
-

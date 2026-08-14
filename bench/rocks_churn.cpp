@@ -37,6 +37,8 @@
 #include <rocksdb/cache.h>
 #include <rocksdb/statistics.h>
 #include <rocksdb/table_properties.h>
+#include <rocksdb/perf_context.h>
+#include <rocksdb/perf_level.h>
 
 #include <atomic>
 #include <chrono>
@@ -51,6 +53,8 @@ using namespace rocksdb;
 
 static std::atomic<uint64_t> g_reads{0}, g_writes{0}, g_read_hits{0};
 static std::atomic<bool> g_stop{false};
+static std::atomic<uint64_t> g_fpr_probes{0}, g_fpr_queries_with_fp{0};
+static std::atomic<uint64_t> g_fpr_fp_checks{0}, g_fpr_negative_checks{0};
 
 int main(int argc, char** argv) {
     std::string dbdir = "/root/axiom-cpp/build/rocks-churn";
@@ -135,6 +139,9 @@ int main(int argc, char** argv) {
     bool direct_explicit = false, bcache_explicit = false;
     uint64_t seed = 42;
     size_t wbuf_mb = 64, max_wbuf = 4;
+    // 0 disables live whole-tree FPR sampling. A value N performs one
+    // guaranteed-absent probe after every N normal positive reader Gets.
+    uint64_t fpr_sample_every = 0;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         auto nx = [&]() { return std::string(argv[++i]); };
@@ -162,6 +169,7 @@ int main(int argc, char** argv) {
         else if (a == "--report-every-s") report_s = std::stoi(nx());
         else if (a == "--preset") preset = nx();
         else if (a == "--stats") want_stats = true;
+        else if (a == "--fpr-sample-every") fpr_sample_every = std::stoull(nx());
     }
 
     DestroyDB(dbdir, Options());
@@ -383,13 +391,27 @@ int main(int argc, char** argv) {
 
     // Reporter: 1s windows of r/s and w/s, same shape as axiom's so the logs are comparable.
     std::thread reporter([&] {
-        uint64_t lr = 0, lw = 0;
+        uint64_t lr = 0, lw = 0, lfpr_n = 0, lfpr_q = 0, lfpr_fp = 0;
         while (!g_stop.load(std::memory_order_relaxed)) {
             std::this_thread::sleep_for(std::chrono::seconds(report_s));
             const uint64_t r = g_reads.load(), w = g_writes.load();
             printf("  [%.3f s] w/s=%llu r/s=%llu\n", elapsed(),
                    (unsigned long long)((w - lw) / report_s),
                    (unsigned long long)((r - lr) / report_s));
+            if (fpr_sample_every != 0) {
+                const uint64_t n = g_fpr_probes.load();
+                const uint64_t q = g_fpr_queries_with_fp.load();
+                const uint64_t fp = g_fpr_fp_checks.load();
+                const uint64_t dn = n - lfpr_n;
+                const uint64_t dq = q - lfpr_q;
+                const uint64_t dfp = fp - lfpr_fp;
+                if (dn != 0)
+                    printf("  [%.3f s] LIVE_FPR probes=%llu global_pct=%.4f mean_fp=%.6f\n",
+                           elapsed(), (unsigned long long)dn,
+                           100.0 * (double)dq / (double)dn,
+                           (double)dfp / (double)dn);
+                lfpr_n = n; lfpr_q = q; lfpr_fp = fp;
+            }
             fflush(stdout);
             lr = r; lw = w;
         }
@@ -417,14 +439,39 @@ int main(int argc, char** argv) {
     std::vector<std::thread> rd;
     for (int t = 0; t < rthreads; t++) {
         rd.emplace_back([&, t] {
+            PerfContext* pc = get_perf_context();
             std::mt19937_64 r(seed * 7919 + t);
             std::string k, v, got;
+            uint64_t local_reads = 0;
+            uint64_t absent_idx = (1ULL << 63) + (uint64_t)t * (1ULL << 48);
             while (!g_stop.load(std::memory_order_relaxed)) {
                 const uint64_t idx = r() % load_n;
                 make_kv(idx, k, v);   // pure function of idx: load and reader agree
                 if (db->Get(ReadOptions(), k, &got).ok())
                     g_read_hits.fetch_add(1, std::memory_order_relaxed);
                 g_reads.fetch_add(1, std::memory_order_relaxed);
+                ++local_reads;
+
+                if (fpr_sample_every != 0 && local_reads % fpr_sample_every == 0) {
+                    // The workload only inserts suffixes [0, load_n). The high-bit
+                    // counter range is disjoint, so every sampled Get is truly absent.
+                    make_kv(absent_idx++, k, v);
+                    SetPerfLevel(PerfLevel::kEnableCount);
+                    pc->Reset();
+                    const Status ng = db->Get(ReadOptions(), k, &got);
+                    const uint64_t hits = pc->bloom_sst_hit_count;
+                    const uint64_t misses = pc->bloom_sst_miss_count;
+                    SetPerfLevel(PerfLevel::kDisable);
+                    if (!ng.IsNotFound()) {
+                        fprintf(stderr, "LIVE_FPR invariant failure: absent key returned %s\n",
+                                ng.ToString().c_str());
+                    }
+                    g_fpr_probes.fetch_add(1, std::memory_order_relaxed);
+                    if (hits != 0)
+                        g_fpr_queries_with_fp.fetch_add(1, std::memory_order_relaxed);
+                    g_fpr_fp_checks.fetch_add(hits, std::memory_order_relaxed);
+                    g_fpr_negative_checks.fetch_add(hits + misses, std::memory_order_relaxed);
+                }
             }
         });
     }
@@ -480,6 +527,46 @@ int main(int argc, char** argv) {
     printf("RESULT reads=%llu read_hits=%llu writes=%llu wall=%.1fs sst_bytes=%s est_keys=%s\n",
            (unsigned long long)g_reads.load(), (unsigned long long)g_read_hits.load(),
            (unsigned long long)g_writes.load(), elapsed(), sst.c_str(), num.c_str());
+
+    if (fpr_sample_every != 0) {
+        const uint64_t n = g_fpr_probes.load();
+        const uint64_t q = g_fpr_queries_with_fp.load();
+        const uint64_t fp = g_fpr_fp_checks.load();
+        const uint64_t checks = g_fpr_negative_checks.load();
+        printf("LIVE_FPR_FINAL sample_every=%llu probes=%llu queries_with_fp=%llu "
+               "global_fpr_pct=%.6f fp_checks=%llu mean_fp_per_query=%.6f "
+               "negative_checks=%llu per_check_fpr_pct=%.6f\n",
+               (unsigned long long)fpr_sample_every, (unsigned long long)n,
+               (unsigned long long)q, n ? 100.0 * (double)q / (double)n : 0.0,
+               (unsigned long long)fp, n ? (double)fp / (double)n : 0.0,
+               (unsigned long long)checks,
+               checks ? 100.0 * (double)fp / (double)checks : 0.0);
+    }
+
+    // Report physical filter/index density independently of --stats. Statistics
+    // collection is unnecessary for this table-property accounting and should
+    // not be required merely to verify an equal-memory filter experiment.
+    {
+        TablePropertiesCollection tpc;
+        if (db->GetPropertiesOfAllTables(&tpc).ok()) {
+            uint64_t fbytes = 0, ibytes = 0, entries = 0, tables = 0;
+            for (const auto& kv : tpc) {
+                if (!kv.second) continue;
+                fbytes += kv.second->filter_size;
+                ibytes += kv.second->index_size;
+                entries += kv.second->num_entries;
+                ++tables;
+            }
+            printf("FILTERMEM_FINAL kind=%s configured_bits=%.4f filter_bytes=%llu "
+                   "index_bytes=%llu entries=%llu tables=%llu actual_bits_per_entry=%.6f "
+                   "index_bits_per_entry=%.6f\n",
+                   ribbon ? "ribbon" : "bloom", bloom_bits,
+                   (unsigned long long)fbytes, (unsigned long long)ibytes,
+                   (unsigned long long)entries, (unsigned long long)tables,
+                   entries ? 8.0 * (double)fbytes / (double)entries : 0.0,
+                   entries ? 8.0 * (double)ibytes / (double)entries : 0.0);
+        }
+    }
 
     if (opt.statistics) {
         // THE THREE TICKERS AND WHAT THEY ACTUALLY MEAN -- easy to misread:
