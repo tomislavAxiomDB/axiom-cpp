@@ -428,11 +428,50 @@ public:
     // 0 = unlimited (shipped default; behaviour identical to before this existed).
     int cap() const { return cap_; }
 
+    // Foreground reads never wait on the gate.  They only publish demand and
+    // completion so the next large compaction read can leave a bounded service
+    // window for point IO.  Counting physical page reads (rather than logical
+    // Gets) makes the policy proportional to actual device work.
+    void BeginForegroundRead() {
+        if (fg_completions_per_compact_ == 0) return;
+        foreground_active_.fetch_add(1, std::memory_order_relaxed);
+        last_foreground_ns_.store(NowNs(), std::memory_order_relaxed);
+    }
+    void EndForegroundRead() {
+        if (fg_completions_per_compact_ == 0) return;
+        foreground_active_.fetch_sub(1, std::memory_order_relaxed);
+        foreground_completed_.fetch_add(1, std::memory_order_release);
+        last_foreground_ns_.store(NowNs(), std::memory_order_relaxed);
+        cv_.notify_all();
+    }
+
     void AcquireCompactRead() {
         if (!enabled_) return;
         std::unique_lock<std::mutex> lk(m_);
-        cv_.wait(lk, [&] { return inflight_ < cap_; });
-        ++inflight_;
+        for (;;) {
+            const bool below_cap = inflight_ < cap_;
+            const uint64_t completed = foreground_completed_.load(
+                std::memory_order_acquire);
+            const uint64_t last_ns = last_foreground_ns_.load(
+                std::memory_order_relaxed);
+            const uint64_t now_ns = NowNs();
+            // A database load has no foreground reads and must not be paced.
+            // After a read workload stops, the 1ms idle expiry also prevents a
+            // compaction waiter from depending on a completion that will never
+            // arrive.
+            const bool foreground_idle =
+                foreground_active_.load(std::memory_order_relaxed) == 0 &&
+                (last_ns == 0 || now_ns - last_ns >= kForegroundIdleNs);
+            const bool foreground_turn = fg_completions_per_compact_ == 0 ||
+                foreground_idle || completed >= next_compact_after_;
+            if (below_cap && foreground_turn) {
+                ++inflight_;
+                if (!foreground_idle && fg_completions_per_compact_ != 0)
+                    next_compact_after_ = completed + fg_completions_per_compact_;
+                return;
+            }
+            cv_.wait_for(lk, std::chrono::milliseconds(1));
+        }
     }
     void ReleaseCompactRead() {
         if (!enabled_) return;
@@ -450,11 +489,26 @@ private:
             if (v > 0) cap_ = static_cast<int>(v);
             else cap_ = 0;   // explicit 0 disables the gate entirely
         }
+        if (const char* e = std::getenv("AXIOM_CMPRD_FG_COMPLETIONS")) {
+            const unsigned long v = std::strtoul(e, nullptr, 10);
+            fg_completions_per_compact_ = static_cast<uint64_t>(v);
+        }
         enabled_ = cap_ > 0;
     }
+    static uint64_t NowNs() {
+        return static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count());
+    }
+    static constexpr uint64_t kForegroundIdleNs = 1000000;  // 1ms
     std::mutex m_;
     std::condition_variable cv_;
     int inflight_ = 0;
+    uint64_t next_compact_after_ = 0;  // protected by m_
+    uint64_t fg_completions_per_compact_ = 0;
+    std::atomic<uint64_t> foreground_completed_{0};
+    std::atomic<uint64_t> last_foreground_ns_{0};
+    std::atomic<int> foreground_active_{0};
     // DEFAULT 1, was 0 (= gate disabled). One concurrent compaction read leaves the
     // most device bandwidth for foreground Gets, measured at 100M as reads +16.7%,
     // writes +5.9%, load +5.5%, wall -5.4% versus a cap of 2, with space
@@ -488,6 +542,9 @@ public:
         if (c == IoAccount::kCompactRead) {
             IoGate::Instance().AcquireCompactRead();
             gated_ = true;
+        } else if (c == IoAccount::kGetRead) {
+            IoGate::Instance().BeginForegroundRead();
+            foreground_ = true;
         }
 #if AXIOM_INSTRUMENT
         c_ = c;
@@ -629,6 +686,7 @@ public:
             }
         }
         if (gated_) IoGate::Instance().ReleaseCompactRead();
+        if (foreground_) IoGate::Instance().EndForegroundRead();
     }
 #else
     void Settle(ssize_t) {}
@@ -637,6 +695,7 @@ public:
     // release, and the merge would wedge on the first cap-sized batch.
     ~IoScope() {
         if (gated_) IoGate::Instance().ReleaseCompactRead();
+        if (foreground_) IoGate::Instance().EndForegroundRead();
     }
 #endif
     IoScope(const IoScope&) = delete;
@@ -653,6 +712,7 @@ private:
     bool sampled_preempt_ = false;
 #endif
     bool gated_ = false;   // present in BOTH builds: the gate is policy, not metrics
+    bool foreground_ = false;
 };
 
 

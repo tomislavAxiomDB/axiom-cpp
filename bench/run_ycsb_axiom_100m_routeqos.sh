@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-run_id="axiom-100m-t16-routeqos-v2"
+run_id="axiom-100m-t16-routeqos-fg64"
 db_dir="/root/axiom-cpp/build/ycsb-${run_id}-v1"
 result_dir="/root/axiom-cpp/bench/results/ycsb"
 log_file="${result_dir}/${run_id}.log"
@@ -32,13 +32,14 @@ fi
   printf 'git_commit=%s\n' "$(git -C /root/axiom-cpp rev-parse HEAD)"
   printf 'logical_records=100000000 logical_operations=100000000 clients=16 value_bytes=72 key_bytes=24\n'
   printf 'axiom_wal=enabled memtable_shards=auto(8_on_this_host) memtable_bytes_per_shard=67108864 adaptive=enabled\n'
-  printf 'flush_threads=8 compaction_threads=4 merge_partitions=2 k=8 size_tiered=true cmprd_max=1\n'
+  printf 'flush_threads=8 compaction_threads=4 merge_partitions=2 k=8 size_tiered=true cmprd_max=1 cmprd_fg_completions=64\n'
   printf 'filesystem_before: '
   df -B1 --output=size,used,avail,pcent /root | tail -n 1
   printf '\n'
 } > "${log_file}"
 
-AXIOM_CMPRD_MAX=1 "${ycsb}" -db axiom -threads 16 -P "${workload}" \
+AXIOM_CMPRD_MAX=1 AXIOM_CMPRD_FG_COMPLETIONS=64 \
+  "${ycsb}" -db axiom -threads 16 -P "${workload}" \
   -p axiom.dbpath="${db_dir}" \
   -p axiom.disable_wal=false \
   -p axiom.memtable_shards=0 \
