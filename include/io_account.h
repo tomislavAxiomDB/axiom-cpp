@@ -466,8 +466,6 @@ public:
                 foreground_idle || completed >= next_compact_after_;
             if (below_cap && foreground_turn) {
                 ++inflight_;
-                if (!foreground_idle && fg_completions_per_compact_ != 0)
-                    next_compact_after_ = completed + fg_completions_per_compact_;
                 return;
             }
             cv_.wait_for(lk, std::chrono::milliseconds(1));
@@ -478,6 +476,14 @@ public:
         {
             std::lock_guard<std::mutex> lk(m_);
             --inflight_;
+            // Establish the quota AFTER this large read completes.  Setting it
+            // at admission lets foreground IO that merely overlaps the 1MiB
+            // read satisfy the quota and permits another large read
+            // immediately—the exact head-of-line train this gate must break.
+            if (fg_completions_per_compact_ != 0) {
+                next_compact_after_ = foreground_completed_.load(
+                    std::memory_order_acquire) + fg_completions_per_compact_;
+            }
         }
         cv_.notify_one();
     }

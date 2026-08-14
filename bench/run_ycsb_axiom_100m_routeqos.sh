@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-run_id="axiom-100m-t16-routeqos-fg64"
+run_id="axiom-100m-t16-routeqos-fg64-post"
 db_dir="/root/axiom-cpp/build/ycsb-${run_id}-v1"
 result_dir="/root/axiom-cpp/bench/results/ycsb"
 log_file="${result_dir}/${run_id}.log"
