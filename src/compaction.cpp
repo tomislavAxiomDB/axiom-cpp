@@ -2419,7 +2419,13 @@ std::optional<BucketMetadata> CompactRuns(
                              const char* operation) {
             const uint8_t* p = static_cast<const uint8_t*>(data);
             while (bytes != 0) {
+                // Route-transfer spill traffic is compaction traffic.  Leaving
+                // it outside IoAccount made it invisible to both attribution
+                // and the foreground-protecting IO policy, so a deep fold could
+                // queue this stream alongside ordinary merge IO without bound.
+                IoScope io(IoAccount::kCompactWrite, bytes);
                 const ssize_t n = write(fd, p, bytes);
+                io.Settle(n);
                 if (n > 0) {
                     p += static_cast<size_t>(n);
                     bytes -= static_cast<size_t>(n);
@@ -2434,7 +2440,12 @@ std::optional<BucketMetadata> CompactRuns(
         auto read_exact = [&](int fd, void* data, size_t bytes, const char* what) {
             uint8_t* p = static_cast<uint8_t*>(data);
             while (bytes != 0) {
+                // Use the same admission gate as SortedRunReader.  In
+                // particular, an exact-route transfer and another merge may
+                // no longer each place a large direct read ahead of Gets.
+                IoScope io(IoAccount::kCompactRead, bytes);
                 const ssize_t n = read(fd, p, bytes);
+                io.Settle(n);
                 if (n > 0) {
                     p += static_cast<size_t>(n);
                     bytes -= static_cast<size_t>(n);
@@ -2551,7 +2562,11 @@ std::optional<BucketMetadata> CompactRuns(
             kBucketBits, trl_map->MinChunkPrefixBitsWidthFrozen(source_values));
         const size_t domain_count = size_t{1} << domain_bits;
         const size_t buckets_per_domain = kBuckets / domain_count;
-        constexpr size_t kTransferBatch = 1u << 20;
+        // A million-route operation can occupy the TRLMap mutation path for
+        // seconds.  64K is also the established merge/segment quantum: it
+        // bounds lock convoy and allocator work while retaining large,
+        // sequential spill IO and chunk-grouping efficiency.
+        constexpr size_t kTransferBatch = 1u << 16;
         std::vector<uint64_t> output_batch(kTransferBatch);
         std::vector<std::vector<uint64_t>> hashes_by_value(source_values.size());
         if (source_values.empty() && expected_sources != 0) std::abort();
@@ -2576,6 +2591,7 @@ std::optional<BucketMetadata> CompactRuns(
                                                      route_output_num);
                     inserted += n;
                     left -= n;
+                    std::this_thread::yield();
                 }
                 close(fd);
                 unlink(output_paths[b].c_str());
@@ -2601,6 +2617,7 @@ std::optional<BucketMetadata> CompactRuns(
                         hashes_by_value, source_values);
                     replayed += n;
                     left -= n;
+                    std::this_thread::yield();
                 }
                 close(fd);
                 unlink(source_paths[b].c_str());
@@ -2615,6 +2632,11 @@ std::optional<BucketMetadata> CompactRuns(
             if (consumed_level_idx2 >= 0 && consumed_level_idx2 != consumed_level_idx)
                 trl_map->ReleaseEmptySegmentsInLevel(
                     static_cast<uint32_t>(consumed_level_idx2));
+            // Domain publication is a complete correctness boundary: all
+            // replacement routes in this alias-closed domain are visible and
+            // all exact source routes are retired.  Yield here so unrelated
+            // foreground and progressive work can run before the next domain.
+            std::this_thread::yield();
         }
         if (inserted != expected_outputs || replayed != expected_sources) {
             std::cerr << "[tiering] FATAL: route-transfer provenance count mismatch"
