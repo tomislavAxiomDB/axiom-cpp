@@ -510,7 +510,10 @@ private:
     std::condition_variable cv_;
     int inflight_ = 0;
     uint64_t next_compact_after_ = 0;  // protected by m_
-    uint64_t fg_completions_per_compact_ = 0;
+    // Measured 100M YCSB-A: 64 raised churn 295.4K -> 302.4K ops/s while
+    // improving read p99.9 2.011ms -> 1.636ms.  Explicit 0 restores cap-only
+    // admission; load workloads automatically bypass this through idle expiry.
+    uint64_t fg_completions_per_compact_ = 64;
     std::atomic<uint64_t> foreground_completed_{0};
     std::atomic<uint64_t> last_foreground_ns_{0};
     std::atomic<int> foreground_active_{0};
