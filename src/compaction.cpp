@@ -2394,9 +2394,15 @@ std::optional<BucketMetadata> CompactRuns(
         // both sides by the high hash nibble. Once the destination routes for
         // one alias-closed domain are all installed, that domain's exact source
         // provenance may retire without waiting for the rest of the database.
-        constexpr unsigned kBucketBits = 4;
+        // Six hash-prefix bits produce 64 alias-closed ownership domains.  At
+        // the observed 38M-route upper-tier fold that is ~600K routes/domain:
+        // small enough to publish/retire progressively, but large enough that
+        // every affected chunk is normally repacked only once.  Arbitrarily
+        // slicing a four-bit domain into 64K batches revisited the same chunks
+        // and measured 35.73s versus 12.30s for the prior transfer.
+        constexpr unsigned kBucketBits = 6;
         constexpr size_t kBuckets = size_t{1} << kBucketBits;
-        constexpr size_t kIoRecords = 65536;
+        constexpr size_t kIoRecords = 16384;
         struct SourceRecord {
             uint64_t hash;
             uint16_t value;
@@ -2562,11 +2568,11 @@ std::optional<BucketMetadata> CompactRuns(
             kBucketBits, trl_map->MinChunkPrefixBitsWidthFrozen(source_values));
         const size_t domain_count = size_t{1} << domain_bits;
         const size_t buckets_per_domain = kBuckets / domain_count;
-        // A million-route operation can occupy the TRLMap mutation path for
-        // seconds.  64K is also the established merge/segment quantum: it
-        // bounds lock convoy and allocator work while retaining large,
-        // sequential spill IO and chunk-grouping efficiency.
-        constexpr size_t kTransferBatch = 1u << 16;
+        // The domain, not an arbitrary record count, is the correctness and
+        // scheduling quantum.  Keep the fallback buffer large enough to cover
+        // a normally distributed domain in one chunk-grouped pass; only an
+        // unusually skewed domain is subdivided.
+        constexpr size_t kTransferBatch = 1u << 20;
         std::vector<uint64_t> output_batch(kTransferBatch);
         std::vector<std::vector<uint64_t>> hashes_by_value(source_values.size());
         if (source_values.empty() && expected_sources != 0) std::abort();
