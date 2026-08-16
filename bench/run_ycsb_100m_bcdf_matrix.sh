@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+result_dir=/root/axiom-cpp/bench/results/ycsb/matrix-100m
+base_workload=/root/YCSB-cpp/workloads/axiom-workloada-96b
+status_file=${result_dir}/matrix.status
+records=100000000
+operations=100000000
+
+axiom_db_prefix=/root/axiom-cpp/build/ycsb-matrix-axiom-100m
+rocks_db_prefix=/root/axiom-cpp/build/ycsb-matrix-rocks-100m
+splinter_db_prefix=/root/axiom-cpp/build/ycsb-matrix-splinter-100m
+
+mkdir -p "${result_dir}"
+for prefix in "${axiom_db_prefix}" "${rocks_db_prefix}" "${splinter_db_prefix}"; do
+  for workload in B C D F; do
+    path=${prefix}-${workload}-v1
+    [[ ${prefix} == "${splinter_db_prefix}" ]] && path=${path}.db
+    if [[ -e "${path}" ]]; then
+      printf 'state=REFUSED\nexisting_path=%s\n' "${path}" > "${status_file}"
+      exit 2
+    fi
+  done
+done
+
+repo_commit=$(git -C /root/axiom-cpp rev-parse HEAD)
+ycsb_commit=$(git -C /root/YCSB-cpp rev-parse HEAD)
+
+write_status() {
+  local state=$1 engine=$2 workload=$3
+  {
+    printf 'state=%s\nengine=%s\nworkload=%s\nupdated_utc=%s\n' \
+      "${state}" "${engine}" "${workload}" "$(date -u +%FT%TZ)"
+    printf 'repo_commit=%s\nycsb_commit=%s\n' "${repo_commit}" "${ycsb_commit}"
+  } > "${status_file}"
+}
+
+monitor_pid() {
+  local pid=$1 target=$2 phase=$3 output=$4
+  while kill -0 "${pid}" 2>/dev/null; do
+    local rss vms dbk avail
+    rss=$(awk '/^VmRSS:/ {print $2}' "/proc/${pid}/status" 2>/dev/null || printf 0)
+    vms=$(awk '/^VmSize:/ {print $2}' "/proc/${pid}/status" 2>/dev/null || printf 0)
+    dbk=$(du -sk "${target}" 2>/dev/null | awk '{print $1}')
+    avail=$(df -B1 --output=avail /root | tail -n 1 | tr -d ' ')
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" \
+      "${phase}" "${pid}" "${rss:-0}" "${vms:-0}" "${dbk:-0}" "${avail:-0}" >> "${output}"
+    sleep 10
+  done
+}
+
+run_one() {
+  local engine=$1 workload=$2 target=$3 resource=$4 log=$5
+  shift 5
+  write_status RUNNING "${engine}" "${workload}"
+  {
+    printf '\n=== engine=%s workload=%s started_utc=%s ===\n' \
+      "${engine}" "${workload}" "$(date -u +%FT%TZ)"
+    printf 'records=%s operations=%s repo_commit=%s ycsb_commit=%s\n' \
+      "${records}" "${operations}" "${repo_commit}" "${ycsb_commit}"
+  } >> "${log}"
+  "$@" >> "${log}" 2>&1 &
+  local pid=$!
+  monitor_pid "${pid}" "${target}" "${workload}" "${resource}"
+  wait "${pid}"
+  local rc=$?
+  printf 'phase_exit=%s finished_utc=%s\n' "${rc}" "$(date -u +%FT%TZ)" >> "${log}"
+  if [[ "${rc}" -ne 0 ]]; then
+    write_status FAILED "${engine}" "${workload}"
+    exit "${rc}"
+  fi
+}
+
+run_engine() {
+  local engine=$1 threads=$2 target_prefix=$3 ycsb=$4 dbname=$5
+  local log=${result_dir}/${engine}.log
+  local resource=${result_dir}/${engine}-resources.tsv
+  printf 'utc\tphase\tpid\trss_kib\tvmsize_kib\tdb_kib\tfs_avail_bytes\n' > "${resource}"
+  : > "${log}"
+
+  local workload read update rmw insert dist
+  while read -r workload read update rmw insert dist; do
+    local target=${target_prefix}-${workload}-v1
+    [[ ${engine} == SPLINTER ]] && target=${target}.db
+    local -a engine_args
+    case "${engine}" in
+      AXIOM)
+        engine_args=(-p axiom.dbpath="${target}" -p axiom.disable_wal=false
+          -p axiom.memtable_shards=0 -p axiom.memtable_bytes=67108864
+          -p axiom.adaptive_memtable_bytes=0 -p axiom.flush_threads=8
+          -p axiom.compaction_threads=4 -p axiom.merge_partitions=2 -p axiom.k=8)
+        ;;
+      ROCKS)
+        engine_args=(-p rocksdb.dbname="${target}" -p rocksdb.destroy=false
+          -p rocksdb.preset=meta_direct_nocache)
+        ;;
+      SPLINTER)
+        engine_args=(-p splinterdb.dbpath="${target}" -p splinterdb.direct=true
+          -p splinterdb.use_log=true -p splinterdb.cache_mb=1024
+          -p splinterdb.checkpoint_mb=1024 -p splinterdb.disk_gb=64
+          -p splinterdb.page_kb=4 -p splinterdb.extent_kb=128
+          -p splinterdb.memtable_mb=24 -p splinterdb.fanout=8
+          -p splinterdb.io_qd=256 -p splinterdb.filter_hash_bits=26)
+        ;;
+    esac
+    run_one "${engine}" "${workload}" "${target}" "${resource}" "${log}" \
+      "${ycsb}" -db "${dbname}" -threads "${threads}" -P "${base_workload}" \
+      "${engine_args[@]}" -p operationcount="${operations}" \
+      -p readproportion="${read}" -p updateproportion="${update}" \
+      -p readmodifywriteproportion="${rmw}" -p insertproportion="${insert}" \
+      -p scanproportion=0 -p requestdistribution="${dist}" -load -run
+    printf 'arm_database_size workload=%s: ' "${workload}" >> "${log}"
+    du -sh "${target}" >> "${log}" 2>/dev/null || true
+    # Every arm is independently loaded. Preserve its log and telemetry, then
+    # reclaim only the completed payload before creating the next arm.
+    rm -rf "${target}"
+  done <<'EOF'
+B 0.95 0.05 0.00 0.00 zipfian
+C 1.00 0.00 0.00 0.00 zipfian
+D 0.95 0.00 0.00 0.05 latest
+F 0.50 0.00 0.50 0.00 zipfian
+EOF
+
+  printf '\nengine_complete_utc=%s\n' "$(date -u +%FT%TZ)" >> "${log}"
+}
+
+write_status RUNNING AXIOM load
+run_engine AXIOM 16 "${axiom_db_prefix}" /root/YCSB-cpp/build-axiom/ycsb axiom
+
+write_status RUNNING ROCKS load
+run_engine ROCKS 16 "${rocks_db_prefix}" /root/YCSB-cpp/build-rocks/ycsb rocksdb
+
+write_status RUNNING SPLINTER load
+run_engine SPLINTER 8 "${splinter_db_prefix}" /root/YCSB-cpp/build-splinter/ycsb splinterdb
+
+write_status COMPLETE ALL ALL
+exit 0
