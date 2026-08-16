@@ -63,6 +63,13 @@ struct DatabaseConfig {
     // Maximum size per memtable (default: 64 MiB)
     size_t max_memtable_size = 64 * 1024 * 1024;
 
+    // Expected encoded bytes per distinct entry, used only to right-size the
+    // fixed lock-free slot array. It is not a correctness limit: if entries are
+    // smaller than the hint, occupancy reaches 70% first and safely rotates the
+    // set. 32 preserves the conservative generic behavior; known workloads
+    // should set their actual encoded size to avoid mostly-empty pointer arrays.
+    size_t memtable_expected_entry_bytes = 32;
+
     // Optional adaptive-growth ceiling per memtable shard. Zero preserves the
     // historical 4 GiB aggregate ceiling.
     size_t max_adaptive_memtable_size = 0;

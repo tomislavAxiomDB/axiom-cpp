@@ -229,14 +229,15 @@ private:
 
 class Memtable {
 public:
-    explicit Memtable(size_t max_size = 64 * 1024 * 1024);
+    explicit Memtable(size_t max_size = 64 * 1024 * 1024,
+                      size_t expected_entry_bytes = 32);
     ~Memtable();
 
     // Recycle support: clear contents but KEEP the hash map's backing
     // capacity (absl clear() semantics); arena slabs return to the SlabPool.
     // Only called on dead sets (post-flush, post-publish) — no concurrent
     // users, the lock is taken for discipline.
-    void Reset(size_t max_size);
+    void Reset(size_t max_size, size_t expected_entry_bytes = 32);
 
     void Put(const uint8_t* key, size_t key_len,
              const uint8_t* value, size_t value_len,
@@ -506,7 +507,8 @@ private:
 class MemtableSet {
 public:
     // Initialize with num_memtables memtables, each with max_size limit
-    MemtableSet(size_t num_memtables, size_t max_size = 64 * 1024 * 1024);
+    MemtableSet(size_t num_memtables, size_t max_size = 64 * 1024 * 1024,
+                size_t expected_entry_bytes = 32);
 
     ~MemtableSet();
 

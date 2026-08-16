@@ -6,7 +6,19 @@
 
 namespace axiom {
 
-Memtable::Memtable(size_t max_size) : max_memtable_size_(max_size) {
+namespace {
+size_t SlotCapacity(size_t max_size, size_t expected_entry_bytes) {
+    expected_entry_bytes = std::max<size_t>(1, expected_entry_bytes);
+    size_t want = static_cast<size_t>(
+        (max_size / expected_entry_bytes) / 0.7) + 1;
+    size_t cap = 1024;
+    while (cap < want) cap <<= 1;
+    return cap;
+}
+}
+
+Memtable::Memtable(size_t max_size, size_t expected_entry_bytes)
+    : max_memtable_size_(max_size) {
     // Slot array sized from the shard's BYTE budget, so it never grows and no
     // reader can ever have an entry moved under it. The shard budget is
     // AdaptiveSetBytes()/num_memtables (~4 MiB at --memtable-mb 32 with 8
@@ -17,9 +29,7 @@ Memtable::Memtable(size_t max_size) : max_memtable_size_(max_size) {
     // it replaces (~36 B/slot there vs 8 B here plus a 40 B arena record).
     // IsFull() also trips on slot occupancy, so exceeding capacity is
     // impossible rather than merely unlikely; an early rotation is harmless.
-    size_t want = static_cast<size_t>((max_size / 32) / kMaxLoad) + 1;
-    size_t cap = 1024;
-    while (cap < want) cap <<= 1;
+    const size_t cap = SlotCapacity(max_size, expected_entry_bytes);
     slots_ = std::vector<std::atomic<const MemSlot*>>(cap);
     for (auto& sl : slots_) sl.store(nullptr, std::memory_order_relaxed);
     slot_mask_ = cap - 1;
@@ -30,12 +40,21 @@ Memtable::Memtable(size_t max_size) : max_memtable_size_(max_size) {
 Memtable::~Memtable() {
 }
 
-void Memtable::Reset(size_t max_size) {
+void Memtable::Reset(size_t max_size, size_t expected_entry_bytes) {
     std::unique_lock<std::shared_mutex> lock(rw_lock_);
     // Clearing slots is O(capacity) but capacity is a config constant, and it
     // must happen before the arena is released: a stale slot would point at
     // freed slab memory and a lock-free reader has no way to know.
     for (auto& sl : slots_) sl.store(nullptr, std::memory_order_relaxed);
+    const size_t required_slots = SlotCapacity(max_size, expected_entry_bytes);
+    // The recycler is process-global, so a later Database may use a different
+    // hint. Resize in either direction while the object is dead; otherwise an
+    // old conservative table silently defeats right-sizing for that instance.
+    if (required_slots != slots_.size()) {
+        slots_ = std::vector<std::atomic<const MemSlot*>>(required_slots);
+        for (auto& sl : slots_) sl.store(nullptr, std::memory_order_relaxed);
+        slot_mask_ = required_slots - 1;
+    }
     entries_ = 0;
     rec_blocks_.clear();
     rec_used_ = kRecordsPerBlock;
@@ -274,7 +293,8 @@ bool Memtable::IsFull() const {
 
 // MemtableSet implementation
 
-MemtableSet::MemtableSet(size_t num_memtables, size_t max_size)
+MemtableSet::MemtableSet(size_t num_memtables, size_t max_size,
+                         size_t expected_entry_bytes)
     : round_robin_counter_(0),
       is_locked_(false),
       num_memtables_(num_memtables) {
@@ -283,9 +303,9 @@ MemtableSet::MemtableSet(size_t num_memtables, size_t max_size)
     for (size_t i = 0; i < num_memtables; ++i) {
         Memtable* m = MemtablePool::Instance().Get();
         if (m != nullptr) {
-            m->Reset(max_size);  // clear contents, keep map capacity
+            m->Reset(max_size, expected_entry_bytes);  // clear contents, keep slot capacity
         } else {
-            m = new Memtable(max_size);
+            m = new Memtable(max_size, expected_entry_bytes);
         }
         memtables_.push_back(m);
     }

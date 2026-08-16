@@ -2952,8 +2952,16 @@ void Database::ForceFlush() {
 }
 
 void Database::Shutdown() {
+    // Graceful shutdown is a durability boundary, not merely a thread join.
+    // Rotate and publish the final partial active set while workers and WAL
+    // draining are still alive. Previously only already-queued sets were
+    // flushed; a load-only process could lose its entire final set on reopen
+    // (41,588/1,000,000 uniform reads failed after a 100M YCSB load).
+    if (shutdown_flag_.load(std::memory_order_acquire)) return;
+    ForceFlush();
+
     // Set shutdown flag
-    shutdown_flag_.store(true);
+    shutdown_flag_.store(true, std::memory_order_release);
     // Release any writers blocked in Put's backpressure stop-wait (their
     // predicate checks shutdown_flag_).
     flush_backlog_cv_.notify_all();
@@ -3016,6 +3024,22 @@ void Database::Shutdown() {
                 in_flight_flushes_.fetch_sub(1, std::memory_order_relaxed);
                 flush_complete_cv_.notify_all();
             }
+        }
+    }
+
+    // ForceFlush creates a fresh empty active set for continued operation. At
+    // terminal shutdown it has no owner after this Database dies, so retire it
+    // explicitly (and make an explicit Shutdown followed by the destructor
+    // idempotent through the flag check above).
+    {
+        std::unique_lock<std::shared_mutex> lock(active_set_mutex_);
+        MemtableSet* empty = active_memtable_set_.exchange(
+            nullptr, std::memory_order_acq_rel);
+        if (empty) {
+            WaitForReaderSlots(empty);
+            WaitForWriterSlots(empty);
+            empty->WaitForReaders();
+            delete empty;
         }
     }
 }
@@ -4032,7 +4056,8 @@ size_t Database::AdaptiveSetBytes() const {
 
 MemtableSet* Database::NewMemtableSet(size_t set_bytes) {
     auto* set = new MemtableSet(config_.num_memtables,
-                                set_bytes / config_.num_memtables);
+                                set_bytes / config_.num_memtables,
+                                config_.memtable_expected_entry_bytes);
     const uint64_t ordinal = next_l0_set_ordinal_.fetch_add(
         1, std::memory_order_relaxed);
     const uint32_t runs = std::max<uint32_t>(1, config_.k_l0);

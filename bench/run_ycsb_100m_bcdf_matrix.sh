@@ -87,6 +87,7 @@ run_engine() {
       AXIOM)
         engine_args=(-p axiom.dbpath="${target}" -p axiom.disable_wal=false
           -p axiom.memtable_shards=8 -p axiom.memtable_bytes=67108864
+          -p axiom.memtable_expected_entry_bytes=96
           -p axiom.adaptive_memtable_bytes=0 -p axiom.flush_threads=8
           -p axiom.compaction_threads=4 -p axiom.merge_partitions=2 -p axiom.k=8
           -p axiom.malloc_trim_interval_ms=1000)
