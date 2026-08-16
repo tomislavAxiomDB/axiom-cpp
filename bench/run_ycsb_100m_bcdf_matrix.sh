@@ -86,7 +86,7 @@ run_engine() {
     case "${engine}" in
       AXIOM)
         engine_args=(-p axiom.dbpath="${target}" -p axiom.disable_wal=false
-          -p axiom.memtable_shards=8 -p axiom.memtable_bytes=67108864
+          -p axiom.memtable_shards=8 -p axiom.memtable_bytes=50331648
           -p axiom.memtable_expected_entry_bytes=96
           -p axiom.max_immutable_memtable_sets=1
           -p axiom.adaptive_memtable_bytes=0 -p axiom.flush_threads=8
