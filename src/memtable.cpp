@@ -225,52 +225,17 @@ std::vector<MemtableRecord> Memtable::SnapshotSorted() const {
         for (const auto& sl : slots_) {
             const MemSlot* p = sl.load(std::memory_order_acquire);
             if (p == nullptr) continue;
-            MemtableRecord r;
-            r.key = MemSpan{p->key, p->key_len};
-            r.value = MemSpan{p->value, p->value_len};
-            r.sequence_number = p->sequence_number;
-            records.push_back(r);
+            records.push_back(MemtableRecord{p});
         }
     }
-    // Sort indices, not the 40-byte MemtableRecords: the comparison sort does
-    // O(n log n) swaps, and swapping 4-byte indices instead of full records
-    // cuts the sort's memory traffic ~10x (a single gather pass reorders the
-    // records at the end). SnapshotSorted was ~2.4% of load CPU at flush time.
+    // MemtableRecord is one pointer, so sort it directly. The previous index
+    // and gather buffers were retained per flush thread and dominated RSS.
     const size_t nrec = records.size();
     if (nrec < 2) return records;
-    // The index array is reused per-thread: at flush scale this is multiple MB,
-    // so allocating it per call went through mmap/munmap (syscall pair plus TLB
-    // shootdowns) and contended glibc's arena locks — and SnapshotSorted is
-    // called once per memtable per flush, across 20 flush threads. The buffer is
-    // CONSTANT in size (bounded by entries per memtable, a config constant), so
-    // it does not scale with the dataset.
-    static thread_local std::vector<uint32_t> idx_tls;
-    idx_tls.resize(nrec);
-    std::vector<uint32_t>& idx = idx_tls;
-    for (size_t i = 0; i < nrec; ++i) idx[i] = static_cast<uint32_t>(i);
-    std::sort(idx.begin(), idx.end(),
-              [&records](uint32_t a, uint32_t b) {
-                  return MemSpanLess(records[a].key, records[b].key);
+    std::sort(records.begin(), records.end(),
+              [](const MemtableRecord& a, const MemtableRecord& b) {
+                  return MemSpanLess(a.key(), b.key());
               });
-    // Gather into a REUSED thread_local buffer, then swap it into `records` so
-    // the sorted data is what we return and the old buffer is retained as next
-    // call's scratch. Both buffers keep their capacity, so the steady state
-    // allocates only `records` itself (which must be allocated — it is returned
-    // by value); the previous code allocated a second records-sized vector on
-    // every call, multi-MB at flush scale.
-    //
-    // NOT an in-place cycle permutation: idx[i] is the ORIGINAL index of the
-    // element belonging at sorted position i, and the textbook
-    // swap(a[i],a[idx[i]]) / swap(idx[i],idx[idx[i]]) loop applies the INVERSE
-    // of that mapping. I shipped that briefly and it wrote SSTables with keys
-    // out of order — the 20M at-rest sweep reported 2.1M missing keys. Verified
-    // with a 3-element case: idx={1,2,0} on "ABC" must give "BCA"; the in-place
-    // loop gives "CAB" (scratchpad/permtest.cpp). A gather cannot get this
-    // wrong: dst[i] = src[idx[i]] is the definition.
-    static thread_local std::vector<MemtableRecord> sorted_tls;
-    sorted_tls.resize(nrec);
-    for (size_t i = 0; i < nrec; ++i) sorted_tls[i] = records[idx[i]];
-    records.swap(sorted_tls);
     return records;
 }
 

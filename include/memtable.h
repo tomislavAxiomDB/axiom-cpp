@@ -53,12 +53,28 @@ struct MemtableEntryRef {
     uint64_t sequence_number = 0;
 };
 
-// One record of a flush snapshot (key-sorted view of a memtable).
-struct MemtableRecord {
-    MemSpan key;
-    MemSpan value;
+// Immutable record published in a memtable slot. Its address is stable until
+// the owning sealed memtable is recycled after flush and reader quiescence.
+struct MemtableSlot {
+    const uint8_t* key = nullptr;
+    const uint8_t* value = nullptr;
+    uint32_t key_len = 0;
+    uint32_t value_len = 0;
     uint64_t sequence_number = 0;
+    uint64_t hash = 0;
 };
+
+// Key-sorted flush view. Keep only a pointer to the already-resident immutable
+// slot: the old copied representation plus index and gather buffers occupied
+// 84 B/entry during sorting. This representation occupies 8 B/entry.
+struct MemtableRecord {
+    const MemtableSlot* slot = nullptr;
+    MemSpan key() const { return {slot->key, slot->key_len}; }
+    MemSpan value() const { return {slot->value, slot->value_len}; }
+    uint64_t sequence_number() const { return slot->sequence_number; }
+};
+static_assert(sizeof(MemtableRecord) == sizeof(void*),
+              "flush snapshot must remain pointer-sized");
 
 // Bump arena: key/value bytes live here, allocated once per Put and freed
 // wholesale with the memtable. No per-entry malloc, no node churn; spans into
@@ -288,14 +304,7 @@ private:
     // Updates allocate a fresh record and store over the slot; the superseded one
     // stays dead in the arena until Reset, which matches the existing
     // "updates replace" accounting (the arena is bulk-freed).
-    struct MemSlot {
-        const uint8_t* key = nullptr;
-        const uint8_t* value = nullptr;
-        uint32_t key_len = 0;
-        uint32_t value_len = 0;
-        uint64_t sequence_number = 0;
-        uint64_t hash = 0;          // cached: skips memcmp on a hash mismatch
-    };
+    using MemSlot = MemtableSlot;
     std::vector<std::atomic<const MemSlot*>> slots_;   // pre-sized, power of two
     size_t slot_mask_ = 0;
     size_t entries_ = 0;            // occupancy; guarded by rw_lock_ like the table was

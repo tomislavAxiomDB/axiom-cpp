@@ -278,7 +278,7 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
             if (iterators[i] == end_iterators[i]) {
                 continue; // Skip exhausted iterators
             }
-            if (min_idx == -1 || MemSpanLess(iterators[i]->key, iterators[min_idx]->key)) {
+            if (min_idx == -1 || MemSpanLess(iterators[i]->key(), iterators[min_idx]->key())) {
                 min_idx = static_cast<int>(i);
             }
         }
@@ -288,28 +288,28 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
             break;
         }
 
-        const MemSpan min_key = iterators[min_idx]->key;
+        const MemSpan min_key = iterators[min_idx]->key();
 
         // Resolve duplicates: among iterators positioned at the same key, the
         // highest sequence number wins.
         int winner_idx = min_idx;
-        uint64_t winner_seq = iterators[min_idx]->sequence_number;
+        uint64_t winner_seq = iterators[min_idx]->sequence_number();
         for (size_t i = 0; i < iterators.size(); ++i) {
             if (iterators[i] == end_iterators[i] || static_cast<int>(i) == min_idx) {
                 continue;
             }
-            if (iterators[i]->key == min_key &&
-                iterators[i]->sequence_number > winner_seq) {
+            if (iterators[i]->key() == min_key &&
+                iterators[i]->sequence_number() > winner_seq) {
                 winner_idx = static_cast<int>(i);
-                winner_seq = iterators[i]->sequence_number;
+                winner_seq = iterators[i]->sequence_number();
             }
         }
 
         // Materialize the winning key and value for the writer path.
-        std::vector<uint8_t> key(iterators[winner_idx]->key.data,
-                                 iterators[winner_idx]->key.data + iterators[winner_idx]->key.len);
-        std::vector<uint8_t> value(iterators[winner_idx]->value.data,
-                                   iterators[winner_idx]->value.data + iterators[winner_idx]->value.len);
+        const MemSpan winner_key = iterators[winner_idx]->key();
+        const MemSpan winner_value = iterators[winner_idx]->value();
+        std::vector<uint8_t> key(winner_key.data, winner_key.data + winner_key.len);
+        std::vector<uint8_t> value(winner_value.data, winner_value.data + winner_value.len);
         
         // Accumulate for the batched TRLMap insert (PutHashBatch): the per-key
         // Put paid an O(chunk) tail shift per key; the batch rebuilds each
@@ -570,7 +570,7 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
             if (iterators[i] == end_iterators[i]) {
                 continue;
             }
-            if (iterators[i]->key == min_key) {
+            if (iterators[i]->key() == min_key) {
                 ++iterators[i];
             }
         }
