@@ -85,6 +85,11 @@ struct DatabaseConfig {
     // 0 disables the respective trigger.
     size_t flush_backlog_slowdown_sets = 2;
     size_t flush_backlog_stop_sets = 4;
+    // Hard Rocks-style generation bound. Writers may keep filling the active
+    // set while this many immutable sets flush, but a full active set cannot
+    // rotate until an immutable slot is free. Unlike per-Put stop pressure,
+    // this preserves overlap without admitting another complete generation.
+    size_t max_immutable_memtable_sets = 1;
 
     // RUN-COUNT BACKPRESSURE: writers must not outpace COMPACTION, only flushes.
     //
@@ -1263,6 +1268,7 @@ private:
     void FlushWorkerThread();
     void FlushMemtableSet(MemtableSet* memtable_set, const std::string& wal_file_path);
     void AccountImmutableMemtableSet();
+    void WaitForImmutableMemtableSlot();
     void CompactionWorkerThread();
     // Scan tiers for one qualifying merge and run it. Returns true if a merge ran.
     bool TryCompactOneTier();

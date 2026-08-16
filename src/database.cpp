@@ -948,6 +948,12 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
                     std::chrono::duration_cast<std::chrono::nanoseconds>(now - step_t).count()));
                 step_t = now;
             };
+            // Rocks-style write-buffer admission: the current generation was
+            // allowed to fill alongside one flushing generation, but it may
+            // not rotate until that immutable slot retires. Waiting here—not
+            // on every Put while the active set is still writable—preserves
+            // pipeline overlap with a hard two-generation memory bound.
+            WaitForImmutableMemtableSlot();
             cur->Lock();
             // Wait for writers that announced this set before Lock() to finish
             // storing; otherwise their rows land in a set already queued for flush
@@ -2920,6 +2926,7 @@ void Database::ForceFlush() {
             }
             
             if (has_data || wal_has_data) {
+                WaitForImmutableMemtableSlot();
                 // Lock the set to prevent new writes
                 MemtableSet* sealing = active_memtable_set_.load(std::memory_order_relaxed);
                 sealing->Lock();
@@ -3089,6 +3096,8 @@ void Database::TriggerFlushIfNeeded() {
         return;
     }
     
+    WaitForImmutableMemtableSlot();
+
     // Lock the MemtableSet to prevent new writes
     MemtableSet* sealing = active_memtable_set_.load(std::memory_order_relaxed);
     sealing->Lock();
@@ -3125,6 +3134,15 @@ void Database::AccountImmutableMemtableSet() {
     while (now > peak &&
            !peak_immutable_memtable_sets_.compare_exchange_weak(
                peak, now, std::memory_order_relaxed)) {}
+}
+
+void Database::WaitForImmutableMemtableSlot() {
+    const size_t limit = std::max<size_t>(1, config_.max_immutable_memtable_sets);
+    std::unique_lock<std::mutex> lock(flush_queue_mutex_);
+    flush_backlog_cv_.wait(lock, [this, limit] {
+        return immutable_memtable_sets_.load(std::memory_order_acquire) < limit ||
+               shutdown_flag_.load(std::memory_order_acquire);
+    });
 }
 
 void Database::FlushWorkerThread() {
