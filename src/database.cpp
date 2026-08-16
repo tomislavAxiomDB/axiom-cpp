@@ -421,6 +421,34 @@ Database::~Database() {
     Shutdown();
 }
 
+Database::MemtableMemoryStats Database::GetMemtableMemoryStats() const {
+    MemtableMemoryStats out;
+    {
+        std::shared_lock<std::shared_mutex> lock(active_set_mutex_);
+        if (MemtableSet* active = active_memtable_set_.load(std::memory_order_acquire)) {
+            out.active = active->GetMemoryUsage();
+            out.active_sets = 1;
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(flush_queue_mutex_);
+        for (const auto& item : flush_queue_) {
+            if (item.first) {
+                out.immutable += item.first->GetMemoryUsage();
+                ++out.immutable_sets;
+            }
+        }
+        for (const MemtableSet* set : flushing_sets_) {
+            if (set) {
+                out.immutable += set->GetMemoryUsage();
+                ++out.immutable_sets;
+            }
+        }
+    }
+    out.recycled_slab_bytes = SlabPool::Instance().HeldBytes();
+    return out;
+}
+
 size_t Database::TierBacklogLocked(uint32_t tier) const {
     // Complete runs in this tier that no merge has claimed. INFORMATIONAL ONLY (the
     // diag prints backlog+claimed so a full tier's reason is visible); the invariant

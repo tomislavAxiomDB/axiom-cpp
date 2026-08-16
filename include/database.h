@@ -417,6 +417,14 @@ public:
                 flush_queue_len_.load(std::memory_order_relaxed),
                 config_.num_memtables * config_.max_memtable_size};
     }
+    struct MemtableMemoryStats {
+        Memtable::MemoryUsage active;
+        Memtable::MemoryUsage immutable;
+        size_t active_sets = 0;
+        size_t immutable_sets = 0;
+        size_t recycled_slab_bytes = 0;
+    };
+    MemtableMemoryStats GetMemtableMemoryStats() const;
     
     // Get TRLMap pointer for tests (key-to-bucket mapping). May be null.
     TRLMap* GetTRLMap() { return trl_map_.get(); }

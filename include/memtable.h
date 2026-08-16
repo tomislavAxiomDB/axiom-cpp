@@ -159,6 +159,11 @@ public:
         return dst;
     }
     size_t Used() const { return used_; }
+    size_t AllocatedBytes() const {
+        size_t total = 0;
+        for (const auto& slab : slabs_) total += slab.second;
+        return total;
+    }
 
 private:
     uint8_t* Alloc(size_t n) {
@@ -229,6 +234,26 @@ private:
 
 class Memtable {
 public:
+    struct MemoryUsage {
+        size_t arena_used = 0;
+        size_t arena_allocated = 0;
+        size_t slot_array = 0;
+        size_t record_blocks = 0;
+        size_t negative_filter = 0;
+        size_t entries = 0;
+        size_t TotalAllocated() const {
+            return arena_allocated + slot_array + record_blocks + negative_filter;
+        }
+        MemoryUsage& operator+=(const MemoryUsage& o) {
+            arena_used += o.arena_used;
+            arena_allocated += o.arena_allocated;
+            slot_array += o.slot_array;
+            record_blocks += o.record_blocks;
+            negative_filter += o.negative_filter;
+            entries += o.entries;
+            return *this;
+        }
+    };
     explicit Memtable(size_t max_size = 64 * 1024 * 1024,
                       size_t expected_entry_bytes = 32);
     ~Memtable();
@@ -268,6 +293,7 @@ public:
     size_t GetSize() const;
     size_t GetMaxSize() const;
     size_t GetEntryCount() const;
+    MemoryUsage GetMemoryUsage() const;
     std::optional<std::pair<uint64_t, uint64_t>> GetSequenceRange() const;
     bool IsFull() const;
 
@@ -569,6 +595,7 @@ public:
 
     // Get all memtables for flushing (call after locking)
     std::vector<Memtable*> GetMemtables() const;
+    Memtable::MemoryUsage GetMemoryUsage() const;
 
     // Lock the set to prevent new writes (call before moving to flush queue)
     void Lock();

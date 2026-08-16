@@ -271,6 +271,18 @@ size_t Memtable::GetEntryCount() const {
     return entries_;
 }
 
+Memtable::MemoryUsage Memtable::GetMemoryUsage() const {
+    std::shared_lock<std::shared_mutex> lock(rw_lock_);
+    MemoryUsage m;
+    m.arena_used = arena_.Used();
+    m.arena_allocated = arena_.AllocatedBytes();
+    m.slot_array = slots_.capacity() * sizeof(slots_[0]);
+    m.record_blocks = rec_blocks_.size() * kRecordsPerBlock * sizeof(MemSlot);
+    m.negative_filter = nf_words_ * sizeof(std::atomic<uint64_t>);
+    m.entries = entries_;
+    return m;
+}
+
 std::optional<std::pair<uint64_t, uint64_t>> Memtable::GetSequenceRange() const {
     const uint64_t lo = min_sequence_.load(std::memory_order_relaxed);
     if (lo == UINT64_MAX) return std::nullopt;
@@ -391,6 +403,12 @@ std::vector<Memtable*> MemtableSet::GetMemtables() const {
         result.push_back(memtable);
     }
     return result;
+}
+
+Memtable::MemoryUsage MemtableSet::GetMemoryUsage() const {
+    Memtable::MemoryUsage total;
+    for (const Memtable* m : memtables_) total += m->GetMemoryUsage();
+    return total;
 }
 
 void MemtableSet::Lock() {
