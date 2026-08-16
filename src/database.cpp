@@ -590,7 +590,7 @@ uint32_t Database::WritePressurePct(uint8_t* src) const {
     // runs at the speed of its slowest one.
     uint32_t worst = 0;
     if (config_.flush_backlog_slowdown_sets > 0) {
-        const size_t q = flush_queue_len_.load(std::memory_order_relaxed);
+        const size_t q = immutable_memtable_sets_.load(std::memory_order_relaxed);
         const uint32_t p =
             static_cast<uint32_t>(q * 100ull / config_.flush_backlog_slowdown_sets);
         if (p > worst) { worst = p; if (src) *src = kBpSrcQueue; }
@@ -944,6 +944,7 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
             {
                 std::lock_guard<std::mutex> queue_lock(flush_queue_mutex_);
                 flush_queue_.push_back({cur, wal_file_path});
+                AccountImmutableMemtableSet();
                 flush_queue_len_.store(flush_queue_.size(), std::memory_order_relaxed);
                 active_memtable_set_.store(nullptr, std::memory_order_release);  // ownership -> queue
             }
@@ -2902,6 +2903,7 @@ void Database::ForceFlush() {
                 {
                     std::lock_guard<std::mutex> queue_lock(flush_queue_mutex_);
                     flush_queue_.push_back({active_memtable_set_, wal_file_path});
+                    AccountImmutableMemtableSet();
                     flush_queue_len_.store(flush_queue_.size(), std::memory_order_relaxed);
                     active_memtable_set_ = nullptr;  // Transfer ownership to queue
                 }
@@ -2938,6 +2940,9 @@ void Database::ForceFlush() {
                 WaitForReaderSlots(front.first);   // slot holders are about to AddReader
                 front.first->WaitForReaders();
                 delete front.first;
+                const size_t old = immutable_memtable_sets_.fetch_sub(
+                    1, std::memory_order_acq_rel);
+                if (old == 0) std::abort();
             }
             flush_queue_.pop_front();
         }
@@ -3050,6 +3055,7 @@ void Database::TriggerFlushIfNeeded() {
     {
         std::lock_guard<std::mutex> queue_lock(flush_queue_mutex_);
         flush_queue_.push_back({active_memtable_set_, wal_file_path});
+        AccountImmutableMemtableSet();
         flush_queue_len_.store(flush_queue_.size(), std::memory_order_relaxed);
         active_memtable_set_ = nullptr;  // Transfer ownership to queue
     }
@@ -3058,6 +3064,15 @@ void Database::TriggerFlushIfNeeded() {
     active_memtable_set_ = NewMemtableSet(AdaptiveSetBytes());
     // Rotate asynchronously (marker rides the ring).
     RotateWALAsync();
+}
+
+void Database::AccountImmutableMemtableSet() {
+    const size_t now = immutable_memtable_sets_.fetch_add(
+                           1, std::memory_order_acq_rel) + 1;
+    size_t peak = peak_immutable_memtable_sets_.load(std::memory_order_relaxed);
+    while (now > peak &&
+           !peak_immutable_memtable_sets_.compare_exchange_weak(
+               peak, now, std::memory_order_relaxed)) {}
 }
 
 void Database::FlushWorkerThread() {
@@ -4177,6 +4192,20 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
     if (!memtable_set) {
         return;
     }
+    // A rotated set remains a complete memory owner after a worker pops it
+    // from flush_queue_. Keep it charged to write backpressure until every
+    // success/failure/early-return path has destroyed it. This is deliberately
+    // independent of in_flight_flushes_: workers can block at the tier/id gate
+    // for an arbitrary duration while the set and its arenas remain resident.
+    struct ImmutableSetGuard {
+        Database* db;
+        ~ImmutableSetGuard() {
+            const size_t old = db->immutable_memtable_sets_.fetch_sub(
+                1, std::memory_order_acq_rel);
+            if (old == 0) std::abort();
+            db->flush_backlog_cv_.notify_all();
+        }
+    } immutable_guard{this};
     // Unregister from the in-flight readable set (under flush_queue_mutex_)
     // strictly BEFORE deletion; called only after the run's metadata is
     // published (or when there is nothing to publish), so Get always finds a

@@ -67,11 +67,12 @@ struct DatabaseConfig {
     // historical 4 GiB aggregate ceiling.
     size_t max_adaptive_memtable_size = 0;
 
-    // Write backpressure (RocksDB-style slowdown/stop), bounding the flush
-    // backlog so a write burst can never queue unbounded memtable memory
-    // (measured failure: a 100M load outran flush and silently held ~22 GB).
-    // Backlog is counted in queued MemtableSets (each up to
-    // num_memtables * max_memtable_size bytes).
+    // Write backpressure (RocksDB-style slowdown/stop), bounding all immutable
+    // MemtableSets so a write burst can never retain unbounded memory.  This
+    // MUST include sets already popped by flush workers: each remains fully
+    // resident and gains a sorted-snapshot sidecar until its flush publishes.
+    // Counting only flush_queue_ allowed 8 flushing + 4 queued + 1 active
+    // 1-GiB sets at 100M (13.0-GiB measured peak) despite a nominal 4-set cap.
     //   - At >= slowdown sets: each Put is paced to delayed_write_bytes_per_sec.
     //   - At >= stop sets: Put blocks until the flush workers drain below.
     // 0 disables the respective trigger.
@@ -297,7 +298,9 @@ struct DatabaseConfig {
     bool fixed_run_size = false;
     // Compaction worker poll interval when idle (ms).
     size_t compaction_poll_ms = 50;
-    // Periodic malloc_trim(0) interval in ms; 0 disables (default).
+    // Periodic malloc_trim(0) interval in ms; 0 disables. The 1-second default
+    // keeps flush/compaction transient arenas from masquerading as live DB
+    // memory while remaining coarse enough to avoid allocator hot-path work.
     //
     // MEASURED: ~93% of our reported RSS is glibc allocator slack, not data.
     // At 50M keys, post-drain whole-DB delta was 5.21 GB, of which in_use was
@@ -314,7 +317,7 @@ struct DatabaseConfig {
     // 1.22 GB). Trimming on a timer returns it; the interval must stay coarse
     // (seconds) because trim walks the arenas and the freed pages must be
     // re-faulted on next use.
-    size_t malloc_trim_interval_ms = 0;
+    size_t malloc_trim_interval_ms = 1000;
     // Route Get through TRLMap candidate buckets (tiered mode, fresh database
     // only — a restarted tiered DB has a cold in-memory TRLMap until multi-level
     // replay exists, and falls back to the recency scan).
@@ -394,6 +397,19 @@ public:
     
     // Print bucket metadata summary statistics
     void PrintBucketStats() const;
+
+    struct MemtablePipelineStats {
+        size_t immutable_sets = 0;
+        size_t peak_immutable_sets = 0;
+        size_t queued_sets = 0;
+        size_t set_capacity_bytes = 0;
+    };
+    MemtablePipelineStats GetMemtablePipelineStats() const {
+        return {immutable_memtable_sets_.load(std::memory_order_relaxed),
+                peak_immutable_memtable_sets_.load(std::memory_order_relaxed),
+                flush_queue_len_.load(std::memory_order_relaxed),
+                config_.num_memtables * config_.max_memtable_size};
+    }
     
     // Get TRLMap pointer for tests (key-to-bucket mapping). May be null.
     TRLMap* GetTRLMap() { return trl_map_.get(); }
@@ -692,6 +708,11 @@ private:
     // fast path never touches flush_queue_mutex_; cv wakes stop-stalled
     // writers when a flush worker pops (and on shutdown).
     std::atomic<size_t> flush_queue_len_{0};
+    // Exact number of rotated sets not yet destroyed, whether queued, waiting
+    // for an L0 id, or actively flushing. Incremented at ownership transfer to
+    // flush_queue_; decremented by FlushMemtableSet's scope guard on every exit.
+    std::atomic<size_t> immutable_memtable_sets_{0};
+    std::atomic<size_t> peak_immutable_memtable_sets_{0};
     std::condition_variable flush_backlog_cv_;
     // Compaction backlog signal for run-count backpressure: max over tiers of
     // (complete runs * 100 / that tier's merge trigger). 100 == exactly at trigger.
@@ -1226,6 +1247,7 @@ private:
     void TriggerFlushIfNeeded();
     void FlushWorkerThread();
     void FlushMemtableSet(MemtableSet* memtable_set, const std::string& wal_file_path);
+    void AccountImmutableMemtableSet();
     void CompactionWorkerThread();
     // Scan tiers for one qualifying merge and run it. Returns true if a merge ran.
     bool TryCompactOneTier();
