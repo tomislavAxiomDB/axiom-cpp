@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
+repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+ycsb_root=${repo_root}/third_party/YCSB-cpp
+
 if [[ $# -lt 2 || $# -gt 3 ]]; then
   printf 'usage: %s DB_DIRECTORY RECORD_COUNT [RESULT_DIRECTORY]\n' "$0" >&2
   exit 2
@@ -8,9 +11,9 @@ fi
 
 target=$1
 record_count=$2
-result_dir=${3:-/root/axiom-cpp/bench/results/incremental-recovery-gate}
-binary=/root/YCSB-cpp/build-axiom/ycsb
-workload=/root/YCSB-cpp/workloads/axiom-workloada-96b
+result_dir=${3:-${repo_root}/bench/results/incremental-recovery-gate}
+binary=${ycsb_root}/build-axiom/ycsb
+workload=${ycsb_root}/workloads/axiom-workloada-96b
 lsm_k=${AXIOM_GATE_LSM_K:-2}
 log=${result_dir}/exact-${record_count}.log
 status=${result_dir}/exact-${record_count}.status
@@ -25,7 +28,7 @@ fi
   printf 'state=RUNNING\n'
   printf 'started_utc=%s\n' "$(date -u +%FT%TZ)"
   printf 'pid=%s\n' "$$"
-  printf 'git_commit=%s\n' "$(git -C /root/axiom-cpp rev-parse HEAD)"
+  printf 'git_commit=%s\n' "$(git -C "${repo_root}" rev-parse HEAD)"
   printf 'binary_sha256=%s\n' "$(sha256sum "${binary}" | awk '{print $1}')"
   printf 'target=%s\nrecord_count=%s\n' "${target}" "${record_count}"
 } > "${status}"

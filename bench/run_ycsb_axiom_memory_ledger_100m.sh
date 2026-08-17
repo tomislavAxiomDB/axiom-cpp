@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
+repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+ycsb_root=${repo_root}/third_party/YCSB-cpp
+
 run_suffix=${AXIOM_MEMORY_LEDGER_SUFFIX:-}
 arena_max=${AXIOM_MEMORY_LEDGER_ARENA_MAX:-}
 trim_ms=${AXIOM_MEMORY_LEDGER_TRIM_MS:-1000}
-result_dir=/root/axiom-cpp/bench/results/ycsb/memory-ledger-100m-20260817${run_suffix:+-${run_suffix}}
-target=/root/axiom-cpp/build/ycsb-memory-ledger-100m-${run_suffix:-v1}
-binary=/root/YCSB-cpp/build-axiom/ycsb
-workload=/root/YCSB-cpp/workloads/axiom-workloada-96b
+result_dir=${repo_root}/bench/results/ycsb/memory-ledger-100m-20260817${run_suffix:+-${run_suffix}}
+target=${repo_root}/build/ycsb-memory-ledger-100m-${run_suffix:-v1}
+binary=${ycsb_root}/build-axiom/ycsb
+workload=${ycsb_root}/workloads/axiom-workloada-96b
 status=${result_dir}/status
 log=${result_dir}/run.log
 resources=${result_dir}/resources.tsv
@@ -17,7 +20,7 @@ if [[ -e ${target} || -e ${status} ]]; then
   printf 'state=REFUSED\ntarget=%s\n' "${target}" > "${status}"
   exit 2
 fi
-if pgrep -af '/root/YCSB-cpp/.*/ycsb' | grep -v "$$" > "${result_dir}/process-gate.log"; then
+if pgrep -af "${ycsb_root}/.*/ycsb" | grep -v "$$" > "${result_dir}/process-gate.log"; then
   printf 'state=BLOCKED\ndetail=another ycsb process is active\n' > "${status}"
   exit 3
 fi

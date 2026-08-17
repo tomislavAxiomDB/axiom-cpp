@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-result_dir=/root/axiom-cpp/bench/results/ycsb/rocks-a-100m-quiescent-20260817-v1
-target=/root/axiom-cpp/build/ycsb-rocks-a-100m-quiescent-20260817-v1
-binary=/root/YCSB-cpp/build-rocks/ycsb
-workload=/root/YCSB-cpp/workloads/axiom-workloada-96b
+repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+ycsb_root=${repo_root}/third_party/YCSB-cpp
+
+result_dir=${repo_root}/bench/results/ycsb/rocks-a-100m-quiescent-20260817-v1
+target=${repo_root}/build/ycsb-rocks-a-100m-quiescent-20260817-v1
+binary=${ycsb_root}/build-rocks/ycsb
+workload=${ycsb_root}/workloads/axiom-workloada-96b
 log=${result_dir}/run.log
 resource=${result_dir}/resources.tsv
 status=${result_dir}/run.status

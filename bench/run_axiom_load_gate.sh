@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
+repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+ycsb_root=${repo_root}/third_party/YCSB-cpp
+
 if [[ $# -lt 3 || $# -gt 4 ]]; then
   printf 'usage: %s DB_DIRECTORY RECORD_COUNT RESULT_DIRECTORY [THREADS]\n' "$0" >&2
   exit 2
@@ -10,8 +13,8 @@ target=$1
 record_count=$2
 result_dir=$3
 threads=${4:-16}
-binary=/root/YCSB-cpp/build-axiom/ycsb
-workload=/root/YCSB-cpp/workloads/axiom-workloada-96b
+binary=${ycsb_root}/build-axiom/ycsb
+workload=${ycsb_root}/workloads/axiom-workloada-96b
 log=${result_dir}/load-${record_count}.log
 time_log=${result_dir}/load-${record_count}.time
 status=${result_dir}/load-${record_count}.status
@@ -55,7 +58,7 @@ command=(
   printf 'state=RUNNING\n'
   printf 'started_utc=%s\n' "$(date -u +%FT%TZ)"
   printf 'pid=%s\n' "$$"
-  printf 'git_commit=%s\n' "$(git -C /root/axiom-cpp rev-parse HEAD)"
+  printf 'git_commit=%s\n' "$(git -C "${repo_root}" rev-parse HEAD)"
   printf 'binary_sha256=%s\n' "$(sha256sum "${binary}" | awk '{print $1}')"
   printf 'target=%s\nrecord_count=%s\nthreads=%s\n' \
     "${target}" "${record_count}" "${threads}"
@@ -64,7 +67,7 @@ command=(
 {
   printf 'purpose=fresh Axiom foreground and fully-settled load gate\n'
   printf 'started_utc=%s\n' "$(date -u +%FT%TZ)"
-  printf 'git_commit=%s\n' "$(git -C /root/axiom-cpp rev-parse HEAD)"
+  printf 'git_commit=%s\n' "$(git -C "${repo_root}" rev-parse HEAD)"
   printf 'binary_sha256=%s\n' "$(sha256sum "${binary}" | awk '{print $1}')"
   printf 'target=%s\nrecord_count=%s\nthreads=%s\n' \
     "${target}" "${record_count}" "${threads}"

@@ -1,0 +1,499 @@
+#include "axiom_db.h"
+
+#include "core/db_factory.h"
+#include "core/core_workload.h"
+
+#include <algorithm>
+#include <atomic>
+#include <charconv>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <iomanip>
+#include <iostream>
+#include <fstream>
+#include <malloc.h>
+#include <stdexcept>
+#include <thread>
+
+namespace {
+using Props = ycsbc::utils::Properties;
+
+struct RoutingPeak {
+  uint64_t bytes = 0;
+  uint64_t entries = 0;
+  uint64_t duplicate_entries = 0;
+  uint64_t staging_entries = 0;
+  uint64_t retiring_entries = 0;
+  double bpe = 0.0;
+  bool migrating = false;
+};
+
+std::atomic<bool> routing_sampler_stop{true};
+std::thread routing_sampler;
+RoutingPeak routing_byte_peak;
+RoutingPeak routing_bpe_worst;
+uint64_t routing_sample_entry_floor = 0;
+
+struct MemoryPeak {
+  uint64_t rss_kib = 0;
+  uint64_t anon_kib = 0;
+  axiom::Database::MemtableMemoryStats memtables;
+  axiom::Database::FenceMemory fences;
+  uint64_t routing_bytes = 0;
+  size_t malloc_arena = 0;
+  size_t malloc_mmap = 0;
+  size_t malloc_inuse = 0;
+  size_t malloc_free = 0;
+};
+MemoryPeak memory_peak;
+
+uint64_t ProcStatusKib(const char* field) {
+  std::ifstream in("/proc/self/status");
+  std::string line;
+  const std::string prefix = std::string(field) + ":";
+  while (std::getline(in, line)) {
+    if (line.rfind(prefix, 0) != 0) continue;
+    uint64_t value = 0;
+    for (char c : line) {
+      if (c >= '0' && c <= '9') value = value * 10 + static_cast<unsigned>(c - '0');
+    }
+    return value;
+  }
+  return 0;
+}
+
+void CaptureMemoryPeak(axiom::Database* db) {
+  const uint64_t rss_kib = ProcStatusKib("VmRSS");
+  if (rss_kib <= memory_peak.rss_kib) return;
+  MemoryPeak sample;
+  sample.rss_kib = rss_kib;
+  sample.anon_kib = ProcStatusKib("RssAnon");
+  sample.memtables = db->GetMemtableMemoryStats();
+  sample.fences = db->GetFenceMemory();
+  if (const auto* trl = db->GetTRLMap()) {
+    const auto mb = trl->GetMemoryBreakdown();
+    sample.routing_bytes = mb.buffer_cap_bytes + mb.table_bytes +
+                           mb.seg_slack_bytes + mb.lock_bytes;
+  }
+#if defined(__GLIBC__)
+  const auto mi = mallinfo2();
+  sample.malloc_arena = mi.arena;
+  sample.malloc_mmap = mi.hblkhd;
+  sample.malloc_inuse = mi.uordblks;
+  sample.malloc_free = mi.fordblks;
+#endif
+  memory_peak = sample;
+}
+
+void PrintMemoryPeak() {
+  const auto& m = memory_peak.memtables;
+  std::cerr << "[axiom-rss-peak] rss_kib=" << memory_peak.rss_kib
+            << " anon_kib=" << memory_peak.anon_kib
+            << " active_total=" << m.active.TotalAllocated()
+            << " active_budgeted=" << m.active.BudgetedBytes()
+            << " active_snapshot_reserve="
+            << m.active.flush_snapshot_reservation
+            << " active_arena=" << m.active.arena_allocated
+            << " active_records=" << m.active.record_blocks
+            << " active_slots=" << m.active.slot_array
+            << " immutable_total=" << m.immutable.TotalAllocated()
+            << " immutable_budgeted=" << m.immutable.BudgetedBytes()
+            << " immutable_snapshot_reserve="
+            << m.immutable.flush_snapshot_reservation
+            << " immutable_arena=" << m.immutable.arena_allocated
+            << " immutable_records=" << m.immutable.record_blocks
+            << " immutable_slots=" << m.immutable.slot_array
+            << " pooled_objects=" << m.pooled.objects
+            << " pooled_total=" << m.pooled.TotalAllocated()
+            << " pooled_arena=" << m.pooled.arena_allocated
+            << " pooled_records=" << m.pooled.record_blocks
+            << " pooled_slots=" << m.pooled.slot_array
+            << " recycled_slabs=" << m.recycled_slab_bytes
+            << " routing=" << memory_peak.routing_bytes
+            << " fences=" << memory_peak.fences.total
+            << " malloc_arena=" << memory_peak.malloc_arena
+            << " malloc_mmap=" << memory_peak.malloc_mmap
+            << " malloc_inuse=" << memory_peak.malloc_inuse
+            << " malloc_free=" << memory_peak.malloc_free << '\n';
+}
+
+void CaptureRoutingMemory(axiom::Database* db) {
+  auto* trl = db->GetTRLMap();
+  if (!trl) return;
+  const auto mb = trl->GetMemoryBreakdown();
+  // A walk that races chunk flips can double-count some chunks. It is an
+  // explicitly labelled upper bound, not a measurement, so never promote it
+  // to a peak claim.
+  if (mb.mig_flips_walk != 0) return;
+  const uint64_t accounting_entries = mb.entries > mb.duplicate_entries
+      ? mb.entries - mb.duplicate_entries : 0;
+  // Exclude startup's tiny denominator. The YCSB matrix is interested in the
+  // loaded/run lifecycle; require at least 95% of recordcount before tracking.
+  if (accounting_entries < routing_sample_entry_floor || accounting_entries == 0) return;
+  const uint64_t bytes = mb.buffer_cap_bytes + mb.table_bytes
+      + mb.seg_slack_bytes + mb.lock_bytes;
+  const double bpe = 8.0 * static_cast<double>(bytes) / accounting_entries;
+  const RoutingPeak sample{bytes, mb.entries, mb.duplicate_entries,
+                           mb.staging_entries, mb.retiring_entries, bpe, mb.migrating};
+  if (bytes > routing_byte_peak.bytes) routing_byte_peak = sample;
+  if (bpe > routing_bpe_worst.bpe) routing_bpe_worst = sample;
+}
+
+void StartRoutingSampler(axiom::Database* db, uint64_t record_count,
+                         uint64_t sample_ms) {
+  routing_byte_peak = {};
+  routing_bpe_worst = {};
+  memory_peak = {};
+  routing_sample_entry_floor = record_count - record_count / 20;
+  routing_sampler_stop.store(false, std::memory_order_release);
+  routing_sampler = std::thread([db, sample_ms] {
+    while (!routing_sampler_stop.load(std::memory_order_acquire)) {
+      CaptureRoutingMemory(db);
+      CaptureMemoryPeak(db);
+      const uint64_t slices = std::max<uint64_t>(1, sample_ms / 10);
+      for (uint64_t i = 0; i < slices; ++i) {
+        if (routing_sampler_stop.load(std::memory_order_acquire)) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
+    }
+  });
+}
+
+void StopRoutingSampler(axiom::Database* db) {
+  routing_sampler_stop.store(true, std::memory_order_release);
+  if (routing_sampler.joinable()) routing_sampler.join();
+  CaptureRoutingMemory(db);
+  CaptureMemoryPeak(db);
+  PrintMemoryPeak();
+}
+
+void PrintRoutingPeak(const char* label, const RoutingPeak& peak) {
+  const uint64_t accounting_entries = peak.entries > peak.duplicate_entries
+      ? peak.entries - peak.duplicate_entries : peak.entries;
+  std::cerr << label
+            << " bytes=" << peak.bytes
+            << " MB=" << peak.bytes / 1000000.0
+            << " entries=" << peak.entries
+            << " accounting_entries=" << accounting_entries
+            << " duplicate_entries=" << peak.duplicate_entries
+            << " staging_entries=" << peak.staging_entries
+            << " retiring_entries=" << peak.retiring_entries
+            << " bpe=" << peak.bpe
+            << " migrating=" << (peak.migrating ? 1 : 0)
+            << " fences_included=0\n";
+}
+
+uint64_t U64(const Props& p, const char* name, uint64_t fallback) {
+  const std::string s = p.GetProperty(name, std::to_string(fallback));
+  uint64_t out = 0;
+  const auto parsed = std::from_chars(s.data(), s.data() + s.size(), out);
+  if (parsed.ec != std::errc{} || parsed.ptr != s.data() + s.size())
+    throw std::runtime_error(std::string("invalid integer property ") + name + "=" + s);
+  return out;
+}
+
+bool Bool(const Props& p, const char* name, bool fallback) {
+  const std::string s = p.GetProperty(name, fallback ? "true" : "false");
+  if (s == "true" || s == "1") return true;
+  if (s == "false" || s == "0") return false;
+  throw std::runtime_error(std::string("invalid boolean property ") + name + "=" + s);
+}
+
+double Double(const Props& p, const char* name, double fallback) {
+  const std::string s = p.GetProperty(name, std::to_string(fallback));
+  size_t parsed = 0;
+  const double out = std::stod(s, &parsed);
+  if (parsed != s.size())
+    throw std::runtime_error(std::string("invalid floating-point property ") + name + "=" + s);
+  return out;
+}
+
+std::string Encode(const std::vector<ycsbc::DB::Field>& fields) {
+  std::string out;
+  for (const auto& f : fields) {
+    const uint32_t nl = f.name.size(), vl = f.value.size();
+    out.append(reinterpret_cast<const char*>(&nl), sizeof(nl));
+    out.append(f.name);
+    out.append(reinterpret_cast<const char*>(&vl), sizeof(vl));
+    out.append(f.value);
+  }
+  return out;
+}
+
+bool Decode(const std::vector<uint8_t>& in, std::vector<ycsbc::DB::Field>& fields) {
+  size_t pos = 0;
+  while (pos < in.size()) {
+    uint32_t nl, vl;
+    if (in.size() - pos < sizeof(nl)) return false;
+    memcpy(&nl, in.data() + pos, sizeof(nl)); pos += sizeof(nl);
+    if (in.size() - pos < nl + sizeof(vl)) return false;
+    std::string name(reinterpret_cast<const char*>(in.data() + pos), nl); pos += nl;
+    memcpy(&vl, in.data() + pos, sizeof(vl)); pos += sizeof(vl);
+    if (in.size() - pos < vl) return false;
+    fields.push_back({std::move(name), std::string(reinterpret_cast<const char*>(in.data() + pos), vl)});
+    pos += vl;
+  }
+  return true;
+}
+}
+
+namespace ycsbc {
+std::mutex AxiomDB::mu_;
+std::unique_ptr<axiom::Database> AxiomDB::db_;
+unsigned AxiomDB::refs_ = 0;
+bool AxiomDB::debug_misses_ = false;
+std::atomic<uint32_t> AxiomDB::debug_miss_count_{0};
+
+void AxiomDB::Init() {
+  std::lock_guard<std::mutex> lock(mu_);
+  ++refs_;
+  if (db_) return;
+  debug_misses_ = Bool(*props_, "axiom.debug_misses", false);
+  debug_miss_count_.store(0, std::memory_order_relaxed);
+  axiom::DatabaseConfig c;
+  c.data_directory = props_->GetProperty("axiom.dbpath", "./axiom-ycsb-data");
+  c.size_tiered = Bool(*props_, "axiom.size_tiered", true);
+  c.disable_wal = Bool(*props_, "axiom.disable_wal", false);
+  c.num_memtables = U64(*props_, "axiom.memtable_shards", 0);
+  c.max_memtable_size = U64(*props_, "axiom.memtable_bytes", c.max_memtable_size);
+  c.memtable_pipeline_budget_bytes = U64(
+      *props_, "axiom.memtable_pipeline_budget_bytes",
+      c.memtable_pipeline_budget_bytes);
+  c.memtable_expected_entry_bytes = U64(
+      *props_, "axiom.memtable_expected_entry_bytes", c.memtable_expected_entry_bytes);
+  c.max_adaptive_memtable_size = U64(*props_, "axiom.adaptive_memtable_bytes", c.max_adaptive_memtable_size);
+  c.flush_backlog_slowdown_sets = U64(
+      *props_, "axiom.flush_backlog_slowdown_sets", c.flush_backlog_slowdown_sets);
+  c.flush_backlog_stop_sets = U64(
+      *props_, "axiom.flush_backlog_stop_sets", c.flush_backlog_stop_sets);
+  c.max_immutable_memtable_sets = U64(
+      *props_, "axiom.max_immutable_memtable_sets", c.max_immutable_memtable_sets);
+  c.malloc_trim_interval_ms = U64(
+      *props_, "axiom.malloc_trim_interval_ms", c.malloc_trim_interval_ms);
+  c.num_flush_threads = U64(*props_, "axiom.flush_threads", 8);
+  c.num_compaction_threads = U64(*props_, "axiom.compaction_threads", 4);
+  c.merge_partitions = U64(*props_, "axiom.merge_partitions", c.merge_partitions);
+  c.k_l0 = U64(*props_, "axiom.k", 8);
+  c.k_general = c.k_l0;
+  c.trlmap_bit_space_power = U64(*props_, "axiom.trlmap_bsp", c.trlmap_bit_space_power);
+  c.trlmap_lookahead_bits = U64(*props_, "axiom.trlmap_lookahead", c.trlmap_lookahead_bits);
+  c.trlmap_governor_fill_target = Double(
+      *props_, "axiom.trlmap_governor_fill", c.trlmap_governor_fill_target);
+  c.trlmap_governor_fpr = Double(
+      *props_, "axiom.trlmap_governor_fpr", c.trlmap_governor_fpr);
+  c.trlmap_widen_poll_ms = U64(
+      *props_, "axiom.trlmap_governor_poll_ms", c.trlmap_widen_poll_ms);
+  std::filesystem::create_directories(c.data_directory);
+  const char* lazy_env = std::getenv("AXIOM_TRLMAP_LAZY_SEGS");
+  const bool lazy_segments = lazy_env == nullptr || lazy_env[0] != '0';
+  const char* arena_env = std::getenv("MALLOC_ARENA_MAX");
+  std::cerr << "AXIOM_CONFIG wal=" << (c.disable_wal ? "disabled" : "enabled")
+            << " memtable_shards=" << c.num_memtables
+            << " memtable_bytes_per_shard=" << c.max_memtable_size
+            << " memtable_pipeline_budget_bytes="
+            << c.memtable_pipeline_budget_bytes
+            << " expected_entry_bytes=" << c.memtable_expected_entry_bytes
+            << " adaptive_memtable_bytes=" << c.max_adaptive_memtable_size
+            << " max_immutable_sets=" << c.max_immutable_memtable_sets
+            << " flush_threads=" << c.num_flush_threads
+            << " compaction_threads=" << c.num_compaction_threads
+            << " merge_partitions=" << c.merge_partitions
+            << " lsm_k=" << c.k_l0
+            << " trl_initial_bsp=" << c.trlmap_bit_space_power
+            << " trl_initial_lookahead=" << c.trlmap_lookahead_bits
+            << " trl_governor_fill=" << c.trlmap_governor_fill_target
+            << " trl_governor_fpr=" << c.trlmap_governor_fpr
+            << " trl_governor_poll_ms=" << c.trlmap_widen_poll_ms
+            << " malloc_arena_max=" << (arena_env ? arena_env : "unset")
+            << " lazy_segments=" << (lazy_segments ? 1 : 0) << '\n';
+  db_ = std::make_unique<axiom::Database>(c);
+  StartRoutingSampler(db_.get(), U64(*props_, "recordcount", 0),
+                      U64(*props_, "axiom.routing_sample_ms", 1000));
+}
+
+void AxiomDB::Cleanup() {
+  std::lock_guard<std::mutex> lock(mu_);
+  if (refs_ && --refs_ == 0) {
+    StopRoutingSampler(db_.get());
+    // YCSB's throughput interval has already ended. Settle the final partial
+    // memtable and terminate background work. An exact route transfer may
+    // instead roll its speculative output back to durable sources; that state
+    // is valid only after replay, so final in-memory route metrics are
+    // deliberately suppressed below rather than mislabeled as durable state.
+    db_->Shutdown();
+    const bool routing_requires_reopen = db_->RoutingStateRequiresReopen();
+    if (!routing_requires_reopen) CaptureRoutingMemory(db_.get());
+    PrintRoutingPeak("[axiom-routing-segpeak]", routing_byte_peak);
+    PrintRoutingPeak("[axiom-routing-segworst]", routing_bpe_worst);
+    const auto ms = db_->GetMemtablePipelineStats();
+    const auto mm = db_->GetMemtableMemoryStats();
+    std::cerr << "[axiom-memory] immutable_sets_peak=" << ms.peak_immutable_sets
+              << " immutable_sets_now=" << ms.immutable_sets
+              << " queued_sets_now=" << ms.queued_sets
+              << " set_capacity_bytes=" << ms.set_capacity_bytes
+              << " pipeline_budget_bytes=" << ms.pipeline_budget_bytes << '\n';
+    std::cerr << "[axiom-memtable-bytes] active_sets=" << mm.active_sets
+              << " active_total=" << mm.active.TotalAllocated()
+              << " active_budgeted=" << mm.active.BudgetedBytes()
+              << " active_snapshot_reserve="
+              << mm.active.flush_snapshot_reservation
+              << " active_arena=" << mm.active.arena_allocated
+              << " active_records=" << mm.active.record_blocks
+              << " active_slots=" << mm.active.slot_array
+              << " active_record_directory=" << mm.active.record_directory
+              << " immutable_sets=" << mm.immutable_sets
+              << " immutable_total=" << mm.immutable.TotalAllocated()
+              << " immutable_budgeted=" << mm.immutable.BudgetedBytes()
+              << " immutable_snapshot_reserve="
+              << mm.immutable.flush_snapshot_reservation
+              << " immutable_arena=" << mm.immutable.arena_allocated
+              << " immutable_records=" << mm.immutable.record_blocks
+              << " immutable_slots=" << mm.immutable.slot_array
+              << " immutable_record_directory=" << mm.immutable.record_directory
+              << " pooled_objects=" << mm.pooled.objects
+              << " pooled_total=" << mm.pooled.TotalAllocated()
+              << " pooled_arena=" << mm.pooled.arena_allocated
+              << " pooled_records=" << mm.pooled.record_blocks
+              << " pooled_slots=" << mm.pooled.slot_array
+              << " recycled_slabs=" << mm.recycled_slab_bytes << '\n';
+    const auto rs = db_->GetReadStats();
+    if (rs.gets != 0) {
+      const double g = static_cast<double>(rs.gets);
+      std::cerr << "[axiom-read-amp] gets=" << rs.gets
+                << " page_reads=" << rs.page_reads
+                << " pages_per_get=" << (rs.page_reads / g)
+                << " bucket_probes=" << rs.bucket_probes
+                << " probes_per_get=" << (rs.bucket_probes / g)
+                << " probe_misses=" << rs.probe_misses
+                << " misses_per_get=" << (rs.probe_misses / g)
+                << " probe_fp=" << rs.probe_fp
+                << " probe_stale=" << rs.probe_stale
+                << " probe_reprobe=" << rs.probe_reprobe
+                << " fallback_passes=" << rs.fallback_passes
+                << " zero_cand_reappear=" << rs.zero_cand_reappear << '\n';
+    }
+    if (routing_requires_reopen) {
+      std::cerr << "[axiom-routing-final] state=rollback-requires-reopen "
+                   "metrics_suppressed=1 durable_sources_retained=1\n";
+    } else if (auto* trl = db_->GetTRLMap()) {
+      const auto mb = trl->GetMemoryBreakdown();
+      const uint64_t physical_routes = mb.entries > mb.duplicate_entries
+          ? mb.entries - mb.duplicate_entries : mb.entries;
+      const uint64_t distinct_hashes = trl->GetDistinctHashEstimate();
+      const uint64_t route_bytes = mb.buffer_cap_bytes + mb.table_bytes
+          + mb.seg_slack_bytes + mb.lock_bytes;
+      const double route_bpe = physical_routes
+          ? 8.0 * static_cast<double>(route_bytes) / physical_routes : 0.0;
+      const double route_bpk = distinct_hashes
+          ? 8.0 * static_cast<double>(route_bytes) / distinct_hashes : 0.0;
+      std::cerr << std::setprecision(9)
+                << "[axiom-routing-memory] bytes=" << route_bytes
+                << " physical_routes=" << physical_routes
+                << " distinct_hashes=" << distinct_hashes
+                << " bpe_physical_route=" << route_bpe
+                << " bpe_distinct_hash=" << route_bpk
+                << " buffer_used_bytes=" << mb.buffer_used_bytes
+                << " buffer_cap_bytes=" << mb.buffer_cap_bytes
+                << " table_bytes=" << mb.table_bytes
+                << " segment_slack_bytes=" << mb.seg_slack_bytes
+                << " lock_bytes=" << mb.lock_bytes
+                << " duplicate_entries=" << mb.duplicate_entries
+                << " fences_included=0 migrating=" << (mb.migrating ? 1 : 0)
+                << " migration_walk_flips=" << mb.mig_flips_walk << '\n';
+      for (const auto& level : trl->GetLevelLayout()) {
+        std::cerr << "[axiom-routing-level] level=" << level.levelIdx
+                  << " entries=" << trl->GetLevelPackedEntryCount(level.levelIdx)
+                  << " bsp=" << static_cast<unsigned>(level.cfg.bitSpacePower)
+                  << " lookahead=" << static_cast<unsigned>(level.cfg.lookaheadBits)
+                  << " contract_k="
+                  << static_cast<unsigned>(level.cfg.bitSpacePower + level.cfg.lookaheadBits)
+                  << " packed_bpe=" << level.bitsPerEntry
+                  << " value_width_min=" << static_cast<unsigned>(level.minValueWidth)
+                  << " value_width_max=" << static_cast<unsigned>(level.maxValueWidth)
+                  << " chunks=" << level.chunkCount << '\n';
+      }
+
+      // Existing-key YCSB reads can measure wasted disk probes, but they do not
+      // directly measure a filter's negative-query FPR. Probe a disjoint key
+      // namespace after quiescence and report P(any candidate) separately from
+      // E[candidate count]. One million probes gives a roughly +/-0.04 percentage
+      // point 95% interval around a 5% FPR.
+      constexpr uint64_t kNegativeProbes = 1000000;
+      uint64_t positive = 0;
+      uint64_t candidates = 0;
+      for (uint64_t i = 0; i < kNegativeProbes; ++i) {
+        const std::string key = "__axiom_ycsb_absent_probe__" + std::to_string(i);
+        const auto found = trl->Get(
+            reinterpret_cast<const uint8_t*>(key.data()), key.size());
+        positive += !found.empty();
+        candidates += found.size();
+      }
+      std::cerr << "[axiom-routing-fpr] negative_probes=" << kNegativeProbes
+                << " queries_with_candidate=" << positive
+                << " false_candidates=" << candidates
+                << " query_fpr=" << static_cast<double>(positive) / kNegativeProbes
+                << " mean_false_candidates="
+                << static_cast<double>(candidates) / kNegativeProbes << '\n';
+      std::cerr << "[axiom-trl-drain] " << trl->DrainDiagString() << '\n';
+    }
+    // Keep allocator commitment separate from TRLMap's logical route-byte
+    // ledger.  In the Rinne arm this exposes active and ghost slabs; malloc
+    // arms should report no Rinne pool and are measured by /proc instead.
+    std::cerr << "[axiom-rinne-pool] live-at-cleanup\n";
+    rinne_dump_pool_stats();
+    db_.reset();
+  }
+}
+
+DB::Status AxiomDB::Read(const std::string&, const std::string& key,
+                         const std::vector<std::string>* wanted, std::vector<Field>& result) {
+  std::vector<uint8_t> raw; std::error_code ec;
+  if (!db_->Get(reinterpret_cast<const uint8_t*>(key.data()), key.size(), raw, ec)) {
+    if (debug_misses_) {
+      const uint32_t miss = debug_miss_count_.fetch_add(1, std::memory_order_relaxed);
+      if (miss < 16) {
+        std::cerr << "[axiom-ycsb-miss] n=" << miss << " key=" << key << " "
+                  << db_->DebugProbeKey(
+                         reinterpret_cast<const uint8_t*>(key.data()), key.size())
+                  << '\n';
+      }
+    }
+    return ec ? kError : kNotFound;
+  }
+  std::vector<Field> all;
+  if (!Decode(raw, all)) return kError;
+  if (!wanted) result = std::move(all);
+  else for (const auto& f : all) for (const auto& name : *wanted) if (f.name == name) result.push_back(f);
+  return kOK;
+}
+
+DB::Status AxiomDB::Insert(const std::string&, const std::string& key, std::vector<Field>& values) {
+  const std::string raw = Encode(values);
+  const auto ec = db_->Put(reinterpret_cast<const uint8_t*>(key.data()), key.size(),
+                           reinterpret_cast<const uint8_t*>(raw.data()), raw.size());
+  return ec ? kError : kOK;
+}
+
+DB::Status AxiomDB::Update(const std::string& table, const std::string& key, std::vector<Field>& values) {
+  const int field_count = std::stoi(props_->GetProperty(CoreWorkload::FIELD_COUNT_PROPERTY,
+                                                        CoreWorkload::FIELD_COUNT_DEFAULT));
+  if (static_cast<int>(values.size()) == field_count) return Insert(table, key, values);
+  std::vector<Field> current;
+  const Status status = Read(table, key, nullptr, current);
+  if (status != kOK) return status;
+  for (const auto& replacement : values) {
+    bool found = false;
+    for (auto& old : current) if (old.name == replacement.name) { old.value = replacement.value; found = true; break; }
+    if (!found) current.push_back(replacement);
+  }
+  return Insert(table, key, current);
+}
+
+DB::Status AxiomDB::Scan(const std::string&, const std::string&, int,
+                         const std::vector<std::string>*, std::vector<std::vector<Field>>&) { return kNotImplemented; }
+DB::Status AxiomDB::Delete(const std::string&, const std::string&) { return kNotImplemented; }
+DB* NewAxiomDB() { return new AxiomDB; }
+namespace { const bool registered = DBFactory::RegisterDB("axiom", NewAxiomDB); }
+}

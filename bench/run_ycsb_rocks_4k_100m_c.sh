@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
+repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+ycsb_root=${repo_root}/third_party/YCSB-cpp
+
 # Follow-up to the 8 KiB Rocks C arm in matrix-100m-current.  Everything is
 # held constant except rocksdb.block_size=4096.  Wait for the allocator A/B so
 # this direct-I/O run has exclusive use of the benchmark device.
-prereq_status=/root/axiom-cpp/bench/results/ycsb/allocator-ab-100m-20260817/allocator-ab.status
-result_dir=/root/axiom-cpp/bench/results/ycsb/rocks-4k-100m-c-20260817
+prereq_status=${repo_root}/bench/results/ycsb/allocator-ab-100m-20260817/allocator-ab.status
+result_dir=${repo_root}/bench/results/ycsb/rocks-4k-100m-c-20260817
 status_file=${result_dir}/rocks-4k.status
-build_dir=/root/YCSB-cpp/build-rocks-4k-100m-c-20260817
+build_dir=${ycsb_root}/build-rocks-4k-100m-c-20260817
 binary=${build_dir}/ycsb
-target=/root/axiom-cpp/build/ycsb-rocks-4k-100m-C-v1
-workload=/root/YCSB-cpp/workloads/axiom-workloada-96b
+target=${repo_root}/build/ycsb-rocks-4k-100m-C-v1
+workload=${ycsb_root}/workloads/axiom-workloada-96b
 records=100000000
 operations=100000000
 threads=16
@@ -41,10 +44,10 @@ while true; do
   sleep 30
 done
 
-repo_commit=$(git -C /root/axiom-cpp rev-parse HEAD)
-ycsb_commit=$(git -C /root/YCSB-cpp rev-parse HEAD)
-rocks_source_sha256=$(sha256sum /root/YCSB-cpp/core/ycsbc.cc \
-  /root/YCSB-cpp/rocksdb/rocksdb_db.cc | sha256sum | awk '{print $1}')
+repo_commit=$(git -C "${repo_root}" rev-parse HEAD)
+ycsb_commit=$(git -C "${ycsb_root}" rev-parse HEAD)
+rocks_source_sha256=$(sha256sum "${ycsb_root}/core/ycsbc.cc" \
+  "${ycsb_root}/rocksdb/rocksdb_db.cc" | sha256sum | awk '{print $1}')
 
 write_status BUILDING "configure and build Rocks 4 KiB binary"
 build_log=${result_dir}/build.log
@@ -53,7 +56,7 @@ build_log=${result_dir}/build.log
     "${repo_commit}" "${ycsb_commit}" "${rocks_source_sha256}"
   printf 'single_variable=rocksdb.block_size baseline=8192 treatment=4096\n'
 } > "${build_log}"
-cmake -S /root/YCSB-cpp -B "${build_dir}" -DCMAKE_BUILD_TYPE=Release \
+cmake -S "${ycsb_root}" -B "${build_dir}" -DCMAKE_BUILD_TYPE=Release \
   -DBIND_AXIOM=OFF -DBIND_ROCKSDB=ON -DBIND_SPLINTERDB=OFF \
   >> "${build_log}" 2>&1
 rc=$?
@@ -83,7 +86,8 @@ printf 'utc\tpid\trss_kib\trss_anon_kib\trss_file_kib\tvmsize_kib\tdb_kib\tread_
     "${binary}" "$(sha256sum "${binary}" | awk '{print $1}')" "${target}"
   printf 'records=%s operations=%s threads=%s block_size=4096 started_utc=%s\n' \
     "${records}" "${operations}" "${threads}" "$(date -u +%FT%TZ)"
-  printf 'baseline_8k_log=/root/axiom-cpp/bench/results/ycsb/matrix-100m-current/ROCKS.log\n'
+  printf 'baseline_8k_log=%s\n' \
+    "${repo_root}/bench/results/ycsb/matrix-100m-current/ROCKS.log"
   printf 'command='
   printf '%q ' "${binary}" -db rocksdb -threads "${threads}" -P "${workload}" \
     -p rocksdb.dbname="${target}" -p rocksdb.destroy=false \

@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-result_dir=${YCSB_MATRIX_RESULT_DIR:-/root/axiom-cpp/bench/results/ycsb/matrix-500m-current}
-base_workload=/root/YCSB-cpp/workloads/axiom-workloada-500m-96b
+repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+ycsb_root=${repo_root}/third_party/YCSB-cpp
+
+result_dir=${YCSB_MATRIX_RESULT_DIR:-${repo_root}/bench/results/ycsb/matrix-500m-current}
+base_workload=${ycsb_root}/workloads/axiom-workloada-500m-96b
 status_file=${result_dir}/matrix.status
 records=${YCSB_MATRIX_RECORDS:-500000000}
 operations=${YCSB_MATRIX_OPERATIONS:-500000000}
@@ -10,9 +13,9 @@ run_version=${YCSB_MATRIX_RUN_VERSION:-v1}
 splinter_disk_gb=${YCSB_MATRIX_SPLINTER_DISK_GB:-128}
 monitor_seconds=${YCSB_MATRIX_MONITOR_SECONDS:-10}
 
-axiom_db_prefix=/root/axiom-cpp/build/ycsb-current-axiom-500m
-rocks_db_prefix=/root/axiom-cpp/build/ycsb-current-rocks-500m
-splinter_db_prefix=/root/axiom-cpp/build/ycsb-current-splinter-500m
+axiom_db_prefix=${repo_root}/build/ycsb-current-axiom-500m
+rocks_db_prefix=${repo_root}/build/ycsb-current-rocks-500m
+splinter_db_prefix=${repo_root}/build/ycsb-current-splinter-500m
 
 mkdir -p "${result_dir}"
 if [[ -e ${status_file} ]]; then
@@ -30,14 +33,14 @@ for prefix in "${axiom_db_prefix}" "${rocks_db_prefix}" "${splinter_db_prefix}";
   done
 done
 
-repo_commit=$(git -C /root/axiom-cpp rev-parse HEAD)
-ycsb_commit=$(git -C /root/YCSB-cpp rev-parse HEAD)
+repo_commit=$(git -C "${repo_root}" rev-parse HEAD)
+ycsb_commit=$(git -C "${ycsb_root}" rev-parse HEAD)
 ycsb_source_sha256=$(sha256sum \
-  /root/YCSB-cpp/core/ycsbc.cc \
-  /root/YCSB-cpp/core/core_workload.cc \
-  /root/YCSB-cpp/axiom/axiom_db.cc \
-  /root/YCSB-cpp/rocksdb/rocksdb_db.cc \
-  /root/YCSB-cpp/splinterdb/splinterdb_db.cc | sha256sum | awk '{print $1}')
+  "${ycsb_root}/core/ycsbc.cc" \
+  "${ycsb_root}/core/core_workload.cc" \
+  "${ycsb_root}/axiom/axiom_db.cc" \
+  "${ycsb_root}/rocksdb/rocksdb_db.cc" \
+  "${ycsb_root}/splinterdb/splinterdb_db.cc" | sha256sum | awk '{print $1}')
 
 write_status() {
   local state=$1 engine=$2 workload=$3 arm=$4
@@ -206,13 +209,13 @@ EOF
 }
 
 write_status RUNNING AXIOM A 1
-run_engine AXIOM 16 "${axiom_db_prefix}" /root/YCSB-cpp/build-axiom/ycsb axiom 1
+run_engine AXIOM 16 "${axiom_db_prefix}" "${ycsb_root}/build-axiom/ycsb" axiom 1
 
 write_status RUNNING ROCKS A 6
-run_engine ROCKS 16 "${rocks_db_prefix}" /root/YCSB-cpp/build-rocks/ycsb rocksdb 6
+run_engine ROCKS 16 "${rocks_db_prefix}" "${ycsb_root}/build-rocks/ycsb" rocksdb 6
 
 write_status RUNNING SPLINTER A 11
-run_engine SPLINTER 8 "${splinter_db_prefix}" /root/YCSB-cpp/build-splinter/ycsb splinterdb 11
+run_engine SPLINTER 8 "${splinter_db_prefix}" "${ycsb_root}/build-splinter/ycsb" splinterdb 11
 
 write_status COMPLETE ALL ALL 15
 exit 0

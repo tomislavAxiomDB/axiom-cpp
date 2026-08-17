@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-result_dir=${SPLINTER_THREADQUAL_RESULT_DIR:-/root/axiom-cpp/bench/results/ycsb/splinter-100m-a-thread-qualification-20260817-v1}
+repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+ycsb_root=${repo_root}/third_party/YCSB-cpp
+
+result_dir=${SPLINTER_THREADQUAL_RESULT_DIR:-${repo_root}/bench/results/ycsb/splinter-100m-a-thread-qualification-20260817-v1}
 status_file=${result_dir}/qualification.status
 summary_file=${result_dir}/summary.tsv
-base_workload=/root/YCSB-cpp/workloads/axiom-workloada-96b
-ycsb=/root/YCSB-cpp/build-splinter/ycsb
+base_workload=${ycsb_root}/workloads/axiom-workloada-96b
+ycsb=${ycsb_root}/build-splinter/ycsb
 records=${SPLINTER_THREADQUAL_RECORDS:-100000000}
 operations=${SPLINTER_THREADQUAL_OPERATIONS:-100000000}
 disk_gb=${SPLINTER_THREADQUAL_DISK_GB:-64}
 monitor_seconds=${SPLINTER_THREADQUAL_MONITOR_SECONDS:-10}
-target_prefix=/root/axiom-cpp/build/ycsb-splinter-100m-a-threadqual
+target_prefix=${repo_root}/build/ycsb-splinter-100m-a-threadqual
 run_version=${SPLINTER_THREADQUAL_RUN_VERSION:-v1}
 current_timer=
 current_child=
@@ -33,13 +36,13 @@ if [[ ! -x ${ycsb} || ! -f ${base_workload} ]]; then
   exit 2
 fi
 
-repo_commit=$(git -C /root/axiom-cpp rev-parse HEAD)
-ycsb_commit=$(git -C /root/YCSB-cpp rev-parse HEAD)
+repo_commit=$(git -C "${repo_root}" rev-parse HEAD)
+ycsb_commit=$(git -C "${ycsb_root}" rev-parse HEAD)
 binary_sha256=$(sha256sum "${ycsb}" | awk '{print $1}')
 ycsb_source_sha256=$(sha256sum \
-  /root/YCSB-cpp/core/ycsbc.cc \
-  /root/YCSB-cpp/core/core_workload.cc \
-  /root/YCSB-cpp/splinterdb/splinterdb_db.cc | sha256sum | awk '{print $1}')
+  "${ycsb_root}/core/ycsbc.cc" \
+  "${ycsb_root}/core/core_workload.cc" \
+  "${ycsb_root}/splinterdb/splinterdb_db.cc" | sha256sum | awk '{print $1}')
 
 write_status() {
   local state=$1 threads=$2 reason=${3:-none}

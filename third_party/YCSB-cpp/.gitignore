@@ -1,0 +1,14 @@
+*.o
+*.d
+
+ycsb
+
+.vimrc
+tags
+compile_commands.json
+.clangd/
+.cache/
+
+# Keep independent CMake configurations out of the source worktree.  The
+# benchmark suite intentionally builds one binary per storage-engine binding.
+build*/

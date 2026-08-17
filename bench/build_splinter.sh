@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-splinter_root=${SPLINTERDB_ROOT:-/root/splinterdb}
+repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+splinter_root=${SPLINTERDB_ROOT:-${repo_root}/third_party/splinterdb}
 
 g++ -O2 -std=c++17 \
     -DSPLINTERDB_PLATFORM_DIR=platform_linux \

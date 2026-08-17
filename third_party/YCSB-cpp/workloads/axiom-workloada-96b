@@ -1,0 +1,16 @@
+# YCSB Workload A semantics, using the project's established 96-byte mean
+# record footprint: 24-byte zero-padded key plus one 72-byte field.
+recordcount=100000000
+operationcount=100000000
+readallfields=true
+writeallfields=true
+fieldcount=1
+fieldlength=72
+zeropadding=20
+readproportion=0.5
+updateproportion=0.5
+scanproportion=0
+insertproportion=0
+requestdistribution=zipfian
+status=true
+status.interval=10

@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-result_dir=/root/axiom-cpp/bench/results/ycsb/axiom-a-100m-20260817-memoryfix-v1
-target=/root/axiom-cpp/build/ycsb-axiom-a-100m-20260817-memoryfix-v1
-binary=/root/YCSB-cpp/build-axiom/ycsb
-workload=/root/YCSB-cpp/workloads/axiom-workloada-96b
+repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+ycsb_root=${repo_root}/third_party/YCSB-cpp
+
+result_dir=${repo_root}/bench/results/ycsb/axiom-a-100m-20260817-memoryfix-v1
+target=${repo_root}/build/ycsb-axiom-a-100m-20260817-memoryfix-v1
+binary=${ycsb_root}/build-axiom/ycsb
+workload=${ycsb_root}/workloads/axiom-workloada-96b
 status=${result_dir}/status
 log=${result_dir}/run.log
 resources=${result_dir}/resources.tsv

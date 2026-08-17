@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-result_dir=/root/axiom-cpp/bench/results/ycsb/matrix-100m
-base_workload=/root/YCSB-cpp/workloads/axiom-workloada-96b
+repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+ycsb_root=${repo_root}/third_party/YCSB-cpp
+
+result_dir=${repo_root}/bench/results/ycsb/matrix-100m
+base_workload=${ycsb_root}/workloads/axiom-workloada-96b
 status_file=${result_dir}/matrix.status
 records=100000000
 operations=100000000
 
-axiom_db_prefix=/root/axiom-cpp/build/ycsb-matrix-axiom-100m
-rocks_db_prefix=/root/axiom-cpp/build/ycsb-matrix-rocks-100m
-splinter_db_prefix=/root/axiom-cpp/build/ycsb-matrix-splinter-100m
+axiom_db_prefix=${repo_root}/build/ycsb-matrix-axiom-100m
+rocks_db_prefix=${repo_root}/build/ycsb-matrix-rocks-100m
+splinter_db_prefix=${repo_root}/build/ycsb-matrix-splinter-100m
 
 mkdir -p "${result_dir}"
 for prefix in "${axiom_db_prefix}" "${rocks_db_prefix}" "${splinter_db_prefix}"; do
@@ -23,8 +26,8 @@ for prefix in "${axiom_db_prefix}" "${rocks_db_prefix}" "${splinter_db_prefix}";
   done
 done
 
-repo_commit=$(git -C /root/axiom-cpp rev-parse HEAD)
-ycsb_commit=$(git -C /root/YCSB-cpp rev-parse HEAD)
+repo_commit=$(git -C "${repo_root}" rev-parse HEAD)
+ycsb_commit=$(git -C "${ycsb_root}" rev-parse HEAD)
 
 write_status() {
   local state=$1 engine=$2 workload=$3
@@ -129,13 +132,13 @@ EOF
 }
 
 write_status RUNNING AXIOM load
-run_engine AXIOM 16 "${axiom_db_prefix}" /root/YCSB-cpp/build-axiom/ycsb axiom
+run_engine AXIOM 16 "${axiom_db_prefix}" "${ycsb_root}/build-axiom/ycsb" axiom
 
 write_status RUNNING ROCKS load
-run_engine ROCKS 16 "${rocks_db_prefix}" /root/YCSB-cpp/build-rocks/ycsb rocksdb
+run_engine ROCKS 16 "${rocks_db_prefix}" "${ycsb_root}/build-rocks/ycsb" rocksdb
 
 write_status RUNNING SPLINTER load
-run_engine SPLINTER 8 "${splinter_db_prefix}" /root/YCSB-cpp/build-splinter/ycsb splinterdb
+run_engine SPLINTER 8 "${splinter_db_prefix}" "${ycsb_root}/build-splinter/ycsb" splinterdb
 
 write_status COMPLETE ALL ALL
 exit 0

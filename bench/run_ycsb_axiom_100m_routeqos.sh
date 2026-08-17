@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
+repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+ycsb_root=${repo_root}/third_party/YCSB-cpp
+
 run_id="axiom-100m-t16-routeqos-adaptive64"
-db_dir="/root/axiom-cpp/build/ycsb-${run_id}-v1"
-result_dir="/root/axiom-cpp/bench/results/ycsb"
+db_dir="${repo_root}/build/ycsb-${run_id}-v1"
+result_dir="${repo_root}/bench/results/ycsb"
 log_file="${result_dir}/${run_id}.log"
 resource_file="${result_dir}/${run_id}-resources.tsv"
 status_file="${result_dir}/${run_id}.status"
-workload="/root/YCSB-cpp/workloads/axiom-workloada-96b"
-ycsb="/root/YCSB-cpp/build-axiom/ycsb"
+workload="${ycsb_root}/workloads/axiom-workloada-96b"
+ycsb="${ycsb_root}/build-axiom/ycsb"
 
 mkdir -p "${result_dir}"
 if [[ -e "${db_dir}" ]]; then
@@ -20,7 +23,7 @@ fi
   printf 'state=RUNNING\n'
   printf 'started_utc=%s\n' "$(date -u +%FT%TZ)"
   printf 'pid=%s\n' "$$"
-  printf 'git_commit=%s\n' "$(git -C /root/axiom-cpp rev-parse HEAD)"
+  printf 'git_commit=%s\n' "$(git -C "${repo_root}" rev-parse HEAD)"
   printf 'db_dir=%s\n' "${db_dir}"
   printf 'log_file=%s\n' "${log_file}"
   printf 'resource_file=%s\n' "${resource_file}"
@@ -29,7 +32,7 @@ fi
 {
   printf 'benchmark=%s\n' "${run_id}"
   printf 'started_utc=%s\n' "$(date -u +%FT%TZ)"
-  printf 'git_commit=%s\n' "$(git -C /root/axiom-cpp rev-parse HEAD)"
+  printf 'git_commit=%s\n' "$(git -C "${repo_root}" rev-parse HEAD)"
   printf 'logical_records=100000000 logical_operations=100000000 clients=16 value_bytes=72 key_bytes=24\n'
   printf 'axiom_wal=enabled memtable_shards=auto(8_on_this_host) memtable_bytes_per_shard=67108864 adaptive=enabled\n'
   printf 'flush_threads=8 compaction_threads=4 merge_partitions=2 k=8 size_tiered=true cmprd_max=1 cmprd_fg_completions=64 malloc_arena_max=2\n'
@@ -79,7 +82,7 @@ rc=$?
   if [[ "${rc}" -eq 0 ]]; then printf 'state=COMPLETE\n'; else printf 'state=FAILED\n'; fi
   printf 'exit_code=%s\n' "${rc}"
   printf 'finished_utc=%s\n' "$(date -u +%FT%TZ)"
-  printf 'git_commit=%s\n' "$(git -C /root/axiom-cpp rev-parse HEAD)"
+  printf 'git_commit=%s\n' "$(git -C "${repo_root}" rev-parse HEAD)"
   printf 'db_dir=%s\n' "${db_dir}"
   printf 'log_file=%s\n' "${log_file}"
   printf 'resource_file=%s\n' "${resource_file}"

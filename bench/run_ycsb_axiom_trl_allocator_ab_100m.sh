@@ -1,21 +1,24 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
+repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+ycsb_root=${repo_root}/third_party/YCSB-cpp
+
 # Controlled TRLMap allocator A/B/C.  This waits for the current cross-engine
 # matrix before configuring or compiling anything, so neither build load nor a
 # second database workload can contaminate that matrix.
-prereq_status=/root/axiom-cpp/bench/results/ycsb/matrix-100m-current/matrix.status
-result_dir=/root/axiom-cpp/bench/results/ycsb/allocator-ab-100m-20260817
+prereq_status=${repo_root}/bench/results/ycsb/matrix-100m-current/matrix.status
+result_dir=${repo_root}/bench/results/ycsb/allocator-ab-100m-20260817
 status_file=${result_dir}/allocator-ab.status
-base_workload=/root/YCSB-cpp/workloads/axiom-workloada-96b
+base_workload=${ycsb_root}/workloads/axiom-workloada-96b
 records=100000000
 operations=100000000
 threads=16
 
-xxhash_src=/root/axiom-cpp/build/_deps/xxhash-src
-abseil_src=/root/axiom-cpp/build/_deps/abseil-src
-zstd_src=/root/axiom-cpp/build/_deps/zstd-src
-nlohmann_src=/root/axiom-cpp/build/_deps/nlohmann_json-src
+xxhash_src=${repo_root}/build/_deps/xxhash-src
+abseil_src=${repo_root}/build/_deps/abseil-src
+zstd_src=${repo_root}/build/_deps/zstd-src
+nlohmann_src=${repo_root}/build/_deps/nlohmann_json-src
 
 mkdir -p "${result_dir}"
 if [[ -e ${status_file} ]]; then
@@ -44,14 +47,14 @@ while true; do
   sleep 30
 done
 
-repo_commit=$(git -C /root/axiom-cpp rev-parse HEAD)
-ycsb_commit=$(git -C /root/YCSB-cpp rev-parse HEAD)
+repo_commit=$(git -C "${repo_root}" rev-parse HEAD)
+ycsb_commit=$(git -C "${ycsb_root}" rev-parse HEAD)
 ycsb_source_sha256=$(sha256sum \
-  /root/YCSB-cpp/core/ycsbc.cc \
-  /root/YCSB-cpp/axiom/axiom_db.cc | sha256sum | awk '{print $1}')
+  "${ycsb_root}/core/ycsbc.cc" \
+  "${ycsb_root}/axiom/axiom_db.cc" | sha256sum | awk '{print $1}')
 
 for variant in RINNE GLIBC JEMALLOC; do
-  target=/root/axiom-cpp/build/ycsb-allocator-ab-100m-${variant,,}
+  target=${repo_root}/build/ycsb-allocator-ab-100m-${variant,,}
   if [[ -e ${target} ]]; then
     write_status REFUSED "${variant}" "database path already exists: ${target}"
     exit 2
@@ -60,7 +63,7 @@ done
 
 configure_and_build() {
   local variant=$1 malloc_entries=$2 use_jemalloc=$3
-  local build_dir=/root/YCSB-cpp/build-axiom-allocator-ab-${variant,,}-20260817
+  local build_dir=${ycsb_root}/build-axiom-allocator-ab-${variant,,}-20260817
   local build_log=${result_dir}/${variant}-build.log
   write_status BUILDING "${variant}" "configure and build"
   {
@@ -70,7 +73,7 @@ configure_and_build() {
     printf 'AXIOM_TRLMAP_MALLOC_ENTRIES=%s\nAXIOM_USE_JEMALLOC=%s\n' \
       "${malloc_entries}" "${use_jemalloc}"
   } > "${build_log}"
-  cmake -S /root/YCSB-cpp -B "${build_dir}" \
+  cmake -S "${ycsb_root}" -B "${build_dir}" \
     -DCMAKE_BUILD_TYPE=Release \
     -DBIND_AXIOM=ON \
     -DBIND_ROCKSDB=OFF \
@@ -137,9 +140,9 @@ monitor_pid() {
 
 run_one() {
   local variant=$1
-  local build_dir=/root/YCSB-cpp/build-axiom-allocator-ab-${variant,,}-20260817
+  local build_dir=${ycsb_root}/build-axiom-allocator-ab-${variant,,}-20260817
   local binary=${build_dir}/ycsb
-  local target=/root/axiom-cpp/build/ycsb-allocator-ab-100m-${variant,,}
+  local target=${repo_root}/build/ycsb-allocator-ab-100m-${variant,,}
   local log=${result_dir}/${variant}.log
   local resource=${result_dir}/${variant}-resources.tsv
   local -a allocator_env=()

@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-result_dir=/root/axiom-cpp/bench/results/ycsb
-workload=/root/YCSB-cpp/workloads/axiom-workloada-500m-96b
-rocks_db=/root/axiom-cpp/build/ycsb-rocks-500m-t16-meta-direct-v1
-splinter_db=/root/axiom-cpp/build/ycsb-splinter-500m-t8-direct-1g-v1.db
+repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+ycsb_root=${repo_root}/third_party/YCSB-cpp
+
+result_dir=${repo_root}/bench/results/ycsb
+workload=${ycsb_root}/workloads/axiom-workloada-500m-96b
+rocks_db=${repo_root}/build/ycsb-rocks-500m-t16-meta-direct-v1
+splinter_db=${repo_root}/build/ycsb-splinter-500m-t8-direct-1g-v1.db
 rocks_log=${result_dir}/rocks-500m-t16-meta-direct.log
 splinter_log=${result_dir}/splinter-500m-t8-direct-1g.log
 rocks_resources=${result_dir}/rocks-500m-t16-meta-direct-resources.tsv
@@ -19,8 +22,8 @@ for path in "${rocks_db}" "${splinter_db}"; do
   fi
 done
 
-repo_commit=$(git -C /root/axiom-cpp rev-parse HEAD)
-ycsb_commit=$(git -C /root/YCSB-cpp rev-parse HEAD)
+repo_commit=$(git -C "${repo_root}" rev-parse HEAD)
+ycsb_commit=$(git -C "${ycsb_root}" rev-parse HEAD)
 {
   printf 'state=RUNNING\nphase=ROCKS\nstarted_utc=%s\n' "$(date -u +%FT%TZ)"
   printf 'repo_commit=%s\nycsb_commit=%s\n' "${repo_commit}" "${ycsb_commit}"
@@ -51,7 +54,7 @@ monitor_pid() {
   df -B1 --output=size,used,avail,pcent /root | tail -n 1
 } > "${rocks_log}"
 
-/root/YCSB-cpp/build-rocks/ycsb -db rocksdb -threads 16 -P "${workload}" \
+${ycsb_root}/build-rocks/ycsb -db rocksdb -threads 16 -P "${workload}" \
   -p rocksdb.dbname="${rocks_db}" \
   -p rocksdb.destroy=false \
   -p rocksdb.preset=meta_direct_nocache \
@@ -71,8 +74,8 @@ if [[ "${rocks_rc}" -ne 0 ]]; then
 fi
 
 # Capture settled whole-tree Bloom behavior before reclaiming the database.
-if [[ -x /root/axiom-cpp/build/rocks_fpr_probe ]]; then
-  /root/axiom-cpp/build/rocks_fpr_probe --db "${rocks_db}" --probes 1000000 \
+if [[ -x ${repo_root}/build/rocks_fpr_probe ]]; then
+  "${repo_root}/build/rocks_fpr_probe" --db "${rocks_db}" --probes 1000000 \
     --threads 16 >> "${rocks_log}" 2>&1
   printf 'rocks_fpr_probe_exit=%s\n' "$?" >> "${rocks_log}"
 fi
@@ -95,7 +98,7 @@ rm -rf "${rocks_db}"
   df -B1 --output=size,used,avail,pcent /root | tail -n 1
 } > "${splinter_log}"
 
-/root/YCSB-cpp/build-splinter/ycsb -db splinterdb -threads 8 -P "${workload}" \
+${ycsb_root}/build-splinter/ycsb -db splinterdb -threads 8 -P "${workload}" \
   -p splinterdb.dbpath="${splinter_db}" \
   -p splinterdb.direct=true \
   -p splinterdb.use_log=true \

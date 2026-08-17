@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
+repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+ycsb_root=${repo_root}/third_party/YCSB-cpp
+
 run_id="axiom-500m-t16"
-db_dir="/root/axiom-cpp/build/ycsb-${run_id}-v1"
-result_dir="/root/axiom-cpp/bench/results/ycsb"
+db_dir="${repo_root}/build/ycsb-${run_id}-v1"
+result_dir="${repo_root}/bench/results/ycsb"
 log_file="${result_dir}/${run_id}.log"
 resource_file="${result_dir}/${run_id}-resources.tsv"
 status_file="${result_dir}/${run_id}.status"
-workload="/root/YCSB-cpp/workloads/axiom-workloada-500m-96b"
-ycsb="/root/YCSB-cpp/build-axiom/ycsb"
+workload="${ycsb_root}/workloads/axiom-workloada-500m-96b"
+ycsb="${ycsb_root}/build-axiom/ycsb"
 
 mkdir -p "${result_dir}"
 if [[ -e "${db_dir}" ]]; then

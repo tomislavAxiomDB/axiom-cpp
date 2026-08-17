@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-target=/root/axiom-cpp/build/shutdown-cancel-66m-20260817-v1
-result_dir=/root/axiom-cpp/bench/results/shutdown-cancel-66m-20260817-v1
-binary=/root/YCSB-cpp/build-axiom/ycsb
-workload=/root/YCSB-cpp/workloads/axiom-workloada-96b
+repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+ycsb_root=${repo_root}/third_party/YCSB-cpp
+
+target=${repo_root}/build/shutdown-cancel-66m-20260817-v1
+result_dir=${repo_root}/bench/results/shutdown-cancel-66m-20260817-v1
+binary=${ycsb_root}/build-axiom/ycsb
+workload=${ycsb_root}/workloads/axiom-workloada-96b
 log=${result_dir}/reopen-check-v4.log
 status=${result_dir}/reopen-check-v4.status
 
