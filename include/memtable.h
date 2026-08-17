@@ -332,7 +332,8 @@ private:
     // stays dead in the arena until Reset, which matches the existing
     // "updates replace" accounting (the arena is bulk-freed).
     using MemSlot = MemtableSlot;
-    std::vector<std::atomic<const MemSlot*>> slots_;   // pre-sized, power of two
+    using SlotId = uint32_t;  // zero is empty; records are published as index + 1
+    std::vector<std::atomic<SlotId>> slots_;   // pre-sized, power of two
     size_t slot_mask_ = 0;
     size_t entries_ = 0;            // occupancy; guarded by rw_lock_ like the table was
 
@@ -344,14 +345,32 @@ private:
     // across any number of subsequent writes. Freed in bulk by Reset, exactly
     // like the arena slabs.
     static constexpr size_t kRecordsPerBlock = 4096;
+    static constexpr size_t kRecordAdmissionSlack = 64;
     std::vector<std::unique_ptr<MemSlot[]>> rec_blocks_;
-    size_t rec_used_ = kRecordsPerBlock;   // forces a block on first use
-    MemSlot* NewRecord() {
-        if (rec_used_ == kRecordsPerBlock) {
+    // Readers cannot touch rec_blocks_: vector growth would race even when its
+    // element addresses remain stable. This fixed atomic directory is sized at
+    // construction and publishes each new block before a slot can name it.
+    std::unique_ptr<std::atomic<MemSlot*>[]> rec_block_index_;
+    size_t rec_block_capacity_ = 0;
+    size_t rec_count_ = 0;
+    size_t max_record_count_ = 0;
+    std::pair<MemSlot*, SlotId> NewRecord() {
+        const size_t block = rec_count_ / kRecordsPerBlock;
+        const size_t offset = rec_count_ % kRecordsPerBlock;
+        if (offset == 0) {
             rec_blocks_.emplace_back(new MemSlot[kRecordsPerBlock]);
-            rec_used_ = 0;
+            rec_block_index_[block].store(rec_blocks_.back().get(),
+                                          std::memory_order_release);
         }
-        return &rec_blocks_.back()[rec_used_++];
+        MemSlot* record = &rec_blocks_.back()[offset];
+        const SlotId id = static_cast<SlotId>(++rec_count_);
+        return {record, id};
+    }
+    const MemSlot* RecordForId(SlotId id) const {
+        const size_t index = static_cast<size_t>(id - 1);
+        MemSlot* block = rec_block_index_[index / kRecordsPerBlock].load(
+            std::memory_order_acquire);
+        return &block[index % kRecordsPerBlock];
     }
     // Linear probing with no deletion, so a null slot terminates a probe chain.
     // Occupancy must stay well under capacity or probe chains lengthen; IsFull()
@@ -409,6 +428,14 @@ private:
     // a cleared bit and report absence, which is correct, because Reset holds
     // rw_lock_ exclusively and the table is empty at that moment.
     void NfInit(size_t max_size) {
+        // The filter is an opt-in diagnostic/workload knob. Do not reserve its
+        // bitmap in the normal (disabled) configuration: at 8 x 48 MiB it was
+        // 6 MiB per set, paid despite every lookup bypassing it.
+        if (!NfEnabled()) {
+            nf_bits_.reset();
+            nf_words_ = 0;
+            return;
+        }
         if (nf_words_ == 0) {
             size_t bits = max_size / 8;
             if (bits < 4096) bits = 4096;

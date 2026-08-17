@@ -15,6 +15,13 @@ size_t SlotCapacity(size_t max_size, size_t expected_entry_bytes) {
     while (cap < want) cap <<= 1;
     return cap;
 }
+size_t RecordCapacity(size_t max_size, size_t slot_capacity) {
+    // One record per live slot plus bounded update versions. The record limit
+    // independently prevents zero-length/same-key update churn from growing
+    // record blocks forever while arena usage remains flat.
+    return std::max(slot_capacity,
+                    max_size / sizeof(MemtableSlot)) + 64;
+}
 }
 
 Memtable::Memtable(size_t max_size, size_t expected_entry_bytes)
@@ -30,10 +37,16 @@ Memtable::Memtable(size_t max_size, size_t expected_entry_bytes)
     // IsFull() also trips on slot occupancy, so exceeding capacity is
     // impossible rather than merely unlikely; an early rotation is harmless.
     const size_t cap = SlotCapacity(max_size, expected_entry_bytes);
-    slots_ = std::vector<std::atomic<const MemSlot*>>(cap);
-    for (auto& sl : slots_) sl.store(nullptr, std::memory_order_relaxed);
+    slots_ = std::vector<std::atomic<SlotId>>(cap);
+    for (auto& sl : slots_) sl.store(0, std::memory_order_relaxed);
     slot_mask_ = cap - 1;
     entries_ = 0;
+    max_record_count_ = RecordCapacity(max_size, cap);
+    rec_block_capacity_ = (max_record_count_ + kRecordAdmissionSlack +
+                           kRecordsPerBlock - 1) / kRecordsPerBlock;
+    rec_block_index_.reset(new std::atomic<MemSlot*>[rec_block_capacity_]);
+    for (size_t i = 0; i < rec_block_capacity_; ++i)
+        rec_block_index_[i].store(nullptr, std::memory_order_relaxed);
     NfInit(max_size);
 }
 
@@ -45,19 +58,28 @@ void Memtable::Reset(size_t max_size, size_t expected_entry_bytes) {
     // Clearing slots is O(capacity) but capacity is a config constant, and it
     // must happen before the arena is released: a stale slot would point at
     // freed slab memory and a lock-free reader has no way to know.
-    for (auto& sl : slots_) sl.store(nullptr, std::memory_order_relaxed);
+    for (auto& sl : slots_) sl.store(0, std::memory_order_relaxed);
     const size_t required_slots = SlotCapacity(max_size, expected_entry_bytes);
     // The recycler is process-global, so a later Database may use a different
     // hint. Resize in either direction while the object is dead; otherwise an
     // old conservative table silently defeats right-sizing for that instance.
     if (required_slots != slots_.size()) {
-        slots_ = std::vector<std::atomic<const MemSlot*>>(required_slots);
-        for (auto& sl : slots_) sl.store(nullptr, std::memory_order_relaxed);
+        slots_ = std::vector<std::atomic<SlotId>>(required_slots);
+        for (auto& sl : slots_) sl.store(0, std::memory_order_relaxed);
         slot_mask_ = required_slots - 1;
     }
     entries_ = 0;
     rec_blocks_.clear();
-    rec_used_ = kRecordsPerBlock;
+    rec_count_ = 0;
+    max_record_count_ = RecordCapacity(max_size, required_slots);
+    const size_t required_blocks = (max_record_count_ + kRecordAdmissionSlack +
+                                    kRecordsPerBlock - 1) / kRecordsPerBlock;
+    if (required_blocks != rec_block_capacity_) {
+        rec_block_capacity_ = required_blocks;
+        rec_block_index_.reset(new std::atomic<MemSlot*>[rec_block_capacity_]);
+    }
+    for (size_t i = 0; i < rec_block_capacity_; ++i)
+        rec_block_index_[i].store(nullptr, std::memory_order_relaxed);
     arena_.ReleaseSlabs();
     total_on_disk_size_ = 0;
     max_memtable_size_ = max_size;
@@ -114,22 +136,23 @@ void Memtable::Put(const uint8_t* key, size_t key_len,
     const uint64_t h = MemSpanHash{}(probe);
     size_t i = h & slot_mask_;
     for (;;) {
-        const MemSlot* cur = slots_[i].load(std::memory_order_relaxed);
-        if (cur == nullptr) {
+        const SlotId cur_id = slots_[i].load(std::memory_order_relaxed);
+        if (cur_id == 0) {
             // New entry: key and value both copied into the arena, then one
             // release-store publishes a fully-formed immutable record.
-            MemSlot* ns = NewRecord();
+            auto [ns, ns_id] = NewRecord();
             ns->key = arena_.Copy(key, key_len);
             ns->key_len = static_cast<uint32_t>(key_len);
             ns->value = arena_.Copy(value, value_len);
             ns->value_len = static_cast<uint32_t>(value_len);
             ns->sequence_number = sequence_number;
             ns->hash = h;
-            slots_[i].store(ns, std::memory_order_release);
+            slots_[i].store(ns_id, std::memory_order_release);
             ++entries_;
             total_on_disk_size_ += new_entry_size;
             return;
         }
+        const MemSlot* cur = RecordForId(cur_id);
         if (cur->hash == h && cur->key_len == key_len &&
             (key_len == 0 || std::memcmp(cur->key, key, key_len) == 0)) {
             // Update: a FRESH record replaces the slot. The superseded one stays
@@ -139,14 +162,14 @@ void Memtable::Put(const uint8_t* key, size_t key_len,
             const size_t old_entry_size =
                 VarintSize(cur->key_len) + cur->key_len +
                 VarintSize(cur->value_len) + cur->value_len;
-            MemSlot* ns = NewRecord();
+            auto [ns, ns_id] = NewRecord();
             ns->key = cur->key;                 // key bytes already in the arena
             ns->key_len = cur->key_len;
             ns->value = arena_.Copy(value, value_len);
             ns->value_len = static_cast<uint32_t>(value_len);
             ns->sequence_number = sequence_number;
             ns->hash = h;
-            slots_[i].store(ns, std::memory_order_release);
+            slots_[i].store(ns_id, std::memory_order_release);
             total_on_disk_size_ = total_on_disk_size_ - old_entry_size + new_entry_size;
             return;
         }
@@ -182,8 +205,9 @@ bool Memtable::Get(const uint8_t* key, size_t key_len,
     for (;;) {
         // A null slot terminates the chain: there are no deletions, so nothing
         // can have been erased from the middle of a probe sequence.
-        const MemSlot* cur = slots_[i].load(std::memory_order_acquire);
-        if (cur == nullptr) return false;
+        const SlotId cur_id = slots_[i].load(std::memory_order_acquire);
+        if (cur_id == 0) return false;
+        const MemSlot* cur = RecordForId(cur_id);
         if (cur->hash == h && cur->key_len == key_len &&
             (key_len == 0 || std::memcmp(cur->key, key, key_len) == 0)) {
             value_out.assign(cur->value, cur->value + cur->value_len);
@@ -212,8 +236,9 @@ bool Memtable::GetWithSeq(const uint8_t* key, size_t key_len,
     const uint64_t h = MemSpanHash{}(probe);
     size_t i = h & slot_mask_;
     for (;;) {
-        const MemSlot* cur = slots_[i].load(std::memory_order_acquire);
-        if (cur == nullptr) return false;
+        const SlotId cur_id = slots_[i].load(std::memory_order_acquire);
+        if (cur_id == 0) return false;
+        const MemSlot* cur = RecordForId(cur_id);
         if (cur->hash == h && cur->key_len == key_len &&
             (key_len == 0 || std::memcmp(cur->key, key, key_len) == 0)) {
             // Read the sequence BEFORE the value, and re-read the slot after, so a
@@ -222,7 +247,7 @@ bool Memtable::GetWithSeq(const uint8_t* key, size_t key_len,
             // pointer across the copy means the pair is self-consistent.
             const uint64_t seq = cur->sequence_number;
             value_out.assign(cur->value, cur->value + cur->value_len);
-            if (slots_[i].load(std::memory_order_acquire) == cur) {
+            if (slots_[i].load(std::memory_order_acquire) == cur_id) {
                 seq_out = seq;
                 return true;
             }
@@ -242,8 +267,9 @@ std::vector<MemtableRecord> Memtable::SnapshotSorted() const {
         std::shared_lock<std::shared_mutex> lock(rw_lock_);
         records.reserve(entries_);
         for (const auto& sl : slots_) {
-            const MemSlot* p = sl.load(std::memory_order_acquire);
-            if (p == nullptr) continue;
+            const SlotId id = sl.load(std::memory_order_acquire);
+            if (id == 0) continue;
+            const MemSlot* p = RecordForId(id);
             records.push_back(MemtableRecord{p});
         }
     }
@@ -300,6 +326,7 @@ bool Memtable::IsFull() const {
     // approaches 1 and the array cannot grow, so rotate before that. Rotating a
     // little early only makes a slightly smaller flush.
     if (entries_ >= static_cast<size_t>(slots_.size() * kMaxLoad)) return true;
+    if (rec_count_ >= max_record_count_) return true;
     return footprint >= max_memtable_size_;
 }
 
