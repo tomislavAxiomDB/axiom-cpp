@@ -92,7 +92,13 @@ public:
   // Register a compacted run: create marker bucket-<id>-<min_seq>-<max_seq>.marker.
   // bucket_id must be free or reserved via AllocateBucket().
   // Returns false on error (ec set).
-  bool RegisterCompactedRun(uint32_t bucket_id, uint64_t min_seq, uint64_t max_seq, std::error_code& ec);
+  bool RegisterCompactedRun(uint32_t bucket_id, uint64_t min_seq, uint64_t max_seq,
+                            std::error_code& ec, bool complete = true);
+
+  // Make an incrementally published output eligible for normal tier
+  // selection after its final seal. A crash forgets only this scheduling bit;
+  // the durable marker remains a complete readable fragment on recovery.
+  void NotifyCompactedRunComplete(uint32_t bucket_id);
 
   // Atomically withdraw consumed runs from compaction selection without yet
   // freeing their IDs or discarding their sequence metadata.  This is the

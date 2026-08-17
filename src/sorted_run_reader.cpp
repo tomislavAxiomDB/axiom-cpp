@@ -65,26 +65,32 @@ bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std:
     vpmeta_.resize(vpmeta_size);
     int vpfd = open(vpmeta_path.c_str(), O_RDONLY);
     if (vpfd < 0) {
-        std::cerr << "[SortedRunReader::Open] vpmeta open failed path=" << vpmeta_path << " errno=" << errno << " " << strerror(errno) << std::endl;
-        return false;
-    }
-    ssize_t nvp = read(vpfd, vpmeta_.data(), vpmeta_size);
-    close(vpfd);
-    if (nvp < 0 || static_cast<size_t>(nvp) != vpmeta_size) {
-        std::cerr << "[SortedRunReader::Open] vpmeta read size wrong path=" << vpmeta_path << " expected=" << vpmeta_size << " got=" << nvp << " errno=" << errno << std::endl;
-        vpmeta_.clear();
-        return false;
+        // Incrementally sealed output fragments may have only the canonical
+        // rmeta image. The stream reader never consults vpmeta for layout, so
+        // retain a correctly-sized dummy bitmap instead of rejecting an
+        // otherwise complete run.
+        vpmeta_.assign(vpmeta_size, 0);
+    } else {
+        ssize_t nvp = read(vpfd, vpmeta_.data(), vpmeta_size);
+        close(vpfd);
+        if (nvp < 0 || static_cast<size_t>(nvp) != vpmeta_size) {
+            std::cerr << "[SortedRunReader::Open] vpmeta read size wrong path=" << vpmeta_path << " expected=" << vpmeta_size << " got=" << nvp << " errno=" << errno << std::endl;
+            vpmeta_.clear();
+            return false;
+        }
     }
 
-    void* aligned = nullptr;
-    if (posix_memalign(&aligned, kPageSize, ReadChunkBytes()) != 0) {
-        std::cerr << "[SortedRunReader::Open] posix_memalign failed" << std::endl;
+    void* aligned = ::mmap(nullptr, ReadChunkBytes(), PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (aligned == MAP_FAILED) {
+        std::cerr << "[SortedRunReader::Open] read-buffer mmap failed" << std::endl;
         vpmeta_.clear();
         return false;
     }
     read_buffer_ = static_cast<uint8_t*>(aligned);
-    void* aligned2 = nullptr;
-    if (posix_memalign(&aligned2, kPageSize, ReadChunkBytes()) == 0) {
+    void* aligned2 = ::mmap(nullptr, ReadChunkBytes(), PROT_READ | PROT_WRITE,
+                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (aligned2 != MAP_FAILED) {
         spare_buffer_ = static_cast<uint8_t*>(aligned2);   // prefetch target
     }
 
@@ -115,8 +121,12 @@ bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std:
     current_fd_ = open(sst_paths_[current_sst_index_].c_str(), kODirectFlags);
     if (current_fd_ < 0) {
         std::cerr << "[SortedRunReader::Open] sst open(O_DIRECT) failed path=" << sst_paths_[current_sst_index_] << " errno=" << errno << " " << strerror(errno) << std::endl;
-        std::free(read_buffer_);
+        (void)::munmap(read_buffer_, ReadChunkBytes());
         read_buffer_ = nullptr;
+        if (spare_buffer_) {
+            (void)::munmap(spare_buffer_, ReadChunkBytes());
+            spare_buffer_ = nullptr;
+        }
         vpmeta_.clear();
         return false;
     }
@@ -134,11 +144,11 @@ void SortedRunReader::Close() {
         current_fd_ = -1;
     }
     if (read_buffer_) {
-        std::free(read_buffer_);
+        (void)::munmap(read_buffer_, ReadChunkBytes());
         read_buffer_ = nullptr;
     }
     if (spare_buffer_) {
-        std::free(spare_buffer_);
+        (void)::munmap(spare_buffer_, ReadChunkBytes());
         spare_buffer_ = nullptr;
     }
     pf_fd_ = -1;
@@ -154,6 +164,7 @@ void SortedRunReader::Close() {
     total_pages_ = 0;
     current_sst_index_ = 0;
     global_page_ = 0;
+    last_record_sst_index_ = 0;
 }
 
 bool SortedRunReader::PageValid(uint64_t global_page) const {
@@ -488,6 +499,7 @@ bool SortedRunReader::Next(std::vector<uint8_t>& key, std::vector<uint8_t>& valu
             }
             return false;
         }
+        last_record_sst_index_ = GetCurrentSstIndex();
         if (log_entries_) {
             size_t key_varint_start = LogicalToFileOffset(run_stream_offset_ + parse_pos_);
             std::cerr << "  key_len_varint stream_pos=" << key_varint_start

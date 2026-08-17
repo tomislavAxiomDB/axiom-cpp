@@ -102,6 +102,22 @@ Database::Database(const DatabaseConfig& config)
         const unsigned hw = std::thread::hardware_concurrency();
         config_.num_memtables = std::clamp<size_t>(hw ? hw : 4, 2, 16);
     }
+    if (config_.memtable_pipeline_budget_bytes != 0) {
+        const size_t generations =
+            std::max<size_t>(1, config_.max_immutable_memtable_sets) + 1;
+        memtable_resident_bytes_per_shard_ =
+            config_.memtable_pipeline_budget_bytes /
+            generations / config_.num_memtables;
+        memtable_empty_entry_fixed_bytes_ =
+            Memtable::MinimumResidentBytesForEntry(
+                config_.max_memtable_size,
+                config_.memtable_expected_entry_bytes, 0, 0);
+        constexpr size_t standard_slab = 1u << 20;
+        memtable_standard_entry_fits_ =
+            memtable_empty_entry_fixed_bytes_ <=
+            memtable_resident_bytes_per_shard_ -
+                std::min(standard_slab, memtable_resident_bytes_per_shard_);
+    }
 
     // CLAMP FLUSH PARALLELISM TO TIER 0'S ID SPACE. Tier 0 owns exactly k_l0 bucket ids
     // (see database.h: K_t is the id space, the merge trigger and the cap, one number),
@@ -124,11 +140,39 @@ Database::Database(const DatabaseConfig& config)
     // Slab recycling retention = one memtable-set budget: steady-state slab
     // turnover is syscall-free while idle residency never exceeds what one
     // live set would hold anyway.
+    const bool hard_memtable_budget =
+        config_.memtable_pipeline_budget_bytes != 0;
     SlabPool::Instance().SetRetentionCap(
-        config_.num_memtables * config_.max_memtable_size);
-    MemtablePool::Instance().SetCapCount(config_.num_memtables);
+        hard_memtable_budget
+            ? 0
+            : config_.num_memtables * config_.max_memtable_size);
+    MemtablePool::Instance().SetCapCount(
+        hard_memtable_budget ? 0 : config_.num_memtables);
 
     if (!config_.size_tiered) {
+        // layout.meta is written only by the tiered database layout.  The
+        // TRLMap's own layout log is intentionally loadable by either
+        // constructor, so without this gate a caller could reopen a tiered
+        // database in legacy mode: routes replay, but the Database resolver
+        // never reconstructs the stable-bottom identity/ranges.  Value 0 is
+        // then mistaken for the legacy bottom sentinel and real bucket-0 keys
+        // become false misses.  A mode switch is a format mismatch, not a
+        // read-only way to pause compaction.
+        std::error_code layout_ec;
+        const std::string tiered_layout = config_.data_directory + "/layout.meta";
+        const bool tiered_layout_exists =
+            std::filesystem::is_regular_file(tiered_layout, layout_ec);
+        if (layout_ec) {
+            std::cerr << "[layout] FATAL: cannot inspect " << tiered_layout
+                      << ": " << layout_ec.message() << std::endl;
+            std::abort();
+        }
+        if (tiered_layout_exists) {
+            std::cerr << "[layout] FATAL: tiered layout.meta exists but "
+                         "size_tiered=false; refusing incompatible reopen"
+                      << std::endl;
+            std::abort();
+        }
         // Legacy single-level layout: one value space, persistence enabled.
         trl_map_ = std::make_unique<TRLMap>(
             1ULL << static_cast<unsigned>(std::clamp(config_.trlmap_bit_space_power, 1, 63)),
@@ -338,17 +382,17 @@ Database::Database(const DatabaseConfig& config)
         TRLMap::LevelConfig bottom_cfg;
         bottom_cfg.bitSpacePower = static_cast<uint8_t>(std::clamp(config_.trlmap_bit_space_power, 1, 63));
         bottom_cfg.lookaheadBits = static_cast<uint8_t>(std::clamp(config_.trlmap_lookahead_bits, 1, 255));
-        // Two physical file ids permit replacement SSTs to be built while the
-        // resident remains readable. Routing has one stable, value-less L2
-        // identity; a bounded key-range transition chooses the physical run.
+        // Three physical file ids permit ordinary old/new replacement plus a
+        // recovery rewrite when a crash leaves both generations as durable
+        // fragments. Routing still has one stable, value-less identity.
         bottom_cfg.valueBits = 0;
         bottom_cfg.valueMin = static_cast<uint16_t>(next_id);
         bottom_cfg.valueMax = static_cast<uint16_t>(next_id);
         bottom_route_value_ = static_cast<uint16_t>(next_id);
         bottom_transition_.route_value = bottom_route_value_;
         level_cfgs.push_back(bottom_cfg);
-        tier_ranges.push_back({next_id, next_id + 1});
-        next_id += 2;
+        tier_ranges.push_back({next_id, next_id + 2});
+        next_id += 3;
         // Per-SST .trl files are startup recovery witnesses.  Supplying the
         // directory here replays them once while opening the database; live
         // compaction never invokes replay and transfers routes directly from
@@ -404,14 +448,40 @@ Database::Database(const DatabaseConfig& config)
             bucket_id_allocator_->NumTiers() - 1);
         const auto bottom_runs =
             bucket_id_allocator_->GetCompleteRunsInTier(bottom_tier);
-        if (bottom_runs.size() > 1) {
-            std::cerr << "[tiering] FATAL: multiple resident bottom runs" << std::endl;
-            std::abort();
-        }
         bottom_resident_bucket_.reset();
-        if (!bottom_runs.empty()) {
+        if (bottom_runs.size() == 1) {
             bottom_resident_bucket_ =
                 static_cast<uint16_t>(bottom_runs.front().id);
+        } else if (bottom_runs.size() == 2) {
+            // An interrupted progressive bottom fold deliberately leaves a
+            // registered destination fragment beside the still-live source
+            // suffix. The newer marker is the destination (its seq range is
+            // the union); rmeta persists exactly the key intervals it covers.
+            const auto& old_run = bottom_runs.front();
+            const auto& new_run = bottom_runs.back();
+            BucketMetadata partial;
+            std::error_code pec = partial.load_from_disk(
+                config_.data_directory,
+                BucketIdAllocator::BucketIdToString(new_run.id));
+            if (pec) {
+                std::cerr << "[tiering] FATAL: cannot recover bottom fragment: "
+                          << pec.message() << std::endl;
+                std::abort();
+            }
+            bottom_resident_bucket_ = static_cast<uint16_t>(old_run.id);
+            bottom_transition_.active = true;
+            bottom_transition_.output_complete =
+                partial.published_key_ranges.empty();
+            bottom_transition_.old_bucket = static_cast<uint16_t>(old_run.id);
+            bottom_transition_.new_bucket = static_cast<uint16_t>(new_run.id);
+            bottom_transition_.ranges = partial.published_key_ranges;
+            std::cerr << "[tiering] recovered progressive bottom transition old="
+                      << old_run.id << " new=" << new_run.id << " ranges="
+                      << bottom_transition_.ranges.size() << std::endl;
+        } else if (bottom_runs.size() > 2) {
+            std::cerr << "[tiering] FATAL: more than one interrupted bottom "
+                         "generation requires manual recovery" << std::endl;
+            std::abort();
         }
     }
     {
@@ -510,6 +580,7 @@ Database::MemtableMemoryStats Database::GetMemtableMemoryStats() const {
             }
         }
     }
+    out.pooled = MemtablePool::Instance().GetMemoryStats();
     out.recycled_slab_bytes = SlabPool::Instance().HeldBytes();
     return out;
 }
@@ -883,6 +954,23 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
     // WritePressurePct/ApplyWriteBackpressure. Applied at entry holding no locks.
     ApplyWriteBackpressure(key_len + value_len);
 
+    if (config_.memtable_pipeline_budget_bytes != 0) {
+        constexpr size_t slab = 1u << 20;
+        constexpr size_t half_slab = slab / 2;
+        const bool standard_entry =
+            key_len <= half_slab && value_len <= half_slab &&
+            key_len <= slab - value_len;
+        if (!memtable_standard_entry_fits_ || !standard_entry) {
+            const size_t arena_bytes =
+                Memtable::ArenaAllocationBytesForEntry(key_len, value_len);
+            if (arena_bytes > memtable_resident_bytes_per_shard_ ||
+                memtable_empty_entry_fixed_bytes_ >
+                    memtable_resident_bytes_per_shard_ - arena_bytes) {
+                return std::make_error_code(std::errc::value_too_large);
+            }
+        }
+    }
+
     // No defensive copies: WAL::Append serializes into its own buffer before
     // returning, and Memtable::Put copies key/value into its arena — neither
     // retains the caller's pointers.
@@ -935,6 +1023,7 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
     // lock/unlock from every Put; it was a top pthread_mutex_lock caller at f20.
     // The null-create in the select block remains as a belt-and-suspenders net.)
 
+    for (;;) {
     // Select memtable atomically, swapping set if needed
     Memtable* memtable = nullptr;
     // The SET the memtable belongs to: the store below happens OUTSIDE
@@ -1058,7 +1147,8 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
             // falls as the DB grows and the bucket-ID footprint stays bounded.
             const size_t set_bytes = AdaptiveSetBytes();
             step(kRotBytes);
-            SlabPool::Instance().SetRetentionCap(set_bytes);
+            if (config_.memtable_pipeline_budget_bytes == 0)
+                SlabPool::Instance().SetRetentionCap(set_bytes);
             step(kRotSlab);
             active_memtable_set_.store(NewMemtableSet(set_bytes),
                                        std::memory_order_release);
@@ -1083,9 +1173,16 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
         if (sel_set) my_hazard.store(sel_set, std::memory_order_release);
     }
 
-    // Update memtable (memtable operations are thread-safe)
-    memtable->Put(key, key_len, value, value_len, sequence_number);
+    // Update memtable (memtable operations are thread-safe). A hard physical
+    // cap can seal a shard between selection and allocation; retry the same
+    // already-WALed sequence in the next generation.
+    const Memtable::PutResult put_result =
+        memtable->Put(key, key_len, value, value_len, sequence_number);
     if (sel_set) my_hazard.store(nullptr, std::memory_order_release);
+    if (put_result == Memtable::PutResult::kInserted) break;
+    if (put_result == Memtable::PutResult::kTooLarge)
+        return std::make_error_code(std::errc::value_too_large);
+    }
 
     return std::error_code{};
 }
@@ -1766,7 +1863,51 @@ std::string Database::DebugProbeKey(const uint8_t* key, size_t key_len) {
         std::shared_ptr<const BucketMetadata> mp;
         {
             std::shared_lock<std::shared_mutex> l(bucket_metadata_mutex_);
-            auto it = bucket_metadata_.find(v);
+            uint16_t physical = v;
+            auto rr = bucket_route_range_redirects_.find(physical);
+            if (rr != bucket_route_range_redirects_.end()) {
+                for (const auto& range : rr->second.ranges) {
+                    const bool before = std::lexicographical_compare(
+                        key, key + key_len, range.first.begin(), range.first.end());
+                    const bool after = std::lexicographical_compare(
+                        range.second.begin(), range.second.end(), key, key + key_len);
+                    if (!before && !after) {
+                        physical = rr->second.output;
+                        os << " RANGE->" << physical;
+                        break;
+                    }
+                }
+            }
+            if (physical == bottom_route_value_) {
+                bool covered = false;
+                if (bottom_transition_.active) {
+                    covered = bottom_transition_.output_complete;
+                    if (!covered) {
+                        for (const auto& range : bottom_transition_.ranges) {
+                            const bool before = std::lexicographical_compare(
+                                key, key + key_len,
+                                range.first.begin(), range.first.end());
+                            const bool after = std::lexicographical_compare(
+                                range.second.begin(), range.second.end(),
+                                key, key + key_len);
+                            if (!before && !after) {
+                                covered = true;
+                                break;
+                            }
+                        }
+                    }
+                    const auto selected = covered
+                        ? bottom_transition_.new_bucket
+                        : bottom_transition_.old_bucket;
+                    if (selected.has_value()) physical = *selected;
+                    os << " BOTTOM(" << (covered ? "new" : "old")
+                       << ")->" << physical;
+                } else if (bottom_resident_bucket_.has_value()) {
+                    physical = *bottom_resident_bucket_;
+                    os << " BOTTOM(resident)->" << physical;
+                }
+            }
+            auto it = bucket_metadata_.find(physical);
             if (it == bucket_metadata_.end()) { os << " META-ABSENT"; continue; }
             mp = it->second;
         }
@@ -2277,6 +2418,29 @@ bool Database::Get(const uint8_t* key, size_t key_len,
         had_unresolved = false;
         std::sort(candidates.begin(), candidates.end());
         candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
+        {
+            std::shared_lock<std::shared_mutex> metadata_lock(
+                bucket_metadata_mutex_);
+            for (uint16_t& value : candidates) {
+                auto it = bucket_route_range_redirects_.find(value);
+                if (it == bucket_route_range_redirects_.end()) continue;
+                bool covered = false;
+                for (const auto& range : it->second.ranges) {
+                    const bool before = std::lexicographical_compare(
+                        key, key + key_len, range.first.begin(), range.first.end());
+                    const bool after = std::lexicographical_compare(
+                        range.second.begin(), range.second.end(), key, key + key_len);
+                    if (!before && !after) {
+                        covered = true;
+                        break;
+                    }
+                }
+                if (covered) value = it->second.output;
+            }
+            std::sort(candidates.begin(), candidates.end());
+            candidates.erase(std::unique(candidates.begin(), candidates.end()),
+                             candidates.end());
+        }
         std::vector<std::pair<uint64_t, uint16_t>> by_recency;  // (max_seq, bucket)
         by_recency.reserve(candidates.size());
         // L2 has one stable route identity. Resolve it from the full lookup key
@@ -2472,7 +2636,10 @@ bool Database::Get(const uint8_t* key, size_t key_len,
     key_vec.assign(key, key + key_len);
     uint32_t held_resolver_epoch = 0;
     bool resolver_snapshot_held = false;
-    std::shared_lock<std::shared_mutex> route_lifetime_lock;
+    size_t raw_route_candidate_count = 0;
+    std::vector<uint16_t> raw_route_candidates_trace;
+    std::shared_lock<std::shared_mutex> route_lifetime_lock(
+        routed_resolver_lifetime_mutex_);
     auto release_resolver_snapshot = [&]() {
         if (!resolver_snapshot_held) return;
         resolver_snapshot_held = false;
@@ -2481,8 +2648,6 @@ bool Database::Get(const uint8_t* key, size_t key_len,
             reader_quiesce_cv_.notify_all();
     };
     if (trlmap_authoritative_ && config_.trlmap_routed_reads) {
-        route_lifetime_lock = std::shared_lock<std::shared_mutex>(
-            routed_resolver_lifetime_mutex_);
         uint32_t resolver_epoch;
         for (;;) {
             resolver_epoch = routed_resolver_epoch_.load(
@@ -2497,6 +2662,9 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                 reader_quiesce_cv_.notify_all();
         }
         auto candidates = trl_map_->Get(key, key_len);
+        raw_route_candidate_count = candidates.size();
+        if (std::getenv("AXIOM_GET_MISS_TRACE") != nullptr)
+            raw_route_candidates_trace = candidates;
         resolve_candidates(candidates);
         if (had_unresolved) {
             std::cerr << "[get] FATAL: unresolved authoritative route"
@@ -2929,6 +3097,33 @@ bool Database::Get(const uint8_t* key, size_t key_len,
             std::chrono::steady_clock::now() - t_all0).count()));
     release_all_preleases();
     release_resolver_snapshot();
+    if (trlmap_authoritative_ && config_.trlmap_routed_reads &&
+        raw_route_candidate_count == 0) {
+        const auto reappeared = trl_map_->Get(key, key_len);
+        if (!reappeared.empty()) {
+            stat_zero_cand_reappear_.fetch_add(1, std::memory_order_relaxed);
+            if (std::getenv("AXIOM_GET_MISS_TRACE") != nullptr) {
+                static std::atomic<uint32_t> traces{0};
+                const uint32_t n = traces.fetch_add(1, std::memory_order_relaxed);
+                if (n < 16) {
+                    std::ostringstream line;
+                    line << "[get-zero-reappear] raw=" << raw_route_candidate_count
+                         << " first=[";
+                    for (uint16_t v : raw_route_candidates_trace) line << " " << v;
+                    line << " ]"
+                         << " second=[";
+                    for (uint16_t v : reappeared) line << " " << v;
+                    line << " ] pending_flush=[";
+                    {
+                        std::lock_guard<std::mutex> lock(compacting_mutex_);
+                        for (uint16_t v : pending_flush_buckets_) line << " " << v;
+                    }
+                    line << " ]";
+                    std::cerr << line.str() << std::endl;
+                }
+            }
+        }
+    }
     // Key was not found in any bucket (this is normal, not an error)
     return false;
 }
@@ -3500,9 +3695,18 @@ bool Database::TryCompactOneTier() {
                 for (const auto& r : bruns) {
                     if (compacting_ids_.count(r.id)) continue;
                     claimed.push_back(r.id);
-                    resident_bottom_value = static_cast<uint16_t>(r.id);
                 }
-                if (bruns.size() > 1 || claimed.size() != c.k + bruns.size()) {
+                if (bruns.size() == 1)
+                    resident_bottom_value = static_cast<uint16_t>(bruns.front().id);
+                else
+                    resident_bottom_value.reset();  // interrupted-fragment recovery
+                // An empty bottom is the normal first-birth state, not a
+                // missing input. The old guard rejected it forever once every
+                // graded tier filled, leaving admission control at its hard
+                // throttle with no legal drain. Zero, one, and two physical
+                // bottom inputs mean birth, ordinary fold, and interrupted
+                // fragment recovery respectively.
+                if (bruns.size() > 2 || claimed.size() != c.k + bruns.size()) {
                     merging_tiers_.erase(static_cast<uint32_t>(t));
                     claimed.clear();
                     continue;
@@ -3660,7 +3864,7 @@ bool Database::TryCompactOneTier() {
                 for (uint32_t id : claimed) inputs.push_back(static_cast<uint16_t>(id));
                 *pending_output_num = out_num;
             }
-            if (combined_bottom) {
+            if (combined_bottom && resident_bottom_value.has_value()) {
                 std::unique_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
                 bottom_transition_.active = true;
                 bottom_transition_.output_complete = false;
@@ -3743,7 +3947,7 @@ bool Database::TryCompactOneTier() {
             trl_map_.get(), error, output_tier,
             // Keep the output id inside what tier output_tier can currently NAME (its
             // level's span), which only widens when the map's layout actually widens.
-            combined_bottom ? 2u
+            combined_bottom ? 3u
                             : TierAddressableWindow(static_cast<uint32_t>(output_tier)),
             [this, &input_ids, combined_bottom, route_retirement](
                 const BucketMetadata& out_meta) {
@@ -3752,6 +3956,9 @@ bool Database::TryCompactOneTier() {
                 std::unique_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
                 PublishBucketMetadataLocked(out_meta.bucket_id, out_meta);
                 if (combined_bottom) {
+                    bottom_transition_.active = true;
+                    bottom_transition_.new_bucket = static_cast<uint16_t>(
+                        out_meta.bucket_number);
                     bottom_transition_.ranges = out_meta.published_key_ranges;
                     bottom_transition_.output_complete = true;
                 }
@@ -3823,8 +4030,12 @@ bool Database::TryCompactOneTier() {
                 }
                 std::unique_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
                 PublishBucketMetadataLocked(seal_meta.bucket_id, seal_meta);
-                if (combined_bottom)
+                if (combined_bottom) {
+                    bottom_transition_.active = true;
+                    bottom_transition_.new_bucket = static_cast<uint16_t>(
+                        seal_meta.bucket_number);
                     bottom_transition_.ranges = seal_meta.published_key_ranges;
+                }
             },
             combined_bottom ? std::optional<uint16_t>(bottom_route_value_)
                             : std::nullopt,
@@ -3896,6 +4107,7 @@ bool Database::TryCompactOneTier() {
                         const uint16_t in_num = static_cast<uint16_t>(
                             bucket_id_allocator_->ParseBucketId(id));
                         bucket_route_redirects_.erase(in_num);
+                        bucket_route_range_redirects_.erase(in_num);
                     }
                 }
                 // RetireBucketMetadataLocked also dooms/drops cached fds before
@@ -3916,7 +4128,107 @@ bool Database::TryCompactOneTier() {
                 route_retirement->mid_epoch = route_retirement->pre_epoch + 1;
                 route_retirement->begun = true;
             },
-            bottom_keff_floor);
+            bottom_keff_floor,
+            [this]() {
+                return shutdown_flag_.load(std::memory_order_acquire);
+            },
+            [this, &input_ids, combined_bottom, route_retirement](
+                const BucketMetadata& out_meta) {
+                // CompactRuns only invokes this after a complete exact-transfer
+                // domain and only for terminal shutdown.  The source metadata
+                // and source files never left visibility, so withdrawing the
+                // speculative output restores the durable pre-merge topology.
+                // The partially changed in-memory TRLMap is intentionally not
+                // replayed here: Shutdown is terminal, and Open reconstructs it
+                // from the retained per-source .trl witnesses.
+                routing_state_requires_reopen_.store(true, std::memory_order_release);
+                {
+                    std::unique_lock<std::shared_mutex> lifetime_lock(
+                        routed_resolver_lifetime_mutex_);
+                    std::unique_lock<std::shared_mutex> metadata_lock(
+                        bucket_metadata_mutex_);
+                    RetireBucketMetadataLocked(out_meta.bucket_id);
+                    const uint16_t out_num = static_cast<uint16_t>(
+                        out_meta.bucket_number);
+                    for (const std::string& input_id : input_ids) {
+                        const uint16_t in_num = static_cast<uint16_t>(
+                            bucket_id_allocator_->ParseBucketId(input_id));
+                        auto redirect = bucket_route_redirects_.find(in_num);
+                        if (redirect != bucket_route_redirects_.end() &&
+                            redirect->second == out_num)
+                            bucket_route_redirects_.erase(redirect);
+                        auto range_redirect = bucket_route_range_redirects_.find(in_num);
+                        if (range_redirect != bucket_route_range_redirects_.end() &&
+                            range_redirect->second.output == out_num)
+                            bucket_route_range_redirects_.erase(range_redirect);
+                    }
+                    if (combined_bottom && bottom_transition_.active &&
+                        bottom_transition_.new_bucket == out_num) {
+                        bottom_transition_.active = false;
+                        bottom_transition_.output_complete = false;
+                        bottom_transition_.old_bucket.reset();
+                        bottom_transition_.ranges.clear();
+                    }
+                }
+                route_retirement->serial.reset();
+            },
+            [this, &input_ids, combined_bottom](
+                const CompactionFragmentCommit& commit) {
+                // Block new candidate resolution, atomically replace the
+                // destination/source metadata views, then drain every reader
+                // that preleased an older source view. CompactRuns unlinks
+                // only after this callback returns.
+                std::unique_lock<std::shared_mutex> lifetime_lock(
+                    routed_resolver_lifetime_mutex_);
+                {
+                    std::unique_lock<std::shared_mutex> metadata_lock(
+                        bucket_metadata_mutex_);
+                    PublishBucketMetadataLocked(commit.output.bucket_id,
+                                                commit.output);
+                    const uint16_t out_num = static_cast<uint16_t>(
+                        commit.output.bucket_number);
+                    if (combined_bottom) {
+                        bottom_transition_.active = true;
+                        bottom_transition_.output_complete = false;
+                        bottom_transition_.new_bucket = out_num;
+                        bottom_transition_.ranges =
+                            commit.output.published_key_ranges;
+                    }
+                    for (const std::string& input_id : input_ids) {
+                        const uint16_t in_num = static_cast<uint16_t>(
+                            bucket_id_allocator_->ParseBucketId(input_id));
+                        // The stable bottom identity is resolved by
+                        // bottom_transition_ above. Ordinary upper-tier input
+                        // values still need the same covered-range redirect as
+                        // any other progressive compaction after their source
+                        // prefixes are physically retired.
+                        const bool physical_bottom = combined_bottom &&
+                            in_num >= bottom_route_value_ &&
+                            in_num <= static_cast<uint16_t>(bottom_route_value_ + 2);
+                        if (!physical_bottom) {
+                            bucket_route_range_redirects_[in_num] =
+                                BucketRangeRedirect{
+                                    out_num, commit.output.published_key_ranges};
+                        }
+                    }
+                    for (const BucketMetadata& source : commit.sources)
+                        PublishBucketMetadataLocked(source.bucket_id, source);
+                }
+                if (!commit.sources.empty()) {
+                    std::unique_lock<std::mutex> wait_lock(reader_quiesce_mutex_);
+                    reader_quiesce_cv_.wait(wait_lock, [this, &commit] {
+                        for (const BucketMetadata& source : commit.sources) {
+                            const uint32_t n = static_cast<uint32_t>(
+                                source.bucket_number);
+                            if (n < bucket_reader_refs_.size() &&
+                                bucket_reader_refs_[n].load(
+                                    std::memory_order_acquire) != 0)
+                                return false;
+                        }
+                        return true;
+                    });
+                }
+            });
 
         // Input metadata and redirects retire atomically inside the reader
         // epoch barrier above. Keeping a second, post-return redirect cleanup
@@ -4002,6 +4314,11 @@ bool Database::TryCompactOneTier() {
             }
             unclaim();
             continue;
+        }
+        if (error == std::errc::operation_canceled &&
+            shutdown_flag_.load(std::memory_order_acquire)) {
+            unclaim();
+            return false;
         }
         std::cerr << "Compaction of tier " << t << " failed: " << error.message()
                   << " inputs=[";
@@ -4126,6 +4443,12 @@ size_t Database::AdaptiveSetBytes() const {
     // into a disk-latency-bound stall for every writer. See disk_pages_total_.
     const double base = static_cast<double>(config_.num_memtables) *
                         static_cast<double>(config_.max_memtable_size);
+    // A physical pipeline budget, not database size, is the governing run
+    // capacity. Growing the payload hint here would only grow fixed slot arrays
+    // inside the same byte cap and reduce usable payload while making the
+    // pre-WAL admission calculation unstable across rotations.
+    if (config_.memtable_pipeline_budget_bytes != 0)
+        return static_cast<size_t>(base);
     // Fixed: run sizes stay stationary so the level geometry holds (see fixed_run_size).
     if (config_.fixed_run_size) return static_cast<size_t>(base);
     const uint64_t disk_bytes =
@@ -4155,9 +4478,14 @@ size_t Database::AdaptiveSetBytes() const {
 }
 
 MemtableSet* Database::NewMemtableSet(size_t set_bytes) {
+    size_t resident_bytes_per_shard = 0;
+    if (config_.memtable_pipeline_budget_bytes != 0) {
+        resident_bytes_per_shard = memtable_resident_bytes_per_shard_;
+    }
     auto* set = new MemtableSet(config_.num_memtables,
                                 set_bytes / config_.num_memtables,
-                                config_.memtable_expected_entry_bytes);
+                                config_.memtable_expected_entry_bytes,
+                                resident_bytes_per_shard);
     const uint64_t ordinal = next_l0_set_ordinal_.fetch_add(
         1, std::memory_order_relaxed);
     const uint32_t runs = std::max<uint32_t>(1, config_.k_l0);
@@ -4955,28 +5283,20 @@ void Database::UpdateWALMetadata(const std::string& wal_file_path, uint64_t firs
 
 void Database::LoadBucketMetadata() {
     std::unique_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
-    
-    try {
-        std::set<std::string> bucket_ids;
-        for (const auto& entry : std::filesystem::directory_iterator(config_.data_directory)) {
-            if (entry.is_regular_file() && entry.path().extension() == ".bmeta") {
-                std::string filename = entry.path().filename().string();
-                std::string bucket_id = filename.substr(0, filename.length() - 6);  // Remove ".bmeta"
-                bucket_ids.insert(bucket_id);
-            }
+    // Marker files, not stray metadata files, are the live-run namespace.
+    // Incremental compaction checkpoints may intentionally have only rmeta;
+    // conversely, a crash can leave an orphan bmeta behind. Iterating allocator
+    // state handles both cases and matches TRL replay's publication rule.
+    for (const std::string& bucket_id : bucket_id_allocator_->GetRecencyOrder()) {
+        BucketMetadata metadata;
+        std::error_code error = metadata.load_from_disk(
+            config_.data_directory, bucket_id);
+        if (!error) {
+            PublishBucketMetadataLocked(bucket_id, std::move(metadata));
+        } else {
+            std::cerr << "[bucket_metadata] cannot load live " << bucket_id
+                      << ": " << error.message() << std::endl;
         }
-        
-        // Load metadata for each bucket
-        for (const auto& bucket_id : bucket_ids) {
-            BucketMetadata metadata;
-            std::error_code error = metadata.load_from_disk(config_.data_directory, bucket_id);
-            if (!error) {
-                PublishBucketMetadataLocked(bucket_id, std::move(metadata));
-            }
-        }
-        
-    } catch (const std::filesystem::filesystem_error&) {
-        // Directory might not exist yet, that's okay
     }
 }
 

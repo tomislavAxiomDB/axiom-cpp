@@ -3,6 +3,8 @@
 #include <fstream>
 #include <algorithm>
 #include <set>
+#include <fcntl.h>
+#include <unistd.h>
 
 namespace axiom {
 
@@ -171,20 +173,61 @@ bool BucketIdAllocator::Load(std::error_code& ec) {
 }
 
 bool BucketIdAllocator::removeOrphanMarkers(std::error_code& ec) {
-  (void)ec;
+  ec.clear();
   std::string vpmeta_prefix = data_directory_;
   if (!vpmeta_prefix.empty() && vpmeta_prefix.back() != '/')
     vpmeta_prefix += '/';
   std::vector<RunInfo> kept;
   for (const auto& r : runs_) {
     std::string vpmeta_path = vpmeta_prefix + BucketIdToString(r.id) + ".vpmeta";
+    std::string runmeta_path = vpmeta_prefix + BucketIdToString(r.id) + ".rmeta";
     std::error_code fec;
-    if (std::filesystem::exists(vpmeta_path, fec)) {
+    const bool have_vpmeta = std::filesystem::exists(vpmeta_path, fec);
+    if (fec) {
+      ec = fec;
+      return false;
+    }
+    const bool have_runmeta = std::filesystem::exists(runmeta_path, fec);
+    if (have_vpmeta || have_runmeta) {
       kept.push_back(r);
+    } else if (fec) {
+      ec = fec;
+      return false;
     } else {
-      std::filesystem::remove(r.marker_path, fec);
-      std::error_code gen_ec;
-      std::filesystem::remove(l0GenerationPath(r.id), gen_ec);
+      // Missing vpmeta is the durable invalidation point for an output whose
+      // publication did not complete (or whose terminal rollback was cut by a
+      // crash). Remove every artifact belonging to this exact bucket ID before
+      // making the pathname reusable. Merely deleting the marker left stale
+      // high-numbered SSTs behind; a later, smaller run reusing the ID would
+      // discover those files as part of itself.
+      const std::string bucket_prefix = BucketIdToString(r.id);
+      std::vector<std::filesystem::path> artifacts;
+      for (const auto& entry :
+           std::filesystem::directory_iterator(data_directory_, fec)) {
+        if (fec) {
+          ec = fec;
+          return false;
+        }
+        if (!entry.is_regular_file()) continue;
+        const std::string name = entry.path().filename().string();
+        if (name.size() <= bucket_prefix.size() ||
+            name.compare(0, bucket_prefix.size(), bucket_prefix) != 0)
+          continue;
+        const char delimiter = name[bucket_prefix.size()];
+        if (delimiter == '-' || delimiter == '.')
+          artifacts.push_back(entry.path());
+      }
+      if (fec) {
+        ec = fec;
+        return false;
+      }
+      for (const auto& path : artifacts) {
+        std::filesystem::remove(path, fec);
+        if (fec) {
+          ec = fec;
+          return false;
+        }
+      }
       free_set_.push_back(r.id);
     }
   }
@@ -359,7 +402,9 @@ void BucketIdAllocator::ReleaseBucket(uint32_t bucket_id) {
   }
 }
 
-bool BucketIdAllocator::RegisterCompactedRun(uint32_t bucket_id, uint64_t min_seq, uint64_t max_seq, std::error_code& ec) {
+bool BucketIdAllocator::RegisterCompactedRun(uint32_t bucket_id, uint64_t min_seq,
+                                             uint64_t max_seq, std::error_code& ec,
+                                             bool complete) {
   ec.clear();
   if (bucket_id > max_bucket_id_) {
     ec = std::make_error_code(std::errc::invalid_argument);
@@ -383,14 +428,48 @@ bool BucketIdAllocator::RegisterCompactedRun(uint32_t bucket_id, uint64_t min_se
     free_set_.erase(it);
   }
   std::string path = markerPath(bucket_id, min_seq, max_seq);
-  std::ofstream of(path);
-  if (!of) {
+  const std::string tmp = path + ".tmp";
+  int marker_fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+  bool marker_ok = marker_fd >= 0;
+  int marker_errno = marker_ok ? 0 : errno;
+  if (marker_ok && ::fsync(marker_fd) != 0) {
+    marker_ok = false;
+    marker_errno = errno;
+  }
+  if (marker_fd >= 0 && ::close(marker_fd) != 0 && marker_ok) {
+    marker_ok = false;
+    marker_errno = errno;
+  }
+  std::error_code marker_ec;
+  if (marker_ok) std::filesystem::rename(tmp, path, marker_ec);
+  if (marker_ec) {
+    marker_ok = false;
+    marker_errno = marker_ec.value();
+  }
+  if (marker_ok) {
+    int dfd = ::open(data_directory_.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dfd < 0 || ::fsync(dfd) != 0) {
+      marker_ok = false;
+      marker_errno = errno ? errno : EIO;
+    }
+    if (dfd >= 0) ::close(dfd);
+  }
+  if (!marker_ok) {
+    std::error_code ignored;
+    std::filesystem::remove(tmp, ignored);
+    // If rename succeeded but the directory fsync failed, retain the marker:
+    // the caller will retry and Load can recover either durable outcome. The
+    // in-memory allocator must still regard the reserved ID as pending until
+    // a retry observes/reconciles it.
+    if (std::filesystem::exists(path, ignored))
+      std::filesystem::remove(path, ignored);
     // Environmental refusal: the caller blocks and retries. The id goes back
     // to PENDING, not the free set — a freed id is allocatable, and a
     // concurrent flush could steal it between retry attempts, after which
     // the retry would register a run over someone else's bucket number.
     pending_ids_.insert(bucket_id);
-    ec = std::make_error_code(std::errc::io_error);
+    ec = std::error_code(marker_errno ? marker_errno : EIO,
+                         std::system_category());
     return false;
   }
   RunInfo info;
@@ -398,8 +477,16 @@ bool BucketIdAllocator::RegisterCompactedRun(uint32_t bucket_id, uint64_t min_se
   info.min_seq = min_seq;
   info.max_seq = max_seq;
   info.marker_path = path;
+  info.complete = complete;
   runs_.push_back(info);
   return true;
+}
+
+void BucketIdAllocator::NotifyCompactedRunComplete(uint32_t bucket_id) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto it = std::find_if(runs_.begin(), runs_.end(),
+                         [bucket_id](const RunInfo& r) { return r.id == bucket_id; });
+  if (it != runs_.end()) it->complete = true;
 }
 
 bool BucketIdAllocator::MarkRunsRetiring(
@@ -431,14 +518,27 @@ bool BucketIdAllocator::RemoveRun(uint32_t bucket_id, std::error_code& ec) {
   if (it == runs_.end()) {
     return true;  // already removed
   }
+  // An ID must not become reusable until its durable identity has actually
+  // disappeared.  The old ordering erased the in-memory run and appended its
+  // ID to free_set_ even when unlinking the marker failed; a subsequent
+  // allocation could then overwrite a still-published run.  Keep the ID
+  // occupied on every filesystem error.  A marker may already have been
+  // removed if the l0-generation unlink fails, but that is still safer than
+  // pathname reuse and the caller treats the failure as fatal/recoverable.
   std::string path = it->marker_path;
-  runs_.erase(it);
   std::error_code fec;
   std::filesystem::remove(path, fec);
-  if (fec) ec = fec;
+  if (fec) {
+    ec = fec;
+    return false;
+  }
   std::error_code gen_ec;
   std::filesystem::remove(l0GenerationPath(bucket_id), gen_ec);
-  if (!ec && gen_ec) ec = gen_ec;
+  if (gen_ec) {
+    ec = gen_ec;
+    return false;
+  }
+  runs_.erase(it);
   free_set_.push_back(bucket_id);
   return true;
 }

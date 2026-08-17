@@ -1,10 +1,12 @@
 #include "trl_map.h"
+#include "bucket_metadata.h"
 #include <pthread.h>
 #include <zstd.h>
 #include <chrono>
 #include <cmath>
 #include <algorithm>
 #include <unordered_set>
+#include <unordered_map>
 #include <cstring>
 #include <cstdlib>
 #include <cstdint>
@@ -373,6 +375,19 @@ static bool ParseTrlFilenameBucket(const std::string& path, uint16_t* out_bucket
         size_t d2 = stem.find('-', d1 + 1);
         if (d2 == std::string::npos) return false;
         *out_bucket = static_cast<uint16_t>(std::stoull(stem.substr(d1 + 1, d2 - d1 - 1)));
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+static bool ParseTrlFilenameSstable(const std::string& path, uint64_t* out_sstable) {
+    if (path.size() > 4096) return false;
+    try {
+        const std::string stem = std::filesystem::path(path).filename().stem().string();
+        const size_t dash = stem.rfind('-');
+        if (dash == std::string::npos || dash + 1 == stem.size()) return false;
+        *out_sstable = std::stoull(stem.substr(dash + 1), nullptr, 16);
         return true;
     } catch (...) {
         return false;
@@ -1910,6 +1925,10 @@ bool TRLMap::Replay() {
     if (trlmap_dir_.empty()) return false;
 
     bool ok = true;
+    size_t replayed_files = 0;
+    uint64_t replayed_hashes = 0;
+    size_t skipped_uncommitted_files = 0;
+    size_t skipped_retired_files = 0;
     std::unordered_set<uint16_t> live_buckets;
     std::vector<std::string> trl_paths;
     {
@@ -1922,6 +1941,8 @@ bool TRLMap::Replay() {
         }
         for (const auto& entry : std::filesystem::directory_iterator(trlmap_dir_, ec)) {
             if (ec) {
+                std::cerr << "[trl-replay] directory iteration failed: "
+                          << ec.message() << std::endl;
                 ok = false;
                 break;
             }
@@ -1932,6 +1953,7 @@ bool TRLMap::Replay() {
             try {
                 const std::string name = entry.path().filename().string();
                 if (name.size() > 4096) {
+                    std::cerr << "[trl-replay] overlong directory entry" << std::endl;
                     ok = false;
                     continue;
                 }
@@ -1939,11 +1961,15 @@ bool TRLMap::Replay() {
                     name.rfind("bucket-", 0) == 0) {
                     const size_t end = name.find('-', 7);
                     if (end == std::string::npos) {
+                        std::cerr << "[trl-replay] malformed marker name: " << name
+                                  << std::endl;
                         ok = false;
                         continue;
                     }
                     const unsigned long id = std::stoul(name.substr(7, end - 7));
                     if (id > std::numeric_limits<uint16_t>::max()) {
+                        std::cerr << "[trl-replay] marker bucket out of range: " << name
+                                  << std::endl;
                         ok = false;
                         continue;
                     }
@@ -1951,23 +1977,64 @@ bool TRLMap::Replay() {
                     const std::filesystem::path vpmeta =
                         std::filesystem::path(trlmap_dir_) /
                         ("bucket-" + std::to_string(bucket) + ".vpmeta");
+                    const std::filesystem::path runmeta =
+                        std::filesystem::path(trlmap_dir_) /
+                        ("bucket-" + std::to_string(bucket) + ".rmeta");
                     std::error_code vp_ec;
-                    if (std::filesystem::is_regular_file(vpmeta, vp_ec)) {
-                        live_buckets.insert(bucket);
-                    } else if (vp_ec) {
+                    const bool have_vpmeta =
+                        std::filesystem::is_regular_file(vpmeta, vp_ec);
+                    if (vp_ec == std::errc::no_such_file_or_directory)
+                        vp_ec.clear();
+                    if (vp_ec) {
+                        std::cerr << "[trl-replay] cannot inspect metadata for bucket "
+                                  << bucket << ": " << vp_ec.message() << std::endl;
                         ok = false;
+                    } else if (have_vpmeta) {
+                        live_buckets.insert(bucket);
+                    } else {
+                        const bool have_runmeta =
+                            std::filesystem::is_regular_file(runmeta, vp_ec);
+                        if (vp_ec == std::errc::no_such_file_or_directory)
+                            vp_ec.clear();
+                        if (vp_ec) {
+                            std::cerr << "[trl-replay] cannot inspect run metadata for bucket "
+                                      << bucket << ": " << vp_ec.message() << std::endl;
+                            ok = false;
+                        } else if (have_runmeta) {
+                            live_buckets.insert(bucket);
+                        }
                     }
                 } else if (entry.path().extension().string() == ".trl") {
                     trl_paths.push_back(entry.path().string());
                 }
             } catch (const std::length_error&) {
+                std::cerr << "[trl-replay] overlong numeric directory entry" << std::endl;
                 ok = false;
             } catch (...) {
+                std::cerr << "[trl-replay] malformed marker directory entry" << std::endl;
                 ok = false;
             }
         }
     }
     std::sort(trl_paths.begin(), trl_paths.end());
+
+    // rmeta is also the authoritative list of physical fragments inside a
+    // live marker. A crash between its atomic source-prefix commit and the
+    // following unlink can leave obsolete SST/.trl names in the directory;
+    // replaying those witnesses would resurrect intentionally retired routes.
+    std::unordered_map<uint16_t, std::unordered_set<uint64_t>> live_sstables;
+    for (uint16_t bucket : live_buckets) {
+        BucketMetadata md;
+        const std::string id = "bucket-" + std::to_string(bucket);
+        std::error_code mec = md.load_from_disk(trlmap_dir_, id);
+        if (mec) {
+            std::cerr << "[trl-replay] cannot load authoritative metadata for "
+                      << id << ": " << mec.message() << std::endl;
+            ok = false;
+            continue;
+        }
+        live_sstables[bucket].insert(md.sstable_ids.begin(), md.sstable_ids.end());
+    }
 
     constexpr size_t kMaxTrlFileSize = 64 * 1024 * 1024;  // 64MB cap (compressed)
     constexpr size_t kReplayBatchHashes = 262144;          // 2MiB bounded scratch
@@ -2002,7 +2069,8 @@ bool TRLMap::Replay() {
             const LevelConfig& bottom = level_cfgs.back();
             if (bottom.valueBits == 0 && bottom.valueMin == bottom.valueMax &&
                 bottom.valueMin != std::numeric_limits<uint16_t>::max() &&
-                bucket == static_cast<uint16_t>(bottom.valueMin + 1)) {
+                bucket >= static_cast<uint16_t>(bottom.valueMin + 1) &&
+                bucket <= static_cast<uint16_t>(bottom.valueMin + 2)) {
                 *route_value = bottom.valueMin;
                 return true;
             }
@@ -2013,13 +2081,25 @@ bool TRLMap::Replay() {
     for (const std::string& path : trl_paths) {
         uint16_t bucket = 0;
         if (!ParseTrlFilenameBucket(path, &bucket)) {
+            std::cerr << "[trl-replay] malformed sidecar name: " << path << std::endl;
             ok = false;
             continue;
         }
         // Crash leftovers and not-yet-published compaction outputs do not
         // belong to the recovered map.  Marker files are the live-run commit
         // record, so replay only their sidecars.
-        if (live_buckets.find(bucket) == live_buckets.end()) continue;
+        if (live_buckets.find(bucket) == live_buckets.end()) {
+            ++skipped_uncommitted_files;
+            continue;
+        }
+        uint64_t sstable = 0;
+        auto live_it = live_sstables.find(bucket);
+        if (!ParseTrlFilenameSstable(path, &sstable) ||
+            live_it == live_sstables.end() ||
+            live_it->second.find(sstable) == live_it->second.end()) {
+            ++skipped_retired_files;
+            continue;
+        }
         std::filesystem::path sst_path(path);
         sst_path.replace_extension(".sst");
         std::error_code sst_ec;
@@ -2046,18 +2126,21 @@ bool TRLMap::Replay() {
         }
         std::ifstream f(path, std::ios::binary);
         if (!f) {
+            std::cerr << "[trl-replay] cannot open sidecar: " << path << std::endl;
             ok = false;
             continue;
         }
         std::vector<uint8_t> compressed(static_cast<size_t>(file_sz));
         f.read(reinterpret_cast<char*>(compressed.data()), static_cast<std::streamsize>(file_sz));
         if (!f) {
+            std::cerr << "[trl-replay] short sidecar read: " << path << std::endl;
             ok = false;
             continue;
         }
         unsigned long long orig_size = ZSTD_getFrameContentSize(compressed.data(), compressed.size());
         if (orig_size == ZSTD_CONTENTSIZE_ERROR || orig_size == ZSTD_CONTENTSIZE_UNKNOWN ||
             orig_size > kMaxTrlFileSize) {
+            std::cerr << "[trl-replay] invalid compressed frame: " << path << std::endl;
             ok = false;
             continue;
         }
@@ -2065,15 +2148,29 @@ bool TRLMap::Replay() {
         size_t dec = ZSTD_decompress(buf.empty() ? nullptr : buf.data(), buf.size(),
                                      compressed.data(), compressed.size());
         if (ZSTD_isError(dec) || dec != orig_size) {
+            std::cerr << "[trl-replay] sidecar decompression failed: " << path
+                      << std::endl;
             ok = false;
             continue;
         }
 
         bool file_ok = true;
+        uint64_t file_hashes = 0;
         std::vector<uint64_t> hashes;
         hashes.reserve(std::min(kReplayBatchHashes, buf.size()));
         auto insert_batch = [&]() {
             if (hashes.empty()) return;
+            // Replay reconstructs authoritative live state, including the
+            // per-value ownership ledger consumed by exact compaction.  The
+            // dense insertion primitive intentionally does not touch that
+            // ledger (callers such as transfer already account at their own
+            // transaction boundary), so recovery must restore it explicitly
+            // from the same physical .trl records it is about to replay.
+            // Leaving this at zero made the first post-restart compaction
+            // abort on a correct provenance removal (old=0, remove>0).
+            if (route_value < kTrlMaxValueId)
+                value_entries_[route_value].fetch_add(
+                    hashes.size(), std::memory_order_relaxed);
             // Cardinality was observed with each record's persisted prefix
             // width below. Do not reinterpret its zero-padded suffix as a
             // full 64-bit hash here.
@@ -2101,6 +2198,7 @@ bool TRLMap::Replay() {
             uint64_t hash = (num_bits >= 64) ? hash_top : (hash_top << (64 - num_bits));
             ObserveDistinctHashPrefix(hash, num_bits);
             hashes.push_back(hash);
+            ++file_hashes;
             if (hashes.size() >= kReplayBatchHashes) insert_batch();
             off += 1 + payload_bytes;
         }
@@ -2113,7 +2211,15 @@ bool TRLMap::Replay() {
             continue;
         }
         insert_batch();
+        ++replayed_files;
+        replayed_hashes += file_hashes;
     }
+
+    std::cerr << "[trl-replay] files=" << replayed_files
+              << " hashes=" << replayed_hashes
+              << " skipped-uncommitted=" << skipped_uncommitted_files
+              << " skipped-retired=" << skipped_retired_files
+              << " status=" << (ok ? "complete" : "incomplete") << std::endl;
 
     if (ok && enable_checkpoint_worker_) {
         StartCheckpointWorker();
@@ -5392,7 +5498,7 @@ void TRLMap::PutHashBatchDirect(uint64_t* hashes, size_t n, uint16_t value,
     // array is reordered IN PLACE -- segment bytes were appended above, so
     // the .trl stream keeps arrival order.
     if (!presorted && n > 1) {
-        std::vector<uint64_t> tmp(n);
+        MmapLargeVector<uint64_t> tmp(n);
         uint64_t ored = 0;
         for (size_t i = 0; i < n; ++i) ored |= hashes[i];
         uint64_t* srcb = hashes;
@@ -5546,7 +5652,7 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value,
     // the grace period, every flush convoyed at NotifyBucketCreated, writers
     // stalled at the L0 id gate 190s+). They are collected here and inserted
     // after the guard drops, in bounded re-guarded groups.
-    std::vector<uint64_t> deferred;
+    MmapLargeVector<uint64_t> deferred;
     {
     RcuReadGuard rcu;
     const Layout& lay = *rcu_dereference(layout_);
@@ -5597,7 +5703,7 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value,
     // directly from the known level instead of re-walking the level vector
     // per hash (LevelForValue was a per-hash call inside this hot function).
     const uint64_t routeBase = st.baseSlot;
-    std::vector<BatchItem> items(n);
+    MmapLargeVector<BatchItem> items(n);
     for (size_t i = 0; i < n; ++i) {
         const uint64_t local =
             (bitSpacePower == 0) ? 0 : (hashes[i] >> (64 - bitSpacePower));
@@ -5618,7 +5724,7 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value,
     if (n > 1) {
         uint64_t maxSlot = 0;
         for (size_t i = 0; i < n; ++i) maxSlot |= items[i].slot;
-        std::vector<uint32_t> idx(n), tmp(n);
+        MmapLargeVector<uint32_t> idx(n), tmp(n);
         for (size_t i = 0; i < n; ++i) idx[i] = static_cast<uint32_t>(i);
         uint32_t* src = idx.data();
         uint32_t* dst = tmp.data();
@@ -5632,7 +5738,7 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value,
                 dst[count[(items[src[i]].slot >> shift) & 0xFF]++] = src[i];
             std::swap(src, dst);
         }
-        std::vector<BatchItem> sorted(n);
+        MmapLargeVector<BatchItem> sorted(n);
         for (size_t i = 0; i < n; ++i) sorted[i] = items[src[i]];
         items.swap(sorted);
     }
@@ -6480,7 +6586,7 @@ void TRLMap::DeltaRemoveValues(const uint64_t* hashes, size_t n,
 
 void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
                                           const std::vector<uint16_t>& values,
-                                          std::vector<RemoveBatchItem>& items,
+                                          RemoveBatchItems& items,
                                           bool exact_shrink,
                                           bool refresh_full_width) {
     if (items.empty()) return;
@@ -6866,7 +6972,7 @@ bool TRLMap::RefreshRoutesByHashBatch(const uint64_t* hashes, size_t n,
     const uint32_t li = LevelForValue(lay.levels, value);
     const LevelState& st = lay.levels[li];
     const std::vector<uint16_t> values{value};
-    std::vector<RemoveBatchItem> items;
+    RemoveBatchItems items;
     size_t begin = 0;
     while (begin < n) {
         const uint64_t first_local = st.cfg.bitSpacePower == 0
@@ -7312,7 +7418,7 @@ void TRLMap::RemoveRoutesByHashBatchesIncremental(
         }
 
         const LevelState& st = lay.levels[li];
-        std::vector<RemoveBatchItem> items;
+        RemoveBatchItems items;
         size_t total = 0;
         for (size_t si : source_indices) total += hashes_by_value[si].size();
         items.reserve(total);
@@ -7380,7 +7486,7 @@ void TRLMap::RemoveRoutesByHashBatchSection(const uint64_t* hashes, size_t n,
         }
         if (!seen) levels_seen.push_back(li);
     }
-    std::vector<RemoveBatchItem> items;
+    RemoveBatchItems items;
     for (uint32_t li : levels_seen) {
         const LevelState& st = lay.levels[li];
         const uint8_t bsp = st.cfg.bitSpacePower;
@@ -7684,7 +7790,7 @@ void TRLMap::AppendHashesToSegment(const uint64_t* hashes, size_t n, const std::
     const size_t payload_bytes = (num_bits + 7) / 8;     // num_bits is a multiple of 8
     SegmentShard& sh = SegmentShardFor(sstable_id);
     std::lock_guard<std::mutex> lock(sh.mu);
-    std::vector<uint8_t>& vec = sh.map[sstable_id];
+    MmapLargeVector<uint8_t>& vec = sh.map[sstable_id];
     size_t prev = vec.size();
     vec.resize(prev + n * (1 + payload_bytes));
     uint8_t* out = vec.data() + prev;
@@ -7719,14 +7825,14 @@ void TRLMap::CheckSegmentHashWidth(uint32_t stored_bits) const {
     }
 }
 
-std::vector<uint8_t> TRLMap::TakeSstableSegment(const std::string& sstable_id) {
+MmapLargeVector<uint8_t> TRLMap::TakeSstableSegment(const std::string& sstable_id) {
     SegmentShard& sh = SegmentShardFor(sstable_id);
     std::lock_guard<std::mutex> lock(sh.mu);
     auto it = sh.map.find(sstable_id);
     if (it == sh.map.end()) {
-        return std::vector<uint8_t>();
+        return MmapLargeVector<uint8_t>();
     }
-    std::vector<uint8_t> result = std::move(it->second);
+    MmapLargeVector<uint8_t> result = std::move(it->second);
     sh.map.erase(it);
     return result;
 }

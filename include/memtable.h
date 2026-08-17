@@ -12,7 +12,12 @@
 #include <cstdlib>
 #include <thread>
 #include <memory>
+#include <unordered_map>
+#include <limits>
+#include <sys/mman.h>
+#include <unistd.h>
 #include "absl/container/flat_hash_map.h"
+#include "mmap_large_allocator.h"
 
 // Define XXH_INLINE_ALL to use xxhash as header-only
 #define XXH_INLINE_ALL
@@ -73,6 +78,7 @@ struct MemtableRecord {
     MemSpan value() const { return {slot->value, slot->value_len}; }
     uint64_t sequence_number() const { return slot->sequence_number; }
 };
+using MemtableSnapshot = MmapLargeVector<MemtableRecord>;
 static_assert(sizeof(MemtableRecord) == sizeof(void*),
               "flush snapshot must remain pointer-sized");
 
@@ -97,6 +103,16 @@ public:
     void SetRetentionCap(size_t bytes) {
         std::lock_guard<std::mutex> lock(m_);
         cap_bytes_ = bytes;
+        if (held_bytes_ <= cap_bytes_) return;
+        for (auto& [sz, slabs] : pool_) {
+            while (!slabs.empty() && held_bytes_ > cap_bytes_) {
+                uint8_t* p = slabs.back();
+                slabs.pop_back();
+                held_bytes_ -= sz;
+                delete[] p;
+            }
+            if (held_bytes_ <= cap_bytes_) break;
+        }
     }
     // nullptr when empty for this size: caller allocates fresh.
     uint8_t* Get(size_t sz) {
@@ -120,7 +136,6 @@ public:
         std::lock_guard<std::mutex> lock(m_);
         return held_bytes_;
     }
-
 private:
     SlabPool() = default;
     mutable std::mutex m_;
@@ -131,13 +146,21 @@ private:
 
 class MemtableArena {
 public:
-    explicit MemtableArena(size_t slab_size = 1u << 20) : slab_size_(slab_size) {}
+    explicit MemtableArena(size_t slab_size = 1u << 20,
+                           size_t extent_size = 0)
+        : slab_size_(slab_size), extent_size_(extent_size) {}
     ~MemtableArena() { ReleaseSlabs(); }
 
     // Return all slabs (standard ones recycle via SlabPool) and reset to
     // empty — the arena is reusable afterward. Used by Memtable::Reset for
     // whole-object recycling across set generations.
     void ReleaseSlabs() {
+        if (extent_base_ != nullptr) {
+            ::munmap(extent_base_, extent_mapping_size_);
+            extent_base_ = nullptr;
+            extent_mapping_size_ = 0;
+            extent_committed_ = 0;
+        }
         for (auto& [p, sz] : slabs_) {
             // Standard slabs recycle; oversized (and over-cap) slabs free.
             if (sz != slab_size_ || !SlabPool::Instance().Put(p, sz)) {
@@ -160,14 +183,79 @@ public:
     }
     size_t Used() const { return used_; }
     size_t AllocatedBytes() const {
+        if (extent_size_ != 0) return extent_committed_;
         size_t total = 0;
         for (const auto& slab : slabs_) total += slab.second;
         return total;
     }
+    size_t AdditionalAllocationBytes(size_t first, size_t second = 0) const {
+        if (extent_size_ != 0) {
+            if (first > extent_size_ - std::min(cur_used_, extent_size_) ||
+                second > extent_size_ - std::min(cur_used_ + first,
+                                                  extent_size_)) {
+                return std::numeric_limits<size_t>::max();
+            }
+            const size_t page = PageSize();
+            const size_t new_used = cur_used_ + first + second;
+            const size_t new_committed = RoundUp(new_used, page);
+            return new_committed - extent_committed_;
+        }
+        bool have_current = cur_ != nullptr;
+        size_t current_used = cur_used_;
+        size_t additional = 0;
+        const auto account = [&](size_t n, bool& have, size_t& used,
+                                 size_t& add) {
+            if (n == 0) return;
+            if (n > slab_size_ / 2) {
+                add += n;
+                return;
+            }
+            if (!have || used + n > slab_size_) {
+                add += slab_size_;
+                have = true;
+                used = 0;
+            }
+            used += n;
+        };
+        account(first, have_current, current_used, additional);
+        account(second, have_current, current_used, additional);
+        return additional;
+    }
 
 private:
+    static size_t PageSize() {
+        static const size_t page = [] {
+            const long value = ::sysconf(_SC_PAGESIZE);
+            return value > 0 ? static_cast<size_t>(value) : size_t{4096};
+        }();
+        return page;
+    }
+    static size_t RoundUp(size_t value, size_t alignment) {
+        if (value == 0) return 0;
+        return ((value - 1) / alignment + 1) * alignment;
+    }
     uint8_t* Alloc(size_t n) {
         used_ += n;
+        if (extent_size_ != 0) {
+            if (n > extent_size_ - std::min(cur_used_, extent_size_))
+                throw std::bad_alloc();
+            if (extent_base_ == nullptr) {
+                extent_mapping_size_ = RoundUp(extent_size_, PageSize());
+                void* mapping = ::mmap(nullptr, extent_mapping_size_,
+                                       PROT_READ | PROT_WRITE,
+                                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                if (mapping == MAP_FAILED) {
+                    extent_mapping_size_ = 0;
+                    throw std::bad_alloc();
+                }
+                extent_base_ = static_cast<uint8_t*>(mapping);
+                cur_ = extent_base_;
+            }
+            uint8_t* p = extent_base_ + cur_used_;
+            cur_used_ += n;
+            extent_committed_ = RoundUp(cur_used_, PageSize());
+            return p;
+        }
         if (n > slab_size_ / 2) {  // oversized: dedicated slab, current slab untouched
             slabs_.emplace_back(new uint8_t[n], n);
             return slabs_.back().first;
@@ -189,28 +277,39 @@ private:
     size_t cur_used_ = 0;
     size_t slab_size_;
     size_t used_ = 0;
+    size_t extent_size_ = 0;
+    uint8_t* extent_base_ = nullptr;
+    size_t extent_mapping_size_ = 0;
+    size_t extent_committed_ = 0;
 };
 
 class Memtable;
 
-// Recycler for whole Memtable objects across set generations. The slab pool
-// stopped the ARENA churn, but each shard's flat_hash_map still freed and
-// re-allocated its multi-MB backing array every rotation — at 8 shards and
-// 700k+ puts/s that array churn left ~3-4 b/k of non-returnable heap
-// fragmentation at 100M (measured 29.5 vs 15.5+pool expected). Recycling the
-// object keeps the map's capacity alive across generations (absl clear()
-// retains backing), so rotation allocates nothing. Retention capped in
-// OBJECTS at one set's count (Database wires it from config).
+// Recycler for whole Memtable objects across set generations. It retains the
+// fixed slot array and record-block directory, but generation-owned payload and
+// record blocks are shed before pooling. Retention is capped in OBJECTS at one
+// set's count (Database wires it from config).
 class MemtablePool {
 public:
+    struct MemoryStats {
+        size_t objects = 0;
+        size_t arena_used = 0;
+        size_t arena_allocated = 0;
+        size_t slot_array = 0;
+        size_t record_blocks = 0;
+        size_t record_directory = 0;
+        size_t negative_filter = 0;
+        size_t entries = 0;
+        size_t TotalAllocated() const {
+            return arena_allocated + slot_array + record_blocks +
+                   record_directory + negative_filter;
+        }
+    };
     static MemtablePool& Instance() {
         static MemtablePool pool;
         return pool;
     }
-    void SetCapCount(size_t n) {
-        std::lock_guard<std::mutex> lock(m_);
-        cap_ = n;
-    }
+    void SetCapCount(size_t n);
     Memtable* Get() {
         std::lock_guard<std::mutex> lock(m_);
         if (pool_.empty()) return nullptr;
@@ -224,49 +323,81 @@ public:
         pool_.push_back(m);
         return true;
     }
+    MemoryStats GetMemoryStats() const;
 
 private:
     MemtablePool() = default;
-    std::mutex m_;
+    mutable std::mutex m_;
     std::vector<Memtable*> pool_;
     size_t cap_ = 8;
 };
 
 class Memtable {
 public:
+    enum class PutResult { kInserted, kFull, kTooLarge };
     struct MemoryUsage {
         size_t arena_used = 0;
         size_t arena_allocated = 0;
         size_t slot_array = 0;
         size_t record_blocks = 0;
+        size_t record_directory = 0;
         size_t negative_filter = 0;
+        size_t flush_snapshot_reservation = 0;
         size_t entries = 0;
         size_t TotalAllocated() const {
-            return arena_allocated + slot_array + record_blocks + negative_filter;
+            return arena_allocated + slot_array + record_blocks +
+                   record_directory + negative_filter;
+        }
+        size_t BudgetedBytes() const {
+            return TotalAllocated() + flush_snapshot_reservation;
         }
         MemoryUsage& operator+=(const MemoryUsage& o) {
             arena_used += o.arena_used;
             arena_allocated += o.arena_allocated;
             slot_array += o.slot_array;
             record_blocks += o.record_blocks;
+            record_directory += o.record_directory;
             negative_filter += o.negative_filter;
+            flush_snapshot_reservation += o.flush_snapshot_reservation;
             entries += o.entries;
             return *this;
         }
     };
     explicit Memtable(size_t max_size = 64 * 1024 * 1024,
-                      size_t expected_entry_bytes = 32);
+                      size_t expected_entry_bytes = 32,
+                      size_t max_resident_bytes = 0);
     ~Memtable();
 
-    // Recycle support: clear contents but KEEP the hash map's backing
-    // capacity (absl clear() semantics); arena slabs return to the SlabPool.
+    // Exact empty-shard admission cost for a row under the current fixed-slot
+    // and 1 MiB arena geometry. Database checks this before WAL enqueue so a
+    // row rejected by the hard cap can never become replay-only state.
+    static size_t MinimumResidentBytesForEntry(size_t max_size,
+                                               size_t expected_entry_bytes,
+                                               size_t key_bytes,
+                                               size_t value_bytes);
+    static size_t ArenaAllocationBytesForEntry(size_t key_bytes,
+                                               size_t value_bytes);
+
+    // Recycle support: clear contents while keeping the fixed lookup arrays;
+    // arena slabs return to the SlabPool.
     // Only called on dead sets (post-flush, post-publish) — no concurrent
     // users, the lock is taken for discipline.
-    void Reset(size_t max_size, size_t expected_entry_bytes = 32);
+    void Reset(size_t max_size, size_t expected_entry_bytes = 32,
+               size_t max_resident_bytes = 0);
 
-    void Put(const uint8_t* key, size_t key_len,
-             const uint8_t* value, size_t value_len,
-             uint64_t sequence_number);
+    // A dead set must not enter MemtablePool while still owning a generation's
+    // payload and record blocks.  Keep only the fixed lookup structures that
+    // are actually expensive/useful to reuse; arena slabs obey SlabPool's
+    // single cap and records are rebuilt as the next generation fills.
+    void PrepareForPool();
+
+    // kFull means the physical-memory limit sealed this shard before the row
+    // was published. The caller must rotate and retry the same WAL/sequence
+    // record in the next generation. kTooLarge means even an otherwise-empty
+    // shard cannot hold the row within the configured hard limit.
+    PutResult Put(const uint8_t* key, size_t key_len,
+                  const uint8_t* value, size_t value_len,
+                  uint64_t sequence_number);
 
     bool Get(const uint8_t* key, size_t key_len,
              std::vector<uint8_t>& value_out) const;
@@ -287,7 +418,7 @@ public:
     // Key-sorted view for flushing. Spans point into the arena and stay valid
     // for the memtable's lifetime. Intended for rotated (locked) sets; takes
     // the shared lock so it is also safe against stray writers.
-    std::vector<MemtableRecord> SnapshotSorted() const;
+    MemtableSnapshot SnapshotSorted() const;
 
     // Thread-safe size queries (read-only)
     size_t GetSize() const;
@@ -333,38 +464,91 @@ private:
     // "updates replace" accounting (the arena is bulk-freed).
     using MemSlot = MemtableSlot;
     using SlotId = uint32_t;  // zero is empty; records are published as index + 1
-    std::vector<std::atomic<SlotId>> slots_;   // pre-sized, power of two
+    MmapLargeVector<std::atomic<SlotId>> slots_;  // pre-sized, power of two
     size_t slot_mask_ = 0;
     size_t entries_ = 0;            // occupancy; guarded by rw_lock_ like the table was
 
-    // Records get their own block pool rather than the byte arena: MemSlot holds
-    // pointers, and the arena is a raw bump allocator whose offsets are not
-    // aligned (byte payloads never needed it), so carving records out of it would
-    // hand back misaligned objects. Blocks give natural alignment and stable
-    // addresses, which a lock-free reader requires — it may hold a record pointer
-    // across any number of subsequent writes. Freed in bulk by Reset, exactly
-    // like the arena slabs.
+    // Records live in one demand-paged extent per generation.  They cannot share
+    // the byte arena (its raw byte offsets need not be MemSlot-aligned), and a
+    // lock-free reader requires every published address to remain stable.  The
+    // former vector of 160 KiB blocks satisfied stability but created hundreds
+    // of allocator/mmap lifetimes per generation.  A single virtual extent keeps
+    // the same block-directory publication protocol while committing pages only
+    // as records are constructed; Reset returns it with one munmap.
     static constexpr size_t kRecordsPerBlock = 4096;
     static constexpr size_t kRecordAdmissionSlack = 64;
-    std::vector<std::unique_ptr<MemSlot[]>> rec_blocks_;
-    // Readers cannot touch rec_blocks_: vector growth would race even when its
-    // element addresses remain stable. This fixed atomic directory is sized at
-    // construction and publishes each new block before a slot can name it.
+    MemSlot* record_extent_ = nullptr;
+    size_t record_extent_bytes_ = 0;
+    // Readers use this fixed directory rather than consulting mutable writer
+    // state. It is sized at construction and publishes each extent block before
+    // a slot can name a record in that block.
     std::unique_ptr<std::atomic<MemSlot*>[]> rec_block_index_;
     size_t rec_block_capacity_ = 0;
     size_t rec_count_ = 0;
     size_t max_record_count_ = 0;
+    bool prepared_for_pool_ = false;
+    size_t RecordBlockCount() const {
+        return (rec_count_ + kRecordsPerBlock - 1) / kRecordsPerBlock;
+    }
+    size_t RecordAllocatedBytes() const {
+        return RecordBlockCount() * kRecordsPerBlock * sizeof(MemSlot);
+    }
+    void ReleaseRecordExtent() noexcept {
+        if (record_extent_ != nullptr) {
+            (void)::munmap(record_extent_, record_extent_bytes_);
+            record_extent_ = nullptr;
+            record_extent_bytes_ = 0;
+        }
+    }
     std::pair<MemSlot*, SlotId> NewRecord() {
         const size_t block = rec_count_ / kRecordsPerBlock;
         const size_t offset = rec_count_ % kRecordsPerBlock;
+        if (record_extent_ == nullptr) {
+            record_extent_bytes_ =
+                rec_block_capacity_ * kRecordsPerBlock * sizeof(MemSlot);
+            void* p = ::mmap(nullptr, record_extent_bytes_,
+                             PROT_READ | PROT_WRITE,
+                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (p == MAP_FAILED) {
+                record_extent_bytes_ = 0;
+                throw std::bad_alloc();
+            }
+            record_extent_ = static_cast<MemSlot*>(p);
+        }
         if (offset == 0) {
-            rec_blocks_.emplace_back(new MemSlot[kRecordsPerBlock]);
-            rec_block_index_[block].store(rec_blocks_.back().get(),
+            rec_block_index_[block].store(
+                record_extent_ + block * kRecordsPerBlock,
                                           std::memory_order_release);
         }
-        MemSlot* record = &rec_blocks_.back()[offset];
+        MemSlot* record = record_extent_ + rec_count_;
+        ::new (static_cast<void*>(record)) MemSlot{};
         const SlotId id = static_cast<SlotId>(++rec_count_);
         return {record, id};
+    }
+    size_t ResidentBytesLocked() const {
+        return arena_.AllocatedBytes() +
+               slots_.capacity() * sizeof(slots_[0]) +
+               RecordAllocatedBytes() +
+               rec_block_capacity_ * sizeof(std::atomic<MemSlot*>) +
+               nf_words_ * sizeof(std::atomic<uint64_t>);
+    }
+    bool WouldExceedResidentLimit(bool new_key, size_t key_bytes,
+                                  size_t value_bytes) const {
+        if (max_resident_bytes_ == 0) return false;
+        const size_t record_growth =
+            (rec_count_ % kRecordsPerBlock == 0)
+                ? kRecordsPerBlock * sizeof(MemSlot)
+                : 0;
+        // Every live key will add one pointer to SnapshotSorted during flush.
+        // Reserve that space now so the flush cannot push the generation over
+        // its budget after writers have already filled it.
+        const size_t snapshot_bytes =
+            (entries_ + (new_key ? 1 : 0)) * sizeof(MemtableRecord);
+        const size_t arena_growth = arena_.AdditionalAllocationBytes(
+            new_key ? key_bytes : 0, value_bytes);
+        if (arena_growth == std::numeric_limits<size_t>::max()) return true;
+        return ResidentBytesLocked() + record_growth + arena_growth +
+                   snapshot_bytes > max_resident_bytes_;
     }
     const MemSlot* RecordForId(SlotId id) const {
         const size_t index = static_cast<size_t>(id - 1);
@@ -379,6 +563,8 @@ private:
     MemtableArena arena_;
     size_t total_on_disk_size_ = 0;   // varint(klen)+key+varint(vlen)+value, updates replace
     size_t max_memtable_size_;
+    size_t max_resident_bytes_ = 0;
+    std::atomic<bool> allocation_exhausted_{false};
     std::atomic<uint64_t> min_sequence_{UINT64_MAX};
     std::atomic<uint64_t> max_sequence_{0};
     // Put exclusive (rehash vs concurrent find is UB), Get/snapshot shared.
@@ -561,7 +747,8 @@ class MemtableSet {
 public:
     // Initialize with num_memtables memtables, each with max_size limit
     MemtableSet(size_t num_memtables, size_t max_size = 64 * 1024 * 1024,
-                size_t expected_entry_bytes = 32);
+                size_t expected_entry_bytes = 32,
+                size_t max_resident_bytes = 0);
 
     ~MemtableSet();
 

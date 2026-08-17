@@ -8,6 +8,7 @@
 #include <condition_variable>
 #include <mutex>
 #include <thread>
+#include "mmap_large_allocator.h"
 
 namespace axiom {
 
@@ -55,6 +56,11 @@ public:
     // Call after consuming data (e.g. after Next()) to track progress; when this value increases, the reader
     // has crossed into the next SST and the previous SST can be unlinked.
     size_t GetCurrentSstIndex() const;
+
+    // SST containing the record returned by the most recent successful Next.
+    // Unlike GetCurrentSstIndex this never points beyond a prefetched but not
+    // yet emitted cursor key, so it is a safe source-retirement frontier.
+    size_t GetLastRecordSstIndex() const { return last_record_sst_index_; }
 
     bool IsOpen() const { return !sst_paths_.empty() && read_buffer_ != nullptr && !vpmeta_.empty(); }
 
@@ -137,9 +143,10 @@ private:
     size_t current_sst_index_ = 0;
     int current_fd_ = -1;
     uint64_t global_page_ = 0;
+    size_t last_record_sst_index_ = 0;
 
     uint8_t* read_buffer_ = nullptr;       // O_DIRECT-aligned, for reading pages
-    std::vector<uint8_t> logical_buffer_;  // KV stream (valid page headers stripped)
+    MmapLargeVector<uint8_t> logical_buffer_;  // KV stream (valid page headers stripped)
     size_t parse_pos_ = 0;
     size_t run_stream_offset_ = 0;         // bytes consumed from run so far (for logging positions)
 

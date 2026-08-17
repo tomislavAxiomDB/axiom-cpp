@@ -145,6 +145,10 @@ struct PartitionInputRun {
     // discard its way up to the lower bound. 0 = start at the subset's first
     // page (previous behavior).
     uint64_t start_page = 0;
+    // Index of sst_paths[0] in the source run's current live metadata. Used by
+    // the durable seal frontier to translate a partition-local cursor into a
+    // run-global, chunk-safe retirement prefix.
+    size_t source_sst_begin = 0;
 };
 
 // ── EAGER SUPERSESSION (docs/eager_supersede_design.md, rev 3) ──────────────
@@ -171,6 +175,23 @@ static size_t EagerSupersedeSstQuantum() {
         // q1 table churn seen at 100M. Packed provenance makes this q2 bound
         // smaller than the former q1 representation (9B/key versus 16B/key).
         return size_t{2};
+    }();
+    return quantum;
+}
+
+// Durable physical retirement deliberately has a coarser cadence than route
+// maintenance. Rewriting a growing run-metadata image every two 64MiB SSTs is
+// quadratic metadata traffic at large scale; 16 SSTs is a 1GiB recovery unit,
+// matching the fragment scale used by incremental-compaction systems while
+// bounding worst-case source-retirement lag independently of item count.
+static size_t DurableFragmentSstQuantum() {
+    static const size_t quantum = [] {
+        const char* e = std::getenv("AXIOM_DURABLE_FRAGMENT_SST_QUANTUM");
+        if (e != nullptr) {
+            const long v = std::strtol(e, nullptr, 10);
+            if (v > 0) return static_cast<size_t>(v);
+        }
+        return size_t{16};
     }();
     return quantum;
 }
@@ -203,9 +224,8 @@ struct SealShared {
 
 // Build the union snapshot from every partition's SEALED content. Caller
 // holds ss.mu. Replicates the commit-time assembly (rebase to current-count
-// slot bases, partition-boundary separators) for the sealed prefix only:
-// sealed sstables are always full 16384-page files, so the non-final padding
-// rule never applies here. Each snapshot is internally consistent at its
+// slot bases, partition-boundary separators, and short-partition padding) for
+// the sealed prefix only. Each snapshot is internally consistent at its
 // instant; page->position mappings may shift between snapshots, which is
 // invisible because publish replaces the whole object atomically.
 static BucketMetadata BuildSealSnapshot(SealShared& ss) {
@@ -213,10 +233,16 @@ static BucketMetadata BuildSealSnapshot(SealShared& ss) {
     m.bucket_id = ss.output_bucket_id;
     m.bucket_number = ss.output_bucket_number;
     m.prefix_length = 2;
+    std::vector<size_t> live_parts;
+    live_parts.reserve(ss.parts.size());
+    for (size_t i = 0; i < ss.parts.size(); ++i) {
+        if (ss.parts[i].any && !ss.parts[i].chunks.empty())
+            live_parts.push_back(i);
+    }
     uint64_t base_slot = 0;
     const std::vector<uint8_t>* prev_last = nullptr;
-    for (auto& part : ss.parts) {
-        if (!part.any || part.chunks.empty()) continue;
+    for (size_t li = 0; li < live_parts.size(); ++li) {
+        auto& part = ss.parts[live_parts[li]];
         m.published_key_ranges.emplace_back(part.first_key, part.last_key);
         const uint64_t delta_pages = (part.sstable_ids.front() - base_slot) * 16384ULL;
         for (const ChunkEntry& c : part.chunks) {
@@ -237,6 +263,16 @@ static BucketMetadata BuildSealSnapshot(SealShared& ss) {
         for (const auto& s : part.seps) m.chunk_separators.push_back(s);
         m.valid_pages_bitmap.insert(m.valid_pages_bitmap.end(),
                                     part.valid_pages.begin(), part.valid_pages.end());
+        // Every non-final partition occupies whole logical SST slots even if
+        // its last physical file is short. The final assembly applies the same
+        // padding. Without it, a recovered snapshot indexed later partitions'
+        // chunks against bitmap bytes belonging to the wrong SST.
+        if (li + 1 < live_parts.size()) {
+            m.valid_pages_bitmap.resize(
+                static_cast<size_t>(base_slot + part.sstable_ids.size()) *
+                    (BucketMetadata::PAGES_PER_SSTABLE / 8),
+                0);
+        }
         base_slot += part.sstable_ids.size();
         m.sstable_ids.insert(m.sstable_ids.end(),
                              part.sstable_ids.begin(), part.sstable_ids.end());
@@ -409,7 +445,11 @@ bool WriteRunMetaFilesAtomic(const std::string& data_directory,
             return false;
         }
     }
-    return true;
+    // The legacy triplet remains for compatibility and tooling, but rmeta is
+    // the single recovery commit point. A crash before this rename observes
+    // the preceding complete image; a crash after it observes this one.
+    error = meta.save_runmeta_atomic(data_directory);
+    return !error;
 }
 
 // The merge body of a compaction (Stage A2 extraction,
@@ -461,6 +501,9 @@ bool MergePartition(const std::string& data_directory,
                     SealShared* seal_shared = nullptr,
                     size_t seal_part = 0,
                     const std::function<void(const BucketMetadata&)>* on_seal_publish = nullptr,
+                    const std::function<void(const BucketMetadata&, size_t,
+                                             const std::vector<size_t>&, bool)>*
+                        on_durable_seal = nullptr,
                     bool spill_source_provenance = false,
                     bool emit_trl_segments = true) {
     // Charges this partition's ON-CPU time against its wall time. cmp-rd/cmp-wr
@@ -493,9 +536,9 @@ bool MergePartition(const std::string& data_directory,
     uint64_t keys_emitted = 0;
 
     std::vector<int> source_hash_fds(input_runs.size(), -1);
-    std::vector<std::vector<uint64_t>> source_hash_bufs(input_runs.size());
+    std::vector<MmapLargeVector<uint64_t>> source_hash_bufs(input_runs.size());
     int output_hash_fd = -1;
-    std::vector<uint64_t> output_hash_buf;
+    MmapLargeVector<uint64_t> output_hash_buf;
     out.source_hash_paths.resize(input_runs.size());
     out.source_hash_counts.assign(input_runs.size(), 0);
     if (spill_source_provenance) {
@@ -1193,6 +1236,49 @@ bool MergePartition(const std::string& data_directory,
                 // routes at P=4 while amortizing that fixed work fourfold.
                 const bool eager_frontier = eager_supersede &&
                     (sstable_ids_created.size() % EagerSupersedeSstQuantum() == 0);
+                const bool durable_frontier = on_durable_seal != nullptr &&
+                    seal_shared != nullptr &&
+                    (sstable_ids_created.size() % DurableFragmentSstQuantum() == 0);
+                if (durable_frontier) {
+                    BucketMetadata snap;
+                    std::vector<size_t> source_progress;
+                    source_progress.reserve(cursors.size());
+                    for (size_t i = 0; i < cursors.size(); ++i) {
+                        const size_t local = cursors[i].has_current
+                            ? cursors[i].reader->GetLastRecordSstIndex()
+                            : input_runs[i].sst_paths.size();
+                        source_progress.push_back(
+                            input_runs[i].source_sst_begin + local);
+                    }
+                    std::lock_guard<std::mutex> lk(seal_shared->mu);
+                    auto& pp = seal_shared->parts[seal_part];
+                    const uint64_t frontier = (sstable_id + 1) * 16384ULL;
+                    size_t n_ch = 0;
+                    while (n_ch < chunk_objects.size() &&
+                           chunk_objects[n_ch].end_page_index <= frontier)
+                        ++n_ch;
+                    pp.chunks.assign(
+                        chunk_objects.begin(),
+                        chunk_objects.begin() + static_cast<ptrdiff_t>(n_ch));
+                    const size_t n_sep = n_ch > 0 ? n_ch - 1 : 0;
+                    pp.seps.assign(
+                        chunk_seps.begin(),
+                        chunk_seps.begin() + static_cast<ptrdiff_t>(
+                            std::min(n_sep, chunk_seps.size())));
+                    pp.sstable_ids = sstable_ids_created;
+                    pp.valid_pages.assign(
+                        output_valid_pages.begin(),
+                        output_valid_pages.begin() + static_cast<ptrdiff_t>(
+                            std::min<size_t>(
+                                output_valid_pages.size(),
+                                sstable_ids_created.size() * (16384 / 8))));
+                    pp.first_key = out.first_key;
+                    pp.last_key = closed_last_key;
+                    pp.any = n_ch > 0;
+                    snap = BuildSealSnapshot(*seal_shared);
+                    (*on_durable_seal)(snap, seal_part, source_progress,
+                                       /*part_complete=*/false);
+                }
                 if (eager_frontier) {
                     // The previous seal's removals have had a full SST write
                     // interval to run. Join only before reusing their buffers;
@@ -1542,6 +1628,29 @@ bool MergePartition(const std::string& data_directory,
     // every remaining route directly from inputs to the readable output. This
     // is the same ordering as an intermediate seal and leaves no tail debt for
     // the commit coordinator.
+    if (on_durable_seal != nullptr && seal_shared != nullptr) {
+        BucketMetadata snap;
+        std::vector<size_t> source_progress;
+        source_progress.reserve(cursors.size());
+        for (size_t i = 0; i < cursors.size(); ++i) {
+            const size_t local = cursors[i].has_current
+                ? cursors[i].reader->GetLastRecordSstIndex()
+                : input_runs[i].sst_paths.size();
+            source_progress.push_back(input_runs[i].source_sst_begin + local);
+        }
+        std::lock_guard<std::mutex> lk(seal_shared->mu);
+        auto& pp = seal_shared->parts[seal_part];
+        pp.chunks = chunk_objects;
+        pp.seps = chunk_seps;
+        pp.sstable_ids = sstable_ids_created;
+        pp.valid_pages = output_valid_pages;
+        pp.first_key = out.first_key;
+        pp.last_key = last_key;
+        pp.any = !chunk_objects.empty();
+        snap = BuildSealSnapshot(*seal_shared);
+        (*on_durable_seal)(snap, seal_part, source_progress,
+                           /*part_complete=*/true);
+    }
     if (eager_supersede) {
         if (!join_removal()) std::abort();
         BucketMetadata snap;
@@ -1659,7 +1768,11 @@ std::optional<BucketMetadata> CompactRuns(
     const std::function<void(const std::vector<std::string>&)>&
         on_inputs_quiesce,
     const std::function<void()>& on_route_retirement_begin,
-    uint32_t bottom_keff_floor) {
+    uint32_t bottom_keff_floor,
+    const std::function<bool()>& should_cancel,
+    const std::function<void(const BucketMetadata&)>& on_output_rollback,
+    const std::function<void(const CompactionFragmentCommit&)>&
+        on_fragment_commit) {
     const auto t_f0 = std::chrono::steady_clock::now();
     error.clear();
     if (input_bucket_ids.empty()) {
@@ -1726,10 +1839,14 @@ std::optional<BucketMetadata> CompactRuns(
     // its readers from these paths, and the commit tail below deletes exactly
     // these paths (never a re-scan -- the directory has moved on by then).
     std::vector<PartitionInputRun> input_runs;
+    std::vector<BucketMetadata> input_metadata;
     input_runs.reserve(input_bucket_ids.size());
+    input_metadata.reserve(input_bucket_ids.size());
     for (const std::string& bucket_id : input_bucket_ids) {
         PartitionInputRun run;
-        if (!DiscoverRunPaths(data_directory, bucket_id, run.sst_paths, run.vpmeta_path, error)) {
+        BucketMetadata source_meta;
+        error = source_meta.load_from_disk(data_directory, bucket_id);
+        if (error || source_meta.sstable_ids.empty()) {
             std::cerr << "[compact-enoent] stage=discover input=" << bucket_id
                       << " inputs=[";
             for (const auto& x : input_bucket_ids) std::cerr << " " << x;
@@ -1737,7 +1854,16 @@ std::optional<BucketMetadata> CompactRuns(
                       << " error=" << error.message() << std::endl;
             return std::nullopt;
         }
+        run.vpmeta_path = data_directory + "/" + bucket_id + ".vpmeta";
+        run.skip_leading_partial = source_meta.leading_partial;
+        for (uint64_t sid : source_meta.sstable_ids) {
+            std::ostringstream path;
+            path << data_directory << "/" << bucket_id << "-" << std::hex
+                 << std::setfill('0') << std::setw(4) << sid << ".sst";
+            run.sst_paths.push_back(path.str());
+        }
         input_runs.push_back(std::move(run));
+        input_metadata.push_back(std::move(source_meta));
     }
 
     uint16_t output_bucket_uint16 = BucketIdToNumber(output_bucket_id);
@@ -1788,8 +1914,18 @@ std::optional<BucketMetadata> CompactRuns(
     std::vector<uint16_t> flip_inputs;
     if (trl_map != nullptr) {
         flip_inputs.reserve(input_bucket_ids.size());
-        for (const std::string& bid : input_bucket_ids)
-            flip_inputs.push_back(BucketIdToNumber(bid));
+        for (const std::string& bid : input_bucket_ids) {
+            uint16_t value = BucketIdToNumber(bid);
+            // Every physical generation of the value-less bottom decodes to
+            // its one stable route identity. Recovery can expose two physical
+            // fragments after an interrupted progressive fold; provenance for
+            // both must therefore retire that stable value, not their file ID.
+            if (output_route_value.has_value() &&
+                value >= *output_route_value &&
+                value <= static_cast<uint16_t>(*output_route_value + 2))
+                value = *output_route_value;
+            flip_inputs.push_back(value);
+        }
     }
     // Exact generation retirement: the merge re-witnesses surviving keys into
     // the destination from their full hashes and journals each physical source
@@ -1815,8 +1951,12 @@ std::optional<BucketMetadata> CompactRuns(
     // actually used to see how wrong that ratio was.
     int overlap_input_idx = -1;
     if (resident_input_value.has_value()) {
-        for (size_t i = 0; i < flip_inputs.size(); ++i) {
-            if (flip_inputs[i] == *resident_input_value) {
+        for (size_t i = 0; i < input_bucket_ids.size(); ++i) {
+            // resident_input_value names the PHYSICAL bottom generation. Its
+            // routing value has already been canonicalized to the stable
+            // bottom identity in flip_inputs, so comparing against that vector
+            // fails for physical generations +1/+2 after crash recovery.
+            if (BucketIdToNumber(input_bucket_ids[i]) == *resident_input_value) {
                 overlap_input_idx = static_cast<int>(i);
                 resident_input_idx = static_cast<int>(i);
                 break;
@@ -2003,10 +2143,209 @@ std::optional<BucketMetadata> CompactRuns(
                              consumed_level_idx >= 0 &&
                              on_seal_publish != nullptr && trl_map != nullptr &&
                              !flip_inputs.empty();
-    if (seal_active) {
+    size_t physical_bottom_inputs = 0;
+    if (bottom_route_transfer && output_route_value.has_value()) {
+        for (const std::string& bid : input_bucket_ids) {
+            const uint16_t value = BucketIdToNumber(bid);
+            if (value >= *output_route_value &&
+                value <= static_cast<uint16_t>(*output_route_value + 2))
+                ++physical_bottom_inputs;
+        }
+    }
+    // Empty-bottom birth (zero physical inputs) and an ordinary fold (one)
+    // can advance source frontiers. Two bottom fragments mean restart recovery:
+    // write the third generation atomically and leave both recovery inputs
+    // intact until its exact terminal transfer, preventing crash accumulation.
+    const bool progressive_fragments = on_fragment_commit != nullptr &&
+        (!bottom_route_transfer || physical_bottom_inputs <= 1);
+    if (seal_active || progressive_fragments) {
         seal_shared.output_bucket_id = output_bucket_id;
         seal_shared.output_bucket_number = output_bucket_uint16;
         seal_shared.parts.resize(static_cast<size_t>(std::max(1, P_eff)));
+    }
+
+    std::vector<std::vector<size_t>> fragment_progress(
+        static_cast<size_t>(std::max(1, P_eff)),
+        std::vector<size_t>(input_runs.size(), 0));
+    std::vector<char> fragment_part_complete(
+        static_cast<size_t>(std::max(1, P_eff)), 0);
+    std::vector<size_t> fragment_retired(input_runs.size(), 0);
+    bool output_registered_early = false;
+    bool progressive_source_committed = false;
+    std::function<void(const BucketMetadata&, size_t,
+                       const std::vector<size_t>&, bool)>
+        durable_seal_handler;
+    if (progressive_fragments) {
+        durable_seal_handler =
+            [&](const BucketMetadata& snap, size_t part,
+                const std::vector<size_t>& progress, bool part_complete) {
+                // MergePartition calls this while holding seal_shared.mu, so
+                // snapshots, partition progress, and source frontier commits
+                // are globally ordered even when partitions seal concurrently.
+                fragment_progress[part] = progress;
+                fragment_part_complete[part] = part_complete ? 1 : 0;
+
+                auto persist = [&](const BucketMetadata& md,
+                                   const char* what) {
+                    for (uint64_t attempt = 0;;) {
+                        std::error_code mec = md.save_runmeta_atomic(data_directory);
+                        if (!mec) return;
+                        if (IoErrnoIsBug(mec.value())) {
+                            std::cerr << "[compaction] FATAL bug-class " << what
+                                      << " rmeta errno=" << mec.value() << std::endl;
+                            std::abort();
+                        }
+                        IoRetryBackoff(what, mec.value(), ++attempt,
+                                       data_directory.c_str());
+                    }
+                };
+
+                // Destination durability is the first half of the invariant:
+                // no source metadata can advance past bytes not named by this
+                // atomically committed output image.
+                persist(snap, "fragment-output-meta");
+                if (!output_registered_early) {
+                    for (uint64_t attempt = 0;;) {
+                        std::error_code rec;
+                        if (bucket_id_allocator->RegisterCompactedRun(
+                                output_id, min_seq, max_seq, rec,
+                                /*complete=*/false))
+                            break;
+                        if (rec && rec != std::errc::io_error) {
+                            std::cerr << "[tiering] FATAL: fragment registration rejected for "
+                                      << output_bucket_id << ": " << rec.message()
+                                      << std::endl;
+                            std::abort();
+                        }
+                        IoRetryBackoff("fragment-register", rec ? rec.value() : EIO,
+                                       ++attempt, data_directory.c_str());
+                    }
+                    output_registered_early = true;
+                    release_guard.committed = true;
+                }
+
+                size_t leading_complete = 0;
+                while (leading_complete < fragment_part_complete.size() &&
+                       fragment_part_complete[leading_complete])
+                    ++leading_complete;
+
+                // Source retirement is a KEYSPACE decision, not a merge-cursor
+                // decision.  A cursor can be ahead of the last closed output
+                // chunk by almost one chunk: its current key has been consumed
+                // by the merge loop, while that output chunk is still absent
+                // from the published fence image.  Using the cursor's source
+                // SST index here retired input bytes beyond the readable output
+                // frontier (observed as a narrow band of transient bottom misses
+                // at every durable seal).
+                //
+                // Only the leading contiguous partition prefix is eligible for
+                // physical retirement.  Its last published key is the exact
+                // durable boundary.  Project that key through EACH source's own
+                // fences and retain the SST containing it; only complete SSTs
+                // strictly before that page may disappear.  The cursor-derived
+                // progress remains an upper bound/assertion aid, never the
+                // authority.
+                const std::vector<uint8_t>* durable_key_frontier = nullptr;
+                size_t frontier_part = leading_complete;
+                if (frontier_part < seal_shared.parts.size() &&
+                    seal_shared.parts[frontier_part].any &&
+                    !seal_shared.parts[frontier_part].last_key.empty()) {
+                    durable_key_frontier =
+                        &seal_shared.parts[frontier_part].last_key;
+                } else if (frontier_part > 0 &&
+                           seal_shared.parts[frontier_part - 1].any &&
+                           !seal_shared.parts[frontier_part - 1].last_key.empty()) {
+                    durable_key_frontier =
+                        &seal_shared.parts[frontier_part - 1].last_key;
+                    --frontier_part;
+                }
+
+                CompactionFragmentCommit commit;
+                commit.output = snap;
+                for (size_t i = 0; i < input_runs.size(); ++i) {
+                    if (durable_key_frontier == nullptr) continue;
+                    const size_t candidate_page =
+                        input_metadata[i].find_candidate_page(
+                            *durable_key_frontier);
+                    size_t raw = candidate_page == SIZE_MAX
+                        ? 0
+                        : candidate_page / BucketMetadata::PAGES_PER_SSTABLE;
+                    // Never outrun the merge reader even if corrupt fences
+                    // overstate progress.  This is intentionally redundant
+                    // with the key ordering invariant and makes the safe side
+                    // of any disagreement explicit.
+                    const size_t cursor_limit =
+                        fragment_progress[frontier_part][i];
+                    raw = std::min(raw, cursor_limit);
+                    // Keep one physical source SST until terminal commit. This
+                    // makes every checkpoint a conventional nonempty run on
+                    // recovery and leaves the final ID/marker retirement to
+                    // the existing exact route-transfer boundary.
+                    if (!input_metadata[i].sstable_ids.empty())
+                        raw = std::min(raw,
+                            input_metadata[i].sstable_ids.size() - 1);
+                    size_t target = raw;
+                    std::optional<BucketMetadata> trimmed;
+                    while (target > fragment_retired[i]) {
+                        trimmed = input_metadata[i].trim_sstable_prefix(target);
+                        if (trimmed.has_value()) break;
+                        --target;
+                    }
+                    if (target <= fragment_retired[i] || !trimmed.has_value())
+                        continue;
+
+                    persist(*trimmed, "fragment-source-meta");
+                    commit.sources.push_back(*trimmed);
+                    std::vector<std::string> retired_paths;
+                    for (size_t s = fragment_retired[i]; s < target; ++s)
+                        retired_paths.push_back(input_runs[i].sst_paths[s]);
+                    commit.retired_sst_paths.push_back(std::move(retired_paths));
+                    fragment_retired[i] = target;
+                }
+
+                // The owner publishes destination + source suffixes under one
+                // resolver lifetime generation and drains readers holding the
+                // old metadata. Only then may physical names disappear.
+                on_fragment_commit(commit);
+                for (const auto& paths : commit.retired_sst_paths) {
+                    for (const std::string& path : paths)
+                        UnlinkSstAndTrl(path);
+                }
+                if (!commit.sources.empty()) progressive_source_committed = true;
+                std::cerr << "[tiering] fragment-commit out=" << output_bucket_id
+                          << " sealed-ssts=" << snap.sstable_ids.size()
+                          << " source-updates=" << commit.sources.size() << std::endl;
+                if (!commit.sources.empty()) {
+                    static std::atomic<long> crash_any_countdown{[] {
+                        const char* e = std::getenv(
+                            "AXIOM_CRASH_AFTER_SOURCE_FRAGMENT_COMMITS");
+                        return e ? std::max<long>(0, std::strtol(e, nullptr, 10)) : 0;
+                    }()};
+                    static std::atomic<long> crash_bottom_countdown{[] {
+                        const char* e = std::getenv(
+                            "AXIOM_CRASH_AFTER_BOTTOM_SOURCE_FRAGMENT_COMMITS");
+                        return e ? std::max<long>(0, std::strtol(e, nullptr, 10)) : 0;
+                    }()};
+                    auto count_down = [](std::atomic<long>& counter) {
+                        long remaining = counter.load(std::memory_order_relaxed);
+                        while (remaining > 0 &&
+                               !counter.compare_exchange_weak(
+                                   remaining, remaining - 1,
+                                   std::memory_order_acq_rel,
+                                   std::memory_order_relaxed)) {}
+                        return remaining == 1;
+                    };
+                    const bool injected = count_down(crash_any_countdown) ||
+                        (bottom_route_transfer && count_down(crash_bottom_countdown));
+                    if (injected) {
+                        std::cerr << "[tiering] injected crash after durable source "
+                                     "fragment commit scope="
+                                  << (bottom_route_transfer ? "bottom" : "upper")
+                                  << std::endl;
+                        _exit(86);
+                    }
+                }
+            };
     }
 
     // Label the source-generation storage that survives beside the output
@@ -2058,8 +2397,9 @@ std::optional<BucketMetadata> CompactRuns(
                             resident_input_idx, refresh_resident_routes,
                             refresh_source_routes ? &refresh_source_values : nullptr,
                             overlap_input_idx,
-                            seal_active ? &seal_shared : nullptr, 0,
+                            (seal_active || progressive_fragments) ? &seal_shared : nullptr, 0,
                             seal_active ? &on_seal_publish : nullptr,
+                            progressive_fragments ? &durable_seal_handler : nullptr,
                             exact_route_retirement,
                             emit_transfer_trl)) {
             // Environmental refusals block-and-retry INSIDE the body
@@ -2080,12 +2420,8 @@ std::optional<BucketMetadata> CompactRuns(
         // partition). Used only to pick a start page; a load failure degrades to
         // the previous scan-from-the-subset-start behavior, never to a wrong
         // result.
-        std::vector<BucketMetadata> input_meta(input_bucket_ids.size());
-        std::vector<char> input_meta_ok(input_bucket_ids.size(), 0);
-        for (size_t i = 0; i < input_bucket_ids.size(); ++i) {
-            std::error_code lec = input_meta[i].load_from_disk(data_directory, input_bucket_ids[i]);
-            input_meta_ok[i] = lec ? 0 : 1;
-        }
+        const std::vector<BucketMetadata>& input_meta = input_metadata;
+        std::vector<char> input_meta_ok(input_bucket_ids.size(), 1);
         auto subset_for = [&](size_t i, const std::vector<uint8_t>& lo,
                               const std::vector<uint8_t>& hi) {
             const auto& paths = input_runs[i].sst_paths;
@@ -2099,7 +2435,8 @@ std::optional<BucketMetadata> CompactRuns(
             const size_t s_end = std::min(s_hi + 1, m - 1);
             PartitionInputRun run;
             run.vpmeta_path = input_runs[i].vpmeta_path;
-            run.skip_leading_partial = (s_lo > 0);
+            run.skip_leading_partial = input_runs[i].skip_leading_partial || (s_lo > 0);
+            run.source_sst_begin = s_lo;
             run.sst_paths.assign(paths.begin() + static_cast<ptrdiff_t>(s_lo),
                                  paths.begin() + static_cast<ptrdiff_t>(s_end + 1));
             // Skip straight to the page holding the lower bound instead of
@@ -2158,9 +2495,12 @@ std::optional<BucketMetadata> CompactRuns(
                                        refresh_resident_routes,
                                        refresh_source_routes ? &refresh_source_values : nullptr,
                                        overlap_input_idx,
-                                       seal_active ? &seal_shared : nullptr,
+                                       (seal_active || progressive_fragments)
+                                           ? &seal_shared : nullptr,
                                        static_cast<size_t>(p),
                                        seal_active ? &on_seal_publish : nullptr,
+                                       progressive_fragments
+                                           ? &durable_seal_handler : nullptr,
                                        exact_route_retirement,
                                        emit_transfer_trl) ? 1 : 0;
                 });
@@ -2293,7 +2633,7 @@ std::optional<BucketMetadata> CompactRuns(
     //      ID must never re-enter the free pool while files bearing its name still exist: a
     //      concurrent flush could reuse the ID and write fresh files that step 2 would then
     //      clobber (observed as whole flush runs vanishing).
-    {
+    if (!output_registered_early) {
         uint64_t attempt = 0;
         for (;;) {
             std::error_code rec2;
@@ -2309,6 +2649,8 @@ std::optional<BucketMetadata> CompactRuns(
             }
             IoRetryBackoff("register-run", EIO, ++attempt, data_directory.c_str());
         }
+    } else {
+        bucket_id_allocator->NotifyCompactedRunComplete(output_id);
     }
     release_guard.committed = true;
     if (on_output_registered)
@@ -2349,8 +2691,8 @@ std::optional<BucketMetadata> CompactRuns(
         std::array<std::string, kBuckets> source_paths;
         std::array<int, kBuckets> output_fds;
         std::array<int, kBuckets> source_fds;
-        std::array<std::vector<uint64_t>, kBuckets> output_bufs;
-        std::array<std::vector<SourceRecord>, kBuckets> source_bufs;
+        std::array<MmapLargeVector<uint64_t>, kBuckets> output_bufs;
+        std::array<MmapLargeVector<SourceRecord>, kBuckets> source_bufs;
         std::array<uint64_t, kBuckets> output_counts{};
         std::array<uint64_t, kBuckets> source_counts{};
         output_fds.fill(-1);
@@ -2427,7 +2769,7 @@ std::optional<BucketMetadata> CompactRuns(
 
         uint64_t expected_outputs = 0;
         uint64_t expected_sources = 0;
-        std::vector<uint64_t> io_hashes(kIoRecords);
+        MmapLargeVector<uint64_t> io_hashes(kIoRecords);
         for (const PartitionOutput& part : parts) {
             expected_outputs += part.output_hash_count;
             int fd = open(part.output_hash_path.c_str(), O_RDONLY);
@@ -2493,7 +2835,9 @@ std::optional<BucketMetadata> CompactRuns(
             for (const PartitionOutput& part : parts)
                 present = present || (i < part.source_hash_counts.size() &&
                                       part.source_hash_counts[i] != 0);
-            if (present) source_values.push_back(flip_inputs[i]);
+            if (present && std::find(source_values.begin(), source_values.end(),
+                                     flip_inputs[i]) == source_values.end())
+                source_values.push_back(flip_inputs[i]);
         }
         uint64_t inserted = 0;
         uint64_t replayed = 0;
@@ -2507,12 +2851,12 @@ std::optional<BucketMetadata> CompactRuns(
         // a normally distributed domain in one chunk-grouped pass; only an
         // unusually skewed domain is subdivided.
         constexpr size_t kTransferBatch = 1u << 20;
-        std::vector<uint64_t> output_batch(kTransferBatch);
+        MmapLargeVector<uint64_t> output_batch(kTransferBatch);
         std::vector<std::vector<uint64_t>> hashes_by_value(source_values.size());
         if (source_values.empty() && expected_sources != 0) std::abort();
         for (auto& hashes : hashes_by_value)
             hashes.reserve(kTransferBatch / std::max<size_t>(1, source_values.size()) + 1);
-        std::vector<SourceRecord> source_batch(kTransferBatch);
+        MmapLargeVector<SourceRecord> source_batch(kTransferBatch);
         for (size_t domain = 0; domain < domain_count; ++domain) {
             const size_t first_bucket = domain * buckets_per_domain;
             const size_t last_bucket = first_bucket + buckets_per_domain;
@@ -2577,6 +2921,88 @@ std::optional<BucketMetadata> CompactRuns(
             // all exact source routes are retired.  Yield here so unrelated
             // foreground and progressive work can run before the next domain.
             std::this_thread::yield();
+
+            // Shutdown is a terminal operation: after all client threads have
+            // left there is no value in forcing it to finish a many-second
+            // transfer merely because registration happened first.  This is
+            // the exact route protocol's rollback point.  The just-completed
+            // alias domain is internally consistent, every input SST/.trl is
+            // still durable and published, and no input marker has retired.
+            // Remove the transient output and let reopen rebuild the route map
+            // exclusively from the intact source witnesses.  Do not offer
+            // this path to inline/seal-frontier compactions: those can mutate
+            // authoritative routes during the merge body and need a different
+            // persisted transaction protocol.
+            if (should_cancel && should_cancel() &&
+                !progressive_source_committed) {
+                for (size_t b = 0; b < kBuckets; ++b) {
+                    unlink(output_paths[b].c_str());
+                    unlink(source_paths[b].c_str());
+                }
+                if (on_output_rollback) on_output_rollback(metadata);
+                auto remove_output_artifact = [&](const std::string& path) {
+                    std::error_code ec;
+                    std::filesystem::remove(path, ec);
+                    if (ec) {
+                        std::cerr << "[tiering] FATAL: cannot remove canceled-output "
+                                  << path << ": " << ec.message() << std::endl;
+                        std::abort();
+                    }
+                };
+                auto sync_output_directory = [&]() {
+                    const int dir_fd = open(data_directory.c_str(),
+                                            O_RDONLY | O_DIRECTORY);
+                    if (dir_fd < 0 || fsync(dir_fd) != 0) {
+                        const int saved_errno = errno;
+                        if (dir_fd >= 0) close(dir_fd);
+                        std::cerr << "[tiering] FATAL: cannot sync rollback "
+                                     "directory: " << std::strerror(saved_errno)
+                                  << std::endl;
+                        std::abort();
+                    }
+                    close(dir_fd);
+                };
+                // Invalidate discoverability first.  If the process dies in
+                // the middle of rollback, allocator recovery treats a marker
+                // without vpmeta as an orphan and never publishes this output.
+                remove_output_artifact(
+                    data_directory + "/" + output_bucket_id + ".vpmeta");
+                remove_output_artifact(
+                    data_directory + "/" + output_bucket_id + ".rmeta");
+                // Persist the invalidation before removing data files. Without
+                // this ordering a power loss could resurrect vpmeta while some
+                // SST unlinks survive, publishing a torn output on recovery.
+                sync_output_directory();
+                for (uint64_t sid : metadata.sstable_ids) {
+                    std::ostringstream sst;
+                    sst << data_directory << "/" << output_bucket_id << "-"
+                        << std::hex << std::setfill('0') << std::setw(4) << sid
+                        << ".sst";
+                    remove_output_artifact(sst.str());
+                    const std::string sst_path = sst.str();
+                    remove_output_artifact(
+                        sst_path.substr(0, sst_path.size() - 4) + ".trl");
+                }
+                remove_output_artifact(
+                    data_directory + "/" + output_bucket_id + ".bmeta");
+                remove_output_artifact(
+                    data_directory + "/" + output_bucket_id + ".csmeta");
+                std::error_code remove_ec;
+                if (!bucket_id_allocator->RemoveRun(output_id, remove_ec) || remove_ec) {
+                    std::cerr << "[tiering] FATAL: cannot roll back canceled output "
+                              << output_bucket_id << ": " << remove_ec.message()
+                              << std::endl;
+                    std::abort();
+                }
+                sync_output_directory();
+                error = std::make_error_code(std::errc::operation_canceled);
+                std::cerr << "[tiering] canceled exact transfer at durable domain "
+                          << (domain + 1) << "/" << domain_count
+                          << "; rolled back " << output_bucket_id
+                          << ", retained " << input_bucket_ids.size()
+                          << " source runs" << std::endl;
+                return std::nullopt;
+            }
         }
         if (inserted != expected_outputs || replayed != expected_sources) {
             std::cerr << "[tiering] FATAL: route-transfer provenance count mismatch"
@@ -2584,9 +3010,25 @@ std::optional<BucketMetadata> CompactRuns(
                       << " retired=" << replayed << "/" << expected_sources << std::endl;
             std::abort();
         }
+        // A recovered bottom fold can have two PHYSICAL bottom fragments.
+        // Both sources and the destination deliberately share the one stable
+        // logical route value.  Its post-transfer population is therefore the
+        // newly published output and must NOT be required to reach zero.  Only
+        // values whose ownership actually ends at this commit are terminally
+        // empty.  (The provenance pass above still includes the stable value:
+        // insert-output-before-remove-source preserves its exact net
+        // multiplicity within every alias-closed domain.)
+        std::vector<uint16_t> terminal_source_values = source_values;
+        if (bottom_route_transfer) {
+            terminal_source_values.erase(
+                std::remove(terminal_source_values.begin(),
+                            terminal_source_values.end(), route_output_num),
+                terminal_source_values.end());
+        }
         uint64_t remaining = upper_route_transfer
             ? trl_map->GetLevelPackedEntryCount(static_cast<size_t>(consumed_level_idx))
-            : trl_map->CountPackedEntriesForValuesWidthFrozen(source_values);
+            : trl_map->CountPackedEntriesForValuesWidthFrozen(
+                  terminal_source_values);
         if (upper_route_transfer && remaining != 0) {
             // Hash/fingerprint retirement is deliberately lossy: two physical
             // source routes with the same (slot, witnessed-lookahead, value)
@@ -2720,11 +3162,23 @@ std::optional<BucketMetadata> CompactRuns(
     const auto t_input_quiesce_done = std::chrono::steady_clock::now();
     for (size_t j = 0; j < input_bucket_ids.size(); ++j) {
         const std::string& bucket_id = input_bucket_ids[j];
-        // ALL input ssts are deleted here (none are unlinked mid-merge).
+        std::error_code ec;
+        // Remove both recovery commit points first. If power fails after this
+        // directory sync, allocator recovery treats the marker as orphaned and
+        // never publishes a source whose SST deletion is only partly durable.
+        std::filesystem::remove(data_directory + "/" + bucket_id + ".vpmeta", ec);
+        std::filesystem::remove(data_directory + "/" + bucket_id + ".rmeta", ec);
+        int dir_fd = open(data_directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (dir_fd < 0 || fsync(dir_fd) != 0) {
+            const int e = errno ? errno : EIO;
+            if (dir_fd >= 0) close(dir_fd);
+            std::cerr << "[tiering] FATAL: source invalidation sync failed errno="
+                      << e << std::endl;
+            std::abort();
+        }
+        close(dir_fd);
         for (size_t s = 0; s < input_runs[j].sst_paths.size(); ++s)
             UnlinkSstAndTrl(input_runs[j].sst_paths[s]);
-        std::error_code ec;
-        std::filesystem::remove(data_directory + "/" + bucket_id + ".vpmeta", ec);
         std::filesystem::remove(data_directory + "/" + bucket_id + ".bmeta", ec);
         std::filesystem::remove(data_directory + "/" + bucket_id + ".csmeta", ec);
     }

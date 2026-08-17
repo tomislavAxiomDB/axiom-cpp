@@ -63,6 +63,14 @@ struct DatabaseConfig {
     // Maximum size per memtable (default: 64 MiB)
     size_t max_memtable_size = 64 * 1024 * 1024;
 
+    // Hard aggregate budget for active + immutable MemtableSets, including
+    // arena allocation, record blocks, fixed slots/directories and the flush
+    // snapshot (reserved at insert time). Zero preserves legacy payload-only
+    // sizing. When set, recycler caches are disabled so they cannot sit outside
+    // the bound; the budget is divided across the active generation and the
+    // configured maximum immutable generations.
+    size_t memtable_pipeline_budget_bytes = 0;
+
     // Expected encoded bytes per distinct entry, used only to right-size the
     // fixed lock-free slot array. It is not a correctness limit: if entries are
     // smaller than the hint, occupancy reaches 70% first and safely rotates the
@@ -403,6 +411,14 @@ public:
     
     // Shutdown database gracefully (wait for all flushes to complete)
     void Shutdown();
+
+    // True only when terminal shutdown canceled an exact route transfer after
+    // rolling its registered output back to intact source runs.  The durable
+    // database is valid, but this process's partially transferred in-memory
+    // route map must not be sampled as though it described that durable state.
+    bool RoutingStateRequiresReopen() const {
+        return routing_state_requires_reopen_.load(std::memory_order_acquire);
+    }
     
     // Print bucket metadata summary statistics
     void PrintBucketStats() const;
@@ -412,16 +428,19 @@ public:
         size_t peak_immutable_sets = 0;
         size_t queued_sets = 0;
         size_t set_capacity_bytes = 0;
+        size_t pipeline_budget_bytes = 0;
     };
     MemtablePipelineStats GetMemtablePipelineStats() const {
         return {immutable_memtable_sets_.load(std::memory_order_relaxed),
                 peak_immutable_memtable_sets_.load(std::memory_order_relaxed),
                 flush_queue_len_.load(std::memory_order_relaxed),
-                config_.num_memtables * config_.max_memtable_size};
+                config_.num_memtables * config_.max_memtable_size,
+                config_.memtable_pipeline_budget_bytes};
     }
     struct MemtableMemoryStats {
         Memtable::MemoryUsage active;
         Memtable::MemoryUsage immutable;
+        MemtablePool::MemoryStats pooled;
         size_t active_sets = 0;
         size_t immutable_sets = 0;
         size_t recycled_slab_bytes = 0;
@@ -597,6 +616,9 @@ public:
 private:
     // Configuration
     DatabaseConfig config_;
+    size_t memtable_resident_bytes_per_shard_ = 0;
+    size_t memtable_empty_entry_fixed_bytes_ = 0;
+    bool memtable_standard_entry_fits_ = false;
     
     // Active MemtableSet (for writes)
     // Published for the hazard-slot fast path (acquire/release). Slow paths hold
@@ -775,6 +797,7 @@ private:
     // Background flush threads
     std::vector<std::thread> flush_threads_;
     std::atomic<bool> shutdown_flag_;
+    std::atomic<bool> routing_state_requires_reopen_{false};
 
     // Background size-tiered compaction threads (num_compaction_threads, tiered mode only)
     std::vector<std::thread> compaction_threads_;
@@ -1047,6 +1070,15 @@ private:
     // levels into a compacted output. Bounded by merge-input count; protected
     // by bucket_metadata_mutex_.
     absl::flat_hash_map<uint16_t, uint16_t> bucket_route_redirects_;
+    struct BucketRangeRedirect {
+        uint16_t output = 0;
+        std::vector<std::pair<std::vector<uint8_t>, std::vector<uint8_t>>> ranges;
+    };
+    // Bounded by active compactions x partition count, never by entries. It
+    // lets stale source fingerprints reach already-sealed destination ranges
+    // while source SST prefixes retire physically; TRLMap itself is unchanged.
+    absl::flat_hash_map<uint16_t, BucketRangeRedirect>
+        bucket_route_range_redirects_;
     // Sum of num_pages() over every published run, maintained incrementally so
     // AdaptiveSetBytes() needs neither the lock below nor an O(runs) scan.
     // MEASURED 2026-07-26: computing it by scanning under a shared_lock put

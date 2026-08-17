@@ -21,14 +21,14 @@ bool WriteSstableTrlSegment(TRLMap* trl_map,
     (void)error;
     if (trl_map == nullptr) return true;
 
-    std::vector<uint8_t> raw = trl_map->TakeSstableSegment(segment_id);
+    MmapLargeVector<uint8_t> raw = trl_map->TakeSstableSegment(segment_id);
     const size_t max_compressed = ZSTD_compressBound(raw.size());
     if (max_compressed == 0) {
         std::cerr << "[trl-segment] FATAL: ZSTD_compressBound == 0 for "
                   << segment_id << std::endl;
         std::abort();
     }
-    std::vector<uint8_t> compressed(max_compressed);
+    MmapLargeVector<uint8_t> compressed(max_compressed);
     // Compress even an empty segment.  A valid empty Zstd frame is
     // distinguishable from a torn/truncated zero-byte sidecar at recovery.
     static constexpr uint8_t kEmptyInput = 0;

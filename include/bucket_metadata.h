@@ -14,6 +14,7 @@
 #include <sstream>
 #include <iomanip>
 #include <iostream>
+#include <optional>
 #include <system_error>
 #include <zstd.h>
 #include "varint.h"
@@ -24,25 +25,25 @@ namespace axiom {
 // Each chunk represents a contiguous range of pages with non-overlapping key ranges
 struct ChunkEntry {
     // Page range (inclusive start, exclusive end)
-    uint64_t start_page_index;
-    uint64_t end_page_index;
+    uint64_t start_page_index = 0;
+    uint64_t end_page_index = 0;
     
     // Number of separators in this chunk (for metadata reporting without decompression)
-    uint32_t num_separators;
+    uint32_t num_separators = 0;
     
     // Compressed chunk data (zstd-compressed separators within this chunk)
-    size_t compressed_size;  // Size of compressed data
+    size_t compressed_size = 0;  // Size of compressed data
     std::vector<uint8_t> compressed_data;  // Compressed separators for pages within this chunk
 };
 
 // Bucket metadata: in-memory representation of bucket metadata files
 struct BucketMetadata {
     std::string bucket_id;
-    uint64_t bucket_number;
+    uint64_t bucket_number = 0;
     
     // Prefix length for this bucket (2, 3, or 4 bytes)
     // Determined from filename or metadata
-    size_t prefix_length;
+    size_t prefix_length = 2;
     
     // Flat array: all fence pointer data, tightly packed
     // Entry size = prefix_length + 4 bytes (prefix_bytes + 3-byte diff_depth + 1-byte differentiator)
@@ -62,6 +63,12 @@ struct BucketMetadata {
     
     // SSTable IDs in this bucket (sorted)
     std::vector<uint64_t> sstable_ids;
+
+    // True when the first live SST begins with the continuation of a record
+    // whose first bytes were in an incrementally retired predecessor SST.
+    // Readers of a compacted suffix use the first-page continuation header to
+    // skip that tail.  Ordinary runs start at a record-complete boundary.
+    bool leading_partial = false;
     
     // Inter-chunk separators (uncompressed, for top-level binary search)
     // Each separator is the minimal key that separates one chunk from the next
@@ -72,9 +79,9 @@ struct BucketMetadata {
     // Built from page metadata to enable efficient key lookups
     std::vector<ChunkEntry> chunks;
 
-    // In-memory only: exact key intervals covered by a partial, durably
-    // published compaction output. One interval advances per merge partition.
-    // Empty on ordinary/final metadata. Never serialized.
+    // Exact key intervals covered by a partial, durably published compaction
+    // output. One interval advances per merge partition. Persisted in .rmeta
+    // so bottom-tier redirects can be reconstructed after a crash.
     std::vector<std::pair<std::vector<uint8_t>, std::vector<uint8_t>>>
         published_key_ranges;
     
@@ -695,6 +702,16 @@ struct BucketMetadata {
     // Load metadata from disk files
     // Returns error code on failure
     std::error_code load_from_disk(const std::string& data_directory, const std::string& bucket_id);
+
+    // Persist one self-contained, checksummed metadata image.  Unlike the
+    // legacy bmeta/vpmeta/csmeta triplet this has a single atomic rename commit
+    // point, which is required before a compaction may retire source SSTs.
+    std::error_code save_runmeta_atomic(const std::string& data_directory) const;
+
+    // Return the live suffix after removing `sstable_count` complete leading
+    // SSTs.  The cut is accepted only when no retained fence chunk begins in
+    // the removed address range; callers choose a chunk-safe frontier.
+    std::optional<BucketMetadata> trim_sstable_prefix(size_t sstable_count) const;
     
     // Build chunks from page metadata
     // OLD VERSION - COMMENTED OUT - No longer needed with new chunk-based format

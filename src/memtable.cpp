@@ -3,6 +3,7 @@
 #include "varint.h"
 #include <algorithm>
 #include <cstring>
+#include <stdexcept>
 
 namespace axiom {
 
@@ -24,8 +25,11 @@ size_t RecordCapacity(size_t max_size, size_t slot_capacity) {
 }
 }
 
-Memtable::Memtable(size_t max_size, size_t expected_entry_bytes)
-    : max_memtable_size_(max_size) {
+Memtable::Memtable(size_t max_size, size_t expected_entry_bytes,
+                   size_t max_resident_bytes)
+    : arena_(1u << 20, max_resident_bytes == 0 ? 0 : max_size),
+      max_memtable_size_(max_size),
+      max_resident_bytes_(max_resident_bytes) {
     // Slot array sized from the shard's BYTE budget, so it never grows and no
     // reader can ever have an entry moved under it. The shard budget is
     // AdaptiveSetBytes()/num_memtables (~4 MiB at --memtable-mb 32 with 8
@@ -37,7 +41,7 @@ Memtable::Memtable(size_t max_size, size_t expected_entry_bytes)
     // IsFull() also trips on slot occupancy, so exceeding capacity is
     // impossible rather than merely unlikely; an early rotation is harmless.
     const size_t cap = SlotCapacity(max_size, expected_entry_bytes);
-    slots_ = std::vector<std::atomic<SlotId>>(cap);
+    slots_ = MmapLargeVector<std::atomic<SlotId>>(cap);
     for (auto& sl : slots_) sl.store(0, std::memory_order_relaxed);
     slot_mask_ = cap - 1;
     entries_ = 0;
@@ -48,28 +52,84 @@ Memtable::Memtable(size_t max_size, size_t expected_entry_bytes)
     for (size_t i = 0; i < rec_block_capacity_; ++i)
         rec_block_index_[i].store(nullptr, std::memory_order_relaxed);
     NfInit(max_size);
+    if (max_resident_bytes_ != 0 &&
+        ResidentBytesLocked() > max_resident_bytes_) {
+        throw std::invalid_argument(
+            "memtable resident limit is smaller than its fixed lookup structures");
+    }
 }
 
 Memtable::~Memtable() {
+    ReleaseRecordExtent();
 }
 
-void Memtable::Reset(size_t max_size, size_t expected_entry_bytes) {
+size_t Memtable::MinimumResidentBytesForEntry(size_t max_size,
+                                              size_t expected_entry_bytes,
+                                              size_t key_bytes,
+                                              size_t value_bytes) {
+    const size_t slots = SlotCapacity(max_size, expected_entry_bytes);
+    const size_t max_records = RecordCapacity(max_size, slots);
+    const size_t directories =
+        (max_records + kRecordAdmissionSlack + kRecordsPerBlock - 1) /
+        kRecordsPerBlock;
+    const size_t arena_bytes =
+        ArenaAllocationBytesForEntry(key_bytes, value_bytes);
+    size_t negative_filter = 0;
+    if (NfEnabled()) {
+        size_t bits = max_size / 8;
+        if (bits < 4096) bits = 4096;
+        negative_filter = ((bits + 63) / 64) * sizeof(std::atomic<uint64_t>);
+    }
+    return slots * sizeof(std::atomic<SlotId>) +
+           directories * sizeof(std::atomic<MemSlot*>) +
+           kRecordsPerBlock * sizeof(MemSlot) + arena_bytes +
+           sizeof(MemtableRecord) + negative_filter;
+}
+
+size_t Memtable::ArenaAllocationBytesForEntry(size_t key_bytes,
+                                              size_t value_bytes) {
+    constexpr size_t slab = 1u << 20;
+    bool have_current = false;
+    size_t current_used = 0;
+    size_t arena_bytes = 0;
+    const auto account = [&](size_t n) {
+        if (n == 0) return;
+        if (n > slab / 2) {
+            arena_bytes += n;
+            return;
+        }
+        if (!have_current || current_used + n > slab) {
+            arena_bytes += slab;
+            have_current = true;
+            current_used = 0;
+        }
+        current_used += n;
+    };
+    account(key_bytes);
+    account(value_bytes);
+    return arena_bytes;
+}
+
+void Memtable::Reset(size_t max_size, size_t expected_entry_bytes,
+                     size_t max_resident_bytes) {
     std::unique_lock<std::shared_mutex> lock(rw_lock_);
     // Clearing slots is O(capacity) but capacity is a config constant, and it
     // must happen before the arena is released: a stale slot would point at
     // freed slab memory and a lock-free reader has no way to know.
-    for (auto& sl : slots_) sl.store(0, std::memory_order_relaxed);
+    if (!prepared_for_pool_) {
+        for (auto& sl : slots_) sl.store(0, std::memory_order_relaxed);
+    }
     const size_t required_slots = SlotCapacity(max_size, expected_entry_bytes);
     // The recycler is process-global, so a later Database may use a different
     // hint. Resize in either direction while the object is dead; otherwise an
     // old conservative table silently defeats right-sizing for that instance.
     if (required_slots != slots_.size()) {
-        slots_ = std::vector<std::atomic<SlotId>>(required_slots);
+        slots_ = MmapLargeVector<std::atomic<SlotId>>(required_slots);
         for (auto& sl : slots_) sl.store(0, std::memory_order_relaxed);
         slot_mask_ = required_slots - 1;
     }
     entries_ = 0;
-    rec_blocks_.clear();
+    ReleaseRecordExtent();
     rec_count_ = 0;
     max_record_count_ = RecordCapacity(max_size, required_slots);
     const size_t required_blocks = (max_record_count_ + kRecordAdmissionSlack +
@@ -83,22 +143,40 @@ void Memtable::Reset(size_t max_size, size_t expected_entry_bytes) {
     arena_.ReleaseSlabs();
     total_on_disk_size_ = 0;
     max_memtable_size_ = max_size;
+    max_resident_bytes_ = max_resident_bytes;
+    allocation_exhausted_.store(false, std::memory_order_relaxed);
     min_sequence_.store(UINT64_MAX, std::memory_order_relaxed);
     max_sequence_.store(0, std::memory_order_relaxed);
     NfInit(max_size);   // safe: holding rw_lock_ exclusively and the table is empty
+    if (max_resident_bytes_ != 0 &&
+        ResidentBytesLocked() > max_resident_bytes_) {
+        throw std::invalid_argument(
+            "memtable resident limit is smaller than its fixed lookup structures");
+    }
+    prepared_for_pool_ = false;
 }
 
-void Memtable::Put(const uint8_t* key, size_t key_len,
-                   const uint8_t* value, size_t value_len,
-                   uint64_t sequence_number) {
-    uint64_t old_min = min_sequence_.load(std::memory_order_relaxed);
-    while (sequence_number < old_min &&
-           !min_sequence_.compare_exchange_weak(old_min, sequence_number,
-                                                std::memory_order_relaxed)) {}
-    uint64_t old_max = max_sequence_.load(std::memory_order_relaxed);
-    while (sequence_number > old_max &&
-           !max_sequence_.compare_exchange_weak(old_max, sequence_number,
-                                                std::memory_order_relaxed)) {}
+void Memtable::PrepareForPool() {
+    std::unique_lock<std::shared_mutex> lock(rw_lock_);
+    if (prepared_for_pool_) return;
+    for (auto& sl : slots_) sl.store(0, std::memory_order_relaxed);
+    entries_ = 0;
+    ReleaseRecordExtent();
+    rec_count_ = 0;
+    for (size_t i = 0; i < rec_block_capacity_; ++i)
+        rec_block_index_[i].store(nullptr, std::memory_order_relaxed);
+    arena_.ReleaseSlabs();
+    total_on_disk_size_ = 0;
+    allocation_exhausted_.store(false, std::memory_order_relaxed);
+    min_sequence_.store(UINT64_MAX, std::memory_order_relaxed);
+    max_sequence_.store(0, std::memory_order_relaxed);
+    NfInit(max_memtable_size_);
+    prepared_for_pool_ = true;
+}
+
+Memtable::PutResult Memtable::Put(const uint8_t* key, size_t key_len,
+                                  const uint8_t* value, size_t value_len,
+                                  uint64_t sequence_number) {
     const MemSpan probe{key, static_cast<uint32_t>(key_len)};
     const size_t key_varint_size = VarintSize(static_cast<uint32_t>(key_len));
     const size_t value_varint_size = VarintSize(static_cast<uint32_t>(value_len));
@@ -130,6 +208,17 @@ void Memtable::Put(const uint8_t* key, size_t key_len,
 #endif
     }
 
+    const auto record_sequence = [&] {
+        uint64_t old_min = min_sequence_.load(std::memory_order_relaxed);
+        while (sequence_number < old_min &&
+               !min_sequence_.compare_exchange_weak(
+                   old_min, sequence_number, std::memory_order_relaxed)) {}
+        uint64_t old_max = max_sequence_.load(std::memory_order_relaxed);
+        while (sequence_number > old_max &&
+               !max_sequence_.compare_exchange_weak(
+                   old_max, sequence_number, std::memory_order_relaxed)) {}
+    };
+
     // Linear probe. Writers hold rw_lock_ exclusively so they never race each
     // other here; only the PUBLICATION has to be atomic, because readers walk
     // this array with no lock at all.
@@ -138,6 +227,11 @@ void Memtable::Put(const uint8_t* key, size_t key_len,
     for (;;) {
         const SlotId cur_id = slots_[i].load(std::memory_order_relaxed);
         if (cur_id == 0) {
+            if (WouldExceedResidentLimit(true, key_len, value_len)) {
+                allocation_exhausted_.store(true, std::memory_order_release);
+                return entries_ == 0 ? PutResult::kTooLarge : PutResult::kFull;
+            }
+            record_sequence();
             // New entry: key and value both copied into the arena, then one
             // release-store publishes a fully-formed immutable record.
             auto [ns, ns_id] = NewRecord();
@@ -150,11 +244,16 @@ void Memtable::Put(const uint8_t* key, size_t key_len,
             slots_[i].store(ns_id, std::memory_order_release);
             ++entries_;
             total_on_disk_size_ += new_entry_size;
-            return;
+            return PutResult::kInserted;
         }
         const MemSlot* cur = RecordForId(cur_id);
         if (cur->hash == h && cur->key_len == key_len &&
             (key_len == 0 || std::memcmp(cur->key, key, key_len) == 0)) {
+            if (WouldExceedResidentLimit(false, 0, value_len)) {
+                allocation_exhausted_.store(true, std::memory_order_release);
+                return PutResult::kFull;
+            }
+            record_sequence();
             // Update: a FRESH record replaces the slot. The superseded one stays
             // dead in the arena until Reset (bulk-freed), which is exactly the
             // pre-existing "updates replace" accounting; a reader holding the old
@@ -171,7 +270,7 @@ void Memtable::Put(const uint8_t* key, size_t key_len,
             ns->hash = h;
             slots_[i].store(ns_id, std::memory_order_release);
             total_on_disk_size_ = total_on_disk_size_ - old_entry_size + new_entry_size;
-            return;
+            return PutResult::kInserted;
         }
         i = (i + 1) & slot_mask_;
     }
@@ -259,8 +358,8 @@ bool Memtable::GetWithSeq(const uint8_t* key, size_t key_len,
     }
 }
 
-std::vector<MemtableRecord> Memtable::SnapshotSorted() const {
-    std::vector<MemtableRecord> records;
+MemtableSnapshot Memtable::SnapshotSorted() const {
+    MemtableSnapshot records;
     {
         // Shared lock still taken: this runs on rotated (sealed) sets, and it
         // excludes a concurrent Reset recycling the arena underneath us.
@@ -303,10 +402,29 @@ Memtable::MemoryUsage Memtable::GetMemoryUsage() const {
     m.arena_used = arena_.Used();
     m.arena_allocated = arena_.AllocatedBytes();
     m.slot_array = slots_.capacity() * sizeof(slots_[0]);
-    m.record_blocks = rec_blocks_.size() * kRecordsPerBlock * sizeof(MemSlot);
+    m.record_blocks = RecordAllocatedBytes();
+    m.record_directory = rec_block_capacity_ * sizeof(std::atomic<MemSlot*>);
     m.negative_filter = nf_words_ * sizeof(std::atomic<uint64_t>);
+    m.flush_snapshot_reservation = entries_ * sizeof(MemtableRecord);
     m.entries = entries_;
     return m;
+}
+
+MemtablePool::MemoryStats MemtablePool::GetMemoryStats() const {
+    std::lock_guard<std::mutex> lock(m_);
+    MemoryStats out;
+    out.objects = pool_.size();
+    for (const Memtable* memtable : pool_) {
+        const auto m = memtable->GetMemoryUsage();
+        out.arena_used += m.arena_used;
+        out.arena_allocated += m.arena_allocated;
+        out.slot_array += m.slot_array;
+        out.record_blocks += m.record_blocks;
+        out.record_directory += m.record_directory;
+        out.negative_filter += m.negative_filter;
+        out.entries += m.entries;
+    }
+    return out;
 }
 
 std::optional<std::pair<uint64_t, uint64_t>> Memtable::GetSequenceRange() const {
@@ -316,6 +434,7 @@ std::optional<std::pair<uint64_t, uint64_t>> Memtable::GetSequenceRange() const 
 }
 
 bool Memtable::IsFull() const {
+    if (allocation_exhausted_.load(std::memory_order_acquire)) return true;
     // Fullness is the larger of the on-disk estimate and actual arena usage:
     // under same-key update churn the arena accumulates dead value versions
     // that the on-disk estimate (which replaces sizes) does not see, and the
@@ -333,7 +452,8 @@ bool Memtable::IsFull() const {
 // MemtableSet implementation
 
 MemtableSet::MemtableSet(size_t num_memtables, size_t max_size,
-                         size_t expected_entry_bytes)
+                         size_t expected_entry_bytes,
+                         size_t max_resident_bytes)
     : round_robin_counter_(0),
       is_locked_(false),
       num_memtables_(num_memtables) {
@@ -342,19 +462,34 @@ MemtableSet::MemtableSet(size_t num_memtables, size_t max_size,
     for (size_t i = 0; i < num_memtables; ++i) {
         Memtable* m = MemtablePool::Instance().Get();
         if (m != nullptr) {
-            m->Reset(max_size, expected_entry_bytes);  // clear contents, keep slot capacity
+            m->Reset(max_size, expected_entry_bytes, max_resident_bytes);
         } else {
-            m = new Memtable(max_size, expected_entry_bytes);
+            m = new Memtable(max_size, expected_entry_bytes,
+                             max_resident_bytes);
         }
         memtables_.push_back(m);
     }
 }
 
+void MemtablePool::SetCapCount(size_t n) {
+    std::vector<Memtable*> victims;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        cap_ = n;
+        while (pool_.size() > cap_) {
+            victims.push_back(pool_.back());
+            pool_.pop_back();
+        }
+    }
+    for (Memtable* memtable : victims) delete memtable;
+}
+
 MemtableSet::~MemtableSet() {
-    // Recycle memtables (map capacity survives — see MemtablePool); over-cap
-    // ones are deleted. Sets die only after their run's metadata publishes,
-    // so there are no concurrent users here.
+    // Shed generation-owned payload before recycling the fixed lookup
+    // structures. Sets die only after their run's metadata publishes, so there
+    // are no concurrent users here.
     for (Memtable* memtable : memtables_) {
+        memtable->PrepareForPool();
         if (!MemtablePool::Instance().Put(memtable)) {
             delete memtable;
         }

@@ -15,6 +15,16 @@ namespace axiom {
 class TRLMap;
 class BucketIdAllocator;
 
+struct CompactionFragmentCommit {
+    BucketMetadata output;
+    // Source metadata images after advancing a chunk-safe SST prefix. Empty
+    // when this seal did not make a physical-retirement frontier advance.
+    std::vector<BucketMetadata> sources;
+    // Paths made unreachable by `sources`, grouped by source in the same
+    // order. The owner drains readers before CompactRuns unlinks them.
+    std::vector<std::vector<std::string>> retired_sst_paths;
+};
+
 // K-way merge of sorted runs and write a single new run (same format as flush).
 // Gets output bucket ID from allocator before merging; on success, frees input run IDs
 // and registers the new run, then deletes input run files.
@@ -92,7 +102,23 @@ std::optional<BucketMetadata> CompactRuns(
     // Information-width floor for a stable bottom generation. Capacity still
     // follows resident entries; this only prevents a rewrite from discarding
     // bits required by the caller's explicit final-population FPR horizon.
-    uint32_t bottom_keff_floor = 0);
+    uint32_t bottom_keff_floor = 0,
+    // Terminal cancellation is honored only by the exact route-transfer
+    // protocol, and only at an alias-closed domain boundary.  At that point
+    // the registered output can be rolled back while all source run files and
+    // their persistent TRL witnesses are still intact.  Ordinary foreground
+    // cancellation is intentionally unsupported: the in-memory route map is
+    // reconstructed from those source witnesses on the next open.
+    const std::function<bool()>& should_cancel = nullptr,
+    // Undo the caller-side publication performed by on_output_registered.
+    // Invoked before the canceled output's files and allocator marker retire.
+    const std::function<void(const BucketMetadata&)>& on_output_rollback = nullptr,
+    // Durable physical-fragment frontier. CompactRuns invokes this only after
+    // output rmeta+marker and every trimmed source rmeta are durable. The
+    // callback atomically publishes those images and drains old source-reader
+    // leases; on return the listed SST/.trl pairs are safe to unlink.
+    const std::function<void(const CompactionFragmentCommit&)>&
+        on_fragment_commit = nullptr);
 
 // First key of an sstable file (partition-splitter source; empty on error).
 std::vector<uint8_t> SstableFirstKey(const std::string& sst_path);

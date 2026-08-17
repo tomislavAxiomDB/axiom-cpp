@@ -30,17 +30,18 @@ fi
   printf 'started_utc=%s\n' "$(date -u +%FT%TZ)"
   printf 'logical_records=500000000 logical_operations=500000000 clients=16 value_bytes=72 key_bytes=24\n'
   printf 'axiom_wal=enabled memtable_shards=auto(8_on_this_host) memtable_bytes_per_shard=67108864 adaptive=enabled\n'
-  printf 'flush_threads=8 compaction_threads=4 merge_partitions=2 k=8 size_tiered=true\n'
+  printf 'flush_threads=8 compaction_threads=4 merge_partitions=2 k=8 size_tiered=true malloc_arena_max=2\n'
   printf 'filesystem_before: '
   df -B1 --output=size,used,avail,pcent /root | tail -n 1
   printf '\n'
 } > "${log_file}"
 
-"${ycsb}" -db axiom -threads 16 -P "${workload}" \
+MALLOC_ARENA_MAX=2 "${ycsb}" -db axiom -threads 16 -P "${workload}" \
   -p axiom.dbpath="${db_dir}" \
   -p axiom.disable_wal=false \
   -p axiom.memtable_shards=0 \
   -p axiom.memtable_bytes=67108864 \
+  -p axiom.memtable_pipeline_budget_bytes=536870912 \
   -p axiom.adaptive_memtable_bytes=0 \
   -p axiom.flush_threads=8 \
   -p axiom.compaction_threads=4 \

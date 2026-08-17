@@ -19,6 +19,7 @@
 #include <functional>
 
 #include "rinne_rt.h"  // Rinne pool allocator C API for per-chunk entries buffers
+#include "mmap_large_allocator.h"
 
 // Compile-time chunk granularity: 2^N slots per chunk (bitmap bits) and per lock region.
 // Override at build time, e.g. -DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=11 for 2048 slots/chunk.
@@ -600,7 +601,7 @@ public:
 
     // Retrieve the packed hash vector for the given sstable_id and remove its entry.
     // Returns the vector of hashes (8 bytes each, little-endian). Empty if not found.
-    std::vector<uint8_t> TakeSstableSegment(const std::string& sstable_id);
+    MmapLargeVector<uint8_t> TakeSstableSegment(const std::string& sstable_id);
 
     void DumpChunk(uint64_t chunkIdx);
 
@@ -1218,7 +1219,7 @@ private:
     static constexpr size_t kSegmentShards = 16;
     struct SegmentShard {
         std::mutex mu;
-        std::unordered_map<std::string, std::vector<uint8_t>> map;
+        std::unordered_map<std::string, MmapLargeVector<uint8_t>> map;
     };
     SegmentShard segment_shards_[kSegmentShards];
     SegmentShard& SegmentShardFor(const std::string& sstable_id) {
@@ -1343,6 +1344,7 @@ private:
         uint64_t hash;  // for the per-hash fallback
         uint8_t consumed_mask;  // bit i set = shared values[i] already removed
     };
+    using RemoveBatchItems = MmapLargeVector<RemoveBatchItem>;
     // Grouped-by-chunk core: one in-place linear repack per touched chunk,
     // dropping ≤1 entry per (item, shared value). Migration-redirected chunks
     // and sparse groups fall back to per-hash RemoveMatchingFromLevel.
@@ -1385,7 +1387,7 @@ private:
                            const std::vector<uint16_t>& values);
     void RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
                                       const std::vector<uint16_t>& values,
-                                      std::vector<RemoveBatchItem>& items,
+                                      RemoveBatchItems& items,
                                       bool exact_shrink,
                                       bool refresh_full_width = false);
     void CompactWithLayout(const Layout& lay, const uint8_t* key, size_t keyLen,

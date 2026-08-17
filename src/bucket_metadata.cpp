@@ -5,8 +5,214 @@
 #include <iomanip>
 #include <system_error>
 #include <filesystem>
+#include <fcntl.h>
+#include <unistd.h>
+#include <cerrno>
+#include <cstring>
+#include <limits>
+#include <type_traits>
+#include <sys/stat.h>
 
 namespace axiom {
+
+namespace {
+
+constexpr char kRunMetaMagic[8] = {'A', 'X', 'R', 'M', 'E', 'T', 'A', '1'};
+constexpr uint32_t kRunMetaVersion = 2;
+constexpr uint64_t kMaxRunMetaBytes = 4ULL * 1024 * 1024 * 1024;
+
+uint64_t RunMetaChecksum(const uint8_t* p, size_t n) {
+    uint64_t h = 1469598103934665603ULL;
+    for (size_t i = 0; i < n; ++i) {
+        h ^= p[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+template <typename T>
+void AppendScalar(std::vector<uint8_t>& out, T value) {
+    static_assert(std::is_integral_v<T>);
+    const size_t old = out.size();
+    out.resize(old + sizeof(T));
+    std::memcpy(out.data() + old, &value, sizeof(T));
+}
+
+template <typename T>
+bool ConsumeScalar(const std::vector<uint8_t>& in, size_t& off, T* value) {
+    static_assert(std::is_integral_v<T>);
+    if (off > in.size() || in.size() - off < sizeof(T)) return false;
+    std::memcpy(value, in.data() + off, sizeof(T));
+    off += sizeof(T);
+    return true;
+}
+
+bool WriteAll(int fd, const uint8_t* p, size_t n) {
+    while (n != 0) {
+        const ssize_t wrote = ::write(fd, p, n);
+        if (wrote > 0) {
+            p += static_cast<size_t>(wrote);
+            n -= static_cast<size_t>(wrote);
+            continue;
+        }
+        if (wrote < 0 && errno == EINTR) continue;
+        return false;
+    }
+    return true;
+}
+
+std::error_code LoadRunMeta(const std::string& data_directory,
+                            const std::string& bucket_id,
+                            BucketMetadata* out) {
+    const std::string path = data_directory + "/" + bucket_id + ".rmeta";
+    int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return std::error_code(errno, std::system_category());
+    struct stat st {};
+    if (::fstat(fd, &st) != 0 || st.st_size < 0 ||
+        static_cast<uint64_t>(st.st_size) > kMaxRunMetaBytes) {
+        const int e = errno ? errno : EIO;
+        ::close(fd);
+        return std::error_code(e, std::system_category());
+    }
+    std::vector<uint8_t> buf(static_cast<size_t>(st.st_size));
+    size_t got = 0;
+    while (got < buf.size()) {
+        const ssize_t n = ::read(fd, buf.data() + got, buf.size() - got);
+        if (n > 0) {
+            got += static_cast<size_t>(n);
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        ::close(fd);
+        return std::make_error_code(std::errc::io_error);
+    }
+    ::close(fd);
+    constexpr size_t kFixedV1 = sizeof(kRunMetaMagic) + sizeof(uint32_t) * 2 + 8 +
+                                sizeof(uint64_t) * 4;
+    if (buf.size() < kFixedV1 + sizeof(uint64_t) ||
+        std::memcmp(buf.data(), kRunMetaMagic, sizeof(kRunMetaMagic)) != 0) {
+        return std::make_error_code(std::errc::illegal_byte_sequence);
+    }
+    uint64_t stored_checksum = 0;
+    std::memcpy(&stored_checksum, buf.data() + buf.size() - sizeof(uint64_t),
+                sizeof(uint64_t));
+    if (RunMetaChecksum(buf.data(), buf.size() - sizeof(uint64_t)) != stored_checksum)
+        return std::make_error_code(std::errc::illegal_byte_sequence);
+
+    size_t off = sizeof(kRunMetaMagic);
+    uint32_t version = 0, prefix = 0;
+    uint8_t leading = 0;
+    uint64_t nsst = 0, nchunk = 0, nsep = 0, nbitmap = 0, nranges = 0;
+    if (!ConsumeScalar(buf, off, &version) ||
+        (version != 1 && version != kRunMetaVersion) ||
+        !ConsumeScalar(buf, off, &prefix) || prefix > 16 ||
+        !ConsumeScalar(buf, off, &leading))
+        return std::make_error_code(std::errc::illegal_byte_sequence);
+    // The first development build of v2 could snapshot a legacy metadata
+    // object whose prefix_length field had never been initialized. All extant
+    // writers use two-byte fences, so recover those images deterministically;
+    // the in-struct default prevents creation of any new zero-prefix image.
+    if (prefix == 0) prefix = 2;
+    if (off > buf.size() || buf.size() - off < 7) return std::make_error_code(std::errc::illegal_byte_sequence);
+    off += 7;
+    if (!ConsumeScalar(buf, off, &nsst) || !ConsumeScalar(buf, off, &nchunk) ||
+        !ConsumeScalar(buf, off, &nsep) || !ConsumeScalar(buf, off, &nbitmap) ||
+        nsst > (1ULL << 32) || nchunk > (1ULL << 32) ||
+        nsep > (1ULL << 32) || nbitmap > kMaxRunMetaBytes)
+        return std::make_error_code(std::errc::illegal_byte_sequence);
+    if (version >= 2 &&
+        (!ConsumeScalar(buf, off, &nranges) || nranges > (1ULL << 20)))
+        return std::make_error_code(std::errc::illegal_byte_sequence);
+
+    BucketMetadata parsed;
+    parsed.bucket_id = bucket_id;
+    const size_t dash = bucket_id.find('-');
+    if (dash == std::string::npos) return std::make_error_code(std::errc::invalid_argument);
+    try {
+        parsed.bucket_number = std::stoull(bucket_id.substr(dash + 1));
+    } catch (...) {
+        return std::make_error_code(std::errc::invalid_argument);
+    }
+    parsed.prefix_length = prefix;
+    parsed.leading_partial = leading != 0;
+    parsed.sstable_ids.resize(static_cast<size_t>(nsst));
+    for (uint64_t& sid : parsed.sstable_ids)
+        if (!ConsumeScalar(buf, off, &sid))
+            return std::make_error_code(std::errc::illegal_byte_sequence);
+    parsed.chunks.reserve(static_cast<size_t>(nchunk));
+    for (uint64_t i = 0; i < nchunk; ++i) {
+        ChunkEntry c{};
+        uint64_t compressed = 0;
+        if (!ConsumeScalar(buf, off, &c.start_page_index) ||
+            !ConsumeScalar(buf, off, &c.end_page_index) ||
+            !ConsumeScalar(buf, off, &c.num_separators) ||
+            !ConsumeScalar(buf, off, &compressed) || compressed > kMaxRunMetaBytes ||
+            off > buf.size() || buf.size() - off < sizeof(uint64_t) ||
+            compressed > buf.size() - off - sizeof(uint64_t))
+            return std::make_error_code(std::errc::illegal_byte_sequence);
+        c.compressed_size = static_cast<size_t>(compressed);
+        c.compressed_data.assign(buf.begin() + static_cast<ptrdiff_t>(off),
+                                 buf.begin() + static_cast<ptrdiff_t>(off + compressed));
+        off += static_cast<size_t>(compressed);
+        parsed.chunks.push_back(std::move(c));
+    }
+    parsed.chunk_separators.reserve(static_cast<size_t>(nsep));
+    for (uint64_t i = 0; i < nsep; ++i) {
+        uint64_t len = 0;
+        if (!ConsumeScalar(buf, off, &len) || len > kMaxRunMetaBytes ||
+            off > buf.size() || buf.size() - off < sizeof(uint64_t) ||
+            len > buf.size() - off - sizeof(uint64_t))
+            return std::make_error_code(std::errc::illegal_byte_sequence);
+        parsed.chunk_separators.emplace_back(
+            buf.begin() + static_cast<ptrdiff_t>(off),
+            buf.begin() + static_cast<ptrdiff_t>(off + len));
+        off += static_cast<size_t>(len);
+    }
+    parsed.published_key_ranges.reserve(static_cast<size_t>(nranges));
+    for (uint64_t i = 0; i < nranges; ++i) {
+        uint64_t first_len = 0, last_len = 0;
+        if (!ConsumeScalar(buf, off, &first_len) || first_len > kMaxRunMetaBytes ||
+            off > buf.size() || buf.size() - off < sizeof(uint64_t) ||
+            first_len > buf.size() - off - sizeof(uint64_t))
+            return std::make_error_code(std::errc::illegal_byte_sequence);
+        std::vector<uint8_t> first(
+            buf.begin() + static_cast<ptrdiff_t>(off),
+            buf.begin() + static_cast<ptrdiff_t>(off + first_len));
+        off += static_cast<size_t>(first_len);
+        if (!ConsumeScalar(buf, off, &last_len) || last_len > kMaxRunMetaBytes ||
+            off > buf.size() || buf.size() - off < sizeof(uint64_t) ||
+            last_len > buf.size() - off - sizeof(uint64_t))
+            return std::make_error_code(std::errc::illegal_byte_sequence);
+        std::vector<uint8_t> last(
+            buf.begin() + static_cast<ptrdiff_t>(off),
+            buf.begin() + static_cast<ptrdiff_t>(off + last_len));
+        off += static_cast<size_t>(last_len);
+        parsed.published_key_ranges.emplace_back(std::move(first), std::move(last));
+    }
+    if (off > buf.size() || buf.size() - off < sizeof(uint64_t) ||
+        nbitmap > buf.size() - off - sizeof(uint64_t))
+        return std::make_error_code(std::errc::illegal_byte_sequence);
+    parsed.valid_pages_bitmap.assign(
+        buf.begin() + static_cast<ptrdiff_t>(off),
+        buf.begin() + static_cast<ptrdiff_t>(off + nbitmap));
+    off += static_cast<size_t>(nbitmap);
+    if (off + sizeof(uint64_t) != buf.size() ||
+        (!parsed.chunks.empty() && parsed.chunk_separators.size() + 1 != parsed.chunks.size()))
+        return std::make_error_code(std::errc::illegal_byte_sequence);
+
+    for (uint64_t sid : parsed.sstable_ids) {
+        std::ostringstream name;
+        name << data_directory << "/" << bucket_id << "-" << std::hex
+             << std::setfill('0') << std::setw(4) << sid << ".sst";
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(name.str(), ec))
+            return ec ? ec : std::make_error_code(std::errc::no_such_file_or_directory);
+    }
+    *out = std::move(parsed);
+    return {};
+}
+
+}  // namespace
 
 // OLD VERSION - COMMENTED OUT
 /*
@@ -187,9 +393,132 @@ std::error_code BucketMetadata::load_from_disk(
 */
 
 // NEW VERSION - Loads chunk-based fence pointer format
+std::error_code BucketMetadata::save_runmeta_atomic(
+    const std::string& data_directory) const {
+    std::vector<uint8_t> buf;
+    buf.insert(buf.end(), std::begin(kRunMetaMagic), std::end(kRunMetaMagic));
+    AppendScalar<uint32_t>(buf, kRunMetaVersion);
+    AppendScalar<uint32_t>(buf, static_cast<uint32_t>(prefix_length));
+    AppendScalar<uint8_t>(buf, leading_partial ? 1 : 0);
+    for (unsigned i = 0; i < 7; ++i) AppendScalar<uint8_t>(buf, 0);
+    AppendScalar<uint64_t>(buf, sstable_ids.size());
+    AppendScalar<uint64_t>(buf, chunks.size());
+    AppendScalar<uint64_t>(buf, chunk_separators.size());
+    AppendScalar<uint64_t>(buf, valid_pages_bitmap.size());
+    AppendScalar<uint64_t>(buf, published_key_ranges.size());
+    for (uint64_t sid : sstable_ids) AppendScalar<uint64_t>(buf, sid);
+    for (const ChunkEntry& c : chunks) {
+        AppendScalar<uint64_t>(buf, c.start_page_index);
+        AppendScalar<uint64_t>(buf, c.end_page_index);
+        AppendScalar<uint32_t>(buf, c.num_separators);
+        AppendScalar<uint64_t>(buf, c.compressed_data.size());
+        buf.insert(buf.end(), c.compressed_data.begin(), c.compressed_data.end());
+    }
+    for (const auto& sep : chunk_separators) {
+        AppendScalar<uint64_t>(buf, sep.size());
+        buf.insert(buf.end(), sep.begin(), sep.end());
+    }
+    for (const auto& range : published_key_ranges) {
+        AppendScalar<uint64_t>(buf, range.first.size());
+        buf.insert(buf.end(), range.first.begin(), range.first.end());
+        AppendScalar<uint64_t>(buf, range.second.size());
+        buf.insert(buf.end(), range.second.begin(), range.second.end());
+    }
+    buf.insert(buf.end(), valid_pages_bitmap.begin(), valid_pages_bitmap.end());
+    AppendScalar<uint64_t>(buf, RunMetaChecksum(buf.data(), buf.size()));
+    if (buf.size() > kMaxRunMetaBytes)
+        return std::make_error_code(std::errc::file_too_large);
+
+    const std::string path = data_directory + "/" + bucket_id + ".rmeta";
+    const std::string tmp = path + ".tmp";
+    int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return std::error_code(errno, std::system_category());
+    if (!WriteAll(fd, buf.data(), buf.size()) || ::fsync(fd) != 0) {
+        const int e = errno ? errno : EIO;
+        ::close(fd);
+        std::error_code ignored;
+        std::filesystem::remove(tmp, ignored);
+        return std::error_code(e, std::system_category());
+    }
+    if (::close(fd) != 0) {
+        const int e = errno;
+        std::error_code ignored;
+        std::filesystem::remove(tmp, ignored);
+        return std::error_code(e, std::system_category());
+    }
+    std::error_code ec;
+    std::filesystem::rename(tmp, path, ec);
+    if (ec) {
+        std::error_code ignored;
+        std::filesystem::remove(tmp, ignored);
+        return ec;
+    }
+    int dfd = ::open(data_directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dfd < 0) return std::error_code(errno, std::system_category());
+    if (::fsync(dfd) != 0) {
+        const int e = errno;
+        ::close(dfd);
+        return std::error_code(e, std::system_category());
+    }
+    ::close(dfd);
+    return {};
+}
+
+std::optional<BucketMetadata> BucketMetadata::trim_sstable_prefix(
+    size_t sstable_count) const {
+    if (sstable_count == 0) return *this;
+    if (sstable_count > sstable_ids.size()) return std::nullopt;
+    const uint64_t cut_pages = static_cast<uint64_t>(sstable_count) *
+                               PAGES_PER_SSTABLE;
+    size_t first_chunk = 0;
+    while (first_chunk < chunks.size() &&
+           chunks[first_chunk].end_page_index <= cut_pages)
+        ++first_chunk;
+    // A retained chunk may not depend on a base/fence page in a deleted SST.
+    if (first_chunk < chunks.size() &&
+        chunks[first_chunk].start_page_index < cut_pages)
+        return std::nullopt;
+
+    BucketMetadata trimmed = *this;
+    trimmed.leading_partial = true;
+    trimmed.sstable_ids.erase(
+        trimmed.sstable_ids.begin(),
+        trimmed.sstable_ids.begin() + static_cast<ptrdiff_t>(sstable_count));
+    const size_t cut_bitmap_bytes = sstable_count * (PAGES_PER_SSTABLE / 8);
+    if (cut_bitmap_bytes > trimmed.valid_pages_bitmap.size()) return std::nullopt;
+    trimmed.valid_pages_bitmap.erase(
+        trimmed.valid_pages_bitmap.begin(),
+        trimmed.valid_pages_bitmap.begin() + static_cast<ptrdiff_t>(cut_bitmap_bytes));
+    trimmed.chunks.erase(trimmed.chunks.begin(),
+                         trimmed.chunks.begin() + static_cast<ptrdiff_t>(first_chunk));
+    for (ChunkEntry& c : trimmed.chunks) {
+        c.start_page_index -= cut_pages;
+        c.end_page_index -= cut_pages;
+    }
+    const size_t sep_drop = std::min(first_chunk, trimmed.chunk_separators.size());
+    trimmed.chunk_separators.erase(
+        trimmed.chunk_separators.begin(),
+        trimmed.chunk_separators.begin() + static_cast<ptrdiff_t>(sep_drop));
+    if (!trimmed.chunks.empty() &&
+        trimmed.chunk_separators.size() + 1 != trimmed.chunks.size())
+        return std::nullopt;
+    if (trimmed.chunks.empty()) trimmed.chunk_separators.clear();
+    return trimmed;
+}
+
 std::error_code BucketMetadata::load_from_disk(
     const std::string& data_directory,
     const std::string& bucket_id_param) {
+
+    const std::string runmeta_path =
+        data_directory + "/" + bucket_id_param + ".rmeta";
+    std::error_code runmeta_ec;
+    const bool have_runmeta = std::filesystem::is_regular_file(
+        runmeta_path, runmeta_ec);
+    if (runmeta_ec == std::errc::no_such_file_or_directory)
+        runmeta_ec.clear();
+    if (runmeta_ec) return runmeta_ec;
+    if (have_runmeta) return LoadRunMeta(data_directory, bucket_id_param, this);
     
     this->bucket_id = bucket_id_param;
     
@@ -588,4 +917,3 @@ std::error_code BucketMetadata::build_chunks() {
 */
 
 } // namespace axiom
-

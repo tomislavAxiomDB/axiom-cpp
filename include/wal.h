@@ -8,6 +8,7 @@
 #include <mutex>
 #include <atomic>
 #include <system_error>
+#include "mmap_large_allocator.h"
 
 namespace axiom {
 
@@ -36,7 +37,7 @@ struct WALConfig {
 // Flat staging + one write() per flush removes all of it.
 struct WALBuffer {
     // Serialized entries awaiting a flush (wire format, see AppendLocked).
-    std::vector<uint8_t> flat;
+    MmapLargeVector<uint8_t> flat;
 
     // Round-robin counter for memtable selection
     std::atomic<uint32_t> next_memtable_counter;
@@ -191,4 +192,3 @@ private:
 } // namespace axiom
 
 #endif // WAL_H
-

@@ -100,11 +100,13 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     // Key-sorted snapshots of each memtable (spans into the memtable arenas;
     // the sets are locked/rotated, so the arenas outlive this flush). The
     // snapshots must stay alive for the whole merge.
-    using RecordIterator = std::vector<MemtableRecord>::const_iterator;
-    std::vector<std::vector<MemtableRecord>> snapshots;
+    using RecordIterator = MemtableSnapshot::const_iterator;
+    std::vector<MemtableSnapshot> snapshots;
     snapshots.reserve(memtables.size());
+    size_t snapshot_record_count = 0;
     for (const Memtable* memtable : memtables) {
         snapshots.push_back(memtable->SnapshotSorted());
+        snapshot_record_count += snapshots.back().size();
     }
 
     std::vector<RecordIterator> iterators;
@@ -267,9 +269,12 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     // cores busy. The per-SST recovery witness remains separate: it is emitted
     // from the same streamed hashes and fsync'd before publication, but is
     // replayed only when reopening the database, never during compaction.
-    std::vector<uint64_t> flush_all_hashes;
-    std::vector<uint64_t> segment_hashes;
-    if (trl_map != nullptr) segment_hashes.reserve(65536);
+    MmapLargeVector<uint64_t> flush_all_hashes;
+    MmapLargeVector<uint64_t> segment_hashes;
+    if (trl_map != nullptr) {
+        flush_all_hashes.reserve(snapshot_record_count);
+        segment_hashes.reserve(65536);
+    }
     auto flush_segment_hashes = [&]() {
         if (trl_map != nullptr && !segment_hashes.empty()) {
             trl_map->AppendHashesToSegment(segment_hashes.data(),
