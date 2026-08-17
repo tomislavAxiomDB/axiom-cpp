@@ -22,7 +22,6 @@ configure_ycsb() {
   shift 2
   cmake -S "${ycsb_root}" -B "${build_dir}" \
     -DCMAKE_BUILD_TYPE=Release \
-    -DBUILD_TESTING=OFF \
     -DHDR_HISTOGRAM_BUILD_PROGRAMS=OFF \
     -DBIND_AXIOM=OFF \
     -DBIND_ROCKSDB=OFF \
