@@ -3532,9 +3532,9 @@ bool Database::TryCompactOneTier() {
                         ++bsp;
                     // The output replaces the consumed source in one unified
                     // quotient-maplet hash space. Compute the contract from
-                    // that post-merge population: every nonempty level must
-                    // use the same global K = ceil(log2(N_total/p)). Physical
-                    // run fanout is unrelated and must not alter hash width.
+                    // the map's distinct-hash sketch: every nonempty level
+                    // uses the same global K. Physical version fanout affects
+                    // mean candidates and memory, not query-hit probability.
                     uint32_t contract_keff = trl_map_->ContractKeffForLevel(
                         dst_li, n_bound, {src_li});
                     // Fixed-first: size only for the population that exists
@@ -4470,19 +4470,14 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
     if (config_.verbose_tiering) {
         std::cerr << "[tiering] flush start: " << bucket_id << " seq " << seq << std::endl;
     }
-    // When L0 is empty, establish K for the complete next L0 generation
-    // before its first bucket lands.  Widening later can preserve known bits,
-    // but it cannot recover bits that were never stored; sizing from one
-    // measured memtable-set population times the fixed L0 run cap makes every
-    // route losslessly transferable into L1 and prices the configured FPR at
-    // the population that will actually be promoted.  This changes only an
-    // empty layout, so no replay or resident rewrite is involved.
+    // When L0 is empty, establish geometry from the memtable set that is
+    // actually being flushed. Do not multiply it by a run cap or reserve for
+    // future generations: K is the one map-wide target for the DISTINCT hashes
+    // witnessed so far and evolves with the map. A later compaction
+    // re-witnesses full hashes and repays any small regeneration debt.
     {
     std::lock_guard<std::mutex> generation_birth_lock(trl_generation_birth_mutex_);
     const uint32_t l0_li = L0RoutingLevel(memtable_set->L0GenerationSeq());
-    const uint32_t l1_li = RoutingLevelForTier(1);
-    const uint32_t l2_li = RoutingLevelForTier(2);
-    const uint32_t bottom_li = RoutingLevelForTier(3);
     if (trl_map_->GetLevelPackedEntryCount(l0_li) == 0) {
         // Packed==0 alone is not a generation boundary: the bounded insert
         // delta may already contain the first routes of the live generation.
@@ -4494,59 +4489,16 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
     if (trl_map_->GetLevelPackedEntryCount(l0_li) == 0) {
         uint64_t one_set_entries = 0;
         for (Memtable* mt : memtables) one_set_entries += mt->GetEntryCount();
-        const uint64_t generation_entries =
-            one_set_entries > UINT64_MAX / std::max<uint32_t>(1, config_.k_l0)
-                ? UINT64_MAX
-                : one_set_entries * std::max<uint32_t>(1, config_.k_l0);
+        const uint64_t generation_entries = one_set_entries;
         const uint32_t keff = trl_map_->ContractKeffForLevel(
             l0_li, std::max<uint64_t>(1, generation_entries));
-        // A later L0 generation must also remain expressible in the existing
-        // L1 geometry.  Once L1 contains a transferred generation its minimum
-        // known width is the exact lower bound for all subsequent sources.
-        uint32_t l1_keff = 0;
-        const auto transfer_levels = trl_map_->GetLevelLayout();
-        if (transfer_levels.size() > l1_li &&
-            transfer_levels[l1_li].cfg.valueBits != 0) {
-            l1_keff = static_cast<uint32_t>(
-                          transfer_levels[l1_li].cfg.bitSpacePower) +
-                      transfer_levels[l1_li].cfg.lookaheadBits;
-        }
-        uint32_t bottom_keff = 0;
-        if (transfer_levels.size() > bottom_li &&
-            transfer_levels[bottom_li].cfg.valueBits == 0) {
-            const uint64_t bottom_n = trl_map_->GetLevelPackedEntryCount(bottom_li);
-            // Include a currently populated L1 as well.  L0 may begin its
-            // next generation while the first L1->bottom transfer is still
-            // building the data output; at that instant L2 is still empty and
-            // L1 is precisely the future resident bottom population.  Omitting
-            // it births an irreversible one-bit deficit in that L0 generation.
-            const uint64_t l1_n = trl_map_->GetLevelPackedEntryCount(l1_li);
-            const uint64_t l2_n = trl_map_->GetLevelPackedEntryCount(l2_li);
-            // L1 holds two complete promoted generations before its bottom
-            // fold, and one additional L0 generation can already be in the
-            // L0->L1 transfer pipeline while L1 is still reported empty.
-            // Grade for those three bounded generations.  This is the actual
-            // pipeline horizon, not a live-key projection, and prevents an
-            // irreversible one-bit deficit without storing any extra routes.
-            uint64_t projected = generation_entries > UINT64_MAX / 3
-                ? UINT64_MAX : generation_entries * 3;
-            projected = projected > UINT64_MAX - l1_n
-                ? UINT64_MAX : projected + l1_n;
-            projected = projected > UINT64_MAX - l2_n
-                ? UINT64_MAX : projected + l2_n;
-            projected = projected > UINT64_MAX - bottom_n
-                ? UINT64_MAX : projected + bottom_n;
-            bottom_keff = trl_map_->ContractKeffForLevel(
-                bottom_li, std::max<uint64_t>(1, projected));
-        }
-        const uint32_t transfer_keff = std::max({keff, l1_keff, bottom_keff});
         if (std::getenv("AXIOM_TRANSFER_TRACE") != nullptr) {
             std::cerr << "[generation-birth] entries=" << generation_entries
-                      << " own-k=" << keff << " l1-k=" << l1_keff
-                      << " bottom-k=" << bottom_keff
-                      << " chosen-k=" << transfer_keff << std::endl;
+                      << " observed-distinct="
+                      << trl_map_->GetDistinctHashEstimate()
+                      << " global-k=" << keff << std::endl;
         }
-        if (transfer_keff != 0) {
+        if (keff != 0) {
             // Empty L0 slots are recycled physical layouts. Keeping the old
             // slot's bsp while only increasing lookahead leaves a small slot
             // (observed bsp17) to receive a complete ~3M-entry generation;
@@ -4561,7 +4513,7 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
                        static_cast<double>(std::max<uint64_t>(1, generation_entries)))
                 ++bsp0;
             const uint8_t la0 = static_cast<uint8_t>(std::clamp<uint32_t>(
-                transfer_keff > bsp0 ? transfer_keff - bsp0 : 1u, 1u, 56u));
+                keff > bsp0 ? keff - bsp0 : 1u, 1u, 56u));
             // A try-lock refusal is not permission to write with stale spare
             // geometry. Wait until either we establish this birth contract or
             // an earlier flush worker has populated the already-contracted

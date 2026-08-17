@@ -49,6 +49,31 @@ void RunTRLMapSerializeTests(std::optional<uint64_t> seed) {
         map1.Put(kv.key.data(), kv.key.size(), kv.value);
     }
 
+    // Query-FPR cardinality is DISTINCT hashes, not physical version-routes.
+    // Add a second route for every key and prove that the sketch (and therefore
+    // K) does not double. At U=100,p=5%, the conservative contract is K=11;
+    // incorrectly sizing from 200 physical routes would select K=12.
+    const uint64_t distinct_once = map1.GetDistinctHashEstimate();
+    for (const auto& kv : kvs) {
+        map1.Put(kv.key.data(), kv.key.size(), static_cast<uint16_t>(kv.value ^ 1u));
+    }
+    const uint64_t distinct_twice = map1.GetDistinctHashEstimate();
+    if (distinct_once < 90 || distinct_once > 110 ||
+        distinct_twice != distinct_once) {
+        std::cerr << "Distinct-hash estimate failed: once=" << distinct_once
+                  << " twice=" << distinct_twice << std::endl;
+        std::exit(1);
+    }
+    map1.StartLevelLoadWorkers(0.0, std::chrono::milliseconds(1000), 0.0,
+                               0.785, 0.05);
+    const uint32_t query_k = map1.ContractKeffForLevel(0, 200, {}, false);
+    map1.StopLevelLoadWorkers();
+    if (query_k != 11) {
+        std::cerr << "Distinct-hash query-FPR contract expected K=11, got "
+                  << query_k << std::endl;
+        std::exit(1);
+    }
+
     // Sanity: Get from map1 before serialize must return our values
     for (size_t i = 0; i < kvs.size(); i++) {
         const KV& kv = kvs[i];

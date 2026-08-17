@@ -494,9 +494,13 @@ void TRLMap::ResetLevelPackedEntryCountsForLayout(size_t num_levels) {
         return;
     }
     // Fixed capacity (kTrlMaxLevels): the array is read/updated lock-free by
-    // every insert and remove, so it must never move. AddLevel grows only the
-    // active length (value-initialized slots are already zero).
+    // every insert and remove, so it must never move. Under C++17 the default
+    // constructor of std::atomic<T> does NOT initialize its contained T;
+    // explicitly zero every slot before any contract read. Contract decisions
+    // must never depend on allocator contents in dormant level counters.
     level_packed_entry_counts_ = std::make_unique<std::atomic<uint64_t>[]>(kTrlMaxLevels);
+    for (size_t i = 0; i < kTrlMaxLevels; ++i)
+        level_packed_entry_counts_[i].store(0, std::memory_order_relaxed);
 }
 
 void TRLMap::RecountLevelPackedEntryCountsFromChunks(const Layout& lay) {
@@ -518,6 +522,63 @@ void TRLMap::RecountLevelPackedEntryCountsFromChunks(const Layout& lay) {
 uint64_t TRLMap::GetLevelPackedEntryCount(size_t level_index) const {
     if (!level_packed_entry_counts_ || level_index >= level_packed_entry_counts_len_) return 0;
     return level_packed_entry_counts_[level_index].load(std::memory_order_relaxed);
+}
+
+void TRLMap::ObserveDistinctHashPrefix(uint64_t hash, uint32_t known_high_bits) {
+    // Use the HIGH hash bits because .trl durability witnesses preserve a
+    // high-bit prefix, not the low suffix. This makes restart reconstruction
+    // possible without storing an extra full hash per route.
+    if (known_high_bits < kDistinctHllPrecision) return;
+    const size_t index = static_cast<size_t>(
+        hash >> (64 - kDistinctHllPrecision));
+    const uint64_t remaining = hash << kDistinctHllPrecision;
+    const uint32_t available = std::min<uint32_t>(
+        64 - kDistinctHllPrecision,
+        known_high_bits - kDistinctHllPrecision);
+    // A truncated prefix cannot distinguish a longer zero run. Record the
+    // conservative censored rank available+1 instead of mistaking the padded
+    // low zeroes for real hash bits. With K chosen for a 5% query target, only
+    // about 5% of registers are censored; the 3% population margin covers the
+    // resulting small downward bias as well as HLL sampling error.
+    const uint32_t raw_rank = remaining == 0
+        ? 64 - kDistinctHllPrecision + 1
+        : static_cast<uint32_t>(__builtin_clzll(remaining) + 1);
+    const uint8_t rank = static_cast<uint8_t>(
+        std::min<uint32_t>(raw_rank, available + 1));
+    uint8_t old = distinct_hll_[index].load(std::memory_order_relaxed);
+    while (old < rank &&
+           !distinct_hll_[index].compare_exchange_weak(
+               old, rank, std::memory_order_relaxed,
+               std::memory_order_relaxed)) {}
+    distinct_hll_observations_.fetch_add(1, std::memory_order_relaxed);
+}
+
+void TRLMap::ObserveDistinctHashes(const uint64_t* hashes, size_t n) {
+    if (hashes == nullptr || n == 0) return;
+    for (size_t i = 0; i < n; ++i)
+        ObserveDistinctHashPrefix(hashes[i], 64);
+}
+
+uint64_t TRLMap::GetDistinctHashEstimate() const {
+    if (distinct_hll_observations_.load(std::memory_order_relaxed) == 0) return 0;
+    constexpr double m = static_cast<double>(kDistinctHllRegisters);
+    const double alpha = 0.7213 / (1.0 + 1.079 / m);
+    double inverse_sum = 0.0;
+    uint64_t zeroes = 0;
+    for (const auto& reg : distinct_hll_) {
+        const uint8_t rank = reg.load(std::memory_order_relaxed);
+        inverse_sum += std::ldexp(1.0, -static_cast<int>(rank));
+        if (rank == 0) ++zeroes;
+    }
+    double estimate = alpha * m * m / inverse_sum;
+    // HyperLogLog's linear-counting correction removes its small-cardinality
+    // bias. At the populations that select production K, the raw estimator is
+    // used and has 1.04/sqrt(m) ~= 0.81% standard error.
+    if (estimate <= 2.5 * m && zeroes != 0)
+        estimate = m * std::log(m / static_cast<double>(zeroes));
+    if (!std::isfinite(estimate) || estimate <= 0.0) return 0;
+    if (estimate >= static_cast<double>(UINT64_MAX)) return UINT64_MAX;
+    return static_cast<uint64_t>(std::llround(estimate));
 }
 
 uint64_t TRLMap::GetTotalEntriesCapacityBytes() const {
@@ -2013,7 +2074,12 @@ bool TRLMap::Replay() {
         hashes.reserve(std::min(kReplayBatchHashes, buf.size()));
         auto insert_batch = [&]() {
             if (hashes.empty()) return;
-            PutHashBatch(hashes.data(), hashes.size(), route_value);
+            // Cardinality was observed with each record's persisted prefix
+            // width below. Do not reinterpret its zero-padded suffix as a
+            // full 64-bit hash here.
+            PutHashBatchDirect(hashes.data(), hashes.size(), route_value,
+                               std::string(), false, false, false, false,
+                               false);
             hashes.clear();
         };
         size_t off = 0;
@@ -2033,6 +2099,7 @@ bool TRLMap::Replay() {
                 hash_top |= static_cast<uint64_t>(buf[off + 1 + i]) << (i * 8);
             }
             uint64_t hash = (num_bits >= 64) ? hash_top : (hash_top << (64 - num_bits));
+            ObserveDistinctHashPrefix(hash, num_bits);
             hashes.push_back(hash);
             if (hashes.size() >= kReplayBatchHashes) insert_batch();
             off += 1 + payload_bytes;
@@ -4069,16 +4136,23 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
 // One map, one hash-output space. Every nonempty level uses this same integral
 // K, so a lookup behaves as probing partitions of one quotient-maplet rather
 // than summing independently tuned per-level filters.
-static int ComputeGlobalContractK(const std::vector<uint64_t>& counts, double p) {
-    if (p <= 0.0 || counts.empty()) return 0;
-    uint64_t N = 0;
-    for (uint64_t c : counts) {
-        if (N > UINT64_MAX - c) { N = UINT64_MAX; break; }
-        N += c;
-    }
-    if (N == 0) return 0;
+//
+// QUERY FPR is governed by DISTINCT key hashes, not physical version-routes.
+// Copies of one key in several LSM runs carry the same K-bit prefix: for a
+// negative query their match events are perfectly correlated. They increase
+// mean false candidates (and disk probes) but count once toward the probability
+// of getting at least one candidate. Treating every physical copy as an
+// independent event made K jump one bit at ordinary churn space amplification
+// and drove a 5% query target down near 2.5% at rest.
+static int ComputeGlobalContractK(uint64_t distinct_hashes, double query_p) {
+    if (query_p <= 0.0 || distinct_hashes == 0) return 0;
+    // If matches are Poisson with mean lambda=U/2^K, then
+    // P(at least one) = 1-exp(-lambda). Use the exact inversion rather than
+    // the small-p approximation lambda~=p.
+    const double lambda_budget = -std::log1p(-std::min(query_p, 0.999999999));
+    if (!(lambda_budget > 0.0)) return 0;
     int k = static_cast<int>(std::ceil(
-        std::log2(static_cast<double>(N) / p)));
+        std::log2(static_cast<double>(distinct_hashes) / lambda_budget)));
     if (k < 2) k = 2;
     if (k > 64) k = 64;
     return k;
@@ -4117,7 +4191,17 @@ uint32_t TRLMap::ContractKeffForLevel(uint32_t level_index, uint64_t n_projected
     counts[level_index] = n_projected;
     for (uint32_t c : consumed)
         if (c < L && c != level_index) counts[c] = 0;
-    const int global_k = ComputeGlobalContractK(counts, p);
+    const uint64_t distinct_estimate = GetDistinctHashEstimate();
+    // At the very first generation birth the sketch is necessarily empty
+    // because no route has been emitted yet. The witnessed output population
+    // is the only available bound. Once any hashes have been observed, use the
+    // sketch alone: n_projected is a PHYSICAL route count and reintroducing it
+    // would count duplicate versions independently.
+    const uint64_t query_population = distinct_estimate != 0
+        ? static_cast<uint64_t>(std::ceil(
+              static_cast<double>(distinct_estimate) * 1.03))
+        : n_projected;
+    const int global_k = ComputeGlobalContractK(query_population, p);
     bool stable_value_level = false;
     {
         RcuReadGuard rcu;
@@ -4131,7 +4215,9 @@ uint32_t TRLMap::ContractKeffForLevel(uint32_t level_index, uint64_t n_projected
         std::cerr << "[trl-contract] level=" << level_index << " p=" << p
                   << " counts=[";
         for (uint64_t c : counts) std::cerr << " " << c;
-        std::cerr << " ] global-k=" << global_k << std::endl;
+        std::cerr << " ] distinct-hll=" << distinct_estimate
+                  << " query-pop-upper=" << query_population
+                  << " global-k=" << global_k << std::endl;
     }
     return static_cast<uint32_t>(std::max(1, global_k));
 }
@@ -4204,33 +4290,17 @@ void TRLMap::LevelLoadWorkerMain() {
                 governor_stable_.resize(nlevels, 0);
                 governor_last_migrate_.resize(nlevels, -1000000);
             }
-            // K sets the FPR: FPR ~= N_total / 2^K, so K = ceil(log2(N_total/p)).
-            // Independent of the per-level bsp/la split; the split is chosen for
-            // memory below. Computed once per poll from the live total.
-            // The contract is one integral K shared by every level.
+            // K sets negative-query FPR from DISTINCT key hashes. Physical
+            // version-route copies are deliberately absent: their fingerprint
+            // events are correlated, though they still count independently in
+            // mean-candidate and memory metrics. The 3% upper margin is ~3.7
+            // standard errors for the 16K-register sketch.
             if (level_load_governor_fpr_ > 0.0) {
-                std::vector<uint64_t> counts(nlevels, 0);
-                const uint64_t zmask =
-                    contract_zero_mask_.load(std::memory_order_relaxed);
-                uint64_t n_total = 0;
-                for (size_t j = 0; j < nlevels; ++j) {
-                    // Pending merge outputs hold transient COPIES of still-
-                    // live inputs (insert-before-remove); counting them
-                    // doubles the population mid-window and re-lifts floor
-                    // births. The inputs remain the authoritative count.
-                    counts[j] = (j < 64 && ((zmask >> j) & 1ULL))
-                                    ? 0
-                                    : level_packed_entry_counts_[j].load(
-                                          std::memory_order_relaxed);
-                    n_total += counts[j];
-                }
-                if (n_total > 0) {
-                    const double kd = std::log2(static_cast<double>(n_total) /
-                                                level_load_governor_fpr_);
-                    K_target = static_cast<int>(std::ceil(kd));
-                    if (K_target < 2) K_target = 2;
-                    if (K_target > 64) K_target = 64;
-                }
+                const uint64_t distinct_estimate = GetDistinctHashEstimate();
+                const uint64_t query_population = static_cast<uint64_t>(
+                    std::ceil(static_cast<double>(distinct_estimate) * 1.03));
+                K_target = ComputeGlobalContractK(query_population,
+                                                  level_load_governor_fpr_);
             }
         }
 
@@ -4303,7 +4373,7 @@ void TRLMap::LevelLoadWorkerMain() {
 
             // ── K-governor ────────────────────────────────────────────────────
             // Two independent decisions (docs/trlmap_k_governor.md):
-            //   (a) K = ceil(log2(N_total/p)) sets the FPR — the SUM bsp+la.
+            //   (a) one K from distinct hashes sets query FPR — the SUM bsp+la.
             //   (b) split K into (bsp, la) per level to minimise memory: the
             //       unconstrained optimum pins bsp to fill f_target, la = K-bsp,
             //       then clamp into the feasible box (deep levels at low K hit the
@@ -5021,6 +5091,7 @@ std::vector<uint32_t> TRLMap::GetChunkContinuationPositions(uint64_t chunkIdx, b
 void TRLMap::Put(const uint8_t* key, size_t keyLen, uint16_t value,
                  const std::string& sstable_id) {
     uint64_t hash = HashKey(key, keyLen);
+    ObserveDistinctHashes(&hash, 1);
     InsertFromHash(hash, value, false, sstable_id);
 }
 
@@ -5038,6 +5109,7 @@ void TRLMap::PutHashBatch(uint64_t* hashes, size_t n, uint16_t value,
         PutHashBatchDirect(hashes, n, value, sstable_id, replace, append_to_run);
         return;
     }
+    ObserveDistinctHashes(hashes, n);
     // The SEGMENT append must stay synchronous -- TakeSstableSegment reads it to
     // build the .trl bytes for the sstable about to be written -- so only the
     // index insert is deferred.
@@ -5139,7 +5211,9 @@ void TRLMap::DeltaFold() {
         delta_entries_.fetch_sub(drained, std::memory_order_relaxed);
     for (auto& e : by_value)
         if (!e.second.empty())
-            PutHashBatchDirect(e.second.data(), e.second.size(), e.first);
+            PutHashBatchDirect(e.second.data(), e.second.size(), e.first,
+                               std::string(), false, false, false, false,
+                               false);
 }
 
 void TRLMap::DrainInsertDelta() {
@@ -5266,8 +5340,11 @@ void TRLMap::ObserveDuplication(const uint64_t* hashes, size_t n, uint16_t value
 
 void TRLMap::PutHashBatchDirect(uint64_t* hashes, size_t n, uint16_t value,
                           const std::string& sstable_id, bool replace,
-                          bool append_to_run, bool presorted, bool width_frozen) {
+                          bool append_to_run, bool presorted, bool width_frozen,
+                          bool observe_cardinality) {
     if (n == 0) return;
+
+    if (observe_cardinality) ObserveDistinctHashes(hashes, n);
 
     // Duplication observation FIRST: before the in-place radix sort (so the
     // stride walks arrival order) and outside every lock this function takes.
@@ -6209,12 +6286,11 @@ std::string TRLMap::DrainDiagString() const {
     int field_k_drift_levels = 0;
     int global_k = 0;
     if (level_load_governor_fpr_ > 0.0) {
-        std::vector<uint64_t> counts(lay.levels.size(), 0);
-        const uint64_t zmask = contract_zero_mask_.load(std::memory_order_relaxed);
-        for (size_t li = 0; li < lay.levels.size(); ++li)
-            if (li >= 64 || ((zmask >> li) & 1ULL) == 0)
-                counts[li] = GetLevelPackedEntryCount(li);
-        global_k = ComputeGlobalContractK(counts, level_load_governor_fpr_);
+        const uint64_t distinct_estimate = GetDistinctHashEstimate();
+        const uint64_t query_population = static_cast<uint64_t>(std::ceil(
+            static_cast<double>(distinct_estimate) * 1.03));
+        global_k = ComputeGlobalContractK(query_population,
+                                          level_load_governor_fpr_);
     }
     for (size_t li = 0; li < lay.levels.size(); ++li) {
         const LevelState& st = lay.levels[li];
@@ -6311,7 +6387,8 @@ std::string TRLMap::DrainDiagString() const {
     // current widths + entry weights predict a Get pays TODAY. Measured
     // wasted-probes fp= should track FC_NOW; the FC_NOW/FC_TOTAL ratio, in
     // log2, is the whole tree's regeneration debt in bits.
-    os << " | K_GLOBAL=" << global_k
+    os << " | U_HASHES=" << GetDistinctHashEstimate()
+       << " K_GLOBAL=" << global_k
        << " K_FIELD_DRIFT_LEVELS=" << field_k_drift_levels
        << " FC_TOTAL=" << std::setprecision(3) << fc_total
        << " FC_NOW=" << std::setprecision(3) << fc_now_total;
@@ -7026,7 +7103,7 @@ bool TRLMap::TransferLevelFingerprints(uint32_t source_level,
             // source level remained unavailable to producers.
             PutHashBatchDirect(fingerprints.data(), fingerprints.size(),
                                destination_value, std::string(), false, false,
-                               true, true);
+                               true, true, false);
             const uint64_t after = destination_level < level_packed_entry_counts_len_
                 ? level_packed_entry_counts_[destination_level].load(
                       std::memory_order_relaxed)

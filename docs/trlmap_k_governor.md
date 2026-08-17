@@ -20,8 +20,10 @@ Two derived quantities drive everything:
 - **Fill** `f = N / 2^bsp` = entries per slot. Positional cost (bitmap + chunk
   struct amortized over entries) is `C(f) = 1.13/f + log2 f` bits/key, minimized
   at `f = ln2 ≈ 0.69`.
-- **Output space** `K = bsp + la` = total hash bits consumed for routing. Global
-  false-positive rate is `FPR ≈ N_total / 2^K`.
+- **Output space** `K = bsp + la` = total hash bits consumed for routing. If `U`
+  is the number of distinct key hashes, negative-query FPR is approximately
+  `1 - exp(-U / 2^K)`. Physical duplicate versions share the same hash prefix,
+  so they increase mean candidates and probe work but not this hit probability.
 
 Today the widen/narrow worker is **reactive and threshold-based**: a level
 widens (`bsp+1`, halving fill) when fill exceeds ~0.70, narrows (`bsp-1`,
@@ -49,22 +51,22 @@ actuators.
 
 Inputs:
 
-1. `N_i` — each level's live entry count (already measured;
-   `GetLevelPackedEntryCount`). Note `N_total == on-disk physical KV count`
-   exactly (verified: entries/disk-KV = 1.000), so `N` is honest, not inflated.
+1. `N_i` — each level's physical route count (already measured;
+   `GetLevelPackedEntryCount`) for its memory-optimal fill, plus `U`, the map's
+   distinct 64-bit key-hash cardinality (a 16 KiB HyperLogLog) for query FPR.
 2. `p` — target FPR. The accuracy you actually want; becomes an owned dial.
 
 Derived (the whole governor in three lines):
 
 ```
 bsp_i = round( log2( N_i / f_target ) ),  f_target = ln2 ≈ 0.69
-K     = ceil( log2(N_total) + log2(1/p) )
+lambda_p = -ln(1-p)
+K        = ceil( log2(U / lambda_p) )
 la_i  = K - bsp_i
 ```
 
 - `bsp_i` sizes each level's bitspace to optimal fill from its own entry count.
-- `K` is exactly the output space needed to hold global FPR at `p`
-  (`FPR ≈ N_total/2^K = p`).
+- `K` is the integral output space needed to hold negative-query FPR at `p`.
 - `la_i` is the remainder. Deep/large levels (big bsp) get short lookahead;
   shallow/small levels (small bsp) get long lookahead — all sharing one uniform
   `K`. This is the Monkey-optimal allocation of a fixed bit budget across levels,
@@ -74,7 +76,7 @@ This is exactly parts 2 and 3 of the sizing rule:
 
 1. `entries == N` (on-disk copies) — **already satisfied for free** (measured
    ratio 1.000; compaction maintains it).
-2. `K` tracks `N` and `p` — the governor's `K`.
+2. `K` tracks distinct hash cardinality `U` and `p` — the governor's `K`.
 3. `bsp_i` sizes to target fill — the governor's `bsp_i`.
 
 ## 3. Payoffs
@@ -86,7 +88,7 @@ This is exactly parts 2 and 3 of the sizing rule:
    lookahead bits) until FPR rises to `p`, banking freed bits. This is also the
    instrument for the bits/key-vs-FPR head-to-head vs RocksDB: sweep `p`, read
    off `(bits/key, FPR)`.
-3. **Keeps FPR flat as the DB scales.** `K = log2(N) + log2(1/p)` grows with `N`,
+3. **Keeps FPR flat as the DB scales.** `K = log2(U/-ln(1-p))` grows with `U`,
    so FPR stays at `p` from toy scale to 1B. (The unified index also means FPR
    does not compound with run count — measured 0.28% identical under churn and at
    rest, vs RocksDB's per-SST blooms compounding to ~17.6% under the same churn.)
@@ -137,7 +139,7 @@ reader-safe RCU layout-rebuild migration (measured 0 reader misses under churn).
   query lands in a slot with `fill = N/2^bsp` entries and false-matches each with
   prob `2^-la`, so `FPR ≈ fill × 2^-la = N/2^(bsp+la) = N/2^K` — bsp and la cancel
   into their sum. Therefore the governor factors into two independent decisions:
-    1. **Maintain `K = log2(N_total / p)`** — the accuracy dial. The *sum*,
+    1. **Maintain `K = log2(U / -ln(1-p))`** — the query-accuracy dial. The *sum*,
        agnostic to the split.
     2. **Split `K` into `(bsp_i, la_i)` per level to minimize memory** — the split
        is FPR-neutral but trades chunk tables (bsp/fill) against buffers (la).

@@ -295,7 +295,8 @@ public:
     void PutHashBatchDirect(uint64_t* hashes, size_t n, uint16_t value,
                             const std::string& sstable_id = std::string(),
                             bool replace = false, bool append_to_run = false,
-                            bool presorted = false, bool width_frozen = false);
+                            bool presorted = false, bool width_frozen = false,
+                            bool observe_cardinality = true);
     // Compaction domain transfer variant. The caller must hold
     // AcquireSweepWidthFreeze(); this preserves ordinary live-entry accounting
     // without recursively acquiring the width freeze.
@@ -534,19 +535,12 @@ public:
     // (caller retries next pass).
     bool ResizeEmptyLevel(uint32_t level_idx, uint8_t bsp, uint8_t la);
 
-    // The integral keff (bsp+la) the FPR contract assigns THIS level, with
-    // its live count replaced by n_projected. Fractional-K mix: the global
-    // contract K = log2(N/p) is fractional; rounding every level up (ceil)
-    // overpays up to 1 bit/entry for fp below target. The minimum-memory
-    // integral assignment gives floor(K) to the largest levels while the
-    // fp budget holds and ceil to the rest; governor and flip-site resize
-    // both use it, so they cannot disagree. Returns 0 when no FPR target
-    // is configured (caller falls back to sibling geometry).
-    // `consumed` lists levels whose entries the projected population REPLACES
-    // (merge inputs): they are zeroed in the count so N reflects the
-    // post-merge tree. Without this, sizing the bottom spare during a
-    // resident rewrite double-counted the old resident (~2x N -> kd one bit
-    // high -> floor(kd) reproduced the old ceil geometry bit-for-bit).
+    // Return the single nonzero integral K target shared by the map. Query FPR
+    // is sized from the distinct-hash sketch, not physical version routes.
+    // `n_projected` is used only at first birth, before any hash has been
+    // witnessed; thereafter it remains useful for diagnostics while observed
+    // distinct cardinality governs K. `consumed` adjusts those diagnostics for
+    // a merge transition.
     uint32_t ContractKeffForLevel(uint32_t level_index, uint64_t n_projected,
                                   const std::vector<uint32_t>& consumed = {},
                                   bool diagnostics = true) const;
@@ -671,6 +665,12 @@ public:
     // Relaxed counter per level: total packed entries in that level's chunks. Updated on Put
     // insert, RemoveOneEntryAt, and Compact. Resized to zero when layout is rebuilt.
     uint64_t GetLevelPackedEntryCount(size_t level_index) const;
+    // Approximate number of DISTINCT 64-bit key hashes ever routed by this
+    // map. A key may have several physical version-routes, but those copies
+    // share one fingerprint and therefore contribute once to negative-query
+    // hit probability. Used for the query-FPR K contract; physical route
+    // counts remain the denominator for memory and mean-candidate reporting.
+    uint64_t GetDistinctHashEstimate() const;
 
     // Diagnostic: sum of capacityBytes across all chunks — the exact number of
     // bytes currently allocated (via Rinne) for entries buffers. Reads are
@@ -1037,6 +1037,21 @@ private:
     std::unique_ptr<std::atomic<uint64_t>[]> level_packed_entry_counts_;
     size_t level_packed_entry_counts_len_ = 0;
 
+    // Global HyperLogLog over key hashes. Live writes observe all 64 bits;
+    // restart observes the high-bit prefixes retained by durable .trl
+    // witnesses and treats an exhausted prefix as a censored rank. Axiom
+    // currently has no key deletion operation: updates and compactions only
+    // add another witness of an existing hash, while fresh inserts add one new
+    // hash. Consequently an insertion-only sketch matches the lifecycle.
+    // 2^14 one-byte registers cost 16 KiB/map and have ~0.81% standard error.
+    static constexpr unsigned kDistinctHllPrecision = 14;
+    static constexpr size_t kDistinctHllRegisters =
+        size_t{1} << kDistinctHllPrecision;
+    std::array<std::atomic<uint8_t>, kDistinctHllRegisters> distinct_hll_{};
+    std::atomic<uint64_t> distinct_hll_observations_{0};
+    void ObserveDistinctHashes(const uint64_t* hashes, size_t n);
+    void ObserveDistinctHashPrefix(uint64_t hash, uint32_t known_high_bits);
+
     // IN-FLIGHT WRITERS PER LEVEL. level_packed_entry_counts_ is a POST-EMIT add
     // (PutHashBatchSection:4726 adds once the whole section is written), so a level going
     // empty -> populated has a window where its chunks already hold entries and the counter
@@ -1083,12 +1098,11 @@ private:
     // transient N swings: a target must persist kGovernorStable polls before the
     // worker steps toward it.
     double level_load_governor_target_ = 0.0;
-    // Governor target FPR p: when > 0, K = ceil(log2(N_total/p)) is maintained
-    // (via rela) and the per-level bsp/la split is solved for memory. 0 = Stage 1
-    // (bsp/fill targeting only; la left to the widen/narrow coupling).
+    // Governor target negative-query FPR p: when > 0, one K is maintained from
+    // distinct key-hash cardinality (via rela), and the per-level bsp/la split
+    // is solved for memory. Physical version-routes instead determine mean
+    // candidate count and memory. 0 = Stage 1 (bsp/fill targeting only).
     double level_load_governor_fpr_ = 0.0;
-    // Nonzero fixes the unified hash-space K for the declared population
-    // horizon. This prevents K from changing as an online load ramps up.
 
     // Levels in merge transition (bit i = level i; kTrlMaxLevels = 64).
     // The rewrite overlap (insert-before-remove) double-counts keys: a

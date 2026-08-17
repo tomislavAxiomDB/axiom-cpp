@@ -347,14 +347,11 @@ struct DatabaseConfig {
     // round(log2(N_i / this)), i.e. target fill = this (~0.69 = ln2 optimum).
     // 0 = legacy threshold mode.
     double trlmap_governor_fill_target = 0.0;
-    // Governor target FPR (docs/trlmap_k_governor.md). When > 0 (with a fill
-    // target set), the governor maintains K = ceil(log2(N_total/this)) and solves
-    // the per-level bsp/la split for memory. 0 = fill targeting only.
+    // Governor target negative-query FPR (docs/trlmap_k_governor.md). When > 0
+    // (with a fill target set), K is derived from distinct key-hash cardinality;
+    // duplicate physical versions remain correlated for query-FPR purposes.
+    // The governor then solves the per-level bsp/la split for memory.
     double trlmap_governor_fpr = 0.0;
-    // Fixed physical-route population horizon for the unified hash-space K.
-    // This includes versions awaiting compaction, not merely live user keys:
-    // packed fingerprints cannot acquire a new hash bit after birth. Supplying
-    // the conservative route horizon establishes one K before the first route.
     size_t trlmap_widen_poll_ms = 100;
     // Log every flush and every tier merge (start + commit) to stderr. For tests/debugging.
     bool verbose_tiering = false;

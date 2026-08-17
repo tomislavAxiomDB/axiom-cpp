@@ -3345,6 +3345,7 @@ int main(int argc, char* argv[]) {
             std::cerr << "GetTRLMap() returned null" << std::endl;
             return 1;
         }
+        const uint64_t phase1_distinct = trl1->GetDistinctHashEstimate();
         std::map<std::vector<uint8_t>, std::vector<uint16_t>> phase1_results;
         int phase1_keys_with_one = 0;
         int phase1_total_values = 0;
@@ -3374,6 +3375,21 @@ int main(int argc, char* argv[]) {
             std::cerr << "GetTRLMap() returned null after reopen" << std::endl;
             return 1;
         }
+        const uint64_t phase2_distinct = trl2->GetDistinctHashEstimate();
+        const uint64_t distinct_tolerance = std::max<uint64_t>(
+            2, static_cast<uint64_t>(std::ceil(phase1_distinct * 0.03)));
+        const uint64_t distinct_delta = phase1_distinct > phase2_distinct
+            ? phase1_distinct - phase2_distinct
+            : phase2_distinct - phase1_distinct;
+        if (phase1_distinct == 0 || phase2_distinct == 0 ||
+            distinct_delta > distinct_tolerance) {
+            std::cerr << "TRLMap distinct-hash recovery FAILED: before="
+                      << phase1_distinct << " after=" << phase2_distinct
+                      << " tolerance=" << distinct_tolerance << std::endl;
+            return 1;
+        }
+        std::cout << "  Distinct-hash estimate before/after replay: "
+                  << phase1_distinct << " / " << phase2_distinct << std::endl;
         int mismatches = 0;
         int keys_with_at_least_one = 0;
         int total_values_returned = 0;
@@ -3980,11 +3996,10 @@ int main(int argc, char* argv[]) {
         // went 0.05 -> 2.59. The 4-level config was only safe by accident, because deeper
         // levels dragged k_target to 29-34.
         //
-        // The FPR governor already computes the right thing (trl_map.cpp: K_target =
-        // ceil(log2(N_total / p))); it was simply never enabled. p = 0.05 gives K=30 at 52M
-        // entries, which is the geometry the healthy runs had and the 11.5-11.7 bits/key
-        // operating point -- so this restores the intended design point rather than
-        // spending extra memory.
+        // The FPR governor is enabled by default. Its K contract is based on
+        // distinct key hashes (negative-query hit probability), while physical
+        // version-routes are reported separately as mean false candidates and
+        // remain the memory-accounting denominator.
         double update_frac = 0.5, widen_ratio = 0.5, narrow_ratio = 0.0,
                governor_fill = 0.785, governor_fpr = 0.05;
         long long memtable_kb = 512;  // default 512 KB; bump for large runs
@@ -4058,7 +4073,17 @@ int main(int argc, char* argv[]) {
         }
         std::error_code ec;
         std::filesystem::remove_all(data_dir, ec);
+        if (ec) {
+            std::cerr << "cannot clear churn data directory '" << data_dir
+                      << "': " << ec.message() << std::endl;
+            return 1;
+        }
         std::filesystem::create_directories(data_dir, ec);
+        if (ec) {
+            std::cerr << "cannot create churn data directory '" << data_dir
+                      << "': " << ec.message() << std::endl;
+            return 1;
+        }
 
         axiom::DatabaseConfig config;
         config.data_directory = data_dir;
@@ -4182,8 +4207,8 @@ int main(int argc, char* argv[]) {
                   << " memtable_bytes=" << config.max_memtable_size
                   << " max_adaptive_memtable_bytes="
                   << config.max_adaptive_memtable_size
-                  << " target_mean_candidates=" << config.trlmap_governor_fpr
-                  << " k_policy=adaptive-current-route-population"
+                  << " target_query_fpr=" << config.trlmap_governor_fpr
+                  << " k_policy=adaptive-distinct-hash-cardinality"
                   << " lazy_segments="
                   << (std::getenv("AXIOM_TRLMAP_LAZY_SEGS") ? 1 : 0)
                   << " structural_validation="
@@ -6257,7 +6282,7 @@ int main(int argc, char* argv[]) {
             const uint64_t nt = neg_total.load();
             const double fpr_churn = nt ? 100.0 * (double)neg_routing_fp.load() / (double)nt : 0.0;
             const double mean_cand = nt ? (double)neg_cand_sum.load() / (double)nt : 0.0;
-            std::cout << "  SWEEP target_mean_candidates=" << governor_fpr
+            std::cout << "  SWEEP target_query_fpr=" << governor_fpr
                       << " trlmap_bpe=" << trlmap_bpe
                       << " wholedb_bpe=" << wholedb_bpe
                       << " trlmap_bpk=" << trlmap_bpk
@@ -6632,14 +6657,11 @@ int main(int argc, char* argv[]) {
 
         // TRLMap level layout (registry widths show regeneration state).
         auto* trl = db.GetTRLMap();
-        uint64_t field_k_population = 0;
-        for (const auto& ll : trl->GetLevelLayout())
-            field_k_population += trl->GetLevelPackedEntryCount(ll.levelIdx);
         int field_k_target = 1;
-        if (config.trlmap_governor_fpr > 0.0 && field_k_population != 0) {
-            field_k_target = static_cast<int>(std::ceil(std::log2(
-                static_cast<double>(field_k_population) /
-                config.trlmap_governor_fpr)));
+        if (config.trlmap_governor_fpr > 0.0 &&
+            trl->GetDistinctHashEstimate() != 0) {
+            field_k_target = static_cast<int>(trl->ContractKeffForLevel(
+                0, trl->GetLevelPackedEntryCount(0), {}, false));
         } else {
             // Fixed-first mode: K is inherited from the unified existing map,
             // not derived from an inactive FPR optimizer.
