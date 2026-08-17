@@ -453,7 +453,7 @@ TRLMap::TRLMap(uint64_t bitSpaceSize, uint8_t lookaheadBits, uint8_t valueBits,
         if (!loaded_from_log) {
             (void)AppendLayoutLogRecord();
         }
-        Replay();
+        replay_ok_ = Replay();
     }
 }
 
@@ -482,7 +482,7 @@ TRLMap::TRLMap(const std::vector<LevelConfig>& levels,
         if (!loaded_from_log) {
             (void)AppendLayoutLogRecord();
         }
-        Replay();
+        replay_ok_ = Replay();
     }
 }
 
@@ -1848,65 +1848,211 @@ static inline void CopyEntryBits(uint8_t* data, size_t srcBitOffset, size_t dstB
 bool TRLMap::Replay() {
     if (trlmap_dir_.empty()) return false;
 
+    bool ok = true;
+    std::unordered_set<uint16_t> live_buckets;
     std::vector<std::string> trl_paths;
     {
         std::error_code ec;
         std::filesystem::create_directories(trlmap_dir_, ec);
+        if (ec) {
+            std::cerr << "[trl-replay] cannot access " << trlmap_dir_ << ": "
+                      << ec.message() << std::endl;
+            return false;
+        }
         for (const auto& entry : std::filesystem::directory_iterator(trlmap_dir_, ec)) {
-            if (ec || !entry.is_regular_file(ec)) continue;
-            try {
-                std::string path = entry.path().string();
-                if (path.size() > 4096) continue;
-                if (entry.path().extension().string() != ".trl") continue;
-                trl_paths.push_back(path);
-            } catch (const std::length_error&) {
+            if (ec) {
+                ok = false;
+                break;
+            }
+            if (!entry.is_regular_file(ec)) {
+                if (ec) ok = false;
                 continue;
+            }
+            try {
+                const std::string name = entry.path().filename().string();
+                if (name.size() > 4096) {
+                    ok = false;
+                    continue;
+                }
+                if (entry.path().extension().string() == ".marker" &&
+                    name.rfind("bucket-", 0) == 0) {
+                    const size_t end = name.find('-', 7);
+                    if (end == std::string::npos) {
+                        ok = false;
+                        continue;
+                    }
+                    const unsigned long id = std::stoul(name.substr(7, end - 7));
+                    if (id > std::numeric_limits<uint16_t>::max()) {
+                        ok = false;
+                        continue;
+                    }
+                    const uint16_t bucket = static_cast<uint16_t>(id);
+                    const std::filesystem::path vpmeta =
+                        std::filesystem::path(trlmap_dir_) /
+                        ("bucket-" + std::to_string(bucket) + ".vpmeta");
+                    std::error_code vp_ec;
+                    if (std::filesystem::is_regular_file(vpmeta, vp_ec)) {
+                        live_buckets.insert(bucket);
+                    } else if (vp_ec) {
+                        ok = false;
+                    }
+                } else if (entry.path().extension().string() == ".trl") {
+                    trl_paths.push_back(entry.path().string());
+                }
+            } catch (const std::length_error&) {
+                ok = false;
+            } catch (...) {
+                ok = false;
             }
         }
     }
     std::sort(trl_paths.begin(), trl_paths.end());
 
     constexpr size_t kMaxTrlFileSize = 64 * 1024 * 1024;  // 64MB cap (compressed)
+    constexpr size_t kReplayBatchHashes = 262144;          // 2MiB bounded scratch
+
+    std::vector<LevelConfig> level_cfgs;
+    uint32_t max_k = 0;
+    {
+        RcuReadGuard rcu;
+        const Layout& lay = *rcu_dereference(layout_);
+        level_cfgs.reserve(lay.levels.size());
+        for (const LevelState& level : lay.levels) {
+            level_cfgs.push_back(level.cfg);
+            max_k = std::max(max_k,
+                             static_cast<uint32_t>(level.cfg.bitSpacePower) +
+                                 static_cast<uint32_t>(level.cfg.lookaheadBits));
+        }
+    }
+
+    auto route_value_for_physical_bucket = [&](uint16_t bucket,
+                                                uint16_t* route_value) {
+        for (const LevelConfig& cfg : level_cfgs) {
+            if (bucket >= cfg.valueMin && bucket <= cfg.valueMax) {
+                *route_value = bucket;
+                return true;
+            }
+        }
+        // The growing bottom has one stable value-less routing identity and
+        // two alternating physical file ids.  A sidecar is named after the
+        // physical SST, but both physical generations replay into that stable
+        // route value.
+        if (!level_cfgs.empty()) {
+            const LevelConfig& bottom = level_cfgs.back();
+            if (bottom.valueBits == 0 && bottom.valueMin == bottom.valueMax &&
+                bottom.valueMin != std::numeric_limits<uint16_t>::max() &&
+                bucket == static_cast<uint16_t>(bottom.valueMin + 1)) {
+                *route_value = bottom.valueMin;
+                return true;
+            }
+        }
+        return false;
+    };
 
     for (const std::string& path : trl_paths) {
         uint16_t bucket = 0;
-        if (!ParseTrlFilenameBucket(path, &bucket)) continue;
+        if (!ParseTrlFilenameBucket(path, &bucket)) {
+            ok = false;
+            continue;
+        }
+        // Crash leftovers and not-yet-published compaction outputs do not
+        // belong to the recovered map.  Marker files are the live-run commit
+        // record, so replay only their sidecars.
+        if (live_buckets.find(bucket) == live_buckets.end()) continue;
+        std::filesystem::path sst_path(path);
+        sst_path.replace_extension(".sst");
+        std::error_code sst_ec;
+        if (!std::filesystem::is_regular_file(sst_path, sst_ec)) {
+            // Orphan sidecar from an output that never reached publication.
+            // A filesystem error is not an orphan proof, so fail closed.
+            if (sst_ec) ok = false;
+            continue;
+        }
+
+        uint16_t route_value = 0;
+        if (!route_value_for_physical_bucket(bucket, &route_value)) {
+            std::cerr << "[trl-replay] live bucket " << bucket
+                      << " is outside the persisted routing layout" << std::endl;
+            ok = false;
+            continue;
+        }
         std::error_code ec;
         auto file_sz = std::filesystem::file_size(path, ec);
-        if (ec || file_sz == 0 || file_sz > kMaxTrlFileSize) continue;
+        if (ec || file_sz == 0 || file_sz > kMaxTrlFileSize) {
+            std::cerr << "[trl-replay] invalid sidecar size: " << path << std::endl;
+            ok = false;
+            continue;
+        }
         std::ifstream f(path, std::ios::binary);
-        if (!f) continue;
+        if (!f) {
+            ok = false;
+            continue;
+        }
         std::vector<uint8_t> compressed(static_cast<size_t>(file_sz));
         f.read(reinterpret_cast<char*>(compressed.data()), static_cast<std::streamsize>(file_sz));
-        if (!f) continue;
+        if (!f) {
+            ok = false;
+            continue;
+        }
         unsigned long long orig_size = ZSTD_getFrameContentSize(compressed.data(), compressed.size());
-        if (orig_size == ZSTD_CONTENTSIZE_ERROR || orig_size == ZSTD_CONTENTSIZE_UNKNOWN) continue;
-        if (orig_size > kMaxTrlFileSize) continue;
+        if (orig_size == ZSTD_CONTENTSIZE_ERROR || orig_size == ZSTD_CONTENTSIZE_UNKNOWN ||
+            orig_size > kMaxTrlFileSize) {
+            ok = false;
+            continue;
+        }
         std::vector<uint8_t> buf(static_cast<size_t>(orig_size));
-        size_t dec = ZSTD_decompress(buf.data(), buf.size(), compressed.data(), compressed.size());
-        if (ZSTD_isError(dec) || dec != orig_size) continue;
+        size_t dec = ZSTD_decompress(buf.empty() ? nullptr : buf.data(), buf.size(),
+                                     compressed.data(), compressed.size());
+        if (ZSTD_isError(dec) || dec != orig_size) {
+            ok = false;
+            continue;
+        }
+
+        bool file_ok = true;
+        std::vector<uint64_t> hashes;
+        hashes.reserve(std::min(kReplayBatchHashes, buf.size()));
+        auto insert_batch = [&]() {
+            if (hashes.empty()) return;
+            PutHashBatch(hashes.data(), hashes.size(), route_value);
+            hashes.clear();
+        };
         size_t off = 0;
         while (off < buf.size()) {
-            if (off + 1 > buf.size()) break;
             uint32_t num_bits = static_cast<uint32_t>(buf[off]);
-            if (num_bits == 0 || num_bits > 64) break;
+            if (num_bits == 0 || num_bits > 64 || num_bits < max_k) {
+                file_ok = false;
+                break;
+            }
             size_t payload_bytes = (num_bits + 7) / 8;
-            if (off + 1 + payload_bytes > buf.size()) break;
+            if (off + 1 + payload_bytes > buf.size()) {
+                file_ok = false;
+                break;
+            }
             uint64_t hash_top = 0;
             for (size_t i = 0; i < payload_bytes; ++i) {
                 hash_top |= static_cast<uint64_t>(buf[off + 1 + i]) << (i * 8);
             }
             uint64_t hash = (num_bits >= 64) ? hash_top : (hash_top << (64 - num_bits));
-            InsertFromHash(hash, bucket, false);
+            hashes.push_back(hash);
+            if (hashes.size() >= kReplayBatchHashes) insert_batch();
             off += 1 + payload_bytes;
         }
+        if (!file_ok || off != buf.size()) {
+            std::cerr << "[trl-replay] malformed or too-narrow sidecar: "
+                      << path << std::endl;
+            ok = false;
+            // Any complete batches already inserted make the map a superset
+            // only; the Database authority gate remains false.
+            continue;
+        }
+        insert_batch();
     }
 
-    if (enable_checkpoint_worker_) {
+    if (ok && enable_checkpoint_worker_) {
         StartCheckpointWorker();
     }
 
-    return true;
+    return ok;
 }
 
 size_t TRLMap::GetSerializedChunkSizeLocked(const Layout& lay, uint64_t chunkIdx) const {

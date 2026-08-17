@@ -2,6 +2,7 @@
 #include "flush.h"
 #include "varint.h"
 #include "trl_map.h"
+#include "trl_segment_io.h"
 #include "async_page_writer.h"
 #include <fstream>
 #include <algorithm>
@@ -114,6 +115,13 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     }
 
     uint64_t sstable_id = 0;
+    auto segment_id_for = [&](uint64_t id) {
+        std::ostringstream name;
+        name << bucket_id << "-" << std::hex << std::setfill('0')
+             << std::setw(4) << id;
+        return name.str();
+    };
+    std::string current_sstable_segment_id = segment_id_for(sstable_id);
     std::ostringstream sstable_name;
     sstable_name << data_directory << "/" << bucket_id << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id << ".sst";
     std::string sstable_file_path = sstable_name.str();
@@ -168,7 +176,6 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     uint64_t chunk_start_page = 0;
     uint64_t chunk_valid_pages = 0;  // valid pages in the CURRENT (open) chunk
     // uint64_t chunk_end_page = 0;
-    std::vector<std::vector<uint8_t>> compressed_chunks; // Compressed chunks in memory
     uint64_t chunk_data_size = 0;
     uint64_t chunks_written = 0; // Track how many chunks have been written to disk
 
@@ -220,8 +227,6 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         chunk_data_size += chunk_objects.back().compressed_size + VarintSize(chunk_objects.back().compressed_size);
         chunk_ranges.push_back(std::make_pair(chunk_objects.back().start_page_index,
                                               chunk_objects.back().end_page_index));
-        compressed_chunks.push_back(std::vector<uint8_t>(chunk_objects.back().compressed_data.begin(),
-                                                         chunk_objects.back().compressed_data.end()));
         chunk_start_page = end_page;
         separator_acc.clear();
         num_seps = 0;
@@ -252,21 +257,27 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         return std::nullopt;
     }
 
-    // ONE index insert per FLUSH, not per sstable. A dense chunk rebuild costs
+    // ONE live-index insert per FLUSH, not per sstable. A dense chunk rebuild costs
     // O(occupied slots) in every chunk the batch touches, and a batch spanning
     // the level touches all of them -- so the cost is per CALL, independent of
     // how many hashes it carries. Every sstable of this flush inserts the same
     // value (this bucket), so calling once per sstable paid that fixed cost N
     // times. Measured at steady state: 15.85% of all CPU came from the flush
     // side of PutHashBatchSection while the device sat at 46-52% with 7.4 of 8
-    // cores busy. The per-sstable SEGMENT append stays per-sstable (it is pure
-    // byte-copying into the .trl buffer, and TakeSstableSegment still needs it
-    // before the sstable's bytes are written) -- only the index insert is
-    // hoisted. Identical hashes and value go in, so index state, FPR and
-    // bits/entry are unchanged. The authoritative three-level architecture
-    // never replays .trl files, so the same hash vector is not serialized into
-    // per-SST segments: that was duplicate RAM, compression, I/O and fsync debt.
+    // cores busy. The per-SST recovery witness remains separate: it is emitted
+    // from the same streamed hashes and fsync'd before publication, but is
+    // replayed only when reopening the database, never during compaction.
     std::vector<uint64_t> flush_all_hashes;
+    std::vector<uint64_t> segment_hashes;
+    if (trl_map != nullptr) segment_hashes.reserve(65536);
+    auto flush_segment_hashes = [&]() {
+        if (trl_map != nullptr && !segment_hashes.empty()) {
+            trl_map->AppendHashesToSegment(segment_hashes.data(),
+                                           segment_hashes.size(),
+                                           current_sstable_segment_id);
+            segment_hashes.clear();
+        }
+    };
 
     // K-way merge loop. Records are span views into the (immutable, rotated)
     // memtable arenas: min/winner scans compare in place — the only copies per
@@ -311,13 +322,14 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         std::vector<uint8_t> key(winner_key.data, winner_key.data + winner_key.len);
         std::vector<uint8_t> value(winner_value.data, winner_value.data + winner_value.len);
         
-        // Accumulate for the batched TRLMap insert (PutHashBatch): the per-key
-        // Put paid an O(chunk) tail shift per key; the batch rebuilds each
-        // touched chunk once per segment. Flushed right before each
-        // TakeSstableSegment so the segment bytes match the per-key behavior.
+        // Accumulate once for the live-map batch and once in the bounded
+        // current-SST witness buffer.  The former is folded once per flush;
+        // the latter is taken and persisted at each SST seal.
         if (trl_map != nullptr) {
-            flush_all_hashes.push_back(
-                trl_map->HashOfKey(key.data(), key.size()));
+            const uint64_t route_hash = trl_map->HashOfKey(key.data(), key.size());
+            flush_all_hashes.push_back(route_hash);
+            segment_hashes.push_back(route_hash);
+            if (segment_hashes.size() >= 65536) flush_segment_hashes();
         }
 
         // Use key and value for page construction
@@ -544,9 +556,19 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                     close(csmeta_fd);
                     return std::nullopt;
                 }
+                flush_segment_hashes();
+                if (!WriteSstableTrlSegment(
+                        trl_map, data_directory, current_sstable_segment_id,
+                        zstd_compression_level, error)) {
+                    close(sstable_fd);
+                    close(bmeta_fd);
+                    close(csmeta_fd);
+                    return std::nullopt;
+                }
                 close(sstable_fd);
                 // open a new sstable file
                 sstable_id++;
+                current_sstable_segment_id = segment_id_for(sstable_id);
                 sstable_ids_created.push_back(sstable_id);  // Track new SSTable ID
                 std::ostringstream new_sstable_name;
                 new_sstable_name << data_directory << "/" << bucket_id << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id << ".sst";
@@ -708,6 +730,15 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     }
     if (fsync(bmeta_fd) < 0) {
         error = std::error_code(errno, std::system_category()); // Final sync bmeta failed
+        close(sstable_fd);
+        close(bmeta_fd);
+        close(csmeta_fd);
+        return std::nullopt;
+    }
+    flush_segment_hashes();
+    if (!WriteSstableTrlSegment(trl_map, data_directory,
+                                current_sstable_segment_id,
+                                zstd_compression_level, error)) {
         close(sstable_fd);
         close(bmeta_fd);
         close(csmeta_fd);

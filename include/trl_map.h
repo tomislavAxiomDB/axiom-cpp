@@ -656,10 +656,13 @@ public:
     // chunks_per_batch: how many chunks per batch (1–256, default 1).
     void RunCheckpoint(uint32_t chunks_per_batch = 1);
 
-    // Recover TRLMap state from disk. Scans trlmap_dir_ for .trl files (co-located
-    // with SSTables), parses bucket from filename, and inserts hashes. Returns true on success.
-    // Starts the checkpoint worker at the end if enable_checkpoint_worker_ is set.
+    // Recover TRLMap state from durable per-SST .trl witnesses at database
+    // startup.  Compaction never calls this: it re-witnesses streamed keys and
+    // emits replacement sidecars directly.  Recovery is fail-closed; the
+    // database may route authoritatively only when this and live-SST coverage
+    // both succeed.
     bool Replay();
+    bool ReplaySucceeded() const { return replay_ok_; }
 
     // Start/stop the background checkpoint worker thread.
     void StartCheckpointWorker();
@@ -1236,6 +1239,7 @@ private:
     mutable std::atomic<uint64_t> trl_narrow_segment_events_{0};
 
     std::string trlmap_dir_;
+    bool replay_ok_ = false;
     uint64_t layout_epoch_ = 0;
     int current_l0_log_fd_ = -1;
     std::string current_l0_log_path_;

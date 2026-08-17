@@ -37,6 +37,49 @@ uint8_t BitsForRange(uint32_t range_size) {
     return bits;
 }
 
+// Marker files are the live-run commit records.  Authoritative TRL routing is
+// safe after restart only if every SST belonging to every committed run has a
+// durable witness sidecar; otherwise reads retain the conservative recency
+// scan.  Replay separately validates the sidecar contents.
+bool LiveSstsHaveTrlCoverage(const std::string& data_directory,
+                             const std::vector<std::string>& live_buckets) {
+    if (live_buckets.empty()) return true;
+    std::unordered_set<std::string> live(live_buckets.begin(), live_buckets.end());
+    std::unordered_set<std::string> buckets_with_ssts;
+    bool complete = true;
+    std::error_code ec;
+    for (const auto& entry : std::filesystem::directory_iterator(data_directory, ec)) {
+        if (ec) return false;
+        if (!entry.is_regular_file(ec)) {
+            if (ec) return false;
+            continue;
+        }
+        const std::filesystem::path& path = entry.path();
+        if (path.extension() != ".sst") continue;
+        const std::string stem = path.stem().string();
+        const size_t last_dash = stem.rfind('-');
+        if (last_dash == std::string::npos) continue;
+        const std::string bucket = stem.substr(0, last_dash);
+        if (live.find(bucket) == live.end()) continue;
+        buckets_with_ssts.insert(bucket);
+        std::filesystem::path trl = path;
+        trl.replace_extension(".trl");
+        if (!std::filesystem::is_regular_file(trl, ec) || ec) {
+            complete = false;
+            ec.clear();
+            std::cerr << "[trl-replay] live SST lacks durable witness: "
+                      << path.string() << std::endl;
+        }
+    }
+    for (const std::string& bucket : live) {
+        if (buckets_with_ssts.find(bucket) == buckets_with_ssts.end()) {
+            complete = false;
+            std::cerr << "[trl-replay] live run has no SSTs: " << bucket << std::endl;
+        }
+    }
+    return complete;
+}
+
 }  // namespace
 
 Database::Database(const DatabaseConfig& config)
@@ -228,11 +271,6 @@ Database::Database(const DatabaseConfig& config)
                 // ids sit past the graded ranges and would skew a division.
                 (void)max_marker_id;
             }
-            // Fresh database: every future persisted key passes through this
-            // TRLMap, so it can route reads. A restart leaves the in-memory
-            // multi-level map cold (no replay yet) — reads fall back to the
-            // recency scan.
-            trlmap_authoritative_ = !any;
         }
         std::vector<TRLMap::LevelConfig> level_cfgs;
         std::vector<std::pair<uint32_t, uint32_t>> tier_ranges;
@@ -311,9 +349,12 @@ Database::Database(const DatabaseConfig& config)
         level_cfgs.push_back(bottom_cfg);
         tier_ranges.push_back({next_id, next_id + 1});
         next_id += 2;
-        // Multi-level TRLMap is in-memory only for now (persistence is single-level only);
-        // the map is rebuilt from run data by future replay work.
-        trl_map_ = std::make_unique<TRLMap>(level_cfgs, 1, "", false);
+        // Per-SST .trl files are startup recovery witnesses.  Supplying the
+        // directory here replays them once while opening the database; live
+        // compaction never invokes replay and transfers routes directly from
+        // the keys it is already streaming.
+        trl_map_ = std::make_unique<TRLMap>(
+            level_cfgs, 1, config_.data_directory, false);
         // INSERT DELTA. PutHashBatchSection costs O(occupied slots) per CALL (a
         // 64-bit-hash batch spans the level), so buffering routes and folding once
         // per N flushes divides that cost by N. Default 4M entries ~= 3 flushes of
@@ -336,14 +377,6 @@ Database::Database(const DatabaseConfig& config)
         }
         bucket_id_allocator_ = std::make_unique<BucketIdAllocator>(
             config_.data_directory, next_id - 1, std::move(tier_ranges));
-        const auto bottom_runs = bucket_id_allocator_->GetCompleteRunsInTier(
-            static_cast<uint32_t>(tiers_needed));
-        if (bottom_runs.size() > 1) {
-            std::cerr << "[tiering] FATAL: multiple resident bottom runs" << std::endl;
-            std::abort();
-        }
-        if (!bottom_runs.empty())
-            bottom_resident_bucket_ = static_cast<uint16_t>(bottom_runs.front().id);
     }
     if (config_.trlmap_widen_fill_ratio > 0.0 || config_.trlmap_governor_fill_target > 0.0) {
         trl_map_->StartLevelLoadWorkers(config_.trlmap_widen_fill_ratio,
@@ -360,6 +393,38 @@ Database::Database(const DatabaseConfig& config)
     }
     if (!bucket_id_allocator_->Load(ec)) {
       // Non-fatal: proceed with empty allocator (no existing markers)
+    }
+    if (config_.size_tiered) {
+        // Marker state must be loaded before resolving the stable value-less
+        // bottom route to its currently live physical generation.  Doing this
+        // before Load always observed an empty allocator, so startup replay
+        // rebuilt bottom routes correctly and the resolver then discarded all
+        // of them for lack of a resident bucket.
+        const uint32_t bottom_tier = static_cast<uint32_t>(
+            bucket_id_allocator_->NumTiers() - 1);
+        const auto bottom_runs =
+            bucket_id_allocator_->GetCompleteRunsInTier(bottom_tier);
+        if (bottom_runs.size() > 1) {
+            std::cerr << "[tiering] FATAL: multiple resident bottom runs" << std::endl;
+            std::abort();
+        }
+        bottom_resident_bucket_.reset();
+        if (!bottom_runs.empty()) {
+            bottom_resident_bucket_ =
+                static_cast<uint16_t>(bottom_runs.front().id);
+        }
+    }
+    {
+        const std::vector<std::string> live_buckets =
+            bucket_id_allocator_->GetRecencyOrder();
+        const bool coverage =
+            LiveSstsHaveTrlCoverage(config_.data_directory, live_buckets);
+        trlmap_authoritative_ = coverage && trl_map_->ReplaySucceeded();
+        if (!trlmap_authoritative_) {
+            std::cerr << "[trl-replay] recovery is incomplete; authoritative routed "
+                         "reads disabled (recency fallback remains active)"
+                      << std::endl;
+        }
     }
     next_l0_set_ordinal_.store(
         bucket_id_allocator_->NextL0SetOrdinal(config_.k_l0),

@@ -6857,7 +6857,40 @@ int main(int argc, char* argv[]) {
                   << (trl_checked ? static_cast<double>(trl_candidates) / static_cast<double>(trl_checked) : 0.0)
                   << std::endl;
 
-        bool pass = (missing == 0 && mismatched == 0 && false_hits == 0 && trl_empty == 0);
+        // Persistence is part of the tiered invariant, not a separate legacy
+        // single-level feature: close, rebuild the multi-level map exclusively
+        // from committed per-SST .trl witnesses, and verify the entire logical
+        // keyspace again.  Compaction itself never invokes this replay path.
+        size_t reopen_missing = 0, reopen_mismatched = 0;
+        db.Shutdown();
+        {
+            std::cout << "  [" << elapsed_s()
+                      << " s] reopening and verifying .trl recovery..." << std::endl;
+            axiom::Database reopened(config);
+            std::vector<uint8_t> got;
+            for (const auto& [k, expected] : reference) {
+                std::error_code gerr;
+                if (!reopened.Get(reinterpret_cast<const uint8_t*>(k.data()),
+                                  k.size(), got, gerr)) {
+                    ++reopen_missing;
+                } else if (got != expected) {
+                    ++reopen_mismatched;
+                }
+            }
+            const auto rs = reopened.GetReadStats();
+            const double gets = static_cast<double>(std::max<uint64_t>(1, rs.gets));
+            std::cout << "  reopen verified: "
+                      << (reference.size() - reopen_missing - reopen_mismatched)
+                      << ", missing: " << reopen_missing
+                      << ", mismatched: " << reopen_mismatched
+                      << ", probes/get: " << (rs.bucket_probes / gets)
+                      << ", pages/get: " << (rs.page_reads / gets) << std::endl;
+            reopened.Shutdown();
+        }
+
+        bool pass = (missing == 0 && mismatched == 0 && false_hits == 0 &&
+                     trl_empty == 0 && reopen_missing == 0 &&
+                     reopen_mismatched == 0);
         if (pass) {
             std::cout << "Tiered DB test PASSED (" << reference.size() << " keys, " << total_runs
                       << " runs across " << alloc->NumTiers() << " tiers)." << std::endl;

@@ -82,6 +82,7 @@ add_subdirectory(lib/rinne)
 # same implementation as the CLI, rather than maintaining copied source lists.
 add_library(axiom_core STATIC
     src/trl_map.cpp
+    src/trl_segment_io.cpp
     src/varint.cpp
     src/memtable.cpp
     src/flush.cpp

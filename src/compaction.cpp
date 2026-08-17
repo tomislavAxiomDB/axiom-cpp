@@ -7,6 +7,7 @@
 #include "bucket_id_allocator.h"
 #include "varint.h"
 #include "trl_map.h"
+#include "trl_segment_io.h"
 #include "async_page_writer.h"
 #include "io_account.h"
 #include <fcntl.h>
@@ -409,73 +410,6 @@ bool WriteRunMetaFilesAtomic(const std::string& data_directory,
         }
     }
     return true;
-}
-
-// Compress and write one finished sstable's .trl hash segment (fsync'd).
-// No-op without a TRLMap. Closes its own fd on every path; never touches
-// the sstable fd. (Was duplicated at the rotation and end-of-run sites.)
-// Environmental refusals block-and-retry internally by REWRITING the whole
-// file from the in-memory compressed bytes (O_TRUNC each attempt — after a
-// failed fsync the kernel may have marked dropped dirty pages clean, so a
-// bare fsync retry can lie); the segment is Taken exactly once. Always
-// returns true; compression failures on in-memory bytes are bugs and abort.
-bool WriteSstableTrlSegment(TRLMap* trl_map,
-                            const std::string& data_directory,
-                            const std::string& segment_id,
-                            int zstd_compression_level,
-                            std::error_code& error) {
-    (void)error;
-    if (trl_map == nullptr) return true;
-    std::vector<uint8_t> sstable_trlmap_segment = trl_map->TakeSstableSegment(segment_id);
-    std::vector<uint8_t> to_write;
-    if (!sstable_trlmap_segment.empty()) {
-        size_t max_compressed = ZSTD_compressBound(sstable_trlmap_segment.size());
-        if (max_compressed == 0) {
-            std::cerr << "[compaction] FATAL: ZSTD_compressBound == 0 for trl segment "
-                      << segment_id << std::endl;
-            std::abort();
-        }
-        to_write.resize(max_compressed);
-        size_t compressed_size = ZSTD_compress(to_write.data(), max_compressed,
-            sstable_trlmap_segment.data(), sstable_trlmap_segment.size(),
-            zstd_compression_level);
-        if (ZSTD_isError(compressed_size)) {
-            std::cerr << "[compaction] FATAL: ZSTD_compress failed for trl segment "
-                      << segment_id << std::endl;
-            std::abort();
-        }
-        to_write.resize(compressed_size);
-    }
-    const std::string trl_path = data_directory + "/" + segment_id + ".trl";
-    for (uint64_t attempt = 0;; ) {
-        int e_ = 0;
-        do {
-            if (InjectIoFailure("trl-write")) { e_ = EIO; break; }
-            int trl_fd = open(trl_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-            if (trl_fd < 0) { e_ = errno ? errno : EIO; break; }
-            if (!to_write.empty()) {
-                ssize_t nw = write(trl_fd, to_write.data(), to_write.size());
-                if (nw < 0 || static_cast<size_t>(nw) != to_write.size()) {
-                    e_ = (nw < 0 && errno) ? errno : EIO;
-                    close(trl_fd);
-                    break;
-                }
-            }
-            if (fsync(trl_fd) < 0) {
-                e_ = errno ? errno : EIO;
-                close(trl_fd);
-                break;
-            }
-            close(trl_fd);
-        } while (false);
-        if (e_ == 0) return true;
-        if (IoErrnoIsBug(e_)) {
-            std::cerr << "[compaction] FATAL bug-class errno=" << e_ << " writing "
-                      << trl_path << std::endl;
-            std::abort();
-        }
-        IoRetryBackoff("trl-write", e_, ++attempt, data_directory.c_str());
-    }
 }
 
 // The merge body of a compaction (Stage A2 extraction,
