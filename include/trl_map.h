@@ -189,7 +189,9 @@ public:
     explicit TRLMap(uint64_t bitSpaceSize, uint8_t lookaheadBits = 8, uint8_t valueBits = 8,
                     size_t persistenceWriterCount = 1,
                     const std::string& trlmapDir = "",
-                    bool enableCheckpointWorker = false);
+                    bool enableCheckpointWorker = false,
+                    double replayTargetFpr = 0.0,
+                    double replayTargetFill = 0.0);
 
     // Segmented multi-level constructor.
     // NOTE: Persistence/checkpoint/replay is currently only supported for the single-level
@@ -197,7 +199,9 @@ public:
     explicit TRLMap(const std::vector<LevelConfig>& levels,
                     size_t persistenceWriterCount = 1,
                     const std::string& trlmapDir = "",
-                    bool enableCheckpointWorker = false);
+                    bool enableCheckpointWorker = false,
+                    double replayTargetFpr = 0.0,
+                    double replayTargetFill = 0.0);
 
     ~TRLMap();
 
@@ -597,7 +601,8 @@ public:
     // field width; this is the regeneration step that pays down widen debt
     // and re-enables widening once all live values are replenished.
     void NotifyBucketCreated(uint16_t value);
-    void NotifyBucketCreatedCapped(uint16_t value, uint32_t max_known_bits);
+    void NotifyBucketCreatedCapped(uint16_t value, uint32_t max_known_bits,
+                                   bool count_replenishment = true);
 
     // Retrieve the packed hash vector for the given sstable_id and remove its entry.
     // Returns the vector of hashes (8 bytes each, little-endian). Empty if not found.
@@ -1254,6 +1259,12 @@ private:
     mutable std::atomic<uint64_t> trl_narrow_segment_events_{0};
 
     std::string trlmap_dir_;
+    // Recovery sizes the empty map before inserting replayed routes.  This
+    // avoids materialising every durable witness at the constructor's seed K
+    // and then migrating it after Open, which both violates unified-K and
+    // turns an otherwise transient seed geometry into the reported segpeak.
+    double replay_target_fpr_ = 0.0;
+    double replay_target_fill_ = 0.0;
     bool replay_ok_ = false;
     uint64_t layout_epoch_ = 0;
     int current_l0_log_fd_ = -1;
@@ -1287,6 +1298,8 @@ private:
     bool LoadLayoutFromLogIfPresent(std::vector<LevelConfig>* out_levels);
     bool AppendLayoutLogRecord();
     void RebuildFromLevelConfigs(const std::vector<LevelConfig>& cfgs);
+    bool ReplayLegacyCheckpointLog(const std::vector<std::string>& chk_paths,
+                                   const std::vector<std::string>& log_paths);
     // Allocates the chunk table + lock bitmap for the given level set and wraps
     // them in a heap Layout (mig = nullptr). Throws std::bad_alloc on failure.
     static Layout* BuildLayoutOrThrow(std::vector<LevelState> levels, uint64_t bit_space_size);

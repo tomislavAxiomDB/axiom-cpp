@@ -10,6 +10,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <cstdint>
+#include <cctype>
 #include <thread>
 #include <vector>
 #include <iostream>
@@ -396,6 +397,8 @@ static bool ParseTrlFilenameSstable(const std::string& path, uint64_t* out_sstab
 
 namespace axiom {
 
+static int ComputeGlobalContractK(uint64_t distinct_hashes, double query_p);
+
 static inline uint8_t BitsNeededForRangeInclusive(uint16_t minV, uint16_t maxV) {
     if (maxV < minV) return 0;
     const uint32_t n = static_cast<uint32_t>(maxV - minV) + 1u;
@@ -429,9 +432,12 @@ static inline uint64_t ExtractLookahead(uint64_t hash, uint8_t bitSpacePower, ui
 
 TRLMap::TRLMap(uint64_t bitSpaceSize, uint8_t lookaheadBits, uint8_t valueBits,
                size_t persistenceWriterCount, const std::string& trlmapDir,
-               bool enableCheckpointWorker)
+               bool enableCheckpointWorker, double replayTargetFpr,
+               double replayTargetFill)
     : lookaheadConsumed_(0),
       trlmap_dir_(trlmapDir),
+      replay_target_fpr_(replayTargetFpr),
+      replay_target_fill_(replayTargetFill),
       enable_checkpoint_worker_(enableCheckpointWorker),
       persistence_sequence_(1),
       persistence_writer_count_(persistenceWriterCount),
@@ -475,9 +481,12 @@ TRLMap::TRLMap(uint64_t bitSpaceSize, uint8_t lookaheadBits, uint8_t valueBits,
 TRLMap::TRLMap(const std::vector<LevelConfig>& levels,
                size_t persistenceWriterCount,
                const std::string& trlmapDir,
-               bool enableCheckpointWorker)
+               bool enableCheckpointWorker, double replayTargetFpr,
+               double replayTargetFill)
     : lookaheadConsumed_(0),
       trlmap_dir_(trlmapDir),
+      replay_target_fpr_(replayTargetFpr),
+      replay_target_fill_(replayTargetFill),
       enable_checkpoint_worker_(enableCheckpointWorker),
       persistence_sequence_(1),
       persistence_writer_count_(persistenceWriterCount),
@@ -1921,6 +1930,231 @@ static inline void CopyEntryBits(uint8_t* data, size_t srcBitOffset, size_t dstB
     PackBits(data, dstBitOffset, val, numBits);
 }
 
+bool TRLMap::ReplayLegacyCheckpointLog(
+    const std::vector<std::string>& chk_paths,
+    const std::vector<std::string>& log_paths) {
+    // Compatibility path for the standalone single-level persistence API.
+    // Production Database recovery never enters here: it has live bucket
+    // markers and per-SST .trl witnesses.  Keeping the formats disjoint is
+    // important because a numeric scratch log must not gain authority over a
+    // marker-backed database.
+    {
+        std::lock_guard<std::mutex> lock(active_files_mutex_);
+        active_files_.clear();
+        active_files_.insert(active_files_.end(), chk_paths.begin(), chk_paths.end());
+        active_files_.insert(active_files_.end(), log_paths.begin(), log_paths.end());
+        std::sort(active_files_.begin(), active_files_.end(),
+                  [](const std::string& a, const std::string& b) {
+                      return ParseTrlmapFileNumber(a) < ParseTrlmapFileNumber(b);
+                  });
+    }
+
+    bool ok = true;
+    auto read_exact = [&](int fd, void* dst, size_t bytes) {
+        uint8_t* p = static_cast<uint8_t*>(dst);
+        while (bytes != 0) {
+            const ssize_t n = ::read(fd, p, bytes);
+            if (n > 0) {
+                p += static_cast<size_t>(n);
+                bytes -= static_cast<size_t>(n);
+                continue;
+            }
+            if (n < 0 && errno == EINTR) continue;
+            return false;
+        }
+        return true;
+    };
+
+    int chk_fd = -1;
+    uint64_t chk_batch_seq = UINT64_MAX;
+    uint32_t chk_batch_k = 0;
+    std::vector<uint8_t> chk_batch_data;
+    uint64_t chk_last_chunk_idx = 0;
+    auto chk_load_next_batch = [&]() {
+        if (chk_fd < 0) {
+            chk_batch_seq = UINT64_MAX;
+            return false;
+        }
+        uint8_t prefix[CHECKPOINT_BATCH_PREFIX_SIZE];
+        ssize_t first;
+        do {
+            first = ::read(chk_fd, prefix, sizeof(prefix));
+        } while (first < 0 && errno == EINTR);
+        if (first == 0) {
+            chk_batch_seq = UINT64_MAX;
+            return false;
+        }
+        if (first < 0 ||
+            (static_cast<size_t>(first) < sizeof(prefix) &&
+             !read_exact(chk_fd, prefix + first, sizeof(prefix) - first))) {
+            ok = false;
+            chk_batch_seq = UINT64_MAX;
+            return false;
+        }
+        chk_batch_seq = ReadUint64LE(prefix);
+        chk_batch_k = static_cast<uint32_t>(prefix[8]) + 1;
+        chk_batch_data.clear();
+        for (uint32_t i = 0; i < chk_batch_k; ++i) {
+            uint8_t hdr[TRLMAP_CHUNK_HEADER_SIZE];
+            if (!read_exact(chk_fd, hdr, sizeof(hdr))) {
+                ok = false;
+                chk_batch_seq = UINT64_MAX;
+                return false;
+            }
+            const uint32_t bpe = hdr[8];
+            const uint32_t entries = ReadUint32LE(hdr + 9);
+            const size_t payload = CalculateAllocationSize(entries, bpe);
+            const size_t chunk_size = TRLMAP_CHUNK_HEADER_SIZE +
+                                      kTrlChunkBitmapBytes + payload;
+            const size_t previous = chk_batch_data.size();
+            chk_batch_data.resize(previous + chunk_size);
+            std::memcpy(chk_batch_data.data() + previous, hdr, sizeof(hdr));
+            if (!read_exact(chk_fd,
+                            chk_batch_data.data() + previous + sizeof(hdr),
+                            chunk_size - sizeof(hdr))) {
+                ok = false;
+                chk_batch_seq = UINT64_MAX;
+                return false;
+            }
+            chk_last_chunk_idx = std::max(
+                chk_last_chunk_idx, ReadUint64LE(hdr) + 1);
+        }
+        return true;
+    };
+
+    if (!chk_paths.empty()) {
+        chk_fd = ::open(chk_paths.back().c_str(), O_RDONLY | O_CLOEXEC);
+        uint8_t header[CHECKPOINT_HEADER_SIZE];
+        if (chk_fd < 0 || !read_exact(chk_fd, header, sizeof(header)) ||
+            ReadUint16LE(header) != CHECKPOINT_VERSION) {
+            ok = false;
+        } else {
+            RcuReadGuard rcu;
+            const Layout& lay = *rcu_dereference(layout_);
+            if (lay.levels.size() != 1 ||
+                header[18] != lay.levels[0].cfg.bitSpacePower ||
+                header[19] != lay.levels[0].cfg.lookaheadBits ||
+                header[20] != lay.levels[0].cfg.valueBits) {
+                std::cerr << "[trl-replay-legacy] checkpoint layout mismatch"
+                          << std::endl;
+                ok = false;
+            } else {
+                chk_load_next_batch();
+            }
+        }
+    }
+
+    size_t log_index = 0;
+    uint64_t log_seq = UINT64_MAX;
+    std::vector<uint8_t> log_data;
+    auto log_load_next = [&]() {
+        if (log_index >= log_paths.size()) {
+            log_seq = UINT64_MAX;
+            log_data.clear();
+            return;
+        }
+        const std::string& path = log_paths[log_index++];
+        log_seq = ParseTrlmapFileNumber(path);
+        std::ifstream in(path, std::ios::binary);
+        if (!in) {
+            ok = false;
+            log_seq = UINT64_MAX;
+            return;
+        }
+        log_data.assign(std::istreambuf_iterator<char>(in),
+                        std::istreambuf_iterator<char>());
+        // Exhausting an istreambuf_iterator does not require setting eofbit;
+        // badbit is the actual I/O-failure signal for this read pattern.
+        if (in.bad()) ok = false;
+    };
+    log_load_next();
+
+    uint64_t max_seq = 0;
+    while (chk_batch_seq != UINT64_MAX || log_seq != UINT64_MAX) {
+        if (chk_batch_seq <= log_seq) {
+            size_t offset = 0;
+            for (uint32_t i = 0; i < chk_batch_k; ++i) {
+                if (offset + TRLMAP_CHUNK_HEADER_SIZE > chk_batch_data.size()) {
+                    ok = false;
+                    break;
+                }
+                const uint8_t* record = chk_batch_data.data() + offset;
+                const uint64_t chunk = ReadUint64LE(record);
+                const uint32_t bpe = record[8];
+                const uint32_t entries = ReadUint32LE(record + 9);
+                const size_t chunk_size = TRLMAP_CHUNK_HEADER_SIZE +
+                    kTrlChunkBitmapBytes + CalculateAllocationSize(entries, bpe);
+                if (offset + chunk_size > chk_batch_data.size() ||
+                    !DeserializeChunk(chunk, record, chunk_size)) {
+                    ok = false;
+                    break;
+                }
+                offset += chunk_size;
+            }
+            max_seq = std::max(max_seq, chk_batch_seq);
+            chk_load_next_batch();
+        } else {
+            uint32_t value_bits = 1;
+            {
+                RcuReadGuard rcu;
+                const Layout& lay = *rcu_dereference(layout_);
+                if (!lay.levels.empty())
+                    value_bits = std::max<uint32_t>(1, lay.levels[0].cfg.valueBits);
+            }
+            size_t offset = 0;
+            while (offset < log_data.size()) {
+                const uint32_t known_bits =
+                    static_cast<uint32_t>(log_data[offset]) + 1;
+                if (known_bits > 64) {
+                    ok = false;
+                    break;
+                }
+                const size_t record_bytes =
+                    1 + (known_bits + value_bits + 7) / 8;
+                if (offset + record_bytes > log_data.size()) {
+                    ok = false;
+                    break;
+                }
+                const size_t bit_start = offset * 8;
+                uint64_t hash = UnpackBits(
+                    log_data.data(), bit_start + 8, known_bits);
+                if (known_bits < 64) hash <<= (64 - known_bits);
+                const uint16_t value = static_cast<uint16_t>(UnpackBits(
+                    log_data.data(), bit_start + 8 + known_bits, value_bits));
+                ObserveDistinctHashPrefix(hash, known_bits);
+                if (value < kTrlMaxValueId)
+                    value_entries_[value].fetch_add(1, std::memory_order_relaxed);
+                InsertFromHash(hash, value, /*appendToLog=*/false);
+                offset += record_bytes;
+            }
+            max_seq = std::max(max_seq, log_seq);
+            log_load_next();
+        }
+    }
+    if (chk_fd >= 0) ::close(chk_fd);
+
+    uint64_t total_chunks = 0;
+    {
+        RcuReadGuard rcu;
+        total_chunks = rcu_dereference(layout_)->num_chunks;
+    }
+    if (ok && !chk_paths.empty() && chk_last_chunk_idx < total_chunks) {
+        current_chk_fd_ = ::open(chk_paths.back().c_str(),
+                                 O_WRONLY | O_APPEND | O_NOATIME);
+        if (current_chk_fd_ >= 0) {
+            current_chk_path_ = chk_paths.back();
+            checkpoint_next_chunk_ = chk_last_chunk_idx;
+        }
+    }
+    if (max_seq != 0) SetPersistenceSequence(max_seq);
+
+    std::cerr << "[trl-replay-legacy] checkpoints=" << chk_paths.size()
+              << " logs=" << log_paths.size()
+              << " status=" << (ok ? "complete" : "incomplete") << std::endl;
+    if (ok && enable_checkpoint_worker_) StartCheckpointWorker();
+    return ok;
+}
+
 bool TRLMap::Replay() {
     if (trlmap_dir_.empty()) return false;
 
@@ -1929,8 +2163,12 @@ bool TRLMap::Replay() {
     uint64_t replayed_hashes = 0;
     size_t skipped_uncommitted_files = 0;
     size_t skipped_retired_files = 0;
+    size_t reclaimed_scratch_files = 0;
+    uint64_t reclaimed_scratch_bytes = 0;
     std::unordered_set<uint16_t> live_buckets;
     std::vector<std::string> trl_paths;
+    std::vector<std::string> legacy_chk_paths;
+    std::vector<std::string> legacy_log_paths;
     {
         std::error_code ec;
         std::filesystem::create_directories(trlmap_dir_, ec);
@@ -1957,7 +2195,51 @@ bool TRLMap::Replay() {
                     ok = false;
                     continue;
                 }
-                if (entry.path().extension().string() == ".marker" &&
+                // Exact route retirement spills merge-local provenance and
+                // hash-domain streams.  They are deliberately NOT a recovery
+                // journal: marker+rmeta name the durable physical fragments,
+                // and their .trl witnesses rebuild the routing map before a
+                // restarted compaction re-witnesses provenance from the SSTs.
+                // A crash can therefore leave these files at dataset scale,
+                // but can never make them useful on the next Open.  Reclaim
+                // them before replay so repeated crashes cannot accumulate
+                // unbounded disk debt.  The same applies to the fixed-name
+                // atomic metadata temporaries: an unrenamed .tmp was never
+                // published.
+                const auto has_suffix = [&name](const char* suffix) {
+                    const size_t n = std::strlen(suffix);
+                    return name.size() >= n &&
+                           name.compare(name.size() - n, n, suffix) == 0;
+                };
+                const bool domain_scratch =
+                    name.find("-transfer-domain-") != std::string::npos &&
+                    (has_suffix(".out") || has_suffix(".src"));
+                const bool bucket_scratch = name.rfind("bucket-", 0) == 0 &&
+                    (has_suffix(".provenance") || domain_scratch ||
+                     has_suffix(".tmp"));
+                if (bucket_scratch) {
+                    std::error_code size_ec;
+                    const uint64_t bytes = entry.file_size(size_ec);
+                    std::error_code remove_ec;
+                    const bool removed = std::filesystem::remove(
+                        entry.path(), remove_ec);
+                    if (remove_ec) {
+                        std::cerr << "[trl-replay] cannot reclaim scratch "
+                                  << entry.path() << ": "
+                                  << remove_ec.message() << std::endl;
+                    } else if (removed) {
+                        ++reclaimed_scratch_files;
+                        if (!size_ec) reclaimed_scratch_bytes += bytes;
+                    }
+                    continue;
+                }
+                const std::string extension = entry.path().extension().string();
+                const std::string stem = entry.path().stem().string();
+                const bool numeric_legacy_stem = stem.size() == 16 &&
+                    std::all_of(stem.begin(), stem.end(), [](unsigned char c) {
+                        return std::isxdigit(c) != 0;
+                    });
+                if (extension == ".marker" &&
                     name.rfind("bucket-", 0) == 0) {
                     const size_t end = name.find('-', 7);
                     if (end == std::string::npos) {
@@ -2004,8 +2286,12 @@ bool TRLMap::Replay() {
                             live_buckets.insert(bucket);
                         }
                     }
-                } else if (entry.path().extension().string() == ".trl") {
+                } else if (extension == ".trl") {
                     trl_paths.push_back(entry.path().string());
+                } else if (numeric_legacy_stem && extension == ".chk") {
+                    legacy_chk_paths.push_back(entry.path().string());
+                } else if (numeric_legacy_stem && extension == ".log") {
+                    legacy_log_paths.push_back(entry.path().string());
                 }
             } catch (const std::length_error&) {
                 std::cerr << "[trl-replay] overlong numeric directory entry" << std::endl;
@@ -2017,6 +2303,19 @@ bool TRLMap::Replay() {
         }
     }
     std::sort(trl_paths.begin(), trl_paths.end());
+    auto legacy_by_seq = [](const std::string& a, const std::string& b) {
+        return ParseTrlmapFileNumber(a) < ParseTrlmapFileNumber(b);
+    };
+    std::sort(legacy_chk_paths.begin(), legacy_chk_paths.end(), legacy_by_seq);
+    std::sort(legacy_log_paths.begin(), legacy_log_paths.end(), legacy_by_seq);
+    // The database format uses marker+rmeta+SST+.trl.  The standalone
+    // single-level checkpoint API predates it and has no run markers at all.
+    // Select that decoder only when the directory is unambiguously legacy;
+    // numeric .log leftovers can never override an authoritative DB replay.
+    if (trl_paths.empty() && live_buckets.empty() &&
+        (!legacy_chk_paths.empty() || !legacy_log_paths.empty())) {
+        return ReplayLegacyCheckpointLog(legacy_chk_paths, legacy_log_paths);
+    }
 
     // rmeta is also the authoritative list of physical fragments inside a
     // live marker. A crash between its atomic source-prefix commit and the
@@ -2078,6 +2377,15 @@ bool TRLMap::Replay() {
         return false;
     };
 
+    struct ReplayFile {
+        std::string path;
+        uint16_t route_value = 0;
+        uint64_t compressed_bytes = 0;
+        uint64_t records = 0;
+        uint32_t min_known_bits = 65;
+    };
+    std::vector<ReplayFile> candidates;
+    candidates.reserve(trl_paths.size());
     for (const std::string& path : trl_paths) {
         uint16_t bucket = 0;
         if (!ParseTrlFilenameBucket(path, &bucket)) {
@@ -2110,115 +2418,241 @@ bool TRLMap::Replay() {
             continue;
         }
 
-        uint16_t route_value = 0;
-        if (!route_value_for_physical_bucket(bucket, &route_value)) {
+        ReplayFile file;
+        file.path = path;
+        if (!route_value_for_physical_bucket(bucket, &file.route_value)) {
             std::cerr << "[trl-replay] live bucket " << bucket
                       << " is outside the persisted routing layout" << std::endl;
             ok = false;
             continue;
         }
         std::error_code ec;
-        auto file_sz = std::filesystem::file_size(path, ec);
+        const auto file_sz = std::filesystem::file_size(path, ec);
         if (ec || file_sz == 0 || file_sz > kMaxTrlFileSize) {
             std::cerr << "[trl-replay] invalid sidecar size: " << path << std::endl;
             ok = false;
             continue;
         }
-        std::ifstream f(path, std::ios::binary);
+        file.compressed_bytes = static_cast<uint64_t>(file_sz);
+        candidates.push_back(std::move(file));
+    }
+
+    auto decompress_file = [&](const ReplayFile& file,
+                               std::vector<uint8_t>* decoded) {
+        std::ifstream f(file.path, std::ios::binary);
         if (!f) {
-            std::cerr << "[trl-replay] cannot open sidecar: " << path << std::endl;
-            ok = false;
-            continue;
+            std::cerr << "[trl-replay] cannot open sidecar: " << file.path
+                      << std::endl;
+            return false;
         }
-        std::vector<uint8_t> compressed(static_cast<size_t>(file_sz));
-        f.read(reinterpret_cast<char*>(compressed.data()), static_cast<std::streamsize>(file_sz));
+        std::vector<uint8_t> compressed(
+            static_cast<size_t>(file.compressed_bytes));
+        f.read(reinterpret_cast<char*>(compressed.data()),
+               static_cast<std::streamsize>(compressed.size()));
         if (!f) {
-            std::cerr << "[trl-replay] short sidecar read: " << path << std::endl;
-            ok = false;
-            continue;
+            std::cerr << "[trl-replay] short sidecar read: " << file.path
+                      << std::endl;
+            return false;
         }
-        unsigned long long orig_size = ZSTD_getFrameContentSize(compressed.data(), compressed.size());
+        const unsigned long long orig_size = ZSTD_getFrameContentSize(
+            compressed.data(), compressed.size());
         if (orig_size == ZSTD_CONTENTSIZE_ERROR || orig_size == ZSTD_CONTENTSIZE_UNKNOWN ||
             orig_size > kMaxTrlFileSize) {
-            std::cerr << "[trl-replay] invalid compressed frame: " << path << std::endl;
-            ok = false;
-            continue;
-        }
-        std::vector<uint8_t> buf(static_cast<size_t>(orig_size));
-        size_t dec = ZSTD_decompress(buf.empty() ? nullptr : buf.data(), buf.size(),
-                                     compressed.data(), compressed.size());
-        if (ZSTD_isError(dec) || dec != orig_size) {
-            std::cerr << "[trl-replay] sidecar decompression failed: " << path
+            std::cerr << "[trl-replay] invalid compressed frame: " << file.path
                       << std::endl;
-            ok = false;
-            continue;
+            return false;
         }
+        decoded->resize(static_cast<size_t>(orig_size));
+        const size_t dec = ZSTD_decompress(
+            decoded->empty() ? nullptr : decoded->data(), decoded->size(),
+            compressed.data(), compressed.size());
+        if (ZSTD_isError(dec) || dec != orig_size) {
+            std::cerr << "[trl-replay] sidecar decompression failed: " << file.path
+                      << std::endl;
+            return false;
+        }
+        return true;
+    };
 
-        bool file_ok = true;
-        uint64_t file_hashes = 0;
-        std::vector<uint64_t> hashes;
-        hashes.reserve(std::min(kReplayBatchHashes, buf.size()));
-        auto insert_batch = [&]() {
-            if (hashes.empty()) return;
-            // Replay reconstructs authoritative live state, including the
-            // per-value ownership ledger consumed by exact compaction.  The
-            // dense insertion primitive intentionally does not touch that
-            // ledger (callers such as transfer already account at their own
-            // transaction boundary), so recovery must restore it explicitly
-            // from the same physical .trl records it is about to replay.
-            // Leaving this at zero made the first post-restart compaction
-            // abort on a correct provenance removal (old=0, remove>0).
-            if (route_value < kTrlMaxValueId)
-                value_entries_[route_value].fetch_add(
-                    hashes.size(), std::memory_order_relaxed);
-            // Cardinality was observed with each record's persisted prefix
-            // width below. Do not reinterpret its zero-padded suffix as a
-            // full 64-bit hash here.
-            PutHashBatchDirect(hashes.data(), hashes.size(), route_value,
-                               std::string(), false, false, false, false,
-                               false);
-            hashes.clear();
-        };
+    const bool derive_replay_geometry = replay_target_fpr_ > 0.0;
+    const uint32_t minimum_replay_bits = derive_replay_geometry
+        ? static_cast<uint32_t>(kTrlSlotsPerChunkLog2)
+        : max_k;
+    auto walk_records = [&](const std::vector<uint8_t>& buf,
+                            auto&& visit) {
         size_t off = 0;
         while (off < buf.size()) {
-            uint32_t num_bits = static_cast<uint32_t>(buf[off]);
-            if (num_bits == 0 || num_bits > 64 || num_bits < max_k) {
-                file_ok = false;
-                break;
-            }
-            size_t payload_bytes = (num_bits + 7) / 8;
-            if (off + 1 + payload_bytes > buf.size()) {
-                file_ok = false;
-                break;
-            }
+            const uint32_t num_bits = static_cast<uint32_t>(buf[off]);
+            if (num_bits == 0 || num_bits > 64 ||
+                num_bits < minimum_replay_bits)
+                return false;
+            const size_t payload_bytes = (num_bits + 7) / 8;
+            if (off + 1 + payload_bytes > buf.size()) return false;
             uint64_t hash_top = 0;
             for (size_t i = 0; i < payload_bytes; ++i) {
                 hash_top |= static_cast<uint64_t>(buf[off + 1 + i]) << (i * 8);
             }
-            uint64_t hash = (num_bits >= 64) ? hash_top : (hash_top << (64 - num_bits));
-            ObserveDistinctHashPrefix(hash, num_bits);
-            hashes.push_back(hash);
-            ++file_hashes;
-            if (hashes.size() >= kReplayBatchHashes) insert_batch();
+            const uint64_t hash = num_bits >= 64
+                ? hash_top : (hash_top << (64 - num_bits));
+            visit(hash, num_bits);
             off += 1 + payload_bytes;
         }
-        if (!file_ok || off != buf.size()) {
-            std::cerr << "[trl-replay] malformed or too-narrow sidecar: "
-                      << path << std::endl;
+        return off == buf.size();
+    };
+
+    // Pass 1 observes the durable hash prefixes and per-value populations
+    // without allocating a single route.  K is a function of the recovered
+    // DISTINCT population, so deriving it after insertion necessarily creates
+    // the entire map at the seed K first.  At restart that produced a real
+    // K=32 bottom beside a K=29 upper level and inflated segpeak by ~45%.
+    // Reading the bounded, compressed witnesses twice is cheaper than an
+    // all-route migration and keeps peak memory at the final geometry; the
+    // second pass normally hits the page cache populated by this validation
+    // pass.
+    std::unordered_map<uint16_t, uint64_t> route_counts;
+    std::unordered_map<uint16_t, uint32_t> route_min_known_bits;
+    std::vector<ReplayFile> valid_files;
+    valid_files.reserve(candidates.size());
+    std::vector<uint8_t> decoded;
+    for (ReplayFile file : candidates) {
+        if (!decompress_file(file, &decoded)) {
             ok = false;
-            // Any complete batches already inserted make the map a superset
-            // only; the Database authority gate remains false.
+            continue;
+        }
+        uint64_t count = 0;
+        uint32_t min_bits = 65;
+        const bool file_ok = walk_records(
+            decoded, [&](uint64_t hash, uint32_t num_bits) {
+                ObserveDistinctHashPrefix(hash, num_bits);
+                ++count;
+                min_bits = std::min(min_bits, num_bits);
+            });
+        if (!file_ok) {
+            std::cerr << "[trl-replay] malformed or too-narrow sidecar: "
+                      << file.path << std::endl;
+            ok = false;
+            continue;
+        }
+        file.records = count;
+        file.min_known_bits = min_bits;
+        replayed_hashes += count;
+        route_counts[file.route_value] += count;
+        if (count != 0) {
+            auto [it, inserted] = route_min_known_bits.emplace(
+                file.route_value, min_bits);
+            if (!inserted) it->second = std::min(it->second, min_bits);
+        }
+        valid_files.push_back(std::move(file));
+    }
+
+    uint32_t replay_global_k = 0;
+    if (derive_replay_geometry && replayed_hashes != 0) {
+        const uint64_t distinct_estimate = GetDistinctHashEstimate();
+        const uint64_t query_population = static_cast<uint64_t>(std::ceil(
+            static_cast<double>(distinct_estimate) * 1.03));
+        replay_global_k = static_cast<uint32_t>(std::max<int>(
+            static_cast<int>(kTrlSlotsPerChunkLog2) + 1,
+            ComputeGlobalContractK(query_population, replay_target_fpr_)));
+
+        std::vector<LevelConfig> recovered_cfgs = level_cfgs;
+        for (LevelConfig& cfg : recovered_cfgs) {
+            uint64_t n = 0;
+            uint32_t min_known = 65;
+            for (const auto& [value, count] : route_counts) {
+                if (value < cfg.valueMin || value > cfg.valueMax) continue;
+                n += count;
+                const auto known_it = route_min_known_bits.find(value);
+                if (known_it != route_min_known_bits.end())
+                    min_known = std::min(min_known, known_it->second);
+            }
+
+            int bsp = cfg.bitSpacePower;
+            if (n != 0 && replay_target_fill_ > 0.0) {
+                const double slots = static_cast<double>(n) /
+                                     replay_target_fill_;
+                bsp = static_cast<int>(std::llround(std::log2(slots)));
+            }
+            bsp = std::clamp(
+                bsp, static_cast<int>(kTrlSlotsPerChunkLog2),
+                static_cast<int>(replay_global_k) - 1);
+            // A truncated witness can restore a value with zero lookahead
+            // debt, but it cannot address a slot using bits it never stored.
+            if (n != 0 && min_known <= 64)
+                bsp = std::min(bsp, static_cast<int>(min_known));
+            cfg.bitSpacePower = static_cast<uint8_t>(bsp);
+            cfg.lookaheadBits = static_cast<uint8_t>(replay_global_k - bsp);
+        }
+        RebuildFromLevelConfigs(recovered_cfgs);
+        level_cfgs = std::move(recovered_cfgs);
+        // Reconstruct the per-value known-width ledger before insertion.  If
+        // global K has grown beyond an old witness, this records regeneration
+        // debt explicitly instead of pretending padded zero suffixes are bits.
+        for (const auto& [value, known_bits] : route_min_known_bits)
+            NotifyBucketCreatedCapped(value, known_bits,
+                                      /*count_replenishment=*/false);
+
+        std::cerr << "[trl-replay] derived-layout distinct=" << distinct_estimate
+                  << " query-pop-upper=" << query_population
+                  << " unified-k=" << replay_global_k << " levels=[";
+        for (size_t i = 0; i < level_cfgs.size(); ++i) {
+            if (i) std::cerr << " ";
+            std::cerr << static_cast<unsigned>(level_cfgs[i].bitSpacePower)
+                      << "+"
+                      << static_cast<unsigned>(level_cfgs[i].lookaheadBits);
+        }
+        std::cerr << "]" << std::endl;
+    }
+
+    // Pass 2 materialises the validated stream directly at the recovered
+    // unified geometry. Replay also restores the ownership ledger consumed by
+    // exact compaction; PutHashBatchDirect intentionally does not mutate it.
+    std::vector<uint64_t> hashes;
+    hashes.reserve(kReplayBatchHashes);
+    for (const ReplayFile& file : valid_files) {
+        if (!decompress_file(file, &decoded)) {
+            ok = false;
+            continue;
+        }
+        uint64_t inserted_hashes = 0;
+        auto insert_batch = [&]() {
+            if (hashes.empty()) return;
+            if (file.route_value < kTrlMaxValueId)
+                value_entries_[file.route_value].fetch_add(
+                    hashes.size(), std::memory_order_relaxed);
+            PutHashBatchDirect(hashes.data(), hashes.size(), file.route_value,
+                               std::string(), false, false, false, false,
+                               false);
+            inserted_hashes += hashes.size();
+            hashes.clear();
+        };
+        const bool file_ok = walk_records(
+            decoded, [&](uint64_t hash, uint32_t) {
+                hashes.push_back(hash);
+                if (hashes.size() >= kReplayBatchHashes) insert_batch();
+            });
+        if (!file_ok) {
+            hashes.clear();
+            std::cerr << "[trl-replay] sidecar changed during replay: "
+                      << file.path << std::endl;
+            ok = false;
             continue;
         }
         insert_batch();
+        if (inserted_hashes != file.records) {
+            std::cerr << "[trl-replay] sidecar record count changed during replay: "
+                      << file.path << std::endl;
+            ok = false;
+            continue;
+        }
         ++replayed_files;
-        replayed_hashes += file_hashes;
     }
 
     std::cerr << "[trl-replay] files=" << replayed_files
               << " hashes=" << replayed_hashes
               << " skipped-uncommitted=" << skipped_uncommitted_files
               << " skipped-retired=" << skipped_retired_files
+              << " reclaimed-scratch-files=" << reclaimed_scratch_files
+              << " reclaimed-scratch-bytes=" << reclaimed_scratch_bytes
               << " status=" << (ok ? "complete" : "incomplete") << std::endl;
 
     if (ok && enable_checkpoint_worker_) {
@@ -2992,7 +3426,8 @@ void TRLMap::NotifyBucketCreated(uint16_t value) {
 }
 
 void TRLMap::NotifyBucketCreatedCapped(uint16_t value,
-                                       uint32_t max_known_bits) {
+                                       uint32_t max_known_bits,
+                                       bool count_replenishment) {
     std::lock_guard<std::mutex> lock(widen_mutex_);
     Layout* cur = layout_;
     const uint32_t li = LevelForValue(cur->levels, value);
@@ -3014,7 +3449,7 @@ void TRLMap::NotifyBucketCreatedCapped(uint16_t value,
     }
     if (value < kTrlMaxValueId)
         value_entries_[value].store(0, std::memory_order_relaxed);
-    if (li < replenish_count_.size())
+    if (count_replenishment && li < replenish_count_.size())
         replenish_count_[li].fetch_add(1, std::memory_order_relaxed);
     if (idx >= lv.value_widths.size()) return;
     const uint32_t local = static_cast<uint32_t>(value - lv.cfg.valueMin);
@@ -5198,7 +5633,12 @@ void TRLMap::Put(const uint8_t* key, size_t keyLen, uint16_t value,
                  const std::string& sstable_id) {
     uint64_t hash = HashKey(key, keyLen);
     ObserveDistinctHashes(&hash, 1);
-    InsertFromHash(hash, value, false, sstable_id);
+    // The Database persists routing through per-SST .trl witnesses and leaves
+    // the legacy checkpoint worker disabled.  The standalone single-level API
+    // still promises checkpoint/log recovery when explicitly enabled; retain
+    // its WAL only in that mode so production compaction never pays or replays
+    // this second persistence mechanism.
+    InsertFromHash(hash, value, enable_checkpoint_worker_, sstable_id);
 }
 
 void TRLMap::PutHashBatch(uint64_t* hashes, size_t n, uint16_t value,
@@ -6030,7 +6470,7 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value,
                             UnpackBits(src, static_cast<size_t>(j) * bitsPerEntry, 1));
                     std::fprintf(stderr,
                                  "[trlmap] FATAL PutHashBatch old-stream underrun: chunk=%llu "
-                                 "level=%zu slot=%u srcEntry=%u runStart=%u ec=%u batch=%u "
+                                 "level=%zu slot=%u srcEntry=%u runStart=%u ec=%u batch=%zu "
                                  "bitmapOnes=%u contOnes=%u skew=%d emittedSoFar=%u\n",
                                  static_cast<unsigned long long>(cidx),
                                  static_cast<size_t>(levelIdx), slotBit, srcEntry,
@@ -8350,9 +8790,24 @@ bool TRLMap::DeserializeChunk(uint64_t chunkIdx, const uint8_t* data, size_t dat
     if (dataLen < TRLMAP_CHUNK_HEADER_SIZE + axiom::kTrlChunkBitmapBytes + entryBytes) return false;
     LockLayoutChunk(lay, chunkIdx);
     Chunk& chunk = ChunkAt(lay, chunkIdx);
+    const uint32_t old_entries = chunk.elementCount;
+    auto publish_entry_delta = [&](uint32_t new_entries) {
+        if (!level_packed_entry_counts_ || li >= level_packed_entry_counts_len_)
+            return;
+        if (new_entries >= old_entries) {
+            level_packed_entry_counts_[li].fetch_add(
+                static_cast<uint64_t>(new_entries - old_entries),
+                std::memory_order_relaxed);
+        } else {
+            level_packed_entry_counts_[li].fetch_sub(
+                static_cast<uint64_t>(old_entries - new_entries),
+                std::memory_order_relaxed);
+        }
+    };
     std::memcpy(chunk.bitmap.data(), data + TRLMAP_CHUNK_HEADER_SIZE, axiom::kTrlChunkBitmapBytes);
     if (ec == 0) {
         chunk.elementCount = 0;
+        publish_entry_delta(0);
         UnlockLayoutChunk(lay, chunkIdx);
         return true;
     }
@@ -8377,6 +8832,7 @@ bool TRLMap::DeserializeChunk(uint64_t chunkIdx, const uint8_t* data, size_t dat
     std::memcpy(dst, data + TRLMAP_CHUNK_HEADER_SIZE + axiom::kTrlChunkBitmapBytes, entryBytes);
     ReleaseEntries(chunk.entries_handle);
     chunk.elementCount = ec;
+    publish_entry_delta(ec);
     UnlockLayoutChunk(lay, chunkIdx);
     return true;
 }

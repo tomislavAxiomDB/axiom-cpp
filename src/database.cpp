@@ -178,7 +178,9 @@ Database::Database(const DatabaseConfig& config)
             1ULL << static_cast<unsigned>(std::clamp(config_.trlmap_bit_space_power, 1, 63)),
             static_cast<uint8_t>(std::clamp(config_.trlmap_lookahead_bits, 1, 255)),
             static_cast<uint8_t>(std::clamp(config_.trlmap_value_bits, 1, 16)),
-            1, config_.data_directory, false);
+            1, config_.data_directory, false,
+            config_.trlmap_governor_fpr,
+            config_.trlmap_governor_fill_target);
         uint32_t max_bucket_id =
             (1u << static_cast<unsigned>(std::clamp(config_.trlmap_value_bits, 1, 16))) - 1;
         bucket_id_allocator_ = std::make_unique<BucketIdAllocator>(config_.data_directory, max_bucket_id);
@@ -398,7 +400,9 @@ Database::Database(const DatabaseConfig& config)
         // compaction never invokes replay and transfers routes directly from
         // the keys it is already streaming.
         trl_map_ = std::make_unique<TRLMap>(
-            level_cfgs, 1, config_.data_directory, false);
+            level_cfgs, 1, config_.data_directory, false,
+            config_.trlmap_governor_fpr,
+            config_.trlmap_governor_fill_target);
         // INSERT DELTA. PutHashBatchSection costs O(occupied slots) per CALL (a
         // 64-bit-hash batch spans the level), so buffering routes and folding once
         // per N flushes divides that cost by N. Default 4M entries ~= 3 flushes of
