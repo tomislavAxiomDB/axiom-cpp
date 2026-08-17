@@ -13,7 +13,7 @@ for required in "${ycsb_root}/CMakeLists.txt" "${splinter_root}/Makefile"; do
   fi
 done
 
-make -C "${splinter_root}" -j"${jobs}"
+make -C "${splinter_root}" -j"${jobs}" libs
 
 configure_ycsb() {
   local build_dir=$1 binding=$2
