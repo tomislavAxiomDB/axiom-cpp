@@ -6442,6 +6442,8 @@ int main(int argc, char* argv[]) {
         int trl_sample = 0;  // 0 = sample every key
         int get_threads = 1;
         double widen_ratio = 0.5;
+        double governor_fill = 0.0;
+        double governor_fpr = 0.0;
         size_t compaction_poll_ms = 20;
         for (int i = 2; i < argc; i++) {
             std::string arg = argv[i];
@@ -6466,6 +6468,14 @@ int main(int argc, char* argv[]) {
                 if (i + 1 >= argc) { std::cerr << "Error: --widen-ratio requires a value" << std::endl; return 1; }
                 widen_ratio = std::stod(argv[++i]);
             }
+            else if (arg == "--governor-fill") {
+                if (i + 1 >= argc) { std::cerr << "Error: --governor-fill requires a value" << std::endl; return 1; }
+                governor_fill = std::stod(argv[++i]);
+            }
+            else if (arg == "--governor-fpr") {
+                if (i + 1 >= argc) { std::cerr << "Error: --governor-fpr requires a value" << std::endl; return 1; }
+                governor_fpr = std::stod(argv[++i]);
+            }
             else if (arg == "--compaction-poll-ms") compaction_poll_ms = static_cast<size_t>(next_val("--compaction-poll-ms"));
             else if (arg == "--get-threads") get_threads = static_cast<int>(next_val("--get-threads"));
             else {
@@ -6488,7 +6498,9 @@ int main(int argc, char* argv[]) {
         std::cout << "seed: " << seed << ", insertions: " << num_insertions
                   << ", K_L0: " << k_l0 << ", K_general: " << k_general
                   << ", bsp: " << bit_space_power << ", la: " << lookahead_bits
-                  << ", memtable: " << memtable_bytes << " B" << std::endl;
+                  << ", memtable: " << memtable_bytes << " B"
+                  << ", governor fill: " << governor_fill
+                  << ", governor FPR: " << governor_fpr << std::endl;
 
         axiom::DatabaseConfig config;
         config.data_directory = data_dir;
@@ -6505,6 +6517,8 @@ int main(int argc, char* argv[]) {
         config.trlmap_bit_space_power = bit_space_power;
         config.trlmap_lookahead_bits = lookahead_bits;
         config.trlmap_widen_fill_ratio = widen_ratio;
+        config.trlmap_governor_fill_target = governor_fill;
+        config.trlmap_governor_fpr = governor_fpr;
         config.trlmap_widen_poll_ms = 50;
         config.compaction_poll_ms = compaction_poll_ms;
         config.verbose_tiering = true;
@@ -6583,7 +6597,8 @@ int main(int argc, char* argv[]) {
                         std::cout << " " << a->GetCompleteRunsInTier(static_cast<uint32_t>(t)).size();
                     std::cout << " (flush queue " << db.GetFlushQueueSize() << ")" << std::endl;
                 }
-                if (db.GetFlushQueueSize() == 0 && db.CompactionQuiescent()) stable++;
+                if (db.GetFlushQueueSize() == 0 && db.CompactionQuiescent() &&
+                    db.GetTRLMap()->GovernorSettled()) stable++;
                 else stable = 0;
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
@@ -6617,13 +6632,40 @@ int main(int argc, char* argv[]) {
 
         // TRLMap level layout (registry widths show regeneration state).
         auto* trl = db.GetTRLMap();
+        uint64_t field_k_population = 0;
+        for (const auto& ll : trl->GetLevelLayout())
+            field_k_population += trl->GetLevelPackedEntryCount(ll.levelIdx);
+        int field_k_target = 1;
+        if (config.trlmap_governor_fpr > 0.0 && field_k_population != 0) {
+            field_k_target = static_cast<int>(std::ceil(std::log2(
+                static_cast<double>(field_k_population) /
+                config.trlmap_governor_fpr)));
+        } else {
+            // Fixed-first mode: K is inherited from the unified existing map,
+            // not derived from an inactive FPR optimizer.
+            for (const auto& ll : trl->GetLevelLayout()) {
+                field_k_target = std::max(
+                    field_k_target,
+                    static_cast<int>(ll.cfg.bitSpacePower) +
+                        static_cast<int>(ll.cfg.lookaheadBits));
+            }
+        }
+        bool field_k_uniform = true;
         for (const auto& ll : trl->GetLevelLayout()) {
+            const uint64_t level_n = trl->GetLevelPackedEntryCount(ll.levelIdx);
+            const int field_k = static_cast<int>(ll.cfg.bitSpacePower) +
+                                static_cast<int>(ll.cfg.lookaheadBits);
             std::cout << "  trl level " << ll.levelIdx << ": bsp " << static_cast<int>(ll.cfg.bitSpacePower)
                       << ", la " << static_cast<int>(ll.cfg.lookaheadBits)
+                      << ", K " << field_k << " (global target " << field_k_target << ")"
                       << ", values [" << ll.cfg.valueMin << "," << ll.cfg.valueMax << "]"
                       << ", widths [" << static_cast<int>(ll.minValueWidth) << "," << static_cast<int>(ll.maxValueWidth) << "]"
                       << std::endl;
+            if (level_n != 0 && field_k != field_k_target) field_k_uniform = false;
         }
+        if (!field_k_uniform)
+            std::cerr << "Tiered DB test FAILED: nonempty levels do not share global field K="
+                      << field_k_target << std::endl;
 
         // Positive verification: every key returns its newest value.
         // Sharded across --get-threads for parallel-read validation/throughput.
@@ -6890,7 +6932,7 @@ int main(int argc, char* argv[]) {
 
         bool pass = (missing == 0 && mismatched == 0 && false_hits == 0 &&
                      trl_empty == 0 && reopen_missing == 0 &&
-                     reopen_mismatched == 0);
+                     reopen_mismatched == 0 && field_k_uniform);
         if (pass) {
             std::cout << "Tiered DB test PASSED (" << reference.size() << " keys, " << total_runs
                       << " runs across " << alloc->NumTiers() << " tiers)." << std::endl;

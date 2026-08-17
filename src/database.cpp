@@ -3535,27 +3535,16 @@ bool Database::TryCompactOneTier() {
                     // that post-merge population: every nonempty level must
                     // use the same global K = ceil(log2(N_total/p)). Physical
                     // run fanout is unrelated and must not alter hash width.
-                    const auto transfer_layout = trl_map_->GetLevelLayout();
                     uint32_t contract_keff = trl_map_->ContractKeffForLevel(
                         dst_li, n_bound, {src_li});
-                    // If this empty destination is the penultimate level, its
-                    // next lifecycle event is a full packed transfer into the
-                    // stable bottom.  Grade the fingerprints at birth for the
-                    // resident+incoming bottom population; waiting until that
-                    // fold would require inventing hash bits that no longer
-                    // exist.  This changes only information width, never route
-                    // count or chunk-table capacity.
-                    if (dst_li + 1 < transfer_layout.size() &&
-                        transfer_layout[dst_li + 1].cfg.valueBits == 0) {
-                        const uint64_t bottom_n =
-                            trl_map_->GetLevelPackedEntryCount(dst_li + 1);
-                        const uint64_t projected = n_bound > UINT64_MAX - bottom_n
-                            ? UINT64_MAX : n_bound + bottom_n;
-                        contract_keff = std::max<uint32_t>(
-                            contract_keff,
-                            trl_map_->ContractKeffForLevel(
-                                dst_li + 1, projected, {src_li, dst_li}));
-                    }
+                    // Fixed-first: size only for the population that exists
+                    // after THIS merge.  Do not pre-spend bits for a future
+                    // bottom fold.  When that fold actually happens, every
+                    // surviving key is in the merge stream with its full hash,
+                    // so Temporally-Regenerative Lookahead re-witnesses it at
+                    // the then-current global K.  Between folds a small amount
+                    // of regeneration debt is explicit and acceptable; hidden
+                    // future-population pre-sizing is not.
                     // Every surviving output key is re-witnessed from its full
                     // hash by CompactRuns.  Size the new destination for its
                     // own contract; source information bounds only retirement

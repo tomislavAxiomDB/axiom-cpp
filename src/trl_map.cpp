@@ -4088,9 +4088,25 @@ uint32_t TRLMap::ContractKeffForLevel(uint32_t level_index, uint64_t n_projected
                                       const std::vector<uint32_t>& consumed,
                                       bool diagnostics) const {
     const double p = level_load_governor_fpr_;
-    if (p <= 0.0) return 0;
     const size_t L = level_packed_entry_counts_len_;
-    if (level_index >= L) return 0;
+    if (level_index >= L) return 1;
+    // Fixed-first mode still has one map-wide K: inherit the current unified
+    // hash-output width.  Returning zero here made empty-destination birth
+    // clamp to bsp+1, silently creating K=18 levels inside a K=22 map whenever
+    // the fractional/FPR governor was disabled.  K is never "disabled"; only
+    // the optimizer is.
+    if (p <= 0.0) {
+        uint32_t fixed_k = 1;
+        RcuReadGuard rcu;
+        const Layout& lay = *rcu_dereference(layout_);
+        for (const LevelState& level : lay.levels) {
+            fixed_k = std::max(
+                fixed_k,
+                static_cast<uint32_t>(level.cfg.bitSpacePower) +
+                    static_cast<uint32_t>(level.cfg.lookaheadBits));
+        }
+        return fixed_k;
+    }
     std::vector<uint64_t> counts(L, 0);
     const uint64_t zero_mask = contract_zero_mask_.load(std::memory_order_relaxed);
     for (size_t i = 0; i < L; ++i) {
@@ -4117,7 +4133,7 @@ uint32_t TRLMap::ContractKeffForLevel(uint32_t level_index, uint64_t n_projected
         for (uint64_t c : counts) std::cerr << " " << c;
         std::cerr << " ] global-k=" << global_k << std::endl;
     }
-    return static_cast<uint32_t>(global_k);
+    return static_cast<uint32_t>(std::max(1, global_k));
 }
 
 void TRLMap::SetLevelEffectiveK(uint32_t level_index, uint32_t keff) {
