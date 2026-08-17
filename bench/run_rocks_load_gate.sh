@@ -74,17 +74,40 @@ if [[ -n ${foreground_seconds} && -n ${cleanup_seconds} ]]; then
 fi
 
 gate=COMPLETE
-if [[ ${rc} -ne 0 ]] ||
-   ! rg -q "^Load operations\(ops\): ${record_count}$" "${log}" ||
-   ! rg -q '^Load cleanup\(sec\):' "${log}" ||
-   ! rg -q '\[rocksdb\] WaitForCompact.*status=OK' "${log}" ||
-   rg -q 'FATAL|Caught exception|status=(IOError|Corruption)' "${log}"; then
+gate_failures=none
+add_gate_failure() {
+  if [[ ${gate_failures} == none ]]; then
+    gate_failures=$1
+  else
+    gate_failures+=",$1"
+  fi
   gate=FAILED
+}
+
+if [[ ${rc} -ne 0 ]]; then
+  add_gate_failure "benchmark_exit_${rc}"
+fi
+if ! grep -Fqx "Load operations(ops): ${record_count}" "${log}"; then
+  add_gate_failure operation_count_missing_or_wrong
+fi
+if ! grep -Fq 'Load cleanup(sec):' "${log}"; then
+  add_gate_failure cleanup_missing
+fi
+if ! grep -Eq '\[rocksdb\] WaitForCompact.*status=OK' "${log}"; then
+  add_gate_failure wait_for_compact_missing_or_failed
+fi
+grep -Eq 'FATAL|Caught exception|status=(IOError|Corruption)' "${log}"
+failure_scan_rc=$?
+if [[ ${failure_scan_rc} -eq 0 ]]; then
+  add_gate_failure fatal_or_storage_error_marker_present
+elif [[ ${failure_scan_rc} -gt 1 ]]; then
+  add_gate_failure log_failure_scan_error
 fi
 
 {
   printf 'state=%s\n' "${gate}"
   printf 'exit=%s\n' "${rc}"
+  printf 'gate_failures=%s\n' "${gate_failures}"
   printf 'finished_utc=%s\n' "$(date -u +%FT%TZ)"
   printf 'foreground_seconds=%s\n' "${foreground_seconds:-missing}"
   printf 'cleanup_seconds=%s\n' "${cleanup_seconds:-missing}"

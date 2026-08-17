@@ -61,17 +61,40 @@ env MALLOC_ARENA_MAX=2 AXIOM_TRLMAP_LAZY_SEGS=1 \
 rc=$?
 
 gate=COMPLETE
-if [[ ${rc} -ne 0 ]] ||
-   rg -q '\[READ-FAILED:' "${log}" ||
-   ! rg -q "Run operations\(ops\): ${record_count}$" "${log}" ||
-   ! rg -q 'K_FIELD_DRIFT_LEVELS=0' "${log}" ||
-   ! rg -q '\[axiom-routing-segpeak\].*fences_included=0' "${log}"; then
+gate_failures=none
+add_gate_failure() {
+  if [[ ${gate_failures} == none ]]; then
+    gate_failures=$1
+  else
+    gate_failures+=",$1"
+  fi
   gate=FAILED
+}
+
+if [[ ${rc} -ne 0 ]]; then
+  add_gate_failure "benchmark_exit_${rc}"
+fi
+grep -Fq '[READ-FAILED:' "${log}"
+failure_scan_rc=$?
+if [[ ${failure_scan_rc} -eq 0 ]]; then
+  add_gate_failure read_failure_marker_present
+elif [[ ${failure_scan_rc} -gt 1 ]]; then
+  add_gate_failure log_failure_scan_error
+fi
+if ! grep -Fqx "Run operations(ops): ${record_count}" "${log}"; then
+  add_gate_failure operation_count_missing_or_wrong
+fi
+if ! grep -Fq 'K_FIELD_DRIFT_LEVELS=0' "${log}"; then
+  add_gate_failure k_field_drift_check_missing_or_failed
+fi
+if ! grep -Eq '\[axiom-routing-segpeak\].*fences_included=0' "${log}"; then
+  add_gate_failure segpeak_fence_accounting_missing_or_failed
 fi
 
 {
   printf 'state=%s\n' "${gate}"
   printf 'exit=%s\n' "${rc}"
+  printf 'gate_failures=%s\n' "${gate_failures}"
   printf 'finished_utc=%s\n' "$(date -u +%FT%TZ)"
   printf 'log=%s\n' "${log}"
 } > "${status}"

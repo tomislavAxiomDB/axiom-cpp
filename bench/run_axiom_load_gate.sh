@@ -91,19 +91,48 @@ if [[ -n ${foreground_seconds} && -n ${cleanup_seconds} ]]; then
   printf 'Load settled throughput(ops/sec): %s\n' "${settled_throughput}" >> "${log}"
 fi
 
+# Gate validation must depend only on baseline system tools.  In particular,
+# do not use ripgrep here: a perfectly healthy benchmark on a fresh machine
+# used to be mislabeled FAILED when `rg` was not installed.  Also retain every
+# failed predicate in the status file so FAILED is always actionable.
 gate=COMPLETE
-if [[ ${rc} -ne 0 ]] ||
-   ! rg -q "^Load operations\(ops\): ${record_count}$" "${log}" ||
-   ! rg -q '^Load cleanup\(sec\):' "${log}" ||
-   ! rg -q 'K_FIELD_DRIFT_LEVELS=0' "${log}" ||
-   ! rg -q '\[axiom-routing-segpeak\].*fences_included=0' "${log}" ||
-   rg -q 'FATAL|status=incomplete|READ-FAILED' "${log}"; then
+gate_failures=none
+add_gate_failure() {
+  if [[ ${gate_failures} == none ]]; then
+    gate_failures=$1
+  else
+    gate_failures+=",$1"
+  fi
   gate=FAILED
+}
+
+if [[ ${rc} -ne 0 ]]; then
+  add_gate_failure "benchmark_exit_${rc}"
+fi
+if ! grep -Fqx "Load operations(ops): ${record_count}" "${log}"; then
+  add_gate_failure operation_count_missing_or_wrong
+fi
+if ! grep -Fq 'Load cleanup(sec):' "${log}"; then
+  add_gate_failure cleanup_missing
+fi
+if ! grep -Fq 'K_FIELD_DRIFT_LEVELS=0' "${log}"; then
+  add_gate_failure k_field_drift_check_missing_or_failed
+fi
+if ! grep -Eq '\[axiom-routing-segpeak\].*fences_included=0' "${log}"; then
+  add_gate_failure segpeak_fence_accounting_missing_or_failed
+fi
+grep -Eq 'FATAL|status=incomplete|READ-FAILED' "${log}"
+failure_scan_rc=$?
+if [[ ${failure_scan_rc} -eq 0 ]]; then
+  add_gate_failure fatal_or_incomplete_marker_present
+elif [[ ${failure_scan_rc} -gt 1 ]]; then
+  add_gate_failure log_failure_scan_error
 fi
 
 {
   printf 'state=%s\n' "${gate}"
   printf 'exit=%s\n' "${rc}"
+  printf 'gate_failures=%s\n' "${gate_failures}"
   printf 'finished_utc=%s\n' "$(date -u +%FT%TZ)"
   printf 'foreground_seconds=%s\n' "${foreground_seconds:-missing}"
   printf 'cleanup_seconds=%s\n' "${cleanup_seconds:-missing}"

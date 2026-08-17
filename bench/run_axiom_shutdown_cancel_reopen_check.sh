@@ -40,11 +40,31 @@ env MALLOC_ARENA_MAX=2 AXIOM_TRLMAP_LAZY_SEGS=1 \
   -p axiom.trlmap_governor_poll_ms=100 -p axiom.routing_sample_ms=100 \
   -run >> "${log}" 2>&1
 rc=$?
-if [[ ${rc} -eq 0 ]] && ! rg -q '\[READ-FAILED:' "${log}"; then
-  printf 'state=COMPLETE\nexit=0\nfinished_utc=%s\n' \
-    "$(date -u +%FT%TZ)" > "${status}"
-else
-  printf 'state=FAILED\nexit=%s\nfinished_utc=%s\n' \
-    "${rc}" "$(date -u +%FT%TZ)" > "${status}"
+gate=COMPLETE
+gate_failures=none
+if [[ ${rc} -ne 0 ]]; then
+  gate=FAILED
+  gate_failures="benchmark_exit_${rc}"
 fi
-exit "${rc}"
+grep -Fq '[READ-FAILED:' "${log}"
+failure_scan_rc=$?
+if [[ ${failure_scan_rc} -eq 0 ]]; then
+  gate=FAILED
+  if [[ ${gate_failures} == none ]]; then
+    gate_failures=read_failure_marker_present
+  else
+    gate_failures+=,read_failure_marker_present
+  fi
+elif [[ ${failure_scan_rc} -gt 1 ]]; then
+  gate=FAILED
+  if [[ ${gate_failures} == none ]]; then
+    gate_failures=log_failure_scan_error
+  else
+    gate_failures+=,log_failure_scan_error
+  fi
+fi
+printf 'state=%s\nexit=%s\ngate_failures=%s\nfinished_utc=%s\n' \
+  "${gate}" "${rc}" "${gate_failures}" "$(date -u +%FT%TZ)" > "${status}"
+if [[ ${gate} != COMPLETE ]]; then
+  exit 1
+fi
