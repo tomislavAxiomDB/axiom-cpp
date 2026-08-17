@@ -8,8 +8,15 @@ On Ubuntu, install the external system libraries:
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y build-essential cmake libaio-dev libconfig-dev \
-  libxxhash-dev librocksdb-dev zlib1g-dev
+sudo apt-get install -y build-essential cmake git pkg-config libaio-dev \
+  libbz2-dev liblz4-dev librocksdb-dev libsnappy-dev liburing-dev \
+  liburcu-dev libxxhash-dev libzstd-dev zlib1g-dev
+```
+
+Confirm the complete toolchain before starting a long build:
+
+```bash
+bench/check_benchmark_dependencies.sh
 ```
 
 Then build from the repository root:

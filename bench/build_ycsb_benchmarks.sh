@@ -6,6 +6,8 @@ ycsb_root=${repo_root}/third_party/YCSB-cpp
 splinter_root=${repo_root}/third_party/splinterdb
 jobs=${BENCH_BUILD_JOBS:-$(nproc)}
 
+"${repo_root}/bench/check_benchmark_dependencies.sh"
+
 for required in "${ycsb_root}/CMakeLists.txt" "${splinter_root}/Makefile"; do
   if [[ ! -f ${required} ]]; then
     printf 'missing vendored source: %s\n' "${required}" >&2
