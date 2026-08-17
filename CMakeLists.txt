@@ -1,6 +1,14 @@
 cmake_minimum_required(VERSION 3.10)
 project(axiom-cpp)
 
+# CMake 4 removed old policy compatibility. zstd 1.5.5 still declares
+# a 2.8 minimum even though its build explicitly selects policies from 3.13.
+# Raise the compatibility floor inherited by fetched subprojects without
+# changing Axiom's own policy set on older CMake releases.
+if(CMAKE_VERSION VERSION_GREATER_EQUAL 4.0)
+    set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
+endif()
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
@@ -37,10 +45,7 @@ FetchContent_Declare(
     GIT_REPOSITORY https://github.com/Cyan4973/xxHash.git
     GIT_TAG v0.8.2
 )
-FetchContent_GetProperties(xxhash)
-if(NOT xxhash_POPULATED)
-    FetchContent_Populate(xxhash)
-endif()
+FetchContent_MakeAvailable(xxhash)
 
 # Fetch Abseil for B-tree
 FetchContent_Declare(
@@ -48,12 +53,8 @@ FetchContent_Declare(
     GIT_REPOSITORY https://github.com/abseil/abseil-cpp.git
     GIT_TAG 20240116.2
 )
-FetchContent_GetProperties(abseil)
-if(NOT abseil_POPULATED)
-    FetchContent_Populate(abseil)
-    set(ABSL_PROPAGATE_CXX_STD ON)
-    add_subdirectory(${abseil_SOURCE_DIR} ${abseil_BINARY_DIR})
-endif()
+set(ABSL_PROPAGATE_CXX_STD ON)
+FetchContent_MakeAvailable(abseil)
 
 # Fetch zstd for compression
 FetchContent_Declare(
@@ -61,9 +62,8 @@ FetchContent_Declare(
     GIT_REPOSITORY https://github.com/facebook/zstd.git
     GIT_TAG v1.5.5
 )
-FetchContent_GetProperties(zstd)
-if(NOT zstd_POPULATED)
-    FetchContent_Populate(zstd)
+FetchContent_MakeAvailable(zstd)
+if(NOT TARGET libzstd_static)
     add_subdirectory(${zstd_SOURCE_DIR}/build/cmake ${zstd_BINARY_DIR})
 endif()
 
