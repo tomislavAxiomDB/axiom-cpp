@@ -759,8 +759,21 @@ uint32_t Database::WritePressurePct(uint8_t* src) const {
     uint32_t worst = 0;
     if (config_.flush_backlog_slowdown_sets > 0) {
         const size_t q = immutable_memtable_sets_.load(std::memory_order_relaxed);
-        const uint32_t p =
-            static_cast<uint32_t>(q * 100ull / config_.flush_backlog_slowdown_sets);
+        const size_t slow = config_.flush_backlog_slowdown_sets;
+        const size_t stop = config_.flush_backlog_stop_sets;
+        uint32_t p = 0;
+        if (stop > 0 && q >= stop) {
+            p = 200;
+        } else if (q < slow) {
+            p = static_cast<uint32_t>(q * 100ull / slow);
+        } else if (stop > slow) {
+            p = 100u + static_cast<uint32_t>(
+                (q - slow) * 100ull / (stop - slow));
+        } else {
+            // stop==0 disables the hard queue stop while preserving slowdown.
+            // stop<=slow has no interpolation interval below its stop point.
+            p = 100;
+        }
         if (p > worst) { worst = p; if (src) *src = kBpSrcQueue; }
     }
     {

@@ -350,6 +350,9 @@ void AxiomDB::Init() {
             << " expected_entry_bytes=" << c.memtable_expected_entry_bytes
             << " adaptive_memtable_bytes=" << c.max_adaptive_memtable_size
             << " max_immutable_sets=" << c.max_immutable_memtable_sets
+            << " delayed_write_bps=" << c.delayed_write_bytes_per_sec
+            << " flush_slowdown_sets=" << c.flush_backlog_slowdown_sets
+            << " flush_stop_sets=" << c.flush_backlog_stop_sets
             << " flush_threads=" << c.num_flush_threads
             << " compaction_threads=" << c.num_compaction_threads
             << " merge_partitions=" << c.merge_partitions
