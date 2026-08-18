@@ -21,6 +21,7 @@ measurement_type=${YCSB_MEASUREMENT_TYPE:-hdrhistogram}
 pace_compensate=${AXIOM_PACE_COMPENSATE:-0}
 pipeline_budget_bytes=${AXIOM_MEMTABLE_PIPELINE_BUDGET_BYTES:-536870912}
 max_immutable_sets=${AXIOM_MAX_IMMUTABLE_MEMTABLE_SETS:-1}
+delayed_write_bps=${AXIOM_DELAYED_WRITE_BYTES_PER_SEC:-33554432}
 # Keep write-lock concurrency matched to the client count without changing the
 # aggregate logical MemtableSet capacity.  The old fixed 8 x 48 MiB setting
 # forced pairs of writers through each shard lock in the standard 16-thread
@@ -38,8 +39,9 @@ if [[ ! -x ${binary} ]]; then
   exit 2
 fi
 if ! grep -aFq 'flushgate_ns=' "${binary}" ||
-   ! grep -aFq 'flushid_ns=' "${binary}"; then
-  printf 'stale Axiom YCSB binary (missing flush diagnostics); rebuild it first: %s\n' \
+   ! grep -aFq 'flushid_ns=' "${binary}" ||
+   ! grep -aFq '[axiom-cpu-foreground]' "${binary}"; then
+  printf 'stale Axiom YCSB binary (missing pipeline diagnostics); rebuild it first: %s\n' \
     "${binary}" >&2
   exit 2
 fi
@@ -70,6 +72,10 @@ if [[ ! ${pipeline_budget_bytes} =~ ^[0-9]+$ ]]; then
 fi
 if [[ ! ${max_immutable_sets} =~ ^[1-9][0-9]*$ ]]; then
   printf 'invalid max immutable set count: %s\n' "${max_immutable_sets}" >&2
+  exit 2
+fi
+if [[ ! ${delayed_write_bps} =~ ^[0-9]+$ ]]; then
+  printf 'invalid delayed write rate: %s\n' "${delayed_write_bps}" >&2
   exit 2
 fi
 case ${measurement_type} in
@@ -108,6 +114,7 @@ command=(
   -p axiom.memtable_pipeline_budget_bytes="${pipeline_budget_bytes}"
   -p axiom.memtable_expected_entry_bytes=96
   -p axiom.max_immutable_memtable_sets="${max_immutable_sets}"
+  -p axiom.delayed_write_bytes_per_sec="${delayed_write_bps}"
   -p axiom.adaptive_memtable_bytes=0
   -p axiom.flush_threads=8
   -p axiom.compaction_threads=4
@@ -134,6 +141,7 @@ command=(
     "${memtable_shards}" "${memtable_bytes_per_shard}" "${memtable_set_bytes}"
   printf 'memtable_pipeline_budget_bytes=%s\nmax_immutable_memtable_sets=%s\n' \
     "${pipeline_budget_bytes}" "${max_immutable_sets}"
+  printf 'delayed_write_bytes_per_sec=%s\n' "${delayed_write_bps}"
   printf 'pace_compensate=%s\n' "${pace_compensate}"
   printf 'wal_fsync_ms=%s\ndisable_wal=%s\nmeasurement_type=%s\n' \
     "${wal_fsync_ms}" "${disable_wal}" "${measurement_type}"
@@ -150,6 +158,7 @@ command=(
     "${memtable_shards}" "${memtable_bytes_per_shard}" "${memtable_set_bytes}"
   printf 'memtable_pipeline_budget_bytes=%s\nmax_immutable_memtable_sets=%s\n' \
     "${pipeline_budget_bytes}" "${max_immutable_sets}"
+  printf 'delayed_write_bytes_per_sec=%s\n' "${delayed_write_bps}"
   printf 'pace_compensate=%s\n' "${pace_compensate}"
   printf 'wal_fsync_ms=%s\ndisable_wal=%s\nmeasurement_type=%s\n' \
     "${wal_fsync_ms}" "${disable_wal}" "${measurement_type}"
@@ -212,6 +221,9 @@ fi
 if ! grep -Eq '^\[axiom-write-stalls\].*flushgate_ns=[0-9]+.*flushid_ns=[0-9]+' "${log}"; then
   add_gate_failure flush_stall_diagnostics_missing
 fi
+if ! grep -Eq '^\[axiom-cpu-foreground\] class=flush cpu_ns=[0-9]+ wall_ns=[0-9]+ spans=[0-9]+' "${log}"; then
+  add_gate_failure cpu_diagnostics_missing
+fi
 if ! grep -Eq '\[axiom-routing-segpeak\].*fences_included=0' "${log}"; then
   add_gate_failure segpeak_fence_accounting_missing_or_failed
 fi
@@ -235,6 +247,7 @@ fi
     "${memtable_shards}" "${memtable_bytes_per_shard}" "${memtable_set_bytes}"
   printf 'memtable_pipeline_budget_bytes=%s\nmax_immutable_memtable_sets=%s\n' \
     "${pipeline_budget_bytes}" "${max_immutable_sets}"
+  printf 'delayed_write_bytes_per_sec=%s\n' "${delayed_write_bps}"
   printf 'pace_compensate=%s\n' "${pace_compensate}"
   printf 'wal_fsync_ms=%s\ndisable_wal=%s\nmeasurement_type=%s\n' \
     "${wal_fsync_ms}" "${disable_wal}" "${measurement_type}"

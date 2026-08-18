@@ -318,6 +318,9 @@ void AxiomDB::Init() {
       *props_, "axiom.flush_backlog_slowdown_sets", c.flush_backlog_slowdown_sets);
   c.flush_backlog_stop_sets = U64(
       *props_, "axiom.flush_backlog_stop_sets", c.flush_backlog_stop_sets);
+  c.delayed_write_bytes_per_sec = U64(
+      *props_, "axiom.delayed_write_bytes_per_sec",
+      c.delayed_write_bytes_per_sec);
   c.max_immutable_memtable_sets = U64(
       *props_, "axiom.max_immutable_memtable_sets", c.max_immutable_memtable_sets);
   c.malloc_trim_interval_ms = U64(
@@ -398,6 +401,17 @@ void AxiomDB::Cleanup() {
                 << " bytes=" << io.bytes[i]
                 << " busy_ns=" << io.busy_ns[i]
                 << " inflight=" << io.inflight[i] << '\n';
+    }
+    for (int i = 0; i < axiom::CpuAccount::kNumCpuClasses; ++i) {
+      const auto c = static_cast<axiom::CpuAccount::Class>(i);
+      const auto& counters = axiom::CpuAccount::Instance()[c];
+      std::cerr << "[axiom-cpu-foreground] class=" << axiom::CpuAccount::Name(c)
+                << " cpu_ns="
+                << counters.cpu_ns.load(std::memory_order_relaxed)
+                << " wall_ns="
+                << counters.wall_ns.load(std::memory_order_relaxed)
+                << " spans="
+                << counters.spans.load(std::memory_order_relaxed) << '\n';
     }
     StopRoutingSampler(db_.get());
     // YCSB's throughput interval has already ended. Settle the final partial
