@@ -116,6 +116,49 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         end_iterators.push_back(snap.end());
     }
 
+    // Winner tree over the current head of every sorted snapshot. The old
+    // merge scanned every shard three times per emitted key (minimum, newest
+    // duplicate, advance), making the write-concurrency knob an O(shards)
+    // flush tax. A leaf changes only when its iterator advances, so repairing
+    // its root path costs O(log shards) comparisons and no allocations in the
+    // record loop. Equal keys choose the lower shard first; the loop below
+    // consumes the entire equal-key group and independently selects its newest
+    // sequence number, preserving the previous deterministic tie behavior.
+    const size_t no_iterator = iterators.size();
+    size_t merge_leaf_base = 1;
+    while (merge_leaf_base < iterators.size()) merge_leaf_base <<= 1;
+    std::vector<size_t> merge_tree(merge_leaf_base * 2, no_iterator);
+    const auto compare_keys = [](const MemSpan& a, const MemSpan& b) {
+        const uint32_t n = a.len < b.len ? a.len : b.len;
+        const int c = n ? std::memcmp(a.data, b.data, n) : 0;
+        if (c != 0) return c;
+        return a.len < b.len ? -1 : (a.len > b.len ? 1 : 0);
+    };
+    const auto choose_winner = [&](size_t a, size_t b) {
+        if (a == no_iterator) return b;
+        if (b == no_iterator) return a;
+        const int order = compare_keys(iterators[a]->key(), iterators[b]->key());
+        if (order < 0) return a;
+        if (order > 0) return b;
+        return std::min(a, b);
+    };
+    for (size_t i = 0; i < iterators.size(); ++i) {
+        if (iterators[i] != end_iterators[i]) merge_tree[merge_leaf_base + i] = i;
+    }
+    for (size_t node = merge_leaf_base; node-- > 1;) {
+        merge_tree[node] = choose_winner(merge_tree[node * 2],
+                                         merge_tree[node * 2 + 1]);
+    }
+    const auto advance_merge_iterator = [&](size_t i) {
+        ++iterators[i];
+        size_t node = merge_leaf_base + i;
+        merge_tree[node] = iterators[i] == end_iterators[i] ? no_iterator : i;
+        while ((node >>= 1) != 0) {
+            merge_tree[node] = choose_winner(merge_tree[node * 2],
+                                             merge_tree[node * 2 + 1]);
+        }
+    };
+
     uint64_t sstable_id = 0;
     auto segment_id_for = [&](uint64_t id) {
         std::ostringstream name;
@@ -284,46 +327,32 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         }
     };
 
-    // K-way merge loop. Records are span views into the (immutable, rotated)
-    // memtable arenas: min/winner scans compare in place — the only copies per
-    // merged record are the final key/value handed to the writer below.
-    while (true) {
-        // Find the minimum key among all current iterator positions.
-        int min_idx = -1;
-        for (size_t i = 0; i < iterators.size(); ++i) {
-            if (iterators[i] == end_iterators[i]) {
-                continue; // Skip exhausted iterators
-            }
-            if (min_idx == -1 || MemSpanLess(iterators[i]->key(), iterators[min_idx]->key())) {
-                min_idx = static_cast<int>(i);
-            }
-        }
+    // K-way merge loop. Records are span views into the immutable, rotated
+    // memtable arenas. Advancing an iterator cannot invalidate a record or its
+    // bytes, so the winning record remains safe while its leaf is repaired.
+    while (merge_tree[1] != no_iterator) {
+        const size_t first_idx = merge_tree[1];
+        const MemSpan min_key = iterators[first_idx]->key();
+        const MemtableRecord* winner_record = &*iterators[first_idx];
+        uint64_t winner_seq = winner_record->sequence_number();
 
-        // All iterators exhausted
-        if (min_idx == -1) {
-            break;
-        }
-
-        const MemSpan min_key = iterators[min_idx]->key();
-
-        // Resolve duplicates: among iterators positioned at the same key, the
-        // highest sequence number wins.
-        int winner_idx = min_idx;
-        uint64_t winner_seq = iterators[min_idx]->sequence_number();
-        for (size_t i = 0; i < iterators.size(); ++i) {
-            if (iterators[i] == end_iterators[i] || static_cast<int>(i) == min_idx) {
-                continue;
+        // Drain every shard whose current head has this key. Each memtable is
+        // a unique-key map, so one advance per matching shard consumes the
+        // complete duplicate group.
+        do {
+            const size_t current_idx = merge_tree[1];
+            const MemtableRecord* current_record = &*iterators[current_idx];
+            if (current_record->sequence_number() > winner_seq) {
+                winner_record = current_record;
+                winner_seq = current_record->sequence_number();
             }
-            if (iterators[i]->key() == min_key &&
-                iterators[i]->sequence_number() > winner_seq) {
-                winner_idx = static_cast<int>(i);
-                winner_seq = iterators[i]->sequence_number();
-            }
-        }
+            advance_merge_iterator(current_idx);
+        } while (merge_tree[1] != no_iterator &&
+                 iterators[merge_tree[1]]->key() == min_key);
 
         // Materialize the winning key and value for the writer path.
-        const MemSpan winner_key = iterators[winner_idx]->key();
-        const MemSpan winner_value = iterators[winner_idx]->value();
+        const MemSpan winner_key = winner_record->key();
+        const MemSpan winner_value = winner_record->value();
         std::vector<uint8_t> key(winner_key.data, winner_key.data + winner_key.len);
         std::vector<uint8_t> value(winner_value.data, winner_value.data + winner_value.len);
         
@@ -589,16 +618,6 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                 last_prefix.clear();
                 // NOTE: last_key is NOT cleared — the sorted key stream is continuous
                 // across sstable rollovers (see compaction.cpp rollover note).
-            }
-        }
-
-        // Advance all iterators that had the winning key (skip duplicates)
-        for (size_t i = 0; i < iterators.size(); ++i) {
-            if (iterators[i] == end_iterators[i]) {
-                continue;
-            }
-            if (iterators[i]->key() == min_key) {
-                ++iterators[i];
             }
         }
     }

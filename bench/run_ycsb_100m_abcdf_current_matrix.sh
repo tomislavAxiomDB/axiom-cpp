@@ -97,6 +97,8 @@ run_one() {
 
 run_engine() {
   local engine=$1 threads=$2 target_prefix=$3 ycsb=$4 dbname=$5
+  local axiom_memtable_set_bytes=402653184
+  local axiom_memtable_bytes_per_shard=$((axiom_memtable_set_bytes / threads))
   local log=${result_dir}/${engine}.log
   local resource=${result_dir}/${engine}-resources.tsv
   printf 'utc\tphase\tpid\trss_kib\trss_anon_kib\trss_file_kib\tvmsize_kib\tdb_kib\tread_bytes\twrite_bytes\tfs_avail_bytes\n' > "${resource}"
@@ -112,7 +114,8 @@ run_engine() {
     case "${engine}" in
       AXIOM)
         engine_args=(-p axiom.dbpath="${target}" -p axiom.disable_wal=false
-          -p axiom.memtable_shards=8 -p axiom.memtable_bytes=50331648
+          -p axiom.memtable_shards="${threads}"
+          -p axiom.memtable_bytes="${axiom_memtable_bytes_per_shard}"
           -p axiom.memtable_pipeline_budget_bytes=536870912
           -p axiom.memtable_expected_entry_bytes=96
           -p axiom.max_immutable_memtable_sets=1

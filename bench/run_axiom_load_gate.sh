@@ -15,11 +15,32 @@ result_dir=$3
 threads=${4:-16}
 routing_sample_ms=${AXIOM_ROUTING_SAMPLE_MS:-250}
 parallel_remove=${AXIOM_TRLMAP_PARALLEL_REMOVE:-1}
+# Keep write-lock concurrency matched to the client count without changing the
+# aggregate logical MemtableSet capacity.  The old fixed 8 x 48 MiB setting
+# forced pairs of writers through each shard lock in the standard 16-thread
+# load.  Override either value explicitly when reproducing an older geometry.
+memtable_shards=${AXIOM_MEMTABLE_SHARDS:-${threads}}
+memtable_set_bytes=${AXIOM_MEMTABLE_SET_BYTES:-402653184}
 binary=${ycsb_root}/build-axiom/ycsb
 workload=${ycsb_root}/workloads/axiom-workloada-96b
 log=${result_dir}/load-${record_count}.log
 time_log=${result_dir}/load-${record_count}.time
 status=${result_dir}/load-${record_count}.status
+
+if [[ ! ${memtable_shards} =~ ^[1-9][0-9]*$ ]]; then
+  printf 'invalid memtable shard count: %s\n' "${memtable_shards}" >&2
+  exit 2
+fi
+if [[ ! ${memtable_set_bytes} =~ ^[1-9][0-9]*$ ]]; then
+  printf 'invalid memtable set size: %s\n' "${memtable_set_bytes}" >&2
+  exit 2
+fi
+if (( memtable_set_bytes % memtable_shards != 0 )); then
+  printf 'memtable set size %s is not divisible by %s shards\n' \
+    "${memtable_set_bytes}" "${memtable_shards}" >&2
+  exit 2
+fi
+memtable_bytes_per_shard=$((memtable_set_bytes / memtable_shards))
 
 if [[ -e ${target} ]]; then
   printf 'refusing non-fresh target: %s\n' "${target}" >&2
@@ -38,8 +59,8 @@ command=(
   -p axiom.dbpath="${target}"
   -p axiom.disable_wal=false
   -p axiom.size_tiered=true
-  -p axiom.memtable_shards=8
-  -p axiom.memtable_bytes=50331648
+  -p axiom.memtable_shards="${memtable_shards}"
+  -p axiom.memtable_bytes="${memtable_bytes_per_shard}"
   -p axiom.memtable_pipeline_budget_bytes=536870912
   -p axiom.memtable_expected_entry_bytes=96
   -p axiom.max_immutable_memtable_sets=1
@@ -64,6 +85,8 @@ command=(
   printf 'binary_sha256=%s\n' "$(sha256sum "${binary}" | awk '{print $1}')"
   printf 'target=%s\nrecord_count=%s\nthreads=%s\n' \
     "${target}" "${record_count}" "${threads}"
+  printf 'memtable_shards=%s\nmemtable_bytes_per_shard=%s\nmemtable_set_bytes=%s\n' \
+    "${memtable_shards}" "${memtable_bytes_per_shard}" "${memtable_set_bytes}"
 } > "${status}"
 
 {
@@ -73,6 +96,8 @@ command=(
   printf 'binary_sha256=%s\n' "$(sha256sum "${binary}" | awk '{print $1}')"
   printf 'target=%s\nrecord_count=%s\nthreads=%s\n' \
     "${target}" "${record_count}" "${threads}"
+  printf 'memtable_shards=%s\nmemtable_bytes_per_shard=%s\nmemtable_set_bytes=%s\n' \
+    "${memtable_shards}" "${memtable_bytes_per_shard}" "${memtable_set_bytes}"
   printf 'command='
   printf '%q ' env MALLOC_ARENA_MAX=2 AXIOM_TRLMAP_LAZY_SEGS=1 \
     AXIOM_CMPRD_MAX=1 AXIOM_CMPRD_FG_COMPLETIONS=64 \
@@ -141,6 +166,8 @@ fi
   printf 'foreground_seconds=%s\n' "${foreground_seconds:-missing}"
   printf 'cleanup_seconds=%s\n' "${cleanup_seconds:-missing}"
   printf 'settled_throughput_ops_s=%s\n' "${settled_throughput}"
+  printf 'memtable_shards=%s\nmemtable_bytes_per_shard=%s\nmemtable_set_bytes=%s\n' \
+    "${memtable_shards}" "${memtable_bytes_per_shard}" "${memtable_set_bytes}"
   printf 'log=%s\n' "${log}"
   printf 'time_log=%s\n' "${time_log}"
 } > "${status}"

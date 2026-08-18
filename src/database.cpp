@@ -3733,7 +3733,10 @@ bool Database::TryCompactOneTier() {
                         1, trl_map_->GetLevelPackedEntryCount(src_li));
                     const double fill = config_.trlmap_governor_fill_target > 0.0
                         ? config_.trlmap_governor_fill_target : 0.785;
-                    uint8_t bsp = 1;
+                    // TRLMap's structural minimum is 2^10 chunks; small test
+                    // and early-life populations must not derive an illegal
+                    // empty-level geometry below that floor.
+                    uint8_t bsp = 10;
                     while (bsp < 60 &&
                            static_cast<double>(uint64_t{1} << bsp) * fill <
                                static_cast<double>(n_bound))
@@ -4839,7 +4842,10 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
             // bounded generation before the first route is written.
             const double fill = config_.trlmap_governor_fill_target > 0.0
                 ? config_.trlmap_governor_fill_target : 0.785;
-            uint8_t bsp0 = 1;
+            // ResizeEmptyLevel ultimately rebuilds a TRLMap layout, whose
+            // structural minimum is bitSpacePower=10. Tiny first generations
+            // still use that minimum instead of deriving an invalid layout.
+            uint8_t bsp0 = 10;
             while (bsp0 < 60 &&
                    static_cast<double>(uint64_t{1} << bsp0) * fill <
                        static_cast<double>(std::max<uint64_t>(1, generation_entries)))

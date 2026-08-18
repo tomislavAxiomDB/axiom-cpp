@@ -6386,17 +6386,21 @@ int main(int argc, char* argv[]) {
         std::filesystem::create_directories(data_dir);
         axiom::DatabaseConfig config;
         config.data_directory = data_dir;
-        config.num_memtables = 8;              // 8 shards, as shipped
+        config.num_memtables = 8;              // repeated writer pairs exercise every shard
         config.max_memtable_size = 64 * 1024 * 1024;   // large: never rotate mid-test
-        config.pages_before_flush = 1 << 20;           // never flush during the test
+        config.pages_before_flush = 16;
         config.chunk_num_pages = AxiomChunkPages();
         config.zstd_compression_level = 3;
+        config.trlmap_bit_space_power = 20;
         config.num_flush_threads = 1;
         config.num_compaction_threads = 1;
         config.size_tiered = true;
         axiom::Database db(config);
 
         int failures = 0, tested = 0;
+        const std::vector<uint8_t> expected_new_value(32, 'B');
+        std::vector<std::vector<uint8_t>> contested_keys;
+        contested_keys.reserve(64);
         // Two writer threads. `low` claims its home shard FIRST (so it gets the lower
         // index) but performs the SECOND write of each pair.
         for (int trial = 0; trial < 64; ++trial) {
@@ -6440,8 +6444,27 @@ int main(int argc, char* argv[]) {
                               << (got.empty() ? '?' : (char)got[0])
                               << "' expected 'B' (the later write)\n";
             }
+            contested_keys.push_back(key);
         }
-        std::cout << "--test-memtable-order: " << tested << " ordered same-key pairs, "
+
+        // Exercise the flush merge's cross-shard duplicate path too. The same
+        // keys now occupy two sorted snapshots; after ForceFlush only the
+        // highest sequence may survive in the run.
+        db.ForceFlush();
+        int flushed_tested = 0;
+        for (const auto& key : contested_keys) {
+            std::vector<uint8_t> got;
+            std::error_code ge;
+            const bool found = db.Get(key.data(), key.size(), got, ge);
+            ++flushed_tested;
+            if (!found || got != expected_new_value) {
+                if (++failures <= 5)
+                    std::cout << "  post-flush key " << flushed_tested - 1
+                              << ": " << (!found ? "NOT FOUND" : "STALE") << "\n";
+            }
+        }
+        std::cout << "--test-memtable-order: " << tested
+                  << " live and " << flushed_tested << " post-flush ordered pairs, "
                   << failures << " wrong-value reads -> "
                   << (failures ? "FAILED" : "PASSED") << std::endl;
         return failures ? 1 : 0;
