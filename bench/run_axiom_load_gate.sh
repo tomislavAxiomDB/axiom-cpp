@@ -18,6 +18,9 @@ parallel_remove=${AXIOM_TRLMAP_PARALLEL_REMOVE:-1}
 wal_fsync_ms=${AXIOM_WAL_FSYNC_MS:-5}
 disable_wal=${AXIOM_DISABLE_WAL:-false}
 measurement_type=${YCSB_MEASUREMENT_TYPE:-hdrhistogram}
+pace_compensate=${AXIOM_PACE_COMPENSATE:-0}
+pipeline_budget_bytes=${AXIOM_MEMTABLE_PIPELINE_BUDGET_BYTES:-536870912}
+max_immutable_sets=${AXIOM_MAX_IMMUTABLE_MEMTABLE_SETS:-1}
 # Keep write-lock concurrency matched to the client count without changing the
 # aggregate logical MemtableSet capacity.  The old fixed 8 x 48 MiB setting
 # forced pairs of writers through each shard lock in the standard 16-thread
@@ -44,6 +47,18 @@ if [[ ! ${wal_fsync_ms} =~ ^[0-9]+$ ]]; then
 fi
 if [[ ${disable_wal} != true && ${disable_wal} != false ]]; then
   printf 'invalid AXIOM_DISABLE_WAL value: %s\n' "${disable_wal}" >&2
+  exit 2
+fi
+if [[ ${pace_compensate} != 0 && ${pace_compensate} != 1 ]]; then
+  printf 'invalid AXIOM_PACE_COMPENSATE value: %s\n' "${pace_compensate}" >&2
+  exit 2
+fi
+if [[ ! ${pipeline_budget_bytes} =~ ^[0-9]+$ ]]; then
+  printf 'invalid memtable pipeline budget: %s\n' "${pipeline_budget_bytes}" >&2
+  exit 2
+fi
+if [[ ! ${max_immutable_sets} =~ ^[1-9][0-9]*$ ]]; then
+  printf 'invalid max immutable set count: %s\n' "${max_immutable_sets}" >&2
   exit 2
 fi
 case ${measurement_type} in
@@ -79,9 +94,9 @@ command=(
   -p axiom.size_tiered=true
   -p axiom.memtable_shards="${memtable_shards}"
   -p axiom.memtable_bytes="${memtable_bytes_per_shard}"
-  -p axiom.memtable_pipeline_budget_bytes=536870912
+  -p axiom.memtable_pipeline_budget_bytes="${pipeline_budget_bytes}"
   -p axiom.memtable_expected_entry_bytes=96
-  -p axiom.max_immutable_memtable_sets=1
+  -p axiom.max_immutable_memtable_sets="${max_immutable_sets}"
   -p axiom.adaptive_memtable_bytes=0
   -p axiom.flush_threads=8
   -p axiom.compaction_threads=4
@@ -106,6 +121,9 @@ command=(
     "${target}" "${record_count}" "${threads}"
   printf 'memtable_shards=%s\nmemtable_bytes_per_shard=%s\nmemtable_set_bytes=%s\n' \
     "${memtable_shards}" "${memtable_bytes_per_shard}" "${memtable_set_bytes}"
+  printf 'memtable_pipeline_budget_bytes=%s\nmax_immutable_memtable_sets=%s\n' \
+    "${pipeline_budget_bytes}" "${max_immutable_sets}"
+  printf 'pace_compensate=%s\n' "${pace_compensate}"
   printf 'wal_fsync_ms=%s\ndisable_wal=%s\nmeasurement_type=%s\n' \
     "${wal_fsync_ms}" "${disable_wal}" "${measurement_type}"
 } > "${status}"
@@ -119,10 +137,14 @@ command=(
     "${target}" "${record_count}" "${threads}"
   printf 'memtable_shards=%s\nmemtable_bytes_per_shard=%s\nmemtable_set_bytes=%s\n' \
     "${memtable_shards}" "${memtable_bytes_per_shard}" "${memtable_set_bytes}"
+  printf 'memtable_pipeline_budget_bytes=%s\nmax_immutable_memtable_sets=%s\n' \
+    "${pipeline_budget_bytes}" "${max_immutable_sets}"
+  printf 'pace_compensate=%s\n' "${pace_compensate}"
   printf 'wal_fsync_ms=%s\ndisable_wal=%s\nmeasurement_type=%s\n' \
     "${wal_fsync_ms}" "${disable_wal}" "${measurement_type}"
   printf 'command='
   printf '%q ' env MALLOC_ARENA_MAX=2 AXIOM_TRLMAP_LAZY_SEGS=1 \
+    AXIOM_PACE_COMPENSATE="${pace_compensate}" \
     AXIOM_WAL_FSYNC_MS="${wal_fsync_ms}" \
     AXIOM_CMPRD_MAX=1 AXIOM_CMPRD_FG_COMPLETIONS=64 \
     AXIOM_TRLMAP_PARALLEL_REMOVE="${parallel_remove}" "${command[@]}"
@@ -130,6 +152,7 @@ command=(
 } > "${log}"
 
 env MALLOC_ARENA_MAX=2 AXIOM_TRLMAP_LAZY_SEGS=1 \
+  AXIOM_PACE_COMPENSATE="${pace_compensate}" \
   AXIOM_WAL_FSYNC_MS="${wal_fsync_ms}" \
   AXIOM_CMPRD_MAX=1 AXIOM_CMPRD_FG_COMPLETIONS=64 \
   AXIOM_TRLMAP_PARALLEL_REMOVE="${parallel_remove}" \
@@ -193,6 +216,9 @@ fi
   printf 'settled_throughput_ops_s=%s\n' "${settled_throughput}"
   printf 'memtable_shards=%s\nmemtable_bytes_per_shard=%s\nmemtable_set_bytes=%s\n' \
     "${memtable_shards}" "${memtable_bytes_per_shard}" "${memtable_set_bytes}"
+  printf 'memtable_pipeline_budget_bytes=%s\nmax_immutable_memtable_sets=%s\n' \
+    "${pipeline_budget_bytes}" "${max_immutable_sets}"
+  printf 'pace_compensate=%s\n' "${pace_compensate}"
   printf 'wal_fsync_ms=%s\ndisable_wal=%s\nmeasurement_type=%s\n' \
     "${wal_fsync_ms}" "${disable_wal}" "${measurement_type}"
   printf 'log=%s\n' "${log}"

@@ -5351,17 +5351,20 @@ int main(int argc, char* argv[]) {
                     const double bps = double(st.bp_ns  - st_prev.bp_ns)  / 1e9 / report_s;
                     const double sts = double(st.set_ns - st_prev.set_ns) / 1e9 / report_s;
                     const double rts = double(st.rot_ns - st_prev.rot_ns) / 1e9 / report_s;
+                    const double ims = double(st.immut_ns - st_prev.immut_ns) / 1e9 / report_s;
+                    const double wls = double(st.wal_ns - st_prev.wal_ns) / 1e9 / report_s;
                     const uint64_t dsn = st.set_n - st_prev.set_n;
                     const uint64_t drn = st.rot_n - st_prev.rot_n;
-                    st_prev = st;
-                    const double wls = double(st.wal_ns - st_prev.wal_ns) / 1e9 / report_s;
+                    const uint64_t din = st.immut_n - st_prev.immut_n;
                     const uint64_t dwn = st.wal_n - st_prev.wal_n;
+                    st_prev = st;
                     const double mtl = double(lk.ex_wait_ns - lk_prev_wait) / 1e9 / report_s;
                     lk_prev_wait = lk.ex_wait_ns;
                     cpublk << " blk[ bp=" << std::setprecision(2) << bps
                            << " setmx=" << sts << "thr(" << (uint64_t)(dsn / report_s) << "/s)"
                            << " walring=" << wls << "thr(" << (uint64_t)(dwn / report_s) << "/s)"
                            << " mtlock=" << mtl << "thr"
+                           << " immut=" << ims << "thr(" << din << ")"
                            << " rot=" << rts << "thr(" << drn << ")" << " ]";
                     cpublk << " ]" << std::defaultfloat;
                     cpu_prev_s = pc_now;

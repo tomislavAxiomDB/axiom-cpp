@@ -374,7 +374,18 @@ void AxiomDB::Cleanup() {
               << " set_ns=" << stalls.set_ns << " set_count=" << stalls.set_n
               << " rot_ns=" << stalls.rot_ns << " rot_count=" << stalls.rot_n
               << " walring_ns=" << stalls.wal_ns
-              << " walring_count=" << stalls.wal_n << '\n';
+              << " walring_count=" << stalls.wal_n
+              << " immut_ns=" << stalls.immut_ns
+              << " immut_count=" << stalls.immut_n
+              << " bp_queue_count=" << stalls.bp_queue_n
+              << " bp_tier_count=" << stalls.bp_tier_n
+              << " rotlock_ns=" << stalls.rot_lock_ns
+              << " rotwalpath_ns=" << stalls.rot_walpath_ns
+              << " rotqpush_ns=" << stalls.rot_qpush_ns
+              << " rotbytes_ns=" << stalls.rot_bytes_ns
+              << " rotslab_ns=" << stalls.rot_slab_ns
+              << " rotalloc_ns=" << stalls.rot_alloc_ns
+              << " rotwalrot_ns=" << stalls.rot_walrot_ns << '\n';
     const auto io = axiom::IoAccount::Instance().Snapshot();
     for (int i = 0; i < axiom::IoAccount::kNumClasses; ++i) {
       const auto c = static_cast<axiom::IoAccount::Class>(i);

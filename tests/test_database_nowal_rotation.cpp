@@ -55,6 +55,7 @@ int main() {
     constexpr size_t kThreads = 8;
     constexpr size_t kRecordsPerThread = 50000;
     std::atomic<size_t> errors{0};
+    axiom::Database::StallTotals stalls;
     {
         axiom::Database db(config);
         std::vector<std::thread> writers;
@@ -73,6 +74,7 @@ int main() {
             });
         }
         for (auto& writer : writers) writer.join();
+        stalls = db.GetStallTotals();
         db.Shutdown();
     }
 
@@ -97,8 +99,18 @@ int main() {
         std::cerr << "WAL-disabled database created WAL files: " << wal_files << '\n';
         return 1;
     }
+    if (stalls.rot_n == 0 || stalls.immut_n < stalls.rot_n ||
+        stalls.rot_lock_ns == 0 || stalls.rot_alloc_ns == 0) {
+        std::cerr << "rotation diagnostics missing: rotations=" << stalls.rot_n
+                  << " immutable_checks=" << stalls.immut_n
+                  << " rot_lock_ns=" << stalls.rot_lock_ns
+                  << " rot_alloc_ns=" << stalls.rot_alloc_ns << '\n';
+        return 1;
+    }
 
     std::cout << "no-WAL multi-rotation test passed: markers=" << marker_files
-              << " wal_files=" << wal_files << '\n';
+              << " wal_files=" << wal_files
+              << " rotations=" << stalls.rot_n
+              << " immutable_checks=" << stalls.immut_n << '\n';
     return 0;
 }

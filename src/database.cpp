@@ -1070,7 +1070,17 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
 
     // ─── SLOW PATH: EXCLUSIVE lock (first set, or the set is full/locked) ───
     if (!memtable) {
-        std::unique_lock<std::shared_mutex> lock(active_set_mutex_);
+        // Count only actual contention. The fast path remains clock-free, and an
+        // immediately available exclusive lock does not get mislabeled a wait.
+        std::unique_lock<std::shared_mutex> lock(active_set_mutex_,
+                                                 std::defer_lock);
+        if (!lock.try_lock()) {
+            const auto wait_t0 = std::chrono::steady_clock::now();
+            lock.lock();
+            stall_setmutex_.Record(static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - wait_t0).count()));
+        }
 
         // Ensure we have an active set. Relaxed loads/stores suffice inside this
         // critical section: the mutex already serialises every writer of the
@@ -3401,12 +3411,16 @@ void Database::AccountImmutableMemtableSet() {
 }
 
 void Database::WaitForImmutableMemtableSlot() {
+    const auto wait_t0 = std::chrono::steady_clock::now();
     const size_t limit = std::max<size_t>(1, config_.max_immutable_memtable_sets);
     std::unique_lock<std::mutex> lock(flush_queue_mutex_);
     flush_backlog_cv_.wait(lock, [this, limit] {
         return immutable_memtable_sets_.load(std::memory_order_acquire) < limit ||
                shutdown_flag_.load(std::memory_order_acquire);
     });
+    stall_immutslot_.Record(static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - wait_t0).count()));
 }
 
 void Database::FlushWorkerThread() {
@@ -4619,6 +4633,7 @@ std::string Database::WriteStallDiagString() const {
     emit("bp", stall_backpressure_);
     emit("set", stall_setmutex_);
     emit("rot", stall_rotation_);
+    emit("immut", stall_immutslot_);
     // Flush-side: writers are paced against the flush drain rate, so a flush
     // parked here IS the cause of bp, not a separate symptom.
     emit("fgate", stall_flushgate_);

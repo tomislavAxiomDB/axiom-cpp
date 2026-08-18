@@ -1154,17 +1154,39 @@ private:
     // blocked per wall-second", which is directly comparable to the 8 writer
     // threads actually available.
 public:
-    struct StallTotals { uint64_t bp_ns, set_ns, rot_ns, wal_ns,
-                         bp_n, set_n, rot_n, wal_n; };
+    struct StallTotals {
+        uint64_t bp_ns = 0, set_ns = 0, rot_ns = 0, wal_ns = 0,
+                 immut_ns = 0;
+        uint64_t bp_n = 0, set_n = 0, rot_n = 0, wal_n = 0,
+                 immut_n = 0;
+        uint64_t bp_queue_n = 0, bp_tier_n = 0;
+        uint64_t rot_lock_ns = 0, rot_walpath_ns = 0,
+                 rot_qpush_ns = 0, rot_bytes_ns = 0,
+                 rot_slab_ns = 0, rot_alloc_ns = 0,
+                 rot_walrot_ns = 0;
+    };
     StallTotals GetStallTotals() const {
-        return {stall_backpressure_.total_ns.load(std::memory_order_relaxed),
-                stall_setmutex_.total_ns.load(std::memory_order_relaxed),
-                stall_rotation_.total_ns.load(std::memory_order_relaxed),
-                stall_walring_.total_ns.load(std::memory_order_relaxed),
-                stall_backpressure_.count.load(std::memory_order_relaxed),
-                stall_setmutex_.count.load(std::memory_order_relaxed),
-                stall_rotation_.count.load(std::memory_order_relaxed),
-                stall_walring_.count.load(std::memory_order_relaxed)};
+        StallTotals out;
+        out.bp_ns = stall_backpressure_.total_ns.load(std::memory_order_relaxed);
+        out.set_ns = stall_setmutex_.total_ns.load(std::memory_order_relaxed);
+        out.rot_ns = stall_rotation_.total_ns.load(std::memory_order_relaxed);
+        out.wal_ns = stall_walring_.total_ns.load(std::memory_order_relaxed);
+        out.immut_ns = stall_immutslot_.total_ns.load(std::memory_order_relaxed);
+        out.bp_n = stall_backpressure_.count.load(std::memory_order_relaxed);
+        out.set_n = stall_setmutex_.count.load(std::memory_order_relaxed);
+        out.rot_n = stall_rotation_.count.load(std::memory_order_relaxed);
+        out.wal_n = stall_walring_.count.load(std::memory_order_relaxed);
+        out.immut_n = stall_immutslot_.count.load(std::memory_order_relaxed);
+        out.bp_queue_n = bp_src_queue_.load(std::memory_order_relaxed);
+        out.bp_tier_n = bp_src_tier_.load(std::memory_order_relaxed);
+        out.rot_lock_ns = rot_steps_[kRotLock].total_ns.load(std::memory_order_relaxed);
+        out.rot_walpath_ns = rot_steps_[kRotWalPath].total_ns.load(std::memory_order_relaxed);
+        out.rot_qpush_ns = rot_steps_[kRotQPush].total_ns.load(std::memory_order_relaxed);
+        out.rot_bytes_ns = rot_steps_[kRotBytes].total_ns.load(std::memory_order_relaxed);
+        out.rot_slab_ns = rot_steps_[kRotSlab].total_ns.load(std::memory_order_relaxed);
+        out.rot_alloc_ns = rot_steps_[kRotAlloc].total_ns.load(std::memory_order_relaxed);
+        out.rot_walrot_ns = rot_steps_[kRotWalRotate].total_ns.load(std::memory_order_relaxed);
+        return out;
     }
 
 private:
@@ -1255,6 +1277,7 @@ private:
     mutable StallSite stall_backpressure_;  // admission control: cv wait + pacing sleep
     mutable StallSite stall_setmutex_;      // waiting to acquire active_set_mutex_
     mutable StallSite stall_rotation_;      // the rotation critical section itself
+    mutable StallSite stall_immutslot_;     // rotation waiting for an immutable slot
     // FLUSH-SIDE waits. Why flu-wr sits at qd 0.2-0.8 with 8 flush threads
     // configured: both waits below are taken AFTER the set is popped off
     // flush_queue_, and every flush thread blocks on the SAME condition, so
