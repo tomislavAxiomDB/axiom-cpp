@@ -195,6 +195,9 @@ fi
 if ! grep -Fq 'K_FIELD_DRIFT_LEVELS=0' "${log}"; then
   add_gate_failure k_field_drift_check_missing_or_failed
 fi
+if ! grep -Fq '[axiom-governor-settle] state=settled' "${log}"; then
+  add_gate_failure governor_settle_missing_or_failed
+fi
 if ! grep -Eq '\[axiom-routing-segpeak\].*fences_included=0' "${log}"; then
   add_gate_failure segpeak_fence_accounting_missing_or_failed
 fi

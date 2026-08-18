@@ -403,6 +403,37 @@ void AxiomDB::Cleanup() {
     // deliberately suppressed below rather than mislabeled as durable state.
     db_->Shutdown();
     const bool routing_requires_reopen = db_->RoutingStateRequiresReopen();
+    // Shutdown drains foreground storage work, but the independent routing
+    // governor may still be inside its debounce/cooldown window. Capturing its
+    // layout immediately stranded a transient field/registry mismatch (for
+    // example L4 26/6 with live widths at 5) and made an otherwise durable load
+    // fail K_FIELD_DRIFT_LEVELS. Match the standalone benchmark's completion
+    // boundary: require five consecutive settled observations, then stop/join
+    // the worker so the final metrics cannot race a new governor pass.
+    bool governor_settled = false;
+    uint64_t governor_wait_ms = 0;
+    if (auto* trl = db_->GetTRLMap()) {
+      if (!routing_requires_reopen) {
+        constexpr uint64_t kPollMs = 100;
+        constexpr uint64_t kMaxWaitMs = 30000;
+        int stable = 0;
+        while (stable < 5 && governor_wait_ms < kMaxWaitMs) {
+          stable = trl->GovernorSettled() ? stable + 1 : 0;
+          if (stable < 5) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(kPollMs));
+            governor_wait_ms += kPollMs;
+          }
+        }
+        governor_settled = stable >= 5;
+      }
+      trl->StopLevelLoadWorkers();
+    }
+    std::cerr << "[axiom-governor-settle] state="
+              << (routing_requires_reopen ? "skipped-reopen"
+                                          : (governor_settled ? "settled" : "timeout"))
+              << " waited_ms=" << governor_wait_ms
+              << " routing_requires_reopen=" << (routing_requires_reopen ? 1 : 0)
+              << '\n';
     if (!routing_requires_reopen) CaptureRoutingMemory(db_.get());
     PrintRoutingPeak("[axiom-routing-segpeak]", routing_byte_peak);
     PrintRoutingPeak("[axiom-routing-segworst]", routing_bpe_worst);
