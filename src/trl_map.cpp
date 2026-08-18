@@ -27,6 +27,7 @@
 #include <cerrno>
 #include <numeric>
 #include <optional>
+#include <queue>
 #include <shared_mutex>
 
 #include <nlohmann/json.hpp>
@@ -6131,12 +6132,10 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value,
         st.cfg.lookaheadBits);   // never exceed the field (negative-shift UB)
 
     struct BatchItem {
-        uint64_t slot;     // global slot = baseSlot + (hash top bsp bits)
         uint64_t chunkIdx;
-        uint32_t bitOff;   // slot bit offset within the chunk
-        uint32_t seq;      // batch order (per-slot prepend semantics)
         uint64_t la;       // extracted lookahead bits
         uint64_t hash;     // for the migration fallback path
+        uint32_t bitOff;   // slot bit offset within the chunk
     };
     // All hashes share one value → one level (routing is value-driven, not
     // hash-driven), so the level is resolved ONCE above; compute each slot
@@ -6149,39 +6148,19 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value,
             (bitSpacePower == 0) ? 0 : (hashes[i] >> (64 - bitSpacePower));
         const uint64_t slot = routeBase + local;
         BatchItem& it = items[i];
-        it.slot = slot;
         it.chunkIdx = TrlSlotChunkIndex(slot);
         it.bitOff = static_cast<uint32_t>(TrlSlotBitOffsetInChunk(slot));
-        it.seq = static_cast<uint32_t>(i);
         it.la = ExtractLookahead(hashes[i], bitSpacePower, lookaheadBits, lookaheadConsumed_);
         it.hash = hashes[i];
     }
-    // Sort by (chunkIdx, bitOff) == by slot, stable so per-slot order stays the
-    // build order (== seq). Stable LSD radix over the slot's non-zero bytes is
-    // O(passes·n) vs std::sort's O(n·log n) — the sort was ~2.5% of load CPU.
-    // Index radix (8-byte keys) then one gather, so the 48-byte structs move
-    // exactly once rather than per pass.
-    if (n > 1) {
-        uint64_t maxSlot = 0;
-        for (size_t i = 0; i < n; ++i) maxSlot |= items[i].slot;
-        MmapLargeVector<uint32_t> idx(n), tmp(n);
-        for (size_t i = 0; i < n; ++i) idx[i] = static_cast<uint32_t>(i);
-        uint32_t* src = idx.data();
-        uint32_t* dst = tmp.data();
-        for (int shift = 0; shift < 64 && (maxSlot >> shift) != 0; shift += 8) {
-            size_t count[256] = {0};
-            for (size_t i = 0; i < n; ++i)
-                ++count[(items[src[i]].slot >> shift) & 0xFF];
-            size_t sum = 0;
-            for (int b = 0; b < 256; ++b) { size_t c = count[b]; count[b] = sum; sum += c; }
-            for (size_t i = 0; i < n; ++i)
-                dst[count[(items[src[i]].slot >> shift) & 0xFF]++] = src[i];
-            std::swap(src, dst);
-        }
-        MmapLargeVector<BatchItem> sorted(n);
-        for (size_t i = 0; i < n; ++i) sorted[i] = items[src[i]];
-        items.swap(sorted);
-    }
+    // PutHashBatchDirect sorts the hashes before slicing (or accepts the
+    // explicit presorted contract). Numeric hash order is also
+    // (chunkIdx, bitOff) order because both are consecutive pieces of the
+    // hash's leading bit-space prefix. The former second radix sort therefore
+    // returned the records in exactly the order they already had. Besides the
+    // redundant passes, it allocated two 4-byte index arrays and another full
+    // record array. Keep the already-canonical order and the smaller 32-byte
+    // record directly.
 
     size_t g = 0;
     uint64_t inserted = 0;
@@ -7062,19 +7041,23 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
     }
     if (!any_here) return;
 
-    std::sort(items.begin(), items.end(),
-              [](const RemoveBatchItem& a, const RemoveBatchItem& b) {
-                  if (a.chunkIdx != b.chunkIdx) return a.chunkIdx < b.chunkIdx;
-                  if (a.bitOff != b.bitOff) return a.bitOff < b.bitOff;
-                  // Width refresh relies on monotone full lookaheads within
-                  // one slot: all requests sharing an old-width prefix are
-                  // consumed before a refreshed suffix entry can equal a
-                  // later request's prefix. std::sort is not stable, so the
-                  // former two-field comparator silently destroyed the
-                  // already-sorted hash order.
-                  if (a.la != b.la) return a.la < b.la;
-                  return a.hash < b.hash;
-              });
+    const auto item_less = [](const RemoveBatchItem& a,
+                              const RemoveBatchItem& b) {
+        if (a.chunkIdx != b.chunkIdx) return a.chunkIdx < b.chunkIdx;
+        if (a.bitOff != b.bitOff) return a.bitOff < b.bitOff;
+        // Width refresh relies on monotone full lookaheads within one slot:
+        // all requests sharing an old-width prefix are consumed before a
+        // refreshed suffix entry can equal a later request's prefix.
+        if (a.la != b.la) return a.la < b.la;
+        return a.hash < b.hash;
+    };
+    // Provenance retirement and width refresh supply numeric hash order.
+    // That is exactly item_less order: chunk/slot are the leading bsp bits,
+    // la is the following prefix, and hash resolves the remaining suffix.
+    // Retain sorting for the public arrival-order batch API, but do not pay an
+    // O(n log n) comparison sort when the records are already canonical.
+    if (!std::is_sorted(items.begin(), items.end(), item_less))
+        std::sort(items.begin(), items.end(), item_less);
 
     constexpr size_t kDenseRemoveThreshold = 8;
     size_t g = 0;
@@ -7814,7 +7797,7 @@ void TRLMap::RemoveRoutesByHashBatchIncremental(
 }
 
 void TRLMap::RemoveRoutesByHashBatchesIncremental(
-    const std::vector<std::vector<uint64_t>>& hashes_by_value,
+    std::vector<std::vector<uint64_t>>& hashes_by_value,
     const std::vector<uint16_t>& values) {
     if (hashes_by_value.size() != values.size()) {
         std::fprintf(stderr,
@@ -7823,6 +7806,39 @@ void TRLMap::RemoveRoutesByHashBatchesIncremental(
         std::abort();
     }
     if (values.empty()) return;
+
+    // Sort compact hashes rather than the 40-byte RemoveBatchItem records.
+    // Eight stable byte passes are linear and need only one reusable 8-byte
+    // scratch array. Each physical level below then performs an at-most-eight
+    // way merge directly into final item_less order.
+    std::vector<uint64_t> radix_scratch;
+    for (auto& hashes : hashes_by_value) {
+        if (hashes.size() < 2) continue;
+        radix_scratch.resize(hashes.size());
+        uint64_t* src = hashes.data();
+        uint64_t* dst = radix_scratch.data();
+        for (unsigned shift = 0; shift < 64; shift += 8) {
+            size_t count[256] = {0};
+            for (size_t i = 0; i < hashes.size(); ++i)
+                ++count[(src[i] >> shift) & 0xffu];
+            unsigned nonempty = 0;
+            for (size_t c : count) nonempty += c != 0;
+            if (nonempty < 2) continue;
+            size_t sum = 0;
+            for (unsigned b = 0; b < 256; ++b) {
+                const size_t c = count[b];
+                count[b] = sum;
+                sum += c;
+            }
+            for (size_t i = 0; i < hashes.size(); ++i)
+                dst[count[(src[i] >> shift) & 0xffu]++] = src[i];
+            std::swap(src, dst);
+        }
+        if (src != hashes.data())
+            std::memcpy(hashes.data(), src, hashes.size() * sizeof(uint64_t));
+    }
+    radix_scratch.clear();
+    radix_scratch.shrink_to_fit();
 
     RcuReadGuard rcu;
     const Layout& lay = *rcu_dereference(layout_);
@@ -7864,23 +7880,44 @@ void TRLMap::RemoveRoutesByHashBatchesIncremental(
         items.reserve(total);
         const uint8_t all_bits = static_cast<uint8_t>(
             level_values.size() == 8 ? 0xffu : ((1u << level_values.size()) - 1u));
+        struct MergeHead {
+            uint64_t hash;
+            size_t value_index;
+            size_t offset;
+        };
+        const auto head_greater = [](const MergeHead& a, const MergeHead& b) {
+            if (a.hash != b.hash) return a.hash > b.hash;
+            return a.value_index > b.value_index;
+        };
+        std::priority_queue<MergeHead, std::vector<MergeHead>,
+                            decltype(head_greater)> heads(head_greater);
         for (size_t vi = 0; vi < source_indices.size(); ++vi) {
-            const uint8_t disallowed = static_cast<uint8_t>(all_bits & ~(1u << vi));
-            for (uint64_t hash : hashes_by_value[source_indices[vi]]) {
-                const uint64_t local = st.cfg.bitSpacePower == 0
-                    ? 0 : (hash >> (64 - st.cfg.bitSpacePower));
-                const uint64_t slot = st.baseSlot + local;
-                RemoveBatchItem item;
-                item.chunkIdx = TrlSlotChunkIndex(slot);
-                item.bitOff = static_cast<uint32_t>(TrlSlotBitOffsetInChunk(slot));
-                item.la = ExtractLookahead(hash, st.cfg.bitSpacePower,
-                                           st.cfg.lookaheadBits, lookaheadConsumed_);
-                item.hash = hash;
-                // Bits for every non-contributing value start consumed. The
-                // dense matcher can therefore remove only this key's source.
-                item.consumed_mask = disallowed;
-                items.push_back(item);
-            }
+            const auto& hashes = hashes_by_value[source_indices[vi]];
+            if (!hashes.empty()) heads.push({hashes[0], vi, 0});
+        }
+        while (!heads.empty()) {
+            const MergeHead head = heads.top();
+            heads.pop();
+            const uint64_t hash = head.hash;
+            const uint64_t local = st.cfg.bitSpacePower == 0
+                ? 0 : (hash >> (64 - st.cfg.bitSpacePower));
+            const uint64_t slot = st.baseSlot + local;
+            RemoveBatchItem item;
+            item.chunkIdx = TrlSlotChunkIndex(slot);
+            item.bitOff = static_cast<uint32_t>(TrlSlotBitOffsetInChunk(slot));
+            item.la = ExtractLookahead(hash, st.cfg.bitSpacePower,
+                                       st.cfg.lookaheadBits, lookaheadConsumed_);
+            item.hash = hash;
+            // Bits for every non-contributing value start consumed. The dense
+            // matcher can therefore remove only this key's source.
+            item.consumed_mask = static_cast<uint8_t>(
+                all_bits & ~(1u << head.value_index));
+            items.push_back(item);
+
+            const auto& hashes = hashes_by_value[source_indices[head.value_index]];
+            const size_t next = head.offset + 1;
+            if (next < hashes.size())
+                heads.push({hashes[next], head.value_index, next});
         }
         RemoveMatchingBatchFromLevel(lay, li, level_values, items,
                                      /*exact_shrink=*/true);

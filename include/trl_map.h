@@ -418,9 +418,10 @@ public:
     // Provenance-preserving incremental retirement for a merge frontier.
     // hashes_by_value[i] contains exactly the hashes contributed by values[i].
     // All values in one physical level are retired in one chunk repack rather
-    // than rescanning that level once per source run.
+    // than rescanning that level once per source run. The hash vectors are
+    // scratch: the implementation sorts them in place before its linear merge.
     void RemoveRoutesByHashBatchesIncremental(
-        const std::vector<std::vector<uint64_t>>& hashes_by_value,
+        std::vector<std::vector<uint64_t>>& hashes_by_value,
         const std::vector<uint16_t>& values);
 
     // Rewrite exactly one matching route per hash to this value's current full

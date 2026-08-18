@@ -1602,23 +1602,17 @@ bool MergePartition(const std::string& data_directory,
     close(sstable_fd);
     if (spill_source_provenance) {
         flush_output_hashes();
-        while (fsync(output_hash_fd) != 0) {
-            const int e = errno ? errno : EIO;
-            if (e == EINTR) continue;
-            if (IoErrnoIsBug(e)) std::abort();
-            IoRetryBackoff("provenance-fsync", e, 1, data_directory.c_str());
-        }
+        // Provenance spills are bounded external-memory scratch, not a
+        // recovery journal.  Reopen deletes them after a crash and rebuilds
+        // routing exclusively from committed per-SST .trl witnesses.  A
+        // durability barrier here therefore cannot make recovery safer; it
+        // only forces the complete temporary stream to storage before this
+        // process immediately rereads and unlinks it.
         close(output_hash_fd);
         output_hash_fd = -1;
         for (size_t i = 0; i < source_hash_fds.size(); ++i) {
             if (source_hash_fds[i] < 0) continue;
             flush_source_hashes(i);
-            while (fsync(source_hash_fds[i]) != 0) {
-                const int e = errno ? errno : EIO;
-                if (e == EINTR) continue;
-                if (IoErrnoIsBug(e)) std::abort();
-                IoRetryBackoff("provenance-fsync", e, 1, data_directory.c_str());
-            }
             close(source_hash_fds[i]);
             source_hash_fds[i] = -1;
         }
@@ -2665,6 +2659,17 @@ std::optional<BucketMetadata> CompactRuns(
     const auto t_f4 = std::chrono::steady_clock::now();  // register+publish
 
     if (exact_route_retirement) {
+        const auto transfer_profile_start = std::chrono::steady_clock::now();
+        double transfer_output_read_sec = 0.0;
+        double transfer_insert_sec = 0.0;
+        double transfer_source_read_sec = 0.0;
+        double transfer_group_sec = 0.0;
+        double transfer_remove_sec = 0.0;
+        double transfer_release_sec = 0.0;
+        auto elapsed_sec = [](std::chrono::steady_clock::time_point begin,
+                              std::chrono::steady_clock::time_point end) {
+            return std::chrono::duration<double>(end - begin).count();
+        };
         // A removal is lookahead-lossy, so a key-range partition is not a safe
         // retirement frontier: hashes from two key ranges can alias. Rebucket
         // both sides by the high hash nibble. Once the destination routes for
@@ -2754,6 +2759,7 @@ std::optional<BucketMetadata> CompactRuns(
             output_bufs[b].reserve(kIoRecords);
             source_bufs[b].reserve(kIoRecords);
         }
+        const auto transfer_files_ready = std::chrono::steady_clock::now();
         auto flush_output_bucket = [&](size_t b) {
             write_all(output_fds[b], output_bufs[b].data(),
                       output_bufs[b].size() * sizeof(uint64_t),
@@ -2813,21 +2819,18 @@ std::optional<BucketMetadata> CompactRuns(
                 unlink(part.source_hash_paths[i].c_str());
             }
         }
+        const auto transfer_rebucket_done = std::chrono::steady_clock::now();
         for (size_t b = 0; b < kBuckets; ++b) {
             flush_output_bucket(b);
             flush_source_bucket(b);
-            for (int fd : {output_fds[b], source_fds[b]}) {
-                while (fsync(fd) != 0) {
-                    const int e = errno ? errno : EIO;
-                    if (e == EINTR) continue;
-                    if (IoErrnoIsBug(e)) std::abort();
-                    IoRetryBackoff("transfer-domain-fsync", e, 1,
-                                   data_directory.c_str());
-                }
-            }
+            // These files are consumed by this process only. Their write()
+            // completion is required; persistence across a crash is not.
+            // Startup explicitly reclaims transfer-domain scratch and replays
+            // the authoritative .trl witnesses.
             close(output_fds[b]);
             close(source_fds[b]);
         }
+        const auto transfer_sync_done = std::chrono::steady_clock::now();
 
         std::vector<uint16_t> source_values;
         for (size_t i = 0; i < flip_inputs.size(); ++i) {
@@ -2869,10 +2872,16 @@ std::optional<BucketMetadata> CompactRuns(
                 while (left != 0) {
                     const size_t n = static_cast<size_t>(
                         std::min<uint64_t>(left, output_batch.size()));
+                    const auto read_begin = std::chrono::steady_clock::now();
                     read_exact(fd, output_batch.data(), n * sizeof(uint64_t),
                                "transfer-domain output");
+                    transfer_output_read_sec += elapsed_sec(
+                        read_begin, std::chrono::steady_clock::now());
+                    const auto insert_begin = std::chrono::steady_clock::now();
                     trl_map->PutHashBatchWidthFrozen(output_batch.data(), n,
                                                      route_output_num);
+                    transfer_insert_sec += elapsed_sec(
+                        insert_begin, std::chrono::steady_clock::now());
                     inserted += n;
                     left -= n;
                     std::this_thread::yield();
@@ -2887,8 +2896,12 @@ std::optional<BucketMetadata> CompactRuns(
                 while (left != 0) {
                     const size_t n = static_cast<size_t>(
                         std::min<uint64_t>(left, source_batch.size()));
+                    const auto read_begin = std::chrono::steady_clock::now();
                     read_exact(fd, source_batch.data(), n * sizeof(SourceRecord),
                                "transfer-domain source");
+                    transfer_source_read_sec += elapsed_sec(
+                        read_begin, std::chrono::steady_clock::now());
+                    const auto group_begin = std::chrono::steady_clock::now();
                     for (auto& hashes : hashes_by_value) hashes.clear();
                     for (size_t i = 0; i < n; ++i) {
                         const auto it = std::find(source_values.begin(), source_values.end(),
@@ -2897,8 +2910,13 @@ std::optional<BucketMetadata> CompactRuns(
                         hashes_by_value[static_cast<size_t>(it - source_values.begin())]
                             .push_back(source_batch[i].hash);
                     }
+                    transfer_group_sec += elapsed_sec(
+                        group_begin, std::chrono::steady_clock::now());
+                    const auto remove_begin = std::chrono::steady_clock::now();
                     trl_map->RemoveRoutesByHashBatchesIncremental(
                         hashes_by_value, source_values);
+                    transfer_remove_sec += elapsed_sec(
+                        remove_begin, std::chrono::steady_clock::now());
                     replayed += n;
                     left -= n;
                     std::this_thread::yield();
@@ -2910,12 +2928,15 @@ std::optional<BucketMetadata> CompactRuns(
             // exact retirement pass creates empty segments as each alias-closed
             // hash domain drains. Do not retain those skeletons until the whole
             // source level reaches zero.
+            const auto release_begin = std::chrono::steady_clock::now();
             if (consumed_level_idx >= 0)
                 trl_map->ReleaseEmptySegmentsInLevel(
                     static_cast<uint32_t>(consumed_level_idx));
             if (consumed_level_idx2 >= 0 && consumed_level_idx2 != consumed_level_idx)
                 trl_map->ReleaseEmptySegmentsInLevel(
                     static_cast<uint32_t>(consumed_level_idx2));
+            transfer_release_sec += elapsed_sec(
+                release_begin, std::chrono::steady_clock::now());
             // Domain publication is a complete correctness boundary: all
             // replacement routes in this alias-closed domain are visible and
             // all exact source routes are retired.  Yield here so unrelated
@@ -3004,6 +3025,33 @@ std::optional<BucketMetadata> CompactRuns(
                 return std::nullopt;
             }
         }
+        const auto transfer_domains_done = std::chrono::steady_clock::now();
+        const double transfer_domain_accounted =
+            transfer_output_read_sec + transfer_insert_sec +
+            transfer_source_read_sec + transfer_group_sec +
+            transfer_remove_sec + transfer_release_sec;
+        const double transfer_domain_wall = elapsed_sec(
+            transfer_sync_done, transfer_domains_done);
+        std::cerr << "[tiering] route-transfer profile " << output_bucket_id
+                  << std::fixed << std::setprecision(3)
+                  << " open=" << elapsed_sec(transfer_profile_start,
+                                                transfer_files_ready)
+                  << " rebucket=" << elapsed_sec(transfer_files_ready,
+                                                    transfer_rebucket_done)
+                  << " flush+close=" << elapsed_sec(transfer_rebucket_done,
+                                                      transfer_sync_done)
+                  << " output-read=" << transfer_output_read_sec
+                  << " insert=" << transfer_insert_sec
+                  << " source-read=" << transfer_source_read_sec
+                  << " group=" << transfer_group_sec
+                  << " remove=" << transfer_remove_sec
+                  << " release=" << transfer_release_sec
+                  << " domain-other="
+                  << std::max(0.0, transfer_domain_wall - transfer_domain_accounted)
+                  << " total=" << elapsed_sec(transfer_profile_start,
+                                                 transfer_domains_done)
+                  << " output-records=" << expected_outputs
+                  << " source-records=" << expected_sources << std::endl;
         if (inserted != expected_outputs || replayed != expected_sources) {
             std::cerr << "[tiering] FATAL: route-transfer provenance count mismatch"
                       << " inserted=" << inserted << "/" << expected_outputs
