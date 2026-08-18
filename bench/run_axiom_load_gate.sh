@@ -24,6 +24,7 @@ max_immutable_sets=${AXIOM_MAX_IMMUTABLE_MEMTABLE_SETS:-1}
 delayed_write_bps=${AXIOM_DELAYED_WRITE_BYTES_PER_SEC:-33554432}
 flush_slowdown_sets=${AXIOM_FLUSH_BACKLOG_SLOWDOWN_SETS:-2}
 flush_stop_sets=${AXIOM_FLUSH_BACKLOG_STOP_SETS:-4}
+flush_sort_threads=${AXIOM_FLUSH_SORT_THREADS:-0}
 # Keep write-lock concurrency matched to the client count without changing the
 # aggregate logical MemtableSet capacity.  The old fixed 8 x 48 MiB setting
 # forced pairs of writers through each shard lock in the standard 16-thread
@@ -43,7 +44,8 @@ fi
 if ! grep -aFq 'flushgate_ns=' "${binary}" ||
    ! grep -aFq 'flushid_ns=' "${binary}" ||
    ! grep -aFq '[axiom-cpu-foreground]' "${binary}" ||
-   ! grep -aFq ' flush_stop_sets=' "${binary}"; then
+   ! grep -aFq ' flush_stop_sets=' "${binary}" ||
+   ! grep -aFq ' flush_sort_threads=' "${binary}"; then
   printf 'stale Axiom YCSB binary (missing pipeline diagnostics); rebuild it first: %s\n' \
     "${binary}" >&2
   exit 2
@@ -89,6 +91,10 @@ if [[ ! ${flush_stop_sets} =~ ^[0-9]+$ ]]; then
   printf 'invalid flush stop set count: %s\n' "${flush_stop_sets}" >&2
   exit 2
 fi
+if [[ ! ${flush_sort_threads} =~ ^[0-9]+$ ]]; then
+  printf 'invalid flush sort thread count: %s\n' "${flush_sort_threads}" >&2
+  exit 2
+fi
 case ${measurement_type} in
   hdrhistogram|basic|none) ;;
   *)
@@ -130,6 +136,7 @@ command=(
   -p axiom.flush_backlog_stop_sets="${flush_stop_sets}"
   -p axiom.adaptive_memtable_bytes=0
   -p axiom.flush_threads=8
+  -p axiom.flush_sort_threads="${flush_sort_threads}"
   -p axiom.compaction_threads=4
   -p axiom.merge_partitions=2
   -p axiom.k=8
@@ -157,6 +164,7 @@ command=(
   printf 'delayed_write_bytes_per_sec=%s\n' "${delayed_write_bps}"
   printf 'flush_backlog_slowdown_sets=%s\nflush_backlog_stop_sets=%s\n' \
     "${flush_slowdown_sets}" "${flush_stop_sets}"
+  printf 'flush_sort_threads=%s\n' "${flush_sort_threads}"
   printf 'pace_compensate=%s\n' "${pace_compensate}"
   printf 'wal_fsync_ms=%s\ndisable_wal=%s\nmeasurement_type=%s\n' \
     "${wal_fsync_ms}" "${disable_wal}" "${measurement_type}"
@@ -176,6 +184,7 @@ command=(
   printf 'delayed_write_bytes_per_sec=%s\n' "${delayed_write_bps}"
   printf 'flush_backlog_slowdown_sets=%s\nflush_backlog_stop_sets=%s\n' \
     "${flush_slowdown_sets}" "${flush_stop_sets}"
+  printf 'flush_sort_threads=%s\n' "${flush_sort_threads}"
   printf 'pace_compensate=%s\n' "${pace_compensate}"
   printf 'wal_fsync_ms=%s\ndisable_wal=%s\nmeasurement_type=%s\n' \
     "${wal_fsync_ms}" "${disable_wal}" "${measurement_type}"
@@ -270,6 +279,7 @@ fi
   printf 'delayed_write_bytes_per_sec=%s\n' "${delayed_write_bps}"
   printf 'flush_backlog_slowdown_sets=%s\nflush_backlog_stop_sets=%s\n' \
     "${flush_slowdown_sets}" "${flush_stop_sets}"
+  printf 'flush_sort_threads=%s\n' "${flush_sort_threads}"
   printf 'pace_compensate=%s\n' "${pace_compensate}"
   printf 'wal_fsync_ms=%s\ndisable_wal=%s\nmeasurement_type=%s\n' \
     "${wal_fsync_ms}" "${disable_wal}" "${measurement_type}"

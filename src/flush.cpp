@@ -1,17 +1,20 @@
 #include "sep_compress.h"   // separator-stream codec knob (read-path Huffman table cost)
 #include "flush.h"
+#include "flush_sort_executor.h"
 #include "varint.h"
 #include "trl_map.h"
 #include "trl_segment_io.h"
 #include "async_page_writer.h"
 #include <fstream>
 #include <algorithm>
+#include <array>
 #include <vector>
 #include <fcntl.h>
 #include <unistd.h>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <new>
 #include <thread>
 #include <mutex>
 #include <condition_variable>
@@ -58,7 +61,8 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     size_t chunk_num_pages,
     int zstd_compression_level,
     TRLMap* trl_map,
-    std::error_code& error) {
+    std::error_code& error,
+    FlushSortExecutor* sort_executor) {
 
     error.clear(); // Initialize to success
 
@@ -102,12 +106,22 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     // snapshots must stay alive for the whole merge.
     using RecordIterator = MemtableSnapshot::const_iterator;
     std::vector<MemtableSnapshot> snapshots;
-    snapshots.reserve(memtables.size());
-    size_t snapshot_record_count = 0;
-    for (const Memtable* memtable : memtables) {
-        snapshots.push_back(memtable->SnapshotSorted());
-        snapshot_record_count += snapshots.back().size();
+    try {
+        if (sort_executor != nullptr) {
+            snapshots = sort_executor->BuildSortedSnapshots(memtables);
+        } else {
+            snapshots.reserve(memtables.size());
+            for (const Memtable* memtable : memtables) {
+                snapshots.push_back(memtable->SnapshotSorted());
+            }
+        }
+    } catch (const std::bad_alloc&) {
+        error = std::error_code(ENOMEM, std::system_category());
+        return std::nullopt;
     }
+    size_t snapshot_record_count = 0;
+    for (const MemtableSnapshot& snapshot : snapshots)
+        snapshot_record_count += snapshot.size();
 
     std::vector<RecordIterator> iterators;
     std::vector<RecordIterator> end_iterators;
@@ -230,8 +244,8 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     uint64_t last_byte_pos = 2;
     uint64_t pages_written = 0;
     uint64_t total_pages_written = 0;
-    std::vector<uint8_t> last_prefix(0);
-    std::vector<uint8_t> last_key;
+    MemSpan last_key;
+    bool have_last_key = false;
 
     size_t log_first_k = 0;
     const char* env = std::getenv("AXIOM_FLUSH_LOG_FIRST_K");
@@ -278,9 +292,6 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         return true;
     };
 
-    std::vector<uint8_t> kv_buf_res;
-    kv_buf_res.reserve(4094);
-    
     // Extract bucket number from bucket_id (e.g., "bucket-5" -> 5)
     uint16_t bucket_id_uint16 = 0;
     size_t dash_pos = bucket_id.find('-');
@@ -350,63 +361,63 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         } while (merge_tree[1] != no_iterator &&
                  iterators[merge_tree[1]]->key() == min_key);
 
-        // Materialize the winning key and value for the writer path.
-        const MemSpan winner_key = winner_record->key();
-        const MemSpan winner_value = winner_record->value();
-        std::vector<uint8_t> key(winner_key.data, winner_key.data + winner_key.len);
-        std::vector<uint8_t> value(winner_value.data, winner_value.data + winner_value.len);
+        // The sealed arena owns these bytes until this flush returns. Keep
+        // spans all the way into the page buffer: materializing key, value,
+        // and then a combined KV record used to allocate and copy every item
+        // twice before the actual page-buffer copy.
+        const MemSpan key = winner_record->key();
+        const MemSpan value = winner_record->value();
         
         // Accumulate once for the live-map batch and once in the bounded
         // current-SST witness buffer.  The former is folded once per flush;
         // the latter is taken and persisted at each SST seal.
         if (trl_map != nullptr) {
-            const uint64_t route_hash = trl_map->HashOfKey(key.data(), key.size());
+            const uint64_t route_hash = trl_map->HashOfKey(key.data, key.len);
             flush_all_hashes.push_back(route_hash);
             segment_hashes.push_back(route_hash);
             if (segment_hashes.size() >= 65536) flush_segment_hashes();
         }
 
-        // Use key and value for page construction
-        size_t key_varint_size = VarintSize(key.size());
-        size_t value_varint_size = VarintSize(value.size());
-        size_t kv_size = key_varint_size + value_varint_size + key.size() + value.size();
-        std::vector<uint8_t> kv_buf;
-        if (kv_size > 4094) {
-            kv_buf = std::vector<uint8_t>(key_varint_size + value_varint_size + key.size() + value.size());
-        } else {
-            // std::cout << "kv_size: " << kv_size << std::endl;
-            kv_buf_res.resize(kv_size);
-            kv_buf = kv_buf_res;
+        std::array<uint8_t, VARINT_MAX_BYTES> key_varint{};
+        std::array<uint8_t, VARINT_MAX_BYTES> value_varint{};
+        const size_t key_varint_size = EncodeVarint(
+            key_varint.data(), key_varint.size(), key.len);
+        const size_t value_varint_size = EncodeVarint(
+            value_varint.data(), value_varint.size(), value.len);
+        if (key_varint_size == 0 || value_varint_size == 0) {
+            error = std::make_error_code(std::errc::value_too_large);
+            (void)page_writer.Drain();
+            close(sstable_fd);
+            close(bmeta_fd);
+            close(csmeta_fd);
+            return std::nullopt;
         }
-        EncodeVarint(kv_buf.data(), key_varint_size, key.size());
-        std::memcpy(kv_buf.data() + key_varint_size, key.data(), key.size());
-        size_t bytes_after_key = key_varint_size + key.size();
-        EncodeVarint(kv_buf.data() + bytes_after_key, value_varint_size, value.size());
-        std::memcpy(kv_buf.data() + bytes_after_key + value_varint_size, value.data(), value.size());
 
-        // kv_pairs.push_back(std::make_pair(kv_buf, pages_written + last_byte_pos/4096));
-        std::vector<uint8_t> cur_prefix;
-        cur_prefix.resize(2);
-        size_t actual_bytes_consumed = std::min(key.size(), static_cast<size_t>(2));
-        for (size_t i = 0; i < actual_bytes_consumed; ++i) {
-            cur_prefix[i] = key[i];
-        }
         if (ovp_acc[pages_written] == 0) {
             // if first key in page, write offset to page header
             size_t offset = last_byte_pos%4096;
             output_buffer[last_byte_pos - offset] = offset >> 8;
             output_buffer[last_byte_pos - offset + 1] = offset & 0xFF;
             
-            if (!last_key.empty()) {
+            if (have_last_key) {
                 // Find depth at which keys differ
                 size_t diff_depth = 0;
-                size_t min_len = std::min(key.size(), last_key.size());
-                while (diff_depth < min_len && key[diff_depth] == last_key[diff_depth]) {
+                const size_t min_len = std::min<size_t>(key.len, last_key.len);
+                while (diff_depth < min_len &&
+                       key.data[diff_depth] == last_key.data[diff_depth]) {
                     diff_depth++;
                 }
                 // Compute minimal separator: S such that last_key < S <= key
                 // Separator is key[0..diff_depth] (inclusive), which is diff_depth + 1 bytes
-                std::vector<uint8_t> separator(key.begin(), key.begin() + diff_depth + 1);
+                if (diff_depth >= key.len) {
+                    error = std::make_error_code(std::errc::invalid_argument);
+                    (void)page_writer.Drain();
+                    close(sstable_fd);
+                    close(bmeta_fd);
+                    close(csmeta_fd);
+                    return std::nullopt;
+                }
+                const size_t separator_size = diff_depth + 1;
 
                 if (chunk_valid_pages == chunk_num_pages) {
                     // This page begins a NEW chunk; the boundary separator IS
@@ -415,15 +426,18 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                         error = std::make_error_code(std::errc::invalid_argument);
                         return std::nullopt;
                     }
-                    chunk_seps.push_back(std::move(separator));
+                    chunk_seps.emplace_back(key.data, key.data + separator_size);
                     chunk_valid_pages = 0;
                 } else {
                     // Insert separator into separator accumulator
-                    size_t separator_varint_size = VarintSize(separator.size());
-                    size_t old_size = separator_acc.size();
-                    separator_acc.resize(old_size + separator_varint_size + separator.size());
-                    EncodeVarint(separator_acc.data() + old_size, separator_varint_size, separator.size());
-                    std::memcpy(separator_acc.data() + old_size + separator_varint_size, separator.data(), separator.size());
+                    const size_t separator_varint_size = VarintSize(separator_size);
+                    const size_t old_size = separator_acc.size();
+                    separator_acc.resize(
+                        old_size + separator_varint_size + separator_size);
+                    EncodeVarint(separator_acc.data() + old_size,
+                                 separator_varint_size, separator_size);
+                    std::memcpy(separator_acc.data() + old_size + separator_varint_size,
+                                key.data, separator_size);
                     num_seps++;
                 }
             }
@@ -431,15 +445,15 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         }
         // set "valid page" flag to 1
         ovp_acc[pages_written] = 1;
-        last_prefix = cur_prefix;
         last_key = key;
+        have_last_key = true;
 
         if (log_first_k > 0 && num_kvs_written < log_first_k) {
             const size_t stream_pos_base = total_pages_written * buffer_size + last_byte_pos;
             const size_t key_varint_start = stream_pos_base;
             const size_t key_start = stream_pos_base + key_varint_size;
-            const size_t value_varint_start = stream_pos_base + key_varint_size + key.size();
-            const size_t value_start = stream_pos_base + key_varint_size + key.size() + value_varint_size;
+            const size_t value_varint_start = stream_pos_base + key_varint_size + key.len;
+            const size_t value_start = value_varint_start + value_varint_size;
             auto hex = [](const uint8_t* p, size_t n) {
                 std::ostringstream o;
                 o << std::hex << std::setfill('0');
@@ -449,26 +463,42 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
             std::cerr << "[flush] --- item index " << num_kvs_written << " ---" << std::endl;
             std::cerr << "[flush]   key_len_varint stream_pos=" << key_varint_start
                       << " in_page=" << (key_varint_start % 4096)
-                      << " decoded=" << key.size() << " varint_bytes=" << key_varint_size
-                      << " varint_hex=" << hex(kv_buf.data(), key_varint_size) << std::endl;
+                      << " decoded=" << key.len << " varint_bytes=" << key_varint_size
+                      << " varint_hex=" << hex(key_varint.data(), key_varint_size) << std::endl;
             std::cerr << "[flush]   key_start stream_pos=" << key_start
                       << " in_page=" << (key_start % 4096) << std::endl;
             std::cerr << "[flush]   value_len_varint stream_pos=" << value_varint_start
                       << " in_page=" << (value_varint_start % 4096)
-                      << " decoded=" << value.size() << " varint_bytes=" << value_varint_size
-                      << " varint_hex=" << hex(kv_buf.data() + bytes_after_key, value_varint_size) << std::endl;
+                      << " decoded=" << value.len << " varint_bytes=" << value_varint_size
+                      << " varint_hex=" << hex(value_varint.data(), value_varint_size) << std::endl;
             std::cerr << "[flush]   value_start stream_pos=" << value_start
                       << " in_page=" << (value_start % 4096) << std::endl;
             num_kvs_written++;
         }
 
+        struct ByteSlice {
+            const uint8_t* data;
+            size_t size;
+        };
+        const std::array<ByteSlice, 4> record{{
+            {key_varint.data(), key_varint_size},
+            {key.data, key.len},
+            {value_varint.data(), value_varint_size},
+            {value.data, value.len},
+        }};
+        size_t slice_index = 0;
         size_t bytes_written = 0;
-        size_t bytes_to_write = kv_buf.size();
-        while (bytes_written < bytes_to_write) {
+        while (slice_index < record.size()) {
+            const ByteSlice& slice = record[slice_index];
+            if (bytes_written == slice.size) {
+                ++slice_index;
+                bytes_written = 0;
+                continue;
+            }
             // Calculate bytes to write to the current page
             size_t rem_in_page = 4096 - (last_byte_pos % 4096);
-            size_t to_copy = std::min(rem_in_page, bytes_to_write - bytes_written);
-            std::memcpy(output_buffer + last_byte_pos, kv_buf.data() + bytes_written, to_copy);
+            size_t to_copy = std::min(rem_in_page, slice.size - bytes_written);
+            std::memcpy(output_buffer + last_byte_pos, slice.data + bytes_written, to_copy);
             
             // Update the bytes to write and the last byte position
             bytes_written += to_copy;
@@ -615,7 +645,6 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                 }
                 // Reset state for new SSTable
                 total_pages_written = 0;
-                last_prefix.clear();
                 // NOTE: last_key is NOT cleared — the sorted key stream is continuous
                 // across sstable rollovers (see compaction.cpp rollover note).
             }

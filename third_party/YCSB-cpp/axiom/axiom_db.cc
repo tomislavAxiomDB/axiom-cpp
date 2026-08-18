@@ -326,6 +326,8 @@ void AxiomDB::Init() {
   c.malloc_trim_interval_ms = U64(
       *props_, "axiom.malloc_trim_interval_ms", c.malloc_trim_interval_ms);
   c.num_flush_threads = U64(*props_, "axiom.flush_threads", 8);
+  c.num_flush_sort_threads = U64(
+      *props_, "axiom.flush_sort_threads", c.num_flush_sort_threads);
   c.num_compaction_threads = U64(*props_, "axiom.compaction_threads", 4);
   c.merge_partitions = U64(*props_, "axiom.merge_partitions", c.merge_partitions);
   c.k_l0 = U64(*props_, "axiom.k", 8);
@@ -354,6 +356,10 @@ void AxiomDB::Init() {
             << " flush_slowdown_sets=" << c.flush_backlog_slowdown_sets
             << " flush_stop_sets=" << c.flush_backlog_stop_sets
             << " flush_threads=" << c.num_flush_threads
+            << " flush_sort_threads="
+            << (c.num_flush_sort_threads == 0
+                    ? std::string("auto")
+                    : std::to_string(c.num_flush_sort_threads))
             << " compaction_threads=" << c.num_compaction_threads
             << " merge_partitions=" << c.merge_partitions
             << " lsm_k=" << c.k_l0

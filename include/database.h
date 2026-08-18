@@ -34,6 +34,8 @@
 
 namespace axiom {
 
+class FlushSortExecutor;
+
 // Configuration options for the database
 struct DatabaseConfig {
     // Number of memtables per MemtableSet. Each is its own shared_mutex + arena + map,
@@ -167,6 +169,15 @@ struct DatabaseConfig {
     
     // Number of background flush threads
     size_t num_flush_threads = 1;
+
+    // Fixed database-wide worker pool for sorting sealed memtable shards before
+    // their k-way merge. This is separate from num_flush_threads: flush workers
+    // own run creation and I/O, while these workers parallelize only the
+    // independent CPU-bound shard sorts. A shared pool bounds total concurrency
+    // even when several immutable sets flush at once.
+    //
+    // 0 = AUTO: min(num_memtables, clamp(hardware_concurrency / 4, 1, 8)).
+    size_t num_flush_sort_threads = 0;
     
     // Number of background compaction threads (used with flush threads for TRLMap
     // persistence semaphore count).
@@ -795,6 +806,7 @@ private:
     std::atomic<uint64_t> flush_bps_stamp_ns_{0};     // steady_clock ns of that measurement
     
     // Background flush threads
+    std::unique_ptr<FlushSortExecutor> flush_sort_executor_;
     std::vector<std::thread> flush_threads_;
     std::atomic<bool> shutdown_flag_;
     std::atomic<bool> routing_state_requires_reopen_{false};

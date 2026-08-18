@@ -814,4 +814,36 @@ private:
 #endif
 };
 
+// CPU-only accounting for work delegated by an already-accounted CpuScope.
+// The parent owns the operation's wall interval; adding that wall time again
+// would make parallelism and blocked-time diagnostics mathematically wrong.
+class CpuOnlyScope {
+public:
+#if AXIOM_INSTRUMENT
+    explicit CpuOnlyScope(CpuAccount::Class c) : c_(c) {
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu0_);
+    }
+#else
+    explicit CpuOnlyScope(CpuAccount::Class) {}
+#endif
+#if AXIOM_INSTRUMENT
+    ~CpuOnlyScope() {
+        struct timespec cpu1;
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu1);
+        const uint64_t dcpu =
+            static_cast<uint64_t>((cpu1.tv_sec - cpu0_.tv_sec) * 1000000000ll +
+                                  (cpu1.tv_nsec - cpu0_.tv_nsec));
+        CpuAccount::Instance()[c_].cpu_ns.fetch_add(dcpu, std::memory_order_relaxed);
+    }
+#endif
+    CpuOnlyScope(const CpuOnlyScope&) = delete;
+    CpuOnlyScope& operator=(const CpuOnlyScope&) = delete;
+
+private:
+#if AXIOM_INSTRUMENT
+    CpuAccount::Class c_;
+    struct timespec cpu0_;
+#endif
+};
+
 }  // namespace axiom

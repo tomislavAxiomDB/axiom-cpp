@@ -14,6 +14,7 @@ namespace axiom {
 
 // Forward declaration
 class TRLMap;
+class FlushSortExecutor;
 
 // Flush one or more memtables to disk, performing k-way merge
 // Writes sorted pages and metadata files based on bucket_id
@@ -30,7 +31,8 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                                                size_t chunk_num_pages,
                                                int zstd_compression_level,
                                                TRLMap* trl_map,
-                                               std::error_code& error);
+                                               std::error_code& error,
+                                               FlushSortExecutor* sort_executor = nullptr);
 
 // Write accumulated pages to disk
 // pages_already_written: Number of pages already written to the file (for seeking to append position)
@@ -48,4 +50,3 @@ void WriteOutPages(const std::vector<uint8_t>& output_buffer,
 } // namespace axiom
 
 #endif // FLUSH_H
-

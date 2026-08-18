@@ -3,6 +3,7 @@
 #include <cmath>
 #include <pthread.h>
 #include "database.h"
+#include "flush_sort_executor.h"
 #include "io_account.h"
 #include "uring_read.h"   // per-thread io_uring for foreground page reads
 #include "compaction.h"
@@ -136,6 +137,26 @@ Database::Database(const DatabaseConfig& config)
                   << "; clamping (a flush without an id cannot proceed)" << std::endl;
         config_.num_flush_threads = config_.k_l0;
     }
+
+    if (config_.num_flush_sort_threads == 0) {
+        const unsigned hw = std::thread::hardware_concurrency();
+        const size_t derived = std::max<size_t>(1, (hw ? hw : 4) / 4);
+        config_.num_flush_sort_threads = std::min(
+            config_.num_memtables, std::min<size_t>(derived, 8));
+    } else if (config_.num_flush_sort_threads > config_.num_memtables) {
+        std::cerr << "[config] num_flush_sort_threads "
+                  << config_.num_flush_sort_threads
+                  << " exceeds memtable shard count " << config_.num_memtables
+                  << "; clamping (each shard supplies at most one sort)" << std::endl;
+        config_.num_flush_sort_threads = config_.num_memtables;
+    }
+
+    // Construct the pool before any other background thread exists. If thread
+    // creation itself fails, normal member unwinding remains safe and cannot
+    // encounter a joinable std::thread.
+    flush_sort_executor_ =
+        std::make_unique<FlushSortExecutor>(config_.num_flush_sort_threads);
+    std::cerr << "[flush-sort] threads=" << config_.num_flush_sort_threads << std::endl;
 
     // Slab recycling retention = one memtable-set budget: steady-state slab
     // turnover is syscall-free while idle residency never exceeds what one
@@ -4921,7 +4942,11 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
         // already accounted, wall - cpu - io is the flush's blocked time, which
         // is what distinguishes "flush is CPU-bound" from "flush is waiting".
         CpuScope cpu(CpuAccount::kFlushWork);
-        metadata_opt = FlushMemtables(memtables, bucket_id, config_.data_directory, config_.pages_before_flush, config_.chunk_num_pages, config_.zstd_compression_level, trl_map_.get(), error);
+        metadata_opt = FlushMemtables(
+            memtables, bucket_id, config_.data_directory,
+            config_.pages_before_flush, config_.chunk_num_pages,
+            config_.zstd_compression_level, trl_map_.get(), error,
+            flush_sort_executor_.get());
     }
 
     // EWMA the observed drain rate. Concurrent flushes each report their own
