@@ -68,6 +68,7 @@ public:
         kCompactWrite,    // merge output pages
         kFlushWrite,      // memtable flush output pages
         kWalWrite,        // WAL append
+        kWalFsync,        // WAL durability barrier
         kNumClasses
     };
 
@@ -337,6 +338,7 @@ public:
             case kCompactWrite: return "cmp-wr";
             case kFlushWrite: return "flu-wr";
             case kWalWrite: return "wal-wr";
+            case kWalFsync: return "wal-fsync";
             default: return "?";
         }
     }
@@ -576,7 +578,8 @@ public:
                 const int64_t w =
                     a[IoAccount::kCompactWrite].inflight.load(std::memory_order_relaxed) +
                     a[IoAccount::kFlushWrite].inflight.load(std::memory_order_relaxed) +
-                    a[IoAccount::kWalWrite].inflight.load(std::memory_order_relaxed);
+                    a[IoAccount::kWalWrite].inflight.load(std::memory_order_relaxed) +
+                    a[IoAccount::kWalFsync].inflight.load(std::memory_order_relaxed);
                 wbucket_ = w <= 0 ? 0
                          : (w >= IoAccount::kCmpBuckets - 1 ? IoAccount::kCmpBuckets - 1
                                                             : static_cast<int>(w));

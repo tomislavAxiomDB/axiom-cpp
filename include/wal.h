@@ -183,6 +183,7 @@ private:
                                  const uint8_t* value, size_t value_len,
                                  uint64_t sequence_number, bool fsync_on_flush);
     std::error_code FlushFlatLocked(bool fsync_now);
+    std::error_code SyncFile();
     std::error_code WriteHeader(uint64_t first_sequence_number);
     size_t CalculateEntrySize(size_t key_len, size_t value_len) const;
     std::error_code OpenWALFile();

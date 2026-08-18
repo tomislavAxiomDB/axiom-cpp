@@ -118,7 +118,9 @@ Measurements *CreateMeasurements(utils::Properties *props) {
   std::string name = props->GetProperty(MEASUREMENT_TYPE, MEASUREMENT_TYPE_DEFAULT);
 
   Measurements *measurements;
-  if (name == "basic") {
+  if (name == "none") {
+    measurements = new NoneMeasurements();
+  } else if (name == "basic") {
     measurements = new BasicMeasurements();
 #ifdef HDRMEASUREMENT
   } else if (name == "hdrhistogram") {

@@ -2,6 +2,7 @@
 
 #include "core/db_factory.h"
 #include "core/core_workload.h"
+#include "io_account.h"
 
 #include <algorithm>
 #include <atomic>
@@ -365,6 +366,24 @@ void AxiomDB::Init() {
 void AxiomDB::Cleanup() {
   std::lock_guard<std::mutex> lock(mu_);
   if (refs_ && --refs_ == 0) {
+    // All foreground clients have joined, and Shutdown has not started. These
+    // totals therefore exclude final flush/compaction cleanup work.
+    const auto stalls = db_->GetStallTotals();
+    std::cerr << "[axiom-write-stalls] phase=foreground"
+              << " bp_ns=" << stalls.bp_ns << " bp_count=" << stalls.bp_n
+              << " set_ns=" << stalls.set_ns << " set_count=" << stalls.set_n
+              << " rot_ns=" << stalls.rot_ns << " rot_count=" << stalls.rot_n
+              << " walring_ns=" << stalls.wal_ns
+              << " walring_count=" << stalls.wal_n << '\n';
+    const auto io = axiom::IoAccount::Instance().Snapshot();
+    for (int i = 0; i < axiom::IoAccount::kNumClasses; ++i) {
+      const auto c = static_cast<axiom::IoAccount::Class>(i);
+      std::cerr << "[axiom-io-foreground] class=" << axiom::IoAccount::Name(c)
+                << " ops=" << io.ops[i]
+                << " bytes=" << io.bytes[i]
+                << " busy_ns=" << io.busy_ns[i]
+                << " inflight=" << io.inflight[i] << '\n';
+    }
     StopRoutingSampler(db_.get());
     // YCSB's throughput interval has already ended. Settle the final partial
     // memtable and terminate background work. An exact route transfer may

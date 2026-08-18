@@ -193,11 +193,22 @@ std::error_code WAL::DioAppend(const uint8_t* data, size_t len) {
     return std::error_code();
 }
 
+std::error_code WAL::SyncFile() {
+    int rc;
+    int sync_errno = 0;
+    {
+        IoScope io(IoAccount::kWalFsync, 0);
+        rc = fsync(wal_fd_);
+        if (rc != 0) sync_errno = errno;
+        io.Settle(0);
+    }
+    return rc == 0 ? std::error_code()
+                   : std::error_code(sync_errno, std::system_category());
+}
+
 std::error_code WAL::FlushFlatLocked(bool fsync_now) {
     if (buffer_.flat.empty()) {
-        if (fsync_now && wal_fd_ >= 0 && fsync(wal_fd_) != 0) {
-            return std::error_code(errno, std::system_category());
-        }
+        if (fsync_now && wal_fd_ >= 0) return SyncFile();
         return std::error_code();
     }
     if (wal_fd_ < 0) {
@@ -263,8 +274,9 @@ std::error_code WAL::FlushFlatLocked(bool fsync_now) {
                             SYNC_FILE_RANGE_WRITE);
         }
     }
-    if (fsync_now && fsync(wal_fd_) != 0) {
-        return std::error_code(errno, std::system_category());
+    if (fsync_now) {
+        const std::error_code sync_error = SyncFile();
+        if (sync_error) return sync_error;
     }
     buffer_.flat.clear();
     buffer_.total_bytes = 0;
@@ -522,4 +534,3 @@ void WAL::CloseWALFile() {
 }
 
 } // namespace axiom
-

@@ -28,6 +28,15 @@ class Measurements {
   virtual void Reset() = 0;
 };
 
+// Diagnostic-only sink used to measure YCSB's shared measurement overhead.
+// The benchmark still reports its independently counted final operation total.
+class NoneMeasurements : public Measurements {
+ public:
+  void Report(Operation, uint64_t) override {}
+  std::string GetStatusMsg() override { return "0 operations;"; }
+  void Reset() override {}
+};
+
 class BasicMeasurements : public Measurements {
  public:
   BasicMeasurements();

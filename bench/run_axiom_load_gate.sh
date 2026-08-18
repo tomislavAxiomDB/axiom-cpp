@@ -15,6 +15,9 @@ result_dir=$3
 threads=${4:-16}
 routing_sample_ms=${AXIOM_ROUTING_SAMPLE_MS:-250}
 parallel_remove=${AXIOM_TRLMAP_PARALLEL_REMOVE:-1}
+wal_fsync_ms=${AXIOM_WAL_FSYNC_MS:-5}
+disable_wal=${AXIOM_DISABLE_WAL:-false}
+measurement_type=${YCSB_MEASUREMENT_TYPE:-hdrhistogram}
 # Keep write-lock concurrency matched to the client count without changing the
 # aggregate logical MemtableSet capacity.  The old fixed 8 x 48 MiB setting
 # forced pairs of writers through each shard lock in the standard 16-thread
@@ -35,6 +38,21 @@ if [[ ! ${memtable_set_bytes} =~ ^[1-9][0-9]*$ ]]; then
   printf 'invalid memtable set size: %s\n' "${memtable_set_bytes}" >&2
   exit 2
 fi
+if [[ ! ${wal_fsync_ms} =~ ^[0-9]+$ ]]; then
+  printf 'invalid WAL fsync interval: %s\n' "${wal_fsync_ms}" >&2
+  exit 2
+fi
+if [[ ${disable_wal} != true && ${disable_wal} != false ]]; then
+  printf 'invalid AXIOM_DISABLE_WAL value: %s\n' "${disable_wal}" >&2
+  exit 2
+fi
+case ${measurement_type} in
+  hdrhistogram|basic|none) ;;
+  *)
+    printf 'invalid YCSB measurement type: %s\n' "${measurement_type}" >&2
+    exit 2
+    ;;
+esac
 if (( memtable_set_bytes % memtable_shards != 0 )); then
   printf 'memtable set size %s is not divisible by %s shards\n' \
     "${memtable_set_bytes}" "${memtable_shards}" >&2
@@ -57,7 +75,7 @@ command=(
   -p recordcount="${record_count}"
   -p operationcount="${record_count}"
   -p axiom.dbpath="${target}"
-  -p axiom.disable_wal=false
+  -p axiom.disable_wal="${disable_wal}"
   -p axiom.size_tiered=true
   -p axiom.memtable_shards="${memtable_shards}"
   -p axiom.memtable_bytes="${memtable_bytes_per_shard}"
@@ -74,6 +92,7 @@ command=(
   -p axiom.trlmap_governor_fpr=0.05
   -p axiom.trlmap_governor_poll_ms=100
   -p axiom.routing_sample_ms="${routing_sample_ms}"
+  -p measurementtype="${measurement_type}"
   -s -load
 )
 
@@ -87,6 +106,8 @@ command=(
     "${target}" "${record_count}" "${threads}"
   printf 'memtable_shards=%s\nmemtable_bytes_per_shard=%s\nmemtable_set_bytes=%s\n' \
     "${memtable_shards}" "${memtable_bytes_per_shard}" "${memtable_set_bytes}"
+  printf 'wal_fsync_ms=%s\ndisable_wal=%s\nmeasurement_type=%s\n' \
+    "${wal_fsync_ms}" "${disable_wal}" "${measurement_type}"
 } > "${status}"
 
 {
@@ -98,14 +119,18 @@ command=(
     "${target}" "${record_count}" "${threads}"
   printf 'memtable_shards=%s\nmemtable_bytes_per_shard=%s\nmemtable_set_bytes=%s\n' \
     "${memtable_shards}" "${memtable_bytes_per_shard}" "${memtable_set_bytes}"
+  printf 'wal_fsync_ms=%s\ndisable_wal=%s\nmeasurement_type=%s\n' \
+    "${wal_fsync_ms}" "${disable_wal}" "${measurement_type}"
   printf 'command='
   printf '%q ' env MALLOC_ARENA_MAX=2 AXIOM_TRLMAP_LAZY_SEGS=1 \
+    AXIOM_WAL_FSYNC_MS="${wal_fsync_ms}" \
     AXIOM_CMPRD_MAX=1 AXIOM_CMPRD_FG_COMPLETIONS=64 \
     AXIOM_TRLMAP_PARALLEL_REMOVE="${parallel_remove}" "${command[@]}"
   printf '\n'
 } > "${log}"
 
 env MALLOC_ARENA_MAX=2 AXIOM_TRLMAP_LAZY_SEGS=1 \
+  AXIOM_WAL_FSYNC_MS="${wal_fsync_ms}" \
   AXIOM_CMPRD_MAX=1 AXIOM_CMPRD_FG_COMPLETIONS=64 \
   AXIOM_TRLMAP_PARALLEL_REMOVE="${parallel_remove}" \
   /usr/bin/time -v -o "${time_log}" "${command[@]}" >> "${log}" 2>&1
@@ -168,6 +193,8 @@ fi
   printf 'settled_throughput_ops_s=%s\n' "${settled_throughput}"
   printf 'memtable_shards=%s\nmemtable_bytes_per_shard=%s\nmemtable_set_bytes=%s\n' \
     "${memtable_shards}" "${memtable_bytes_per_shard}" "${memtable_set_bytes}"
+  printf 'wal_fsync_ms=%s\ndisable_wal=%s\nmeasurement_type=%s\n' \
+    "${wal_fsync_ms}" "${disable_wal}" "${measurement_type}"
   printf 'log=%s\n' "${log}"
   printf 'time_log=%s\n' "${time_log}"
 } > "${status}"
