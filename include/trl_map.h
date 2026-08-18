@@ -1403,7 +1403,10 @@ private:
                                       const std::vector<uint16_t>& values,
                                       RemoveBatchItems& items,
                                       bool exact_shrink,
-                                      bool refresh_full_width = false);
+                                      bool refresh_full_width = false,
+                                      size_t range_begin = 0,
+                                      size_t range_end = SIZE_MAX,
+                                      bool presorted = false);
     void CompactWithLayout(const Layout& lay, const uint8_t* key, size_t keyLen,
                            uint16_t new_value, const std::vector<uint16_t>& old_values,
                            const std::string& sstable_id);

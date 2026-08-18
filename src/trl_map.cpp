@@ -177,6 +177,17 @@ static bool TrlValidateEnabled() {
     return enabled;
 }
 
+static bool ParallelExactRetirementEnabled() {
+    static const bool enabled = [] {
+        const char* v = std::getenv("AXIOM_TRLMAP_PARALLEL_REMOVE");
+        const bool on = v == nullptr || v[0] != '0';
+        std::fprintf(stderr, "[trl-retire] parallel exact retirement %s\n",
+                     on ? "enabled" : "disabled");
+        return on;
+    }();
+    return enabled;
+}
+
 // Returns true when consistent. On violation, prints and returns false so the
 // call site can add operation-specific forensics before aborting.
 static bool ValidateChunkLocked(const axiom::Chunk& chunk, uint32_t bpe, const char* op, uint64_t chunkIdx) {
@@ -2214,7 +2225,8 @@ bool TRLMap::Replay() {
                 };
                 const bool domain_scratch =
                     name.find("-transfer-domain-") != std::string::npos &&
-                    (has_suffix(".out") || has_suffix(".src"));
+                    (has_suffix(".out") || has_suffix(".src") ||
+                     has_suffix(".xfer"));
                 const bool bucket_scratch = name.rfind("bucket-", 0) == 0 &&
                     (has_suffix(".provenance") || domain_scratch ||
                      has_suffix(".tmp"));
@@ -7007,8 +7019,13 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
                                           const std::vector<uint16_t>& values,
                                           RemoveBatchItems& items,
                                           bool exact_shrink,
-                                          bool refresh_full_width) {
+                                          bool refresh_full_width,
+                                          size_t range_begin,
+                                          size_t range_end,
+                                          bool presorted) {
     if (items.empty()) return;
+    range_end = std::min(range_end, items.size());
+    if (range_begin >= range_end) return;
     const LevelState& st = lay.levels[level_idx];
     const uint8_t laBits = st.cfg.lookaheadBits;
     const uint8_t vBits = st.cfg.valueBits;
@@ -7056,15 +7073,15 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
     // la is the following prefix, and hash resolves the remaining suffix.
     // Retain sorting for the public arrival-order batch API, but do not pay an
     // O(n log n) comparison sort when the records are already canonical.
-    if (!std::is_sorted(items.begin(), items.end(), item_less))
+    if (!presorted && !std::is_sorted(items.begin(), items.end(), item_less))
         std::sort(items.begin(), items.end(), item_less);
 
     constexpr size_t kDenseRemoveThreshold = 8;
-    size_t g = 0;
-    while (g < items.size()) {
+    size_t g = range_begin;
+    while (g < range_end) {
         size_t ge = g;
         const uint64_t cidx = items[g].chunkIdx;
-        while (ge < items.size() && items[ge].chunkIdx == cidx) ++ge;
+        while (ge < range_end && items[ge].chunkIdx == cidx) ++ge;
 
         // Per-hash redirect-aware fallback (staging routing/locking, retries).
         auto fallback = [&]() {
@@ -7835,10 +7852,9 @@ void TRLMap::RemoveRoutesByHashBatchesIncremental(
             std::swap(src, dst);
         }
         if (src != hashes.data())
-            std::memcpy(hashes.data(), src, hashes.size() * sizeof(uint64_t));
+            std::memcpy(hashes.data(), src,
+                        hashes.size() * sizeof(uint64_t));
     }
-    radix_scratch.clear();
-    radix_scratch.shrink_to_fit();
 
     RcuReadGuard rcu;
     const Layout& lay = *rcu_dereference(layout_);
@@ -7919,8 +7935,66 @@ void TRLMap::RemoveRoutesByHashBatchesIncremental(
             if (next < hashes.size())
                 heads.push({hashes[next], head.value_index, next});
         }
-        RemoveMatchingBatchFromLevel(lay, li, level_values, items,
-                                     /*exact_shrink=*/true);
+        // Large exact-retirement batches are already in numeric hash order,
+        // hence chunk order. Split only at chunk boundaries: each worker owns
+        // disjoint packed chunks, so it performs the same one-repack-per-chunk
+        // algorithm without lock contention or duplicate passes. Keep one
+        // parallel retirement in flight globally; concurrent compactions and
+        // flush insertion already provide their own parallelism.
+        constexpr size_t kParallelRemoveMinItems = 1u << 15;
+        static std::atomic<int> parallel_remove_inflight{0};
+        bool take_parallel = false;
+        if (ParallelExactRetirementEnabled() &&
+            items.size() >= kParallelRemoveMinItems) {
+            int expected = 0;
+            take_parallel = parallel_remove_inflight.compare_exchange_strong(
+                expected, 1, std::memory_order_acq_rel);
+        }
+        if (!take_parallel) {
+            RemoveMatchingBatchFromLevel(lay, li, level_values, items,
+                                         /*exact_shrink=*/true,
+                                         /*refresh_full_width=*/false,
+                                         /*range_begin=*/0,
+                                         /*range_end=*/items.size(),
+                                         /*presorted=*/true);
+        } else {
+            struct ParallelRemoveGuard {
+                std::atomic<int>& inflight;
+                ~ParallelRemoveGuard() {
+                    inflight.store(0, std::memory_order_release);
+                }
+            } parallel_guard{parallel_remove_inflight};
+            std::array<size_t, 5> cuts{0, 0, 0, 0, items.size()};
+            for (size_t q = 1; q < 4; ++q) {
+                size_t cut = std::max(cuts[q - 1], items.size() * q / 4);
+                while (cut < items.size() && cut > 0 &&
+                       items[cut - 1].chunkIdx == items[cut].chunkIdx) {
+                    ++cut;
+                }
+                cuts[q] = cut;
+            }
+            std::vector<std::thread> workers;
+            workers.reserve(3);
+            for (size_t q = 1; q < 4; ++q) {
+                if (cuts[q] == cuts[q + 1]) continue;
+                workers.emplace_back([this, &lay, li, &level_values, &items,
+                                      &cuts, q]() {
+                    RemoveMatchingBatchFromLevel(
+                        lay, li, level_values, items,
+                        /*exact_shrink=*/true,
+                        /*refresh_full_width=*/false,
+                        cuts[q], cuts[q + 1], /*presorted=*/true);
+                });
+            }
+            if (cuts[0] != cuts[1]) {
+                RemoveMatchingBatchFromLevel(
+                    lay, li, level_values, items,
+                    /*exact_shrink=*/true,
+                    /*refresh_full_width=*/false,
+                    cuts[0], cuts[1], /*presorted=*/true);
+            }
+            for (auto& worker : workers) worker.join();
+        }
         // Provenance batches contain exactly one source record per physical
         // route and disallow cross-value consumption above. Keep FC_NOW's
         // per-value population ledger on the same exact boundary as the

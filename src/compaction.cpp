@@ -25,6 +25,7 @@
 #include <thread>
 #include <atomic>
 #include <array>
+#include <numeric>
 #include <zstd.h>
 
 namespace axiom {
@@ -281,6 +282,19 @@ static BucketMetadata BuildSealSnapshot(SealShared& ss) {
     return m;
 }
 
+// Exact route retirement is an external high-hash radix partition. Emit its
+// final domains directly from each merge partition so the coordinator never
+// writes a second, tagged copy merely to recover this prefix.
+constexpr unsigned kTransferBucketBits = 6;
+constexpr size_t kTransferBuckets = size_t{1} << kTransferBucketBits;
+struct TransferSourceRecord {
+    uint64_t hash;
+    uint16_t value;
+    uint16_t reserved16 = 0;
+    uint32_t reserved32 = 0;
+};
+static_assert(sizeof(TransferSourceRecord) == 16);
+
 // Everything a partition merge produces besides the sstable/.trl files it
 // writes itself: the run-level metadata streams. The caller concatenates
 // these across partitions IN PARTITION ORDER and end-writes them at commit
@@ -298,14 +312,15 @@ struct PartitionOutput {
     // it is only known once the merge has run, so it can only inform the NEXT birth.
     uint64_t keys_overlap_resident = 0;
     uint64_t keys_seen_for_overlap = 0;
-    // One bounded provenance stream per input run.  Every physical source KV
-    // contributes one full hash to its run's stream (including same-key
-    // duplicates).  After the complete output and all freshly witnessed
-    // destination routes publish, commit projects these hashes through each
-    // source value's own geometry and retires exactly that multiplicity.
-    std::vector<std::string> source_hash_paths;
+    // Final alias-safe hash-domain scratch, emitted directly by the merge.
+    // Every physical source KV contributes one full hash plus its route value
+    // (including same-key duplicates). The coordinator installs every output
+    // route in one domain before retiring that domain's exact source records.
+    std::array<std::string, kTransferBuckets> output_domain_paths;
+    std::array<std::string, kTransferBuckets> source_domain_paths;
+    std::array<uint64_t, kTransferBuckets> output_domain_counts{};
+    std::array<uint64_t, kTransferBuckets> source_domain_counts{};
     std::vector<uint64_t> source_hash_counts;
-    std::string output_hash_path;
     uint64_t output_hash_count = 0;
     // Deep resident-retention path: hashes for output keys absent from the
     // retained resident generation. They are not inserted until the complete
@@ -535,51 +550,51 @@ bool MergePartition(const std::string& data_directory,
     const auto t_open = std::chrono::steady_clock::now();
     uint64_t keys_emitted = 0;
 
-    std::vector<int> source_hash_fds(input_runs.size(), -1);
-    std::vector<MmapLargeVector<uint64_t>> source_hash_bufs(input_runs.size());
-    int output_hash_fd = -1;
-    MmapLargeVector<uint64_t> output_hash_buf;
-    out.source_hash_paths.resize(input_runs.size());
+    std::array<int, kTransferBuckets> output_domain_fds;
+    std::array<int, kTransferBuckets> source_domain_fds;
+    std::array<MmapLargeVector<uint64_t>, kTransferBuckets> output_domain_bufs;
+    std::array<MmapLargeVector<TransferSourceRecord>, kTransferBuckets>
+        source_domain_bufs;
+    output_domain_fds.fill(-1);
+    source_domain_fds.fill(-1);
     out.source_hash_counts.assign(input_runs.size(), 0);
     if (spill_source_provenance) {
-        std::ostringstream output_name;
-        output_name << data_directory << "/" << output_bucket_id << "-" << std::hex
-                    << first_sstable_id << "-output.provenance";
-        out.output_hash_path = output_name.str();
-        output_hash_fd = open(out.output_hash_path.c_str(),
-                              O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (output_hash_fd < 0) {
-            std::cerr << "[tiering] FATAL: cannot open output-provenance spill "
-                      << out.output_hash_path << std::endl;
-            std::abort();
-        }
-        output_hash_buf.reserve(65536);
-        for (size_t i = 0; i < input_runs.size(); ++i) {
-            if (static_cast<int>(i) == resident_input_idx) continue;
-            source_hash_bufs[i].reserve(65536);
-            std::ostringstream name;
-            name << data_directory << "/" << output_bucket_id << "-" << std::hex
-                 << first_sstable_id << "-src" << i << ".provenance";
-            out.source_hash_paths[i] = name.str();
+        constexpr size_t kDomainBufferRecords = 4096;
+        for (size_t b = 0; b < kTransferBuckets; ++b) {
+            std::ostringstream base;
+            base << data_directory << "/" << output_bucket_id << "-" << std::hex
+                 << first_sstable_id << "-transfer-domain-" << b;
+            out.output_domain_paths[b] = base.str() + ".out";
+            out.source_domain_paths[b] = base.str() + ".src";
             for (uint64_t attempt = 0;;) {
-                source_hash_fds[i] = open(out.source_hash_paths[i].c_str(),
-                                          O_WRONLY | O_CREAT | O_TRUNC, 0644);
-                if (source_hash_fds[i] >= 0) break;
+                output_domain_fds[b] = open(out.output_domain_paths[b].c_str(),
+                                             O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                const int e = errno ? errno : EIO;
+                if (output_domain_fds[b] >= 0) break;
+                if (IoErrnoIsBug(e)) std::abort();
+                IoRetryBackoff("provenance-open", e, ++attempt, data_directory.c_str());
+            }
+            for (uint64_t attempt = 0;;) {
+                source_domain_fds[b] = open(out.source_domain_paths[b].c_str(),
+                                             O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                if (source_domain_fds[b] >= 0) break;
                 const int e = errno ? errno : EIO;
                 if (IoErrnoIsBug(e)) std::abort();
                 IoRetryBackoff("provenance-open", e, ++attempt, data_directory.c_str());
             }
+            output_domain_bufs[b].reserve(kDomainBufferRecords);
+            source_domain_bufs[b].reserve(kDomainBufferRecords);
         }
     }
-    auto flush_source_hashes = [&](size_t i) {
-        auto& buf = source_hash_bufs[i];
-        const uint8_t* p = reinterpret_cast<const uint8_t*>(buf.data());
-        size_t left = buf.size() * sizeof(uint64_t);
-        while (left != 0) {
-            const ssize_t n = write(source_hash_fds[i], p, left);
+    auto write_domain_scratch = [&](int fd, const void* data, size_t bytes) {
+        const uint8_t* p = static_cast<const uint8_t*>(data);
+        while (bytes != 0) {
+            IoScope io(IoAccount::kCompactWrite, bytes);
+            const ssize_t n = write(fd, p, bytes);
+            io.Settle(n);
             if (n > 0) {
                 p += static_cast<size_t>(n);
-                left -= static_cast<size_t>(n);
+                bytes -= static_cast<size_t>(n);
                 continue;
             }
             const int e = errno ? errno : EIO;
@@ -587,24 +602,19 @@ bool MergePartition(const std::string& data_directory,
             if (IoErrnoIsBug(e)) std::abort();
             IoRetryBackoff("provenance-write", e, 1, data_directory.c_str());
         }
+    };
+    auto flush_source_domain = [&](size_t b) {
+        auto& buf = source_domain_bufs[b];
+        const uint8_t* p = reinterpret_cast<const uint8_t*>(buf.data());
+        write_domain_scratch(source_domain_fds[b], p,
+                             buf.size() * sizeof(TransferSourceRecord));
         buf.clear();
     };
-    auto flush_output_hashes = [&]() {
-        const uint8_t* p = reinterpret_cast<const uint8_t*>(output_hash_buf.data());
-        size_t left = output_hash_buf.size() * sizeof(uint64_t);
-        while (left != 0) {
-            const ssize_t n = write(output_hash_fd, p, left);
-            if (n > 0) {
-                p += static_cast<size_t>(n);
-                left -= static_cast<size_t>(n);
-                continue;
-            }
-            const int e = errno ? errno : EIO;
-            if (e == EINTR) continue;
-            if (IoErrnoIsBug(e)) std::abort();
-            IoRetryBackoff("output-provenance-write", e, 1, data_directory.c_str());
-        }
-        output_hash_buf.clear();
+    auto flush_output_domain = [&](size_t b) {
+        auto& buf = output_domain_bufs[b];
+        write_domain_scratch(output_domain_fds[b], buf.data(),
+                             buf.size() * sizeof(uint64_t));
+        buf.clear();
     };
 
     uint64_t sstable_id = first_sstable_id;
@@ -1027,12 +1037,15 @@ bool MergePartition(const std::string& data_directory,
             const uint64_t out_hash = trl_map->HashOfKey(key.data(), key.size());
             seg_hash_buf.push_back(out_hash);
             if (spill_source_provenance) {
+                const size_t domain = out_hash >> (64 - kTransferBucketBits);
                 for (size_t ci : matched_cursors) {
                     if (static_cast<int>(ci) == resident_input_idx) continue;
-                    source_hash_bufs[ci].push_back(out_hash);
+                    source_domain_bufs[domain].push_back(
+                        {out_hash, flip_input_numbers[ci]});
+                    ++out.source_domain_counts[domain];
                     ++out.source_hash_counts[ci];
-                    if (source_hash_bufs[ci].size() >= 65536)
-                        flush_source_hashes(ci);
+                    if (source_domain_bufs[domain].size() >= 4096)
+                        flush_source_domain(domain);
                 }
             }
             for (size_t ci : matched_cursors) {
@@ -1068,9 +1081,12 @@ bool MergePartition(const std::string& data_directory,
             }
             if (spill_source_provenance &&
                 (resident_input_idx < 0 || !resident_contributed)) {
-                output_hash_buf.push_back(out_hash);
+                const size_t domain = out_hash >> (64 - kTransferBucketBits);
+                output_domain_bufs[domain].push_back(out_hash);
+                ++out.output_domain_counts[domain];
                 ++out.output_hash_count;
-                if (output_hash_buf.size() >= 65536) flush_output_hashes();
+                if (output_domain_bufs[domain].size() >= 4096)
+                    flush_output_domain(domain);
             }
             if (seg_hash_buf.size() >= 65536) flush_seg_hashes();
         }
@@ -1601,20 +1617,19 @@ bool MergePartition(const std::string& data_directory,
         std::chrono::steady_clock::now() - te3).count();
     close(sstable_fd);
     if (spill_source_provenance) {
-        flush_output_hashes();
         // Provenance spills are bounded external-memory scratch, not a
         // recovery journal.  Reopen deletes them after a crash and rebuilds
         // routing exclusively from committed per-SST .trl witnesses.  A
         // durability barrier here therefore cannot make recovery safer; it
         // only forces the complete temporary stream to storage before this
         // process immediately rereads and unlinks it.
-        close(output_hash_fd);
-        output_hash_fd = -1;
-        for (size_t i = 0; i < source_hash_fds.size(); ++i) {
-            if (source_hash_fds[i] < 0) continue;
-            flush_source_hashes(i);
-            close(source_hash_fds[i]);
-            source_hash_fds[i] = -1;
+        for (size_t b = 0; b < kTransferBuckets; ++b) {
+            flush_output_domain(b);
+            flush_source_domain(b);
+            close(output_domain_fds[b]);
+            close(source_domain_fds[b]);
+            output_domain_fds[b] = -1;
+            source_domain_fds[b] = -1;
         }
     }
 
@@ -2671,59 +2686,17 @@ std::optional<BucketMetadata> CompactRuns(
             return std::chrono::duration<double>(end - begin).count();
         };
         // A removal is lookahead-lossy, so a key-range partition is not a safe
-        // retirement frontier: hashes from two key ranges can alias. Rebucket
-        // both sides by the high hash nibble. Once the destination routes for
-        // one alias-closed domain are all installed, that domain's exact source
-        // provenance may retire without waiting for the rest of the database.
+        // retirement frontier: hashes from two key ranges can alias. The merge
+        // body has already emitted both sides into high-hash buckets. Once the
+        // destination routes for one alias-closed domain are all installed,
+        // that domain's exact source provenance may retire without waiting for
+        // the rest of the database.
         // Six hash-prefix bits produce 64 alias-closed ownership domains.  At
         // the observed 38M-route upper-tier fold that is ~600K routes/domain:
         // small enough to publish/retire progressively, but large enough that
         // every affected chunk is normally repacked only once.  Arbitrarily
         // slicing a four-bit domain into 64K batches revisited the same chunks
         // and measured 35.73s versus 12.30s for the prior transfer.
-        constexpr unsigned kBucketBits = 6;
-        constexpr size_t kBuckets = size_t{1} << kBucketBits;
-        constexpr size_t kIoRecords = 16384;
-        struct SourceRecord {
-            uint64_t hash;
-            uint16_t value;
-            uint16_t reserved16 = 0;
-            uint32_t reserved32 = 0;
-        };
-        static_assert(sizeof(SourceRecord) == 16);
-
-        std::array<std::string, kBuckets> output_paths;
-        std::array<std::string, kBuckets> source_paths;
-        std::array<int, kBuckets> output_fds;
-        std::array<int, kBuckets> source_fds;
-        std::array<MmapLargeVector<uint64_t>, kBuckets> output_bufs;
-        std::array<MmapLargeVector<SourceRecord>, kBuckets> source_bufs;
-        std::array<uint64_t, kBuckets> output_counts{};
-        std::array<uint64_t, kBuckets> source_counts{};
-        output_fds.fill(-1);
-        source_fds.fill(-1);
-        auto write_all = [&](int fd, const void* data, size_t bytes,
-                             const char* operation) {
-            const uint8_t* p = static_cast<const uint8_t*>(data);
-            while (bytes != 0) {
-                // Route-transfer spill traffic is compaction traffic.  Leaving
-                // it outside IoAccount made it invisible to both attribution
-                // and the foreground-protecting IO policy, so a deep fold could
-                // queue this stream alongside ordinary merge IO without bound.
-                IoScope io(IoAccount::kCompactWrite, bytes);
-                const ssize_t n = write(fd, p, bytes);
-                io.Settle(n);
-                if (n > 0) {
-                    p += static_cast<size_t>(n);
-                    bytes -= static_cast<size_t>(n);
-                    continue;
-                }
-                const int e = errno ? errno : EIO;
-                if (e == EINTR) continue;
-                if (IoErrnoIsBug(e)) std::abort();
-                IoRetryBackoff(operation, e, 1, data_directory.c_str());
-            }
-        };
         auto read_exact = [&](int fd, void* data, size_t bytes, const char* what) {
             uint8_t* p = static_cast<uint8_t*>(data);
             while (bytes != 0) {
@@ -2743,94 +2716,30 @@ std::optional<BucketMetadata> CompactRuns(
                 std::abort();
             }
         };
-        for (size_t b = 0; b < kBuckets; ++b) {
-            std::ostringstream base;
-            base << data_directory << "/" << output_bucket_id
-                 << "-transfer-domain-" << std::hex << b;
-            output_paths[b] = base.str() + ".out";
-            source_paths[b] = base.str() + ".src";
-            output_fds[b] = open(output_paths[b].c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-            source_fds[b] = open(source_paths[b].c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-            if (output_fds[b] < 0 || source_fds[b] < 0) {
-                std::cerr << "[tiering] FATAL: cannot create route-transfer domain"
-                          << std::endl;
-                std::abort();
-            }
-            output_bufs[b].reserve(kIoRecords);
-            source_bufs[b].reserve(kIoRecords);
-        }
-        const auto transfer_files_ready = std::chrono::steady_clock::now();
-        auto flush_output_bucket = [&](size_t b) {
-            write_all(output_fds[b], output_bufs[b].data(),
-                      output_bufs[b].size() * sizeof(uint64_t),
-                      "transfer-domain-write");
-            output_bufs[b].clear();
-        };
-        auto flush_source_bucket = [&](size_t b) {
-            write_all(source_fds[b], source_bufs[b].data(),
-                      source_bufs[b].size() * sizeof(SourceRecord),
-                      "transfer-domain-write");
-            source_bufs[b].clear();
-        };
-
         uint64_t expected_outputs = 0;
         uint64_t expected_sources = 0;
-        MmapLargeVector<uint64_t> io_hashes(kIoRecords);
         for (const PartitionOutput& part : parts) {
             expected_outputs += part.output_hash_count;
-            int fd = open(part.output_hash_path.c_str(), O_RDONLY);
-            if (fd < 0) std::abort();
-            uint64_t remaining = part.output_hash_count;
-            while (remaining != 0) {
-                const size_t n = static_cast<size_t>(
-                    std::min<uint64_t>(remaining, io_hashes.size()));
-                read_exact(fd, io_hashes.data(), n * sizeof(uint64_t),
-                           "output-provenance spill");
-                for (size_t i = 0; i < n; ++i) {
-                    const size_t b = io_hashes[i] >> (64 - kBucketBits);
-                    output_bufs[b].push_back(io_hashes[i]);
-                    ++output_counts[b];
-                    if (output_bufs[b].size() == kIoRecords) flush_output_bucket(b);
-                }
-                remaining -= n;
+            const uint64_t part_sources = std::accumulate(
+                part.source_hash_counts.begin(), part.source_hash_counts.end(),
+                uint64_t{0});
+            const uint64_t domain_outputs = std::accumulate(
+                part.output_domain_counts.begin(), part.output_domain_counts.end(),
+                uint64_t{0});
+            const uint64_t domain_sources = std::accumulate(
+                part.source_domain_counts.begin(), part.source_domain_counts.end(),
+                uint64_t{0});
+            if (domain_outputs != part.output_hash_count ||
+                domain_sources != part_sources) {
+                std::cerr << "[tiering] FATAL: direct-domain provenance count mismatch"
+                          << " output=" << domain_outputs << "/"
+                          << part.output_hash_count << " source="
+                          << domain_sources << "/" << part_sources << std::endl;
+                std::abort();
             }
-            close(fd);
-            unlink(part.output_hash_path.c_str());
-            for (size_t i = 0; i < part.source_hash_paths.size(); ++i) {
-                if (part.source_hash_paths[i].empty()) continue;
-                expected_sources += part.source_hash_counts[i];
-                fd = open(part.source_hash_paths[i].c_str(), O_RDONLY);
-                if (fd < 0) std::abort();
-                remaining = part.source_hash_counts[i];
-                while (remaining != 0) {
-                    const size_t n = static_cast<size_t>(
-                        std::min<uint64_t>(remaining, io_hashes.size()));
-                    read_exact(fd, io_hashes.data(), n * sizeof(uint64_t),
-                               "source-provenance spill");
-                    for (size_t j = 0; j < n; ++j) {
-                        const size_t b = io_hashes[j] >> (64 - kBucketBits);
-                        source_bufs[b].push_back({io_hashes[j], flip_inputs[i]});
-                        ++source_counts[b];
-                        if (source_bufs[b].size() == kIoRecords) flush_source_bucket(b);
-                    }
-                    remaining -= n;
-                }
-                close(fd);
-                unlink(part.source_hash_paths[i].c_str());
-            }
+            expected_sources += part_sources;
         }
-        const auto transfer_rebucket_done = std::chrono::steady_clock::now();
-        for (size_t b = 0; b < kBuckets; ++b) {
-            flush_output_bucket(b);
-            flush_source_bucket(b);
-            // These files are consumed by this process only. Their write()
-            // completion is required; persistence across a crash is not.
-            // Startup explicitly reclaims transfer-domain scratch and replays
-            // the authoritative .trl witnesses.
-            close(output_fds[b]);
-            close(source_fds[b]);
-        }
-        const auto transfer_sync_done = std::chrono::steady_clock::now();
+        const auto transfer_domains_begin = std::chrono::steady_clock::now();
 
         std::vector<uint16_t> source_values;
         for (size_t i = 0; i < flip_inputs.size(); ++i) {
@@ -2842,13 +2751,107 @@ std::optional<BucketMetadata> CompactRuns(
                                      flip_inputs[i]) == source_values.end())
                 source_values.push_back(flip_inputs[i]);
         }
+        std::cerr << "[tiering] route-transfer sources " << output_bucket_id
+                  << " values=[";
+        for (uint16_t value : source_values) {
+            uint64_t count = 0;
+            for (const PartitionOutput& part : parts)
+                for (size_t i = 0; i < flip_inputs.size(); ++i)
+                    if (flip_inputs[i] == value && i < part.source_hash_counts.size())
+                        count += part.source_hash_counts[i];
+            std::cerr << " " << value << ":n=" << count
+                      << ",w=" << static_cast<unsigned>(
+                             trl_map->GetValueWidth(value));
+        }
+        std::cerr << " ]" << std::endl;
         uint64_t inserted = 0;
         uint64_t replayed = 0;
         auto width_freeze = trl_map->AcquireSweepWidthFreeze();
+        struct TransferMemorySample {
+            uint64_t bytes = 0;
+            uint64_t entries = 0;
+            uint64_t accounting_entries = 0;
+            uint64_t duplicate_entries = 0;
+            uint64_t retiring_entries = 0;
+            uint64_t buffer_used_bytes = 0;
+            uint64_t buffer_cap_bytes = 0;
+            uint64_t table_bytes = 0;
+            uint64_t empty_table_bytes = 0;
+            uint64_t seg_slack_bytes = 0;
+            uint64_t lock_bytes = 0;
+            double bpe = 0.0;
+            size_t domain = 0;
+            const char* phase = "none";
+            std::string levels;
+        } transfer_byte_peak, transfer_bpe_worst;
+        uint64_t transfer_memory_samples = 0;
+        uint64_t transfer_memory_dirty_samples = 0;
+        auto capture_transfer_memory = [&](const char* phase, size_t domain) {
+            const auto mb = trl_map->GetMemoryBreakdown();
+            ++transfer_memory_samples;
+            if (mb.mig_flips_walk != 0) {
+                ++transfer_memory_dirty_samples;
+                return;
+            }
+            const uint64_t accounting_entries =
+                mb.entries > mb.duplicate_entries
+                    ? mb.entries - mb.duplicate_entries : 0;
+            if (accounting_entries == 0) return;
+            const uint64_t bytes = mb.buffer_cap_bytes + mb.table_bytes +
+                                   mb.seg_slack_bytes + mb.lock_bytes;
+            const double bpe = 8.0 * static_cast<double>(bytes) /
+                               static_cast<double>(accounting_entries);
+            TransferMemorySample sample;
+            sample.bytes = bytes;
+            sample.entries = mb.entries;
+            sample.accounting_entries = accounting_entries;
+            sample.duplicate_entries = mb.duplicate_entries;
+            sample.retiring_entries = mb.retiring_entries;
+            sample.buffer_used_bytes = mb.buffer_used_bytes;
+            sample.buffer_cap_bytes = mb.buffer_cap_bytes;
+            sample.table_bytes = mb.table_bytes;
+            sample.empty_table_bytes = mb.empty_table_bytes;
+            sample.seg_slack_bytes = mb.seg_slack_bytes;
+            sample.lock_bytes = mb.lock_bytes;
+            sample.bpe = bpe;
+            sample.domain = domain;
+            sample.phase = phase;
+            const auto layout = trl_map->GetLevelLayout();
+            std::ostringstream level_detail;
+            for (size_t li = 0; li < mb.levels.size() && li < layout.size(); ++li) {
+                const auto& ml = mb.levels[li];
+                const auto& ll = layout[li];
+                if (ml.entries == 0 && ml.attached_chunks == 0) continue;
+                const uint64_t level_bytes = ml.cap_entry_bytes + ml.table_bytes;
+                const double level_bpe = ml.entries == 0 ? 0.0
+                    : 8.0 * static_cast<double>(level_bytes) /
+                          static_cast<double>(ml.entries);
+                level_detail << " L" << li
+                             << ":n=" << ml.entries
+                             << ",bsp=" << static_cast<unsigned>(ll.cfg.bitSpacePower)
+                             << ",la=" << static_cast<unsigned>(ll.cfg.lookaheadBits)
+                             << ",vb=" << static_cast<unsigned>(ll.cfg.valueBits)
+                             << ",w=" << static_cast<unsigned>(ll.minValueWidth)
+                             << "-" << static_cast<unsigned>(ll.maxValueWidth)
+                             << ",packed=" << ll.bitsPerEntry
+                             << ",used=" << ml.used_entry_bytes
+                             << ",cap=" << ml.cap_entry_bytes
+                             << ",table=" << ml.table_bytes
+                             << ",chunks=" << ml.attached_chunks << "/"
+                             << ml.nominal_chunks
+                             << ",bpe=" << std::fixed << std::setprecision(3)
+                             << level_bpe
+                             << ",retiring=" << (ml.retiring ? 1 : 0);
+            }
+            sample.levels = level_detail.str();
+            if (bytes > transfer_byte_peak.bytes) transfer_byte_peak = sample;
+            if (bpe > transfer_bpe_worst.bpe) transfer_bpe_worst = sample;
+        };
         const unsigned domain_bits = std::min<unsigned>(
-            kBucketBits, trl_map->MinChunkPrefixBitsWidthFrozen(source_values));
+            kTransferBucketBits,
+            trl_map->MinChunkPrefixBitsWidthFrozen(source_values));
         const size_t domain_count = size_t{1} << domain_bits;
-        const size_t buckets_per_domain = kBuckets / domain_count;
+        const size_t buckets_per_domain = kTransferBuckets / domain_count;
         // The domain, not an arbitrary record count, is the correctness and
         // scheduling quantum.  Keep the fallback buffer large enough to cover
         // a normally distributed domain in one chunk-grouped pass; only an
@@ -2857,73 +2860,124 @@ std::optional<BucketMetadata> CompactRuns(
         MmapLargeVector<uint64_t> output_batch(kTransferBatch);
         std::vector<std::vector<uint64_t>> hashes_by_value(source_values.size());
         if (source_values.empty() && expected_sources != 0) std::abort();
+        std::vector<int16_t> source_value_index(size_t{1} << 16, int16_t{-1});
+        for (size_t i = 0; i < source_values.size(); ++i)
+            source_value_index[source_values[i]] = static_cast<int16_t>(i);
         for (auto& hashes : hashes_by_value)
             hashes.reserve(kTransferBatch / std::max<size_t>(1, source_values.size()) + 1);
-        MmapLargeVector<SourceRecord> source_batch(kTransferBatch);
+        MmapLargeVector<TransferSourceRecord> source_batch(kTransferBatch);
+        capture_transfer_memory("begin", 0);
         for (size_t domain = 0; domain < domain_count; ++domain) {
             const size_t first_bucket = domain * buckets_per_domain;
             const size_t last_bucket = first_bucket + buckets_per_domain;
             // Publish complete replacement coverage for this alias-closed
             // domain before retiring even one source route from it.
+            size_t output_fill = 0;
+            uint64_t domain_duplicate_entries = 0;
+            auto publish_output_batch = [&]() {
+                if (output_fill == 0) return;
+                const size_t publishing = output_fill;
+                const auto insert_begin = std::chrono::steady_clock::now();
+                trl_map->PutHashBatchWidthFrozen(output_batch.data(), output_fill,
+                                                 route_output_num);
+                transfer_insert_sec += elapsed_sec(
+                    insert_begin, std::chrono::steady_clock::now());
+                inserted += publishing;
+                // Until this alias-closed domain's sources retire, each newly
+                // installed output route is a transient replacement copy. Keep
+                // the physical bytes in the numerator but exclude the copy from
+                // the accounting denominator used by segpeak/segworst.
+                trl_map->AdjustTransientDuplicateEntries(
+                    static_cast<int64_t>(publishing));
+                domain_duplicate_entries += publishing;
+                output_fill = 0;
+                std::this_thread::yield();
+            };
             for (size_t b = first_bucket; b < last_bucket; ++b) {
-                int fd = open(output_paths[b].c_str(), O_RDONLY);
-                if (fd < 0) std::abort();
-                uint64_t left = output_counts[b];
-                while (left != 0) {
-                    const size_t n = static_cast<size_t>(
-                        std::min<uint64_t>(left, output_batch.size()));
-                    const auto read_begin = std::chrono::steady_clock::now();
-                    read_exact(fd, output_batch.data(), n * sizeof(uint64_t),
-                               "transfer-domain output");
-                    transfer_output_read_sec += elapsed_sec(
-                        read_begin, std::chrono::steady_clock::now());
-                    const auto insert_begin = std::chrono::steady_clock::now();
-                    trl_map->PutHashBatchWidthFrozen(output_batch.data(), n,
-                                                     route_output_num);
-                    transfer_insert_sec += elapsed_sec(
-                        insert_begin, std::chrono::steady_clock::now());
-                    inserted += n;
-                    left -= n;
-                    std::this_thread::yield();
-                }
-                close(fd);
-                unlink(output_paths[b].c_str());
-            }
-            for (size_t b = first_bucket; b < last_bucket; ++b) {
-                int fd = open(source_paths[b].c_str(), O_RDONLY);
-                if (fd < 0) std::abort();
-                uint64_t left = source_counts[b];
-                while (left != 0) {
-                    const size_t n = static_cast<size_t>(
-                        std::min<uint64_t>(left, source_batch.size()));
-                    const auto read_begin = std::chrono::steady_clock::now();
-                    read_exact(fd, source_batch.data(), n * sizeof(SourceRecord),
-                               "transfer-domain source");
-                    transfer_source_read_sec += elapsed_sec(
-                        read_begin, std::chrono::steady_clock::now());
-                    const auto group_begin = std::chrono::steady_clock::now();
-                    for (auto& hashes : hashes_by_value) hashes.clear();
-                    for (size_t i = 0; i < n; ++i) {
-                        const auto it = std::find(source_values.begin(), source_values.end(),
-                                                  source_batch[i].value);
-                        if (it == source_values.end()) std::abort();
-                        hashes_by_value[static_cast<size_t>(it - source_values.begin())]
-                            .push_back(source_batch[i].hash);
+                for (const PartitionOutput& part : parts) {
+                    const std::string& path = part.output_domain_paths[b];
+                    int fd = open(path.c_str(), O_RDONLY);
+                    if (fd < 0) std::abort();
+                    uint64_t left = part.output_domain_counts[b];
+                    while (left != 0) {
+                        if (output_fill == output_batch.size())
+                            publish_output_batch();
+                        const size_t n = static_cast<size_t>(
+                            std::min<uint64_t>(
+                                left, output_batch.size() - output_fill));
+                        const auto read_begin = std::chrono::steady_clock::now();
+                        read_exact(fd, output_batch.data() + output_fill,
+                                   n * sizeof(uint64_t),
+                                   "transfer-domain output");
+                        transfer_output_read_sec += elapsed_sec(
+                            read_begin, std::chrono::steady_clock::now());
+                        output_fill += n;
+                        left -= n;
                     }
-                    transfer_group_sec += elapsed_sec(
-                        group_begin, std::chrono::steady_clock::now());
-                    const auto remove_begin = std::chrono::steady_clock::now();
-                    trl_map->RemoveRoutesByHashBatchesIncremental(
-                        hashes_by_value, source_values);
-                    transfer_remove_sec += elapsed_sec(
-                        remove_begin, std::chrono::steady_clock::now());
-                    replayed += n;
-                    left -= n;
-                    std::this_thread::yield();
+                    close(fd);
+                    unlink(path.c_str());
                 }
-                close(fd);
-                unlink(source_paths[b].c_str());
             }
+            publish_output_batch();
+            // This is the route-coexistence boundary: complete destination
+            // coverage is resident while every source route in the domain is
+            // still present. A periodic sampler can miss it, so measure it
+            // synchronously before retirement begins.
+            capture_transfer_memory("post-insert", domain);
+
+            size_t source_fill = 0;
+            auto retire_source_batch = [&]() {
+                if (source_fill == 0) return;
+                const auto group_begin = std::chrono::steady_clock::now();
+                for (auto& hashes : hashes_by_value) hashes.clear();
+                for (size_t i = 0; i < source_fill; ++i) {
+                    const int16_t index = source_value_index[source_batch[i].value];
+                    if (index < 0) std::abort();
+                    hashes_by_value[static_cast<size_t>(index)].push_back(
+                        source_batch[i].hash);
+                }
+                transfer_group_sec += elapsed_sec(
+                    group_begin, std::chrono::steady_clock::now());
+                const auto remove_begin = std::chrono::steady_clock::now();
+                trl_map->RemoveRoutesByHashBatchesIncremental(
+                    hashes_by_value, source_values);
+                transfer_remove_sec += elapsed_sec(
+                    remove_begin, std::chrono::steady_clock::now());
+                replayed += source_fill;
+                source_fill = 0;
+                std::this_thread::yield();
+            };
+            for (size_t b = first_bucket; b < last_bucket; ++b) {
+                for (const PartitionOutput& part : parts) {
+                    const std::string& path = part.source_domain_paths[b];
+                    int fd = open(path.c_str(), O_RDONLY);
+                    if (fd < 0) std::abort();
+                    uint64_t left = part.source_domain_counts[b];
+                    while (left != 0) {
+                        if (source_fill == source_batch.size())
+                            retire_source_batch();
+                        const size_t n = static_cast<size_t>(
+                            std::min<uint64_t>(
+                                left, source_batch.size() - source_fill));
+                        const auto read_begin = std::chrono::steady_clock::now();
+                        read_exact(fd, source_batch.data() + source_fill,
+                                   n * sizeof(TransferSourceRecord),
+                                   "transfer-domain source");
+                        transfer_source_read_sec += elapsed_sec(
+                            read_begin, std::chrono::steady_clock::now());
+                        source_fill += n;
+                        left -= n;
+                    }
+                    close(fd);
+                    unlink(path.c_str());
+                }
+            }
+            retire_source_batch();
+            trl_map->AdjustTransientDuplicateEntries(
+                -static_cast<int64_t>(domain_duplicate_entries));
+            // Removal can leave empty buffers/skeletons resident until the
+            // release immediately below. Capture that real transient too.
+            capture_transfer_memory("post-remove", domain);
             // Lazy materialisation prevents never-written segments, but this
             // exact retirement pass creates empty segments as each alias-closed
             // hash domain drains. Do not retain those skeletons until the whole
@@ -2956,10 +3010,11 @@ std::optional<BucketMetadata> CompactRuns(
             // persisted transaction protocol.
             if (should_cancel && should_cancel() &&
                 !progressive_source_committed) {
-                for (size_t b = 0; b < kBuckets; ++b) {
-                    unlink(output_paths[b].c_str());
-                    unlink(source_paths[b].c_str());
-                }
+                for (const PartitionOutput& part : parts)
+                    for (size_t b = 0; b < kTransferBuckets; ++b) {
+                        unlink(part.output_domain_paths[b].c_str());
+                        unlink(part.source_domain_paths[b].c_str());
+                    }
                 if (on_output_rollback) on_output_rollback(metadata);
                 auto remove_output_artifact = [&](const std::string& path) {
                     std::error_code ec;
@@ -3031,15 +3086,47 @@ std::optional<BucketMetadata> CompactRuns(
             transfer_source_read_sec + transfer_group_sec +
             transfer_remove_sec + transfer_release_sec;
         const double transfer_domain_wall = elapsed_sec(
-            transfer_sync_done, transfer_domains_done);
+            transfer_domains_begin, transfer_domains_done);
+        auto print_transfer_memory_sample = [&](const char* label,
+                                                const TransferMemorySample& sample) {
+            std::cerr << " " << label << "-bytes=" << sample.bytes
+                      << " " << label << "-entries=" << sample.entries
+                      << " " << label << "-accounting-entries="
+                      << sample.accounting_entries
+                      << " " << label << "-duplicate-entries="
+                      << sample.duplicate_entries
+                      << " " << label << "-retiring-entries="
+                      << sample.retiring_entries
+                      << " " << label << "-buffer-used-bytes="
+                      << sample.buffer_used_bytes
+                      << " " << label << "-buffer-cap-bytes="
+                      << sample.buffer_cap_bytes
+                      << " " << label << "-table-bytes="
+                      << sample.table_bytes
+                      << " " << label << "-empty-table-bytes="
+                      << sample.empty_table_bytes
+                      << " " << label << "-segment-slack-bytes="
+                      << sample.seg_slack_bytes
+                      << " " << label << "-lock-bytes="
+                      << sample.lock_bytes
+                      << " " << label << "-bpe=" << sample.bpe
+                      << " " << label << "-phase=" << sample.phase
+                      << " " << label << "-domain=" << sample.domain
+                      << " " << label << "-levels=[" << sample.levels << " ]";
+        };
+        std::cerr << "[tiering] route-transfer-memory " << output_bucket_id
+                  << std::fixed << std::setprecision(3)
+                  << " samples=" << transfer_memory_samples
+                  << " dirty-samples=" << transfer_memory_dirty_samples
+                  << " fences-included=0";
+        print_transfer_memory_sample("byte-peak", transfer_byte_peak);
+        print_transfer_memory_sample("bpe-worst", transfer_bpe_worst);
+        std::cerr << std::endl;
         std::cerr << "[tiering] route-transfer profile " << output_bucket_id
                   << std::fixed << std::setprecision(3)
-                  << " open=" << elapsed_sec(transfer_profile_start,
-                                                transfer_files_ready)
-                  << " rebucket=" << elapsed_sec(transfer_files_ready,
-                                                    transfer_rebucket_done)
-                  << " flush+close=" << elapsed_sec(transfer_rebucket_done,
-                                                      transfer_sync_done)
+                  << " direct-domain-spill=1"
+                  << " setup=" << elapsed_sec(transfer_profile_start,
+                                                transfer_domains_begin)
                   << " output-read=" << transfer_output_read_sec
                   << " insert=" << transfer_insert_sec
                   << " source-read=" << transfer_source_read_sec

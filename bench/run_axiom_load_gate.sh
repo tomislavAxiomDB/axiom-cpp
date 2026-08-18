@@ -13,6 +13,8 @@ target=$1
 record_count=$2
 result_dir=$3
 threads=${4:-16}
+routing_sample_ms=${AXIOM_ROUTING_SAMPLE_MS:-250}
+parallel_remove=${AXIOM_TRLMAP_PARALLEL_REMOVE:-1}
 binary=${ycsb_root}/build-axiom/ycsb
 workload=${ycsb_root}/workloads/axiom-workloada-96b
 log=${result_dir}/load-${record_count}.log
@@ -50,7 +52,7 @@ command=(
   -p axiom.trlmap_governor_fill=0.785
   -p axiom.trlmap_governor_fpr=0.05
   -p axiom.trlmap_governor_poll_ms=100
-  -p axiom.routing_sample_ms=1000
+  -p axiom.routing_sample_ms="${routing_sample_ms}"
   -s -load
 )
 
@@ -73,12 +75,14 @@ command=(
     "${target}" "${record_count}" "${threads}"
   printf 'command='
   printf '%q ' env MALLOC_ARENA_MAX=2 AXIOM_TRLMAP_LAZY_SEGS=1 \
-    AXIOM_CMPRD_MAX=1 AXIOM_CMPRD_FG_COMPLETIONS=64 "${command[@]}"
+    AXIOM_CMPRD_MAX=1 AXIOM_CMPRD_FG_COMPLETIONS=64 \
+    AXIOM_TRLMAP_PARALLEL_REMOVE="${parallel_remove}" "${command[@]}"
   printf '\n'
 } > "${log}"
 
 env MALLOC_ARENA_MAX=2 AXIOM_TRLMAP_LAZY_SEGS=1 \
   AXIOM_CMPRD_MAX=1 AXIOM_CMPRD_FG_COMPLETIONS=64 \
+  AXIOM_TRLMAP_PARALLEL_REMOVE="${parallel_remove}" \
   /usr/bin/time -v -o "${time_log}" "${command[@]}" >> "${log}" 2>&1
 rc=$?
 

@@ -26,6 +26,17 @@ struct RoutingPeak {
   uint64_t duplicate_entries = 0;
   uint64_t staging_entries = 0;
   uint64_t retiring_entries = 0;
+  uint64_t buffer_used_bytes = 0;
+  uint64_t buffer_cap_bytes = 0;
+  uint64_t staging_buffer_cap_bytes = 0;
+  uint64_t table_bytes = 0;
+  uint64_t main_table_bytes = 0;
+  uint64_t staging_table_bytes = 0;
+  uint64_t empty_table_bytes = 0;
+  uint64_t seg_slack_bytes = 0;
+  uint64_t lock_bytes = 0;
+  uint64_t attached_segs = 0;
+  uint64_t useful_segs = 0;
   double bpe = 0.0;
   bool migrating = false;
 };
@@ -129,16 +140,39 @@ void CaptureRoutingMemory(axiom::Database* db) {
   if (mb.mig_flips_walk != 0) return;
   const uint64_t accounting_entries = mb.entries > mb.duplicate_entries
       ? mb.entries - mb.duplicate_entries : 0;
-  // Exclude startup's tiny denominator. The YCSB matrix is interested in the
-  // loaded/run lifecycle; require at least 95% of recordcount before tracking.
-  if (accounting_entries < routing_sample_entry_floor || accounting_entries == 0) return;
+  if (accounting_entries == 0) return;
   const uint64_t bytes = mb.buffer_cap_bytes + mb.table_bytes
       + mb.seg_slack_bytes + mb.lock_bytes;
   const double bpe = 8.0 * static_cast<double>(bytes) / accounting_entries;
-  const RoutingPeak sample{bytes, mb.entries, mb.duplicate_entries,
-                           mb.staging_entries, mb.retiring_entries, bpe, mb.migrating};
+  RoutingPeak sample;
+  sample.bytes = bytes;
+  sample.entries = mb.entries;
+  sample.duplicate_entries = mb.duplicate_entries;
+  sample.staging_entries = mb.staging_entries;
+  sample.retiring_entries = mb.retiring_entries;
+  sample.buffer_used_bytes = mb.buffer_used_bytes;
+  sample.buffer_cap_bytes = mb.buffer_cap_bytes;
+  sample.staging_buffer_cap_bytes = mb.staging_buffer_cap_bytes;
+  sample.table_bytes = mb.table_bytes;
+  sample.main_table_bytes = mb.main_table_bytes;
+  sample.staging_table_bytes = mb.staging_table_bytes;
+  sample.empty_table_bytes = mb.empty_table_bytes;
+  sample.seg_slack_bytes = mb.seg_slack_bytes;
+  sample.lock_bytes = mb.lock_bytes;
+  sample.attached_segs = mb.attached_segs;
+  sample.useful_segs = mb.useful_segs;
+  sample.bpe = bpe;
+  sample.migrating = mb.migrating;
+  // Byte peak has no denominator problem. Track it for the complete load;
+  // the old 95%-of-recordcount gate silently discarded the large middle-of-
+  // load folds where route coexistence and geometry changes actually peak.
   if (bytes > routing_byte_peak.bytes) routing_byte_peak = sample;
-  if (bpe > routing_bpe_worst.bpe) routing_bpe_worst = sample;
+  // BPE does have a tiny-denominator problem during seed geometry. Ignore
+  // only the first 1% of the requested load, rather than the first 95%.
+  if (accounting_entries >= routing_sample_entry_floor &&
+      bpe > routing_bpe_worst.bpe) {
+    routing_bpe_worst = sample;
+  }
 }
 
 void StartRoutingSampler(axiom::Database* db, uint64_t record_count,
@@ -146,7 +180,11 @@ void StartRoutingSampler(axiom::Database* db, uint64_t record_count,
   routing_byte_peak = {};
   routing_bpe_worst = {};
   memory_peak = {};
-  routing_sample_entry_floor = record_count - record_count / 20;
+  routing_sample_entry_floor = std::max<uint64_t>(1, record_count / 100);
+  std::cerr << "[axiom-routing-sampler] interval_ms=" << sample_ms
+            << " byte_peak_floor_entries=1"
+            << " bpe_worst_floor_entries=" << routing_sample_entry_floor
+            << " fences_included=0\n";
   routing_sampler_stop.store(false, std::memory_order_release);
   routing_sampler = std::thread([db, sample_ms] {
     while (!routing_sampler_stop.load(std::memory_order_acquire)) {
@@ -180,6 +218,17 @@ void PrintRoutingPeak(const char* label, const RoutingPeak& peak) {
             << " duplicate_entries=" << peak.duplicate_entries
             << " staging_entries=" << peak.staging_entries
             << " retiring_entries=" << peak.retiring_entries
+            << " buffer_used_bytes=" << peak.buffer_used_bytes
+            << " buffer_cap_bytes=" << peak.buffer_cap_bytes
+            << " staging_buffer_cap_bytes=" << peak.staging_buffer_cap_bytes
+            << " table_bytes=" << peak.table_bytes
+            << " main_table_bytes=" << peak.main_table_bytes
+            << " staging_table_bytes=" << peak.staging_table_bytes
+            << " empty_table_bytes=" << peak.empty_table_bytes
+            << " segment_slack_bytes=" << peak.seg_slack_bytes
+            << " lock_bytes=" << peak.lock_bytes
+            << " attached_segs=" << peak.attached_segs
+            << " useful_segs=" << peak.useful_segs
             << " bpe=" << peak.bpe
             << " migrating=" << (peak.migrating ? 1 : 0)
             << " fences_included=0\n";
@@ -310,7 +359,7 @@ void AxiomDB::Init() {
             << " lazy_segments=" << (lazy_segments ? 1 : 0) << '\n';
   db_ = std::make_unique<axiom::Database>(c);
   StartRoutingSampler(db_.get(), U64(*props_, "recordcount", 0),
-                      U64(*props_, "axiom.routing_sample_ms", 1000));
+                      U64(*props_, "axiom.routing_sample_ms", 250));
 }
 
 void AxiomDB::Cleanup() {
