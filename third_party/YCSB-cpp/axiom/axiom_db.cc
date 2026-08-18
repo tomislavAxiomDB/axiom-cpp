@@ -470,7 +470,21 @@ void AxiomDB::Cleanup() {
               << " immutable_sets_now=" << ms.immutable_sets
               << " queued_sets_now=" << ms.queued_sets
               << " set_capacity_bytes=" << ms.set_capacity_bytes
-              << " pipeline_budget_bytes=" << ms.pipeline_budget_bytes << '\n';
+              << " pipeline_budget_bytes=" << ms.pipeline_budget_bytes
+              << " min_set_reservation_bytes="
+              << ms.minimum_set_reservation_bytes
+              << " reserved_bytes_now=" << ms.current_reserved_bytes
+              << " reserved_bytes_peak=" << ms.peak_reserved_bytes
+              << " live_reservations_now=" << ms.live_reservations
+              << " live_reservations_peak=" << ms.peak_live_reservations
+              << " last_set_reservation_bytes="
+              << ms.last_set_reservation_bytes
+              << " minimum_grant_bytes=" << ms.minimum_grant_bytes
+              << " maximum_grant_bytes=" << ms.maximum_grant_bytes
+              << " grant_count=" << ms.grant_count
+              << " shrunk_grant_count=" << ms.shrunk_grant_count
+              << " reservation_wait_count=" << ms.reservation_wait_count
+              << " reservation_wait_ns=" << ms.reservation_wait_ns << '\n';
     std::cerr << "[axiom-memtable-bytes] active_sets=" << mm.active_sets
               << " active_total=" << mm.active.TotalAllocated()
               << " active_budgeted=" << mm.active.BudgetedBytes()

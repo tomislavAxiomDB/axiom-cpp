@@ -69,8 +69,11 @@ struct DatabaseConfig {
     // arena allocation, record blocks, fixed slots/directories and the flush
     // snapshot (reserved at insert time). Zero preserves legacy payload-only
     // sizing. When set, recycler caches are disabled so they cannot sit outside
-    // the bound; the budget is divided across the active generation and the
-    // configured maximum immutable generations.
+    // the bound. Each live set reserves its physical cap up front. New sets aim
+    // for the configured logical set size, shrink to the unreserved headroom,
+    // and block only when less than one viable minimum remains. This avoids the
+    // old worst-case equal split, which made every batch small even while most
+    // immutable slots were empty.
     size_t memtable_pipeline_budget_bytes = 0;
 
     // Expected encoded bytes per distinct entry, used only to right-size the
@@ -440,13 +443,39 @@ public:
         size_t queued_sets = 0;
         size_t set_capacity_bytes = 0;
         size_t pipeline_budget_bytes = 0;
+        size_t minimum_set_reservation_bytes = 0;
+        size_t current_reserved_bytes = 0;
+        size_t peak_reserved_bytes = 0;
+        size_t live_reservations = 0;
+        size_t peak_live_reservations = 0;
+        size_t last_set_reservation_bytes = 0;
+        size_t minimum_grant_bytes = 0;
+        size_t maximum_grant_bytes = 0;
+        uint64_t grant_count = 0;
+        uint64_t shrunk_grant_count = 0;
+        uint64_t reservation_wait_count = 0;
+        uint64_t reservation_wait_ns = 0;
     };
     MemtablePipelineStats GetMemtablePipelineStats() const {
+        MemtableBudgetController::Snapshot budget;
+        if (memtable_budget_) budget = memtable_budget_->GetSnapshot();
         return {immutable_memtable_sets_.load(std::memory_order_relaxed),
                 peak_immutable_memtable_sets_.load(std::memory_order_relaxed),
                 flush_queue_len_.load(std::memory_order_relaxed),
                 config_.num_memtables * config_.max_memtable_size,
-                config_.memtable_pipeline_budget_bytes};
+                config_.memtable_pipeline_budget_bytes,
+                budget.minimum_set_bytes,
+                budget.reserved_bytes,
+                budget.peak_reserved_bytes,
+                budget.live_reservations,
+                budget.peak_live_reservations,
+                budget.last_grant_bytes,
+                budget.minimum_grant_bytes,
+                budget.maximum_grant_bytes,
+                budget.grant_count,
+                budget.shrunk_grant_count,
+                budget.wait_count,
+                budget.wait_ns};
     }
     struct MemtableMemoryStats {
         Memtable::MemoryUsage active;
@@ -550,12 +579,11 @@ public:
     // True when no tier currently qualifies for a merge and no merge is in flight.
     // (Tiered mode; always true when num_tiers == 1.)
     bool CompactionQuiescent() const;
-    // Adaptive L0 set budget (author design, 2026-07-23): total memtable-set
-    // bytes = clamp(configured floor, sqrt(on-disk bytes * 2MB), 512MB).
-    // Run-creation rate scales as 1/sqrt(N) while ID lifetimes grow with N,
-    // keeping the concurrent bucket-ID footprint bounded WITHOUT widening
-    // TRLMap value ranges. Ceiling is a bounded constant per the memory
-    // doctrine (reached past ~130GB on disk).
+    // Preferred L0 set size. Legacy payload sizing grows linearly with on-disk
+    // bytes (bounded by max_adaptive_memtable_size); fixed mode returns the
+    // configured base. Under memtable_pipeline_budget_bytes this remains a
+    // stable preferred batch size while NewMemtableSet dynamically grants a
+    // physical cap from currently unreserved pipeline bytes.
     size_t AdaptiveSetBytes() const;
 
     // ─── Write admission control ────────────────────────────────────────────────
@@ -627,7 +655,8 @@ public:
 private:
     // Configuration
     DatabaseConfig config_;
-    size_t memtable_resident_bytes_per_shard_ = 0;
+    std::unique_ptr<MemtableBudgetController> memtable_budget_;
+    size_t memtable_min_resident_bytes_per_shard_ = 0;
     size_t memtable_empty_entry_fixed_bytes_ = 0;
     bool memtable_standard_entry_fits_ = false;
     

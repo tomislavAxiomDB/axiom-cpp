@@ -162,6 +162,13 @@ if(BUILD_TESTING)
     target_link_libraries(test_flush_pipeline PRIVATE axiom_core)
     add_test(NAME flush_pipeline COMMAND test_flush_pipeline)
     set_tests_properties(flush_pipeline PROPERTIES TIMEOUT 60)
+
+    add_executable(test_memtable_budget
+        tests/test_memtable_budget.cpp
+    )
+    target_link_libraries(test_memtable_budget PRIVATE axiom_core)
+    add_test(NAME memtable_budget COMMAND test_memtable_budget)
+    set_tests_properties(memtable_budget PROPERTIES TIMEOUT 10)
 endif()
 
 # TRLMap: slots per chunk = 2^N (default N=10 => 1024). Override: -DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=11

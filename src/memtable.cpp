@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstring>
 #include <stdexcept>
+#include <utility>
 
 namespace axiom {
 
@@ -453,8 +454,10 @@ bool Memtable::IsFull() const {
 
 MemtableSet::MemtableSet(size_t num_memtables, size_t max_size,
                          size_t expected_entry_bytes,
-                         size_t max_resident_bytes)
-    : round_robin_counter_(0),
+                         size_t max_resident_bytes,
+                         MemtableBudgetController::Reservation reservation)
+    : resident_reservation_(std::move(reservation)),
+      round_robin_counter_(0),
       is_locked_(false),
       num_memtables_(num_memtables) {
 

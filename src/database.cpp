@@ -26,6 +26,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <atomic>
+#include <limits>
+#include <stdexcept>
 
 namespace axiom {
 
@@ -106,18 +108,50 @@ Database::Database(const DatabaseConfig& config)
     if (config_.memtable_pipeline_budget_bytes != 0) {
         const size_t generations =
             std::max<size_t>(1, config_.max_immutable_memtable_sets) + 1;
-        memtable_resident_bytes_per_shard_ =
-            config_.memtable_pipeline_budget_bytes /
-            generations / config_.num_memtables;
+        const long page_value = ::sysconf(_SC_PAGESIZE);
+        const size_t page_bytes =
+            page_value > 0 ? static_cast<size_t>(page_value) : size_t{4096};
+        if (config_.num_memtables >
+            std::numeric_limits<size_t>::max() / page_bytes) {
+            throw std::invalid_argument("memtable shard count overflows byte alignment");
+        }
+        const size_t set_alignment = config_.num_memtables * page_bytes;
+        memtable_budget_ = std::make_unique<MemtableBudgetController>(
+            config_.memtable_pipeline_budget_bytes,
+            config_.memtable_pipeline_budget_bytes / generations,
+            set_alignment);
+        const auto budget = memtable_budget_->GetSnapshot();
+        memtable_min_resident_bytes_per_shard_ =
+            budget.minimum_set_bytes / config_.num_memtables;
+        const size_t minimum_logical_bytes_per_shard = std::min(
+            config_.max_memtable_size,
+            memtable_min_resident_bytes_per_shard_);
+        std::cerr << "[memtable-budget] mode=dynamic-reservations"
+                  << " configured_bytes="
+                  << config_.memtable_pipeline_budget_bytes
+                  << " usable_bytes=" << budget.total_bytes
+                  << " minimum_set_bytes=" << budget.minimum_set_bytes
+                  << " preferred_set_bytes="
+                  << config_.num_memtables * config_.max_memtable_size
+                  << " shard_alignment_bytes=" << set_alignment << std::endl;
         memtable_empty_entry_fixed_bytes_ =
             Memtable::MinimumResidentBytesForEntry(
-                config_.max_memtable_size,
+                minimum_logical_bytes_per_shard,
                 config_.memtable_expected_entry_bytes, 0, 0);
+        if (memtable_empty_entry_fixed_bytes_ >
+            memtable_min_resident_bytes_per_shard_) {
+            throw std::invalid_argument(
+                "minimum dynamic memtable reservation cannot admit one entry; "
+                "raise memtable_pipeline_budget_bytes, reduce memtable_shards, "
+                "or increase memtable_expected_entry_bytes");
+        }
         constexpr size_t standard_slab = 1u << 20;
+        const size_t standard_arena = std::min(
+            standard_slab, memtable_min_resident_bytes_per_shard_);
         memtable_standard_entry_fits_ =
+            standard_arena <= memtable_min_resident_bytes_per_shard_ &&
             memtable_empty_entry_fixed_bytes_ <=
-            memtable_resident_bytes_per_shard_ -
-                std::min(standard_slab, memtable_resident_bytes_per_shard_);
+                memtable_min_resident_bytes_per_shard_ - standard_arena;
     }
 
     // CLAMP FLUSH PARALLELISM TO TIER 0'S ID SPACE. Tier 0 owns exactly k_l0 bucket ids
@@ -1001,9 +1035,9 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
         if (!memtable_standard_entry_fits_ || !standard_entry) {
             const size_t arena_bytes =
                 Memtable::ArenaAllocationBytesForEntry(key_len, value_len);
-            if (arena_bytes > memtable_resident_bytes_per_shard_ ||
+            if (arena_bytes > memtable_min_resident_bytes_per_shard_ ||
                 memtable_empty_entry_fixed_bytes_ >
-                    memtable_resident_bytes_per_shard_ - arena_bytes) {
+                    memtable_min_resident_bytes_per_shard_ - arena_bytes) {
                 return std::make_error_code(std::errc::value_too_large);
             }
         }
@@ -1190,9 +1224,10 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
             flush_backlog_cv_.notify_all();
             step(kRotQPush);
 
-            // Create new active MemtableSet, sized adaptively (sqrt of on-disk
-            // bytes, floored at config, capped 512MB) so run-creation rate
-            // falls as the DB grows and the bucket-ID footprint stays bounded.
+            // Create the successor active generation. With a hard pipeline
+            // budget, NewMemtableSet reserves the largest viable physical cap
+            // up to this preferred logical size and shrinks it to remaining
+            // headroom; without one, AdaptiveSetBytes retains legacy sizing.
             const size_t set_bytes = AdaptiveSetBytes();
             step(kRotBytes);
             if (config_.memtable_pipeline_budget_bytes == 0)
@@ -4498,10 +4533,12 @@ size_t Database::AdaptiveSetBytes() const {
     // into a disk-latency-bound stall for every writer. See disk_pages_total_.
     const double base = static_cast<double>(config_.num_memtables) *
                         static_cast<double>(config_.max_memtable_size);
-    // A physical pipeline budget, not database size, is the governing run
-    // capacity. Growing the payload hint here would only grow fixed slot arrays
-    // inside the same byte cap and reduce usable payload while making the
-    // pre-WAL admission calculation unstable across rotations.
+    // Under a hard physical pipeline budget this is the preferred per-set
+    // reservation, not an equal share. NewMemtableSet grants up to this logical
+    // set target from current byte headroom and may shrink the physical cap to
+    // preserve overlap. Keeping the target stationary prevents database size
+    // from inflating the preferred reservation; each granted cap still sizes
+    // that generation's fixed slot and record geometry independently.
     if (config_.memtable_pipeline_budget_bytes != 0)
         return static_cast<size_t>(base);
     // Fixed: run sizes stay stationary so the level geometry holds (see fixed_run_size).
@@ -4534,13 +4571,23 @@ size_t Database::AdaptiveSetBytes() const {
 
 MemtableSet* Database::NewMemtableSet(size_t set_bytes) {
     size_t resident_bytes_per_shard = 0;
+    size_t logical_set_bytes = set_bytes;
+    MemtableBudgetController::Reservation reservation;
     if (config_.memtable_pipeline_budget_bytes != 0) {
-        resident_bytes_per_shard = memtable_resident_bytes_per_shard_;
+        reservation = memtable_budget_->Reserve(set_bytes);
+        // Fixed lookup geometry is a function of the generation actually
+        // granted, not of the larger preferred target. Otherwise a shrunken
+        // set retains the preferred set's slot and record directories and
+        // defeats the RSS reduction before accepting its first row.
+        logical_set_bytes = std::min(logical_set_bytes, reservation.bytes());
+        resident_bytes_per_shard =
+            reservation.bytes() / config_.num_memtables;
     }
     auto* set = new MemtableSet(config_.num_memtables,
-                                set_bytes / config_.num_memtables,
+                                logical_set_bytes / config_.num_memtables,
                                 config_.memtable_expected_entry_bytes,
-                                resident_bytes_per_shard);
+                                resident_bytes_per_shard,
+                                std::move(reservation));
     const uint64_t ordinal = next_l0_set_ordinal_.fetch_add(
         1, std::memory_order_relaxed);
     const uint32_t runs = std::max<uint32_t>(1, config_.k_l0);

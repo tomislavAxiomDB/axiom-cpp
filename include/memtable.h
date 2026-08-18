@@ -17,6 +17,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include "absl/container/flat_hash_map.h"
+#include "memtable_budget.h"
 #include "mmap_large_allocator.h"
 
 // Define XXH_INLINE_ALL to use xxhash as header-only
@@ -748,7 +749,8 @@ public:
     // Initialize with num_memtables memtables, each with max_size limit
     MemtableSet(size_t num_memtables, size_t max_size = 64 * 1024 * 1024,
                 size_t expected_entry_bytes = 32,
-                size_t max_resident_bytes = 0);
+                size_t max_resident_bytes = 0,
+                MemtableBudgetController::Reservation reservation = {});
 
     ~MemtableSet();
 
@@ -836,6 +838,7 @@ public:
 
     // Get number of memtables in the set
     size_t GetCount() const;
+    size_t ResidentBudgetBytes() const { return resident_reservation_.bytes(); }
 
     // Logical placement is assigned when the set is created. Flush workers may
     // finish out of order, so neither bucket ID nor flush completion order is a
@@ -878,6 +881,10 @@ public:
     }
 
 private:
+    // Declared first so it is destroyed last. The hard-budget reservation must
+    // remain charged until every shard below has released generation-owned
+    // arena, record and lookup memory.
+    MemtableBudgetController::Reservation resident_reservation_;
     std::vector<Memtable*> memtables_;
     std::atomic<size_t> round_robin_counter_;
     std::atomic<bool> is_locked_;
