@@ -97,7 +97,20 @@ def main():
     paths = sorted(glob.glob(f"bench/results/{suite}-*/load-*.status"))
     if not paths:
         raise SystemExit(f"no results found for {suite}")
-    runs = [parse_run(path, suite) for path in paths]
+    complete_paths = []
+    for path in paths:
+        status = read_status(path)
+        if status.get("state") == "COMPLETE":
+            complete_paths.append(path)
+        else:
+            print(
+                f"skipping {path}: state={status.get('state', 'missing')} "
+                f"gate_failures={status.get('gate_failures', 'missing')}",
+                file=sys.stderr,
+            )
+    if not complete_paths:
+        raise SystemExit(f"no COMPLETE results found for {suite}")
+    runs = [parse_run(path, suite) for path in complete_paths]
     print(
         f"{'arm':12} {'wal':3} {'ms':>3} {'measure':12} {'fg_s':>7} "
         f"{'raw_ops/s':>11} {'settled':>11} {'cpu%':>6} {'wal_thr':>7} "

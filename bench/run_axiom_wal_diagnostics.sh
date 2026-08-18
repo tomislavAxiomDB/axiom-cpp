@@ -4,10 +4,19 @@ set -euo pipefail
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "${repo_root}"
 
+if [[ $# -gt 3 ]]; then
+  printf 'usage: %s [RECORD_COUNT] [THREADS] [EXISTING_SUITE]\n' "$0" >&2
+  exit 2
+fi
 record_count=${1:-100000000}
 threads=${2:-32}
+suite_override=${3:-}
 if [[ ! ${record_count} =~ ^[1-9][0-9]*$ || ! ${threads} =~ ^[1-9][0-9]*$ ]]; then
-  printf 'usage: %s [RECORD_COUNT] [THREADS]\n' "$0" >&2
+  printf 'usage: %s [RECORD_COUNT] [THREADS] [EXISTING_SUITE]\n' "$0" >&2
+  exit 2
+fi
+if [[ -n ${suite_override} && ! ${suite_override} =~ ^[A-Za-z0-9._-]+$ ]]; then
+  printf 'invalid suite name: %s\n' "${suite_override}" >&2
   exit 2
 fi
 if (( 402653184 % threads != 0 )); then
@@ -25,17 +34,60 @@ if ! grep -aFq '[axiom-write-stalls]' "${binary}"; then
   exit 2
 fi
 
-suite="aws-axiom-waldiag-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+suite=${suite_override:-"aws-axiom-waldiag-$(date -u +%Y%m%dT%H%M%SZ)-$$"}
 manifest="bench/results/${suite}.manifest"
-printf 'suite=%s\nrecord_count=%s\nthreads=%s\n' \
-  "${suite}" "${record_count}" "${threads}" > "${manifest}"
+if [[ -f ${manifest} ]]; then
+  manifest_record_count=$(awk -F= '$1 == "record_count" { print $2; exit }' "${manifest}")
+  manifest_threads=$(awk -F= '$1 == "threads" { print $2; exit }' "${manifest}")
+  if [[ ${manifest_record_count} != "${record_count}" || ${manifest_threads} != "${threads}" ]]; then
+    printf 'suite %s was created with record_count=%s threads=%s\n' \
+      "${suite}" "${manifest_record_count:-missing}" "${manifest_threads:-missing}" >&2
+    exit 2
+  fi
+else
+  mkdir -p bench/results
+  printf 'suite=%s\nrecord_count=%s\nthreads=%s\n' \
+    "${suite}" "${record_count}" "${threads}" > "${manifest}"
+fi
 printf 'suite=%s\n' "${suite}"
 
 run_arm() {
   local arm=$1 fsync_ms=$2 disable_wal=$3 measurement=$4
-  local tag="${suite}-${arm}"
+  local base_tag="${suite}-${arm}"
+  local candidate candidate_status complete_out=''
+  local candidates=("bench/results/${base_tag}")
+  shopt -s nullglob
+  candidates+=(bench/results/"${base_tag}"-retry*)
+  shopt -u nullglob
+  for candidate in "${candidates[@]}"; do
+    candidate_status="${candidate}/load-${record_count}.status"
+    if [[ -f ${candidate_status} ]] &&
+       grep -Fqx 'state=COMPLETE' "${candidate_status}" &&
+       grep -Fqx "wal_fsync_ms=${fsync_ms}" "${candidate_status}" &&
+       grep -Fqx "disable_wal=${disable_wal}" "${candidate_status}" &&
+       grep -Fqx "measurement_type=${measurement}" "${candidate_status}"; then
+      complete_out=${candidate}
+      break
+    fi
+  done
+  if [[ -n ${complete_out} ]]; then
+    printf '\n=== SKIP arm=%s (already COMPLETE at %s) ===\n' \
+      "${arm}" "${complete_out}"
+    grep -E '^(state|gate_failures|foreground_seconds|cleanup_seconds|settled_throughput_ops_s|wal_fsync_ms|disable_wal|measurement_type)=' \
+      "${complete_out}/load-${record_count}.status"
+    return
+  fi
+
+  local tag=${base_tag}
   local out="bench/results/${tag}"
   local target="/mnt/nvme1/axiom-runs/${tag}"
+  local retry=0
+  while [[ -e ${out} || -e ${target} ]]; do
+    retry=$((retry + 1))
+    tag="${base_tag}-retry${retry}"
+    out="bench/results/${tag}"
+    target="/mnt/nvme1/axiom-runs/${tag}"
+  done
   printf '\n=== START arm=%s fsync_ms=%s disable_wal=%s measurement=%s ===\n' \
     "${arm}" "${fsync_ms}" "${disable_wal}" "${measurement}"
   AXIOM_WAL_FSYNC_MS="${fsync_ms}" \
@@ -46,7 +98,9 @@ run_arm() {
     bench/run_axiom_load_gate.sh "${target}" "${record_count}" "${out}" "${threads}"
   grep -E '^(state|gate_failures|foreground_seconds|cleanup_seconds|settled_throughput_ops_s|wal_fsync_ms|disable_wal|measurement_type)=' \
     "${out}/load-${record_count}.status"
-  printf '%s=%s\n' "${arm}" "${out}" >> "${manifest}"
+  if ! grep -Fqx "${arm}=${out}" "${manifest}"; then
+    printf '%s=%s\n' "${arm}" "${out}" >> "${manifest}"
+  fi
 }
 
 # A-B-C-D-B-A keeps both 5ms and 50ms controls counterbalanced around the

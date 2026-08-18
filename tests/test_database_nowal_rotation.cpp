@@ -1,0 +1,104 @@
+#include "database.h"
+
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <filesystem>
+#include <iostream>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <unistd.h>
+
+namespace {
+
+void EncodeBigEndian(uint64_t value, std::array<uint8_t, 8>& bytes) {
+    for (size_t i = 0; i < bytes.size(); ++i) {
+        bytes[bytes.size() - 1 - i] = static_cast<uint8_t>(value & 0xffu);
+        value >>= 8;
+    }
+}
+
+}  // namespace
+
+int main() {
+    const std::filesystem::path data_dir =
+        std::filesystem::temp_directory_path() /
+        ("axiom-nowal-rotation-" + std::to_string(::getpid()));
+    struct Cleanup {
+        std::filesystem::path path;
+        ~Cleanup() {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    } cleanup{data_dir};
+
+    std::error_code ec;
+    std::filesystem::remove_all(data_dir, ec);
+
+    axiom::DatabaseConfig config;
+    config.data_directory = data_dir.string();
+    config.disable_wal = true;
+    config.size_tiered = true;
+    config.fixed_run_size = true;
+    config.num_memtables = 8;
+    config.max_memtable_size = 1u << 20;
+    config.memtable_pipeline_budget_bytes = 64u << 20;
+    config.memtable_expected_entry_bytes = 96;
+    config.max_immutable_memtable_sets = 1;
+    config.num_flush_threads = 4;
+    config.num_compaction_threads = 2;
+    config.merge_partitions = 2;
+    config.malloc_trim_interval_ms = 0;
+
+    constexpr size_t kThreads = 8;
+    constexpr size_t kRecordsPerThread = 50000;
+    std::atomic<size_t> errors{0};
+    {
+        axiom::Database db(config);
+        std::vector<std::thread> writers;
+        writers.reserve(kThreads);
+        for (size_t thread = 0; thread < kThreads; ++thread) {
+            writers.emplace_back([&, thread] {
+                std::array<uint8_t, 8> key{};
+                std::array<uint8_t, 88> value{};
+                value.fill(static_cast<uint8_t>(thread));
+                for (size_t i = 0; i < kRecordsPerThread; ++i) {
+                    EncodeBigEndian(thread * kRecordsPerThread + i, key);
+                    if (db.Put(key.data(), key.size(), value.data(), value.size())) {
+                        errors.fetch_add(1, std::memory_order_relaxed);
+                    }
+                }
+            });
+        }
+        for (auto& writer : writers) writer.join();
+        db.Shutdown();
+    }
+
+    if (errors.load(std::memory_order_relaxed) != 0) {
+        std::cerr << "no-WAL writes failed: " << errors.load() << '\n';
+        return 1;
+    }
+
+    size_t marker_files = 0;
+    size_t wal_files = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(data_dir)) {
+        const std::string name = entry.path().filename().string();
+        if (name.find(".marker") != std::string::npos) ++marker_files;
+        if (entry.path().extension() == ".wal") ++wal_files;
+    }
+    if (marker_files < 2) {
+        std::cerr << "test did not force multiple memtable flushes: markers="
+                  << marker_files << '\n';
+        return 1;
+    }
+    if (wal_files != 0) {
+        std::cerr << "WAL-disabled database created WAL files: " << wal_files << '\n';
+        return 1;
+    }
+
+    std::cout << "no-WAL multi-rotation test passed: markers=" << marker_files
+              << " wal_files=" << wal_files << '\n';
+    return 0;
+}

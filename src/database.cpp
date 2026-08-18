@@ -5153,6 +5153,18 @@ void Database::WalDrainThreadMain() {
 }
 
 void Database::RotateWALAsync() {
+    // WAL-disabled databases do not allocate wal_ring_.  Rotation still occurs
+    // normally when a memtable set fills, so this guard must precede every
+    // access to the ring (and path publication).  Without it, the first
+    // memtable rotation dereferences a null wal_ring_.
+    if (config_.disable_wal) return;
+
+    if (!wal_ring_) {
+        std::fprintf(stderr,
+                     "[wal] FATAL: rotation requested before WAL ring initialization\n");
+        std::abort();
+    }
+
     std::string new_path;
     {
         // wal_mutex_ makes id-mint + name + publish ONE atomic decision against
@@ -5176,6 +5188,11 @@ void Database::RotateWALAsync() {
 }
 
 void Database::CreateNewWAL() {
+    // Keep the disabled mode genuinely WAL-free.  EnsureActiveMemtableSet() is
+    // shared by WAL and no-WAL construction, so the decision belongs here as
+    // well as in Put() and RotateWALAsync().
+    if (config_.disable_wal) return;
+
     std::lock_guard<std::mutex> lock(wal_mutex_);
     
     // Flush and close the old WAL if it exists

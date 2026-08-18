@@ -146,6 +146,16 @@ target_link_libraries(axiom_core PUBLIC absl::btree absl::flat_hash_map absl::ba
 target_link_libraries(axiom_core PUBLIC rinne_rt ${URCU_MEMB_LIBRARY} ${URING_LIBRARY})
 target_link_libraries(axiom-cpp PRIVATE axiom_core)
 
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(test_database_nowal_rotation
+        tests/test_database_nowal_rotation.cpp
+    )
+    target_link_libraries(test_database_nowal_rotation PRIVATE axiom_core)
+    add_test(NAME database_nowal_rotation COMMAND test_database_nowal_rotation)
+    set_tests_properties(database_nowal_rotation PROPERTIES TIMEOUT 30)
+endif()
+
 # TRLMap: slots per chunk = 2^N (default N=10 => 1024). Override: -DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=11
 set(AXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2 "10" CACHE STRING "TRLMap: log2(slots per chunk)")
 target_compile_definitions(axiom_core PUBLIC AXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=${AXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2})
