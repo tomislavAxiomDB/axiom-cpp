@@ -1156,9 +1156,9 @@ private:
 public:
     struct StallTotals {
         uint64_t bp_ns = 0, set_ns = 0, rot_ns = 0, wal_ns = 0,
-                 immut_ns = 0;
+                 immut_ns = 0, flushgate_ns = 0, flushid_ns = 0;
         uint64_t bp_n = 0, set_n = 0, rot_n = 0, wal_n = 0,
-                 immut_n = 0;
+                 immut_n = 0, flushgate_n = 0, flushid_n = 0;
         uint64_t bp_queue_n = 0, bp_tier_n = 0;
         uint64_t rot_lock_ns = 0, rot_walpath_ns = 0,
                  rot_qpush_ns = 0, rot_bytes_ns = 0,
@@ -1172,11 +1172,15 @@ public:
         out.rot_ns = stall_rotation_.total_ns.load(std::memory_order_relaxed);
         out.wal_ns = stall_walring_.total_ns.load(std::memory_order_relaxed);
         out.immut_ns = stall_immutslot_.total_ns.load(std::memory_order_relaxed);
+        out.flushgate_ns = stall_flushgate_.total_ns.load(std::memory_order_relaxed);
+        out.flushid_ns = stall_flushid_.total_ns.load(std::memory_order_relaxed);
         out.bp_n = stall_backpressure_.count.load(std::memory_order_relaxed);
         out.set_n = stall_setmutex_.count.load(std::memory_order_relaxed);
         out.rot_n = stall_rotation_.count.load(std::memory_order_relaxed);
         out.wal_n = stall_walring_.count.load(std::memory_order_relaxed);
         out.immut_n = stall_immutslot_.count.load(std::memory_order_relaxed);
+        out.flushgate_n = stall_flushgate_.count.load(std::memory_order_relaxed);
+        out.flushid_n = stall_flushid_.count.load(std::memory_order_relaxed);
         out.bp_queue_n = bp_src_queue_.load(std::memory_order_relaxed);
         out.bp_tier_n = bp_src_tier_.load(std::memory_order_relaxed);
         out.rot_lock_ns = rot_steps_[kRotLock].total_ns.load(std::memory_order_relaxed);

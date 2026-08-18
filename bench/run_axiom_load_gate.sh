@@ -33,6 +33,17 @@ log=${result_dir}/load-${record_count}.log
 time_log=${result_dir}/load-${record_count}.time
 status=${result_dir}/load-${record_count}.status
 
+if [[ ! -x ${binary} ]]; then
+  printf 'missing Axiom YCSB binary: %s\n' "${binary}" >&2
+  exit 2
+fi
+if ! grep -aFq 'flushgate_ns=' "${binary}" ||
+   ! grep -aFq 'flushid_ns=' "${binary}"; then
+  printf 'stale Axiom YCSB binary (missing flush diagnostics); rebuild it first: %s\n' \
+    "${binary}" >&2
+  exit 2
+fi
+
 if [[ ! ${memtable_shards} =~ ^[1-9][0-9]*$ ]]; then
   printf 'invalid memtable shard count: %s\n' "${memtable_shards}" >&2
   exit 2
@@ -197,6 +208,9 @@ if ! grep -Fq 'K_FIELD_DRIFT_LEVELS=0' "${log}"; then
 fi
 if ! grep -Fq '[axiom-governor-settle] state=settled' "${log}"; then
   add_gate_failure governor_settle_missing_or_failed
+fi
+if ! grep -Eq '^\[axiom-write-stalls\].*flushgate_ns=[0-9]+.*flushid_ns=[0-9]+' "${log}"; then
+  add_gate_failure flush_stall_diagnostics_missing
 fi
 if ! grep -Eq '\[axiom-routing-segpeak\].*fences_included=0' "${log}"; then
   add_gate_failure segpeak_fence_accounting_missing_or_failed

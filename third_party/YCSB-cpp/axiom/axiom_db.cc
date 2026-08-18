@@ -377,6 +377,10 @@ void AxiomDB::Cleanup() {
               << " walring_count=" << stalls.wal_n
               << " immut_ns=" << stalls.immut_ns
               << " immut_count=" << stalls.immut_n
+              << " flushgate_ns=" << stalls.flushgate_ns
+              << " flushgate_count=" << stalls.flushgate_n
+              << " flushid_ns=" << stalls.flushid_ns
+              << " flushid_count=" << stalls.flushid_n
               << " bp_queue_count=" << stalls.bp_queue_n
               << " bp_tier_count=" << stalls.bp_tier_n
               << " rotlock_ns=" << stalls.rot_lock_ns
