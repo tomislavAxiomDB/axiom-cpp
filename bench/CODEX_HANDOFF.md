@@ -34,6 +34,7 @@ when requested.
 Current fused-promotion implementation:
 
 - `84363e5 Fuse sealed memtables into L0 promotion`
+- `384e9dc Propagate fused L0 demand downstream`
 - Its parent, `b7897ef Adapt memtable shards at generation boundaries`, is the
   adaptive-shard implementation that produced the latest AWS result.
 
@@ -46,6 +47,15 @@ out-of-order flush completion cannot resurrect an older value. Output metadata
 and TRL witnesses publish before memory-reader retirement and WAL unlink.
 Failure requeues the claimed sets with their WALs intact; `ForceFlush` disables
 tail holding so a partial generation cannot hang shutdown.
+
+The follow-up commit makes disk-plus-memory L0 completeness the single demand
+predicate used by L0 scheduling, tier-1 downstream draining, and cleanup
+quiescence. A first local 100M attempt exposed the mismatch at exactly
+16,515,072 accepted writes: four fused outputs filled tier 1, but tier 1 looked
+only at six physical L0 runs and ignored the two held memory slots, so neither
+side could advance. The fixed run crossed that boundary immediately and
+completed. The focused test now requires at least five promotions and passed
+with seven, including under ASan+UBSan.
 
 Controls and evidence:
 
@@ -69,6 +79,21 @@ Local final validation on the 8-vCPU development machine:
 - Final routing memory: 12,333,344 bytes, 9.8667 physical-route bpe.
 - `K_FIELD_DRIFT_LEVELS=0`.
 - Reopen gate served 1M existing-key reads with no failure.
+
+Local 100M fixed run (correctness/scale evidence, not an AWS performance
+baseline):
+
+- Tag: `local-axiom-fused-final-100m-fixed-20260819T075354Z-2`
+- 100M WAL-enabled inserts: 209.961 s foreground, 4.94379 s cleanup,
+  476,279 raw ops/s, and 465,322.34 settled ops/s.
+- The gate completed with no failures; 31 fused promotions ran with naturally
+  varying splits from 4+4 through 7+1.
+- Final physical routes: exactly 100,000,000; duplicate routes: 0; routing
+  memory: 102,367,952 bytes (8.1894 physical-route bpe).
+- `K_FIELD_DRIFT_LEVELS=0`; the 1M-operation reopen/read gate completed.
+- The poor foreground rate is local-device/deep-compaction behavior, not
+  cleanup debt: cleanup was only 2.3% of total runtime, while individual deep
+  merges took 24.28 and 27.58 seconds and produced visible admission pauses.
 
 An attempted policy that proactively reserved four memory slots (4 disk + 4
 memory) was rejected and is not in the commit: it reduced local foreground
