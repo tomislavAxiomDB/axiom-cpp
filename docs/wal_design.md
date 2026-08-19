@@ -43,10 +43,27 @@ Bounded MPSC ring (Vyukov cells), fixed size (kWalRingCells x 256 B = 8 MB):
   the ring can never grow); fill {kind, seq, key, value}; publish with a
   release store of the cell sequence. Wait-free in the common case; the
   Put-path WAL cost is one fetch_add + one memcpy.
-- Drain (single WAL thread): consume cells in ring order, feed the existing
-  `WAL::Append` (now uncontended; the file format and recovery replay are
-  untouched). Batches drain continuously; the thread parks on a short sleep
-  when idle.
+- Drain (single serializer thread): consume cells in ring order, feed the
+  existing `WAL::Append` (now uncontended; the file format and recovery replay
+  are untouched). Batches drain continuously; the thread parks on a short
+  sleep when idle.
+- Sync (single-flight durability worker): when the group-commit interval is
+  due, the drainer writes its flat staging bytes without a barrier, duplicates
+  the current WAL descriptor, and hands that stable inode reference to the
+  sync worker. The drainer immediately resumes serialization and ring
+  reclamation while the worker executes `fsync`. At most one periodic barrier
+  is queued or active, so a slow device cannot create an unbounded sync queue.
+  Rotation and shutdown retain synchronous barriers.
+
+This second stage is not optional plumbing. On the local XFS device, 9,973
+foreground WAL barriers averaged 9.41 ms. Running each one on the only drainer
+left the ring without a consumer and accumulated 1,374.75 writer-seconds of
+ring blocking in a 141.57-second load. Moving only the barrier execution to the
+single-flight worker reduced ring blocking to 209.07 writer-seconds (-84.8%)
+and raised raw 100M/16-writer throughput from 706,375 to 856,877 ops/s (+21.3%).
+The unchanged settled rate exposed flush/compaction writeback as the next
+sustained-throughput limit; it is not evidence for putting barriers back on the
+serializer.
 
 Rotation: memtable-set rotation (in Put or ForceFlush, under the existing
 locks) PRE-GENERATES the next WAL path and updates
@@ -79,12 +96,16 @@ seen (range semantics), not the positionally-last.
 ## Documented semantics
 
 1. Durability: group fsync. Put returns when the entry is in the ring.
-   Size-triggered flushes write() without fsync; the drainer fsyncs every
-   5 ms whenever bytes are pending (and always on rotation, shutdown, and
-   explicit Flush). Power-failure loss window ~= 5 ms of acknowledged
-   writes; the OLD behavior was one fsync per 64KB batch, i.e. a loss
-   window of up to 64KB of acknowledged writes — comparable in magnitude,
-   now bounded by time instead of bytes.
+   Size-triggered flushes write() without fsync; every 5 ms, when bytes are
+   pending and no earlier barrier remains active, the drainer publishes its
+   staging bytes and schedules one barrier on the sync worker. A duplicate fd
+   keeps the selected inode valid across WAL rotation. Rotation, shutdown, and
+   explicit Flush remain synchronous durability boundaries, and shutdown joins
+   the sync worker before returning. The normal power-failure exposure is the
+   5 ms grouping interval plus the device's barrier service time; slow barriers
+   do not accumulate in a queue. The OLD behavior was one fsync per 64KB batch,
+   i.e. a loss window of up to 64KB of acknowledged writes — comparable in
+   magnitude, now controlled by time and device completion instead of bytes.
 2. Sequence order within a file: may interleave slightly (see wire format
    v2). Order-independence is a format property now — asserted here so
    nobody "fixes" it into a serialization point later.

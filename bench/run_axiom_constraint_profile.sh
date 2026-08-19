@@ -32,18 +32,6 @@ for command_name in perf pidstat iostat ps awk findmnt lsblk; do
   fi
 done
 
-if [[ ! -d third_party/YCSB-cpp/build-axiom ]]; then
-  printf '%s\n' 'missing Axiom YCSB build directory' >&2
-  exit 2
-fi
-cmake --build third_party/YCSB-cpp/build-axiom -j"$(nproc)" || exit $?
-
-binary=third_party/YCSB-cpp/build-axiom/ycsb
-if [[ ! -x ${binary} ]]; then
-  printf 'missing Axiom YCSB binary; build it first: %s\n' "${binary}" >&2
-  exit 2
-fi
-
 # Prefer passwordless sudo even when unprivileged sampling is permitted.  An
 # unprivileged capture on the AWS kernel retained kernel IPs but not their
 # names, turning 31.6% of CPU into anonymous addresses.  -n makes this
@@ -59,6 +47,21 @@ elif perf stat -e task-clock -- true >/dev/null 2>&1; then
 else
   printf '%s\n' \
     'perf is unavailable both directly and through passwordless sudo.' >&2
+  exit 2
+fi
+
+# Do not spend time rebuilding before discovering that this execution context
+# cannot collect the requested profile. The perf capability check above is the
+# true prerequisite for this script; compilation follows only after it passes.
+if [[ ! -d third_party/YCSB-cpp/build-axiom ]]; then
+  printf '%s\n' 'missing Axiom YCSB build directory' >&2
+  exit 2
+fi
+cmake --build third_party/YCSB-cpp/build-axiom -j"$(nproc)" || exit $?
+
+binary=third_party/YCSB-cpp/build-axiom/ycsb
+if [[ ! -x ${binary} ]]; then
+  printf 'missing Axiom YCSB binary; build it first: %s\n' "${binary}" >&2
   exit 2
 fi
 

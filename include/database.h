@@ -1156,6 +1156,22 @@ private:
     WalRingProducerCursor wal_ring_enq_;
     WalRingConsumerCursor wal_ring_deq_;  // drainer-only
     std::thread wal_drain_thread_;
+    // Periodic durability barriers must not run on the sole WAL drainer. On a
+    // device with ~10 ms fsync latency, doing so leaves the bounded ring without
+    // a consumer for most of the run and serializes every producer behind it.
+    // The drainer writes buffered bytes, duplicates the current descriptor, and
+    // hands that stable inode reference to this single-flight sync worker.
+    std::thread wal_sync_thread_;
+    std::mutex wal_sync_mutex_;
+    std::condition_variable wal_sync_cv_;
+    int wal_sync_fd_ = -1;
+    bool wal_sync_pending_ = false;
+    bool wal_sync_stop_ = false;
+    std::atomic<bool> wal_sync_busy_{false};
+    std::atomic<uint64_t> wal_sync_requests_{0};
+    std::atomic<uint64_t> wal_sync_completions_{0};
+    std::atomic<uint64_t> wal_sync_busy_skips_{0};
+    std::atomic<uint64_t> wal_sync_errors_{0};
     // Periodic malloc_trim worker (see malloc_trim_interval_ms).
     std::thread malloc_trim_thread_;
     void MallocTrimThreadMain();
@@ -1163,6 +1179,9 @@ private:
     void WalRingEnqueue(uint8_t kind, const uint8_t* key, size_t key_len,
                         const uint8_t* value, size_t value_len, uint64_t op_seq);
     void WalDrainThreadMain();
+    void WalSyncThreadMain();
+    bool TryScheduleWalSync();
+    void StopWalSyncThread();
     // Rotation, async flavor: pre-generates the next WAL path (so callers pair
     // {set, old path} exactly as before), updates current_wal_file_path_, and
     // enqueues the ROTATE marker. Always a fresh path — the old "reuse empty
@@ -1301,6 +1320,23 @@ public:
                  rot_slab_ns = 0, rot_alloc_ns = 0,
                  rot_walrot_ns = 0;
     };
+
+    struct WalSyncTotals {
+        uint64_t requests = 0;
+        uint64_t completions = 0;
+        uint64_t busy_skips = 0;
+        uint64_t errors = 0;
+        bool busy = false;
+    };
+    WalSyncTotals GetWalSyncTotals() const {
+        WalSyncTotals out;
+        out.requests = wal_sync_requests_.load(std::memory_order_relaxed);
+        out.completions = wal_sync_completions_.load(std::memory_order_relaxed);
+        out.busy_skips = wal_sync_busy_skips_.load(std::memory_order_relaxed);
+        out.errors = wal_sync_errors_.load(std::memory_order_relaxed);
+        out.busy = wal_sync_busy_.load(std::memory_order_relaxed);
+        return out;
+    }
     StallTotals GetStallTotals() const {
         StallTotals out;
         out.bp_ns = stall_backpressure_.total_ns.load(std::memory_order_relaxed);

@@ -630,6 +630,7 @@ Database::Database(const DatabaseConfig& config)
         for (uint64_t i = 0; i < kWalRingCells; ++i) {
             wal_ring_[i].seq.store(i, std::memory_order_relaxed);
         }
+        wal_sync_thread_ = std::thread(&Database::WalSyncThreadMain, this);
         wal_drain_thread_ = std::thread(&Database::WalDrainThreadMain, this);
     }
 
@@ -3501,14 +3502,18 @@ void Database::Shutdown() {
         wal_drain_stop_.store(true, std::memory_order_relaxed);
         wal_drain_thread_.join();
     }
+    // The drainer can no longer enqueue a barrier. Finish any barrier holding
+    // a duplicate of an older WAL before the final synchronous boundary below.
+    StopWalSyncThread();
     // Trim worker exits on shutdown_flag_ (already set by the caller).
     if (malloc_trim_thread_.joinable()) {
         malloc_trim_thread_.join();
     }
 
     // Flush WAL
-    if (wal_) {
-        wal_->Flush();
+    {
+        std::lock_guard<std::mutex> wal_lock(wal_mutex_);
+        if (wal_) wal_->Flush();
     }
 
     // Wait for all flush threads to complete
@@ -5672,6 +5677,95 @@ void Database::MallocTrimThreadMain() {
     }
 }
 
+bool Database::TryScheduleWalSync() {
+    bool expected = false;
+    if (!wal_sync_busy_.compare_exchange_strong(
+            expected, true, std::memory_order_acq_rel,
+            std::memory_order_relaxed)) {
+        wal_sync_busy_skips_.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+
+    int sync_fd = -1;
+    std::error_code flush_error;
+    {
+        std::lock_guard<std::mutex> wal_lock(wal_mutex_);
+        if (wal_) {
+            // Publish every serialized byte before handing the inode to the
+            // barrier worker. Future appends can proceed on the original fd.
+            flush_error = wal_->FlushRaw(/*fsync_now=*/false);
+            if (!flush_error) sync_fd = wal_->DuplicateFileDescriptor();
+        }
+    }
+
+    if (flush_error || sync_fd < 0) {
+        const int error_value = flush_error ? flush_error.value() : errno;
+        wal_sync_errors_.fetch_add(1, std::memory_order_relaxed);
+        wal_sync_busy_.store(false, std::memory_order_release);
+        std::fprintf(stderr, "[wal-sync] schedule failed: %s\n",
+                     std::strerror(error_value));
+        return false;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(wal_sync_mutex_);
+        // Single-flight admission above makes an occupied slot impossible.
+        if (wal_sync_pending_ || wal_sync_fd_ >= 0) std::abort();
+        wal_sync_fd_ = sync_fd;
+        wal_sync_pending_ = true;
+    }
+    wal_sync_requests_.fetch_add(1, std::memory_order_relaxed);
+    wal_sync_cv_.notify_one();
+    return true;
+}
+
+void Database::WalSyncThreadMain() {
+    pthread_setname_np(pthread_self(), "axiom-walsync");
+    for (;;) {
+        int sync_fd = -1;
+        {
+            std::unique_lock<std::mutex> lock(wal_sync_mutex_);
+            wal_sync_cv_.wait(lock, [this] {
+                return wal_sync_pending_ || wal_sync_stop_;
+            });
+            if (!wal_sync_pending_ && wal_sync_stop_) break;
+            sync_fd = wal_sync_fd_;
+            wal_sync_fd_ = -1;
+            wal_sync_pending_ = false;
+        }
+
+        int rc;
+        int sync_errno = 0;
+        {
+            IoScope io(IoAccount::kWalFsync, 0);
+            rc = ::fsync(sync_fd);
+            if (rc != 0) sync_errno = errno;
+            io.Settle(0);
+        }
+        if (::close(sync_fd) != 0 && rc == 0) {
+            rc = -1;
+            sync_errno = errno;
+        }
+        if (rc != 0) {
+            wal_sync_errors_.fetch_add(1, std::memory_order_relaxed);
+            std::fprintf(stderr, "[wal-sync] fsync failed: %s\n",
+                         std::strerror(sync_errno));
+        }
+        wal_sync_completions_.fetch_add(1, std::memory_order_relaxed);
+        wal_sync_busy_.store(false, std::memory_order_release);
+    }
+}
+
+void Database::StopWalSyncThread() {
+    if (!wal_sync_thread_.joinable()) return;
+    {
+        std::lock_guard<std::mutex> lock(wal_sync_mutex_);
+        wal_sync_stop_ = true;
+    }
+    wal_sync_cv_.notify_one();
+    wal_sync_thread_.join();
+}
+
 void Database::WalDrainThreadMain() {
     pthread_setname_np(pthread_self(), "axiom-wal");
     const uint64_t mask = kWalRingCells - 1;
@@ -5711,10 +5805,18 @@ void Database::WalDrainThreadMain() {
         if (!dirty_since_fsync) return;
         const auto now = std::chrono::steady_clock::now();
         if (!force && now - last_fsync < kFsyncInterval) return;
-        std::lock_guard<std::mutex> lock(wal_mutex_);
-        if (wal_) wal_->FlushRaw(/*fsync_now=*/true);
-        last_fsync = now;
-        dirty_since_fsync = false;
+        if (force) {
+            // Shutdown is an explicit synchronous durability boundary. It is
+            // rare and ring reclamation is already complete, so it remains on
+            // this thread and cannot strand live producers.
+            std::lock_guard<std::mutex> lock(wal_mutex_);
+            if (wal_) wal_->FlushRaw(/*fsync_now=*/true);
+            last_fsync = now;
+            dirty_since_fsync = false;
+        } else if (TryScheduleWalSync()) {
+            last_fsync = now;
+            dirty_since_fsync = false;
+        }
     };
     while (true) {
         WalRingCell& c = wal_ring_[wal_ring_deq_.position & mask];

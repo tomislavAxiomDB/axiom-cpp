@@ -130,6 +130,12 @@ public:
     // Flush buffered bytes to the file; fsync iff fsync_now.
     std::error_code FlushRaw(bool fsync_now);
 
+    // Return a duplicate descriptor for an asynchronous durability barrier.
+    // The duplicate keeps the current WAL inode alive across rotation/close;
+    // fsync on it has the same durability effect as fsync on wal_fd_.
+    // Returns -1 with errno set when no live descriptor can be duplicated.
+    int DuplicateFileDescriptor() const;
+
     // Force flush any buffered writes
     // Useful for shutdown or explicit durability
     std::error_code Flush();

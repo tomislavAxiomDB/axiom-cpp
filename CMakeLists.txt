@@ -184,6 +184,13 @@ if(BUILD_TESTING)
     add_test(NAME wal_serialization COMMAND test_wal_serialization)
     set_tests_properties(wal_serialization PROPERTIES TIMEOUT 10)
 
+    add_executable(test_wal_async_sync
+        tests/test_wal_async_sync.cpp
+    )
+    target_link_libraries(test_wal_async_sync PRIVATE axiom_core)
+    add_test(NAME wal_async_sync COMMAND test_wal_async_sync)
+    set_tests_properties(wal_async_sync PROPERTIES TIMEOUT 30)
+
     add_executable(test_fused_l0_promotion
         tests/test_fused_l0_promotion.cpp
     )

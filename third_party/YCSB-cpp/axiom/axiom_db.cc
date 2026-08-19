@@ -430,6 +430,12 @@ void AxiomDB::Cleanup() {
               << " rotslab_ns=" << stalls.rot_slab_ns
               << " rotalloc_ns=" << stalls.rot_alloc_ns
               << " rotwalrot_ns=" << stalls.rot_walrot_ns << '\n';
+    const auto wal_sync = db_->GetWalSyncTotals();
+    std::cerr << "[axiom-wal-sync] requests=" << wal_sync.requests
+              << " completions=" << wal_sync.completions
+              << " busy_skips=" << wal_sync.busy_skips
+              << " errors=" << wal_sync.errors
+              << " busy=" << (wal_sync.busy ? 1 : 0) << '\n';
     const auto io = axiom::IoAccount::Instance().Snapshot();
     for (int i = 0; i < axiom::IoAccount::kNumClasses; ++i) {
       const auto c = static_cast<axiom::IoAccount::Class>(i);

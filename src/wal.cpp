@@ -87,6 +87,15 @@ std::error_code WAL::FlushRaw(bool fsync_now) {
     return FlushFlatLocked(fsync_now);
 }
 
+int WAL::DuplicateFileDescriptor() const {
+    std::lock_guard<std::mutex> lock(buffer_.lock);
+    if (wal_fd_ < 0) {
+        errno = EBADF;
+        return -1;
+    }
+    return ::dup(wal_fd_);
+}
+
 std::error_code WAL::Flush() {
     std::lock_guard<std::mutex> lock(buffer_.lock);
     return FlushFlatLocked(/*fsync_now=*/true);
