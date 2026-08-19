@@ -39,19 +39,22 @@ if [[ ! -x ${binary} ]]; then
   exit 2
 fi
 
-# Use perf directly when the host permits it.  Fall back to passwordless sudo
-# only; -n makes it impossible for this script to stop for a password prompt.
-perf_command=(perf)
+# Prefer passwordless sudo even when unprivileged sampling is permitted.  An
+# unprivileged capture on the AWS kernel retained kernel IPs but not their
+# names, turning 31.6% of CPU into anonymous addresses.  -n makes this
+# incapable of stopping for a password prompt.  Hosts without sudo can still
+# profile if their perf_event policy permits it, but may lack kernel symbols.
+perf_command=()
 perf_uses_sudo=0
-if ! perf stat -e task-clock -- true >/dev/null 2>&1; then
-  if sudo -n perf stat -e task-clock -- true >/dev/null 2>&1; then
-    perf_command=(sudo -n perf)
-    perf_uses_sudo=1
-  else
-    printf '%s\n' \
-      'perf is not available as this user and passwordless sudo did not work.' >&2
-    exit 2
-  fi
+if sudo -n perf stat -e task-clock -- true >/dev/null 2>&1; then
+  perf_command=(sudo -n perf)
+  perf_uses_sudo=1
+elif perf stat -e task-clock -- true >/dev/null 2>&1; then
+  perf_command=(perf)
+else
+  printf '%s\n' \
+    'perf is unavailable both directly and through passwordless sudo.' >&2
+  exit 2
 fi
 
 tag="aws-axiom-constraint-profile-$(date -u +%Y%m%dT%H%M%SZ)-$$"
@@ -214,7 +217,8 @@ if (( perf_uses_sudo == 1 )); then
 fi
 
 if (( perf_rc == 0 )) && [[ -s ${perf_data} ]]; then
-  perf report \
+  "${perf_command[@]}" report \
+    -f \
     -i "${perf_data}" \
     --stdio \
     --no-children \
@@ -222,15 +226,6 @@ if (( perf_rc == 0 )) && [[ -s ${perf_data} ]]; then
     --sort comm,dso,symbol \
     --percent-limit 0.25 \
     > "${out}/oncpu.txt" 2>&1
-
-  perf report \
-    -i "${perf_data}" \
-    --stdio \
-    --children \
-    -g graph,0.5,caller \
-    --sort comm,dso,symbol \
-    --percent-limit 1.0 \
-    > "${out}/oncpu-callers.txt" 2>&1
 fi
 
 awk '
@@ -316,7 +311,6 @@ printf '\n=== PROFILE FILES ===\n'
 ls -lh \
   "${out}/oncpu.data" \
   "${out}/oncpu.txt" \
-  "${out}/oncpu-callers.txt" \
   "${out}/pidstat.txt" \
   "${out}/iostat.txt" \
   "${out}/wchan-counts.txt" 2>/dev/null || true
