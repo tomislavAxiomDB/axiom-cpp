@@ -9,6 +9,7 @@
 #include <cstring>
 #include <cstdlib>   // posix_memalign, free
 #include <algorithm>
+#include <limits>
 
 namespace axiom {
 
@@ -115,23 +116,46 @@ std::error_code WAL::AppendLocked(const uint8_t* key, size_t key_len,
     }
 
     // Serialize in place (wire format v2, see header comment): explicit 8-byte
-    // seq, then varint-framed key and value. No per-entry heap allocation, no
-    // per-entry syscalls — the flat buffer flushes with ONE write().
-    auto& flat = buffer_.flat;
-    uint8_t seq_buf[8];
-    for (int i = 0; i < 8; ++i) seq_buf[i] = static_cast<uint8_t>(sequence_number >> (8 * i));
-    uint8_t key_len_buf[VARINT_MAX_BYTES];
-    size_t key_len_bytes = EncodeVarint(key_len_buf, VARINT_MAX_BYTES, static_cast<uint32_t>(key_len));
-    uint8_t val_len_buf[VARINT_MAX_BYTES];
-    size_t val_len_bytes = EncodeVarint(val_len_buf, VARINT_MAX_BYTES, static_cast<uint32_t>(value_len));
-    if (key_len_bytes == 0 || val_len_bytes == 0) {
-        return std::error_code(EINVAL, std::system_category());
+    // seq, then varint-framed key and value. Grow the vector once and fill the
+    // resulting contiguous span directly. The old path appended five separate
+    // ranges, making std::vector update/check its end and dispatch a copy for
+    // every individual field on every drained entry.
+    if (key_len > std::numeric_limits<uint32_t>::max() ||
+        value_len > std::numeric_limits<uint32_t>::max()) {
+        return std::error_code(EOVERFLOW, std::system_category());
     }
-    flat.insert(flat.end(), seq_buf, seq_buf + 8);
-    flat.insert(flat.end(), key_len_buf, key_len_buf + key_len_bytes);
-    flat.insert(flat.end(), key, key + key_len);
-    flat.insert(flat.end(), val_len_buf, val_len_buf + val_len_bytes);
-    flat.insert(flat.end(), value, value + value_len);
+    const auto encoded_key_len = static_cast<uint32_t>(key_len);
+    const auto encoded_value_len = static_cast<uint32_t>(value_len);
+    const size_t key_len_bytes = VarintSize(encoded_key_len);
+    const size_t value_len_bytes = VarintSize(encoded_value_len);
+    constexpr size_t sequence_bytes = sizeof(uint64_t);
+    if (key_len > std::numeric_limits<size_t>::max() - sequence_bytes -
+                      key_len_bytes - value_len_bytes ||
+        value_len > std::numeric_limits<size_t>::max() - sequence_bytes -
+                        key_len_bytes - value_len_bytes - key_len) {
+        return std::error_code(EOVERFLOW, std::system_category());
+    }
+    const size_t entry_bytes = sequence_bytes + key_len_bytes + key_len +
+                               value_len_bytes + value_len;
+    auto& flat = buffer_.flat;
+    const size_t old_size = flat.size();
+    if (entry_bytes > flat.max_size() - old_size) {
+        return std::error_code(EOVERFLOW, std::system_category());
+    }
+    flat.resize(old_size + entry_bytes);
+    uint8_t* out = flat.data() + old_size;
+    for (size_t i = 0; i < sequence_bytes; ++i) {
+        *out++ = static_cast<uint8_t>(sequence_number >> (8 * i));
+    }
+    out += EncodeVarint(out, key_len_bytes, encoded_key_len);
+    if (key_len != 0) {
+        std::memcpy(out, key, key_len);
+        out += key_len;
+    }
+    out += EncodeVarint(out, value_len_bytes, encoded_value_len);
+    if (value_len != 0) {
+        std::memcpy(out, value, value_len);
+    }
 
     buffer_.total_bytes = flat.size();
     buffer_.num_entries++;
@@ -321,14 +345,6 @@ std::error_code WAL::WriteHeader(uint64_t first_sequence_number) {
     }
 
     return std::error_code();
-}
-
-size_t WAL::CalculateEntrySize(size_t key_len, size_t value_len) const {
-    // Varint encoding overhead: max 5 bytes per varint
-    size_t key_len_varint_size = (key_len < 128) ? 1 : ((key_len < 16384) ? 2 : 5);
-    size_t val_len_varint_size = (value_len < 128) ? 1 : ((value_len < 16384) ? 2 : 5);
-    
-    return key_len_varint_size + key_len + val_len_varint_size + value_len;
 }
 
 std::error_code WAL::OpenWALFile() {

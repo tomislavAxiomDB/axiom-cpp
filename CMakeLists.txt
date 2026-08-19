@@ -169,6 +169,13 @@ if(BUILD_TESTING)
     target_link_libraries(test_memtable_budget PRIVATE axiom_core)
     add_test(NAME memtable_budget COMMAND test_memtable_budget)
     set_tests_properties(memtable_budget PROPERTIES TIMEOUT 10)
+
+    add_executable(test_wal_serialization
+        tests/test_wal_serialization.cpp
+    )
+    target_link_libraries(test_wal_serialization PRIVATE axiom_core)
+    add_test(NAME wal_serialization COMMAND test_wal_serialization)
+    set_tests_properties(wal_serialization PROPERTIES TIMEOUT 10)
 endif()
 
 # TRLMap: slots per chunk = 2^N (default N=10 => 1024). Override: -DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=11

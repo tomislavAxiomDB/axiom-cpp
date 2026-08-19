@@ -185,7 +185,6 @@ private:
     std::error_code FlushFlatLocked(bool fsync_now);
     std::error_code SyncFile();
     std::error_code WriteHeader(uint64_t first_sequence_number);
-    size_t CalculateEntrySize(size_t key_len, size_t value_len) const;
     std::error_code OpenWALFile();
     void CloseWALFile();
 };
