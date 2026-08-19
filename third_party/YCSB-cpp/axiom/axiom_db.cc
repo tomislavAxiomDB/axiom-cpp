@@ -306,6 +306,8 @@ void AxiomDB::Init() {
   axiom::DatabaseConfig c;
   c.data_directory = props_->GetProperty("axiom.dbpath", "./axiom-ycsb-data");
   c.size_tiered = Bool(*props_, "axiom.size_tiered", true);
+  c.fused_l0_promotion = Bool(
+      *props_, "axiom.fused_l0_promotion", c.fused_l0_promotion);
   c.disable_wal = Bool(*props_, "axiom.disable_wal", false);
   c.wal_max_bytes_threshold = U64(
       *props_, "axiom.wal_max_bytes", c.wal_max_bytes_threshold);
@@ -384,6 +386,7 @@ void AxiomDB::Init() {
             << " compaction_threads=" << c.num_compaction_threads
             << " merge_partitions=" << c.merge_partitions
             << " lsm_k=" << c.k_l0
+            << " fused_l0_promotion=" << (c.fused_l0_promotion ? 1 : 0)
             << " trl_initial_bsp=" << c.trlmap_bit_space_power
             << " trl_initial_lookahead=" << c.trlmap_lookahead_bits
             << " trl_governor_fill=" << c.trlmap_governor_fill_target
@@ -451,6 +454,8 @@ void AxiomDB::Cleanup() {
     // is valid only after replay, so final in-memory route metrics are
     // deliberately suppressed below rather than mislabeled as durable state.
     db_->Shutdown();
+    std::cerr << "[axiom-fused-l0] promotions="
+              << db_->GetFusedL0PromotionCount() << '\n';
     const bool routing_requires_reopen = db_->RoutingStateRequiresReopen();
     // Shutdown drains foreground storage work, but the independent routing
     // governor may still be inside its debounce/cooldown window. Capturing its

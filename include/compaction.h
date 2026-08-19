@@ -14,6 +14,19 @@ namespace axiom {
 
 class TRLMap;
 class BucketIdAllocator;
+class Memtable;
+class FlushSortExecutor;
+
+// A sealed, still-memory-resident generation consumed directly by a
+// size-tiered promotion. Inputs must be ordered oldest to newest. The merge
+// re-witnesses these records into the output run, but (unlike disk inputs)
+// never attempts to retire a source route because no L0 route was published
+// for them.
+struct CompactionMemtableInput {
+    std::vector<Memtable*> memtables;
+    uint64_t min_seq = 0;
+    uint64_t max_seq = 0;
+};
 
 struct CompactionFragmentCommit {
     BucketMetadata output;
@@ -118,7 +131,13 @@ std::optional<BucketMetadata> CompactRuns(
     // callback atomically publishes those images and drains old source-reader
     // leases; on return the listed SST/.trl pairs are safe to unlink.
     const std::function<void(const CompactionFragmentCommit&)>&
-        on_fragment_commit = nullptr);
+        on_fragment_commit = nullptr,
+    // Optional sealed generations merged directly after the disk inputs.
+    // Their sequence ranges extend the output marker and their records are
+    // newer than every disk input. No intermediate L0 run or route exists.
+    const std::vector<CompactionMemtableInput>* memory_inputs = nullptr,
+    // Reuse the database's bounded flush-sort workers for memory snapshots.
+    FlushSortExecutor* sort_executor = nullptr);
 
 // First key of an sstable file (partition-splitter source; empty on error).
 std::vector<uint8_t> SstableFirstKey(const std::string& sst_path);

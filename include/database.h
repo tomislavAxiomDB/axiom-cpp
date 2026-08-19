@@ -157,6 +157,12 @@ struct DatabaseConfig {
     // and a separate routing level, so headroom does not widen L0 values.
     uint32_t l0_max_generations = 4;
 
+    // When an oldest L0 generation can be completed by bounded immutable
+    // MemtableSets, merge its existing disk runs and those sealed sets
+    // directly into tier 1. This preserves the exact K-way size-tiered
+    // promotion while avoiding an intermediate L0 write and reread.
+    bool fused_l0_promotion = true;
+
     // Skip the WAL entirely (durability = flush only). For benchmarking the
     // write path's scaling without WAL serialization; also legitimate for
     // bulk loads that re-run on failure.
@@ -423,6 +429,9 @@ public:
     
     // Get number of MemtableSets in flush queue
     size_t GetFlushQueueSize() const;
+    uint64_t GetFusedL0PromotionCount() const {
+        return fused_l0_promotions_.load(std::memory_order_relaxed);
+    }
     
     // Force flush of all memtables to SSTables (blocks until complete)
     // Useful for testing and ensuring data is persisted to disk
@@ -823,6 +832,11 @@ private:
     std::atomic<size_t> immutable_memtable_sets_{0};
     std::atomic<size_t> peak_immutable_memtable_sets_{0};
     std::condition_variable flush_backlog_cv_;
+    // ForceFlush must drain a partial generation even when it cannot complete
+    // a fused K-way promotion. Flush workers consult this before holding a
+    // bounded queue tail for the compaction worker.
+    std::atomic<bool> force_flush_active_{false};
+    std::atomic<uint64_t> fused_l0_promotions_{0};
     // Compaction backlog signal for run-count backpressure: max over tiers of
     // (complete runs * 100 / that tier's merge trigger). 100 == exactly at trigger.
     // Published by TryCompactOneTier, which already walks every tier computing both

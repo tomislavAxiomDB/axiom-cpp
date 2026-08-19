@@ -10,6 +10,8 @@
 #include "trl_segment_io.h"
 #include "async_page_writer.h"
 #include "io_account.h"
+#include "memtable.h"
+#include "flush_sort_executor.h"
 #include <fcntl.h>
 #include <unistd.h>
 #include <cstdlib>
@@ -127,8 +129,47 @@ struct RunCursor {
     std::unique_ptr<SortedRunReader> reader;
     std::vector<uint8_t> key;
     std::vector<uint8_t> value;
+    const MemtableSnapshot* memory = nullptr;
+    size_t memory_pos = 0;
+    // Rank is the input's durable operation-sequence frontier. Shards of one
+    // memory generation share a rank; sequence_number then resolves duplicates
+    // within that generation exactly as FlushMemtables does. Sequence ranking
+    // is required because concurrent flushes may leave disk/memory holes in an
+    // otherwise complete L0 generation.
+    uint64_t recency_rank = 0;
     bool has_current = false;
+
+    bool IsMemory() const { return memory != nullptr; }
+    MemSpan Key() const {
+        if (memory != nullptr) return (*memory)[memory_pos].key();
+        return {key.data(), static_cast<uint32_t>(key.size())};
+    }
+    MemSpan Value() const {
+        if (memory != nullptr) return (*memory)[memory_pos].value();
+        return {value.data(), static_cast<uint32_t>(value.size())};
+    }
+    uint64_t Sequence() const {
+        return memory != nullptr ? (*memory)[memory_pos].sequence_number() : 0;
+    }
+    bool Advance() {
+        if (memory != nullptr) {
+            ++memory_pos;
+            return memory_pos < memory->size();
+        }
+        return reader->Next(key, value);
+    }
 };
+
+int CompareMemSpan(const MemSpan& a, const MemSpan& b) {
+    const uint32_t n = std::min(a.len, b.len);
+    const int c = n == 0 ? 0 : std::memcmp(a.data, b.data, n);
+    if (c != 0) return c;
+    return a.len < b.len ? -1 : (a.len > b.len ? 1 : 0);
+}
+
+bool MemSpanLessVector(const MemSpan& a, const std::vector<uint8_t>& b) {
+    return CompareMemSpan(a, {b.data(), static_cast<uint32_t>(b.size())}) < 0;
+}
 
 // One input run for a partition merge: the sstable files this partition's
 // reader opens (Stage B: a contiguous subset of one run's sstables) plus the
@@ -150,6 +191,10 @@ struct PartitionInputRun {
     // the durable seal frontier to translate a partition-local cursor into a
     // run-global, chunk-safe retirement prefix.
     size_t source_sst_begin = 0;
+    // A memory cursor has no files, vpmeta, or old TRL route. The pointed-to
+    // snapshot is owned by CompactRuns and outlives every partition worker.
+    const MemtableSnapshot* memory_snapshot = nullptr;
+    uint64_t recency_rank = 0;
 };
 
 // ── EAGER SUPERSESSION (docs/eager_supersede_design.md, rev 3) ──────────────
@@ -488,6 +533,9 @@ bool MergePartition(const std::string& data_directory,
                     // Input runs' bucket numbers for the INLINE route flip
                     // (empty = flip disabled, e.g. trl_map == nullptr).
                     const std::vector<uint16_t>& flip_input_numbers,
+                    // Parallel to input_runs. False for direct memory inputs:
+                    // they contribute output witnesses but own no old route.
+                    const std::vector<uint8_t>& routed_inputs,
                     uint16_t flip_output_num,
                     PartitionOutput& out,
                     std::error_code& error,
@@ -532,6 +580,27 @@ bool MergePartition(const std::string& data_directory,
     std::vector<RunCursor> cursors;
     cursors.reserve(input_runs.size());
     for (const PartitionInputRun& run : input_runs) {
+        if (run.memory_snapshot != nullptr) {
+            RunCursor cur;
+            cur.memory = run.memory_snapshot;
+            cur.recency_rank = run.recency_rank;
+            cur.has_current = !cur.memory->empty();
+            if (!lower_bound.empty()) {
+                size_t lo = 0;
+                size_t hi = cur.memory->size();
+                while (lo < hi) {
+                    const size_t mid = lo + (hi - lo) / 2;
+                    if (MemSpanLessVector((*cur.memory)[mid].key(), lower_bound))
+                        lo = mid + 1;
+                    else
+                        hi = mid;
+                }
+                cur.memory_pos = lo;
+                cur.has_current = lo < cur.memory->size();
+            }
+            cursors.push_back(std::move(cur));
+            continue;
+        }
         auto reader = std::make_unique<SortedRunReader>();
         if (!reader->Open(run.sst_paths, run.vpmeta_path, run.skip_leading_partial,
                           run.start_page)) {
@@ -540,6 +609,7 @@ bool MergePartition(const std::string& data_directory,
         }
         RunCursor cur;
         cur.reader = std::move(reader);
+        cur.recency_rank = run.recency_rank;
         cur.has_current = cur.reader->Next(cur.key, cur.value);
         if (!lower_bound.empty()) {
             while (cur.has_current && cur.key < lower_bound)
@@ -757,7 +827,8 @@ bool MergePartition(const std::string& data_directory,
     std::vector<uint8_t> source_refresh_enabled(input_runs.size(), 0);
     if (refresh_source_values != nullptr) {
         for (size_t i = 0; i < input_runs.size() && i < flip_input_numbers.size(); ++i) {
-            if (std::find(refresh_source_values->begin(), refresh_source_values->end(),
+            if (i < routed_inputs.size() && routed_inputs[i] &&
+                std::find(refresh_source_values->begin(), refresh_source_values->end(),
                           flip_input_numbers[i]) != refresh_source_values->end()) {
                 source_refresh_enabled[i] = 1;
                 source_refresh_bufs[i].reserve(65536);
@@ -990,27 +1061,36 @@ bool MergePartition(const std::string& data_directory,
         int min_idx = -1;
         for (size_t i = 0; i < cursors.size(); ++i) {
             if (!cursors[i].has_current) continue;
-            if (min_idx == -1 || cursors[i].key < cursors[static_cast<size_t>(min_idx)].key)
+            if (min_idx == -1 ||
+                CompareMemSpan(cursors[i].Key(),
+                               cursors[static_cast<size_t>(min_idx)].Key()) < 0)
                 min_idx = static_cast<int>(i);
         }
         if (min_idx == -1) break;
 
-        const std::vector<uint8_t>& min_key = cursors[static_cast<size_t>(min_idx)].key;
+        const MemSpan min_key = cursors[static_cast<size_t>(min_idx)].Key();
         // Partition stop: everything from the upper bound on belongs to the
         // next partition (upper-exclusive; min_key is the smallest live key,
         // so every remaining record is out of range too).
-        if (!upper_bound.empty() && !(min_key < upper_bound)) break;
+        if (!upper_bound.empty() && !MemSpanLessVector(min_key, upper_bound)) break;
         // All runs holding this key, in index order; winner = last of them
         // (dedup: second-run-wins / more-recent-wins).
         matched_cursors.clear();
         for (size_t i = 0; i < cursors.size(); ++i) {
             if (!cursors[i].has_current) continue;
-            if (static_cast<int>(i) != min_idx && cursors[i].key != min_key) continue;
+            if (static_cast<int>(i) != min_idx &&
+                CompareMemSpan(cursors[i].Key(), min_key) != 0) continue;
             matched_cursors.push_back(i);
         }
-        const size_t winner_idx = matched_cursors.back();
-        const std::vector<uint8_t>& key = cursors[winner_idx].key;
-        const std::vector<uint8_t>& value = cursors[winner_idx].value;
+        size_t winner_idx = matched_cursors.front();
+        for (size_t ci : matched_cursors) {
+            if (cursors[ci].recency_rank > cursors[winner_idx].recency_rank ||
+                (cursors[ci].recency_rank == cursors[winner_idx].recency_rank &&
+                 cursors[ci].Sequence() > cursors[winner_idx].Sequence()))
+                winner_idx = ci;
+        }
+        const MemSpan key = cursors[winner_idx].Key();
+        const MemSpan value = cursors[winner_idx].Value();
 
         // ESTIMATOR A: exact overlap with the resident bottom run. One pointer comparison
         // per key over a list already built for dedup, so it costs nothing measurable.
@@ -1034,12 +1114,15 @@ bool MergePartition(const std::string& data_directory,
         if (trl_map != nullptr &&
             (emit_trl_segments || !flip_input_numbers.empty() ||
              refresh_resident_routes || refresh_source_values != nullptr)) {
-            const uint64_t out_hash = trl_map->HashOfKey(key.data(), key.size());
+            const uint64_t out_hash = cursors[winner_idx].IsMemory() && key.len != 0
+                ? (*cursors[winner_idx].memory)[cursors[winner_idx].memory_pos].hash()
+                : trl_map->HashOfKey(key.data, key.len);
             seg_hash_buf.push_back(out_hash);
             if (spill_source_provenance) {
                 const size_t domain = out_hash >> (64 - kTransferBucketBits);
                 for (size_t ci : matched_cursors) {
                     if (static_cast<int>(ci) == resident_input_idx) continue;
+                    if (ci >= routed_inputs.size() || !routed_inputs[ci]) continue;
                     source_domain_bufs[domain].push_back(
                         {out_hash, flip_input_numbers[ci]});
                     ++out.source_domain_counts[domain];
@@ -1056,7 +1139,8 @@ bool MergePartition(const std::string& data_directory,
                 const size_t mask_base = seg_rm_mask_buf.size();
                 seg_rm_mask_buf.resize(mask_base + rm_mask_bytes, 0);
                 for (size_t ci : matched_cursors) {
-                    if (ci < flip_input_numbers.size() &&
+                    if (ci < flip_input_numbers.size() && ci < routed_inputs.size() &&
+                        routed_inputs[ci] &&
                         static_cast<int>(ci) != resident_input_idx &&
                         flip_input_numbers[ci] != flip_output_num)
                         seg_rm_mask_buf[mask_base + ci / 8] |=
@@ -1090,24 +1174,24 @@ bool MergePartition(const std::string& data_directory,
             }
             if (seg_hash_buf.size() >= 65536) flush_seg_hashes();
         }
-        if (out.first_key.empty()) out.first_key = key;
+        if (out.first_key.empty()) out.first_key.assign(key.data, key.data + key.len);
         ++keys_emitted;
 
         // From here on: same as flush (page construction, kv_buf, separator/chunk, write)
-        size_t key_varint_size = VarintSize(key.size());
-        size_t value_varint_size = VarintSize(value.size());
-        size_t kv_size = key_varint_size + value_varint_size + key.size() + value.size();
+        size_t key_varint_size = VarintSize(key.len);
+        size_t value_varint_size = VarintSize(value.len);
+        size_t kv_size = key_varint_size + value_varint_size + key.len + value.len;
         // Serialize into the reused buffer directly (resize past the reserve
         // grows its capacity once for the rare oversized record) — the old
         // fresh-vector-then-copy paid an allocation plus a full kv copy per
         // key. (cur_prefix removed: computed, never read.)
         std::vector<uint8_t>& kv_buf = kv_buf_res;
         kv_buf.resize(kv_size);
-        EncodeVarint(kv_buf.data(), key_varint_size, key.size());
-        std::memcpy(kv_buf.data() + key_varint_size, key.data(), key.size());
-        size_t bytes_after_key = key_varint_size + key.size();
-        EncodeVarint(kv_buf.data() + bytes_after_key, value_varint_size, value.size());
-        std::memcpy(kv_buf.data() + bytes_after_key + value_varint_size, value.data(), value.size());
+        EncodeVarint(kv_buf.data(), key_varint_size, key.len);
+        std::memcpy(kv_buf.data() + key_varint_size, key.data, key.len);
+        size_t bytes_after_key = key_varint_size + key.len;
+        EncodeVarint(kv_buf.data() + bytes_after_key, value_varint_size, value.len);
+        std::memcpy(kv_buf.data() + bytes_after_key + value_varint_size, value.data, value.len);
 
         if (ovp_acc[pages_written] == 0) {
             size_t offset = last_byte_pos % kPageSize;
@@ -1115,10 +1199,10 @@ bool MergePartition(const std::string& data_directory,
             output_buffer[last_byte_pos - offset + 1] = static_cast<uint8_t>(offset & 0xFF);
             if (!last_key.empty()) {
                 size_t diff_depth = 0;
-                size_t min_len = std::min(key.size(), last_key.size());
-                while (diff_depth < min_len && key[diff_depth] == last_key[diff_depth])
+                size_t min_len = std::min<size_t>(key.len, last_key.size());
+                while (diff_depth < min_len && key.data[diff_depth] == last_key[diff_depth])
                     diff_depth++;
-                std::vector<uint8_t> separator(key.begin(), key.begin() + static_cast<ptrdiff_t>(diff_depth + 1));
+                std::vector<uint8_t> separator(key.data, key.data + diff_depth + 1);
                 if (std::getenv("AXIOM_CHUNK_TRACE") && chunk_valid_pages >= chunk_num_pages) {
                     fprintf(stderr,
                             "[chunk-trace] event: cvp=%llu cnp=%zu global=%llu sst=%llu total=%zu pw=%zu num_seps=%zu\n",
@@ -1149,7 +1233,7 @@ bool MergePartition(const std::string& data_directory,
             chunk_valid_pages++;
         }
         ovp_acc[pages_written] = 1;
-        last_key = key;
+        last_key.assign(key.data, key.data + key.len);
 
         size_t bytes_written = 0;
         size_t bytes_to_write = kv_buf.size();
@@ -1260,6 +1344,10 @@ bool MergePartition(const std::string& data_directory,
                     std::vector<size_t> source_progress;
                     source_progress.reserve(cursors.size());
                     for (size_t i = 0; i < cursors.size(); ++i) {
+                        if (cursors[i].IsMemory()) {
+                            source_progress.push_back(0);
+                            continue;
+                        }
                         const size_t local = cursors[i].has_current
                             ? cursors[i].reader->GetLastRecordSstIndex()
                             : input_runs[i].sst_paths.size();
@@ -1521,7 +1609,7 @@ bool MergePartition(const std::string& data_directory,
         // including through the min_key reference).
         for (size_t mi = 0; mi < matched_cursors.size(); ++mi) {
             const size_t i = matched_cursors[mi];
-            cursors[i].has_current = cursors[i].reader->Next(cursors[i].key, cursors[i].value);
+            cursors[i].has_current = cursors[i].Advance();
             // NOTE: input ssts are NOT unlinked mid-merge. Progressive
             // unlinking deleted a key's input data before the output was
             // registered -- readable NOWHERE for the merge's remaining
@@ -1642,6 +1730,10 @@ bool MergePartition(const std::string& data_directory,
         std::vector<size_t> source_progress;
         source_progress.reserve(cursors.size());
         for (size_t i = 0; i < cursors.size(); ++i) {
+            if (cursors[i].IsMemory()) {
+                source_progress.push_back(0);
+                continue;
+            }
             const size_t local = cursors[i].has_current
                 ? cursors[i].reader->GetLastRecordSstIndex()
                 : input_runs[i].sst_paths.size();
@@ -1781,10 +1873,13 @@ std::optional<BucketMetadata> CompactRuns(
     const std::function<bool()>& should_cancel,
     const std::function<void(const BucketMetadata&)>& on_output_rollback,
     const std::function<void(const CompactionFragmentCommit&)>&
-        on_fragment_commit) {
+        on_fragment_commit,
+    const std::vector<CompactionMemtableInput>* memory_inputs,
+    FlushSortExecutor* sort_executor) {
     const auto t_f0 = std::chrono::steady_clock::now();
     error.clear();
-    if (input_bucket_ids.empty()) {
+    if (input_bucket_ids.empty() &&
+        (memory_inputs == nullptr || memory_inputs->empty())) {
         error = std::make_error_code(std::errc::invalid_argument);
         return std::nullopt;
     }
@@ -1843,15 +1938,33 @@ std::optional<BucketMetadata> CompactRuns(
             if (range->second > max_seq) max_seq = range->second;
         }
     }
+    if (memory_inputs != nullptr) {
+        for (const CompactionMemtableInput& input : *memory_inputs) {
+            if (first) {
+                min_seq = input.min_seq;
+                max_seq = input.max_seq;
+                first = false;
+            } else {
+                min_seq = std::min(min_seq, input.min_seq);
+                max_seq = std::max(max_seq, input.max_seq);
+            }
+        }
+    }
 
     // Discover each input run's files once, up front: the merge body opens
     // its readers from these paths, and the commit tail below deletes exactly
     // these paths (never a re-scan -- the directory has moved on by then).
     std::vector<PartitionInputRun> input_runs;
     std::vector<BucketMetadata> input_metadata;
-    input_runs.reserve(input_bucket_ids.size());
+    size_t memory_shard_count = 0;
+    if (memory_inputs != nullptr) {
+        for (const auto& input : *memory_inputs)
+            memory_shard_count += input.memtables.size();
+    }
+    input_runs.reserve(input_bucket_ids.size() + memory_shard_count);
     input_metadata.reserve(input_bucket_ids.size());
-    for (const std::string& bucket_id : input_bucket_ids) {
+    for (size_t input_idx = 0; input_idx < input_bucket_ids.size(); ++input_idx) {
+        const std::string& bucket_id = input_bucket_ids[input_idx];
         PartitionInputRun run;
         BucketMetadata source_meta;
         error = source_meta.load_from_disk(data_directory, bucket_id);
@@ -1865,6 +1978,19 @@ std::optional<BucketMetadata> CompactRuns(
         }
         run.vpmeta_path = data_directory + "/" + bucket_id + ".vpmeta";
         run.skip_leading_partial = source_meta.leading_partial;
+        if (memory_inputs != nullptr && !memory_inputs->empty()) {
+            const auto range = bucket_id_allocator->GetRunSeqRange(
+                bucket_id_allocator->ParseBucketId(bucket_id));
+            if (!range.has_value()) {
+                error = std::make_error_code(std::errc::no_such_file_or_directory);
+                return std::nullopt;
+            }
+            run.recency_rank = range->second;
+        } else {
+            // Preserve the established caller-ordered semantics for ordinary
+            // disk-only compactions.
+            run.recency_rank = input_idx;
+        }
         for (uint64_t sid : source_meta.sstable_ids) {
             std::ostringstream path;
             path << data_directory << "/" << bucket_id << "-" << std::hex
@@ -1873,6 +1999,40 @@ std::optional<BucketMetadata> CompactRuns(
         }
         input_runs.push_back(std::move(run));
         input_metadata.push_back(std::move(source_meta));
+    }
+    const size_t disk_input_count = input_runs.size();
+    std::vector<std::vector<MemtableSnapshot>> memory_snapshots;
+    uint64_t memory_record_count = 0;
+    uint64_t memory_estimated_bytes = 0;
+    if (memory_inputs != nullptr) {
+        memory_snapshots.reserve(memory_inputs->size());
+        for (size_t set_idx = 0; set_idx < memory_inputs->size(); ++set_idx) {
+            const auto& input = (*memory_inputs)[set_idx];
+            try {
+                if (sort_executor != nullptr)
+                    memory_snapshots.push_back(
+                        sort_executor->BuildSortedSnapshots(input.memtables));
+                else {
+                    memory_snapshots.emplace_back();
+                    auto& set = memory_snapshots.back();
+                    set.reserve(input.memtables.size());
+                    for (Memtable* memtable : input.memtables)
+                        set.push_back(memtable->SnapshotSorted());
+                }
+            } catch (const std::bad_alloc&) {
+                error = std::error_code(ENOMEM, std::system_category());
+                return std::nullopt;
+            }
+            for (Memtable* memtable : input.memtables)
+                memory_estimated_bytes += memtable->GetSize();
+            for (const MemtableSnapshot& snapshot : memory_snapshots.back()) {
+                memory_record_count += snapshot.size();
+                PartitionInputRun run;
+                run.memory_snapshot = &snapshot;
+                run.recency_rank = input.max_seq;
+                input_runs.push_back(std::move(run));
+            }
+        }
     }
 
     uint16_t output_bucket_uint16 = BucketIdToNumber(output_bucket_id);
@@ -1921,8 +2081,10 @@ std::optional<BucketMetadata> CompactRuns(
     }
     // Input bucket numbers for the inline route flip (see flush_seg_hashes).
     std::vector<uint16_t> flip_inputs;
+    std::vector<uint8_t> routed_inputs;
     if (trl_map != nullptr) {
-        flip_inputs.reserve(input_bucket_ids.size());
+        flip_inputs.reserve(input_runs.size());
+        routed_inputs.reserve(input_runs.size());
         for (const std::string& bid : input_bucket_ids) {
             uint16_t value = BucketIdToNumber(bid);
             // Every physical generation of the value-less bottom decodes to
@@ -1934,6 +2096,11 @@ std::optional<BucketMetadata> CompactRuns(
                 value <= static_cast<uint16_t>(*output_route_value + 2))
                 value = *output_route_value;
             flip_inputs.push_back(value);
+            routed_inputs.push_back(1);
+        }
+        while (flip_inputs.size() < input_runs.size()) {
+            flip_inputs.push_back(0);
+            routed_inputs.push_back(0);
         }
     }
     // Exact generation retirement: the merge re-witnesses surviving keys into
@@ -2086,11 +2253,11 @@ std::optional<BucketMetadata> CompactRuns(
     int P_eff = 1;
     std::vector<std::vector<uint8_t>> splitters;
     std::vector<std::vector<std::vector<uint8_t>>> input_first_keys;  // [input][sstable]; index 0 unused (-inf)
-    if (merge_partitions > 1 && input_runs.size() > 0) {
+    if (merge_partitions > 1 && disk_input_count > 0) {
         bool plan_ok = true;
-        input_first_keys.resize(input_runs.size());
+        input_first_keys.resize(disk_input_count);
         size_t largest = 0;
-        for (size_t i = 0; i < input_runs.size(); ++i) {
+        for (size_t i = 0; i < disk_input_count; ++i) {
             const auto& paths = input_runs[i].sst_paths;
             input_first_keys[i].resize(paths.size());
             for (size_t s = 1; s < paths.size() && plan_ok; ++s) {
@@ -2123,7 +2290,13 @@ std::optional<BucketMetadata> CompactRuns(
     // shrinks; page packing is identical), so the total input count plus
     // slack bounds every partition. Overflow is a loud abort in the body.
     uint64_t id_block = 4;
-    for (const auto& r : input_runs) id_block += r.sst_paths.size();
+    for (size_t i = 0; i < disk_input_count; ++i)
+        id_block += input_runs[i].sst_paths.size();
+    // Memory inputs add output pages without adding source SSTs. Bound their
+    // partition id space from their uncompressed on-disk byte estimate, with
+    // one extra SST per generation for packing/partition boundaries.
+    id_block += memory_estimated_bytes / (64ull << 20) +
+                (memory_inputs != nullptr ? memory_inputs->size() : 0) + 4;
 
     auto unlink_output_sstable = [&](uint64_t sid) {
         std::ostringstream oss;
@@ -2166,6 +2339,7 @@ std::optional<BucketMetadata> CompactRuns(
     // write the third generation atomically and leave both recovery inputs
     // intact until its exact terminal transfer, preventing crash accumulation.
     const bool progressive_fragments = on_fragment_commit != nullptr &&
+        memory_record_count == 0 &&
         (!bottom_route_transfer || physical_bottom_inputs <= 1);
     if (seal_active || progressive_fragments) {
         seal_shared.output_bucket_id = output_bucket_id;
@@ -2401,7 +2575,8 @@ std::optional<BucketMetadata> CompactRuns(
         if (!MergePartition(data_directory, output_bucket_id, input_runs,
                             /*first_sstable_id=*/0, pages_before_flush,
                             chunk_num_pages, zstd_compression_level, trl_map,
-                            body_flip_inputs, route_output_num, parts[0], error,
+                            body_flip_inputs, routed_inputs, route_output_num,
+                            parts[0], error,
                             /*lower_bound=*/{}, /*upper_bound=*/{}, /*max_sstables=*/0,
                             resident_input_idx, refresh_resident_routes,
                             refresh_source_routes ? &refresh_source_values : nullptr,
@@ -2433,6 +2608,7 @@ std::optional<BucketMetadata> CompactRuns(
         std::vector<char> input_meta_ok(input_bucket_ids.size(), 1);
         auto subset_for = [&](size_t i, const std::vector<uint8_t>& lo,
                               const std::vector<uint8_t>& hi) {
+            if (i >= disk_input_count) return input_runs[i];
             const auto& paths = input_runs[i].sst_paths;
             const auto& fks = input_first_keys[i];
             const size_t m = paths.size();
@@ -2497,7 +2673,8 @@ std::optional<BucketMetadata> CompactRuns(
                                        static_cast<uint64_t>(p) * id_block,
                                        pages_before_flush, chunk_num_pages,
                                        zstd_compression_level, trl_map,
-                                       body_flip_inputs, route_output_num,
+                                       body_flip_inputs, routed_inputs,
+                                       route_output_num,
                                        parts[static_cast<size_t>(p)],
                                        perrs[static_cast<size_t>(p)],
                                        lo, hi, id_block, resident_input_idx,

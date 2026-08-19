@@ -33,6 +33,7 @@ flush_sort_threads=${AXIOM_FLUSH_SORT_THREADS:-0}
 # load.  Override either value explicitly when reproducing an older geometry.
 memtable_shards=${AXIOM_MEMTABLE_SHARDS:-${threads}}
 adaptive_memtable_shards=${AXIOM_ADAPTIVE_MEMTABLE_SHARDS:-true}
+fused_l0_promotion=${AXIOM_FUSED_L0_PROMOTION:-true}
 memtable_set_bytes=${AXIOM_MEMTABLE_SET_BYTES:-402653184}
 binary=${ycsb_root}/build-axiom/ycsb
 workload=${ycsb_root}/workloads/axiom-workloada-96b
@@ -50,7 +51,9 @@ if ! grep -aFq 'flushgate_ns=' "${binary}" ||
    ! grep -aFq ' wal_max_bytes=' "${binary}" ||
    ! grep -aFq ' flush_stop_sets=' "${binary}" ||
    ! grep -aFq ' flush_sort_threads=' "${binary}" ||
-   ! grep -aFq ' adaptive_memtable_shards=' "${binary}"; then
+   ! grep -aFq ' adaptive_memtable_shards=' "${binary}" ||
+   ! grep -aFq ' fused_l0_promotion=' "${binary}" ||
+   ! grep -aFq '[axiom-fused-l0]' "${binary}"; then
   printf 'stale Axiom YCSB binary (missing pipeline diagnostics); rebuild it first: %s\n' \
     "${binary}" >&2
   exit 2
@@ -71,6 +74,18 @@ fi
 case ${adaptive_memtable_shards} in
   true|1) adaptive_memtable_shards_num=1 ;;
   false|0) adaptive_memtable_shards_num=0 ;;
+esac
+if [[ ${fused_l0_promotion} != true &&
+      ${fused_l0_promotion} != false &&
+      ${fused_l0_promotion} != 1 &&
+      ${fused_l0_promotion} != 0 ]]; then
+  printf 'invalid AXIOM_FUSED_L0_PROMOTION value: %s\n' \
+    "${fused_l0_promotion}" >&2
+  exit 2
+fi
+case ${fused_l0_promotion} in
+  true|1) fused_l0_promotion_num=1 ;;
+  false|0) fused_l0_promotion_num=0 ;;
 esac
 if [[ ! ${memtable_set_bytes} =~ ^[1-9][0-9]*$ ]]; then
   printf 'invalid memtable set size: %s\n' "${memtable_set_bytes}" >&2
@@ -153,6 +168,7 @@ command=(
   -p axiom.wal_max_bytes="${wal_max_bytes}"
   -p axiom.wal_max_entries="${wal_max_entries}"
   -p axiom.size_tiered=true
+  -p axiom.fused_l0_promotion="${fused_l0_promotion}"
   -p axiom.memtable_shards="${memtable_shards}"
   -p axiom.adaptive_memtable_shards="${adaptive_memtable_shards}"
   -p axiom.memtable_bytes="${memtable_bytes_per_shard}"
@@ -188,6 +204,7 @@ command=(
   printf 'memtable_shards=%s\nmemtable_bytes_per_shard=%s\nmemtable_set_bytes=%s\n' \
     "${memtable_shards}" "${memtable_bytes_per_shard}" "${memtable_set_bytes}"
   printf 'adaptive_memtable_shards=%s\n' "${adaptive_memtable_shards}"
+  printf 'fused_l0_promotion=%s\n' "${fused_l0_promotion}"
   printf 'memtable_pipeline_budget_bytes=%s\nmax_immutable_memtable_sets=%s\n' \
     "${pipeline_budget_bytes}" "${max_immutable_sets}"
   printf 'delayed_write_bytes_per_sec=%s\n' "${delayed_write_bps}"
@@ -211,6 +228,7 @@ command=(
   printf 'memtable_shards=%s\nmemtable_bytes_per_shard=%s\nmemtable_set_bytes=%s\n' \
     "${memtable_shards}" "${memtable_bytes_per_shard}" "${memtable_set_bytes}"
   printf 'adaptive_memtable_shards=%s\n' "${adaptive_memtable_shards}"
+  printf 'fused_l0_promotion=%s\n' "${fused_l0_promotion}"
   printf 'memtable_pipeline_budget_bytes=%s\nmax_immutable_memtable_sets=%s\n' \
     "${pipeline_budget_bytes}" "${max_immutable_sets}"
   printf 'delayed_write_bytes_per_sec=%s\n' "${delayed_write_bps}"
@@ -303,6 +321,12 @@ fi
 if ! grep -Fq " memtable_shards=${memtable_shards} adaptive_memtable_shards=${adaptive_memtable_shards_num}" "${log}"; then
   add_gate_failure memtable_shard_config_mismatch
 fi
+if ! grep -Fq " fused_l0_promotion=${fused_l0_promotion_num}" "${log}"; then
+  add_gate_failure fused_l0_config_mismatch
+fi
+if ! grep -Eq '^\[axiom-fused-l0\] promotions=[0-9]+' "${log}"; then
+  add_gate_failure fused_l0_diagnostics_missing
+fi
 if ! grep -Eq '^\[axiom-memtable-shards\] initial=[0-9]+ maximum=[0-9]+ current=[0-9]+ peak=[0-9]+ generations=[0-9]+ grows=[0-9]+ shrinks=[0-9]+' "${log}"; then
   add_gate_failure memtable_shard_diagnostics_missing
 fi
@@ -328,6 +352,7 @@ fi
   printf 'memtable_shards=%s\nmemtable_bytes_per_shard=%s\nmemtable_set_bytes=%s\n' \
     "${memtable_shards}" "${memtable_bytes_per_shard}" "${memtable_set_bytes}"
   printf 'adaptive_memtable_shards=%s\n' "${adaptive_memtable_shards}"
+  printf 'fused_l0_promotion=%s\n' "${fused_l0_promotion}"
   printf 'memtable_pipeline_budget_bytes=%s\nmax_immutable_memtable_sets=%s\n' \
     "${pipeline_budget_bytes}" "${max_immutable_sets}"
   printf 'delayed_write_bytes_per_sec=%s\n' "${delayed_write_bps}"

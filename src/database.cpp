@@ -3244,6 +3244,20 @@ size_t Database::GetFlushQueueSize() const {
 }
 
 void Database::ForceFlush() {
+    const bool previous_force = force_flush_active_.exchange(
+        true, std::memory_order_acq_rel);
+    struct ForceFlushGuard {
+        Database* db;
+        bool previous;
+        ~ForceFlushGuard() {
+            db->force_flush_active_.store(previous, std::memory_order_release);
+            db->flush_backlog_cv_.notify_all();
+        }
+    } force_guard{this, previous_force};
+    // Release workers that may be deliberately holding a partial generation
+    // for a fused promotion; a forced boundary must drain whatever exists.
+    flush_backlog_cv_.notify_all();
+
     // Flush WAL first to ensure all writes are in memtables
     if (wal_) {
         wal_->Flush();
@@ -3308,6 +3322,7 @@ void Database::ForceFlush() {
                     flush_queue_len_.store(flush_queue_.size(), std::memory_order_relaxed);
                     active_memtable_set_ = nullptr;  // Transfer ownership to queue
                 }
+                compaction_cv_.notify_all();
 
                 // Create new active MemtableSet
                 active_memtable_set_ = NewMemtableSet(
@@ -3490,6 +3505,7 @@ void Database::TriggerFlushIfNeeded() {
         flush_queue_len_.store(flush_queue_.size(), std::memory_order_relaxed);
         active_memtable_set_ = nullptr;  // Transfer ownership to queue
     }
+    compaction_cv_.notify_all();
 
     // Create new active MemtableSet
     active_memtable_set_ = NewMemtableSet(
@@ -3529,18 +3545,52 @@ void Database::FlushWorkerThread() {
     while (!shutdown_flag_.load(std::memory_order_acquire)) {
         MemtableSet* memtable_set = nullptr;
         std::string wal_file_path;
+        bool held_for_fused_l0 = false;
         
         // Lock queue, pop first element, unlock (minimize lock hold time)
         {
             std::lock_guard<std::mutex> lock(flush_queue_mutex_);
             if (!flush_queue_.empty()) {
-                auto& front = flush_queue_.front();
-                memtable_set = front.first;
-                wal_file_path = front.second;
-                flush_queue_.pop_front();
-                flush_queue_len_.store(flush_queue_.size(), std::memory_order_relaxed);
-                flushing_sets_.push_back(memtable_set);  // stays readable while being written
-                in_flight_flushes_.fetch_add(1, std::memory_order_relaxed);
+                bool hold_for_fused_l0 = false;
+                if (config_.size_tiered && config_.fused_l0_promotion &&
+                    !force_flush_active_.load(std::memory_order_acquire)) {
+                    const auto runs = bucket_id_allocator_->GetCompleteRunsInTier(0);
+                    if (!runs.empty() && runs.front().generation_seq.has_value()) {
+                        const uint64_t generation = *runs.front().generation_seq;
+                        size_t disk_runs = 0;
+                        for (const auto& run : runs) {
+                            if (!run.generation_seq.has_value() ||
+                                *run.generation_seq != generation)
+                                break;
+                            ++disk_runs;
+                        }
+                        const size_t needed = config_.k_l0 > disk_runs
+                            ? config_.k_l0 - disk_runs : 0;
+                        MemtableSet* front_set = flush_queue_.front().first;
+                        hold_for_fused_l0 = needed > 0 &&
+                            needed <= std::max<size_t>(
+                                1, config_.max_immutable_memtable_sets) &&
+                            front_set != nullptr &&
+                            front_set->L0GenerationSeq() == generation;
+                    }
+                }
+                if (hold_for_fused_l0) {
+                    // The immutable bound is the batching bound: writers can
+                    // fill only the exact missing generation tail. Once it is
+                    // present TryCompactOneTier consumes it atomically.
+                    compaction_cv_.notify_all();
+                    held_for_fused_l0 = true;
+                } else {
+                    auto& front = flush_queue_.front();
+                    memtable_set = front.first;
+                    wal_file_path = front.second;
+                    flush_queue_.pop_front();
+                    flush_queue_len_.store(flush_queue_.size(),
+                                           std::memory_order_relaxed);
+                    // Stays readable while being written.
+                    flushing_sets_.push_back(memtable_set);
+                    in_flight_flushes_.fetch_add(1, std::memory_order_relaxed);
+                }
             }
         }
         if (memtable_set)
@@ -3556,6 +3606,12 @@ void Database::FlushWorkerThread() {
                 in_flight_flushes_.fetch_sub(1, std::memory_order_relaxed);
                 flush_complete_cv_.notify_all();
             }
+        } else if (held_for_fused_l0) {
+            // Queue-nonempty is intentionally not a wake predicate here: it
+            // is the state being held. Compaction or another rotation will
+            // change the generation state within this short bounded wait.
+            std::unique_lock<std::mutex> lk(flush_queue_mutex_);
+            flush_backlog_cv_.wait_for(lk, std::chrono::milliseconds(1));
         } else {
             // No work: wait for rotation's queue-push notify, with the old 10ms
             // poll as the timeout fallback. The predicate re-checks under the
@@ -3601,7 +3657,7 @@ bool Database::TryCompactOneTier() {
     // livelocked during the drain: tier 0 stayed at trigger, bounced off tier
     // 1's full range every pass, and tier 1 was never scanned — observed at
     // 10M scale as flush backpressure exhausting its deadline.)
-    struct Cand { double occupancy; size_t tier; uint32_t k; };
+    struct Cand { double occupancy; size_t tier; uint32_t k; bool fused_ready; };
     std::vector<Cand> cands;
     uint32_t max_runs_pct = 0;   // published for write admission control below
     const size_t num_tiers = bucket_id_allocator_->NumTiers();
@@ -3611,6 +3667,34 @@ bool Database::TryCompactOneTier() {
         const size_t runs = t == 0
             ? bucket_id_allocator_->GetPhysicalRunCountInTier(0)
             : bucket_id_allocator_->GetCompleteRunsInTier(static_cast<uint32_t>(t)).size();
+        bool fused_ready = false;
+        if (t == 0 && config_.fused_l0_promotion &&
+            !force_flush_active_.load(std::memory_order_acquire)) {
+            const auto l0_runs = bucket_id_allocator_->GetCompleteRunsInTier(0);
+            if (!l0_runs.empty() && l0_runs.front().generation_seq.has_value()) {
+                const uint64_t generation = *l0_runs.front().generation_seq;
+                std::vector<uint8_t> present(config_.k_l0, 0);
+                for (const auto& run : l0_runs) {
+                    if (!run.generation_seq.has_value() ||
+                        *run.generation_seq != generation)
+                        break;
+                    if (run.generation_slot.has_value() &&
+                        *run.generation_slot < present.size())
+                        present[*run.generation_slot] = 1;
+                }
+                std::lock_guard<std::mutex> queue_lock(flush_queue_mutex_);
+                for (const auto& queued : flush_queue_) {
+                    MemtableSet* set = queued.first;
+                    if (set == nullptr || set->L0GenerationSeq() != generation)
+                        continue;
+                    if (set->L0GenerationSlot() < present.size())
+                        present[set->L0GenerationSlot()] = 1;
+                }
+                fused_ready = !present.empty() &&
+                    std::all_of(present.begin(), present.end(),
+                                [](uint8_t v) { return v != 0; });
+            }
+        }
         // Publish run-count pressure for write backpressure BEFORE the under-trigger
         // skip: a tier below its trigger still contributes (its pct is just < 100), and
         // computing the max only over candidates would report zero pressure exactly when
@@ -3661,7 +3745,7 @@ bool Database::TryCompactOneTier() {
             }
             if (p > max_runs_pct) max_runs_pct = p;
         }
-        if (runs < k) continue;
+        if (runs < k && !fused_ready) continue;
         // DEMAND-DRIVEN, NOT FILL-DRIVEN. Being full is necessary but NOT sufficient: a
         // tier spills only when something upstream actually needs room in it.
         //
@@ -3688,10 +3772,10 @@ bool Database::TryCompactOneTier() {
         // replacing it: when the chain is full end to end, every tier qualifies and the
         // deepest is served first, freeing space from the bottom up. The recursion
         // terminates because the deepest tier's output tier is created on demand.
-        if (!TierWantsMerge(static_cast<uint32_t>(t))) continue;
+        if (!fused_ready && !TierWantsMerge(static_cast<uint32_t>(t))) continue;
         const auto [lo, hi] = bucket_id_allocator_->TierRange(static_cast<uint32_t>(t));
         const double range = static_cast<double>(hi - lo + 1);
-        cands.push_back({static_cast<double>(runs) / range, t, k});
+        cands.push_back({static_cast<double>(runs) / range, t, k, fused_ready});
     }
     // Publish unconditionally, then wake stop-stalled writers only when pressure FELL.
     // Shares flush_backlog_cv_ with the flush-queue term deliberately: one gate, one
@@ -3740,6 +3824,8 @@ bool Database::TryCompactOneTier() {
         // Claim the K oldest complete runs of this tier not already being merged.
         std::vector<std::string> input_ids;
         std::vector<uint32_t> claimed;
+        std::vector<std::pair<MemtableSet*, std::string>> fused_sets;
+        uint64_t fused_memory_entries = 0;
         bool bottom_claimed = false;
         std::optional<uint16_t> resident_bottom_value;
         // Merge-transition bookkeeping (masks + dedup-ratio update): input
@@ -3754,6 +3840,29 @@ bool Database::TryCompactOneTier() {
         bool transition_marked = false;
         bool output_tier_reserved = false;
         uint32_t source_routing_level = RoutingLevelForTier(static_cast<uint32_t>(t));
+        auto requeue_fused_sets = [&]() {
+            if (fused_sets.empty()) return;
+            const size_t count = fused_sets.size();
+            {
+                std::lock_guard<std::mutex> queue_lock(flush_queue_mutex_);
+                for (const auto& item : fused_sets) {
+                    flushing_sets_.erase(
+                        std::remove(flushing_sets_.begin(), flushing_sets_.end(),
+                                    item.first),
+                        flushing_sets_.end());
+                }
+                for (auto it = fused_sets.rbegin(); it != fused_sets.rend(); ++it)
+                    flush_queue_.push_front(std::move(*it));
+                flush_queue_len_.store(flush_queue_.size(),
+                                       std::memory_order_relaxed);
+            }
+            const size_t old = in_flight_flushes_.fetch_sub(
+                count, std::memory_order_relaxed);
+            if (old < count) std::abort();
+            fused_sets.clear();
+            flush_backlog_cv_.notify_all();
+            flush_complete_cv_.notify_all();
+        };
         {
             std::lock_guard<std::mutex> lock(compacting_mutex_);
             // ONE MERGE PER SOURCE TIER (see merging_tiers_). With this held, tier t is
@@ -3771,15 +3880,59 @@ bool Database::TryCompactOneTier() {
                 continue;
             auto runs = bucket_id_allocator_->GetCompleteRunsInTier(
                 static_cast<uint32_t>(t));
-            if (runs.size() < c.k) continue;
+            if (runs.empty() || (runs.size() < c.k && !c.fused_ready)) continue;
             if (t == 0 && runs.front().generation_seq) {
                 const uint64_t generation = *runs.front().generation_seq;
+                std::vector<uint8_t> present(c.k, 0);
                 for (const auto& r : runs) {
                     if (!r.generation_seq || *r.generation_seq != generation) break;
                     if (compacting_ids_.count(r.id)) continue;
                     claimed.push_back(r.id);
+                    if (r.generation_slot.has_value() &&
+                        *r.generation_slot < present.size())
+                        present[*r.generation_slot] = 1;
                 }
                 source_routing_level = L0RoutingLevel(generation);
+                if (claimed.size() < c.k && c.fused_ready) {
+                    std::lock_guard<std::mutex> queue_lock(flush_queue_mutex_);
+                    std::vector<size_t> selected;
+                    for (size_t i = 0; i < flush_queue_.size(); ++i) {
+                        MemtableSet* set = flush_queue_[i].first;
+                        if (set == nullptr ||
+                            set->L0GenerationSeq() != generation ||
+                            set->L0GenerationSlot() >= present.size() ||
+                            present[set->L0GenerationSlot()])
+                            continue;
+                        present[set->L0GenerationSlot()] = 1;
+                        selected.push_back(i);
+                    }
+                    const bool complete = !present.empty() &&
+                        std::all_of(present.begin(), present.end(),
+                                    [](uint8_t v) { return v != 0; });
+                    if (complete) {
+                        // Erase back-to-front so deque positions stay valid,
+                        // then restore logical slot order for recency.
+                        for (auto it = selected.rbegin(); it != selected.rend(); ++it) {
+                            fused_sets.push_back(std::move(flush_queue_[*it]));
+                            flush_queue_.erase(
+                                flush_queue_.begin() + static_cast<ptrdiff_t>(*it));
+                        }
+                        std::sort(fused_sets.begin(), fused_sets.end(),
+                                  [](const auto& a, const auto& b) {
+                                      return a.first->L0GenerationSlot() <
+                                             b.first->L0GenerationSlot();
+                                  });
+                        for (const auto& item : fused_sets) {
+                            flushing_sets_.push_back(item.first);
+                            for (Memtable* mt : item.first->GetMemtables())
+                                fused_memory_entries += mt->GetEntryCount();
+                        }
+                        flush_queue_len_.store(flush_queue_.size(),
+                                               std::memory_order_relaxed);
+                        in_flight_flushes_.fetch_add(
+                            fused_sets.size(), std::memory_order_relaxed);
+                    }
+                }
             } else {
                 for (const auto& r : runs) {
                     if (compacting_ids_.count(r.id)) continue;
@@ -3787,7 +3940,7 @@ bool Database::TryCompactOneTier() {
                     if (claimed.size() == c.k) break;
                 }
             }
-            if (claimed.size() != c.k) {
+            if (claimed.size() + fused_sets.size() != c.k) {
                 claimed.clear();
                 continue;
             }
@@ -3821,9 +3974,11 @@ bool Database::TryCompactOneTier() {
                 // throttle with no legal drain. Zero, one, and two physical
                 // bottom inputs mean birth, ordinary fold, and interrupted
                 // fragment recovery respectively.
-                if (bruns.size() > 2 || claimed.size() != c.k + bruns.size()) {
+                if (bruns.size() > 2 ||
+                    claimed.size() + fused_sets.size() != c.k + bruns.size()) {
                     merging_tiers_.erase(static_cast<uint32_t>(t));
                     claimed.clear();
+                    requeue_fused_sets();
                     continue;
                 }
                 merging_tiers_.insert(bt);
@@ -3840,8 +3995,12 @@ bool Database::TryCompactOneTier() {
                 const uint32_t dst_li = RoutingLevelForTier(
                     static_cast<uint32_t>(t) + 1u);
                 if (trl_map_->GetLevelPackedEntryCount(dst_li) == 0) {
+                    const uint64_t source_entries =
+                        trl_map_->GetLevelPackedEntryCount(src_li);
                     const uint64_t n_bound = std::max<uint64_t>(
-                        1, trl_map_->GetLevelPackedEntryCount(src_li));
+                        1, source_entries > UINT64_MAX - fused_memory_entries
+                               ? UINT64_MAX
+                               : source_entries + fused_memory_entries);
                     const double fill = config_.trlmap_governor_fill_target > 0.0
                         ? config_.trlmap_governor_fill_target : 0.785;
                     // TRLMap's structural minimum is 2^10 chunks; small test
@@ -3891,6 +4050,7 @@ bool Database::TryCompactOneTier() {
                         if (output_tier_reserved)
                             merging_tiers_.erase(static_cast<uint32_t>(t + 1));
                         claimed.clear();
+                        requeue_fused_sets();
                         continue;
                     }
                 }
@@ -3952,9 +4112,15 @@ bool Database::TryCompactOneTier() {
             merge_out_li = static_cast<int>(RoutingLevelForTier(merge_out_tier));
             if (trl_map_ != nullptr && merge_out_li >= 0) {
                 merge_inputs_n = trl_map_->GetLevelPackedEntryCount(merge_input_li);
-                if (combined_bottom)
-                    merge_inputs_n += trl_map_->GetLevelPackedEntryCount(
-                        static_cast<uint32_t>(merge_out_li));
+                merge_inputs_n = merge_inputs_n > UINT64_MAX - fused_memory_entries
+                    ? UINT64_MAX : merge_inputs_n + fused_memory_entries;
+                if (combined_bottom) {
+                    const uint64_t bottom_entries =
+                        trl_map_->GetLevelPackedEntryCount(
+                            static_cast<uint32_t>(merge_out_li));
+                    merge_inputs_n = merge_inputs_n > UINT64_MAX - bottom_entries
+                        ? UINT64_MAX : merge_inputs_n + bottom_entries;
+                }
                 merge_out_prev_n = trl_map_->GetLevelPackedEntryCount(
                     static_cast<uint32_t>(merge_out_li));
                 std::vector<uint32_t> fz = {merge_input_li,
@@ -4027,6 +4193,7 @@ bool Database::TryCompactOneTier() {
                     bottom_transition_.ranges.clear();
                 }
             }
+            requeue_fused_sets();
         };
 
         // Size-tiered: the merged run always goes to the NEXT tier, created on
@@ -4057,6 +4224,28 @@ bool Database::TryCompactOneTier() {
             bool begun = false;
         };
         auto route_retirement = std::make_shared<RouteRetirementWindow>();
+
+        std::vector<CompactionMemtableInput> memory_inputs;
+        memory_inputs.reserve(fused_sets.size());
+        for (const auto& item : fused_sets) {
+            const auto range = item.first->GetSequenceRange();
+            if (!range.has_value()) {
+                std::cerr << "[tiering] FATAL: fused memtable generation has no "
+                             "sequence range" << std::endl;
+                std::abort();
+            }
+            CompactionMemtableInput input;
+            input.memtables = item.first->GetMemtables();
+            input.min_seq = range->first;
+            input.max_seq = range->second;
+            memory_inputs.push_back(std::move(input));
+        }
+        if (!memory_inputs.empty()) {
+            std::cerr << "[tiering] fused-l0 generation disk-runs="
+                      << input_ids.size() << " memory-sets="
+                      << memory_inputs.size() << " -> tier " << output_tier
+                      << std::endl;
+        }
 
         std::error_code error;
         auto metadata_opt = CompactRuns(
@@ -4247,9 +4436,11 @@ bool Database::TryCompactOneTier() {
                 route_retirement->begun = true;
             },
             bottom_keff_floor,
-            [this]() {
-                return shutdown_flag_.load(std::memory_order_acquire);
-            },
+            memory_inputs.empty()
+                ? std::function<bool()>([this]() {
+                      return shutdown_flag_.load(std::memory_order_acquire);
+                  })
+                : std::function<bool()>(),
             [this, &input_ids, combined_bottom, route_retirement](
                 const BucketMetadata& out_meta) {
                 // CompactRuns only invokes this after a complete exact-transfer
@@ -4346,7 +4537,9 @@ bool Database::TryCompactOneTier() {
                         return true;
                     });
                 }
-            });
+            },
+            memory_inputs.empty() ? nullptr : &memory_inputs,
+            flush_sort_executor_.get());
 
         // Input metadata and redirects retire atomically inside the reader
         // epoch barrier above. Keeping a second, post-return redirect cleanup
@@ -4370,6 +4563,41 @@ bool Database::TryCompactOneTier() {
             if (config_.verbose_tiering) {
                 std::cerr << "[tiering] merge commit: tier " << t << " -> "
                           << metadata_opt->bucket_id << std::endl;
+            }
+            if (!fused_sets.empty()) {
+                const size_t fused_count = fused_sets.size();
+                {
+                    std::lock_guard<std::mutex> queue_lock(flush_queue_mutex_);
+                    for (const auto& item : fused_sets) {
+                        flushing_sets_.erase(
+                            std::remove(flushing_sets_.begin(),
+                                        flushing_sets_.end(), item.first),
+                            flushing_sets_.end());
+                    }
+                }
+                // Output metadata and routes are authoritative now. Only at
+                // this point may readers lose the in-memory fallback and WALs
+                // become unnecessary for recovery.
+                for (const auto& item : fused_sets) {
+                    WaitForReaderSlots(item.first);
+                    item.first->WaitForReaders();
+                    delete item.first;
+                    if (!item.second.empty()) {
+                        std::error_code wal_ec;
+                        std::filesystem::remove(item.second, wal_ec);
+                    }
+                    const size_t old_immutable =
+                        immutable_memtable_sets_.fetch_sub(
+                            1, std::memory_order_acq_rel);
+                    if (old_immutable == 0) std::abort();
+                }
+                const size_t old_flushes = in_flight_flushes_.fetch_sub(
+                    fused_count, std::memory_order_relaxed);
+                if (old_flushes < fused_count) std::abort();
+                fused_l0_promotions_.fetch_add(1, std::memory_order_relaxed);
+                fused_sets.clear();
+                flush_backlog_cv_.notify_all();
+                flush_complete_cv_.notify_all();
             }
             // No eager supersede pass (removed by design, 2026-07-22): a stale
             // deeper copy and its route live and die together under plain

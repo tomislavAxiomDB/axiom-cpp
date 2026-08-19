@@ -183,6 +183,13 @@ if(BUILD_TESTING)
     target_link_libraries(test_wal_serialization PRIVATE axiom_core)
     add_test(NAME wal_serialization COMMAND test_wal_serialization)
     set_tests_properties(wal_serialization PROPERTIES TIMEOUT 10)
+
+    add_executable(test_fused_l0_promotion
+        tests/test_fused_l0_promotion.cpp
+    )
+    target_link_libraries(test_fused_l0_promotion PRIVATE axiom_core)
+    add_test(NAME fused_l0_promotion COMMAND test_fused_l0_promotion)
+    set_tests_properties(fused_l0_promotion PROPERTIES TIMEOUT 60)
 endif()
 
 # TRLMap: slots per chunk = 2^N (default N=10 => 1024). Override: -DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=11
