@@ -219,8 +219,9 @@ env MALLOC_ARENA_MAX=2 AXIOM_TRLMAP_LAZY_SEGS=1 \
   AXIOM_WAL_FSYNC_MS="${wal_fsync_ms}" \
   AXIOM_CMPRD_MAX=1 AXIOM_CMPRD_FG_COMPLETIONS=64 \
   AXIOM_TRLMAP_PARALLEL_REMOVE="${parallel_remove}" \
-  /usr/bin/time -v -o "${time_log}" "${command[@]}" >> "${log}" 2>&1
-rc=$?
+  /usr/bin/time -v -o "${time_log}" "${command[@]}" 2>&1 |
+  tee -a "${log}"
+rc=${PIPESTATUS[0]}
 
 foreground_seconds=$(awk '/^Load runtime\(sec\):/{print $3}' "${log}" | tail -1)
 cleanup_seconds=$(awk '/^Load cleanup\(sec\):/{print $3}' "${log}" | tail -1)
@@ -228,7 +229,8 @@ settled_throughput=missing
 if [[ -n ${foreground_seconds} && -n ${cleanup_seconds} ]]; then
   settled_throughput=$(awk -v n="${record_count}" -v fg="${foreground_seconds}" \
     -v clean="${cleanup_seconds}" 'BEGIN { printf "%.2f", n / (fg + clean) }')
-  printf 'Load settled throughput(ops/sec): %s\n' "${settled_throughput}" >> "${log}"
+  printf 'Load settled throughput(ops/sec): %s\n' "${settled_throughput}" |
+    tee -a "${log}"
 fi
 
 # Gate validation must depend only on baseline system tools.  In particular,
@@ -308,6 +310,11 @@ fi
   printf 'log=%s\n' "${log}"
   printf 'time_log=%s\n' "${time_log}"
 } > "${status}"
+
+printf '\n=== LOAD GATE ===\n'
+grep -E \
+  '^(state|exit|gate_failures|foreground_seconds|cleanup_seconds|settled_throughput_ops_s)=' \
+  "${status}"
 
 if [[ ${gate} != COMPLETE ]]; then
   exit 1
