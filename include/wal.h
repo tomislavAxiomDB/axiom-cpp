@@ -35,9 +35,39 @@ struct WALConfig {
 // entry; together with the per-batch fsync that was ~4.7us of every Put
 // (measured: removing the WAL took a single writer from 186k to 449k puts/s).
 // Flat staging + one write() per flush removes all of it.
+class WALByteBuffer {
+public:
+    void reserve(size_t bytes) { storage_.reserve(bytes); }
+    void resize(size_t bytes) { storage_.resize(bytes); }
+    void clear() noexcept { storage_.clear(); }
+    [[nodiscard]] bool empty() const noexcept { return storage_.empty(); }
+    [[nodiscard]] size_t size() const noexcept { return storage_.size(); }
+    [[nodiscard]] size_t max_size() const noexcept { return storage_.max_size(); }
+    [[nodiscard]] uint8_t* data() noexcept {
+        return reinterpret_cast<uint8_t*>(storage_.data());
+    }
+    [[nodiscard]] const uint8_t* data() const noexcept {
+        return reinterpret_cast<const uint8_t*>(storage_.data());
+    }
+
+private:
+    // std::vector<uint8_t>::resize value-initializes appended bytes, issuing a
+    // memset before AppendLocked overwrites the whole span. This byte wrapper's
+    // intentionally empty default constructor gives the vector valid objects
+    // without touching their value; AppendLocked initializes every byte before
+    // the span becomes visible to FlushFlatLocked.
+    struct UninitializedByte {
+        uint8_t value;
+        UninitializedByte() noexcept {}  // NOLINT: deliberately uninitialized
+    };
+    static_assert(sizeof(UninitializedByte) == sizeof(uint8_t));
+    static_assert(alignof(UninitializedByte) == alignof(uint8_t));
+    MmapLargeVector<UninitializedByte> storage_;
+};
+
 struct WALBuffer {
     // Serialized entries awaiting a flush (wire format, see AppendLocked).
-    MmapLargeVector<uint8_t> flat;
+    WALByteBuffer flat;
 
     // Round-robin counter for memtable selection
     std::atomic<uint32_t> next_memtable_counter;

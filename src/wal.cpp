@@ -116,10 +116,10 @@ std::error_code WAL::AppendLocked(const uint8_t* key, size_t key_len,
     }
 
     // Serialize in place (wire format v2, see header comment): explicit 8-byte
-    // seq, then varint-framed key and value. Grow the vector once and fill the
-    // resulting contiguous span directly. The old path appended five separate
-    // ranges, making std::vector update/check its end and dispatch a copy for
-    // every individual field on every drained entry.
+    // seq, then varint-framed key and value. Grow the byte buffer once and fill
+    // the resulting uninitialized span directly. WALByteBuffer deliberately
+    // avoids std::vector<uint8_t>'s value-initializing memset: every byte in the
+    // span is overwritten below before the buffer can be flushed.
     if (key_len > std::numeric_limits<uint32_t>::max() ||
         value_len > std::numeric_limits<uint32_t>::max()) {
         return std::error_code(EOVERFLOW, std::system_category());
