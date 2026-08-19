@@ -24,6 +24,62 @@ size_t RecordCapacity(size_t max_size, size_t slot_capacity) {
     return std::max(slot_capacity,
                     max_size / sizeof(MemtableSlot)) + 64;
 }
+uint64_t NextMemtableSetEpoch() {
+    static std::atomic<uint64_t> next{1};
+    return next.fetch_add(1, std::memory_order_relaxed);
+}
+}
+
+size_t MemtableShardPolicy::RoundedWriterTarget(size_t writers,
+                                                size_t maximum) {
+    writers = std::max<size_t>(1, std::min(writers, maximum));
+    size_t target = 1;
+    while (target < writers && target <= maximum / 2) target <<= 1;
+    if (target < writers) target = maximum;
+    return std::min(target, maximum);
+}
+
+MemtableShardPolicy::Decision MemtableShardPolicy::Next(
+    size_t current_shards, size_t observed_writers) {
+    current_shards = std::max<size_t>(1, current_shards);
+    if (!adaptive_) return {current_shards, Action::kHold};
+
+    const size_t target = RoundedWriterTarget(observed_writers,
+                                               maximum_shards_);
+
+    // Writer growth is actionable after one complete generation. Lease misses
+    // are deliberately not an independent growth signal: once every shard has
+    // an owner, an uneven generation tail can make a fast writer share a slow
+    // writer's final shard even when shards == writers. The writer census is
+    // the stable capacity signal; misses remain a diagnostic for the lease
+    // mechanism itself.
+    if (target > current_shards) {
+        shrink_candidate_ = 0;
+        shrink_streak_ = 0;
+        return {target, Action::kGrow};
+    }
+    if (target == current_shards) {
+        shrink_candidate_ = 0;
+        shrink_streak_ = 0;
+        return {current_shards, Action::kHold};
+    }
+
+    // Shrink only after two consecutive completed generations support it.
+    // If demand falls further during the second generation, shrink to the
+    // first generation's conservative candidate; a still-lower count must be
+    // confirmed separately.
+    if (shrink_candidate_ == 0 || target > shrink_candidate_) {
+        shrink_candidate_ = target;
+        shrink_streak_ = 1;
+        return {current_shards, Action::kHold};
+    }
+    if (++shrink_streak_ < 2)
+        return {current_shards, Action::kHold};
+
+    const size_t next = shrink_candidate_;
+    shrink_candidate_ = 0;
+    shrink_streak_ = 0;
+    return {next, Action::kShrink};
 }
 
 Memtable::Memtable(size_t max_size, size_t expected_entry_bytes,
@@ -457,10 +513,13 @@ MemtableSet::MemtableSet(size_t num_memtables, size_t max_size,
                          size_t max_resident_bytes,
                          MemtableBudgetController::Reservation reservation)
     : resident_reservation_(std::move(reservation)),
-      round_robin_counter_(0),
+      shard_owners_(new std::atomic<uint64_t>[num_memtables]),
+      lease_epoch_(NextMemtableSetEpoch()),
       is_locked_(false),
       num_memtables_(num_memtables) {
 
+    for (size_t i = 0; i < num_memtables; ++i)
+        shard_owners_[i].store(0, std::memory_order_relaxed);
     memtables_.reserve(num_memtables);
     for (size_t i = 0; i < num_memtables; ++i) {
         Memtable* m = MemtablePool::Instance().Get();
@@ -500,40 +559,81 @@ MemtableSet::~MemtableSet() {
     memtables_.clear();
 }
 
-Memtable* MemtableSet::SelectMemtable() {
+Memtable* MemtableSet::SelectMemtable(size_t writer_slot) {
     // Return nullptr immediately if set is locked
     if (is_locked_.load(std::memory_order_acquire)) {
         return nullptr;
     }
 
-    // Sticky per-thread shard: each writer thread pins to one home shard so
-    // that shard's rwlock cache line stays core-local instead of bouncing
-    // between every core (global round-robin marched all writers through all
-    // locks — coherence traffic measured at ~50% of cycles as pure
-    // pthread_rwlock_wrlock time with near-zero actual queueing). Load stays
-    // balanced because every writer inserts equal volume; a full home shard
-    // falls through to the shared round-robin walk below.
-    static std::atomic<size_t> next_home{0};
-    thread_local size_t home = next_home.fetch_add(1, std::memory_order_relaxed);
-    {
-        Memtable* mine = memtables_[home % num_memtables_];
-        if (!mine->IsFull()) return mine;
+    ObserveWriter(writer_slot);
+
+    struct Cursor {
+        uint64_t epoch = 0;
+        size_t shard = std::numeric_limits<size_t>::max();
+        bool reported_miss = false;
+    };
+    static thread_local Cursor cursor;
+    if (cursor.epoch != lease_epoch_) {
+        cursor.epoch = lease_epoch_;
+        cursor.shard = std::numeric_limits<size_t>::max();
+        cursor.reported_miss = false;
     }
 
-    size_t start_idx = round_robin_counter_.fetch_add(1, std::memory_order_relaxed) % num_memtables_;
-    size_t idx = start_idx;
+    if (cursor.shard < num_memtables_) {
+        Memtable* current = memtables_[cursor.shard];
+        if (!current->IsFull()) return current;
+        cursor.shard = std::numeric_limits<size_t>::max();
+    }
 
-    // Try all memtables starting from round-robin position
-    do {
+    const uint64_t owner = static_cast<uint64_t>(writer_slot) + 1;
+    const size_t start = writer_slot % num_memtables_;
+
+    // Recover an existing lease first. This is normally hit only if a caller
+    // revisits a generation after its TLS cursor observed another database.
+    for (size_t step = 0; step < num_memtables_; ++step) {
+        const size_t idx = (start + step) % num_memtables_;
+        if (shard_owners_[idx].load(std::memory_order_relaxed) == owner &&
+            !memtables_[idx]->IsFull()) {
+            cursor.shard = idx;
+            return memtables_[idx];
+        }
+    }
+
+    // Claim a free shard on demand. Owners are never released within a live
+    // generation: after a shard fills, the writer claims another. Thus at most
+    // one writer touches every shard while spare shards exist, with no shared
+    // scheduling counter and no lock-line migration.
+    for (size_t step = 0; step < num_memtables_; ++step) {
+        const size_t idx = (start + step) % num_memtables_;
         Memtable* memtable = memtables_[idx];
-
-        // Skip if full
-        if (!memtable->IsFull()) {
+        if (memtable->IsFull()) continue;
+        uint64_t unowned = 0;
+        if (shard_owners_[idx].compare_exchange_strong(
+                unowned, owner, std::memory_order_acq_rel,
+                std::memory_order_relaxed)) {
+            leased_shards_.fetch_add(1, std::memory_order_relaxed);
+            cursor.shard = idx;
             return memtable;
         }
+    }
 
-        idx = (idx + 1) % num_memtables_;
-    } while (idx != start_idx);
+    // No unowned non-full shard remains. Keep the fallback sticky instead of
+    // moving it on every Put, and record one miss for diagnostics. This can
+    // mean true writer oversubscription or merely an uneven generation tail;
+    // the next-generation controller therefore uses the writer census rather
+    // than this ambiguous event as its capacity signal.
+    if (!cursor.reported_miss) {
+        lease_misses_.fetch_add(1, std::memory_order_relaxed);
+        cursor.reported_miss = true;
+    }
+    for (size_t step = 0; step < num_memtables_; ++step) {
+        const size_t idx = (start + step) % num_memtables_;
+        Memtable* memtable = memtables_[idx];
+        if (!memtable->IsFull()) {
+            cursor.shard = idx;
+            return memtable;
+        }
+    }
 
     // All memtables are full
     return nullptr;

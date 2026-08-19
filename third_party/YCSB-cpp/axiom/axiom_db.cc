@@ -15,6 +15,7 @@
 #include <iostream>
 #include <fstream>
 #include <malloc.h>
+#include <sstream>
 #include <stdexcept>
 #include <thread>
 
@@ -315,6 +316,9 @@ void AxiomDB::Init() {
         "axiom WAL byte and entry thresholds must both be positive");
   }
   c.num_memtables = U64(*props_, "axiom.memtable_shards", 0);
+  c.adaptive_memtable_shards = Bool(
+      *props_, "axiom.adaptive_memtable_shards",
+      c.adaptive_memtable_shards);
   c.max_memtable_size = U64(*props_, "axiom.memtable_bytes", c.max_memtable_size);
   c.memtable_pipeline_budget_bytes = U64(
       *props_, "axiom.memtable_pipeline_budget_bytes",
@@ -352,10 +356,17 @@ void AxiomDB::Init() {
   const char* lazy_env = std::getenv("AXIOM_TRLMAP_LAZY_SEGS");
   const bool lazy_segments = lazy_env == nullptr || lazy_env[0] != '0';
   const char* arena_env = std::getenv("MALLOC_ARENA_MAX");
-  std::cerr << "AXIOM_CONFIG wal=" << (c.disable_wal ? "disabled" : "enabled")
+  // The status thread writes progress concurrently. Build this record first
+  // and emit it with one stream insertion so progress cannot splice digits
+  // into a value and make the load gate reject a healthy run.
+  std::ostringstream config_line;
+  config_line << "AXIOM_CONFIG wal="
+            << (c.disable_wal ? "disabled" : "enabled")
             << " wal_max_bytes=" << c.wal_max_bytes_threshold
             << " wal_max_entries=" << c.wal_max_entries_threshold
             << " memtable_shards=" << c.num_memtables
+            << " adaptive_memtable_shards="
+            << (c.adaptive_memtable_shards ? 1 : 0)
             << " memtable_bytes_per_shard=" << c.max_memtable_size
             << " memtable_pipeline_budget_bytes="
             << c.memtable_pipeline_budget_bytes
@@ -380,6 +391,7 @@ void AxiomDB::Init() {
             << " trl_governor_poll_ms=" << c.trlmap_widen_poll_ms
             << " malloc_arena_max=" << (arena_env ? arena_env : "unset")
             << " lazy_segments=" << (lazy_segments ? 1 : 0) << '\n';
+  std::cerr << config_line.str();
   db_ = std::make_unique<axiom::Database>(c);
   StartRoutingSampler(db_.get(), U64(*props_, "recordcount", 0),
                       U64(*props_, "axiom.routing_sample_ms", 250));
@@ -476,6 +488,7 @@ void AxiomDB::Cleanup() {
     PrintRoutingPeak("[axiom-routing-segworst]", routing_bpe_worst);
     const auto ms = db_->GetMemtablePipelineStats();
     const auto mm = db_->GetMemtableMemoryStats();
+    const auto msh = db_->GetMemtableShardStats();
     std::cerr << "[axiom-memory] immutable_sets_peak=" << ms.peak_immutable_sets
               << " immutable_sets_now=" << ms.immutable_sets
               << " queued_sets_now=" << ms.queued_sets
@@ -495,6 +508,13 @@ void AxiomDB::Cleanup() {
               << " shrunk_grant_count=" << ms.shrunk_grant_count
               << " reservation_wait_count=" << ms.reservation_wait_count
               << " reservation_wait_ns=" << ms.reservation_wait_ns << '\n';
+    std::cerr << "[axiom-memtable-shards] initial=" << msh.initial_shards
+              << " maximum=" << msh.maximum_shards
+              << " current=" << msh.current_shards
+              << " peak=" << msh.peak_shards
+              << " generations=" << msh.generations
+              << " grows=" << msh.grows
+              << " shrinks=" << msh.shrinks << '\n';
     std::cerr << "[axiom-memtable-bytes] active_sets=" << mm.active_sets
               << " active_total=" << mm.active.TotalAllocated()
               << " active_budgeted=" << mm.active.BudgetedBytes()

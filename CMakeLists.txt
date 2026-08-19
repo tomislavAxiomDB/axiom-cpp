@@ -170,6 +170,13 @@ if(BUILD_TESTING)
     add_test(NAME memtable_budget COMMAND test_memtable_budget)
     set_tests_properties(memtable_budget PROPERTIES TIMEOUT 10)
 
+    add_executable(test_memtable_shard_leases
+        tests/test_memtable_shard_leases.cpp
+    )
+    target_link_libraries(test_memtable_shard_leases PRIVATE axiom_core)
+    add_test(NAME memtable_shard_leases COMMAND test_memtable_shard_leases)
+    set_tests_properties(memtable_shard_leases PROPERTIES TIMEOUT 10)
+
     add_executable(test_wal_serialization
         tests/test_wal_serialization.cpp
     )

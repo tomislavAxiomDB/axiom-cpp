@@ -58,6 +58,7 @@ for i in "${!arms[@]}"; do
       "$((i + 1))" "${arm}" "${shard_count}"
 
     AXIOM_MEMTABLE_SHARDS="${shard_count}" \
+    AXIOM_ADAPTIVE_MEMTABLE_SHARDS=false \
     AXIOM_MEMTABLE_SET_BYTES=382730240 \
     AXIOM_MEMTABLE_PIPELINE_BUDGET_BYTES=637534208 \
     AXIOM_MAX_IMMUTABLE_MEMTABLE_SETS=4 \

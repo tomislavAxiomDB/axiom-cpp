@@ -38,10 +38,10 @@ class FlushSortExecutor;
 
 // Configuration options for the database
 struct DatabaseConfig {
-    // Number of memtables per MemtableSet. Each is its own shared_mutex + arena + map,
-    // and SelectMemtable() pins every writer thread to a sticky home shard, so this is
-    // the WRITE CONCURRENCY knob: a shard shared by k writers serialises those k writers
-    // on one exclusive rwlock.
+    // Initial number of memtables per MemtableSet. Each is its own shared_mutex
+    // + arena + map. Writer-affine leases keep a shard core-local within one
+    // generation, and the generation-boundary controller can resize the next
+    // set to the observed writer population without changing aggregate bytes.
     //
     // 0 = AUTO: resolved at construction to clamp(hardware_concurrency, 2, 16).
     //
@@ -61,6 +61,11 @@ struct DatabaseConfig {
     // while the device sat at 48-52% utilisation and cores at 5.01 of 8. Neither resource
     // was saturated; the ceiling was this lock.
     size_t num_memtables = 0;
+
+    // Adapt successor-generation shard count to observed writers. Growth is
+    // immediate; shrink requires two confirming generations. A live set is
+    // never resized. Disable for fixed-geometry experiments.
+    bool adaptive_memtable_shards = true;
     
     // Maximum size per memtable (default: 64 MiB)
     size_t max_memtable_size = 64 * 1024 * 1024;
@@ -477,6 +482,24 @@ public:
                 budget.wait_count,
                 budget.wait_ns};
     }
+    struct MemtableShardStats {
+        size_t initial_shards = 0;
+        size_t maximum_shards = 0;
+        size_t current_shards = 0;
+        size_t peak_shards = 0;
+        uint64_t generations = 0;
+        uint64_t grows = 0;
+        uint64_t shrinks = 0;
+    };
+    MemtableShardStats GetMemtableShardStats() const {
+        return {config_.num_memtables,
+                memtable_shard_limit_,
+                current_memtable_shards_.load(std::memory_order_relaxed),
+                peak_memtable_shards_.load(std::memory_order_relaxed),
+                memtable_shard_generations_.load(std::memory_order_relaxed),
+                memtable_shard_grows_.load(std::memory_order_relaxed),
+                memtable_shard_shrinks_.load(std::memory_order_relaxed)};
+    }
     struct MemtableMemoryStats {
         Memtable::MemoryUsage active;
         Memtable::MemoryUsage immutable;
@@ -656,9 +679,16 @@ private:
     // Configuration
     DatabaseConfig config_;
     std::unique_ptr<MemtableBudgetController> memtable_budget_;
+    std::unique_ptr<MemtableShardPolicy> memtable_shard_policy_;
+    size_t memtable_shard_limit_ = 1;
     size_t memtable_min_resident_bytes_per_shard_ = 0;
     size_t memtable_empty_entry_fixed_bytes_ = 0;
     bool memtable_standard_entry_fits_ = false;
+    std::atomic<size_t> current_memtable_shards_{0};
+    std::atomic<size_t> peak_memtable_shards_{0};
+    std::atomic<uint64_t> memtable_shard_generations_{0};
+    std::atomic<uint64_t> memtable_shard_grows_{0};
+    std::atomic<uint64_t> memtable_shard_shrinks_{0};
     
     // Active MemtableSet (for writes)
     // Published for the hazard-slot fast path (acquire/release). Slow paths hold
@@ -1374,7 +1404,8 @@ private:
     void RetireBucketMetadataLocked(const std::string& bucket_id);
     void RetireBucketMetadataLocked(uint16_t bucket_num);
     void EnsureActiveMemtableSet();
-    MemtableSet* NewMemtableSet(size_t set_bytes);
+    MemtableSet* NewMemtableSet(size_t set_bytes, size_t shard_count);
+    size_t SuccessorMemtableShardCount(const MemtableSet* completed_set);
     void TriggerFlushIfNeeded();
     void FlushWorkerThread();
     void FlushMemtableSet(MemtableSet* memtable_set, const std::string& wal_file_path);

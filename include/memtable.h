@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <cstring>
+#include <algorithm>
 #include <vector>
 #include <mutex>
 #include <shared_mutex>
@@ -742,7 +743,37 @@ public:
 private:
 };
 
-// Manages a set of memtables with round-robin selection
+// Generation-boundary shard controller. A live MemtableSet never changes its
+// geometry: its hash-to-shard mapping, per-shard resident limit and flush fan-in
+// are fixed until it is sealed. The successor generation may use a different
+// count while retaining the same aggregate byte budget.
+class MemtableShardPolicy {
+public:
+    enum class Action { kHold, kGrow, kShrink };
+    struct Decision {
+        size_t shards;
+        Action action;
+    };
+
+    explicit MemtableShardPolicy(size_t maximum_shards,
+                                 bool adaptive = true)
+        : maximum_shards_(std::max<size_t>(1, maximum_shards)),
+          adaptive_(adaptive) {}
+
+    Decision Next(size_t current_shards, size_t observed_writers);
+    size_t MaximumShards() const { return maximum_shards_; }
+    bool Adaptive() const { return adaptive_; }
+
+private:
+    static size_t RoundedWriterTarget(size_t writers, size_t maximum);
+
+    size_t maximum_shards_;
+    bool adaptive_;
+    size_t shrink_candidate_ = 0;
+    unsigned shrink_streak_ = 0;
+};
+
+// Manages one immutable generation of memtable shards.
 // Lifecycle: Creation → Loading (data insertion) → Locking → Flushing → Destruction
 // The database manages active MemtableSet and queue of flushing ones
 class MemtableSet {
@@ -755,10 +786,13 @@ public:
 
     ~MemtableSet();
 
-    // Select an available memtable using round-robin, skipping full ones
-    // Returns nullptr if all memtables are full or if set is locked
-    // Thread-safe: uses atomic counter for lock-free selection
-    Memtable* SelectMemtable();
+    // Select an available memtable using an on-demand writer lease. A writer
+    // keeps one shard until it is full, then atomically claims an unowned shard.
+    // This keeps the shard lock cache-local even when a generation has more
+    // shards than writers. Once every remaining shard already has an owner,
+    // unavoidable tail sharing is sticky rather than round-robin.
+    // Returns nullptr if all memtables are full or if the set is locked.
+    Memtable* SelectMemtable(size_t writer_slot);
 
     // ─── KEY-DETERMINISTIC SHARD SELECTION (AXIOM_MT_KEYSHARD=1, default off) ──
     //
@@ -800,8 +834,9 @@ public:
         return static_cast<size_t>((h >> 32) % num_memtables_);
     }
     // Returns the key's shard, or nullptr if that shard is full / the set is locked.
-    Memtable* SelectMemtableForKey(uint64_t h) {
+    Memtable* SelectMemtableForKey(uint64_t h, size_t writer_slot) {
         if (is_locked_.load(std::memory_order_acquire)) return nullptr;
+        ObserveWriter(writer_slot);
         Memtable* m = memtables_[ShardForHash(h)];
         return m->IsFull() ? nullptr : m;
     }
@@ -839,6 +874,16 @@ public:
 
     // Get number of memtables in the set
     size_t GetCount() const;
+    size_t ObservedWriterCount() const {
+        return static_cast<size_t>(__builtin_popcountll(
+            observed_writer_mask_.load(std::memory_order_relaxed)));
+    }
+    size_t LeasedShardCount() const {
+        return leased_shards_.load(std::memory_order_relaxed);
+    }
+    size_t LeaseMissCount() const {
+        return lease_misses_.load(std::memory_order_relaxed);
+    }
     size_t ResidentBudgetBytes() const { return resident_reservation_.bytes(); }
 
     // Logical placement is assigned when the set is created. Flush workers may
@@ -882,12 +927,27 @@ public:
     }
 
 private:
+    void ObserveWriter(size_t writer_slot) {
+        // One RMW per writer per generation, never one per Put. The epoch is
+        // process-unique, so allocator address reuse cannot suppress a new
+        // generation's observation.
+        static thread_local uint64_t observed_epoch = 0;
+        if (observed_epoch == lease_epoch_) return;
+        observed_writer_mask_.fetch_or(
+            uint64_t{1} << (writer_slot % 64), std::memory_order_relaxed);
+        observed_epoch = lease_epoch_;
+    }
+
     // Declared first so it is destroyed last. The hard-budget reservation must
     // remain charged until every shard below has released generation-owned
     // arena, record and lookup memory.
     MemtableBudgetController::Reservation resident_reservation_;
     std::vector<Memtable*> memtables_;
-    std::atomic<size_t> round_robin_counter_;
+    std::unique_ptr<std::atomic<uint64_t>[]> shard_owners_;
+    const uint64_t lease_epoch_;
+    std::atomic<uint64_t> observed_writer_mask_{0};
+    std::atomic<size_t> leased_shards_{0};
+    std::atomic<size_t> lease_misses_{0};
     std::atomic<bool> is_locked_;
     // In-flight writers that have SELECTED a memtable from this set but have
     // not finished storing yet. Lock() only stops FUTURE selections; without

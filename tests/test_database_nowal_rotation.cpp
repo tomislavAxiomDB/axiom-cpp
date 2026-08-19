@@ -52,10 +52,14 @@ int main() {
     config.merge_partitions = 2;
     config.malloc_trim_interval_ms = 0;
 
-    constexpr size_t kThreads = 8;
-    constexpr size_t kRecordsPerThread = 50000;
+    // Start intentionally over-sharded. Two complete generations from four
+    // stable writers must make the successor shrink from eight shards to four
+    // without changing the aggregate set budget.
+    constexpr size_t kThreads = 4;
+    constexpr size_t kRecordsPerThread = 100000;
     std::atomic<size_t> errors{0};
     axiom::Database::StallTotals stalls;
+    axiom::Database::MemtableShardStats shard_stats;
     {
         axiom::Database db(config);
         std::vector<std::thread> writers;
@@ -76,6 +80,7 @@ int main() {
         for (auto& writer : writers) writer.join();
         stalls = db.GetStallTotals();
         db.Shutdown();
+        shard_stats = db.GetMemtableShardStats();
     }
 
     if (errors.load(std::memory_order_relaxed) != 0) {
@@ -107,10 +112,22 @@ int main() {
                   << " rot_alloc_ns=" << stalls.rot_alloc_ns << '\n';
         return 1;
     }
+    if (shard_stats.current_shards != kThreads ||
+        shard_stats.shrinks == 0 || shard_stats.grows != 0 ||
+        shard_stats.generations < 3) {
+        std::cerr << "adaptive shard lifecycle wrong: current="
+                  << shard_stats.current_shards
+                  << " generations=" << shard_stats.generations
+                  << " grows=" << shard_stats.grows
+                  << " shrinks=" << shard_stats.shrinks << '\n';
+        return 1;
+    }
 
     std::cout << "no-WAL multi-rotation test passed: markers=" << marker_files
               << " wal_files=" << wal_files
               << " rotations=" << stalls.rot_n
-              << " immutable_checks=" << stalls.immut_n << '\n';
+              << " immutable_checks=" << stalls.immut_n
+              << " shards=" << shard_stats.initial_shards << "->"
+              << shard_stats.current_shards << '\n';
     return 0;
 }

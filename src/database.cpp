@@ -101,28 +101,41 @@ Database::Database(const DatabaseConfig& config)
     // every MemtableSet construction -- divides or multiplies by it. Resolving into
     // config_ means there is exactly one place that can be 0, and it is here.
     // shards >= concurrent writers is the rule; see database.h for the measurements.
+    const unsigned detected_hw = std::thread::hardware_concurrency();
     if (config_.num_memtables == 0) {
-        const unsigned hw = std::thread::hardware_concurrency();
-        config_.num_memtables = std::clamp<size_t>(hw ? hw : 4, 2, 16);
+        config_.num_memtables = std::clamp<size_t>(
+            detected_hw ? detected_hw : 4, 2, 16);
     }
+    const size_t useful_writer_limit = std::clamp<size_t>(
+        detected_hw ? detected_hw : 4, 1, kWriterSlots);
+    memtable_shard_limit_ = config_.adaptive_memtable_shards
+        ? std::max(config_.num_memtables, useful_writer_limit)
+        : config_.num_memtables;
+    memtable_shard_policy_ = std::make_unique<MemtableShardPolicy>(
+        memtable_shard_limit_, config_.adaptive_memtable_shards);
+    std::cerr << "[memtable-shards] mode="
+              << (config_.adaptive_memtable_shards ? "adaptive" : "fixed")
+              << " initial=" << config_.num_memtables
+              << " maximum=" << memtable_shard_limit_
+              << " shrink_confirmations=2" << std::endl;
     if (config_.memtable_pipeline_budget_bytes != 0) {
         const size_t generations =
             std::max<size_t>(1, config_.max_immutable_memtable_sets) + 1;
         const long page_value = ::sysconf(_SC_PAGESIZE);
         const size_t page_bytes =
             page_value > 0 ? static_cast<size_t>(page_value) : size_t{4096};
-        if (config_.num_memtables >
+        if (memtable_shard_limit_ >
             std::numeric_limits<size_t>::max() / page_bytes) {
             throw std::invalid_argument("memtable shard count overflows byte alignment");
         }
-        const size_t set_alignment = config_.num_memtables * page_bytes;
+        const size_t set_alignment = memtable_shard_limit_ * page_bytes;
         memtable_budget_ = std::make_unique<MemtableBudgetController>(
             config_.memtable_pipeline_budget_bytes,
             config_.memtable_pipeline_budget_bytes / generations,
             set_alignment);
         const auto budget = memtable_budget_->GetSnapshot();
         memtable_min_resident_bytes_per_shard_ =
-            budget.minimum_set_bytes / config_.num_memtables;
+            budget.minimum_set_bytes / memtable_shard_limit_;
         const size_t minimum_logical_bytes_per_shard = std::min(
             config_.max_memtable_size,
             memtable_min_resident_bytes_per_shard_);
@@ -176,13 +189,14 @@ Database::Database(const DatabaseConfig& config)
         const unsigned hw = std::thread::hardware_concurrency();
         const size_t derived = std::max<size_t>(1, (hw ? hw : 4) / 4);
         config_.num_flush_sort_threads = std::min(
-            config_.num_memtables, std::min<size_t>(derived, 8));
-    } else if (config_.num_flush_sort_threads > config_.num_memtables) {
+            memtable_shard_limit_, std::min<size_t>(derived, 8));
+    } else if (config_.num_flush_sort_threads > memtable_shard_limit_) {
         std::cerr << "[config] num_flush_sort_threads "
                   << config_.num_flush_sort_threads
-                  << " exceeds memtable shard count " << config_.num_memtables
+                  << " exceeds maximum memtable shard count "
+                  << memtable_shard_limit_
                   << "; clamping (each shard supplies at most one sort)" << std::endl;
-        config_.num_flush_sort_threads = config_.num_memtables;
+        config_.num_flush_sort_threads = memtable_shard_limit_;
     }
 
     // Construct the pool before any other background thread exists. If thread
@@ -1121,7 +1135,7 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
             // is being sealed.
             if (active_memtable_set_.load(std::memory_order_acquire) == p &&
                 !p->IsLocked()) {
-                memtable = (MemtableSet::KeyShardEnabled() ? p->SelectMemtableForKey(put_hash) : p->SelectMemtable());
+                memtable = (MemtableSet::KeyShardEnabled() ? p->SelectMemtableForKey(put_hash, my_slot) : p->SelectMemtable(my_slot));
                 if (memtable) {
                     sel_set = p;   // slot stays held until the store completes
                 } else {
@@ -1155,7 +1169,9 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
         // pointer. The RELEASE store is what publishes it to the lock-free fast
         // path, so it is used wherever the pointer changes.
         if (!active_memtable_set_.load(std::memory_order_relaxed)) {
-            active_memtable_set_.store(NewMemtableSet(AdaptiveSetBytes()),
+            active_memtable_set_.store(NewMemtableSet(
+                                           AdaptiveSetBytes(),
+                                           config_.num_memtables),
                                        std::memory_order_release);
         }
 
@@ -1163,7 +1179,7 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
         // selection before deciding to rotate ourselves.
         MemtableSet* cur = active_memtable_set_.load(std::memory_order_relaxed);
         if (!cur->IsLocked()) {
-            memtable = (MemtableSet::KeyShardEnabled() ? cur->SelectMemtableForKey(put_hash) : cur->SelectMemtable());
+            memtable = (MemtableSet::KeyShardEnabled() ? cur->SelectMemtableForKey(put_hash, my_slot) : cur->SelectMemtable(my_slot));
             if (memtable) sel_set = cur;
         }
         
@@ -1197,6 +1213,8 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
             // Lock() bars new selections, and every announced writer is one
             // memtable store from clearing its slot.
             WaitForWriterSlots(cur);
+            const size_t successor_shards =
+                SuccessorMemtableShardCount(cur);
             step(kRotLock);
 
             // Capture the WAL file path for this memtable set before creating a
@@ -1233,7 +1251,8 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
             if (config_.memtable_pipeline_budget_bytes == 0)
                 SlabPool::Instance().SetRetentionCap(set_bytes);
             step(kRotSlab);
-            active_memtable_set_.store(NewMemtableSet(set_bytes),
+            active_memtable_set_.store(NewMemtableSet(set_bytes,
+                                                      successor_shards),
                                        std::memory_order_release);
             step(kRotAlloc);
             // Rotate the WAL asynchronously: the marker rides the ring so all
@@ -1243,7 +1262,7 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
 
             // Select from new set (should always succeed since it's empty)
             MemtableSet* fresh = active_memtable_set_.load(std::memory_order_relaxed);
-            memtable = (MemtableSet::KeyShardEnabled() ? fresh->SelectMemtableForKey(put_hash) : fresh->SelectMemtable());
+            memtable = (MemtableSet::KeyShardEnabled() ? fresh->SelectMemtableForKey(put_hash, my_slot) : fresh->SelectMemtable(my_slot));
             if (memtable) sel_set = fresh;
             stall_rotation_.Record(static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -3276,6 +3295,10 @@ void Database::ForceFlush() {
                 // ...and wait for already-announced writers to finish storing.
                 // Hazard slots, not inflight_writers_ -- see WaitForWriterSlots.
                 WaitForWriterSlots(sealing);
+                // ForceFlush may seal a partial generation. Preserve its
+                // geometry rather than treating a partial writer census as a
+                // shrink signal.
+                const size_t successor_shards = sealing->GetCount();
 
                 // Move to flush queue with its WAL file path
                 {
@@ -3287,7 +3310,8 @@ void Database::ForceFlush() {
                 }
 
                 // Create new active MemtableSet
-                active_memtable_set_ = NewMemtableSet(AdaptiveSetBytes());
+                active_memtable_set_ = NewMemtableSet(
+                    AdaptiveSetBytes(), successor_shards);
                 // Rotate asynchronously (marker rides the ring).
                 RotateWALAsync();
             } else if (!wal_file_path.empty()) {
@@ -3425,7 +3449,8 @@ void Database::Shutdown() {
 void Database::EnsureActiveMemtableSet() {
     std::lock_guard<std::shared_mutex> lock(active_set_mutex_);
     if (!active_memtable_set_.load(std::memory_order_relaxed)) {
-        active_memtable_set_ = NewMemtableSet(AdaptiveSetBytes());
+        active_memtable_set_ = NewMemtableSet(
+            AdaptiveSetBytes(), config_.num_memtables);
         // Create a new WAL for this memtable set
         CreateNewWAL();
     }
@@ -3447,6 +3472,8 @@ void Database::TriggerFlushIfNeeded() {
     // ...and wait for writers that announced before the Lock, so their stores
     // cannot land in a set already queued for flush (silent row loss, a2c903e).
     WaitForWriterSlots(sealing);
+    const size_t successor_shards =
+        SuccessorMemtableShardCount(sealing);
 
     // Capture the WAL file path for this memtable set before creating a new one
     std::string wal_file_path;
@@ -3465,7 +3492,8 @@ void Database::TriggerFlushIfNeeded() {
     }
 
     // Create new active MemtableSet
-    active_memtable_set_ = NewMemtableSet(AdaptiveSetBytes());
+    active_memtable_set_ = NewMemtableSet(
+        AdaptiveSetBytes(), successor_shards);
     // Rotate asynchronously (marker rides the ring).
     RotateWALAsync();
 }
@@ -4569,7 +4597,32 @@ size_t Database::AdaptiveSetBytes() const {
     return static_cast<size_t>(std::min(kMax, std::max(base, adaptive)));
 }
 
-MemtableSet* Database::NewMemtableSet(size_t set_bytes) {
+size_t Database::SuccessorMemtableShardCount(
+    const MemtableSet* completed_set) {
+    const size_t current = completed_set->GetCount();
+    const size_t writers = completed_set->ObservedWriterCount();
+    const size_t misses = completed_set->LeaseMissCount();
+    const auto decision = memtable_shard_policy_->Next(current, writers);
+    if (decision.action != MemtableShardPolicy::Action::kHold) {
+        const bool grow =
+            decision.action == MemtableShardPolicy::Action::kGrow;
+        (grow ? memtable_shard_grows_ : memtable_shard_shrinks_)
+            .fetch_add(1, std::memory_order_relaxed);
+        std::cerr << "[memtable-shards] action="
+                  << (grow ? "grow" : "shrink")
+                  << " completed_shards=" << current
+                  << " observed_writers=" << writers
+                  << " leased_shards=" << completed_set->LeasedShardCount()
+                  << " lease_misses=" << misses
+                  << " next_shards=" << decision.shards << std::endl;
+    }
+    return decision.shards;
+}
+
+MemtableSet* Database::NewMemtableSet(size_t set_bytes,
+                                      size_t shard_count) {
+    if (shard_count == 0 || shard_count > memtable_shard_limit_)
+        throw std::invalid_argument("invalid adaptive memtable shard count");
     size_t resident_bytes_per_shard = 0;
     size_t logical_set_bytes = set_bytes;
     MemtableBudgetController::Reservation reservation;
@@ -4581,13 +4634,21 @@ MemtableSet* Database::NewMemtableSet(size_t set_bytes) {
         // defeats the RSS reduction before accepting its first row.
         logical_set_bytes = std::min(logical_set_bytes, reservation.bytes());
         resident_bytes_per_shard =
-            reservation.bytes() / config_.num_memtables;
+            reservation.bytes() / shard_count;
     }
-    auto* set = new MemtableSet(config_.num_memtables,
-                                logical_set_bytes / config_.num_memtables,
+    if (config_.memtable_pipeline_budget_bytes == 0)
+        MemtablePool::Instance().SetCapCount(shard_count);
+    auto* set = new MemtableSet(shard_count,
+                                logical_set_bytes / shard_count,
                                 config_.memtable_expected_entry_bytes,
                                 resident_bytes_per_shard,
                                 std::move(reservation));
+    current_memtable_shards_.store(shard_count, std::memory_order_relaxed);
+    memtable_shard_generations_.fetch_add(1, std::memory_order_relaxed);
+    size_t peak = peak_memtable_shards_.load(std::memory_order_relaxed);
+    while (shard_count > peak &&
+           !peak_memtable_shards_.compare_exchange_weak(
+               peak, shard_count, std::memory_order_relaxed)) {}
     const uint64_t ordinal = next_l0_set_ordinal_.fetch_add(
         1, std::memory_order_relaxed);
     const uint32_t runs = std::max<uint32_t>(1, config_.k_l0);
