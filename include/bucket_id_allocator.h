@@ -27,6 +27,9 @@ public:
     uint64_t max_seq;
     std::optional<uint64_t> generation_seq;
     std::optional<uint32_t> generation_slot;
+    // Number of consecutive logical MemtableSet slots represented by this
+    // physical L0 run.  Ordinary flushes use one; coalesced flushes use more.
+    uint32_t generation_span = 1;
   };
 
   // data_directory: where marker files live (e.g. same as DB data dir).
@@ -47,6 +50,7 @@ public:
   // Returns (bucket_id string e.g. "bucket-5", seq). On failure returns ("", 0) and sets ec.
   std::string AllocateForL0(uint64_t min_op_seq, uint64_t max_op_seq,
                             uint64_t generation_seq, uint32_t generation_slot,
+                            uint32_t generation_span,
                             uint32_t runs_per_generation,
                             uint32_t max_generations, std::error_code& ec);
 
@@ -84,6 +88,10 @@ public:
   // (max_seq ascending). Runs still being written are excluded.
   std::vector<TierRun> GetCompleteRunsInTier(uint32_t tier) const;
   size_t GetPhysicalRunCountInTier(uint32_t tier) const;
+  // Logical run positions occupied by all physical runs in a tier.  This is
+  // identical to the physical count outside L0; in L0 a coalesced run can
+  // represent several consecutive MemtableSet positions.
+  size_t GetLogicalRunCountInTier(uint32_t tier) const;
   uint64_t NextL0SetOrdinal(uint32_t slots_per_generation) const;
 
   // Release a reserved bucket ID (e.g. compaction failed after AllocateBucket). Puts ID back in free set.
@@ -132,6 +140,7 @@ private:
     std::string marker_path;
     std::optional<uint64_t> generation_seq;
     std::optional<uint32_t> generation_slot;
+    uint32_t generation_span = 1;
     bool complete = true;  // false only for an L0 run between AllocateForL0 and NotifyL0Complete
   };
 

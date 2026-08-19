@@ -159,9 +159,17 @@ struct DatabaseConfig {
 
     // When an oldest L0 generation can be completed by bounded immutable
     // MemtableSets, merge its existing disk runs and those sealed sets
-    // directly into tier 1. This preserves the exact K-way size-tiered
-    // promotion while avoiding an intermediate L0 write and reread.
-    bool fused_l0_promotion = true;
+    // directly into tier 1. This is the original memory-to-tier1 fusion
+    // experiment. It moves compaction onto the foreground path and is kept
+    // only as an explicit experiment, not as the normal policy.
+    bool fused_l0_promotion = false;
+
+    // Coalesce consecutive sealed MemtableSets into one physical L0 run.
+    // Unlike fused_l0_promotion, this reads no existing disk run and remains
+    // an ordinary L0 flush/publication. Experimental and default-off: with a
+    // tight pipeline budget, waiting for a second set coarsens memory release
+    // enough to stall creation of the next active generation.
+    bool coalesced_l0_flush = false;
 
     // Skip the WAL entirely (durability = flush only). For benchmarking the
     // write path's scaling without WAL serialization; also legitimate for
@@ -432,6 +440,15 @@ public:
     uint64_t GetFusedL0PromotionCount() const {
         return fused_l0_promotions_.load(std::memory_order_relaxed);
     }
+    uint64_t GetCoalescedL0FlushCount() const {
+        return coalesced_l0_flushes_.load(std::memory_order_relaxed);
+    }
+    uint64_t GetCoalescedL0InputSetCount() const {
+        return coalesced_l0_input_sets_.load(std::memory_order_relaxed);
+    }
+    uint64_t GetCoalescedL0MaxBatch() const {
+        return coalesced_l0_max_batch_.load(std::memory_order_relaxed);
+    }
     
     // Force flush of all memtables to SSTables (blocks until complete)
     // Useful for testing and ensuring data is persisted to disk
@@ -641,6 +658,9 @@ public:
     // logical generation, or a full tier 1 can deadlock a 6-disk + 2-memory
     // generation that cannot publish into it.
     bool FusedL0GenerationReady() const;
+    // True when every logical slot of the oldest L0 generation is durably
+    // represented. A coalesced physical run may cover several slots.
+    bool L0GenerationReadyOnDisk() const;
     // K_t for `tier`: the graded run count, which is simultaneously that tier's
     // bucket-id range, its merge trigger, its hard run cap, and (as
     // ceil(log2 K_t)) its TRLMap level's value width. One number, four roles --
@@ -823,6 +843,13 @@ private:
     // A deque so Get can iterate it (newest-first) — keys in rotated-but-unflushed
     // sets must stay readable.
     std::deque<std::pair<MemtableSet*, std::string>> flush_queue_;
+    // Co-flush rendezvous. Flush workers move rotated sets here immediately,
+    // keeping the public queue short, but do not start a singleton write while
+    // ordinary co-flush is enabled. The next consecutive set closes the cohort
+    // and one worker flushes the whole prefix as one physical L0 run. A forced
+    // flush drains a final singleton. Protected by flush_queue_mutex_; every set
+    // in this deque is also present in flushing_sets_ so reads remain visible.
+    std::deque<std::pair<MemtableSet*, std::string>> coflush_pending_;
     // Sets popped by a flush worker and currently being written. Registered under
     // flush_queue_mutex_; unregistered (same mutex) after the run's metadata is
     // published and before deletion, so Get never sees a window where a key is
@@ -835,7 +862,7 @@ private:
     std::atomic<size_t> flush_queue_len_{0};
     // Exact number of rotated sets not yet destroyed, whether queued, waiting
     // for an L0 id, or actively flushing. Incremented at ownership transfer to
-    // flush_queue_; decremented by FlushMemtableSet's scope guard on every exit.
+    // flush_queue_; decremented by FlushMemtableSets' scope guard on every exit.
     std::atomic<size_t> immutable_memtable_sets_{0};
     std::atomic<size_t> peak_immutable_memtable_sets_{0};
     std::condition_variable flush_backlog_cv_;
@@ -844,6 +871,9 @@ private:
     // bounded queue tail for the compaction worker.
     std::atomic<bool> force_flush_active_{false};
     std::atomic<uint64_t> fused_l0_promotions_{0};
+    std::atomic<uint64_t> coalesced_l0_flushes_{0};
+    std::atomic<uint64_t> coalesced_l0_input_sets_{0};
+    std::atomic<uint64_t> coalesced_l0_max_batch_{0};
     // Compaction backlog signal for run-count backpressure: max over tiers of
     // (complete runs * 100 / that tier's merge trigger). 100 == exactly at trigger.
     // Published by TryCompactOneTier, which already walks every tier computing both
@@ -970,7 +1000,7 @@ private:
     // rather than a hang.
     // Signaled when tier-0 capacity may have been freed (a merge committed and
     // released its input ids). Waiters: the flush gate and the L0 id-allocation
-    // retry loop in FlushMemtableSet.
+    // retry loop in FlushMemtableSets.
     std::condition_variable tier_ids_cv_;
     mutable std::mutex tier_ids_mutex_;
     // Signaled when compaction-relevant state changed (a flush published a new
@@ -1429,7 +1459,8 @@ private:
     size_t SuccessorMemtableShardCount(const MemtableSet* completed_set);
     void TriggerFlushIfNeeded();
     void FlushWorkerThread();
-    void FlushMemtableSet(MemtableSet* memtable_set, const std::string& wal_file_path);
+    void FlushMemtableSets(
+        std::vector<std::pair<MemtableSet*, std::string>> flush_batch);
     void AccountImmutableMemtableSet();
     void WaitForImmutableMemtableSlot();
     void CompactionWorkerThread();

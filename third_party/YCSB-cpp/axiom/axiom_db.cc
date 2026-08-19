@@ -308,6 +308,8 @@ void AxiomDB::Init() {
   c.size_tiered = Bool(*props_, "axiom.size_tiered", true);
   c.fused_l0_promotion = Bool(
       *props_, "axiom.fused_l0_promotion", c.fused_l0_promotion);
+  c.coalesced_l0_flush = Bool(
+      *props_, "axiom.coalesced_l0_flush", c.coalesced_l0_flush);
   c.disable_wal = Bool(*props_, "axiom.disable_wal", false);
   c.wal_max_bytes_threshold = U64(
       *props_, "axiom.wal_max_bytes", c.wal_max_bytes_threshold);
@@ -387,6 +389,7 @@ void AxiomDB::Init() {
             << " merge_partitions=" << c.merge_partitions
             << " lsm_k=" << c.k_l0
             << " fused_l0_promotion=" << (c.fused_l0_promotion ? 1 : 0)
+            << " coalesced_l0_flush=" << (c.coalesced_l0_flush ? 1 : 0)
             << " trl_initial_bsp=" << c.trlmap_bit_space_power
             << " trl_initial_lookahead=" << c.trlmap_lookahead_bits
             << " trl_governor_fill=" << c.trlmap_governor_fill_target
@@ -456,6 +459,10 @@ void AxiomDB::Cleanup() {
     db_->Shutdown();
     std::cerr << "[axiom-fused-l0] promotions="
               << db_->GetFusedL0PromotionCount() << '\n';
+    std::cerr << "[axiom-coalesced-l0] flushes="
+              << db_->GetCoalescedL0FlushCount()
+              << " input_sets=" << db_->GetCoalescedL0InputSetCount()
+              << " max_batch=" << db_->GetCoalescedL0MaxBatch() << '\n';
     const bool routing_requires_reopen = db_->RoutingStateRequiresReopen();
     // Shutdown drains foreground storage work, but the independent routing
     // governor may still be inside its debounce/cooldown window. Capturing its

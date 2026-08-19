@@ -190,6 +190,12 @@ if(BUILD_TESTING)
     target_link_libraries(test_fused_l0_promotion PRIVATE axiom_core)
     add_test(NAME fused_l0_promotion COMMAND test_fused_l0_promotion)
     set_tests_properties(fused_l0_promotion PROPERTIES TIMEOUT 60)
+
+    add_executable(test_coalesced_l0_flush
+        tests/test_coalesced_l0_flush.cpp
+    )
+    target_link_libraries(test_coalesced_l0_flush PRIVATE axiom_core)
+    add_test(NAME coalesced_l0_flush COMMAND test_coalesced_l0_flush)
 endif()
 
 # TRLMap: slots per chunk = 2^N (default N=10 => 1024). Override: -DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=11

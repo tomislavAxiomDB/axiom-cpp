@@ -11,6 +11,11 @@ record_count=${1:-100000000}
 threads=${2:-16}
 profile_seconds=${AXIOM_PROFILE_SECONDS:-35}
 profile_start_ops=${AXIOM_PROFILE_START_OPS:-10000000}
+target_root=${AXIOM_PROFILE_TARGET_ROOT:-${repo_root}/build}
+profile_device=${AXIOM_PROFILE_DEVICE_NAME:-}
+adaptive_shards=${AXIOM_ADAPTIVE_MEMTABLE_SHARDS:-true}
+fused_l0=${AXIOM_FUSED_L0_PROMOTION:-false}
+coalesced_l0=${AXIOM_COALESCED_L0_FLUSH:-false}
 
 if [[ ! ${record_count} =~ ^[1-9][0-9]*$ ]] ||
    [[ ! ${threads} =~ ^[1-9][0-9]*$ ]] ||
@@ -20,7 +25,7 @@ if [[ ! ${record_count} =~ ^[1-9][0-9]*$ ]] ||
   exit 2
 fi
 
-for command_name in perf pidstat iostat ps awk; do
+for command_name in perf pidstat iostat ps awk findmnt lsblk; do
   if ! command -v "${command_name}" >/dev/null 2>&1; then
     printf 'missing required profiling command: %s\n' "${command_name}" >&2
     exit 2
@@ -57,9 +62,20 @@ else
   exit 2
 fi
 
-tag="aws-axiom-constraint-profile-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+mkdir -p "${target_root}"
+if [[ -z ${profile_device} ]]; then
+  target_source=$(findmnt -no SOURCE -T "${target_root}" 2>/dev/null || true)
+  if [[ -n ${target_source} ]]; then
+    profile_device=$(lsblk -ndo PKNAME "${target_source}" 2>/dev/null | head -n 1)
+    if [[ -z ${profile_device} ]]; then
+      profile_device=$(basename "${target_source}")
+    fi
+  fi
+fi
+
+tag="axiom-constraint-profile-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 out="bench/results/${tag}"
-target="/mnt/nvme1/axiom-runs/${tag}"
+target="${target_root}/${tag}.db"
 load_log="${out}/load-${record_count}.log"
 status_file="${out}/load-${record_count}.status"
 perf_data="${out}/oncpu.data"
@@ -114,10 +130,11 @@ find_target_ycsb()
 }
 
 printf 'tag=%s\nresults=%s\ntarget=%s\n' "${tag}" "${out}" "${target}"
-printf 'profile_start_ops=%s\nprofile_seconds=%s\n\n' \
-  "${profile_start_ops}" "${profile_seconds}"
+printf 'profile_start_ops=%s\nprofile_seconds=%s\nprofile_device=%s\n\n' \
+  "${profile_start_ops}" "${profile_seconds}" "${profile_device:-unknown}"
 
 AXIOM_MEMTABLE_SHARDS=32 \
+AXIOM_ADAPTIVE_MEMTABLE_SHARDS="${adaptive_shards}" \
 AXIOM_MEMTABLE_SET_BYTES=382730240 \
 AXIOM_MEMTABLE_PIPELINE_BUDGET_BYTES=637534208 \
 AXIOM_MAX_IMMUTABLE_MEMTABLE_SETS=4 \
@@ -126,6 +143,8 @@ AXIOM_FLUSH_BACKLOG_SLOWDOWN_SETS=2 \
 AXIOM_FLUSH_BACKLOG_STOP_SETS=4 \
 AXIOM_FLUSH_SORT_THREADS=0 \
 AXIOM_PACE_COMPENSATE=1 \
+AXIOM_FUSED_L0_PROMOTION="${fused_l0}" \
+AXIOM_COALESCED_L0_FLUSH="${coalesced_l0}" \
   bench/run_axiom_load_gate.sh \
     "${target}" "${record_count}" "${out}" "${threads}" &
 gate_pid=$!
@@ -270,9 +289,9 @@ grep -F \
 printf '\n=== WAIT CHANNELS ===\n'
 sed -n '1,40p' "${out}/wchan-counts.txt" 2>/dev/null
 
-printf '\n=== NVME1 DURING PROFILE ===\n'
-awk '
-  $1 == "nvme1n1" && NF >= 23 {
+printf '\n=== PROFILE DEVICE DURING PROFILE ===\n'
+awk -v device="${profile_device}" '
+  $1 == device && NF >= 23 {
     samples++
     read_mb += $3
     write_mb += $9

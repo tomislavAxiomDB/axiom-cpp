@@ -12,6 +12,17 @@ and neutral end to end on the local device; keep it experimental rather than
 using it as the performance default. The older SplinterDB next-step text at the
 end is retained only as historical context and is explicitly superseded.
 
+The next mechanism is ordinary L0 co-flush, implemented independently of that
+experiment. It rendezvouses consecutive completed sets and writes them as one
+L0 run, persists the run's logical generation span, and counts those logical
+positions when deciding and executing L0 promotion. The second set closes a
+cohort without a timer; `ForceFlush` drains a final singleton. It reads no
+existing run and never writes directly to tier 1. The old
+`fused_l0_promotion` gate is now default-off; `coalesced_l0_flush` is
+also default-off after the local profile below. See
+`docs/coalesced_l0_flush.md` and
+`tests/test_coalesced_l0_flush.cpp`.
+
 When giving the user a remote command, provide the complete copy/paste-ready
 command block. Do not provide narration in place of commands. Never put `exit`
 in an interactive shell block. After `sudo perf`, restore ownership of the
@@ -31,7 +42,57 @@ when requested.
   available, shrinks later concurrent generations to an aligned minimum, and
   accounts for live reservations against the pipeline budget.
 
-## 2026-08-19 current state: fused L0 promotion
+## 2026-08-19 current state: coalesced L0 flush
+
+The first 100M A/B attempt exposed a trigger defect before any treatment claim
+was made. The off arm completed at 676,498 raw / 578,213 settled ops/s. The
+nominal on arm completed at 659,163 raw / 558,255 settled ops/s, but emitted
+`flushes=0 input_sets=0 max_batch=0`: eight flush workers had each claimed a
+singleton before a second set entered the queue. Those numbers are two control
+samples, not a co-flush comparison. The implementation now uses a separate
+completed-set rendezvous so worker count cannot erase the policy. Do not report
+the interrupted pair as co-flush performance evidence.
+
+The corrected rendezvous activated in the production eight-worker geometry.
+Its 5M smoke emitted `flushes=6 input_sets=12 max_batch=2`. The adjacent local
+100M samples were 726,587 raw / 609,659 settled ops/s with ordinary flush and
+583,558 raw / 554,172 settled with co-flush: -19.7% raw and -9.1% settled.
+Co-flush did accomplish its local work reduction: physical flushes fell
+111 -> 55, flush wall time 283.29 -> 191.51 seconds, and cleanup
+26.396 -> 9.087 seconds. But paired-set residence made memory release too
+coarse for the 637,534,208-byte pipeline: reservation wait rose
+22.64 -> 49.39 seconds, rotation allocation 22.97 -> 49.97 seconds, and
+aggregate active-set-lock wait 392.85 -> 794.08 writer-seconds.
+
+The follow-up profile is
+`axiom-constraint-profile-20260819T191422Z-318656`: 100M inserts, 16 writers,
+adaptive 32-to-16 shards, co-flush on, 35 seconds sampled after 10M operations.
+It completed at 646,441 raw / 602,239 settled ops/s. The exact causal chain was
+51.48 seconds of budget-reservation wait inside 54.25 seconds of rotation,
+expanding to 819.34 aggregate writer-seconds on the serialized active-set
+transition. CPU averaged 263%; device utilization averaged 63%. The remaining
+writer-side lock sample was `Database::Put -> Memtable::Put` at 6.42%, not the
+dominant loss. This local ext4 host separately spent 70.34 seconds in 9,194 WAL
+fsyncs (7.65 ms/fsync), while the transferred AWS/XFS profile spent 4.93
+seconds in 9,005 (0.55 ms/fsync). Consequently both fusion mechanisms are now
+default-off. Preserve co-flush for a profiled AWS run; do not claim a local
+throughput win from its cleanup improvement.
+
+The focused test currently covers multi-set deduplication, durable `.l0gen`
+span replay, append-after-reopen slot allocation, WAL-backed reopen, and
+span-aware L0 promotion. It also exposed and fixed a pre-existing restart bug:
+the operation-sequence clock was reset to zero after all old WALs had been
+retired, allowing post-reopen overwrites to sort older than durable runs. The
+constructor now recovers the clock from durable run markers plus surviving WAL
+metadata.
+
+A tiny overwrite-heavy test also reproduced a stale `Get` while an ordinary
+compaction transition was still in flight with co-flush explicitly disabled.
+That is an existing transition-read defect, not a co-flush span defect; the
+co-flush promotion/reopen test validates after the storage drain. Keep this
+separate issue visible rather than attributing it to co-flush.
+
+## 2026-08-19 prior state: fused L0 promotion
 
 ### Shutdown/governor stall root cause and fix
 
@@ -132,7 +193,7 @@ with seven, including under ASan+UBSan.
 
 Controls and evidence:
 
-- YCSB property: `axiom.fused_l0_promotion` (default `true`)
+- YCSB property: `axiom.fused_l0_promotion` (default `false`)
 - Load-gate environment: `AXIOM_FUSED_L0_PROMOTION=true|false`
 - Config record: `fused_l0_promotion=0|1`
 - Cleanup counter: `[axiom-fused-l0] promotions=N`

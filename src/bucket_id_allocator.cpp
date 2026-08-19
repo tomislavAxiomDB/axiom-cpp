@@ -158,6 +158,9 @@ bool BucketIdAllocator::Load(std::error_code& ec) {
       if (gen >> generation_seq >> generation_slot) {
         info.generation_seq = generation_seq;
         info.generation_slot = generation_slot;
+        uint32_t generation_span = 1;
+        if (gen >> generation_span && generation_span != 0)
+          info.generation_span = generation_span;
       }
     }
     runs_.push_back(info);
@@ -256,14 +259,16 @@ std::string BucketIdAllocator::l0GenerationPath(uint32_t id) const {
 
 std::string BucketIdAllocator::AllocateForL0(
     uint64_t min_op_seq, uint64_t max_op_seq, uint64_t generation_seq,
-    uint32_t generation_slot, uint32_t runs_per_generation,
+    uint32_t generation_slot, uint32_t generation_span,
+    uint32_t runs_per_generation,
     uint32_t max_generations, std::error_code& ec) {
   ec.clear();
   std::lock_guard<std::mutex> lock(mutex_);
   const auto [tier_lo, tier_hi] = tier_ranges_[0];
   const uint32_t runs = std::max<uint32_t>(1, runs_per_generation);
   const uint32_t generations = std::max<uint32_t>(1, max_generations);
-  if (generation_slot >= runs ||
+  if (generation_span == 0 || generation_slot >= runs ||
+      generation_span > runs - generation_slot ||
       static_cast<uint64_t>(runs) * generations >
           static_cast<uint64_t>(tier_hi) - tier_lo + 1) {
     ec = std::make_error_code(std::errc::invalid_argument);
@@ -285,7 +290,8 @@ std::string BucketIdAllocator::AllocateForL0(
     return "";
   }
   std::ofstream gen(l0GenerationPath(id), std::ios::trunc);
-  if (!gen || !(gen << generation_seq << ' ' << generation_slot << '\n')) {
+  if (!gen || !(gen << generation_seq << ' ' << generation_slot << ' '
+                    << generation_span << '\n')) {
     of.close();
     std::error_code ignored;
     std::filesystem::remove(path, ignored);
@@ -300,6 +306,7 @@ std::string BucketIdAllocator::AllocateForL0(
   info.marker_path = path;
   info.generation_seq = generation_seq;
   info.generation_slot = generation_slot;
+  info.generation_span = generation_span;
   info.complete = false;
   runs_.push_back(info);
   return id_str;
@@ -354,7 +361,8 @@ std::vector<BucketIdAllocator::TierRun> BucketIdAllocator::GetCompleteRunsInTier
   for (const auto& r : runs_) {
     if (r.complete && r.id >= lo && r.id <= hi)
       out.push_back(TierRun{r.id, r.min_seq, r.max_seq,
-                            r.generation_seq, r.generation_slot});
+                            r.generation_seq, r.generation_slot,
+                            r.generation_span});
   }
   std::sort(out.begin(), out.end(), [tier](const TierRun& a, const TierRun& b) {
     if (tier == 0 && a.generation_seq && b.generation_seq) {
@@ -379,6 +387,18 @@ size_t BucketIdAllocator::GetPhysicalRunCountInTier(uint32_t tier) const {
       }));
 }
 
+size_t BucketIdAllocator::GetLogicalRunCountInTier(uint32_t tier) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (tier >= tier_ranges_.size()) return 0;
+  const auto [lo, hi] = tier_ranges_[tier];
+  size_t count = 0;
+  for (const RunInfo& run : runs_) {
+    if (run.id < lo || run.id > hi) continue;
+    count += tier == 0 ? std::max<uint32_t>(1, run.generation_span) : 1;
+  }
+  return count;
+}
+
 uint64_t BucketIdAllocator::NextL0SetOrdinal(uint32_t slots_per_generation) const {
   const uint64_t slots = std::max<uint32_t>(1, slots_per_generation);
   uint64_t next = 0;
@@ -388,7 +408,9 @@ uint64_t BucketIdAllocator::NextL0SetOrdinal(uint32_t slots_per_generation) cons
       continue;
     if (*r.generation_seq > (UINT64_MAX - *r.generation_slot) / slots)
       continue;
-    next = std::max(next, *r.generation_seq * slots + *r.generation_slot + 1);
+    const uint64_t span = std::max<uint32_t>(1, r.generation_span);
+    const uint64_t base = *r.generation_seq * slots + *r.generation_slot;
+    next = std::max(next, base + std::min<uint64_t>(span, slots - *r.generation_slot));
   }
   return next;
 }

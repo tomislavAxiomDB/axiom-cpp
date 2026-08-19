@@ -43,6 +43,9 @@ int main() {
     config.data_directory = data_dir.string();
     config.size_tiered = true;
     config.fused_l0_promotion = true;
+    // Keep the older memory-to-tier1 experiment isolated from the independent
+    // L0 coalescing mechanism.
+    config.coalesced_l0_flush = false;
     config.k_l0 = 4;
     config.k_general = 4;
     config.l0_max_generations = 4;

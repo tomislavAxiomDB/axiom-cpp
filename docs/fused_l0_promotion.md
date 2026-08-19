@@ -1,5 +1,9 @@
 # Fused L0 Promotion
 
+> Experimental legacy mechanism. It is retained behind an explicit gate and
+> is default-off. The independent ordinary-flush optimization is documented in
+> `docs/coalesced_l0_flush.md`.
+
 ## Purpose
 
 A size-tiered L0 generation normally writes every sealed `MemtableSet` as an
@@ -85,7 +89,7 @@ disk-only compactions retain their existing cancellation behavior.
 
 ## Controls and diagnostics
 
-YCSB exposes `axiom.fused_l0_promotion` (default `true`), and the load gate maps
+YCSB exposes `axiom.fused_l0_promotion` (default `false`), and the load gate maps
 `AXIOM_FUSED_L0_PROMOTION` to it. `AXIOM_CONFIG` records the selected value and
 cleanup emits:
 
