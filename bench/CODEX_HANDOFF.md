@@ -6,10 +6,11 @@ Updated: 2026-08-19 UTC
 
 Read this file completely before acting. Treat the measurements below as
 completed evidence; do not rerun them unless a replicate is explicitly needed.
-The immediate next step is to commit and transfer the shutdown/governor fix
-described below, then resume the max-four-immutable fusion A/B matrix. The
-older SplinterDB next-step text at the end is retained only as historical
-context and is explicitly superseded.
+The shutdown/governor fix and max-four-immutable fusion A/B matrix described
+below are complete. Fusion is a consistent foreground-throughput regression
+and neutral end to end on the local device; keep it experimental rather than
+using it as the performance default. The older SplinterDB next-step text at the
+end is retained only as historical context and is explicitly superseded.
 
 When giving the user a remote command, provide the complete copy/paste-ready
 command block. Do not provide narration in place of commands. Never put `exit`
@@ -72,6 +73,36 @@ The interrupted directories
 `local-axiom-fusion-max4-notimeout-100m-20260819T164715Z-2` are diagnostic
 artifacts, not completed performance samples. Do not include them in an A/B
 table.
+
+Post-fix max-four-immutable confirmation suite:
+`local-axiom-fusion-max4-postfix-100m-20260819T171127Z-2`. It used the
+AWS-matched 382,730,240-byte preferred set, 637,534,208-byte pipeline budget,
+adaptive 32-to-16 shards, 16 writers, WAL, and counterbalanced order
+off/on, on/off, off/on. All six 100M gates completed, every governor settled,
+and no shutdown stall recurred.
+
+| fusion | raw ops/s, mean +/- sample SD | settled ops/s, mean +/- sample SD | cleanup s, mean +/- sample SD | RSS KiB, mean +/- sample SD |
+|---|---:|---:|---:|---:|
+| off | 698,152 +/- 8,186 | 600,686 +/- 23,242 | 23.391 +/- 7.541 | 932,753 +/- 28,957 |
+| on | 643,016 +/- 9,727 | 598,715 +/- 29,489 | 11.762 +/- 6.333 | 911,640 +/- 28,451 |
+
+Per-repetition settled results were off
+583,860/590,992/627,205 and on 564,979/619,586/611,579 ops/s. Paired fusion
+deltas were -9.10%/-7.68%/-6.90% raw and
+-3.23%/+4.84%/-2.49% settled. Thus fusion consistently moves work from
+cleanup into foreground: mean cleanup falls 49.7%, but raw throughput falls
+7.90% and mean settled throughput is effectively unchanged (-0.33%). It is not
+a throughput improvement on this device. Fusion used 11, 11, and 13
+promotions; only repetition 1 contained 4-disk+4-memory promotions, so the
+foreground penalty is not explained solely by consuming every immutable slot.
+
+Relative to the earlier adaptive one-immutable-set matrix, max-four fusion-off
+improved raw throughput by 10.1% but settled throughput by only 0.5%; max-four
+fusion-on improved raw by 8.8% and settled by 6.9%. The max-four comparison is
+the relevant fusion decision: on versus off is neutral end-to-end and worse
+during foreground service. Keep the implementation available for research,
+but do not enable it as the performance default without a different policy
+that removes its foreground merge pauses.
 
 Current fused-promotion implementation:
 
@@ -204,21 +235,11 @@ ordinary disk-only compaction, set `routing_requires_reopen=1`, and the gate
 correctly failed its governor/final-K checks. Do not use its short cleanup time
 as a comparison.
 
-Immediate AWS experiment:
-
-- Build the pulled commit, then run the normal 100M load gate once with the
-  proven adaptive-shard/memory configuration and
-  `AXIOM_FUSED_L0_PROMOTION=true`.
-- Use 16 clients, initial 32 adaptive shards, 382,730,240 preferred set bytes,
-  637,534,208 pipeline-budget bytes, four immutable sets, delayed writes off,
-  slowdown/stop thresholds 2/4, automatic flush-sort workers, and pace
-  compensation.
-- Confirm `promotions>0`, record every logged disk/memory input split, and run
-  the 1M reopen gate before making a performance claim.
-- Compare against the pre-fusion adaptive-shard AWS result:
-  `aws-axiom-adaptive-shards-20260819T065136Z-212213`, 40.9593 s foreground,
-  10.714 s cleanup, 1,935,235.41 settled ops/s. Its reported maximum RSS was
-  956,892 KiB.
+Do not spend AWS time on the current fusion policy as a presumed optimization.
+The next storage-pipeline change should target the measured foreground pauses
+or use the feature-off path; any revised fusion policy must first beat the
+feature-off max-four baseline in a replicated local A/B before promotion to an
+AWS test.
 
 ## AWS storage baseline
 
