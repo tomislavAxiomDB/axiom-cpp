@@ -270,6 +270,9 @@ fi
 if ! grep -Fq " flush_slowdown_sets=${flush_slowdown_sets} flush_stop_sets=${flush_stop_sets}" "${log}"; then
   add_gate_failure pressure_threshold_config_mismatch
 fi
+if ! grep -Fq " wal_max_bytes=${wal_max_bytes} wal_max_entries=${wal_max_entries}" "${log}"; then
+  add_gate_failure wal_batch_config_mismatch
+fi
 if ! grep -Eq '\[axiom-routing-segpeak\].*fences_included=0' "${log}"; then
   add_gate_failure segpeak_fence_accounting_missing_or_failed
 fi
@@ -298,8 +301,10 @@ fi
     "${flush_slowdown_sets}" "${flush_stop_sets}"
   printf 'flush_sort_threads=%s\n' "${flush_sort_threads}"
   printf 'pace_compensate=%s\n' "${pace_compensate}"
-  printf 'wal_fsync_ms=%s\ndisable_wal=%s\nmeasurement_type=%s\n' \
-    "${wal_fsync_ms}" "${disable_wal}" "${measurement_type}"
+  printf 'wal_fsync_ms=%s\nwal_max_bytes=%s\nwal_max_entries=%s\n' \
+    "${wal_fsync_ms}" "${wal_max_bytes}" "${wal_max_entries}"
+  printf 'disable_wal=%s\nmeasurement_type=%s\n' \
+    "${disable_wal}" "${measurement_type}"
   printf 'log=%s\n' "${log}"
   printf 'time_log=%s\n' "${time_log}"
 } > "${status}"
