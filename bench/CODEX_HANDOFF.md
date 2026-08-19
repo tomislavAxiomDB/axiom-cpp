@@ -95,28 +95,62 @@ baseline):
   cleanup debt: cleanup was only 2.3% of total runtime, while individual deep
   merges took 24.28 and 27.58 seconds and produced visible admission pauses.
 
-Budget-matched local 100M matrix on the same `/dev/vda2` filesystem, using the
-historical geometry of a 384 MiB preferred set, 512 MiB pipeline, one immutable
-set, 16 writers, WAL, and otherwise identical current-code settings:
+Budget-matched local 100M confirmation matrix on the same `/dev/vda2`
+filesystem, using the historical geometry of a 384 MiB preferred set, 512 MiB
+pipeline, one immutable set, 16 writers, WAL, and otherwise identical
+current-code settings. The original measurements were retained as repetition
+1 and every arm received two additional 100M repetitions. Repetitions 2 and 3
+used counterbalanced orders (`adaptive off`, `adaptive on`, `fixed off`,
+`fixed on`; then `fixed off`, `adaptive off`, `fixed on`, `adaptive on`).
+The confirmation suite is
+`local-axiom-budgetmatch-confirm-100m-20260819T115702Z-2`.
+Values are mean +/- sample SD across `n=3`; brackets show the observed range:
 
-| shards | fused | raw ops/s | cleanup s | settled ops/s | max RSS KiB |
+| shards | fused | raw ops/s | settled ops/s | cleanup s | max RSS KiB |
 |---|---:|---:|---:|---:|---:|
-| fixed 8 | on | 561,152 | 4.15978 | 548,351.50 | 743,192 |
-| fixed 8 | off | 582,320 | 4.32773 | 568,005.19 | 789,036 |
-| adaptive 32->16 | on | 592,889 | 9.64539 | 560,816.67 | 752,848 |
-| adaptive 32->16 | off | 713,683 | 8.97234 | 670,734.27 | 803,496 |
+| fixed 8 | off | 624,655 +/- 39,028 [582,320, 659,202] | 607,013 +/- 35,833 [568,005, 638,467] | 4.618 | 799,735 +/- 13,088 |
+| fixed 8 | on | 598,048 +/- 37,227 [561,152, 635,598] | 583,425 +/- 35,338 [548,352, 619,022] | 4.178 | 754,555 +/- 10,690 |
+| adaptive 32->16 | off | 634,048 +/- 71,127 [576,833, 713,683] | 597,496 +/- 65,424 [544,832, 670,734] | 9.664 | 794,035 +/- 11,046 |
+| adaptive 32->16 | on | 591,224 +/- 56,235 [534,175, 646,608] | 559,884 +/- 49,031 [510,393, 608,442] | 9.356 | 759,092 +/- 5,408 |
 
-All four gates completed with no failures. Both adaptive arms observed 16
-writers and shrank once from 32 to 16 shards. The best arm improves over the
-historical `route-debt-levels-100m-v2` result (648,783 raw, 622,009.46 settled,
-808,132 KiB RSS) by 10.0% raw and 7.8% settled at 0.6% lower maximum RSS.
+All 12 gates completed with no failures. Every adaptive run observed 16
+writers and shrank exactly once from 32 to 16 shards; every fusion-enabled run
+performed seven fused promotions.
+
+Paired raw-throughput effects by repetition expose which results are stable:
+
+| contrast | rep 1 | rep 2 | rep 3 | conclusion |
+|---|---:|---:|---:|---|
+| fixed fusion on vs off | -3.64% | -3.58% | -5.54% | consistent regression |
+| adaptive fusion on vs off | -16.93% | -12.66% | +12.10% | sign-changing/inconclusive |
+| adaptive vs fixed, fusion off | +22.56% | -7.22% | -8.79% | rep-1 win did not reproduce |
+| adaptive vs fixed, fusion on | +5.66% | -15.96% | +8.24% | sign-changing/inconclusive |
+
+The fixed-shard fusion penalty averages 26,607 raw ops/s; the paired `n=3`
+95% t interval is -45,020 to -8,194 ops/s. The settled penalty is similarly
+consistent in all three pairs (-3.46%, -3.05%, and -5.15%). Treat this as
+strong directional evidence but not a high-powered estimate: `n=3` still
+gives a wide interval.
+
+The earlier claim that adaptive/fusion-off beat the historical
+`route-debt-levels-100m-v2` result was an `n=1` artifact and is withdrawn. Its
+three-run mean is 634,048 raw and 597,496 settled, versus the historical
+single run's 648,783 raw and 622,009.46 settled; the historical result is also
+only `n=1`, so this is context, not an inferential comparison. Adaptive/off
+also has an 11.2% raw-throughput CV, versus 6.25% for fixed/off. Its aggregate
+WAL-ring wait rose from 717 seconds in rep 1 to 996 and 1,115 seconds in reps 2
+and 3 while process CPU utilization fell from 263% to 237% and 232%, so the
+current adaptive lease/mapping path is not yet a repeatable performance win.
 
 Fusion is counterproductive with `max_immutable_sets=1`: it holds the only
 immutable slot for the entire fused tier-1 merge, preventing the next rotation.
 The next policy correction should require at least one spare immutable slot;
 equivalently, the missing memory tail must be strictly smaller than the
-immutable-set bound. This also excludes the already-rejected 4+4 tail when the
-bound is four while retaining opportunistic 5+3, 6+2, and 7+1 fusion.
+immutable-set bound. This excludes fusion entirely at a bound of one and also
+excludes the already-rejected 4+4 tail when the bound is four while retaining
+opportunistic 5+3, 6+2, and 7+1 fusion. After that correction, confirmation
+must again use multiple repetitions; do not promote a single AWS run as a
+performance result.
 
 An attempted policy that proactively reserved four memory slots (4 disk + 4
 memory) was rejected and is not in the commit: it reduced local foreground
