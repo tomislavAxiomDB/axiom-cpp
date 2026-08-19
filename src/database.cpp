@@ -923,11 +923,7 @@ bool Database::TierHasRoomFor(uint32_t tier) const {
     return bucket_id_allocator_->GetPhysicalRunCountInTier(tier) < TierHardCap(tier);
 }
 
-uint32_t Database::WritePressurePct(uint8_t* src) const {
-    // Normalise every downstream stage onto one scale: 100 == that stage's slowdown
-    // threshold, 200 == its stop threshold. Returns the worst stage, because the pipeline
-    // runs at the speed of its slowest one.
-    uint32_t worst = 0;
+uint32_t Database::FlushPressurePct() const {
     if (config_.flush_backlog_slowdown_sets > 0) {
         const size_t q = immutable_memtable_sets_.load(std::memory_order_relaxed);
         const size_t slow = config_.flush_backlog_slowdown_sets;
@@ -945,8 +941,17 @@ uint32_t Database::WritePressurePct(uint8_t* src) const {
             // stop<=slow has no interpolation interval below its stop point.
             p = 100;
         }
-        if (p > worst) { worst = p; if (src) *src = kBpSrcQueue; }
+        return p;
     }
+    return 0;
+}
+
+uint32_t Database::WritePressurePct(uint8_t* src) const {
+    // Normalise every downstream stage onto one scale: 100 == that stage's slowdown
+    // threshold, 200 == its stop threshold. Returns the worst stage, because the pipeline
+    // runs at the speed of its slowest one.
+    uint32_t worst = FlushPressurePct();
+    if (worst != 0 && src) *src = kBpSrcQueue;
     {
         // Already normalised by TryCompactOneTier: tier 0 ramps 100->199 from 3k/4 to
         // full, deep tiers publish 199 only when full AND demanded (99 when resting).
@@ -3981,6 +3986,12 @@ bool Database::TryCompactOneTier() {
     // wait queue -- writers block on "the pipeline is behind", not on which stage it was.
     {
         const uint32_t prev = tier_runs_pct_.exchange(max_runs_pct, std::memory_order_relaxed);
+        // Feed the same normalized pipeline pressure used for write admission
+        // into the device admission controller. It decides whether additional
+        // compaction concurrency is useful from measured service time; pressure
+        // requests capacity but never hard-codes a workload-specific queue depth.
+        IoScheduler::Instance().SetPipelinePressure(
+            max_runs_pct, FlushPressurePct());
         if (max_runs_pct < prev) {
             std::lock_guard<std::mutex> lk(flush_queue_mutex_);
             flush_backlog_cv_.notify_all();

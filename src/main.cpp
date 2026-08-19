@@ -4154,9 +4154,9 @@ int main(int argc, char* argv[]) {
         config.num_compaction_threads = compaction_threads;
         config.merge_partitions = merge_partitions;
         config.size_tiered = true;
-        // L0 can afford a wider run-id field because it owns relatively few
-        // routes. Keep deeper tiers at the narrower cap where the routes live.
-        config.k_l0 = 16;
+        // K_t: one number per logical L0 generation -- id space == merge
+        // trigger, so all eight run IDs are used before that generation merges.
+        config.k_l0 = 8;
         config.k_general = 8;
         config.fixed_run_size = fixed_run_size;
         // K is the gain of a feedback loop between compaction scheduling and
@@ -6484,7 +6484,7 @@ int main(int argc, char* argv[]) {
         // test running a different K_t than the library validates a layout that does not
         // ship -- which is exactly what happened on 2026-07-26: these were left at 4 while
         // the library moved to 8, so a "PASSED" here said nothing about the shipped config.
-        uint32_t k_l0 = 16;
+        uint32_t k_l0 = 8;
         uint32_t k_general = 8;
         int bit_space_power = 14;
         int lookahead_bits = 8;

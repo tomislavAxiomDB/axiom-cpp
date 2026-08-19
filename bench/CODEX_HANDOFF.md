@@ -6,6 +6,30 @@ Updated: 2026-08-19 UTC
 
 Read this file completely before acting. Treat the measurements below as
 completed evidence; do not rerun them unless a replicate is explicitly needed.
+
+### Superseding update: pressure-balanced I/O scheduling
+
+The AWS 200M counterbalanced K=8/K=16 matrix disproved the earlier local K=16
+default: K=16 improved foreground throughput but regressed settled throughput
+by 2.57%, increased cleanup by 225.6%, routing memory by 7.47%, and RSS by
+4.60%. New databases are therefore restored to K=8 for L0 and deeper tiers.
+
+The fixed compaction-read cap has been replaced by a queued, no-drop scheduler
+covering every primary I/O class. It uses measured service work, continuous
+flush/tier pressure, compaction read-to-write differential pressure, and online
+productive-depth learning. There is no request rejection path and no
+workload-facing per-class depth control. Design and invariants are in
+`docs/io_pressure_scheduler.md`.
+
+Local 100M validation tag
+`local-axiom-pressure-pipeline-100m-20260819T224732Z-2` completed at 887,040
+raw and 669,278.64 settled ops/s with 929,924 KiB maximum RSS. This is locally
+neutral rather than a win versus the fixed-cap reference (916,618 raw,
+673,868.98 settled). The local device wrote about 395 MB/s, matching its
+measured mixed-I/O write ceiling. The next required experiment is an AWS run
+with per-second device/CPU capture; do not infer the AWS result from the local
+disk.
+
 The shutdown/governor fix and max-four-immutable fusion A/B matrix described
 below are complete. Fusion is a consistent foreground-throughput regression
 and neutral end to end on the local device; keep it experimental rather than

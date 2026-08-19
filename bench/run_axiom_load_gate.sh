@@ -35,7 +35,7 @@ memtable_shards=${AXIOM_MEMTABLE_SHARDS:-${threads}}
 adaptive_memtable_shards=${AXIOM_ADAPTIVE_MEMTABLE_SHARDS:-true}
 fused_l0_promotion=${AXIOM_FUSED_L0_PROMOTION:-false}
 coalesced_l0_flush=${AXIOM_COALESCED_L0_FLUSH:-false}
-lsm_k_l0=${AXIOM_LSM_K_L0:-${AXIOM_LSM_K:-16}}
+lsm_k_l0=${AXIOM_LSM_K_L0:-${AXIOM_LSM_K:-8}}
 lsm_k_general=${AXIOM_LSM_K_GENERAL:-8}
 memtable_set_bytes=${AXIOM_MEMTABLE_SET_BYTES:-402653184}
 binary=${ycsb_root}/build-axiom/ycsb
@@ -277,7 +277,6 @@ command=(
   printf '%q ' env MALLOC_ARENA_MAX=2 AXIOM_TRLMAP_LAZY_SEGS=1 \
     AXIOM_PACE_COMPENSATE="${pace_compensate}" \
     AXIOM_WAL_FSYNC_MS="${wal_fsync_ms}" \
-    AXIOM_CMPRD_MAX=1 AXIOM_CMPRD_FG_COMPLETIONS=64 \
     AXIOM_TRLMAP_PARALLEL_REMOVE="${parallel_remove}" "${command[@]}"
   printf '\n'
 } > "${log}"
@@ -285,7 +284,6 @@ command=(
 env MALLOC_ARENA_MAX=2 AXIOM_TRLMAP_LAZY_SEGS=1 \
   AXIOM_PACE_COMPENSATE="${pace_compensate}" \
   AXIOM_WAL_FSYNC_MS="${wal_fsync_ms}" \
-  AXIOM_CMPRD_MAX=1 AXIOM_CMPRD_FG_COMPLETIONS=64 \
   AXIOM_TRLMAP_PARALLEL_REMOVE="${parallel_remove}" \
   /usr/bin/time -v -o "${time_log}" "${command[@]}" 2>&1 |
   tee -a "${log}" |

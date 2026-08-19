@@ -288,6 +288,30 @@ bool Decode(const std::vector<uint8_t>& in, std::vector<ycsbc::DB::Field>& field
   }
   return true;
 }
+
+void PrintIoSchedulerStats(const char* phase) {
+  const auto stats = axiom::IoScheduler::Instance().GetStats();
+  std::cerr << "[axiom-io-scheduler] phase=" << phase
+            << " slots=" << stats.slots
+            << " inflight=" << stats.inflight
+            << " tier_pressure=" << stats.tier_pressure
+            << " flush_pressure=" << stats.flush_pressure;
+  for (int i = 0; i < axiom::IoAccount::kNumClasses; ++i) {
+    const auto c = static_cast<axiom::IoAccount::Class>(i);
+    const auto& s = stats.classes[static_cast<size_t>(i)];
+    std::cerr << ' ' << axiom::IoAccount::Name(c)
+              << "={q:" << s.queued
+              << ",qu:" << s.queued_units
+              << ",in:" << s.inflight
+              << ",inu:" << s.inflight_units
+              << ",depth:" << s.productive_depth
+              << ",grants:" << s.grants
+              << ",wait_ns:" << s.queue_ns
+              << ",service_ns:" << s.service_ns
+              << ",explore:" << s.depth_explorations << '}';
+  }
+  std::cerr << '\n';
+}
 }
 
 namespace ycsbc {
@@ -454,6 +478,7 @@ void AxiomDB::Cleanup() {
                 << " busy_ns=" << io.busy_ns[i]
                 << " inflight=" << io.inflight[i] << '\n';
     }
+    PrintIoSchedulerStats("foreground");
     uint64_t cpu_before[axiom::CpuAccount::kNumCpuClasses]{};
     uint64_t cpu_wall_before[axiom::CpuAccount::kNumCpuClasses]{};
     uint64_t cpu_spans_before[axiom::CpuAccount::kNumCpuClasses]{};
@@ -485,6 +510,7 @@ void AxiomDB::Cleanup() {
                 << (io_after_cleanup.busy_ns[i] - io.busy_ns[i])
                 << " inflight=" << io_after_cleanup.inflight[i] << '\n';
     }
+    PrintIoSchedulerStats("settled");
     for (int i = 0; i < axiom::CpuAccount::kNumCpuClasses; ++i) {
       const auto c = static_cast<axiom::CpuAccount::Class>(i);
       const auto& counters = axiom::CpuAccount::Instance()[c];

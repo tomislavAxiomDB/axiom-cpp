@@ -209,6 +209,26 @@ if(BUILD_TESTING)
     )
     target_link_libraries(test_coalesced_l0_flush PRIVATE axiom_core)
     add_test(NAME coalesced_l0_flush COMMAND test_coalesced_l0_flush)
+
+    add_executable(test_io_scheduler_work_conserving
+        tests/test_io_scheduler_work_conserving.cpp
+    )
+    target_link_libraries(test_io_scheduler_work_conserving PRIVATE axiom_core)
+    add_test(NAME io_scheduler_work_conserving
+             COMMAND test_io_scheduler_work_conserving)
+
+    add_executable(test_io_scheduler_pressure
+        tests/test_io_scheduler_pressure.cpp
+    )
+    target_link_libraries(test_io_scheduler_pressure PRIVATE axiom_core)
+    add_test(NAME io_scheduler_pressure COMMAND test_io_scheduler_pressure)
+
+    add_executable(test_io_scheduler_no_rejection
+        tests/test_io_scheduler_no_rejection.cpp
+    )
+    target_link_libraries(test_io_scheduler_no_rejection PRIVATE axiom_core)
+    add_test(NAME io_scheduler_no_rejection
+             COMMAND test_io_scheduler_no_rejection)
 endif()
 
 # TRLMap: slots per chunk = 2^N (default N=10 => 1024). Override: -DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=11

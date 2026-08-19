@@ -16,18 +16,25 @@
 #define AXIOM_INSTRUMENT 1
 #endif
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <ctime>
 #include <unistd.h>
 #include <sys/resource.h>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <deque>
+#include <limits>
 #include <mutex>
 #include <ostream>
+#include <thread>
+#include <vector>
 
 namespace axiom {
 
@@ -381,159 +388,394 @@ private:
     CmpPressureHist by_preempt_;
 };
 
-// ─── IoGate: bound CONCURRENT compaction reads. Not accounting -- policy. ─────
+// ─── IoScheduler: pressure-balanced I/O issuance ───
 //
-// MEASURED BASIS. Two independent measurements, 2026-07-31:
+// Every primary device operation enters this scheduler.  Admission may block,
+// but there is no rejection or drop path.  The scheduler owns a fixed number of
+// issuance slots derived from the machine's execution capacity and continuously
+// divides those slots among point reads, merge reads, merge writes, flush writes,
+// WAL writes, and durability barriers.
 //
-// (1) Queue depth buys compaction NOTHING. fio, 1MiB sequential O_DIRECT reads on
-//     this device:
-//         qd1  399.6 MiB/s   mean lat  2501us   p50  537us
-//         qd2  399.7 MiB/s   mean lat  5002us   p50  856us
-//         qd4  399.9 MiB/s   mean lat 10002us   p50 1106us
-//         qd8  400.2 MiB/s   mean lat 19983us   p50 2474us
-//     Bandwidth is flat within 0.15% across an 8x depth range while latency scales
-//     exactly linearly -- textbook Little's law with a fixed service rate. The
-//     entire queue is deadweight.
+// PRESSURE, NOT PRESETS.  Each class's pressure is its queued service work plus
+// the age of its oldest request.  Service cost comes from all completed requests
+// in that class, so unlike request sizes are compared in estimated device time.
+// The database contributes continuous flush and tier occupancy; those values
+// multiply the pressure of work that frees the corresponding bounded resource.
+// There are no workload modes, request rejection paths, or workload-supplied
+// queue-depth controls.  Each class instead measures its own completion-rate
+// curve and revisits the productive concurrency as the device changes.
 //
-// (2) That deadweight is what foreground reads wait behind. Bucketing every Get
-//     read by the compaction-read depth at ISSUE (getrd-vs-cmpq):
-//         q0  155.6us  (95.59% of reads)     q4  4826.2us  31.02x
-//         q1 1004.3us   6.46x                q5  6855.3us  44.06x
-//         q2 1440.9us   9.26x                q7  9436.7us  60.66x
-//         q3 2604.6us  16.74x
-//     4.41% of foreground reads face any compaction pressure, and they consume
-//     38.9% of all foreground read device time (165.6s of 425.2s).
+// BALANCE.  Dynamic weighted virtual time gives capacity in proportion to current
+// pressure while retaining FIFO order within a class.  Compaction-read pressure
+// is the upstream-minus-downstream service-work differential, so the read stage
+// feeds output writes at their measured consumption rate instead of creating an
+// unproductive device queue.  A newly active class joins the minimum active
+// virtual time rather than inheriting stale scheduling debt.
 //
-// So capping concurrent compaction reads trades ~0.15% of compaction bandwidth for
-// the removal of a queue that costs foreground reads up to 60x. Reads currently at
-// q>=2 (54,486 reads, 143.1s) would move to q1 (54.7s): ~21% of all foreground read
-// time recovered.
+// DEADLOCK.  IoScope wraps exactly one syscall and no scheduled I/O is nested.
+// A waiter may retain an FD pin or a WAL mutex, but an already-issued syscall needs
+// neither to complete and return its slot.  At least one slot always exists.
 //
-// WHY IT CANNOT DEADLOCK. IoScope is RAII around exactly one pread, and no
-// compaction read is ever issued while another is held by the same thread (refill
-// and prefetch each take the gate, do one pread, release). There is no nesting, so
-// no cycle.
-//
-// WHY IT CANNOT SERIALISE FOREGROUND READS. Only kCompactRead touches the gate.
-// kGetRead never acquires it, never waits on its mutex, and never blocks behind a
-// compaction thread. When the cap is off (default), Acquire/Release are one relaxed
-// load of a bool.
-//
-// NOT INSTRUMENT-GATED, unlike everything else in this header: ship/no-ship is
-// decided on the uninstrumented build, so policy must exist there too.
-class IoGate {
+// This is deliberately outside AXIOM_INSTRUMENT: scheduling is product behavior,
+// not a diagnostic side effect.
+class IoScheduler {
 public:
-    static IoGate& Instance() {
-        static IoGate g;
-        return g;
-    }
-    // 0 = unlimited (shipped default; behaviour identical to before this existed).
-    int cap() const { return cap_; }
+    struct Ticket {
+        IoAccount::Class io_class = IoAccount::kGetRead;
+        uint64_t requested_units = 1;
+        uint64_t queued_ns = 0;
+        uint32_t issue_depth = 0;
+        bool valid = false;
+    };
 
-    // Foreground reads never wait on the gate.  They only publish demand and
-    // completion so the next large compaction read can leave a bounded service
-    // window for point IO.  Counting physical page reads (rather than logical
-    // Gets) makes the policy proportional to actual device work.
-    void BeginForegroundRead() {
-        if (fg_completions_per_compact_ == 0) return;
-        foreground_active_.fetch_add(1, std::memory_order_relaxed);
-        last_foreground_ns_.store(NowNs(), std::memory_order_relaxed);
-    }
-    void EndForegroundRead() {
-        if (fg_completions_per_compact_ == 0) return;
-        foreground_active_.fetch_sub(1, std::memory_order_relaxed);
-        foreground_completed_.fetch_add(1, std::memory_order_release);
-        last_foreground_ns_.store(NowNs(), std::memory_order_relaxed);
-        cv_.notify_all();
-    }
+    struct ClassStats {
+        uint64_t queued = 0;
+        uint64_t queued_units = 0;
+        uint64_t inflight = 0;
+        uint64_t inflight_units = 0;
+        uint32_t productive_depth = 1;
+        uint64_t grants = 0;
+        uint64_t queue_ns = 0;
+        uint64_t service_ns = 0;
+        uint64_t service_units = 0;
+        uint64_t depth_explorations = 0;
+    };
 
-    void AcquireCompactRead() {
-        if (!enabled_) return;
-        std::unique_lock<std::mutex> lk(m_);
-        for (;;) {
-            const bool below_cap = inflight_ < cap_;
-            const uint64_t completed = foreground_completed_.load(
-                std::memory_order_acquire);
-            const uint64_t last_ns = last_foreground_ns_.load(
-                std::memory_order_relaxed);
-            const uint64_t now_ns = NowNs();
-            // A database load has no foreground reads and must not be paced.
-            // After a read workload stops, the 1ms idle expiry also prevents a
-            // compaction waiter from depending on a completion that will never
-            // arrive.
-            const bool foreground_idle =
-                foreground_active_.load(std::memory_order_relaxed) == 0 &&
-                (last_ns == 0 || now_ns - last_ns >= kForegroundIdleNs);
-            const bool foreground_turn = fg_completions_per_compact_ == 0 ||
-                foreground_idle || completed >= next_compact_after_;
-            if (below_cap && foreground_turn) {
-                ++inflight_;
-                // Closed-loop service condition: another large read may launch
-                // once this interval has contained the requested amount of
-                // foreground progress.  If foreground reads complete freely
-                // alongside it there is no artificial gap; if they are
-                // starved, admission pauses until they catch up.
-                if (!foreground_idle && fg_completions_per_compact_ != 0)
-                    next_compact_after_ = completed + fg_completions_per_compact_;
-                return;
-            }
-            cv_.wait_for(lk, std::chrono::milliseconds(1));
+    struct Stats {
+        uint32_t slots = 1;
+        uint32_t inflight = 0;
+        uint32_t tier_pressure = 0;
+        uint32_t flush_pressure = 0;
+        std::array<ClassStats, IoAccount::kNumClasses> classes{};
+    };
+
+    // Supplying a slot count is used by deterministic tests.  Production uses
+    // the machine's execution capacity; this is not a workload-facing knob.
+    explicit IoScheduler(uint32_t slots = 0)
+        : slots_(slots == 0
+              ? std::max(1u, std::thread::hardware_concurrency())
+              : std::max(1u, slots)) {
+        for (ClassState& state : classes_) {
+            state.depth_service_per_unit.resize(slots_ + 1, 0);
+            state.depth_samples.resize(slots_ + 1, 0);
+            state.next_exploration_grant = kDepthSamples;
+            state.exploration_interval = kDepthSamples;
         }
     }
-    void ReleaseCompactRead() {
-        if (!enabled_) return;
-        {
-            std::lock_guard<std::mutex> lk(m_);
-            --inflight_;
+
+    static IoScheduler& Instance() {
+        static IoScheduler scheduler;
+        return scheduler;
+    }
+
+    Ticket Acquire(IoAccount::Class io_class, size_t bytes) {
+        Request request;
+        request.io_class = io_class;
+        request.units = WorkUnits(bytes);
+        request.arrival_ns = NowNs();
+        request.sequence = next_sequence_.fetch_add(1, std::memory_order_relaxed);
+
+        std::unique_lock<std::mutex> lock(mutex_);
+        ClassState& state = classes_[static_cast<size_t>(io_class)];
+        if (state.waiters.empty() && state.inflight == 0)
+            state.virtual_finish = MinimumActiveVirtualFinishLocked();
+        state.waiters.push_back(&request);
+        state.waiting_units += request.units;
+        DispatchLocked(request.arrival_ns);
+        request.cv.wait(lock, [&request] { return request.granted; });
+
+        Ticket ticket;
+        ticket.io_class = io_class;
+        ticket.requested_units = request.units;
+        ticket.queued_ns = request.grant_ns - request.arrival_ns;
+        ticket.issue_depth = request.issue_depth;
+        ticket.valid = true;
+        return ticket;
+    }
+
+    void Complete(const Ticket& ticket, uint64_t service_ns, size_t bytes) {
+        if (!ticket.valid) return;
+        std::lock_guard<std::mutex> lock(mutex_);
+        ClassState& state = classes_[static_cast<size_t>(ticket.io_class)];
+        const uint32_t live_depth = static_cast<uint32_t>(
+            std::min<uint64_t>(state.inflight, slots_));
+        const uint32_t observed_depth =
+            std::max(ticket.issue_depth, live_depth);
+        if (state.inflight > 0) --state.inflight;
+        if (state.inflight_units >= ticket.requested_units)
+            state.inflight_units -= ticket.requested_units;
+        else
+            state.inflight_units = 0;
+        if (total_inflight_ > 0) --total_inflight_;
+
+        const uint64_t units = bytes == 0 ? ticket.requested_units
+                                          : WorkUnits(bytes);
+        state.service_ns += service_ns;
+        state.service_units += std::max<uint64_t>(1, units);
+        global_service_ns_ += service_ns;
+        global_service_units_ += std::max<uint64_t>(1, units);
+        if (service_ns != 0 && units != 0) {
+            state.depth_service_per_unit[observed_depth] +=
+                static_cast<long double>(service_ns) /
+                static_cast<long double>(units);
+            ++state.depth_samples[observed_depth];
         }
-        cv_.notify_one();
+        FinishDepthExplorationLocked(state);
+        DispatchLocked(NowNs());
+    }
+
+    // Both inputs are continuous 0..200 occupancy signals already maintained by
+    // the storage pipeline.  They change relative scheduling weight only; they
+    // never enable, disable, accept, or reject an operation.
+    void SetPipelinePressure(uint32_t tier_pressure,
+                             uint32_t flush_pressure) {
+        tier_pressure_.store(std::min<uint32_t>(tier_pressure, 200),
+                             std::memory_order_relaxed);
+        flush_pressure_.store(std::min<uint32_t>(flush_pressure, 200),
+                              std::memory_order_relaxed);
+    }
+
+    Stats GetStats() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        Stats stats;
+        stats.slots = slots_;
+        stats.inflight = total_inflight_;
+        stats.tier_pressure = tier_pressure_.load(std::memory_order_relaxed);
+        stats.flush_pressure = flush_pressure_.load(std::memory_order_relaxed);
+        for (size_t i = 0; i < classes_.size(); ++i) {
+            const ClassState& state = classes_[i];
+            stats.classes[i] = {
+                static_cast<uint64_t>(state.waiters.size()),
+                state.waiting_units, state.inflight, state.inflight_units,
+                state.productive_depth, state.grants, state.queue_ns,
+                state.service_ns, state.service_units, state.depth_explorations};
+        }
+        return stats;
     }
 
 private:
-    IoGate() {
-        if (const char* e = std::getenv("AXIOM_CMPRD_MAX")) {
-            const long v = std::strtol(e, nullptr, 10);
-            if (v > 0) cap_ = static_cast<int>(v);
-            else cap_ = 0;   // explicit 0 disables the gate entirely
-        }
-        if (const char* e = std::getenv("AXIOM_CMPRD_FG_COMPLETIONS")) {
-            const unsigned long v = std::strtoul(e, nullptr, 10);
-            fg_completions_per_compact_ = static_cast<uint64_t>(v);
-        }
-        enabled_ = cap_ > 0;
-    }
+    struct Request {
+        IoAccount::Class io_class = IoAccount::kGetRead;
+        uint64_t units = 1;
+        uint64_t arrival_ns = 0;
+        uint64_t grant_ns = 0;
+        uint64_t sequence = 0;
+        uint32_t issue_depth = 0;
+        bool granted = false;
+        std::condition_variable cv;
+    };
+
+    struct ClassState {
+        std::deque<Request*> waiters;
+        uint64_t waiting_units = 0;
+        uint64_t inflight = 0;
+        uint64_t inflight_units = 0;
+        uint64_t grants = 0;
+        uint64_t queue_ns = 0;
+        uint64_t service_ns = 0;
+        uint64_t service_units = 0;
+        long double virtual_finish = 0;
+        uint32_t productive_depth = 1;
+        uint32_t exploration_depth = 0;
+        uint64_t depth_explorations = 0;
+        uint64_t next_exploration_grant = 0;
+        uint64_t exploration_interval = 0;
+        std::vector<long double> depth_service_per_unit;
+        std::vector<uint64_t> depth_samples;
+    };
+
     static uint64_t NowNs() {
         return static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now().time_since_epoch()).count());
     }
-    static constexpr uint64_t kForegroundIdleNs = 1000000;  // 1ms
-    std::mutex m_;
-    std::condition_variable cv_;
-    int inflight_ = 0;
-    uint64_t next_compact_after_ = 0;  // protected by m_
-    // Measured 100M YCSB-A: 64 raised churn 295.4K -> 302.4K ops/s while
-    // improving read p99.9 2.011ms -> 1.636ms.  Explicit 0 restores cap-only
-    // admission; load workloads automatically bypass this through idle expiry.
-    uint64_t fg_completions_per_compact_ = 64;
-    std::atomic<uint64_t> foreground_completed_{0};
-    std::atomic<uint64_t> last_foreground_ns_{0};
-    std::atomic<int> foreground_active_{0};
-    // DEFAULT 1, was 0 (= gate disabled). One concurrent compaction read leaves the
-    // most device bandwidth for foreground Gets, measured at 100M as reads +16.7%,
-    // writes +5.9%, load +5.5%, wall -5.4% versus a cap of 2, with space
-    // amplification identical to six digits (1.23644) -- i.e. it changes scheduling,
-    // not structure.
-    //
-    // It is ALSO the configuration under which the TRLMap insert-rebuild skew showed
-    // up (one dropped routing entry, chunk 3371). That is a reason to keep it on
-    // during development, not to back it out: a fault that reproduces is worth more
-    // than a setting that hides one. Note the write rate is NOT the trigger -- clean
-    // runs reach the same 2.1-2.6M puts/s peaks as the run that aborted -- so this
-    // default is not "running hotter to break things", it is running the fast path
-    // and refusing to look away from what it exposes.
-    int cap_ = 1;
-    bool enabled_ = false;
+
+    static uint64_t WorkUnits(size_t bytes) {
+        // A zero-byte durability barrier is still one schedulable operation.
+        return std::max<uint64_t>(1, (static_cast<uint64_t>(bytes) + 4095) / 4096);
+    }
+
+    long double EstimatedNsPerUnitLocked(const ClassState& state) const {
+        if (state.service_units != 0)
+            return static_cast<long double>(state.service_ns) /
+                   static_cast<long double>(state.service_units);
+        if (global_service_units_ != 0)
+            return static_cast<long double>(global_service_ns_) /
+                   static_cast<long double>(global_service_units_);
+        // Until the first completion, all classes have the same cost per unit;
+        // therefore this value affects scale only, never ordering.
+        return 1.0L;
+    }
+
+    static long double PressureMultiplier(uint32_t pressure) {
+        return 1.0L + static_cast<long double>(pressure) / 100.0L;
+    }
+
+    long double OutstandingServiceLocked(size_t index) const {
+        const ClassState& state = classes_[index];
+        return EstimatedNsPerUnitLocked(state) *
+               static_cast<long double>(state.waiting_units +
+                                        state.inflight_units);
+    }
+
+    long double PressureLocked(size_t index, uint64_t now_ns) const {
+        const ClassState& state = classes_[index];
+        if (state.waiters.empty()) return 0;
+        const long double cost = EstimatedNsPerUnitLocked(state);
+        const long double queued_service = cost * state.waiting_units;
+        const long double age = static_cast<long double>(
+            now_ns - state.waiters.front()->arrival_ns);
+        const auto io_class = static_cast<IoAccount::Class>(index);
+        if (io_class == IoAccount::kFlushWrite) {
+            return (queued_service + age) * PressureMultiplier(
+                flush_pressure_.load(std::memory_order_relaxed));
+        }
+        if (io_class == IoAccount::kCompactWrite) {
+            return (queued_service + age) * PressureMultiplier(
+                tier_pressure_.load(std::memory_order_relaxed));
+        }
+        if (io_class == IoAccount::kCompactRead) {
+            // Compaction is a read -> write pipeline.  Issuing more input reads
+            // while output writes are already behind only creates device queue
+            // depth; it does not free a tier any sooner.  Use the upstream minus
+            // downstream service-work differential, while retaining one head
+            // request plus age so reads always make progress.
+            const size_t write_index =
+                static_cast<size_t>(IoAccount::kCompactWrite);
+            const long double downstream =
+                OutstandingServiceLocked(write_index);
+            const long double head_service =
+                cost * state.waiters.front()->units;
+            const long double differential = queued_service > downstream
+                ? queued_service - downstream : 0.0L;
+            const long double pipeline_work =
+                std::max(head_service, differential);
+            return age + pipeline_work * PressureMultiplier(
+                tier_pressure_.load(std::memory_order_relaxed));
+        }
+        return queued_service + age;
+    }
+
+    long double MinimumActiveVirtualFinishLocked() const {
+        long double minimum = std::numeric_limits<long double>::infinity();
+        for (const ClassState& state : classes_) {
+            if (!state.waiters.empty() || state.inflight != 0)
+                minimum = std::min(minimum, state.virtual_finish);
+        }
+        return std::isfinite(minimum) ? minimum : virtual_floor_;
+    }
+
+    void MaybeStartDepthExplorationLocked(ClassState& state) {
+        if (state.exploration_depth != 0 || state.waiters.empty() ||
+            state.productive_depth >= slots_)
+            return;
+        if (state.grants < state.next_exploration_grant)
+            return;
+        if (state.depth_samples[state.productive_depth] < kDepthSamples)
+            return;
+        state.exploration_depth = state.productive_depth + 1;
+        state.depth_service_per_unit[state.exploration_depth] = 0;
+        state.depth_samples[state.exploration_depth] = 0;
+        ++state.depth_explorations;
+    }
+
+    void FinishDepthExplorationLocked(ClassState& state) {
+        const uint32_t depth = state.exploration_depth;
+        if (depth == 0 || state.depth_samples[depth] < kDepthSamples)
+            return;
+        const uint32_t previous = depth - 1;
+        if (state.depth_samples[previous] == 0) return;
+
+        const long double previous_latency =
+            state.depth_service_per_unit[previous] /
+            state.depth_samples[previous];
+        const long double explored_latency =
+            state.depth_service_per_unit[depth] /
+            state.depth_samples[depth];
+        const long double previous_rate = previous / previous_latency;
+        const long double explored_rate = depth / explored_latency;
+        // Select the measured aggregate-service-rate maximum. Equal service
+        // rates choose the shallower depth because it completes each request
+        // sooner without reducing throughput.
+        const bool deeper_is_faster = explored_rate > previous_rate;
+        state.productive_depth = deeper_is_faster ? depth : previous;
+        state.exploration_depth = 0;
+        if (deeper_is_faster) {
+            // Continue learning the service curve while added concurrency is
+            // still increasing aggregate completion rate.
+            state.exploration_interval = kDepthSamples;
+        } else {
+            // Revisit a shallower optimum indefinitely, but with geometrically
+            // decreasing measurement overhead while the device remains stable.
+            state.exploration_interval = state.exploration_interval >
+                    std::numeric_limits<uint64_t>::max() / 2
+                ? std::numeric_limits<uint64_t>::max()
+                : state.exploration_interval * 2;
+        }
+        state.next_exploration_grant = state.grants >
+                std::numeric_limits<uint64_t>::max() -
+                    state.exploration_interval
+            ? std::numeric_limits<uint64_t>::max()
+            : state.grants + state.exploration_interval;
+    }
+
+    void DispatchLocked(uint64_t now_ns) {
+        while (total_inflight_ < slots_) {
+            size_t best = classes_.size();
+            long double best_finish = std::numeric_limits<long double>::infinity();
+            uint64_t best_sequence = std::numeric_limits<uint64_t>::max();
+
+            for (size_t i = 0; i < classes_.size(); ++i) {
+                ClassState& state = classes_[i];
+                if (state.waiters.empty()) continue;
+                MaybeStartDepthExplorationLocked(state);
+                const uint32_t class_limit = state.exploration_depth != 0
+                    ? state.exploration_depth : state.productive_depth;
+                if (state.inflight >= class_limit) continue;
+                Request* head = state.waiters.front();
+                const long double pressure = PressureLocked(i, now_ns);
+                const long double service =
+                    EstimatedNsPerUnitLocked(state) * head->units;
+                const long double finish = state.virtual_finish + service / pressure;
+                if (finish < best_finish ||
+                    (finish == best_finish && head->sequence < best_sequence)) {
+                    best = i;
+                    best_finish = finish;
+                    best_sequence = head->sequence;
+                }
+            }
+            if (best == classes_.size()) break;
+
+            ClassState& state = classes_[best];
+            Request* request = state.waiters.front();
+            state.waiters.pop_front();
+            state.waiting_units -= request->units;
+            state.virtual_finish = best_finish;
+            ++state.inflight;
+            state.inflight_units += request->units;
+            ++state.grants;
+            ++total_inflight_;
+
+            request->grant_ns = now_ns;
+            request->issue_depth = static_cast<uint32_t>(state.inflight);
+            request->granted = true;
+            state.queue_ns += request->grant_ns - request->arrival_ns;
+            request->cv.notify_one();
+        }
+        virtual_floor_ = MinimumActiveVirtualFinishLocked();
+    }
+
+    const uint32_t slots_;
+    static constexpr uint64_t kDepthSamples = 32;
+    mutable std::mutex mutex_;
+    std::array<ClassState, IoAccount::kNumClasses> classes_{};
+    uint32_t total_inflight_ = 0;
+    long double virtual_floor_ = 0;
+    uint64_t global_service_ns_ = 0;
+    uint64_t global_service_units_ = 0;
+    std::atomic<uint64_t> next_sequence_{0};
+    std::atomic<uint32_t> tier_pressure_{0};
+    std::atomic<uint32_t> flush_pressure_{0};
 };
 
 // RAII around one device operation. Bytes are passed at CONSTRUCTION as the
@@ -541,21 +783,13 @@ private:
 // bytes are the bytes actually moved rather than the bytes hoped for.
 class IoScope {
 public:
-    // Admission happens FIRST and outside the instrumentation guard: the gate is
-    // policy, and ship/no-ship is decided on the uninstrumented build.
-    //
-    // The timer starts AFTER the gate is acquired, deliberately. Charging gate-wait
-    // time to busy_ns would inflate the class's Little's-law concurrency and its
-    // reported per-op latency, i.e. the gate would corrupt the very numbers used to
-    // judge it. busy_ns stays device time only.
+    // Scheduling happens first and outside the instrumentation guard. The device
+    // timer starts only after a slot is granted, so busy_ns remains syscall/device
+    // service time while scheduler queueing is reported separately.
     IoScope(IoAccount::Class c, size_t bytes) {
-        if (c == IoAccount::kCompactRead) {
-            IoGate::Instance().AcquireCompactRead();
-            gated_ = true;
-        } else if (c == IoAccount::kGetRead) {
-            IoGate::Instance().BeginForegroundRead();
-            foreground_ = true;
-        }
+        policy_bytes_ = bytes;
+        scheduler_ticket_ = IoScheduler::Instance().Acquire(c, bytes);
+        policy_t0_ = std::chrono::steady_clock::now();
 #if AXIOM_INSTRUMENT
         c_ = c;
         bytes_ = bytes;
@@ -604,10 +838,13 @@ public:
     // Record what actually moved. Negative (error) accounts zero bytes but still
     // charges the time, which is correct: a failed read occupied the device.
 #if AXIOM_INSTRUMENT
-    void Settle(ssize_t moved) { bytes_ = moved > 0 ? static_cast<size_t>(moved) : 0; }
+    void Settle(ssize_t moved) {
+        bytes_ = moved > 0 ? static_cast<size_t>(moved) : 0;
+        policy_bytes_ = bytes_;
+    }
     ~IoScope() {
-        // Stop the clock BEFORE releasing the gate: releasing takes a mutex and
-        // notifies a waiter, and that cost is ours, not the device's.
+        // Stop the clock BEFORE returning scheduler capacity: dispatch takes a
+        // mutex and notifies a waiter, and that cost is ours, not the device's.
         const uint64_t ns = static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - t0_).count());
@@ -616,14 +853,22 @@ public:
         k.ops.fetch_add(1, std::memory_order_relaxed);
         k.bytes.fetch_add(bytes_, std::memory_order_relaxed);
         k.busy_ns.fetch_add(ns, std::memory_order_relaxed);
+        // Capture overlap before returning the slot. A newly dispatched merge
+        // read begins after this syscall and must not be attributed to it.
+        int64_t compact_qend = 0;
+        if (cbucket_ >= 0) {
+            compact_qend = IoAccount::Instance()[IoAccount::kCompactRead]
+                               .inflight.load(std::memory_order_relaxed);
+        }
+        // Return capacity before the diagnostic histograms below. They describe
+        // the completed syscall but are not device work and must not hold a slot.
+        IoScheduler::Instance().Complete(scheduler_ticket_, ns, policy_bytes_);
         if (cbucket_ >= 0) {
             // Same read, classified by the WORST pressure it actually saw.
-            const int64_t qend = IoAccount::Instance()[IoAccount::kCompactRead]
-                                     .inflight.load(std::memory_order_relaxed);
-            int ebucket = qend <= 0 ? 0
-                        : (qend >= IoAccount::kCmpBuckets - 1
+            int ebucket = compact_qend <= 0 ? 0
+                        : (compact_qend >= IoAccount::kCmpBuckets - 1
                                ? IoAccount::kCmpBuckets - 1
-                               : static_cast<int>(qend));
+                               : static_cast<int>(compact_qend));
             if (cbucket_ > ebucket) ebucket = cbucket_;
             IoAccount::CmpPressureHist& m = IoAccount::Instance().ByMaxCmpDepth();
             m.n[ebucket].fetch_add(1, std::memory_order_relaxed);
@@ -696,23 +941,27 @@ public:
                        std::memory_order_relaxed)) {
             }
         }
-        if (gated_) IoGate::Instance().ReleaseCompactRead();
-        if (foreground_) IoGate::Instance().EndForegroundRead();
     }
 #else
-    void Settle(ssize_t) {}
-    // The uninstrumented build still needs a destructor, because the gate exists
-    // there too. Without this, a capped compaction read would acquire and never
-    // release, and the merge would wedge on the first cap-sized batch.
+    void Settle(ssize_t moved) {
+        policy_bytes_ = moved > 0 ? static_cast<size_t>(moved) : 0;
+    }
+    // Scheduling is product behavior, so the uninstrumented build must return its
+    // slot and service measurement too.
     ~IoScope() {
-        if (gated_) IoGate::Instance().ReleaseCompactRead();
-        if (foreground_) IoGate::Instance().EndForegroundRead();
+        const uint64_t ns = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - policy_t0_).count());
+        IoScheduler::Instance().Complete(scheduler_ticket_, ns, policy_bytes_);
     }
 #endif
     IoScope(const IoScope&) = delete;
     IoScope& operator=(const IoScope&) = delete;
 
 private:
+    std::chrono::steady_clock::time_point policy_t0_{};
+    size_t policy_bytes_ = 0;
+    IoScheduler::Ticket scheduler_ticket_{};
 #if AXIOM_INSTRUMENT
     IoAccount::Class c_;
     size_t bytes_;
@@ -722,8 +971,6 @@ private:
     long nivcsw0_ = 0;        // involuntary ctx switches at issue (sampled)
     bool sampled_preempt_ = false;
 #endif
-    bool gated_ = false;   // present in BOTH builds: the gate is policy, not metrics
-    bool foreground_ = false;
 };
 
 

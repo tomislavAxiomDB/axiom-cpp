@@ -288,7 +288,7 @@ struct DatabaseConfig {
     // Every tier's TRLMap level starts at the same bit_space_power/lookahead_bits;
     // load-driven widening sizes each level at runtime.
     bool size_tiered = false;
-    uint32_t k_l0 = 16;       // tier 0: ids == merge trigger == hard cap
+    uint32_t k_l0 = 8;        // logical L0 generation: ids == merge trigger
     uint32_t k_general = 8;   // CAP on deeper K_t; graded tiers never exceed it
 
     // GRADED RUN COUNTS: K_t grades by DISTANCE FROM THE DEEPEST tier -- the deepest
@@ -692,6 +692,7 @@ public:
     // kBpSrcTier. Only the pressured path asks, so the unpressured Put is
     // unchanged.
     enum : uint8_t { kBpSrcQueue = 0, kBpSrcTier = 1 };
+    uint32_t FlushPressurePct() const;
     uint32_t WritePressurePct(uint8_t* src = nullptr) const;
     void ApplyWriteBackpressure(size_t write_bytes);
     // Forensics for drain instrumentation: why is CompactionQuiescent false?
