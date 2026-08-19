@@ -220,7 +220,15 @@ env MALLOC_ARENA_MAX=2 AXIOM_TRLMAP_LAZY_SEGS=1 \
   AXIOM_CMPRD_MAX=1 AXIOM_CMPRD_FG_COMPLETIONS=64 \
   AXIOM_TRLMAP_PARALLEL_REMOVE="${parallel_remove}" \
   /usr/bin/time -v -o "${time_log}" "${command[@]}" 2>&1 |
-  tee -a "${log}"
+  tee -a "${log}" |
+  awk '
+    /^AXIOM_CONFIG / ||
+    / sec: [0-9]+ operations;/ ||
+    /^Load (runtime|operations|throughput|cleanup)\(/ {
+      print
+      fflush()
+    }
+  '
 rc=${PIPESTATUS[0]}
 
 foreground_seconds=$(awk '/^Load runtime\(sec\):/{print $3}' "${log}" | tail -1)
