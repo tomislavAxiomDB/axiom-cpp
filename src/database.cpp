@@ -3409,11 +3409,22 @@ void Database::Shutdown() {
     if (shutdown_flag_.load(std::memory_order_acquire)) return;
     ForceFlush();
 
+    // ForceFlush can publish the run that makes the next tier mergeable.  Do
+    // not stop compaction workers until that entire event-driven cascade has
+    // reached the scheduler's own resting predicate.  Stopping first strands
+    // actionable runs and can also leave the routing governor waiting forever
+    // for width debt that only the missing compaction can repay.
+    {
+        std::unique_lock<std::mutex> lock(compaction_cv_mutex_);
+        compaction_cv_.wait(lock, [this] { return CompactionQuiescent(); });
+    }
+
     // Set shutdown flag
     shutdown_flag_.store(true, std::memory_order_release);
     // Release any writers blocked in Put's backpressure stop-wait (their
     // predicate checks shutdown_flag_).
     flush_backlog_cv_.notify_all();
+    compaction_cv_.notify_all();
 
     // Drain the WAL ring fully before touching wal_ (the drainer exits once
     // stopped AND empty, so every enqueued entry reaches the file).

@@ -258,6 +258,7 @@ env MALLOC_ARENA_MAX=2 AXIOM_TRLMAP_LAZY_SEGS=1 \
   tee -a "${log}" |
   awk '
     /^AXIOM_CONFIG / ||
+    /^\[axiom-governor-settle\] state=waiting/ ||
     / sec: [0-9]+ operations;/ ||
     /^Load (runtime|operations|throughput|cleanup)\(/ {
       print

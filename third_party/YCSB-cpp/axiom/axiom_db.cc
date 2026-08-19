@@ -469,22 +469,26 @@ void AxiomDB::Cleanup() {
     if (auto* trl = db_->GetTRLMap()) {
       if (!routing_requires_reopen) {
         constexpr uint64_t kPollMs = 100;
-        constexpr uint64_t kMaxWaitMs = 30000;
+        constexpr uint64_t kProgressMs = 10000;
         int stable = 0;
-        while (stable < 5 && governor_wait_ms < kMaxWaitMs) {
+        while (stable < 5) {
           stable = trl->GovernorSettled() ? stable + 1 : 0;
           if (stable < 5) {
             std::this_thread::sleep_for(std::chrono::milliseconds(kPollMs));
             governor_wait_ms += kPollMs;
+            if (governor_wait_ms % kProgressMs == 0) {
+              std::cerr << "[axiom-governor-settle] state=waiting"
+                        << " waited_ms=" << governor_wait_ms << '\n';
+            }
           }
         }
-        governor_settled = stable >= 5;
+        governor_settled = true;
       }
       trl->StopLevelLoadWorkers();
     }
     std::cerr << "[axiom-governor-settle] state="
               << (routing_requires_reopen ? "skipped-reopen"
-                                          : (governor_settled ? "settled" : "timeout"))
+                                          : (governor_settled ? "settled" : "unavailable"))
               << " waited_ms=" << governor_wait_ms
               << " routing_requires_reopen=" << (routing_requires_reopen ? 1 : 0)
               << '\n';

@@ -114,6 +114,11 @@ int main() {
             }
         }
         db.Shutdown();
+        if (!db.CompactionQuiescent()) {
+            std::cerr << "shutdown returned with an actionable compaction "
+                         "cascade still pending\n";
+            return 1;
+        }
     }
 
     // Reopen reconstructs TRLMap solely from durable per-SST witnesses. This
@@ -134,6 +139,11 @@ int main() {
             }
         }
         reopened.Shutdown();
+        if (!reopened.CompactionQuiescent()) {
+            std::cerr << "reopen shutdown returned with an actionable "
+                         "compaction cascade still pending\n";
+            return 1;
+        }
     }
 
     std::cout << "fused L0 promotion test passed: promotions="

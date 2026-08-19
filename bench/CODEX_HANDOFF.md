@@ -6,9 +6,10 @@ Updated: 2026-08-19 UTC
 
 Read this file completely before acting. Treat the measurements below as
 completed evidence; do not rerun them unless a replicate is explicitly needed.
-The immediate next experiment is the AWS fused-L0 100M load described in the
-2026-08-19 section below. The older SplinterDB next-step text at the end is
-retained only as historical context and is explicitly superseded.
+The immediate next step is to commit and transfer the shutdown/governor fix
+described below, then resume the max-four-immutable fusion A/B matrix. The
+older SplinterDB next-step text at the end is retained only as historical
+context and is explicitly superseded.
 
 When giving the user a remote command, provide the complete copy/paste-ready
 command block. Do not provide narration in place of commands. Never put `exit`
@@ -30,6 +31,47 @@ when requested.
   accounts for live reservations against the pipeline budget.
 
 ## 2026-08-19 current state: fused L0 promotion
+
+### Shutdown/governor stall root cause and fix
+
+The max-four-immutable local fusion A/B was interrupted after the feature-off
+arm completed its 100M foreground interval but never reached the routing
+governor gate. This was not a slow governor and the `stable=297` diagnostic was
+not a 297/300 countdown. The final routing state required L5 to change from
+`bsp=26/lookahead=5` to `25/6`. The governor correctly deferred that narrowing
+while its `level_load_compaction_ok` callback reported outstanding storage
+work.
+
+The preserved 11 GiB database proved what that work was: physical run IDs
+`0..7` filled tier 0 at K=8 and IDs `8..15` filled tier 1 at K=8. Both tiers
+were immediately actionable. `ForceFlush()` waited only for the flush queue and
+in-flight flush writers. `Database::Shutdown()` then set `shutdown_flag_`, so
+the compaction workers could exit before the final flush-created cascade had
+drained. `CompactionQuiescent()` consequently stayed false forever, leaving the
+governor's compaction-headroom condition impossible to satisfy.
+
+The fix waits for `CompactionQuiescent()` after `ForceFlush()` and before
+setting `shutdown_flag_`, while all compaction workers remain alive. The YCSB
+cleanup gate no longer imposes a hard-coded governor cutoff; it waits for five
+consecutive settled observations and prints progress every ten seconds. The
+load gate preserves those progress lines.
+
+Validation completed locally:
+
+- `database_nowal_rotation`, `flush_pipeline`, and `fused_l0_promotion` passed.
+- Reopening the exact stranded 100M database with zero new writes caused the
+  pending tier-0 and tier-1 merges to complete.
+- Cleanup completed in 9.46 seconds, the governor reported
+  `state=settled waited_ms=400`, L5 was `25/6`,
+  `K_FIELD_DRIFT_LEVELS=0`, and the process exited 0.
+- The fused-promotion test now asserts that both ordinary and reopened shutdown
+  return only when no actionable compaction cascade remains.
+
+The interrupted directories
+`local-axiom-fusion-max4-confirm-100m-20260819T164157Z-2` and
+`local-axiom-fusion-max4-notimeout-100m-20260819T164715Z-2` are diagnostic
+artifacts, not completed performance samples. Do not include them in an A/B
+table.
 
 Current fused-promotion implementation:
 
