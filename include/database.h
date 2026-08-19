@@ -1057,9 +1057,23 @@ private:
         uint8_t kind;                // 0 = entry, 1 = rotate (payload = new path)
         uint8_t payload[kWalCellPayload];
     };
+    // Producers modify enqueue_position on every Put while the drainer modifies
+    // dequeue_position for every consumed entry. Keeping the cursors as adjacent
+    // scalar members made those independent writes share a cache line, adding a
+    // producer<->consumer ownership transfer to the already-contended producer
+    // fetch_add. The wrapper sizes make separation a compile-time invariant,
+    // rather than relying on incidental Database member layout.
+    struct alignas(64) WalRingProducerCursor {
+        std::atomic<uint64_t> position{0};
+    };
+    struct alignas(64) WalRingConsumerCursor {
+        uint64_t position = 0;
+    };
+    static_assert(sizeof(WalRingProducerCursor) == 64);
+    static_assert(sizeof(WalRingConsumerCursor) == 64);
     std::unique_ptr<WalRingCell[]> wal_ring_;
-    std::atomic<uint64_t> wal_ring_enq_{0};
-    uint64_t wal_ring_deq_ = 0;      // drainer-only
+    WalRingProducerCursor wal_ring_enq_;
+    WalRingConsumerCursor wal_ring_deq_;  // drainer-only
     std::thread wal_drain_thread_;
     // Periodic malloc_trim worker (see malloc_trim_interval_ms).
     std::thread malloc_trim_thread_;

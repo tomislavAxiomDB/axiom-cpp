@@ -5075,7 +5075,8 @@ void Database::FlushMemtableSet(MemtableSet* memtable_set, const std::string& wa
 void Database::WalRingEnqueue(uint8_t kind, const uint8_t* key, size_t key_len,
                               const uint8_t* value, size_t value_len, uint64_t op_seq) {
     const uint64_t mask = kWalRingCells - 1;
-    const uint64_t pos = wal_ring_enq_.fetch_add(1, std::memory_order_relaxed);
+    const uint64_t pos =
+        wal_ring_enq_.position.fetch_add(1, std::memory_order_relaxed);
     WalRingCell& c = wal_ring_[pos & mask];
     // Cell free when its sequence equals our position. Waiting here means the
     // ring is FULL (drainer more than 32K entries behind) — deliberate bounded
@@ -5178,11 +5179,12 @@ void Database::WalDrainThreadMain() {
         dirty_since_fsync = false;
     };
     while (true) {
-        WalRingCell& c = wal_ring_[wal_ring_deq_ & mask];
-        if (c.seq.load(std::memory_order_acquire) != wal_ring_deq_ + 1) {
+        WalRingCell& c = wal_ring_[wal_ring_deq_.position & mask];
+        if (c.seq.load(std::memory_order_acquire) != wal_ring_deq_.position + 1) {
             maybe_fsync(/*force=*/false);
             if (wal_drain_stop_.load(std::memory_order_relaxed) &&
-                wal_ring_enq_.load(std::memory_order_acquire) == wal_ring_deq_) {
+                wal_ring_enq_.position.load(std::memory_order_acquire) ==
+                    wal_ring_deq_.position) {
                 maybe_fsync(/*force=*/true);
                 break;  // stopped and fully drained
             }
@@ -5210,8 +5212,9 @@ void Database::WalDrainThreadMain() {
             // this inside its batch loop; the rotation cell is consumed alone,
             // so it must be released here — omitting it deadlocks the drainer on
             // this cell and, once the ring fills, every writer with it.)
-            c.seq.store(wal_ring_deq_ + kWalRingCells, std::memory_order_release);
-            wal_ring_deq_++;
+            c.seq.store(wal_ring_deq_.position + kWalRingCells,
+                        std::memory_order_release);
+            wal_ring_deq_.position++;
         } else {
             // Drain a RUN of ready data cells under ONE wal_mutex_ acquisition.
             // This lock was previously taken and released per entry — 1.4M
@@ -5234,8 +5237,9 @@ void Database::WalDrainThreadMain() {
             if (wal_) wal_batch = wal_->BeginBatch();
             unsigned drained = 0;
             for (;;) {
-                WalRingCell& cc = wal_ring_[wal_ring_deq_ & mask];
-                if (cc.seq.load(std::memory_order_acquire) != wal_ring_deq_ + 1) break;
+                WalRingCell& cc = wal_ring_[wal_ring_deq_.position & mask];
+                if (cc.seq.load(std::memory_order_acquire) !=
+                    wal_ring_deq_.position + 1) break;
                 if (cc.kind != 0) break;  // rotation: next outer pass handles it
                 if (wal_) {
                     wal_->AppendRawBatched(cc.payload, cc.key_len, cc.payload + cc.key_len,
@@ -5243,8 +5247,9 @@ void Database::WalDrainThreadMain() {
                     dirty_since_fsync = true;
                 }
                 // Free the cell (writers may reuse it immediately).
-                cc.seq.store(wal_ring_deq_ + kWalRingCells, std::memory_order_release);
-                wal_ring_deq_++;
+                cc.seq.store(wal_ring_deq_.position + kWalRingCells,
+                             std::memory_order_release);
+                wal_ring_deq_.position++;
                 if (++drained >= kWalDrainBatch) break;
             }
         }
