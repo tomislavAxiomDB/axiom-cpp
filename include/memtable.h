@@ -78,6 +78,7 @@ struct MemtableRecord {
     MemSpan key() const { return {slot->key, slot->key_len}; }
     MemSpan value() const { return {slot->value, slot->value_len}; }
     uint64_t sequence_number() const { return slot->sequence_number; }
+    uint64_t hash() const { return slot->hash; }
 };
 using MemtableSnapshot = MmapLargeVector<MemtableRecord>;
 static_assert(sizeof(MemtableRecord) == sizeof(void*),

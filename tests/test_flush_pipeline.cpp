@@ -134,6 +134,12 @@ int main() {
         std::cerr << "inline snapshot sorting failed\n";
         return 1;
     }
+    for (const axiom::MemtableRecord& record : inline_snapshots.front()) {
+        if (record.hash() != axiom::MemSpanHash{}(record.key())) {
+            std::cerr << "snapshot did not preserve the stored key hash\n";
+            return 1;
+        }
+    }
 
     std::optional<axiom::BucketMetadata> metadata = axiom::FlushMemtables(
         memtables, "bucket-0", data_dir.string(), 16, 16, 3, nullptr, error,

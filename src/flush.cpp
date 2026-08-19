@@ -372,7 +372,14 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         // current-SST witness buffer.  The former is folded once per flush;
         // the latter is taken and persisted at each SST seal.
         if (trl_map != nullptr) {
-            const uint64_t route_hash = trl_map->HashOfKey(key.data, key.len);
+            // Put already computed and retained this exact XXH3 hash in the
+            // immutable slot. Reuse it instead of hashing every key again on
+            // the flush path. MemSpanHash historically maps an empty key to
+            // zero, while TRLMap::HashOfKey hashes the empty byte string, so
+            // retain the old flush behavior for that edge case.
+            const uint64_t route_hash =
+                key.len != 0 ? winner_record->hash()
+                             : trl_map->HashOfKey(key.data, key.len);
             flush_all_hashes.push_back(route_hash);
             segment_hashes.push_back(route_hash);
             if (segment_hashes.size() >= 65536) flush_segment_hashes();
