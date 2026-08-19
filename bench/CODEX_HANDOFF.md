@@ -1,13 +1,14 @@
 # Axiom AWS Benchmark Handoff
 
-Updated: 2026-08-18 UTC
+Updated: 2026-08-19 UTC
 
 ## How to continue
 
 Read this file completely before acting. Treat the measurements below as
 completed evidence; do not rerun them unless a replicate is explicitly needed.
-The immediate next experiment is the SplinterDB 48 MiB memtable arm described
-at the end.
+The immediate next experiment is the AWS fused-L0 100M load described in the
+2026-08-19 section below. The older SplinterDB next-step text at the end is
+retained only as historical context and is explicitly superseded.
 
 When giving the user a remote command, provide the complete copy/paste-ready
 command block. Do not provide narration in place of commands. Never put `exit`
@@ -27,6 +28,73 @@ when requested.
 - The dynamic allocator grants a preferred large generation when space is
   available, shrinks later concurrent generations to an aligned minimum, and
   accounts for live reservations against the pipeline budget.
+
+## 2026-08-19 current state: fused L0 promotion
+
+Current fused-promotion implementation:
+
+- `84363e5 Fuse sealed memtables into L0 promotion`
+- Its parent, `b7897ef Adapt memtable shards at generation boundaries`, is the
+  adaptive-shard implementation that produced the latest AWS result.
+
+The new promotion path preserves an exact size-tiered generation while merging
+a bounded sealed `MemtableSet` tail directly with existing L0 disk runs into
+one tier-1 output. Memory records create output TRL witnesses but are excluded
+from source-route retirement because no L0 route exists for them. Disk and
+memory inputs are ordered by operation-sequence frontier, so concurrent
+out-of-order flush completion cannot resurrect an older value. Output metadata
+and TRL witnesses publish before memory-reader retirement and WAL unlink.
+Failure requeues the claimed sets with their WALs intact; `ForceFlush` disables
+tail holding so a partial generation cannot hang shutdown.
+
+Controls and evidence:
+
+- YCSB property: `axiom.fused_l0_promotion` (default `true`)
+- Load-gate environment: `AXIOM_FUSED_L0_PROMOTION=true|false`
+- Config record: `fused_l0_promotion=0|1`
+- Cleanup counter: `[axiom-fused-l0] promotions=N`
+- Design and recovery contract: `docs/fused_l0_promotion.md`
+- Focused newest-wins + WAL/TRL reopen test:
+  `tests/test_fused_l0_promotion.cpp`
+
+Local final validation on the 8-vCPU development machine:
+
+- Six Axiom CTest targets passed.
+- The fused test passed under ASan+UBSan.
+- Tag: `local-axiom-fused-final-10m-20260819T073841Z-2`
+- 10M WAL-enabled inserts: 9.68406 s foreground, 4.66166 s cleanup,
+  697,072.02 settled ops/s on the local virtual disk.
+- Three promotions ran; each was 6 disk runs + 2 memory sets at `K=8`.
+- Final physical routes: exactly 10,000,000; duplicate routes: 0.
+- Final routing memory: 12,333,344 bytes, 9.8667 physical-route bpe.
+- `K_FIELD_DRIFT_LEVELS=0`.
+- Reopen gate served 1M existing-key reads with no failure.
+
+An attempted policy that proactively reserved four memory slots (4 disk + 4
+memory) was rejected and is not in the commit: it reduced local foreground
+throughput from 1.219M to 0.782M ops/s by idling flush capacity. The committed
+policy is opportunistic and does not manufacture a larger memory tail.
+
+The feature-off 10M arm is not a settled baseline: shutdown canceled an
+ordinary disk-only compaction, set `routing_requires_reopen=1`, and the gate
+correctly failed its governor/final-K checks. Do not use its short cleanup time
+as a comparison.
+
+Immediate AWS experiment:
+
+- Build the pulled commit, then run the normal 100M load gate once with the
+  proven adaptive-shard/memory configuration and
+  `AXIOM_FUSED_L0_PROMOTION=true`.
+- Use 16 clients, initial 32 adaptive shards, 382,730,240 preferred set bytes,
+  637,534,208 pipeline-budget bytes, four immutable sets, delayed writes off,
+  slowdown/stop thresholds 2/4, automatic flush-sort workers, and pace
+  compensation.
+- Confirm `promotions>0`, record every logged disk/memory input split, and run
+  the 1M reopen gate before making a performance claim.
+- Compare against the pre-fusion adaptive-shard AWS result:
+  `aws-axiom-adaptive-shards-20260819T065136Z-212213`, 40.9593 s foreground,
+  10.714 s cleanup, 1,935,235.41 settled ops/s. Its reported maximum RSS was
+  956,892 KiB.
 
 ## AWS storage baseline
 
@@ -150,7 +218,10 @@ RSS than the selected Axiom configuration, much less CPU parallelism, produces
 cleanup only closes the database and does not impose a RocksDB-like explicit
 full compaction-settling boundary.
 
-## Immediate next experiment
+## Historical Splinter experiment (superseded)
+
+The proposed arm below was the next action on 2026-08-18. It has since been
+superseded by the fused-L0 AWS experiment above.
 
 Run one controlled SplinterDB arm that changes only:
 
