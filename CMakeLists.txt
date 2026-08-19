@@ -163,6 +163,12 @@ if(BUILD_TESTING)
     add_test(NAME flush_pipeline COMMAND test_flush_pipeline)
     set_tests_properties(flush_pipeline PROPERTIES TIMEOUT 60)
 
+    add_executable(test_trl_wide_retirement
+        tests/test_trl_wide_retirement.cpp
+    )
+    target_link_libraries(test_trl_wide_retirement PRIVATE axiom_core)
+    add_test(NAME trl_wide_retirement COMMAND test_trl_wide_retirement)
+
     add_executable(test_memtable_budget
         tests/test_memtable_budget.cpp
     )

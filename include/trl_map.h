@@ -1356,7 +1356,7 @@ private:
         uint32_t bitOff;
         uint64_t la;    // full-width lookahead extraction for the target level
         uint64_t hash;  // for the per-hash fallback
-        uint8_t consumed_mask;  // bit i set = shared values[i] already removed
+        uint64_t consumed_mask;  // bit i set = shared values[i] already removed
     };
     using RemoveBatchItems = MmapLargeVector<RemoveBatchItem>;
     // Grouped-by-chunk core: one in-place linear repack per touched chunk,

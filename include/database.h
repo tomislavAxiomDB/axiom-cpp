@@ -288,8 +288,8 @@ struct DatabaseConfig {
     // Every tier's TRLMap level starts at the same bit_space_power/lookahead_bits;
     // load-driven widening sizes each level at runtime.
     bool size_tiered = false;
-    uint32_t k_l0 = 8;        // tier 0: ids == merge trigger == hard cap
-    uint32_t k_general = 8;   // CAP on K_t; the graded schedule never exceeds it
+    uint32_t k_l0 = 16;       // tier 0: ids == merge trigger == hard cap
+    uint32_t k_general = 8;   // CAP on deeper K_t; graded tiers never exceed it
 
     // GRADED RUN COUNTS: K_t grades by DISTANCE FROM THE DEEPEST tier -- the deepest
     // holds 2 runs, the one above it 4, and everything above that k_general. The

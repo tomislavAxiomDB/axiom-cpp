@@ -79,6 +79,23 @@ multiplicity even when point lookups are routed efficiently. These costs do not
 invalidate the mechanism; they define what must be measured to establish the
 net frontier movement.
 
+## Initial cross-layer evidence
+
+A local 100M-insert experiment illustrates the mechanism without yet
+establishing the complete frontier. Increasing only L0 run fanout from 8 to 16
+avoided a final full-dataset compaction at this scale. Two K=16 repetitions
+averaged 810,245 fully-settled ops/s, 20.2% above the clean K=8 reference, while
+total compaction reads and writes each fell by about 38%. Final routing memory
+increased by 5.76%, but the measured absent-key query FPR remained exactly
+0.045317 under the same governor target. A one-million present-key reopen test
+used 1.012087 bucket probes per query with no missing reads or fallback passes.
+
+This is the kind of cross-layer point the paper should turn into a frontier:
+TRLMap pays a modest routing-memory increment for greater run multiplicity,
+which reduces physical rewrites without increasing the governed absent-key
+FPR. The current evidence is one device and one dataset boundary, so it should
+be presented as motivation until the full matched sweep below is complete.
+
 ## Two levels of contribution
 
 1. **Data-structure contribution.** A compact approximate map from keys to

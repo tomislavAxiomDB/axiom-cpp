@@ -346,8 +346,15 @@ void AxiomDB::Init() {
       *props_, "axiom.flush_sort_threads", c.num_flush_sort_threads);
   c.num_compaction_threads = U64(*props_, "axiom.compaction_threads", 4);
   c.merge_partitions = U64(*props_, "axiom.merge_partitions", c.merge_partitions);
-  c.k_l0 = U64(*props_, "axiom.k", 8);
-  c.k_general = c.k_l0;
+  // `axiom.k` is the legacy uniform setting. New callers can widen L0
+  // independently: TRLMap makes the extra L0 run-id bit cheap because L0
+  // holds a small fraction of the routes, while deeper levels retain the
+  // narrower default cap.
+  const uint64_t legacy_k = U64(*props_, "axiom.k", c.k_l0);
+  c.k_l0 = U64(*props_, "axiom.k_l0", legacy_k);
+  c.k_general = U64(
+      *props_, "axiom.k_general",
+      props_->ContainsKey("axiom.k") ? legacy_k : c.k_general);
   c.trlmap_bit_space_power = U64(*props_, "axiom.trlmap_bsp", c.trlmap_bit_space_power);
   c.trlmap_lookahead_bits = U64(*props_, "axiom.trlmap_lookahead", c.trlmap_lookahead_bits);
   c.trlmap_governor_fill_target = Double(
@@ -388,6 +395,8 @@ void AxiomDB::Init() {
             << " compaction_threads=" << c.num_compaction_threads
             << " merge_partitions=" << c.merge_partitions
             << " lsm_k=" << c.k_l0
+            << " lsm_k_l0=" << c.k_l0
+            << " lsm_k_general=" << c.k_general
             << " fused_l0_promotion=" << (c.fused_l0_promotion ? 1 : 0)
             << " coalesced_l0_flush=" << (c.coalesced_l0_flush ? 1 : 0)
             << " trl_initial_bsp=" << c.trlmap_bit_space_power
@@ -445,16 +454,19 @@ void AxiomDB::Cleanup() {
                 << " busy_ns=" << io.busy_ns[i]
                 << " inflight=" << io.inflight[i] << '\n';
     }
+    uint64_t cpu_before[axiom::CpuAccount::kNumCpuClasses]{};
+    uint64_t cpu_wall_before[axiom::CpuAccount::kNumCpuClasses]{};
+    uint64_t cpu_spans_before[axiom::CpuAccount::kNumCpuClasses]{};
     for (int i = 0; i < axiom::CpuAccount::kNumCpuClasses; ++i) {
       const auto c = static_cast<axiom::CpuAccount::Class>(i);
       const auto& counters = axiom::CpuAccount::Instance()[c];
+      cpu_before[i] = counters.cpu_ns.load(std::memory_order_relaxed);
+      cpu_wall_before[i] = counters.wall_ns.load(std::memory_order_relaxed);
+      cpu_spans_before[i] = counters.spans.load(std::memory_order_relaxed);
       std::cerr << "[axiom-cpu-foreground] class=" << axiom::CpuAccount::Name(c)
-                << " cpu_ns="
-                << counters.cpu_ns.load(std::memory_order_relaxed)
-                << " wall_ns="
-                << counters.wall_ns.load(std::memory_order_relaxed)
-                << " spans="
-                << counters.spans.load(std::memory_order_relaxed) << '\n';
+                << " cpu_ns=" << cpu_before[i]
+                << " wall_ns=" << cpu_wall_before[i]
+                << " spans=" << cpu_spans_before[i] << '\n';
     }
     StopRoutingSampler(db_.get());
     // YCSB's throughput interval has already ended. Settle the final partial
@@ -463,6 +475,30 @@ void AxiomDB::Cleanup() {
     // is valid only after replay, so final in-memory route metrics are
     // deliberately suppressed below rather than mislabeled as durable state.
     db_->Shutdown();
+    const auto io_after_cleanup = axiom::IoAccount::Instance().Snapshot();
+    for (int i = 0; i < axiom::IoAccount::kNumClasses; ++i) {
+      const auto c = static_cast<axiom::IoAccount::Class>(i);
+      std::cerr << "[axiom-io-cleanup] class=" << axiom::IoAccount::Name(c)
+                << " ops=" << (io_after_cleanup.ops[i] - io.ops[i])
+                << " bytes=" << (io_after_cleanup.bytes[i] - io.bytes[i])
+                << " busy_ns="
+                << (io_after_cleanup.busy_ns[i] - io.busy_ns[i])
+                << " inflight=" << io_after_cleanup.inflight[i] << '\n';
+    }
+    for (int i = 0; i < axiom::CpuAccount::kNumCpuClasses; ++i) {
+      const auto c = static_cast<axiom::CpuAccount::Class>(i);
+      const auto& counters = axiom::CpuAccount::Instance()[c];
+      std::cerr << "[axiom-cpu-cleanup] class=" << axiom::CpuAccount::Name(c)
+                << " cpu_ns="
+                << (counters.cpu_ns.load(std::memory_order_relaxed) -
+                    cpu_before[i])
+                << " wall_ns="
+                << (counters.wall_ns.load(std::memory_order_relaxed) -
+                    cpu_wall_before[i])
+                << " spans="
+                << (counters.spans.load(std::memory_order_relaxed) -
+                    cpu_spans_before[i]) << '\n';
+    }
     std::cerr << "[axiom-fused-l0] promotions="
               << db_->GetFusedL0PromotionCount() << '\n';
     std::cerr << "[axiom-coalesced-l0] flushes="

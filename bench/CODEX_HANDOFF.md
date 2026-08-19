@@ -12,16 +12,20 @@ and neutral end to end on the local device; keep it experimental rather than
 using it as the performance default. The older SplinterDB next-step text at the
 end is retained only as historical context and is explicitly superseded.
 
-The next mechanism is ordinary L0 co-flush, implemented independently of that
-experiment. It rendezvouses consecutive completed sets and writes them as one
-L0 run, persists the run's logical generation span, and counts those logical
-positions when deciding and executing L0 promotion. The second set closes a
-cohort without a timer; `ForceFlush` drains a final singleton. It reads no
-existing run and never writes directly to tier 1. The old
-`fused_l0_promotion` gate is now default-off; `coalesced_l0_flush` is
-also default-off after the local profile below. See
-`docs/coalesced_l0_flush.md` and
-`tests/test_coalesced_l0_flush.cpp`.
+The current measured improvement is a wider L0 fanout: 16 L0 runs with the
+deeper-tier cap retained at 8. Two independent local 100M runs improved mean
+fully-settled throughput by 20.2% over the clean K=8 reference by avoiding an
+otherwise unnecessary final full-dataset compaction. This is now the default
+layout for new databases. The older `axiom.k` property remains a uniform-K
+compatibility control; new callers can use `axiom.k_l0` and
+`axiom.k_general` independently. Existing databases retain their persisted
+layout and cannot be silently reopened under a different K.
+
+Both earlier flush-fusion mechanisms remain experimental and default-off.
+`fused_l0_promotion` merges memory directly into tier 1;
+`coalesced_l0_flush` writes consecutive completed sets as one L0 run. See
+`docs/fused_l0_promotion.md`, `docs/coalesced_l0_flush.md`, and the results
+below. Neither is part of the current performance default.
 
 When giving the user a remote command, provide the complete copy/paste-ready
 command block. Do not provide narration in place of commands. Never put `exit`
@@ -41,6 +45,60 @@ when requested.
 - The dynamic allocator grants a preferred large generation when space is
   available, shrinks later concurrent generations to an aligned minimum, and
   accounts for live reservations against the pipeline budget.
+
+## 2026-08-19 current state: wider L0 fanout
+
+Phase-separated I/O accounting showed that the local K=8 load was not limited
+by a foreground serialization point. It performed another full-dataset
+compaction after the YCSB foreground interval:
+
+- Reference tag: `axiom-cleanup-attribution-20260819T201642Z-2`
+- 100M inserts: 916,618 raw ops/s, 39.2998 s cleanup, 673,868.98 settled
+  ops/s, 952,380 KiB maximum RSS.
+- Total compaction I/O across foreground and cleanup: 31.80 GB read and
+  31.52 GB written.
+
+Setting L0 K to 16 keeps this 100M database in L0/L1/L2 instead of creating
+the stable-bottom run at this boundary. Two clean runs completed:
+
+| tag | raw ops/s | cleanup s | settled ops/s | max RSS KiB |
+|---|---:|---:|---:|---:|
+| `axiom-lsmk16-widefix-20260819T203709Z-2` | 987,952 | 20.1572 | 823,877.96 | 1,002,992 |
+| `axiom-lsmk16-confirm-20260819T204750Z-2` | 856,103 | 8.72356 | 796,612.42 | 981,608 |
+
+The K=16 mean is 922,028 raw and 810,245 settled ops/s. Relative to the clean
+K=8 reference, mean settled throughput improved 20.2% and mean total elapsed
+time fell 16.8%. Raw throughput varied in both directions, which is why the
+settled result and phase I/O are the evidence: mean total compaction traffic
+fell to 19.71 GB read and 19.46 GB written, about 38% less in each direction.
+
+The cost is explicit and small at this scale. Mean final routing memory was
+120,668,376 bytes versus 114,094,304 at K=8 (+5.76%); mean maximum RSS was
+992,300 KiB (+4.19%). The one-million absent-key probe produced exactly the
+same query FPR in all three runs: 0.045317, with 0.046402 mean false candidates.
+
+The confirmation database was closed, reopened, and served 1,000,000 existing-
+key reads with no errors or fallback passes. Those reads used 1.012087 bucket
+probes per query: 12,087 extra false-candidate probes, or 1.2087% of successful
+queries. Restart replay preserved all 100,000,000 routes.
+
+The previous exact-retirement implementation stored source-consumption state
+in an 8-bit mask. A 16-run merge therefore aborted rather than being allowed to
+leave routes pointing at deleted runs. The mask is now 64 bits, all retirement
+loops cover the complete source vector, and `test_trl_wide_retirement` inserts
+and retires 16 distinct source values. The structure retains a loud 64-source
+bound rather than silently truncating provenance.
+
+The load gate now records and checks `lsm_k_l0` and `lsm_k_general` and defaults
+to 16/8. The YCSB adapter accepts the two independent properties while keeping
+legacy `axiom.k` behavior. `DatabaseConfig` and the native benchmark defaults
+also use 16/8 for newly created databases.
+
+An independent parallel positional compaction-output writer was tested and
+rejected. Tag `axiom-compaction-pwrite2-20260819T202449Z-2` reached 674,811.64
+settled ops/s, only +0.14% over the adjacent reference, with higher device
+queueing. Its implementation was removed. The foreground/cleanup I/O and CPU
+diagnostics used to identify the real rewrite remain.
 
 ## 2026-08-19 current state: coalesced L0 flush
 

@@ -7031,29 +7031,21 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
     const uint8_t vBits = st.cfg.valueBits;
     const uint32_t bpe = st.bitsPerEntry;
     const MigrationState* mig = lay.mig;
-    // HARD CAP, PREVIOUSLY SILENT. consumed_mask is a uint8_t indexing this vector, so
-    // four separate loops here stop at `vi < 8` and every value past the eighth is
-    // ignored -- meaning its routes are never retired. The flip sweep runs at merge
-    // commit and its inputs' files are unlinked immediately after ("free-inputs"), so a
-    // silently-skipped value leaves live routes pointing at deleted runs: precisely the
-    // failure DeltaRemoveValues' comment warns about, but arriving through the dense
-    // path instead of the delta.
-    //
-    // This is not hypothetical headroom: the merge observed in the crash log flipped
-    // EXACTLY 8 values (bucket-25, remove-values=[8 10 9 12 11 14 13 15]), sitting on
-    // the boundary. Tier width k_l0/k_general is config-driven, so a 9-input tier is a
-    // configuration change away from silent route loss. Fail loudly instead; widening
-    // consumed_mask past 8 is the real fix if a wider tier is ever wanted.
-    if (values.size() > 8) {
+    // Each request tracks which source values it has already matched. This is
+    // deliberately a fixed word: it keeps RemoveBatchItem at 40 bytes while
+    // supporting fanouts through 64. The former uint8_t silently constrained
+    // a configuration-driven run fanout to eight; retain a loud bound at the
+    // actual representation limit.
+    if (values.size() > 64) {
         std::fprintf(stderr,
                      "[trlmap] FATAL RemoveMatchingBatchFromLevel: %zu remove-values "
-                     "exceeds the 8 that consumed_mask can track; routes for the extras "
+                     "exceeds the 64 that consumed_mask can track; routes for the extras "
                      "would be silently retained against deleted buckets (level=%u)\n",
                      values.size(), level_idx);
         std::abort();
     }
     bool any_here = false;
-    for (size_t i = 0; i < values.size() && i < 8; ++i) {
+    for (size_t i = 0; i < values.size(); ++i) {
         if (LevelForValue(lay.levels, values[i]) == level_idx) { any_here = true; break; }
     }
     if (!any_here) return;
@@ -7087,8 +7079,8 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
         auto fallback = [&]() {
             for (size_t i = g; i < ge; ++i) {
                 std::unordered_map<uint16_t, int> m;
-                for (size_t vi = 0; vi < values.size() && vi < 8; ++vi) {
-                    if (items[i].consumed_mask & (1u << vi)) continue;
+                for (size_t vi = 0; vi < values.size(); ++vi) {
+                    if (items[i].consumed_mask & (uint64_t{1} << vi)) continue;
                     if (LevelForValue(lay.levels, values[vi]) != level_idx) continue;
                     m[values[vi]]++;
                 }
@@ -7212,9 +7204,9 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
                         PackBits(arr, tail, 1, 1);
                         if (laBits > 0) PackBits(arr, tail + 1, items[ri].la, laBits);
                         PackBits(arr, tail + 1 + laBits, matchValue, vBits);
-                        for (size_t vi = 0; vi < values.size() && vi < 8; ++vi)
+                        for (size_t vi = 0; vi < values.size(); ++vi)
                             if (values[vi] == st.cfg.valueMin + matchValue) {
-                                items[ri].consumed_mask |= static_cast<uint8_t>(1u << vi);
+                                items[ri].consumed_mask |= uint64_t{1} << vi;
                                 break;
                             }
                     }
@@ -7319,13 +7311,15 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
                 if (hasRemoves) {
                     const uint16_t v = static_cast<uint16_t>(st.cfg.valueMin + vLocal);
                     int vbit = -1;
-                    for (size_t vi = 0; vi < values.size() && vi < 8; ++vi) {
+                    for (size_t vi = 0; vi < values.size(); ++vi) {
                         if (values[vi] == v) { vbit = static_cast<int>(vi); break; }
                     }
                     if (vbit >= 0) {
                         const uint8_t w = st.value_widths[static_cast<size_t>(vLocal)];
                         for (size_t k = ni; k < ne; ++k) {
-                            if (items[k].consumed_mask & (1u << vbit)) continue;
+                            if (items[k].consumed_mask &
+                                (uint64_t{1} << static_cast<unsigned>(vbit)))
+                                continue;
                             // Inline refreshes arrive in bounded merge-stream batches, so
                             // they must identify the resident entry using the transition's
                             // old-or-full lookahead match. The former commit-time whole-
@@ -7336,7 +7330,8 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
                             if (!LaMatches(laE, items[k].la, laBits, w,
                                            st.cfg.alt_width,
                                            st.cfg.alt_width_active)) continue;
-                            items[k].consumed_mask |= static_cast<uint8_t>(1u << vbit);
+                            items[k].consumed_mask |=
+                                uint64_t{1} << static_cast<unsigned>(vbit);
                             if (refresh_full_width) {
                                 // One request consumes one entry. Rewriting in place keeps
                                 // slot/run multiplicity unchanged and cannot touch another
@@ -7874,7 +7869,7 @@ void TRLMap::RemoveRoutesByHashBatchesIncremental(
                 source_indices.push_back(i);
             }
         }
-        if (level_values.size() > 8) {
+        if (level_values.size() > 64) {
             std::fprintf(stderr,
                          "[trlmap] FATAL provenance removal has %zu values in level %u\n",
                          level_values.size(), li);
@@ -7894,8 +7889,9 @@ void TRLMap::RemoveRoutesByHashBatchesIncremental(
         size_t total = 0;
         for (size_t si : source_indices) total += hashes_by_value[si].size();
         items.reserve(total);
-        const uint8_t all_bits = static_cast<uint8_t>(
-            level_values.size() == 8 ? 0xffu : ((1u << level_values.size()) - 1u));
+        const uint64_t all_bits = level_values.size() == 64
+            ? ~uint64_t{0}
+            : ((uint64_t{1} << level_values.size()) - 1u);
         struct MergeHead {
             uint64_t hash;
             size_t value_index;
@@ -7926,8 +7922,8 @@ void TRLMap::RemoveRoutesByHashBatchesIncremental(
             item.hash = hash;
             // Bits for every non-contributing value start consumed. The dense
             // matcher can therefore remove only this key's source.
-            item.consumed_mask = static_cast<uint8_t>(
-                all_bits & ~(1u << head.value_index));
+            item.consumed_mask =
+                all_bits & ~(uint64_t{1} << head.value_index);
             items.push_back(item);
 
             const auto& hashes = hashes_by_value[source_indices[head.value_index]];
@@ -8029,7 +8025,13 @@ void TRLMap::RemoveRoutesByHashBatchSection(const uint64_t* hashes, size_t n,
     // on the hash). consumed_mask indexes the SHARED values vector, so a
     // value's bit means the same thing in every level pass.
     std::vector<uint32_t> levels_seen;
-    for (size_t vi = 0; vi < values.size() && vi < 8; ++vi) {
+    if (values.size() > 64) {
+        std::fprintf(stderr,
+                     "[trlmap] FATAL RemoveRoutesByHashBatch: %zu remove-values "
+                     "exceeds the 64-bit consumed mask\n", values.size());
+        std::abort();
+    }
+    for (size_t vi = 0; vi < values.size(); ++vi) {
         const uint32_t li = LevelForValue(lay.levels, values[vi]);
         bool seen = false;
         for (uint32_t s : levels_seen) {

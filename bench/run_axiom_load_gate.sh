@@ -35,6 +35,8 @@ memtable_shards=${AXIOM_MEMTABLE_SHARDS:-${threads}}
 adaptive_memtable_shards=${AXIOM_ADAPTIVE_MEMTABLE_SHARDS:-true}
 fused_l0_promotion=${AXIOM_FUSED_L0_PROMOTION:-false}
 coalesced_l0_flush=${AXIOM_COALESCED_L0_FLUSH:-false}
+lsm_k_l0=${AXIOM_LSM_K_L0:-${AXIOM_LSM_K:-16}}
+lsm_k_general=${AXIOM_LSM_K_GENERAL:-8}
 memtable_set_bytes=${AXIOM_MEMTABLE_SET_BYTES:-402653184}
 binary=${ycsb_root}/build-axiom/ycsb
 workload=${ycsb_root}/workloads/axiom-workloada-96b
@@ -104,6 +106,14 @@ case ${coalesced_l0_flush} in
 esac
 if [[ ! ${memtable_set_bytes} =~ ^[1-9][0-9]*$ ]]; then
   printf 'invalid memtable set size: %s\n' "${memtable_set_bytes}" >&2
+  exit 2
+fi
+if [[ ! ${lsm_k_l0} =~ ^[0-9]+$ ]] || (( lsm_k_l0 < 2 )); then
+  printf 'invalid L0 run fanout: %s\n' "${lsm_k_l0}" >&2
+  exit 2
+fi
+if [[ ! ${lsm_k_general} =~ ^[0-9]+$ ]] || (( lsm_k_general < 2 )); then
+  printf 'invalid deeper-tier run fanout: %s\n' "${lsm_k_general}" >&2
   exit 2
 fi
 if [[ ! ${wal_fsync_ms} =~ ^[0-9]+$ ]]; then
@@ -199,7 +209,8 @@ command=(
   -p axiom.flush_sort_threads="${flush_sort_threads}"
   -p axiom.compaction_threads=4
   -p axiom.merge_partitions=2
-  -p axiom.k=8
+  -p axiom.k_l0="${lsm_k_l0}"
+  -p axiom.k_general="${lsm_k_general}"
   -p axiom.malloc_trim_interval_ms=1000
   -p axiom.trlmap_governor_fill=0.785
   -p axiom.trlmap_governor_fpr=0.05
@@ -222,6 +233,8 @@ command=(
   printf 'adaptive_memtable_shards=%s\n' "${adaptive_memtable_shards}"
   printf 'fused_l0_promotion=%s\n' "${fused_l0_promotion}"
   printf 'coalesced_l0_flush=%s\n' "${coalesced_l0_flush}"
+  printf 'lsm_k_l0=%s\nlsm_k_general=%s\n' \
+    "${lsm_k_l0}" "${lsm_k_general}"
   printf 'memtable_pipeline_budget_bytes=%s\nmax_immutable_memtable_sets=%s\n' \
     "${pipeline_budget_bytes}" "${max_immutable_sets}"
   printf 'delayed_write_bytes_per_sec=%s\n' "${delayed_write_bps}"
@@ -247,6 +260,8 @@ command=(
   printf 'adaptive_memtable_shards=%s\n' "${adaptive_memtable_shards}"
   printf 'fused_l0_promotion=%s\n' "${fused_l0_promotion}"
   printf 'coalesced_l0_flush=%s\n' "${coalesced_l0_flush}"
+  printf 'lsm_k_l0=%s\nlsm_k_general=%s\n' \
+    "${lsm_k_l0}" "${lsm_k_general}"
   printf 'memtable_pipeline_budget_bytes=%s\nmax_immutable_memtable_sets=%s\n' \
     "${pipeline_budget_bytes}" "${max_immutable_sets}"
   printf 'delayed_write_bytes_per_sec=%s\n' "${delayed_write_bps}"
@@ -349,6 +364,12 @@ fi
 if ! grep -Fq " coalesced_l0_flush=${coalesced_l0_flush_num}" "${log}"; then
   add_gate_failure coalesced_l0_config_mismatch
 fi
+if ! grep -Fq " lsm_k_l0=${lsm_k_l0}" "${log}"; then
+  add_gate_failure lsm_k_l0_config_mismatch
+fi
+if ! grep -Fq " lsm_k_general=${lsm_k_general}" "${log}"; then
+  add_gate_failure lsm_k_general_config_mismatch
+fi
 if ! grep -Eq '^\[axiom-coalesced-l0\] flushes=[0-9]+ input_sets=[0-9]+ max_batch=[0-9]+' "${log}"; then
   add_gate_failure coalesced_l0_diagnostics_missing
 fi
@@ -379,6 +400,8 @@ fi
   printf 'adaptive_memtable_shards=%s\n' "${adaptive_memtable_shards}"
   printf 'fused_l0_promotion=%s\n' "${fused_l0_promotion}"
   printf 'coalesced_l0_flush=%s\n' "${coalesced_l0_flush}"
+  printf 'lsm_k_l0=%s\nlsm_k_general=%s\n' \
+    "${lsm_k_l0}" "${lsm_k_general}"
   printf 'memtable_pipeline_budget_bytes=%s\nmax_immutable_memtable_sets=%s\n' \
     "${pipeline_budget_bytes}" "${max_immutable_sets}"
   printf 'delayed_write_bytes_per_sec=%s\n' "${delayed_write_bps}"
