@@ -15,6 +15,14 @@ disk runs have completed that the missing slots fit inside the configured
 immutable-set bound. They do not idle an in-flight disk prefix to manufacture a
 larger batch.
 
+The disk-plus-memory completeness predicate is also the upstream-demand signal
+for tier 1. If tier 1 is full while an L0 generation is logically complete, the
+scheduler drains tier 1 before attempting the fused promotion. Counting only
+physical L0 runs there would deadlock: the held memory tail cannot become a
+physical run, while the fused generation cannot publish until tier 1 makes
+room. L0 candidacy, downstream demand propagation, and cleanup quiescence all
+therefore use the same logical-generation predicate.
+
 ## Ownership and visibility
 
 The compaction worker claims the missing sets under `compacting_mutex_` and
@@ -86,5 +94,5 @@ cleanup emits:
 ```
 
 Each promotion also logs its disk-run and memory-set input counts. The focused
-test verifies newest-value selection before shutdown and durable TRL/WAL
-reconstruction after reopen.
+test verifies newest-value selection, crosses the first full-tier-1 demand
+boundary, and checks durable TRL/WAL reconstruction after reopen.

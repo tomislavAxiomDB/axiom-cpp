@@ -669,6 +669,37 @@ size_t Database::TierBacklogLocked(uint32_t tier) const {
     return backlog;
 }
 
+bool Database::FusedL0GenerationReady() const {
+    if (!config_.size_tiered || !config_.fused_l0_promotion ||
+        force_flush_active_.load(std::memory_order_acquire))
+        return false;
+
+    const auto runs = bucket_id_allocator_->GetCompleteRunsInTier(0);
+    if (runs.empty() || !runs.front().generation_seq.has_value()) return false;
+
+    const uint64_t generation = *runs.front().generation_seq;
+    std::vector<uint8_t> present(config_.k_l0, 0);
+    for (const auto& run : runs) {
+        if (!run.generation_seq.has_value() ||
+            *run.generation_seq != generation)
+            break;
+        if (run.generation_slot.has_value() &&
+            *run.generation_slot < present.size())
+            present[*run.generation_slot] = 1;
+    }
+
+    std::lock_guard<std::mutex> queue_lock(flush_queue_mutex_);
+    for (const auto& queued : flush_queue_) {
+        MemtableSet* set = queued.first;
+        if (set == nullptr || set->L0GenerationSeq() != generation) continue;
+        if (set->L0GenerationSlot() < present.size())
+            present[set->L0GenerationSlot()] = 1;
+    }
+    return !present.empty() &&
+           std::all_of(present.begin(), present.end(),
+                       [](uint8_t value) { return value != 0; });
+}
+
 bool Database::TierWantsMerge(uint32_t tier) const {
     // A tier merges iff it is FULL and something upstream needs room in it. Used by both
     // the compaction scheduler and CompactionQuiescent, deliberately: they must agree on
@@ -681,8 +712,9 @@ bool Database::TierWantsMerge(uint32_t tier) const {
     if (bucket_id_allocator_->GetCompleteRunsInTier(tier).size() < k) return false;
     if (tier == 0) return true;   // flushes need a tier-0 id: always under demand
     const uint32_t k_above = RunsPerMergeForTier(tier - 1);
-    return k_above > 0 &&
-           bucket_id_allocator_->GetCompleteRunsInTier(tier - 1).size() >= k_above;
+    if (k_above == 0) return false;
+    if (tier == 1 && FusedL0GenerationReady()) return true;
+    return bucket_id_allocator_->GetCompleteRunsInTier(tier - 1).size() >= k_above;
 }
 
 uint32_t Database::RunsPerMergeForTier(uint32_t tier) const {
@@ -3667,34 +3699,7 @@ bool Database::TryCompactOneTier() {
         const size_t runs = t == 0
             ? bucket_id_allocator_->GetPhysicalRunCountInTier(0)
             : bucket_id_allocator_->GetCompleteRunsInTier(static_cast<uint32_t>(t)).size();
-        bool fused_ready = false;
-        if (t == 0 && config_.fused_l0_promotion &&
-            !force_flush_active_.load(std::memory_order_acquire)) {
-            const auto l0_runs = bucket_id_allocator_->GetCompleteRunsInTier(0);
-            if (!l0_runs.empty() && l0_runs.front().generation_seq.has_value()) {
-                const uint64_t generation = *l0_runs.front().generation_seq;
-                std::vector<uint8_t> present(config_.k_l0, 0);
-                for (const auto& run : l0_runs) {
-                    if (!run.generation_seq.has_value() ||
-                        *run.generation_seq != generation)
-                        break;
-                    if (run.generation_slot.has_value() &&
-                        *run.generation_slot < present.size())
-                        present[*run.generation_slot] = 1;
-                }
-                std::lock_guard<std::mutex> queue_lock(flush_queue_mutex_);
-                for (const auto& queued : flush_queue_) {
-                    MemtableSet* set = queued.first;
-                    if (set == nullptr || set->L0GenerationSeq() != generation)
-                        continue;
-                    if (set->L0GenerationSlot() < present.size())
-                        present[set->L0GenerationSlot()] = 1;
-                }
-                fused_ready = !present.empty() &&
-                    std::all_of(present.begin(), present.end(),
-                                [](uint8_t v) { return v != 0; });
-            }
-        }
+        const bool fused_ready = t == 0 && FusedL0GenerationReady();
         // Publish run-count pressure for write backpressure BEFORE the under-trigger
         // skip: a tier below its trigger still contributes (its pct is just < 100), and
         // computing the max only over candidates would report zero pressure exactly when

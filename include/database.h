@@ -634,6 +634,13 @@ public:
     // demand-driven merge condition. Shared by the scheduler and CompactionQuiescent so
     // "work remains" cannot mean two different things in the two places.
     bool TierWantsMerge(uint32_t tier) const;
+    // True when the oldest L0 generation has every slot represented by either
+    // a complete disk run or a sealed set still in the flush queue.  This is
+    // the single demand predicate for fused L0: both L0 scheduling and the
+    // downstream tier's "upstream needs room" decision must count the same
+    // logical generation, or a full tier 1 can deadlock a 6-disk + 2-memory
+    // generation that cannot publish into it.
+    bool FusedL0GenerationReady() const;
     // K_t for `tier`: the graded run count, which is simultaneously that tier's
     // bucket-id range, its merge trigger, its hard run cap, and (as
     // ceil(log2 K_t)) its TRLMap level's value width. One number, four roles --

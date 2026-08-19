@@ -61,7 +61,12 @@ int main() {
     config.malloc_trim_interval_ms = 0;
 
     constexpr size_t kKeys = 4096;
-    constexpr size_t kWrites = 400000;
+    // Cross the first downstream-capacity boundary.  Four fused L0 outputs
+    // fill tier 1 in this geometry; the fifth used to deadlock because tier 1
+    // looked only at physical L0 runs and ignored the queued memory tail that
+    // made the upstream generation logically complete.
+    constexpr size_t kWrites = 2000000;
+    constexpr uint64_t kMinPromotions = 5;
     std::vector<std::array<uint8_t, 16>> expected(kKeys);
     uint64_t fused_promotions = 0;
     {
@@ -84,12 +89,15 @@ int main() {
 
         const auto deadline = std::chrono::steady_clock::now() +
                               std::chrono::seconds(15);
-        while (db.GetFusedL0PromotionCount() == 0 &&
+        while (db.GetFusedL0PromotionCount() < kMinPromotions &&
                std::chrono::steady_clock::now() < deadline)
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         fused_promotions = db.GetFusedL0PromotionCount();
-        if (fused_promotions == 0) {
-            std::cerr << "workload did not execute a fused L0 promotion\n";
+        if (fused_promotions < kMinPromotions) {
+            std::cerr << "workload did not cross the fused L0 downstream "
+                         "capacity boundary: promotions="
+                      << fused_promotions << " expected-at-least="
+                      << kMinPromotions << '\n';
             return 1;
         }
 
