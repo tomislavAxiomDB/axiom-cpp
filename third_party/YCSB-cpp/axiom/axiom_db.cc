@@ -306,6 +306,14 @@ void AxiomDB::Init() {
   c.data_directory = props_->GetProperty("axiom.dbpath", "./axiom-ycsb-data");
   c.size_tiered = Bool(*props_, "axiom.size_tiered", true);
   c.disable_wal = Bool(*props_, "axiom.disable_wal", false);
+  c.wal_max_bytes_threshold = U64(
+      *props_, "axiom.wal_max_bytes", c.wal_max_bytes_threshold);
+  c.wal_max_entries_threshold = U64(
+      *props_, "axiom.wal_max_entries", c.wal_max_entries_threshold);
+  if (c.wal_max_bytes_threshold == 0 || c.wal_max_entries_threshold == 0) {
+    throw std::runtime_error(
+        "axiom WAL byte and entry thresholds must both be positive");
+  }
   c.num_memtables = U64(*props_, "axiom.memtable_shards", 0);
   c.max_memtable_size = U64(*props_, "axiom.memtable_bytes", c.max_memtable_size);
   c.memtable_pipeline_budget_bytes = U64(
@@ -345,6 +353,8 @@ void AxiomDB::Init() {
   const bool lazy_segments = lazy_env == nullptr || lazy_env[0] != '0';
   const char* arena_env = std::getenv("MALLOC_ARENA_MAX");
   std::cerr << "AXIOM_CONFIG wal=" << (c.disable_wal ? "disabled" : "enabled")
+            << " wal_max_bytes=" << c.wal_max_bytes_threshold
+            << " wal_max_entries=" << c.wal_max_entries_threshold
             << " memtable_shards=" << c.num_memtables
             << " memtable_bytes_per_shard=" << c.max_memtable_size
             << " memtable_pipeline_budget_bytes="

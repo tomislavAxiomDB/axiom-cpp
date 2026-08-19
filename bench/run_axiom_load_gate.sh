@@ -16,6 +16,8 @@ threads=${4:-16}
 routing_sample_ms=${AXIOM_ROUTING_SAMPLE_MS:-250}
 parallel_remove=${AXIOM_TRLMAP_PARALLEL_REMOVE:-1}
 wal_fsync_ms=${AXIOM_WAL_FSYNC_MS:-5}
+wal_max_bytes=${AXIOM_WAL_MAX_BYTES:-65536}
+wal_max_entries=${AXIOM_WAL_MAX_ENTRIES:-1000}
 disable_wal=${AXIOM_DISABLE_WAL:-false}
 measurement_type=${YCSB_MEASUREMENT_TYPE:-hdrhistogram}
 pace_compensate=${AXIOM_PACE_COMPENSATE:-0}
@@ -44,6 +46,7 @@ fi
 if ! grep -aFq 'flushgate_ns=' "${binary}" ||
    ! grep -aFq 'flushid_ns=' "${binary}" ||
    ! grep -aFq '[axiom-cpu-foreground]' "${binary}" ||
+   ! grep -aFq ' wal_max_bytes=' "${binary}" ||
    ! grep -aFq ' flush_stop_sets=' "${binary}" ||
    ! grep -aFq ' flush_sort_threads=' "${binary}"; then
   printf 'stale Axiom YCSB binary (missing pipeline diagnostics); rebuild it first: %s\n' \
@@ -61,6 +64,14 @@ if [[ ! ${memtable_set_bytes} =~ ^[1-9][0-9]*$ ]]; then
 fi
 if [[ ! ${wal_fsync_ms} =~ ^[0-9]+$ ]]; then
   printf 'invalid WAL fsync interval: %s\n' "${wal_fsync_ms}" >&2
+  exit 2
+fi
+if [[ ! ${wal_max_bytes} =~ ^[1-9][0-9]*$ ]]; then
+  printf 'invalid WAL byte threshold: %s\n' "${wal_max_bytes}" >&2
+  exit 2
+fi
+if [[ ! ${wal_max_entries} =~ ^[1-9][0-9]*$ ]]; then
+  printf 'invalid WAL entry threshold: %s\n' "${wal_max_entries}" >&2
   exit 2
 fi
 if [[ ${disable_wal} != true && ${disable_wal} != false ]]; then
@@ -125,6 +136,8 @@ command=(
   -p operationcount="${record_count}"
   -p axiom.dbpath="${target}"
   -p axiom.disable_wal="${disable_wal}"
+  -p axiom.wal_max_bytes="${wal_max_bytes}"
+  -p axiom.wal_max_entries="${wal_max_entries}"
   -p axiom.size_tiered=true
   -p axiom.memtable_shards="${memtable_shards}"
   -p axiom.memtable_bytes="${memtable_bytes_per_shard}"
@@ -166,8 +179,10 @@ command=(
     "${flush_slowdown_sets}" "${flush_stop_sets}"
   printf 'flush_sort_threads=%s\n' "${flush_sort_threads}"
   printf 'pace_compensate=%s\n' "${pace_compensate}"
-  printf 'wal_fsync_ms=%s\ndisable_wal=%s\nmeasurement_type=%s\n' \
-    "${wal_fsync_ms}" "${disable_wal}" "${measurement_type}"
+  printf 'wal_fsync_ms=%s\nwal_max_bytes=%s\nwal_max_entries=%s\n' \
+    "${wal_fsync_ms}" "${wal_max_bytes}" "${wal_max_entries}"
+  printf 'disable_wal=%s\nmeasurement_type=%s\n' \
+    "${disable_wal}" "${measurement_type}"
 } > "${status}"
 
 {
@@ -186,8 +201,10 @@ command=(
     "${flush_slowdown_sets}" "${flush_stop_sets}"
   printf 'flush_sort_threads=%s\n' "${flush_sort_threads}"
   printf 'pace_compensate=%s\n' "${pace_compensate}"
-  printf 'wal_fsync_ms=%s\ndisable_wal=%s\nmeasurement_type=%s\n' \
-    "${wal_fsync_ms}" "${disable_wal}" "${measurement_type}"
+  printf 'wal_fsync_ms=%s\nwal_max_bytes=%s\nwal_max_entries=%s\n' \
+    "${wal_fsync_ms}" "${wal_max_bytes}" "${wal_max_entries}"
+  printf 'disable_wal=%s\nmeasurement_type=%s\n' \
+    "${disable_wal}" "${measurement_type}"
   printf 'command='
   printf '%q ' env MALLOC_ARENA_MAX=2 AXIOM_TRLMAP_LAZY_SEGS=1 \
     AXIOM_PACE_COMPENSATE="${pace_compensate}" \
