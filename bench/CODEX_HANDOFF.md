@@ -95,6 +95,29 @@ baseline):
   cleanup debt: cleanup was only 2.3% of total runtime, while individual deep
   merges took 24.28 and 27.58 seconds and produced visible admission pauses.
 
+Budget-matched local 100M matrix on the same `/dev/vda2` filesystem, using the
+historical geometry of a 384 MiB preferred set, 512 MiB pipeline, one immutable
+set, 16 writers, WAL, and otherwise identical current-code settings:
+
+| shards | fused | raw ops/s | cleanup s | settled ops/s | max RSS KiB |
+|---|---:|---:|---:|---:|---:|
+| fixed 8 | on | 561,152 | 4.15978 | 548,351.50 | 743,192 |
+| fixed 8 | off | 582,320 | 4.32773 | 568,005.19 | 789,036 |
+| adaptive 32->16 | on | 592,889 | 9.64539 | 560,816.67 | 752,848 |
+| adaptive 32->16 | off | 713,683 | 8.97234 | 670,734.27 | 803,496 |
+
+All four gates completed with no failures. Both adaptive arms observed 16
+writers and shrank once from 32 to 16 shards. The best arm improves over the
+historical `route-debt-levels-100m-v2` result (648,783 raw, 622,009.46 settled,
+808,132 KiB RSS) by 10.0% raw and 7.8% settled at 0.6% lower maximum RSS.
+
+Fusion is counterproductive with `max_immutable_sets=1`: it holds the only
+immutable slot for the entire fused tier-1 merge, preventing the next rotation.
+The next policy correction should require at least one spare immutable slot;
+equivalently, the missing memory tail must be strictly smaller than the
+immutable-set bound. This also excludes the already-rejected 4+4 tail when the
+bound is four while retaining opportunistic 5+3, 6+2, and 7+1 fusion.
+
 An attempted policy that proactively reserved four memory slots (4 disk + 4
 memory) was rejected and is not in the commit: it reduced local foreground
 throughput from 1.219M to 0.782M ops/s by idling flush capacity. The committed
