@@ -1,0 +1,25 @@
+# TurtleKV evaluation record shape: one exact 8-byte binary key and one
+# constant 120-byte value (128 logical bytes per record). The load gate
+# overrides recordcount and operationcount for each measured scale.
+recordcount=400000000
+operationcount=400000000
+workload=core
+
+readallfields=true
+writeallfields=true
+
+readproportion=0.5
+updateproportion=0.5
+scanproportion=0
+insertproportion=0
+
+requestdistribution=zipfian
+insertorder=hashed
+keyencoding=uint64be
+
+fieldcount=1
+fieldlength=120
+field_len_dist=constant
+
+status=true
+status.interval=10

@@ -51,6 +51,7 @@ These properties control the behavior of the YCSB workload itself.
 | `insertstart` | `0` | Starting key for inserts |
 | `zeropadding` | `1` | Minimum number of digits for zero-padding keys (e.g., 1 = no padding, 2 = 01, 4 = 0001) |
 | `keyprefix` | `user` | Prefix for generated keys (applied before zero padding) |
+| `keyencoding` | `decimal` | Key encoding: `decimal` for the traditional prefixed text key, or `uint64be` for an exact 8-byte big-endian integer key |
 
 ## Runtime Properties
 

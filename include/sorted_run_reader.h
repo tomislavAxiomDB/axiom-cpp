@@ -30,9 +30,11 @@ public:
     // 2-byte header (offset of the first record START in the page) to begin the
     // stream at the first fresh record instead of at byte 2. Used by partitioned
     // merges opening a contiguous mid-run sstable subset.
-    // start_page: begin the stream at this page of the OPENED SUBSET (0 = first
-    // page of sst_paths[0]), skipping the pages before it entirely instead of
-    // reading and discarding them. A partitioned merge previously scanned its
+    // start_page: begin the stream at this fixed-slot page of the OPENED SUBSET
+    // (0 = first page of sst_paths[0]). Each SST occupies a 16384-page metadata
+    // slot even when its physical file is short; Open translates that address
+    // to the reader's densely concatenated physical-page space. A partitioned
+    // merge previously scanned its
     // inputs from the subset's first page up to the partition's lower bound,
     // reading up to one sstable (64 MiB) per input per partition off the device
     // purely to throw away -- measured at 4-11% of merge time, all of it O_DIRECT
@@ -83,6 +85,7 @@ public:
 
 private:
     static constexpr size_t kPageSize = 4096;
+    static constexpr size_t kPagesPerSstable = 16384;
     // 1MB read chunks: merge reads are sequential, and the old 16KB requests
     // made every reader chain latency-bound (~0.08ms per 16KB = a ~200MB/s
     // ceiling per stream BEFORE interleaved merge CPU; measured merge bodies

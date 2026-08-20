@@ -164,6 +164,12 @@ if(BUILD_TESTING)
     )
     target_link_libraries(test_flush_pipeline PRIVATE axiom_core)
     add_test(NAME flush_pipeline COMMAND test_flush_pipeline)
+
+    add_executable(test_sorted_run_reader_seek
+        tests/test_sorted_run_reader_seek.cpp
+    )
+    target_link_libraries(test_sorted_run_reader_seek PRIVATE axiom_core)
+    add_test(NAME sorted_run_reader_seek COMMAND test_sorted_run_reader_seek)
     set_tests_properties(flush_pipeline PROPERTIES TIMEOUT 60)
 
     add_executable(test_trl_wide_retirement
@@ -178,6 +184,13 @@ if(BUILD_TESTING)
     target_link_libraries(test_trl_frontier_multiplicity PRIVATE axiom_core)
     add_test(NAME trl_frontier_multiplicity
              COMMAND test_trl_frontier_multiplicity)
+
+    add_executable(test_trl_governor_freeze
+        tests/test_trl_governor_freeze.cpp
+    )
+    target_link_libraries(test_trl_governor_freeze PRIVATE axiom_core)
+    add_test(NAME trl_governor_freeze COMMAND test_trl_governor_freeze)
+    set_tests_properties(trl_governor_freeze PROPERTIES TIMEOUT 10)
 
     add_executable(test_memtable_budget
         tests/test_memtable_budget.cpp

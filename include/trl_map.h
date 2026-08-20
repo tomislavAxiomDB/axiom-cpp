@@ -317,16 +317,27 @@ public:
     // output's stable logical value, one such witness is retained (or refreshed
     // in place during a width epoch) instead of inserting an identical witness
     // and immediately deleting the old one.
+    struct PublishedChunkLockStats {
+        uint64_t acquisitions = 0;
+        uint64_t contended = 0;
+        uint64_t wait_ns = 0;
+        uint64_t hold_ns = 0;
+    };
     struct PublishedRelocationStats {
         uint64_t source_routes = 0;   // physical contributors consumed
         uint64_t inserted_routes = 0;
         uint64_t reused_routes = 0;
         uint64_t refreshed_routes = 0;
+        uint64_t fused_routes = 0;
         uint64_t removed_routes = 0;
         uint64_t sort_ns = 0;
         uint64_t insert_ns = 0;
+        uint64_t fused_ns = 0;
         uint64_t refresh_ns = 0;
         uint64_t remove_ns = 0;
+        PublishedChunkLockStats insert_locks;
+        PublishedChunkLockStats fused_locks;
+        PublishedChunkLockStats remove_locks;
     };
     PublishedRelocationStats RelocatePublishedHashBatchWidthFrozen(
         uint64_t* hashes, uint8_t* masks, size_t n, size_t mask_bytes,
@@ -334,8 +345,7 @@ public:
     // Conservative peak temporary storage inside the primitive. The compact
     // journal buffers owned by the caller are not included.
     static uint64_t PublishedRelocationScratchUpperBound(
-        size_t output_count, size_t source_count, size_t mask_bytes,
-        bool stable_reuse_possible);
+        size_t output_count, size_t mask_bytes, bool stable_reuse_possible);
     // Number of leading hash bits identifying a whole source chunk for all of
     // `values`. The caller must hold AcquireSweepWidthFreeze(). A transfer
     // domain using no more than this many bits cannot split an alias class.
@@ -372,6 +382,17 @@ public:
     void PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value,
                              bool replace = false, bool append_to_run = false,
                              bool width_frozen = false);
+    // Compaction-only destination install over the already sorted relocation
+    // stream. `retained_actions == nullptr` means every hash is a newcomer;
+    // otherwise only action 0 is inserted. Geometry is pinned by the caller's
+    // sweep freeze, so chunk/slot/lookahead are derived as the stream is
+    // consumed instead of materialising PutHashBatchSection's 32-byte routing
+    // record per hash. Every touched destination chunk is still rebuilt once
+    // under its ordinary chunk lock.
+    void PutPublishedHashBatchWidthFrozen(
+        const uint64_t* hashes, const uint8_t* retained_actions, size_t n,
+        size_t insert_count, uint16_t value, bool append_to_run,
+        PublishedChunkLockStats* lock_stats);
     // REMOVE batches are deliberately ONE section (never slice them): the
     // caller's replacement-coverage proof is relative to registry widths
     // pinned across the whole batch — see RemoveRoutesByHashBatch in the .cpp.
@@ -844,6 +865,20 @@ public:
     // level at its (bsp, la) target. Drains wait on this (in addition to
     // compaction quiescence) so a run never freezes a half-converged layout.
     bool GovernorSettled() const { return governor_settled_.load(std::memory_order_relaxed); }
+    // Number of governor lookahead-field migrations deferred because a route
+    // sweep owned the shared width freeze. A deferral is expected under route
+    // load and is retried by the next governor poll; it must never queue an
+    // exclusive waiter that convoys later route sweeps.
+    uint64_t GovernorRelaDeferrals() const {
+        return governor_rela_deferrals_.load(std::memory_order_relaxed);
+    }
+    // Number of full background-geometry passes deferred because at least one
+    // compaction transition was active anywhere in the map. Geometry rebuilds
+    // take the map-wide width freeze, so even an unrelated level would collide
+    // with route sweeps belonging to that transition.
+    uint64_t GovernorTransitionDeferrals() const {
+        return governor_transition_deferrals_.load(std::memory_order_relaxed);
+    }
 
     // Drain forensics: per level, slot fill (entries / 2^bsp) and the width
     // registry histogram summary. Fill >> target means widening is blocked
@@ -1157,11 +1192,11 @@ private:
     // pending OUTPUT's entries are transient copies of still-live inputs,
     // so the contract computation zeroes output levels
     // (contract_zero_mask_), and geometry actions (widen/narrow/rela) are
-    // deferred on ALL in-transition levels (action_freeze_mask_) until the
-    // merge commits and the masks clear — otherwise the governor re-lifts
-    // floor-born levels from the doubled mid-window count and undoes the
-    // fractional-K assignment. Set by the DB scheduler at claim/output
-    // allocation, cleared in its unclaim path.
+    // deferred map-wide while ANY transition bit is set. The actuator freeze
+    // is map-wide too: migrating an unrelated level can otherwise block every
+    // route sweep in the transition. The mask also prevents the governor from
+    // re-lifting floor-born levels from doubled mid-window counts. Set by the
+    // DB scheduler at claim/output allocation, cleared in its unclaim path.
     std::atomic<uint64_t> contract_zero_mask_{0};
     std::atomic<uint64_t> action_freeze_mask_{0};
     std::vector<int> governor_prev_target_;   // per-level last (bsp,la) target key
@@ -1172,6 +1207,8 @@ private:
     // target (no actionable migration needed, fired or deferred). Starts true so
     // non-governor runs and the pre-first-pass window read as settled.
     std::atomic<bool> governor_settled_{true};
+    std::atomic<uint64_t> governor_rela_deferrals_{0};
+    std::atomic<uint64_t> governor_transition_deferrals_{0};
     // Returns true when compaction/flush is caught up (safe to migrate without
     // starving it). Set by the DB; null = always allowed (back-compat).
     std::function<bool()> level_load_compaction_ok_;
@@ -1240,6 +1277,9 @@ private:
     };
     mutable std::array<DupWatch, kTrlMaxLevels> dup_watch_{};
     void ObserveDuplication(const uint64_t* hashes, size_t n, uint16_t value);
+    void ObservePublishedInsertionDuplication(
+        const uint64_t* hashes, const uint8_t* retained_actions, size_t n,
+        size_t insert_count, uint16_t value);
     // See AcquireSweepWidthFreeze(): shared = sweep in flight, exclusive =
     // layout/width transition (widen/narrow/rela/add-level). Always acquired
     // BEFORE widen_mutex_ by the exclusive side.
@@ -1350,6 +1390,13 @@ private:
     // chunk id; these helpers resolve it into the owning level's local
     // storage/lock namespace.
     static void LockLayoutChunk(const Layout& lay, uint64_t chunk_idx);
+    // Diagnostic variant used only by the published compaction kernels. The
+    // lock primitive timestamps the slow path after its initial CAS fails, so
+    // uncontended mutation retains the ordinary fast path and `wait_ns`
+    // measures actual chunk ownership contention rather than clock overhead.
+    static void LockLayoutChunkProfiled(
+        const Layout& lay, uint64_t chunk_idx,
+        PublishedChunkLockStats* stats);
     static void UnlockLayoutChunk(const Layout& lay, uint64_t chunk_idx);
     static bool LayoutChunkSegmentAttached(const Layout& lay, uint64_t chunk_idx);
     static void LockStagingChunk(const MigrationState& mig, uint64_t chunk_idx);
@@ -1457,7 +1504,17 @@ private:
         const uint64_t* hashes, uint8_t* masks, size_t n,
         size_t mask_bytes, const std::vector<uint16_t>& values,
         uint16_t output_value, uint8_t* retained_actions,
-        bool refresh_stable);
+        bool refresh_stable, bool skip_output_level,
+        PublishedChunkLockStats* lock_stats);
+    // Stable-bottom width epochs install newcomers, regenerate one retained
+    // witness, and retire every same-level contributor in one atomic chunk
+    // replacement. Returns the logical source contributors consumed from the
+    // destination physical level (main table plus an optional exact delta).
+    uint64_t FusePublishedStableDestinationWidthFrozen(
+        const uint64_t* hashes, uint8_t* masks, size_t n,
+        size_t mask_bytes, const std::vector<uint16_t>& values,
+        uint16_t output_value, uint8_t* retained_actions,
+        size_t insert_count, PublishedChunkLockStats* lock_stats);
     bool RefreshRoutesBySortedHashBatchWidthFrozen(
         const uint64_t* hashes, size_t n, uint16_t value);
     void CompactWithLayout(const Layout& lay, const uint8_t* key, size_t keyLen,
@@ -1522,8 +1579,10 @@ private:
     void ReLaRepackChunk(Layout& snap, MigrationState& mig,
                          size_t level_index, uint64_t cidx);
     // Set a level's lookahead field to la_new (bsp fixed) to move K = bsp+la
-    // toward the governor's target. Clamped to [1, 56] and bsp+la_new <= 64.
-    void RelaLevelBitspace(size_t level_index, uint32_t la_new);
+    // toward a target. Clamped to [1, 56] and bsp+la_new <= 64. Governor calls
+    // are nonblocking and retry on their next poll; blocking is reserved for
+    // compaction-owned regeneration boundaries where K is a precondition.
+    bool RelaLevelBitspace(size_t level_index, uint32_t la_new, bool blocking);
 };
 
 } // namespace axiom

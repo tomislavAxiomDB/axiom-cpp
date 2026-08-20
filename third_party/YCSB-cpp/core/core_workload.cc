@@ -80,6 +80,9 @@ const string CoreWorkload::ZERO_PADDING_DEFAULT = "1";
 const std::string CoreWorkload::KEY_PREFIX_PROPERTY = "keyprefix";
 const std::string CoreWorkload::KEY_PREFIX_DEFAULT = "user";
 
+const std::string CoreWorkload::KEY_ENCODING_PROPERTY = "keyencoding";
+const std::string CoreWorkload::KEY_ENCODING_DEFAULT = "decimal";
+
 const string CoreWorkload::MIN_SCAN_LENGTH_PROPERTY = "minscanlength";
 const string CoreWorkload::MIN_SCAN_LENGTH_DEFAULT = "1";
 
@@ -134,6 +137,10 @@ void CoreWorkload::Init(const utils::Properties &p) {
 
   zero_padding_ = std::stoi(p.GetProperty(ZERO_PADDING_PROPERTY, ZERO_PADDING_DEFAULT));
   key_prefix_ = p.GetProperty(KEY_PREFIX_PROPERTY, KEY_PREFIX_DEFAULT);
+  key_encoding_ = p.GetProperty(KEY_ENCODING_PROPERTY, KEY_ENCODING_DEFAULT);
+  if (key_encoding_ != "decimal" && key_encoding_ != "uint64be") {
+    throw utils::Exception("Unknown key encoding: " + key_encoding_);
+  }
 
   read_all_fields_ = utils::StrToBool(p.GetProperty(READ_ALL_FIELDS_PROPERTY,
                                                     READ_ALL_FIELDS_DEFAULT));
@@ -225,6 +232,17 @@ ycsbc::Generator<uint64_t> *CoreWorkload::GetFieldLenGenerator(
 std::string CoreWorkload::BuildKeyName(uint64_t key_num) {
   if (!ordered_inserts_) {
     key_num = utils::Hash(key_num);
+  }
+  if (key_encoding_ == "uint64be") {
+    // Fixed-width network order preserves unsigned integer order for ordered
+    // workloads, remains opaque/binary-safe through std::string, and makes the
+    // TurtleKV evaluation's 8-byte key an actual eight bytes rather than a
+    // decimal key whose width grows at 100M.
+    std::string key(8, '\0');
+    for (size_t i = 0; i < key.size(); ++i) {
+      key[i] = static_cast<char>(key_num >> (56u - 8u * i));
+    }
+    return key;
   }
   std::string prekey = key_prefix_;
   std::string value = std::to_string(key_num);

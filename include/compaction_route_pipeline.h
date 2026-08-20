@@ -2,6 +2,7 @@
 #define AXIOM_COMPACTION_ROUTE_PIPELINE_H
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -17,9 +18,10 @@ namespace axiom {
 
 // A fixed database-owned CPU pool for route relocation. Merge range workers
 // publish readable output frontiers and enqueue bounded work here, then return
-// immediately to parsing and direct I/O. TRLMap's per-chunk locks are the
-// mutation ownership boundary: this executor deliberately imposes no coarser
-// hash-domain serialization above them.
+// immediately to parsing and direct I/O. TRLMap's per-chunk locks remain the
+// mutation ownership boundary. The compaction coordinator may serialize its
+// own successive tasks for one high-hash domain so queued frontiers consolidate
+// before they reach this otherwise domain-agnostic executor.
 class CompactionRoutePipeline {
 public:
     struct Batch {
@@ -37,6 +39,10 @@ public:
         uint64_t active = 0;
         uint64_t peak_active = 0;
         uint64_t peak_queued = 0;
+        uint64_t queue_wait_ns = 0;
+        uint64_t max_queue_wait_ns = 0;
+        uint64_t worker_wall_ns = 0;
+        uint64_t worker_cpu_ns = 0;
     };
 
     explicit CompactionRoutePipeline(size_t worker_count);
@@ -55,6 +61,7 @@ private:
     struct WorkItem {
         BatchHandle batch;
         std::function<void()> task;
+        std::chrono::steady_clock::time_point submitted;
     };
 
     void WorkerMain();
@@ -72,6 +79,10 @@ private:
     std::atomic<uint64_t> peak_active_{0};
     std::atomic<uint64_t> queued_{0};
     std::atomic<uint64_t> peak_queued_{0};
+    std::atomic<uint64_t> queue_wait_ns_{0};
+    std::atomic<uint64_t> max_queue_wait_ns_{0};
+    std::atomic<uint64_t> worker_wall_ns_{0};
+    std::atomic<uint64_t> worker_cpu_ns_{0};
 };
 
 }  // namespace axiom

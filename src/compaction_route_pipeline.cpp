@@ -1,12 +1,31 @@
 #include "compaction_route_pipeline.h"
 
 #include <pthread.h>
+#include <time.h>
 
 #include <cstdlib>
 #include <stdexcept>
 #include <utility>
 
 namespace axiom {
+
+namespace {
+
+void UpdateMax(std::atomic<uint64_t>& target, uint64_t value) {
+    uint64_t current = target.load(std::memory_order_relaxed);
+    while (value > current &&
+           !target.compare_exchange_weak(
+               current, value, std::memory_order_relaxed)) {}
+}
+
+uint64_t ThreadCpuNs() {
+    timespec ts{};
+    if (::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) return 0;
+    return static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL +
+           static_cast<uint64_t>(ts.tv_nsec);
+}
+
+}  // namespace
 
 CompactionRoutePipeline::CompactionRoutePipeline(size_t worker_count) {
     if (worker_count == 0)
@@ -51,7 +70,8 @@ void CompactionRoutePipeline::Submit(const BatchHandle& batch,
     std::lock_guard<std::mutex> queue_lock(queue_mutex_);
     if (stopping_)
         throw std::runtime_error("compaction route pipeline is stopping");
-    queue_.push_back(WorkItem{batch, std::move(task)});
+    queue_.push_back(WorkItem{
+        batch, std::move(task), std::chrono::steady_clock::now()});
     ++batch->outstanding;
     submitted_.fetch_add(1, std::memory_order_relaxed);
     const uint64_t queued = queued_.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -79,6 +99,10 @@ CompactionRoutePipeline::GetStats() const noexcept {
         active_.load(std::memory_order_relaxed),
         peak_active_.load(std::memory_order_relaxed),
         peak_queued_.load(std::memory_order_relaxed),
+        queue_wait_ns_.load(std::memory_order_relaxed),
+        max_queue_wait_ns_.load(std::memory_order_relaxed),
+        worker_wall_ns_.load(std::memory_order_relaxed),
+        worker_cpu_ns_.load(std::memory_order_relaxed),
     };
 }
 
@@ -102,6 +126,13 @@ void CompactionRoutePipeline::WorkerMain() {
             queued_.fetch_sub(1, std::memory_order_relaxed);
         }
 
+        const auto work_begin = std::chrono::steady_clock::now();
+        const uint64_t queue_wait_ns = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                work_begin - item.submitted).count());
+        queue_wait_ns_.fetch_add(queue_wait_ns, std::memory_order_relaxed);
+        UpdateMax(max_queue_wait_ns_, queue_wait_ns);
+
         std::exception_ptr error;
         const uint64_t active =
             active_.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -109,10 +140,20 @@ void CompactionRoutePipeline::WorkerMain() {
         while (active > peak &&
                !peak_active_.compare_exchange_weak(
                    peak, active, std::memory_order_relaxed)) {}
+        const uint64_t cpu_begin = ThreadCpuNs();
         try {
             item.task();
         } catch (...) {
             error = std::current_exception();
+        }
+        const uint64_t cpu_end = ThreadCpuNs();
+        const uint64_t worker_wall_ns = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - work_begin).count());
+        worker_wall_ns_.fetch_add(worker_wall_ns, std::memory_order_relaxed);
+        if (cpu_end >= cpu_begin) {
+            worker_cpu_ns_.fetch_add(
+                cpu_end - cpu_begin, std::memory_order_relaxed);
         }
         const uint64_t prior = active_.fetch_sub(1, std::memory_order_relaxed);
         if (prior == 0) std::abort();

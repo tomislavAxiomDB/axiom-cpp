@@ -39,6 +39,8 @@ int main() {
     // quotient widen, then require distinct full-width suffix witnesses.
     constexpr uint64_t kNextWidthAlias =
         kFirst ^ (UINT64_C(1) << 45);
+    constexpr uint64_t kNewcomer =
+        kNextWidthAlias ^ UINT64_C(0x0000000000abc000);
 
     axiom::TRLMap map(uint64_t{1} << 14, 4, 4, 1, "", false);
     map.SetInsertDeltaCap(0);
@@ -63,7 +65,13 @@ int main() {
             kDestination, values);
         if (stats.source_routes != 1 || stats.inserted_routes != 1 ||
             stats.reused_routes != 0 || stats.refreshed_routes != 0 ||
-            stats.removed_routes != 1) return 1;
+            stats.removed_routes != 1 ||
+            stats.insert_locks.acquisitions == 0 ||
+            stats.remove_locks.acquisitions == 0 ||
+            stats.insert_locks.contended != 0 ||
+            stats.remove_locks.contended != 0 ||
+            stats.insert_locks.wait_ns != 0 ||
+            stats.remove_locks.wait_ns != 0) return 1;
     }
 
     // One anonymous source entry was consumed, but the alias class had two
@@ -100,28 +108,37 @@ int main() {
     reuse_map.NotifyBucketCreated(kSource);
     reuse_map.NotifyBucketCreated(kDestination);
     std::vector<uint64_t> reused_resident{kFirst, kLater};
-    std::vector<uint64_t> reused_incoming{kFirst};
+    std::vector<uint64_t> reused_incoming{kFirst, kNextWidthAlias};
     reuse_map.PutHashBatch(reused_resident.data(), reused_resident.size(),
                            kSource, std::string());
     reuse_map.PutHashBatch(reused_incoming.data(), reused_incoming.size(),
                            kDestination, std::string());
     {
         auto freeze = reuse_map.AcquireSweepWidthFreeze();
-        std::vector<uint64_t> output{kLater, kFirst};
-        std::vector<uint8_t> provenance{0x01, 0x03};
+        // The upper-only third hash exercises action-filtered destination
+        // insertion outside a width epoch: the two resident witnesses are
+        // reused, while only this newcomer is prepended through the compact
+        // insertion kernel.
+        std::vector<uint64_t> output{kLater, kFirst, kNextWidthAlias};
+        std::vector<uint8_t> provenance{0x01, 0x03, 0x02};
         const auto stats = reuse_map.RelocatePublishedHashBatchWidthFrozen(
             output.data(), provenance.data(), output.size(), 1,
             kSource, {kSource, kDestination});
-        if (stats.source_routes != 3 || stats.inserted_routes != 0 ||
+        if (stats.source_routes != 4 || stats.inserted_routes != 1 ||
             stats.reused_routes != 2 || stats.refreshed_routes != 0 ||
-            stats.removed_routes != 1) return 1;
+            stats.removed_routes != 2) return 1;
     }
     {
         auto freeze = reuse_map.AcquireSweepWidthFreeze();
-        if (reuse_map.CountPackedEntriesForValuesWidthFrozen({kSource}) != 2 ||
+        if (reuse_map.CountPackedEntriesForValuesWidthFrozen({kSource}) != 3 ||
             reuse_map.CountPackedEntriesForValuesWidthFrozen({kDestination}) != 0)
             return 1;
     }
+    if (!ExpectRoute(reuse_map, kNextWidthAlias, kSource, true,
+                     "stable-bottom newcomer without width epoch") ||
+        !ExpectRoute(reuse_map, kNextWidthAlias, kDestination, false,
+                     "stable-bottom retired upper newcomer"))
+        return 1;
 
     // During a stable-width regeneration, two physical resident fragments plus
     // one upper contributor collapse to one full-width stable witness. One old
@@ -132,7 +149,7 @@ int main() {
     stable_map.NotifyBucketCreated(kDestination);
     std::vector<uint64_t> resident_twice{
         kFirst, kFirst, kNextWidthAlias, kNextWidthAlias};
-    std::vector<uint64_t> incoming{kFirst, kNextWidthAlias};
+    std::vector<uint64_t> incoming{kFirst, kNextWidthAlias, kNewcomer};
     stable_map.PutHashBatch(resident_twice.data(), resident_twice.size(),
                             kSource, std::string());
     stable_map.PutHashBatch(incoming.data(), incoming.size(), kDestination,
@@ -156,17 +173,24 @@ int main() {
     }
     {
         auto freeze = stable_map.AcquireSweepWidthFreeze();
-        std::vector<uint64_t> output{kNextWidthAlias, kFirst};
-        std::vector<uint8_t> provenance{0x07, 0x07};
+        // One upper-only newcomer shares the same destination slot and
+        // full-width suffix as a retained resident. It must be appended before
+        // the fused refresh scans the run; [old][full] ordering ensures the
+        // old-width witnesses are claimed first and the newcomer survives.
+        std::vector<uint64_t> output{kNewcomer, kNextWidthAlias, kFirst};
+        std::vector<uint8_t> provenance{0x04, 0x07, 0x07};
         // Repeated kSource values model two physical recovery fragments that
         // share the one stable logical bottom identity.
         std::vector<uint16_t> values{kSource, kSource, kDestination};
         const auto stats = stable_map.RelocatePublishedHashBatchWidthFrozen(
             output.data(), provenance.data(), output.size(), 1,
             kSource, values);
-        if (stats.source_routes != 6 || stats.inserted_routes != 0 ||
+        if (stats.source_routes != 7 || stats.inserted_routes != 1 ||
             stats.reused_routes != 2 || stats.refreshed_routes != 2 ||
-            stats.removed_routes != 4) return 1;
+            stats.fused_routes != 3 || stats.removed_routes != 5 ||
+            stats.fused_locks.acquisitions == 0 ||
+            stats.fused_locks.contended != 0 ||
+            stats.fused_locks.wait_ns != 0) return 1;
     }
     stable_map.FinishValueWidthRefresh(kSource);
     {
@@ -175,7 +199,7 @@ int main() {
             stable_map.CountPackedEntriesForValuesWidthFrozen({kSource});
         const uint64_t incoming_entries =
             stable_map.CountPackedEntriesForValuesWidthFrozen({kDestination});
-        if (stable_entries != 2 || incoming_entries != 0) {
+        if (stable_entries != 3 || incoming_entries != 0) {
             std::cerr << "stable-bottom multiplicity mismatch: stable="
                       << stable_entries << " incoming=" << incoming_entries
                       << '\n';
@@ -186,9 +210,11 @@ int main() {
                      "stable-bottom frontier") ||
         !ExpectRoute(stable_map, kNextWidthAlias, kSource, true,
                      "stable-bottom next-width alias") ||
+        !ExpectRoute(stable_map, kNewcomer, kSource, true,
+                     "stable-bottom newcomer") ||
         !ExpectRoute(stable_map, kFirst, kDestination, false,
                      "stable-bottom frontier") ||
-        !ExpectRoute(stable_map, kNextWidthAlias, kDestination, false,
+        !ExpectRoute(stable_map, kNewcomer, kDestination, false,
                      "stable-bottom next-width alias"))
         return 1;
 
@@ -227,6 +253,150 @@ int main() {
                      "paired-radix other"))
         return 1;
 
+    // Sparse published insertion must preserve long packed intervals between
+    // changed slots. Populate one chunk with multi-entry destination runs,
+    // then relocate a few source hashes into occupied and empty slots. This
+    // exercises interval-coalesced copies, new run creation, and prepending to
+    // an existing run in the same atomic chunk rebuild.
+    axiom::TRLMap interval_map(uint64_t{1} << 14, 4, 4, 1, "", false);
+    interval_map.SetInsertDeltaCap(0);
+    interval_map.NotifyBucketCreated(kSource);
+    interval_map.NotifyBucketCreated(kDestination);
+    auto hash_for = [](uint32_t slot, uint32_t lookahead, uint64_t salt) {
+        return (static_cast<uint64_t>(slot) << (64 - 14)) |
+               (static_cast<uint64_t>(lookahead) << (64 - 14 - 4)) |
+               (salt & ((uint64_t{1} << (64 - 14 - 4)) - 1u));
+    };
+    std::vector<uint64_t> interval_resident;
+    for (uint32_t slot = 3; slot < 4096; slot += 5) {
+        interval_resident.push_back(hash_for(slot, 1, slot));
+        interval_resident.push_back(hash_for(slot, 2, slot + 1u));
+    }
+    std::vector<uint64_t> interval_newcomers;
+    for (uint32_t slot : {3u, 4u, 103u, 104u, 2003u, 2004u, 4088u, 4090u})
+        interval_newcomers.push_back(hash_for(slot, 7, slot + 2u));
+    interval_map.PutHashBatch(interval_resident.data(),
+                              interval_resident.size(), kDestination,
+                              std::string());
+    interval_map.PutHashBatch(interval_newcomers.data(),
+                              interval_newcomers.size(), kSource,
+                              std::string());
+    {
+        auto freeze = interval_map.AcquireSweepWidthFreeze();
+        std::vector<uint8_t> provenance(interval_newcomers.size(), 0x01);
+        const auto stats = interval_map.RelocatePublishedHashBatchWidthFrozen(
+            interval_newcomers.data(), provenance.data(),
+            interval_newcomers.size(), 1, kDestination, {kSource});
+        if (stats.source_routes != interval_newcomers.size() ||
+            stats.inserted_routes != interval_newcomers.size() ||
+            stats.reused_routes != 0 ||
+            stats.removed_routes != interval_newcomers.size()) return 1;
+        if (interval_map.CountPackedEntriesForValuesWidthFrozen({kSource}) != 0 ||
+            interval_map.CountPackedEntriesForValuesWidthFrozen({kDestination}) !=
+                interval_resident.size() + interval_newcomers.size()) return 1;
+    }
+    for (uint64_t hash : interval_newcomers) {
+        if (!ExpectRoute(interval_map, hash, kDestination, true,
+                         "interval-coalesced newcomer") ||
+            !ExpectRoute(interval_map, hash, kSource, false,
+                         "interval-coalesced source")) return 1;
+    }
+
+    // A stable regeneration is delivered as multiple published frontiers.
+    // The first frontier refreshes sparse resident witnesses while leaving
+    // long old-width intervals for later frontiers; the second consumes the
+    // rest before the epoch closes. Both must preserve exact multiplicity.
+    axiom::TRLMap fused_interval_map(
+        uint64_t{1} << 14, 4, 4, 1, "", false);
+    fused_interval_map.SetInsertDeltaCap(0);
+    fused_interval_map.NotifyBucketCreated(kSource);
+    fused_interval_map.NotifyBucketCreated(kDestination);
+    std::vector<uint64_t> fused_interval_resident;
+    for (uint32_t slot = 3; slot < 4096; slot += 7)
+        fused_interval_resident.push_back(hash_for(slot, 1, slot));
+    std::vector<uint64_t> fused_interval_newcomers;
+    for (uint32_t slot : {4u, 104u, 1004u, 2004u, 3004u, 4090u})
+        fused_interval_newcomers.push_back(hash_for(slot, 7, slot + 3u));
+    fused_interval_map.PutHashBatch(
+        fused_interval_resident.data(), fused_interval_resident.size(),
+        kSource, std::string());
+    fused_interval_map.PutHashBatch(
+        fused_interval_newcomers.data(), fused_interval_newcomers.size(),
+        kDestination, std::string());
+    if (!fused_interval_map.EnsureLevelCapacity(0, 20000)) return 1;
+    const auto fused_interval_layout = fused_interval_map.GetLevelLayout();
+    if (fused_interval_layout.empty()) return 1;
+    fused_interval_map.SetLevelEffectiveK(
+        0, static_cast<uint32_t>(
+               fused_interval_layout[0].cfg.bitSpacePower) +
+               static_cast<uint32_t>(
+                   fused_interval_layout[0].cfg.lookaheadBits) + 1u);
+    if (!fused_interval_map.BeginValueWidthRefresh(kSource)) return 1;
+
+    std::vector<uint64_t> first_frontier;
+    std::vector<uint8_t> first_provenance;
+    std::vector<uint64_t> second_frontier;
+    std::vector<uint8_t> second_provenance;
+    for (size_t i = 0; i < fused_interval_resident.size(); ++i) {
+        if (i % 97u == 0) {
+            first_frontier.push_back(fused_interval_resident[i]);
+            first_provenance.push_back(0x01);
+        } else {
+            second_frontier.push_back(fused_interval_resident[i]);
+            second_provenance.push_back(0x01);
+        }
+    }
+    for (uint64_t hash : fused_interval_newcomers) {
+        first_frontier.push_back(hash);
+        first_provenance.push_back(0x02);
+    }
+    {
+        auto freeze = fused_interval_map.AcquireSweepWidthFreeze();
+        const auto stats =
+            fused_interval_map.RelocatePublishedHashBatchWidthFrozen(
+                first_frontier.data(), first_provenance.data(),
+                first_frontier.size(), 1, kSource,
+                {kSource, kDestination});
+        if (stats.inserted_routes != fused_interval_newcomers.size() ||
+            stats.reused_routes + fused_interval_newcomers.size() !=
+                first_frontier.size() ||
+            stats.refreshed_routes != stats.reused_routes ||
+            stats.fused_routes != first_frontier.size() ||
+            stats.removed_routes != fused_interval_newcomers.size()) return 1;
+    }
+    {
+        auto freeze = fused_interval_map.AcquireSweepWidthFreeze();
+        const auto stats =
+            fused_interval_map.RelocatePublishedHashBatchWidthFrozen(
+                second_frontier.data(), second_provenance.data(),
+                second_frontier.size(), 1, kSource,
+                {kSource, kDestination});
+        if (stats.inserted_routes != 0 ||
+            stats.reused_routes != second_frontier.size() ||
+            stats.refreshed_routes != second_frontier.size() ||
+            stats.fused_routes != second_frontier.size() ||
+            stats.removed_routes != 0) return 1;
+    }
+    fused_interval_map.FinishValueWidthRefresh(kSource);
+    {
+        auto freeze = fused_interval_map.AcquireSweepWidthFreeze();
+        if (fused_interval_map.CountPackedEntriesForValuesWidthFrozen(
+                {kSource}) != fused_interval_resident.size() +
+                                  fused_interval_newcomers.size() ||
+            fused_interval_map.CountPackedEntriesForValuesWidthFrozen(
+                {kDestination}) != 0) return 1;
+    }
+    for (uint64_t hash : fused_interval_resident) {
+        if (!ExpectRoute(fused_interval_map, hash, kSource, true,
+                         "fused interval resident")) return 1;
+    }
+    for (uint64_t hash : fused_interval_newcomers) {
+        if (!ExpectRoute(fused_interval_map, hash, kSource, true,
+                         "fused interval newcomer") ||
+            !ExpectRoute(fused_interval_map, hash, kDestination, false,
+                         "fused interval retired source")) return 1;
+    }
+
     // The direct compact stream is not limited by RemoveBatchItem's former
     // 64-bit consumed mask. Sixty-five identical physical fragments must each
     // consume one anonymous packed witness while the destination is inserted
@@ -236,11 +406,15 @@ int main() {
     wide_map.NotifyBucketCreated(kSource);
     wide_map.NotifyBucketCreated(kDestination);
     const uint64_t compact_scratch =
-        axiom::TRLMap::PublishedRelocationScratchUpperBound(1, 65, 9, false);
+        axiom::TRLMap::PublishedRelocationScratchUpperBound(1, 9, false);
+    const uint64_t direct_insert_scratch =
+        axiom::TRLMap::PublishedRelocationScratchUpperBound(1024, 1, false);
+    const uint64_t stable_insert_scratch =
+        axiom::TRLMap::PublishedRelocationScratchUpperBound(1024, 1, true);
     if (compact_scratch >= 65u * 40u ||
-        compact_scratch != axiom::TRLMap::PublishedRelocationScratchUpperBound(
-                               1, 1000000, 9, false)) {
-        std::cerr << "published relocation scratch still scales by contributor\n";
+        direct_insert_scratch != 1024u * 9u ||
+        stable_insert_scratch != 1024u * 9u + 8u * 24u) {
+        std::cerr << "published relocation scratch accounting mismatch\n";
         return 1;
     }
     std::vector<uint64_t> wide_sources(65, kFirst);

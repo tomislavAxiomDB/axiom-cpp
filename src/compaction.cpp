@@ -35,6 +35,25 @@
 
 namespace axiom {
 
+bool BottomRouteMutationRequired(
+    bool stable_refresh_active,
+    int resident_input_idx,
+    const std::vector<size_t>& contributing_input_indexes,
+    const std::vector<uint8_t>& routed_inputs) {
+    if (stable_refresh_active || resident_input_idx < 0) return true;
+
+    bool resident_contributed = false;
+    for (size_t input_idx : contributing_input_indexes) {
+        if (input_idx == static_cast<size_t>(resident_input_idx)) {
+            resident_contributed = true;
+            continue;
+        }
+        if (input_idx < routed_inputs.size() && routed_inputs[input_idx])
+            return true;
+    }
+    return !resident_contributed;
+}
+
 namespace {
 
 constexpr size_t kPageSize = 4096;
@@ -216,6 +235,13 @@ struct InlineRouteSlice {
 // snapshot must describe their currently readable union atomically.  Route
 // mutation remains partition-local after that publication boundary.
 struct InlineRouteTransfer {
+    struct LockProfile {
+        std::atomic<uint64_t> acquisitions{0};
+        std::atomic<uint64_t> contended{0};
+        std::atomic<uint64_t> wait_ns{0};
+        std::atomic<uint64_t> hold_ns{0};
+    };
+
     struct PerPart {
         std::vector<ChunkEntry> chunks;
         std::vector<std::vector<uint8_t>> separators;
@@ -229,6 +255,13 @@ struct InlineRouteTransfer {
     struct Domain {
         std::vector<uint64_t> hashes;
         std::vector<uint8_t> masks;
+        // At most one task for a hash domain may mutate TRL chunks at once.
+        // Later readable frontiers accumulate here and are consolidated into
+        // the successor task instead of queueing another rebuild of the same
+        // chunks behind the first one.
+        bool active = false;
+        bool blocked_by_active = false;
+        std::chrono::steady_clock::time_point blocked_since;
     };
 
     std::mutex publish_mutex;
@@ -247,11 +280,14 @@ struct InlineRouteTransfer {
     CompactionRoutePipeline::BatchHandle route_batch;
     size_t mask_bytes = 0;
     bool stable_reuse_possible = false;
+    bool refresh_stable_routes = false;
     unsigned domain_bits = 0;
     uint64_t task_target_bytes = 0;
     uint64_t journal_limit_bytes = 0;
+    bool drain_domains = false;  // protected by route_mutex
     std::atomic<bool> output_readable{false};
     std::atomic<uint64_t> journal_bytes{0};
+    std::atomic<uint64_t> journal_waiters{0};
     std::atomic<uint64_t> working_bytes{0};
     std::atomic<uint64_t> peak_journal_bytes{0};
     std::atomic<uint64_t> peak_working_bytes{0};
@@ -261,14 +297,25 @@ struct InlineRouteTransfer {
     std::atomic<uint64_t> inserted_routes{0};
     std::atomic<uint64_t> reused_routes{0};
     std::atomic<uint64_t> refreshed_routes{0};
+    std::atomic<uint64_t> fused_routes{0};
     std::atomic<uint64_t> removed_routes{0};
     std::atomic<uint64_t> frontiers{0};
     std::atomic<uint64_t> tasks{0};
     std::atomic<uint64_t> backpressure_ns{0};
+    std::atomic<uint64_t> width_freeze_wait_ns{0};
+    std::atomic<uint64_t> domain_predecessor_wait_ns{0};
+    std::atomic<uint64_t> domain_predecessor_waits{0};
     std::atomic<uint64_t> group_ns{0};
     std::atomic<uint64_t> insert_ns{0};
+    std::atomic<uint64_t> fused_ns{0};
     std::atomic<uint64_t> refresh_ns{0};
     std::atomic<uint64_t> remove_ns{0};
+    LockProfile insert_locks;
+    LockProfile fused_locks;
+    LockProfile remove_locks;
+    uint64_t drain_ns = 0;
+    uint64_t drain_start_bytes = 0;
+    uint64_t drain_start_domains = 0;
 };
 
 struct InlineRouteWork {
@@ -279,16 +326,31 @@ struct InlineRouteWork {
 
 static void ReleaseInlineRouteWork(
     InlineRouteTransfer* transfer,
-    const std::shared_ptr<InlineRouteWork>& work) {
+    const std::shared_ptr<InlineRouteWork>& work,
+    bool route_mutex_held = false) {
     const uint64_t owned_bytes = work->owned_bytes;
     if (owned_bytes == 0) return;
     std::vector<uint64_t>{}.swap(work->hashes);
     std::vector<uint8_t>{}.swap(work->masks);
     work->owned_bytes = 0;
+
     const uint64_t prior = transfer->journal_bytes.fetch_sub(
         owned_bytes, std::memory_order_relaxed);
     if (prior < owned_bytes) std::abort();
-    transfer->journal_released.notify_all();
+
+    // The waiter announces itself while holding route_mutex and rechecks the
+    // predicate before sleeping. A completion that observes that announcement
+    // takes the same mutex before notifying, so it cannot slip between the
+    // recheck and condition_variable::wait. Completions remain lock-free when
+    // no producer is actually waiting.
+    if (transfer->journal_waiters.load(std::memory_order_acquire) == 0)
+        return;
+    if (route_mutex_held) {
+        transfer->journal_released.notify_all();
+    } else {
+        std::lock_guard<std::mutex> lock(transfer->route_mutex);
+        transfer->journal_released.notify_all();
+    }
 }
 
 static void UpdateInlinePeak(std::atomic<uint64_t>& peak, uint64_t value) {
@@ -296,6 +358,32 @@ static void UpdateInlinePeak(std::atomic<uint64_t>& peak, uint64_t value) {
     while (value > observed &&
            !peak.compare_exchange_weak(observed, value,
                                        std::memory_order_relaxed)) {}
+}
+
+static void AccumulateInlineLockProfile(
+    InlineRouteTransfer::LockProfile& aggregate,
+    const TRLMap::PublishedChunkLockStats& sample) {
+    aggregate.acquisitions.fetch_add(
+        sample.acquisitions, std::memory_order_relaxed);
+    aggregate.contended.fetch_add(sample.contended, std::memory_order_relaxed);
+    aggregate.wait_ns.fetch_add(sample.wait_ns, std::memory_order_relaxed);
+    aggregate.hold_ns.fetch_add(sample.hold_ns, std::memory_order_relaxed);
+}
+
+// route_mutex must be held. This is the interval for which newly published
+// frontier data could not become a task solely because an earlier task owned
+// the same high-hash domain. It excludes ordinary below-target accumulation
+// after the predecessor has completed.
+static void FinishInlineDomainPredecessorWaitLocked(
+    InlineRouteTransfer& transfer, InlineRouteTransfer::Domain& domain) {
+    if (!domain.blocked_by_active) return;
+    transfer.domain_predecessor_wait_ns.fetch_add(
+        static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - domain.blocked_since).count()),
+        std::memory_order_relaxed);
+    transfer.domain_predecessor_waits.fetch_add(1, std::memory_order_relaxed);
+    domain.blocked_by_active = false;
 }
 
 static uint64_t InlineDomainBytes(const InlineRouteTransfer::Domain& domain) {
@@ -333,32 +421,28 @@ struct InlineWorkingGuard {
 
 static void ExecuteInlineRouteWork(
     InlineRouteTransfer* transfer,
-    const std::shared_ptr<InlineRouteWork>& work) {
+    const std::shared_ptr<InlineRouteWork>& work,
+    bool route_mutex_held_on_return = false) {
     struct JournalReleaseGuard {
         InlineRouteTransfer* transfer;
         const std::shared_ptr<InlineRouteWork>& work;
-        ~JournalReleaseGuard() { ReleaseInlineRouteWork(transfer, work); }
-    } release_guard{transfer, work};
+        bool route_mutex_held;
+        ~JournalReleaseGuard() {
+            ReleaseInlineRouteWork(transfer, work, route_mutex_held);
+        }
+    } release_guard{transfer, work, route_mutex_held_on_return};
     // Declared before every charged workspace so those allocations destruct
     // before the aggregate live-working counter is released.
     InlineWorkingGuard working_guard{transfer};
 
     const auto group_begin = std::chrono::steady_clock::now();
-    size_t source_count = 0;
-    for (size_t hash_index = 0; hash_index < work->hashes.size(); ++hash_index) {
-        const size_t mask_base = hash_index * transfer->mask_bytes;
-        for (size_t byte = 0; byte < transfer->mask_bytes; ++byte) {
-            uint8_t mask = work->masks[mask_base + byte];
-            while (mask != 0) {
-                const unsigned bit = static_cast<unsigned>(__builtin_ctz(mask));
-                mask = static_cast<uint8_t>(mask & (mask - 1));
-                const size_t input_index = byte * 8 + bit;
-                if (input_index < transfer->input_values.size()) ++source_count;
-            }
-        }
-    }
+    // Scratch depends on output cardinality and the fixed number of provenance
+    // slots, not on the number of set contributor bits. Relocation itself
+    // classifies those bits and proves removed == sources - retained; the old
+    // caller-side source count scanned every mask immediately before that same
+    // scan solely to check a value the primitive had just computed.
     const uint64_t scratch = TRLMap::PublishedRelocationScratchUpperBound(
-        work->hashes.size(), source_count, transfer->mask_bytes,
+        work->hashes.size(), transfer->mask_bytes,
         transfer->stable_reuse_possible);
     if (scratch == UINT64_MAX) std::abort();
     working_guard.Add(scratch);
@@ -370,7 +454,13 @@ static void ExecuteInlineRouteWork(
     // every physical contributor except the one stable-output witness retained
     // by the primitive, so any unprocessed contributor leaves positive source
     // multiplicity.
+    const auto width_freeze_begin = std::chrono::steady_clock::now();
     auto width_freeze = transfer->map->AcquireSweepWidthFreeze();
+    transfer->width_freeze_wait_ns.fetch_add(
+        static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - width_freeze_begin).count()),
+        std::memory_order_relaxed);
     const auto stats = transfer->map->RelocatePublishedHashBatchWidthFrozen(
         work->hashes.data(), work->masks.data(), work->hashes.size(),
         transfer->mask_bytes, transfer->output_value,
@@ -383,13 +473,17 @@ static void ExecuteInlineRouteWork(
                                  std::memory_order_relaxed);
     transfer->insert_ns.fetch_add(
         stats.insert_ns, std::memory_order_relaxed);
+    transfer->fused_ns.fetch_add(
+        stats.fused_ns, std::memory_order_relaxed);
     transfer->refresh_ns.fetch_add(
         stats.refresh_ns, std::memory_order_relaxed);
     transfer->remove_ns.fetch_add(
         stats.remove_ns, std::memory_order_relaxed);
+    AccumulateInlineLockProfile(transfer->insert_locks, stats.insert_locks);
+    AccumulateInlineLockProfile(transfer->fused_locks, stats.fused_locks);
+    AccumulateInlineLockProfile(transfer->remove_locks, stats.remove_locks);
     transfer->output_routes.fetch_add(work->hashes.size(),
                                       std::memory_order_relaxed);
-    if (stats.source_routes != source_count) std::abort();
     transfer->source_routes.fetch_add(stats.source_routes,
                                       std::memory_order_relaxed);
     transfer->inserted_routes.fetch_add(stats.inserted_routes,
@@ -398,6 +492,8 @@ static void ExecuteInlineRouteWork(
                                       std::memory_order_relaxed);
     transfer->refreshed_routes.fetch_add(stats.refreshed_routes,
                                          std::memory_order_relaxed);
+    transfer->fused_routes.fetch_add(stats.fused_routes,
+                                     std::memory_order_relaxed);
     transfer->removed_routes.fetch_add(stats.removed_routes,
                                        std::memory_order_relaxed);
 
@@ -408,7 +504,10 @@ static void ExecuteInlineRouteWork(
 static bool SubmitInlineDomainLocked(InlineRouteTransfer& transfer,
                                      size_t domain_index) {
     auto& domain = transfer.domains[domain_index];
-    if (domain.hashes.empty()) return false;
+    if (domain.hashes.empty() ||
+        (transfer.route_pipeline != nullptr && domain.active)) {
+        return false;
+    }
     auto work = std::make_shared<InlineRouteWork>();
     work->owned_bytes = InlineDomainBytes(domain);
     work->hashes = std::move(domain.hashes);
@@ -417,18 +516,53 @@ static bool SubmitInlineDomainLocked(InlineRouteTransfer& transfer,
     std::vector<uint8_t>{}.swap(domain.masks);
     transfer.tasks.fetch_add(1, std::memory_order_relaxed);
     if (transfer.route_pipeline != nullptr) {
+        domain.active = true;
         try {
             transfer.route_pipeline->Submit(
                 transfer.route_batch,
-                [&transfer, work] { ExecuteInlineRouteWork(&transfer, work); });
+                [&transfer, work, domain_index] {
+                    try {
+                        ExecuteInlineRouteWork(&transfer, work);
+                    } catch (...) {
+                        std::lock_guard<std::mutex> lock(
+                            transfer.route_mutex);
+                        auto& failed_domain = transfer.domains[domain_index];
+                        FinishInlineDomainPredecessorWaitLocked(
+                            transfer, failed_domain);
+                        failed_domain.active = false;
+                        transfer.journal_released.notify_all();
+                        throw;
+                    }
+
+                    // Submit the successor BEFORE this task returns. The
+                    // route pipeline increments the shared batch's outstanding
+                    // count before completing the current item, so Wait cannot
+                    // observe a false zero between a domain generation and its
+                    // accumulated successor.
+                    std::lock_guard<std::mutex> lock(transfer.route_mutex);
+                    auto& completed_domain = transfer.domains[domain_index];
+                    if (!completed_domain.active) std::abort();
+                    FinishInlineDomainPredecessorWaitLocked(
+                        transfer, completed_domain);
+                    completed_domain.active = false;
+                    if (!completed_domain.hashes.empty() &&
+                        (transfer.drain_domains ||
+                         InlineDomainBytes(completed_domain) >=
+                             transfer.task_target_bytes)) {
+                        (void)SubmitInlineDomainLocked(transfer,
+                                                       domain_index);
+                    }
+                    transfer.journal_released.notify_all();
+                });
         } catch (...) {
             // Failed admission owns no queued task, so it must release the
             // moved journal buffers itself before the merge error propagates.
-            ReleaseInlineRouteWork(&transfer, work);
+            domain.active = false;
+            ReleaseInlineRouteWork(&transfer, work, true);
             throw;
         }
     } else {
-        ExecuteInlineRouteWork(&transfer, work);
+        ExecuteInlineRouteWork(&transfer, work, true);
     }
     return true;
 }
@@ -440,7 +574,10 @@ static bool SubmitLargestInlineDomainLocked(InlineRouteTransfer& transfer) {
     uint64_t largest_bytes = 0;
     for (size_t i = 0; i < transfer.domains.size(); ++i) {
         const uint64_t bytes = InlineDomainBytes(transfer.domains[i]);
-        if (!transfer.domains[i].hashes.empty() && bytes > largest_bytes) {
+        if (!transfer.domains[i].hashes.empty() &&
+            (transfer.route_pipeline == nullptr ||
+             !transfer.domains[i].active) &&
+            bytes > largest_bytes) {
             largest = i;
             largest_bytes = bytes;
         }
@@ -464,7 +601,14 @@ static void WaitForInlineJournalBudgetLocked(
                 additional_bytes <= transfer.journal_limit_bytes)
             break;
         waited = true;
-        transfer.journal_released.wait(lock);
+        transfer.journal_waiters.fetch_add(1, std::memory_order_release);
+        if (transfer.journal_bytes.load(std::memory_order_relaxed) +
+                additional_bytes > transfer.journal_limit_bytes) {
+            transfer.journal_released.wait(lock);
+        }
+        const uint64_t prior_waiters = transfer.journal_waiters.fetch_sub(
+            1, std::memory_order_acq_rel);
+        if (prior_waiters == 0) std::abort();
     }
     if (waited) {
         transfer.backpressure_ns.fetch_add(
@@ -533,6 +677,11 @@ static void ScatterInlineSlices(
             const size_t domain = transfer.domain_bits == 0
                 ? 0 : static_cast<size_t>(hash >> (64 - transfer.domain_bits));
             auto& pending = transfer.domains[domain];
+            if (pending.active && pending.hashes.empty() &&
+                !pending.blocked_by_active) {
+                pending.blocked_by_active = true;
+                pending.blocked_since = std::chrono::steady_clock::now();
+            }
             pending.hashes.push_back(hash);
             const size_t mask_base = hash_index * transfer.mask_bytes;
             pending.masks.insert(
@@ -546,23 +695,43 @@ static void ScatterInlineSlices(
         std::vector<uint64_t>{}.swap(slice.hashes);
         std::vector<uint8_t>{}.swap(slice.masks);
     }
-    transfer.journal_bytes.fetch_sub(released, std::memory_order_relaxed);
+    const uint64_t prior = transfer.journal_bytes.fetch_sub(
+        released, std::memory_order_relaxed);
+    if (prior < released) std::abort();
 
     for (size_t domain = 0; domain < domain_count; ++domain) {
         if (InlineDomainBytes(transfer.domains[domain]) >=
             transfer.task_target_bytes)
             (void)SubmitInlineDomainLocked(transfer, domain);
     }
+    lock.unlock();
+    if (released != 0) transfer.journal_released.notify_all();
 }
 
 static void FlushAndWaitInlineRoutes(InlineRouteTransfer& transfer) {
+    const auto drain_begin = std::chrono::steady_clock::now();
     {
         std::unique_lock<std::mutex> lock(transfer.route_mutex);
+        transfer.drain_start_bytes =
+            transfer.journal_bytes.load(std::memory_order_relaxed);
+        for (const auto& domain : transfer.domains) {
+            transfer.drain_start_domains +=
+                domain.active || !domain.hashes.empty();
+        }
+        transfer.drain_domains = true;
         for (size_t domain = 0; domain < transfer.domains.size(); ++domain)
             (void)SubmitInlineDomainLocked(transfer, domain);
     }
-    if (transfer.route_pipeline != nullptr)
+    if (transfer.route_pipeline != nullptr) {
         transfer.route_pipeline->Wait(transfer.route_batch);
+        std::lock_guard<std::mutex> lock(transfer.route_mutex);
+        for (const auto& domain : transfer.domains) {
+            if (domain.active || !domain.hashes.empty()) std::abort();
+        }
+    }
+    transfer.drain_ns = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - drain_begin).count());
 }
 
 // Build one self-consistent metadata image from the sealed prefix of every
@@ -785,6 +954,10 @@ struct PartitionOutput {
     // inserts each 65k hash batch's output routes and removes the same
     // hashes' input routes as it emits, so the end-of-merge sweep is gone.
     uint64_t keys_flipped = 0;
+    // Stable-bottom keys whose existing route witness required no insert,
+    // refresh, or source retirement.  They remain in the per-SST recovery
+    // witness but never enter the transient relocation journal.
+    uint64_t route_relocations_omitted = 0;
     // ESTIMATOR A (exact, merge-local): output keys the RESIDENT bottom run already carried.
     // The merge already knows this per key -- matched_cursors lists every input holding it --
     // so overlap costs a pointer comparison. n_output = n_res + n_batch - overlap exactly,
@@ -1668,6 +1841,7 @@ bool MergePartition(const std::string& data_directory,
         // fell back to recency walks.)
         uint64_t inline_key_hash = 0;
         bool have_inline_key_hash = false;
+        bool inline_route_mutation_required = true;
         if (trl_map != nullptr &&
             (emit_trl_segments || !flip_input_numbers.empty() ||
              refresh_resident_routes || refresh_source_values != nullptr)) {
@@ -1723,6 +1897,13 @@ bool MergePartition(const std::string& data_directory,
                 } else {
                     flip_hash_buf.push_back(out_hash);   // genuinely new bottom route
                 }
+            }
+            if (inline_relocation) {
+                inline_route_mutation_required = BottomRouteMutationRequired(
+                    inline_routes->refresh_stable_routes,
+                    resident_input_idx, matched_cursors, routed_inputs);
+                if (!inline_route_mutation_required)
+                    ++out.route_relocations_omitted;
             }
             if (spill_source_provenance &&
                 (resident_input_idx < 0 || !resident_contributed)) {
@@ -2174,7 +2355,8 @@ bool MergePartition(const std::string& data_directory,
             }
         }
 
-        if (inline_relocation && have_inline_key_hash) {
+        if (inline_relocation && have_inline_key_hash &&
+            inline_route_mutation_required) {
             reserve_inline_buffer();
             inline_hash_buffer.push_back(inline_key_hash);
             const size_t mask_base = inline_mask_buffer.size();
@@ -3135,6 +3317,7 @@ std::optional<BucketMetadata> CompactRuns(
         inline_transfer.stable_reuse_possible = std::find(
             flip_inputs.begin(), flip_inputs.end(), route_output_num) !=
             flip_inputs.end();
+        inline_transfer.refresh_stable_routes = refresh_resident_routes;
         inline_transfer.journal_limit_bytes = kInlineRouteJournalLimit;
         inline_transfer.route_pipeline = compaction_executor != nullptr
             ? compaction_executor->route_pipeline() : nullptr;
@@ -3565,6 +3748,9 @@ std::optional<BucketMetadata> CompactRuns(
                       << journal_live << " working=" << working_live << std::endl;
             std::abort();
         }
+        uint64_t omitted_routes = 0;
+        for (const PartitionOutput& part : parts)
+            omitted_routes += part.route_relocations_omitted;
         std::cerr << "[tiering] in-band-route profile " << output_bucket_id
                   << " frontiers="
                   << inline_transfer.frontiers.load(std::memory_order_relaxed)
@@ -3581,9 +3767,13 @@ std::optional<BucketMetadata> CompactRuns(
                   << " refreshed-routes="
                   << inline_transfer.refreshed_routes.load(
                          std::memory_order_relaxed)
+                  << " fused-routes="
+                  << inline_transfer.fused_routes.load(
+                         std::memory_order_relaxed)
                   << " removed-routes="
                   << inline_transfer.removed_routes.load(
                          std::memory_order_relaxed)
+                  << " omitted-routes=" << omitted_routes
                   << " journal-peak-bytes="
                   << inline_transfer.peak_journal_bytes.load(
                          std::memory_order_relaxed)
@@ -3603,17 +3793,70 @@ std::optional<BucketMetadata> CompactRuns(
                   << " backpressure="
                   << inline_transfer.backpressure_ns.load(
                          std::memory_order_relaxed) / 1e9
+                  << "s width-freeze-wait="
+                  << inline_transfer.width_freeze_wait_ns.load(
+                         std::memory_order_relaxed) / 1e9
+                  << "s domain-predecessor-waits="
+                  << inline_transfer.domain_predecessor_waits.load(
+                         std::memory_order_relaxed)
+                  << " domain-predecessor-wait="
+                  << inline_transfer.domain_predecessor_wait_ns.load(
+                         std::memory_order_relaxed) / 1e9
+                  << "s drain-start-bytes="
+                  << inline_transfer.drain_start_bytes
+                  << " drain-start-domains="
+                  << inline_transfer.drain_start_domains
+                  << " drain=" << inline_transfer.drain_ns / 1e9
                   << "s group="
                   << inline_transfer.group_ns.load(
                          std::memory_order_relaxed) / 1e9
                   << "s insert="
                   << inline_transfer.insert_ns.load(
                          std::memory_order_relaxed) / 1e9
+                  << "s insert-locks="
+                  << inline_transfer.insert_locks.acquisitions.load(
+                         std::memory_order_relaxed)
+                  << " insert-contended="
+                  << inline_transfer.insert_locks.contended.load(
+                         std::memory_order_relaxed)
+                  << " insert-lock-wait="
+                  << inline_transfer.insert_locks.wait_ns.load(
+                         std::memory_order_relaxed) / 1e9
+                  << "s insert-lock-hold="
+                  << inline_transfer.insert_locks.hold_ns.load(
+                         std::memory_order_relaxed) / 1e9
+                  << "s fused="
+                  << inline_transfer.fused_ns.load(
+                         std::memory_order_relaxed) / 1e9
+                  << "s fused-locks="
+                  << inline_transfer.fused_locks.acquisitions.load(
+                         std::memory_order_relaxed)
+                  << " fused-contended="
+                  << inline_transfer.fused_locks.contended.load(
+                         std::memory_order_relaxed)
+                  << " fused-lock-wait="
+                  << inline_transfer.fused_locks.wait_ns.load(
+                         std::memory_order_relaxed) / 1e9
+                  << "s fused-lock-hold="
+                  << inline_transfer.fused_locks.hold_ns.load(
+                         std::memory_order_relaxed) / 1e9
                   << "s refresh="
                   << inline_transfer.refresh_ns.load(
                          std::memory_order_relaxed) / 1e9
                   << "s remove="
                   << inline_transfer.remove_ns.load(
+                         std::memory_order_relaxed) / 1e9
+                  << "s remove-locks="
+                  << inline_transfer.remove_locks.acquisitions.load(
+                         std::memory_order_relaxed)
+                  << " remove-contended="
+                  << inline_transfer.remove_locks.contended.load(
+                         std::memory_order_relaxed)
+                  << " remove-lock-wait="
+                  << inline_transfer.remove_locks.wait_ns.load(
+                         std::memory_order_relaxed) / 1e9
+                  << "s remove-lock-hold="
+                  << inline_transfer.remove_locks.hold_ns.load(
                          std::memory_order_relaxed) / 1e9
                   << "s"
                   << std::endl;

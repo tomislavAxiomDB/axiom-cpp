@@ -14,11 +14,21 @@ record_count=$2
 read_operations=$3
 result_dir=$4
 binary=${ycsb_root}/build-axiom/ycsb
-workload=${ycsb_root}/workloads/axiom-workloada-96b
+workload=${AXIOM_YCSB_WORKLOAD:-${ycsb_root}/workloads/axiom-workloada-96b}
+memtable_expected_entry_bytes=${AXIOM_MEMTABLE_EXPECTED_ENTRY_BYTES:-96}
 log=${result_dir}/reopen-${read_operations}.log
 status=${result_dir}/reopen-${read_operations}.status
 
 mkdir -p "${result_dir}"
+if [[ ! -f ${workload} ]]; then
+  printf 'missing YCSB workload: %s\n' "${workload}" >&2
+  exit 2
+fi
+if [[ ! ${memtable_expected_entry_bytes} =~ ^[1-9][0-9]*$ ]]; then
+  printf 'invalid expected memtable entry size: %s\n' \
+    "${memtable_expected_entry_bytes}" >&2
+  exit 2
+fi
 if [[ -e ${status} ]]; then
   printf 'refusing to replace existing status: %s\n' "${status}" >&2
   exit 2
@@ -29,6 +39,8 @@ fi
   printf 'started_utc=%s\n' "$(date -u +%FT%TZ)"
   printf 'target=%s\nrecord_count=%s\nread_operations=%s\n' \
     "${target}" "${record_count}" "${read_operations}"
+  printf 'workload=%s\nmemtable_expected_entry_bytes=%s\n' \
+    "${workload}" "${memtable_expected_entry_bytes}"
 } > "${status}"
 
 {
@@ -37,6 +49,8 @@ fi
   printf 'binary_sha256=%s\n' "$(sha256sum "${binary}" | awk '{print $1}')"
   printf 'target=%s\nrecord_count=%s\nread_operations=%s\n' \
     "${target}" "${record_count}" "${read_operations}"
+  printf 'workload=%s\nmemtable_expected_entry_bytes=%s\n' \
+    "${workload}" "${memtable_expected_entry_bytes}"
 } > "${log}"
 
 env MALLOC_ARENA_MAX=2 AXIOM_TRLMAP_LAZY_SEGS=1 \
@@ -49,7 +63,7 @@ env MALLOC_ARENA_MAX=2 AXIOM_TRLMAP_LAZY_SEGS=1 \
   -p axiom.size_tiered=true \
   -p axiom.memtable_shards=8 -p axiom.memtable_bytes=50331648 \
   -p axiom.memtable_pipeline_budget_bytes=536870912 \
-  -p axiom.memtable_expected_entry_bytes=96 \
+  -p axiom.memtable_expected_entry_bytes="${memtable_expected_entry_bytes}" \
   -p axiom.max_immutable_memtable_sets=1 -p axiom.adaptive_memtable_bytes=0 \
   -p axiom.flush_threads=8 -p axiom.compaction_threads=4 \
   -p axiom.merge_partitions=2 -p axiom.k=8 \

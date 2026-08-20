@@ -39,6 +39,18 @@ struct CompactionFragmentCommit {
     std::vector<std::vector<std::string>> retired_sst_paths;
 };
 
+// A stable-bottom output already owns one route witness for every key present
+// in its resident input.  Such a key needs no relocation work unless this
+// compaction must refresh that witness or retire another routed contributor.
+// A key absent from the resident always needs a destination witness.  Keeping
+// this predicate explicit prevents the merge producer from serializing a
+// hash/provenance record that the route worker can only classify as a no-op.
+bool BottomRouteMutationRequired(
+    bool stable_refresh_active,
+    int resident_input_idx,
+    const std::vector<size_t>& contributing_input_indexes,
+    const std::vector<uint8_t>& routed_inputs);
+
 // K-way merge of sorted runs and write a single new run (same format as flush).
 // Gets output bucket ID from allocator before merging; on success, frees input run IDs
 // and registers the new run, then deletes input run files.

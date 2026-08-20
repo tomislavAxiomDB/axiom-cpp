@@ -14,10 +14,19 @@ record_count=$2
 result_dir=$3
 threads=${4:-16}
 binary=${ycsb_root}/build-rocks/ycsb
-workload=${ycsb_root}/workloads/axiom-workloada-96b
+workload=${ROCKS_YCSB_WORKLOAD:-${ycsb_root}/workloads/axiom-workloada-96b}
 log=${result_dir}/load-${record_count}.log
 time_log=${result_dir}/load-${record_count}.time
 status=${result_dir}/load-${record_count}.status
+
+if [[ ! -x ${binary} ]]; then
+  printf 'missing RocksDB YCSB binary: %s\n' "${binary}" >&2
+  exit 2
+fi
+if [[ ! -f ${workload} ]]; then
+  printf 'missing YCSB workload: %s\n' "${workload}" >&2
+  exit 2
+fi
 
 if [[ -e ${target} ]]; then
   printf 'refusing non-fresh target: %s\n' "${target}" >&2
@@ -45,16 +54,16 @@ command=(
   printf 'pid=%s\n' "$$"
   printf 'git_commit=%s\n' "$(git -C "${repo_root}" rev-parse HEAD)"
   printf 'binary_sha256=%s\n' "$(sha256sum "${binary}" | awk '{print $1}')"
-  printf 'target=%s\nrecord_count=%s\nthreads=%s\n' \
-    "${target}" "${record_count}" "${threads}"
+  printf 'target=%s\nrecord_count=%s\nthreads=%s\nworkload=%s\n' \
+    "${target}" "${record_count}" "${threads}" "${workload}"
 } > "${status}"
 
 {
   printf 'purpose=fresh RocksDB foreground and fully-compacted load gate\n'
   printf 'started_utc=%s\n' "$(date -u +%FT%TZ)"
   printf 'binary_sha256=%s\n' "$(sha256sum "${binary}" | awk '{print $1}')"
-  printf 'target=%s\nrecord_count=%s\nthreads=%s\n' \
-    "${target}" "${record_count}" "${threads}"
+  printf 'target=%s\nrecord_count=%s\nthreads=%s\nworkload=%s\n' \
+    "${target}" "${record_count}" "${threads}" "${workload}"
   printf 'completion_boundary=WaitForCompact(flush=true,close_db=true)\n'
   printf 'command='
   printf '%q ' "${command[@]}"

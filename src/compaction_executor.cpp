@@ -79,7 +79,12 @@ CompactionExecutor::~CompactionExecutor() {
                   << " completed=" << stats.completed
                   << " active=" << stats.active
                   << " peak-active=" << stats.peak_active
-                  << " peak-queued=" << stats.peak_queued << std::endl;
+                  << " peak-queued=" << stats.peak_queued
+                  << " queue-wait=" << stats.queue_wait_ns / 1e9 << "s"
+                  << " max-queue-wait=" << stats.max_queue_wait_ns / 1e6
+                  << "ms worker-wall=" << stats.worker_wall_ns / 1e9 << "s"
+                  << " worker-cpu=" << stats.worker_cpu_ns / 1e9 << "s"
+                  << std::endl;
     }
 }
 

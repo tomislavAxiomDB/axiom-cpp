@@ -38,8 +38,9 @@ coalesced_l0_flush=${AXIOM_COALESCED_L0_FLUSH:-false}
 lsm_k_l0=${AXIOM_LSM_K_L0:-${AXIOM_LSM_K:-8}}
 lsm_k_general=${AXIOM_LSM_K_GENERAL:-8}
 memtable_set_bytes=${AXIOM_MEMTABLE_SET_BYTES:-402653184}
+memtable_expected_entry_bytes=${AXIOM_MEMTABLE_EXPECTED_ENTRY_BYTES:-96}
 binary=${ycsb_root}/build-axiom/ycsb
-workload=${ycsb_root}/workloads/axiom-workloada-96b
+workload=${AXIOM_YCSB_WORKLOAD:-${ycsb_root}/workloads/axiom-workloada-96b}
 log=${result_dir}/load-${record_count}.log
 time_log=${result_dir}/load-${record_count}.time
 status=${result_dir}/load-${record_count}.status
@@ -57,6 +58,7 @@ if ! grep -aFq 'flushgate_ns=' "${binary}" ||
    ! grep -aFq ' adaptive_memtable_shards=' "${binary}" ||
    ! grep -aFq ' fused_l0_promotion=' "${binary}" ||
    ! grep -aFq ' coalesced_l0_flush=' "${binary}" ||
+   ! grep -aFq 'uint64be' "${binary}" ||
    ! grep -aFq '[axiom-fused-l0]' "${binary}" ||
    ! grep -aFq '[axiom-coalesced-l0]' "${binary}"; then
   printf 'stale Axiom YCSB binary (missing pipeline diagnostics); rebuild it first: %s\n' \
@@ -106,6 +108,15 @@ case ${coalesced_l0_flush} in
 esac
 if [[ ! ${memtable_set_bytes} =~ ^[1-9][0-9]*$ ]]; then
   printf 'invalid memtable set size: %s\n' "${memtable_set_bytes}" >&2
+  exit 2
+fi
+if [[ ! ${memtable_expected_entry_bytes} =~ ^[1-9][0-9]*$ ]]; then
+  printf 'invalid expected memtable entry size: %s\n' \
+    "${memtable_expected_entry_bytes}" >&2
+  exit 2
+fi
+if [[ ! -f ${workload} ]]; then
+  printf 'missing YCSB workload: %s\n' "${workload}" >&2
   exit 2
 fi
 if [[ ! ${lsm_k_l0} =~ ^[0-9]+$ ]] || (( lsm_k_l0 < 2 )); then
@@ -199,7 +210,7 @@ command=(
   -p axiom.adaptive_memtable_shards="${adaptive_memtable_shards}"
   -p axiom.memtable_bytes="${memtable_bytes_per_shard}"
   -p axiom.memtable_pipeline_budget_bytes="${pipeline_budget_bytes}"
-  -p axiom.memtable_expected_entry_bytes=96
+  -p axiom.memtable_expected_entry_bytes="${memtable_expected_entry_bytes}"
   -p axiom.max_immutable_memtable_sets="${max_immutable_sets}"
   -p axiom.delayed_write_bytes_per_sec="${delayed_write_bps}"
   -p axiom.flush_backlog_slowdown_sets="${flush_slowdown_sets}"
@@ -230,6 +241,8 @@ command=(
     "${target}" "${record_count}" "${threads}"
   printf 'memtable_shards=%s\nmemtable_bytes_per_shard=%s\nmemtable_set_bytes=%s\n' \
     "${memtable_shards}" "${memtable_bytes_per_shard}" "${memtable_set_bytes}"
+  printf 'memtable_expected_entry_bytes=%s\nworkload=%s\n' \
+    "${memtable_expected_entry_bytes}" "${workload}"
   printf 'adaptive_memtable_shards=%s\n' "${adaptive_memtable_shards}"
   printf 'fused_l0_promotion=%s\n' "${fused_l0_promotion}"
   printf 'coalesced_l0_flush=%s\n' "${coalesced_l0_flush}"
@@ -257,6 +270,8 @@ command=(
     "${target}" "${record_count}" "${threads}"
   printf 'memtable_shards=%s\nmemtable_bytes_per_shard=%s\nmemtable_set_bytes=%s\n' \
     "${memtable_shards}" "${memtable_bytes_per_shard}" "${memtable_set_bytes}"
+  printf 'memtable_expected_entry_bytes=%s\nworkload=%s\n' \
+    "${memtable_expected_entry_bytes}" "${workload}"
   printf 'adaptive_memtable_shards=%s\n' "${adaptive_memtable_shards}"
   printf 'fused_l0_promotion=%s\n' "${fused_l0_promotion}"
   printf 'coalesced_l0_flush=%s\n' "${coalesced_l0_flush}"

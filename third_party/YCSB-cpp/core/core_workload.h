@@ -132,6 +132,14 @@ class CoreWorkload {
   static const std::string KEY_PREFIX_DEFAULT;
 
   ///
+  /// Generated key encoding. "decimal" preserves the traditional prefixed
+  /// text key; "uint64be" emits the (optionally hashed) key number as exactly
+  /// eight big-endian bytes.
+  ///
+  static const std::string KEY_ENCODING_PROPERTY;
+  static const std::string KEY_ENCODING_DEFAULT;
+
+  ///
   /// The name of the property for the min scan length (number of records).
   ///
   static const std::string MIN_SCAN_LENGTH_PROPERTY;
@@ -218,6 +226,7 @@ class CoreWorkload {
   DB::Status TransactionInsert(DB &db);
 
   std::string table_name_;
+  std::string key_encoding_;
   int field_count_;
   std::string field_prefix_;
   bool read_all_fields_;

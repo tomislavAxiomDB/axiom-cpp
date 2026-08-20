@@ -101,19 +101,32 @@ bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std:
         }
     }
 
-    // Position at start_page. sst_page_offsets_ has one entry per path plus a
-    // trailing total, so sstable s spans pages [offsets[s], offsets[s+1]).
-    // An out-of-range hint is IGNORED, not clamped. Clamping to the last page
-    // would start the stream past records this partition still owns if the hint
-    // were ever too large (fence pointers and SstableFirstKey disagreeing by a
-    // page would do it); falling back to 0 costs the old scan and nothing else.
-    if (start_page >= total_pages_) start_page = 0;
-    size_t start_sst = 0;
+    // Fence metadata addresses every SST in a fixed 16384-page slot, including
+    // short files at partition boundaries. The stream reader concatenates only
+    // physical pages, so translate (slot, page-in-slot) through the file-size
+    // offsets before positioning. Treating the fixed-slot address as a dense
+    // page silently skipped data whenever a short mid-run SST preceded the
+    // candidate and enough later files kept the wrong dense offset in range.
+    //
+    // An invalid hint is IGNORED, not clamped. Falling back to zero costs the
+    // old prefix scan and cannot omit a record owned by this partition.
+    const uint64_t fixed_start_sst = start_page / kPagesPerSstable;
+    const uint64_t start_page_in_sst = start_page % kPagesPerSstable;
+    if (fixed_start_sst >= sst_paths_.size() ||
+        start_page_in_sst >=
+            sst_page_offsets_[static_cast<size_t>(fixed_start_sst) + 1] -
+                sst_page_offsets_[static_cast<size_t>(fixed_start_sst)]) {
+        start_page = 0;
+    } else {
+        start_page = sst_page_offsets_[static_cast<size_t>(fixed_start_sst)] +
+                     start_page_in_sst;
+    }
+    size_t dense_start_sst = 0;
     for (size_t s = 0; s + 1 < sst_page_offsets_.size(); ++s) {
-        if (sst_page_offsets_[s] <= start_page) start_sst = s;
+        if (sst_page_offsets_[s] <= start_page) dense_start_sst = s;
         else break;
     }
-    current_sst_index_ = start_sst;
+    current_sst_index_ = dense_start_sst;
     global_page_ = start_page;
     logical_buffer_.clear();
     parse_pos_ = 0;
