@@ -32,12 +32,14 @@ SortedRunReader::~SortedRunReader() {
 }
 
 bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std::string& vpmeta_path,
-                           bool skip_leading_partial, uint64_t start_page) {
+                           bool skip_leading_partial, uint64_t start_page,
+                           bool enable_prefetch) {
     Close();
     if (sst_paths.empty()) {
         std::cerr << "[SortedRunReader::Open] sst_paths empty" << std::endl;
         return false;
     }
+    prefetch_enabled_ = enable_prefetch;
     pending_initial_skip_ = skip_leading_partial;
 
     sst_paths_ = sst_paths;
@@ -88,10 +90,12 @@ bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std:
         return false;
     }
     read_buffer_ = static_cast<uint8_t*>(aligned);
-    void* aligned2 = ::mmap(nullptr, ReadChunkBytes(), PROT_READ | PROT_WRITE,
-                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (aligned2 != MAP_FAILED) {
-        spare_buffer_ = static_cast<uint8_t*>(aligned2);   // prefetch target
+    if (prefetch_enabled_) {
+        void* aligned2 = ::mmap(nullptr, ReadChunkBytes(), PROT_READ | PROT_WRITE,
+                                MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (aligned2 != MAP_FAILED) {
+            spare_buffer_ = static_cast<uint8_t*>(aligned2);   // prefetch target
+        }
     }
 
     // Position at start_page. sst_page_offsets_ has one entry per path plus a
@@ -158,6 +162,7 @@ void SortedRunReader::Close() {
     parse_pos_ = 0;
     run_stream_offset_ = 0;
     pending_initial_skip_ = false;
+    prefetch_enabled_ = true;
     vpmeta_.clear();
     sst_paths_.clear();
     sst_page_offsets_.clear();
@@ -265,7 +270,8 @@ void SortedRunReader::StopPrefetchWorker() {
 }
 
 void SortedRunReader::IssuePrefetch(int fd, off_t off, size_t bytes) {
-    if (spare_buffer_ == nullptr || fd < 0 || bytes == 0) return;
+    if (!prefetch_enabled_ || spare_buffer_ == nullptr || fd < 0 || bytes == 0)
+        return;
     StartPrefetchWorker();
     std::lock_guard<std::mutex> lk(pf_mu_);
     if (pf_inflight_ || pf_done_) return;   // one outstanding at a time

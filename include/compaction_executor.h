@@ -1,0 +1,89 @@
+#ifndef AXIOM_COMPACTION_EXECUTOR_H
+#define AXIOM_COMPACTION_EXECUTOR_H
+
+#include <atomic>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <exception>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+namespace axiom {
+
+// Database-wide bounded executor for the independent key ranges of a single
+// logical compaction.  Compaction coordinators submit ordered range ordinals;
+// workers may finish them in any order, while CompactRuns assembles and
+// publishes their fragments in ordinal (therefore key) order.
+//
+// Sharing one pool across every in-flight merge is load-bearing: a per-merge
+// thread fan-out multiplies runnable threads by the number of eligible tiers
+// and makes num_compaction_threads cease to be a concurrency bound.
+class CompactionExecutor {
+public:
+    struct Stats {
+        uint64_t active_workers = 0;
+        uint64_t peak_workers = 0;
+        uint64_t batches = 0;
+        uint64_t tasks = 0;
+    };
+
+    explicit CompactionExecutor(size_t thread_count);
+    ~CompactionExecutor();
+
+    CompactionExecutor(const CompactionExecutor&) = delete;
+    CompactionExecutor& operator=(const CompactionExecutor&) = delete;
+
+    // Runs every ordinal in [0, task_count) exactly once and returns only
+    // after the complete batch has finished. The first task exception is
+    // rethrown after all siblings complete, so their referenced merge state
+    // remains alive until no worker can touch it.
+    void Run(size_t task_count,
+             const std::function<void(size_t)>& task);
+
+    size_t thread_count() const noexcept { return thread_count_; }
+    Stats GetStats() const noexcept;
+
+private:
+    struct Batch {
+        explicit Batch(std::function<void(size_t)> fn) : function(std::move(fn)) {}
+
+        std::function<void(size_t)> function;
+        std::mutex mutex;
+        std::condition_variable completed;
+        size_t remaining = 0;
+        std::exception_ptr first_error;
+    };
+
+    struct WorkItem {
+        std::shared_ptr<Batch> batch;
+        size_t ordinal = 0;
+    };
+
+    void WorkerMain();
+    void Execute(const WorkItem& item);
+    static void Complete(const std::shared_ptr<Batch>& batch,
+                         std::exception_ptr error);
+    void WorkerEntered();
+    void WorkerLeft();
+
+    std::mutex queue_mutex_;
+    std::condition_variable work_available_;
+    std::deque<WorkItem> queue_;
+    bool stopping_ = false;
+    size_t thread_count_ = 0;
+    std::vector<std::thread> workers_;
+
+    std::atomic<uint64_t> active_workers_{0};
+    std::atomic<uint64_t> peak_workers_{0};
+    std::atomic<uint64_t> batches_{0};
+    std::atomic<uint64_t> tasks_{0};
+};
+
+}  // namespace axiom
+
+#endif  // AXIOM_COMPACTION_EXECUTOR_H

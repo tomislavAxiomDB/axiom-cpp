@@ -199,6 +199,34 @@ int main() {
         return 1;
     }
 
+    // Cooperative compaction supplies read overlap with independent range
+    // workers and disables each cursor's private prefetch thread. The stream
+    // must remain byte-for-byte identical in that mode.
+    reader.Close();
+    if (!reader.Open(sstable_paths, (data_dir / "bucket-0.vpmeta").string(),
+                     false, 0, false)) {
+        std::cerr << "cannot reopen flushed run without prefetch\n";
+        return 1;
+    }
+    for (size_t index = 0; index < kKeys; ++index) {
+        if (!reader.Next(actual_key, actual_value)) {
+            std::cerr << "non-prefetch run ended at key " << index << '\n';
+            return 1;
+        }
+        const auto expected_key_array = KeyFor(index);
+        const std::vector<uint8_t> expected_key(
+            expected_key_array.begin(), expected_key_array.end());
+        if (actual_key != expected_key ||
+            actual_value != ValueFor(index, kWinningShard)) {
+            std::cerr << "non-prefetch mismatch at key " << index << '\n';
+            return 1;
+        }
+    }
+    if (reader.Next(actual_key, actual_value)) {
+        std::cerr << "non-prefetch run contains extra keys\n";
+        return 1;
+    }
+
     std::cout << "flush pipeline test passed: shards=" << kShards
               << " unique_keys=" << kKeys
               << " chunks=" << metadata->chunks.size() << '\n';

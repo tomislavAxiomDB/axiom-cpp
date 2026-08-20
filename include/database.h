@@ -35,6 +35,7 @@
 namespace axiom {
 
 class FlushSortExecutor;
+class CompactionExecutor;
 
 // Configuration options for the database
 struct DatabaseConfig {
@@ -449,6 +450,20 @@ public:
     uint64_t GetCoalescedL0MaxBatch() const {
         return coalesced_l0_max_batch_.load(std::memory_order_relaxed);
     }
+    struct CompactionConcurrencyStats {
+        uint64_t active;
+        uint64_t peak;
+        uint64_t executor_threads;
+        uint64_t active_range_workers;
+        uint64_t peak_range_workers;
+        uint64_t range_batches;
+        uint64_t range_tasks;
+        uint64_t visibility_transitions;
+        uint64_t visibility_wait_ns;
+        uint64_t visibility_hold_ns;
+        uint64_t retired_reader_wait_ns;
+    };
+    CompactionConcurrencyStats GetCompactionConcurrencyStats() const;
     
     // Force flush of all memtables to SSTables (blocks until complete)
     // Useful for testing and ensuring data is persisted to disk
@@ -923,6 +938,10 @@ private:
     std::atomic<bool> routing_state_requires_reopen_{false};
 
     // Background size-tiered compaction threads (num_compaction_threads, tiered mode only)
+    // Coordinators select/claim logical merges. Their range work runs on the
+    // one bounded executor below, so several eligible tiers cannot each spawn
+    // their own unbounded partition fan-out.
+    std::unique_ptr<CompactionExecutor> compaction_executor_;
     std::vector<std::thread> compaction_threads_;
     // Bucket IDs currently consumed as inputs by an in-flight merge (so concurrent workers
     // never pick the same run twice). Guarded by compacting_mutex_.
@@ -969,6 +988,19 @@ private:
     mutable std::mutex compacting_mutex_;  // mutable: TierHasRoomFor is a const query
     // In-flight merges (for quiescence checks in tests/shutdown)
     std::atomic<size_t> in_flight_compactions_{0};
+    // Actual merge windows, from the first authoritative route mutation until
+    // the old physical inputs are safe to unlink. Unlike
+    // in_flight_compactions_, this excludes scheduler setup and directly proves
+    // whether merge construction/I/O overlaps across disjoint tiers.
+    std::atomic<uint64_t> active_compaction_work_{0};
+    std::atomic<uint64_t> peak_compaction_work_{0};
+    // The only cross-tier serialization left after route-window parallelism:
+    // short resolver visibility transitions. Totals make it possible to verify
+    // that time is spent in merge I/O rather than waiting on this boundary.
+    std::atomic<uint64_t> route_visibility_transitions_{0};
+    std::atomic<uint64_t> route_visibility_wait_ns_{0};
+    std::atomic<uint64_t> route_visibility_hold_ns_{0};
+    std::atomic<uint64_t> retired_reader_wait_ns_{0};
     // Realized output/inputs entry ratio of the last merge INTO each tier
     // (dedup factor), indexed by output tier. Birth-time sizing uses it so
     // slot count and fp field both reflect what actually arrives, not the
@@ -1254,22 +1286,14 @@ private:
     // waits for the old generation's leases to drain before unlinking it.
     // The fixed 16-bit ID domain costs 256 KiB independent of database size.
     std::array<std::atomic<uint32_t>, 1u << 16> bucket_reader_refs_{};
-    std::atomic<uint32_t> routed_resolver_epoch_{0};
-    // Three generations are required because retirement has two publication
-    // edges: before the first route mutation and after the last. Readers from
-    // both intervening generations must drain while post-transfer readers use
-    // a third, non-aliased slot.
-    std::array<std::atomic<uint32_t>, 3> routed_resolver_refs_{};
     // Direct route-resolution lifetime boundary. Readers hold shared only
     // from TRL lookup through physical lease acquisition (never across I/O);
-    // retirement takes exclusive before erasing metadata/redirects.
+    // retirement takes exclusive before suppressing old route values and
+    // erasing metadata/redirects.  Once a reader owns a physical lease, that
+    // per-run reference -- rather than a global resolver epoch -- protects its
+    // files.  Disjoint compactions therefore serialize only this short
+    // visibility transition, not their merge construction or route transfer.
     mutable std::shared_mutex routed_resolver_lifetime_mutex_;
-    // The two-slot epoch scheme requires writer serialization across the
-    // complete advance-and-drain barrier. condition_variable::wait releases
-    // reader_quiesce_mutex_, so that mutex cannot provide this property: two
-    // compactions could otherwise advance twice and reuse a still-live slot.
-    // Readers never take this mutex; its cost and storage are constant.
-    mutable std::mutex routed_resolver_retire_mutex_;
     mutable std::mutex reader_quiesce_mutex_;
     mutable std::condition_variable reader_quiesce_cv_;
     

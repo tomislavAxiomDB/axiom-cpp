@@ -87,6 +87,7 @@ add_library(axiom_core STATIC
     src/memtable.cpp
     src/flush.cpp
     src/flush_sort_executor.cpp
+    src/compaction_executor.cpp
     src/sorted_run_reader.cpp
     src/database.cpp
     src/wal.cpp
@@ -209,6 +210,20 @@ if(BUILD_TESTING)
     )
     target_link_libraries(test_coalesced_l0_flush PRIVATE axiom_core)
     add_test(NAME coalesced_l0_flush COMMAND test_coalesced_l0_flush)
+
+    add_executable(test_compaction_reader_lifetime
+        tests/test_compaction_reader_lifetime.cpp
+    )
+    target_link_libraries(test_compaction_reader_lifetime PRIVATE axiom_core)
+    add_test(NAME compaction_reader_lifetime
+             COMMAND test_compaction_reader_lifetime)
+    set_tests_properties(compaction_reader_lifetime PROPERTIES TIMEOUT 120)
+
+    add_executable(test_compaction_executor
+        tests/test_compaction_executor.cpp
+    )
+    target_link_libraries(test_compaction_executor PRIVATE axiom_core)
+    add_test(NAME compaction_executor COMMAND test_compaction_executor)
 
     add_executable(test_io_scheduler_work_conserving
         tests/test_io_scheduler_work_conserving.cpp

@@ -40,7 +40,8 @@ public:
     // needed record; MergePartition's existing advance-past-lower-bound loop
     // remains as the correctness backstop.
     bool Open(const std::vector<std::string>& sst_paths, const std::string& vpmeta_path,
-              bool skip_leading_partial = false, uint64_t start_page = 0);
+              bool skip_leading_partial = false, uint64_t start_page = 0,
+              bool enable_prefetch = true);
 
     void Close();
 
@@ -124,6 +125,7 @@ private:
     // RefillBuffer needs, so any mis-prediction -- notably sstable rollover --
     // discards it and falls back to a direct read: degraded, never wrong.
     uint8_t* spare_buffer_ = nullptr;
+    bool prefetch_enabled_ = true;
     std::thread pf_worker_;
     std::mutex pf_mu_;
     std::condition_variable pf_cv_;

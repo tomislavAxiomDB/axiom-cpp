@@ -3,93 +3,64 @@
 #include <atomic>
 #include <iostream>
 #include <thread>
+#include <vector>
 
 int main() {
-    constexpr size_t kReadBytes = 1u << 20;
     constexpr size_t kWriteBytes = 64u << 10;
 
-    {
-    axiom::IoScheduler scheduler(1);
-
-    const auto held = scheduler.Acquire(axiom::IoAccount::kWalWrite,
-                                        kWriteBytes);
-    scheduler.SetPipelinePressure(/*tier_pressure=*/0,
-                                  /*flush_pressure=*/200);
-
-    std::atomic<int> order{0};
-    std::atomic<int> flush_order{0};
-    std::atomic<int> compact_order{0};
-    std::thread compact([&] {
-        const auto ticket = scheduler.Acquire(
-            axiom::IoAccount::kCompactRead, kReadBytes);
-        compact_order.store(order.fetch_add(1) + 1, std::memory_order_release);
-        scheduler.Complete(ticket, 1000000, kReadBytes);
-    });
-    std::thread flush([&] {
-        const auto ticket = scheduler.Acquire(
-            axiom::IoAccount::kFlushWrite, kWriteBytes);
-        flush_order.store(order.fetch_add(1) + 1, std::memory_order_release);
-        scheduler.Complete(ticket, 1000000, kWriteBytes);
-    });
-
-    // Wait until both requests are visible to the scheduler before returning
-    // the held slot, making the pressure decision deterministic.
-    for (;;) {
-        const auto stats = scheduler.GetStats();
-        if (stats.classes[axiom::IoAccount::kCompactRead].queued == 1 &&
-            stats.classes[axiom::IoAccount::kFlushWrite].queued == 1)
-            break;
-        std::this_thread::yield();
-    }
-    scheduler.Complete(held, 1000000, kWriteBytes);
-    compact.join();
-    flush.join();
-
-    if (flush_order.load(std::memory_order_acquire) != 1 ||
-        compact_order.load(std::memory_order_acquire) != 2) {
-        std::cerr << "flush pressure did not receive the next available slot\n";
+    // Reads and writes have no sequencing rule, pipeline-specific weighting, or
+    // independent concurrency caps. Whichever class has more operations queued
+    // gets the larger share of shared issue capacity. Exercise both directions.
+    auto expect_deeper_queue_first = [&](axiom::IoAccount::Class read_class,
+                                         int read_count,
+                                         axiom::IoAccount::Class write_class,
+                                         int write_count,
+                                         int expected_class) {
+        axiom::IoScheduler scheduler(1);
+        const auto held = scheduler.Acquire(axiom::IoAccount::kWalWrite,
+                                            kWriteBytes);
+        // Opposing telemetry must not override actual queue depth.
+        scheduler.SetPipelinePressure(/*tier_pressure=*/0,
+                                      /*flush_pressure=*/200);
+        std::atomic<int> first_class{-1};
+        std::vector<std::thread> workers;
+        auto submit = [&](axiom::IoAccount::Class io_class) {
+            workers.emplace_back([&, io_class] {
+                const auto ticket = scheduler.Acquire(io_class, kWriteBytes);
+                int unset = -1;
+                first_class.compare_exchange_strong(
+                    unset, static_cast<int>(io_class),
+                    std::memory_order_acq_rel);
+                scheduler.Complete(ticket, 1000000, kWriteBytes);
+            });
+        };
+        for (int i = 0; i < read_count; ++i)
+            submit(read_class);
+        for (int i = 0; i < write_count; ++i)
+            submit(write_class);
+        for (;;) {
+            const auto stats = scheduler.GetStats();
+            if (stats.classes[read_class].queued ==
+                    static_cast<uint64_t>(read_count) &&
+                stats.classes[write_class].queued ==
+                    static_cast<uint64_t>(write_count))
+                break;
+            std::this_thread::yield();
+        }
+        scheduler.Complete(held, 1000000, kWriteBytes);
+        for (auto& worker : workers) worker.join();
+        return first_class.load(std::memory_order_acquire) == expected_class;
+    };
+    if (!expect_deeper_queue_first(
+            axiom::IoAccount::kCompactRead, 3,
+            axiom::IoAccount::kFlushWrite, 1,
+            static_cast<int>(axiom::IoAccount::kCompactRead)) ||
+        !expect_deeper_queue_first(
+            axiom::IoAccount::kCompactRead, 1,
+            axiom::IoAccount::kCompactWrite, 3,
+            static_cast<int>(axiom::IoAccount::kCompactWrite))) {
+        std::cerr << "deeper I/O queue did not receive shared capacity\n";
         return 1;
-    }
-    }
-
-    // With tier work waiting in both stages, the output stage must drain before
-    // another input read feeds it.  Both requests still complete.
-    {
-    axiom::IoScheduler scheduler(1);
-    const auto held = scheduler.Acquire(axiom::IoAccount::kWalWrite,
-                                        kWriteBytes);
-    scheduler.SetPipelinePressure(/*tier_pressure=*/200,
-                                  /*flush_pressure=*/0);
-    std::atomic<int> order{0};
-    std::atomic<int> read_order{0};
-    std::atomic<int> write_order{0};
-    std::thread read([&] {
-        const auto ticket = scheduler.Acquire(
-            axiom::IoAccount::kCompactRead, kReadBytes);
-        read_order.store(order.fetch_add(1) + 1, std::memory_order_release);
-        scheduler.Complete(ticket, 1000000, kReadBytes);
-    });
-    std::thread write([&] {
-        const auto ticket = scheduler.Acquire(
-            axiom::IoAccount::kCompactWrite, kWriteBytes);
-        write_order.store(order.fetch_add(1) + 1, std::memory_order_release);
-        scheduler.Complete(ticket, 1000000, kWriteBytes);
-    });
-    for (;;) {
-        const auto stats = scheduler.GetStats();
-        if (stats.classes[axiom::IoAccount::kCompactRead].queued == 1 &&
-            stats.classes[axiom::IoAccount::kCompactWrite].queued == 1)
-            break;
-        std::this_thread::yield();
-    }
-    scheduler.Complete(held, 1000000, kWriteBytes);
-    read.join();
-    write.join();
-    if (write_order.load(std::memory_order_acquire) != 1 ||
-        read_order.load(std::memory_order_acquire) != 2) {
-        std::cerr << "compaction input overfed its pending output stage\n";
-        return 1;
-    }
     }
     std::cout << "pressure-balanced I/O scheduler test passed\n";
     return 0;

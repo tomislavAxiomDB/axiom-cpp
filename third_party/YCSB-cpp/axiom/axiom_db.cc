@@ -304,11 +304,10 @@ void PrintIoSchedulerStats(const char* phase) {
               << ",qu:" << s.queued_units
               << ",in:" << s.inflight
               << ",inu:" << s.inflight_units
-              << ",depth:" << s.productive_depth
+              << ",shared_cap:" << s.productive_depth
               << ",grants:" << s.grants
               << ",wait_ns:" << s.queue_ns
-              << ",service_ns:" << s.service_ns
-              << ",explore:" << s.depth_explorations << '}';
+              << ",service_ns:" << s.service_ns << '}';
   }
   std::cerr << '\n';
 }
@@ -493,6 +492,22 @@ void AxiomDB::Cleanup() {
                 << " wall_ns=" << cpu_wall_before[i]
                 << " spans=" << cpu_spans_before[i] << '\n';
     }
+    const auto compaction_fg = db_->GetCompactionConcurrencyStats();
+    std::cerr << "[axiom-compaction-concurrency] phase=foreground"
+              << " active=" << compaction_fg.active
+              << " peak=" << compaction_fg.peak
+              << " executor_threads=" << compaction_fg.executor_threads
+              << " active_range_workers="
+              << compaction_fg.active_range_workers
+              << " peak_range_workers=" << compaction_fg.peak_range_workers
+              << " range_batches=" << compaction_fg.range_batches
+              << " range_tasks=" << compaction_fg.range_tasks
+              << " visibility_transitions="
+              << compaction_fg.visibility_transitions
+              << " visibility_wait_ns=" << compaction_fg.visibility_wait_ns
+              << " visibility_hold_ns=" << compaction_fg.visibility_hold_ns
+              << " retired_reader_wait_ns="
+              << compaction_fg.retired_reader_wait_ns << '\n';
     StopRoutingSampler(db_.get());
     // YCSB's throughput interval has already ended. Settle the final partial
     // memtable and terminate background work. An exact route transfer may
@@ -500,6 +515,23 @@ void AxiomDB::Cleanup() {
     // is valid only after replay, so final in-memory route metrics are
     // deliberately suppressed below rather than mislabeled as durable state.
     db_->Shutdown();
+    const auto compaction_settled = db_->GetCompactionConcurrencyStats();
+    std::cerr << "[axiom-compaction-concurrency] phase=settled"
+              << " active=" << compaction_settled.active
+              << " peak=" << compaction_settled.peak
+              << " executor_threads=" << compaction_settled.executor_threads
+              << " active_range_workers="
+              << compaction_settled.active_range_workers
+              << " peak_range_workers="
+              << compaction_settled.peak_range_workers
+              << " range_batches=" << compaction_settled.range_batches
+              << " range_tasks=" << compaction_settled.range_tasks
+              << " visibility_transitions="
+              << compaction_settled.visibility_transitions
+              << " visibility_wait_ns=" << compaction_settled.visibility_wait_ns
+              << " visibility_hold_ns=" << compaction_settled.visibility_hold_ns
+              << " retired_reader_wait_ns="
+              << compaction_settled.retired_reader_wait_ns << '\n';
     const auto io_after_cleanup = axiom::IoAccount::Instance().Snapshot();
     for (int i = 0; i < axiom::IoAccount::kNumClasses; ++i) {
       const auto c = static_cast<axiom::IoAccount::Class>(i);

@@ -12,6 +12,7 @@
 #include "io_account.h"
 #include "memtable.h"
 #include "flush_sort_executor.h"
+#include "compaction_executor.h"
 #include <fcntl.h>
 #include <unistd.h>
 #include <cstdlib>
@@ -568,7 +569,8 @@ bool MergePartition(const std::string& data_directory,
                                              const std::vector<size_t>&, bool)>*
                         on_durable_seal = nullptr,
                     bool spill_source_provenance = false,
-                    bool emit_trl_segments = true) {
+                    bool emit_trl_segments = true,
+                    bool reader_prefetch = true) {
     // Charges this partition's ON-CPU time against its wall time. cmp-rd/cmp-wr
     // io time is already accounted, so wall - cpu - io is the merge's blocked
     // time: the number that says whether the body is computing or waiting.
@@ -603,7 +605,7 @@ bool MergePartition(const std::string& data_directory,
         }
         auto reader = std::make_unique<SortedRunReader>();
         if (!reader->Open(run.sst_paths, run.vpmeta_path, run.skip_leading_partial,
-                          run.start_page)) {
+                          run.start_page, reader_prefetch)) {
             error = std::make_error_code(std::errc::io_error);
             return false;
         }
@@ -1875,7 +1877,8 @@ std::optional<BucketMetadata> CompactRuns(
     const std::function<void(const CompactionFragmentCommit&)>&
         on_fragment_commit,
     const std::vector<CompactionMemtableInput>* memory_inputs,
-    FlushSortExecutor* sort_executor) {
+    FlushSortExecutor* sort_executor,
+    CompactionExecutor* compaction_executor) {
     const auto t_f0 = std::chrono::steady_clock::now();
     error.clear();
     if (input_bucket_ids.empty() &&
@@ -2245,45 +2248,156 @@ std::optional<BucketMetadata> CompactRuns(
             refresh_resident_routes = true;
         }
     }
-    // ---- Stage B partition planning (docs/partitioned_merges.md) ----
-    // Splitters come from the largest input's per-sstable first keys
-    // (header-exact: see SstableFirstKey). P_eff collapses to 1 whenever
-    // there are no usable splitters (small merges) or any sstable first key
-    // is unreadable — never guess a subset boundary.
+    // ---- Stage B cooperative range planning (docs/partitioned_merges.md) ----
+    // Every input chunk represents approximately the same amount of physical
+    // data. Pool all of their ordered fence separators and select weighted
+    // quantiles from that empirical distribution. Unlike the former
+    // largest-input/SST-only planner, this can divide the common L0 case where
+    // every source is one SST, and weights a hot key range once per input that
+    // actually contains data there.
+    //
+    // Separators are search-safe prefixes produced from the first key of the
+    // next chunk. A key equal to a selected separator belongs to exactly the
+    // lower-inclusive range on its right. Completion order is irrelevant:
+    // fragment ordinal remains key order and is the only order used at commit.
     int P_eff = 1;
     std::vector<std::vector<uint8_t>> splitters;
-    std::vector<std::vector<std::vector<uint8_t>>> input_first_keys;  // [input][sstable]; index 0 unused (-inf)
-    if (merge_partitions > 1 && disk_input_count > 0) {
-        bool plan_ok = true;
+    std::vector<std::vector<std::vector<uint8_t>>> input_first_keys;
+    const size_t desired_partitions = std::max<size_t>(
+        1, compaction_executor != nullptr
+               ? compaction_executor->thread_count()
+               : static_cast<size_t>(std::max(1, merge_partitions)));
+    if (desired_partitions > 1) {
+        struct WeightedKey {
+            std::vector<uint8_t> key;
+            uint64_t weight = 0;
+        };
+        std::vector<WeightedKey> candidates;
+
+        // Return a persisted page-fence key at a rank in this run's physical
+        // page stream. Internal chunk separators describe every page after the
+        // first; inter-chunk separators describe each chunk's first page.
+        // Selecting only D midpoint ranks per input keeps planning O(K*D)
+        // decompressions regardless of database size while preserving each
+        // input's key distribution and weighting it by its physical size.
+        auto fence_at_rank = [](const BucketMetadata& meta, uint64_t rank) {
+            std::vector<uint8_t> result;
+            uint64_t consumed = 0;
+            for (size_t ci = 0; ci < meta.chunks.size(); ++ci) {
+                const ChunkEntry& chunk = meta.chunks[ci];
+                const uint64_t span = chunk.end_page_index > chunk.start_page_index
+                    ? chunk.end_page_index - chunk.start_page_index : 0;
+                if (span == 0) continue;
+                if (rank >= consumed + span) {
+                    consumed += span;
+                    continue;
+                }
+                const uint64_t offset = rank - consumed;
+                if (offset == 0 && ci > 0 &&
+                    ci - 1 < meta.chunk_separators.size()) {
+                    return meta.chunk_separators[ci - 1];
+                }
+                const auto page_separators = meta.dump_chunk_separators(ci);
+                if (page_separators.empty()) return result;
+                const size_t index = static_cast<size_t>(std::min<uint64_t>(
+                    offset == 0 ? 0 : offset - 1,
+                    page_separators.size() - 1));
+                return page_separators[index];
+            }
+            return result;
+        };
+
+        for (const BucketMetadata& meta : input_metadata) {
+            uint64_t pages = 0;
+            for (const ChunkEntry& chunk : meta.chunks) {
+                if (chunk.end_page_index > chunk.start_page_index)
+                    pages += chunk.end_page_index - chunk.start_page_index;
+            }
+            if (pages < 2) continue;
+            for (size_t sample = 0; sample < desired_partitions; ++sample) {
+                const uint64_t rank = std::min<uint64_t>(
+                    pages - 1,
+                    (pages * (2 * sample + 1)) / (2 * desired_partitions));
+                std::vector<uint8_t> key = fence_at_rank(meta, rank);
+                if (!key.empty()) candidates.push_back({std::move(key), pages});
+            }
+        }
+
+        // Fused immutable snapshots have no disk fence image. Sample the same
+        // midpoint quantiles and weight each representation by record count;
+        // this is the in-memory analogue of physical-page weighting above.
+        for (const auto& set : memory_snapshots) {
+            for (const MemtableSnapshot& snapshot : set) {
+                if (snapshot.size() < 2) continue;
+                for (size_t sample = 0; sample < desired_partitions; ++sample) {
+                    const size_t index = std::min<size_t>(
+                        snapshot.size() - 1,
+                        snapshot.size() * (2 * sample + 1) /
+                            (2 * desired_partitions));
+                    const MemSpan key = snapshot[index].key();
+                    if (key.len != 0)
+                        candidates.push_back({
+                            std::vector<uint8_t>(key.data, key.data + key.len),
+                            static_cast<uint64_t>(snapshot.size())});
+                }
+            }
+        }
+
+        std::sort(candidates.begin(), candidates.end(),
+                  [](const WeightedKey& a, const WeightedKey& b) {
+                      return a.key < b.key;
+                  });
+        uint64_t total_weight = 0;
+        for (const auto& candidate : candidates) {
+            total_weight = candidate.weight > UINT64_MAX - total_weight
+                ? UINT64_MAX : total_weight + candidate.weight;
+        }
+        size_t cursor = 0;
+        uint64_t cumulative = 0;
+        for (size_t j = 1; j < desired_partitions && total_weight != 0; ++j) {
+            const uint64_t target = static_cast<uint64_t>(
+                static_cast<long double>(total_weight) * j /
+                desired_partitions);
+            while (cursor < candidates.size() && cumulative < target) {
+                cumulative = candidates[cursor].weight > UINT64_MAX - cumulative
+                    ? UINT64_MAX : cumulative + candidates[cursor].weight;
+                ++cursor;
+            }
+            if (cursor == 0) continue;
+            const auto& key = candidates[cursor - 1].key;
+            if (!key.empty() && (splitters.empty() || splitters.back() < key))
+                splitters.push_back(key);
+        }
+        P_eff = static_cast<int>(splitters.size()) + 1;
+    }
+
+    // SST first keys are only an I/O subset optimization, never partition
+    // authority. If one is unreadable, that input safely scans from its first
+    // SST and the lower bound discards the prefix; the cooperative plan itself
+    // remains valid because its splitters came from persisted fence metadata.
+    if (P_eff > 1 && disk_input_count > 0) {
         input_first_keys.resize(disk_input_count);
-        size_t largest = 0;
         for (size_t i = 0; i < disk_input_count; ++i) {
             const auto& paths = input_runs[i].sst_paths;
             input_first_keys[i].resize(paths.size());
-            for (size_t s = 1; s < paths.size() && plan_ok; ++s) {
+            for (size_t s = 1; s < paths.size(); ++s) {
                 input_first_keys[i][s] = SstableFirstKey(paths[s]);
-                if (input_first_keys[i][s].empty()) plan_ok = false;
+                if (input_first_keys[i][s].empty()) {
+                    input_first_keys[i].clear();
+                    break;
+                }
             }
-            if (paths.size() > input_runs[largest].sst_paths.size()) largest = i;
-        }
-        const size_t m = input_runs[largest].sst_paths.size();
-        if (plan_ok && m >= 2) {
-            const auto& cands = input_first_keys[largest];  // ascending (key order == sstable order)
-            std::vector<std::vector<uint8_t>> picks;
-            for (int j = 1; j < merge_partitions; ++j) {
-                size_t idx = (static_cast<size_t>(j) * m) / static_cast<size_t>(merge_partitions);
-                if (idx < 1) idx = 1;
-                if (idx > m - 1) idx = m - 1;
-                picks.push_back(cands[idx]);
-            }
-            for (auto& k : picks) {
-                if (splitters.empty() || splitters.back() < k)
-                    splitters.push_back(std::move(k));  // strictly increasing: a key equal to a
-                                                        // splitter lands in exactly one partition
-            }
-            P_eff = static_cast<int>(splitters.size()) + 1;
         }
     }
+    std::cerr << "[tiering] cooperative-plan out=" << output_bucket_id
+              << " tasks=" << P_eff
+              << " workers=" << (compaction_executor != nullptr
+                                      ? compaction_executor->thread_count()
+                                      : static_cast<size_t>(P_eff))
+              << " weighted-boundaries=" << splitters.size()
+              << " reader-prefetch="
+              << ((P_eff <= 1 || compaction_executor == nullptr) ? 1 : 0)
+              << std::endl;
 
     // Id blocks: partition p writes sstable ids from p*id_block. Output
     // sstables per partition can't exceed its input sstables (dedup only
@@ -2585,7 +2699,8 @@ std::optional<BucketMetadata> CompactRuns(
                             seal_active ? &on_seal_publish : nullptr,
                             progressive_fragments ? &durable_seal_handler : nullptr,
                             exact_route_retirement,
-                            emit_transfer_trl)) {
+                            emit_transfer_trl,
+                            /*reader_prefetch=*/true)) {
             // Environmental refusals block-and-retry INSIDE the body
             // (io_retry.h), so a false return can only be a violated
             // invariant. Removals may already have fired behind published
@@ -2610,12 +2725,22 @@ std::optional<BucketMetadata> CompactRuns(
                               const std::vector<uint8_t>& hi) {
             if (i >= disk_input_count) return input_runs[i];
             const auto& paths = input_runs[i].sst_paths;
-            const auto& fks = input_first_keys[i];
             const size_t m = paths.size();
             size_t s_lo = 0, s_hi = 0;
-            for (size_t s = 1; s < m; ++s) {
-                if (!lo.empty() && !(lo < fks[s])) s_lo = s;   // fks[s] <= lo
-                if (hi.empty() || fks[s] < hi) s_hi = s;
+            const bool have_sst_keys = i < input_first_keys.size() &&
+                input_first_keys[i].size() == m;
+            if (have_sst_keys) {
+                const auto& fks = input_first_keys[i];
+                for (size_t s = 1; s < m; ++s) {
+                    if (!lo.empty() && !(lo < fks[s])) s_lo = s;
+                    if (hi.empty() || fks[s] < hi) s_hi = s;
+                }
+            } else {
+                // Planning metadata was valid but this optional SST-header
+                // optimization was not. Read the full run and seek by its
+                // persisted chunk fences below.
+                s_lo = 0;
+                s_hi = m - 1;
             }
             const size_t s_end = std::min(s_hi + 1, m - 1);
             PartitionInputRun run;
@@ -2647,51 +2772,45 @@ std::optional<BucketMetadata> CompactRuns(
         parts.resize(static_cast<size_t>(P_eff));
         std::vector<std::error_code> perrs(static_cast<size_t>(P_eff));
         std::vector<char> pok(static_cast<size_t>(P_eff), 0);
-        {
+        auto merge_task = [&](size_t ordinal) {
+            const int p = static_cast<int>(ordinal);
+            const std::vector<uint8_t>& lo =
+                (p == 0) ? kNoBound : splitters[ordinal - 1];
+            const std::vector<uint8_t>& hi =
+                (p == P_eff - 1) ? kNoBound : splitters[ordinal];
+            std::vector<PartitionInputRun> my_inputs;
+            my_inputs.reserve(input_runs.size());
+            for (size_t i = 0; i < input_runs.size(); ++i)
+                my_inputs.push_back(subset_for(i, lo, hi));
+            pok[ordinal] = MergePartition(
+                data_directory, output_bucket_id, my_inputs,
+                ordinal * id_block, pages_before_flush, chunk_num_pages,
+                zstd_compression_level, trl_map, body_flip_inputs,
+                routed_inputs, route_output_num, parts[ordinal], perrs[ordinal],
+                lo, hi, id_block, resident_input_idx, refresh_resident_routes,
+                refresh_source_routes ? &refresh_source_values : nullptr,
+                overlap_input_idx,
+                (seal_active || progressive_fragments) ? &seal_shared : nullptr,
+                ordinal, seal_active ? &on_seal_publish : nullptr,
+                progressive_fragments ? &durable_seal_handler : nullptr,
+                exact_route_retirement, emit_transfer_trl,
+                /*reader_prefetch=*/compaction_executor == nullptr) ? 1 : 0;
+        };
+        if (compaction_executor != nullptr) {
+            try {
+                compaction_executor->Run(static_cast<size_t>(P_eff), merge_task);
+            } catch (const std::exception& ex) {
+                std::cerr << "[tiering] FATAL: cooperative merge executor: "
+                          << ex.what() << std::endl;
+                std::abort();
+            }
+        } else {
+            // Direct/legacy callers retain their former per-merge fan-out.
             std::vector<std::thread> workers;
             workers.reserve(static_cast<size_t>(P_eff));
-            for (int p = 0; p < P_eff; ++p) {
-                workers.emplace_back([&, p]() {
-                    // Named for per-class scheduler attribution. These anonymous
-                    // partition workers are where merge CPU actually lives -- the named
-                    // axiom-cmpct threads are only drivers and measure cpu 0.00 -- which
-                    // made 1.09-1.30 cores show up as unattributed "axiom-cpp" and look
-                    // like hidden waste. It is legitimate compaction work; label it so
-                    // the CPU ledger closes. See project_axiom_reader_runqueue: reader
-                    // runqueue wait tracks total CPU volume, so attribution matters.
-                    pthread_setname_np(pthread_self(), "axiom-part");
-                    const std::vector<uint8_t>& lo =
-                        (p == 0) ? kNoBound : splitters[static_cast<size_t>(p - 1)];
-                    const std::vector<uint8_t>& hi =
-                        (p == P_eff - 1) ? kNoBound : splitters[static_cast<size_t>(p)];
-                    std::vector<PartitionInputRun> my_inputs;
-                    my_inputs.reserve(input_runs.size());
-                    for (size_t i = 0; i < input_runs.size(); ++i)
-                        my_inputs.push_back(subset_for(i, lo, hi));
-                    pok[static_cast<size_t>(p)] =
-                        MergePartition(data_directory, output_bucket_id, my_inputs,
-                                       static_cast<uint64_t>(p) * id_block,
-                                       pages_before_flush, chunk_num_pages,
-                                       zstd_compression_level, trl_map,
-                                       body_flip_inputs, routed_inputs,
-                                       route_output_num,
-                                       parts[static_cast<size_t>(p)],
-                                       perrs[static_cast<size_t>(p)],
-                                       lo, hi, id_block, resident_input_idx,
-                                       refresh_resident_routes,
-                                       refresh_source_routes ? &refresh_source_values : nullptr,
-                                       overlap_input_idx,
-                                       (seal_active || progressive_fragments)
-                                           ? &seal_shared : nullptr,
-                                       static_cast<size_t>(p),
-                                       seal_active ? &on_seal_publish : nullptr,
-                                       progressive_fragments
-                                           ? &durable_seal_handler : nullptr,
-                                       exact_route_retirement,
-                                       emit_transfer_trl) ? 1 : 0;
-                });
-            }
-            for (auto& t : workers) t.join();
+            for (int p = 0; p < P_eff; ++p)
+                workers.emplace_back(merge_task, static_cast<size_t>(p));
+            for (auto& worker : workers) worker.join();
         }
         // Environmental refusals block-and-retry INSIDE the body (io_retry.h),
         // so a false return can only be a violated invariant (id-block

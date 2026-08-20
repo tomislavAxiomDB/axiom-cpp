@@ -4,6 +4,7 @@
 #include <pthread.h>
 #include "database.h"
 #include "flush_sort_executor.h"
+#include "compaction_executor.h"
 #include "io_account.h"
 #include "uring_read.h"   // per-thread io_uring for foreground page reads
 #include "compaction.h"
@@ -656,6 +657,10 @@ Database::Database(const DatabaseConfig& config)
             const size_t derived = hw ? static_cast<size_t>(hw) / 2 : 1;
             config_.num_compaction_threads = std::clamp<size_t>(derived, 1, 8);
         }
+        compaction_executor_ = std::make_unique<CompactionExecutor>(
+            config_.num_compaction_threads);
+        std::cerr << "[compaction-executor] workers="
+                  << config_.num_compaction_threads << std::endl;
         compaction_threads_.reserve(config_.num_compaction_threads);
         for (size_t i = 0; i < config_.num_compaction_threads; ++i) {
             compaction_threads_.emplace_back(&Database::CompactionWorkerThread, this);
@@ -665,6 +670,27 @@ Database::Database(const DatabaseConfig& config)
 
 Database::~Database() {
     Shutdown();
+}
+
+Database::CompactionConcurrencyStats
+Database::GetCompactionConcurrencyStats() const {
+    CompactionExecutor::Stats executor;
+    if (compaction_executor_ != nullptr)
+        executor = compaction_executor_->GetStats();
+    return {
+        active_compaction_work_.load(std::memory_order_relaxed),
+        peak_compaction_work_.load(std::memory_order_relaxed),
+        compaction_executor_ != nullptr
+            ? static_cast<uint64_t>(compaction_executor_->thread_count()) : 0,
+        executor.active_workers,
+        executor.peak_workers,
+        executor.batches,
+        executor.tasks,
+        route_visibility_transitions_.load(std::memory_order_relaxed),
+        route_visibility_wait_ns_.load(std::memory_order_relaxed),
+        route_visibility_hold_ns_.load(std::memory_order_relaxed),
+        retired_reader_wait_ns_.load(std::memory_order_relaxed),
+    };
 }
 
 Database::MemtableMemoryStats Database::GetMemtableMemoryStats() const {
@@ -2843,33 +2869,11 @@ bool Database::Get(const uint8_t* key, size_t key_len,
     // NOT by the number of items in the database.
     static thread_local std::vector<uint8_t> key_vec;
     key_vec.assign(key, key + key_len);
-    uint32_t held_resolver_epoch = 0;
-    bool resolver_snapshot_held = false;
     size_t raw_route_candidate_count = 0;
     std::vector<uint16_t> raw_route_candidates_trace;
     std::shared_lock<std::shared_mutex> route_lifetime_lock(
         routed_resolver_lifetime_mutex_);
-    auto release_resolver_snapshot = [&]() {
-        if (!resolver_snapshot_held) return;
-        resolver_snapshot_held = false;
-        if (routed_resolver_refs_[held_resolver_epoch % 3u].fetch_sub(
-                1, std::memory_order_seq_cst) == 1)
-            reader_quiesce_cv_.notify_all();
-    };
     if (trlmap_authoritative_ && config_.trlmap_routed_reads) {
-        uint32_t resolver_epoch;
-        for (;;) {
-            resolver_epoch = routed_resolver_epoch_.load(
-                std::memory_order_seq_cst);
-            routed_resolver_refs_[resolver_epoch % 3u].fetch_add(
-                1, std::memory_order_seq_cst);
-            if (routed_resolver_epoch_.load(std::memory_order_seq_cst) ==
-                resolver_epoch)
-                break;
-            if (routed_resolver_refs_[resolver_epoch % 3u].fetch_sub(
-                    1, std::memory_order_seq_cst) == 1)
-                reader_quiesce_cv_.notify_all();
-        }
         auto candidates = trl_map_->Get(key, key_len);
         raw_route_candidate_count = candidates.size();
         if (std::getenv("AXIOM_GET_MISS_TRACE") != nullptr)
@@ -2881,16 +2885,11 @@ bool Database::Get(const uint8_t* key, size_t key_len,
             std::abort();
         }
 
-        // The candidate vector remains a reference to this resolver
-        // generation until every candidate has either acquired and released
-        // its physical-run lease or been rejected by metadata. Releasing here
-        // created a resolver->lease gap: compaction could drain the epoch,
-        // retire metadata, and leave this Get holding an orphaned bucket id.
-        // Holding the generation across the bounded candidate probe adds no
-        // item-scaled memory and makes retirement wait for the actual reader
-        // lifetime instead of an approximation of it.
-        held_resolver_epoch = resolver_epoch;
-        resolver_snapshot_held = true;
+        // route_lifetime_lock remains held until every resolved candidate has
+        // either acquired a physical-run lease or been rejected by metadata.
+        // That closes the resolver-to-lease gap without a process-wide epoch;
+        // the lease itself protects the bounded disk probe after this lock is
+        // released.
         get_segs_[kGetResolve].Record(static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - t_res0).count()));
@@ -2979,7 +2978,6 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                 std::cerr << "Failed to allocate aligned buffer" << std::endl;
                 error = std::error_code(errno, std::generic_category());
                 release_all_preleases();
-                release_resolver_snapshot();
                 return false;
             }
             uint8_t* page_buffer = static_cast<uint8_t*>(tl_page_buf);
@@ -3239,7 +3237,6 @@ bool Database::Get(const uint8_t* key, size_t key_len,
             if (scan_result == 1) {
                 release_reader_lease();
                 release_all_preleases();
-                release_resolver_snapshot();
                 get_segs_[kGetTotal].Record(static_cast<uint64_t>(
                     std::chrono::duration_cast<std::chrono::nanoseconds>(
                         std::chrono::steady_clock::now() - t_all0).count()));
@@ -3305,7 +3302,6 @@ bool Database::Get(const uint8_t* key, size_t key_len,
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now() - t_all0).count()));
     release_all_preleases();
-    release_resolver_snapshot();
     if (trlmap_authoritative_ && config_.trlmap_routed_reads &&
         raw_route_candidate_count == 0) {
         const auto reappeared = trl_map_->Get(key, key_len);
@@ -4445,9 +4441,6 @@ bool Database::TryCompactOneTier() {
         uint32_t bottom_keff_floor = 0;
 
         struct RouteRetirementWindow {
-            std::unique_ptr<std::unique_lock<std::mutex>> serial;
-            uint32_t pre_epoch = 0;
-            uint32_t mid_epoch = 0;
             uint16_t output_route_num = 0;
             bool begun = false;
         };
@@ -4582,45 +4575,19 @@ bool Database::TryCompactOneTier() {
                               << std::endl;
                     std::abort();
                 }
-                std::unique_lock<std::mutex> wait_lock(reader_quiesce_mutex_);
-                const uint32_t observed_mid = routed_resolver_epoch_.fetch_add(
-                    1, std::memory_order_seq_cst);
-                if (observed_mid != route_retirement->mid_epoch) {
-                    std::cerr << "[tiering] FATAL: resolver retirement epoch stolen"
-                              << std::endl;
-                    std::abort();
-                }
-                // Readers that began before the mutation and readers that
-                // began while chunks were moving may both hold an old input
-                // candidate. Post-transfer readers use the third epoch slot.
-                reader_quiesce_cv_.wait(wait_lock, [this, route_retirement] {
-                    return routed_resolver_refs_[route_retirement->pre_epoch % 3u].load(
-                               std::memory_order_seq_cst) == 0 &&
-                           routed_resolver_refs_[route_retirement->mid_epoch % 3u].load(
-                               std::memory_order_seq_cst) == 0;
-                });
-                reader_quiesce_cv_.wait(wait_lock, [this, &retired_inputs] {
-                    for (const std::string& id : retired_inputs) {
-                        const uint32_t n = bucket_id_allocator_->ParseBucketId(id);
-                        if (n < bucket_reader_refs_.size() &&
-                            bucket_reader_refs_[n].load(
-                                std::memory_order_acquire) != 0)
-                            return false;
-                    }
-                    return true;
-                });
-                // The resolver epoch is not a lease on work performed after
-                // this callback returns. Retiring metadata later in the caller
-                // left a window in which another compaction could advance the
-                // two-slot epoch before these inputs actually became
-                // unreachable. Close the commit domain here: while the
-                // writer-serialization guard is still held and every old
-                // resolver/physical lease is drained, erase input metadata.
-                // Redirects remain published until the caller's atomic cleanup,
-                // so even a defensive stale id continues to name the output.
+                // Readers hold the shared side of this boundary from TRL
+                // lookup through physical lease acquisition. Taking it
+                // exclusively therefore waits out every unresolved old route
+                // and prevents a new one from crossing the visibility change.
+                // Merge construction and exact route transfer deliberately do
+                // not hold this lock, so disjoint compactions remain parallel.
+                const auto visibility_wait_start =
+                    std::chrono::steady_clock::now();
+                std::chrono::steady_clock::time_point visibility_acquired;
                 {
                     std::unique_lock<std::shared_mutex> lifetime_lock(
                         routed_resolver_lifetime_mutex_);
+                    visibility_acquired = std::chrono::steady_clock::now();
                     // TRLMap is approximate: transferring/removing every live
                     // fingerprint can still leave an alias that decodes to a
                     // retired value.  Make value retirement an exact routing
@@ -4645,23 +4612,62 @@ bool Database::TryCompactOneTier() {
                         bucket_route_range_redirects_.erase(in_num);
                     }
                 }
+                const auto visibility_released =
+                    std::chrono::steady_clock::now();
+                route_visibility_transitions_.fetch_add(
+                    1, std::memory_order_relaxed);
+                route_visibility_wait_ns_.fetch_add(
+                    static_cast<uint64_t>(
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            visibility_acquired - visibility_wait_start).count()),
+                    std::memory_order_relaxed);
+                route_visibility_hold_ns_.fetch_add(
+                    static_cast<uint64_t>(
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            visibility_released - visibility_acquired).count()),
+                    std::memory_order_relaxed);
+                // Readers that crossed the visibility boundary now own an
+                // explicit reference to their physical run. Drain only these
+                // retired runs, without blocking unrelated route resolution.
+                const auto reader_wait_start =
+                    std::chrono::steady_clock::now();
+                std::unique_lock<std::mutex> wait_lock(reader_quiesce_mutex_);
+                reader_quiesce_cv_.wait(wait_lock, [this, &retired_inputs] {
+                    for (const std::string& id : retired_inputs) {
+                        const uint32_t n = bucket_id_allocator_->ParseBucketId(id);
+                        if (n < bucket_reader_refs_.size() &&
+                            bucket_reader_refs_[n].load(
+                                std::memory_order_acquire) != 0)
+                            return false;
+                    }
+                    return true;
+                });
+                retired_reader_wait_ns_.fetch_add(
+                    static_cast<uint64_t>(
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::steady_clock::now() - reader_wait_start).count()),
+                    std::memory_order_relaxed);
                 // RetireBucketMetadataLocked also dooms/drops cached fds before
-                // CompactRuns unlinks files and returns the IDs to the pool, so
-                // no old inode can survive the reuse boundary.
-                wait_lock.unlock();
-                route_retirement->serial.reset();
+                // CompactRuns unlinks files and returns IDs to the pool, so no
+                // old inode can survive the reuse boundary.
+                route_retirement->begun = false;
+                const uint64_t active = active_compaction_work_.fetch_sub(
+                    1, std::memory_order_relaxed);
+                if (active == 0) std::abort();
             },
             [this, route_retirement]() {
-                // Serialize both publication edges. The first edge precedes
-                // any source-chunk clearing; the second is advanced by the
-                // quiesce callback after the last destination publication.
-                route_retirement->serial =
-                    std::make_unique<std::unique_lock<std::mutex>>(
-                        routed_resolver_retire_mutex_);
-                route_retirement->pre_epoch = routed_resolver_epoch_.fetch_add(
-                    1, std::memory_order_seq_cst);
-                route_retirement->mid_epoch = route_retirement->pre_epoch + 1;
+                // Protocol marker only. TRLMap mutations are internally
+                // synchronized; final retirement supplies the short external
+                // visibility boundary.
+                if (route_retirement->begun) std::abort();
                 route_retirement->begun = true;
+                const uint64_t active = active_compaction_work_.fetch_add(
+                    1, std::memory_order_relaxed) + 1;
+                uint64_t peak = peak_compaction_work_.load(
+                    std::memory_order_relaxed);
+                while (active > peak &&
+                       !peak_compaction_work_.compare_exchange_weak(
+                           peak, active, std::memory_order_relaxed)) {}
             },
             bottom_keff_floor,
             memory_inputs.empty()
@@ -4707,7 +4713,10 @@ bool Database::TryCompactOneTier() {
                         bottom_transition_.ranges.clear();
                     }
                 }
-                route_retirement->serial.reset();
+                route_retirement->begun = false;
+                const uint64_t active = active_compaction_work_.fetch_sub(
+                    1, std::memory_order_relaxed);
+                if (active == 0) std::abort();
             },
             [this, &input_ids, combined_bottom](
                 const CompactionFragmentCommit& commit) {
@@ -4715,9 +4724,13 @@ bool Database::TryCompactOneTier() {
                 // destination/source metadata views, then drain every reader
                 // that preleased an older source view. CompactRuns unlinks
                 // only after this callback returns.
-                std::unique_lock<std::shared_mutex> lifetime_lock(
-                    routed_resolver_lifetime_mutex_);
+                const auto visibility_wait_start =
+                    std::chrono::steady_clock::now();
+                std::chrono::steady_clock::time_point visibility_acquired;
                 {
+                    std::unique_lock<std::shared_mutex> lifetime_lock(
+                        routed_resolver_lifetime_mutex_);
+                    visibility_acquired = std::chrono::steady_clock::now();
                     std::unique_lock<std::shared_mutex> metadata_lock(
                         bucket_metadata_mutex_);
                     PublishBucketMetadataLocked(commit.output.bucket_id,
@@ -4751,7 +4764,23 @@ bool Database::TryCompactOneTier() {
                     for (const BucketMetadata& source : commit.sources)
                         PublishBucketMetadataLocked(source.bucket_id, source);
                 }
+                const auto visibility_released =
+                    std::chrono::steady_clock::now();
+                route_visibility_transitions_.fetch_add(
+                    1, std::memory_order_relaxed);
+                route_visibility_wait_ns_.fetch_add(
+                    static_cast<uint64_t>(
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            visibility_acquired - visibility_wait_start).count()),
+                    std::memory_order_relaxed);
+                route_visibility_hold_ns_.fetch_add(
+                    static_cast<uint64_t>(
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            visibility_released - visibility_acquired).count()),
+                    std::memory_order_relaxed);
                 if (!commit.sources.empty()) {
+                    const auto reader_wait_start =
+                        std::chrono::steady_clock::now();
                     std::unique_lock<std::mutex> wait_lock(reader_quiesce_mutex_);
                     reader_quiesce_cv_.wait(wait_lock, [this, &commit] {
                         for (const BucketMetadata& source : commit.sources) {
@@ -4764,10 +4793,17 @@ bool Database::TryCompactOneTier() {
                         }
                         return true;
                     });
+                    retired_reader_wait_ns_.fetch_add(
+                        static_cast<uint64_t>(
+                            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                std::chrono::steady_clock::now() - reader_wait_start)
+                                .count()),
+                        std::memory_order_relaxed);
                 }
             },
             memory_inputs.empty() ? nullptr : &memory_inputs,
-            flush_sort_executor_.get());
+            flush_sort_executor_.get(),
+            compaction_executor_.get());
 
         // Input metadata and redirects retire atomically inside the reader
         // epoch barrier above. Keeping a second, post-return redirect cleanup

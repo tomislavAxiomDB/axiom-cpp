@@ -16,6 +16,7 @@ class TRLMap;
 class BucketIdAllocator;
 class Memtable;
 class FlushSortExecutor;
+class CompactionExecutor;
 
 // A sealed, still-memory-resident generation consumed directly by a
 // size-tiered promotion. Inputs must be ordered oldest to newest. The merge
@@ -84,10 +85,9 @@ std::optional<BucketMetadata> CompactRuns(
     // any merging: lets the caller map pending-output -> input runs so reads
     // can redirect routes that already point at the (not yet readable) output.
     const std::function<void(const std::string&)>& on_output_allocated = nullptr,
-    // P-way partitioned merge (docs/partitioned_merges.md): P workers merge
-    // disjoint key ranges of the SAME merge concurrently into one output run.
-    // Collapses to 1 when the inputs offer no usable splitters. 1 = classic
-    // single-threaded merge, byte-identical output.
+    // Legacy direct-call partition count. Database-owned compactions instead
+    // pass a shared CompactionExecutor below: its bounded worker count defines
+    // concurrency and this value is retained only as the old-path fallback.
     int merge_partitions = 1,
     // Seal-frontier route transfer:
     // invoked at every output-sstable SEAL with a metadata union snapshot
@@ -103,14 +103,16 @@ std::optional<BucketMetadata> CompactRuns(
     // genuine newcomers while building a bottom replacement.
     std::optional<uint16_t> resident_input_value = std::nullopt,
     // Called after the last input route has been replaced, but before any
-    // input file is unlinked.  A concurrent database reader uses this barrier
-    // to drain readers that resolved the old generation before the route
-    // publication.  This is a lifetime barrier, not a retry path.
+    // input file is unlinked. A concurrent database reader uses this barrier
+    // to retire old route visibility and drain physical leases on the old
+    // generation. This is a lifetime barrier, not a retry path.
     const std::function<void(const std::vector<std::string>&)>&
         on_inputs_quiesce = nullptr,
     // Called immediately before the first authoritative source-route mutation.
-    // Paired with on_inputs_quiesce so the owner can bracket the whole mutation
-    // window, including readers that enter while chunks are transferred.
+    // Paired with on_inputs_quiesce to verify the retirement protocol. The
+    // callback must not hold a global lock across merge construction: route
+    // publication is internally synchronized and readers acquire physical
+    // leases under their owner's short visibility boundary.
     const std::function<void()>& on_route_retirement_begin = nullptr,
     // Information-width floor for a stable bottom generation. Capacity still
     // follows resident entries; this only prevents a rewrite from discarding
@@ -137,7 +139,12 @@ std::optional<BucketMetadata> CompactRuns(
     // newer than every disk input. No intermediate L0 run or route exists.
     const std::vector<CompactionMemtableInput>* memory_inputs = nullptr,
     // Reuse the database's bounded flush-sort workers for memory snapshots.
-    FlushSortExecutor* sort_executor = nullptr);
+    FlushSortExecutor* sort_executor = nullptr,
+    // Cooperative merge executor. When present, one logical merge is divided
+    // at weighted on-disk chunk boundaries and every range is pulled from this
+    // database-wide bounded pool. Fragment completion order is arbitrary;
+    // assembly, publication, and source retirement remain key-order exact.
+    CompactionExecutor* compaction_executor = nullptr);
 
 // First key of an sstable file (partition-splitter source; empty on error).
 std::vector<uint8_t> SstableFirstKey(const std::string& sst_path);

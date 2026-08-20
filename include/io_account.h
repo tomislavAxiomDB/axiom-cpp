@@ -396,21 +396,17 @@ private:
 // divides those slots among point reads, merge reads, merge writes, flush writes,
 // WAL writes, and durability barriers.
 //
-// PRESSURE, NOT PRESETS.  Each class's pressure is its queued service work plus
-// the age of its oldest request.  Service cost comes from all completed requests
-// in that class, so unlike request sizes are compared in estimated device time.
-// The database contributes continuous flush and tier occupancy; those values
-// multiply the pressure of work that frees the corresponding bounded resource.
-// There are no workload modes, request rejection paths, or workload-supplied
-// queue-depth controls.  Each class instead measures its own completion-rate
-// curve and revisits the productive concurrency as the device changes.
+// PRESSURE, NOT PRESETS.  Each class's pressure is exactly the number of its
+// operations waiting to issue.  There are no workload modes, pipeline-specific
+// weights, request rejection paths, workload-supplied queue-depth controls, or
+// private per-class concurrency ceilings.
 //
 // BALANCE.  Dynamic weighted virtual time gives capacity in proportion to current
-// pressure while retaining FIFO order within a class.  Compaction-read pressure
-// is the upstream-minus-downstream service-work differential, so the read stage
-// feeds output writes at their measured consumption rate instead of creating an
-// unproductive device queue.  A newly active class joins the minimum active
-// virtual time rather than inheriting stale scheduling debt.
+// queue depth while retaining FIFO order within a class. Reads and writes use the
+// same rule: a deeper queue receives a larger share of the next issue slots. A
+// newly active class joins the minimum active virtual time rather than inheriting
+// stale scheduling debt. That virtual-time fairness also prevents a continuously
+// deep queue from starving a shallower one without introducing timeout rules.
 //
 // DEADLOCK.  IoScope wraps exactly one syscall and no scheduled I/O is nested.
 // A waiter may retain an FD pin or a WAL mutex, but an already-issued syscall needs
@@ -433,6 +429,9 @@ public:
         uint64_t queued_units = 0;
         uint64_t inflight = 0;
         uint64_t inflight_units = 0;
+        // All classes draw from one shared issuance pool. This field reports
+        // that shared capacity for log-format compatibility; it is not a
+        // per-class cap.
         uint32_t productive_depth = 1;
         uint64_t grants = 0;
         uint64_t queue_ns = 0;
@@ -455,12 +454,6 @@ public:
         : slots_(slots == 0
               ? std::max(1u, std::thread::hardware_concurrency())
               : std::max(1u, slots)) {
-        for (ClassState& state : classes_) {
-            state.depth_service_per_unit.resize(slots_ + 1, 0);
-            state.depth_samples.resize(slots_ + 1, 0);
-            state.next_exploration_grant = kDepthSamples;
-            state.exploration_interval = kDepthSamples;
-        }
     }
 
     static IoScheduler& Instance() {
@@ -497,10 +490,6 @@ public:
         if (!ticket.valid) return;
         std::lock_guard<std::mutex> lock(mutex_);
         ClassState& state = classes_[static_cast<size_t>(ticket.io_class)];
-        const uint32_t live_depth = static_cast<uint32_t>(
-            std::min<uint64_t>(state.inflight, slots_));
-        const uint32_t observed_depth =
-            std::max(ticket.issue_depth, live_depth);
         if (state.inflight > 0) --state.inflight;
         if (state.inflight_units >= ticket.requested_units)
             state.inflight_units -= ticket.requested_units;
@@ -512,21 +501,12 @@ public:
                                           : WorkUnits(bytes);
         state.service_ns += service_ns;
         state.service_units += std::max<uint64_t>(1, units);
-        global_service_ns_ += service_ns;
-        global_service_units_ += std::max<uint64_t>(1, units);
-        if (service_ns != 0 && units != 0) {
-            state.depth_service_per_unit[observed_depth] +=
-                static_cast<long double>(service_ns) /
-                static_cast<long double>(units);
-            ++state.depth_samples[observed_depth];
-        }
-        FinishDepthExplorationLocked(state);
         DispatchLocked(NowNs());
     }
 
-    // Both inputs are continuous 0..200 occupancy signals already maintained by
-    // the storage pipeline.  They change relative scheduling weight only; they
-    // never enable, disable, accept, or reject an operation.
+    // Retain pipeline pressure as telemetry. It deliberately has no effect on
+    // dispatch: outstanding I/O operations are the scheduler's only demand
+    // signal, so storage geometry cannot silently become a scheduling policy.
     void SetPipelinePressure(uint32_t tier_pressure,
                              uint32_t flush_pressure) {
         tier_pressure_.store(std::min<uint32_t>(tier_pressure, 200),
@@ -547,8 +527,8 @@ public:
             stats.classes[i] = {
                 static_cast<uint64_t>(state.waiters.size()),
                 state.waiting_units, state.inflight, state.inflight_units,
-                state.productive_depth, state.grants, state.queue_ns,
-                state.service_ns, state.service_units, state.depth_explorations};
+                slots_, state.grants, state.queue_ns,
+                state.service_ns, state.service_units, 0};
         }
         return stats;
     }
@@ -575,13 +555,6 @@ private:
         uint64_t service_ns = 0;
         uint64_t service_units = 0;
         long double virtual_finish = 0;
-        uint32_t productive_depth = 1;
-        uint32_t exploration_depth = 0;
-        uint64_t depth_explorations = 0;
-        uint64_t next_exploration_grant = 0;
-        uint64_t exploration_interval = 0;
-        std::vector<long double> depth_service_per_unit;
-        std::vector<uint64_t> depth_samples;
     };
 
     static uint64_t NowNs() {
@@ -595,65 +568,9 @@ private:
         return std::max<uint64_t>(1, (static_cast<uint64_t>(bytes) + 4095) / 4096);
     }
 
-    long double EstimatedNsPerUnitLocked(const ClassState& state) const {
-        if (state.service_units != 0)
-            return static_cast<long double>(state.service_ns) /
-                   static_cast<long double>(state.service_units);
-        if (global_service_units_ != 0)
-            return static_cast<long double>(global_service_ns_) /
-                   static_cast<long double>(global_service_units_);
-        // Until the first completion, all classes have the same cost per unit;
-        // therefore this value affects scale only, never ordering.
-        return 1.0L;
-    }
-
-    static long double PressureMultiplier(uint32_t pressure) {
-        return 1.0L + static_cast<long double>(pressure) / 100.0L;
-    }
-
-    long double OutstandingServiceLocked(size_t index) const {
+    long double PressureLocked(size_t index) const {
         const ClassState& state = classes_[index];
-        return EstimatedNsPerUnitLocked(state) *
-               static_cast<long double>(state.waiting_units +
-                                        state.inflight_units);
-    }
-
-    long double PressureLocked(size_t index, uint64_t now_ns) const {
-        const ClassState& state = classes_[index];
-        if (state.waiters.empty()) return 0;
-        const long double cost = EstimatedNsPerUnitLocked(state);
-        const long double queued_service = cost * state.waiting_units;
-        const long double age = static_cast<long double>(
-            now_ns - state.waiters.front()->arrival_ns);
-        const auto io_class = static_cast<IoAccount::Class>(index);
-        if (io_class == IoAccount::kFlushWrite) {
-            return (queued_service + age) * PressureMultiplier(
-                flush_pressure_.load(std::memory_order_relaxed));
-        }
-        if (io_class == IoAccount::kCompactWrite) {
-            return (queued_service + age) * PressureMultiplier(
-                tier_pressure_.load(std::memory_order_relaxed));
-        }
-        if (io_class == IoAccount::kCompactRead) {
-            // Compaction is a read -> write pipeline.  Issuing more input reads
-            // while output writes are already behind only creates device queue
-            // depth; it does not free a tier any sooner.  Use the upstream minus
-            // downstream service-work differential, while retaining one head
-            // request plus age so reads always make progress.
-            const size_t write_index =
-                static_cast<size_t>(IoAccount::kCompactWrite);
-            const long double downstream =
-                OutstandingServiceLocked(write_index);
-            const long double head_service =
-                cost * state.waiters.front()->units;
-            const long double differential = queued_service > downstream
-                ? queued_service - downstream : 0.0L;
-            const long double pipeline_work =
-                std::max(head_service, differential);
-            return age + pipeline_work * PressureMultiplier(
-                tier_pressure_.load(std::memory_order_relaxed));
-        }
-        return queued_service + age;
+        return static_cast<long double>(state.waiters.size());
     }
 
     long double MinimumActiveVirtualFinishLocked() const {
@@ -665,60 +582,6 @@ private:
         return std::isfinite(minimum) ? minimum : virtual_floor_;
     }
 
-    void MaybeStartDepthExplorationLocked(ClassState& state) {
-        if (state.exploration_depth != 0 || state.waiters.empty() ||
-            state.productive_depth >= slots_)
-            return;
-        if (state.grants < state.next_exploration_grant)
-            return;
-        if (state.depth_samples[state.productive_depth] < kDepthSamples)
-            return;
-        state.exploration_depth = state.productive_depth + 1;
-        state.depth_service_per_unit[state.exploration_depth] = 0;
-        state.depth_samples[state.exploration_depth] = 0;
-        ++state.depth_explorations;
-    }
-
-    void FinishDepthExplorationLocked(ClassState& state) {
-        const uint32_t depth = state.exploration_depth;
-        if (depth == 0 || state.depth_samples[depth] < kDepthSamples)
-            return;
-        const uint32_t previous = depth - 1;
-        if (state.depth_samples[previous] == 0) return;
-
-        const long double previous_latency =
-            state.depth_service_per_unit[previous] /
-            state.depth_samples[previous];
-        const long double explored_latency =
-            state.depth_service_per_unit[depth] /
-            state.depth_samples[depth];
-        const long double previous_rate = previous / previous_latency;
-        const long double explored_rate = depth / explored_latency;
-        // Select the measured aggregate-service-rate maximum. Equal service
-        // rates choose the shallower depth because it completes each request
-        // sooner without reducing throughput.
-        const bool deeper_is_faster = explored_rate > previous_rate;
-        state.productive_depth = deeper_is_faster ? depth : previous;
-        state.exploration_depth = 0;
-        if (deeper_is_faster) {
-            // Continue learning the service curve while added concurrency is
-            // still increasing aggregate completion rate.
-            state.exploration_interval = kDepthSamples;
-        } else {
-            // Revisit a shallower optimum indefinitely, but with geometrically
-            // decreasing measurement overhead while the device remains stable.
-            state.exploration_interval = state.exploration_interval >
-                    std::numeric_limits<uint64_t>::max() / 2
-                ? std::numeric_limits<uint64_t>::max()
-                : state.exploration_interval * 2;
-        }
-        state.next_exploration_grant = state.grants >
-                std::numeric_limits<uint64_t>::max() -
-                    state.exploration_interval
-            ? std::numeric_limits<uint64_t>::max()
-            : state.grants + state.exploration_interval;
-    }
-
     void DispatchLocked(uint64_t now_ns) {
         while (total_inflight_ < slots_) {
             size_t best = classes_.size();
@@ -728,15 +591,9 @@ private:
             for (size_t i = 0; i < classes_.size(); ++i) {
                 ClassState& state = classes_[i];
                 if (state.waiters.empty()) continue;
-                MaybeStartDepthExplorationLocked(state);
-                const uint32_t class_limit = state.exploration_depth != 0
-                    ? state.exploration_depth : state.productive_depth;
-                if (state.inflight >= class_limit) continue;
                 Request* head = state.waiters.front();
-                const long double pressure = PressureLocked(i, now_ns);
-                const long double service =
-                    EstimatedNsPerUnitLocked(state) * head->units;
-                const long double finish = state.virtual_finish + service / pressure;
+                const long double pressure = PressureLocked(i);
+                const long double finish = state.virtual_finish + 1.0L / pressure;
                 if (finish < best_finish ||
                     (finish == best_finish && head->sequence < best_sequence)) {
                     best = i;
@@ -766,13 +623,10 @@ private:
     }
 
     const uint32_t slots_;
-    static constexpr uint64_t kDepthSamples = 32;
     mutable std::mutex mutex_;
     std::array<ClassState, IoAccount::kNumClasses> classes_{};
     uint32_t total_inflight_ = 0;
     long double virtual_floor_ = 0;
-    uint64_t global_service_ns_ = 0;
-    uint64_t global_service_units_ = 0;
     std::atomic<uint64_t> next_sequence_{0};
     std::atomic<uint32_t> tier_pressure_{0};
     std::atomic<uint32_t> flush_pressure_{0};
