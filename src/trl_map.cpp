@@ -5684,6 +5684,206 @@ void TRLMap::PutHashBatchWidthFrozen(uint64_t* hashes, size_t n, uint16_t value)
                        false, true);
 }
 
+uint64_t TRLMap::PublishedRelocationScratchUpperBound(
+    size_t output_count, size_t source_count, size_t mask_bytes,
+    bool stable_reuse_possible) {
+    const uint64_t outputs = static_cast<uint64_t>(output_count);
+    const uint64_t sources = static_cast<uint64_t>(source_count);
+    if (mask_bytes > UINT64_MAX - sizeof(uint64_t) ||
+        outputs > UINT64_MAX / (sizeof(uint64_t) + mask_bytes) ||
+        outputs > UINT64_MAX / (stable_reuse_possible ? 48u : 32u) ||
+        sources > UINT64_MAX / sizeof(RemoveBatchItem))
+        return UINT64_MAX;
+    // Pair-radix scratch dies before either packed mutation begins. The dense
+    // insert's private BatchItem is 32 bytes. Stable-value classification adds
+    // one action byte plus a bounded subset hash vector; mixed-width refresh
+    // has an 8-byte hash vector alive beside one 40-byte refresh item. Those
+    // vectors are released before retirement, whose compact request is one
+    // RemoveBatchItem per physical contributor. Delta-enabled embedders may
+    // additionally materialise one input's hashes, bounded by outputs*8.
+    const uint64_t pair_radix =
+        outputs * (sizeof(uint64_t) + static_cast<uint64_t>(mask_bytes));
+    const uint64_t insert_or_stable_action =
+        outputs * (stable_reuse_possible ? 48u : 32u);
+    const uint64_t remove_items = sources * sizeof(RemoveBatchItem);
+    const uint64_t delta_hashes = outputs * sizeof(uint64_t);
+    return std::max(std::max(pair_radix, insert_or_stable_action),
+                    std::max(remove_items, delta_hashes));
+}
+
+TRLMap::PublishedRelocationStats
+TRLMap::RelocatePublishedHashBatchWidthFrozen(
+    uint64_t* hashes, uint8_t* masks, size_t n, size_t mask_bytes,
+    uint16_t output_value, const std::vector<uint16_t>& input_values) {
+    if (n == 0) return {};
+    if (hashes == nullptr ||
+        (mask_bytes != 0 && masks == nullptr) ||
+        mask_bytes != (input_values.size() + 7u) / 8u) {
+        throw std::invalid_argument("invalid published route provenance batch");
+    }
+    if (mask_bytes != 0 && n > SIZE_MAX / mask_bytes)
+        throw std::length_error("published route provenance batch is too large");
+
+    const auto sort_begin = std::chrono::steady_clock::now();
+    // One stable radix over the coupled hash/provenance records. Numeric hash
+    // order is chunk order at every TRL level, regardless of that level's bsp,
+    // so this single ordering serves both destination insertion and all source
+    // retirement levels.
+    if (n > 1) {
+        MmapLargeVector<uint64_t> hash_scratch(n);
+        MmapLargeVector<uint8_t> mask_scratch(n * mask_bytes);
+        uint64_t* src_hashes = hashes;
+        uint64_t* dst_hashes = hash_scratch.data();
+        uint8_t* src_masks = masks;
+        uint8_t* dst_masks = mask_scratch.data();
+        for (unsigned shift = 0; shift < 64; shift += 8) {
+            size_t count[256] = {0};
+            for (size_t i = 0; i < n; ++i)
+                ++count[(src_hashes[i] >> shift) & 0xffu];
+            unsigned nonempty = 0;
+            for (size_t c : count) nonempty += c != 0;
+            if (nonempty < 2) continue;
+            size_t sum = 0;
+            for (unsigned b = 0; b < 256; ++b) {
+                const size_t c = count[b];
+                count[b] = sum;
+                sum += c;
+            }
+            for (size_t i = 0; i < n; ++i) {
+                const size_t dst =
+                    count[(src_hashes[i] >> shift) & 0xffu]++;
+                dst_hashes[dst] = src_hashes[i];
+                if (mask_bytes != 0) {
+                    std::memcpy(dst_masks + dst * mask_bytes,
+                                src_masks + i * mask_bytes, mask_bytes);
+                }
+            }
+            std::swap(src_hashes, dst_hashes);
+            std::swap(src_masks, dst_masks);
+        }
+        if (src_hashes != hashes) {
+            std::memcpy(hashes, src_hashes, n * sizeof(uint64_t));
+            if (mask_bytes != 0)
+                std::memcpy(masks, src_masks, n * mask_bytes);
+        }
+    }
+
+    // A bottom generation changes physical files while retaining one stable
+    // logical route value. For every output hash already contributed by that
+    // value, keep exactly one such source witness: clear its provenance bit so
+    // retirement consumes only redundant same-value copies and upper inputs.
+    // Newcomers still need a destination insert. The two subsets are disjoint,
+    // so their combined hash-vector storage never exceeds the original batch.
+    const bool refresh_stable = ValueWidthRefreshActive(output_value);
+    const bool has_stable_input = std::find(
+        input_values.begin(), input_values.end(), output_value) !=
+        input_values.end();
+    size_t insert_count = 0;
+    size_t reuse_count = 0;
+    uint64_t source_routes = 0;
+    std::vector<uint8_t> retained_actions;
+    if (has_stable_input) retained_actions.resize(n, 0);
+    for (size_t hi = 0; hi < n; ++hi) {
+        size_t retained = input_values.size();
+        for (size_t vi = 0; vi < input_values.size(); ++vi) {
+            const uint8_t bit = static_cast<uint8_t>(1u << (vi % 8u));
+            if ((masks[hi * mask_bytes + vi / 8u] & bit) == 0) continue;
+            if (source_routes == UINT64_MAX) std::abort();
+            ++source_routes;
+            if (retained == input_values.size() &&
+                input_values[vi] == output_value) {
+                retained = vi;
+            }
+        }
+        if (retained == input_values.size()) {
+            ++insert_count;
+        } else {
+            ++reuse_count;
+            retained_actions[hi] = 1;
+            masks[hi * mask_bytes + retained / 8u] &=
+                static_cast<uint8_t>(~(1u << (retained % 8u)));
+        }
+    }
+
+    std::vector<uint64_t> insert_hashes;
+    std::vector<uint64_t> refresh_hashes;
+    const auto classified = std::chrono::steady_clock::now();
+
+    // During a stable-value regeneration epoch, new writes append full-width
+    // witnesses behind old resident prefixes. Only newcomer hashes are
+    // inserted; resident hashes are refreshed in place below.
+    const bool append_full_width = refresh_stable;
+    uint64_t* hashes_to_insert = hashes;
+    size_t hashes_to_insert_count = insert_count;
+    if (insert_count != n) {
+        insert_hashes.clear();
+        insert_hashes.reserve(insert_count);
+        // Filled from retained_actions once classification records it.
+        for (size_t hi = 0; hi < n; ++hi)
+            if (retained_actions[hi] == 0) insert_hashes.push_back(hashes[hi]);
+        hashes_to_insert = insert_hashes.data();
+        hashes_to_insert_count = insert_hashes.size();
+    }
+    if (hashes_to_insert_count != 0) {
+        if (output_value < kTrlMaxValueId)
+            value_entries_[output_value].fetch_add(
+                hashes_to_insert_count, std::memory_order_relaxed);
+        PutHashBatchDirect(hashes_to_insert, hashes_to_insert_count,
+                           output_value, std::string(), false,
+                           append_full_width,
+                           /*presorted=*/true, /*width_frozen=*/true,
+                           /*observe_cardinality=*/false);
+    }
+    const auto inserted = std::chrono::steady_clock::now();
+    std::vector<uint64_t>{}.swap(insert_hashes);
+
+    if (refresh_stable && reuse_count != 0) {
+        refresh_hashes.clear();
+        refresh_hashes.reserve(reuse_count);
+        for (size_t hi = 0; hi < n; ++hi)
+            if (retained_actions[hi] != 0) refresh_hashes.push_back(hashes[hi]);
+        std::vector<uint8_t>{}.swap(retained_actions);
+        if (!RefreshRoutesBySortedHashBatchWidthFrozen(
+                refresh_hashes.data(), refresh_hashes.size(), output_value)) {
+            throw std::runtime_error(
+                "stable published route could not be refreshed");
+        }
+        std::vector<uint64_t>{}.swap(refresh_hashes);
+    } else {
+        std::vector<uint8_t>{}.swap(retained_actions);
+    }
+    const auto refreshed = std::chrono::steady_clock::now();
+
+    AdjustTransientDuplicateEntries(
+        static_cast<int64_t>(hashes_to_insert_count));
+    struct TransientGuard {
+        TRLMap* map;
+        uint64_t count;
+        ~TransientGuard() {
+            map->AdjustTransientDuplicateEntries(-static_cast<int64_t>(count));
+        }
+    } transient_guard{this, static_cast<uint64_t>(hashes_to_insert_count)};
+    const uint64_t removed_routes = RemoveRoutesBySortedProvenanceIncremental(
+        hashes, masks, n, mask_bytes, input_values);
+    const auto removed = std::chrono::steady_clock::now();
+    if (removed_routes != source_routes - reuse_count) std::abort();
+    return {
+        source_routes,
+        static_cast<uint64_t>(hashes_to_insert_count),
+        static_cast<uint64_t>(reuse_count),
+        refresh_stable ? static_cast<uint64_t>(reuse_count) : 0,
+        removed_routes,
+        static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            classified - sort_begin).count()),
+        static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            inserted - classified).count()),
+        static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            refreshed - inserted).count()),
+        static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            removed - refreshed).count()),
+    };
+}
+
 unsigned TRLMap::MinChunkPrefixBitsWidthFrozen(
     const std::vector<uint16_t>& values) const {
     RcuReadGuard rcu;
@@ -6010,13 +6210,15 @@ void TRLMap::PutHashBatchDirect(uint64_t* hashes, size_t n, uint16_t value,
         }
     };
 
-    // PARALLEL BY SLOT QUARTER. A chunk rebuild is independent of every other --
-    // disjoint bit ranges under per-chunk locks -- and concurrent
+    // PARALLEL BY ACTUAL CHUNK RANGE. A chunk rebuild is independent of every
+    // other -- disjoint bit ranges under per-chunk locks -- and concurrent
     // PutHashBatchSection is already the path 20 flush threads exercise, so this
-    // adds no new concurrency contract. localSlot = hash >> (64 - bsp) with bsp
-    // 22-28, so the top 2 hash bits ARE the high bits of the slot: partitioning
-    // on them yields sub-batches over disjoint QUARTERS of the slot space, hence
-    // disjoint chunks and zero added lock contention.
+    // adds no new concurrency contract. Split the sorted stream near its count
+    // quartiles, then advance every cut to the next chunk boundary. Besides
+    // balancing skewed inputs, this is load-bearing for exact compaction route
+    // transfer: those batches already share a six-bit hash prefix, so the old
+    // fixed top-two-bit split assigned the ENTIRE batch to one worker and left
+    // the other three spans empty.
     //
     // This is the only lever that removes the stall without touching the cost
     // model. Same total work, same memory, same FPR, same read path -- it just
@@ -6064,28 +6266,27 @@ void TRLMap::PutHashBatchDirect(uint64_t* hashes, size_t n, uint16_t value,
         std::atomic<int>& c;
         ~InflightGuard() { c.fetch_sub(1, std::memory_order_acq_rel); }
     } guard{parallel_inflight};
-    // Sorted input makes the slot quarters CONTIGUOUS SPANS: three binary
-    // searches replace the four copy-partitions (and their allocations).
-    // Quarter boundaries are chunk boundaries whenever the level has >= 4
-    // chunks (top 2 bits are part of the chunk prefix); below that the
-    // per-chunk locks still make overlap safe.
-    size_t qb[5];
-    qb[0] = 0;
-    qb[4] = n;
-    for (int q = 1; q < 4; ++q) {
-        const uint64_t key = static_cast<uint64_t>(q) << 62;
-        qb[q] = static_cast<size_t>(
-            std::lower_bound(hashes, hashes + n, key) - hashes);
+    // No record copies or per-worker workspaces: every worker receives one
+    // contiguous span of the caller's array, and the section-local allocations
+    // sum to the same O(n) footprint as the serial path.
+    std::array<size_t, 5> cuts{0, 0, 0, 0, n};
+    for (size_t q = 1; q < 4; ++q) {
+        size_t cut = std::max(cuts[q - 1], n * q / 4);
+        while (cut < n && cut > 0 &&
+               same_chunk_prefix(hashes[cut - 1], hashes[cut])) {
+            ++cut;
+        }
+        cuts[q] = cut;
     }
     std::vector<std::thread> ws;
     ws.reserve(3);
     for (size_t q = 1; q < 4; ++q) {
-        if (qb[q + 1] == qb[q]) continue;
-        ws.emplace_back([&run_slices, hashes, &qb, q]() {
-            run_slices(hashes + qb[q], qb[q + 1] - qb[q]);
+        if (cuts[q + 1] == cuts[q]) continue;
+        ws.emplace_back([&run_slices, hashes, &cuts, q]() {
+            run_slices(hashes + cuts[q], cuts[q + 1] - cuts[q]);
         });
     }
-    if (qb[1] > 0) run_slices(hashes, qb[1]);
+    if (cuts[1] > 0) run_slices(hashes, cuts[1]);
     for (auto& t : ws) t.join();
 }
 
@@ -7310,16 +7511,22 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
                 bool drop = false;
                 if (hasRemoves) {
                     const uint16_t v = static_cast<uint16_t>(st.cfg.valueMin + vLocal);
-                    int vbit = -1;
-                    for (size_t vi = 0; vi < values.size(); ++vi) {
-                        if (values[vi] == v) { vbit = static_cast<int>(vi); break; }
-                    }
-                    if (vbit >= 0) {
-                        const uint8_t w = st.value_widths[static_cast<size_t>(vLocal)];
-                        for (size_t k = ni; k < ne; ++k) {
-                            if (items[k].consumed_mask &
-                                (uint64_t{1} << static_cast<unsigned>(vbit)))
-                                continue;
+                    const uint8_t w = st.value_widths[static_cast<size_t>(vLocal)];
+                    for (size_t k = ni; k < ne; ++k) {
+                        // Repeated logical values are real: two recovery
+                        // fragments can share the stable bottom identity. Pick
+                        // an unconsumed occurrence for this request rather than
+                        // permanently binding the packed value to values[0].
+                        int vbit = -1;
+                        for (size_t vi = 0; vi < values.size(); ++vi) {
+                            if (values[vi] == v &&
+                                (items[k].consumed_mask &
+                                 (uint64_t{1} << vi)) == 0) {
+                                vbit = static_cast<int>(vi);
+                                break;
+                            }
+                        }
+                        if (vbit < 0) continue;
                             // Inline refreshes arrive in bounded merge-stream batches, so
                             // they must identify the resident entry using the transition's
                             // old-or-full lookahead match. The former commit-time whole-
@@ -7342,7 +7549,6 @@ void TRLMap::RemoveMatchingBatchFromLevel(const Layout& lay, uint32_t level_idx,
                                 drop = true;
                             }
                             break;
-                        }
                     }
                 }
                 if (drop) {
@@ -7402,6 +7608,13 @@ bool TRLMap::RefreshRoutesByHashBatch(const uint64_t* hashes, size_t n,
     // Exclude an already-running geometry migration and prevent a new one from
     // publishing while request consumption is tied to this layout's chunks.
     std::shared_lock<std::shared_mutex> freeze(width_freeze_);
+    return RefreshRoutesBySortedHashBatchWidthFrozen(hashes, n, value);
+}
+
+bool TRLMap::RefreshRoutesBySortedHashBatchWidthFrozen(
+    const uint64_t* hashes, size_t n, uint16_t value) {
+    if (n == 0) return true;
+    if (hashes == nullptr || !std::is_sorted(hashes, hashes + n)) return false;
     RcuReadGuard rcu;
     const Layout& lay = *rcu_dereference(layout_);
     const uint32_t li = LevelForValue(lay.levels, value);
@@ -7806,6 +8019,163 @@ void TRLMap::RemoveRoutesByHashBatchIncremental(
     if (n == 0 || values.empty()) return;
     DeltaRemoveValues(hashes, n, values);
     RemoveRoutesByHashBatchSection(hashes, n, values, true);
+}
+
+uint64_t TRLMap::IncrementalRemovalScratchUpperBound(
+    const std::vector<size_t>& hashes_per_value) {
+    uint64_t total = 0;
+    uint64_t largest = 0;
+    for (size_t count : hashes_per_value) {
+        const uint64_t n = static_cast<uint64_t>(count);
+        if (n > UINT64_MAX - total) return UINT64_MAX;
+        total += n;
+        largest = std::max(largest, n);
+    }
+    if (total > UINT64_MAX / sizeof(RemoveBatchItem) ||
+        largest > UINT64_MAX / sizeof(uint64_t))
+        return UINT64_MAX;
+    const uint64_t items = total * sizeof(RemoveBatchItem);
+    const uint64_t radix = largest * sizeof(uint64_t);
+    return radix > UINT64_MAX - items ? UINT64_MAX : items + radix;
+}
+
+uint64_t TRLMap::RemoveRoutesBySortedProvenanceIncremental(
+    const uint64_t* hashes, const uint8_t* masks, size_t n,
+    size_t mask_bytes, const std::vector<uint16_t>& values) {
+    if (n == 0 || values.empty()) return 0;
+    if (hashes == nullptr || masks == nullptr ||
+        mask_bytes != (values.size() + 7u) / 8u ||
+        !std::is_sorted(hashes, hashes + n)) {
+        std::fprintf(stderr,
+                     "[trlmap] FATAL invalid sorted provenance retirement\n");
+        std::abort();
+    }
+
+    auto contributes = [&](size_t hash_index, size_t value_index) {
+        return (masks[hash_index * mask_bytes + value_index / 8u] &
+                static_cast<uint8_t>(1u << (value_index % 8u))) != 0;
+    };
+
+    RcuReadGuard rcu;
+    const Layout& lay = *rcu_dereference(layout_);
+    std::vector<uint32_t> levels;
+    levels.reserve(values.size());
+    for (uint16_t value : values) {
+        const uint32_t li = LevelForValue(lay.levels, value);
+        if (std::find(levels.begin(), levels.end(), li) == levels.end())
+            levels.push_back(li);
+    }
+
+    uint64_t total_sources = 0;
+    for (uint32_t li : levels) {
+        std::vector<uint16_t> level_values;
+        std::vector<size_t> source_indices;
+        for (size_t i = 0; i < values.size(); ++i) {
+            if (LevelForValue(lay.levels, values[i]) == li) {
+                level_values.push_back(values[i]);
+                source_indices.push_back(i);
+            }
+        }
+        if (level_values.size() > 64) {
+            std::fprintf(stderr,
+                         "[trlmap] FATAL provenance retirement has %zu values "
+                         "in level %u\n", level_values.size(), li);
+            std::abort();
+        }
+
+        std::vector<size_t> source_counts(level_values.size(), 0);
+        for (size_t hi = 0; hi < n; ++hi) {
+            for (size_t vi = 0; vi < source_indices.size(); ++vi) {
+                if (contributes(hi, source_indices[vi]))
+                    ++source_counts[vi];
+            }
+        }
+
+        // The production compaction path bypasses the exact insert delta. If
+        // an embedder enables it, preserve the existing full-hash retirement
+        // contract without burdening the normal path with per-source vectors.
+        if (delta_entries_.load(std::memory_order_relaxed) != 0) {
+            std::vector<uint64_t> delta_hashes;
+            for (size_t vi = 0; vi < source_indices.size(); ++vi) {
+                if (source_counts[vi] == 0) continue;
+                delta_hashes.clear();
+                delta_hashes.reserve(source_counts[vi]);
+                for (size_t hi = 0; hi < n; ++hi)
+                    if (contributes(hi, source_indices[vi]))
+                        delta_hashes.push_back(hashes[hi]);
+                const std::vector<uint16_t> one_value{level_values[vi]};
+                DeltaRemoveValues(delta_hashes.data(), delta_hashes.size(),
+                                  one_value);
+            }
+        }
+
+        size_t level_source_count = 0;
+        for (size_t count : source_counts) {
+            if (count > SIZE_MAX - level_source_count) std::abort();
+            level_source_count += count;
+        }
+        if (level_source_count == 0) continue;
+
+        const LevelState& st = lay.levels[li];
+        const uint64_t all_bits = level_values.size() == 64
+            ? ~uint64_t{0}
+            : ((uint64_t{1} << level_values.size()) - 1u);
+        RemoveBatchItems items;
+        items.reserve(level_source_count);
+        for (size_t hi = 0; hi < n; ++hi) {
+            const uint64_t hash = hashes[hi];
+            const uint64_t local = st.cfg.bitSpacePower == 0
+                ? 0 : (hash >> (64 - st.cfg.bitSpacePower));
+            const uint64_t slot = st.baseSlot + local;
+            for (size_t vi = 0; vi < source_indices.size(); ++vi) {
+                if (!contributes(hi, source_indices[vi])) continue;
+                RemoveBatchItem item;
+                item.chunkIdx = TrlSlotChunkIndex(slot);
+                item.bitOff = static_cast<uint32_t>(
+                    TrlSlotBitOffsetInChunk(slot));
+                item.la = ExtractLookahead(hash, st.cfg.bitSpacePower,
+                                           st.cfg.lookaheadBits,
+                                           lookaheadConsumed_);
+                item.hash = hash;
+                // Only this physical contributor is eligible for this item;
+                // repeated values therefore retire repeated multiplicity.
+                item.consumed_mask =
+                    all_bits & ~(uint64_t{1} << vi);
+                items.push_back(item);
+            }
+        }
+
+        // Hash order is canonical chunk/slot/lookahead order at this level.
+        // The shared compaction route pool supplies cross-chunk parallelism;
+        // do not create a nested set of helper threads here.
+        RemoveMatchingBatchFromLevel(lay, li, level_values, items,
+                                     /*exact_shrink=*/true,
+                                     /*refresh_full_width=*/false,
+                                     /*range_begin=*/0,
+                                     /*range_end=*/items.size(),
+                                     /*presorted=*/true);
+
+        for (size_t vi = 0; vi < source_indices.size(); ++vi) {
+            const uint64_t removed = source_counts[vi];
+            if (removed == 0) continue;
+            if (removed > UINT64_MAX - total_sources) std::abort();
+            total_sources += removed;
+            const uint16_t value = level_values[vi];
+            if (value >= kTrlMaxValueId) continue;
+            const uint64_t old = value_entries_[value].fetch_sub(
+                removed, std::memory_order_relaxed);
+            if (old < removed) {
+                std::fprintf(stderr,
+                             "[trlmap] FATAL value-entry underflow value=%u "
+                             "old=%llu remove=%llu\n",
+                             static_cast<unsigned>(value),
+                             static_cast<unsigned long long>(old),
+                             static_cast<unsigned long long>(removed));
+                std::abort();
+            }
+        }
+    }
+    return total_sources;
 }
 
 void TRLMap::RemoveRoutesByHashBatchesIncremental(

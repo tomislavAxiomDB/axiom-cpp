@@ -306,6 +306,36 @@ public:
     // AcquireSweepWidthFreeze(); this preserves ordinary live-entry accounting
     // without recursively acquiring the width freeze.
     void PutHashBatchWidthFrozen(uint64_t* hashes, size_t n, uint16_t value);
+    // Consume one readable compaction frontier directly from the merge's
+    // compact provenance stream. `masks` has mask_bytes per hash and bit i
+    // denotes one physical contributor under input_values[i]. The pair stream
+    // is radix-ordered once in place, output coverage is first established by
+    // insertion or stable-witness reuse, then exact source multiplicity is
+    // retired without constructing and sorting a separate hash vector for
+    // every input run. Caller holds
+    // AcquireSweepWidthFreeze(). When an input contributor already carries the
+    // output's stable logical value, one such witness is retained (or refreshed
+    // in place during a width epoch) instead of inserting an identical witness
+    // and immediately deleting the old one.
+    struct PublishedRelocationStats {
+        uint64_t source_routes = 0;   // physical contributors consumed
+        uint64_t inserted_routes = 0;
+        uint64_t reused_routes = 0;
+        uint64_t refreshed_routes = 0;
+        uint64_t removed_routes = 0;
+        uint64_t sort_ns = 0;
+        uint64_t insert_ns = 0;
+        uint64_t refresh_ns = 0;
+        uint64_t remove_ns = 0;
+    };
+    PublishedRelocationStats RelocatePublishedHashBatchWidthFrozen(
+        uint64_t* hashes, uint8_t* masks, size_t n, size_t mask_bytes,
+        uint16_t output_value, const std::vector<uint16_t>& input_values);
+    // Conservative peak temporary storage inside the primitive. The compact
+    // journal buffers owned by the caller are not included.
+    static uint64_t PublishedRelocationScratchUpperBound(
+        size_t output_count, size_t source_count, size_t mask_bytes,
+        bool stable_reuse_possible);
     // Number of leading hash bits identifying a whole source chunk for all of
     // `values`. The caller must hold AcquireSweepWidthFreeze(). A transfer
     // domain using no more than this many bits cannot split an alias class.
@@ -343,8 +373,8 @@ public:
                              bool replace = false, bool append_to_run = false,
                              bool width_frozen = false);
     // REMOVE batches are deliberately ONE section (never slice them): the
-    // sweep's insert-before-remove protection needs registry widths pinned
-    // across the whole batch — see RemoveRoutesByHashBatch in the .cpp.
+    // caller's replacement-coverage proof is relative to registry widths
+    // pinned across the whole batch — see RemoveRoutesByHashBatch in the .cpp.
     void RemoveRoutesByHashBatchSection(const uint64_t* hashes, size_t n,
                                         const std::vector<uint16_t>& values,
                                         bool exact_shrink = false);
@@ -410,19 +440,30 @@ public:
     // insert-before-remove). Sparse chunk groups fall back per-hash.
     void RemoveRoutesByHashBatch(const uint64_t* hashes, size_t n,
                                  const std::vector<uint16_t>& values);
-    // Incremental eager-supersession removal. Unlike the whole-run retirement
+    // Incremental exact-provenance removal. Unlike the whole-run retirement
     // API above, this must not zero per-value population accounting because
-    // later sealed batches still retain live entries under the same value.
+    // later contributor batches still retain live entries under the same value.
     void RemoveRoutesByHashBatchIncremental(const uint64_t* hashes, size_t n,
                                             const std::vector<uint16_t>& values);
-    // Provenance-preserving incremental retirement for a merge frontier.
-    // hashes_by_value[i] contains exactly the hashes contributed by values[i].
-    // All values in one physical level are retired in one chunk repack rather
-    // than rescanning that level once per source run. The hash vectors are
-    // scratch: the implementation sorts them in place before its linear merge.
+    // Provenance-preserving incremental retirement for a readable output
+    // frontier. hashes_by_value[i] contains exactly one hash for every
+    // physical record contributed by values[i]. For any fixed value and
+    // truncated alias class, retiring p contributors decrements its anonymous
+    // route multiplicity by p; therefore an unprocessed source record remains
+    // routable without requiring global output insertion first. The caller
+    // must publish the corresponding destination records, insert their routes,
+    // and hold AcquireSweepWidthFreeze() before invoking this method. Values in
+    // one physical level are retired in one chunk repack rather than rescanning
+    // that level once per source run. The hash vectors are scratch: the
+    // implementation sorts them in place before its linear merge.
     void RemoveRoutesByHashBatchesIncremental(
         std::vector<std::vector<uint64_t>>& hashes_by_value,
         const std::vector<uint16_t>& values);
+    // Conservative peak scratch used by the incremental removal kernel for
+    // per-value radix sorting and the packed remove-item stream. The caller
+    // already owns the hash vectors and accounts them separately.
+    static uint64_t IncrementalRemovalScratchUpperBound(
+        const std::vector<size_t>& hashes_per_value);
 
     // Rewrite exactly one matching route per hash to this value's current full
     // lookahead width. Hashes MUST be sorted: the implementation consumes all
@@ -1407,6 +1448,11 @@ private:
                                       size_t range_begin = 0,
                                       size_t range_end = SIZE_MAX,
                                       bool presorted = false);
+    uint64_t RemoveRoutesBySortedProvenanceIncremental(
+        const uint64_t* hashes, const uint8_t* masks, size_t n,
+        size_t mask_bytes, const std::vector<uint16_t>& values);
+    bool RefreshRoutesBySortedHashBatchWidthFrozen(
+        const uint64_t* hashes, size_t n, uint16_t value);
     void CompactWithLayout(const Layout& lay, const uint8_t* key, size_t keyLen,
                            uint16_t new_value, const std::vector<uint16_t>& old_values,
                            const std::string& sstable_id);

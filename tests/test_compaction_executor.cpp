@@ -1,4 +1,6 @@
 #include "compaction_executor.h"
+#include "compaction_read_pipeline.h"
+#include "io_account.h"
 
 #include <algorithm>
 #include <atomic>
@@ -12,6 +14,14 @@
 
 int main() {
     axiom::CompactionExecutor executor(4);
+    const auto read_stats = executor.read_pipeline()->GetStats();
+    const auto io_stats = axiom::IoScheduler::Instance().GetStats();
+    if (read_stats.capacity != io_stats.slots) {
+        std::cerr << "read pipeline capacity did not follow scheduler: read="
+                  << read_stats.capacity << " scheduler=" << io_stats.slots
+                  << '\n';
+        return 1;
+    }
 
     std::vector<std::atomic<unsigned>> visits(17);
     for (auto& visit : visits) visit.store(0, std::memory_order_relaxed);

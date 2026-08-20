@@ -1,8 +1,13 @@
 #include "compaction_executor.h"
+#include "compaction_read_pipeline.h"
+#include "compaction_route_pipeline.h"
+#include "io_account.h"
 
 #include <pthread.h>
 
 #include <cstdlib>
+#include <algorithm>
+#include <iostream>
 #include <stdexcept>
 #include <utility>
 
@@ -12,6 +17,24 @@ CompactionExecutor::CompactionExecutor(size_t thread_count)
     : thread_count_(thread_count) {
     if (thread_count == 0)
         throw std::invalid_argument("CompactionExecutor requires at least one worker");
+
+    // CPU range concurrency and input-read concurrency are independent. A
+    // four-worker eight-way merge exposes up to 32 cursor reads; cap the one
+    // shared ring at the existing database I/O scheduler capacity and let its
+    // pressure-balanced admission arbitrate reads against every write class.
+    read_pipeline_ = std::make_unique<CompactionReadPipeline>(
+        IoScheduler::Instance().GetStats().slots);
+    // Route relocation is CPU work independent of the four range merges. Use
+    // the machine contexts not occupied by those range workers; actual TRLMap
+    // chunk locks resolve collisions, so this pool does not need synthetic
+    // domain ownership. On a saturated small machine retain one route worker
+    // so a range worker can always hand work off without a fork/join cycle.
+    const size_t hardware_threads =
+        std::max<size_t>(1, std::thread::hardware_concurrency());
+    const size_t route_workers = hardware_threads > thread_count
+        ? hardware_threads - thread_count : 1;
+    route_pipeline_ =
+        std::make_unique<CompactionRoutePipeline>(route_workers);
 
     // The coordinator is the worker in the serial case. This avoids a pure
     // handoff with no possible parallelism and keeps tiny embedders cheap.
@@ -41,6 +64,23 @@ CompactionExecutor::~CompactionExecutor() {
     work_available_.notify_all();
     for (std::thread& worker : workers_)
         if (worker.joinable()) worker.join();
+    if (read_pipeline_ != nullptr && read_pipeline_->available()) {
+        const auto stats = read_pipeline_->GetStats();
+        std::cerr << "[compaction-read-pipeline] capacity=" << stats.capacity
+                  << " peak-kernel-inflight=" << stats.peak_kernel_inflight
+                  << " submitted=" << stats.submitted
+                  << " completed=" << stats.completed
+                  << " active=" << stats.active << std::endl;
+    }
+    if (route_pipeline_ != nullptr) {
+        const auto stats = route_pipeline_->GetStats();
+        std::cerr << "[compaction-route-pipeline] workers=" << stats.workers
+                  << " submitted=" << stats.submitted
+                  << " completed=" << stats.completed
+                  << " active=" << stats.active
+                  << " peak-active=" << stats.peak_active
+                  << " peak-queued=" << stats.peak_queued << std::endl;
+    }
 }
 
 void CompactionExecutor::Run(

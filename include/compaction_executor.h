@@ -15,6 +15,9 @@
 
 namespace axiom {
 
+class CompactionReadPipeline;
+class CompactionRoutePipeline;
+
 // Database-wide bounded executor for the independent key ranges of a single
 // logical compaction.  Compaction coordinators submit ordered range ordinals;
 // workers may finish them in any order, while CompactRuns assembles and
@@ -46,6 +49,12 @@ public:
              const std::function<void(size_t)>& task);
 
     size_t thread_count() const noexcept { return thread_count_; }
+    CompactionReadPipeline* read_pipeline() const noexcept {
+        return read_pipeline_.get();
+    }
+    CompactionRoutePipeline* route_pipeline() const noexcept {
+        return route_pipeline_.get();
+    }
     Stats GetStats() const noexcept;
 
 private:
@@ -77,6 +86,12 @@ private:
     bool stopping_ = false;
     size_t thread_count_ = 0;
     std::vector<std::thread> workers_;
+    // One completion thread for the entire database, with kernel depth equal
+    // to the cooperative worker bound. It outlives every worker task.
+    std::unique_ptr<CompactionReadPipeline> read_pipeline_;
+    // Fixed shared route-work pool for the database. TRLMap's per-chunk locks,
+    // rather than executor lanes, serialize colliding mutations.
+    std::unique_ptr<CompactionRoutePipeline> route_pipeline_;
 
     std::atomic<uint64_t> active_workers_{0};
     std::atomic<uint64_t> peak_workers_{0};

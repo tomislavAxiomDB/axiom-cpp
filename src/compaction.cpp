@@ -13,6 +13,8 @@
 #include "memtable.h"
 #include "flush_sort_executor.h"
 #include "compaction_executor.h"
+#include "compaction_read_pipeline.h"
+#include "compaction_route_pipeline.h"
 #include <fcntl.h>
 #include <unistd.h>
 #include <cstdlib>
@@ -197,6 +199,438 @@ struct PartitionInputRun {
     const MemtableSnapshot* memory_snapshot = nullptr;
     uint64_t recency_rank = 0;
 };
+
+// In-band route relocation is driven by the output's readable frontier, not
+// by a second scan after the merge.  A partition retains only hashes whose
+// records have not yet entered a published, closed output chunk.  `masks`
+// stores one exact contributor bit per routed input cursor and is packed at
+// mask_bytes per hash.
+struct InlineRouteSlice {
+    std::vector<uint64_t> hashes;
+    std::vector<uint8_t> masks;
+    uint64_t end_page = 0;  // exclusive page containing the last record byte
+};
+
+// Cross-partition publication state for the new in-band protocol.  Partition
+// output files use disjoint key ranges and sstable-id blocks, but every
+// snapshot must describe their currently readable union atomically.  Route
+// mutation remains partition-local after that publication boundary.
+struct InlineRouteTransfer {
+    struct PerPart {
+        std::vector<ChunkEntry> chunks;
+        std::vector<std::vector<uint8_t>> separators;
+        std::vector<uint64_t> sstable_ids;
+        std::vector<uint8_t> valid_pages;
+        std::vector<uint8_t> first_key;
+        std::vector<uint8_t> last_key;
+        bool any = false;
+    };
+
+    struct Domain {
+        std::vector<uint64_t> hashes;
+        std::vector<uint8_t> masks;
+    };
+
+    std::mutex publish_mutex;
+    std::vector<PerPart> parts;
+    std::mutex route_mutex;
+    std::condition_variable journal_released;
+    std::vector<Domain> domains;
+    std::string output_bucket_id;
+    uint16_t output_bucket_number = 0;
+    uint16_t output_value = 0;
+    std::vector<uint16_t> input_values;
+    std::vector<uint8_t> routed_inputs;
+    std::function<void(const BucketMetadata&)> publish;
+    TRLMap* map = nullptr;
+    CompactionRoutePipeline* route_pipeline = nullptr;
+    CompactionRoutePipeline::BatchHandle route_batch;
+    size_t mask_bytes = 0;
+    bool stable_reuse_possible = false;
+    unsigned domain_bits = 0;
+    uint64_t task_target_bytes = 0;
+    uint64_t journal_limit_bytes = 0;
+    std::atomic<bool> output_readable{false};
+    std::atomic<uint64_t> journal_bytes{0};
+    std::atomic<uint64_t> working_bytes{0};
+    std::atomic<uint64_t> peak_journal_bytes{0};
+    std::atomic<uint64_t> peak_working_bytes{0};
+    std::atomic<uint64_t> peak_total_route_bytes{0};
+    std::atomic<uint64_t> output_routes{0};
+    std::atomic<uint64_t> source_routes{0};
+    std::atomic<uint64_t> inserted_routes{0};
+    std::atomic<uint64_t> reused_routes{0};
+    std::atomic<uint64_t> refreshed_routes{0};
+    std::atomic<uint64_t> removed_routes{0};
+    std::atomic<uint64_t> frontiers{0};
+    std::atomic<uint64_t> tasks{0};
+    std::atomic<uint64_t> backpressure_ns{0};
+    std::atomic<uint64_t> group_ns{0};
+    std::atomic<uint64_t> insert_ns{0};
+    std::atomic<uint64_t> refresh_ns{0};
+    std::atomic<uint64_t> remove_ns{0};
+};
+
+struct InlineRouteWork {
+    std::vector<uint64_t> hashes;
+    std::vector<uint8_t> masks;
+    uint64_t owned_bytes = 0;
+};
+
+static void ReleaseInlineRouteWork(
+    InlineRouteTransfer* transfer,
+    const std::shared_ptr<InlineRouteWork>& work) {
+    const uint64_t owned_bytes = work->owned_bytes;
+    if (owned_bytes == 0) return;
+    std::vector<uint64_t>{}.swap(work->hashes);
+    std::vector<uint8_t>{}.swap(work->masks);
+    work->owned_bytes = 0;
+    const uint64_t prior = transfer->journal_bytes.fetch_sub(
+        owned_bytes, std::memory_order_relaxed);
+    if (prior < owned_bytes) std::abort();
+    transfer->journal_released.notify_all();
+}
+
+static void UpdateInlinePeak(std::atomic<uint64_t>& peak, uint64_t value) {
+    uint64_t observed = peak.load(std::memory_order_relaxed);
+    while (value > observed &&
+           !peak.compare_exchange_weak(observed, value,
+                                       std::memory_order_relaxed)) {}
+}
+
+static uint64_t InlineDomainBytes(const InlineRouteTransfer::Domain& domain) {
+    return domain.hashes.capacity() * sizeof(uint64_t) +
+           domain.masks.capacity() * sizeof(uint8_t);
+}
+
+struct InlineWorkingGuard {
+    InlineRouteTransfer* transfer;
+    uint64_t bytes = 0;
+
+    void Add(uint64_t amount) {
+        if (amount == 0) return;
+        if (bytes > UINT64_MAX - amount) std::abort();
+        bytes += amount;
+        const uint64_t prior = transfer->working_bytes.fetch_add(
+            amount, std::memory_order_relaxed);
+        if (prior > UINT64_MAX - amount) std::abort();
+        const uint64_t live = prior + amount;
+        UpdateInlinePeak(transfer->peak_working_bytes, live);
+        const uint64_t journal = transfer->journal_bytes.load(
+            std::memory_order_relaxed);
+        UpdateInlinePeak(transfer->peak_total_route_bytes,
+                         journal > UINT64_MAX - live
+                             ? UINT64_MAX : journal + live);
+    }
+
+    ~InlineWorkingGuard() {
+        if (bytes == 0) return;
+        const uint64_t prior = transfer->working_bytes.fetch_sub(
+            bytes, std::memory_order_relaxed);
+        if (prior < bytes) std::abort();
+    }
+};
+
+static void ExecuteInlineRouteWork(
+    InlineRouteTransfer* transfer,
+    const std::shared_ptr<InlineRouteWork>& work) {
+    struct JournalReleaseGuard {
+        InlineRouteTransfer* transfer;
+        const std::shared_ptr<InlineRouteWork>& work;
+        ~JournalReleaseGuard() { ReleaseInlineRouteWork(transfer, work); }
+    } release_guard{transfer, work};
+    // Declared before every charged workspace so those allocations destruct
+    // before the aggregate live-working counter is released.
+    InlineWorkingGuard working_guard{transfer};
+
+    const auto group_begin = std::chrono::steady_clock::now();
+    size_t source_count = 0;
+    for (size_t hash_index = 0; hash_index < work->hashes.size(); ++hash_index) {
+        const size_t mask_base = hash_index * transfer->mask_bytes;
+        for (size_t byte = 0; byte < transfer->mask_bytes; ++byte) {
+            uint8_t mask = work->masks[mask_base + byte];
+            while (mask != 0) {
+                const unsigned bit = static_cast<unsigned>(__builtin_ctz(mask));
+                mask = static_cast<uint8_t>(mask & (mask - 1));
+                const size_t input_index = byte * 8 + bit;
+                if (input_index < transfer->input_values.size()) ++source_count;
+            }
+        }
+    }
+    const uint64_t scratch = TRLMap::PublishedRelocationScratchUpperBound(
+        work->hashes.size(), source_count, transfer->mask_bytes,
+        transfer->stable_reuse_possible);
+    if (scratch == UINT64_MAX) std::abort();
+    working_guard.Add(scratch);
+    const auto counted = std::chrono::steady_clock::now();
+
+    // The task owns one high-hash domain and runs after the corresponding
+    // output bytes were published. Geometry is frozen across the paired
+    // mutations. For each source value/alias class, exact provenance consumes
+    // every physical contributor except the one stable-output witness retained
+    // by the primitive, so any unprocessed contributor leaves positive source
+    // multiplicity.
+    auto width_freeze = transfer->map->AcquireSweepWidthFreeze();
+    const auto stats = transfer->map->RelocatePublishedHashBatchWidthFrozen(
+        work->hashes.data(), work->masks.data(), work->hashes.size(),
+        transfer->mask_bytes, transfer->output_value,
+        transfer->input_values);
+
+    const uint64_t count_ns = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            counted - group_begin).count());
+    transfer->group_ns.fetch_add(count_ns + stats.sort_ns,
+                                 std::memory_order_relaxed);
+    transfer->insert_ns.fetch_add(
+        stats.insert_ns, std::memory_order_relaxed);
+    transfer->refresh_ns.fetch_add(
+        stats.refresh_ns, std::memory_order_relaxed);
+    transfer->remove_ns.fetch_add(
+        stats.remove_ns, std::memory_order_relaxed);
+    transfer->output_routes.fetch_add(work->hashes.size(),
+                                      std::memory_order_relaxed);
+    if (stats.source_routes != source_count) std::abort();
+    transfer->source_routes.fetch_add(stats.source_routes,
+                                      std::memory_order_relaxed);
+    transfer->inserted_routes.fetch_add(stats.inserted_routes,
+                                        std::memory_order_relaxed);
+    transfer->reused_routes.fetch_add(stats.reused_routes,
+                                      std::memory_order_relaxed);
+    transfer->refreshed_routes.fetch_add(stats.refreshed_routes,
+                                         std::memory_order_relaxed);
+    transfer->removed_routes.fetch_add(stats.removed_routes,
+                                       std::memory_order_relaxed);
+
+}
+
+// route_mutex must be held. Moving a domain into a work item preserves its
+// accounted capacity exactly; completion releases it after the vectors free.
+static bool SubmitInlineDomainLocked(InlineRouteTransfer& transfer,
+                                     size_t domain_index) {
+    auto& domain = transfer.domains[domain_index];
+    if (domain.hashes.empty()) return false;
+    auto work = std::make_shared<InlineRouteWork>();
+    work->owned_bytes = InlineDomainBytes(domain);
+    work->hashes = std::move(domain.hashes);
+    work->masks = std::move(domain.masks);
+    std::vector<uint64_t>{}.swap(domain.hashes);
+    std::vector<uint8_t>{}.swap(domain.masks);
+    transfer.tasks.fetch_add(1, std::memory_order_relaxed);
+    if (transfer.route_pipeline != nullptr) {
+        try {
+            transfer.route_pipeline->Submit(
+                transfer.route_batch,
+                [&transfer, work] { ExecuteInlineRouteWork(&transfer, work); });
+        } catch (...) {
+            // Failed admission owns no queued task, so it must release the
+            // moved journal buffers itself before the merge error propagates.
+            ReleaseInlineRouteWork(&transfer, work);
+            throw;
+        }
+    } else {
+        ExecuteInlineRouteWork(&transfer, work);
+    }
+    return true;
+}
+
+// route_mutex must be held. Pressure flushes the largest partial domain, so
+// the fixed journal cap cannot deadlock behind a batch target.
+static bool SubmitLargestInlineDomainLocked(InlineRouteTransfer& transfer) {
+    size_t largest = transfer.domains.size();
+    uint64_t largest_bytes = 0;
+    for (size_t i = 0; i < transfer.domains.size(); ++i) {
+        const uint64_t bytes = InlineDomainBytes(transfer.domains[i]);
+        if (!transfer.domains[i].hashes.empty() && bytes > largest_bytes) {
+            largest = i;
+            largest_bytes = bytes;
+        }
+    }
+    return largest != transfer.domains.size() &&
+           SubmitInlineDomainLocked(transfer, largest);
+}
+
+static void WaitForInlineJournalBudgetLocked(
+    InlineRouteTransfer& transfer, std::unique_lock<std::mutex>& lock,
+    uint64_t additional_bytes) {
+    const auto wait_begin = std::chrono::steady_clock::now();
+    bool waited = false;
+    while (transfer.journal_bytes.load(std::memory_order_relaxed) +
+               additional_bytes > transfer.journal_limit_bytes) {
+        // A partial aggregate below its normal task target must still become
+        // executable under pressure; otherwise producers and the bounded
+        // journal could wait on one another forever.
+        (void)SubmitLargestInlineDomainLocked(transfer);
+        if (transfer.journal_bytes.load(std::memory_order_relaxed) +
+                additional_bytes <= transfer.journal_limit_bytes)
+            break;
+        waited = true;
+        transfer.journal_released.wait(lock);
+    }
+    if (waited) {
+        transfer.backpressure_ns.fetch_add(
+            static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - wait_begin).count()),
+            std::memory_order_relaxed);
+    }
+}
+
+static void ScatterInlineSlices(
+    InlineRouteTransfer& transfer,
+    std::vector<InlineRouteSlice>& slices, size_t eligible) {
+    if (eligible == 0) return;
+    const size_t domain_count = transfer.domains.size();
+    std::vector<size_t> counts(domain_count, 0);
+    for (size_t i = 0; i < eligible; ++i) {
+        for (uint64_t hash : slices[i].hashes) {
+            const size_t domain = transfer.domain_bits == 0
+                ? 0 : static_cast<size_t>(hash >> (64 - transfer.domain_bits));
+            ++counts[domain];
+        }
+    }
+
+    std::unique_lock<std::mutex> lock(transfer.route_mutex);
+    uint64_t additional = 0;
+    for (size_t domain = 0; domain < domain_count; ++domain) {
+        auto& pending = transfer.domains[domain];
+        const size_t hash_need = pending.hashes.size() + counts[domain];
+        const size_t mask_need = pending.masks.size() +
+                                 counts[domain] * transfer.mask_bytes;
+        if (hash_need > pending.hashes.capacity())
+            additional += (hash_need - pending.hashes.capacity()) *
+                          sizeof(uint64_t);
+        if (mask_need > pending.masks.capacity())
+            additional += (mask_need - pending.masks.capacity()) *
+                          sizeof(uint8_t);
+    }
+    WaitForInlineJournalBudgetLocked(transfer, lock, additional);
+
+    uint64_t capacity_before = 0;
+    for (const auto& domain : transfer.domains)
+        capacity_before += InlineDomainBytes(domain);
+    for (size_t domain = 0; domain < domain_count; ++domain) {
+        auto& pending = transfer.domains[domain];
+        pending.hashes.reserve(pending.hashes.size() + counts[domain]);
+        pending.masks.reserve(pending.masks.size() +
+                              counts[domain] * transfer.mask_bytes);
+    }
+    uint64_t capacity_after = 0;
+    for (const auto& domain : transfer.domains)
+        capacity_after += InlineDomainBytes(domain);
+    if (capacity_after < capacity_before) std::abort();
+    transfer.journal_bytes.fetch_add(capacity_after - capacity_before,
+                                     std::memory_order_relaxed);
+    UpdateInlinePeak(transfer.peak_journal_bytes,
+                     transfer.journal_bytes.load(std::memory_order_relaxed));
+    UpdateInlinePeak(transfer.peak_total_route_bytes,
+                     transfer.journal_bytes.load(std::memory_order_relaxed));
+
+    uint64_t released = 0;
+    for (size_t i = 0; i < eligible; ++i) {
+        InlineRouteSlice& slice = slices[i];
+        for (size_t hash_index = 0; hash_index < slice.hashes.size(); ++hash_index) {
+            const uint64_t hash = slice.hashes[hash_index];
+            const size_t domain = transfer.domain_bits == 0
+                ? 0 : static_cast<size_t>(hash >> (64 - transfer.domain_bits));
+            auto& pending = transfer.domains[domain];
+            pending.hashes.push_back(hash);
+            const size_t mask_base = hash_index * transfer.mask_bytes;
+            pending.masks.insert(
+                pending.masks.end(),
+                slice.masks.begin() + static_cast<ptrdiff_t>(mask_base),
+                slice.masks.begin() + static_cast<ptrdiff_t>(
+                    mask_base + transfer.mask_bytes));
+        }
+        released += slice.hashes.capacity() * sizeof(uint64_t) +
+                    slice.masks.capacity() * sizeof(uint8_t);
+        std::vector<uint64_t>{}.swap(slice.hashes);
+        std::vector<uint8_t>{}.swap(slice.masks);
+    }
+    transfer.journal_bytes.fetch_sub(released, std::memory_order_relaxed);
+
+    for (size_t domain = 0; domain < domain_count; ++domain) {
+        if (InlineDomainBytes(transfer.domains[domain]) >=
+            transfer.task_target_bytes)
+            (void)SubmitInlineDomainLocked(transfer, domain);
+    }
+}
+
+static void FlushAndWaitInlineRoutes(InlineRouteTransfer& transfer) {
+    {
+        std::unique_lock<std::mutex> lock(transfer.route_mutex);
+        for (size_t domain = 0; domain < transfer.domains.size(); ++domain)
+            (void)SubmitInlineDomainLocked(transfer, domain);
+    }
+    if (transfer.route_pipeline != nullptr)
+        transfer.route_pipeline->Wait(transfer.route_batch);
+}
+
+// Build one self-consistent metadata image from the sealed prefix of every
+// range partition.  Page indices are rebased from each partition's private id
+// block to its current position in the union; replacing this whole object
+// under the database metadata lock makes changes in those positions invisible
+// to readers.
+static BucketMetadata BuildInlineRouteSnapshot(InlineRouteTransfer& transfer) {
+    BucketMetadata metadata;
+    metadata.bucket_id = transfer.output_bucket_id;
+    // Metadata names the physical output run. This differs from output_value
+    // for the stable bottom, whose successive physical generations all share
+    // one logical TRL route identity.
+    metadata.bucket_number = transfer.output_bucket_number;
+    metadata.prefix_length = 2;
+
+    std::vector<size_t> live;
+    live.reserve(transfer.parts.size());
+    for (size_t i = 0; i < transfer.parts.size(); ++i) {
+        if (transfer.parts[i].any && !transfer.parts[i].chunks.empty())
+            live.push_back(i);
+    }
+
+    uint64_t base_slot = 0;
+    const std::vector<uint8_t>* previous_last = nullptr;
+    for (size_t ordinal = 0; ordinal < live.size(); ++ordinal) {
+        const auto& part = transfer.parts[live[ordinal]];
+        metadata.published_key_ranges.emplace_back(part.first_key, part.last_key);
+        const uint64_t delta_pages =
+            (part.sstable_ids.front() - base_slot) * 16384ULL;
+        for (const ChunkEntry& chunk : part.chunks) {
+            ChunkEntry rebased = chunk;
+            rebased.start_page_index -= delta_pages;
+            rebased.end_page_index -= delta_pages;
+            metadata.chunks.push_back(std::move(rebased));
+        }
+        if (previous_last != nullptr) {
+            size_t different = 0;
+            const size_t common = std::min(part.first_key.size(),
+                                           previous_last->size());
+            while (different < common &&
+                   part.first_key[different] == (*previous_last)[different])
+                ++different;
+            metadata.chunk_separators.emplace_back(
+                part.first_key.begin(),
+                part.first_key.begin() + static_cast<ptrdiff_t>(
+                    std::min(different + 1, part.first_key.size())));
+        }
+        metadata.chunk_separators.insert(metadata.chunk_separators.end(),
+                                         part.separators.begin(),
+                                         part.separators.end());
+        metadata.valid_pages_bitmap.insert(metadata.valid_pages_bitmap.end(),
+                                           part.valid_pages.begin(),
+                                           part.valid_pages.end());
+        if (ordinal + 1 < live.size()) {
+            metadata.valid_pages_bitmap.resize(
+                static_cast<size_t>(base_slot + part.sstable_ids.size()) *
+                    (BucketMetadata::PAGES_PER_SSTABLE / 8),
+                0);
+        }
+        base_slot += part.sstable_ids.size();
+        metadata.sstable_ids.insert(metadata.sstable_ids.end(),
+                                    part.sstable_ids.begin(),
+                                    part.sstable_ids.end());
+        previous_last = &part.last_key;
+    }
+    return metadata;
+}
 
 // ── EAGER SUPERSESSION (docs/eager_supersede_design.md, rev 3) ──────────────
 // Remove old-generation routes behind the merge's SEAL frontier instead of
@@ -570,7 +1004,10 @@ bool MergePartition(const std::string& data_directory,
                         on_durable_seal = nullptr,
                     bool spill_source_provenance = false,
                     bool emit_trl_segments = true,
-                    bool reader_prefetch = true) {
+                    bool reader_prefetch = true,
+                    CompactionReadPipeline* read_pipeline = nullptr,
+                    InlineRouteTransfer* inline_routes = nullptr,
+                    size_t inline_part = 0) {
     // Charges this partition's ON-CPU time against its wall time. cmp-rd/cmp-wr
     // io time is already accounted, so wall - cpu - io is the merge's blocked
     // time: the number that says whether the body is computing or waiting.
@@ -605,19 +1042,29 @@ bool MergePartition(const std::string& data_directory,
         }
         auto reader = std::make_unique<SortedRunReader>();
         if (!reader->Open(run.sst_paths, run.vpmeta_path, run.skip_leading_partial,
-                          run.start_page, reader_prefetch)) {
+                          run.start_page, reader_prefetch, read_pipeline)) {
             error = std::make_error_code(std::errc::io_error);
             return false;
         }
         RunCursor cur;
         cur.reader = std::move(reader);
         cur.recency_rank = run.recency_rank;
+        cursors.push_back(std::move(cur));
+    }
+    // Fill the shared async service before consuming any first record. Legacy
+    // direct callers keep their original first synchronous read and therefore
+    // do not multiply initial I/O through their per-cursor worker fallback.
+    if (read_pipeline != nullptr) {
+        for (RunCursor& cur : cursors)
+            if (cur.reader) cur.reader->PrimePrefetch();
+    }
+    for (RunCursor& cur : cursors) {
+        if (!cur.reader) continue;
         cur.has_current = cur.reader->Next(cur.key, cur.value);
         if (!lower_bound.empty()) {
             while (cur.has_current && cur.key < lower_bound)
                 cur.has_current = cur.reader->Next(cur.key, cur.value);
         }
-        cursors.push_back(std::move(cur));
     }
     const auto t_open = std::chrono::steady_clock::now();
     uint64_t keys_emitted = 0;
@@ -814,6 +1261,112 @@ bool MergePartition(const std::string& data_directory,
     const size_t rm_mask_bytes = (flip_input_numbers.size() + 7) / 8;
     std::vector<uint8_t> seg_rm_mask_buf;
     if (eager_supersede) seg_rm_mask_buf.reserve(65536 * rm_mask_bytes);
+
+    // Fresh in-band relocation journal.  It is deliberately independent of
+    // the abandoned eager-supersession queues above: one slice is sealed only
+    // after its final record byte has been handed to the output writer, and a
+    // slice is consumed only after every chunk covering it is readable through
+    // a published metadata snapshot.
+    const bool inline_relocation = inline_routes != nullptr;
+    const size_t inline_mask_bytes = inline_relocation
+        ? (inline_routes->input_values.size() + 7) / 8 : 0;
+    std::vector<uint64_t> inline_hash_buffer;
+    std::vector<uint8_t> inline_mask_buffer;
+    std::vector<InlineRouteSlice> inline_slices;
+    uint64_t inline_buffer_end_page = 0;
+    if (inline_relocation) {
+        if (inline_part >= inline_routes->parts.size() ||
+            inline_routes->map != trl_map || inline_mask_bytes == 0) {
+            std::cerr << "[tiering] FATAL: invalid in-band route transfer shape"
+                      << std::endl;
+            std::abort();
+        }
+    }
+    auto reserve_inline_buffer = [&]() {
+        if (!inline_relocation || inline_hash_buffer.capacity() != 0) return;
+        const uint64_t requested = 65536 * sizeof(uint64_t) +
+                                   65536 * inline_mask_bytes;
+        std::unique_lock<std::mutex> lock(inline_routes->route_mutex);
+        WaitForInlineJournalBudgetLocked(*inline_routes, lock, requested);
+        inline_hash_buffer.reserve(65536);
+        inline_mask_buffer.reserve(65536 * inline_mask_bytes);
+        const uint64_t bytes =
+            inline_hash_buffer.capacity() * sizeof(uint64_t) +
+            inline_mask_buffer.capacity() * sizeof(uint8_t);
+        inline_routes->journal_bytes.fetch_add(bytes,
+                                                std::memory_order_relaxed);
+        UpdateInlinePeak(inline_routes->peak_journal_bytes,
+                         inline_routes->journal_bytes.load(
+                             std::memory_order_relaxed));
+        UpdateInlinePeak(inline_routes->peak_total_route_bytes,
+                         inline_routes->journal_bytes.load(
+                             std::memory_order_relaxed));
+    };
+    auto seal_inline_slice = [&](uint64_t end_page) {
+        if (!inline_relocation || inline_hash_buffer.empty()) return;
+        InlineRouteSlice slice;
+        slice.hashes = std::move(inline_hash_buffer);
+        slice.masks = std::move(inline_mask_buffer);
+        slice.end_page = end_page;
+        inline_slices.push_back(std::move(slice));
+        inline_hash_buffer = {};
+        inline_mask_buffer = {};
+    };
+    auto relocate_inline_frontier = [&](uint64_t readable_end_page,
+                                        bool final_frontier) {
+        if (!inline_relocation) return;
+
+        // Publish the complete readable union first.  No route inserted below
+        // can name an output page absent from this snapshot.
+        BucketMetadata snapshot;
+        {
+            std::lock_guard<std::mutex> lock(inline_routes->publish_mutex);
+            auto& part = inline_routes->parts[inline_part];
+            const size_t chunk_count = final_frontier
+                ? chunk_objects.size()
+                : static_cast<size_t>(std::upper_bound(
+                      chunk_objects.begin(), chunk_objects.end(), readable_end_page,
+                      [](uint64_t end, const ChunkEntry& chunk) {
+                          return end < chunk.end_page_index;
+                      }) - chunk_objects.begin());
+            part.chunks.assign(chunk_objects.begin(),
+                               chunk_objects.begin() +
+                                   static_cast<ptrdiff_t>(chunk_count));
+            const size_t separator_count = chunk_count == 0 ? 0 : chunk_count - 1;
+            part.separators.assign(
+                chunk_seps.begin(),
+                chunk_seps.begin() + static_cast<ptrdiff_t>(
+                    std::min(separator_count, chunk_seps.size())));
+            part.sstable_ids = sstable_ids_created;
+            part.valid_pages = output_valid_pages;
+            part.first_key = out.first_key;
+            part.last_key = final_frontier ? last_key : closed_last_key;
+            part.any = chunk_count != 0;
+            snapshot = BuildInlineRouteSnapshot(*inline_routes);
+            if (!snapshot.chunks.empty()) inline_routes->publish(snapshot);
+        }
+        if (!snapshot.chunks.empty() &&
+            !inline_routes->output_readable.exchange(
+                true, std::memory_order_acq_rel)) {
+            trl_map->SetValueReadSuppressed(inline_routes->output_value, false);
+        }
+
+        size_t eligible = 0;
+        size_t output_count = 0;
+        while (eligible < inline_slices.size() &&
+               (final_frontier ||
+                inline_slices[eligible].end_page <= readable_end_page)) {
+            output_count += inline_slices[eligible].hashes.size();
+            ++eligible;
+        }
+        if (eligible == 0) return;
+        ScatterInlineSlices(*inline_routes, inline_slices, eligible);
+        out.keys_flipped += output_count;
+        inline_routes->frontiers.fetch_add(1, std::memory_order_relaxed);
+        inline_slices.erase(inline_slices.begin(),
+                            inline_slices.begin() +
+                                static_cast<ptrdiff_t>(eligible));
+    };
     // Relabel mode only: the subset of this batch's keys that need an actual route insert
     // (i.e. the resident bottom run did NOT already carry them). Kept separate from
     // seg_hash_buf because the .trl segment must still list EVERY output key -- it is the
@@ -1113,6 +1666,8 @@ bool MergePartition(const std::string& data_directory,
         // per-key Compact here put the index temporally AHEAD of the data:
         // measured 0.4->2.7 wasted probes/get across one merge as covered keys
         // fell back to recency walks.)
+        uint64_t inline_key_hash = 0;
+        bool have_inline_key_hash = false;
         if (trl_map != nullptr &&
             (emit_trl_segments || !flip_input_numbers.empty() ||
              refresh_resident_routes || refresh_source_values != nullptr)) {
@@ -1120,6 +1675,10 @@ bool MergePartition(const std::string& data_directory,
                 ? (*cursors[winner_idx].memory)[cursors[winner_idx].memory_pos].hash()
                 : trl_map->HashOfKey(key.data, key.len);
             seg_hash_buf.push_back(out_hash);
+            if (inline_relocation) {
+                inline_key_hash = out_hash;
+                have_inline_key_hash = true;
+            }
             if (spill_source_provenance) {
                 const size_t domain = out_hash >> (64 - kTransferBucketBits);
                 for (size_t ci : matched_cursors) {
@@ -1562,6 +2121,15 @@ bool MergePartition(const std::string& data_directory,
                         pending_rm_next = 0;
                     }
                 }
+                if (inline_relocation) {
+                    seal_inline_slice(inline_buffer_end_page);
+                    // chunk_start_page is the first page not described by a
+                    // closed ChunkEntry.  Deferring slices that reach beyond
+                    // it keeps straddling records and the open chunk on their
+                    // source routes until a later readable frontier.
+                    relocate_inline_frontier(chunk_start_page,
+                                             /*final_frontier=*/false);
+                }
                 sstable_id++;
                 {
                     std::ostringstream oss;
@@ -1604,6 +2172,28 @@ bool MergePartition(const std::string& data_directory,
                 // (the original boundary read misses), and a page-count trigger
                 // overshoots its equality and never closes again.
             }
+        }
+
+        if (inline_relocation && have_inline_key_hash) {
+            reserve_inline_buffer();
+            inline_hash_buffer.push_back(inline_key_hash);
+            const size_t mask_base = inline_mask_buffer.size();
+            inline_mask_buffer.resize(mask_base + inline_mask_bytes, 0);
+            for (size_t cursor_index : matched_cursors) {
+                if (cursor_index >= inline_routes->input_values.size() ||
+                    cursor_index >= inline_routes->routed_inputs.size() ||
+                    !inline_routes->routed_inputs[cursor_index])
+                    continue;
+                inline_mask_buffer[mask_base + cursor_index / 8] |=
+                    static_cast<uint8_t>(uint8_t{1} << (cursor_index % 8));
+            }
+            const uint64_t current_page =
+                sstable_id * 16384ULL + total_pages_written + pages_written;
+            inline_buffer_end_page = current_page +
+                ((last_byte_pos % kPageSize) > 2 ? 1 : 0);
+        }
+        if (inline_relocation && inline_hash_buffer.size() >= 65536) {
+            seal_inline_slice(inline_buffer_end_page);
         }
 
         // Advance all readers that had the winning key (recorded by index up
@@ -1706,6 +2296,15 @@ bool MergePartition(const std::string& data_directory,
     out.t_trlseg += std::chrono::duration<double>(
         std::chrono::steady_clock::now() - te3).count();
     close(sstable_fd);
+    if (inline_relocation) {
+        seal_inline_slice(inline_buffer_end_page);
+        relocate_inline_frontier(UINT64_MAX, /*final_frontier=*/true);
+        if (!inline_slices.empty() || !inline_hash_buffer.empty()) {
+            std::cerr << "[tiering] FATAL: in-band route journal did not drain"
+                      << std::endl;
+            std::abort();
+        }
+    }
     if (spill_source_provenance) {
         // Provenance spills are bounded external-memory scratch, not a
         // recovery journal.  Reopen deletes them after a crash and rebuilds
@@ -2051,6 +2650,15 @@ std::optional<BucketMetadata> CompactRuns(
     const bool bottom_route_transfer =
         trl_map != nullptr && consumed_level_idx >= 0 &&
         consumed_level_idx2 >= 0 && output_route_value.has_value();
+    size_t physical_bottom_inputs = 0;
+    if (bottom_route_transfer) {
+        for (const std::string& bucket_id : input_bucket_ids) {
+            const uint16_t value = BucketIdToNumber(bucket_id);
+            if (value >= *output_route_value &&
+                value <= static_cast<uint16_t>(*output_route_value + 2))
+                ++physical_bottom_inputs;
+        }
+    }
     if (upper_route_transfer) {
         trl_map->DrainInsertDelta();
         if (trl_map->MinLiveKnownBits(
@@ -2106,10 +2714,27 @@ std::optional<BucketMetadata> CompactRuns(
             routed_inputs.push_back(0);
         }
     }
-    // Exact generation retirement: the merge re-witnesses surviving keys into
-    // the destination from their full hashes and journals each physical source
-    // copy by its contributing value.  Sources retire only after publication.
-    const bool exact_route_retirement = upper_route_transfer || bottom_route_transfer;
+    // Every database-owned whole-level merge relocates routes at readable
+    // output frontiers inside the merge body. For a stable-bottom fold the
+    // source and destination value may be identical; those entries are still
+    // included in exact provenance. The relocation primitive retains one
+    // stable-value contributor (refreshing it in place when required), inserts
+    // only bottom newcomers, and retires redundant stable plus upper
+    // contributors. This leaves one output witness plus every unprocessed
+    // source contributor in each anonymous alias class. The bottom transition
+    // resolves covered key ranges to the new physical generation and uncovered
+    // ranges to the resident one. An interrupted fold exposes two old physical
+    // bottom fragments; its uncovered range needs the pre-crash two-way
+    // transition, which cannot be represented while a third output is partial.
+    // Keep that rare recovery fold on the complete-output exact protocol.
+    // Legacy direct callers without a publication callback do the same.
+    const bool inline_route_transfer =
+        (upper_route_transfer ||
+         (bottom_route_transfer && physical_bottom_inputs <= 1)) &&
+        on_seal_publish != nullptr;
+    const bool exact_route_retirement =
+        (upper_route_transfer || bottom_route_transfer) &&
+        !inline_route_transfer;
     // ── IN-PLACE BOTTOM RELABEL (opt-in: AXIOM_TRLMAP_RELABEL=1) ────────────────────────
     // The bottom's resident half is consumed ENTIRELY by this merge, its entries carry no
     // value bits (the id is cfg.valueMin), and MEASURED at 100M the destination's geometry
@@ -2147,9 +2772,11 @@ std::optional<BucketMetadata> CompactRuns(
             std::abort();
         }
     }
-    const std::vector<uint16_t>& body_flip_inputs = flip_inputs;
+    const std::vector<uint16_t> no_body_flip_inputs;
+    const std::vector<uint16_t>& body_flip_inputs =
+        inline_route_transfer ? no_body_flip_inputs : flip_inputs;
     // Exact retirement still emits the output witness used by crash recovery.
-    const bool emit_transfer_trl = exact_route_retirement ||
+    const bool emit_transfer_trl = inline_route_transfer || exact_route_retirement ||
         !(trl_map != nullptr && consumed_level_idx >= 0 && output_tier >= 0);
     const auto t_f1 = std::chrono::steady_clock::now();  // alloc+seq+discover+notify
 
@@ -2248,6 +2875,15 @@ std::optional<BucketMetadata> CompactRuns(
             refresh_resident_routes = true;
         }
     }
+    // Inline relocation reuses one resident witness for every published stable
+    // output and inserts only newcomers. In a mixed-width epoch it rewrites the
+    // retained old-prefix witness once at the chunk frontier, then retires only
+    // redundant resident contributors. That complete regeneration replaces the
+    // separate point refresher, which would race exact retirement for the same
+    // anonymous witnesses. Keep refresh_resident_routes true so the epoch is
+    // closed after the route batch drains, but do not run body refreshes.
+    const bool body_refresh_resident_routes =
+        refresh_resident_routes && !inline_route_transfer;
     // ---- Stage B cooperative range planning (docs/partitioned_merges.md) ----
     // Every input chunk represents approximately the same amount of physical
     // data. Pool all of their ordered fence separators and select weighted
@@ -2277,7 +2913,7 @@ std::optional<BucketMetadata> CompactRuns(
         // Return a persisted page-fence key at a rank in this run's physical
         // page stream. Internal chunk separators describe every page after the
         // first; inter-chunk separators describe each chunk's first page.
-        // Selecting only D midpoint ranks per input keeps planning O(K*D)
+        // Selecting only D interval boundaries per input keeps planning O(K*D)
         // decompressions regardless of database size while preserving each
         // input's key distribution and weighting it by its physical size.
         auto fence_at_rank = [](const BucketMetadata& meta, uint64_t rank) {
@@ -2314,31 +2950,58 @@ std::optional<BucketMetadata> CompactRuns(
                     pages += chunk.end_page_index - chunk.start_page_index;
             }
             if (pages < 2) continue;
+            const uint64_t interval_base =
+                pages / static_cast<uint64_t>(desired_partitions);
+            const uint64_t interval_remainder =
+                pages % static_cast<uint64_t>(desired_partitions);
+            uint64_t previous_upper = 0;
             for (size_t sample = 0; sample < desired_partitions; ++sample) {
+                // A candidate represents the mass interval ending at this
+                // boundary. Midpoint samples treated as point masses choose
+                // 1/8, 3/8, 5/8 for four equal workers, yielding the observed
+                // 1:2:2:3 split. Upper boundaries make the common overlapping
+                // case land at true 1/4, 1/2, 3/4 quantiles. Distribute the
+                // remainder into the leading intervals so each boundary is at
+                // most one physical page away from its exact quantile.
+                const uint64_t intervals = static_cast<uint64_t>(sample + 1);
+                const uint64_t upper = interval_base * intervals +
+                    std::min<uint64_t>(interval_remainder, intervals);
+                const uint64_t weight = upper - previous_upper;
+                previous_upper = upper;
+                if (weight == 0) continue;
                 const uint64_t rank = std::min<uint64_t>(
-                    pages - 1,
-                    (pages * (2 * sample + 1)) / (2 * desired_partitions));
+                    pages - 1, upper);
                 std::vector<uint8_t> key = fence_at_rank(meta, rank);
-                if (!key.empty()) candidates.push_back({std::move(key), pages});
+                if (!key.empty()) candidates.push_back({std::move(key), weight});
             }
         }
 
         // Fused immutable snapshots have no disk fence image. Sample the same
-        // midpoint quantiles and weight each representation by record count;
+        // interval boundaries and weight each by the represented record count;
         // this is the in-memory analogue of physical-page weighting above.
         for (const auto& set : memory_snapshots) {
             for (const MemtableSnapshot& snapshot : set) {
                 if (snapshot.size() < 2) continue;
+                const uint64_t records = static_cast<uint64_t>(snapshot.size());
+                const uint64_t interval_base =
+                    records / static_cast<uint64_t>(desired_partitions);
+                const uint64_t interval_remainder =
+                    records % static_cast<uint64_t>(desired_partitions);
+                uint64_t previous_upper = 0;
                 for (size_t sample = 0; sample < desired_partitions; ++sample) {
+                    const uint64_t intervals = static_cast<uint64_t>(sample + 1);
+                    const uint64_t upper = interval_base * intervals +
+                        std::min<uint64_t>(interval_remainder, intervals);
+                    const uint64_t weight = upper - previous_upper;
+                    previous_upper = upper;
+                    if (weight == 0) continue;
                     const size_t index = std::min<size_t>(
-                        snapshot.size() - 1,
-                        snapshot.size() * (2 * sample + 1) /
-                            (2 * desired_partitions));
+                        snapshot.size() - 1, static_cast<size_t>(upper));
                     const MemSpan key = snapshot[index].key();
                     if (key.len != 0)
                         candidates.push_back({
                             std::vector<uint8_t>(key.data, key.data + key.len),
-                            static_cast<uint64_t>(snapshot.size())});
+                            weight});
                 }
             }
         }
@@ -2389,6 +3052,14 @@ std::optional<BucketMetadata> CompactRuns(
             }
         }
     }
+    CompactionReadPipeline* cooperative_read_pipeline = nullptr;
+    if (compaction_executor != nullptr &&
+        compaction_executor->read_pipeline() != nullptr &&
+        compaction_executor->read_pipeline()->available()) {
+        cooperative_read_pipeline = compaction_executor->read_pipeline();
+    }
+    const bool reader_prefetch = compaction_executor == nullptr ||
+                                 cooperative_read_pipeline != nullptr;
     std::cerr << "[tiering] cooperative-plan out=" << output_bucket_id
               << " tasks=" << P_eff
               << " workers=" << (compaction_executor != nullptr
@@ -2396,7 +3067,11 @@ std::optional<BucketMetadata> CompactRuns(
                                       : static_cast<size_t>(P_eff))
               << " weighted-boundaries=" << splitters.size()
               << " reader-prefetch="
-              << ((P_eff <= 1 || compaction_executor == nullptr) ? 1 : 0)
+              << (cooperative_read_pipeline != nullptr
+                      ? "uring-shared" : (reader_prefetch ? "legacy" : "off"))
+              << " async-depth="
+              << (cooperative_read_pipeline != nullptr
+                      ? cooperative_read_pipeline->GetStats().capacity : 0)
               << std::endl;
 
     // Id blocks: partition p writes sstable ids from p*id_block. Output
@@ -2439,20 +3114,67 @@ std::optional<BucketMetadata> CompactRuns(
                              consumed_level_idx >= 0 &&
                              on_seal_publish != nullptr && trl_map != nullptr &&
                              !flip_inputs.empty();
-    size_t physical_bottom_inputs = 0;
-    if (bottom_route_transfer && output_route_value.has_value()) {
-        for (const std::string& bid : input_bucket_ids) {
-            const uint16_t value = BucketIdToNumber(bid);
-            if (value >= *output_route_value &&
-                value <= static_cast<uint16_t>(*output_route_value + 2))
-                ++physical_bottom_inputs;
+    InlineRouteTransfer inline_transfer;
+    InlineRouteTransfer* inline_transfer_ptr = nullptr;
+    if (inline_route_transfer) {
+        // One output-SST worth of compact journal storage is the hard bound
+        // for the entire active compaction, independent of input cursors or
+        // record count. Half is available to domain accumulators while half
+        // absorbs published slices and queued work. Four high-hash domains
+        // preserve chunk ownership for the current geometries and turn
+        // key-order frontiers into chunk-local mutation batches.
+        constexpr uint64_t kInlineRouteJournalLimit = 64ULL << 20;
+        inline_transfer.output_bucket_id = output_bucket_id;
+        inline_transfer.output_bucket_number = output_bucket_uint16;
+        inline_transfer.output_value = route_output_num;
+        inline_transfer.input_values = flip_inputs;
+        inline_transfer.routed_inputs = routed_inputs;
+        inline_transfer.publish = on_seal_publish;
+        inline_transfer.map = trl_map;
+        inline_transfer.mask_bytes = (flip_inputs.size() + 7) / 8;
+        inline_transfer.stable_reuse_possible = std::find(
+            flip_inputs.begin(), flip_inputs.end(), route_output_num) !=
+            flip_inputs.end();
+        inline_transfer.journal_limit_bytes = kInlineRouteJournalLimit;
+        inline_transfer.route_pipeline = compaction_executor != nullptr
+            ? compaction_executor->route_pipeline() : nullptr;
+        if (inline_transfer.route_pipeline != nullptr)
+            inline_transfer.route_batch =
+                inline_transfer.route_pipeline->CreateBatch();
+        unsigned scheduler_domain_bits = 0;
+        if (inline_transfer.route_pipeline != nullptr) {
+            const size_t workers = inline_transfer.route_pipeline->worker_count();
+            const size_t desired_domains = workers > SIZE_MAX / 2
+                ? SIZE_MAX : workers * 2;
+            size_t domains = 1;
+            while (domains < desired_domains &&
+                   scheduler_domain_bits < sizeof(size_t) * 8 - 1) {
+                domains <<= 1;
+                ++scheduler_domain_bits;
+            }
         }
+        {
+            std::vector<uint16_t> domain_values = flip_inputs;
+            domain_values.push_back(route_output_num);
+            auto width_freeze = trl_map->AcquireSweepWidthFreeze();
+            inline_transfer.domain_bits = std::min<unsigned>(
+                scheduler_domain_bits,
+                trl_map->MinChunkPrefixBitsWidthFrozen(domain_values));
+        }
+        const size_t domain_count = size_t{1} << inline_transfer.domain_bits;
+        inline_transfer.domains.resize(domain_count);
+        inline_transfer.task_target_bytes =
+            kInlineRouteJournalLimit / (2 * domain_count);
+        inline_transfer.parts.resize(
+            static_cast<size_t>(std::max(1, P_eff)));
+        inline_transfer_ptr = &inline_transfer;
     }
     // Empty-bottom birth (zero physical inputs) and an ordinary fold (one)
     // can advance source frontiers. Two bottom fragments mean restart recovery:
     // write the third generation atomically and leave both recovery inputs
     // intact until its exact terminal transfer, preventing crash accumulation.
-    const bool progressive_fragments = on_fragment_commit != nullptr &&
+    const bool progressive_fragments = !inline_route_transfer &&
+        on_fragment_commit != nullptr &&
         memory_record_count == 0 &&
         (!bottom_route_transfer || physical_bottom_inputs <= 1);
     if (seal_active || progressive_fragments) {
@@ -2692,7 +3414,7 @@ std::optional<BucketMetadata> CompactRuns(
                             body_flip_inputs, routed_inputs, route_output_num,
                             parts[0], error,
                             /*lower_bound=*/{}, /*upper_bound=*/{}, /*max_sstables=*/0,
-                            resident_input_idx, refresh_resident_routes,
+                            resident_input_idx, body_refresh_resident_routes,
                             refresh_source_routes ? &refresh_source_values : nullptr,
                             overlap_input_idx,
                             (seal_active || progressive_fragments) ? &seal_shared : nullptr, 0,
@@ -2700,7 +3422,9 @@ std::optional<BucketMetadata> CompactRuns(
                             progressive_fragments ? &durable_seal_handler : nullptr,
                             exact_route_retirement,
                             emit_transfer_trl,
-                            /*reader_prefetch=*/true)) {
+                            reader_prefetch,
+                            cooperative_read_pipeline,
+                            inline_transfer_ptr, 0)) {
             // Environmental refusals block-and-retry INSIDE the body
             // (io_retry.h), so a false return can only be a violated
             // invariant. Removals may already have fired behind published
@@ -2787,14 +3511,15 @@ std::optional<BucketMetadata> CompactRuns(
                 ordinal * id_block, pages_before_flush, chunk_num_pages,
                 zstd_compression_level, trl_map, body_flip_inputs,
                 routed_inputs, route_output_num, parts[ordinal], perrs[ordinal],
-                lo, hi, id_block, resident_input_idx, refresh_resident_routes,
+                lo, hi, id_block, resident_input_idx, body_refresh_resident_routes,
                 refresh_source_routes ? &refresh_source_values : nullptr,
                 overlap_input_idx,
                 (seal_active || progressive_fragments) ? &seal_shared : nullptr,
                 ordinal, seal_active ? &on_seal_publish : nullptr,
                 progressive_fragments ? &durable_seal_handler : nullptr,
                 exact_route_retirement, emit_transfer_trl,
-                /*reader_prefetch=*/compaction_executor == nullptr) ? 1 : 0;
+                reader_prefetch, cooperative_read_pipeline,
+                inline_transfer_ptr, ordinal) ? 1 : 0;
         };
         if (compaction_executor != nullptr) {
             try {
@@ -2827,6 +3552,71 @@ std::optional<BucketMetadata> CompactRuns(
                 std::abort();
             }
         }
+    }
+
+    if (inline_route_transfer) {
+        FlushAndWaitInlineRoutes(inline_transfer);
+        const uint64_t journal_live =
+            inline_transfer.journal_bytes.load(std::memory_order_relaxed);
+        const uint64_t working_live =
+            inline_transfer.working_bytes.load(std::memory_order_relaxed);
+        if (journal_live != 0 || working_live != 0) {
+            std::cerr << "[tiering] FATAL: in-band route memory remains journal="
+                      << journal_live << " working=" << working_live << std::endl;
+            std::abort();
+        }
+        std::cerr << "[tiering] in-band-route profile " << output_bucket_id
+                  << " frontiers="
+                  << inline_transfer.frontiers.load(std::memory_order_relaxed)
+                  << " output-routes="
+                  << inline_transfer.output_routes.load(std::memory_order_relaxed)
+                  << " source-routes="
+                  << inline_transfer.source_routes.load(std::memory_order_relaxed)
+                  << " inserted-routes="
+                  << inline_transfer.inserted_routes.load(
+                         std::memory_order_relaxed)
+                  << " reused-routes="
+                  << inline_transfer.reused_routes.load(
+                         std::memory_order_relaxed)
+                  << " refreshed-routes="
+                  << inline_transfer.refreshed_routes.load(
+                         std::memory_order_relaxed)
+                  << " removed-routes="
+                  << inline_transfer.removed_routes.load(
+                         std::memory_order_relaxed)
+                  << " journal-peak-bytes="
+                  << inline_transfer.peak_journal_bytes.load(
+                         std::memory_order_relaxed)
+                  << " working-peak-bytes="
+                  << inline_transfer.peak_working_bytes.load(
+                         std::memory_order_relaxed)
+                  << " total-route-peak-bytes="
+                  << inline_transfer.peak_total_route_bytes.load(
+                         std::memory_order_relaxed)
+                  << " tasks="
+                  << inline_transfer.tasks.load(std::memory_order_relaxed)
+                  << " domain-bits=" << inline_transfer.domain_bits
+                  << " task-target-bytes="
+                  << inline_transfer.task_target_bytes
+                  << " journal-limit-bytes="
+                  << inline_transfer.journal_limit_bytes
+                  << " backpressure="
+                  << inline_transfer.backpressure_ns.load(
+                         std::memory_order_relaxed) / 1e9
+                  << "s group="
+                  << inline_transfer.group_ns.load(
+                         std::memory_order_relaxed) / 1e9
+                  << "s insert="
+                  << inline_transfer.insert_ns.load(
+                         std::memory_order_relaxed) / 1e9
+                  << "s refresh="
+                  << inline_transfer.refresh_ns.load(
+                         std::memory_order_relaxed) / 1e9
+                  << "s remove="
+                  << inline_transfer.remove_ns.load(
+                         std::memory_order_relaxed) / 1e9
+                  << "s"
+                  << std::endl;
     }
 
     if (refresh_resident_routes)
@@ -3519,7 +4309,17 @@ std::optional<BucketMetadata> CompactRuns(
     // can the consumed source slot be cleared. This follows the disk merge's
     // same-key deduplication while retaining separate entries for distinct KVs
     // that happen to share a packed fingerprint.
-    if (upper_route_transfer && !exact_route_retirement) {
+    if (inline_route_transfer) {
+        const uint64_t remaining = trl_map->GetLevelPackedEntryCount(
+            static_cast<size_t>(consumed_level_idx));
+        if (remaining != 0) {
+            std::cerr << "[tiering] FATAL: in-band source retirement left "
+                      << remaining << " routes in consumed level "
+                      << consumed_level_idx << std::endl;
+            std::abort();
+        }
+        trl_map->ResetLevelSlot(static_cast<uint32_t>(consumed_level_idx));
+    } else if (upper_route_transfer && !exact_route_retirement) {
         trl_map->ResetLevelSlot(static_cast<uint32_t>(consumed_level_idx));
     } else if (bottom_route_transfer && !exact_route_retirement) {
         // The resident bottom already contributes exactly one route for each

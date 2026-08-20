@@ -1,0 +1,79 @@
+#ifndef AXIOM_COMPACTION_ROUTE_PIPELINE_H
+#define AXIOM_COMPACTION_ROUTE_PIPELINE_H
+
+#include <atomic>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <exception>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+namespace axiom {
+
+// A fixed database-owned CPU pool for route relocation. Merge range workers
+// publish readable output frontiers and enqueue bounded work here, then return
+// immediately to parsing and direct I/O. TRLMap's per-chunk locks are the
+// mutation ownership boundary: this executor deliberately imposes no coarser
+// hash-domain serialization above them.
+class CompactionRoutePipeline {
+public:
+    struct Batch {
+        std::mutex mutex;
+        std::condition_variable completed;
+        uint64_t outstanding = 0;
+        std::exception_ptr first_error;
+    };
+    using BatchHandle = std::shared_ptr<Batch>;
+
+    struct Stats {
+        uint64_t workers = 0;
+        uint64_t submitted = 0;
+        uint64_t completed = 0;
+        uint64_t active = 0;
+        uint64_t peak_active = 0;
+        uint64_t peak_queued = 0;
+    };
+
+    explicit CompactionRoutePipeline(size_t worker_count);
+    ~CompactionRoutePipeline();
+
+    CompactionRoutePipeline(const CompactionRoutePipeline&) = delete;
+    CompactionRoutePipeline& operator=(const CompactionRoutePipeline&) = delete;
+
+    BatchHandle CreateBatch() const;
+    void Submit(const BatchHandle& batch, std::function<void()> task);
+    void Wait(const BatchHandle& batch);
+    size_t worker_count() const noexcept { return workers_.size(); }
+    Stats GetStats() const noexcept;
+
+private:
+    struct WorkItem {
+        BatchHandle batch;
+        std::function<void()> task;
+    };
+
+    void WorkerMain();
+    static void Complete(const BatchHandle& batch, std::exception_ptr error);
+
+    std::mutex queue_mutex_;
+    std::condition_variable available_;
+    std::deque<WorkItem> queue_;
+    bool stopping_ = false;
+    std::vector<std::thread> workers_;
+
+    std::atomic<uint64_t> submitted_{0};
+    std::atomic<uint64_t> completed_{0};
+    std::atomic<uint64_t> active_{0};
+    std::atomic<uint64_t> peak_active_{0};
+    std::atomic<uint64_t> queued_{0};
+    std::atomic<uint64_t> peak_queued_{0};
+};
+
+}  // namespace axiom
+
+#endif  // AXIOM_COMPACTION_ROUTE_PIPELINE_H

@@ -1,0 +1,132 @@
+#include "compaction_route_pipeline.h"
+
+#include <pthread.h>
+
+#include <cstdlib>
+#include <stdexcept>
+#include <utility>
+
+namespace axiom {
+
+CompactionRoutePipeline::CompactionRoutePipeline(size_t worker_count) {
+    if (worker_count == 0)
+        throw std::invalid_argument("compaction route pipeline needs a worker");
+    workers_.reserve(worker_count);
+    try {
+        for (size_t i = 0; i < worker_count; ++i)
+            workers_.emplace_back(&CompactionRoutePipeline::WorkerMain, this);
+    } catch (...) {
+        {
+            std::lock_guard<std::mutex> lock(queue_mutex_);
+            stopping_ = true;
+        }
+        available_.notify_all();
+        for (auto& worker : workers_)
+            if (worker.joinable()) worker.join();
+        throw;
+    }
+}
+
+CompactionRoutePipeline::~CompactionRoutePipeline() {
+    {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        stopping_ = true;
+    }
+    available_.notify_all();
+    for (auto& worker : workers_)
+        if (worker.joinable()) worker.join();
+}
+
+CompactionRoutePipeline::BatchHandle
+CompactionRoutePipeline::CreateBatch() const {
+    return std::make_shared<Batch>();
+}
+
+void CompactionRoutePipeline::Submit(const BatchHandle& batch,
+                                     std::function<void()> task) {
+    if (batch == nullptr || !task)
+        throw std::invalid_argument("invalid compaction route work item");
+
+    std::unique_lock<std::mutex> batch_lock(batch->mutex);
+    std::lock_guard<std::mutex> queue_lock(queue_mutex_);
+    if (stopping_)
+        throw std::runtime_error("compaction route pipeline is stopping");
+    queue_.push_back(WorkItem{batch, std::move(task)});
+    ++batch->outstanding;
+    submitted_.fetch_add(1, std::memory_order_relaxed);
+    const uint64_t queued = queued_.fetch_add(1, std::memory_order_relaxed) + 1;
+    uint64_t peak = peak_queued_.load(std::memory_order_relaxed);
+    while (queued > peak &&
+           !peak_queued_.compare_exchange_weak(
+               peak, queued, std::memory_order_relaxed)) {}
+    batch_lock.unlock();
+    available_.notify_one();
+}
+
+void CompactionRoutePipeline::Wait(const BatchHandle& batch) {
+    if (batch == nullptr) return;
+    std::unique_lock<std::mutex> lock(batch->mutex);
+    batch->completed.wait(lock, [&batch] { return batch->outstanding == 0; });
+    if (batch->first_error) std::rethrow_exception(batch->first_error);
+}
+
+CompactionRoutePipeline::Stats
+CompactionRoutePipeline::GetStats() const noexcept {
+    return {
+        static_cast<uint64_t>(workers_.size()),
+        submitted_.load(std::memory_order_relaxed),
+        completed_.load(std::memory_order_relaxed),
+        active_.load(std::memory_order_relaxed),
+        peak_active_.load(std::memory_order_relaxed),
+        peak_queued_.load(std::memory_order_relaxed),
+    };
+}
+
+void CompactionRoutePipeline::WorkerMain() {
+#if defined(__linux__)
+    (void)pthread_setname_np(pthread_self(), "axiom-route");
+#endif
+    for (;;) {
+        WorkItem item;
+        {
+            std::unique_lock<std::mutex> lock(queue_mutex_);
+            available_.wait(lock, [this] {
+                return stopping_ || !queue_.empty();
+            });
+            if (queue_.empty()) {
+                if (stopping_) return;
+                continue;
+            }
+            item = std::move(queue_.front());
+            queue_.pop_front();
+            queued_.fetch_sub(1, std::memory_order_relaxed);
+        }
+
+        std::exception_ptr error;
+        const uint64_t active =
+            active_.fetch_add(1, std::memory_order_relaxed) + 1;
+        uint64_t peak = peak_active_.load(std::memory_order_relaxed);
+        while (active > peak &&
+               !peak_active_.compare_exchange_weak(
+                   peak, active, std::memory_order_relaxed)) {}
+        try {
+            item.task();
+        } catch (...) {
+            error = std::current_exception();
+        }
+        const uint64_t prior = active_.fetch_sub(1, std::memory_order_relaxed);
+        if (prior == 0) std::abort();
+        completed_.fetch_add(1, std::memory_order_relaxed);
+        Complete(item.batch, error);
+    }
+}
+
+void CompactionRoutePipeline::Complete(const BatchHandle& batch,
+                                       std::exception_ptr error) {
+    std::lock_guard<std::mutex> lock(batch->mutex);
+    if (error && !batch->first_error) batch->first_error = error;
+    if (batch->outstanding == 0) std::abort();
+    if (--batch->outstanding == 0) batch->completed.notify_all();
+}
+
+}  // namespace axiom

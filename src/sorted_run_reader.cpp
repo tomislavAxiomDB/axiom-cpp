@@ -1,4 +1,5 @@
 #include "sorted_run_reader.h"
+#include "compaction_read_pipeline.h"
 #include "io_account.h"
 #include "io_retry.h"
 #include "varint.h"
@@ -33,13 +34,15 @@ SortedRunReader::~SortedRunReader() {
 
 bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std::string& vpmeta_path,
                            bool skip_leading_partial, uint64_t start_page,
-                           bool enable_prefetch) {
+                           bool enable_prefetch,
+                           CompactionReadPipeline* read_pipeline) {
     Close();
     if (sst_paths.empty()) {
         std::cerr << "[SortedRunReader::Open] sst_paths empty" << std::endl;
         return false;
     }
     prefetch_enabled_ = enable_prefetch;
+    read_pipeline_ = read_pipeline;
     pending_initial_skip_ = skip_leading_partial;
 
     sst_paths_ = sst_paths;
@@ -142,6 +145,7 @@ void SortedRunReader::Close() {
     // ORDER IS LOAD-BEARING: the prefetch worker holds spare_buffer_ and the fd,
     // so it must be stopped before either is released or it preads into freed
     // memory / a closed descriptor.
+    if (read_pipeline_ != nullptr && pf_valid_) (void)CollectPrefetch();
     StopPrefetchWorker();
     if (current_fd_ >= 0) {
         close(current_fd_);
@@ -158,6 +162,8 @@ void SortedRunReader::Close() {
     pf_fd_ = -1;
     pf_off_ = 0;
     pf_bytes_ = 0;
+    pf_token_ = 0;
+    read_pipeline_ = nullptr;
     logical_buffer_.clear();
     parse_pos_ = 0;
     run_stream_offset_ = 0;
@@ -203,7 +209,7 @@ size_t SortedRunReader::GetCurrentSstIndex() const {
     return sst_paths_.size() - 1;
 }
 
-// NOTE (measured twice, do not re-try): the cursor is NOT queue-depth-limited.
+// NOTE (measured twice, do not re-try): depth WITHIN ONE CURSOR is not the lever.
 //   1. Quartering each 1MB chunk into 4 concurrent 256KB preads did not move
 //      refill (6.6s vs 6.8s on the deep-merge body).
 //   2. A full prefetch RING -- depth 4 per cursor, 8 chunks in flight per
@@ -221,7 +227,12 @@ size_t SortedRunReader::GetCurrentSstIndex() const {
 // Past the ceiling extra depth buys queue, not bandwidth -- aqu-sz went to
 // 100-235 and r_await to 35-57ms, so four chunks at 50ms cost what one chunk at
 // 11ms did. Little's law in equilibrium at a saturated resource.
-// The real shape of the problem is BURSTINESS, not depth: between merges the
+// The new cooperative executor changed the shape: only four range workers remain,
+// and disabling their per-cursor lookahead leaves too few aggregate requests.
+// One queued lookahead per cursor through a service globally capped at the range
+// worker count restores cross-cursor overlap without repeating the rejected
+// multi-chunk-per-cursor experiment or its thread/depth multiplication.
+// The real shape of the older experiment was BURSTINESS: between merges the
 // same device runs at 275-500 MB/s combined (37-68% of ceiling), and bandwidth
 // left idle there cannot be banked for the burst. That is a pacing problem.
 
@@ -272,7 +283,7 @@ void SortedRunReader::StopPrefetchWorker() {
 void SortedRunReader::IssuePrefetch(int fd, off_t off, size_t bytes) {
     if (!prefetch_enabled_ || spare_buffer_ == nullptr || fd < 0 || bytes == 0)
         return;
-    StartPrefetchWorker();
+    if (read_pipeline_ == nullptr) StartPrefetchWorker();
     std::lock_guard<std::mutex> lk(pf_mu_);
     if (pf_inflight_ || pf_done_) return;   // one outstanding at a time
     pf_fd_ = fd;
@@ -282,10 +293,28 @@ void SortedRunReader::IssuePrefetch(int fd, off_t off, size_t bytes) {
     pf_inflight_ = true;
     pf_done_ = false;
     pf_valid_ = true;
+    if (read_pipeline_ != nullptr) {
+        pf_token_ = read_pipeline_->Submit(fd, spare_buffer_, bytes, off);
+        if (pf_token_ == 0) {
+            pf_inflight_ = false;
+            pf_valid_ = false;
+        }
+        return;
+    }
     pf_cv_.notify_all();
 }
 
 ssize_t SortedRunReader::CollectPrefetch() {
+    if (read_pipeline_ != nullptr) {
+        const uint64_t token = pf_token_;
+        if (!pf_valid_ || token == 0) return -1;
+        const ssize_t n = read_pipeline_->Wait(token);
+        pf_token_ = 0;
+        pf_inflight_ = false;
+        pf_done_ = false;
+        pf_valid_ = false;
+        return n;
+    }
     std::unique_lock<std::mutex> lk(pf_mu_);
     if (!pf_valid_) return -1;
     pf_cv_.wait(lk, [this]() { return pf_done_ || pf_shutdown_; });
@@ -293,6 +322,20 @@ ssize_t SortedRunReader::CollectPrefetch() {
     pf_done_ = false;
     pf_valid_ = false;
     return n;
+}
+
+void SortedRunReader::PrimePrefetch() {
+    if (!prefetch_enabled_ || current_fd_ < 0 || global_page_ >= total_pages_)
+        return;
+    const uint64_t file_start = sst_page_offsets_[current_sst_index_];
+    const uint64_t file_end = sst_page_offsets_[current_sst_index_ + 1];
+    size_t pages = ReadChunkPages();
+    pages = std::min<size_t>(pages, static_cast<size_t>(total_pages_ - global_page_));
+    pages = std::min<size_t>(pages, static_cast<size_t>(file_end - global_page_));
+    if (pages != 0)
+        IssuePrefetch(current_fd_,
+                      static_cast<off_t>((global_page_ - file_start) * kPageSize),
+                      pages * kPageSize);
 }
 
 bool SortedRunReader::RefillBuffer() {

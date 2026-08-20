@@ -88,6 +88,8 @@ add_library(axiom_core STATIC
     src/flush.cpp
     src/flush_sort_executor.cpp
     src/compaction_executor.cpp
+    src/compaction_read_pipeline.cpp
+    src/compaction_route_pipeline.cpp
     src/sorted_run_reader.cpp
     src/database.cpp
     src/wal.cpp
@@ -170,6 +172,13 @@ if(BUILD_TESTING)
     target_link_libraries(test_trl_wide_retirement PRIVATE axiom_core)
     add_test(NAME trl_wide_retirement COMMAND test_trl_wide_retirement)
 
+    add_executable(test_trl_frontier_multiplicity
+        tests/test_trl_frontier_multiplicity.cpp
+    )
+    target_link_libraries(test_trl_frontier_multiplicity PRIVATE axiom_core)
+    add_test(NAME trl_frontier_multiplicity
+             COMMAND test_trl_frontier_multiplicity)
+
     add_executable(test_memtable_budget
         tests/test_memtable_budget.cpp
     )
@@ -224,6 +233,20 @@ if(BUILD_TESTING)
     )
     target_link_libraries(test_compaction_executor PRIVATE axiom_core)
     add_test(NAME compaction_executor COMMAND test_compaction_executor)
+
+    add_executable(test_compaction_read_pipeline
+        tests/test_compaction_read_pipeline.cpp
+    )
+    target_link_libraries(test_compaction_read_pipeline PRIVATE axiom_core)
+    add_test(NAME compaction_read_pipeline COMMAND test_compaction_read_pipeline)
+    set_tests_properties(compaction_read_pipeline PROPERTIES SKIP_RETURN_CODE 77)
+
+    add_executable(test_compaction_route_pipeline
+        tests/test_compaction_route_pipeline.cpp
+    )
+    target_link_libraries(test_compaction_route_pipeline PRIVATE axiom_core)
+    add_test(NAME compaction_route_pipeline
+             COMMAND test_compaction_route_pipeline)
 
     add_executable(test_io_scheduler_work_conserving
         tests/test_io_scheduler_work_conserving.cpp

@@ -12,6 +12,8 @@
 
 namespace axiom {
 
+class CompactionReadPipeline;
+
 // Reads a sorted run: one or more SSTables plus a valid-pages bitmap (.vpmeta).
 // All pages reserve a 2-byte header; the reader skips 2 bytes on every page (vpmeta is not used for layout).
 class SortedRunReader {
@@ -41,7 +43,13 @@ public:
     // remains as the correctness backstop.
     bool Open(const std::vector<std::string>& sst_paths, const std::string& vpmeta_path,
               bool skip_leading_partial = false, uint64_t start_page = 0,
-              bool enable_prefetch = true);
+              bool enable_prefetch = true,
+              CompactionReadPipeline* read_pipeline = nullptr);
+
+    // Issue the first chunk without consuming it. Cooperative MergePartition
+    // calls this on every opened cursor before asking any cursor for its first
+    // record, filling the database-wide bounded async service across ranges.
+    void PrimePrefetch();
 
     void Close();
 
@@ -118,21 +126,25 @@ private:
     // help -- the transfer is bandwidth-bound -- and fadvise/readahead are inert
     // under O_DIRECT, so the only recovery is overlapping the read with the parse.
     //
-    // A persistent worker preads the NEXT chunk into spare_buffer_ while the
-    // consumer parses read_buffer_; RefillBuffer then swaps. pread (not
-    // lseek+read) means the shared fd has no file offset to race on. The
+    // Cooperative compaction submits the NEXT chunks of all cursors to one
+    // database-owned io_uring service; legacy callers retain the
+    // persistent-worker fallback.
+    // Either mechanism fills spare_buffer_ while the consumer parses read_buffer_.
+    // Positional reads mean the shared fd has no file offset to race on. The
     // prefetch is consumed only on an EXACT (fd, offset, bytes) match with what
     // RefillBuffer needs, so any mis-prediction -- notably sstable rollover --
     // discards it and falls back to a direct read: degraded, never wrong.
     uint8_t* spare_buffer_ = nullptr;
     bool prefetch_enabled_ = true;
-    std::thread pf_worker_;
+    std::thread pf_worker_;       // legacy fallback only; never used with a ring
     std::mutex pf_mu_;
     std::condition_variable pf_cv_;
     bool pf_shutdown_ = false;
     bool pf_inflight_ = false;   // worker has a request it has not finished
     bool pf_done_ = false;       // result ready to collect
     bool pf_valid_ = false;      // a prefetch was issued and not yet consumed
+    CompactionReadPipeline* read_pipeline_ = nullptr;  // range-task lifetime
+    uint64_t pf_token_ = 0;
     ssize_t pf_n_ = 0;
     int pf_fd_ = -1;
     off_t pf_off_ = 0;
