@@ -5688,27 +5688,35 @@ uint64_t TRLMap::PublishedRelocationScratchUpperBound(
     size_t output_count, size_t source_count, size_t mask_bytes,
     bool stable_reuse_possible) {
     const uint64_t outputs = static_cast<uint64_t>(output_count);
-    const uint64_t sources = static_cast<uint64_t>(source_count);
+    (void)source_count;
+    const uint64_t input_slots =
+        mask_bytes > UINT64_MAX / 8u ? UINT64_MAX
+                                     : static_cast<uint64_t>(mask_bytes) * 8u;
     if (mask_bytes > UINT64_MAX - sizeof(uint64_t) ||
         outputs > UINT64_MAX / (sizeof(uint64_t) + mask_bytes) ||
         outputs > UINT64_MAX / (stable_reuse_possible ? 48u : 32u) ||
-        sources > UINT64_MAX / sizeof(RemoveBatchItem))
+        outputs > UINT64_MAX / (stable_reuse_possible ? 9u : 8u) ||
+        input_slots > UINT64_MAX / 16u)
         return UINT64_MAX;
     // Pair-radix scratch dies before either packed mutation begins. The dense
     // insert's private BatchItem is 32 bytes. Stable-value classification adds
-    // one action byte plus a bounded subset hash vector; mixed-width refresh
-    // has an 8-byte hash vector alive beside one 40-byte refresh item. Those
-    // vectors are released before retirement, whose compact request is one
-    // RemoveBatchItem per physical contributor. Delta-enabled embedders may
-    // additionally materialise one input's hashes, bounded by outputs*8.
+    // one action byte plus a bounded subset hash vector, conservatively rounded
+    // to 48 bytes/output while the insert workspace is live. Retirement now
+    // consumes the caller's compact provenance bits directly: no request is
+    // expanded per physical contributor. A stable action byte may coexist with
+    // an 8-byte/output delta fallback vector, plus two fixed-width arrays per
+    // input slot for level routing and population accounting.
     const uint64_t pair_radix =
         outputs * (sizeof(uint64_t) + static_cast<uint64_t>(mask_bytes));
     const uint64_t insert_or_stable_action =
         outputs * (stable_reuse_possible ? 48u : 32u);
-    const uint64_t remove_items = sources * sizeof(RemoveBatchItem);
-    const uint64_t delta_hashes = outputs * sizeof(uint64_t);
+    const uint64_t direct_outputs =
+        outputs * (stable_reuse_possible ? 9u : 8u);
+    const uint64_t direct_inputs = input_slots * 16u;
+    if (direct_outputs > UINT64_MAX - direct_inputs) return UINT64_MAX;
+    const uint64_t direct_mutation = direct_outputs + direct_inputs;
     return std::max(std::max(pair_radix, insert_or_stable_action),
-                    std::max(remove_items, delta_hashes));
+                    direct_mutation);
 }
 
 TRLMap::PublishedRelocationStats
@@ -5806,7 +5814,6 @@ TRLMap::RelocatePublishedHashBatchWidthFrozen(
     }
 
     std::vector<uint64_t> insert_hashes;
-    std::vector<uint64_t> refresh_hashes;
     const auto classified = std::chrono::steady_clock::now();
 
     // During a stable-value regeneration epoch, new writes append full-width
@@ -5837,22 +5844,15 @@ TRLMap::RelocatePublishedHashBatchWidthFrozen(
     const auto inserted = std::chrono::steady_clock::now();
     std::vector<uint64_t>{}.swap(insert_hashes);
 
+    // Keep the one-byte action stream only when the fused mutation must turn
+    // retained old-width witnesses into full-width suffix entries. Ordinary
+    // stable reuse has no destination-side mutation after classification.
+    uint8_t* refresh_actions = nullptr;
     if (refresh_stable && reuse_count != 0) {
-        refresh_hashes.clear();
-        refresh_hashes.reserve(reuse_count);
-        for (size_t hi = 0; hi < n; ++hi)
-            if (retained_actions[hi] != 0) refresh_hashes.push_back(hashes[hi]);
-        std::vector<uint8_t>{}.swap(retained_actions);
-        if (!RefreshRoutesBySortedHashBatchWidthFrozen(
-                refresh_hashes.data(), refresh_hashes.size(), output_value)) {
-            throw std::runtime_error(
-                "stable published route could not be refreshed");
-        }
-        std::vector<uint64_t>{}.swap(refresh_hashes);
+        refresh_actions = retained_actions.data();
     } else {
         std::vector<uint8_t>{}.swap(retained_actions);
     }
-    const auto refreshed = std::chrono::steady_clock::now();
 
     AdjustTransientDuplicateEntries(
         static_cast<int64_t>(hashes_to_insert_count));
@@ -5863,8 +5863,10 @@ TRLMap::RelocatePublishedHashBatchWidthFrozen(
             map->AdjustTransientDuplicateEntries(-static_cast<int64_t>(count));
         }
     } transient_guard{this, static_cast<uint64_t>(hashes_to_insert_count)};
-    const uint64_t removed_routes = RemoveRoutesBySortedProvenanceIncremental(
-        hashes, masks, n, mask_bytes, input_values);
+    const uint64_t removed_routes =
+        MutatePublishedRoutesBySortedProvenanceWidthFrozen(
+            hashes, masks, n, mask_bytes, input_values, output_value,
+            refresh_actions, refresh_stable && reuse_count != 0);
     const auto removed = std::chrono::steady_clock::now();
     if (removed_routes != source_routes - reuse_count) std::abort();
     return {
@@ -5877,10 +5879,9 @@ TRLMap::RelocatePublishedHashBatchWidthFrozen(
             classified - sort_begin).count()),
         static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
             inserted - classified).count()),
+        0,
         static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-            refreshed - inserted).count()),
-        static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-            removed - refreshed).count()),
+            removed - inserted).count()),
     };
 }
 
@@ -8039,15 +8040,18 @@ uint64_t TRLMap::IncrementalRemovalScratchUpperBound(
     return radix > UINT64_MAX - items ? UINT64_MAX : items + radix;
 }
 
-uint64_t TRLMap::RemoveRoutesBySortedProvenanceIncremental(
-    const uint64_t* hashes, const uint8_t* masks, size_t n,
-    size_t mask_bytes, const std::vector<uint16_t>& values) {
+uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
+    const uint64_t* hashes, uint8_t* masks, size_t n,
+    size_t mask_bytes, const std::vector<uint16_t>& values,
+    uint16_t output_value, uint8_t* retained_actions,
+    bool refresh_stable) {
     if (n == 0 || values.empty()) return 0;
     if (hashes == nullptr || masks == nullptr ||
         mask_bytes != (values.size() + 7u) / 8u ||
-        !std::is_sorted(hashes, hashes + n)) {
+        !std::is_sorted(hashes, hashes + n) ||
+        (refresh_stable && retained_actions == nullptr)) {
         std::fprintf(stderr,
-                     "[trlmap] FATAL invalid sorted provenance retirement\n");
+                     "[trlmap] FATAL invalid direct published-route mutation\n");
         std::abort();
     }
 
@@ -8055,112 +8059,384 @@ uint64_t TRLMap::RemoveRoutesBySortedProvenanceIncremental(
         return (masks[hash_index * mask_bytes + value_index / 8u] &
                 static_cast<uint8_t>(1u << (value_index % 8u))) != 0;
     };
+    auto consume = [&](size_t hash_index, size_t value_index) {
+        masks[hash_index * mask_bytes + value_index / 8u] &=
+            static_cast<uint8_t>(~(1u << (value_index % 8u)));
+    };
 
     RcuReadGuard rcu;
     const Layout& lay = *rcu_dereference(layout_);
-    std::vector<uint32_t> levels;
-    levels.reserve(values.size());
-    for (uint16_t value : values) {
-        const uint32_t li = LevelForValue(lay.levels, value);
-        if (std::find(levels.begin(), levels.end(), li) == levels.end())
-            levels.push_back(li);
+    // The caller holds width_freeze_ shared. Every geometry migration owns it
+    // exclusively for its full publication/copy/finalization lifetime, so a
+    // migration snapshot here would mean the compact-stream contract was used
+    // without its required freeze. Do not hide that violation behind a second
+    // 40-byte fallback representation.
+    if (lay.mig != nullptr) {
+        std::fprintf(stderr,
+                     "[trlmap] FATAL direct published-route mutation saw migration\n");
+        std::abort();
     }
 
+    std::vector<uint32_t> value_levels(values.size());
+    for (size_t vi = 0; vi < values.size(); ++vi)
+        value_levels[vi] = LevelForValue(lay.levels, values[vi]);
+    const uint32_t output_level = LevelForValue(lay.levels, output_value);
+    std::vector<size_t> source_counts(values.size(), 0);
+    const bool all_sources_in_main =
+        delta_entries_.load(std::memory_order_relaxed) == 0;
     uint64_t total_sources = 0;
-    for (uint32_t li : levels) {
-        std::vector<uint16_t> level_values;
-        std::vector<size_t> source_indices;
-        for (size_t i = 0; i < values.size(); ++i) {
-            if (LevelForValue(lay.levels, values[i]) == li) {
-                level_values.push_back(values[i]);
-                source_indices.push_back(i);
-            }
-        }
-        if (level_values.size() > 64) {
-            std::fprintf(stderr,
-                         "[trlmap] FATAL provenance retirement has %zu values "
-                         "in level %u\n", level_values.size(), li);
-            std::abort();
-        }
 
-        std::vector<size_t> source_counts(level_values.size(), 0);
+    for (uint32_t li = 0; li < lay.levels.size(); ++li) {
+        bool has_value = false;
+        for (uint32_t value_level : value_levels)
+            has_value = has_value || value_level == li;
+        const bool refresh_here = refresh_stable && output_level == li;
+        if (!has_value && !refresh_here) continue;
+
+        std::fill(source_counts.begin(), source_counts.end(), 0);
+        size_t level_source_count = 0;
         for (size_t hi = 0; hi < n; ++hi) {
-            for (size_t vi = 0; vi < source_indices.size(); ++vi) {
-                if (contributes(hi, source_indices[vi]))
-                    ++source_counts[vi];
+            for (size_t vi = 0; vi < values.size(); ++vi) {
+                if (value_levels[vi] != li || !contributes(hi, vi)) continue;
+                if (source_counts[vi] == SIZE_MAX ||
+                    level_source_count == SIZE_MAX) std::abort();
+                ++source_counts[vi];
+                ++level_source_count;
             }
         }
 
-        // The production compaction path bypasses the exact insert delta. If
-        // an embedder enables it, preserve the existing full-hash retirement
-        // contract without burdening the normal path with per-source vectors.
-        if (delta_entries_.load(std::memory_order_relaxed) != 0) {
+        bool has_refresh = false;
+        if (refresh_here) {
+            for (size_t hi = 0; hi < n; ++hi)
+                has_refresh = has_refresh || retained_actions[hi] == 1;
+        }
+        if (level_source_count == 0 && !has_refresh) continue;
+
+        // Compaction bypasses the exact insert delta. Preserve the embedder
+        // contract when it is enabled, but materialize at most one compact
+        // hash vector and never a record per contributor.
+        if (!all_sources_in_main) {
             std::vector<uint64_t> delta_hashes;
-            for (size_t vi = 0; vi < source_indices.size(); ++vi) {
-                if (source_counts[vi] == 0) continue;
+            for (size_t vi = 0; vi < values.size(); ++vi) {
+                if (value_levels[vi] != li || source_counts[vi] == 0) continue;
                 delta_hashes.clear();
                 delta_hashes.reserve(source_counts[vi]);
                 for (size_t hi = 0; hi < n; ++hi)
-                    if (contributes(hi, source_indices[vi]))
-                        delta_hashes.push_back(hashes[hi]);
-                const std::vector<uint16_t> one_value{level_values[vi]};
+                    if (contributes(hi, vi)) delta_hashes.push_back(hashes[hi]);
+                const std::vector<uint16_t> one_value{values[vi]};
                 DeltaRemoveValues(delta_hashes.data(), delta_hashes.size(),
                                   one_value);
             }
         }
 
-        size_t level_source_count = 0;
-        for (size_t count : source_counts) {
-            if (count > SIZE_MAX - level_source_count) std::abort();
-            level_source_count += count;
-        }
-        if (level_source_count == 0) continue;
-
         const LevelState& st = lay.levels[li];
-        const uint64_t all_bits = level_values.size() == 64
-            ? ~uint64_t{0}
-            : ((uint64_t{1} << level_values.size()) - 1u);
-        RemoveBatchItems items;
-        items.reserve(level_source_count);
-        for (size_t hi = 0; hi < n; ++hi) {
-            const uint64_t hash = hashes[hi];
-            const uint64_t local = st.cfg.bitSpacePower == 0
-                ? 0 : (hash >> (64 - st.cfg.bitSpacePower));
-            const uint64_t slot = st.baseSlot + local;
-            for (size_t vi = 0; vi < source_indices.size(); ++vi) {
-                if (!contributes(hi, source_indices[vi])) continue;
-                RemoveBatchItem item;
-                item.chunkIdx = TrlSlotChunkIndex(slot);
-                item.bitOff = static_cast<uint32_t>(
-                    TrlSlotBitOffsetInChunk(slot));
-                item.la = ExtractLookahead(hash, st.cfg.bitSpacePower,
-                                           st.cfg.lookaheadBits,
-                                           lookaheadConsumed_);
-                item.hash = hash;
-                // Only this physical contributor is eligible for this item;
-                // repeated values therefore retire repeated multiplicity.
-                item.consumed_mask =
-                    all_bits & ~(uint64_t{1} << vi);
-                items.push_back(item);
-            }
+        const uint8_t la_bits = st.cfg.lookaheadBits;
+        const uint8_t value_bits = st.cfg.valueBits;
+        const uint32_t bpe = st.bitsPerEntry;
+        const uint8_t old_width = st.cfg.alt_width;
+        if (refresh_here &&
+            (!st.cfg.alt_width_active || old_width > la_bits)) {
+            std::fprintf(stderr,
+                         "[trlmap] FATAL direct refresh lacks a valid width epoch "
+                         "level=%u old=%u full=%u\n",
+                         li, static_cast<unsigned>(old_width),
+                         static_cast<unsigned>(la_bits));
+            std::abort();
         }
 
-        // Hash order is canonical chunk/slot/lookahead order at this level.
-        // The shared compaction route pool supplies cross-chunk parallelism;
-        // do not create a nested set of helper threads here.
-        RemoveMatchingBatchFromLevel(lay, li, level_values, items,
-                                     /*exact_shrink=*/true,
-                                     /*refresh_full_width=*/false,
-                                     /*range_begin=*/0,
-                                     /*range_end=*/items.size(),
-                                     /*presorted=*/true);
+        auto route = [&](uint64_t hash, uint64_t* chunk_idx,
+                         uint32_t* slot_bit, uint64_t* lookahead) {
+            const uint64_t local = st.cfg.bitSpacePower == 0
+                ? 0 : hash >> (64 - st.cfg.bitSpacePower);
+            const uint64_t slot = st.baseSlot + local;
+            *chunk_idx = TrlSlotChunkIndex(slot);
+            *slot_bit = static_cast<uint32_t>(
+                TrlSlotBitOffsetInChunk(slot));
+            if (lookahead != nullptr) {
+                *lookahead = ExtractLookahead(
+                    hash, st.cfg.bitSpacePower, la_bits,
+                    lookaheadConsumed_);
+            }
+        };
 
-        for (size_t vi = 0; vi < source_indices.size(); ++vi) {
+        uint64_t level_drops = 0;
+        size_t group_begin = 0;
+        while (group_begin < n) {
+            uint64_t group_chunk = 0;
+            uint32_t ignored_slot = 0;
+            route(hashes[group_begin], &group_chunk, &ignored_slot, nullptr);
+            size_t group_end = group_begin + 1;
+            while (group_end < n) {
+                uint64_t next_chunk = 0;
+                route(hashes[group_end], &next_chunk, &ignored_slot, nullptr);
+                if (next_chunk != group_chunk) break;
+                ++group_end;
+            }
+
+            bool group_has_work = false;
+            for (size_t hi = group_begin; hi < group_end && !group_has_work;
+                 ++hi) {
+                if (refresh_here && retained_actions[hi] == 1) {
+                    group_has_work = true;
+                    break;
+                }
+                for (size_t vi = 0; vi < values.size(); ++vi) {
+                    if (value_levels[vi] == li && contributes(hi, vi)) {
+                        group_has_work = true;
+                        break;
+                    }
+                }
+            }
+            if (!group_has_work) {
+                group_begin = group_end;
+                continue;
+            }
+
+            LockLayoutChunk(lay, group_chunk);
+            if (!LayoutChunkSegmentAttached(lay, group_chunk)) {
+                UnlockLayoutChunk(lay, group_chunk);
+                group_begin = group_end;
+                continue;
+            }
+            Chunk& chunk = ChunkAt(lay, group_chunk);
+            if (chunk.elementCount == 0 || chunk.entries_handle == 0) {
+                UnlockLayoutChunk(lay, group_chunk);
+                group_begin = group_end;
+                continue;
+            }
+            if (!ValidateChunkLocked(chunk, bpe, "published-direct-pre",
+                                     group_chunk)) {
+                std::abort();
+            }
+
+            uint8_t* arr = PinEntries(chunk.entries_handle);
+            const uint32_t old_count = chunk.elementCount;
+            uint32_t src_entry = 0;
+            uint32_t dst_entry = 0;
+            uint64_t drops = 0;
+            size_t request_pos = group_begin;
+
+            for (uint32_t slot_bit = 0;
+                 slot_bit < kTrlSlotsPerChunk && src_entry < old_count;
+                 ++slot_bit) {
+                while (request_pos < group_end) {
+                    uint64_t request_chunk = 0;
+                    uint32_t request_slot = 0;
+                    route(hashes[request_pos], &request_chunk,
+                          &request_slot, nullptr);
+                    if (request_slot >= slot_bit) break;
+                    ++request_pos;
+                }
+                const size_t request_begin = request_pos;
+                while (request_pos < group_end) {
+                    uint64_t request_chunk = 0;
+                    uint32_t request_slot = 0;
+                    route(hashes[request_pos], &request_chunk,
+                          &request_slot, nullptr);
+                    if (request_slot != slot_bit) break;
+                    ++request_pos;
+                }
+                const size_t request_end = request_pos;
+
+                const bool occupied =
+                    ((chunk.bitmap[slot_bit / 8] >> (slot_bit % 8)) & 1u) != 0;
+                if (!occupied) continue;
+
+                bool slot_has_work = false;
+                for (size_t hi = request_begin;
+                     hi < request_end && !slot_has_work; ++hi) {
+                    if (refresh_here && retained_actions[hi] == 1) {
+                        slot_has_work = true;
+                        break;
+                    }
+                    for (size_t vi = 0; vi < values.size(); ++vi) {
+                        if (value_levels[vi] == li && contributes(hi, vi)) {
+                            slot_has_work = true;
+                            break;
+                        }
+                    }
+                }
+
+                const uint32_t run_begin = src_entry;
+                if (!slot_has_work) {
+                    do {
+                        const size_t bit = static_cast<size_t>(src_entry) * bpe;
+                        const bool run_end = UnpackBits(arr, bit, 1) != 0;
+                        ++src_entry;
+                        if (run_end) break;
+                    } while (src_entry < old_count);
+                    if (dst_entry != run_begin) {
+                        ShiftBitsLeft(
+                            arr, static_cast<size_t>(run_begin) * bpe,
+                            static_cast<size_t>(dst_entry) * bpe,
+                            static_cast<size_t>(src_entry - run_begin) * bpe);
+                    }
+                    dst_entry += src_entry - run_begin;
+                    continue;
+                }
+
+                uint32_t kept_in_run = 0;
+                size_t last_kept_bit = 0;
+                bool run_done = false;
+                while (!run_done) {
+                    if (src_entry >= old_count) {
+                        std::fprintf(stderr,
+                                     "[trlmap] FATAL direct route stream underrun "
+                                     "chunk=%llu slot=%u old=%u kept=%u\n",
+                                     static_cast<unsigned long long>(group_chunk),
+                                     slot_bit, old_count, kept_in_run);
+                        std::abort();
+                    }
+                    const size_t src_bit =
+                        static_cast<size_t>(src_entry) * bpe;
+                    run_done = UnpackBits(arr, src_bit, 1) != 0;
+                    uint64_t entry_la = la_bits == 0
+                        ? 0 : UnpackBits(arr, src_bit + 1, la_bits);
+                    const uint64_t value_local =
+                        UnpackBits(arr, src_bit + 1 + la_bits, value_bits);
+                    const uint16_t value = static_cast<uint16_t>(
+                        st.cfg.valueMin + value_local);
+                    ++src_entry;
+
+                    bool defer_refresh = false;
+                    if (refresh_here && value == output_value) {
+                        for (size_t hi = request_begin; hi < request_end; ++hi) {
+                            if (retained_actions[hi] != 1) continue;
+                            uint64_t request_chunk = 0;
+                            uint32_t request_slot = 0;
+                            uint64_t request_la = 0;
+                            route(hashes[hi], &request_chunk, &request_slot,
+                                  &request_la);
+                            const uint64_t old_prefix = old_width == 0
+                                ? 0 : request_la >> (la_bits - old_width);
+                            if (entry_la != old_prefix) continue;
+                            // Claimed entries are omitted here and emitted in
+                            // full-width request order after the old run has
+                            // been scanned, preserving [old][full] ordering.
+                            retained_actions[hi] = 2;
+                            defer_refresh = true;
+                            break;
+                        }
+                    }
+
+                    bool drop = false;
+                    if (!defer_refresh) {
+                        const size_t value_index = static_cast<size_t>(value_local);
+                        if (value_index >= st.value_widths.size()) std::abort();
+                        const uint8_t width = st.value_widths[value_index];
+                        for (size_t hi = request_begin;
+                             hi < request_end && !drop; ++hi) {
+                            uint64_t request_chunk = 0;
+                            uint32_t request_slot = 0;
+                            uint64_t request_la = 0;
+                            route(hashes[hi], &request_chunk, &request_slot,
+                                  &request_la);
+                            for (size_t vi = 0; vi < values.size(); ++vi) {
+                                if (value_levels[vi] != li ||
+                                    values[vi] != value ||
+                                    !contributes(hi, vi)) continue;
+                                if (!LaMatches(entry_la, request_la, la_bits,
+                                               width, st.cfg.alt_width,
+                                               st.cfg.alt_width_active)) {
+                                    continue;
+                                }
+                                consume(hi, vi);
+                                drop = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (defer_refresh || drop) {
+                        drops += drop ? 1u : 0u;
+                        continue;
+                    }
+
+                    const size_t dst_bit =
+                        static_cast<size_t>(dst_entry) * bpe;
+                    PackBits(arr, dst_bit, 0, 1);
+                    if (la_bits != 0)
+                        PackBits(arr, dst_bit + 1, entry_la, la_bits);
+                    PackBits(arr, dst_bit + 1 + la_bits,
+                             value_local, value_bits);
+                    last_kept_bit = dst_bit;
+                    ++dst_entry;
+                    ++kept_in_run;
+                }
+
+                if (refresh_here) {
+                    const uint64_t output_local =
+                        static_cast<uint64_t>(output_value - st.cfg.valueMin);
+                    for (size_t hi = request_begin; hi < request_end; ++hi) {
+                        if (retained_actions[hi] != 2) continue;
+                        uint64_t request_chunk = 0;
+                        uint32_t request_slot = 0;
+                        uint64_t request_la = 0;
+                        route(hashes[hi], &request_chunk, &request_slot,
+                              &request_la);
+                        const size_t dst_bit =
+                            static_cast<size_t>(dst_entry) * bpe;
+                        PackBits(arr, dst_bit, 0, 1);
+                        if (la_bits != 0)
+                            PackBits(arr, dst_bit + 1, request_la, la_bits);
+                        PackBits(arr, dst_bit + 1 + la_bits,
+                                 output_local, value_bits);
+                        last_kept_bit = dst_bit;
+                        ++dst_entry;
+                        ++kept_in_run;
+                        retained_actions[hi] = 3;
+                    }
+                }
+
+                if (kept_in_run != 0) {
+                    arr[last_kept_bit / 8] |=
+                        static_cast<uint8_t>(1u << (last_kept_bit % 8));
+                } else {
+                    chunk.bitmap[slot_bit / 8] &=
+                        static_cast<uint8_t>(~(1u << (slot_bit % 8)));
+                }
+            }
+
+            if (src_entry != old_count || dst_entry + drops != old_count) {
+                std::fprintf(stderr,
+                             "[trlmap] FATAL direct route conservation failure "
+                             "chunk=%llu old=%u read=%u kept=%u drops=%llu\n",
+                             static_cast<unsigned long long>(group_chunk),
+                             old_count, src_entry, dst_entry,
+                             static_cast<unsigned long long>(drops));
+                std::abort();
+            }
+            chunk.elementCount = dst_entry;
+            if (drops != 0 && level_packed_entry_counts_ &&
+                li < level_packed_entry_counts_len_) {
+                level_packed_entry_counts_[li].fetch_sub(
+                    drops, std::memory_order_relaxed);
+            }
+            ReleaseEntries(chunk.entries_handle);
+            if (drops != 0) MaybeShrinkChunkEntries(chunk, bpe, true);
+            if (!ValidateChunkLocked(chunk, bpe, "published-direct-post",
+                                     group_chunk)) {
+                std::abort();
+            }
+            UnlockLayoutChunk(lay, group_chunk);
+            if (drops > UINT64_MAX - level_drops) std::abort();
+            level_drops += drops;
+            group_begin = group_end;
+        }
+
+        if (all_sources_in_main && level_drops != level_source_count) {
+            std::fprintf(stderr,
+                         "[trlmap] FATAL direct route multiplicity mismatch "
+                         "level=%u expected=%zu dropped=%llu\n",
+                         li, level_source_count,
+                         static_cast<unsigned long long>(level_drops));
+            std::abort();
+        }
+        for (size_t vi = 0; vi < values.size(); ++vi) {
             const uint64_t removed = source_counts[vi];
-            if (removed == 0) continue;
+            if (value_levels[vi] != li || removed == 0) continue;
             if (removed > UINT64_MAX - total_sources) std::abort();
             total_sources += removed;
-            const uint16_t value = level_values[vi];
+            const uint16_t value = values[vi];
             if (value >= kTrlMaxValueId) continue;
             const uint64_t old = value_entries_[value].fetch_sub(
                 removed, std::memory_order_relaxed);
@@ -8173,6 +8449,31 @@ uint64_t TRLMap::RemoveRoutesBySortedProvenanceIncremental(
                              static_cast<unsigned long long>(removed));
                 std::abort();
             }
+        }
+    }
+
+    if (all_sources_in_main) {
+        for (size_t hi = 0; hi < n; ++hi) {
+            for (size_t vi = 0; vi < values.size(); ++vi) {
+                if (!contributes(hi, vi)) continue;
+                std::fprintf(stderr,
+                             "[trlmap] FATAL unconsumed direct provenance "
+                             "hash=%llu input=%zu value=%u\n",
+                             static_cast<unsigned long long>(hashes[hi]), vi,
+                             static_cast<unsigned>(values[vi]));
+                std::abort();
+            }
+        }
+    }
+    if (refresh_stable) {
+        for (size_t hi = 0; hi < n; ++hi) {
+            if (retained_actions[hi] == 0 || retained_actions[hi] == 3) continue;
+            std::fprintf(stderr,
+                         "[trlmap] FATAL unconsumed direct refresh hash=%llu "
+                         "state=%u\n",
+                         static_cast<unsigned long long>(hashes[hi]),
+                         static_cast<unsigned>(retained_actions[hi]));
+            std::abort();
         }
     }
     return total_sources;

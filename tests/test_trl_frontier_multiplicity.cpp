@@ -35,6 +35,10 @@ int main() {
     constexpr uint64_t kAliasPrefix = UINT64_C(0x91a2c00000000000);
     constexpr uint64_t kFirst = kAliasPrefix | UINT64_C(0x0000000000001234);
     constexpr uint64_t kLater = kAliasPrefix | UINT64_C(0x0000000012345678);
+    // Initial K is 18 bits. This flips bit 19: the two hashes alias before a
+    // quotient widen, then require distinct full-width suffix witnesses.
+    constexpr uint64_t kNextWidthAlias =
+        kFirst ^ (UINT64_C(1) << 45);
 
     axiom::TRLMap map(uint64_t{1} << 14, 4, 4, 1, "", false);
     map.SetInsertDeltaCap(0);
@@ -126,8 +130,9 @@ int main() {
     stable_map.SetInsertDeltaCap(0);
     stable_map.NotifyBucketCreated(kSource);
     stable_map.NotifyBucketCreated(kDestination);
-    std::vector<uint64_t> resident_twice{kFirst, kFirst};
-    std::vector<uint64_t> incoming{kFirst};
+    std::vector<uint64_t> resident_twice{
+        kFirst, kFirst, kNextWidthAlias, kNextWidthAlias};
+    std::vector<uint64_t> incoming{kFirst, kNextWidthAlias};
     stable_map.PutHashBatch(resident_twice.data(), resident_twice.size(),
                             kSource, std::string());
     stable_map.PutHashBatch(incoming.data(), incoming.size(), kDestination,
@@ -151,17 +156,17 @@ int main() {
     }
     {
         auto freeze = stable_map.AcquireSweepWidthFreeze();
-        std::vector<uint64_t> output{kFirst};
-        std::vector<uint8_t> provenance{0x07};
+        std::vector<uint64_t> output{kNextWidthAlias, kFirst};
+        std::vector<uint8_t> provenance{0x07, 0x07};
         // Repeated kSource values model two physical recovery fragments that
         // share the one stable logical bottom identity.
         std::vector<uint16_t> values{kSource, kSource, kDestination};
         const auto stats = stable_map.RelocatePublishedHashBatchWidthFrozen(
             output.data(), provenance.data(), output.size(), 1,
             kSource, values);
-        if (stats.source_routes != 3 || stats.inserted_routes != 0 ||
-            stats.reused_routes != 1 || stats.refreshed_routes != 1 ||
-            stats.removed_routes != 2) return 1;
+        if (stats.source_routes != 6 || stats.inserted_routes != 0 ||
+            stats.reused_routes != 2 || stats.refreshed_routes != 2 ||
+            stats.removed_routes != 4) return 1;
     }
     stable_map.FinishValueWidthRefresh(kSource);
     {
@@ -170,7 +175,7 @@ int main() {
             stable_map.CountPackedEntriesForValuesWidthFrozen({kSource});
         const uint64_t incoming_entries =
             stable_map.CountPackedEntriesForValuesWidthFrozen({kDestination});
-        if (stable_entries != 1 || incoming_entries != 0) {
+        if (stable_entries != 2 || incoming_entries != 0) {
             std::cerr << "stable-bottom multiplicity mismatch: stable="
                       << stable_entries << " incoming=" << incoming_entries
                       << '\n';
@@ -179,8 +184,12 @@ int main() {
     }
     if (!ExpectRoute(stable_map, kFirst, kSource, true,
                      "stable-bottom frontier") ||
+        !ExpectRoute(stable_map, kNextWidthAlias, kSource, true,
+                     "stable-bottom next-width alias") ||
         !ExpectRoute(stable_map, kFirst, kDestination, false,
-                     "stable-bottom frontier"))
+                     "stable-bottom frontier") ||
+        !ExpectRoute(stable_map, kNextWidthAlias, kDestination, false,
+                     "stable-bottom next-width alias"))
         return 1;
 
     // The coupled radix must carry provenance with its hash. Reverse arrival
@@ -217,6 +226,45 @@ int main() {
         !ExpectRoute(paired_map, kLater, kOtherSource, false,
                      "paired-radix other"))
         return 1;
+
+    // The direct compact stream is not limited by RemoveBatchItem's former
+    // 64-bit consumed mask. Sixty-five identical physical fragments must each
+    // consume one anonymous packed witness while the destination is inserted
+    // exactly once.
+    axiom::TRLMap wide_map(uint64_t{1} << 14, 4, 4, 1, "", false);
+    wide_map.SetInsertDeltaCap(0);
+    wide_map.NotifyBucketCreated(kSource);
+    wide_map.NotifyBucketCreated(kDestination);
+    const uint64_t compact_scratch =
+        axiom::TRLMap::PublishedRelocationScratchUpperBound(1, 65, 9, false);
+    if (compact_scratch >= 65u * 40u ||
+        compact_scratch != axiom::TRLMap::PublishedRelocationScratchUpperBound(
+                               1, 1000000, 9, false)) {
+        std::cerr << "published relocation scratch still scales by contributor\n";
+        return 1;
+    }
+    std::vector<uint64_t> wide_sources(65, kFirst);
+    wide_map.PutHashBatch(wide_sources.data(), wide_sources.size(),
+                          kSource, std::string());
+    {
+        auto freeze = wide_map.AcquireSweepWidthFreeze();
+        std::vector<uint64_t> output{kFirst};
+        std::vector<uint8_t> provenance(9, 0xff);
+        provenance.back() = 0x01;
+        std::vector<uint16_t> values(65, kSource);
+        const auto stats = wide_map.RelocatePublishedHashBatchWidthFrozen(
+            output.data(), provenance.data(), output.size(),
+            provenance.size(), kDestination, values);
+        if (stats.source_routes != 65 || stats.inserted_routes != 1 ||
+            stats.reused_routes != 0 || stats.refreshed_routes != 0 ||
+            stats.removed_routes != 65) return 1;
+    }
+    {
+        auto freeze = wide_map.AcquireSweepWidthFreeze();
+        if (wide_map.CountPackedEntriesForValuesWidthFrozen({kSource}) != 0 ||
+            wide_map.CountPackedEntriesForValuesWidthFrozen({kDestination}) != 1)
+            return 1;
+    }
 
     std::cout << "TRLMap frontier multiplicity test passed\n";
     return 0;

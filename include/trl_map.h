@@ -1448,9 +1448,16 @@ private:
                                       size_t range_begin = 0,
                                       size_t range_end = SIZE_MAX,
                                       bool presorted = false);
-    uint64_t RemoveRoutesBySortedProvenanceIncremental(
-        const uint64_t* hashes, const uint8_t* masks, size_t n,
-        size_t mask_bytes, const std::vector<uint16_t>& values);
+    // Compaction-specialized mutation over the already sorted coupled stream.
+    // Remaining provenance bits are consumed in place while each touched
+    // chunk is compacted once. `retained_actions` is null outside a stable
+    // width epoch; otherwise 1 means a retained old-width witness still needs
+    // refresh and the kernel advances it through claimed/appended states.
+    uint64_t MutatePublishedRoutesBySortedProvenanceWidthFrozen(
+        const uint64_t* hashes, uint8_t* masks, size_t n,
+        size_t mask_bytes, const std::vector<uint16_t>& values,
+        uint16_t output_value, uint8_t* retained_actions,
+        bool refresh_stable);
     bool RefreshRoutesBySortedHashBatchWidthFrozen(
         const uint64_t* hashes, size_t n, uint16_t value);
     void CompactWithLayout(const Layout& lay, const uint8_t* key, size_t keyLen,
