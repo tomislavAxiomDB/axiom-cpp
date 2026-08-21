@@ -94,36 +94,39 @@ std::pair<uint32_t, uint32_t> BucketIdAllocator::TierRange(uint32_t tier) const 
 
 uint32_t BucketIdAllocator::AddTier(uint32_t range_size) {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (range_size == 0 || max_bucket_id_ > UINT32_MAX - range_size)
-    return UINT32_MAX;
-  const uint32_t lo = max_bucket_id_ + 1;
-  const uint32_t hi = lo + range_size - 1;
-  tier_ranges_.push_back({lo, hi});
-  for (uint32_t id = lo;; ++id) {
-    free_set_.push_back(id);
-    if (id == hi) break;
-  }
-  max_bucket_id_ = hi;
-  return static_cast<uint32_t>(tier_ranges_.size() - 1);
+  return insertTierAtLocked(static_cast<uint32_t>(tier_ranges_.size()),
+                            range_size);
 }
 
-uint32_t BucketIdAllocator::InsertTierBeforeBottom(uint32_t range_size) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (tier_ranges_.empty() || range_size == 0 ||
+uint32_t BucketIdAllocator::insertTierAtLocked(uint32_t logical_tier,
+                                               uint32_t range_size) {
+  if (logical_tier > tier_ranges_.size() || range_size == 0 ||
       max_bucket_id_ > UINT32_MAX - range_size)
     return UINT32_MAX;
   const uint32_t lo = max_bucket_id_ + 1;
   const uint32_t hi = lo + range_size - 1;
-  const size_t bottom = tier_ranges_.size() - 1;
   tier_ranges_.insert(tier_ranges_.begin() +
-                          static_cast<std::vector<std::pair<uint32_t, uint32_t>>::difference_type>(bottom),
+                          static_cast<std::vector<std::pair<uint32_t, uint32_t>>::difference_type>(logical_tier),
                       {lo, hi});
   for (uint32_t id = lo;; ++id) {
     free_set_.push_back(id);
     if (id == hi) break;
   }
   max_bucket_id_ = hi;
-  return static_cast<uint32_t>(bottom);
+  return logical_tier;
+}
+
+uint32_t BucketIdAllocator::InsertTierAt(uint32_t logical_tier,
+                                         uint32_t range_size) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return insertTierAtLocked(logical_tier, range_size);
+}
+
+uint32_t BucketIdAllocator::InsertTierBeforeBottom(uint32_t range_size) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (tier_ranges_.empty()) return UINT32_MAX;
+  return insertTierAtLocked(static_cast<uint32_t>(tier_ranges_.size() - 1),
+                            range_size);
 }
 
 std::string BucketIdAllocator::allocateFromRangeLocked(uint32_t lo, uint32_t hi, std::error_code& ec) {

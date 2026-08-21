@@ -17,8 +17,8 @@ namespace axiom {
 //
 // Tiers (size-tiered compaction): the ID space is partitioned into disjoint
 // per-tier ranges. Logical order need not equal physical-ID order: geometric
-// deepening appends fresh IDs but inserts their range immediately before the
-// stable logical bottom. A run's tier membership is implicit in its bucket ID.
+// deepening appends fresh IDs but can publish their range at any logical
+// position. A run's tier membership is implicit in its bucket ID.
 // L0 runs draw from tier 0; compaction outputs draw from an explicit tier.
 class BucketIdAllocator {
 public:
@@ -83,6 +83,12 @@ public:
   // level). Returns the new tier's index. The caller must make the matching
   // TRLMap level routable BEFORE allocating from this tier.
   uint32_t AddTier(uint32_t range_size);
+
+  // Append a fresh physical ID range, but publish it at `logical_tier` in the
+  // tier order. Existing ranges retain their immutable physical IDs and only
+  // move logically. Returns the inserted logical tier index, or UINT32_MAX for
+  // an invalid position/range or exhausted uint32 ID space.
+  uint32_t InsertTierAt(uint32_t logical_tier, uint32_t range_size);
 
   // Append a fresh physical ID range, but insert it immediately before the
   // logical bottom tier.  Geometric deepening must leave the stable bottom's
@@ -168,6 +174,7 @@ private:
   std::string l0GenerationPath(uint32_t id) const;
   int tierOfLocked(uint32_t bucket_id) const;
   std::string allocateFromRangeLocked(uint32_t lo, uint32_t hi, std::error_code& ec);
+  uint32_t insertTierAtLocked(uint32_t logical_tier, uint32_t range_size);
 };
 
 }  // namespace axiom

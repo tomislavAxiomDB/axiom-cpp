@@ -458,7 +458,7 @@ static inline uint64_t ExtractLookahead(uint64_t hash, uint8_t bitSpacePower, ui
 TRLMap::TRLMap(uint64_t bitSpaceSize, uint8_t lookaheadBits, uint8_t valueBits,
                size_t persistenceWriterCount, const std::string& trlmapDir,
                bool enableCheckpointWorker, double replayTargetFpr,
-               double replayTargetFill)
+               double replayTargetFill, uint32_t regenerationKeffFloor)
     : lookaheadConsumed_(0),
       trlmap_dir_(trlmapDir),
       replay_target_fpr_(replayTargetFpr),
@@ -467,11 +467,18 @@ TRLMap::TRLMap(uint64_t bitSpaceSize, uint8_t lookaheadBits, uint8_t valueBits,
       persistence_sequence_(1),
       persistence_writer_count_(persistenceWriterCount),
       persistence_sem_count_(persistenceWriterCount) {
+    regeneration_keff_floor_.store(
+        std::min<uint32_t>(regenerationKeffFloor, 64u),
+        std::memory_order_relaxed);
     std::vector<LevelConfig> cfgs;
     const bool loaded_from_log = !trlmap_dir_.empty() && LoadLayoutFromLogIfPresent(&cfgs);
     if (loaded_from_log) {
         // Layout log is authoritative.
-        RebuildFromLevelConfigs(cfgs);
+        // Runtime geometry is level-local and legitimately diverges while
+        // levels regenerate at different times. The durable layout log can
+        // therefore contain mixed K even though a brand-new caller-supplied
+        // layout must start uniform.
+        RebuildFromLevelConfigs(cfgs, /*enforce_uniform_k=*/false);
     } else {
         // Build from constructor inputs.
         LevelConfig c;
@@ -507,7 +514,7 @@ TRLMap::TRLMap(const std::vector<LevelConfig>& levels,
                size_t persistenceWriterCount,
                const std::string& trlmapDir,
                bool enableCheckpointWorker, double replayTargetFpr,
-               double replayTargetFill)
+               double replayTargetFill, uint32_t regenerationKeffFloor)
     : lookaheadConsumed_(0),
       trlmap_dir_(trlmapDir),
       replay_target_fpr_(replayTargetFpr),
@@ -516,13 +523,16 @@ TRLMap::TRLMap(const std::vector<LevelConfig>& levels,
       persistence_sequence_(1),
       persistence_writer_count_(persistenceWriterCount),
       persistence_sem_count_(persistenceWriterCount) {
+    regeneration_keff_floor_.store(
+        std::min<uint32_t>(regenerationKeffFloor, 64u),
+        std::memory_order_relaxed);
     // Segmented mode regardless of level count: a one-level segmented map is
     // valid (size-tiered growth appends deeper levels at runtime).
     multi_level_enabled_ = true;
     std::vector<LevelConfig> cfgs;
     const bool loaded_from_log = !trlmap_dir_.empty() && LoadLayoutFromLogIfPresent(&cfgs);
     if (loaded_from_log) {
-        RebuildFromLevelConfigs(cfgs);
+        RebuildFromLevelConfigs(cfgs, /*enforce_uniform_k=*/false);
     } else {
         RebuildFromLevelConfigs(levels);
     }
@@ -1243,7 +1253,8 @@ void TRLMap::BuildLevelStatesFromConfigs(const std::vector<LevelConfig>& cfgs,
     }
 }
 
-void TRLMap::RebuildFromLevelConfigs(const std::vector<LevelConfig>& cfgs) {
+void TRLMap::RebuildFromLevelConfigs(const std::vector<LevelConfig>& cfgs,
+                                     bool enforce_uniform_k) {
     if (cfgs.empty()) {
         throw std::invalid_argument("TRLMap: rebuild requires at least one level");
     }
@@ -1255,7 +1266,8 @@ void TRLMap::RebuildFromLevelConfigs(const std::vector<LevelConfig>& cfgs) {
 
     std::vector<LevelState> levels;
     uint64_t bit_space_size = 0;
-    BuildLevelStatesFromConfigs(cfgs, &levels, &bit_space_size);
+    BuildLevelStatesFromConfigs(cfgs, &levels, &bit_space_size,
+                                enforce_uniform_k);
 
     ResetLevelPackedEntryCountsForLayout(levels.size());
 
@@ -1515,6 +1527,11 @@ bool TRLMap::LoadLayoutFromLogIfPresent(std::vector<LevelConfig>* out_levels) {
     if (!found) return false;
     layout_epoch_ = best_epoch;
     lookaheadConsumed_ = best_lookahead_consumed;
+    if (!best_cfgs.empty()) {
+        durable_tail_level_keff_ = static_cast<uint32_t>(
+            best_cfgs.back().bitSpacePower) + static_cast<uint32_t>(
+                best_cfgs.back().lookaheadBits);
+    }
     if (out_levels) *out_levels = std::move(best_cfgs);
     return true;
 }
@@ -2598,9 +2615,11 @@ bool TRLMap::Replay() {
         const uint64_t distinct_estimate = GetDistinctHashEstimate();
         const uint64_t query_population = static_cast<uint64_t>(std::ceil(
             static_cast<double>(distinct_estimate) * 1.03));
-        replay_global_k = static_cast<uint32_t>(std::max<int>(
+        replay_global_k = std::max<uint32_t>(
+            regeneration_keff_floor_.load(std::memory_order_relaxed),
+            static_cast<uint32_t>(std::max<int>(
             static_cast<int>(kTrlSlotsPerChunkLog2) + 1,
-            ComputeGlobalContractK(query_population, replay_target_fpr_)));
+            ComputeGlobalContractK(query_population, replay_target_fpr_))));
 
         std::vector<LevelConfig> recovered_cfgs = level_cfgs;
         for (LevelConfig& cfg : recovered_cfgs) {
@@ -4796,7 +4815,9 @@ uint32_t TRLMap::ContractKeffForLevel(uint32_t level_index, uint64_t n_projected
                 static_cast<uint32_t>(level.cfg.bitSpacePower) +
                     static_cast<uint32_t>(level.cfg.lookaheadBits));
         }
-        return fixed_k;
+        return std::max(
+            fixed_k,
+            regeneration_keff_floor_.load(std::memory_order_relaxed));
     }
     std::vector<uint64_t> counts(L, 0);
     const uint64_t zero_mask = contract_zero_mask_.load(std::memory_order_relaxed);
@@ -4836,7 +4857,30 @@ uint32_t TRLMap::ContractKeffForLevel(uint32_t level_index, uint64_t n_projected
                   << " query-pop-upper=" << query_population
                   << " global-k=" << global_k << std::endl;
     }
-    return static_cast<uint32_t>(std::max(1, global_k));
+    return std::max(
+        static_cast<uint32_t>(std::max(1, global_k)),
+        regeneration_keff_floor_.load(std::memory_order_relaxed));
+}
+
+void TRLMap::SetRegenerationKeffFloor(uint32_t keff) {
+    keff = std::min<uint32_t>(keff, 64u);
+    uint32_t observed = regeneration_keff_floor_.load(
+        std::memory_order_relaxed);
+    while (keff > observed &&
+           !regeneration_keff_floor_.compare_exchange_weak(
+               observed, keff, std::memory_order_release,
+               std::memory_order_relaxed)) {}
+}
+
+void TRLMap::SetLevelLoadBitSpaceFloor(uint32_t level_index, uint8_t bsp) {
+    if (level_index >= kTrlMaxLevels) return;
+    bsp = std::min<uint8_t>(bsp, 60u);
+    uint8_t observed = level_load_bsp_floors_[level_index].load(
+        std::memory_order_relaxed);
+    while (bsp > observed &&
+           !level_load_bsp_floors_[level_index].compare_exchange_weak(
+               observed, bsp, std::memory_order_release,
+               std::memory_order_relaxed)) {}
 }
 
 void TRLMap::SetLevelEffectiveK(uint32_t level_index, uint32_t keff) {
@@ -5030,10 +5074,30 @@ void TRLMap::LevelLoadWorkerMain() {
                 const double slots_needed =
                     static_cast<double>(n) / level_load_governor_target_;
                 int bsp_t = static_cast<int>(std::llround(std::log2(slots_needed)));
+                const int paid_bsp_floor = static_cast<int>(
+                    level_load_bsp_floors_[level_index].load(
+                        std::memory_order_acquire));
+                // Capacity birth is an ownership fact, not a transient load
+                // sample. Once a physical level has been regenerated into its
+                // fanout-derived lifetime table, shrinking below that table
+                // merely guarantees another O(N) copy when the remaining runs
+                // arrive. Preserve the already-paid geometry.
+                bsp_t = std::max(bsp_t, paid_bsp_floor);
                 int la_t = la_cur;  // Stage 1 (no FPR target): leave la to widen/narrow.
                 int protected_k = static_cast<int>(bsp_cur + la_cur);
+                int level_k_target = K_target;
+                const int regeneration_floor = static_cast<int>(
+                    regeneration_keff_floor_.load(std::memory_order_acquire));
+                // The floor is deliberately sticky only after this level has
+                // acquired it at a full-hash regeneration boundary.  Applying
+                // it to every older populated level would merely move the same
+                // O(N) work from cleanup into foreground.
+                if (regeneration_floor > level_k_target &&
+                    protected_k >= regeneration_floor) {
+                    level_k_target = regeneration_floor;
+                }
 
-                if (K_target > 0) {
+                if (level_k_target > 0) {
                     // la ABSORBS the per-level bsp difference so that K is UNIFORM
                     // across levels at K_target = log2(n_TOTAL/p).
                     //
@@ -5074,8 +5138,8 @@ void TRLMap::LevelLoadWorkerMain() {
                     // construction. With a fixed config la (8), L0 needed 9 widens to
                     // climb 14 -> 23 against an 8-bit budget, spent all of it, and sat
                     // at wmin=0 with 18 of 28 values carrying NO fingerprint.
-                    protected_k = K_target;
-                    la_t = K_target - bsp_t;
+                    protected_k = level_k_target;
+                    la_t = level_k_target - bsp_t;
                     if (la_t < la_floor) la_t = la_floor;
                     if (la_t > la_ceil)  la_t = la_ceil;
                 }
@@ -5128,7 +5192,7 @@ void TRLMap::LevelLoadWorkerMain() {
                 // buys discrimination, and the FPR-vs-memory guarantee is what the map
                 // exists to keep. K = bsp_eff + la = K_target at all times, reachable or
                 // not, and la falls back on its own once a widen unblocks.
-                if (K_target > 0) {
+                if (level_k_target > 0) {
                     // Preserve the same floor used above.  Reverting to the
                     // bare global target here discarded transfer/birth K and
                     // irreversibly truncated live generations (observed:
@@ -5148,7 +5212,7 @@ void TRLMap::LevelLoadWorkerMain() {
                 const bool level_needs =
                     (static_cast<int>(bsp_cur) < bsp_eff) ||
                     (static_cast<int>(bsp_cur) > bsp_eff && c >= 2) ||
-                    (K_target > 0 && static_cast<int>(la_cur) != la_t);
+                    (level_k_target > 0 && static_cast<int>(la_cur) != la_t);
                 if (level_needs) governor_pass_unsettled = true;
 
                 // Debounce on the (bsp,la) target pair.
@@ -5212,14 +5276,23 @@ void TRLMap::LevelLoadWorkerMain() {
                 // job is to prevent re-triggering thrash between DECISIONS, not to
                 // split one decision, so it now applies only across episodes.
                 bool migrated = false;
+                int widen_steps = 0;
+                int narrow_steps = 0;
+                bool rela_changed = false;
+                const auto governor_action_start =
+                    std::chrono::steady_clock::now();
                 try {
                     for (int b = static_cast<int>(bsp_cur); b < bsp_eff; b++) {
-                        WidenLevelBitspace(level_index); migrated = true;
+                        WidenLevelBitspace(level_index);
+                        migrated = true;
+                        ++widen_steps;
                     }
                     for (int b = static_cast<int>(bsp_cur); b > bsp_eff && c >= 2; b--) {
-                        NarrowLevelBitspace(level_index); migrated = true;
+                        NarrowLevelBitspace(level_index);
+                        migrated = true;
+                        ++narrow_steps;
                     }
-                    if (K_target > 0) {
+                    if (level_k_target > 0) {
                         uint32_t bsp_now, la_now;
                         {
                             RcuReadGuard rcu;
@@ -5235,17 +5308,51 @@ void TRLMap::LevelLoadWorkerMain() {
                         // commit: doing so makes the level's hash output space
                         // diverge from global K until a later poll.
                         const uint32_t la_for_actual = static_cast<uint32_t>(
-                            std::clamp(K_target - static_cast<int>(bsp_now),
+                            std::clamp(level_k_target - static_cast<int>(bsp_now),
                                        la_floor, la_ceil));
-                        if (la_now != la_for_actual)
-                            migrated |= RelaLevelBitspace(
+                        if (la_now != la_for_actual) {
+                            rela_changed = RelaLevelBitspace(
                                 level_index, la_for_actual,
                                 /*blocking=*/false);
+                            migrated |= rela_changed;
+                        }
                     }
                 } catch (const std::exception& e) {
                     std::cerr << "TRLMap::governor step: " << e.what() << std::endl;
                 }
-                if (migrated) governor_last_migrate_[level_index] = governor_poll_;
+                if (migrated) {
+                    governor_last_migrate_[level_index] = governor_poll_;
+                    uint32_t bsp_after = bsp_cur;
+                    uint32_t la_after = la_cur;
+                    {
+                        RcuReadGuard rcu;
+                        const Layout& lay_after = *rcu_dereference(layout_);
+                        if (level_index < lay_after.levels.size()) {
+                            bsp_after =
+                                lay_after.levels[level_index].cfg.bitSpacePower;
+                            la_after =
+                                lay_after.levels[level_index].cfg.lookaheadBits;
+                        }
+                    }
+                    const auto duration_ms =
+                        std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() -
+                            governor_action_start).count();
+                    std::cerr << "[trl-governor-action] level=" << level_index
+                              << " entries=" << n
+                              << " from=" << bsp_cur << '/' << la_cur
+                              << " target=" << bsp_eff << '/' << la_t
+                              << " k_target=" << level_k_target
+                              << " to=" << bsp_after << '/' << la_after
+                              << " widen_steps=" << widen_steps
+                              << " narrow_steps=" << narrow_steps
+                              << " rela=" << (rela_changed ? 1 : 0)
+                              << " duration_ms=" << duration_ms
+                              << " compaction_quiescent="
+                              << ((!level_load_compaction_ok_ ||
+                                   level_load_compaction_ok_()) ? 1 : 0)
+                              << std::endl;
+                }
                 continue;
             }
 
@@ -7680,6 +7787,7 @@ std::string TRLMap::DrainDiagString() const {
     double fc_total = 0.0;
     double fc_now_total = 0.0;
     int field_k_drift_levels = 0;
+    int field_k_headroom_levels = 0;
     int global_k = 0;
     if (level_load_governor_fpr_ > 0.0) {
         const uint64_t distinct_estimate = GetDistinctHashEstimate();
@@ -7733,9 +7841,12 @@ std::string TRLMap::DrainDiagString() const {
               : 0.0;
         fc_total += fc;
         const double keff = (fc > 0.0 && n) ? std::log2(static_cast<double>(n) / fc) : 0.0;
-        if (n && global_k > 0 &&
-            static_cast<int>(st.cfg.bitSpacePower + st.cfg.lookaheadBits) != global_k)
-            ++field_k_drift_levels;
+        if (n && global_k > 0) {
+            const int field_k = static_cast<int>(
+                st.cfg.bitSpacePower + st.cfg.lookaheadBits);
+            if (field_k < global_k) ++field_k_drift_levels;
+            if (field_k > global_k) ++field_k_headroom_levels;
+        }
         // FC_NOW: the SAME rate computed from the widths entries ACTUALLY carry,
         // weighted by per-value live entry counts -- the number the field-width
         // fc above cannot be (its own comment says so: it needs per-value entry
@@ -7786,6 +7897,9 @@ std::string TRLMap::DrainDiagString() const {
     os << " | U_HASHES=" << GetDistinctHashEstimate()
        << " K_GLOBAL=" << global_k
        << " K_FIELD_DRIFT_LEVELS=" << field_k_drift_levels
+       << " K_FIELD_HEADROOM_LEVELS=" << field_k_headroom_levels
+       << " K_REGEN_FLOOR="
+       << regeneration_keff_floor_.load(std::memory_order_relaxed)
        << " FC_TOTAL=" << std::setprecision(3) << fc_total
        << " FC_NOW=" << std::setprecision(3) << fc_now_total
        << " GOV_RELA_DEFER="

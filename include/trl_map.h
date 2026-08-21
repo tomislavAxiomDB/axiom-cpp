@@ -191,7 +191,8 @@ public:
                     const std::string& trlmapDir = "",
                     bool enableCheckpointWorker = false,
                     double replayTargetFpr = 0.0,
-                    double replayTargetFill = 0.0);
+                    double replayTargetFill = 0.0,
+                    uint32_t regenerationKeffFloor = 0);
 
     // Segmented multi-level constructor.
     // NOTE: Persistence/checkpoint/replay is currently only supported for the single-level
@@ -201,7 +202,8 @@ public:
                     const std::string& trlmapDir = "",
                     bool enableCheckpointWorker = false,
                     double replayTargetFpr = 0.0,
-                    double replayTargetFill = 0.0);
+                    double replayTargetFill = 0.0,
+                    uint32_t regenerationKeffFloor = 0);
 
     ~TRLMap();
 
@@ -612,6 +614,27 @@ public:
     uint32_t ContractKeffForLevel(uint32_t level_index, uint64_t n_projected,
                                   const std::vector<uint32_t>& consumed = {},
                                   bool diagnostics = true) const;
+    // A geometric depth insertion opens one new growth epoch.  Full-hash
+    // regeneration boundaries (empty-level birth and bottom replacement) may
+    // reserve that epoch's next K bit without forcing already-populated levels
+    // through an eager map-wide repack.  The governor preserves the floor only
+    // after a level has naturally acquired it.
+    void SetRegenerationKeffFloor(uint32_t keff);
+    uint32_t GetRegenerationKeffFloor() const {
+        return regeneration_keff_floor_.load(std::memory_order_relaxed);
+    }
+    // K carried by the last physical level in the authoritative layout-log
+    // record before replay derives a new in-memory geometry. Used only to
+    // recover a crash between durable AddLevel and layout.meta publication.
+    uint32_t GetDurableTailLevelKeff() const {
+        return durable_tail_level_keff_;
+    }
+    // A level created or regenerated directly at a geometric lifetime
+    // capacity has already paid for those quotient slots. Keep that physical
+    // level from being reactively narrowed below the paid geometry and then
+    // copied back upward as later runs arrive. The floor is derived by the DB
+    // from persisted fanout geometry; it is not a workload tuning parameter.
+    void SetLevelLoadBitSpaceFloor(uint32_t level_index, uint8_t bsp);
     // Set a level's field width so bsp+lookahead equals an already-computed
     // contract K.  Used by stable-value bottom commits after exact output count
     // is known; geometry is then re-witnessed from the output hash stream.
@@ -1186,6 +1209,13 @@ private:
     // is solved for memory. Physical version-routes instead determine mean
     // candidate count and memory. 0 = Stage 1 (bsp/fill targeting only).
     double level_load_governor_fpr_ = 0.0;
+    // Birth-time K horizon established by geometric deepening.  This is not a
+    // global eager-migration target: a level below the floor stays at the live
+    // cardinality contract until compaction regenerates it, while a level at
+    // or above the floor is never narrowed back below it.
+    std::atomic<uint32_t> regeneration_keff_floor_{0};
+    std::array<std::atomic<uint8_t>, kTrlMaxLevels>
+        level_load_bsp_floors_{};
 
     // Levels in merge transition (bit i = level i; kTrlMaxLevels = 64).
     // The rewrite overlap (insert-before-remove) double-counts keys: a
@@ -1349,6 +1379,7 @@ private:
     double replay_target_fill_ = 0.0;
     bool replay_ok_ = false;
     uint64_t layout_epoch_ = 0;
+    uint32_t durable_tail_level_keff_ = 0;
     int current_l0_log_fd_ = -1;
     std::string current_l0_log_path_;
     int current_chk_fd_ = -1;
@@ -1379,7 +1410,8 @@ private:
     void AppendToSstableSegment(const Layout& lay, uint64_t hash, const std::string& sstable_id);
     bool LoadLayoutFromLogIfPresent(std::vector<LevelConfig>* out_levels);
     bool AppendLayoutLogRecord();
-    void RebuildFromLevelConfigs(const std::vector<LevelConfig>& cfgs);
+    void RebuildFromLevelConfigs(const std::vector<LevelConfig>& cfgs,
+                                 bool enforce_uniform_k = true);
     bool ReplayLegacyCheckpointLog(const std::vector<std::string>& chk_paths,
                                    const std::vector<std::string>& log_paths);
     // Allocates the chunk table + lock bitmap for the given level set and wraps

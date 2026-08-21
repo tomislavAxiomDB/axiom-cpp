@@ -687,8 +687,9 @@ public:
     // TRLMap-wide hash output width (bsp + lookahead), whereas this quantity
     // controls how many physical runs a tier accumulates before merging.
     uint32_t RunsPerMergeForTier(uint32_t tier) const;
-    // K_t for `tier` given a tier COUNT, for use before bucket_id_allocator_ exists
-    // (construction) or when reasoning about a count other than the live one.
+    // Legacy geometric-v1 fanout by distance from the bottom. Kept for exact
+    // reopen compatibility with databases created by the tail-insertion
+    // implementation; geometric-front-v2 never regrades an existing tier.
     uint32_t RunsPerMergeForTierOf(uint32_t tier, size_t num_tiers) const;
     // Hard run limit for `tier`, derived from its bucket-id range minus the ids that
     // in-flight allocations may hold. Structural, not a policy knob.
@@ -705,6 +706,12 @@ public:
     // the bottom's zero-bit value field, while an over-dominant bottom is no
     // longer rewritten for each fixed-size incoming cohort.
     bool BottomShouldDeepen() const;
+    // Front-v2 predictive boundary. For a bottom fold B <- S with all other
+    // routes U, |B union S| >= max(|B|,|S|). If that lower bound already owns
+    // three quarters of max(B,S)+U, the post-fold target is guaranteed without
+    // an overlap estimate. This permits the empty K=8 front tier to be
+    // published before the expensive fold begins.
+    bool BottomFoldGuaranteesDeepen() const;
     uint64_t GetGeometricDeepeningCount() const {
         return geometric_deepenings_.load(std::memory_order_relaxed);
     }
@@ -1037,6 +1044,28 @@ private:
     // appear atomic to other workers).
     std::mutex tier_grow_mutex_;
     bool geometric_deepening_enabled_ = false;
+    // v2 inserts an empty k_general tier immediately below L0 and logically
+    // shifts every immutable physical tier down. v1 tail-inserted a K=2 tier
+    // and regraded emptied predecessors; it remains supported for reopen.
+    bool geometric_front_insertion_enabled_ = false;
+    // A front insertion is authorization for one exact deepest cohort to fold
+    // into the bottom. Until that cohort's max sequence disappears, it must
+    // not authorize another empty front tier. Persisted in layout.meta; when
+    // the TRL layout log wins a crash race, recovery reconstructs it from the
+    // still-live deepest markers before workers start.
+    std::optional<uint64_t> front_deepening_source_max_seq_;
+    // One integral fingerprint epoch of headroom is purchased at each front
+    // insertion and repaid only at natural full-hash regeneration boundaries.
+    // Persisted with the logical layout so reopen and crash-prefix recovery do
+    // not forget why regenerated levels legitimately carry K headroom.
+    uint32_t front_regeneration_keff_floor_ = 0;
+    // Full population of the K-general tier immediately below L0, measured
+    // from the displaced pre-insertion tier and scaled by the structural
+    // fanout ratio. Deeper tier lifetime capacities are derived by multiplying
+    // their geometric fanouts. This prevents one-run birth followed by O(N)
+    // quotient-table doubling at every additional run.
+    uint64_t front_leaf_capacity_entries_ = 0;
+    bool front_layout_recovered_ahead_ = false;
     uint32_t bottom_routing_level_ = 0;
     // Serializes empty-L0 generation grading with fresh-value width birth.
     // Without this, parallel flush workers can publish a bucket at the old K
@@ -1555,6 +1584,9 @@ private:
     // output tier before a merge is allowed to allocate into it.
     bool EnsureTierExists(uint32_t tier);
     bool DeepenBeforeBottom(uint64_t expected_geometry_epoch);
+    uint64_t GeometricTierCapacityEntries(uint32_t tier) const;
+    uint8_t GeometricTierCapacityBitSpacePower(uint32_t tier) const;
+    void RestoreGeometricCapacityFloors();
     void RegradeEmptiedTier(uint32_t tier);
     bool PersistTierLayout(uint32_t active_graded_tiers) const;
     void CreateNewWAL();

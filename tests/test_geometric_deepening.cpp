@@ -85,24 +85,28 @@ std::vector<axiom::TRLMap::LevelConfig> BaseLevels() {
 bool CheckAllocatorInsertion(const std::filesystem::path& data_dir) {
     axiom::BucketIdAllocator allocator(
         data_dir.string(), 14, {{0, 3}, {4, 7}, {8, 11}, {12, 14}});
-    if (allocator.InsertTierBeforeBottom(4) != 3 ||
+    if (allocator.InsertTierAt(1, 4) != 1 ||
         allocator.NumTiers() != 5 ||
-        allocator.TierRange(3) != std::make_pair(15u, 18u) ||
+        allocator.TierRange(1) != std::make_pair(15u, 18u) ||
+        allocator.TierRange(2) != std::make_pair(4u, 7u) ||
+        allocator.TierRange(3) != std::make_pair(8u, 11u) ||
         allocator.TierRange(4) != std::make_pair(12u, 14u) ||
         allocator.TierOfBucket(12) != 4 ||
-        allocator.TierOfBucket(15) != 3) {
-        std::cerr << "allocator did not preserve the physical bottom while "
-                     "inserting a logical predecessor\n";
+        allocator.TierOfBucket(15) != 1) {
+        std::cerr << "allocator did not front-insert the appended range\n";
         return false;
     }
-    if (allocator.InsertTierBeforeBottom(4) != 4 ||
+    if (allocator.InsertTierAt(1, 4) != 1 ||
         allocator.NumTiers() != 6 ||
-        allocator.TierRange(3) != std::make_pair(15u, 18u) ||
-        allocator.TierRange(4) != std::make_pair(19u, 22u) ||
+        allocator.TierRange(1) != std::make_pair(19u, 22u) ||
+        allocator.TierRange(2) != std::make_pair(15u, 18u) ||
+        allocator.TierRange(3) != std::make_pair(4u, 7u) ||
+        allocator.TierRange(4) != std::make_pair(8u, 11u) ||
         allocator.TierRange(5) != std::make_pair(12u, 14u) ||
         allocator.TierOfBucket(12) != 5 ||
-        allocator.TierOfBucket(19) != 4) {
-        std::cerr << "repeated allocator deepening moved the physical bottom\n";
+        allocator.TierOfBucket(15) != 2 ||
+        allocator.TierOfBucket(19) != 1) {
+        std::cerr << "repeated front insertion changed physical tier identity\n";
         return false;
     }
     return true;
@@ -120,25 +124,24 @@ bool CheckCrashOrderRecovery(const std::filesystem::path& data_dir) {
         return false;
     }
 
-    // Simulate the durable prefix of a depth change: the TRL layout record is
-    // fsynced, including the empty new level and an empty-tier regrade, but the
-    // scalar layout.meta update never happens. Database reopen must derive the
-    // deeper shape from the authoritative append-only log and repair metadata.
+    // Simulate two durable physical preparations whose scalar layout.meta
+    // publications never happen. Each v2 level is born at full K=4; reopen
+    // must derive both from the authoritative append-only log and reconstruct
+    // them newest-first in logical order.
     {
         axiom::TRLMap map(BaseLevels(), 1, data_dir.string(), false, 0.05, 0.785);
         axiom::TRLMap::LevelConfig extra;
         extra.bitSpacePower = 16;
         extra.lookaheadBits = 12;
-        extra.valueBits = 1;
+        extra.valueBits = 2;
         extra.valueMin = 15;
-        extra.valueMax = 16;
+        extra.valueMax = 18;
         if (!map.AddLevel(extra)) {
             std::cerr << "could not append crash-prefix geometric level\n";
             return false;
         }
-        map.WidenLevelValueSpace(3, 4);
         extra.valueMin = 19;
-        extra.valueMax = 20;
+        extra.valueMax = 22;
         if (!map.AddLevel(extra)) {
             std::cerr << "could not append second crash-prefix geometric level\n";
             return false;
@@ -160,13 +163,45 @@ bool CheckCrashOrderRecovery(const std::filesystem::path& data_dir) {
         const auto layout = map.GetLevelLayout();
         if (layout.size() != 7 || layout[4].cfg.valueBits != 0 ||
             layout[4].cfg.valueMin != 12 || layout[4].cfg.valueMax != 12 ||
-            layout[3].cfg.valueMin != 8 || layout[3].cfg.valueMax != 11 ||
-            layout[5].cfg.valueMin != 15 || layout[5].cfg.valueMax != 16 ||
-            layout[6].cfg.valueMin != 19 || layout[6].cfg.valueMax != 20) {
+            layout[2].cfg.valueMin != 4 || layout[2].cfg.valueMax != 7 ||
+            layout[3].cfg.valueMin != 8 || layout[3].cfg.valueMax != 9 ||
+            layout[5].cfg.valueMin != 15 || layout[5].cfg.valueMax != 18 ||
+            layout[6].cfg.valueMin != 19 || layout[6].cfg.valueMax != 22) {
             std::cerr << "durable geometric layout changed physical bottom or "
-                         "lost staged regrading\n";
+                         "lost a prepared front tier\n";
             return false;
         }
+    }
+    return true;
+}
+
+bool CheckTailV1Reopen(const std::filesystem::path& data_dir) {
+    const axiom::DatabaseConfig config = BaseConfig(data_dir, 4);
+    {
+        std::ofstream out(data_dir / "layout.meta", std::ios::trunc);
+        out << "format=geometric-v1 k_l0=2 k_general=4 l0gens=2 "
+               "active_graded=4 bottom_target=3/4\n";
+        if (!out) return false;
+    }
+    {
+        axiom::TRLMap map(BaseLevels(), 1, data_dir.string(), false, 0.05, 0.785);
+        axiom::TRLMap::LevelConfig extra;
+        extra.bitSpacePower = 16;
+        extra.lookaheadBits = 12;
+        extra.valueBits = 1;
+        extra.valueMin = 15;
+        extra.valueMax = 16;
+        if (!map.AddLevel(extra)) return false;
+        map.WidenLevelValueSpace(3, 4);
+    }
+    {
+        axiom::Database reopened(config);
+        reopened.Shutdown();
+    }
+    if (ReadFile(data_dir / "layout.meta").find("format=geometric-v1") ==
+        std::string::npos) {
+        std::cerr << "tail-v1 layout was silently converted to front-v2\n";
+        return false;
     }
     return true;
 }
@@ -291,11 +326,10 @@ bool CheckLiveDeepening(const std::filesystem::path& data_dir) {
         axiom::TRLMap map(BaseLevels(), 1, data_dir.string(), false, 0.05, 0.785);
         const auto layout = map.GetLevelLayout();
         if (layout.size() != 6 || layout[3].cfg.valueMin != 8 ||
-            layout[3].cfg.valueMax != 11 || layout[4].cfg.valueBits != 0 ||
+            layout[3].cfg.valueMax != 9 || layout[4].cfg.valueBits != 0 ||
             layout[4].cfg.valueMin != 12 || layout[5].cfg.valueMin != 15 ||
-            layout[5].cfg.valueMax != 16) {
-            std::cerr << "live deepening did not stage the physical "
-                         "4,4,2,1 routing shape\n";
+            layout[5].cfg.valueMax != 18) {
+            std::cerr << "live deepening did not append a full-K front tier\n";
             return false;
         }
     }
@@ -336,6 +370,7 @@ int main() {
     std::filesystem::remove_all(root, ec);
     std::filesystem::create_directories(root / "allocator", ec);
     std::filesystem::create_directories(root / "recovery", ec);
+    std::filesystem::create_directories(root / "tail-v1", ec);
     std::filesystem::create_directories(root / "legacy", ec);
     std::filesystem::create_directories(root / "live", ec);
     if (ec) {
@@ -345,6 +380,7 @@ int main() {
 
     if (!CheckAllocatorInsertion(root / "allocator") ||
         !CheckCrashOrderRecovery(root / "recovery") ||
+        !CheckTailV1Reopen(root / "tail-v1") ||
         !CheckLegacyFixedReopen(root / "legacy") ||
         !CheckLiveDeepening(root / "live"))
         return 1;

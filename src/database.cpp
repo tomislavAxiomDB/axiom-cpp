@@ -283,13 +283,12 @@ Database::Database(const DatabaseConfig& config)
         // proceed, so more flushers than tier-0 ids is unsatisfiable by construction, and
         // contention for the last free id is resolved by waiting (the flush gate), not by
         // widening the range.
-        // Geometric format v1 starts at 8,4,2,1 and appends a new physical ID
-        // and TRL range whenever the stable bottom owns at least 3/4 of durable
-        // route entries at its next fold boundary.  The new range is inserted
-        // LOGICALLY above the bottom, so the bottom's three physical IDs and its
-        // zero-bit routing identity never move.  Older fixed-format directories
-        // remain readable but are not silently reinterpreted as this format:
-        // their narrow physical ranges cannot safely widen from 4/2 to 8/4.
+        // Geometric-front v2 starts at 8,4,2,1. Before a bottom fold that is
+        // guaranteed to leave the bottom owning at least 3/4 of durable routes,
+        // it appends one physical K=8 range but publishes it LOGICALLY directly
+        // below L0. Existing tiers simply shift down: 8,4,2,1 -> 8,8,4,2,1.
+        // No route entry, physical ID, or occupied value width changes. The
+        // committed tail-insertion v1 and older fixed format remain reopenable.
         if (config_.k_l0 < 2 || config_.l0_max_generations == 0 ||
             config_.k_general < 2) {
             throw std::invalid_argument(
@@ -327,6 +326,7 @@ Database::Database(const DatabaseConfig& config)
                     std::abort();
                 }
                 geometric_deepening_enabled_ = true;
+                geometric_front_insertion_enabled_ = true;
                 if (!PersistTierLayout(static_cast<uint32_t>(tiers_needed))) {
                     throw std::runtime_error("could not persist geometric tier layout");
                 }
@@ -337,10 +337,18 @@ Database::Database(const DatabaseConfig& config)
                 std::string format, k0, kg, l0g, active, target;
                 const bool parsed = static_cast<bool>(
                     in >> format >> k0 >> kg >> l0g >> active >> target);
+                std::string guard, horizon, capacity;
+                const bool has_guard_token = static_cast<bool>(in >> guard);
+                const bool has_horizon_token = static_cast<bool>(in >> horizon);
+                const bool has_capacity_token = static_cast<bool>(in >> capacity);
                 std::string trailing;
                 const bool has_trailing_token = static_cast<bool>(in >> trailing);
-                if (!parsed || has_trailing_token ||
-                    format != "format=geometric-v1" ||
+                const bool tail_v1 = format == "format=geometric-v1";
+                const bool front_v2 = format == "format=geometric-front-v2";
+                if (!parsed || has_trailing_token || (!tail_v1 && !front_v2) ||
+                    (front_v2 != has_guard_token) ||
+                    (!front_v2 && has_horizon_token) ||
+                    (!front_v2 && has_capacity_token) ||
                     k0 != "k_l0=" + std::to_string(config_.k_l0) ||
                     kg != "k_general=" + std::to_string(config_.k_general) ||
                     l0g != "l0gens=" + std::to_string(config_.l0_max_generations) ||
@@ -367,6 +375,91 @@ Database::Database(const DatabaseConfig& config)
                     std::abort();
                 }
                 geometric_deepening_enabled_ = true;
+                geometric_front_insertion_enabled_ = front_v2;
+                if (front_v2) {
+                    const std::string guard_prefix = "guard_source_max_seq=";
+                    if (guard.rfind(guard_prefix, 0) != 0) {
+                        std::cerr << "[layout] FATAL: invalid front-deepening guard '"
+                                  << guard << "'" << std::endl;
+                        std::abort();
+                    }
+                    const std::string encoded_guard =
+                        guard.substr(guard_prefix.size());
+                    if (encoded_guard == "none") {
+                        front_deepening_source_max_seq_.reset();
+                    } else {
+                        try {
+                            size_t consumed = 0;
+                            const uint64_t source_max =
+                                std::stoull(encoded_guard, &consumed);
+                            if (consumed != encoded_guard.size())
+                                throw std::invalid_argument("trailing guard bytes");
+                            front_deepening_source_max_seq_ = source_max;
+                        } catch (...) {
+                            std::cerr << "[layout] FATAL: invalid front-deepening "
+                                         "source identity '"
+                                      << encoded_guard << "'" << std::endl;
+                            std::abort();
+                        }
+                    }
+                    // Early development v2 directories predate the horizon
+                    // token.  Treat their absent floor as zero so they remain
+                    // exactly reopenable; all newly published v2 records carry
+                    // the explicit token.
+                    front_regeneration_keff_floor_ = 0;
+                    if (has_horizon_token) {
+                        const std::string horizon_prefix = "horizon_keff=";
+                        if (horizon.rfind(horizon_prefix, 0) != 0) {
+                            std::cerr << "[layout] FATAL: invalid front-deepening "
+                                         "horizon '" << horizon << "'"
+                                      << std::endl;
+                            std::abort();
+                        }
+                        try {
+                            const std::string encoded_horizon =
+                                horizon.substr(horizon_prefix.size());
+                            size_t consumed = 0;
+                            front_regeneration_keff_floor_ = static_cast<uint32_t>(
+                                std::stoul(encoded_horizon, &consumed));
+                            if (consumed != encoded_horizon.size() ||
+                                front_regeneration_keff_floor_ > 64u) {
+                                throw std::invalid_argument(
+                                    "invalid regeneration horizon");
+                            }
+                        } catch (...) {
+                            std::cerr << "[layout] FATAL: invalid front-deepening "
+                                         "horizon '" << horizon << "'"
+                                      << std::endl;
+                            std::abort();
+                        }
+                    }
+                    front_leaf_capacity_entries_ = 0;
+                    if (has_capacity_token) {
+                        const std::string capacity_prefix = "leaf_capacity=";
+                        if (capacity.rfind(capacity_prefix, 0) != 0) {
+                            std::cerr << "[layout] FATAL: invalid front-deepening "
+                                         "capacity '" << capacity << "'"
+                                      << std::endl;
+                            std::abort();
+                        }
+                        try {
+                            const std::string encoded_capacity =
+                                capacity.substr(capacity_prefix.size());
+                            size_t consumed = 0;
+                            front_leaf_capacity_entries_ = std::stoull(
+                                encoded_capacity, &consumed);
+                            if (consumed != encoded_capacity.size()) {
+                                throw std::invalid_argument(
+                                    "invalid leaf capacity");
+                            }
+                        } catch (...) {
+                            std::cerr << "[layout] FATAL: invalid front-deepening "
+                                         "capacity '" << capacity << "'"
+                                      << std::endl;
+                            std::abort();
+                        }
+                    }
+                }
             }
         }
         if (config_.l0_max_generations > kTrlMaxLevels ||
@@ -409,8 +502,7 @@ Database::Database(const DatabaseConfig& config)
             cfg.valueMax = static_cast<uint16_t>(cfg.valueMin + config_.k_l0 - 1);
             level_cfgs.push_back(cfg);
         }
-        auto append_graded_cfg = [&](uint32_t tier, uint32_t value_base) {
-            const uint32_t k_t = RunsPerMergeForTierOf(tier, tiers_needed);
+        auto append_graded_cfg = [&](uint32_t k_t, uint32_t value_base) {
             TRLMap::LevelConfig level;
             level.bitSpacePower = seed_bsp;
             level.lookaheadBits = seed_la;
@@ -419,8 +511,16 @@ Database::Database(const DatabaseConfig& config)
             level.valueMax = static_cast<uint16_t>(value_base + k_t - 1);
             level_cfgs.push_back(level);
         };
-        append_graded_cfg(1, t1_base);
-        append_graded_cfg(2, t2_base);
+        const uint32_t base_t1_runs = std::min<uint32_t>(config_.k_general, 4u);
+        const uint32_t base_t2_runs = std::min<uint32_t>(config_.k_general, 2u);
+        append_graded_cfg(
+            geometric_front_insertion_enabled_
+                ? base_t1_runs : RunsPerMergeForTierOf(1, tiers_needed),
+            t1_base);
+        append_graded_cfg(
+            geometric_front_insertion_enabled_
+                ? base_t2_runs : RunsPerMergeForTierOf(2, tiers_needed),
+            t2_base);
 
         // The stable bottom is physically fixed before every future appended
         // graded range. Its TRL level therefore keeps this physical index even
@@ -444,7 +544,11 @@ Database::Database(const DatabaseConfig& config)
                     throw std::invalid_argument(
                         "geometric tier IDs exceed the uint16 route space");
                 }
-                append_graded_cfg(tier, value_base);
+                append_graded_cfg(
+                    geometric_front_insertion_enabled_
+                        ? config_.k_general
+                        : RunsPerMergeForTierOf(tier, tiers_needed),
+                    value_base);
             }
         }
         // Per-SST .trl files are startup recovery witnesses.  Supplying the
@@ -454,7 +558,8 @@ Database::Database(const DatabaseConfig& config)
         trl_map_ = std::make_unique<TRLMap>(
             level_cfgs, 1, config_.data_directory, false,
             config_.trlmap_governor_fpr,
-            config_.trlmap_governor_fill_target);
+            config_.trlmap_governor_fill_target,
+            front_regeneration_keff_floor_);
 
         // trlmap_layout.log is the first durable record in a depth change. If
         // a crash lands before layout.meta is advanced, recover the extra empty
@@ -471,6 +576,37 @@ Database::Database(const DatabaseConfig& config)
             if (actual_graded < tiers_needed) {
                 throw std::runtime_error("layout.meta is ahead of durable TRL depth");
             }
+            front_layout_recovered_ahead_ =
+                geometric_front_insertion_enabled_ && actual_graded > tiers_needed;
+            if (front_layout_recovered_ahead_) {
+                // AddLevel's fsynced record is authoritative if layout.meta
+                // lost the following scalar publication.  The appended level
+                // was born at the prospective horizon, so its field recovers
+                // that floor without guessing from population or wall time.
+                for (size_t level = base_levels + (tiers_needed - 3u);
+                     level < actual_levels; ++level) {
+                    front_regeneration_keff_floor_ = std::max<uint32_t>(
+                        front_regeneration_keff_floor_,
+                        static_cast<uint32_t>(
+                            actual_layout[level].cfg.bitSpacePower) +
+                            static_cast<uint32_t>(
+                                actual_layout[level].cfg.lookaheadBits));
+                }
+                front_regeneration_keff_floor_ = std::max(
+                    front_regeneration_keff_floor_,
+                    trl_map_->GetDurableTailLevelKeff());
+                if (front_leaf_capacity_entries_ == 0 &&
+                    actual_levels > base_levels) {
+                    const uint32_t bsp =
+                        actual_layout[actual_levels - 1u].cfg.bitSpacePower;
+                    const double fill =
+                        config_.trlmap_governor_fill_target > 0.0
+                            ? config_.trlmap_governor_fill_target : 0.785;
+                    front_leaf_capacity_entries_ = static_cast<uint64_t>(
+                        std::floor(static_cast<double>(uint64_t{1} << bsp) *
+                                   fill));
+                }
+            }
             tiers_needed = actual_graded;
             auto validate_graded = [&](uint32_t tier, uint32_t level,
                                         uint32_t value_base) {
@@ -479,12 +615,20 @@ Database::Database(const DatabaseConfig& config)
                 const auto& persisted = actual_layout[level].cfg;
                 const uint32_t span =
                     static_cast<uint32_t>(persisted.valueMax - persisted.valueMin) + 1u;
-                const uint32_t old_span = RunsPerMergeForTierOf(
-                    tier, tiers_needed > 3 ? tiers_needed - 1u : tiers_needed);
-                const uint32_t new_span =
-                    RunsPerMergeForTierOf(tier, tiers_needed);
+                bool span_ok = false;
+                if (geometric_front_insertion_enabled_) {
+                    const uint32_t expected = tier == 1 ? base_t1_runs
+                        : tier == 2 ? base_t2_runs : config_.k_general;
+                    span_ok = span == expected;
+                } else {
+                    const uint32_t old_span = RunsPerMergeForTierOf(
+                        tier, tiers_needed > 3 ? tiers_needed - 1u : tiers_needed);
+                    const uint32_t new_span =
+                        RunsPerMergeForTierOf(tier, tiers_needed);
+                    span_ok = span == old_span || span == new_span;
+                }
                 if (persisted.valueMin != value_base ||
-                    (span != old_span && span != new_span) ||
+                    !span_ok ||
                     persisted.valueBits != BitsForRange(span)) {
                     throw std::runtime_error(
                         "persisted geometric tier has an invalid routable range");
@@ -517,7 +661,12 @@ Database::Database(const DatabaseConfig& config)
                 validate_graded(tier, config_.l0_max_generations + tier,
                                  value_base);
             }
-            if (!PersistTierLayout(static_cast<uint32_t>(tiers_needed))) {
+            // For front-v2, an ahead TRL log means AddLevel was durable but
+            // layout.meta did not yet record which source cohort authorized
+            // it. Marker loading below reconstructs that identity first; do
+            // not publish an unguarded repaired depth in between.
+            if (!front_layout_recovered_ahead_ &&
+                !PersistTierLayout(static_cast<uint32_t>(tiers_needed))) {
                 throw std::runtime_error("could not reconcile geometric tier layout");
             }
         } else {
@@ -559,36 +708,78 @@ Database::Database(const DatabaseConfig& config)
         }
         std::vector<std::pair<uint32_t, uint32_t>> tier_ranges;
         tier_ranges.push_back({0, l0_range_size - 1});
+        uint32_t max_bucket_id = bottom_base + 2u;
+        if (geometric_front_insertion_enabled_) {
+            // Physical extras are append-only; logical order is newest first
+            // immediately below L0. Reversing them reconstructs repeated
+            // front insertions without moving any existing bucket IDs.
+            for (uint32_t tier = static_cast<uint32_t>(tiers_needed);
+                 tier-- > 3u;) {
+                const uint32_t lo = bottom_base + 3u +
+                    (tier - 3u) * config_.k_general;
+                tier_ranges.push_back({lo, lo + config_.k_general - 1u});
+            }
+        }
         tier_ranges.push_back({t1_base, t1_base + t1_range_size - 1});
         tier_ranges.push_back({t2_base, t2_base + t2_range_size - 1});
-        uint32_t max_bucket_id = bottom_base + 2u;
-        if (geometric_deepening_enabled_) {
+        if (geometric_deepening_enabled_ &&
+            !geometric_front_insertion_enabled_) {
             for (uint32_t tier = 3; tier < tiers_needed; ++tier) {
                 const uint32_t lo = bottom_base + 3u +
                     (tier - 3u) * config_.k_general;
                 tier_ranges.push_back({lo, lo + config_.k_general - 1u});
-                max_bucket_id = lo + config_.k_general - 1u;
             }
+        }
+        if (tiers_needed > 3u) {
+            const uint32_t last_lo = bottom_base + 3u +
+                (static_cast<uint32_t>(tiers_needed) - 4u) * config_.k_general;
+            max_bucket_id = last_lo + config_.k_general - 1u;
         }
         tier_ranges.push_back({bottom_base, bottom_base + 2u});
         bucket_id_allocator_ = std::make_unique<BucketIdAllocator>(
             config_.data_directory, max_bucket_id, std::move(tier_ranges));
     }
-    if (config_.trlmap_widen_fill_ratio > 0.0 || config_.trlmap_governor_fill_target > 0.0) {
-        trl_map_->StartLevelLoadWorkers(config_.trlmap_widen_fill_ratio,
-                                        std::chrono::milliseconds(config_.trlmap_widen_poll_ms),
-                                        config_.trlmap_narrow_fill_ratio,
-                                        config_.trlmap_governor_fill_target,
-                                        config_.trlmap_governor_fpr,
-                                        // Compaction-headroom gate: the governor migrates only when
-                                        // flush+compaction are caught up, so it never stalls a busy
-                                        // compaction (which caused the thrash/data-loss at 100M).
-                                        [this]() {
-                                            return GetFlushQueueSize() == 0 && CompactionQuiescent();
-                                        });
+    if (geometric_front_insertion_enabled_) {
+        trl_map_->SetRegenerationKeffFloor(
+            front_regeneration_keff_floor_);
     }
     if (!bucket_id_allocator_->Load(ec)) {
       // Non-fatal: proceed with empty allocator (no existing markers)
+    }
+    if (geometric_front_insertion_enabled_ && front_layout_recovered_ahead_) {
+        const uint32_t source_tier = static_cast<uint32_t>(
+            bucket_id_allocator_->NumTiers() - 2u);
+        const auto source_runs =
+            bucket_id_allocator_->GetCompleteRunsInTier(source_tier);
+        front_deepening_source_max_seq_.reset();
+        for (const auto& run : source_runs) {
+            if (!front_deepening_source_max_seq_ ||
+                run.max_seq > *front_deepening_source_max_seq_) {
+                front_deepening_source_max_seq_ = run.max_seq;
+            }
+        }
+        if (!PersistTierLayout(static_cast<uint32_t>(
+                bucket_id_allocator_->NumTiers() - 1u))) {
+            throw std::runtime_error(
+                "could not repair front-deepening source identity");
+        }
+        front_layout_recovered_ahead_ = false;
+    }
+    RestoreGeometricCapacityFloors();
+    if (config_.trlmap_widen_fill_ratio > 0.0 ||
+        config_.trlmap_governor_fill_target > 0.0) {
+        trl_map_->StartLevelLoadWorkers(
+            config_.trlmap_widen_fill_ratio,
+            std::chrono::milliseconds(config_.trlmap_widen_poll_ms),
+            config_.trlmap_narrow_fill_ratio,
+            config_.trlmap_governor_fill_target,
+            config_.trlmap_governor_fpr,
+            // Compaction-headroom gate: the governor migrates only when
+            // flush+compaction are caught up, so it never stalls a busy
+            // compaction (which caused the thrash/data-loss at 100M).
+            [this]() {
+                return GetFlushQueueSize() == 0 && CompactionQuiescent();
+            });
     }
     if (config_.size_tiered) {
         // Marker state must be loaded before resolving the stable value-less
@@ -998,9 +1189,26 @@ uint32_t Database::L0RoutingLevel(uint64_t generation_seq) const {
 
 uint32_t Database::RoutingLevelForTier(uint32_t tier) const {
     if (tier == 0) return 0;  // callers handling L0 must select its generation
-    if (bucket_id_allocator_ &&
-        static_cast<size_t>(tier) + 1 == bucket_id_allocator_->NumTiers())
+    const size_t num_tiers = bucket_id_allocator_
+        ? bucket_id_allocator_->NumTiers() : 4u;
+    if (static_cast<size_t>(tier) + 1 == num_tiers)
         return bottom_routing_level_;
+    if (geometric_front_insertion_enabled_) {
+        // Base physical order is [L0 generations, K4, K2, bottom]. Every
+        // front tier is appended physically after bottom but inserted
+        // logically at tier 1. Thus logical extras are the reverse of their
+        // physical append order, followed by the unchanged K4 and K2 bases.
+        const size_t extras = num_tiers > 4u ? num_tiers - 4u : 0u;
+        if (tier >= 1u && static_cast<size_t>(tier) <= extras) {
+            return bottom_routing_level_ + static_cast<uint32_t>(
+                extras - static_cast<size_t>(tier) + 1u);
+        }
+        if (static_cast<size_t>(tier) == extras + 1u)
+            return config_.l0_max_generations;
+        if (static_cast<size_t>(tier) == extras + 2u)
+            return config_.l0_max_generations + 1u;
+        return UINT32_MAX;
+    }
     // The initial two graded tiers precede the physical bottom. Every later
     // graded tier was appended after it, even though it is inserted logically
     // above it in the allocator's tier vector.
@@ -1036,6 +1244,47 @@ bool Database::BottomShouldDeepen() const {
     if (bottom == 0 || total == 0) return false;
     return static_cast<unsigned __int128>(bottom) * 4u >=
            static_cast<unsigned __int128>(total) * 3u;
+}
+
+bool Database::BottomFoldGuaranteesDeepen() const {
+    if (!geometric_front_insertion_enabled_ || !bucket_id_allocator_ ||
+        !trl_map_)
+        return false;
+    const size_t num_tiers = bucket_id_allocator_->NumTiers();
+    if (num_tiers < 4u) return false;
+    const uint32_t source_tier = static_cast<uint32_t>(num_tiers - 2u);
+    const auto source_runs =
+        bucket_id_allocator_->GetCompleteRunsInTier(source_tier);
+    if (source_runs.empty()) return false;
+    uint64_t source_max_seq = 0;
+    for (const auto& run : source_runs)
+        source_max_seq = std::max(source_max_seq, run.max_seq);
+    if (front_deepening_source_max_seq_ &&
+        *front_deepening_source_max_seq_ == source_max_seq) {
+        return false;
+    }
+    const uint32_t source_level = RoutingLevelForTier(source_tier);
+    const auto levels = trl_map_->GetLevelLayout();
+    if (bottom_routing_level_ >= levels.size() || source_level >= levels.size())
+        return false;
+
+    uint64_t total = 0;
+    for (const auto& level : levels) {
+        const uint64_t n = trl_map_->GetLevelPackedEntryCount(level.levelIdx);
+        total = total > UINT64_MAX - n ? UINT64_MAX : total + n;
+    }
+    const uint64_t bottom =
+        trl_map_->GetLevelPackedEntryCount(bottom_routing_level_);
+    const uint64_t source = trl_map_->GetLevelPackedEntryCount(source_level);
+    if (bottom == 0 || source == 0) return false;
+    const uint64_t claimed = bottom > UINT64_MAX - source
+        ? UINT64_MAX : bottom + source;
+    const uint64_t upper = total > claimed ? total - claimed : 0u;
+    const uint64_t guaranteed_bottom = std::max(bottom, source);
+    const uint64_t guaranteed_total = guaranteed_bottom > UINT64_MAX - upper
+        ? UINT64_MAX : guaranteed_bottom + upper;
+    return static_cast<unsigned __int128>(guaranteed_bottom) * 4u >=
+           static_cast<unsigned __int128>(guaranteed_total) * 3u;
 }
 
 bool Database::TierHasRoomFor(uint32_t tier) const {
@@ -4327,7 +4576,10 @@ bool Database::TryCompactOneTier() {
             // mutex as claims, leave this cohort untouched, and let the
             // rendezvous at the top of the next scheduler pass deepen once all
             // older claims drain.
-            if (combined_bottom && BottomShouldDeepen()) {
+            if (combined_bottom &&
+                (geometric_front_insertion_enabled_
+                     ? BottomFoldGuaranteesDeepen()
+                     : BottomShouldDeepen())) {
                 geometric_deepening_pending_.store(true,
                                                     std::memory_order_release);
                 return false;
@@ -4373,12 +4625,12 @@ bool Database::TryCompactOneTier() {
                 merging_tiers_.insert(bt);
                 bottom_claimed = true;
             }
-            // Empty-destination birth from a measured bound, not a projected
-            // generation. Every output key comes from the claimed source
-            // entries, so their current packed count is an exact upper bound
-            // on the first population. Establish the geometry once before any
-            // route is inserted; later populations grow and shrink online in
-            // the same level and remain the governor's responsibility.
+            // Empty-destination birth separates two bounds. Claimed source
+            // entries exactly bound the first output population. Front-v2 also
+            // knows the level's geometric lifetime capacity from the measured
+            // leaf cohort and intervening fanouts. Establishing slot geometry
+            // for that lifetime while the level is empty avoids serial O(N)
+            // quotient-table doublings as its second..Kth runs arrive.
             if (trl_map_ != nullptr) {
                 const uint32_t src_li = source_routing_level;
                 const uint32_t dst_li = RoutingLevelForTier(
@@ -4390,6 +4642,12 @@ bool Database::TryCompactOneTier() {
                         1, source_entries > UINT64_MAX - fused_memory_entries
                                ? UINT64_MAX
                                : source_entries + fused_memory_entries);
+                    const uint32_t output_tier =
+                        static_cast<uint32_t>(t) + 1u;
+                    const uint64_t geometric_capacity =
+                        GeometricTierCapacityEntries(output_tier);
+                    const uint64_t lifetime_bound = std::max(
+                        n_bound, geometric_capacity);
                     const double fill = config_.trlmap_governor_fill_target > 0.0
                         ? config_.trlmap_governor_fill_target : 0.785;
                     // TRLMap's structural minimum is 2^10 chunks; small test
@@ -4398,8 +4656,16 @@ bool Database::TryCompactOneTier() {
                     uint8_t bsp = 10;
                     while (bsp < 60 &&
                            static_cast<double>(uint64_t{1} << bsp) * fill <
-                               static_cast<double>(n_bound))
+                               static_cast<double>(lifetime_bound))
                         ++bsp;
+                    if (lifetime_bound > n_bound) {
+                        std::cerr << "[geometric-capacity-birth] tier="
+                                  << (static_cast<uint32_t>(t) + 1u)
+                                  << " first=" << n_bound
+                                  << " lifetime=" << lifetime_bound
+                                  << " bsp=" << static_cast<unsigned>(bsp)
+                                  << std::endl;
+                    }
                     // The output replaces the consumed source in one unified
                     // quotient-maplet hash space. Compute the contract from
                     // the map's distinct-hash sketch: every nonempty level
@@ -4407,24 +4673,19 @@ bool Database::TryCompactOneTier() {
                     // mean candidates and memory, not query-hit probability.
                     uint32_t contract_keff = trl_map_->ContractKeffForLevel(
                         dst_li, n_bound, {src_li});
-                    // Fixed-first: size only for the population that exists
-                    // after THIS merge.  Do not pre-spend bits for a future
-                    // bottom fold.  When that fold actually happens, every
-                    // surviving key is in the merge stream with its full hash,
-                    // so Temporally-Regenerative Lookahead re-witnesses it at
-                    // the then-current global K.  Between folds a small amount
-                    // of regeneration debt is explicit and acceptable; hidden
-                    // future-population pre-sizing is not.
-                    // Every surviving output key is re-witnessed from its full
-                    // hash by CompactRuns.  Size the new destination for its
-                    // own contract; source information bounds only retirement
-                    // matching and must never cap the freshly encoded output.
+                    // K remains distinct from quotient capacity. Every output
+                    // key is re-witnessed from its full hash, so its fingerprint
+                    // field uses the current regeneration contract. The
+                    // lifetime bound above changes only bsp (preallocated
+                    // slots); it does not pretend future physical routes are
+                    // already distinct hashes or pre-spend additional K bits.
                     const uint32_t keff = contract_keff;
                     const uint8_t la = static_cast<uint8_t>(
                         std::clamp<uint32_t>(keff > bsp ? keff - bsp : 1, 1, 56));
                     if (std::getenv("AXIOM_TRANSFER_TRACE") != nullptr) {
                         std::cerr << "[empty-destination-birth] src=" << src_li
                                   << " dst=" << dst_li << " n=" << n_bound
+                                  << " lifetime=" << lifetime_bound
                                   << " contract-k=" << contract_keff
                                   << " bsp=" << static_cast<unsigned>(bsp)
                                   << " la=" << static_cast<unsigned>(la)
@@ -4441,6 +4702,21 @@ bool Database::TryCompactOneTier() {
                         claimed.clear();
                         requeue_fused_sets();
                         continue;
+                    }
+                    // ResizeEmptyLevel can return true after an advisory-empty
+                    // race without changing the populated level. Publish a
+                    // capacity floor only if the physical table actually
+                    // reached that derived geometry.
+                    const uint8_t capacity_bsp =
+                        GeometricTierCapacityBitSpacePower(output_tier);
+                    if (capacity_bsp != 0) {
+                        const auto resized_layout = trl_map_->GetLevelLayout();
+                        if (dst_li < resized_layout.size() &&
+                            resized_layout[dst_li].cfg.bitSpacePower >=
+                                capacity_bsp) {
+                            trl_map_->SetLevelLoadBitSpaceFloor(
+                                dst_li, capacity_bsp);
+                        }
                     }
                 }
                 // A resident-bottom fold freezes both participating levels
@@ -4603,7 +4879,9 @@ bool Database::TryCompactOneTier() {
             std::cerr << os.str() << std::endl;
         }
 
-        uint32_t bottom_keff_floor = 0;
+        const uint32_t bottom_keff_floor =
+            combined_bottom && geometric_front_insertion_enabled_
+                ? front_regeneration_keff_floor_ : 0u;
 
         struct RouteRetirementWindow {
             uint16_t output_route_num = 0;
@@ -5063,8 +5341,10 @@ bool Database::TryCompactOneTier() {
             // level empty while its source/destination tier reservations are
             // still held. Widen it now, before unclaim lets an upstream merge
             // publish a new run into the just-emptied tier. This is the
-            // rewrite-free 2->4 / 4->8 regrading step.
-            RegradeEmptiedTier(static_cast<uint32_t>(t));
+            // Tail-v1 must finish its staged 2->4 / 4->8 regrade. Front-v2
+            // never changes an occupied tier's identity or value width.
+            if (!geometric_front_insertion_enabled_)
+                RegradeEmptiedTier(static_cast<uint32_t>(t));
             unclaim();
             // Event-driven joints: this commit freed the input tier's ids
             // (unblocks the flush gate / L0 id waiters when t == 0) and may
@@ -5161,15 +5441,90 @@ bool Database::EnsureTierExists(uint32_t tier) {
     return false;
 }
 
+uint64_t Database::GeometricTierCapacityEntries(uint32_t tier) const {
+    if (!geometric_front_insertion_enabled_ ||
+        front_leaf_capacity_entries_ == 0 || tier == 0)
+        return 0;
+    const size_t num_tiers = bucket_id_allocator_->NumTiers();
+    if (tier >= num_tiers - 1u) return 0;  // stable bottom sizes from residents
+
+    uint64_t capacity = front_leaf_capacity_entries_;
+    for (uint32_t t = 2; t <= tier; ++t) {
+        const uint64_t fanout = RunsPerMergeForTier(t);
+        if (fanout != 0 && capacity > UINT64_MAX / fanout)
+            return UINT64_MAX;
+        capacity *= fanout;
+    }
+    return capacity;
+}
+
+uint8_t Database::GeometricTierCapacityBitSpacePower(uint32_t tier) const {
+    const uint64_t capacity = GeometricTierCapacityEntries(tier);
+    if (capacity == 0) return 0;
+    const double fill = config_.trlmap_governor_fill_target > 0.0
+        ? config_.trlmap_governor_fill_target : 0.785;
+    uint8_t bsp = 10;
+    while (bsp < 60u &&
+           static_cast<double>(uint64_t{1} << bsp) * fill <
+               static_cast<double>(capacity)) {
+        ++bsp;
+    }
+    return bsp;
+}
+
+void Database::RestoreGeometricCapacityFloors() {
+    if (!geometric_front_insertion_enabled_ ||
+        front_leaf_capacity_entries_ == 0 || !bucket_id_allocator_ ||
+        !trl_map_) {
+        return;
+    }
+    const auto layout = trl_map_->GetLevelLayout();
+    const size_t num_tiers = bucket_id_allocator_->NumTiers();
+    // A physical level retains the largest structural capacity epoch whose
+    // table it already carries. This reconstructs sticky floors after reopen
+    // without adding mutable per-level policy to the durable TRL layout. It
+    // never enlarges a populated table: a shifted older level below its new
+    // lifetime size continues naturally until its next empty regeneration.
+    for (uint32_t tier = 1; static_cast<size_t>(tier) + 1u < num_tiers;
+         ++tier) {
+        const uint32_t level = RoutingLevelForTier(tier);
+        if (level >= layout.size()) continue;
+        const uint8_t current_bsp = layout[level].cfg.bitSpacePower;
+        uint8_t paid_floor = 0;
+        for (uint32_t epoch_tier = 1; epoch_tier <= tier; ++epoch_tier) {
+            const uint8_t epoch_bsp =
+                GeometricTierCapacityBitSpacePower(epoch_tier);
+            if (epoch_bsp != 0 && epoch_bsp <= current_bsp)
+                paid_floor = std::max(paid_floor, epoch_bsp);
+        }
+        if (paid_floor != 0)
+            trl_map_->SetLevelLoadBitSpaceFloor(level, paid_floor);
+    }
+}
+
 bool Database::PersistTierLayout(uint32_t active_graded_tiers) const {
     const std::string path = config_.data_directory + "/layout.meta";
     const std::string temp = path + ".tmp";
     const std::string record =
-        "format=geometric-v1 k_l0=" + std::to_string(config_.k_l0) +
+        std::string(geometric_front_insertion_enabled_
+                        ? "format=geometric-front-v2 k_l0="
+                        : "format=geometric-v1 k_l0=") +
+        std::to_string(config_.k_l0) +
         " k_general=" + std::to_string(config_.k_general) +
         " l0gens=" + std::to_string(config_.l0_max_generations) +
         " active_graded=" + std::to_string(active_graded_tiers) +
-        " bottom_target=3/4\n";
+        " bottom_target=3/4" +
+        (geometric_front_insertion_enabled_
+             ? " guard_source_max_seq=" +
+                   (front_deepening_source_max_seq_
+                        ? std::to_string(*front_deepening_source_max_seq_)
+                        : std::string("none")) +
+                   " horizon_keff=" +
+                   std::to_string(front_regeneration_keff_floor_) +
+                   " leaf_capacity=" +
+                   std::to_string(front_leaf_capacity_entries_)
+             : std::string()) +
+        "\n";
     const int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC,
                           0644);
     if (fd < 0) return false;
@@ -5202,11 +5557,32 @@ bool Database::DeepenBeforeBottom(uint64_t expected_geometry_epoch) {
     if (tier_geometry_epoch_.load(std::memory_order_acquire) !=
             expected_geometry_epoch ||
         in_flight_compactions_.load(std::memory_order_acquire) != 0 ||
-        !merging_tiers_.empty() || !BottomShouldDeepen())
+        !merging_tiers_.empty() ||
+        (geometric_front_insertion_enabled_
+             ? !geometric_deepening_pending_.load(std::memory_order_acquire)
+             : !BottomShouldDeepen()))
         return false;
 
     const size_t old_num_tiers = bucket_id_allocator_->NumTiers();
-    const uint32_t new_tier = static_cast<uint32_t>(old_num_tiers - 1);
+    const uint32_t new_tier = geometric_front_insertion_enabled_
+        ? 1u : static_cast<uint32_t>(old_num_tiers - 1);
+    std::optional<uint64_t> source_max_seq;
+    if (geometric_front_insertion_enabled_) {
+        const uint32_t source_tier = static_cast<uint32_t>(old_num_tiers - 2u);
+        const auto source_runs =
+            bucket_id_allocator_->GetCompleteRunsInTier(source_tier);
+        for (const auto& run : source_runs) {
+            if (!source_max_seq || run.max_seq > *source_max_seq)
+                source_max_seq = run.max_seq;
+        }
+        if (!source_max_seq ||
+            (front_deepening_source_max_seq_ &&
+             *front_deepening_source_max_seq_ == *source_max_seq)) {
+            geometric_deepening_pending_.store(false,
+                                                std::memory_order_release);
+            return false;
+        }
+    }
     const auto layout = trl_map_->GetLevelLayout();
     if (layout.size() >= kTrlMaxLevels) {
         std::cerr << "[tiering] FATAL: geometric depth exhausted TRL level "
@@ -5224,14 +5600,68 @@ bool Database::DeepenBeforeBottom(uint64_t expected_geometry_epoch) {
         std::abort();
     }
     const uint32_t value_base = max_id + 1u;
+    // A front insertion starts the next geometric growth epoch. Reserve one
+    // integral K epoch at full-hash regeneration boundaries: this covers the
+    // entire cardinality interval until the next K threshold (a doubling in
+    // representable distinct hashes) without rewriting any already-populated
+    // level. Repeated front insertions advance the floor one epoch at a time.
+    uint32_t prospective_horizon = front_regeneration_keff_floor_;
+    if (geometric_front_insertion_enabled_) {
+        const uint64_t bottom_entries = std::max<uint64_t>(
+            1, trl_map_->GetLevelPackedEntryCount(bottom_routing_level_));
+        const uint32_t current_contract = trl_map_->ContractKeffForLevel(
+            bottom_routing_level_, bottom_entries, {}, false);
+        prospective_horizon = std::min<uint32_t>(
+            64u, std::max(front_regeneration_keff_floor_, current_contract) +
+                     (current_contract < 64u ? 1u : 0u));
+
+        // The displaced tier immediately below L0 contains the same class of
+        // runs the new front will receive. Scale its measured full-cohort
+        // population by the fanout ratio instead of guessing from bytes or a
+        // benchmark target. Deeper lifetime capacities follow mechanically
+        // from their run fanouts (leaf, leaf*K2, leaf*K2*K3, ...).
+        const uint32_t displaced_li = RoutingLevelForTier(1u);
+        const uint64_t displaced_entries = std::max<uint64_t>(
+            1, trl_map_->GetLevelPackedEntryCount(displaced_li));
+        const uint64_t displaced_fanout = std::max<uint32_t>(
+            1u, RunsPerMergeForTier(1u));
+        uint64_t scaled_leaf = UINT64_MAX;
+        if (displaced_entries <=
+            (UINT64_MAX - (displaced_fanout - 1u)) / config_.k_general) {
+            scaled_leaf =
+                (displaced_entries * config_.k_general +
+                 displaced_fanout - 1u) / displaced_fanout;
+        }
+        front_leaf_capacity_entries_ = std::max(
+            front_leaf_capacity_entries_, scaled_leaf);
+    }
+
     TRLMap::LevelConfig cfg;
-    cfg.bitSpacePower = static_cast<uint8_t>(
+    uint32_t birth_bsp = static_cast<uint32_t>(
         std::clamp(config_.trlmap_bit_space_power, 10, 63));
-    cfg.lookaheadBits = static_cast<uint8_t>(
+    if (geometric_front_insertion_enabled_ &&
+        front_leaf_capacity_entries_ != 0) {
+        const double fill = config_.trlmap_governor_fill_target > 0.0
+            ? config_.trlmap_governor_fill_target : 0.785;
+        birth_bsp = 10;
+        while (birth_bsp < 60u &&
+               static_cast<double>(uint64_t{1} << birth_bsp) * fill <
+                   static_cast<double>(front_leaf_capacity_entries_))
+            ++birth_bsp;
+    }
+    cfg.bitSpacePower = static_cast<uint8_t>(birth_bsp);
+    const uint32_t seed_la = static_cast<uint32_t>(
         std::clamp(config_.trlmap_lookahead_bits, 1, 255));
-    cfg.valueBits = BitsForRange(2);
+    const uint32_t horizon_la = prospective_horizon > cfg.bitSpacePower
+        ? prospective_horizon - cfg.bitSpacePower : 1u;
+    cfg.lookaheadBits = static_cast<uint8_t>(std::clamp<uint32_t>(
+        geometric_front_insertion_enabled_ ? horizon_la : seed_la,
+        1u, std::min<uint32_t>(255u, 64u - cfg.bitSpacePower)));
+    const uint32_t routable_runs = geometric_front_insertion_enabled_
+        ? config_.k_general : 2u;
+    cfg.valueBits = BitsForRange(routable_runs);
     cfg.valueMin = static_cast<uint16_t>(value_base);
-    cfg.valueMax = static_cast<uint16_t>(value_base + 1u);
+    cfg.valueMax = static_cast<uint16_t>(value_base + routable_runs - 1u);
 
     // Durability order: publish+fsync the empty TRL range first, then expose
     // its allocator range, then atomically advance layout.meta. A crash before
@@ -5242,8 +5672,18 @@ bool Database::DeepenBeforeBottom(uint64_t expected_geometry_epoch) {
                      "level" << std::endl;
         std::abort();
     }
-    const uint32_t inserted =
-        bucket_id_allocator_->InsertTierBeforeBottom(config_.k_general);
+    const uint32_t appended_level = static_cast<uint32_t>(layout.size());
+    if (geometric_front_insertion_enabled_)
+        trl_map_->SetLevelLoadBitSpaceFloor(appended_level,
+                                            cfg.bitSpacePower);
+    if (geometric_front_insertion_enabled_) {
+        front_regeneration_keff_floor_ = prospective_horizon;
+        trl_map_->SetRegenerationKeffFloor(
+            front_regeneration_keff_floor_);
+    }
+    const uint32_t inserted = geometric_front_insertion_enabled_
+        ? bucket_id_allocator_->InsertTierAt(1u, config_.k_general)
+        : bucket_id_allocator_->InsertTierBeforeBottom(config_.k_general);
     if (inserted != new_tier) {
         std::cerr << "[tiering] FATAL: allocator inserted geometric tier at "
                   << inserted << " expected " << new_tier << std::endl;
@@ -5251,6 +5691,8 @@ bool Database::DeepenBeforeBottom(uint64_t expected_geometry_epoch) {
     }
     const uint32_t active_graded = static_cast<uint32_t>(
         bucket_id_allocator_->NumTiers() - 1);
+    if (geometric_front_insertion_enabled_)
+        front_deepening_source_max_seq_ = source_max_seq;
     if (!PersistTierLayout(active_graded)) {
         std::cerr << "[tiering] FATAL: could not persist active geometric depth"
                   << std::endl;
@@ -5259,18 +5701,34 @@ bool Database::DeepenBeforeBottom(uint64_t expected_geometry_epoch) {
     tier_geometry_epoch_.fetch_add(1, std::memory_order_release);
     geometric_deepenings_.fetch_add(1, std::memory_order_relaxed);
     geometric_deepening_pending_.store(false, std::memory_order_release);
-    std::cerr << "[tiering] geometric-deepen active-graded=" << active_graded
-              << " current-shape=";
+    std::cerr << "[tiering] "
+              << (geometric_front_insertion_enabled_
+                      ? "geometric-front-deepen" : "geometric-deepen")
+              << " active-graded=" << active_graded << " shape=";
     for (uint32_t tier = 0; tier < active_graded; ++tier) {
         if (tier) std::cerr << ',';
         std::cerr << RunsPerMergeForTier(tier);
     }
-    std::cerr << ",1 target-shape=";
-    for (uint32_t tier = 0; tier < active_graded; ++tier) {
-        if (tier) std::cerr << ',';
-        std::cerr << RunsPerMergeForTierOf(tier, active_graded);
+    std::cerr << ",1";
+    if (!geometric_front_insertion_enabled_) {
+        std::cerr << " target-shape=";
+        for (uint32_t tier = 0; tier < active_graded; ++tier) {
+            if (tier) std::cerr << ',';
+            std::cerr << RunsPerMergeForTierOf(tier, active_graded);
+        }
+        std::cerr << ",1";
     }
-    std::cerr << ",1 bottom-share-target=3/4" << std::endl;
+    std::cerr << " bottom-share-target=3/4"
+              << (geometric_front_insertion_enabled_
+                      ? " trigger=guaranteed-post-fold horizon-keff=" +
+                            std::to_string(front_regeneration_keff_floor_) +
+                            " leaf-capacity=" +
+                            std::to_string(front_leaf_capacity_entries_) +
+                            " front-bsp=" +
+                            std::to_string(static_cast<unsigned>(
+                                cfg.bitSpacePower))
+                      : "")
+              << std::endl;
     return true;
 }
 
