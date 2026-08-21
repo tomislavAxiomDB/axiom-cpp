@@ -198,11 +198,11 @@ run_one() {
   # that process and emits one device row per second, so use the measured load
   # duration to isolate the foreground RUN interval. Two samples at each edge
   # are excluded to keep phase transitions out of the average.
-  run_disk_line=$(awk -v load="${load_s:-0}" -v run="${run_s:-0}" '
+  run_disk_line=$(awk -v loadsec="${load_s:-0}" -v runsec="${run_s:-0}" '
     $1=="nvme1n1" {
       sample++
-      first=int(load)+3
-      last=int(load+run)-2
+      first=int(loadsec)+3
+      last=int(loadsec+runsec)-2
       if (sample >= first && sample <= last) {
         n++; riops+=$2; rmib+=$3; rawait+=$6
         wiops+=$8; wmib+=$9; wawait+=$12
