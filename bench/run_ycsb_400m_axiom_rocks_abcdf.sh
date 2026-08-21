@@ -219,11 +219,14 @@ run_one() {
   if [[ ${rc} -ne 0 ]]; then gate=FAILED; reason="benchmark_exit_${rc}"; fi
   if ! grep -Fqx "Load operations(ops): ${records}" "${log}"; then gate=FAILED; reason=load_count; fi
   if ! grep -Fqx "Run operations(ops): ${operations}" "${log}"; then gate=FAILED; reason=run_count; fi
-  if grep -Eq 'FATAL|READ-FAILED|INSERT-FAILED|UPDATE-FAILED|status=incomplete' "${log}"; then
-    gate=FAILED; reason=fatal_or_operation_failure
-  fi
   if [[ ${engine} == AXIOM ]] && ! grep -Fq 'K_FIELD_DRIFT_LEVELS=0' "${log}"; then
     gate=FAILED; reason=k_field_drift
+  fi
+  # A fatal exit necessarily omits end-of-run drift telemetry. Keep the direct
+  # failure as the final reason instead of overwriting it with the secondary
+  # missing-telemetry symptom.
+  if grep -Eq 'FATAL|READ-FAILED|INSERT-FAILED|UPDATE-FAILED|status=incomplete' "${log}"; then
+    gate=FAILED; reason=fatal_or_operation_failure
   fi
   {
     printf 'state=%s\nreason=%s\nexit=%s\nengine=%s\nworkload=%s\narm=%s\n' \
