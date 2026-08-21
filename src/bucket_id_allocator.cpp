@@ -62,8 +62,10 @@ BucketIdAllocator::BucketIdAllocator(const std::string& data_directory, uint32_t
       tier_ranges_(std::move(tier_ranges)) {
   if (tier_ranges_.empty())
     tier_ranges_.push_back({0, max_bucket_id});
-  for (uint32_t i = 0; i <= max_bucket_id; ++i)
+  for (uint32_t i = 0;; ++i) {
     free_set_.push_back(i);
+    if (i == max_bucket_id) break;
+  }
 }
 
 int BucketIdAllocator::tierOfLocked(uint32_t bucket_id) const {
@@ -92,13 +94,36 @@ std::pair<uint32_t, uint32_t> BucketIdAllocator::TierRange(uint32_t tier) const 
 
 uint32_t BucketIdAllocator::AddTier(uint32_t range_size) {
   std::lock_guard<std::mutex> lock(mutex_);
+  if (range_size == 0 || max_bucket_id_ > UINT32_MAX - range_size)
+    return UINT32_MAX;
   const uint32_t lo = max_bucket_id_ + 1;
   const uint32_t hi = lo + range_size - 1;
   tier_ranges_.push_back({lo, hi});
-  for (uint32_t id = lo; id <= hi; ++id)
+  for (uint32_t id = lo;; ++id) {
     free_set_.push_back(id);
+    if (id == hi) break;
+  }
   max_bucket_id_ = hi;
   return static_cast<uint32_t>(tier_ranges_.size() - 1);
+}
+
+uint32_t BucketIdAllocator::InsertTierBeforeBottom(uint32_t range_size) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (tier_ranges_.empty() || range_size == 0 ||
+      max_bucket_id_ > UINT32_MAX - range_size)
+    return UINT32_MAX;
+  const uint32_t lo = max_bucket_id_ + 1;
+  const uint32_t hi = lo + range_size - 1;
+  const size_t bottom = tier_ranges_.size() - 1;
+  tier_ranges_.insert(tier_ranges_.begin() +
+                          static_cast<std::vector<std::pair<uint32_t, uint32_t>>::difference_type>(bottom),
+                      {lo, hi});
+  for (uint32_t id = lo;; ++id) {
+    free_set_.push_back(id);
+    if (id == hi) break;
+  }
+  max_bucket_id_ = hi;
+  return static_cast<uint32_t>(bottom);
 }
 
 std::string BucketIdAllocator::allocateFromRangeLocked(uint32_t lo, uint32_t hi, std::error_code& ec) {
@@ -134,8 +159,10 @@ bool BucketIdAllocator::Load(std::error_code& ec) {
   std::error_code fec;
   if (!std::filesystem::exists(data_directory_, fec)) {
     if (fec) ec = fec;
-    for (uint32_t i = 0; i <= max_bucket_id_; ++i)
+    for (uint32_t i = 0;; ++i) {
       free_set_.push_back(i);
+      if (i == max_bucket_id_) break;
+    }
     return true;  // empty dir is ok
   }
   for (const auto& entry : std::filesystem::directory_iterator(data_directory_, fec)) {
@@ -167,9 +194,10 @@ bool BucketIdAllocator::Load(std::error_code& ec) {
     used_ids.insert(id);
   }
 
-  for (uint32_t i = 0; i <= max_bucket_id_; ++i) {
+  for (uint32_t i = 0;; ++i) {
     if (used_ids.count(i) == 0)
       free_set_.push_back(i);
+    if (i == max_bucket_id_) break;
   }
 
   return removeOrphanMarkers(ec);

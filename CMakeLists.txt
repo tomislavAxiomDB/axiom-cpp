@@ -192,6 +192,13 @@ if(BUILD_TESTING)
     add_test(NAME trl_governor_freeze COMMAND test_trl_governor_freeze)
     set_tests_properties(trl_governor_freeze PROPERTIES TIMEOUT 10)
 
+    add_executable(test_geometric_deepening
+        tests/test_geometric_deepening.cpp
+    )
+    target_link_libraries(test_geometric_deepening PRIVATE axiom_core)
+    add_test(NAME geometric_deepening COMMAND test_geometric_deepening)
+    set_tests_properties(geometric_deepening PROPERTIES TIMEOUT 120)
+
     add_executable(test_memtable_budget
         tests/test_memtable_budget.cpp
     )

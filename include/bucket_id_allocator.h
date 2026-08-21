@@ -15,9 +15,11 @@ namespace axiom {
 // via marker files: bucket-<id>-<min_seq>-<max_seq>.marker (filename only; no content).
 // Recency = newest first = sort by max_seq descending.
 //
-// Tiers (size-tiered compaction): the ID space may be partitioned into contiguous
-// per-tier ranges. A run's tier membership is implicit in its bucket ID. L0 runs
-// draw from tier 0; compaction outputs draw from an explicit tier.
+// Tiers (size-tiered compaction): the ID space is partitioned into disjoint
+// per-tier ranges. Logical order need not equal physical-ID order: geometric
+// deepening appends fresh IDs but inserts their range immediately before the
+// stable logical bottom. A run's tier membership is implicit in its bucket ID.
+// L0 runs draw from tier 0; compaction outputs draw from an explicit tier.
 class BucketIdAllocator {
 public:
   // A live run described for tier scheduling.
@@ -34,8 +36,9 @@ public:
 
   // data_directory: where marker files live (e.g. same as DB data dir).
   // max_bucket_id: inclusive upper bound; valid IDs are 0..max_bucket_id (e.g. (1<<valueBits)-1).
-  // tier_ranges: inclusive [lo, hi] ID range per tier, ascending and non-overlapping,
-  // within [0, max_bucket_id]. Empty means one tier covering the whole space.
+  // tier_ranges: inclusive [lo, hi] ID range per logical tier, disjoint and
+  // within [0, max_bucket_id]. Physical order is not required. Empty means one
+  // tier covering the whole space.
   BucketIdAllocator(const std::string& data_directory, uint32_t max_bucket_id,
                     std::vector<std::pair<uint32_t, uint32_t>> tier_ranges = {});
 
@@ -80,6 +83,13 @@ public:
   // level). Returns the new tier's index. The caller must make the matching
   // TRLMap level routable BEFORE allocating from this tier.
   uint32_t AddTier(uint32_t range_size);
+
+  // Append a fresh physical ID range, but insert it immediately before the
+  // logical bottom tier.  Geometric deepening must leave the stable bottom's
+  // existing IDs untouched while adding a new graded tier above it.  Returns
+  // the inserted logical tier index, or UINT32_MAX when no bottom exists or
+  // the uint32 ID space cannot hold the requested range.
+  uint32_t InsertTierBeforeBottom(uint32_t range_size);
 
   // Inclusive [lo, hi] bucket-ID range owned by a tier.
   std::pair<uint32_t, uint32_t> TierRange(uint32_t tier) const;

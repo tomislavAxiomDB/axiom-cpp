@@ -255,11 +255,10 @@ Database::Database(const DatabaseConfig& config)
             (1u << static_cast<unsigned>(std::clamp(config_.trlmap_value_bits, 1, 16))) - 1;
         bucket_id_allocator_ = std::make_unique<BucketIdAllocator>(config_.data_directory, max_bucket_id);
     } else {
-        // Size-tiered layout: exactly three physical routing levels. The first
-        // two are graded and the third is the stable bottom; deep compaction
-        // rewrites that bottom instead of growing another tier. Each level has
-        // one deterministic contiguous bucket-ID range, reconstructed identically
-        // on restart. Load-driven resizing changes geometry, never tree depth.
+        // Size-tiered base layout: independently live L0-generation routing
+        // levels, two graded levels, and a stable singleton bottom. Future
+        // graded ranges append physically but are inserted logically above that
+        // bottom, so its routing value and alternating file IDs never move.
         // L0's ID space must cover THREE populations, not one: k_l0 complete runs
         // awaiting the merge trigger, every flush currently IN FLIGHT, and runs
         // that complete while a merge is already running. At 2*k_l0 it covered
@@ -275,196 +274,179 @@ Database::Database(const DatabaseConfig& config)
         // L0 is the cheapest level to buy this in. valueBits is per LEVEL --
         // ceil(log2(range)) -- and L0 holds a small transient share of entries
         // (measured 0 of 83M at rest, against 11.2M/47.5M/24.3M in L1/L2/L3), so
-        // the extra bits are charged against very few entries. Deeper tiers keep
-        // 2*k_general: they are merge-rate bound, not flush-parallelism bound.
-        // K_t IS THE ID SPACE. No multiplier, no additive slack: a tier owns exactly K_t
-        // bucket ids, so ceil(log2(K_t)) value bits name every run it can ever hold, and
-        // the merge trigger, the hard cap and the routing range are one number. Anything
-        // added here (the old 2*K_t + num_flush_threads) makes every K_t-derived estimate
-        // -- bsp, FPR, valueBits, space amp -- describe a tier smaller than the one that
-        // actually exists.
+        // the extra bits are charged against very few entries. Deeper graded
+        // tiers reserve k_general physical IDs, but their routable allocation
+        // window remains the current K_t until an empty-tier regrade widens it.
         //
         // In-flight flushes draw from these SAME ids rather than from extra ones, which is
         // why num_flush_threads is clamped to k_l0 above: a flush with no id cannot
         // proceed, so more flushers than tier-0 ids is unsatisfiable by construction, and
         // contention for the last free id is resolved by waiting (the flush gate), not by
         // widening the range.
-        // Arch v2 4f: FIXED graded depth. The tree never deepens at runtime --
-        // the growing bottom absorbs scale (memtable growth keeps ratios
-        // fixed), so every graded tier exists from construction; empty deep
-        // tiers cost nothing (both generation slots detached until first use).
-        // This also removes the append-only conflict a movable bottom id range
-        // would create: all ranges are positional and final from day one.
-        // Depth 2 graded (t0 K=k_l0, t1 K=2) + bottom reproduces the pre-4f
-        // effective cascade exactly, with the growing bottom replacing the old
-        // deepest tier: combined merges fire from ~2x t0-merge volume up.
-        // Four logical tiers: a four-slot L0 ring, L1 (four runs), L2
-        // (two runs), and the stable bottom. The four L0 routing levels are
-        // simultaneously live generations, never source/destination mirrors.
+        // Geometric format v1 starts at 8,4,2,1 and appends a new physical ID
+        // and TRL range whenever the stable bottom owns at least 3/4 of durable
+        // route entries at its next fold boundary.  The new range is inserted
+        // LOGICALLY above the bottom, so the bottom's three physical IDs and its
+        // zero-bit routing identity never move.  Older fixed-format directories
+        // remain readable but are not silently reinterpreted as this format:
+        // their narrow physical ranges cannot safely widen from 4/2 to 8/4.
+        if (config_.k_l0 < 2 || config_.l0_max_generations == 0 ||
+            config_.k_general < 2) {
+            throw std::invalid_argument(
+                "geometric tiering requires k_l0>=2, l0gens>0, and k_general>=2");
+        }
         size_t tiers_needed = 3;
+        bool any = false;
         {
-            uint32_t max_marker_id = 0;
-            bool any = false;
             std::error_code fec;
             for (const auto& entry : std::filesystem::directory_iterator(config_.data_directory, fec)) {
                 if (fec) break;
                 std::string name = entry.path().filename().string();
                 if (name.rfind("bucket-", 0) != 0 || name.size() < 8) continue;
                 if (name.find(".marker") == std::string::npos) continue;
-                try {
-                    uint32_t id = static_cast<uint32_t>(std::stoul(name.substr(7)));
-                    max_marker_id = std::max(max_marker_id, id);
-                    any = true;
-                } catch (...) {
-                }
+                any = true;
+                break;
             }
-            // LAYOUT GUARD. Tier membership is implicit in the bucket id, so the line
-            // below RECONSTRUCTS the tier count by inverting the id->tier mapping over
-            // whatever markers exist. That inversion is only valid under the SAME K_t the
-            // ids were minted with: the ranges are functions of K_t, so reopening with a
-            // different K_t silently re-partitions existing ids and maps live runs to the
-            // wrong tiers. Observed 2026-07-26 after K_t went 4 -> 8 (ranges 28/8 -> 8/8):
-            // markers from an earlier layout inverted to 9 tiers for 2.7M keys, where the
-            // cascade permits 3-4. That looked like a compaction bug and was not one.
-            //
-            // So the layout is PERSISTED and a mismatch is refused rather than re-derived.
-            // Silently continuing is data loss: runs become unreachable at their recorded
-            // tier and merges would consume the wrong inputs.
             const std::string layout_path = config_.data_directory + "/layout.meta";
-            // k_l0 and k_general are the whole layout: the id ranges are functions of
-            // k_general alone, and the graded schedule is derived from the live tier COUNT
-            // rather than from any persisted parameter, so nothing else needs recording.
-            const std::string layout_now =
+            const std::string legacy_layout =
                 "k_l0=" + std::to_string(config_.k_l0) +
                 " k_general=" + std::to_string(config_.k_general) +
                 " levels=4 l0gens=" + std::to_string(config_.l0_max_generations) +
                 " l1runs=4 l2runs=2 bottom_vb=0\n";
-            if (any) {
+            std::string prev;
+            if (std::filesystem::is_regular_file(layout_path, fec) && !fec) {
                 std::ifstream lin(layout_path);
-                std::string prev((std::istreambuf_iterator<char>(lin)),
-                                 std::istreambuf_iterator<char>());
-                if (prev.empty()) {
+                prev.assign(std::istreambuf_iterator<char>(lin),
+                            std::istreambuf_iterator<char>());
+            }
+            if (prev.empty()) {
+                if (any) {
                     std::cerr << "[layout] FATAL: data directory holds runs but no "
-                                 "layout.meta; its K_t is unknown, so tier membership "
-                                 "cannot be reconstructed safely. Refusing to open."
+                                 "layout.meta; refusing ambiguous tier recovery"
                               << std::endl;
                     std::abort();
                 }
-                if (prev != layout_now) {
-                    std::cerr << "[layout] FATAL: K_t mismatch. directory was written with '"
-                              << prev.substr(0, prev.find('\n'))
-                              << "', this process has '"
-                              << layout_now.substr(0, layout_now.find('\n'))
-                              << "'. Tier ranges are functions of K_t, so reopening would "
-                                 "map existing runs to the wrong tiers. Refusing to open."
-                              << std::endl;
-                    std::abort();
+                geometric_deepening_enabled_ = true;
+                if (!PersistTierLayout(static_cast<uint32_t>(tiers_needed))) {
+                    throw std::runtime_error("could not persist geometric tier layout");
                 }
+            } else if (prev == legacy_layout) {
+                geometric_deepening_enabled_ = false;
             } else {
-                std::ofstream lout(layout_path, std::ios::trunc);
-                lout << layout_now;
+                std::istringstream in(prev);
+                std::string format, k0, kg, l0g, active, target;
+                const bool parsed = static_cast<bool>(
+                    in >> format >> k0 >> kg >> l0g >> active >> target);
+                std::string trailing;
+                const bool has_trailing_token = static_cast<bool>(in >> trailing);
+                if (!parsed || has_trailing_token ||
+                    format != "format=geometric-v1" ||
+                    k0 != "k_l0=" + std::to_string(config_.k_l0) ||
+                    kg != "k_general=" + std::to_string(config_.k_general) ||
+                    l0g != "l0gens=" + std::to_string(config_.l0_max_generations) ||
+                    target != "bottom_target=3/4" ||
+                    active.rfind("active_graded=", 0) != 0) {
+                    std::cerr << "[layout] FATAL: incompatible tier layout '"
+                              << prev.substr(0, prev.find('\n')) << "'" << std::endl;
+                    std::abort();
+                }
+                try {
+                    const std::string encoded_depth = active.substr(14);
+                    size_t consumed = 0;
+                    tiers_needed = std::stoul(encoded_depth, &consumed);
+                    if (consumed != encoded_depth.size()) tiers_needed = 0;
+                } catch (...) {
+                    tiers_needed = 0;
+                }
+                if (tiers_needed < 3 ||
+                    config_.l0_max_generations > kTrlMaxLevels ||
+                    tiers_needed >
+                        kTrlMaxLevels - config_.l0_max_generations) {
+                    std::cerr << "[layout] FATAL: invalid active geometric depth="
+                              << tiers_needed << std::endl;
+                    std::abort();
+                }
+                geometric_deepening_enabled_ = true;
             }
-            if (any) {
-                // WHICH TIER OWNS max_marker_id. Every tier's id range is exactly
-                // k_general wide -- see the range loop below, where range_size is the CAP
-                // precisely so K_t can re-grade without moving an id -- so the inversion
-                // is a division, and it MUST use the same constant the range loop uses or
-                // the two silently drift apart.
-                //
-                // DO NOT sum the graded schedule here. That was tried and was wrong twice
-                // over. First, the ranges do not differ per tier, so there is nothing to
-                // sum. Second, KForTier() reads bucket_id_allocator_->NumTiers(), and in
-                // this branch the allocator is not constructed until the end of the
-                // constructor -- so the call took its null fallback, treated every tier as
-                // the deepest, and walked 8,2,2,2,... A 3-tier database (marker ids 16-23)
-                // then reconstructed as 6 to 9 tiers, reproducing the "9 tiers for 2.7M
-                // keys" symptom the layout guard above was written for. The guard cannot
-                // catch this one: k_l0/k_general match, so the layout string matches.
-                // Neither bench exercises it either -- gate.sh passes --clear-data and the
-                // churn bench starts empty -- so it has to be right by construction.
-                // 4f: depth is FIXED (graded tiers + bottom, layout-string
-                // guarded); no inversion from marker ids -- the bottom's two
-                // ids sit past the graded ranges and would skew a division.
-                (void)max_marker_id;
-            }
+        }
+        if (config_.l0_max_generations > kTrlMaxLevels ||
+            tiers_needed > kTrlMaxLevels - config_.l0_max_generations) {
+            throw std::invalid_argument(
+                "initial tier depth exceeds the TRL level capacity");
+        }
+        const uint64_t l0_range_64 =
+            static_cast<uint64_t>(config_.k_l0) *
+            static_cast<uint64_t>(config_.l0_max_generations);
+        const uint64_t t1_range_64 = geometric_deepening_enabled_
+            ? config_.k_general : config_.l0_max_generations;
+        const uint64_t t2_range_64 = geometric_deepening_enabled_
+            ? config_.k_general : 2u;
+        if (l0_range_64 + t1_range_64 + t2_range_64 + 2u > UINT16_MAX) {
+            throw std::invalid_argument(
+                "initial tier IDs exceed the uint16 route value space");
         }
         std::vector<TRLMap::LevelConfig> level_cfgs;
-        std::vector<std::pair<uint32_t, uint32_t>> tier_ranges;
-        uint32_t next_id = 0;
-        for (size_t t = 0; t < tiers_needed; ++t) {
-            // The ID RANGE is the CAP, not the current K_t. K_t re-grades upward as the
-            // tree deepens (2 -> 4 -> 8), so a tier must own ids for the MAXIMUM it will
-            // ever hold; ranges are contiguous and positional, and the restart-time
-            // id->tier reconstruction inverts their boundaries, so they cannot move.
-            //
-            // The LEVEL's routable span is the current K_t, and valueBits mirrors it:
-            // allocation is restricted to the low K_t ids of the range, so a 1-bit field
-            // names ids 0..1 of an 8-id range while the tier is deepest, and both span and
-            // field widen as the tier re-grades (WidenLevelValueSpace). Widening is free
-            // because it happens at a cascade boundary, where the level is empty.
-            //
-            // SPAN AND FIELD MUST MOVE TOGETHER. This loop used to set valueMax to the
-            // full CAP span while taking valueBits from K_t, which is self-contradictory:
-            // the TRLMap constructor sizes the requirement as
-            // ceil(log2(valueMax - valueMin + 1)) and throws "valueBits is insufficient
-            // for the configured value range" when the field is narrower. Every tier with
-            // K_t < k_general therefore threw, which is EVERY multi-tier construction --
-            // i.e. reopening any database with 2+ tiers aborted the process. It survived
-            // unnoticed because a fresh database starts at one tier (K_0 = k_l0 = cap, so
-            // the two agreed) and no bench reopens: gate.sh passes --clear-data and the
-            // churn bench starts empty. The gap between span and range is intentional and
-            // the constructor allows it -- it requires ranges to be increasing and
-            // non-overlapping, not contiguous.
-            const uint32_t range_size = t == 0
-                ? config_.k_l0 * config_.l0_max_generations
-                : (t == 1 ? config_.l0_max_generations : 2u);
-            const uint32_t k_t = RunsPerMergeForTierOf(static_cast<uint32_t>(t), tiers_needed);
-            TRLMap::LevelConfig cfg;
-            cfg.bitSpacePower = static_cast<uint8_t>(std::clamp(config_.trlmap_bit_space_power, 1, 63));
-            cfg.lookaheadBits = static_cast<uint8_t>(
-                std::clamp(config_.trlmap_lookahead_bits, 1, 255));
-            if (t == 0) {
-                cfg.valueBits = BitsForRange(config_.k_l0);
-                for (uint32_t generation = 0;
-                     generation < config_.l0_max_generations; ++generation) {
-                    cfg.valueMin = static_cast<uint16_t>(
-                        next_id + generation * config_.k_l0);
-                    cfg.valueMax = static_cast<uint16_t>(
-                        cfg.valueMin + config_.k_l0 - 1);
-                    level_cfgs.push_back(cfg);
-                }
-            } else {
-                cfg.valueBits = BitsForRange(k_t);
-                cfg.valueMin = static_cast<uint16_t>(next_id);
-                cfg.valueMax = static_cast<uint16_t>(next_id + k_t - 1);
-                level_cfgs.push_back(cfg);
-            }
-            tier_ranges.push_back({next_id, next_id + range_size - 1});
-            next_id += range_size;
+        const uint8_t seed_bsp = static_cast<uint8_t>(
+            std::clamp(config_.trlmap_bit_space_power, 10, 63));
+        const uint8_t seed_la = static_cast<uint8_t>(
+            std::clamp(config_.trlmap_lookahead_bits, 1, 255));
+        const uint32_t l0_range_size = static_cast<uint32_t>(l0_range_64);
+        const uint32_t t1_range_size = geometric_deepening_enabled_
+            ? config_.k_general : config_.l0_max_generations;
+        const uint32_t t2_range_size = geometric_deepening_enabled_
+            ? config_.k_general : 2u;
+        const uint32_t t1_base = l0_range_size;
+        const uint32_t t2_base = t1_base + t1_range_size;
+        const uint32_t bottom_base = t2_base + t2_range_size;
+
+        TRLMap::LevelConfig cfg;
+        cfg.bitSpacePower = seed_bsp;
+        cfg.lookaheadBits = seed_la;
+        cfg.valueBits = BitsForRange(config_.k_l0);
+        for (uint32_t generation = 0;
+             generation < config_.l0_max_generations; ++generation) {
+            cfg.valueMin = static_cast<uint16_t>(generation * config_.k_l0);
+            cfg.valueMax = static_cast<uint16_t>(cfg.valueMin + config_.k_l0 - 1);
+            level_cfgs.push_back(cfg);
         }
-        // Arch v2 4f: THE GROWING BOTTOM. One additional rung below the graded
-        // tiers holding a SINGLE ever-growing resident run.
-        // Its value field is 0 bits (the level's sole id IS cfg.valueMin ==
-        // cfg.valueMax; every decode reconstructs valueMin + Unpack(0)), so the
-        // vast majority of all entries carry no value bit at all. The deepest
-        // GRADED tier's consolidation folds the resident in as an input and
-        // rewrites that resident in place -- nothing ever
-        // "spills" to the bottom, and the tree NEVER DEEPENS: scale is absorbed
-        // by memtable growth (growing_bottom_ratio) keeping every ratio fixed.
+        auto append_graded_cfg = [&](uint32_t tier, uint32_t value_base) {
+            const uint32_t k_t = RunsPerMergeForTierOf(tier, tiers_needed);
+            TRLMap::LevelConfig level;
+            level.bitSpacePower = seed_bsp;
+            level.lookaheadBits = seed_la;
+            level.valueBits = BitsForRange(k_t);
+            level.valueMin = static_cast<uint16_t>(value_base);
+            level.valueMax = static_cast<uint16_t>(value_base + k_t - 1);
+            level_cfgs.push_back(level);
+        };
+        append_graded_cfg(1, t1_base);
+        append_graded_cfg(2, t2_base);
+
+        // The stable bottom is physically fixed before every future appended
+        // graded range. Its TRL level therefore keeps this physical index even
+        // when its LOGICAL tier index moves downward as depth grows.
         TRLMap::LevelConfig bottom_cfg;
-        bottom_cfg.bitSpacePower = static_cast<uint8_t>(std::clamp(config_.trlmap_bit_space_power, 1, 63));
-        bottom_cfg.lookaheadBits = static_cast<uint8_t>(std::clamp(config_.trlmap_lookahead_bits, 1, 255));
-        // Three physical file ids permit ordinary old/new replacement plus a
-        // recovery rewrite when a crash leaves both generations as durable
-        // fragments. Routing still has one stable, value-less identity.
+        bottom_cfg.bitSpacePower = seed_bsp;
+        bottom_cfg.lookaheadBits = seed_la;
         bottom_cfg.valueBits = 0;
-        bottom_cfg.valueMin = static_cast<uint16_t>(next_id);
-        bottom_cfg.valueMax = static_cast<uint16_t>(next_id);
-        bottom_route_value_ = static_cast<uint16_t>(next_id);
+        bottom_cfg.valueMin = static_cast<uint16_t>(bottom_base);
+        bottom_cfg.valueMax = static_cast<uint16_t>(bottom_base);
+        bottom_route_value_ = static_cast<uint16_t>(bottom_base);
         bottom_transition_.route_value = bottom_route_value_;
+        bottom_routing_level_ = config_.l0_max_generations + 2u;
         level_cfgs.push_back(bottom_cfg);
-        tier_ranges.push_back({next_id, next_id + 2});
-        next_id += 3;
+        if (geometric_deepening_enabled_) {
+            for (uint32_t tier = 3; tier < tiers_needed; ++tier) {
+                const uint32_t value_base = bottom_base + 3u +
+                    (tier - 3u) * config_.k_general;
+                if (value_base > UINT16_MAX ||
+                    config_.k_general - 1u > UINT16_MAX - value_base) {
+                    throw std::invalid_argument(
+                        "geometric tier IDs exceed the uint16 route space");
+                }
+                append_graded_cfg(tier, value_base);
+            }
+        }
         // Per-SST .trl files are startup recovery witnesses.  Supplying the
         // directory here replays them once while opening the database; live
         // compaction never invokes replay and transfers routes directly from
@@ -473,6 +455,88 @@ Database::Database(const DatabaseConfig& config)
             level_cfgs, 1, config_.data_directory, false,
             config_.trlmap_governor_fpr,
             config_.trlmap_governor_fill_target);
+
+        // trlmap_layout.log is the first durable record in a depth change. If
+        // a crash lands before layout.meta is advanced, recover the extra empty
+        // or newly populated levels from that authoritative log and repair the
+        // lagging scalar metadata before reconstructing allocator ranges.
+        if (geometric_deepening_enabled_) {
+            const size_t base_levels = config_.l0_max_generations + 3u;
+            const auto actual_layout = trl_map_->GetLevelLayout();
+            const size_t actual_levels = actual_layout.size();
+            if (actual_levels < base_levels) {
+                throw std::runtime_error("persisted TRL layout lost base geometric levels");
+            }
+            const size_t actual_graded = 3u + actual_levels - base_levels;
+            if (actual_graded < tiers_needed) {
+                throw std::runtime_error("layout.meta is ahead of durable TRL depth");
+            }
+            tiers_needed = actual_graded;
+            auto validate_graded = [&](uint32_t tier, uint32_t level,
+                                        uint32_t value_base) {
+                if (level >= actual_layout.size())
+                    throw std::runtime_error("persisted geometric tier level is missing");
+                const auto& persisted = actual_layout[level].cfg;
+                const uint32_t span =
+                    static_cast<uint32_t>(persisted.valueMax - persisted.valueMin) + 1u;
+                const uint32_t old_span = RunsPerMergeForTierOf(
+                    tier, tiers_needed > 3 ? tiers_needed - 1u : tiers_needed);
+                const uint32_t new_span =
+                    RunsPerMergeForTierOf(tier, tiers_needed);
+                if (persisted.valueMin != value_base ||
+                    (span != old_span && span != new_span) ||
+                    persisted.valueBits != BitsForRange(span)) {
+                    throw std::runtime_error(
+                        "persisted geometric tier has an invalid routable range");
+                }
+            };
+            for (uint32_t generation = 0;
+                 generation < config_.l0_max_generations; ++generation) {
+                const auto& persisted = actual_layout[generation].cfg;
+                const uint32_t value_base = generation * config_.k_l0;
+                if (persisted.valueMin != value_base ||
+                    persisted.valueMax != value_base + config_.k_l0 - 1u ||
+                    persisted.valueBits != BitsForRange(config_.k_l0)) {
+                    throw std::runtime_error(
+                        "persisted geometric L0 range does not match layout.meta");
+                }
+            }
+            validate_graded(1, config_.l0_max_generations, t1_base);
+            validate_graded(2, config_.l0_max_generations + 1u, t2_base);
+            const auto& persisted_bottom =
+                actual_layout[bottom_routing_level_].cfg;
+            if (persisted_bottom.valueBits != 0 ||
+                persisted_bottom.valueMin != bottom_base ||
+                persisted_bottom.valueMax != bottom_base) {
+                throw std::runtime_error(
+                    "persisted geometric stable-bottom identity changed");
+            }
+            for (uint32_t tier = 3; tier < tiers_needed; ++tier) {
+                const uint32_t value_base = bottom_base + 3u +
+                    (tier - 3u) * config_.k_general;
+                validate_graded(tier, config_.l0_max_generations + tier,
+                                 value_base);
+            }
+            if (!PersistTierLayout(static_cast<uint32_t>(tiers_needed))) {
+                throw std::runtime_error("could not reconcile geometric tier layout");
+            }
+        } else {
+            const auto actual_layout = trl_map_->GetLevelLayout();
+            if (actual_layout.size() != level_cfgs.size()) {
+                throw std::runtime_error(
+                    "legacy fixed tier layout has an invalid routing level count");
+            }
+            for (size_t level = 0; level < level_cfgs.size(); ++level) {
+                const auto& expected = level_cfgs[level];
+                const auto& persisted = actual_layout[level].cfg;
+                if (persisted.valueBits != expected.valueBits ||
+                    persisted.valueMin != expected.valueMin ||
+                    persisted.valueMax != expected.valueMax) {
+                    throw std::runtime_error(
+                        "legacy fixed tier layout has incompatible value ranges");
+                }
+            }
+        }
         // INSERT DELTA. PutHashBatchSection costs O(occupied slots) per CALL (a
         // 64-bit-hash batch spans the level), so buffering routes and folding once
         // per N flushes divides that cost by N. Default 4M entries ~= 3 flushes of
@@ -493,8 +557,22 @@ Database::Database(const DatabaseConfig& config)
             }
             trl_map_->SetInsertDeltaCap(cap);
         }
+        std::vector<std::pair<uint32_t, uint32_t>> tier_ranges;
+        tier_ranges.push_back({0, l0_range_size - 1});
+        tier_ranges.push_back({t1_base, t1_base + t1_range_size - 1});
+        tier_ranges.push_back({t2_base, t2_base + t2_range_size - 1});
+        uint32_t max_bucket_id = bottom_base + 2u;
+        if (geometric_deepening_enabled_) {
+            for (uint32_t tier = 3; tier < tiers_needed; ++tier) {
+                const uint32_t lo = bottom_base + 3u +
+                    (tier - 3u) * config_.k_general;
+                tier_ranges.push_back({lo, lo + config_.k_general - 1u});
+                max_bucket_id = lo + config_.k_general - 1u;
+            }
+        }
+        tier_ranges.push_back({bottom_base, bottom_base + 2u});
         bucket_id_allocator_ = std::make_unique<BucketIdAllocator>(
-            config_.data_directory, next_id - 1, std::move(tier_ranges));
+            config_.data_directory, max_bucket_id, std::move(tier_ranges));
     }
     if (config_.trlmap_widen_fill_ratio > 0.0 || config_.trlmap_governor_fill_target > 0.0) {
         trl_map_->StartLevelLoadWorkers(config_.trlmap_widen_fill_ratio,
@@ -814,14 +892,17 @@ bool Database::TierWantsMerge(uint32_t tier) const {
 }
 
 uint32_t Database::RunsPerMergeForTier(uint32_t tier) const {
-    // Arch v2 4f: the LAST tier is the growing bottom -- a single resident
-    // run per generation half, never self-triggering (it is consumed by the
-    // deepest GRADED tier's consolidation). K=0 keeps TierWantsMerge false;
-    // grading applies to the tiers above it.
+    // The last LOGICAL tier is the stable bottom and never self-triggers.
+    // Existing graded tiers adopt a deeper tree's wider K only after their
+    // next whole-tier merge empties them. The TRL routable span is therefore
+    // the authoritative current fanout during a regrading cascade; computing
+    // directly from depth would jump 2->4 or 4->8 while the old full cohort was
+    // still resident and strand it below the new trigger.
     if (bucket_id_allocator_) {
         const size_t n = bucket_id_allocator_->NumTiers();
         if (n >= 2 && static_cast<size_t>(tier) + 1 == n) return 0;
-        return RunsPerMergeForTierOf(tier, n - 1);
+        if (tier == 0) return config_.k_l0;
+        return TierAddressableWindow(tier);
     }
     // K_t graded by distance from the DEEPEST tier, floored at 2 and capped at k_general:
     // 8,4,2 at three tiers, 8,8,4,2 at four, 8,8,8,4,2 at five. Tier 0 keeps k_l0 so the
@@ -917,7 +998,44 @@ uint32_t Database::L0RoutingLevel(uint64_t generation_seq) const {
 
 uint32_t Database::RoutingLevelForTier(uint32_t tier) const {
     if (tier == 0) return 0;  // callers handling L0 must select its generation
-    return config_.l0_max_generations + tier - 1;
+    if (bucket_id_allocator_ &&
+        static_cast<size_t>(tier) + 1 == bucket_id_allocator_->NumTiers())
+        return bottom_routing_level_;
+    // The initial two graded tiers precede the physical bottom. Every later
+    // graded tier was appended after it, even though it is inserted logically
+    // above it in the allocator's tier vector.
+    return tier <= 2 ? config_.l0_max_generations + tier - 1
+                     : config_.l0_max_generations + tier;
+}
+
+bool Database::BottomShouldDeepen() const {
+    if (!geometric_deepening_enabled_ || !bucket_id_allocator_ || !trl_map_)
+        return false;
+    const size_t num_tiers = bucket_id_allocator_->NumTiers();
+    if (num_tiers < 4) return false;
+    const uint32_t bottom_tier = static_cast<uint32_t>(num_tiers - 1);
+
+    // Do not stack another depth change on an unfinished regrade. Each tier
+    // first consumes its old full cohort, then widens while empty; only the
+    // completed 8,...,4,2,1 shape is eligible to deepen again.
+    for (uint32_t tier = 1; tier < bottom_tier; ++tier) {
+        if (TierAddressableWindow(tier) !=
+            RunsPerMergeForTierOf(tier, bottom_tier))
+            return false;
+    }
+
+    const auto levels = trl_map_->GetLevelLayout();
+    if (bottom_routing_level_ >= levels.size()) return false;
+    uint64_t total = 0;
+    for (const auto& level : levels) {
+        const uint64_t n = trl_map_->GetLevelPackedEntryCount(level.levelIdx);
+        total = total > UINT64_MAX - n ? UINT64_MAX : total + n;
+    }
+    const uint64_t bottom =
+        trl_map_->GetLevelPackedEntryCount(bottom_routing_level_);
+    if (bottom == 0 || total == 0) return false;
+    return static_cast<unsigned __int128>(bottom) * 4u >=
+           static_cast<unsigned __int128>(total) * 3u;
 }
 
 bool Database::TierHasRoomFor(uint32_t tier) const {
@@ -3882,6 +4000,25 @@ bool Database::TryCompactOneTier() {
     struct Cand { double occupancy; size_t tier; uint32_t k; bool fused_ready; };
     std::vector<Cand> cands;
     uint32_t max_runs_pct = 0;   // published for write admission control below
+    // A live deepest-fold candidate publishes the rendezvous only while
+    // holding compacting_mutex_ (at the claim boundary below). Once published,
+    // no worker may claim more work: one of them instead completes the depth
+    // mutation as soon as the claims that predate the rendezvous have drained.
+    if (geometric_deepening_pending_.load(std::memory_order_acquire)) {
+        const uint64_t pending_epoch =
+            tier_geometry_epoch_.load(std::memory_order_acquire);
+        if (DeepenBeforeBottom(pending_epoch)) return true;
+        if (tier_geometry_epoch_.load(std::memory_order_acquire) !=
+            pending_epoch)
+            return true;
+        return false;
+    }
+    // Capture the epoch before the tier count. If a deepening starts after
+    // this load, the claim-side check under compacting_mutex_ rejects every
+    // derived tier index. Loading in the opposite order could pair an old
+    // tier count with the new epoch and make a stale snapshot look current.
+    uint64_t geometry_epoch =
+        tier_geometry_epoch_.load(std::memory_order_acquire);
     const size_t num_tiers = bucket_id_allocator_->NumTiers();
     for (size_t t = 0; t < num_tiers; ++t) {
         const uint32_t k = RunsPerMergeForTier(static_cast<uint32_t>(t));
@@ -3970,7 +4107,8 @@ bool Database::TryCompactOneTier() {
         // This composes with the deepest-occupancy-first ordering below rather than
         // replacing it: when the chain is full end to end, every tier qualifies and the
         // deepest is served first, freeing space from the bottom up. The recursion
-        // terminates because the deepest tier's output tier is created on demand.
+        // terminates at the stable bottom; when its ownership trigger fires, one
+        // new graded destination is established before the fold proceeds.
         if (!fused_ready && !TierWantsMerge(static_cast<uint32_t>(t))) continue;
         const auto [lo, hi] = bucket_id_allocator_->TierRange(static_cast<uint32_t>(t));
         const double range = static_cast<double>(hi - lo + 1);
@@ -4005,7 +4143,10 @@ bool Database::TryCompactOneTier() {
 
     for (const Cand& c : cands) {
         const size_t t = c.tier;
-        // 4f: deepest graded tier -> combined merge with the growing bottom.
+        // Ordinarily the deepest graded tier folds into the stable bottom.
+        // Once that bottom owns 3/4 of durable routes, the SAME structural
+        // boundary instead inserts a new graded tier and promotes into it.
+        // No data or stable-bottom route moves merely to change geometry.
         const bool combined_bottom = (t + 2 == num_tiers);
 
         // INVARIANT GATE: this merge would create a run in t+1, so refuse if t+1 is
@@ -4013,8 +4154,8 @@ bool Database::TryCompactOneTier() {
         // the candidate list is sorted by ID-range occupancy descending with deeper
         // tiers breaking ties, so a full t+1 sorts AHEAD of t and was already offered a
         // merge this same pass -- capacity is freed from the bottom up. The deepest tier
-        // always has room because its output tier is created on demand
-        // (EnsureTierExists), so the chain can never be blocked end to end.
+        // either replaces the stable bottom or uses the freshly established geometric
+        // tier, so the chain cannot be blocked end to end.
         if (!combined_bottom && t + 1 < num_tiers &&
             !TierHasRoomFor(static_cast<uint32_t>(t + 1))) {
             continue;   // 4f: bottom output replaces the resident; no room test
@@ -4073,6 +4214,18 @@ bool Database::TryCompactOneTier() {
         };
         {
             std::lock_guard<std::mutex> lock(compacting_mutex_);
+            // Candidate construction runs without the claim lock. A worker
+            // that observed the old shape while another worker deepened must
+            // discard every derived tier index before reserving anything.
+            if (tier_geometry_epoch_.load(std::memory_order_acquire) !=
+                geometry_epoch)
+                return true;
+            // A structural transition owns the scheduler until every earlier
+            // claim drains. This check is under the same mutex that publishes
+            // claims, so once pending is visible no fresh merge can keep the
+            // in-flight count artificially nonzero.
+            if (geometric_deepening_pending_.load(std::memory_order_acquire))
+                return false;
             // ONE MERGE PER SOURCE TIER (see merging_tiers_). With this held, tier t is
             // the sole producer into t+1 and has at most one unregistered output, so the
             // destination check below is exact.
@@ -4166,6 +4319,18 @@ bool Database::TryCompactOneTier() {
             if (logical_claimed + fused_sets.size() != c.k) {
                 claimed.clear();
                 continue;
+            }
+            // This is the first point at which the snapshot is proven to name
+            // a live, unclaimed, complete deepest cohort. Publishing earlier
+            // can strand `pending` if another worker consumes the stale
+            // candidate before the depth mutation runs. Publish under the same
+            // mutex as claims, leave this cohort untouched, and let the
+            // rendezvous at the top of the next scheduler pass deepen once all
+            // older claims drain.
+            if (combined_bottom && BottomShouldDeepen()) {
+                geometric_deepening_pending_.store(true,
+                                                    std::memory_order_release);
+                return false;
             }
             source_physical_runs = claimed.size();
             merging_tiers_.insert(static_cast<uint32_t>(t));  // released in unclaim
@@ -4894,6 +5059,12 @@ bool Database::TryCompactOneTier() {
                               << merge_inputs_n << " r=" << r << std::endl;
                 }
             }
+            // The successful whole-tier retirement leaves the source routing
+            // level empty while its source/destination tier reservations are
+            // still held. Widen it now, before unclaim lets an upstream merge
+            // publish a new run into the just-emptied tier. This is the
+            // rewrite-free 2->4 / 4->8 regrading step.
+            RegradeEmptiedTier(static_cast<uint32_t>(t));
             unclaim();
             // Event-driven joints: this commit freed the input tier's ids
             // (unblocks the flush gate / L0 id waiters when t == 0) and may
@@ -4982,23 +5153,146 @@ bool Database::TryCompactOneTier() {
 }
 
 bool Database::EnsureTierExists(uint32_t tier) {
-    // Fixed architecture: four logical tiers backed by four independently
-    // live L0 routing levels plus L1, L2 and the stable bottom.
-    constexpr uint32_t kLogicalTiers = 4;
     const size_t allocated_tiers = bucket_id_allocator_->NumTiers();
-    const size_t routing_levels = trl_map_->GetLevelLayout().size();
-    const size_t expected_routing_levels = config_.l0_max_generations + 3u;
-    if (allocated_tiers != kLogicalTiers ||
-        routing_levels != expected_routing_levels || tier >= kLogicalTiers) {
-        std::cerr << "[tiering] FATAL: fixed multi-L0 architecture violated: "
-                  << "requested=" << tier << " allocator=" << allocated_tiers
-                  << " routes=" << routing_levels << std::endl;
+    if (tier < allocated_tiers) return true;
+    std::cerr << "[tiering] FATAL: output tier was not established at its "
+                 "geometric boundary: requested="
+              << tier << " allocator=" << allocated_tiers << std::endl;
+    return false;
+}
+
+bool Database::PersistTierLayout(uint32_t active_graded_tiers) const {
+    const std::string path = config_.data_directory + "/layout.meta";
+    const std::string temp = path + ".tmp";
+    const std::string record =
+        "format=geometric-v1 k_l0=" + std::to_string(config_.k_l0) +
+        " k_general=" + std::to_string(config_.k_general) +
+        " l0gens=" + std::to_string(config_.l0_max_generations) +
+        " active_graded=" + std::to_string(active_graded_tiers) +
+        " bottom_target=3/4\n";
+    const int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC,
+                          0644);
+    if (fd < 0) return false;
+    size_t done = 0;
+    while (done < record.size()) {
+        const ssize_t n = ::write(fd, record.data() + done, record.size() - done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) {
+            ::close(fd);
+            return false;
+        }
+        done += static_cast<size_t>(n);
+    }
+    const bool file_ok = ::fsync(fd) == 0;
+    const bool close_ok = ::close(fd) == 0;
+    if (!file_ok || !close_ok || ::rename(temp.c_str(), path.c_str()) != 0)
+        return false;
+    const int dir_fd = ::open(config_.data_directory.c_str(),
+                              O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dir_fd < 0) return false;
+    const bool dir_ok = ::fsync(dir_fd) == 0;
+    ::close(dir_fd);
+    return dir_ok;
+}
+
+bool Database::DeepenBeforeBottom(uint64_t expected_geometry_epoch) {
+    if (!geometric_deepening_enabled_) return false;
+    std::lock_guard<std::mutex> grow(tier_grow_mutex_);
+    std::lock_guard<std::mutex> compacting(compacting_mutex_);
+    if (tier_geometry_epoch_.load(std::memory_order_acquire) !=
+            expected_geometry_epoch ||
+        in_flight_compactions_.load(std::memory_order_acquire) != 0 ||
+        !merging_tiers_.empty() || !BottomShouldDeepen())
+        return false;
+
+    const size_t old_num_tiers = bucket_id_allocator_->NumTiers();
+    const uint32_t new_tier = static_cast<uint32_t>(old_num_tiers - 1);
+    const auto layout = trl_map_->GetLevelLayout();
+    if (layout.size() >= kTrlMaxLevels) {
+        std::cerr << "[tiering] FATAL: geometric depth exhausted TRL level "
+                     "capacity at bottom deepening boundary" << std::endl;
         std::abort();
     }
-    // The invariant above proves the requested tier already exists. There is
-    // deliberately no dynamic AddTier/AddLevel path: retaining dead growth
-    // machinery here made a forbidden fourth level look architecturally valid.
+
+    uint32_t max_id = 0;
+    for (uint32_t tier = 0; tier < old_num_tiers; ++tier)
+        max_id = std::max(max_id, bucket_id_allocator_->TierRange(tier).second);
+    if (max_id >= UINT16_MAX ||
+        config_.k_general > static_cast<uint32_t>(UINT16_MAX) - max_id) {
+        std::cerr << "[tiering] FATAL: geometric depth exhausted uint16 route "
+                     "value space at bottom deepening boundary" << std::endl;
+        std::abort();
+    }
+    const uint32_t value_base = max_id + 1u;
+    TRLMap::LevelConfig cfg;
+    cfg.bitSpacePower = static_cast<uint8_t>(
+        std::clamp(config_.trlmap_bit_space_power, 10, 63));
+    cfg.lookaheadBits = static_cast<uint8_t>(
+        std::clamp(config_.trlmap_lookahead_bits, 1, 255));
+    cfg.valueBits = BitsForRange(2);
+    cfg.valueMin = static_cast<uint16_t>(value_base);
+    cfg.valueMax = static_cast<uint16_t>(value_base + 1u);
+
+    // Durability order: publish+fsync the empty TRL range first, then expose
+    // its allocator range, then atomically advance layout.meta. A crash before
+    // the last step recovers depth from trlmap_layout.log; a crash after it has
+    // both structures. No output may allocate from the tier before all three.
+    if (!trl_map_->AddLevel(cfg)) {
+        std::cerr << "[tiering] FATAL: could not durably append geometric TRL "
+                     "level" << std::endl;
+        std::abort();
+    }
+    const uint32_t inserted =
+        bucket_id_allocator_->InsertTierBeforeBottom(config_.k_general);
+    if (inserted != new_tier) {
+        std::cerr << "[tiering] FATAL: allocator inserted geometric tier at "
+                  << inserted << " expected " << new_tier << std::endl;
+        std::abort();
+    }
+    const uint32_t active_graded = static_cast<uint32_t>(
+        bucket_id_allocator_->NumTiers() - 1);
+    if (!PersistTierLayout(active_graded)) {
+        std::cerr << "[tiering] FATAL: could not persist active geometric depth"
+                  << std::endl;
+        std::abort();
+    }
+    tier_geometry_epoch_.fetch_add(1, std::memory_order_release);
+    geometric_deepenings_.fetch_add(1, std::memory_order_relaxed);
+    geometric_deepening_pending_.store(false, std::memory_order_release);
+    std::cerr << "[tiering] geometric-deepen active-graded=" << active_graded
+              << " current-shape=";
+    for (uint32_t tier = 0; tier < active_graded; ++tier) {
+        if (tier) std::cerr << ',';
+        std::cerr << RunsPerMergeForTier(tier);
+    }
+    std::cerr << ",1 target-shape=";
+    for (uint32_t tier = 0; tier < active_graded; ++tier) {
+        if (tier) std::cerr << ',';
+        std::cerr << RunsPerMergeForTierOf(tier, active_graded);
+    }
+    std::cerr << ",1 bottom-share-target=3/4" << std::endl;
     return true;
+}
+
+void Database::RegradeEmptiedTier(uint32_t tier) {
+    if (!geometric_deepening_enabled_ || tier == 0) return;
+    std::lock_guard<std::mutex> grow(tier_grow_mutex_);
+    const uint32_t active_graded = static_cast<uint32_t>(
+        bucket_id_allocator_->NumTiers() - 1);
+    if (tier >= active_graded) return;
+    const uint32_t current = TierAddressableWindow(tier);
+    const uint32_t desired = RunsPerMergeForTierOf(tier, active_graded);
+    if (desired <= current) return;
+    const uint32_t level = RoutingLevelForTier(tier);
+    if (trl_map_->GetLevelPackedEntryCount(level) != 0) {
+        std::cerr << "[tiering] FATAL: attempted to regrade nonempty tier="
+                  << tier << " routes="
+                  << trl_map_->GetLevelPackedEntryCount(level) << std::endl;
+        std::abort();
+    }
+    trl_map_->WidenLevelValueSpace(level, desired);
+    std::cerr << "[tiering] geometric-regrade tier=" << tier
+              << " runs=" << current << "->" << desired << std::endl;
 }
 
 void Database::PublishBucketMetadataLocked(const std::string& bucket_id, BucketMetadata md) {
@@ -5160,7 +5454,10 @@ std::string Database::CompactionStateString() const {
         os << "diskFreeGB=" << std::fixed << std::setprecision(1)
            << static_cast<double>(space.available) / (1u << 30) << " ";
     }
-    os << "inflight=" << in_flight_compactions_.load(std::memory_order_relaxed) << " tiers=[";
+    os << "inflight=" << in_flight_compactions_.load(std::memory_order_relaxed)
+       << " deepen-pending="
+       << (geometric_deepening_pending_.load(std::memory_order_relaxed) ? 1 : 0)
+       << " tiers=[";
     const size_t num_tiers = bucket_id_allocator_->NumTiers();
     {
         // "tN:backlog+merging/k". BACKLOG is what the invariant bounds (runs awaiting
@@ -5288,6 +5585,7 @@ std::string Database::WriteStallDiagString() const {
 
 bool Database::CompactionQuiescent() const {
     if (in_flight_compactions_.load(std::memory_order_relaxed) != 0) return false;
+    if (geometric_deepening_pending_.load(std::memory_order_acquire)) return false;
     const size_t num_tiers = bucket_id_allocator_->NumTiers();
     // "No merge the scheduler would actually run", not "no tier is full". Under
     // demand-driven merging a full tier with a non-full tier above it is the normal
@@ -5399,7 +5697,8 @@ void Database::FlushMemtableSets(
         // Cannot deadlock in the ordinary cascade: L0 IDs are freed by tier-0
         // merges, and TryCompactOneTier orders candidates by range occupancy
         // precisely so a full tier drains before its feeder, with the deepest
-        // tier able to create its output tier on demand. If this ever does stall
+        // tier able to rewrite the stable bottom or establish its geometric
+        // predecessor. If this ever does stall
         // indefinitely it is a loud, diagnosable scheduler bug rather than a
         // silent loss of a user's writes.
         // INVARIANT GATE (author: no tier may exceed its k): this flush is about to
@@ -5409,7 +5708,7 @@ void Database::FlushMemtableSets(
         // pacing alone was never enough (it slows arrivals but bounds nothing).
         // Termination is the same argument as the allocation wait below: tier-0 merges
         // free tier-0 capacity, TryCompactOneTier drains a full output tier before its
-        // feeder, and the deepest tier creates its output tier on demand.
+        // feeder, and the deepest tier always has a legal structural output.
         {
             auto gate_t0 = std::chrono::steady_clock::now();
             auto gate_gripe = gate_t0 + std::chrono::seconds(10);

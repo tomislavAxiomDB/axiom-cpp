@@ -1571,6 +1571,18 @@ bool TRLMap::AppendLayoutLogRecord() {
     out.write(reinterpret_cast<const char*>(chk_bytes), sizeof(chk_bytes));
     out.flush();
     if (!out.good()) return false;
+    out.close();
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    const bool durable = ::fsync(fd) == 0;
+    ::close(fd);
+    if (!durable) return false;
+    const int dir_fd = ::open(trlmap_dir_.c_str(),
+                              O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dir_fd < 0) return false;
+    const bool dir_durable = ::fsync(dir_fd) == 0;
+    ::close(dir_fd);
+    if (!dir_durable) return false;
 
     layout_epoch_ = epoch;
     return true;
@@ -2401,8 +2413,7 @@ bool TRLMap::Replay() {
         // two alternating physical file ids.  A sidecar is named after the
         // physical SST, but both physical generations replay into that stable
         // route value.
-        if (!level_cfgs.empty()) {
-            const LevelConfig& bottom = level_cfgs.back();
+        for (const LevelConfig& bottom : level_cfgs) {
             if (bottom.valueBits == 0 && bottom.valueMin == bottom.valueMax &&
                 bottom.valueMin != std::numeric_limits<uint16_t>::max() &&
                 bucket >= static_cast<uint16_t>(bottom.valueMin + 1) &&
@@ -3836,6 +3847,14 @@ void TRLMap::WidenLevelValueSpace(size_t level_index, uint32_t k_new) {
         static_cast<uint16_t>(lv.cfg.valueMin + k_new - 1);
     RebuildLayoutForConfigs(new_cfgs, /*widened_level=*/-1, /*narrowed_level=*/-1,
                             static_cast<int>(level_index));
+    // Keep the single layout-writer mutex through durable publication so log
+    // order matches layout order, but release the map-wide sweep freeze first.
+    // fsync latency is not a reason to convoy unrelated route-transfer work.
+    freeze.unlock();
+    if (!trlmap_dir_.empty() && !AppendLayoutLogRecord()) {
+        throw std::runtime_error(
+            "TRLMap: could not durably persist widened value space");
+    }
 }
 
 bool TRLMap::AddLevel(const LevelConfig& level) {
@@ -3872,6 +3891,11 @@ bool TRLMap::AddLevel(const LevelConfig& level) {
     new_cfgs.push_back(level);
 
     RebuildLayoutForConfigs(new_cfgs, /*widened_level=*/-1);
+    // The appended layout is already RCU-visible. Serialize its log record
+    // with other layout writers via widen_mutex_, while allowing unrelated
+    // route sweeps to resume during the fsync.
+    freeze.unlock();
+    if (!trlmap_dir_.empty() && !AppendLayoutLogRecord()) return false;
     return true;
 }
 

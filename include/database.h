@@ -262,21 +262,23 @@ struct DatabaseConfig {
     int trlmap_value_bits = 8;
 
     // Size-tiered compaction. false keeps the legacy single-level layout (no tiering, no
-    // compaction scheduling). When true: L0 flushes fill tier 0; when tier t holds >= K_t
-    // complete runs (K_0 = k_l0, else k_general), the K_t oldest are sort-merged into one run
-    // in tier t+1 — always the next tier. The tier count is not fixed: when a merge promotes
-    // past the deepest tier, a new tier is created on demand (allocator ID range appended +
-    // TRLMap level appended), so levels grow with data volume like a proper size-tiered LSM.
-    // K_t IS THE ONLY NUMBER PER TIER. A tier owns a contiguous bucket-ID range of
-    // EXACTLY K_t ids, which is also its TRLMap level's value routing range, which is
-    // also its merge trigger, which is also the hard cap on how many runs can exist in
-    // it. One quantity, four roles — tier membership is implicit in the bucket ID.
+    // compaction scheduling). When true, L0 flushes fill tier 0 and a full graded tier
+    // merges into the next logical tier. The last logical tier is a stable singleton
+    // bottom: it keeps a zero-bit route identity while physical bottom generations
+    // alternate underneath it. When that bottom owns at least 3/4 of durable routes at
+    // its next fold boundary, a new graded tier is inserted immediately above it.
+    // Thus depth grows structurally as 8,4,2,1 -> 8,8,4,2,1 instead of rewriting the
+    // ever-larger bottom for every fixed-size incoming cohort.
     //
-    // There is deliberately NO MULTIPLIER anywhere in this. The ranges used to be 2*K_t
-    // ("K_t live runs plus headroom"), which meant every estimate derived from K_t — bsp
-    // sizing, FPR, valueBits, space amplification — described a tier holding K_t runs
-    // while the structure quietly permitted 2*K_t. Estimates and capacity must be the
-    // same number or the estimates are wrong by construction.
+    // Each graded tier physically reserves k_general IDs, but its current routable
+    // window and merge trigger are K_t (2, 4, then k_general by distance from the
+    // bottom). A tier widens that window only after a whole-tier merge empties it.
+    // Tier membership remains implicit in the bucket ID; the logical tier-range vector
+    // records the non-positional order introduced by inserting above the stable bottom.
+    //
+    // There is deliberately NO live-run headroom multiplier. The full cap reservation
+    // exists only so a future 2->4->8 regrade does not move IDs; allocation remains
+    // restricted to the current K_t window, so estimates and live capacity agree.
     //
     // Consequences that follow from K_t alone, with nothing else to tune:
     //   valueBits  = ceil(log2(K_t))       -- 3 bits at K_t = 8
@@ -313,10 +315,9 @@ struct DatabaseConfig {
     // does not decay as the database grows.
     //
     // COST: a graded tree holds less per level count (3.29 TiB at 6 levels vs
-    // 18.29 TiB uniform), so it needs one more level for a given volume, and
-    // W-amp is one write per level. That is +20-25%, and it is the whole cost --
-    // the deepest level still PROMOTES into a new level rather than merging in
-    // place, so it stays one write per level rather than going to ~T like leveling.
+    // 18.29 TiB uniform), so it needs one more level for a given volume. The stable
+    // bottom is rewritten at fold boundaries, but the 3/4 ownership trigger deepens
+    // before those rewrites can continue against an unboundedly larger resident run.
     //
     // GRADED FROM THE BOTTOM, NOT FROM A FIXED ANCHOR DEPTH. K_t is a tier's capacity
     // in runs, so whichever tier is graded to 2 fills and spills immediately and can
@@ -328,13 +329,14 @@ struct DatabaseConfig {
     // distance from the bottom keeps the narrowest field on the accumulator, which is
     // the entire point.
     //
-    // RE-GRADING MOVES NO IDS, which is what makes it safe. Every tier's bucket-id range
-    // is sized to the CAP (k_general) and only its low K_t ids are ever handed out, so a
-    // rising K_t widens the ALLOCATION WINDOW inside a range that never changes -- and
-    // the restart-time id->tier inversion, which is division by that fixed range width,
-    // stays valid. The TRLMap level's value span widens in step (WidenLevelValueSpace),
-    // and that happens at a cascade boundary where the level has just merged its
-    // contents downward, so there is little or nothing left to rewrite.
+    // RE-GRADING MOVES NO IDS, which is what makes it safe. Every graded tier's
+    // bucket-id range is sized to the CAP (k_general) and only its low K_t ids
+    // are handed out. A new tier is appended physically but inserted logically
+    // immediately above the stable bottom. Existing tiers widen their allocation
+    // window only after their next whole-tier merge has emptied them, producing
+    // the cascade 8,4,2,1 -> 8,8,4,2,1 without repacking a live large level.
+    // The bottom keeps its original singleton routing identity and zero-bit value
+    // field for its entire lifetime.
     // FIXED-SIZE L0 RUNS. When true, a memtable set is exactly
     // num_memtables * max_memtable_size and never scales with the database.
     //
@@ -697,6 +699,15 @@ public:
     uint32_t TierHardCap(uint32_t tier) const;
     uint32_t L0RoutingLevel(uint64_t generation_seq) const;
     uint32_t RoutingLevelForTier(uint32_t tier) const;
+    // Structural deepening predicate. Evaluated only at a deepest-tier fold
+    // boundary and only over settled durable route entries. Three quarters is
+    // the geometric ownership target: at least 75% of durable records retain
+    // the bottom's zero-bit value field, while an over-dominant bottom is no
+    // longer rewritten for each fixed-size incoming cohort.
+    bool BottomShouldDeepen() const;
+    uint64_t GetGeometricDeepeningCount() const {
+        return geometric_deepenings_.load(std::memory_order_relaxed);
+    }
     // True when `tier` can accept one more physical run without exceeding TierHardCap.
     // Asked by every run-creating path (flush -> tier 0, merge of t -> tier t+1).
     bool TierHasRoomFor(uint32_t tier) const;
@@ -1001,6 +1012,17 @@ private:
     std::atomic<uint64_t> route_visibility_wait_ns_{0};
     std::atomic<uint64_t> route_visibility_hold_ns_{0};
     std::atomic<uint64_t> retired_reader_wait_ns_{0};
+    std::atomic<uint64_t> geometric_deepenings_{0};
+    // Invalidates tier snapshots computed by another compaction scheduler
+    // before a depth change. The mutation itself is serialized by
+    // compacting_mutex_ + tier_grow_mutex_.
+    std::atomic<uint64_t> tier_geometry_epoch_{0};
+    // Once a deepest-fold worker observes the structural ownership trigger,
+    // stop admitting new compactions until already claimed work drains and
+    // the depth mutation can become exclusive. Without this gate, a busy set
+    // of disjoint workers can keep in_flight_compactions_ perpetually nonzero
+    // and starve a valid deepening boundary.
+    std::atomic<bool> geometric_deepening_pending_{false};
     // Realized output/inputs entry ratio of the last merge INTO each tier
     // (dedup factor), indexed by output tier. Birth-time sizing uses it so
     // slot count and fp field both reflect what actually arrives, not the
@@ -1014,6 +1036,8 @@ private:
     // Serializes on-demand tier creation (TRLMap AddLevel + allocator AddTier must
     // appear atomic to other workers).
     std::mutex tier_grow_mutex_;
+    bool geometric_deepening_enabled_ = false;
+    uint32_t bottom_routing_level_ = 0;
     // Serializes empty-L0 generation grading with fresh-value width birth.
     // Without this, parallel flush workers can publish a bucket at the old K
     // while another worker is still resizing the empty level.
@@ -1527,9 +1551,12 @@ private:
     void CompactionWorkerThread();
     // Scan tiers for one qualifying merge and run it. Returns true if a merge ran.
     bool TryCompactOneTier();
-    // Ensure tier `tier` exists (TRLMap level routable, allocator range allocatable),
-    // creating it if this merge is promoting past the deepest tier. Returns false on error.
+    // Verify that the structural boundary already established the requested
+    // output tier before a merge is allowed to allocate into it.
     bool EnsureTierExists(uint32_t tier);
+    bool DeepenBeforeBottom(uint64_t expected_geometry_epoch);
+    void RegradeEmptiedTier(uint32_t tier);
+    bool PersistTierLayout(uint32_t active_graded_tiers) const;
     void CreateNewWAL();
     void LoadWALMetadata();
     void UpdateWALMetadata(const std::string& wal_file_path, uint64_t first_seq, uint64_t last_seq);
