@@ -1,29 +1,35 @@
 #include "compaction_executor.h"
 #include "compaction_read_pipeline.h"
 #include "compaction_route_pipeline.h"
-#include "io_account.h"
 
 #include <pthread.h>
 
 #include <cstdlib>
 #include <algorithm>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
 namespace axiom {
 
-CompactionExecutor::CompactionExecutor(size_t thread_count)
+CompactionExecutor::CompactionExecutor(size_t thread_count,
+                                       size_t max_merge_fan_in)
     : thread_count_(thread_count) {
     if (thread_count == 0)
         throw std::invalid_argument("CompactionExecutor requires at least one worker");
+    if (max_merge_fan_in == 0)
+        throw std::invalid_argument("CompactionExecutor requires non-zero merge fan-in");
 
     // CPU range concurrency and input-read concurrency are independent. A
-    // four-worker eight-way merge exposes up to 32 cursor reads; cap the one
-    // shared ring at the existing database I/O scheduler capacity and let its
-    // pressure-balanced admission arbitrate reads against every write class.
+    // range worker can expose one asynchronous cursor read for every input run.
+    // The ring is therefore bounded by structural merge demand, not by CPU
+    // topology or the adaptive device issue depth. IoScheduler independently
+    // admits those concrete operations against the measured device curve.
+    if (thread_count > std::numeric_limits<size_t>::max() / max_merge_fan_in)
+        throw std::overflow_error("compaction read-pipeline capacity overflow");
     read_pipeline_ = std::make_unique<CompactionReadPipeline>(
-        IoScheduler::Instance().GetStats().slots);
+        thread_count * max_merge_fan_in);
     // Route relocation is CPU work independent of the four range merges. Use
     // the machine contexts not occupied by those range workers; actual TRLMap
     // chunk locks resolve collisions, so this pool does not need synthetic

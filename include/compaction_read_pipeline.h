@@ -9,10 +9,11 @@ namespace axiom {
 
 // Database-wide asynchronous input-read service for cooperative compaction.
 // The service owns one io_uring completion thread, regardless of merge fan-in
-// or the number of concurrent logical compactions. Its kernel depth is derived
-// from the database-wide I/O scheduler capacity, independently of the bounded
-// CompactionExecutor CPU worker count. A cursor may own only one token, so
-// request and buffer memory remain bounded by open cursors.
+// or the number of concurrent logical compactions. Its request capacity is the
+// structural maximum number of open input cursors across the bounded range
+// workers. IoScheduler independently learns how many of those requests the
+// device should issue concurrently. A cursor may own only one token, so request
+// and buffer memory remain bounded by open cursors.
 class CompactionReadPipeline {
 public:
     using Token = uint64_t;

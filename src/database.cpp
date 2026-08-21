@@ -107,8 +107,8 @@ Database::Database(const DatabaseConfig& config)
         config_.num_memtables = std::clamp<size_t>(
             detected_hw ? detected_hw : 4, 2, 16);
     }
-    const size_t useful_writer_limit = std::clamp<size_t>(
-        detected_hw ? detected_hw : 4, 1, kWriterSlots);
+    const size_t useful_writer_limit = std::max<size_t>(
+        detected_hw ? detected_hw : 4, 1);
     memtable_shard_limit_ = config_.adaptive_memtable_shards
         ? std::max(config_.num_memtables, useful_writer_limit)
         : config_.num_memtables;
@@ -927,7 +927,8 @@ Database::Database(const DatabaseConfig& config)
             config_.num_compaction_threads = std::clamp<size_t>(derived, 1, 8);
         }
         compaction_executor_ = std::make_unique<CompactionExecutor>(
-            config_.num_compaction_threads);
+            config_.num_compaction_threads,
+            std::max<uint32_t>(config_.k_l0, config_.k_general));
         std::cerr << "[compaction-executor] workers="
                   << config_.num_compaction_threads << std::endl;
         compaction_threads_.reserve(config_.num_compaction_threads);
@@ -1623,9 +1624,10 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
     // acquire/release and inflight_writers_ add/sub -- four atomic RMWs on two
     // SHARED cache lines per Put, measured at ~15% of CPU (tryrdlock 6.87% +
     // unlock 7.81%) -- with two stores to a private line and one cached load.
-    static thread_local const size_t my_slot =
-        next_writer_slot_.fetch_add(1, std::memory_order_relaxed) % kWriterSlots;
-    std::atomic<MemtableSet*>& my_hazard = writer_slots_[my_slot].set;
+    static thread_local HazardSlotDomain<MemtableSet>::Lease writer_lease;
+    auto& writer_slot = writer_hazards_.Acquire(writer_lease);
+    const size_t my_slot = writer_slot.ordinal;
+    std::atomic<MemtableSet*>& my_hazard = writer_slot.value;
     {
         MemtableSet* p = active_memtable_set_.load(std::memory_order_acquire);
         if (p) {
@@ -2818,9 +2820,9 @@ bool Database::Get(const uint8_t* key, size_t key_len,
             // set exactly as before, so WaitForReaders and every retirement path keep
             // their meaning.
             const auto fq0 = std::chrono::steady_clock::now();
-            static thread_local const size_t my_rslot =
-                next_reader_slot_.fetch_add(1, std::memory_order_relaxed) % kReaderSlots;
-            std::atomic<MemtableSet*>& my_rhazard = reader_slots_[my_rslot].set;
+            static thread_local HazardSlotDomain<MemtableSet>::Lease reader_lease;
+            auto& reader_slot = reader_hazards_.Acquire(reader_lease);
+            std::atomic<MemtableSet*>& my_rhazard = reader_slot.value;
             for (;;) {
                 MemtableSet* p = active_memtable_set_.load(std::memory_order_acquire);
                 if (p == nullptr) break;

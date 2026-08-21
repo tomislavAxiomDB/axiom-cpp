@@ -4,14 +4,19 @@ set -uo pipefail
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 ycsb_root=${repo_root}/third_party/YCSB-cpp
 binary=${ycsb_root}/build-axiom/ycsb
-base_workload=${ycsb_root}/workloads/axiom-workloada-500m-96b
+base_workload=${YCSB_SWEEP_WORKLOAD:-${ycsb_root}/workloads/axiom-workloada-500m-96b}
 target=${YCSB_SWEEP_DB:-/mnt/nvme1/axiom-runs/ycsb-400m-capacity-floor-20260821T014657Z-C}
+records=${YCSB_SWEEP_RECORDS:-400000000}
 operations=${YCSB_SWEEP_OPERATIONS:-20000000}
+expected_entry_bytes=${YCSB_SWEEP_EXPECTED_ENTRY_BYTES:-96}
 thread_points=${YCSB_SWEEP_THREADS:-32 64 96 128 192 256}
 fresh_load=${YCSB_SWEEP_FRESH_LOAD:-0}
 run_version=${YCSB_SWEEP_VERSION:-$(date -u +%Y%m%dT%H%M%SZ)}
 result_dir=${YCSB_SWEEP_RESULT_DIR:-${repo_root}/bench/results/ycsb-c-thread-sweep-${run_version}}
 summary=${result_dir}/summary.tsv
+repo_commit=$(git -C "${repo_root}" rev-parse HEAD)
+repo_diff_sha256=$(git -C "${repo_root}" diff --binary | sha256sum | awk '{print $1}')
+binary_sha256=$(sha256sum "${binary}" | awk '{print $1}')
 
 if [[ ${fresh_load} == 0 && ! -d ${target} ]]; then
   printf 'missing sweep database: %s\n' "${target}" >&2
@@ -44,7 +49,7 @@ for threads in ${thread_points}; do
       AXIOM_PACE_COMPENSATE=1 AXIOM_WAL_FSYNC_MS=5 \
       AXIOM_TRLMAP_PARALLEL_REMOVE=1 \
       "${binary}" -db axiom -threads "${threads}" -P "${base_workload}" \
-      -p recordcount=400000000 -p operationcount="${operations}" \
+      -p recordcount="${records}" -p operationcount="${operations}" \
       -p readproportion=1.00 -p updateproportion=0.00 \
       -p readmodifywriteproportion=0.00 -p insertproportion=0.00 \
       -p scanproportion=0 -p requestdistribution=zipfian \
@@ -56,7 +61,7 @@ for threads in ${thread_points}; do
       -p axiom.adaptive_memtable_shards=true \
       -p axiom.memtable_bytes=11960320 \
       -p axiom.memtable_pipeline_budget_bytes=637534208 \
-      -p axiom.memtable_expected_entry_bytes=96 \
+      -p axiom.memtable_expected_entry_bytes="${expected_entry_bytes}" \
       -p axiom.max_immutable_memtable_sets=4 \
       -p axiom.delayed_write_bytes_per_sec=0 \
       -p axiom.flush_backlog_slowdown_sets=2 \
@@ -100,13 +105,17 @@ for threads in ${thread_points}; do
   gate=COMPLETE
   reason=none
   if [[ ${rc} -ne 0 ]]; then gate=FAILED; reason="benchmark_exit_${rc}"; fi
-  if [[ ${fresh_load} != 0 ]] && ! grep -Fqx "Load operations(ops): 400000000" "${log}"; then gate=FAILED; reason=load_count; fi
+  if [[ ${fresh_load} != 0 ]] && ! grep -Fqx "Load operations(ops): ${records}" "${log}"; then gate=FAILED; reason=load_count; fi
   if ! grep -Fqx "Run operations(ops): ${operations}" "${log}"; then gate=FAILED; reason=run_count; fi
   if grep -Eq 'FATAL|READ-FAILED|status=incomplete' "${log}"; then gate=FAILED; reason=fatal_or_operation_failure; fi
   if ! grep -Fq 'K_FIELD_DRIFT_LEVELS=0' "${log}"; then gate=FAILED; reason=k_field_drift; fi
   {
-    printf 'state=%s\nreason=%s\nexit=%s\nthreads=%s\noperations=%s\n' \
-      "${gate}" "${reason}" "${rc}" "${threads}" "${operations}"
+    printf 'state=%s\nreason=%s\nexit=%s\nthreads=%s\nrecords=%s\noperations=%s\n' \
+      "${gate}" "${reason}" "${rc}" "${threads}" "${records}" "${operations}"
+    printf 'workload=%s\nexpected_entry_bytes=%s\n' \
+      "${base_workload}" "${expected_entry_bytes}"
+    printf 'repo_commit=%s\nrepo_diff_sha256=%s\nbinary_sha256=%s\n' \
+      "${repo_commit}" "${repo_diff_sha256}" "${binary_sha256}"
     printf 'run_seconds=%s\ncleanup_seconds=%s\nforeground_ops_s=%s\nsettled_ops_s=%s\n' \
       "${run_s:-missing}" "${cleanup_s:-missing}" "${foreground}" "${settled}"
     printf 'read_count=%s\nmean_us=%s\np90_us=%s\np99_us=%s\np999_us=%s\n' \

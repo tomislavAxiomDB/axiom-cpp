@@ -35,7 +35,8 @@ public:
         uint64_t tasks = 0;
     };
 
-    explicit CompactionExecutor(size_t thread_count);
+    explicit CompactionExecutor(size_t thread_count,
+                                size_t max_merge_fan_in = 8);
     ~CompactionExecutor();
 
     CompactionExecutor(const CompactionExecutor&) = delete;

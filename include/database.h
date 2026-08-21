@@ -15,6 +15,7 @@
 #include <thread>
 #include <atomic>
 #include <system_error>
+#include "hazard_slot_domain.h"
 #include "io_account.h"
 #include "memtable.h"
 #include "flush.h"
@@ -822,46 +823,20 @@ private:
     //
     // ANNOUNCE THEN VALIDATE, never the reverse: a2c903e lost rows silently by
     // getting an equivalent order wrong.
-    static constexpr size_t kReaderSlots = 64;
-    struct alignas(64) ReaderSlot {
-        std::atomic<MemtableSet*> set{nullptr};
-        char pad[64 - sizeof(std::atomic<MemtableSet*>)];
-    };
-    mutable ReaderSlot reader_slots_[kReaderSlots];
-    std::atomic<size_t> next_reader_slot_{0};
+    mutable HazardSlotDomain<MemtableSet> reader_hazards_;
     // Block until no reader slot names this set. Terminates because the set is no
     // longer the published active set by the time anything retires it, so no new
     // announcement can validate against it, and every announced reader is one
     // refcount bump (or one abandoned retry) away from clearing.
     void WaitForReaderSlots(MemtableSet* target) const {
-        if (!target) return;
-        for (size_t i = 0; i < kReaderSlots; ++i) {
-            while (reader_slots_[i].set.load(std::memory_order_acquire) == target) {
-#if defined(__x86_64__) || defined(__i386__)
-                __builtin_ia32_pause();
-#endif
-            }
-        }
+        reader_hazards_.WaitFor(target);
     }
 
-    static constexpr size_t kWriterSlots = 64;
-    struct alignas(64) WriterSlot {
-        std::atomic<MemtableSet*> set{nullptr};
-        char pad[64 - sizeof(std::atomic<MemtableSet*>)];
-    };
-    mutable WriterSlot writer_slots_[kWriterSlots];
-    std::atomic<size_t> next_writer_slot_{0};
+    mutable HazardSlotDomain<MemtableSet> writer_hazards_;
     // Block until no slot names this set. Terminates because Lock() bars new
     // selections and every announced writer is one memtable store from clearing.
     void WaitForWriterSlots(MemtableSet* target) const {
-        if (!target) return;
-        for (size_t i = 0; i < kWriterSlots; ++i) {
-            while (writer_slots_[i].set.load(std::memory_order_acquire) == target) {
-#if defined(__x86_64__) || defined(__i386__)
-                __builtin_ia32_pause();
-#endif
-            }
-        }
+        writer_hazards_.WaitFor(target);
     }
 
     // SHARED_MUTEX, not mutex: the Put fast path only READS this pointer and calls

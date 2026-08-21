@@ -390,23 +390,34 @@ private:
 
 // ─── IoScheduler: pressure-balanced I/O issuance ───
 //
-// Every primary device operation enters this scheduler.  Admission may block,
-// but there is no rejection or drop path.  The scheduler owns a fixed number of
-// issuance slots derived from the machine's execution capacity and continuously
-// divides those slots among point reads, merge reads, merge writes, flush writes,
-// WAL writes, and durability barriers.
+// Every primary device operation enters this scheduler. Admission may block,
+// but there is no rejection or drop path. Production learns one shared device
+// issue depth from measured completion-rate curves; CPU execution capacity is
+// deliberately absent because a blocked syscall does not consume a CPU core.
 //
 // PRESSURE, NOT PRESETS.  Each class's pressure is exactly the number of its
 // operations waiting to issue.  There are no workload modes, pipeline-specific
 // weights, request rejection paths, workload-supplied queue-depth controls, or
 // private per-class concurrency ceilings.
 //
-// BALANCE.  Dynamic weighted virtual time gives capacity in proportion to current
-// queue depth while retaining FIFO order within a class. Reads and writes use the
-// same rule: a deeper queue receives a larger share of the next issue slots. A
-// newly active class joins the minimum active virtual time rather than inheriting
-// stale scheduling debt. That virtual-time fairness also prevents a continuously
-// deep queue from starving a shallower one without introducing timeout rules.
+// DEPTH. The controller measures 4 KiB-equivalent aggregate service rate at the
+// current depth, probes a geometrically deeper depth, and keeps it only when the
+// device completes more work per unit time. A rejected interval is bisected and
+// the adjacent depth is revisited indefinitely, so the result is learned rather
+// than supplied by the workload or machine topology. The limit has no static
+// maximum: queued demand is its natural bound.
+//
+// CLAIM, DO NOT RESERVE. A returned slot is not charged to a condition-variable
+// waiter. The waiter (or a newly arriving runnable thread of the selected class)
+// claims it only after running under the scheduler mutex. Thus `inflight` denotes
+// a thread about to enter its syscall, never capacity stranded on a sleeping
+// thread. This distinction is load-bearing above the learned depth.
+//
+// BALANCE. Dynamic weighted virtual time gives capacity in proportion to current
+// queue depth. Reads and writes use the same rule: a deeper queue receives a
+// larger share of the next claims. A newly active class joins the minimum active
+// virtual time rather than inheriting stale scheduling debt. Ordering within an
+// I/O class is owned by its caller (for example the WAL mutex), not by admission.
 //
 // DEADLOCK.  IoScope wraps exactly one syscall and no scheduled I/O is nested.
 // A waiter may retain an FD pin or a WAL mutex, but an already-issued syscall needs
@@ -443,17 +454,25 @@ public:
     struct Stats {
         uint32_t slots = 1;
         uint32_t inflight = 0;
+        bool adaptive = false;
+        uint32_t productive_depth = 1;
+        uint32_t exploration_depth = 0;
+        uint64_t depth_explorations = 0;
         uint32_t tier_pressure = 0;
         uint32_t flush_pressure = 0;
         std::array<ClassStats, IoAccount::kNumClasses> classes{};
     };
 
-    // Supplying a slot count is used by deterministic tests.  Production uses
-    // the machine's execution capacity; this is not a workload-facing knob.
-    explicit IoScheduler(uint32_t slots = 0)
-        : slots_(slots == 0
-              ? std::max(1u, std::thread::hardware_concurrency())
-              : std::max(1u, slots)) {
+    // A non-zero fixed depth exists only for deterministic tests. Production's
+    // zero-argument singleton starts at one and learns upward without a ceiling.
+    // The sample target is injectable so controller tests need not manufacture
+    // production-sized windows; it is not exposed through DatabaseConfig.
+    explicit IoScheduler(uint32_t fixed_depth = 0,
+                         uint64_t depth_sample_target = 256)
+        : adaptive_(fixed_depth == 0),
+          issue_limit_(fixed_depth == 0 ? 1u : std::max(1u, fixed_depth)),
+          productive_depth_(issue_limit_),
+          depth_sample_target_(std::max<uint64_t>(1, depth_sample_target)) {
     }
 
     static IoScheduler& Instance() {
@@ -462,46 +481,69 @@ public:
     }
 
     Ticket Acquire(IoAccount::Class io_class, size_t bytes) {
-        Request request;
-        request.io_class = io_class;
-        request.units = WorkUnits(bytes);
-        request.arrival_ns = NowNs();
-        request.sequence = next_sequence_.fetch_add(1, std::memory_order_relaxed);
+        const size_t index = static_cast<size_t>(io_class);
+        if (index >= classes_.size()) return {};
+        const uint64_t units = WorkUnits(bytes);
+        const uint64_t arrival_ns = NowNs();
 
         std::unique_lock<std::mutex> lock(mutex_);
-        ClassState& state = classes_[static_cast<size_t>(io_class)];
-        if (state.waiters.empty() && state.inflight == 0)
+        ClassState& state = classes_[index];
+        if (state.waiting == 0 && state.inflight == 0)
             state.virtual_finish = MinimumActiveVirtualFinishLocked();
-        state.waiters.push_back(&request);
-        state.waiting_units += request.units;
-        DispatchLocked(request.arrival_ns);
-        request.cv.wait(lock, [&request] { return request.granted; });
+        ++state.waiting;
+        state.waiting_units += units;
+        for (;;) {
+            const ClassChoice choice = BestClassLocked();
+            if (total_inflight_ < issue_limit_ && choice.index == index) {
+                if (state.waiting == 0 || state.waiting_units < units)
+                    std::abort();
+                --state.waiting;
+                state.waiting_units -= units;
+                state.virtual_finish = choice.finish;
+                ++state.inflight;
+                state.inflight_units += units;
+                ++state.grants;
+                ++total_inflight_;
+                ++total_grants_;
 
-        Ticket ticket;
-        ticket.io_class = io_class;
-        ticket.requested_units = request.units;
-        ticket.queued_ns = request.grant_ns - request.arrival_ns;
-        ticket.issue_depth = request.issue_depth;
-        ticket.valid = true;
-        return ticket;
+                const uint64_t claim_ns = NowNs();
+                const uint64_t queued_ns = claim_ns - arrival_ns;
+                state.queue_ns += queued_ns;
+                virtual_floor_ = MinimumActiveVirtualFinishLocked();
+                NotifyAdmissibleLocked();
+
+                Ticket ticket;
+                ticket.io_class = io_class;
+                ticket.requested_units = units;
+                ticket.queued_ns = queued_ns;
+                ticket.issue_depth = total_inflight_;
+                ticket.valid = true;
+                return ticket;
+            }
+            state.admissible.wait(lock);
+        }
     }
 
     void Complete(const Ticket& ticket, uint64_t service_ns, size_t bytes) {
         if (!ticket.valid) return;
         std::lock_guard<std::mutex> lock(mutex_);
-        ClassState& state = classes_[static_cast<size_t>(ticket.io_class)];
+        const size_t index = static_cast<size_t>(ticket.io_class);
+        if (index >= classes_.size()) return;
+        ClassState& state = classes_[index];
+        const uint64_t units = bytes == 0 ? ticket.requested_units
+                                          : WorkUnits(bytes);
+        state.service_ns += service_ns;
+        state.service_units += std::max<uint64_t>(1, units);
+        UpdateDepthControllerLocked(ticket.issue_depth, service_ns,
+                                    std::max<uint64_t>(1, units));
+
         if (state.inflight > 0) --state.inflight;
         if (state.inflight_units >= ticket.requested_units)
             state.inflight_units -= ticket.requested_units;
         else
             state.inflight_units = 0;
         if (total_inflight_ > 0) --total_inflight_;
-
-        const uint64_t units = bytes == 0 ? ticket.requested_units
-                                          : WorkUnits(bytes);
-        state.service_ns += service_ns;
-        state.service_units += std::max<uint64_t>(1, units);
-        DispatchLocked(NowNs());
+        NotifyAdmissibleLocked();
     }
 
     // Retain pipeline pressure as telemetry. It deliberately has no effect on
@@ -518,35 +560,34 @@ public:
     Stats GetStats() const {
         std::lock_guard<std::mutex> lock(mutex_);
         Stats stats;
-        stats.slots = slots_;
+        stats.slots = issue_limit_;
         stats.inflight = total_inflight_;
+        stats.adaptive = adaptive_;
+        stats.productive_depth = productive_depth_;
+        stats.exploration_depth = exploration_depth_;
+        stats.depth_explorations = depth_explorations_;
         stats.tier_pressure = tier_pressure_.load(std::memory_order_relaxed);
         stats.flush_pressure = flush_pressure_.load(std::memory_order_relaxed);
         for (size_t i = 0; i < classes_.size(); ++i) {
             const ClassState& state = classes_[i];
             stats.classes[i] = {
-                static_cast<uint64_t>(state.waiters.size()),
+                state.waiting,
                 state.waiting_units, state.inflight, state.inflight_units,
-                slots_, state.grants, state.queue_ns,
-                state.service_ns, state.service_units, 0};
+                issue_limit_, state.grants, state.queue_ns,
+                state.service_ns, state.service_units, depth_explorations_};
         }
         return stats;
     }
 
 private:
-    struct Request {
-        IoAccount::Class io_class = IoAccount::kGetRead;
-        uint64_t units = 1;
-        uint64_t arrival_ns = 0;
-        uint64_t grant_ns = 0;
-        uint64_t sequence = 0;
-        uint32_t issue_depth = 0;
-        bool granted = false;
-        std::condition_variable cv;
+    struct ClassChoice {
+        size_t index = IoAccount::kNumClasses;
+        long double finish = std::numeric_limits<long double>::infinity();
     };
 
     struct ClassState {
-        std::deque<Request*> waiters;
+        std::condition_variable admissible;
+        uint64_t waiting = 0;
         uint64_t waiting_units = 0;
         uint64_t inflight = 0;
         uint64_t inflight_units = 0;
@@ -555,6 +596,18 @@ private:
         uint64_t service_ns = 0;
         uint64_t service_units = 0;
         long double virtual_finish = 0;
+    };
+
+    struct DepthSample {
+        uint64_t completions = 0;
+        uint64_t units = 0;
+        long double service_ns = 0;
+
+        void Reset() {
+            completions = 0;
+            units = 0;
+            service_ns = 0;
+        }
     };
 
     static uint64_t NowNs() {
@@ -570,64 +623,153 @@ private:
 
     long double PressureLocked(size_t index) const {
         const ClassState& state = classes_[index];
-        return static_cast<long double>(state.waiters.size());
+        return static_cast<long double>(state.waiting);
     }
 
     long double MinimumActiveVirtualFinishLocked() const {
         long double minimum = std::numeric_limits<long double>::infinity();
         for (const ClassState& state : classes_) {
-            if (!state.waiters.empty() || state.inflight != 0)
+            if (state.waiting != 0 || state.inflight != 0)
                 minimum = std::min(minimum, state.virtual_finish);
         }
         return std::isfinite(minimum) ? minimum : virtual_floor_;
     }
 
-    void DispatchLocked(uint64_t now_ns) {
-        while (total_inflight_ < slots_) {
-            size_t best = classes_.size();
-            long double best_finish = std::numeric_limits<long double>::infinity();
-            uint64_t best_sequence = std::numeric_limits<uint64_t>::max();
-
-            for (size_t i = 0; i < classes_.size(); ++i) {
-                ClassState& state = classes_[i];
-                if (state.waiters.empty()) continue;
-                Request* head = state.waiters.front();
-                const long double pressure = PressureLocked(i);
-                const long double finish = state.virtual_finish + 1.0L / pressure;
-                if (finish < best_finish ||
-                    (finish == best_finish && head->sequence < best_sequence)) {
-                    best = i;
-                    best_finish = finish;
-                    best_sequence = head->sequence;
-                }
+    ClassChoice BestClassLocked() const {
+        ClassChoice best;
+        for (size_t i = 0; i < classes_.size(); ++i) {
+            const ClassState& state = classes_[i];
+            if (state.waiting == 0) continue;
+            const long double pressure = PressureLocked(i);
+            const long double finish = state.virtual_finish + 1.0L / pressure;
+            if (finish < best.finish ||
+                (finish == best.finish && i < best.index)) {
+                best.index = i;
+                best.finish = finish;
             }
-            if (best == classes_.size()) break;
-
-            ClassState& state = classes_[best];
-            Request* request = state.waiters.front();
-            state.waiters.pop_front();
-            state.waiting_units -= request->units;
-            state.virtual_finish = best_finish;
-            ++state.inflight;
-            state.inflight_units += request->units;
-            ++state.grants;
-            ++total_inflight_;
-
-            request->grant_ns = now_ns;
-            request->issue_depth = static_cast<uint32_t>(state.inflight);
-            request->granted = true;
-            state.queue_ns += request->grant_ns - request->arrival_ns;
-            request->cv.notify_one();
         }
-        virtual_floor_ = MinimumActiveVirtualFinishLocked();
+        return best;
     }
 
-    const uint32_t slots_;
+    uint64_t TotalWaitingLocked() const {
+        uint64_t waiting = 0;
+        for (const ClassState& state : classes_)
+            waiting += state.waiting;
+        return waiting;
+    }
+
+    void NotifyAdmissibleLocked() {
+        if (total_inflight_ >= issue_limit_) return;
+        const ClassChoice choice = BestClassLocked();
+        if (choice.index < classes_.size())
+            classes_[choice.index].admissible.notify_one();
+    }
+
+    static long double AggregateRate(uint32_t depth,
+                                     const DepthSample& sample) {
+        if (sample.units == 0 || sample.service_ns <= 0) return 0;
+        return static_cast<long double>(depth) * sample.units /
+               sample.service_ns;
+    }
+
+    uint32_t NextExplorationDepthLocked() {
+        if (productive_depth_ == std::numeric_limits<uint32_t>::max())
+            return 0;
+        if (rejected_depth_ > productive_depth_ + 1u) {
+            return productive_depth_ +
+                   (rejected_depth_ - productive_depth_) / 2u;
+        }
+        if (rejected_depth_ == productive_depth_ + 1u) {
+            if (total_grants_ < next_reprobe_grant_) return 0;
+            return rejected_depth_;
+        }
+        const uint32_t step = std::max<uint32_t>(1, productive_depth_ / 4u);
+        return productive_depth_ >
+                std::numeric_limits<uint32_t>::max() - step
+            ? std::numeric_limits<uint32_t>::max()
+            : productive_depth_ + step;
+    }
+
+    void MaybeStartDepthExplorationLocked() {
+        if (!adaptive_ || exploration_depth_ != 0 ||
+            depth_sample_.completions < depth_sample_target_ ||
+            TotalWaitingLocked() == 0)
+            return;
+        const uint32_t next = NextExplorationDepthLocked();
+        if (next == 0 || next <= productive_depth_) return;
+        baseline_rate_ = AggregateRate(productive_depth_, depth_sample_);
+        if (baseline_rate_ <= 0) return;
+        exploration_depth_ = next;
+        issue_limit_ = next;
+        depth_sample_.Reset();
+        ++depth_explorations_;
+    }
+
+    void FinishDepthExplorationLocked() {
+        if (exploration_depth_ == 0 ||
+            depth_sample_.completions < depth_sample_target_)
+            return;
+        const uint32_t trial = exploration_depth_;
+        const long double trial_rate = AggregateRate(trial, depth_sample_);
+        // A half-percent margin is larger than timer quantization and avoids
+        // paying queueing latency for a statistically flat service curve.
+        const bool deeper_is_productive =
+            trial_rate > baseline_rate_ * 1.005L;
+        exploration_depth_ = 0;
+        depth_sample_.Reset();
+        if (deeper_is_productive) {
+            productive_depth_ = trial;
+            issue_limit_ = trial;
+            if (rejected_depth_ <= productive_depth_)
+                rejected_depth_ = 0;
+        } else {
+            rejected_depth_ = trial;
+            issue_limit_ = productive_depth_;
+            if (rejected_depth_ == productive_depth_ + 1u) {
+                const uint64_t interval = depth_sample_target_ >
+                        std::numeric_limits<uint64_t>::max() / 256u
+                    ? std::numeric_limits<uint64_t>::max()
+                    : depth_sample_target_ * 256u;
+                next_reprobe_grant_ = total_grants_ >
+                        std::numeric_limits<uint64_t>::max() - interval
+                    ? std::numeric_limits<uint64_t>::max()
+                    : total_grants_ + interval;
+            }
+        }
+    }
+
+    void UpdateDepthControllerLocked(uint32_t issue_depth,
+                                     uint64_t service_ns,
+                                     uint64_t units) {
+        if (!adaptive_) return;
+        const uint32_t sampled_depth = exploration_depth_ != 0
+            ? exploration_depth_ : productive_depth_;
+        if (issue_depth == sampled_depth && service_ns != 0) {
+            ++depth_sample_.completions;
+            depth_sample_.units += units;
+            depth_sample_.service_ns += service_ns;
+        }
+        if (exploration_depth_ != 0)
+            FinishDepthExplorationLocked();
+        else
+            MaybeStartDepthExplorationLocked();
+    }
+
+    const bool adaptive_;
+    uint32_t issue_limit_ = 1;
+    uint32_t productive_depth_ = 1;
+    uint32_t exploration_depth_ = 0;
+    uint32_t rejected_depth_ = 0;
+    const uint64_t depth_sample_target_;
+    uint64_t depth_explorations_ = 0;
+    uint64_t total_grants_ = 0;
+    uint64_t next_reprobe_grant_ = 0;
+    long double baseline_rate_ = 0;
+    DepthSample depth_sample_;
     mutable std::mutex mutex_;
     std::array<ClassState, IoAccount::kNumClasses> classes_{};
     uint32_t total_inflight_ = 0;
     long double virtual_floor_ = 0;
-    std::atomic<uint64_t> next_sequence_{0};
     std::atomic<uint32_t> tier_pressure_{0};
     std::atomic<uint32_t> flush_pressure_{0};
 };

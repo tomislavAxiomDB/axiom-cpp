@@ -294,6 +294,10 @@ void PrintIoSchedulerStats(const char* phase) {
   std::cerr << "[axiom-io-scheduler] phase=" << phase
             << " slots=" << stats.slots
             << " inflight=" << stats.inflight
+            << " adaptive=" << (stats.adaptive ? 1 : 0)
+            << " productive_depth=" << stats.productive_depth
+            << " exploration_depth=" << stats.exploration_depth
+            << " depth_explorations=" << stats.depth_explorations
             << " tier_pressure=" << stats.tier_pressure
             << " flush_pressure=" << stats.flush_pressure;
   for (int i = 0; i < axiom::IoAccount::kNumClasses; ++i) {

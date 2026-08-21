@@ -150,6 +150,13 @@ target_link_libraries(axiom_core PUBLIC absl::btree absl::flat_hash_map absl::ba
 target_link_libraries(axiom_core PUBLIC rinne_rt ${URCU_MEMB_LIBRARY} ${URING_LIBRARY})
 target_link_libraries(axiom-cpp PRIVATE axiom_core)
 
+# Explicit raw-device diagnostic for the adaptive admission curve. Excluded
+# from normal builds; invoke the target when validating scheduler changes.
+add_executable(bench_io_scheduler_direct_probe EXCLUDE_FROM_ALL
+    bench/io_scheduler_direct_probe.cpp
+)
+target_link_libraries(bench_io_scheduler_direct_probe PRIVATE axiom_core)
+
 include(CTest)
 if(BUILD_TESTING)
     add_executable(test_database_nowal_rotation
@@ -287,6 +294,19 @@ if(BUILD_TESTING)
     target_link_libraries(test_io_scheduler_no_rejection PRIVATE axiom_core)
     add_test(NAME io_scheduler_no_rejection
              COMMAND test_io_scheduler_no_rejection)
+
+    add_executable(test_io_scheduler_adaptive
+        tests/test_io_scheduler_adaptive.cpp
+    )
+    target_link_libraries(test_io_scheduler_adaptive PRIVATE axiom_core)
+    add_test(NAME io_scheduler_adaptive COMMAND test_io_scheduler_adaptive)
+
+    add_executable(test_hazard_slot_domain
+        tests/test_hazard_slot_domain.cpp
+    )
+    target_link_libraries(test_hazard_slot_domain PRIVATE axiom_core)
+    add_test(NAME hazard_slot_domain COMMAND test_hazard_slot_domain)
+    set_tests_properties(hazard_slot_domain PROPERTIES TIMEOUT 30)
 endif()
 
 # TRLMap: slots per chunk = 2^N (default N=10 => 1024). Override: -DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=11

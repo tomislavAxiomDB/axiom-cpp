@@ -7,44 +7,64 @@ write, WAL write, and WAL durability barrier enters one scheduler. Requests
 are never rejected or dropped. If capacity is unavailable, the submitting
 thread remains queued until its request is issued.
 
-The scheduler has a machine-derived global issuance capacity. It does not
-expose workload-specific per-class queue-depth controls. Instead, each class
-measures normalized service time by observed concurrency and periodically
-explores the next depth. It retains a deeper depth only when measured aggregate
-completion rate rises, and it continues to revisit a shallower result with
-geometrically decreasing measurement overhead.
+The scheduler has no CPU-derived or workload-supplied issuance capacity.
+Production starts at depth one and measures 4 KiB-equivalent aggregate service
+rate at the current device depth. It probes geometrically deeper depths,
+bisects a rejected interval, and retains a deeper point only when completion
+rate rises by more than measurement noise. An adjacent rejected point is
+revisited indefinitely so the controller can follow a changed device or I/O
+mix. There is no static maximum; live queued demand is the natural bound.
+
+Capacity is claimed only by a runnable submitting thread immediately before
+its operation begins. Returning capacity never preassigns a permit to a
+condition-variable waiter. Consequently the scheduler's `inflight` count
+cannot include nominal operations whose owning threads are still asleep.
 
 ## Pressure balance
 
-Queued bytes are converted to 4 KiB work units and then to estimated service
-time using completed operations from the same I/O class. Request age is added
-so every non-empty class eventually progresses. Dynamic weighted virtual time
-allocates completions among classes while retaining FIFO order within a class.
+Dynamic weighted virtual time selects the class allowed to claim returned
+capacity. A class's weight is its number of waiting operations, so a deep queue
+receives a larger share without starving a shallower queue. Ordering within a
+class remains the caller's responsibility; for example, WAL serialization is
+owned by the WAL mutex rather than by device admission. Flush and tier pressure
+remain telemetry and cannot silently become workload-specific scheduling
+policy.
 
-The database publishes continuous flush-queue and tier occupancy pressure.
-Flush writes receive flush pressure; compaction output writes receive tier
-pressure. Compaction reads use an upstream-minus-downstream service-work
-differential: pending compaction-output work reduces the pressure to issue more
-input reads, but the head request and its increasing age remain, so reads are
-never disabled. This is pipeline backpressure, not a hard read/write priority.
+The compaction `io_uring` request ring is a separate resource. Its capacity is
+bounded by `range workers * maximum merge fan-in`, the structural maximum
+number of live input cursors. Those requests still pass through adaptive device
+admission. CPU worker count, cursor memory bounds, and NVMe issue depth therefore
+have distinct owners.
 
 ## Validation
 
-Deterministic tests cover global capacity, pressure ordering, compaction
-read-to-write balance, and completion of every submitted request. The scheduler
-also builds when `AXIOM_INSTRUMENT=0`; scheduling is product behavior rather
-than a diagnostic side effect.
+Deterministic tests cover fixed-capacity behavior, pressure ordering,
+completion of every submitted request, adaptive growth on a rising service
+curve, and rollback at a measured throughput maximum. The scheduler also builds
+when `AXIOM_INSTRUMENT=0`; scheduling is product behavior rather than a
+diagnostic side effect.
 
-Local 100M validation on 2026-08-19 completed with no gate failures:
+An i7i direct-I/O validation on 2026-08-21 wrapped random 4 KiB `O_DIRECT`
+`pread` calls in the production scheduler. At 64 clients, the old fixed-32
+scheduler produced approximately 215k IOPS, 139 microseconds of scheduler wait,
+and only 19 actual reads in service. The adaptive claim-on-run scheduler's
+10-million-operation run produced 370,883 IOPS, 13.0 microseconds of scheduler
+wait, and 57.0 actual reads in service. It learned productive depth 60 and then
+probed beyond the 64-client demand boundary. The companion 32-client run
+produced 235,485 IOPS with 6.35 microseconds of scheduler wait.
 
-- tag: `local-axiom-pressure-pipeline-100m-20260819T224732Z-2`
-- foreground: 112.735 seconds, 887,040 ops/s
-- cleanup: 36.6796 seconds
-- settled: 669,278.64 ops/s
-- maximum RSS: 929,924 KiB
+At 128 clients the direct probe reached 492,514 IOPS, 12.1 microseconds of
+scheduler wait, and 115.2 reads actually in service. A representative fresh
+400-million-record YCSB C run (8-byte binary keys, 120-byte values, 20 million
+Zipfian reads, 608 MiB memtable-pipeline budget) reached 460,920 foreground
+Gets/s and 492,481 steady physical read IOPS at 99.91% device utilization.
 
-This is not a demonstrated local throughput win over the adjacent fixed-cap
-reference (916,618 raw and 673,868.98 settled ops/s). The local virtual disk was
-already writing approximately 395 MB/s, matching its measured mixed-I/O write
-ceiling. AWS NVMe validation is required because that device has materially
-more unused write bandwidth.
+After replacing the old modulo-64 reader/writer hazard arrays with dynamically
+registered per-thread slots, a valid 192-client run on the same image sustained
+501,467 logical Gets/s over its stable 20-second window. The device held about
+522k physical read IOPS and peaked at 526,426, versus 556,174 raw 4 KiB IOPS at
+fio QD128. Increasing a blocking direct probe from 192 to 256 callers regressed,
+so application threads are not a useful substitute for a batched asynchronous
+foreground submission path. The YCSB run-only headline is intentionally not
+used for this comparison because that harness includes 590 seconds of cold
+route replay in `Run runtime`.
