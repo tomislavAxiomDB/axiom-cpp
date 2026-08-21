@@ -10,7 +10,10 @@ run_version=${YCSB_MATRIX_RUN_VERSION:-$(date -u +%Y%m%dT%H%M%SZ)}
 result_dir=${YCSB_MATRIX_RESULT_DIR:-${repo_root}/bench/results/ycsb-400m-abcdf-${run_version}}
 axiom_prefix=/mnt/nvme1/axiom-runs/ycsb-400m-${run_version}
 rocks_prefix=/mnt/nvme1/rocks-runs/ycsb-400m-${run_version}
-base_workload=${ycsb_root}/workloads/axiom-workloada-500m-96b
+base_workload=${YCSB_MATRIX_WORKLOAD:-${ycsb_root}/workloads/axiom-workloada-500m-96b}
+record_shape=${YCSB_MATRIX_RECORD_SHAPE:-24-byte-zero-padded-key+72-byte-value}
+expected_entry_bytes=${YCSB_MATRIX_EXPECTED_ENTRY_BYTES:-96}
+axiom_only=${YCSB_MATRIX_AXIOM_ONLY:-0}
 matrix_status=${result_dir}/matrix.status
 resume_from=${YCSB_MATRIX_RESUME_FROM:-AXIOM-A}
 
@@ -42,7 +45,9 @@ if [[ ${resume_arm} -gt 1 && ! -e ${matrix_status} ]]; then
 fi
 
 arm=0
-for engine in AXIOM ROCKS; do
+preflight_engines='AXIOM ROCKS'
+if [[ ${axiom_only} != 0 ]]; then preflight_engines='AXIOM'; fi
+for engine in ${preflight_engines}; do
   for workload in A B C D F; do
     arm=$((arm + 1))
     (( arm < resume_arm )) && continue
@@ -69,7 +74,7 @@ write_matrix_status() {
       "${state}" "${engine}" "${workload}" "${arm}"
     printf 'updated_utc=%s\nrecords=%s\noperations=%s\nthreads=%s\n' \
       "$(date -u +%FT%TZ)" "${records}" "${operations}" "${threads}"
-    printf 'record_shape=24-byte-zero-padded-key+72-byte-value\n'
+    printf 'record_shape=%s\n' "${record_shape}"
     printf 'repo_commit=%s\nrepo_diff_sha256=%s\nycsb_commit=%s\n' \
       "${repo_commit}" "${repo_diff_sha256}" "${ycsb_commit}"
     printf 'result_dir=%s\n' "${result_dir}"
@@ -139,7 +144,7 @@ run_one() {
       "${engine}" "${workload}" "${arm}" "$(date -u +%FT%TZ)"
     printf 'target=%s\nrecords=%s operations=%s threads=%s\n' \
       "${target}" "${records}" "${operations}" "${threads}"
-    printf 'record_shape=24-byte-zero-padded-key+72-byte-value\n'
+    printf 'record_shape=%s\n' "${record_shape}"
     printf 'repo_commit=%s repo_diff_sha256=%s ycsb_commit=%s\n' \
       "${repo_commit}" "${repo_diff_sha256}" "${ycsb_commit}"
     printf 'axiom_binary_sha256=%s\nrocks_binary_sha256=%s\ncommand=' \
@@ -176,7 +181,7 @@ run_one() {
   kill "${iostat_pid}" 2>/dev/null || true
   wait "${iostat_pid}" 2>/dev/null || true
 
-  local db_kib db_human disk_line load_s run_s cleanup_s run_settled rss_kib
+  local db_kib db_human disk_line run_disk_line load_s run_s cleanup_s run_settled rss_kib
   db_kib=$(du -sk "${target}" 2>/dev/null | awk '{print $1}')
   db_human=$(du -sh "${target}" 2>/dev/null | awk '{print $1}')
   disk_line=$(awk '$1=="nvme1n1" {n++; s+=$NF; if($NF>m)m=$NF} END {if(n) printf "samples=%d avg_util_pct=%.2f peak_util_pct=%.2f",n,s/n,m}' "${iostat_log}")
@@ -189,6 +194,25 @@ run_one() {
     run_settled=$(awk -v n="${operations}" -v run="${run_s}" -v clean="${cleanup_s}" \
       'BEGIN {printf "%.2f", n/(run+clean)}')
   fi
+  # The load and workload run in one process. iostat begins immediately before
+  # that process and emits one device row per second, so use the measured load
+  # duration to isolate the foreground RUN interval. Two samples at each edge
+  # are excluded to keep phase transitions out of the average.
+  run_disk_line=$(awk -v load="${load_s:-0}" -v run="${run_s:-0}" '
+    $1=="nvme1n1" {
+      sample++
+      first=int(load)+3
+      last=int(load+run)-2
+      if (sample >= first && sample <= last) {
+        n++; riops+=$2; rmib+=$3; rawait+=$6
+        wiops+=$8; wmib+=$9; wawait+=$12
+        queue+=$(NF-1); util+=$NF
+        if ($NF>peak) peak=$NF
+      }
+    }
+    END {if(n) printf "run_samples=%d run_read_iops=%.2f run_read_mib_s=%.2f run_read_await_ms=%.3f run_write_iops=%.2f run_write_mib_s=%.2f run_write_await_ms=%.3f run_avg_queue=%.2f run_util_pct=%.2f run_peak_util_pct=%.2f", n,riops/n,rmib/n,rawait/n,wiops/n,wmib/n,wawait/n,queue/n,util/n,peak}
+  ' "${iostat_log}")
+  printf '%s\n' "${run_disk_line}" >> "${disk_summary}"
   rss_kib=$(awk -F: '/Maximum resident set size/{gsub(/^[[:space:]]+/,"",$2); print $2}' "${time_log}")
 
   local gate=COMPLETE reason=none
@@ -209,12 +233,13 @@ run_one() {
     printf 'run_settled_throughput_ops_s=%s\nmax_rss_kib=%s\ndb_kib=%s\ndb_human=%s\n' \
       "${run_settled}" "${rss_kib:-missing}" "${db_kib:-missing}" "${db_human:-missing}"
     printf '%s\n' "${disk_line}"
+    printf '%s\n' "${run_disk_line}"
     printf 'log=%s\ntime_log=%s\nresources=%s\niostat=%s\n' \
       "${log}" "${time_log}" "${resource}" "${iostat_log}"
   } > "${status}"
   printf '[matrix-result] engine=%s workload=%s state=%s load_s=%s run_s=%s cleanup_s=%s settled_ops_s=%s rss_kib=%s db=%s %s\n' \
     "${engine}" "${workload}" "${gate}" "${load_s:-missing}" "${run_s:-missing}" \
-    "${cleanup_s:-missing}" "${run_settled}" "${rss_kib:-missing}" "${db_human:-missing}" "${disk_line}"
+    "${cleanup_s:-missing}" "${run_settled}" "${rss_kib:-missing}" "${db_human:-missing}" "${run_disk_line}"
 
   if [[ ${gate} != COMPLETE ]]; then
     write_matrix_status FAILED "${engine}" "${workload}" "${arm}"
@@ -225,7 +250,7 @@ run_one() {
   # exact prefix. Preserve all result/telemetry files but reclaim each payload
   # before the next arm so compaction headroom cannot exhaust the NVMe.
   case "${target}" in
-    "${axiom_prefix}"-[ABCDF]|"${rocks_prefix}"-[ABCDF]) rm -rf -- "${target}" ;;
+    "${axiom_prefix}"-[ABCDF]|"${rocks_prefix}"-[ABCDF]) find "${target}" -depth -delete ;;
     *)
       printf 'refusing to reclaim unexpected target: %s\n' "${target}" >> "${log}"
       write_matrix_status FAILED "${engine}" "${workload}" "${arm}"
@@ -271,7 +296,7 @@ run_engine() {
         -p axiom.adaptive_memtable_shards=true \
         -p axiom.memtable_bytes=11960320 \
         -p axiom.memtable_pipeline_budget_bytes=637534208 \
-        -p axiom.memtable_expected_entry_bytes=96 \
+        -p axiom.memtable_expected_entry_bytes="${expected_entry_bytes}" \
         -p axiom.max_immutable_memtable_sets=4 \
         -p axiom.delayed_write_bytes_per_sec=0 \
         -p axiom.flush_backlog_slowdown_sets=2 \
@@ -301,6 +326,11 @@ EOF
 if (( resume_arm <= 5 )); then
   write_matrix_status RUNNING AXIOM "${resume_workload}" "${resume_arm}"
   run_engine AXIOM 1 || exit $?
+fi
+if [[ ${axiom_only} != 0 ]]; then
+  write_matrix_status COMPLETE ALL ALL 5
+  printf '[matrix-complete] engine=AXIOM result_dir=%s\n' "${result_dir}"
+  exit 0
 fi
 write_matrix_status RUNNING ROCKS A 6
 run_engine ROCKS 6 || exit $?
