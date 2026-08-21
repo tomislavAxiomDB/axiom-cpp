@@ -27,6 +27,13 @@ struct ChunkEntry {
     // Page range (inclusive start, exclusive end)
     uint64_t start_page_index = 0;
     uint64_t end_page_index = 0;
+
+    // Exclusive page limit for a record whose key began in this chunk. A
+    // partial compaction snapshot can close its fence range at page N while
+    // the final record's value tail occupies durable page N. Such a page is
+    // continuation-readable but must not become a fence page for new keys.
+    // Zero is the legacy encoding and falls back to the run-wide extent.
+    uint64_t readable_end_page_index = 0;
     
     // Number of separators in this chunk (for metadata reporting without decompression)
     uint32_t num_separators = 0;
@@ -84,7 +91,7 @@ struct BucketMetadata {
     // so bottom-tier redirects can be reconstructed after a crash.
     std::vector<std::pair<std::vector<uint8_t>, std::vector<uint8_t>>>
         published_key_ranges;
-    
+
     // Pages per SSTable (constant: all SSTables except last have 16384 pages)
     static constexpr size_t PAGES_PER_SSTABLE = 16384;
     
@@ -720,9 +727,11 @@ struct BucketMetadata {
     // Returns error code on failure
     // std::error_code build_chunks();
     
-    // Get total number of pages
-    size_t num_pages() const {
-        // In the new chunk-based format, calculate from chunks
+    // Exclusive page limit at which a NEW entry may begin according to the
+    // published fence chunks. Continuation reads may extend beyond this limit;
+    // see ChunkEntry::readable_end_page_index and num_pages().
+    size_t fence_pages() const {
+        // In the new chunk-based format, calculate from chunks.
         if (chunks.empty()) {
             // Fallback to old format if no chunks
             if (entry_size() == 0) return 0;
@@ -735,6 +744,46 @@ struct BucketMetadata {
             if (chunk.end_page_index > max_page) {
                 max_page = chunk.end_page_index;
             }
+        }
+        return max_page;
+    }
+
+    const ChunkEntry* chunk_for_page(size_t page_index) const {
+        if (chunks.empty()) return nullptr;
+        auto it = std::upper_bound(
+            chunks.begin(), chunks.end(), page_index,
+            [](size_t page, const ChunkEntry& chunk) {
+                return page < chunk.start_page_index;
+            });
+        if (it == chunks.begin()) return nullptr;
+        --it;
+        return page_index >= it->start_page_index &&
+                       page_index < it->end_page_index
+            ? &*it : nullptr;
+    }
+
+    size_t fence_page_limit(size_t candidate_page) const {
+        const ChunkEntry* chunk = chunk_for_page(candidate_page);
+        return chunk == nullptr ? fence_pages()
+                                : static_cast<size_t>(chunk->end_page_index);
+    }
+
+    size_t readable_page_limit(size_t candidate_page) const {
+        const ChunkEntry* chunk = chunk_for_page(candidate_page);
+        if (chunk == nullptr || chunk->readable_end_page_index == 0)
+            return num_pages();
+        return static_cast<size_t>(std::max(
+            chunk->end_page_index, chunk->readable_end_page_index));
+    }
+
+    // Exclusive physical page limit readable by an entry that began before
+    // fence_pages(). Complete/legacy images have no separate continuation
+    // extent, so their fence limit remains authoritative.
+    size_t num_pages() const {
+        size_t max_page = fence_pages();
+        for (const ChunkEntry& chunk : chunks) {
+            max_page = std::max<size_t>(
+                max_page, static_cast<size_t>(chunk.readable_end_page_index));
         }
         return max_page;
     }

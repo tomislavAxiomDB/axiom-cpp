@@ -94,6 +94,11 @@ int main() {
     config.num_flush_sort_threads = 4;
     config.num_compaction_threads = 4;
     config.merge_partitions = 2;
+    // Force a publication frontier on almost every valid page. Records do not
+    // align to 4 KiB, so this repeatedly creates the exact shape under test:
+    // a key in the last closed fence chunk whose value tail occupies the first
+    // durable page beyond that chunk.
+    config.chunk_num_pages = 1;
     config.malloc_trim_interval_ms = 0;
 
     constexpr size_t kInitialKeys = 8192;

@@ -159,6 +159,13 @@ target_link_libraries(bench_io_scheduler_direct_probe PRIVATE axiom_core)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(test_bucket_metadata_read_extent
+        tests/test_bucket_metadata_read_extent.cpp
+    )
+    target_link_libraries(test_bucket_metadata_read_extent PRIVATE axiom_core)
+    add_test(NAME bucket_metadata_read_extent
+             COMMAND test_bucket_metadata_read_extent)
+
     add_executable(test_database_nowal_rotation
         tests/test_database_nowal_rotation.cpp
     )

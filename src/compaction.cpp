@@ -766,6 +766,8 @@ static BucketMetadata BuildInlineRouteSnapshot(InlineRouteTransfer& transfer) {
             ChunkEntry rebased = chunk;
             rebased.start_page_index -= delta_pages;
             rebased.end_page_index -= delta_pages;
+            if (rebased.readable_end_page_index != 0)
+                rebased.readable_end_page_index -= delta_pages;
             metadata.chunks.push_back(std::move(rebased));
         }
         if (previous_last != nullptr) {
@@ -899,6 +901,8 @@ static BucketMetadata BuildSealSnapshot(SealShared& ss) {
             ChunkEntry rc = c;
             rc.start_page_index -= delta_pages;
             rc.end_page_index -= delta_pages;
+            if (rc.readable_end_page_index != 0)
+                rc.readable_end_page_index -= delta_pages;
             m.chunks.push_back(std::move(rc));
         }
         if (prev_last != nullptr) {
@@ -1363,6 +1367,11 @@ bool MergePartition(const std::string& data_directory,
     uint64_t num_seps = 0;
     std::vector<ChunkEntry> chunk_objects;
     std::vector<std::vector<uint8_t>> chunk_seps;
+    // Exact key frontier for every closed chunk. A seal can land precisely at
+    // an SST boundary while the last closed chunk's final value continues in
+    // the next (not-yet-readable) file, so partial snapshots may publish a
+    // strict prefix of chunk_objects and need that prefix's own last key.
+    std::vector<std::vector<uint8_t>> chunk_last_keys;
     uint64_t chunk_start_page = first_sstable_id * 16384;
     uint64_t chunk_valid_pages = 0;  // valid pages in the CURRENT (open) chunk
     std::vector<uint64_t> sstable_ids_created;
@@ -1485,7 +1494,8 @@ bool MergePartition(const std::string& data_directory,
         inline_hash_buffer = {};
         inline_mask_buffer = {};
     };
-    auto relocate_inline_frontier = [&](uint64_t readable_end_page,
+    auto relocate_inline_frontier = [&](uint64_t route_end_page,
+                                        uint64_t readable_end_page,
                                         bool final_frontier) {
         if (!inline_relocation) return;
 
@@ -1495,10 +1505,15 @@ bool MergePartition(const std::string& data_directory,
         {
             std::lock_guard<std::mutex> lock(inline_routes->publish_mutex);
             auto& part = inline_routes->parts[inline_part];
+            const uint64_t safe_fence_end = final_frontier
+                ? UINT64_MAX
+                : std::min(route_end_page,
+                           readable_end_page == 0 ? uint64_t{0}
+                                                  : readable_end_page - 1);
             const size_t chunk_count = final_frontier
                 ? chunk_objects.size()
                 : static_cast<size_t>(std::upper_bound(
-                      chunk_objects.begin(), chunk_objects.end(), readable_end_page,
+                      chunk_objects.begin(), chunk_objects.end(), safe_fence_end,
                       [](uint64_t end, const ChunkEntry& chunk) {
                           return end < chunk.end_page_index;
                       }) - chunk_objects.begin());
@@ -1513,7 +1528,9 @@ bool MergePartition(const std::string& data_directory,
             part.sstable_ids = sstable_ids_created;
             part.valid_pages = output_valid_pages;
             part.first_key = out.first_key;
-            part.last_key = final_frontier ? last_key : closed_last_key;
+            part.last_key = chunk_count == 0
+                ? std::vector<uint8_t>{}
+                : chunk_last_keys[chunk_count - 1];
             part.any = chunk_count != 0;
             snapshot = BuildInlineRouteSnapshot(*inline_routes);
             if (!snapshot.chunks.empty()) inline_routes->publish(snapshot);
@@ -1528,7 +1545,7 @@ bool MergePartition(const std::string& data_directory,
         size_t output_count = 0;
         while (eligible < inline_slices.size() &&
                (final_frontier ||
-                inline_slices[eligible].end_page <= readable_end_page)) {
+                inline_slices[eligible].end_page <= route_end_page)) {
             output_count += inline_slices[eligible].hashes.size();
             ++eligible;
         }
@@ -1762,6 +1779,11 @@ bool MergePartition(const std::string& data_directory,
         ChunkEntry entry;
         entry.start_page_index = chunk_start_page;
         entry.end_page_index = end_page;
+        // The page at end_page can begin with this chunk's final value tail
+        // before the successor chunk's first key. Intermediate snapshots may
+        // expose it only after that page is durable; the seal logic below
+        // filters any chunk whose one-page continuation is not sealed yet.
+        entry.readable_end_page_index = end_page + 1;
         entry.num_separators = static_cast<uint32_t>(num_seps);
         entry.compressed_size = compressed.size();
         entry.compressed_data = std::move(compressed);
@@ -1770,6 +1792,7 @@ bool MergePartition(const std::string& data_directory,
         // runs immediately before the first page of the successor chunk is
         // populated. It is therefore the exact readable key frontier.
         closed_last_key = last_key;
+        chunk_last_keys.push_back(closed_last_key);
         chunk_start_page = end_page;
         separator_acc.clear();
         num_seps = 0;
@@ -2101,7 +2124,7 @@ bool MergePartition(const std::string& data_directory,
                     const uint64_t frontier = (sstable_id + 1) * 16384ULL;
                     size_t n_ch = 0;
                     while (n_ch < chunk_objects.size() &&
-                           chunk_objects[n_ch].end_page_index <= frontier)
+                           chunk_objects[n_ch].end_page_index < frontier)
                         ++n_ch;
                     pp.chunks.assign(
                         chunk_objects.begin(),
@@ -2119,7 +2142,9 @@ bool MergePartition(const std::string& data_directory,
                                 output_valid_pages.size(),
                                 sstable_ids_created.size() * (16384 / 8))));
                     pp.first_key = out.first_key;
-                    pp.last_key = closed_last_key;
+                    pp.last_key = n_ch == 0
+                        ? std::vector<uint8_t>{}
+                        : chunk_last_keys[n_ch - 1];
                     pp.any = n_ch > 0;
                     snap = BuildSealSnapshot(*seal_shared);
                     (*on_durable_seal)(snap, seal_part, source_progress,
@@ -2140,7 +2165,7 @@ bool MergePartition(const std::string& data_directory,
                         auto& pp = seal_shared->parts[seal_part];
                         size_t n_ch = 0;
                         while (n_ch < chunk_objects.size() &&
-                               chunk_objects[n_ch].end_page_index <= frontier)
+                               chunk_objects[n_ch].end_page_index < frontier)
                             n_ch++;
                         pp.chunks.assign(chunk_objects.begin(),
                                          chunk_objects.begin() + static_cast<ptrdiff_t>(n_ch));
@@ -2159,7 +2184,9 @@ bool MergePartition(const std::string& data_directory,
                         // Current last emitted key >= every sealed key and < the
                         // next partition's first key (partitions are key-disjoint),
                         // so it is a valid boundary-separator input for the prefix.
-                        pp.last_key = closed_last_key;
+                        pp.last_key = n_ch == 0
+                            ? std::vector<uint8_t>{}
+                            : chunk_last_keys[n_ch - 1];
                         pp.any = n_ch > 0;
                         snap = BuildSealSnapshot(*seal_shared);
                     }
@@ -2308,8 +2335,9 @@ bool MergePartition(const std::string& data_directory,
                     // closed ChunkEntry.  Deferring slices that reach beyond
                     // it keeps straddling records and the open chunk on their
                     // source routes until a later readable frontier.
-                    relocate_inline_frontier(chunk_start_page,
-                                             /*final_frontier=*/false);
+                    relocate_inline_frontier(
+                        chunk_start_page, (sstable_id + 1) * 16384ULL,
+                        /*final_frontier=*/false);
                 }
                 sstable_id++;
                 {
@@ -2408,6 +2436,11 @@ bool MergePartition(const std::string& data_directory,
             close(sstable_fd);
             return false;
         }
+        // The partition is complete, so its final chunk has no successor-page
+        // tail. Keep its exact physical extent instead of naming a nonexistent
+        // guard page.
+        chunk_objects.back().readable_end_page_index =
+            chunk_objects.back().end_page_index;
     }
     if (actual_pages > 0) {
         size_t bytes_to_write_final = actual_pages * kPageSize;  // block-aligned
@@ -2480,7 +2513,10 @@ bool MergePartition(const std::string& data_directory,
     close(sstable_fd);
     if (inline_relocation) {
         seal_inline_slice(inline_buffer_end_page);
-        relocate_inline_frontier(UINT64_MAX, /*final_frontier=*/true);
+        const uint64_t final_readable_end =
+            sstable_id * 16384ULL + total_pages_written + actual_pages;
+        relocate_inline_frontier(UINT64_MAX, final_readable_end,
+                                 /*final_frontier=*/true);
         if (!inline_slices.empty() || !inline_hash_buffer.empty()) {
             std::cerr << "[tiering] FATAL: in-band route journal did not drain"
                       << std::endl;

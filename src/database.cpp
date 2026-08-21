@@ -3330,6 +3330,10 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                 release_reader_lease();
                 continue;  // Key not found in this bucket
             }
+            const size_t fence_page_limit =
+                metadata.fence_page_limit(candidate_page);
+            const size_t readable_page_limit =
+                metadata.readable_page_limit(candidate_page);
 
             // Iterate through pages, starting from the candidate page,
             // continuing until the key is found or the end of the
@@ -3384,11 +3388,11 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                 // in-page offset of the first entry that starts there — the format's
                 // own recovery pointer, so no overshoot arithmetic is needed here.
                 if (offset >= 4096) {
-                    while (cur_page_index < metadata.num_pages() &&
+                    while (cur_page_index < fence_page_limit &&
                            !metadata.is_page_valid(cur_page_index)) {
                         cur_page_index++;
                     }
-                    if (cur_page_index >= metadata.num_pages()) {
+                    if (cur_page_index >= fence_page_limit) {
                         break;  // no entry starts anywhere after this point
                     }
                     if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read)) {
@@ -3410,7 +3414,7 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                         // Mid-varint page crossing: continuation pages may be invalid
                         // (no entry starts there), so skip the validity check; payload
                         // resumes at byte 2 after the reserved header.
-                        if (cur_page_index >= metadata.num_pages()) {
+                        if (cur_page_index >= readable_page_limit) {
                             return fail("keylen-varint-eof");
                         }
                         if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read, false)) {
@@ -3438,7 +3442,7 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                     // until offset is in-page again — a flat reset to 2 here would land in
                     // the key's tail bytes and misparse them as the value-length varint.
                     while (offset >= 4096) {
-                        if (cur_page_index >= metadata.num_pages()) {
+                        if (cur_page_index >= readable_page_limit) {
                             // We already proved this entry's key length differs
                             // from the lookup key.  With no later page there is
                             // no possible matching entry left in this immutable
@@ -3459,7 +3463,7 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                     while (loading_varint) {
                         if (offset >= 4096) {
                             // Mid-varint crossing: continuation page, exact boundary.
-                            if (cur_page_index >= metadata.num_pages()) {
+                            if (cur_page_index >= readable_page_limit) {
                                 // Same nonmatching-entry end-of-run case after
                                 // its value-length prefix crosses the boundary.
                                 return 0;
@@ -3501,7 +3505,7 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                         if (offset >= 4096) {
                             // Mid-key crossing: continuation page (may be invalid).
                             exited_first_page = true;
-                            if (cur_page_index >= metadata.num_pages()) {
+                            if (cur_page_index >= readable_page_limit) {
                                 return fail("compare-key-eof");
                             }
                             if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read, false)) {
@@ -3519,7 +3523,7 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                             // The value-length varint can straddle a page boundary (the entry
                             // continues on the next page): load it like the value bytes do.
                             if (offset >= 4096) {
-                                if (cur_page_index >= metadata.num_pages()) {
+                                if (cur_page_index >= readable_page_limit) {
                                     return fail("match-vallen-eof");
                                 }
                                 if (!ReadBucketPage(metadata, cur_page_index, page_buffer, &bytes_read, false)) {
@@ -3554,7 +3558,7 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                             if (offset >= 4096) {
                                 // Try to read the next page (even if not marked as valid, since values can span pages)
                                 // Only check if we're beyond the total page count
-                                if (cur_page_index >= metadata.num_pages()) {
+                                if (cur_page_index >= readable_page_limit) {
                                     // End of all pages with the value incomplete: truncated run
                                     return fail("match-value-eof");
                                 }

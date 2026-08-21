@@ -18,7 +18,7 @@ namespace axiom {
 namespace {
 
 constexpr char kRunMetaMagic[8] = {'A', 'X', 'R', 'M', 'E', 'T', 'A', '1'};
-constexpr uint32_t kRunMetaVersion = 2;
+constexpr uint32_t kRunMetaVersion = 3;
 constexpr uint64_t kMaxRunMetaBytes = 4ULL * 1024 * 1024 * 1024;
 
 uint64_t RunMetaChecksum(const uint8_t* p, size_t n) {
@@ -104,7 +104,7 @@ std::error_code LoadRunMeta(const std::string& data_directory,
     uint8_t leading = 0;
     uint64_t nsst = 0, nchunk = 0, nsep = 0, nbitmap = 0, nranges = 0;
     if (!ConsumeScalar(buf, off, &version) ||
-        (version != 1 && version != kRunMetaVersion) ||
+        (version != 1 && version != 2 && version != kRunMetaVersion) ||
         !ConsumeScalar(buf, off, &prefix) || prefix > 16 ||
         !ConsumeScalar(buf, off, &leading))
         return std::make_error_code(std::errc::illegal_byte_sequence);
@@ -145,6 +145,8 @@ std::error_code LoadRunMeta(const std::string& data_directory,
         uint64_t compressed = 0;
         if (!ConsumeScalar(buf, off, &c.start_page_index) ||
             !ConsumeScalar(buf, off, &c.end_page_index) ||
+            (version >= 3 &&
+             !ConsumeScalar(buf, off, &c.readable_end_page_index)) ||
             !ConsumeScalar(buf, off, &c.num_separators) ||
             !ConsumeScalar(buf, off, &compressed) || compressed > kMaxRunMetaBytes ||
             off > buf.size() || buf.size() - off < sizeof(uint64_t) ||
@@ -410,6 +412,7 @@ std::error_code BucketMetadata::save_runmeta_atomic(
     for (const ChunkEntry& c : chunks) {
         AppendScalar<uint64_t>(buf, c.start_page_index);
         AppendScalar<uint64_t>(buf, c.end_page_index);
+        AppendScalar<uint64_t>(buf, c.readable_end_page_index);
         AppendScalar<uint32_t>(buf, c.num_separators);
         AppendScalar<uint64_t>(buf, c.compressed_data.size());
         buf.insert(buf.end(), c.compressed_data.begin(), c.compressed_data.end());
@@ -494,6 +497,10 @@ std::optional<BucketMetadata> BucketMetadata::trim_sstable_prefix(
     for (ChunkEntry& c : trimmed.chunks) {
         c.start_page_index -= cut_pages;
         c.end_page_index -= cut_pages;
+        c.readable_end_page_index =
+            c.readable_end_page_index > cut_pages
+                ? c.readable_end_page_index - cut_pages
+                : 0;
     }
     const size_t sep_drop = std::min(first_chunk, trimmed.chunk_separators.size());
     trimmed.chunk_separators.erase(
