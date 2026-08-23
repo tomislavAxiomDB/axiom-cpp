@@ -62,7 +62,8 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     int zstd_compression_level,
     TRLMap* trl_map,
     std::error_code& error,
-    FlushSortExecutor* sort_executor) {
+    FlushSortExecutor* sort_executor,
+    bool align_small_records) {
 
     error.clear(); // Initialize to success
 
@@ -400,6 +401,9 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
             return std::nullopt;
         }
 
+        // Record-start metadata must be emitted AFTER optional tail padding:
+        // the fence/header belongs to the next page, not the page we sealed.
+        auto begin_record = [&]() -> bool {
         if (ovp_acc[pages_written] == 0) {
             // if first key in page, write offset to page header
             size_t offset = last_byte_pos%4096;
@@ -418,11 +422,7 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                 // Separator is key[0..diff_depth] (inclusive), which is diff_depth + 1 bytes
                 if (diff_depth >= key.len) {
                     error = std::make_error_code(std::errc::invalid_argument);
-                    (void)page_writer.Drain();
-                    close(sstable_fd);
-                    close(bmeta_fd);
-                    close(csmeta_fd);
-                    return std::nullopt;
+                    return false;
                 }
                 const size_t separator_size = diff_depth + 1;
 
@@ -431,7 +431,7 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                     // the inter-chunk separator, by definition.
                     if (!close_current_chunk(sstable_id * 16384 + total_pages_written + pages_written)) {
                         error = std::make_error_code(std::errc::invalid_argument);
-                        return std::nullopt;
+                        return false;
                     }
                     chunk_seps.emplace_back(key.data, key.data + separator_size);
                     chunk_valid_pages = 0;
@@ -482,12 +482,25 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                       << " in_page=" << (value_start % 4096) << std::endl;
             num_kvs_written++;
         }
+        return true;
+        };
 
         struct ByteSlice {
             const uint8_t* data;
             size_t size;
         };
-        const std::array<ByteSlice, 4> record{{
+        const size_t encoded_size =
+            key_varint_size + key.len + value_varint_size + value.len;
+        const size_t page_offset = last_byte_pos % 4096;
+        const size_t remaining = 4096 - page_offset;
+        const size_t padding =
+            align_small_records && encoded_size <= 4094 && page_offset > 2 &&
+                    remaining < encoded_size
+                ? remaining
+                : 0;
+        static constexpr std::array<uint8_t, 4096> kZeroPadding{};
+        const std::array<ByteSlice, 5> record{{
+            {kZeroPadding.data(), padding},
             {key_varint.data(), key_varint_size},
             {key.data, key.len},
             {value_varint.data(), value_varint_size},
@@ -495,7 +508,18 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         }};
         size_t slice_index = 0;
         size_t bytes_written = 0;
+        bool record_begun = false;
         while (slice_index < record.size()) {
+            if (slice_index == 1 && !record_begun) {
+                if (!begin_record()) {
+                    (void)page_writer.Drain();
+                    close(sstable_fd);
+                    close(bmeta_fd);
+                    close(csmeta_fd);
+                    return std::nullopt;
+                }
+                record_begun = true;
+            }
             const ByteSlice& slice = record[slice_index];
             if (bytes_written == slice.size) {
                 ++slice_index;

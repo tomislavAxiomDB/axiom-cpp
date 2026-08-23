@@ -181,6 +181,13 @@ struct DatabaseConfig {
     // Number of pages to accumulate before flushing buffer (default: 16)
     // Must be a power of 2, divisible by 8, and divide evenly into 16384
     size_t pages_before_flush = 16;
+
+    // Keep any encoded record that fits in one page wholly within that page.
+    // When the remaining payload is too small, the writer leaves the zeroed
+    // tail as the existing length-0-key padding sentinel and starts the record
+    // on the next page. Oversized records retain the continuation format.
+    // Readers accept both layouts, so a database may contain mixed runs.
+    bool align_small_records = false;
     
     // Number of valid pages per chunk for fence pointer indexing (default: 1024)
     size_t chunk_num_pages = 1024;
@@ -432,6 +439,9 @@ public:
     // tracing (candidates, metadata shape, fence result, file mapping, raw
     // pread). Diagnostic only; returns a single-line report.
     std::string DebugProbeKey(const uint8_t* key, size_t key_len);
+    // Full first-failure autopsy: immediate key probe, current LSM/TRL
+    // topology, and the bounded structural-event history that led here.
+    std::string DebugFailureSnapshot(const uint8_t* key, size_t key_len);
 
     // Get configuration
     const DatabaseConfig& GetConfig() const { return config_; }
@@ -747,6 +757,8 @@ public:
     std::string EffectiveKDiagString() const;
 
 private:
+    friend struct FdCacheEpochTestPeer;
+
     // Configuration
     DatabaseConfig config_;
     std::unique_ptr<MemtableBudgetController> memtable_budget_;
@@ -1085,31 +1097,58 @@ private:
     //    entry doomed and the LAST unpinner closes. A pinned fd is never
     //    closed, so a live pread can never alias a recycled number.
     //  - UNLINKED-FILE RETENTION: a cached fd keeps a deleted run's blocks
-    //    allocated. RetireBucketMetadataLocked drops the bucket's entries at
-    //    the moment the run leaves the metadata map, so retention is bounded
-    //    by in-flight reads. (Reading an unlinked run through a still-pinned
+    //    allocated. RetireBucketMetadataLocked drops the bucket's entries when
+    //    the run leaves the map, and the retirement barrier drops again after
+    //    old readers drain (an old lease can acquire an fd between those two
+    //    points), so retention is bounded by in-flight reads. (Reading an
+    //    unlinked run through a still-pinned
     //    fd is SAFE: candidates probe newest-first and the merge output's
     //    routes are inserted before the inputs' are removed, so a hit lands
     //    on the newer copy first; the stale run can only serve a key it
     //    legitimately held at merge time.)
     struct FdCache {
+        struct Key {
+            uint64_t bucket_incarnation = 0;
+            uint64_t sstable_id = 0;
+
+            bool operator==(const Key& other) const {
+                return bucket_incarnation == other.bucket_incarnation &&
+                       sstable_id == other.sstable_id;
+            }
+        };
+        struct KeyHash {
+            size_t operator()(const Key& key) const {
+                uint64_t x = key.bucket_incarnation;
+                x ^= key.sstable_id + 0x9E3779B97F4A7C15ull +
+                     (x << 6) + (x >> 2);
+                x ^= x >> 30;
+                x *= 0xBF58476D1CE4E5B9ull;
+                x ^= x >> 27;
+                x *= 0x94D049BB133111EBull;
+                x ^= x >> 31;
+                return static_cast<size_t>(x);
+            }
+        };
         struct Ent {
             int fd = -1;
             int refs = 0;          // pins; guarded by the shard mutex
             bool doomed = false;   // closed by the last releaser
+            uint64_t bucket_number = 0;  // retirement group; not cache identity
         };
         struct Shard {
             std::mutex mu;
-            std::unordered_map<uint64_t, Ent*> map;   // (bucket<<16)|sst -> entry
+            std::unordered_map<Key, Ent*, KeyHash> map;
         };
         static constexpr size_t kShards = 16;
         static constexpr size_t kPerShardCap = 24;    // <= 384 cached fds total
         std::array<Shard, kShards> shards;
 
-        static size_t ShardOf(uint64_t key) { return (key * 0x9E3779B97F4A7C15ull) >> 60; }
+        static size_t ShardOf(const Key& key) {
+            return KeyHash{}(key) & (kShards - 1);
+        }
 
         // Returns a PINNED entry (caller must Release), or nullptr if open failed.
-        Ent* Acquire(uint64_t key, const char* path) {
+        Ent* Acquire(const Key& key, uint64_t bucket_number, const char* path) {
             Shard& s = shards[ShardOf(key)];
             std::lock_guard<std::mutex> lk(s.mu);
             auto it = s.map.find(key);
@@ -1133,11 +1172,11 @@ private:
                     s.map.erase(e);
                 }
             }
-            Ent* ent = new Ent{fd, 1, false};
+            Ent* ent = new Ent{fd, 1, false, bucket_number};
             s.map.emplace(key, ent);
             return ent;
         }
-        void Release(uint64_t key, Ent* ent) {
+        void Release(const Key& key, Ent* ent) {
             Shard& s = shards[ShardOf(key)];
             std::lock_guard<std::mutex> lk(s.mu);
             if (--ent->refs == 0 && ent->doomed) { ::close(ent->fd); delete ent; }
@@ -1149,7 +1188,7 @@ private:
             for (auto& s : shards) {
                 std::lock_guard<std::mutex> lk(s.mu);
                 for (auto it = s.map.begin(); it != s.map.end();) {
-                    if ((it->first >> 16) == bucket_number) {
+                    if (it->second->bucket_number == bucket_number) {
                         if (it->second->refs == 0) { ::close(it->second->fd); delete it->second; }
                         else it->second->doomed = true;
                         it = s.map.erase(it);
@@ -1163,6 +1202,9 @@ private:
         }
     };
     mutable FdCache fd_cache_;
+    // Serialized by bucket_metadata_mutex_. Zero is reserved for metadata that
+    // has not yet crossed the publication boundary.
+    uint64_t next_fd_cache_incarnation_ = 1;
     
     // Bucket ID allocator: bounded pool, marker-based recency, next-seq for L0
     std::unique_ptr<BucketIdAllocator> bucket_id_allocator_;

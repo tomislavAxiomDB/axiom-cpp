@@ -553,6 +553,7 @@ private:
         return ResidentBytesLocked() + record_growth + arena_growth +
                    snapshot_bytes > max_resident_bytes_;
     }
+    void PublishFullnessLocked();
     const MemSlot* RecordForId(SlotId id) const {
         const size_t index = static_cast<size_t>(id - 1);
         MemSlot* block = rec_block_index_[index / kRecordsPerBlock].load(
@@ -567,6 +568,7 @@ private:
     size_t total_on_disk_size_ = 0;   // varint(klen)+key+varint(vlen)+value, updates replace
     size_t max_memtable_size_;
     size_t max_resident_bytes_ = 0;
+    std::atomic<bool> full_{false};
     std::atomic<bool> allocation_exhausted_{false};
     std::atomic<uint64_t> min_sequence_{UINT64_MAX};
     std::atomic<uint64_t> max_sequence_{0};

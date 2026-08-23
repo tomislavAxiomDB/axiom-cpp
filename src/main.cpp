@@ -7155,7 +7155,8 @@ int main(int argc, char* argv[]) {
 
         std::error_code comp_error;
         auto meta_opt = axiom::CompactRuns(data_dir, input_bucket_ids, alloc,
-            config.pages_before_flush, config.chunk_num_pages, config.zstd_compression_level,
+            config.pages_before_flush, config.chunk_num_pages,
+            config.zstd_compression_level, config.align_small_records,
             db.GetTRLMap(), comp_error);
         if (!meta_opt) {
             std::cerr << "Compaction test FAILED: CompactRuns failed: " << comp_error.message() << std::endl;

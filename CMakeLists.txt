@@ -157,6 +157,13 @@ add_executable(bench_io_scheduler_direct_probe EXCLUDE_FROM_ALL
 )
 target_link_libraries(bench_io_scheduler_direct_probe PRIVATE axiom_core)
 
+# Read-only postmortem scanner for a YCSB output bucket. Excluded from normal
+# builds because it generates and sorts the exact expected logical-key cohort.
+add_executable(audit_ycsb_bucket EXCLUDE_FROM_ALL
+    bench/audit_ycsb_bucket.cpp
+)
+target_link_libraries(audit_ycsb_bucket PRIVATE axiom_core)
+
 include(CTest)
 if(BUILD_TESTING)
     add_executable(test_bucket_metadata_read_extent
@@ -179,6 +186,12 @@ if(BUILD_TESTING)
     target_link_libraries(test_flush_pipeline PRIVATE axiom_core)
     add_test(NAME flush_pipeline COMMAND test_flush_pipeline)
 
+    add_executable(test_page_aligned_format
+        tests/test_page_aligned_format.cpp
+    )
+    target_link_libraries(test_page_aligned_format PRIVATE axiom_core)
+    add_test(NAME page_aligned_format COMMAND test_page_aligned_format)
+
     add_executable(test_sorted_run_reader_seek
         tests/test_sorted_run_reader_seek.cpp
     )
@@ -198,6 +211,20 @@ if(BUILD_TESTING)
     target_link_libraries(test_trl_frontier_multiplicity PRIVATE axiom_core)
     add_test(NAME trl_frontier_multiplicity
              COMMAND test_trl_frontier_multiplicity)
+
+    add_executable(test_trl_widen_batch_routes
+        tests/test_trl_widen_batch_routes.cpp
+    )
+    target_link_libraries(test_trl_widen_batch_routes PRIVATE axiom_core)
+    add_test(NAME trl_widen_batch_routes
+             COMMAND test_trl_widen_batch_routes)
+
+    add_executable(test_rinne_scan_slot_reuse
+        tests/test_rinne_scan_slot_reuse.cpp
+    )
+    target_link_libraries(test_rinne_scan_slot_reuse PRIVATE rinne_rt)
+    add_test(NAME rinne_scan_slot_reuse
+             COMMAND test_rinne_scan_slot_reuse)
 
     add_executable(test_trl_governor_freeze
         tests/test_trl_governor_freeze.cpp
@@ -261,6 +288,19 @@ if(BUILD_TESTING)
     add_test(NAME compaction_reader_lifetime
              COMMAND test_compaction_reader_lifetime)
     set_tests_properties(compaction_reader_lifetime PROPERTIES TIMEOUT 120)
+
+    add_executable(test_workload_d_visibility
+        tests/test_workload_d_visibility.cpp
+    )
+    target_link_libraries(test_workload_d_visibility PRIVATE axiom_core)
+    add_test(NAME workload_d_visibility COMMAND test_workload_d_visibility)
+    set_tests_properties(workload_d_visibility PROPERTIES TIMEOUT 120)
+
+    add_executable(test_fd_cache_epoch
+        tests/test_fd_cache_epoch.cpp
+    )
+    target_link_libraries(test_fd_cache_epoch PRIVATE axiom_core)
+    add_test(NAME fd_cache_epoch COMMAND test_fd_cache_epoch)
 
     add_executable(test_compaction_executor
         tests/test_compaction_executor.cpp

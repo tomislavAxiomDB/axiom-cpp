@@ -279,6 +279,9 @@ public:
     // matches this hash at the entry's value width, with its slot position.
     // Distinguishes 'entry absent' from 'read cannot locate it'.
     std::string DebugScanChunkForHash(uint64_t hash);
+    // Bounded history of structural layout events (widen/narrow/rela/add
+    // level).  Populated off the read path and dumped only on a read autopsy.
+    std::string DebugRecentEvents() const;
 
     void Put(const uint8_t* key, size_t keyLen, uint16_t value,
              const std::string& sstable_id = std::string());
@@ -1077,8 +1080,24 @@ private:
         mig->old_chunk_valid[cidx - mig->old_chunk_base].store(
             0, std::memory_order_release);
     }
+    static inline Chunk* LoadChunkSegment(Chunk** segs, uint64_t seg_idx) {
+        return __atomic_load_n(&segs[seg_idx], __ATOMIC_ACQUIRE);
+    }
+    static inline void StoreChunkSegment(Chunk** segs, uint64_t seg_idx, Chunk* seg) {
+        __atomic_store_n(&segs[seg_idx], seg, __ATOMIC_RELEASE);
+    }
+    // RCU readers must retain THIS pointer for the whole access.  A separate
+    // attached-check followed by SegAt() is a check/reload race: reclamation
+    // may publish null between the two loads.  The old segment remains alive
+    // through the RCU grace period, but only this retained pointer can reach it.
+    static inline Chunk* LoadChunkAt(Chunk** segs, uint64_t cidx) {
+        Chunk* seg = LoadChunkSegment(segs, cidx >> kChunkSegLog2);
+        return seg == nullptr
+            ? nullptr
+            : &seg[cidx & (kChunksPerSeg - 1)];
+    }
     static inline Chunk& SegAt(Chunk** segs, uint64_t cidx) {
-        return segs[cidx >> kChunkSegLog2][cidx & (kChunksPerSeg - 1)];
+        return *LoadChunkAt(segs, cidx);
     }
     static inline uint32_t LevelForChunkIdxStatic(
         const std::vector<LevelState>& levels, uint64_t cidx) {
@@ -1093,10 +1112,20 @@ private:
         const LevelState& lv = lay.levels[li];
         return SegAt(lv.storage->chunk_segs, cidx - lv.baseChunk);
     }
+    static inline Chunk* LoadLayoutChunk(const Layout& lay, uint64_t cidx) {
+        const uint32_t li = LevelForChunkIdxStatic(lay.levels, cidx);
+        const LevelState& lv = lay.levels[li];
+        return LoadChunkAt(lv.storage->chunk_segs, cidx - lv.baseChunk);
+    }
     static inline Chunk& StagingChunkAt(const MigrationState& mig, uint64_t cidx) {
         const uint32_t li = LevelForChunkIdxStatic(mig.staging_levels, cidx);
         const LevelState& lv = mig.staging_levels[li];
         return SegAt(lv.storage->chunk_segs, cidx - lv.baseChunk);
+    }
+    static inline Chunk* LoadStagingChunk(const MigrationState& mig, uint64_t cidx) {
+        const uint32_t li = LevelForChunkIdxStatic(mig.staging_levels, cidx);
+        const LevelState& lv = mig.staging_levels[li];
+        return LoadChunkAt(lv.storage->chunk_segs, cidx - lv.baseChunk);
     }
     // Allocate a segment table for num_chunks chunks. Rounds storage up to whole segments;
     // the padding chunks past num_chunks are never indexed.

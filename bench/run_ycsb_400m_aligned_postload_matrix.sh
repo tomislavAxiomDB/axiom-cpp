@@ -1,0 +1,416 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+ycsb_root=${repo_root}/third_party/YCSB-cpp
+
+records=${YCSB_POSTLOAD_RECORDS:-400000000}
+operations=${YCSB_POSTLOAD_OPERATIONS:-400000000}
+run_threads=${YCSB_POSTLOAD_RUN_THREADS:-96}
+axiom_run_threads=${YCSB_POSTLOAD_AXIOM_RUN_THREADS:-${run_threads}}
+rocks_run_threads=${YCSB_POSTLOAD_ROCKS_RUN_THREADS:-${run_threads}}
+axiom_load_threads=${YCSB_POSTLOAD_AXIOM_LOAD_THREADS:-96}
+rocks_load_threads=${YCSB_POSTLOAD_ROCKS_LOAD_THREADS:-16}
+run_version=${YCSB_POSTLOAD_VERSION:-$(date -u +%Y%m%dT%H%M%SZ)}
+result_dir=${YCSB_POSTLOAD_RESULT_DIR:-${repo_root}/bench/results/ycsb-postload-${records}-aligned-${run_version}}
+payload_root=${YCSB_POSTLOAD_PAYLOAD_ROOT:-/mnt/nvme1}
+device=${YCSB_POSTLOAD_IOSTAT_DEVICE:-nvme1n1}
+workload_file=${YCSB_POSTLOAD_WORKLOAD:-${ycsb_root}/workloads/axiom-turtlekv-128b}
+start_arm=${YCSB_POSTLOAD_START_ARM:-1}
+stop_after=${YCSB_POSTLOAD_STOP_AFTER:-}
+
+axiom_binary=${YCSB_POSTLOAD_AXIOM_BINARY:-${ycsb_root}/build-axiom/ycsb}
+rocks_binary=${YCSB_POSTLOAD_ROCKS_BINARY:-${ycsb_root}/build-rocks/ycsb}
+
+rocks_block_size=${YCSB_POSTLOAD_ROCKS_BLOCK_SIZE:-4096}
+rocks_block_align=${YCSB_POSTLOAD_ROCKS_BLOCK_ALIGN:-true}
+rocks_background_jobs=${YCSB_POSTLOAD_ROCKS_BACKGROUND_JOBS:-16}
+rocks_subcompactions=${YCSB_POSTLOAD_ROCKS_SUBCOMPACTIONS:-4}
+rocks_writer_yield_usec=${YCSB_POSTLOAD_ROCKS_WRITER_YIELD_USEC:-500}
+rocks_slow_yield_usec=${YCSB_POSTLOAD_ROCKS_SLOW_YIELD_USEC:-3}
+rocks_wal_bytes_per_sync=${YCSB_POSTLOAD_ROCKS_WAL_BYTES_PER_SYNC:-0}
+axiom_pipeline_budget_bytes=${YCSB_POSTLOAD_AXIOM_PIPELINE_BUDGET_BYTES:-637534208}
+delete_database_after_arm=${YCSB_POSTLOAD_DELETE_DATABASE_AFTER_ARM:-false}
+min_available_bytes=${YCSB_POSTLOAD_MIN_AVAILABLE_BYTES:-107374182400}
+
+matrix_status=${result_dir}/matrix.status
+summary=${result_dir}/summary.tsv
+
+case ${start_arm} in
+  ''|*[!0-9]*) printf 'invalid start arm: %s\n' "${start_arm}" >&2; exit 2 ;;
+esac
+case ${delete_database_after_arm} in
+  true|false) ;;
+  *) printf 'invalid delete-after-arm value: %s\n' "${delete_database_after_arm}" >&2; exit 2 ;;
+esac
+if (( start_arm < 1 || start_arm > 8 )); then
+  printf 'start arm must be in [1,8]: %s\n' "${start_arm}" >&2
+  exit 2
+fi
+if [[ ! -x ${axiom_binary} || ! -x ${rocks_binary} || ! -f ${workload_file} ]]; then
+  printf 'missing benchmark input\naxiom_binary=%s\nrocks_binary=%s\nworkload=%s\n' \
+    "${axiom_binary}" "${rocks_binary}" "${workload_file}" >&2
+  exit 2
+fi
+
+if (( start_arm == 1 )); then
+  if [[ -e ${matrix_status} ]]; then
+    printf 'refusing existing matrix status: %s\n' "${matrix_status}" >&2
+    exit 2
+  fi
+  mkdir -p "${result_dir}"
+  printf 'engine\tworkload\tload_threads\trun_threads\tload_s\tload_txn_s\trun_s\trun_txn_s\tcleanup_s\tsettled_txn_s\tmax_rss_kib\tdb_kib\tread_iops\tread_mib_s\tread_await_ms\twrite_iops\twrite_mib_s\twrite_await_ms\tavg_queue\tdisk_util_pct\n' \
+    > "${summary}"
+else
+  if [[ ! -e ${matrix_status} || ! -e ${summary} ]]; then
+    printf 'resume requested but matrix state is absent: %s\n' "${result_dir}" >&2
+    exit 2
+  fi
+fi
+
+repo_commit=$(git -C "${repo_root}" rev-parse HEAD)
+repo_diff_sha256=$(git -C "${repo_root}" diff --binary | sha256sum | awk '{print $1}')
+axiom_binary_sha256=$(sha256sum "${axiom_binary}" | awk '{print $1}')
+rocks_binary_sha256=$(sha256sum "${rocks_binary}" | awk '{print $1}')
+
+write_matrix_status() {
+  local state=$1 engine=$2 workload=$3 arm=$4
+  {
+    printf 'state=%s\nengine=%s\nworkload=%s\narm=%s\nupdated_utc=%s\n' \
+      "${state}" "${engine}" "${workload}" "${arm}" "$(date -u +%FT%TZ)"
+    printf 'records=%s\noperations=%s\n' "${records}" "${operations}"
+    printf 'axiom_load_threads=%s\naxiom_run_threads=%s\n' \
+      "${axiom_load_threads}" "${axiom_run_threads}"
+    printf 'rocks_load_threads=%s\nrocks_run_threads=%s\n' \
+      "${rocks_load_threads}" "${rocks_run_threads}"
+    printf 'axiom_pipeline_budget_bytes=%s\ndelete_database_after_arm=%s\n' \
+      "${axiom_pipeline_budget_bytes}" "${delete_database_after_arm}"
+    printf 'record_shape=8-byte-key+120-byte-value\n'
+    printf 'lifecycle=fresh-load-immediately-followed-by-run-same-process\n'
+    printf 'result_dir=%s\nrepo_commit=%s\nrepo_diff_sha256=%s\n' \
+      "${result_dir}" "${repo_commit}" "${repo_diff_sha256}"
+    printf 'axiom_binary_sha256=%s\nrocks_binary_sha256=%s\n' \
+      "${axiom_binary_sha256}" "${rocks_binary_sha256}"
+  } > "${matrix_status}"
+}
+
+workload_mix() {
+  case $1 in
+    A) printf '0.50 0.50 0.00 0.00 zipfian' ;;
+    B) printf '0.95 0.05 0.00 0.00 zipfian' ;;
+    D) printf '0.95 0.00 0.00 0.05 latest' ;;
+    F) printf '0.50 0.00 0.50 0.00 zipfian' ;;
+    *) return 1 ;;
+  esac
+}
+
+metric_value() {
+  local line=$1 key=$2
+  awk -v key="${key}" '{
+    for (i = 1; i <= NF; ++i) {
+      split($i, pair, "=")
+      if (pair[1] == key) {
+        print pair[2]
+        exit
+      }
+    }
+  }' <<< "${line}"
+}
+
+run_arm() {
+  local engine=$1 workload=$2 arm=$3
+  local read update rmw insert distribution
+  read -r read update rmw insert distribution <<< "$(workload_mix "${workload}")"
+
+  local binary load_threads arm_run_threads database
+  if [[ ${engine} == AXIOM ]]; then
+    binary=${axiom_binary}
+    load_threads=${axiom_load_threads}
+    arm_run_threads=${axiom_run_threads}
+    database=${payload_root}/axiom-runs/ycsb-postload-${records}-aligned-loadt${load_threads}-runt${arm_run_threads}-${run_version}-${workload}
+  else
+    binary=${rocks_binary}
+    load_threads=${rocks_load_threads}
+    arm_run_threads=${rocks_run_threads}
+    database=${payload_root}/rocks-runs/ycsb-postload-${records}-aligned-loadt${load_threads}-runt${arm_run_threads}-${run_version}-${workload}
+  fi
+
+  local arm_dir=${result_dir}/${engine}-${workload}
+  local log=${arm_dir}/load-run.log
+  local time_log=${arm_dir}/load-run.time
+  local iostat_log=${arm_dir}/load-run.iostat
+  local resource_log=${arm_dir}/load-run-resources.tsv
+  local status=${arm_dir}/load-run.status
+
+  if [[ -e ${database} || -e ${status} ]]; then
+    printf 'refusing non-fresh arm: database=%s status=%s\n' \
+      "${database}" "${status}" >&2
+    return 2
+  fi
+  local available_bytes
+  available_bytes=$(df -B1 --output=avail "${payload_root}" | tail -n 1 | tr -d ' ')
+  if (( available_bytes < min_available_bytes )); then
+    printf 'available bytes below required floor before %s-%s: available=%s required=%s\n' \
+      "${engine}" "${workload}" "${available_bytes}" "${min_available_bytes}" >&2
+    return 2
+  fi
+  mkdir -p "${arm_dir}"
+
+  local -a common=(
+    "${binary}" -db "$( [[ ${engine} == AXIOM ]] && printf axiom || printf rocksdb )"
+    -threads "${arm_run_threads}" -P "${workload_file}"
+    -p loadthreadcount="${load_threads}" -p runthreadcount="${arm_run_threads}"
+    -p recordcount="${records}" -p operationcount="${operations}"
+    -p readproportion="${read}" -p updateproportion="${update}"
+    -p readmodifywriteproportion="${rmw}" -p insertproportion="${insert}"
+    -p scanproportion=0 -p requestdistribution="${distribution}"
+    -p measurementtype=hdrhistogram -s
+  )
+  local -a command
+  if [[ ${engine} == AXIOM ]]; then
+    command=(
+      env MALLOC_ARENA_MAX=2 AXIOM_TRLMAP_LAZY_SEGS=1
+      AXIOM_PACE_COMPENSATE=1 AXIOM_WAL_FSYNC_MS=5
+      AXIOM_TRLMAP_PARALLEL_REMOVE=1
+      "${common[@]}"
+      -p axiom.dbpath="${database}" -p axiom.disable_wal=false
+      -p axiom.wal_max_bytes=65536 -p axiom.wal_max_entries=1000
+      -p axiom.size_tiered=true -p axiom.fused_l0_promotion=false
+      -p axiom.coalesced_l0_flush=false
+      -p axiom.memtable_shards=32 -p axiom.adaptive_memtable_shards=true
+      -p axiom.memtable_bytes=11960320
+      -p axiom.memtable_pipeline_budget_bytes="${axiom_pipeline_budget_bytes}"
+      -p axiom.memtable_expected_entry_bytes=128
+      -p axiom.max_immutable_memtable_sets=4
+      -p axiom.delayed_write_bytes_per_sec=0
+      -p axiom.flush_backlog_slowdown_sets=2
+      -p axiom.flush_backlog_stop_sets=4
+      -p axiom.adaptive_memtable_bytes=0
+      -p axiom.flush_threads=8 -p axiom.flush_sort_threads=0
+      -p axiom.compaction_threads=4 -p axiom.merge_partitions=2
+      -p axiom.k_l0=8 -p axiom.k_general=8
+      -p axiom.malloc_trim_interval_ms=1000
+      -p axiom.trlmap_governor_fill=0.785
+      -p axiom.trlmap_governor_fpr=0.05
+      -p axiom.trlmap_governor_poll_ms=100
+      -p axiom.routing_sample_ms=250
+      -p axiom.routing_samples_path="${arm_dir}/routing-samples.tsv"
+      -p axiom.debug_misses=0 -p axiom.align_small_records=true
+      -load -run
+    )
+  else
+    command=(
+      "${common[@]}"
+      -p rocksdb.dbname="${database}" -p rocksdb.destroy=false
+      -p rocksdb.preset=meta_direct_nocache
+      -p rocksdb.block_size="${rocks_block_size}"
+      -p rocksdb.block_align="${rocks_block_align}"
+      -p rocksdb.max_background_jobs="${rocks_background_jobs}"
+      -p rocksdb.max_subcompactions="${rocks_subcompactions}"
+      -p rocksdb.enable_pipelined_write=true
+      -p rocksdb.write_thread_max_yield_usec="${rocks_writer_yield_usec}"
+      -p rocksdb.write_thread_slow_yield_usec="${rocks_slow_yield_usec}"
+      -p rocksdb.wal_bytes_per_sync="${rocks_wal_bytes_per_sync}"
+      -p rocksdb.sync=false -p rocksdb.wait_for_compact_on_cleanup=true
+      -load -run
+    )
+  fi
+
+  write_matrix_status RUNNING "${engine}" "${workload}" "${arm}"
+  {
+    printf 'state=RUNNING\nstarted_utc=%s\nengine=%s\nworkload=%s\narm=%s\n' \
+      "$(date -u +%FT%TZ)" "${engine}" "${workload}" "${arm}"
+    printf 'database=%s\nrecords=%s\noperations=%s\nload_threads=%s\nrun_threads=%s\n' \
+      "${database}" "${records}" "${operations}" "${load_threads}" "${arm_run_threads}"
+    printf 'lifecycle=fresh-load-immediately-followed-by-run-same-process\n'
+  } > "${status}"
+  {
+    printf 'engine=%s workload=%s arm=%s record_shape=8-byte-key+120-byte-value\n' \
+      "${engine}" "${workload}" "${arm}"
+    printf 'records=%s operations=%s load_threads=%s run_threads=%s\n' \
+      "${records}" "${operations}" "${load_threads}" "${arm_run_threads}"
+    printf 'mix=read:%s,update:%s,rmw:%s,insert:%s distribution=%s\n' \
+      "${read}" "${update}" "${rmw}" "${insert}" "${distribution}"
+    printf 'database=%s\nrepo_commit=%s repo_diff_sha256=%s\ncommand=' \
+      "${database}" "${repo_commit}" "${repo_diff_sha256}"
+    printf '%q ' "${command[@]}"
+    printf '\n'
+  } > "${log}"
+  printf 'utc\tengine\tworkload\tpid\trss_kib\trss_anon_kib\trss_file_kib\tdb_kib\tread_bytes\twrite_bytes\tfs_avail_bytes\n' \
+    > "${resource_log}"
+
+  iostat -y -x -d -m 1 > "${iostat_log}" 2>&1 &
+  local iostat_pid=$!
+  /usr/bin/time -v -o "${time_log}" "${command[@]}" >> "${log}" 2>&1 &
+  local timer_pid=$!
+  local pid=
+  for _ in $(seq 1 1000); do
+    pid=$(pgrep -P "${timer_pid}" | head -1)
+    [[ -n ${pid} ]] && break
+    kill -0 "${timer_pid}" 2>/dev/null || break
+    sleep 0.01
+  done
+  if [[ -z ${pid} ]]; then
+    wait "${timer_pid}"
+    local early_rc=$?
+    kill "${iostat_pid}" 2>/dev/null || true
+    wait "${iostat_pid}" 2>/dev/null || true
+    printf 'benchmark child unavailable; timer exit=%s\n' "${early_rc}" >> "${log}"
+    return "${early_rc}"
+  fi
+
+  local tick=0
+  while kill -0 "${pid}" 2>/dev/null; do
+    local rss anon file read_bytes write_bytes db_kib fs_avail phase progress
+    rss=$(awk '/^VmRSS:/ {print $2}' "/proc/${pid}/status" 2>/dev/null || printf 0)
+    anon=$(awk '/^RssAnon:/ {print $2}' "/proc/${pid}/status" 2>/dev/null || printf 0)
+    file=$(awk '/^RssFile:/ {print $2}' "/proc/${pid}/status" 2>/dev/null || printf 0)
+    read_bytes=$(awk '/^read_bytes:/ {print $2}' "/proc/${pid}/io" 2>/dev/null || printf 0)
+    write_bytes=$(awk '/^write_bytes:/ {print $2}' "/proc/${pid}/io" 2>/dev/null || printf 0)
+    db_kib=$(du -sk "${database}" 2>/dev/null | awk '{print $1}')
+    fs_avail=$(df -B1 --output=avail "${payload_root}" | tail -n 1 | tr -d ' ')
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+      "$(date -u +%FT%TZ)" "${engine}" "${workload}" "${pid}" \
+      "${rss:-0}" "${anon:-0}" "${file:-0}" "${db_kib:-0}" \
+      "${read_bytes:-0}" "${write_bytes:-0}" "${fs_avail}" >> "${resource_log}"
+    tick=$((tick + 1))
+    if (( tick % 6 == 0 )); then
+      phase=$(awk '/^Load runtime\(sec\):/{phase="run"} /^Run runtime\(sec\):/{phase="cleanup"} END{print phase}' "${log}")
+      progress=$(tail -n 120 "${log}" | awk '/ sec: [0-9]+ operations;/{line=$0} END{print line}')
+      printf '[postload-progress] arm=%s engine=%s workload=%s elapsed=%ss phase=%s rss_kib=%s db_kib=%s latest=%s\n' \
+        "${arm}" "${engine}" "${workload}" "$((tick * 5))" \
+        "${phase:-load}" "${rss:-0}" "${db_kib:-0}" "${progress:-none}"
+    fi
+    sleep 5
+  done
+
+  wait "${timer_pid}"
+  local rc=$?
+  kill "${iostat_pid}" 2>/dev/null || true
+  wait "${iostat_pid}" 2>/dev/null || true
+
+  local load_s load_ops load_txn_s run_s run_ops run_txn_s cleanup_s settled_txn_s
+  load_s=$(awk '/^Load runtime\(sec\):/{print $3}' "${log}" | tail -1)
+  load_ops=$(awk '/^Load operations\(ops\):/{print $3}' "${log}" | tail -1)
+  load_txn_s=$(awk '/^Load throughput\(ops\/sec\):/{print $3}' "${log}" | tail -1)
+  run_s=$(awk '/^Run runtime\(sec\):/{print $3}' "${log}" | tail -1)
+  run_ops=$(awk '/^Run operations\(ops\):/{print $3}' "${log}" | tail -1)
+  run_txn_s=$(awk '/^Run throughput\(ops\/sec\):/{print $3}' "${log}" | tail -1)
+  cleanup_s=$(awk '/^Run cleanup\(sec\):/{print $3}' "${log}" | tail -1)
+  settled_txn_s=missing
+  if [[ -n ${run_s} && -n ${cleanup_s} ]]; then
+    settled_txn_s=$(awk -v n="${operations}" -v run="${run_s}" \
+      -v cleanup="${cleanup_s}" 'BEGIN {printf "%.2f", n/(run+cleanup)}')
+  fi
+
+  local disk_all disk_run max_rss_kib db_kib
+  disk_all=$(awk -v dev="${device}" '$1==dev && $NF<=100.10 {n++;u+=$NF;if($NF>peak)peak=$NF} END{if(n)printf "samples=%d avg_util_pct=%.2f peak_util_pct=%.2f",n,u/n,peak}' "${iostat_log}")
+  disk_run=$(awk -v dev="${device}" -v loadsec="${load_s:-0}" -v runsec="${run_s:-0}" '
+    $1==dev {
+      sample++; first=int(loadsec)+3; last=int(loadsec+runsec)-2
+      if(sample>=first && sample<=last && $NF<=100.10) {
+        n++;ri+=$2;rm+=$3;ra+=$6;wi+=$8;wm+=$9;wa+=$12
+        q+=$(NF-1);u+=$NF;if($NF>peak)peak=$NF
+      }
+    }
+    END{if(n)printf "samples=%d read_iops=%.2f read_mib_s=%.2f read_await_ms=%.3f write_iops=%.2f write_mib_s=%.2f write_await_ms=%.3f avg_queue=%.2f util_pct=%.2f peak_util_pct=%.2f",n,ri/n,rm/n,ra/n,wi/n,wm/n,wa/n,q/n,u/n,peak}
+  ' "${iostat_log}")
+  max_rss_kib=$(awk -F: '/Maximum resident set size/{gsub(/^[[:space:]]+/,"",$2);print $2}' "${time_log}")
+  db_kib=$(du -sk "${database}" 2>/dev/null | awk '{print $1}')
+
+  local gate=COMPLETE reason=none
+  if [[ ${rc} -ne 0 ]]; then gate=FAILED; reason=benchmark_exit_${rc}; fi
+  if [[ ${load_ops:-missing} != "${records}" ]]; then gate=FAILED; reason=load_count; fi
+  if [[ ${run_ops:-missing} != "${operations}" ]]; then gate=FAILED; reason=run_count; fi
+  if grep -Eq 'FATAL|READ-FAILED|INSERT-FAILED|UPDATE-FAILED|status=incomplete|Caught exception' "${log}"; then
+    gate=FAILED; reason=fatal_or_operation_failure
+  fi
+  if [[ ${engine} == AXIOM ]] && ! grep -Fq 'K_FIELD_DRIFT_LEVELS=0' "${log}"; then
+    gate=FAILED; reason=k_field_drift
+  fi
+  if [[ ${engine} == ROCKS ]] && ! grep -Eq '\[rocksdb\] WaitForCompact.*status=OK' "${log}"; then
+    gate=FAILED; reason=cleanup_wait_for_compact
+  fi
+
+  if [[ ${gate} == COMPLETE && ${delete_database_after_arm} == true ]]; then
+    case ${database} in
+      "${payload_root}"/axiom-runs/*|"${payload_root}"/rocks-runs/*) ;;
+      *) gate=FAILED; reason=unsafe_payload_cleanup_target ;;
+    esac
+    if [[ ${gate} == COMPLETE ]]; then
+      if [[ ! -d ${database} || -L ${database} ]]; then
+        gate=FAILED; reason=invalid_payload_cleanup_target
+      elif ! find "${database}" -xdev -mindepth 1 -delete || ! rmdir "${database}"; then
+        gate=FAILED; reason=payload_cleanup_failed
+      else
+        printf '[postload-payload-deleted] arm=%s engine=%s workload=%s database=%s db_kib=%s\n' \
+          "${arm}" "${engine}" "${workload}" "${database}" "${db_kib}"
+      fi
+    fi
+  fi
+
+  {
+    printf 'state=%s\nreason=%s\nexit=%s\nfinished_utc=%s\n' \
+      "${gate}" "${reason}" "${rc}" "$(date -u +%FT%TZ)"
+    printf 'engine=%s\nworkload=%s\narm=%s\ndatabase=%s\n' \
+      "${engine}" "${workload}" "${arm}" "${database}"
+    printf 'records=%s\noperations=%s\nload_threads=%s\nrun_threads=%s\n' \
+      "${records}" "${operations}" "${load_threads}" "${arm_run_threads}"
+    printf 'load_seconds=%s\nload_throughput_txn_s=%s\n' \
+      "${load_s:-missing}" "${load_txn_s:-missing}"
+    printf 'run_seconds=%s\nrun_throughput_txn_s=%s\ncleanup_seconds=%s\nsettled_throughput_txn_s=%s\n' \
+      "${run_s:-missing}" "${run_txn_s:-missing}" \
+      "${cleanup_s:-missing}" "${settled_txn_s}"
+    printf 'max_rss_kib=%s\ndb_kib=%s\nall_phases_%s\nrun_%s\n' \
+      "${max_rss_kib:-missing}" "${db_kib:-missing}" "${disk_all}" "${disk_run}"
+    printf 'log=%s\ntime_log=%s\niostat=%s\nresources=%s\n' \
+      "${log}" "${time_log}" "${iostat_log}" "${resource_log}"
+  } > "${status}"
+
+  local samples read_iops read_mib read_await write_iops write_mib write_await avg_queue util
+  samples=$(metric_value "${disk_run}" samples)
+  read_iops=$(metric_value "${disk_run}" read_iops)
+  read_mib=$(metric_value "${disk_run}" read_mib_s)
+  read_await=$(metric_value "${disk_run}" read_await_ms)
+  write_iops=$(metric_value "${disk_run}" write_iops)
+  write_mib=$(metric_value "${disk_run}" write_mib_s)
+  write_await=$(metric_value "${disk_run}" write_await_ms)
+  avg_queue=$(metric_value "${disk_run}" avg_queue)
+  util=$(metric_value "${disk_run}" util_pct)
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "${engine}" "${workload}" "${load_threads}" "${arm_run_threads}" \
+    "${load_s:-missing}" "${load_txn_s:-missing}" "${run_s:-missing}" \
+    "${run_txn_s:-missing}" "${cleanup_s:-missing}" "${settled_txn_s}" \
+    "${max_rss_kib:-missing}" "${db_kib:-missing}" "${read_iops:-missing}" \
+    "${read_mib:-missing}" "${read_await:-missing}" "${write_iops:-missing}" \
+    "${write_mib:-missing}" "${write_await:-missing}" "${avg_queue:-missing}" \
+    "${util:-missing}" >> "${summary}"
+
+  printf '[postload-result] arm=%s engine=%s workload=%s state=%s load_txn_s=%s run_txn_s=%s settled_txn_s=%s rss_kib=%s db_kib=%s run_%s\n' \
+    "${arm}" "${engine}" "${workload}" "${gate}" \
+    "${load_txn_s:-missing}" "${run_txn_s:-missing}" "${settled_txn_s}" \
+    "${max_rss_kib:-missing}" "${db_kib:-missing}" "${disk_run}"
+  [[ ${gate} == COMPLETE ]]
+}
+
+declare -a engines=(AXIOM AXIOM AXIOM AXIOM ROCKS ROCKS ROCKS ROCKS)
+declare -a workloads=(A B D F A B D F)
+
+for ((index=start_arm-1; index<8; ++index)); do
+  arm=$((index + 1))
+  engine=${engines[index]}
+  workload=${workloads[index]}
+  if ! run_arm "${engine}" "${workload}" "${arm}"; then
+    write_matrix_status FAILED "${engine}" "${workload}" "${arm}"
+    exit 1
+  fi
+  if [[ -n ${stop_after} && ${engine}-${workload} == "${stop_after}" ]]; then
+    write_matrix_status PAUSED "${engine}" "${workload}" "${arm}"
+    printf '[postload-paused] after=%s-%s result_dir=%s\n' \
+      "${engine}" "${workload}" "${result_dir}"
+    exit 0
+  fi
+done
+
+write_matrix_status COMPLETE ALL ALL 8
+printf '[postload-complete] result_dir=%s summary=%s\n' "${result_dir}" "${summary}"

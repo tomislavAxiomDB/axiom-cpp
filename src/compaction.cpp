@@ -29,6 +29,7 @@
 #include <fstream>
 #include <thread>
 #include <atomic>
+#include <mutex>
 #include <array>
 #include <numeric>
 #include <zstd.h>
@@ -57,6 +58,7 @@ bool BottomRouteMutationRequired(
 namespace {
 
 constexpr size_t kPageSize = 4096;
+std::mutex g_compaction_log_mutex;
 
 // Reuse same validation as flush: pages_before_flush constraints
 bool ValidateFlushParams(size_t pages_before_flush, std::error_code& error) {
@@ -1141,6 +1143,7 @@ bool MergePartition(const std::string& data_directory,
                     size_t pages_before_flush,
                     size_t chunk_num_pages,
                     int zstd_compression_level,
+                    bool align_small_records,
                     TRLMap* trl_map,
                     // Input runs' bucket numbers for the INLINE route flip
                     // (empty = flip disabled, e.g. trl_map == nullptr).
@@ -1958,6 +1961,9 @@ bool MergePartition(const std::string& data_directory,
         EncodeVarint(kv_buf.data() + bytes_after_key, value_varint_size, value.len);
         std::memcpy(kv_buf.data() + bytes_after_key + value_varint_size, value.data, value.len);
 
+        // Defer the page header/fence event until optional tail padding has
+        // sealed the prior page and advanced the writer to the next one.
+        auto begin_record = [&]() -> bool {
         if (ovp_acc[pages_written] == 0) {
             size_t offset = last_byte_pos % kPageSize;
             output_buffer[last_byte_pos - offset] = static_cast<uint8_t>(offset >> 8);
@@ -1999,14 +2005,44 @@ bool MergePartition(const std::string& data_directory,
         }
         ovp_acc[pages_written] = 1;
         last_key.assign(key.data, key.data + key.len);
+        return true;
+        };
 
-        size_t bytes_written = 0;
-        size_t bytes_to_write = kv_buf.size();
-        while (bytes_written < bytes_to_write) {
+        const size_t page_offset = last_byte_pos % kPageSize;
+        const size_t remaining = kPageSize - page_offset;
+        const size_t padding =
+            align_small_records && kv_size <= kPageSize - 2 &&
+                    page_offset > 2 && remaining < kv_size
+                ? remaining
+                : 0;
+        static constexpr std::array<uint8_t, kPageSize> kZeroPadding{};
+        struct ByteSlice {
+            const uint8_t* data;
+            size_t size;
+        };
+        const std::array<ByteSlice, 2> record{{
+            {kZeroPadding.data(), padding},
+            {kv_buf.data(), kv_buf.size()},
+        }};
+        size_t slice_index = 0;
+        size_t slice_written = 0;
+        bool record_begun = false;
+        while (slice_index < record.size()) {
+            if (slice_index == 1 && !record_begun) {
+                if (!begin_record()) return false;
+                record_begun = true;
+            }
+            const ByteSlice& slice = record[slice_index];
+            if (slice_written == slice.size) {
+                ++slice_index;
+                slice_written = 0;
+                continue;
+            }
             size_t rem_in_page = kPageSize - (last_byte_pos % kPageSize);
-            size_t to_copy = std::min(rem_in_page, bytes_to_write - bytes_written);
-            std::memcpy(output_buffer + last_byte_pos, kv_buf.data() + bytes_written, to_copy);
-            bytes_written += to_copy;
+            size_t to_copy = std::min(rem_in_page, slice.size - slice_written);
+            std::memcpy(output_buffer + last_byte_pos,
+                        slice.data + slice_written, to_copy);
+            slice_written += to_copy;
             last_byte_pos += to_copy;
             pages_written += (last_byte_pos % kPageSize == 0) ? 1 : 0;
 
@@ -2644,22 +2680,25 @@ bool MergePartition(const std::string& data_directory,
         const double loop_s = std::chrono::duration<double>(t_done - t_open).count();
         const double waits = out.t_flip + out.t_acquire + out.t_drain +
                              out.t_fsync + out.t_trlseg + out.t_refill;
-        std::cerr << "[tiering] partition " << output_bucket_id << " base=" << first_sstable_id
-                  << ": open=" << std::fixed << std::setprecision(2)
-                  << std::chrono::duration<double>(t_open - t_enter).count()
-                  << "s loop=" << loop_s
-                  << "s keys=" << keys_emitted
-                  << " ssts=" << out.sstable_ids.size()
-                  << " | waits flip=" << out.t_flip
-                  << " (flipw=" << out.t_flip_worker << ")"
-                  << " acq=" << out.t_acquire
-                  << " drain=" << out.t_drain
-                  << " fsync=" << out.t_fsync
-                  << " trlseg=" << out.t_trlseg
-                  << " refill=" << out.t_refill
-                  << " sum=" << waits << " (" << std::setprecision(0)
-                  << (loop_s > 0 ? 100.0 * waits / loop_s : 0.0)
-                  << "% of loop)" << std::setprecision(2) << std::endl;
+        std::ostringstream line;
+        line << "[tiering] partition " << output_bucket_id << " base=" << first_sstable_id
+             << ": open=" << std::fixed << std::setprecision(2)
+             << std::chrono::duration<double>(t_open - t_enter).count()
+             << "s loop=" << loop_s
+             << "s keys=" << keys_emitted
+             << " ssts=" << out.sstable_ids.size()
+             << " | waits flip=" << out.t_flip
+             << " (flipw=" << out.t_flip_worker << ")"
+             << " acq=" << out.t_acquire
+             << " drain=" << out.t_drain
+             << " fsync=" << out.t_fsync
+             << " trlseg=" << out.t_trlseg
+             << " refill=" << out.t_refill
+             << " sum=" << waits << " (" << std::setprecision(0)
+             << (loop_s > 0 ? 100.0 * waits / loop_s : 0.0)
+             << "% of loop)" << std::setprecision(2) << '\n';
+        std::lock_guard<std::mutex> log_lock(g_compaction_log_mutex);
+        std::cerr << line.str();
     }
     return true;
 }
@@ -2673,6 +2712,7 @@ std::optional<BucketMetadata> CompactRuns(
     size_t pages_before_flush,
     size_t chunk_num_pages,
     int zstd_compression_level,
+    bool align_small_records,
     TRLMap* trl_map,
     std::error_code& error,
     int output_tier,
@@ -3629,7 +3669,8 @@ std::optional<BucketMetadata> CompactRuns(
         parts.resize(1);
         if (!MergePartition(data_directory, output_bucket_id, input_runs,
                             /*first_sstable_id=*/0, pages_before_flush,
-                            chunk_num_pages, zstd_compression_level, trl_map,
+                            chunk_num_pages, zstd_compression_level,
+                            align_small_records, trl_map,
                             body_flip_inputs, routed_inputs, route_output_num,
                             parts[0], error,
                             /*lower_bound=*/{}, /*upper_bound=*/{}, /*max_sstables=*/0,
@@ -3728,8 +3769,9 @@ std::optional<BucketMetadata> CompactRuns(
             pok[ordinal] = MergePartition(
                 data_directory, output_bucket_id, my_inputs,
                 ordinal * id_block, pages_before_flush, chunk_num_pages,
-                zstd_compression_level, trl_map, body_flip_inputs,
-                routed_inputs, route_output_num, parts[ordinal], perrs[ordinal],
+                zstd_compression_level, align_small_records, trl_map,
+                body_flip_inputs, routed_inputs, route_output_num,
+                parts[ordinal], perrs[ordinal],
                 lo, hi, id_block, resident_input_idx, body_refresh_resident_routes,
                 refresh_source_routes ? &refresh_source_values : nullptr,
                 overlap_input_idx,

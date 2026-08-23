@@ -26,7 +26,11 @@ class AxiomDB final : public DB {
   static std::unique_ptr<axiom::Database> db_;
   static unsigned refs_;
   static bool debug_misses_;
+  static std::mutex debug_log_mu_;
   static std::atomic<uint32_t> debug_miss_count_;
+  static std::atomic<uint64_t> read_not_found_count_;
+  static std::atomic<uint64_t> read_get_error_count_;
+  static std::atomic<uint64_t> read_decode_error_count_;
 };
 
 DB* NewAxiomDB();

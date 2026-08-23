@@ -13,11 +13,29 @@ target=$1
 record_count=$2
 result_dir=$3
 threads=${4:-16}
+block_size=${ROCKS_YCSB_BLOCK_SIZE:-8192}
+block_align=${ROCKS_YCSB_BLOCK_ALIGN:-false}
+write_buffer_size=${ROCKS_YCSB_WRITE_BUFFER_SIZE:-}
+max_write_buffers=${ROCKS_YCSB_MAX_WRITE_BUFFERS:-}
+min_write_buffers_to_merge=${ROCKS_YCSB_MIN_WRITE_BUFFERS_TO_MERGE:-}
+max_background_jobs=${ROCKS_YCSB_MAX_BACKGROUND_JOBS:-}
+max_subcompactions=${ROCKS_YCSB_MAX_SUBCOMPACTIONS:-}
+target_file_size_base=${ROCKS_YCSB_TARGET_FILE_SIZE_BASE:-}
+max_bytes_for_level_base=${ROCKS_YCSB_MAX_BYTES_FOR_LEVEL_BASE:-}
+l0_compaction_trigger=${ROCKS_YCSB_L0_COMPACTION_TRIGGER:-}
+l0_slowdown_trigger=${ROCKS_YCSB_L0_SLOWDOWN_TRIGGER:-}
+l0_stop_trigger=${ROCKS_YCSB_L0_STOP_TRIGGER:-}
+pipelined_write=${ROCKS_YCSB_PIPELINED_WRITE:-}
+write_thread_max_yield_usec=${ROCKS_YCSB_WRITE_THREAD_MAX_YIELD_USEC:-}
+write_thread_slow_yield_usec=${ROCKS_YCSB_WRITE_THREAD_SLOW_YIELD_USEC:-}
+wal_bytes_per_sync=${ROCKS_YCSB_WAL_BYTES_PER_SYNC:-}
+iostat_device=${ROCKS_YCSB_IOSTAT_DEVICE:-nvme1n1}
 binary=${ycsb_root}/build-rocks/ycsb
 workload=${ROCKS_YCSB_WORKLOAD:-${ycsb_root}/workloads/axiom-workloada-96b}
 log=${result_dir}/load-${record_count}.log
 time_log=${result_dir}/load-${record_count}.time
 status=${result_dir}/load-${record_count}.status
+iostat_log=${result_dir}/load-${record_count}.iostat
 
 if [[ ! -x ${binary} ]]; then
   printf 'missing RocksDB YCSB binary: %s\n' "${binary}" >&2
@@ -44,9 +62,45 @@ command=(
   -p operationcount="${record_count}"
   -p rocksdb.dbname="${target}"
   -p rocksdb.preset=meta_direct_nocache
+  -p rocksdb.block_size="${block_size}"
+  -p rocksdb.block_align="${block_align}"
   -p rocksdb.wait_for_compact_on_cleanup=true
-  -s -load
 )
+
+append_property() {
+  local name=$1
+  local value=$2
+  if [[ -n ${value} ]]; then
+    command+=(-p "${name}=${value}")
+  fi
+}
+
+append_property rocksdb.write_buffer_size "${write_buffer_size}"
+append_property rocksdb.max_write_buffer_number "${max_write_buffers}"
+append_property rocksdb.min_write_buffer_number_to_merge "${min_write_buffers_to_merge}"
+append_property rocksdb.max_background_jobs "${max_background_jobs}"
+append_property rocksdb.max_subcompactions "${max_subcompactions}"
+append_property rocksdb.target_file_size_base "${target_file_size_base}"
+append_property rocksdb.max_bytes_for_level_base "${max_bytes_for_level_base}"
+append_property rocksdb.level0_file_num_compaction_trigger "${l0_compaction_trigger}"
+append_property rocksdb.level0_slowdown_writes_trigger "${l0_slowdown_trigger}"
+append_property rocksdb.level0_stop_writes_trigger "${l0_stop_trigger}"
+append_property rocksdb.enable_pipelined_write "${pipelined_write}"
+append_property rocksdb.write_thread_max_yield_usec "${write_thread_max_yield_usec}"
+append_property rocksdb.write_thread_slow_yield_usec "${write_thread_slow_yield_usec}"
+append_property rocksdb.wal_bytes_per_sync "${wal_bytes_per_sync}"
+command+=(-s -load)
+
+tuning_summary=$(printf \
+  'block_align=%s write_buffer_size=%s max_write_buffers=%s min_write_buffers_to_merge=%s max_background_jobs=%s max_subcompactions=%s target_file_size_base=%s max_bytes_for_level_base=%s l0=%s/%s/%s pipelined_write=%s write_thread_max_yield_usec=%s write_thread_slow_yield_usec=%s wal_bytes_per_sync=%s' \
+  "${block_align}" \
+  "${write_buffer_size:-preset}" "${max_write_buffers:-preset}" \
+  "${min_write_buffers_to_merge:-preset}" "${max_background_jobs:-preset}" \
+  "${max_subcompactions:-preset}" "${target_file_size_base:-preset}" \
+  "${max_bytes_for_level_base:-preset}" "${l0_compaction_trigger:-preset}" \
+  "${l0_slowdown_trigger:-preset}" "${l0_stop_trigger:-preset}" \
+  "${pipelined_write:-preset}" "${write_thread_max_yield_usec:-preset}" \
+  "${write_thread_slow_yield_usec:-preset}" "${wal_bytes_per_sync:-preset}")
 
 {
   printf 'state=RUNNING\n'
@@ -54,24 +108,46 @@ command=(
   printf 'pid=%s\n' "$$"
   printf 'git_commit=%s\n' "$(git -C "${repo_root}" rev-parse HEAD)"
   printf 'binary_sha256=%s\n' "$(sha256sum "${binary}" | awk '{print $1}')"
-  printf 'target=%s\nrecord_count=%s\nthreads=%s\nworkload=%s\n' \
-    "${target}" "${record_count}" "${threads}" "${workload}"
+  printf 'target=%s\nrecord_count=%s\nthreads=%s\nworkload=%s\nblock_size=%s\nblock_align=%s\n' \
+    "${target}" "${record_count}" "${threads}" "${workload}" "${block_size}" \
+    "${block_align}"
+  printf 'tuning=%s\n' "${tuning_summary}"
+  printf 'iostat_device=%s\n' "${iostat_device}"
 } > "${status}"
 
 {
   printf 'purpose=fresh RocksDB foreground and fully-compacted load gate\n'
   printf 'started_utc=%s\n' "$(date -u +%FT%TZ)"
   printf 'binary_sha256=%s\n' "$(sha256sum "${binary}" | awk '{print $1}')"
-  printf 'target=%s\nrecord_count=%s\nthreads=%s\nworkload=%s\n' \
-    "${target}" "${record_count}" "${threads}" "${workload}"
+  printf 'target=%s\nrecord_count=%s\nthreads=%s\nworkload=%s\nblock_size=%s\nblock_align=%s\n' \
+    "${target}" "${record_count}" "${threads}" "${workload}" "${block_size}" \
+    "${block_align}"
+  printf 'tuning=%s\n' "${tuning_summary}"
+  printf 'iostat_device=%s\n' "${iostat_device}"
   printf 'completion_boundary=WaitForCompact(flush=true,close_db=true)\n'
   printf 'command='
   printf '%q ' "${command[@]}"
   printf '\n'
 } > "${log}"
 
+iostat_pid=
+stop_iostat() {
+  if [[ -n ${iostat_pid} ]]; then
+    kill "${iostat_pid}" 2>/dev/null || true
+    wait "${iostat_pid}" 2>/dev/null || true
+    iostat_pid=
+  fi
+}
+trap stop_iostat EXIT INT TERM
+if command -v iostat >/dev/null 2>&1; then
+  iostat -dxm 1 "${iostat_device}" > "${iostat_log}" &
+  iostat_pid=$!
+fi
+
 /usr/bin/time -v -o "${time_log}" "${command[@]}" >> "${log}" 2>&1
 rc=$?
+stop_iostat
+trap - EXIT INT TERM
 
 foreground_seconds=$(awk '/^Load runtime\(sec\):/{print $3}' "${log}" | tail -1)
 cleanup_seconds=$(awk '/^Load cleanup\(sec\):/{print $3}' "${log}" | tail -1)
@@ -123,6 +199,7 @@ fi
   printf 'settled_throughput_ops_s=%s\n' "${settled_throughput}"
   printf 'log=%s\n' "${log}"
   printf 'time_log=%s\n' "${time_log}"
+  printf 'iostat_log=%s\n' "${iostat_log}"
 } > "${status}"
 
 if [[ ${gate} != COMPLETE ]]; then

@@ -13,7 +13,10 @@ rocks_prefix=/mnt/nvme1/rocks-runs/ycsb-400m-${run_version}
 base_workload=${YCSB_MATRIX_WORKLOAD:-${ycsb_root}/workloads/axiom-workloada-500m-96b}
 record_shape=${YCSB_MATRIX_RECORD_SHAPE:-24-byte-zero-padded-key+72-byte-value}
 expected_entry_bytes=${YCSB_MATRIX_EXPECTED_ENTRY_BYTES:-96}
+rocks_block_size=${YCSB_MATRIX_ROCKS_BLOCK_SIZE:-8192}
 axiom_only=${YCSB_MATRIX_AXIOM_ONLY:-0}
+axiom_debug_misses=${YCSB_AXIOM_DEBUG_MISSES:-0}
+stop_after=${YCSB_MATRIX_STOP_AFTER:-}
 matrix_status=${result_dir}/matrix.status
 resume_from=${YCSB_MATRIX_RESUME_FROM:-AXIOM-A}
 
@@ -75,6 +78,7 @@ write_matrix_status() {
     printf 'updated_utc=%s\nrecords=%s\noperations=%s\nthreads=%s\n' \
       "$(date -u +%FT%TZ)" "${records}" "${operations}" "${threads}"
     printf 'record_shape=%s\n' "${record_shape}"
+    printf 'rocks_block_size=%s\n' "${rocks_block_size}"
     printf 'repo_commit=%s\nrepo_diff_sha256=%s\nycsb_commit=%s\n' \
       "${repo_commit}" "${repo_diff_sha256}" "${ycsb_commit}"
     printf 'result_dir=%s\n' "${result_dir}"
@@ -145,6 +149,7 @@ run_one() {
     printf 'target=%s\nrecords=%s operations=%s threads=%s\n' \
       "${target}" "${records}" "${operations}" "${threads}"
     printf 'record_shape=%s\n' "${record_shape}"
+    printf 'rocks_block_size=%s\n' "${rocks_block_size}"
     printf 'repo_commit=%s repo_diff_sha256=%s ycsb_commit=%s\n' \
       "${repo_commit}" "${repo_diff_sha256}" "${ycsb_commit}"
     printf 'axiom_binary_sha256=%s\nrocks_binary_sha256=%s\ncommand=' \
@@ -287,6 +292,7 @@ run_engine() {
       -p insertproportion="${insert}" -p scanproportion=0
       -p requestdistribution="${dist}" -p measurementtype=hdrhistogram
       -s -load -run)
+    local run_rc=0
     if [[ ${engine} == AXIOM ]]; then
       run_one "${engine}" "${workload}" "${arm}" "${target}" \
         env MALLOC_ARENA_MAX=2 AXIOM_TRLMAP_LAZY_SEGS=1 \
@@ -310,12 +316,21 @@ run_engine() {
         -p axiom.malloc_trim_interval_ms=1000 \
         -p axiom.trlmap_governor_fill=0.785 \
         -p axiom.trlmap_governor_fpr=0.05 \
-        -p axiom.trlmap_governor_poll_ms=100 -p axiom.routing_sample_ms=250
+        -p axiom.trlmap_governor_poll_ms=100 -p axiom.routing_sample_ms=250 \
+        -p axiom.routing_samples_path="${result_dir}/AXIOM-${workload}-routing-samples.tsv" \
+        -p axiom.debug_misses="${axiom_debug_misses}" || run_rc=$?
     else
       run_one "${engine}" "${workload}" "${arm}" "${target}" \
         "${common[@]}" -p rocksdb.dbname="${target}" \
         -p rocksdb.destroy=false -p rocksdb.preset=meta_direct_nocache \
-        -p rocksdb.sync=false -p rocksdb.wait_for_compact_on_cleanup=true
+        -p rocksdb.block_size="${rocks_block_size}" \
+        -p rocksdb.sync=false -p rocksdb.wait_for_compact_on_cleanup=true || run_rc=$?
+    fi
+    (( run_rc == 0 )) || return "${run_rc}"
+    if [[ -n ${stop_after} && ${engine}-${workload} == "${stop_after}" ]]; then
+      printf '[matrix-stop-after] arm=%s result_dir=%s\n' \
+        "${stop_after}" "${result_dir}"
+      return 0
     fi
   done <<'EOF'
 A 0.50 0.50 0.00 0.00 zipfian

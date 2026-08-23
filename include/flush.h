@@ -32,7 +32,8 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                                                int zstd_compression_level,
                                                TRLMap* trl_map,
                                                std::error_code& error,
-                                               FlushSortExecutor* sort_executor = nullptr);
+                                               FlushSortExecutor* sort_executor = nullptr,
+                                               bool align_small_records = false);
 
 // Write accumulated pages to disk
 // pages_already_written: Number of pages already written to the file (for seeking to append position)

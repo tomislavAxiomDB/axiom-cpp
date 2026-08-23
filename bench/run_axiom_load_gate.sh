@@ -19,6 +19,7 @@ wal_fsync_ms=${AXIOM_WAL_FSYNC_MS:-5}
 wal_max_bytes=${AXIOM_WAL_MAX_BYTES:-65536}
 wal_max_entries=${AXIOM_WAL_MAX_ENTRIES:-1000}
 disable_wal=${AXIOM_DISABLE_WAL:-false}
+align_small_records=${AXIOM_LOAD_ALIGN_SMALL_RECORDS:-false}
 measurement_type=${YCSB_MEASUREMENT_TYPE:-hdrhistogram}
 pace_compensate=${AXIOM_PACE_COMPENSATE:-0}
 pipeline_budget_bytes=${AXIOM_MEMTABLE_PIPELINE_BUDGET_BYTES:-536870912}
@@ -143,6 +144,12 @@ if [[ ${disable_wal} != true && ${disable_wal} != false ]]; then
   printf 'invalid AXIOM_DISABLE_WAL value: %s\n' "${disable_wal}" >&2
   exit 2
 fi
+if [[ ${align_small_records} != true && ${align_small_records} != false &&
+      ${align_small_records} != 1 && ${align_small_records} != 0 ]]; then
+  printf 'invalid AXIOM_LOAD_ALIGN_SMALL_RECORDS value: %s\n' \
+    "${align_small_records}" >&2
+  exit 2
+fi
 if [[ ${pace_compensate} != 0 && ${pace_compensate} != 1 ]]; then
   printf 'invalid AXIOM_PACE_COMPENSATE value: %s\n' "${pace_compensate}" >&2
   exit 2
@@ -201,6 +208,7 @@ command=(
   -p operationcount="${record_count}"
   -p axiom.dbpath="${target}"
   -p axiom.disable_wal="${disable_wal}"
+  -p axiom.align_small_records="${align_small_records}"
   -p axiom.wal_max_bytes="${wal_max_bytes}"
   -p axiom.wal_max_entries="${wal_max_entries}"
   -p axiom.size_tiered=true
@@ -257,8 +265,8 @@ command=(
   printf 'pace_compensate=%s\n' "${pace_compensate}"
   printf 'wal_fsync_ms=%s\nwal_max_bytes=%s\nwal_max_entries=%s\n' \
     "${wal_fsync_ms}" "${wal_max_bytes}" "${wal_max_entries}"
-  printf 'disable_wal=%s\nmeasurement_type=%s\n' \
-    "${disable_wal}" "${measurement_type}"
+  printf 'disable_wal=%s\nalign_small_records=%s\nmeasurement_type=%s\n' \
+    "${disable_wal}" "${align_small_records}" "${measurement_type}"
 } > "${status}"
 
 {
@@ -286,8 +294,8 @@ command=(
   printf 'pace_compensate=%s\n' "${pace_compensate}"
   printf 'wal_fsync_ms=%s\nwal_max_bytes=%s\nwal_max_entries=%s\n' \
     "${wal_fsync_ms}" "${wal_max_bytes}" "${wal_max_entries}"
-  printf 'disable_wal=%s\nmeasurement_type=%s\n' \
-    "${disable_wal}" "${measurement_type}"
+  printf 'disable_wal=%s\nalign_small_records=%s\nmeasurement_type=%s\n' \
+    "${disable_wal}" "${align_small_records}" "${measurement_type}"
   printf 'command='
   printf '%q ' env MALLOC_ARENA_MAX=2 AXIOM_TRLMAP_LAZY_SEGS=1 \
     AXIOM_PACE_COMPENSATE="${pace_compensate}" \
@@ -424,8 +432,8 @@ fi
   printf 'pace_compensate=%s\n' "${pace_compensate}"
   printf 'wal_fsync_ms=%s\nwal_max_bytes=%s\nwal_max_entries=%s\n' \
     "${wal_fsync_ms}" "${wal_max_bytes}" "${wal_max_entries}"
-  printf 'disable_wal=%s\nmeasurement_type=%s\n' \
-    "${disable_wal}" "${measurement_type}"
+  printf 'disable_wal=%s\nalign_small_records=%s\nmeasurement_type=%s\n' \
+    "${disable_wal}" "${align_small_records}" "${measurement_type}"
   printf 'log=%s\n' "${log}"
   printf 'time_log=%s\n' "${time_log}"
 } > "${status}"

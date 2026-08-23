@@ -9,6 +9,7 @@
 #include <cstring>
 #include <ctime>
 
+#include <algorithm>
 #include <string>
 #include <iostream>
 #include <vector>
@@ -123,6 +124,17 @@ int main(const int argc, const char *argv[]) {
   }
 
   const int num_threads = stoi(props.GetProperty("threadcount", "1"));
+  const int load_threads = stoi(
+      props.GetProperty("loadthreadcount", std::to_string(num_threads)));
+  const int run_threads = stoi(
+      props.GetProperty("runthreadcount", std::to_string(num_threads)));
+  if (num_threads <= 0 || load_threads <= 0 || run_threads <= 0) {
+    std::cerr << "threadcount, loadthreadcount, and runthreadcount must be positive"
+              << std::endl;
+    exit(1);
+  }
+  const int db_thread_count = std::max(do_load ? load_threads : 0,
+                                       do_transaction ? run_threads : 0);
 
   ycsbc::Measurements *measurements = ycsbc::CreateMeasurements(&props);
   if (measurements == nullptr) {
@@ -131,7 +143,7 @@ int main(const int argc, const char *argv[]) {
   }
 
   std::vector<ycsbc::DB *> dbs;
-  for (int i = 0; i < num_threads; i++) {
+  for (int i = 0; i < db_thread_count; i++) {
     ycsbc::DB *db = ycsbc::DBFactory::CreateDB(&props, measurements);
     if (db == nullptr) {
       std::cerr << "Unknown database name " << props["dbname"] << std::endl;
@@ -151,7 +163,8 @@ int main(const int argc, const char *argv[]) {
   if (do_load) {
     const int total_ops = stoi(props[ycsbc::CoreWorkload::RECORD_COUNT_PROPERTY]);
 
-    ycsbc::utils::CountDownLatch latch(num_threads);
+    std::cout << "Load threads: " << load_threads << std::endl;
+    ycsbc::utils::CountDownLatch latch(load_threads);
     ycsbc::utils::Timer<double> timer;
 
     timer.Start();
@@ -161,16 +174,16 @@ int main(const int argc, const char *argv[]) {
                                  measurements, &latch, status_interval);
     }
     std::vector<std::future<int>> client_threads;
-    for (int i = 0; i < num_threads; ++i) {
-      int thread_ops = total_ops / num_threads;
-      if (i < total_ops % num_threads) {
+    for (int i = 0; i < load_threads; ++i) {
+      int thread_ops = total_ops / load_threads;
+      if (i < total_ops % load_threads) {
         thread_ops++;
       }
 
       client_threads.emplace_back(std::async(std::launch::async, ycsbc::ClientThread, dbs[i], &wl,
                                              thread_ops, true, true, false, &latch, nullptr));
     }
-    assert((int)client_threads.size() == num_threads);
+    assert((int)client_threads.size() == load_threads);
 
     int sum = 0;
     for (auto &n : client_threads) {
@@ -201,6 +214,15 @@ int main(const int argc, const char *argv[]) {
 
   // transaction phase
   if (do_transaction) {
+    // In a combined load+run process, load initialized only its participating
+    // DB handles. Initialize any additional run handles without closing or
+    // otherwise disturbing the shared database.
+    if (do_load && run_threads > load_threads) {
+      for (int i = load_threads; i < run_threads; ++i) {
+        dbs[i]->Init();
+      }
+    }
+    std::cout << "Run threads: " << run_threads << std::endl;
     // initial ops per second, unlimited if <= 0
     const int64_t ops_limit = std::stoi(props.GetProperty("limit.ops", "0"));
     // rate file path for dynamic rate limiting, format "time_stamp_sec new_ops_per_second" per line
@@ -218,7 +240,7 @@ int main(const int argc, const char *argv[]) {
 
     const int total_ops = stoi(props[ycsbc::CoreWorkload::OPERATION_COUNT_PROPERTY]);
 
-    ycsbc::utils::CountDownLatch latch(num_threads);
+    ycsbc::utils::CountDownLatch latch(run_threads);
     ycsbc::utils::Timer<double> timer;
 
     timer.Start();
@@ -229,14 +251,14 @@ int main(const int argc, const char *argv[]) {
     }
     std::vector<std::future<int>> client_threads;
     std::vector<ycsbc::utils::RateLimiter *> rate_limiters;
-    for (int i = 0; i < num_threads; ++i) {
-      int thread_ops = total_ops / num_threads;
-      if (i < total_ops % num_threads) {
+    for (int i = 0; i < run_threads; ++i) {
+      int thread_ops = total_ops / run_threads;
+      if (i < total_ops % run_threads) {
         thread_ops++;
       }
       ycsbc::utils::RateLimiter *rlim = nullptr;
       if (ops_limit > 0 || rate_file != "") {
-        int64_t per_thread_ops = ops_limit / num_threads;
+        int64_t per_thread_ops = ops_limit / run_threads;
         rlim = new ycsbc::utils::RateLimiter(per_thread_ops, per_thread_ops);
       }
       rate_limiters.push_back(rlim);
@@ -249,7 +271,7 @@ int main(const int argc, const char *argv[]) {
       rlim_future = std::async(std::launch::async, RateLimitThread, rate_schedule, rate_limiters, &latch);
     }
 
-    assert((int)client_threads.size() == num_threads);
+    assert((int)client_threads.size() == run_threads);
 
     int sum = 0;
     for (auto &n : client_threads) {
@@ -276,7 +298,7 @@ int main(const int argc, const char *argv[]) {
     std::cout << "Run cleanup(sec): " << cleanup_seconds << std::endl;
   }
 
-  for (int i = 0; i < num_threads; i++) {
+  for (int i = 0; i < db_thread_count; i++) {
     delete dbs[i];
   }
 }

@@ -483,6 +483,13 @@ bool SortedRunReader::RefillBuffer() {
             const size_t h = (static_cast<size_t>(page[0]) << 8) | page[1];
             if (h == 0 || h >= kPageSize) continue;  // no record starts here
             pending_initial_skip_ = false;
+            // logical_buffer_ is still empty here. Preserve the physical
+            // payload coordinate of the first retained byte so padding skips,
+            // SST ownership, and entry logging remain page-exact even when a
+            // partition begins after an incoming continuation tail.
+            run_stream_offset_ =
+                static_cast<size_t>(global_page_ + p) * (kPageSize - 2) +
+                (h - 2);
             logical_buffer_.insert(logical_buffer_.end(), page + h, page + kPageSize);
             continue;
         }
@@ -528,38 +535,19 @@ bool SortedRunReader::Next(std::vector<uint8_t>& key, std::vector<uint8_t>& valu
             if (!RefillBuffer()) return false;
         }
         if (key_len == 0) {
-            // Length-0 key: zero padding after a file's final record. Historically
-            // only the run's LAST sstable carried padding, so this meant end of
-            // run. Partitioned merges also pad each partition's last sstable, so
-            // when more files remain the stream RESUMES at the next file's first
-            // page; only padding in the final file terminates the run. (Underflow
-            // (0,0) never breaks out of the decode loop above — this is a real
-            // decoded 0x00.)
-            if (current_sst_index_ + 1 < sst_paths_.size()) {
-                if (current_fd_ >= 0) {
-                    // Padding is reached with pages still left in this file, so
-                    // RefillBuffer's tail prefetch can still be outstanding on the
-                    // fd about to be closed. Collect it first. A worker blocked in
-                    // pread on a closed descriptor is not merely an EBADF: the
-                    // number can be reused by another thread's open() and the read
-                    // would then land in our buffer from the wrong file.
-                    if (pf_valid_) CollectPrefetch();
-                    close(current_fd_);
-                    current_fd_ = -1;
-                }
-                current_sst_index_++;
-                global_page_ = sst_page_offsets_[current_sst_index_];
-                current_fd_ = open(sst_paths_[current_sst_index_].c_str(), kODirectFlags);
-                if (current_fd_ < 0) {
-                    std::cerr << "[SortedRunReader::Next] sst open(O_DIRECT) failed path=" << sst_paths_[current_sst_index_] << " errno=" << errno << " " << strerror(errno) << std::endl;
-                    return false;
-                }
-                logical_buffer_.clear();
-                parse_pos_ = 0;
-                run_stream_offset_ = static_cast<size_t>(global_page_) * (kPageSize - 2);
-                continue;
-            }
-            return false;
+            // Canonical SST records never use a length-0 key; zero is the
+            // existing tail-padding sentinel. Historically it appeared only
+            // after a file's final record. Page-aligned packing may place it
+            // after the final complete record on ANY page. Skip exactly the
+            // rest of this page's logical payload. At an SST boundary the next
+            // refill performs the ordinary fd rollover; at end-of-run it
+            // naturally reaches total_pages_. Keeping padding in the logical
+            // address space preserves exact SST/progress bookkeeping.
+            constexpr size_t kPayloadPerPage = kPageSize - 2;
+            const size_t logical_pos = run_stream_offset_ + parse_pos_;
+            const size_t in_page = logical_pos % kPayloadPerPage;
+            parse_pos_ += kPayloadPerPage - in_page;
+            continue;
         }
         last_record_sst_index_ = GetCurrentSstIndex();
         if (log_entries_) {

@@ -18,6 +18,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#include <vector>
 
 namespace {
 using Props = ycsbc::utils::Properties;
@@ -39,8 +40,22 @@ struct RoutingPeak {
   uint64_t lock_bytes = 0;
   uint64_t attached_segs = 0;
   uint64_t useful_segs = 0;
+  uint64_t seg_bytes = 0;
+  uint64_t seg_allocs = 0;
+  uint64_t seg_frees = 0;
+  uint64_t layout_rebuilds = 0;
+  uint64_t release_calls = 0;
+  uint64_t release_skipped = 0;
   double bpe = 0.0;
   bool migrating = false;
+};
+
+struct RoutingSample {
+  uint64_t sequence = 0;
+  uint64_t unix_ms = 0;
+  uint64_t elapsed_ms = 0;
+  uint64_t migration_flips_during_walk = 0;
+  RoutingPeak memory;
 };
 
 std::atomic<bool> routing_sampler_stop{true};
@@ -48,6 +63,9 @@ std::thread routing_sampler;
 RoutingPeak routing_byte_peak;
 RoutingPeak routing_bpe_worst;
 uint64_t routing_sample_entry_floor = 0;
+std::chrono::steady_clock::time_point routing_sampler_started;
+std::vector<RoutingSample> routing_samples;
+std::string routing_samples_path;
 
 struct MemoryPeak {
   uint64_t rss_kib = 0;
@@ -136,16 +154,12 @@ void CaptureRoutingMemory(axiom::Database* db) {
   auto* trl = db->GetTRLMap();
   if (!trl) return;
   const auto mb = trl->GetMemoryBreakdown();
-  // A walk that races chunk flips can double-count some chunks. It is an
-  // explicitly labelled upper bound, not a measurement, so never promote it
-  // to a peak claim.
-  if (mb.mig_flips_walk != 0) return;
   const uint64_t accounting_entries = mb.entries > mb.duplicate_entries
       ? mb.entries - mb.duplicate_entries : 0;
-  if (accounting_entries == 0) return;
   const uint64_t bytes = mb.buffer_cap_bytes + mb.table_bytes
       + mb.seg_slack_bytes + mb.lock_bytes;
-  const double bpe = 8.0 * static_cast<double>(bytes) / accounting_entries;
+  const double bpe = accounting_entries == 0 ? 0.0
+      : 8.0 * static_cast<double>(bytes) / accounting_entries;
   RoutingPeak sample;
   sample.bytes = bytes;
   sample.entries = mb.entries;
@@ -163,8 +177,28 @@ void CaptureRoutingMemory(axiom::Database* db) {
   sample.lock_bytes = mb.lock_bytes;
   sample.attached_segs = mb.attached_segs;
   sample.useful_segs = mb.useful_segs;
+  sample.seg_bytes = mb.seg_bytes;
+  sample.seg_allocs = mb.seg_allocs;
+  sample.seg_frees = mb.seg_frees;
+  sample.layout_rebuilds = mb.layout_rebuilds;
+  sample.release_calls = mb.release_calls;
+  sample.release_skipped = mb.release_skipped;
   sample.bpe = bpe;
   sample.migrating = mb.migrating;
+  const auto now_steady = std::chrono::steady_clock::now();
+  const auto now_system = std::chrono::system_clock::now();
+  routing_samples.push_back(RoutingSample{
+      routing_samples.size(),
+      static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+          now_system.time_since_epoch()).count()),
+      static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+          now_steady - routing_sampler_started).count()),
+      mb.mig_flips_walk,
+      sample});
+  // A walk that races chunk flips can double-count some chunks. Preserve the
+  // sample, explicitly marked as an upper bound, so a plot has no silent time
+  // hole. Never promote it to an extrema claim.
+  if (mb.mig_flips_walk != 0 || accounting_entries == 0) return;
   // Byte peak has no denominator problem. Track it for the complete load;
   // the old 95%-of-recordcount gate silently discarded the large middle-of-
   // load folds where route coexistence and geometry changes actually peak.
@@ -181,6 +215,8 @@ void StartRoutingSampler(axiom::Database* db, uint64_t record_count,
                          uint64_t sample_ms) {
   routing_byte_peak = {};
   routing_bpe_worst = {};
+  routing_samples.clear();
+  routing_sampler_started = std::chrono::steady_clock::now();
   memory_peak = {};
   routing_sample_entry_floor = std::max<uint64_t>(1, record_count / 100);
   std::cerr << "[axiom-routing-sampler] interval_ms=" << sample_ms
@@ -199,6 +235,54 @@ void StartRoutingSampler(axiom::Database* db, uint64_t record_count,
       }
     }
   });
+}
+
+void PrintRoutingSamples() {
+  constexpr const char* kHeader =
+      "sequence\tunix_ms\telapsed_ms\texact\tmigration_flips_during_walk\t"
+      "bytes\tentries\taccounting_entries\tduplicate_entries\tstaging_entries\t"
+      "retiring_entries\tbuffer_used_bytes\tbuffer_cap_bytes\t"
+      "staging_buffer_cap_bytes\ttable_bytes\tmain_table_bytes\t"
+      "staging_table_bytes\tempty_table_bytes\tsegment_slack_bytes\tlock_bytes\t"
+      "attached_segments\tuseful_segments\tsegment_bytes\tsegment_allocs\t"
+      "segment_frees\tlayout_rebuilds\trelease_calls\trelease_skipped\tbpe\t"
+      "migrating";
+  std::ofstream out;
+  if (!routing_samples_path.empty()) {
+    out.open(routing_samples_path, std::ios::out | std::ios::trunc);
+    if (out) out << kHeader << '\n';
+  }
+  for (const RoutingSample& record : routing_samples) {
+    const RoutingPeak& s = record.memory;
+    const uint64_t accounting_entries = s.entries > s.duplicate_entries
+        ? s.entries - s.duplicate_entries : 0;
+    std::ostringstream row;
+    row << record.sequence << '\t' << record.unix_ms << '\t'
+        << record.elapsed_ms << '\t'
+        << (record.migration_flips_during_walk == 0 ? 1 : 0) << '\t'
+        << record.migration_flips_during_walk << '\t' << s.bytes << '\t'
+        << s.entries << '\t' << accounting_entries << '\t'
+        << s.duplicate_entries << '\t' << s.staging_entries << '\t'
+        << s.retiring_entries << '\t' << s.buffer_used_bytes << '\t'
+        << s.buffer_cap_bytes << '\t' << s.staging_buffer_cap_bytes << '\t'
+        << s.table_bytes << '\t' << s.main_table_bytes << '\t'
+        << s.staging_table_bytes << '\t' << s.empty_table_bytes << '\t'
+        << s.seg_slack_bytes << '\t' << s.lock_bytes << '\t'
+        << s.attached_segs << '\t' << s.useful_segs << '\t' << s.seg_bytes
+        << '\t' << s.seg_allocs << '\t' << s.seg_frees << '\t'
+        << s.layout_rebuilds << '\t' << s.release_calls << '\t'
+        << s.release_skipped << '\t' << std::setprecision(12) << s.bpe << '\t'
+        << (s.migrating ? 1 : 0);
+    if (out) out << row.str() << '\n';
+    std::cerr << "[axiom-routing-sample] " << row.str() << '\n';
+  }
+  if (out) out.close();
+  std::cerr << "[axiom-routing-samples] count=" << routing_samples.size()
+            << " interval_data=full"
+            << " path=" << (routing_samples_path.empty()
+                                ? std::string("log-only")
+                                : routing_samples_path)
+            << " format=tsv-v1\n";
 }
 
 void StopRoutingSampler(axiom::Database* db) {
@@ -231,6 +315,12 @@ void PrintRoutingPeak(const char* label, const RoutingPeak& peak) {
             << " lock_bytes=" << peak.lock_bytes
             << " attached_segs=" << peak.attached_segs
             << " useful_segs=" << peak.useful_segs
+            << " seg_bytes=" << peak.seg_bytes
+            << " seg_allocs=" << peak.seg_allocs
+            << " seg_frees=" << peak.seg_frees
+            << " layout_rebuilds=" << peak.layout_rebuilds
+            << " release_calls=" << peak.release_calls
+            << " release_skipped=" << peak.release_skipped
             << " bpe=" << peak.bpe
             << " migrating=" << (peak.migrating ? 1 : 0)
             << " fences_included=0\n";
@@ -322,7 +412,11 @@ std::mutex AxiomDB::mu_;
 std::unique_ptr<axiom::Database> AxiomDB::db_;
 unsigned AxiomDB::refs_ = 0;
 bool AxiomDB::debug_misses_ = false;
+std::mutex AxiomDB::debug_log_mu_;
 std::atomic<uint32_t> AxiomDB::debug_miss_count_{0};
+std::atomic<uint64_t> AxiomDB::read_not_found_count_{0};
+std::atomic<uint64_t> AxiomDB::read_get_error_count_{0};
+std::atomic<uint64_t> AxiomDB::read_decode_error_count_{0};
 
 void AxiomDB::Init() {
   std::lock_guard<std::mutex> lock(mu_);
@@ -330,6 +424,9 @@ void AxiomDB::Init() {
   if (db_) return;
   debug_misses_ = Bool(*props_, "axiom.debug_misses", false);
   debug_miss_count_.store(0, std::memory_order_relaxed);
+  read_not_found_count_.store(0, std::memory_order_relaxed);
+  read_get_error_count_.store(0, std::memory_order_relaxed);
+  read_decode_error_count_.store(0, std::memory_order_relaxed);
   axiom::DatabaseConfig c;
   c.data_directory = props_->GetProperty("axiom.dbpath", "./axiom-ycsb-data");
   c.size_tiered = Bool(*props_, "axiom.size_tiered", true);
@@ -338,6 +435,8 @@ void AxiomDB::Init() {
   c.coalesced_l0_flush = Bool(
       *props_, "axiom.coalesced_l0_flush", c.coalesced_l0_flush);
   c.disable_wal = Bool(*props_, "axiom.disable_wal", false);
+  c.align_small_records = Bool(
+      *props_, "axiom.align_small_records", c.align_small_records);
   c.wal_max_bytes_threshold = U64(
       *props_, "axiom.wal_max_bytes", c.wal_max_bytes_threshold);
   c.wal_max_entries_threshold = U64(
@@ -400,6 +499,7 @@ void AxiomDB::Init() {
   std::ostringstream config_line;
   config_line << "AXIOM_CONFIG wal="
             << (c.disable_wal ? "disabled" : "enabled")
+            << " align_small_records=" << (c.align_small_records ? 1 : 0)
             << " wal_max_bytes=" << c.wal_max_bytes_threshold
             << " wal_max_entries=" << c.wal_max_entries_threshold
             << " memtable_shards=" << c.num_memtables
@@ -435,6 +535,8 @@ void AxiomDB::Init() {
             << " lazy_segments=" << (lazy_segments ? 1 : 0) << '\n';
   std::cerr << config_line.str();
   db_ = std::make_unique<axiom::Database>(c);
+  routing_samples_path = props_->GetProperty(
+      "axiom.routing_samples_path", "");
   StartRoutingSampler(db_.get(), U64(*props_, "recordcount", 0),
                       U64(*props_, "axiom.routing_sample_ms", 250));
 }
@@ -473,6 +575,13 @@ void AxiomDB::Cleanup() {
               << " errors=" << wal_sync.errors
               << " busy=" << (wal_sync.busy ? 1 : 0) << '\n';
     const auto io = axiom::IoAccount::Instance().Snapshot();
+    std::cerr << "[axiom-ycsb-read-failures] not_found="
+              << read_not_found_count_.load(std::memory_order_relaxed)
+              << " get_error="
+              << read_get_error_count_.load(std::memory_order_relaxed)
+              << " decode_error="
+              << read_decode_error_count_.load(std::memory_order_relaxed)
+              << '\n';
     for (int i = 0; i < axiom::IoAccount::kNumClasses; ++i) {
       const auto c = static_cast<axiom::IoAccount::Class>(i);
       std::cerr << "[axiom-io-foreground] class=" << axiom::IoAccount::Name(c)
@@ -604,6 +713,7 @@ void AxiomDB::Cleanup() {
               << " routing_requires_reopen=" << (routing_requires_reopen ? 1 : 0)
               << '\n';
     if (!routing_requires_reopen) CaptureRoutingMemory(db_.get());
+    PrintRoutingSamples();
     PrintRoutingPeak("[axiom-routing-segpeak]", routing_byte_peak);
     PrintRoutingPeak("[axiom-routing-segworst]", routing_bpe_worst);
     const auto ms = db_->GetMemtablePipelineStats();
@@ -752,19 +862,61 @@ DB::Status AxiomDB::Read(const std::string&, const std::string& key,
                          const std::vector<std::string>* wanted, std::vector<Field>& result) {
   std::vector<uint8_t> raw; std::error_code ec;
   if (!db_->Get(reinterpret_cast<const uint8_t*>(key.data()), key.size(), raw, ec)) {
+    (ec ? read_get_error_count_ : read_not_found_count_)
+        .fetch_add(1, std::memory_order_relaxed);
     if (debug_misses_) {
       const uint32_t miss = debug_miss_count_.fetch_add(1, std::memory_order_relaxed);
       if (miss < 16) {
-        std::cerr << "[axiom-ycsb-miss] n=" << miss << " key=" << key << " "
-                  << db_->DebugProbeKey(
-                         reinterpret_cast<const uint8_t*>(key.data()), key.size())
+        std::lock_guard<std::mutex> debug_lock(debug_log_mu_);
+        std::ostringstream key_hex;
+        key_hex << std::hex << std::setfill('0');
+        for (unsigned char byte : key)
+          key_hex << std::setw(2) << static_cast<unsigned>(byte);
+        std::cerr << "[axiom-ycsb-miss] n=" << miss
+                  << " kind=" << (ec ? "get-error" : "not-found")
+                  << " key_hex=" << key_hex.str() << " "
+                  << (miss == 0
+                          ? db_->DebugFailureSnapshot(
+                                reinterpret_cast<const uint8_t*>(key.data()),
+                                key.size())
+                          : db_->DebugProbeKey(
+                                reinterpret_cast<const uint8_t*>(key.data()),
+                                key.size()))
                   << '\n';
       }
     }
     return ec ? kError : kNotFound;
   }
   std::vector<Field> all;
-  if (!Decode(raw, all)) return kError;
+  if (!Decode(raw, all)) {
+    read_decode_error_count_.fetch_add(1, std::memory_order_relaxed);
+    if (debug_misses_) {
+      const uint32_t miss = debug_miss_count_.fetch_add(1, std::memory_order_relaxed);
+      if (miss < 16) {
+        std::lock_guard<std::mutex> debug_lock(debug_log_mu_);
+        std::ostringstream key_hex, raw_hex;
+        key_hex << std::hex << std::setfill('0');
+        raw_hex << std::hex << std::setfill('0');
+        for (unsigned char byte : key)
+          key_hex << std::setw(2) << static_cast<unsigned>(byte);
+        for (size_t i = 0; i < std::min<size_t>(raw.size(), 32); ++i)
+          raw_hex << std::setw(2) << static_cast<unsigned>(raw[i]);
+        std::cerr << "[axiom-ycsb-miss] n=" << miss
+                  << " kind=decode-error key_hex=" << key_hex.str()
+                  << " raw_bytes=" << raw.size()
+                  << " raw_prefix=" << raw_hex.str() << " "
+                  << (miss == 0
+                          ? db_->DebugFailureSnapshot(
+                                reinterpret_cast<const uint8_t*>(key.data()),
+                                key.size())
+                          : db_->DebugProbeKey(
+                                reinterpret_cast<const uint8_t*>(key.data()),
+                                key.size()))
+                  << '\n';
+      }
+    }
+    return kError;
+  }
   if (!wanted) result = std::move(all);
   else for (const auto& f : all) for (const auto& name : *wanted) if (f.name == name) result.push_back(f);
   return kOK;

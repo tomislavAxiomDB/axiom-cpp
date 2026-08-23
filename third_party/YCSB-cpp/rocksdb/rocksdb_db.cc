@@ -40,6 +40,9 @@ namespace {
   const std::string PROP_MAX_BG_JOBS = "rocksdb.max_background_jobs";
   const std::string PROP_MAX_BG_JOBS_DEFAULT = "0";
 
+  const std::string PROP_MAX_SUBCOMPACTIONS = "rocksdb.max_subcompactions";
+  const std::string PROP_MAX_SUBCOMPACTIONS_DEFAULT = "0";
+
   const std::string PROP_TARGET_FILE_SIZE_BASE = "rocksdb.target_file_size_base";
   const std::string PROP_TARGET_FILE_SIZE_BASE_DEFAULT = "0";
 
@@ -113,9 +116,15 @@ namespace {
   const std::string PROP_WAIT_FOR_COMPACT_DEFAULT = "false";
 
   const std::string PROP_BLOCK_SIZE = "rocksdb.block_size";
+  const std::string PROP_BLOCK_ALIGN = "rocksdb.block_align";
   const std::string PROP_MIN_WRITE_BUFFER = "rocksdb.min_write_buffer_number_to_merge";
   const std::string PROP_DYNAMIC_LEVEL_BYTES = "rocksdb.level_compaction_dynamic_level_bytes";
   const std::string PROP_PIPELINED_WRITE = "rocksdb.enable_pipelined_write";
+  const std::string PROP_WRITE_THREAD_MAX_YIELD_USEC =
+      "rocksdb.write_thread_max_yield_usec";
+  const std::string PROP_WRITE_THREAD_SLOW_YIELD_USEC =
+      "rocksdb.write_thread_slow_yield_usec";
+  const std::string PROP_WAL_BYTES_PER_SYNC = "rocksdb.wal_bytes_per_sync";
   const std::string PROP_PRESET = "rocksdb.preset";
 
   static std::shared_ptr<rocksdb::Env> env_guard;
@@ -133,6 +142,55 @@ int RocksdbDB::ref_cnt_ = 0;
 std::mutex RocksdbDB::mu_;
 rocksdb::WriteOptions RocksdbDB::wopt_;
 bool RocksdbDB::wait_for_compact_on_cleanup_ = false;
+
+namespace {
+
+// The metadata-only comparison contract is intentional:
+//
+// * BlockBasedTableOptions::cache_index_and_filter_blocks=false makes each
+//   table reader preload and retain its index/filter blocks outside the block
+//   cache (see the RocksDB table.h contract).
+// * no_block_cache=true means there is nowhere for data blocks to be cached.
+// * fill_cache=false states the foreground side of the same contract
+//   explicitly. It is redundant while no_block_cache=true, but prevents a
+//   future cache configuration change from silently turning this benchmark
+//   into a hot-data-cache comparison.
+rocksdb::ReadOptions MetadataResidentDataUncachedReadOptions() {
+  rocksdb::ReadOptions options;
+  options.fill_cache = false;
+  return options;
+}
+
+void PrintMemoryProperties(rocksdb::DB *db, const char *phase) {
+  struct Property {
+    const char *label;
+    const std::string *name;
+  };
+  const Property properties[] = {
+      {"table_readers_bytes",
+       &rocksdb::DB::Properties::kEstimateTableReadersMem},
+      {"block_cache_bytes", &rocksdb::DB::Properties::kBlockCacheUsage},
+      {"block_cache_pinned_bytes",
+       &rocksdb::DB::Properties::kBlockCachePinnedUsage},
+      {"memtables_bytes", &rocksdb::DB::Properties::kSizeAllMemTables},
+  };
+
+  std::cout << "ROCKS_MEMORY phase=" << phase;
+  for (const Property &property : properties) {
+    uint64_t value = 0;
+    const bool supported =
+        db->GetAggregatedIntProperty(*property.name, &value);
+    std::cout << " " << property.label << "=";
+    if (supported) {
+      std::cout << value;
+    } else {
+      std::cout << "unsupported";
+    }
+  }
+  std::cout << std::endl;
+}
+
+}  // namespace
 
 void RocksdbDB::Init() {
 // merge operator disabled by default due to link error
@@ -234,6 +292,7 @@ void RocksdbDB::Init() {
   if (!s.ok()) {
     throw utils::Exception(std::string("RocksDB Open: ") + s.ToString());
   }
+  PrintMemoryProperties(db_, "open");
 }
 
 void RocksdbDB::Cleanup() { 
@@ -241,6 +300,7 @@ void RocksdbDB::Cleanup() {
   if (--ref_cnt_) {
     return;
   }
+  PrintMemoryProperties(db_, "cleanup_begin");
   if (wait_for_compact_on_cleanup_) {
     rocksdb::WaitForCompactOptions wait_options;
     wait_options.flush = true;
@@ -314,23 +374,129 @@ void RocksdbDB::GetOptions(const utils::Properties &props, rocksdb::Options *opt
       opt->bottommost_compression = rocksdb::kNoCompression;
       opt->use_direct_reads = true;
       opt->use_direct_io_for_flush_and_compaction = true;
+
+      uint64_t size_override = std::stoull(
+          props.GetProperty(PROP_WRITE_BUFFER_SIZE,
+                            PROP_WRITE_BUFFER_SIZE_DEFAULT));
+      if (size_override != 0) {
+        opt->write_buffer_size = size_override;
+      }
+      int int_override = std::stoi(
+          props.GetProperty(PROP_MAX_WRITE_BUFFER,
+                            PROP_MAX_WRITE_BUFFER_DEFAULT));
+      if (int_override != 0) {
+        opt->max_write_buffer_number = int_override;
+      }
+      int_override = std::stoi(props.GetProperty(PROP_MIN_WRITE_BUFFER, "0"));
+      if (int_override != 0) {
+        opt->min_write_buffer_number_to_merge = int_override;
+      }
+      int_override = std::stoi(
+          props.GetProperty(PROP_MAX_BG_JOBS, PROP_MAX_BG_JOBS_DEFAULT));
+      if (int_override != 0) {
+        opt->max_background_jobs = int_override;
+      }
+      int_override = std::stoi(props.GetProperty(
+          PROP_MAX_SUBCOMPACTIONS, PROP_MAX_SUBCOMPACTIONS_DEFAULT));
+      if (int_override != 0) {
+        opt->max_subcompactions = int_override;
+      }
+      size_override = std::stoull(props.GetProperty(
+          PROP_TARGET_FILE_SIZE_BASE, PROP_TARGET_FILE_SIZE_BASE_DEFAULT));
+      if (size_override != 0) {
+        opt->target_file_size_base = size_override;
+      }
+      size_override = std::stoull(props.GetProperty(
+          PROP_MAX_BYTES_FOR_LEVEL_BASE,
+          PROP_MAX_BYTES_FOR_LEVEL_BASE_DEFAULT));
+      if (size_override != 0) {
+        opt->max_bytes_for_level_base = size_override;
+      }
+      int_override = std::stoi(props.GetProperty(
+          PROP_L0_COMPACTION_TRIGGER, PROP_L0_COMPACTION_TRIGGER_DEFAULT));
+      if (int_override != 0) {
+        opt->level0_file_num_compaction_trigger = int_override;
+      }
+      int_override = std::stoi(props.GetProperty(
+          PROP_L0_SLOWDOWN_TRIGGER, PROP_L0_SLOWDOWN_TRIGGER_DEFAULT));
+      if (int_override != 0) {
+        opt->level0_slowdown_writes_trigger = int_override;
+      }
+      int_override = std::stoi(props.GetProperty(
+          PROP_L0_STOP_TRIGGER, PROP_L0_STOP_TRIGGER_DEFAULT));
+      if (int_override != 0) {
+        opt->level0_stop_writes_trigger = int_override;
+      }
+
+      const std::string pipelined_write =
+          props.GetProperty(PROP_PIPELINED_WRITE, "");
+      if (!pipelined_write.empty()) {
+        if (pipelined_write != "true" && pipelined_write != "false") {
+          throw utils::Exception(
+              "rocksdb.enable_pipelined_write must be true or false");
+        }
+        opt->enable_pipelined_write = pipelined_write == "true";
+      }
+      const std::string max_yield_usec =
+          props.GetProperty(PROP_WRITE_THREAD_MAX_YIELD_USEC, "");
+      if (!max_yield_usec.empty()) {
+        opt->write_thread_max_yield_usec = std::stoull(max_yield_usec);
+      }
+      const std::string slow_yield_usec =
+          props.GetProperty(PROP_WRITE_THREAD_SLOW_YIELD_USEC, "");
+      if (!slow_yield_usec.empty()) {
+        opt->write_thread_slow_yield_usec = std::stoull(slow_yield_usec);
+      }
+      const std::string wal_bytes_per_sync =
+          props.GetProperty(PROP_WAL_BYTES_PER_SYNC, "");
+      if (!wal_bytes_per_sync.empty()) {
+        opt->wal_bytes_per_sync = std::stoull(wal_bytes_per_sync);
+      }
+
       rocksdb::BlockBasedTableOptions table_options;
       const size_t preset_block_size = std::stoull(
           props.GetProperty(PROP_BLOCK_SIZE, "8192"));
       if (preset_block_size == 0) {
         throw utils::Exception("rocksdb.block_size must be greater than zero");
       }
+      const std::string block_align =
+          props.GetProperty(PROP_BLOCK_ALIGN, "false");
+      if (block_align != "true" && block_align != "false") {
+        throw utils::Exception("rocksdb.block_align must be true or false");
+      }
       table_options.filter_policy.reset(rocksdb::NewBloomFilterPolicy(10, false));
       table_options.no_block_cache = true;
       table_options.block_cache = nullptr;
       table_options.cache_index_and_filter_blocks = false;
       table_options.block_size = preset_block_size;
+      table_options.block_align = block_align == "true";
       opt->table_factory.reset(rocksdb::NewBlockBasedTableFactory(table_options));
       std::cout << "ROCKS_CONFIG preset=meta_direct_nocache direct_reads=1 "
-                   "direct_flush_compaction=1 block_cache=none block_size="
-                << preset_block_size << " "
-                   "bloom_bits=10 write_buffer_mb=128 max_write_buffers=8 "
-                   "bg_jobs=16 l0=4/20/30 levels=8 level_multiplier=8" << std::endl;
+                   "direct_flush_compaction=1 data_block_cache=none "
+                   "metadata=index_filter_preloaded_in_table_readers "
+                   "foreground_fill_cache=0 block_size="
+                << preset_block_size
+                << " block_align=" << table_options.block_align << " "
+                   "bloom_bits=10 write_buffer_bytes="
+                << opt->write_buffer_size
+                << " max_write_buffers=" << opt->max_write_buffer_number
+                << " min_write_buffers_to_merge="
+                << opt->min_write_buffer_number_to_merge
+                << " bg_jobs=" << opt->max_background_jobs
+                << " max_subcompactions=" << opt->max_subcompactions
+                << " target_file_size_bytes=" << opt->target_file_size_base
+                << " max_bytes_for_level_base="
+                << opt->max_bytes_for_level_base
+                << " l0=" << opt->level0_file_num_compaction_trigger << "/"
+                << opt->level0_slowdown_writes_trigger << "/"
+                << opt->level0_stop_writes_trigger
+                << " pipelined_write=" << opt->enable_pipelined_write
+                << " write_thread_max_yield_usec="
+                << opt->write_thread_max_yield_usec
+                << " write_thread_slow_yield_usec="
+                << opt->write_thread_slow_yield_usec
+                << " wal_bytes_per_sync=" << opt->wal_bytes_per_sync
+                << " levels=8 level_multiplier=8" << std::endl;
       return;
     }
     const std::string compression_type = props.GetProperty(PROP_COMPRESSION,
@@ -518,7 +684,8 @@ DB::Status RocksdbDB::ReadSingle(const std::string &table, const std::string &ke
                                  const std::vector<std::string> *fields,
                                  std::vector<Field> &result) {
   std::string data;
-  rocksdb::Status s = db_->Get(rocksdb::ReadOptions(), key, &data);
+  rocksdb::Status s =
+      db_->Get(MetadataResidentDataUncachedReadOptions(), key, &data);
   if (s.IsNotFound()) {
     return kNotFound;
   } else if (!s.ok()) {
@@ -536,7 +703,8 @@ DB::Status RocksdbDB::ReadSingle(const std::string &table, const std::string &ke
 DB::Status RocksdbDB::ScanSingle(const std::string &table, const std::string &key, int len,
                                  const std::vector<std::string> *fields,
                                  std::vector<std::vector<Field>> &result) {
-  rocksdb::Iterator *db_iter = db_->NewIterator(rocksdb::ReadOptions());
+  rocksdb::Iterator *db_iter =
+      db_->NewIterator(MetadataResidentDataUncachedReadOptions());
   db_iter->Seek(key);
   for (int i = 0; db_iter->Valid() && i < len; i++) {
     std::string data = db_iter->value().ToString();
@@ -565,7 +733,8 @@ DB::Status RocksdbDB::UpdateSingle(const std::string &table, const std::string &
     if (!s.ok()) throw utils::Exception(std::string("RocksDB Put: ") + s.ToString());
     return kOK;
   }
-  rocksdb::Status s = db_->Get(rocksdb::ReadOptions(), key, &data);
+  rocksdb::Status s =
+      db_->Get(MetadataResidentDataUncachedReadOptions(), key, &data);
   if (s.IsNotFound()) {
     return kNotFound;
   } else if (!s.ok()) {

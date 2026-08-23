@@ -79,6 +79,9 @@ std::optional<BucketMetadata> CompactRuns(
     size_t pages_before_flush,
     size_t chunk_num_pages,
     int zstd_compression_level,
+    // Same page-packing policy as FlushMemtables. Readers accept mixed input
+    // runs; every output run uses the policy selected for this compaction.
+    bool align_small_records,
     TRLMap* trl_map,
     std::error_code& error,
     int output_tier = -1,

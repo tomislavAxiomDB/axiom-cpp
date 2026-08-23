@@ -151,7 +151,7 @@ public:
     }
     void bump_compaction_epoch();
     std::uint64_t class_info(std::uint32_t ci) const {
-        return class_info_[ci];
+        return class_info_[ci].load(std::memory_order_acquire);
     }
     std::uint64_t ghost_pending() const {
         return ghost_pending_.load(std::memory_order_relaxed);
@@ -162,7 +162,7 @@ public:
         uint64_t base = sc.slab_base_index.load(std::memory_order_relaxed);
         uint64_t ghosts = 0;
         for (uint64_t s = 0; s < base; s++)
-            if (sc.meta[s].data != nullptr) ghosts++;
+            if (slab_data(sc, s) != nullptr) ghosts++;
         return ghosts;
     }
     // Diagnostic: committed (data != nullptr) slabs across [0, frontier],
@@ -176,7 +176,7 @@ public:
         const uint64_t base = sc.slab_base_index.load(std::memory_order_relaxed);
         const uint64_t frontier = sc.next_slot.load(std::memory_order_relaxed) >> kSlabShift;
         for (uint64_t s = 0; s <= frontier; s++) {
-            if (sc.meta[s].data != nullptr) {
+            if (slab_data(sc, s) != nullptr) {
                 if (s < base) out.below_base++;
                 else out.at_or_above++;
             }
@@ -283,12 +283,22 @@ private:
         std::atomic<std::uint32_t> active{0};
     };
     mutable ScanFlag scan_flags_[kMaxScanThreads];
-    std::atomic<int> next_scan_id_{0};
+    int acquireScanSlot() const {
+        for (;;) {
+            for (int id = 0; id < kMaxScanThreads; ++id) {
+                std::uint32_t expected = 0;
+                if (scan_flags_[id].active.compare_exchange_weak(
+                        expected, 1, std::memory_order_seq_cst,
+                        std::memory_order_seq_cst)) {
+                    return id;
+                }
+            }
+            __builtin_ia32_pause();
+        }
+    }
 
-    static int scan_thread_id(PoolAllocator* self) {
-        thread_local int id = -1;
-        if (id < 0) id = self->next_scan_id_.fetch_add(1, std::memory_order_relaxed);
-        return id;
+    void releaseScanSlot(int id) const {
+        scan_flags_[id].active.store(0, std::memory_order_seq_cst);
     }
 
     struct alignas(256) SizeClass {
@@ -332,13 +342,17 @@ private:
 
     static constexpr std::size_t kNumSizeClasses = 1ULL << PoolHandleWord::kClassBits;
 
+    static std::uint8_t* slab_data(const SizeClass& sc, std::uint64_t slab_idx) {
+        return __atomic_load_n(&sc.meta[slab_idx].data, __ATOMIC_ACQUIRE);
+    }
+
     static std::uint64_t* slab_bitmap(const SizeClass& sc, std::uint64_t slab_idx) {
-        std::uint8_t* d = __atomic_load_n(&sc.meta[slab_idx].data, __ATOMIC_ACQUIRE);
+        std::uint8_t* d = slab_data(sc, slab_idx);
         return reinterpret_cast<std::uint64_t*>(d - sc.rev_bytes_per_slab - kBitmapBytesPerSlab);
     }
 
     static std::uint64_t* slab_rev(const SizeClass& sc, std::uint64_t slab_idx) {
-        std::uint8_t* d = __atomic_load_n(&sc.meta[slab_idx].data, __ATOMIC_ACQUIRE);
+        std::uint8_t* d = slab_data(sc, slab_idx);
         return reinterpret_cast<std::uint64_t*>(d - sc.rev_bytes_per_slab);
     }
 
@@ -348,7 +362,7 @@ private:
 
     // Hot data first: class_info_ accessed on every pin.
     // Packed per-class: [63]=compaction_active, [62:0]=base_index.
-    alignas(64) std::uint64_t class_info_[256] = {};
+    alignas(64) std::atomic<std::uint64_t> class_info_[256] = {};
     alignas(64) std::atomic<std::uint64_t> compaction_epoch_{0};
 
     // ── Deferred ghost-slab reclaim ──────────────────────────────────

@@ -143,7 +143,7 @@ int main() {
 
     std::optional<axiom::BucketMetadata> metadata = axiom::FlushMemtables(
         memtables, "bucket-0", data_dir.string(), 16, 16, 3, nullptr, error,
-        &sort_executor);
+        &sort_executor, true);
     if (!metadata || error) {
         std::cerr << "FlushMemtables failed: " << error.message() << '\n';
         return 1;

@@ -201,6 +201,7 @@ void Memtable::Reset(size_t max_size, size_t expected_entry_bytes,
     total_on_disk_size_ = 0;
     max_memtable_size_ = max_size;
     max_resident_bytes_ = max_resident_bytes;
+    full_.store(false, std::memory_order_relaxed);
     allocation_exhausted_.store(false, std::memory_order_relaxed);
     min_sequence_.store(UINT64_MAX, std::memory_order_relaxed);
     max_sequence_.store(0, std::memory_order_relaxed);
@@ -224,6 +225,7 @@ void Memtable::PrepareForPool() {
         rec_block_index_[i].store(nullptr, std::memory_order_relaxed);
     arena_.ReleaseSlabs();
     total_on_disk_size_ = 0;
+    full_.store(false, std::memory_order_relaxed);
     allocation_exhausted_.store(false, std::memory_order_relaxed);
     min_sequence_.store(UINT64_MAX, std::memory_order_relaxed);
     max_sequence_.store(0, std::memory_order_relaxed);
@@ -301,6 +303,7 @@ Memtable::PutResult Memtable::Put(const uint8_t* key, size_t key_len,
             slots_[i].store(ns_id, std::memory_order_release);
             ++entries_;
             total_on_disk_size_ += new_entry_size;
+            PublishFullnessLocked();
             return PutResult::kInserted;
         }
         const MemSlot* cur = RecordForId(cur_id);
@@ -327,6 +330,7 @@ Memtable::PutResult Memtable::Put(const uint8_t* key, size_t key_len,
             ns->hash = h;
             slots_[i].store(ns_id, std::memory_order_release);
             total_on_disk_size_ = total_on_disk_size_ - old_entry_size + new_entry_size;
+            PublishFullnessLocked();
             return PutResult::kInserted;
         }
         i = (i + 1) & slot_mask_;
@@ -441,6 +445,7 @@ MemtableSnapshot Memtable::SnapshotSorted() const {
 }
 
 size_t Memtable::GetSize() const {
+    std::shared_lock<std::shared_mutex> lock(rw_lock_);
     return total_on_disk_size_;
 }
 
@@ -490,20 +495,22 @@ std::optional<std::pair<uint64_t, uint64_t>> Memtable::GetSequenceRange() const 
     return std::make_pair(lo, max_sequence_.load(std::memory_order_relaxed));
 }
 
+void Memtable::PublishFullnessLocked() {
+    // Called only under the writer lock. Publish one summary bit instead of
+    // racing admission threads against the arena cursor and accounting fields.
+    // Under same-key update churn the arena includes dead value versions, so
+    // fullness remains the maximum of logical on-disk bytes and arena bytes.
+    const size_t footprint = std::max(total_on_disk_size_, arena_.Used());
+    const bool is_full =
+        footprint >= max_memtable_size_ ||
+        entries_ >= static_cast<size_t>(slots_.size() * kMaxLoad) ||
+        rec_count_ >= max_record_count_;
+    full_.store(is_full, std::memory_order_release);
+}
+
 bool Memtable::IsFull() const {
-    if (allocation_exhausted_.load(std::memory_order_acquire)) return true;
-    // Fullness is the larger of the on-disk estimate and actual arena usage:
-    // under same-key update churn the arena accumulates dead value versions
-    // that the on-disk estimate (which replaces sizes) does not see, and the
-    // memtable's real memory footprint must stay bounded regardless.
-    const size_t footprint =
-        total_on_disk_size_ > arena_.Used() ? total_on_disk_size_ : arena_.Used();
-    // Slot occupancy is a hard second bound: linear probing degrades as load
-    // approaches 1 and the array cannot grow, so rotate before that. Rotating a
-    // little early only makes a slightly smaller flush.
-    if (entries_ >= static_cast<size_t>(slots_.size() * kMaxLoad)) return true;
-    if (rec_count_ >= max_record_count_) return true;
-    return footprint >= max_memtable_size_;
+    return allocation_exhausted_.load(std::memory_order_acquire) ||
+           full_.load(std::memory_order_acquire);
 }
 
 // MemtableSet implementation

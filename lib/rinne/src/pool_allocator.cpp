@@ -64,7 +64,11 @@ namespace axiom {
 #include <linux/membarrier.h>
 #include <sys/syscall.h>
 
-static bool g_membarrier_registered = false;
+static pthread_once_t g_membarrier_registration = PTHREAD_ONCE_INIT;
+
+static void register_pool_membarrier() {
+    syscall(__NR_membarrier, MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED, 0, 0);
+}
 
 #ifdef RINNE_MEMBARRIER_COUNT
 static std::atomic<std::uint64_t> g_membarrier_calls{0};
@@ -79,10 +83,7 @@ static void pool_membarrier() {
 #ifdef RINNE_MEMBARRIER_COUNT
     g_membarrier_calls.fetch_add(1, std::memory_order_relaxed);
 #endif
-    if (__builtin_expect(!g_membarrier_registered, 0)) {
-        syscall(__NR_membarrier, MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED, 0, 0);
-        g_membarrier_registered = true;
-    }
+    pthread_once(&g_membarrier_registration, register_pool_membarrier);
     syscall(__NR_membarrier, MEMBARRIER_CMD_PRIVATE_EXPEDITED, 0, 0);
 }
 
@@ -91,7 +92,7 @@ void PoolAllocator::bump_compaction_epoch() {
         uint64_t base = sc_[ci].slab_base_index.load(std::memory_order_relaxed);
         uint64_t frontier = sc_[ci].next_slot.load(std::memory_order_relaxed) >> kSlabShift;
         uint64_t active_bit = (frontier > base) ? (1ULL << 63) : 0;
-        class_info_[ci] = active_bit | base;
+        class_info_[ci].store(active_bit | base, std::memory_order_release);
     }
     compaction_epoch_.fetch_add(1, std::memory_order_release);
     pool_membarrier();
@@ -221,7 +222,7 @@ void PoolAllocator::initSlabPolicy() {
 static constexpr std::uintptr_t kSlabInstalling = 1;
 
 void PoolAllocator::ensureSlabCommitted(SizeClass& sc, std::uint64_t slab_idx) {
-    if (reinterpret_cast<std::uintptr_t>(sc.meta[slab_idx].data) > kSlabInstalling)
+    if (reinterpret_cast<std::uintptr_t>(slab_data(sc, slab_idx)) > kSlabInstalling)
         return;
 
     std::uint8_t* expected = nullptr;
@@ -233,23 +234,28 @@ void PoolAllocator::ensureSlabCommitted(SizeClass& sc, std::uint64_t slab_idx) {
         // so its pages fault back zero-filled exactly like a fresh claim.
         // Ghost slabs get a reclaim chance ONLY when this class's freelist
         // is dry — an unconditional drain here puts a membarrier round on
-        // the hot allocation path whenever blocked ghosts are parked.
-        if (sc.va_free_head == nullptr &&
-            ghost_head_.load(std::memory_order_relaxed) != nullptr) {
-            drainGhostSlabs();
-        }
-        std::uint8_t* base = nullptr;
-        {
+        // the hot allocation path whenever blocked ghosts are parked. Both
+        // the emptiness test and pop must hold va_free_lock: the old unlocked
+        // peek raced a concurrent ghost drainer's push.
+        const auto pop_recycled = [&]() -> std::uint8_t* {
             std::uint8_t expected = 0;
             while (!sc.va_free_lock.compare_exchange_weak(expected, 1, std::memory_order_acquire)) {
                 expected = 0;
                 __builtin_ia32_pause();
             }
+            std::uint8_t* result = nullptr;
             if (sc.va_free_head != nullptr) {
-                base = sc.va_free_head;
-                sc.va_free_head = *reinterpret_cast<std::uint8_t**>(base);
+                result = sc.va_free_head;
+                sc.va_free_head = *reinterpret_cast<std::uint8_t**>(result);
             }
             sc.va_free_lock.store(0, std::memory_order_release);
+            return result;
+        };
+        std::uint8_t* base = pop_recycled();
+        if (base == nullptr &&
+            ghost_head_.load(std::memory_order_relaxed) != nullptr) {
+            drainGhostSlabs();
+            base = pop_recycled();
         }
         if (base != nullptr) {
             // Clear the intrusive link so the slab starts zeroed like fresh VA.
@@ -449,7 +455,7 @@ PoolAllocator::Handle PoolAllocator::Allocate(std::size_t bytes) {
         Handle dh = handle_table_.insert(dpacked,
                                           static_cast<std::uint8_t*>(region));
 
-        std::uint8_t* dslab_data = dsc.meta[dslab].data;
+        std::uint8_t* dslab_data = slab_data(dsc, dslab);
         LargeDescriptor desc{region, used_pages, reserved_pages};
         std::memcpy(dslab_data + std::size_t(dstripe) * sizeof(LargeDescriptor),
                     &desc, sizeof(LargeDescriptor));
@@ -467,11 +473,12 @@ PoolAllocator::Handle PoolAllocator::Allocate(std::size_t bytes) {
     ensureSlabCommitted(sc, slab);
 
     std::uint64_t packed = PoolHandleWord::pack(ci, slab, stripe);
-    std::uint8_t* addr = sc.meta[slab].data
+    std::uint8_t* slab_base = slab_data(sc, slab);
+    std::uint8_t* addr = slab_base
                        + static_cast<std::size_t>(stripe) * sc.block_size;
     Handle h = handle_table_.insert(packed, addr);
 
-    __atomic_store_n(&slab_rev(sc, sc.meta[slab].data)[stripe], h, __ATOMIC_RELEASE);
+    __atomic_store_n(&slab_rev(sc, slab_base)[stripe], h, __ATOMIC_RELEASE);
     return h;
 }
 
@@ -501,7 +508,7 @@ PoolAllocator::Handle PoolAllocator::AllocateInit(std::size_t bytes,
                                           static_cast<std::uint8_t*>(region));
         std::memcpy(region, src, copy_len);
 
-        std::uint8_t* dslab_data = dsc.meta[dslab].data;
+        std::uint8_t* dslab_data = slab_data(dsc, dslab);
         LargeDescriptor desc{region, used_pages, reserved_pages};
         std::memcpy(dslab_data + std::size_t(dstripe) * sizeof(LargeDescriptor),
                     &desc, sizeof(LargeDescriptor));
@@ -519,12 +526,13 @@ PoolAllocator::Handle PoolAllocator::AllocateInit(std::size_t bytes,
     ensureSlabCommitted(sc, slab);
 
     std::uint64_t packed = PoolHandleWord::pack(ci, slab, stripe);
-    std::uint8_t* addr = sc.meta[slab].data
+    std::uint8_t* slab_base = slab_data(sc, slab);
+    std::uint8_t* addr = slab_base
                        + static_cast<std::size_t>(stripe) * sc.block_size;
     Handle h = handle_table_.insert(packed, addr);
     std::memcpy(addr, src, copy_len);
 
-    __atomic_store_n(&slab_rev(sc, sc.meta[slab].data)[stripe], h, __ATOMIC_RELEASE);
+    __atomic_store_n(&slab_rev(sc, slab_base)[stripe], h, __ATOMIC_RELEASE);
     return h;
 }
 
@@ -617,7 +625,7 @@ PoolAllocator::Handle PoolAllocator::Reallocate(Handle h, std::size_t new_bytes)
         ensureSlabCommitted(new_sc, new_slab);
 
         new_packed = PoolHandleWord::pack(new_ci, new_slab, new_stripe);
-        new_dst = new_sc.meta[new_slab].data
+        new_dst = slab_data(new_sc, new_slab)
                 + static_cast<std::size_t>(new_stripe) * new_sc.block_size;
         new_h = handle_table_.insert(new_packed, new_dst);
         new_rev_slot = &slab_rev(new_sc, new_slab)[new_stripe];  // published after the fill
@@ -702,7 +710,7 @@ PoolAllocator::Handle PoolAllocator::Reallocate(Handle h, std::size_t new_bytes)
             old_src = static_cast<std::uint8_t*>(old_large_ptr);
             old_usable = std::size_t(old_large_reserved) * kLargePageBytes;
         } else {
-            old_src = sc.meta[freed_slab].data
+            old_src = slab_data(sc, freed_slab)
                     + static_cast<std::size_t>(freed_stripe) * sc.block_size;
             old_usable = sc.block_size;
         }
@@ -760,7 +768,7 @@ PoolAllocator::Handle PoolAllocator::Reallocate(Handle h, std::size_t new_bytes)
 
     // ── cross-slab — scan bitmap for donor, pull ─────────────────
     {
-        int tid = scan_thread_id(this);
+        int tid = -1;
 
 #ifdef RINNE_NO_DONOR
         gapBaseSlabEntry(sc, freed_slab, freed_stripe, h, 0);
@@ -783,11 +791,11 @@ PoolAllocator::Handle PoolAllocator::Reallocate(Handle h, std::size_t new_bytes)
         std::uint8_t* base_data = __atomic_load_n(&sc.meta[base].data, __ATOMIC_ACQUIRE);
         if (__builtin_expect(!base_data, 0)) { __builtin_ia32_pause(); goto realloc_acquire_base; }
 
-        scan_flags_[tid].active.store(1, std::memory_order_release);
+        tid = acquireScanSlot();
 
-        base_data = __atomic_load_n(&sc.meta[base].data, __ATOMIC_ACQUIRE);
+        base_data = __atomic_load_n(&sc.meta[base].data, __ATOMIC_SEQ_CST);
         if (__builtin_expect(!base_data, 0)) {
-            scan_flags_[tid].active.store(0, std::memory_order_release);
+            releaseScanSlot(tid);
             __builtin_ia32_pause();
             goto realloc_acquire_base;
         }
@@ -869,7 +877,7 @@ PoolAllocator::Handle PoolAllocator::Reallocate(Handle h, std::size_t new_bytes)
         }
 
         // Scan exhausted.
-        scan_flags_[tid].active.store(0, std::memory_order_release);
+        releaseScanSlot(tid);
         if (had_transient_skip && !had_pin_skip) {
             __builtin_ia32_pause();
             goto realloc_acquire_base;
@@ -899,7 +907,7 @@ PoolAllocator::Handle PoolAllocator::Reallocate(Handle h, std::size_t new_bytes)
         // Ghost slab protocol: same as Deallocate path.
 
         std::uint8_t* src = base_data + static_cast<std::size_t>(donor_stripe) * sc.block_size;
-        std::uint8_t* dst = sc.meta[freed_slab].data
+        std::uint8_t* dst = slab_data(sc, freed_slab)
                           + static_cast<std::size_t>(freed_stripe) * sc.block_size;
         nt_copy(dst, src, sc.block_size);
 
@@ -920,7 +928,7 @@ PoolAllocator::Handle PoolAllocator::Reallocate(Handle h, std::size_t new_bytes)
         __atomic_fetch_or(&bm[d_word_idx], d_bit, __ATOMIC_RELEASE);
         sc.donor_locks[d_word_idx].fetch_and(~d_bit, std::memory_order_release);
 
-        scan_flags_[tid].active.store(0, std::memory_order_release);
+        releaseScanSlot(tid);
 
         handle_table_.recycle_index(h);
         if (old_large_ptr) releaseLargeRegion(old_large_ptr, old_large_tier, old_large_reserved);
@@ -980,7 +988,7 @@ PoolAllocator::Allocation PoolAllocator::AllocatePacked(std::size_t bytes) {
         Handle dh = handle_table_.insert(dpacked,
                                                  static_cast<std::uint8_t*>(region));
 
-        std::uint8_t* dslab_data = dsc.meta[dslab].data;
+        std::uint8_t* dslab_data = slab_data(dsc, dslab);
         LargeDescriptor desc{region, used_pages, reserved_pages};
         std::memcpy(dslab_data + std::size_t(dstripe) * sizeof(LargeDescriptor),
                     &desc, sizeof(LargeDescriptor));
@@ -998,11 +1006,12 @@ PoolAllocator::Allocation PoolAllocator::AllocatePacked(std::size_t bytes) {
     ensureSlabCommitted(sc, slab);
 
     std::uint64_t packed = PoolHandleWord::pack(ci, slab, stripe);
-    std::uint8_t* addr = sc.meta[slab].data
+    std::uint8_t* slab_base = slab_data(sc, slab);
+    std::uint8_t* addr = slab_base
                        + static_cast<std::size_t>(stripe) * sc.block_size;
     Handle h = handle_table_.insert(packed, addr);
 
-    __atomic_store_n(&slab_rev(sc, sc.meta[slab].data)[stripe], h, __ATOMIC_RELEASE);
+    __atomic_store_n(&slab_rev(sc, slab_base)[stripe], h, __ATOMIC_RELEASE);
     return {h, packed};
 }
 
@@ -1040,7 +1049,7 @@ PoolAllocator::Allocation PoolAllocator::AllocatePackedInit(
 
         std::memcpy(region, src, copy_len);
 
-        std::uint8_t* dslab_data = dsc.meta[dslab].data;
+        std::uint8_t* dslab_data = slab_data(dsc, dslab);
         LargeDescriptor desc{region, used_pages, reserved_pages};
         std::memcpy(dslab_data + std::size_t(dstripe) * sizeof(LargeDescriptor),
                     &desc, sizeof(LargeDescriptor));
@@ -1058,13 +1067,14 @@ PoolAllocator::Allocation PoolAllocator::AllocatePackedInit(
     ensureSlabCommitted(sc, slab);
 
     std::uint64_t packed = PoolHandleWord::pack(ci, slab, stripe);
-    std::uint8_t* addr = sc.meta[slab].data
+    std::uint8_t* slab_base = slab_data(sc, slab);
+    std::uint8_t* addr = slab_base
                        + static_cast<std::size_t>(stripe) * sc.block_size;
     Handle h = handle_table_.insert(packed, addr);
 
     std::memcpy(addr, src, copy_len);
 
-    __atomic_store_n(&slab_rev(sc, sc.meta[slab].data)[stripe], h, __ATOMIC_RELEASE);
+    __atomic_store_n(&slab_rev(sc, slab_base)[stripe], h, __ATOMIC_RELEASE);
     return {h, packed};
 }
 
@@ -1302,7 +1312,7 @@ void PoolAllocator::Deallocate(Handle h) {
 
     // ── cross-slab — scan bitmap for donor, pull ─────────────────
     {
-        int tid = scan_thread_id(this);
+        int tid = -1;
 
 #ifdef RINNE_NO_DONOR
         // Diagnostic: no gap-fill relocation — just mark the gap.
@@ -1326,11 +1336,11 @@ void PoolAllocator::Deallocate(Handle h) {
         std::uint8_t* base_data = __atomic_load_n(&sc.meta[base].data, __ATOMIC_ACQUIRE);
         if (__builtin_expect(!base_data, 0)) { __builtin_ia32_pause(); goto dealloc_acquire_base; }
 
-        scan_flags_[tid].active.store(1, std::memory_order_release);
+        tid = acquireScanSlot();
 
-        base_data = __atomic_load_n(&sc.meta[base].data, __ATOMIC_ACQUIRE);
+        base_data = __atomic_load_n(&sc.meta[base].data, __ATOMIC_SEQ_CST);
         if (__builtin_expect(!base_data, 0)) {
-            scan_flags_[tid].active.store(0, std::memory_order_release);
+            releaseScanSlot(tid);
             __builtin_ia32_pause();
             goto dealloc_acquire_base;
         }
@@ -1412,7 +1422,7 @@ void PoolAllocator::Deallocate(Handle h) {
         }
 
         // Scan exhausted.
-        scan_flags_[tid].active.store(0, std::memory_order_release);
+        releaseScanSlot(tid);
         if (had_transient_skip && !had_pin_skip) {
             // All skips were transient (LOCK_BIT, donor_lock). Retry.
             __builtin_ia32_pause();
@@ -1446,7 +1456,7 @@ void PoolAllocator::Deallocate(Handle h) {
         // valid in the ghost slab until epoch drains and slab is decommitted.
 
         std::uint8_t* src = base_data + static_cast<std::size_t>(donor_stripe) * sc.block_size;
-        std::uint8_t* dst = sc.meta[freed_slab].data
+        std::uint8_t* dst = slab_data(sc, freed_slab)
                           + static_cast<std::size_t>(freed_stripe) * sc.block_size;
         nt_copy(dst, src, sc.block_size);
 
@@ -1468,7 +1478,7 @@ void PoolAllocator::Deallocate(Handle h) {
 
         sc.donor_locks[d_word_idx].fetch_and(~d_bit, std::memory_order_release);
 
-        scan_flags_[tid].active.store(0, std::memory_order_release);
+        releaseScanSlot(tid);
 
         handle_table_.recycle_index(h);
         if (large_ptr) releaseLargeRegion(large_ptr, large_tier, large_reserved);
@@ -1664,7 +1674,7 @@ PoolAllocator::Allocation PoolAllocator::ReallocatePacked(
         ensureSlabCommitted(new_sc, new_slab);
 
         new_packed = PoolHandleWord::pack(new_ci, new_slab, new_stripe);
-        new_dst = new_sc.meta[new_slab].data
+        new_dst = slab_data(new_sc, new_slab)
                 + static_cast<std::size_t>(new_stripe) * new_sc.block_size;
         new_h = handle_table_.insert(new_packed, new_dst);
         new_rev_slot = &slab_rev(new_sc, new_slab)[new_stripe];  // published after the fill
@@ -1721,7 +1731,7 @@ PoolAllocator::Allocation PoolAllocator::ReallocatePacked(
             old_src = static_cast<std::uint8_t*>(old_large_ptr);
             old_usable = std::size_t(old_large_reserved) * kLargePageBytes;
         } else {
-            old_src = sc.meta[freed_slab].data
+            old_src = slab_data(sc, freed_slab)
                     + static_cast<std::size_t>(freed_stripe) * sc.block_size;
             old_usable = sc.block_size;
         }
@@ -1779,7 +1789,7 @@ PoolAllocator::Allocation PoolAllocator::ReallocatePacked(
 
     // ── cross-slab — scan bitmap for donor, pull ─────────────────
     {
-        int tid = scan_thread_id(this);
+        int tid = -1;
 
 #ifdef RINNE_NO_DONOR
         gapBaseSlabEntry(sc, freed_slab, freed_stripe, h, 0);
@@ -1802,11 +1812,11 @@ PoolAllocator::Allocation PoolAllocator::ReallocatePacked(
         std::uint8_t* base_data = __atomic_load_n(&sc.meta[base].data, __ATOMIC_ACQUIRE);
         if (__builtin_expect(!base_data, 0)) { __builtin_ia32_pause(); goto realloc_acquire_base; }
 
-        scan_flags_[tid].active.store(1, std::memory_order_release);
+        tid = acquireScanSlot();
 
-        base_data = __atomic_load_n(&sc.meta[base].data, __ATOMIC_ACQUIRE);
+        base_data = __atomic_load_n(&sc.meta[base].data, __ATOMIC_SEQ_CST);
         if (__builtin_expect(!base_data, 0)) {
-            scan_flags_[tid].active.store(0, std::memory_order_release);
+            releaseScanSlot(tid);
             __builtin_ia32_pause();
             goto realloc_acquire_base;
         }
@@ -1888,7 +1898,7 @@ PoolAllocator::Allocation PoolAllocator::ReallocatePacked(
         }
 
         // Scan exhausted.
-        scan_flags_[tid].active.store(0, std::memory_order_release);
+        releaseScanSlot(tid);
         if (had_transient_skip && !had_pin_skip) {
             __builtin_ia32_pause();
             goto realloc_acquire_base;
@@ -1918,7 +1928,7 @@ PoolAllocator::Allocation PoolAllocator::ReallocatePacked(
         // Ghost slab protocol: same as Deallocate path.
 
         std::uint8_t* src = base_data + static_cast<std::size_t>(donor_stripe) * sc.block_size;
-        std::uint8_t* dst = sc.meta[freed_slab].data
+        std::uint8_t* dst = slab_data(sc, freed_slab)
                           + static_cast<std::size_t>(freed_stripe) * sc.block_size;
         nt_copy(dst, src, sc.block_size);
 
@@ -1939,7 +1949,7 @@ PoolAllocator::Allocation PoolAllocator::ReallocatePacked(
         __atomic_fetch_or(&bm[d_word_idx], d_bit, __ATOMIC_RELEASE);
         sc.donor_locks[d_word_idx].fetch_and(~d_bit, std::memory_order_release);
 
-        scan_flags_[tid].active.store(0, std::memory_order_release);
+        releaseScanSlot(tid);
 
         handle_table_.recycle_index(h);
         if (old_large_ptr) releaseLargeRegion(old_large_ptr, old_large_tier, old_large_reserved);
@@ -1982,8 +1992,12 @@ PoolAllocator::Allocation PoolAllocator::ReallocatePacked(
 // range in a single rinne_decommit — one madvise, one IPI.
 
 void PoolAllocator::advanceScanCursor(SizeClass& sc, std::uint64_t slab) {
-    std::uint8_t* data = __atomic_load_n(&sc.meta[slab].data, __ATOMIC_ACQUIRE);
-    if (!data) return;
+    const int tid = acquireScanSlot();
+    std::uint8_t* data = __atomic_load_n(&sc.meta[slab].data, __ATOMIC_SEQ_CST);
+    if (!data) {
+        releaseScanSlot(tid);
+        return;
+    }
 
     std::uint64_t* bm = reinterpret_cast<std::uint64_t*>(
         data - sc.rev_bytes_per_slab - kBitmapBytesPerSlab);
@@ -2022,7 +2036,10 @@ void PoolAllocator::advanceScanCursor(SizeClass& sc, std::uint64_t slab) {
     std::uint32_t scan = sc.scan_cursor.load(std::memory_order_acquire);
     std::uint32_t dc   = sc.decommit_cursor.load(std::memory_order_relaxed);
 
-    if (scan - dc < TRIM_DEFER_STRIPES) return;
+    if (scan - dc < TRIM_DEFER_STRIPES) {
+        releaseScanSlot(tid);
+        return;
+    }
 
     std::uintptr_t old_end = data_addr + static_cast<std::size_t>(dc)   * bs;
     std::uintptr_t new_end = data_addr + static_cast<std::size_t>(scan) * bs;
@@ -2050,6 +2067,7 @@ void PoolAllocator::advanceScanCursor(SizeClass& sc, std::uint64_t slab) {
     }
     trim_done: ;
 #endif  // ACTIVE_TRIM
+    releaseScanSlot(tid);
 }
 
 // ─── decommitSlab ───────────────────────────────────────────────────
@@ -2076,7 +2094,17 @@ void PoolAllocator::decommitSlab(SizeClass& sc, std::uint64_t slab) {
     std::uint8_t* slab_base = d - sc.rev_bytes_per_slab - kBitmapBytesPerSlab;
     std::size_t claim_bytes = (sc.mmap_bytes_per_slab + page_size_ - 1) & ~(page_size_ - 1);
 
-    __atomic_store_n(&sc.meta[slab].data, static_cast<std::uint8_t*>(nullptr), __ATOMIC_RELEASE);
+    // Retire the publication, then wait for every metadata hazard that may
+    // still hold the old bitmap/rev-map address. Reusable hazard slots avoid
+    // the old monotonically assigned thread IDs overflowing a fixed array.
+    // The seq_cst publish/recheck protocol closes both orderings: an earlier
+    // scanner is visible here, while a later scanner must observe nullptr.
+    __atomic_store_n(&sc.meta[slab].data, static_cast<std::uint8_t*>(nullptr),
+                     __ATOMIC_SEQ_CST);
+    for (int id = 0; id < kMaxScanThreads; ++id) {
+        while (scan_flags_[id].active.load(std::memory_order_seq_cst) != 0)
+            __builtin_ia32_pause();
+    }
 
     // Park the region on the ghost list. The node overwrites the slab's
     // dead bitmap area (region is still committed); the rev map above it
@@ -2298,7 +2326,7 @@ void PoolAllocator::TryRelocateOnRelease(Handle h) {
     ensureSlabCommitted(sc, new_slab);
 
     std::uint8_t* src = old_data + static_cast<std::size_t>(old_stripe) * sc.block_size;
-    std::uint8_t* dst = sc.meta[new_slab].data
+    std::uint8_t* dst = slab_data(sc, new_slab)
                       + static_cast<std::size_t>(new_stripe) * sc.block_size;
     std::memcpy(dst, src, sc.block_size);
 

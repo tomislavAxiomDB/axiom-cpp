@@ -47,6 +47,16 @@ struct ChunkEntry {
 struct BucketMetadata {
     std::string bucket_id;
     uint64_t bucket_number = 0;
+
+    // Process-local identity of this live bucket incarnation.  SST
+    // pathnames are recyclable: compaction can atomically replace a sealed
+    // file at the same bucket/SST name, and bucket IDs themselves are reused.
+    // The read-side FD cache therefore keys by this incarnation as well as the
+    // full SST id.  It is deliberately not persisted; the first publication of
+    // a live run assigns it, and progressive metadata snapshots inherit it.
+    // Readers holding a retired shared_ptr retain the prior incarnation and
+    // may safely finish through its still-open, possibly unlinked inode.
+    uint64_t fd_cache_incarnation = 0;
     
     // Prefix length for this bucket (2, 3, or 4 bytes)
     // Determined from filename or metadata

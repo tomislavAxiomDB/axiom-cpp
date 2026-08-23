@@ -1,4 +1,23 @@
+# Build trees. Keep the root forms without a trailing slash so Git also
+# ignores local symlinks such as `build -> /mnt/nvme1/axiom-build`.
+/build
+/build-*
+/build-malloc
+/build-noinst
 build/
+build-*/
+
+# In-source CMake/Ninja artifacts.
+CMakeCache.txt
+CMakeFiles/
+CTestTestfile.cmake
+cmake_install.cmake
+compile_commands.json
+.ninja_deps
+.ninja_log
+Testing/
+
+# Compiled output.
 *.o
 *.a
 *.so
@@ -6,20 +25,37 @@ build/
 *.exe
 *.out
 *.dSYM/
+
+# Coverage, profiling, and crash output.
+*.gcda
+*.gcno
+*.gcov
+*.profraw
+*.profdata
+/perf.data
+/perf.data.*
+/core
+/core.*
+
+# Editor, OS, and language caches.
 .vscode/
 .idea/
 *.swp
 *.swo
 *~
+.DS_Store
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.cache/
 
-.bench-1b/
-build-malloc/
+# Local benchmark payloads and generated launch snapshots.
+/.bench-1b
+/test_data
+/fio_frontier_test
+/fsnoise
+/bench/.run_*.sh
 
 # Benchmark run logs: large, machine-specific, regenerated per run.
-bench/results/
-build-*/
-test_data/
-build-noinst/
-fio_frontier_test
+/bench/results/
 fio*
-fsnoise/

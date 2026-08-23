@@ -9,6 +9,7 @@ target=${YCSB_SWEEP_DB:-/mnt/nvme1/axiom-runs/ycsb-400m-capacity-floor-20260821T
 records=${YCSB_SWEEP_RECORDS:-400000000}
 operations=${YCSB_SWEEP_OPERATIONS:-20000000}
 expected_entry_bytes=${YCSB_SWEEP_EXPECTED_ENTRY_BYTES:-96}
+align_small_records=${YCSB_SWEEP_ALIGN_SMALL_RECORDS:-0}
 thread_points=${YCSB_SWEEP_THREADS:-32 64 96 128 192 256}
 fresh_load=${YCSB_SWEEP_FRESH_LOAD:-0}
 run_version=${YCSB_SWEEP_VERSION:-$(date -u +%Y%m%dT%H%M%SZ)}
@@ -55,6 +56,7 @@ for threads in ${thread_points}; do
       -p scanproportion=0 -p requestdistribution=zipfian \
       -p measurementtype=hdrhistogram -s "${phase_args[@]}" \
       -p axiom.dbpath="${target}" -p axiom.disable_wal=false \
+      -p axiom.align_small_records="${align_small_records}" \
       -p axiom.wal_max_bytes=65536 -p axiom.wal_max_entries=1000 \
       -p axiom.size_tiered=true -p axiom.fused_l0_promotion=false \
       -p axiom.coalesced_l0_flush=false -p axiom.memtable_shards=32 \
@@ -112,8 +114,8 @@ for threads in ${thread_points}; do
   {
     printf 'state=%s\nreason=%s\nexit=%s\nthreads=%s\nrecords=%s\noperations=%s\n' \
       "${gate}" "${reason}" "${rc}" "${threads}" "${records}" "${operations}"
-    printf 'workload=%s\nexpected_entry_bytes=%s\n' \
-      "${base_workload}" "${expected_entry_bytes}"
+    printf 'workload=%s\nexpected_entry_bytes=%s\nalign_small_records=%s\n' \
+      "${base_workload}" "${expected_entry_bytes}" "${align_small_records}"
     printf 'repo_commit=%s\nrepo_diff_sha256=%s\nbinary_sha256=%s\n' \
       "${repo_commit}" "${repo_diff_sha256}" "${binary_sha256}"
     printf 'run_seconds=%s\ncleanup_seconds=%s\nforeground_ops_s=%s\nsettled_ops_s=%s\n' \

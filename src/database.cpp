@@ -8,6 +8,7 @@
 #include "io_account.h"
 #include "uring_read.h"   // per-thread io_uring for foreground page reads
 #include "compaction.h"
+#include "debug_flight_recorder.h"
 #include "varint.h"
 #include <zstd.h>
 #include <filesystem>
@@ -33,6 +34,18 @@
 namespace axiom {
 
 namespace {
+
+DebugFlightRecorder g_database_flight(192);
+
+void RecordDatabaseEvent(DebugFlightKind kind,
+                         std::initializer_list<uint64_t> fields = {}) {
+    static const bool enabled = [] {
+        const char* value = std::getenv("AXIOM_READ_FAILURE_FLIGHT");
+        return value != nullptr && value[0] == '1';
+    }();
+    if (!enabled) return;
+    g_database_flight.Record(kind, fields);
+}
 
 // Bits needed to store local values 0..range_size-1.
 uint8_t BitsForRange(uint32_t range_size) {
@@ -2621,7 +2634,7 @@ std::string Database::DebugProbeKey(const uint8_t* key, size_t key_len) {
                 m.sstable_ids.empty()
                     ? pos2
                     : m.sstable_ids[std::min(pos2, m.sstable_ids.size() - 1)];
-            const uint64_t fdk = (m.bucket_number << 16) | (fd_sst_id & 0xFFFF);
+            const FdCache::Key fdk{m.fd_cache_incarnation, fd_sst_id};
             struct stat stp{};
             const bool have_path = (::stat(path.c_str(), &stp) == 0);
             os << " path_ino=" << (have_path ? (long long)stp.st_ino : -1)
@@ -2643,6 +2656,117 @@ std::string Database::DebugProbeKey(const uint8_t* key, size_t key_len) {
             }
         }
     }
+    // Candidate decoding is the normal, lock-free lookup path.  Include the
+    // underlying route cell as well so a miss can distinguish a genuinely
+    // absent TRL route from an RCU snapshot/decoding disagreement.
+    os << " |rawtrl={"
+       << trl_map_->DebugScanChunkForHash(trl_map_->HashOfKey(key, key_len))
+       << "}";
+    return os.str();
+}
+
+std::string Database::DebugFailureSnapshot(const uint8_t* key, size_t key_len) {
+    // This method is called only after the foreground Get has returned, so it
+    // owns no read-path locks.  Take each subsystem snapshot independently;
+    // never nest allocator/compaction/metadata/flight-recorder locks.
+    std::ostringstream os;
+    const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    os << "[axiom-read-failure-snapshot] mono=" << std::fixed
+       << std::setprecision(6) << static_cast<double>(now_ns) / 1e9
+       << "\nprobe: " << DebugProbeKey(key, key_len);
+
+    if (trl_map_ != nullptr) {
+        const auto layout = trl_map_->GetLevelLayout();
+        os << "\ntrl-current levels=" << layout.size();
+        for (const auto& level : layout) {
+            os << "\n  physical=L" << level.levelIdx
+               << " geometry=" << static_cast<unsigned>(level.cfg.bitSpacePower)
+               << '/' << static_cast<unsigned>(level.cfg.lookaheadBits)
+               << " value_bits=" << static_cast<unsigned>(level.cfg.valueBits)
+               << " values=" << level.cfg.valueMin << '-' << level.cfg.valueMax
+               << " widths=" << static_cast<unsigned>(level.minValueWidth)
+               << '-' << static_cast<unsigned>(level.maxValueWidth)
+               << " chunks=" << level.chunkCount
+               << " entries="
+               << trl_map_->GetLevelPackedEntryCount(level.levelIdx);
+        }
+        os << "\ntrl-contract: " << trl_map_->DrainDiagString();
+    }
+
+    if (bucket_id_allocator_ != nullptr) {
+        const size_t tiers = bucket_id_allocator_->NumTiers();
+        os << "\nlogical-tiers count=" << tiers;
+        for (uint32_t tier = 0; tier < tiers; ++tier) {
+            const auto range = bucket_id_allocator_->TierRange(tier);
+            const auto runs = bucket_id_allocator_->GetCompleteRunsInTier(tier);
+            os << "\n  tier=" << tier << " ids=" << range.first << '-'
+               << range.second << " runs=" << runs.size() << " routing=";
+            if (tier == 0) {
+                os << "L0-generation-mod-" << config_.l0_max_generations;
+            } else {
+                os << 'L' << RoutingLevelForTier(tier);
+            }
+            os << " physical_ids=[";
+            for (const auto& run : runs) {
+                os << run.id << ':' << run.min_seq << '-' << run.max_seq;
+                if (run.generation_seq)
+                    os << "@g" << *run.generation_seq;
+                os << ' ';
+            }
+            os << ']';
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(compacting_mutex_);
+        os << "\ncompaction-current inflight="
+           << in_flight_compactions_.load(std::memory_order_relaxed)
+           << " active_work="
+           << active_compaction_work_.load(std::memory_order_relaxed)
+           << " geometry_epoch="
+           << tier_geometry_epoch_.load(std::memory_order_relaxed)
+           << " deepening_pending="
+           << geometric_deepening_pending_.load(std::memory_order_relaxed)
+           << " merging_tiers=[";
+        for (uint32_t tier : merging_tiers_) os << tier << ' ';
+        os << "] compacting_ids=[";
+        for (uint32_t id : compacting_ids_) os << id << ' ';
+        os << "] pending_outputs=[";
+        for (const auto& [output, inputs] : pending_merge_outputs_) {
+            os << output << "<-(";
+            for (uint16_t input : inputs) os << input << ' ';
+            os << ") ";
+        }
+        os << ']';
+    }
+
+    {
+        std::shared_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
+        os << "\nmetadata-current buckets=" << bucket_metadata_.size()
+           << " redirects=" << bucket_route_redirects_.size()
+           << " range_redirects=" << bucket_route_range_redirects_.size()
+           << " bottom={active=" << bottom_transition_.active
+           << " complete=" << bottom_transition_.output_complete
+           << " route=" << bottom_transition_.route_value
+           << " old=";
+        if (bottom_transition_.old_bucket) os << *bottom_transition_.old_bucket;
+        else os << "none";
+        os << " new=" << bottom_transition_.new_bucket
+           << " ranges=" << bottom_transition_.ranges.size() << '}';
+    }
+
+    const ReadStats reads = GetReadStats();
+    os << "\nread-current gets=" << reads.gets
+       << " probes=" << reads.bucket_probes
+       << " misses=" << reads.probe_misses
+       << " fp=" << reads.probe_fp
+       << " stale=" << reads.probe_stale
+       << " reprobe=" << reads.probe_reprobe
+       << " zero_cand_reappear=" << reads.zero_cand_reappear
+       << " page_reads=" << reads.page_reads;
+    os << '\n' << g_database_flight.Snapshot("database-flight");
+    if (trl_map_ != nullptr) os << '\n' << trl_map_->DebugRecentEvents();
     return os.str();
 }
 
@@ -2688,11 +2812,16 @@ bool Database::ReadBucketPage(
         metadata.sstable_ids.empty()
             ? static_cast<uint64_t>(sst_index)
             : metadata.sstable_ids[std::min(sst_index, metadata.sstable_ids.size() - 1)];
-    const uint64_t fd_key = (metadata.bucket_number << 16) |
-                            (fd_sst_id & 0xFFFFu);
+    // Pathnames are not file identities.  A compaction seal can publish a new
+    // inode at the same bucket/SST path, and bucket numbers are eventually
+    // reused. The immutable metadata image carries its live bucket incarnation.
+    // Old and new incarnations consequently cannot alias in the cache, while
+    // an old reader remains free to finish on its pinned, unlinked file.
+    const FdCache::Key fd_key{metadata.fd_cache_incarnation, fd_sst_id};
     const auto t_open0 = std::chrono::steady_clock::now();
     FdCache::Ent* ent = fd_cache_.Acquire(
         fd_key,
+        metadata.bucket_number,
         metadata.get_sstable_path(page_index, config_.data_directory).c_str());
     get_segs_[kGetOpen].Record(static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -3430,6 +3559,17 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                         loading_varint = false;
                     }
                     offset++;
+                }
+
+                // A zero key length is the SST padding sentinel. The aligned
+                // page format may place it after the last complete record on
+                // any page. This probe is complete: fence resolution selected
+                // the rightmost page whose first key is <= the lookup key. If
+                // the key belonged on the next valid page, that page's fence
+                // would have been selected instead. Do not turn every TRL
+                // false positive into a second physical read.
+                if (cur_key_len == 0) {
+                    return 0;
                 }
 
                 if (cur_key_len != key_len) {
@@ -4803,6 +4943,13 @@ bool Database::TryCompactOneTier() {
             in_flight_compactions_.fetch_add(1, std::memory_order_relaxed);
         }
 
+        // f3 encodes routing-level+1 so zero remains the no-level sentinel.
+        RecordDatabaseEvent(DebugFlightKind::kDbMergeClaim,
+            {static_cast<uint64_t>(t), static_cast<uint64_t>(t + 1),
+             source_routing_level, static_cast<uint64_t>(merge_out_li + 1),
+             combined_bottom ? 1u : 0u, claimed.size(), fused_sets.size(),
+             merge_inputs_n, merge_out_prev_n});
+
         // Pending-output redirection registration: filled by on_output_allocated
         // (the output id is minted inside CompactRuns), erased in unclaim on
         // every exit path. While present, readers redirect routes that already
@@ -4828,6 +4975,11 @@ bool Database::TryCompactOneTier() {
                 bottom_transition_.new_bucket = out_num;
                 bottom_transition_.ranges.clear();
             }
+            RecordDatabaseEvent(DebugFlightKind::kDbMergeOutputAllocated,
+                {static_cast<uint64_t>(t), out_num,
+                 combined_bottom ? 1u : 0u, claimed.size(),
+                 resident_bottom_value.has_value()
+                     ? static_cast<uint64_t>(*resident_bottom_value) + 1u : 0u});
         };
 
         auto unclaim = [&, pending_output_num]() {
@@ -4865,6 +5017,12 @@ bool Database::TryCompactOneTier() {
                 }
             }
             requeue_fused_sets();
+            RecordDatabaseEvent(DebugFlightKind::kDbMergeUnclaim,
+                {static_cast<uint64_t>(t),
+                 pending_output_num->has_value()
+                     ? static_cast<uint64_t>(pending_output_num->value()) + 1u
+                     : 0u,
+                 combined_bottom ? 1u : 0u});
         };
 
         // Size-tiered: the merged run always goes to the NEXT tier, created on
@@ -4920,7 +5078,8 @@ bool Database::TryCompactOneTier() {
         std::error_code error;
         auto metadata_opt = CompactRuns(
             config_.data_directory, input_ids, bucket_id_allocator_.get(),
-            config_.pages_before_flush, config_.chunk_num_pages, config_.zstd_compression_level,
+            config_.pages_before_flush, config_.chunk_num_pages,
+            config_.zstd_compression_level, config_.align_small_records,
             trl_map_.get(), error, output_tier,
             // Keep the output id inside what tier output_tier can currently NAME (its
             // level's span), which only widens when the map's layout actually widens.
@@ -5096,10 +5255,23 @@ bool Database::TryCompactOneTier() {
                         std::chrono::duration_cast<std::chrono::nanoseconds>(
                             std::chrono::steady_clock::now() - reader_wait_start).count()),
                     std::memory_order_relaxed);
-                // RetireBucketMetadataLocked also dooms/drops cached fds before
-                // CompactRuns unlinks files and returns IDs to the pool, so no
-                // old inode can survive the reuse boundary.
+                wait_lock.unlock();
+                // RetireBucketMetadataLocked dropped entries that existed at
+                // retirement, but an already-leased old reader could populate
+                // one after that first drop. Now that every old reader has
+                // drained, close/doom those late entries too. This is the
+                // storage-retention half of the incarnation invariant; the
+                // cache key independently prevents them from aliasing a reused
+                // bucket pathname.
+                for (const std::string& id : retired_inputs) {
+                    fd_cache_.DropBucket(
+                        bucket_id_allocator_->ParseBucketId(id));
+                }
                 route_retirement->begun = false;
+                RecordDatabaseEvent(
+                    DebugFlightKind::kDbRouteRetirementComplete,
+                    {route_retirement->output_route_num,
+                     retired_inputs.size()});
                 const uint64_t active = active_compaction_work_.fetch_sub(
                     1, std::memory_order_relaxed);
                 if (active == 0) std::abort();
@@ -5110,6 +5282,8 @@ bool Database::TryCompactOneTier() {
                 // visibility boundary.
                 if (route_retirement->begun) std::abort();
                 route_retirement->begun = true;
+                RecordDatabaseEvent(DebugFlightKind::kDbRouteRetirementBegin,
+                                    {route_retirement->output_route_num});
                 const uint64_t active = active_compaction_work_.fetch_add(
                     1, std::memory_order_relaxed) + 1;
                 uint64_t peak = peak_compaction_work_.load(
@@ -5248,6 +5422,13 @@ bool Database::TryCompactOneTier() {
                                 std::chrono::steady_clock::now() - reader_wait_start)
                                 .count()),
                         std::memory_order_relaxed);
+                    wait_lock.unlock();
+                    // Readers of the superseded source snapshot can acquire an
+                    // FD after its metadata replacement. The zero-ref point
+                    // proves none remain; remove their late entries before
+                    // CompactRuns unlinks the retired SST prefixes.
+                    for (const BucketMetadata& source : commit.sources)
+                        fd_cache_.DropBucket(source.bucket_number);
                 }
             },
             memory_inputs.empty() ? nullptr : &memory_inputs,
@@ -5273,6 +5454,10 @@ bool Database::TryCompactOneTier() {
                     RetireBucketMetadataLocked(bid);
                 }
             }
+            RecordDatabaseEvent(DebugFlightKind::kDbMergeCommit,
+                {static_cast<uint64_t>(t), static_cast<uint64_t>(output_tier),
+                 metadata_opt->bucket_number, combined_bottom ? 1u : 0u,
+                 input_ids.size()});
             if (config_.verbose_tiering) {
                 std::cerr << "[tiering] merge commit: tier " << t << " -> "
                           << metadata_opt->bucket_id << std::endl;
@@ -5707,6 +5892,10 @@ bool Database::DeepenBeforeBottom(uint64_t expected_geometry_epoch) {
     tier_geometry_epoch_.fetch_add(1, std::memory_order_release);
     geometric_deepenings_.fetch_add(1, std::memory_order_relaxed);
     geometric_deepening_pending_.store(false, std::memory_order_release);
+    RecordDatabaseEvent(DebugFlightKind::kDbGeometricLevelBirth,
+        {new_tier, appended_level, cfg.valueMin, cfg.valueMax,
+         cfg.bitSpacePower, cfg.lookaheadBits,
+         bucket_id_allocator_->NumTiers()});
     std::cerr << "[tiering] "
               << (geometric_front_insertion_enabled_
                       ? "geometric-front-deepen" : "geometric-deepen")
@@ -5770,8 +5959,25 @@ void Database::PublishBucketMetadataLocked(const std::string& bucket_id, BucketM
 
 void Database::PublishBucketMetadataLocked(uint16_t bucket_num, BucketMetadata md) {
     const uint64_t new_pages = static_cast<uint64_t>(md.num_pages());
-    auto shared = std::make_shared<const BucketMetadata>(std::move(md));
+    const size_t new_chunks = md.chunks.size();
+    const size_t new_sstables = md.sstable_ids.size();
+    const size_t new_ranges = md.published_key_ranges.size();
     auto it = bucket_metadata_.find(bucket_num);
+    const bool replacing = it != bucket_metadata_.end();
+    if (replacing) {
+        // Sealed SSTs are immutable within one live run. Progressive output
+        // snapshots and trimmed source snapshots therefore keep the run's
+        // incarnation and reuse cache entries for unchanged SST ids.
+        md.fd_cache_incarnation = it->second->fd_cache_incarnation;
+    } else {
+        if (next_fd_cache_incarnation_ == 0) {
+            std::cerr << "FATAL: FD-cache bucket incarnation exhausted"
+                      << std::endl;
+            std::abort();
+        }
+        md.fd_cache_incarnation = next_fd_cache_incarnation_++;
+    }
+    auto shared = std::make_shared<const BucketMetadata>(std::move(md));
     if (it != bucket_metadata_.end()) {
         // Re-publish of a live id (recovery/reload): discount the old extent
         // first. Readers already holding the old pointer keep a valid object —
@@ -5783,6 +5989,9 @@ void Database::PublishBucketMetadataLocked(uint16_t bucket_num, BucketMetadata m
         bucket_metadata_.emplace(bucket_num, std::move(shared));
     }
     disk_pages_total_.fetch_add(new_pages, std::memory_order_relaxed);
+    RecordDatabaseEvent(DebugFlightKind::kDbMetadataPublish,
+        {bucket_num, replacing ? 1u : 0u, new_pages, new_chunks,
+         new_sstables, new_ranges});
 }
 
 void Database::RetireBucketMetadataLocked(const std::string& bucket_id) {
@@ -5793,6 +6002,7 @@ void Database::RetireBucketMetadataLocked(const std::string& bucket_id) {
 void Database::RetireBucketMetadataLocked(uint16_t bucket_num) {
     auto it = bucket_metadata_.find(bucket_num);
     if (it == bucket_metadata_.end()) return;  // already retired; counter untouched
+    const uint64_t retired_pages = static_cast<uint64_t>(it->second->num_pages());
     disk_pages_total_.fetch_sub(static_cast<uint64_t>(it->second->num_pages()),
                                 std::memory_order_relaxed);
     // Drop the run's cached fds now: they keep the (about to be unlinked)
@@ -5802,6 +6012,8 @@ void Database::RetireBucketMetadataLocked(uint16_t bucket_num) {
     // Erasing drops this map's reference only: a reader mid-probe on the retired
     // run holds its own, so its in-flight page reads stay valid to completion.
     bucket_metadata_.erase(it);
+    RecordDatabaseEvent(DebugFlightKind::kDbMetadataRetire,
+                        {bucket_num, retired_pages});
 }
 
 size_t Database::AdaptiveSetBytes() const {
@@ -6338,7 +6550,7 @@ void Database::FlushMemtableSets(
             memtables, bucket_id, config_.data_directory,
             config_.pages_before_flush, config_.chunk_num_pages,
             config_.zstd_compression_level, trl_map_.get(), error,
-            flush_sort_executor_.get());
+            flush_sort_executor_.get(), config_.align_small_records);
     }
 
     // EWMA the observed drain rate. Concurrent flushes each report their own
