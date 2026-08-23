@@ -95,6 +95,20 @@ bitmap), staging lock bitmap (1 B/chunk), old_chunk_valid (1 B/old chunk).
 Old tables freed promptly in Phase C after one RCU grace period. Transient
 ~= 2.0 b/k for the migration's duration: ~26 MB @100M, ~260 MB @1B.
 
+Stable-bottom capacity growth uses the same bound without a serialized
+whole-level sweep. Preparation allocates the disjoint successor chunk table and
+the existing one-byte parent-authority array, but copies zero entries. The first
+width-frozen compaction batch that touches an old parent locks it, splits its
+packed stream into the two successor children, release-flips authority, and
+immediately frees the parent payload. Readers that observed old authority wait
+on that same parent lock and recheck; no second state array or per-entry tag is
+needed. Completion splits only untouched tail parents and promotes the already
+ordered successor table directly -- there is no right-hand-side table to merge
+and no second population copy. Thus resident entry payload remains one logical
+population modulo one parent split in flight; only the explicitly-accounted
+migration metadata overlaps. Durable `.trl` witnesses remain persistence-only
+and are not consulted by the live widening algorithm.
+
 ### Staged: segmented chunk table (toward theoretical cost)
 Split the global Chunk array into fixed segments behind a small always-hot
 directory (segments[idx >> S][idx & mask]). Unmodified levels' segments are

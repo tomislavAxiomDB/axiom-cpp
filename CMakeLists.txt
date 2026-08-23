@@ -219,6 +219,12 @@ if(BUILD_TESTING)
     add_test(NAME trl_widen_batch_routes
              COMMAND test_trl_widen_batch_routes)
 
+    add_executable(test_trl_lazy_widen
+        tests/test_trl_lazy_widen.cpp
+    )
+    target_link_libraries(test_trl_lazy_widen PRIVATE axiom_core)
+    add_test(NAME trl_lazy_widen COMMAND test_trl_lazy_widen)
+
     add_executable(test_rinne_scan_slot_reuse
         tests/test_rinne_scan_slot_reuse.cpp
     )

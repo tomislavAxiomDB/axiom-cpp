@@ -18,6 +18,7 @@ device=${YCSB_POSTLOAD_IOSTAT_DEVICE:-nvme1n1}
 workload_file=${YCSB_POSTLOAD_WORKLOAD:-${ycsb_root}/workloads/axiom-turtlekv-128b}
 start_arm=${YCSB_POSTLOAD_START_ARM:-1}
 stop_after=${YCSB_POSTLOAD_STOP_AFTER:-}
+nofile_limit=${YCSB_POSTLOAD_NOFILE_LIMIT:-262144}
 
 axiom_binary=${YCSB_POSTLOAD_AXIOM_BINARY:-${ycsb_root}/build-axiom/ycsb}
 rocks_binary=${YCSB_POSTLOAD_ROCKS_BINARY:-${ycsb_root}/build-rocks/ycsb}
@@ -43,6 +44,24 @@ case ${delete_database_after_arm} in
   true|false) ;;
   *) printf 'invalid delete-after-arm value: %s\n' "${delete_database_after_arm}" >&2; exit 2 ;;
 esac
+case ${nofile_limit} in
+  ''|*[!0-9]*) printf 'invalid open-file limit: %s\n' "${nofile_limit}" >&2; exit 2 ;;
+esac
+hard_nofile_limit=$(ulimit -Hn)
+if [[ ${hard_nofile_limit} != unlimited ]] && (( nofile_limit > hard_nofile_limit )); then
+  printf 'requested open-file limit exceeds hard limit: requested=%s hard=%s\n' \
+    "${nofile_limit}" "${hard_nofile_limit}" >&2
+  exit 2
+fi
+current_nofile_limit=$(ulimit -Sn)
+if [[ ${current_nofile_limit} != unlimited ]] && (( current_nofile_limit < nofile_limit )); then
+  if ! ulimit -Sn "${nofile_limit}"; then
+    printf 'unable to raise open-file limit: requested=%s current=%s hard=%s\n' \
+      "${nofile_limit}" "${current_nofile_limit}" "${hard_nofile_limit}" >&2
+    exit 2
+  fi
+fi
+effective_nofile_limit=$(ulimit -Sn)
 if (( start_arm < 1 || start_arm > 8 )); then
   printf 'start arm must be in [1,8]: %s\n' "${start_arm}" >&2
   exit 2
@@ -85,6 +104,7 @@ write_matrix_status() {
       "${rocks_load_threads}" "${rocks_run_threads}"
     printf 'axiom_pipeline_budget_bytes=%s\ndelete_database_after_arm=%s\n' \
       "${axiom_pipeline_budget_bytes}" "${delete_database_after_arm}"
+    printf 'nofile_limit=%s\n' "${effective_nofile_limit}"
     printf 'record_shape=8-byte-key+120-byte-value\n'
     printf 'lifecycle=fresh-load-immediately-followed-by-run-same-process\n'
     printf 'result_dir=%s\nrepo_commit=%s\nrepo_diff_sha256=%s\n' \
@@ -208,6 +228,7 @@ run_arm() {
       -p rocksdb.max_background_jobs="${rocks_background_jobs}"
       -p rocksdb.max_subcompactions="${rocks_subcompactions}"
       -p rocksdb.enable_pipelined_write=true
+      -p rocksdb.max_open_files=-1
       -p rocksdb.write_thread_max_yield_usec="${rocks_writer_yield_usec}"
       -p rocksdb.write_thread_slow_yield_usec="${rocks_slow_yield_usec}"
       -p rocksdb.wal_bytes_per_sync="${rocks_wal_bytes_per_sync}"
@@ -393,8 +414,10 @@ run_arm() {
   [[ ${gate} == COMPLETE ]]
 }
 
-declare -a engines=(AXIOM AXIOM AXIOM AXIOM ROCKS ROCKS ROCKS ROCKS)
-declare -a workloads=(A B D F A B D F)
+# Pair each workload immediately so engine comparisons arrive together and no
+# larger-scale matrix begins before this scale's complete A/B/D/F comparison.
+declare -a engines=(AXIOM ROCKS AXIOM ROCKS AXIOM ROCKS AXIOM ROCKS)
+declare -a workloads=(B B A A D D F F)
 
 for ((index=start_arm-1; index<8; ++index)); do
   arm=$((index + 1))

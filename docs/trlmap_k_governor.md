@@ -107,6 +107,41 @@ A control loop (the existing level-load worker) per poll, per level:
 Actuators are `WidenLevelBitspace` / `NarrowLevelBitspace`, both on the proven
 reader-safe RCU layout-rebuild migration (measured 0 reader misses under churn).
 
+### Stable-bottom capacity and K lifecycle
+
+A geometric bottom fold is a full-hash regeneration boundary. When its
+resident population requires one more quotient bit **or the database has
+crossed the next integral K epoch**, capacity preparation
+publishes `(bsp+1, retained-field)` before the fold starts and decrements the
+valid width of the old witness by one: the promoted bit moved from lookahead
+into the slot, so effective K is unchanged. It does not wait for an eager
+whole-level copy. Each compaction route batch splits the old parents named by
+its hashes into a separate successor store on first touch, then emits/refreshed
+full-width witnesses there. The bottom fold's exact contract K is applied to
+that prepared geometry, and completion replenishes the stable value width and
+promotes the successor. This is the same long-standing
+`widen now, replenish at regeneration` lifecycle; only the parent work is moved
+under the compaction already scanning those hashes.
+
+The K-only case is load-bearing. A stable bottom may remain at K while upper
+levels grow the database to K+1; that is regeneration debt, not permission for
+an eager whole-bottom rewrite. At the next bottom fold, its one lazy quotient
+widen both prepares the new capacity epoch and exposes a successor field at
+K+1. The fold replenishes that field from full hashes. Between those causal
+boundaries there is no successor allocation and therefore no persistent
+migration memory debt.
+
+Drain diagnostics report that bounded state separately as
+`K_FIELD_PENDING_LEVELS`; `K_FIELD_DRIFT_LEVELS` is reserved for an ordinary
+level lag or a stable bottom lagging by more than one integral epoch. This keeps
+the correctness gate strict without mistaking the intended
+prepare-at-fold/replenish-during-fold lifecycle for a failed eager rewrite.
+
+The migration state is parent-local: the existing old-parent authority byte and
+chunk lock are sufficient. There is no per-entry generation bit, shadow route
+population, or durable-witness dependency, so the K correction does not create
+memory-amplification debt.
+
 ## 5. Open tensions (design review points)
 
 - **Integer quantization.** `bsp` is integer, so achievable fills are geometric

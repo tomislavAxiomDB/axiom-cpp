@@ -3058,11 +3058,6 @@ std::optional<BucketMetadata> CompactRuns(
         // up any growth after its exact committed count is known.
         const uint64_t resident_routes = std::max<uint64_t>(
             1, trl_map->GetLevelPackedEntryCount(bottom_level));
-        if (!trl_map->EnsureLevelCapacity(bottom_level, resident_routes)) {
-            std::cerr << "[tiering] FATAL: bottom resident geometry is undersized"
-                      << std::endl;
-            std::abort();
-        }
         // Capacity is based only on resident entries above: allocating for a
         // resident+source projection would turn on-disk version inflation into
         // RAM inflation. Field width is different: it allocates no routes, and
@@ -3085,6 +3080,12 @@ std::optional<BucketMetadata> CompactRuns(
             consumed_level_idx >= 0
                 ? std::vector<uint32_t>{static_cast<uint32_t>(consumed_level_idx)}
                 : std::vector<uint32_t>{}));
+        if (!trl_map->EnsureLevelCapacityForRegeneration(
+                bottom_level, resident_routes, 0.785, desired_keff)) {
+            std::cerr << "[tiering] FATAL: bottom resident geometry is undersized"
+                      << " desired-keff=" << desired_keff << std::endl;
+            std::abort();
+        }
         // This merge re-witnesses every resident and incoming key from disk,
         // so it is a regeneration boundary: unlike a packed-only transfer it
         // can and must repay K consumed by earlier quotient widens.

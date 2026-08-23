@@ -591,6 +591,16 @@ public:
     // factor 1.31, quotient-filter runs that never terminate, zero forward progress.
     bool EnsureLevelCapacity(uint32_t level_idx, uint64_t n_projected,
                              double fill_target = 0.785);
+    // Stable-bottom regeneration variant.  The final quotient bit is prepared
+    // as a parent-local migration: compaction's first route batch touching an
+    // old parent splits it into the disjoint successor store, then immediately
+    // writes full-width witnesses there.  Untouched parents are completed at
+    // FinishValueWidthRefresh.  This preserves the ordinary synchronous API
+    // above for callers that do not own a complete full-hash regeneration.
+    bool EnsureLevelCapacityForRegeneration(uint32_t level_idx,
+                                            uint64_t n_projected,
+                                            double fill_target = 0.785,
+                                            uint32_t desired_keff = 0);
 
 
     // Start a replace epoch covering num_chunks chunks. Replace semantics must apply exactly
@@ -1056,6 +1066,16 @@ private:
         std::atomic<int64_t> widen_frontier{-1};
         uint64_t widen_old_base_chunk = 0;
         uint64_t widen_old_chunk_count = 0;
+        // A stable-bottom fold may leave a one-bit widen published while its
+        // route work migrates parents on first touch.  The existing authority
+        // byte and old-parent lock are the complete state machine: authority
+        // remains 1 while the lock owner splits, then release-flips to 0 only
+        // after both children are complete.  No per-entry or second per-chunk
+        // state is required.
+        bool lazy_regeneration_widen = false;
+        uint32_t modified_level = UINT32_MAX;
+        std::atomic<uint64_t> demand_flips{0};
+        std::atomic<uint64_t> demand_split_ns{0};
         // Chunks flipped old->staging so far. Diagnostic only: the memory walk
         // reads it before and after; a delta means the walk raced the copy and
         // may have counted the moved chunks on BOTH sides (walk order is old
@@ -1220,7 +1240,9 @@ private:
     // Returns true if the level actually widened. blocking=true waits for width_freeze_
     // instead of skipping when a sweep holds it -- only EnsureLevelCapacity does that,
     // where the widen is a precondition rather than an optimisation.
-    bool WidenLevelBitspace(size_t level_index, bool blocking = false);
+    bool WidenLevelBitspace(size_t level_index, bool blocking = false,
+                            bool lazy_regeneration_widen = false,
+                            uint32_t regeneration_keff_target = 0);
 
     // Narrow trigger: fill (avg entries/slot) below this fraction of a full slot
     // triggers a halving of bitspace. Held strictly below the widen fill ratio
@@ -1460,6 +1482,16 @@ private:
         PublishedChunkLockStats* stats);
     static void UnlockLayoutChunk(const Layout& lay, uint64_t chunk_idx);
     static bool LayoutChunkSegmentAttached(const Layout& lay, uint64_t chunk_idx);
+    static void LockLevelChunk(const LevelState& level, uint64_t chunk_idx);
+    static void LockLevelChunkProfiled(const LevelState& level,
+                                       uint64_t chunk_idx,
+                                       PublishedChunkLockStats* stats);
+    static void UnlockLevelChunk(const LevelState& level, uint64_t chunk_idx);
+    static bool LevelChunkSegmentAttached(const LevelState& level,
+                                          uint64_t chunk_idx);
+    static Chunk* LoadLevelChunk(const LevelState& level, uint64_t chunk_idx);
+    static Chunk& LevelChunkAt(const LevelState& level, uint64_t chunk_idx);
+    Chunk* EnsureLevelSegment(const LevelState& level, uint64_t chunk_idx);
     static void LockStagingChunk(const MigrationState& mig, uint64_t chunk_idx);
     static void UnlockStagingChunk(const MigrationState& mig, uint64_t chunk_idx);
     // Frees a snapshot's OWN storage: chunk table (destructing chunks) and lock
@@ -1494,7 +1526,22 @@ private:
     // level empty).
     void RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                                  int widened_level, int narrowed_level = -1,
-                                 int relad_level = -1, int resized_empty_level = -1);
+                                 int relad_level = -1, int resized_empty_level = -1,
+                                 bool lazy_regeneration_widen = false);
+    bool PrepareLazyWidenParentForHashWidthFrozen(const Layout& lay,
+                                                  uint32_t level_idx,
+                                                  uint64_t hash);
+    bool MigrateLazyWidenParentWidthFrozen(const Layout& lay,
+                                           uint32_t level_idx,
+                                           uint64_t old_chunk_idx,
+                                           bool demand);
+    void PrepareLazyWidenParentsForHashesWidthFrozen(const Layout& lay,
+                                                     uint32_t level_idx,
+                                                     const uint64_t* hashes,
+                                                     size_t n);
+    void CompleteLazyWidenMigrationLocked(Layout* migration_layout,
+                                          uint64_t* tail_flips,
+                                          uint64_t* tail_split_ns);
     void RemoveMatchingFromLevel(const Layout& lay, uint32_t level_idx, uint64_t hash,
                                  std::unordered_map<uint16_t, int>& to_remove);
     // One batched removal request for RemoveRoutesByHashBatch: a hash routed
@@ -1555,7 +1602,8 @@ private:
                                       bool refresh_full_width = false,
                                       size_t range_begin = 0,
                                       size_t range_end = SIZE_MAX,
-                                      bool presorted = false);
+                                      bool presorted = false,
+                                      const LevelState* forced_side = nullptr);
     // Compaction-specialized mutation over the already sorted coupled stream.
     // Remaining provenance bits are consumed in place while each touched
     // chunk is compacted once. `retained_actions` is null outside a stable

@@ -4876,23 +4876,22 @@ bool Database::TryCompactOneTier() {
                 if (combined_bottom && resident_bottom_value.has_value()) {
                     const uint64_t resident_routes = std::max<uint64_t>(
                         1, trl_map_->GetLevelPackedEntryCount(dst_li));
-                    if (!trl_map_->EnsureLevelCapacity(dst_li, resident_routes)) {
-                        // An exhausted stable bottom cannot quotient-widen from
-                        // packed fingerprints alone.  This merge is already a
-                        // full-hash regeneration boundary, so establish its
-                        // mixed-width epoch before spending one regenerated bit
-                        // on capacity. CompactRuns completes the same epoch after
-                        // it has re-witnessed every resident route.
-                        const uint16_t bottom_value = resident_bottom_value.value();
-                        if ((!trl_map_->ValueWidthRefreshActive(bottom_value) &&
-                             !trl_map_->BeginValueWidthRefresh(bottom_value)) ||
-                            !trl_map_->EnsureLevelCapacity(dst_li, resident_routes)) {
-                            std::cerr << "[tiering] FATAL: cannot establish resident-bottom "
-                                         "capacity at full-hash regeneration boundary: level="
-                                      << dst_li << " routes=" << resident_routes
-                                      << std::endl;
-                            std::abort();
-                        }
+                    const uint64_t source_routes =
+                        trl_map_->GetLevelPackedEntryCount(src_li);
+                    const uint64_t contract_routes =
+                        source_routes > UINT64_MAX - resident_routes
+                            ? UINT64_MAX : resident_routes + source_routes;
+                    const uint32_t desired_keff =
+                        trl_map_->ContractKeffForLevel(
+                            dst_li, contract_routes, {src_li}, false);
+                    if (!trl_map_->EnsureLevelCapacityForRegeneration(
+                            dst_li, resident_routes, 0.785, desired_keff)) {
+                        std::cerr << "[tiering] FATAL: cannot establish resident-bottom "
+                                     "capacity at full-hash regeneration boundary: level="
+                                  << dst_li << " routes=" << resident_routes
+                                  << " desired-keff=" << desired_keff
+                                  << std::endl;
+                        std::abort();
                     }
                 }
             }

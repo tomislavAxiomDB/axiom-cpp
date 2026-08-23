@@ -1,0 +1,334 @@
+#include "trl_map.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cstdint>
+#include <iostream>
+#include <random>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+bool HasValue(const std::vector<uint16_t>& candidates, uint16_t value) {
+    return std::find(candidates.begin(), candidates.end(), value) !=
+           candidates.end();
+}
+
+}  // namespace
+
+int main() {
+    constexpr uint16_t kBottom = 11;
+    constexpr uint32_t kBottomLevel = 0;
+    axiom::TRLMap::LevelConfig upper;
+    upper.bitSpacePower = 14;
+    upper.lookaheadBits = 6;  // K=20 raises the bottom's K=19 contract by one.
+    upper.valueBits = 1;
+    upper.valueMin = 12;
+    upper.valueMax = 13;
+    axiom::TRLMap::LevelConfig bottom;
+    bottom.bitSpacePower = 14;
+    bottom.lookaheadBits = 5;
+    bottom.valueBits = 0;
+    bottom.valueMin = kBottom;
+    bottom.valueMax = kBottom;
+
+    axiom::TRLMap map(std::vector<axiom::TRLMap::LevelConfig>{bottom});
+    if (!map.AddLevel(upper)) {
+        std::cerr << "could not add higher-K physical level\n";
+        return 1;
+    }
+    map.SetInsertDeltaCap(0);
+
+    constexpr size_t kRoutes = 15000;
+    std::vector<uint64_t> hashes;
+    hashes.reserve(kRoutes);
+    std::mt19937_64 rng(0x4c415a5957494445ULL);
+    for (size_t i = 0; i < kRoutes; ++i) hashes.push_back(rng());
+    map.PutHashBatch(hashes.data(), hashes.size(), kBottom, std::string());
+
+    if (!map.EnsureLevelCapacityForRegeneration(
+            kBottomLevel, hashes.size())) {
+        std::cerr << "could not begin lazy stable-bottom widen\n";
+        return 1;
+    }
+    const auto pending = map.GetLevelLayout();
+    if (pending.size() != 2 ||
+        pending[kBottomLevel].cfg.bitSpacePower != 15 ||
+        pending[kBottomLevel].cfg.lookaheadBits != 5 ||
+        pending[kBottomLevel].minValueWidth != 5 ||
+        pending[kBottomLevel].cfg.alt_width != 4 ||
+        !pending[kBottomLevel].cfg.alt_width_active ||
+        !map.ValueWidthRefreshActive(kBottom)) {
+        std::cerr << "lazy successor geometry/epoch not visible\n";
+        return 1;
+    }
+    // Required geometry changes on an unrelated empty level must defer, not
+    // replace the live parent-authority epoch. A no-op capacity check may
+    // still proceed, which lets already-prepared upper levels keep compacting.
+    if (!map.ResizeEmptyLevel(1, upper.bitSpacePower,
+                             upper.lookaheadBits) ||
+        map.ResizeEmptyLevel(1, upper.bitSpacePower + 1,
+                             upper.lookaheadBits - 1)) {
+        std::cerr << "unrelated empty-level geometry did not defer correctly\n";
+        return 1;
+    }
+    map.WidenLevelValueSpace(1, 4);
+    const auto still_pending = map.GetLevelLayout();
+    if (still_pending.size() != 2 ||
+        still_pending[kBottomLevel].cfg.bitSpacePower != 15 ||
+        !still_pending[kBottomLevel].cfg.alt_width_active ||
+        still_pending[1].cfg.valueMax != upper.valueMax) {
+        std::cerr << "unrelated geometry replaced lazy migration snapshot\n";
+        return 1;
+    }
+    const auto migration_memory = map.GetMemoryBreakdown();
+    if (!migration_memory.migrating || migration_memory.staging_entries != 0) {
+        std::cerr << "lazy widen copied routes before first touch\n";
+        return 1;
+    }
+
+    // Hash order is also old-parent order.  Refresh one half first and verify
+    // readers can cross the mixed old/successor authority boundary with no
+    // misses before the remaining parents have been touched.
+    std::sort(hashes.begin(), hashes.end());
+    const size_t mid = hashes.size() / 2;
+    auto relocate = [&](size_t begin, size_t end) {
+        std::vector<uint64_t> batch(hashes.begin() + begin,
+                                    hashes.begin() + end);
+        std::vector<uint8_t> provenance(batch.size(), 1);
+        {
+            auto freeze = map.AcquireSweepWidthFreeze();
+            const auto stats = map.RelocatePublishedHashBatchWidthFrozen(
+                batch.data(), provenance.data(), batch.size(), 1,
+                kBottom, std::vector<uint16_t>{kBottom});
+            if (stats.source_routes != batch.size() ||
+                stats.reused_routes != batch.size() ||
+                stats.refreshed_routes != batch.size() ||
+                stats.inserted_routes != 0 || stats.removed_routes != 0) {
+                std::cerr << "unexpected lazy relocation accounting\n";
+                return false;
+            }
+        }
+        return true;
+    };
+    if (!relocate(0, mid)) return 1;
+    for (uint64_t hash : hashes) {
+        if (!HasValue(map.GetByHash(hash), kBottom)) {
+            std::cerr << "route missing across lazy authority boundary\n";
+            return 1;
+        }
+    }
+
+    // Adjacent ranges can land in the same old parent at a cut.  Let four
+    // relocation workers race those claims while readers continuously sample
+    // both already-migrated and still-old parents.
+    std::atomic<bool> stop_readers{false};
+    std::atomic<uint64_t> missing{0};
+    std::thread reader([&] {
+        std::mt19937_64 rr(0x524541444552ULL);
+        while (!stop_readers.load(std::memory_order_acquire)) {
+            const uint64_t hash = hashes[rr() % hashes.size()];
+            if (!HasValue(map.GetByHash(hash), kBottom))
+                missing.fetch_add(1, std::memory_order_relaxed);
+        }
+    });
+    std::atomic<bool> workers_ok{true};
+    std::vector<std::thread> workers;
+    for (size_t part = 0; part < 4; ++part) {
+        const size_t begin = mid + (hashes.size() - mid) * part / 4;
+        const size_t end = mid + (hashes.size() - mid) * (part + 1) / 4;
+        workers.emplace_back([&, begin, end] {
+            if (!relocate(begin, end))
+                workers_ok.store(false, std::memory_order_release);
+        });
+    }
+    for (auto& worker : workers) worker.join();
+    stop_readers.store(true, std::memory_order_release);
+    reader.join();
+    if (!workers_ok.load(std::memory_order_acquire) ||
+        missing.load(std::memory_order_relaxed) != 0) {
+        std::cerr << "concurrent lazy split/read failure missing="
+                  << missing.load(std::memory_order_relaxed) << '\n';
+        return 1;
+    }
+
+    for (uint64_t hash : hashes) {
+        if (!HasValue(map.GetByHash(hash), kBottom)) {
+            std::cerr << "route missing after concurrent lazy split\n";
+            return 1;
+        }
+    }
+
+    map.FinishValueWidthRefresh(kBottom);
+    const auto settled = map.GetMemoryBreakdown();
+    if (settled.migrating || settled.staging_entries != 0 ||
+        map.ValueWidthRefreshActive(kBottom)) {
+        std::cerr << "lazy widen did not settle/retire staging ownership\n";
+        return 1;
+    }
+    {
+        auto freeze = map.AcquireSweepWidthFreeze();
+        if (map.CountPackedEntriesForValuesWidthFrozen({kBottom}) != kRoutes) {
+            std::cerr << "lazy widen route conservation failed\n";
+            return 1;
+        }
+    }
+    for (uint64_t hash : hashes) {
+        if (!HasValue(map.GetByHash(hash), kBottom)) {
+            std::cerr << "route missing after lazy widen completion\n";
+            return 1;
+        }
+    }
+
+    // Completion must also own the cold-parent case: a fold is allowed to
+    // emit only a narrow hash interval, so parents outside that interval have
+    // no demand-side worker to claim them.  Finish performs that bounded tail
+    // directly into the same successor, without a shadow population or a
+    // second unification copy.
+    axiom::TRLMap tail_map(
+        std::vector<axiom::TRLMap::LevelConfig>{bottom});
+    if (!tail_map.AddLevel(upper)) {
+        std::cerr << "could not add tail higher-K level\n";
+        return 1;
+    }
+    tail_map.SetInsertDeltaCap(0);
+    std::vector<uint64_t> tail_hashes(hashes.begin(), hashes.begin() + 1000);
+    for (uint64_t& hash : tail_hashes) {
+        hash &= UINT64_C(0x0fffffffffffffff);  // one old parent only
+    }
+    tail_map.PutHashBatch(tail_hashes.data(), tail_hashes.size(), kBottom,
+                          std::string());
+    if (!tail_map.EnsureLevelCapacityForRegeneration(
+            kBottomLevel, kRoutes)) {
+        std::cerr << "could not begin tail lazy widen\n";
+        return 1;
+    }
+    std::sort(tail_hashes.begin(), tail_hashes.end());
+    {
+        std::vector<uint64_t> batch = tail_hashes;
+        std::vector<uint8_t> provenance(batch.size(), 1);
+        auto freeze = tail_map.AcquireSweepWidthFreeze();
+        const auto stats = tail_map.RelocatePublishedHashBatchWidthFrozen(
+            batch.data(), provenance.data(), batch.size(), 1,
+            kBottom, std::vector<uint16_t>{kBottom});
+        if (stats.refreshed_routes != batch.size()) {
+            std::cerr << "tail fixture did not refresh touched routes\n";
+            return 1;
+        }
+    }
+    tail_map.FinishValueWidthRefresh(kBottom);
+    {
+        auto freeze = tail_map.AcquireSweepWidthFreeze();
+        if (tail_map.CountPackedEntriesForValuesWidthFrozen({kBottom}) !=
+            tail_hashes.size()) {
+            std::cerr << "tail completion route conservation failed\n";
+            return 1;
+        }
+    }
+    for (uint64_t hash : tail_hashes) {
+        if (!HasValue(tail_map.GetByHash(hash), kBottom)) {
+            std::cerr << "route missing after lazy tail completion\n";
+            return 1;
+        }
+    }
+
+    // K growth is an independent reason to open the same lazy quotient epoch.
+    // The resident table is deliberately far below its capacity threshold, so
+    // this cannot pass by accidentally exercising the capacity trigger.
+    axiom::TRLMap k_only_map(
+        std::vector<axiom::TRLMap::LevelConfig>{bottom});
+    if (!k_only_map.AddLevel(upper)) {
+        std::cerr << "could not add K-only higher-K level\n";
+        return 1;
+    }
+    k_only_map.SetInsertDeltaCap(0);
+    std::vector<uint64_t> k_only_hashes(hashes.begin(), hashes.begin() + 1000);
+    k_only_map.PutHashBatch(k_only_hashes.data(), k_only_hashes.size(),
+                            kBottom, std::string());
+    if (!k_only_map.EnsureLevelCapacityForRegeneration(
+            kBottomLevel, k_only_hashes.size(), 0.785, 20)) {
+        std::cerr << "K-only growth did not begin lazy widen\n";
+        return 1;
+    }
+    const auto k_only_pending = k_only_map.GetLevelLayout();
+    const auto k_only_memory = k_only_map.GetMemoryBreakdown();
+    if (k_only_pending[kBottomLevel].cfg.bitSpacePower != 15 ||
+        k_only_pending[kBottomLevel].cfg.lookaheadBits != 5 ||
+        k_only_pending[kBottomLevel].cfg.alt_width != 4 ||
+        !k_only_pending[kBottomLevel].cfg.alt_width_active ||
+        !k_only_memory.migrating || k_only_memory.staging_entries != 0) {
+        std::cerr << "K-only successor was not prepared without route replay\n";
+        return 1;
+    }
+    std::sort(k_only_hashes.begin(), k_only_hashes.end());
+    {
+        std::vector<uint8_t> provenance(k_only_hashes.size(), 1);
+        auto freeze = k_only_map.AcquireSweepWidthFreeze();
+        const auto stats = k_only_map.RelocatePublishedHashBatchWidthFrozen(
+            k_only_hashes.data(), provenance.data(), k_only_hashes.size(), 1,
+            kBottom, std::vector<uint16_t>{kBottom});
+        if (stats.refreshed_routes != k_only_hashes.size()) {
+            std::cerr << "K-only fold did not replenish touched routes\n";
+            return 1;
+        }
+    }
+    k_only_map.FinishValueWidthRefresh(kBottom);
+    for (uint64_t hash : k_only_hashes) {
+        if (!HasValue(k_only_map.GetByHash(hash), kBottom)) {
+            std::cerr << "route missing after K-only lazy completion\n";
+            return 1;
+        }
+    }
+
+    // Metadata published for an unrelated level while the bottom successor is
+    // visible must survive final promotion without mutating that RCU-visible
+    // successor in place.
+    axiom::TRLMap metadata_map(
+        std::vector<axiom::TRLMap::LevelConfig>{bottom});
+    if (!metadata_map.AddLevel(upper)) {
+        std::cerr << "could not add metadata higher-K level\n";
+        return 1;
+    }
+    metadata_map.SetInsertDeltaCap(0);
+    std::vector<uint64_t> metadata_hashes = hashes;
+    metadata_map.PutHashBatch(metadata_hashes.data(), metadata_hashes.size(),
+                              kBottom, std::string());
+    if (!metadata_map.EnsureLevelCapacityForRegeneration(
+            kBottomLevel, metadata_hashes.size())) {
+        std::cerr << "could not begin metadata lazy widen\n";
+        return 1;
+    }
+    metadata_map.SetLevelReadSuppressed(1, true);
+    metadata_map.SetValueReadSuppressed(12, true);
+    std::sort(metadata_hashes.begin(), metadata_hashes.end());
+    {
+        std::vector<uint8_t> provenance(metadata_hashes.size(), 1);
+        auto freeze = metadata_map.AcquireSweepWidthFreeze();
+        const auto stats = metadata_map.RelocatePublishedHashBatchWidthFrozen(
+            metadata_hashes.data(), provenance.data(), metadata_hashes.size(),
+            1, kBottom, std::vector<uint16_t>{kBottom});
+        if (stats.refreshed_routes != metadata_hashes.size()) {
+            std::cerr << "metadata fixture did not replenish bottom routes\n";
+            return 1;
+        }
+    }
+    metadata_map.FinishValueWidthRefresh(kBottom);
+    const auto metadata_layout = metadata_map.GetLevelLayout();
+    if (metadata_layout.size() != 2 ||
+        !metadata_layout[1].cfg.read_suppressed ||
+        (metadata_layout[1].cfg.read_suppressed_values & 1u) == 0) {
+        std::cerr << "concurrent upper metadata lost at lazy promotion\n";
+        return 1;
+    }
+    for (uint64_t hash : metadata_hashes) {
+        if (!HasValue(metadata_map.GetByHash(hash), kBottom)) {
+            std::cerr << "metadata promotion lost replenished bottom route\n";
+            return 1;
+        }
+    }
+
+    std::cout << "TRLMap lazy stable-bottom widen test passed\n";
+    return 0;
+}
