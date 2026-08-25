@@ -1,4 +1,5 @@
 #include "trl_map.h"
+#include "compaction_route_pipeline.h"
 
 #include <algorithm>
 #include <atomic>
@@ -364,6 +365,76 @@ int main() {
     for (uint64_t hash : incoming_hashes) {
         if (!HasValue(incoming_map.GetByHash(hash), 1)) {
             std::cerr << "settled active incoming split lost a new route\n";
+            return 1;
+        }
+    }
+
+    // A released cold tail must use every available lane in the shared route
+    // pool instead of walking old parents on the single governor thread. The
+    // fixture deliberately touches no parents after preparation, so the whole
+    // migration is owned by the background drain.
+    axiom::CompactionRoutePipeline drain_pipeline(4);
+    axiom::TRLMap parallel_drain_map(
+        uint64_t{1} << 14, 20, 4, 1, "", false);
+    parallel_drain_map.SetInsertDeltaCap(0);
+    parallel_drain_map.SetMigrationRoutePipeline(&drain_pipeline);
+    std::vector<uint64_t> drain_hashes(
+        lazy_hashes.begin(), lazy_hashes.begin() + 2000);
+    parallel_drain_map.PutHashBatch(
+        drain_hashes.data(), drain_hashes.size(), 0, std::string());
+    parallel_drain_map.NotifyBucketCreated(1);
+    constexpr uint64_t kParallelDrainBound = 200000;
+    constexpr uint32_t kParallelDrainK = 30;
+    const uint32_t parallel_drain_bsp =
+        axiom::TRLMap::MemoryOptimalBitSpacePower(
+            kParallelDrainBound, kParallelDrainK);
+    if (parallel_drain_bsp <= 14) {
+        std::cerr << "parallel drain fixture did not require quotient growth\n";
+        return 1;
+    }
+    uint64_t parallel_drain_hold = 0;
+    if (parallel_drain_map.PrepareLevelForActiveIncoming(
+            0, kParallelDrainBound, kParallelDrainK,
+            &parallel_drain_hold) !=
+            axiom::TRLMap::RegenerationCapacityResult::kReady ||
+        parallel_drain_hold == 0) {
+        std::cerr << "parallel cold-tail migration was not prepared\n";
+        return 1;
+    }
+    if (!parallel_drain_map.ReleaseActiveIncomingMigration(
+            0, parallel_drain_hold)) {
+        std::cerr << "parallel cold-tail ownership release failed\n";
+        return 1;
+    }
+    const auto route_stats_before = drain_pipeline.GetStats();
+    parallel_drain_map.StartLevelLoadWorkers(0.0, 1ms);
+    const auto parallel_drain_deadline =
+        std::chrono::steady_clock::now() + 5s;
+    while (parallel_drain_map.GetMemoryBreakdown().migrating &&
+           std::chrono::steady_clock::now() < parallel_drain_deadline) {
+        std::this_thread::sleep_for(1ms);
+    }
+    parallel_drain_map.StopLevelLoadWorkers();
+    const auto route_stats_after = drain_pipeline.GetStats();
+    if (parallel_drain_map.GetMemoryBreakdown().migrating ||
+        route_stats_after.submitted - route_stats_before.submitted != 4 ||
+        route_stats_after.completed - route_stats_before.completed != 4 ||
+        parallel_drain_map.GetLevelLayout()[0].cfg.bitSpacePower !=
+            parallel_drain_bsp) {
+        std::cerr << "cold tail did not drain through all route lanes"
+                  << " submitted="
+                  << (route_stats_after.submitted - route_stats_before.submitted)
+                  << " completed="
+                  << (route_stats_after.completed - route_stats_before.completed)
+                  << " bsp="
+                  << static_cast<unsigned>(
+                         parallel_drain_map.GetLevelLayout()[0].cfg.bitSpacePower)
+                  << " expected=" << parallel_drain_bsp << '\n';
+        return 1;
+    }
+    for (uint64_t hash : drain_hashes) {
+        if (!HasValue(parallel_drain_map.GetByHash(hash), 0)) {
+            std::cerr << "parallel cold-tail drain lost a resident route\n";
             return 1;
         }
     }

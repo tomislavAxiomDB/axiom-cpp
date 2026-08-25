@@ -777,6 +777,24 @@ Database::Database(const DatabaseConfig& config)
     // former is part of the routing state machine and must exist even when both
     // governor knobs are disabled; otherwise a compaction-owned migration can
     // release its demand phase with no actor available to drain cold parents.
+    // Construct the shared route pool before the TRL load worker. Published
+    // lazy migrations can exist after reopen, and their cold-parent tails must
+    // never fall back to one governor thread merely because startup has not
+    // launched compaction coordinators yet.
+    if (config_.size_tiered) {
+        if (config_.num_compaction_threads == 0) {
+            const unsigned hw = std::thread::hardware_concurrency();
+            const size_t derived = hw ? static_cast<size_t>(hw) / 2 : 1;
+            config_.num_compaction_threads = std::clamp<size_t>(derived, 1, 8);
+        }
+        compaction_executor_ = std::make_unique<CompactionExecutor>(
+            config_.num_compaction_threads,
+            std::max<uint32_t>(config_.k_l0, config_.k_general));
+        trl_map_->SetMigrationRoutePipeline(
+            compaction_executor_->route_pipeline());
+        std::cerr << "[compaction-executor] workers="
+                  << config_.num_compaction_threads << std::endl;
+    }
     trl_map_->StartLevelLoadWorkers(
         config_.trlmap_widen_fill_ratio,
         std::chrono::milliseconds(config_.trlmap_widen_poll_ms),
@@ -930,16 +948,6 @@ Database::Database(const DatabaseConfig& config)
     // it back into config_ means anything that reads the config later (logging, the
     // TRLMap persistence semaphore count) sees the effective value rather than 0.
     if (config_.size_tiered) {
-        if (config_.num_compaction_threads == 0) {
-            const unsigned hw = std::thread::hardware_concurrency();
-            const size_t derived = hw ? static_cast<size_t>(hw) / 2 : 1;
-            config_.num_compaction_threads = std::clamp<size_t>(derived, 1, 8);
-        }
-        compaction_executor_ = std::make_unique<CompactionExecutor>(
-            config_.num_compaction_threads,
-            std::max<uint32_t>(config_.k_l0, config_.k_general));
-        std::cerr << "[compaction-executor] workers="
-                  << config_.num_compaction_threads << std::endl;
         compaction_threads_.reserve(config_.num_compaction_threads);
         for (size_t i = 0; i < config_.num_compaction_threads; ++i) {
             compaction_threads_.emplace_back(&Database::CompactionWorkerThread, this);

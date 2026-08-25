@@ -7,22 +7,17 @@
 #include <vector>
 
 #include <unistd.h>
-#include <zstd.h>
-
 namespace {
 
 axiom::ChunkEntry EmptyChunk(uint64_t begin, uint64_t end) {
     axiom::ChunkEntry chunk;
     chunk.start_page_index = begin;
     chunk.end_page_index = end;
-    const uint8_t empty = 0;
-    chunk.compressed_data.resize(ZSTD_compressBound(0));
-    const size_t compressed = ZSTD_compress(
-        chunk.compressed_data.data(), chunk.compressed_data.size(),
-        &empty, 0, 1);
-    if (ZSTD_isError(compressed)) return {};
-    chunk.compressed_data.resize(compressed);
-    chunk.compressed_size = compressed;
+    if (!axiom::BuildFenceBlob(nullptr, 0, 0, 1, true,
+                               &chunk.compressed_data)) {
+        return {};
+    }
+    chunk.compressed_size = chunk.compressed_data.size();
     return chunk;
 }
 
@@ -57,7 +52,7 @@ int main() {
     metadata.valid_pages_bitmap = {0x03};
     metadata.chunks.push_back(EmptyChunk(0, 1));
     if (metadata.chunks.front().compressed_data.empty()) {
-        std::cerr << "could not construct empty separator frame\n";
+        std::cerr << "could not construct empty restart fence\n";
         return 1;
     }
     // Page 0 contains a key whose value continues onto durable page 1. Page 1

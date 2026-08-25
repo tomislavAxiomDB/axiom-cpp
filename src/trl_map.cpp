@@ -1,5 +1,6 @@
 #include "trl_map.h"
 #include "bucket_metadata.h"
+#include "compaction_route_pipeline.h"
 #include "debug_flight_recorder.h"
 #include <pthread.h>
 #include <zstd.h>
@@ -3585,12 +3586,19 @@ void TRLMap::CompleteLazyWidenMigrationLocked(
 
     uint64_t tail = 0;
     const auto tail_begin = std::chrono::steady_clock::now();
-    const uint64_t begin = mig->old_chunk_base;
-    const uint64_t end = begin + mig->old_num_chunks;
-    for (uint64_t cidx = begin; cidx < end; ++cidx) {
-        if (MigrateLazyWidenParentWidthFrozen(
-                *migration_layout, level_idx, cidx, /*demand=*/false)) {
-            ++tail;
+    // A completed demand/background batch has already release-flipped every
+    // parent. Avoid a second O(parent-count) authority scan at the serialized
+    // RCU promotion boundary; a partial caller still receives the historical
+    // bounded tail completion here.
+    if (mig->flips.load(std::memory_order_acquire) !=
+        mig->old_num_chunks) {
+        const uint64_t begin = mig->old_chunk_base;
+        const uint64_t end = begin + mig->old_num_chunks;
+        for (uint64_t cidx = begin; cidx < end; ++cidx) {
+            if (MigrateLazyWidenParentWidthFrozen(
+                    *migration_layout, level_idx, cidx, /*demand=*/false)) {
+                ++tail;
+            }
         }
     }
     const uint64_t tail_ns = static_cast<uint64_t>(
@@ -3631,6 +3639,9 @@ bool TRLMap::DrainLazyWidenMigration() {
     uint32_t level_idx = UINT32_MAX;
     uint64_t drained = 0;
     uint64_t drain_ns = 0;
+    uint64_t worker_sum_ns = 0;
+    size_t parallel_workers = 1;
+    size_t parallel_tasks = 1;
     {
         // Route sweeps take the same lock shared, so they continue while the
         // worker splits untouched parents. A full layout writer is excluded;
@@ -3651,11 +3662,66 @@ bool TRLMap::DrainLazyWidenMigration() {
         const auto begin = std::chrono::steady_clock::now();
         const uint64_t first = mig->old_chunk_base;
         const uint64_t end = first + mig->old_num_chunks;
-        for (uint64_t cidx = first; cidx < end; ++cidx) {
-            if (MigrateLazyWidenParentWidthFrozen(
-                    *migration_layout, level_idx, cidx, /*demand=*/false)) {
-                ++drained;
+        CompactionRoutePipeline* pipeline =
+            migration_route_pipeline_.load(std::memory_order_acquire);
+        if (pipeline != nullptr && pipeline->worker_count() > 1 && end > first) {
+            // One dynamically scheduled lane per route worker. Each lane pulls
+            // one independently owned chunk segment at a time, which balances
+            // sparse/dense parents without queueing half a million tasks and
+            // lets every route CPU participate. Parent authority plus the old
+            // parent lock remains the exactly-once ownership boundary if a
+            // concurrent demand-side route task reaches the same segment.
+            parallel_workers = std::min<uint64_t>(
+                pipeline->worker_count(), end - first);
+            parallel_tasks = parallel_workers;
+            constexpr uint64_t kDrainGrain = kChunksPerSeg;
+            std::atomic<uint64_t> next_parent{first};
+            std::atomic<uint64_t> parallel_drained{0};
+            std::atomic<uint64_t> parallel_worker_ns{0};
+            const auto batch = pipeline->CreateBatch();
+            for (size_t task = 0; task < parallel_tasks; ++task) {
+                pipeline->Submit(batch, [&, migration_layout, level_idx, end] {
+                    const auto worker_begin = std::chrono::steady_clock::now();
+                    uint64_t local_drained = 0;
+                    for (;;) {
+                        const uint64_t range_begin =
+                            next_parent.fetch_add(
+                                kDrainGrain, std::memory_order_relaxed);
+                        if (range_begin >= end) break;
+                        const uint64_t range_end = std::min<uint64_t>(
+                            end, range_begin + kDrainGrain);
+                        for (uint64_t cidx = range_begin;
+                             cidx < range_end; ++cidx) {
+                            local_drained += MigrateLazyWidenParentWidthFrozen(
+                                *migration_layout, level_idx, cidx,
+                                /*demand=*/false);
+                        }
+                    }
+                    parallel_drained.fetch_add(
+                        local_drained, std::memory_order_relaxed);
+                    parallel_worker_ns.fetch_add(
+                        static_cast<uint64_t>(
+                            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                std::chrono::steady_clock::now() - worker_begin)
+                                .count()),
+                        std::memory_order_relaxed);
+                });
             }
+            pipeline->Wait(batch);
+            drained = parallel_drained.load(std::memory_order_relaxed);
+            worker_sum_ns =
+                parallel_worker_ns.load(std::memory_order_relaxed);
+        } else {
+            for (uint64_t cidx = first; cidx < end; ++cidx) {
+                if (MigrateLazyWidenParentWidthFrozen(
+                        *migration_layout, level_idx, cidx,
+                        /*demand=*/false)) {
+                    ++drained;
+                }
+            }
+            worker_sum_ns = static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - begin).count());
         }
         drain_ns = static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -3681,7 +3747,10 @@ bool TRLMap::DrainLazyWidenMigration() {
     }
     std::cerr << "[trl-lazy-widen-drain] level=" << level_idx
               << " worker_parents=" << drained
+              << " workers=" << parallel_workers
+              << " tasks=" << parallel_tasks
               << " worker_s=" << drain_ns / 1e9
+              << " worker_sum_s=" << worker_sum_ns / 1e9
               << " completion_tail=" << completion_tail
               << " completion_tail_s=" << completion_tail_ns / 1e9
               << std::endl;

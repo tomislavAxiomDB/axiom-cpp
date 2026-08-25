@@ -29,6 +29,8 @@
 
 namespace axiom {
 
+class CompactionRoutePipeline;
+
 inline constexpr unsigned kTrlSlotsPerChunkLog2 =
     static_cast<unsigned>(AXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2);
 inline constexpr uint64_t kTrlSlotsPerChunk = 1ULL << kTrlSlotsPerChunkLog2;
@@ -932,6 +934,12 @@ public:
                                double governor_fpr = 0.0,
                                std::function<bool()> compaction_ok = nullptr);
     void StopLevelLoadWorkers();
+    // Use the database-wide route pool for cold-parent migration tails. The
+    // owner must outlive this map and stop this map's load worker before
+    // destroying the pool. A null pipeline retains the serial embedder path.
+    void SetMigrationRoutePipeline(CompactionRoutePipeline* pipeline) {
+        migration_route_pipeline_.store(pipeline, std::memory_order_release);
+    }
 
     // Governor convergence signal: true iff the last governor pass found every
     // level at its (bsp, la) target. Drains wait on this (in addition to
@@ -1368,6 +1376,7 @@ private:
 
     std::thread level_load_thread_;
     std::atomic<bool> level_load_stop_{false};
+    std::atomic<CompactionRoutePipeline*> migration_route_pipeline_{nullptr};
     double level_load_widen_threshold_ = 0.0;
     std::chrono::milliseconds level_load_poll_period_{1000};
 
