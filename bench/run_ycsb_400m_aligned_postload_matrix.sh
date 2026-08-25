@@ -18,7 +18,11 @@ device=${YCSB_POSTLOAD_IOSTAT_DEVICE:-nvme1n1}
 workload_file=${YCSB_POSTLOAD_WORKLOAD:-${ycsb_root}/workloads/axiom-turtlekv-128b}
 start_arm=${YCSB_POSTLOAD_START_ARM:-1}
 stop_after=${YCSB_POSTLOAD_STOP_AFTER:-}
+plan_spec=${YCSB_POSTLOAD_PLAN:-"AXIOM:B ROCKS:B AXIOM:A ROCKS:A AXIOM:D ROCKS:D AXIOM:F ROCKS:F"}
 nofile_limit=${YCSB_POSTLOAD_NOFILE_LIMIT:-262144}
+
+read -r -a plan <<< "${plan_spec}"
+plan_count=${#plan[@]}
 
 axiom_binary=${YCSB_POSTLOAD_AXIOM_BINARY:-${ycsb_root}/build-axiom/ycsb}
 rocks_binary=${YCSB_POSTLOAD_ROCKS_BINARY:-${ycsb_root}/build-rocks/ycsb}
@@ -84,8 +88,18 @@ if [[ ${current_nofile_limit} != unlimited ]] && (( current_nofile_limit < nofil
   fi
 fi
 effective_nofile_limit=$(ulimit -Sn)
-if (( start_arm < 1 || start_arm > 8 )); then
-  printf 'start arm must be in [1,8]: %s\n' "${start_arm}" >&2
+if (( plan_count == 0 )); then
+  printf 'benchmark plan must contain at least one ENGINE:WORKLOAD arm\n' >&2
+  exit 2
+fi
+for plan_arm in "${plan[@]}"; do
+  case ${plan_arm} in
+    AXIOM:A|AXIOM:B|AXIOM:C|AXIOM:D|AXIOM:F|ROCKS:A|ROCKS:B|ROCKS:C|ROCKS:D|ROCKS:F) ;;
+    *) printf 'invalid benchmark plan arm: %s\n' "${plan_arm}" >&2; exit 2 ;;
+  esac
+done
+if (( start_arm < 1 || start_arm > plan_count )); then
+  printf 'start arm must be in [1,%s]: %s\n' "${plan_count}" "${start_arm}" >&2
   exit 2
 fi
 if [[ ! -x ${axiom_binary} || ! -x ${rocks_binary} || ! -f ${workload_file} ]]; then
@@ -118,6 +132,7 @@ write_matrix_status() {
       "${state}" "${engine}" "${workload}" "${arm}" "$(date -u +%FT%TZ)"
     printf 'records=%s\noperations=%s\n' "${records}" "${operations}"
     printf 'start_arm=%s\n' "${start_arm}"
+    printf 'plan=%s\n' "${plan_spec}"
     printf 'axiom_load_threads=%s\naxiom_run_threads=%s\n' \
       "${axiom_load_threads}" "${axiom_run_threads}"
     printf 'rocks_load_threads=%s\nrocks_run_threads=%s\n' \
@@ -143,6 +158,7 @@ workload_mix() {
   case $1 in
     A) printf '0.50 0.50 0.00 0.00 zipfian' ;;
     B) printf '0.95 0.05 0.00 0.00 zipfian' ;;
+    C) printf '1.00 0.00 0.00 0.00 zipfian' ;;
     D) printf '0.95 0.00 0.00 0.05 latest' ;;
     F) printf '0.50 0.00 0.50 0.00 zipfian' ;;
     *) return 1 ;;
@@ -460,15 +476,12 @@ run_arm() {
   [[ ${gate} == COMPLETE ]]
 }
 
-# Pair each workload immediately so engine comparisons arrive together and no
-# larger-scale matrix begins before this scale's complete A/B/D/F comparison.
-declare -a engines=(AXIOM ROCKS AXIOM ROCKS AXIOM ROCKS AXIOM ROCKS)
-declare -a workloads=(B B A A D D F F)
-
-for ((index=start_arm-1; index<8; ++index)); do
+# The default plan pairs each workload immediately. A custom plan can select
+# engines and workloads while retaining the same lifecycle and result format.
+for ((index=start_arm-1; index<plan_count; ++index)); do
   arm=$((index + 1))
-  engine=${engines[index]}
-  workload=${workloads[index]}
+  engine=${plan[index]%%:*}
+  workload=${plan[index]#*:}
   if ! run_arm "${engine}" "${workload}" "${arm}"; then
     write_matrix_status FAILED "${engine}" "${workload}" "${arm}"
     exit 1
@@ -481,5 +494,5 @@ for ((index=start_arm-1; index<8; ++index)); do
   fi
 done
 
-write_matrix_status COMPLETE ALL ALL 8
+write_matrix_status COMPLETE ALL ALL "${plan_count}"
 printf '[postload-complete] result_dir=%s summary=%s\n' "${result_dir}" "${summary}"
