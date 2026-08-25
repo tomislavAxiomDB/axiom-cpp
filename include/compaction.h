@@ -129,10 +129,11 @@ std::optional<BucketMetadata> CompactRuns(
     // publication is internally synchronized and readers acquire physical
     // leases under their owner's short visibility boundary.
     const std::function<void()>& on_route_retirement_begin = nullptr,
-    // Information-width floor for a stable bottom generation. Capacity still
-    // follows resident entries; this only prevents a rewrite from discarding
-    // bits required by the caller's explicit final-population FPR horizon.
-    uint32_t bottom_keff_floor = 0,
+    // Exact information width prepared by the database claim preflight for a
+    // stable-bottom regeneration. Zero asks a legacy/direct caller to derive
+    // the current contract itself. A nonzero prepared value is immutable for
+    // this fold; later foreground growth belongs to the next K epoch.
+    uint32_t bottom_regeneration_keff = 0,
     // Terminal cancellation is honored only by the exact route-transfer
     // protocol, and only at an alias-closed domain boundary.  At that point
     // the registered output can be rolled back while all source run files and

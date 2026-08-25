@@ -591,12 +591,28 @@ public:
     // factor 1.31, quotient-filter runs that never terminate, zero forward progress.
     bool EnsureLevelCapacity(uint32_t level_idx, uint64_t n_projected,
                              double fill_target = 0.785);
+    enum class RegenerationCapacityResult {
+        kReady,
+        kDeferred,
+        kImpossible,
+    };
+
     // Stable-bottom regeneration variant.  The final quotient bit is prepared
     // as a parent-local migration: compaction's first route batch touching an
     // old parent splits it into the disjoint successor store, then immediately
     // writes full-width witnesses there.  Untouched parents are completed at
     // FinishValueWidthRefresh.  This preserves the ordinary synchronous API
     // above for callers that do not own a complete full-hash regeneration.
+    //
+    // Prepare distinguishes a transiently occupied migration namespace from
+    // a genuinely impossible geometry.  When a lazy intent already exists,
+    // established_keff reports that intent's immutable K even if the global
+    // target grew meanwhile; this fold executes the prepared transition and
+    // the next bottom fold prepares the next K epoch.
+    RegenerationCapacityResult PrepareLevelCapacityForRegeneration(
+        uint32_t level_idx, uint64_t n_projected,
+        double fill_target = 0.785, uint32_t desired_keff = 0,
+        uint32_t* established_keff = nullptr);
     bool EnsureLevelCapacityForRegeneration(uint32_t level_idx,
                                             uint64_t n_projected,
                                             double fill_target = 0.785,

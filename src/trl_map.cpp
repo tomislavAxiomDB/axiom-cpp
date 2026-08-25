@@ -2295,8 +2295,11 @@ bool TRLMap::Replay() {
     size_t skipped_retired_files = 0;
     size_t reclaimed_scratch_files = 0;
     uint64_t reclaimed_scratch_bytes = 0;
+    size_t reclaimed_orphan_files = 0;
+    uint64_t reclaimed_orphan_bytes = 0;
     std::unordered_set<uint16_t> live_buckets;
     std::vector<std::string> trl_paths;
+    std::vector<std::string> sst_paths;
     std::vector<std::string> legacy_chk_paths;
     std::vector<std::string> legacy_log_paths;
     {
@@ -2345,8 +2348,13 @@ bool TRLMap::Replay() {
                     name.find("-transfer-domain-") != std::string::npos &&
                     (has_suffix(".out") || has_suffix(".src") ||
                      has_suffix(".xfer"));
+                const bool bottom_epoch_scratch =
+                    name.find("-bottom-epoch-") != std::string::npos &&
+                    (has_suffix(".hash") || has_suffix(".mask") ||
+                     has_suffix(".route"));
                 const bool bucket_scratch = name.rfind("bucket-", 0) == 0 &&
                     (has_suffix(".provenance") || domain_scratch ||
+                     bottom_epoch_scratch ||
                      has_suffix(".tmp"));
                 if (bucket_scratch) {
                     std::error_code size_ec;
@@ -2419,6 +2427,8 @@ bool TRLMap::Replay() {
                     }
                 } else if (extension == ".trl") {
                     trl_paths.push_back(entry.path().string());
+                } else if (extension == ".sst") {
+                    sst_paths.push_back(entry.path().string());
                 } else if (numeric_legacy_stem && extension == ".chk") {
                     legacy_chk_paths.push_back(entry.path().string());
                 } else if (numeric_legacy_stem && extension == ".log") {
@@ -2465,6 +2475,69 @@ bool TRLMap::Replay() {
         }
         live_sstables[bucket].insert(md.sstable_ids.begin(), md.sstable_ids.end());
     }
+
+    // A progressive fragment commit publishes one atomic rmeta image while
+    // other merge lanes may still have open files under the same destination
+    // bucket name. After a crash those files are neither inputs nor members of
+    // the committed output image. Marker membership alone is therefore too
+    // coarse: rmeta's exact SST ID set is the physical authority. Reclaim every
+    // parseable file outside it before coverage validation, while failing
+    // closed (and preserving files) for a live bucket whose rmeta did not load.
+    enum class PhysicalState { kCommitted, kOrphan, kUnknown };
+    auto physical_state = [&](const std::string& path) {
+        uint16_t bucket = 0;
+        uint64_t sstable = 0;
+        if (!ParseTrlFilenameBucket(path, &bucket) ||
+            !ParseTrlFilenameSstable(path, &sstable))
+            return PhysicalState::kUnknown;
+        const auto live = live_sstables.find(bucket);
+        if (live_buckets.find(bucket) != live_buckets.end() &&
+            live == live_sstables.end())
+            return PhysicalState::kUnknown;
+        if (live != live_sstables.end() &&
+            live->second.find(sstable) != live->second.end())
+            return PhysicalState::kCommitted;
+        return PhysicalState::kOrphan;
+    };
+    auto reclaim_orphan = [&](const std::filesystem::path& path) {
+        std::error_code exists_ec;
+        if (!std::filesystem::is_regular_file(path, exists_ec) || exists_ec)
+            return;
+        std::error_code size_ec;
+        const uint64_t bytes = std::filesystem::file_size(path, size_ec);
+        std::error_code remove_ec;
+        if (std::filesystem::remove(path, remove_ec) && !remove_ec) {
+            ++reclaimed_orphan_files;
+            if (!size_ec) reclaimed_orphan_bytes += bytes;
+        }
+    };
+    for (const std::string& path : sst_paths) {
+        if (physical_state(path) != PhysicalState::kOrphan) continue;
+        reclaim_orphan(path);
+        std::filesystem::path sidecar(path);
+        sidecar.replace_extension(".trl");
+        reclaim_orphan(sidecar);
+    }
+    std::vector<std::string> committed_trl_paths;
+    committed_trl_paths.reserve(trl_paths.size());
+    for (const std::string& path : trl_paths) {
+        const PhysicalState state = physical_state(path);
+        if (state != PhysicalState::kOrphan) {
+            committed_trl_paths.push_back(path);
+            continue;
+        }
+        uint16_t bucket = 0;
+        (void)ParseTrlFilenameBucket(path, &bucket);
+        if (live_buckets.find(bucket) == live_buckets.end())
+            ++skipped_uncommitted_files;
+        else
+            ++skipped_retired_files;
+        reclaim_orphan(path);
+        std::filesystem::path sst(path);
+        sst.replace_extension(".sst");
+        reclaim_orphan(sst);
+    }
+    trl_paths = std::move(committed_trl_paths);
 
     constexpr size_t kMaxTrlFileSize = 64 * 1024 * 1024;  // 64MB cap (compressed)
     constexpr size_t kReplayBatchHashes = 262144;          // 2MiB bounded scratch
@@ -2785,6 +2858,8 @@ bool TRLMap::Replay() {
               << " skipped-retired=" << skipped_retired_files
               << " reclaimed-scratch-files=" << reclaimed_scratch_files
               << " reclaimed-scratch-bytes=" << reclaimed_scratch_bytes
+              << " reclaimed-orphan-files=" << reclaimed_orphan_files
+              << " reclaimed-orphan-bytes=" << reclaimed_orphan_bytes
               << " status=" << (ok ? "complete" : "incomplete") << std::endl;
 
     if (ok && enable_checkpoint_worker_) {
@@ -3931,22 +4006,26 @@ bool TRLMap::EnsureLevelCapacity(uint32_t level_idx, uint64_t n_projected,
     return false;
 }
 
-bool TRLMap::EnsureLevelCapacityForRegeneration(
+TRLMap::RegenerationCapacityResult
+TRLMap::PrepareLevelCapacityForRegeneration(
     uint32_t level_idx, uint64_t n_projected, double fill_target,
-    uint32_t desired_keff) {
+    uint32_t desired_keff, uint32_t* established_keff) {
+    if (established_keff != nullptr) *established_keff = 0;
     if (fill_target <= 0.0 || fill_target > 1.0) fill_target = 0.785;
+    bool retried_after_refusal = false;
     for (int guard = 0; guard < 24; ++guard) {
         uint8_t bsp = 0, la = 0;
         bool pending_here = false;
         {
             RcuReadGuard rcu;
             const Layout& lay = *rcu_dereference(layout_);
-            if (level_idx >= lay.levels.size()) return false;
+            if (level_idx >= lay.levels.size())
+                return RegenerationCapacityResult::kImpossible;
             const MigrationState* mig = lay.mig;
             if (mig != nullptr) {
                 if (!mig->lazy_regeneration_widen ||
                     mig->modified_level != level_idx) {
-                    return false;
+                    return RegenerationCapacityResult::kDeferred;
                 }
                 bsp = mig->staging_levels[level_idx].cfg.bitSpacePower;
                 la = mig->staging_levels[level_idx].cfg.lookaheadBits;
@@ -3954,37 +4033,68 @@ bool TRLMap::EnsureLevelCapacityForRegeneration(
             } else {
                 const LevelConfig& cfg = lay.levels[level_idx].cfg;
                 if (cfg.valueBits != 0 || cfg.valueMin != cfg.valueMax)
-                    return false;
+                    return RegenerationCapacityResult::kImpossible;
                 bsp = cfg.bitSpacePower;
                 la = cfg.lookaheadBits;
             }
         }
-        if (bsp >= 60) return false;
         const bool capacity_ready =
             static_cast<double>(uint64_t{1} << bsp) * fill_target >=
             static_cast<double>(n_projected);
         const bool contract_ready =
             desired_keff == 0 || static_cast<uint32_t>(bsp) + la >= desired_keff;
-        if (capacity_ready && contract_ready) {
-            return true;
+        // A published lazy intent is immutable.  It remains a valid pending
+        // regeneration even if foreground growth has since advanced the
+        // advisory global K target: execute it at its prepared K and let the
+        // next bottom fold prepare the following epoch.  It is never valid to
+        // layer a second migration namespace over this one.
+        if (capacity_ready && (contract_ready || pending_here)) {
+            if (established_keff != nullptr) {
+                *established_keff = pending_here
+                    ? static_cast<uint32_t>(bsp) + la
+                    : (desired_keff != 0
+                           ? desired_keff
+                           : static_cast<uint32_t>(bsp) + la);
+            }
+            return RegenerationCapacityResult::kReady;
         }
+        if (bsp >= 60)
+            return RegenerationCapacityResult::kImpossible;
         // One bottom regeneration owns one parent namespace.  Capacity growth
         // and a newly-due K epoch deliberately share its single quotient
         // widen: bsp steals the prepared bit now, while the full-hash stream
         // replenishes the successor field.  A second namespace cannot be
         // layered on a half-migrated one.
-        if (pending_here) return false;
+        if (pending_here)
+            return RegenerationCapacityResult::kImpossible;
 
         const uint32_t live_k = MinLiveKnownBits(level_idx);
-        if (live_k == 0 || live_k <= bsp) return false;
+        if (live_k == 0 || live_k <= bsp)
+            return RegenerationCapacityResult::kImpossible;
         if (!WidenLevelBitspace(level_index_cast(level_idx),
                                 /*blocking=*/true,
                                 /*lazy_regeneration_widen=*/true,
                                 desired_keff)) {
-            return false;
+            // A competing migration can win between the RCU observation and
+            // the exclusive writer lock.  Re-observe once so that case is
+            // reported as deferred rather than structurally impossible.
+            if (!retried_after_refusal) {
+                retried_after_refusal = true;
+                continue;
+            }
+            return RegenerationCapacityResult::kImpossible;
         }
+        retried_after_refusal = false;
     }
-    return false;
+    return RegenerationCapacityResult::kImpossible;
+}
+
+bool TRLMap::EnsureLevelCapacityForRegeneration(
+    uint32_t level_idx, uint64_t n_projected, double fill_target,
+    uint32_t desired_keff) {
+    return PrepareLevelCapacityForRegeneration(
+               level_idx, n_projected, fill_target, desired_keff, nullptr) ==
+           RegenerationCapacityResult::kReady;
 }
 
 size_t TRLMap::level_index_cast(uint32_t v) { return static_cast<size_t>(v); }

@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
@@ -153,7 +154,11 @@ int main() {
     // measured run inherited a partially filled cycle from its 400M load.
     // Twenty-six million reaches the same fourth L0 generation and leaves
     // ample read overlap after its first governor migration.
-    const uint64_t insertions = full_shape ? 26000000 : 1500000;
+    uint64_t insertions = full_shape ? 26000000 : 1500000;
+    if (const char* requested = std::getenv("AXIOM_WORKLOAD_D_INSERTIONS")) {
+        const unsigned long long parsed = std::strtoull(requested, nullptr, 10);
+        if (parsed != 0) insertions = static_cast<uint64_t>(parsed);
+    }
 
     std::unique_ptr<std::atomic<uint8_t>[]> completed(
         new std::atomic<uint8_t>[insertions]);

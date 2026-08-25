@@ -302,6 +302,14 @@ if(BUILD_TESTING)
     add_test(NAME workload_d_visibility COMMAND test_workload_d_visibility)
     set_tests_properties(workload_d_visibility PROPERTIES TIMEOUT 120)
 
+    add_executable(test_bottom_epoch_crash_recovery
+        tests/test_bottom_epoch_crash_recovery.cpp
+    )
+    target_link_libraries(test_bottom_epoch_crash_recovery PRIVATE axiom_core)
+    add_test(NAME bottom_epoch_crash_recovery
+             COMMAND test_bottom_epoch_crash_recovery)
+    set_tests_properties(bottom_epoch_crash_recovery PROPERTIES TIMEOUT 180)
+
     add_executable(test_fd_cache_epoch
         tests/test_fd_cache_epoch.cpp
     )

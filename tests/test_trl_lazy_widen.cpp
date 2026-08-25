@@ -252,6 +252,23 @@ int main() {
         std::cerr << "K-only growth did not begin lazy widen\n";
         return 1;
     }
+    uint32_t prepared_keff = 0;
+    const auto advanced_intent =
+        k_only_map.PrepareLevelCapacityForRegeneration(
+            kBottomLevel, k_only_hashes.size(), 0.785, 21,
+            &prepared_keff);
+    if (advanced_intent !=
+            axiom::TRLMap::RegenerationCapacityResult::kReady ||
+        prepared_keff != 20) {
+        std::cerr << "published K intent was confused with a missing intent\n";
+        return 1;
+    }
+    if (k_only_map.PrepareLevelCapacityForRegeneration(
+            1, 1, 0.785, 20, nullptr) !=
+        axiom::TRLMap::RegenerationCapacityResult::kDeferred) {
+        std::cerr << "occupied migration namespace was not reported deferred\n";
+        return 1;
+    }
     const auto k_only_pending = k_only_map.GetLevelLayout();
     const auto k_only_memory = k_only_map.GetMemoryBreakdown();
     if (k_only_pending[kBottomLevel].cfg.bitSpacePower != 15 ||
@@ -281,6 +298,29 @@ int main() {
             return 1;
         }
     }
+    // The advanced target observed above belongs to the next fold. Once the
+    // prepared K=20 epoch commits, that next fold can stage K=21 normally.
+    prepared_keff = 0;
+    if (k_only_map.PrepareLevelCapacityForRegeneration(
+            kBottomLevel, k_only_hashes.size(), 0.785, 21,
+            &prepared_keff) !=
+            axiom::TRLMap::RegenerationCapacityResult::kReady ||
+        prepared_keff != 21) {
+        std::cerr << "next K epoch was not prepared after prior completion\n";
+        return 1;
+    }
+    {
+        std::vector<uint8_t> provenance(k_only_hashes.size(), 1);
+        auto freeze = k_only_map.AcquireSweepWidthFreeze();
+        const auto stats = k_only_map.RelocatePublishedHashBatchWidthFrozen(
+            k_only_hashes.data(), provenance.data(), k_only_hashes.size(), 1,
+            kBottom, std::vector<uint16_t>{kBottom});
+        if (stats.refreshed_routes != k_only_hashes.size()) {
+            std::cerr << "next K epoch did not replenish touched routes\n";
+            return 1;
+        }
+    }
+    k_only_map.FinishValueWidthRefresh(kBottom);
 
     // Metadata published for an unrelated level while the bottom successor is
     // visible must survive final promotion without mutating that RCU-visible

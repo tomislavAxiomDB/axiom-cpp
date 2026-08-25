@@ -61,37 +61,29 @@ uint8_t BitsForRange(uint32_t range_size) {
 bool LiveSstsHaveTrlCoverage(const std::string& data_directory,
                              const std::vector<std::string>& live_buckets) {
     if (live_buckets.empty()) return true;
-    std::unordered_set<std::string> live(live_buckets.begin(), live_buckets.end());
-    std::unordered_set<std::string> buckets_with_ssts;
     bool complete = true;
-    std::error_code ec;
-    for (const auto& entry : std::filesystem::directory_iterator(data_directory, ec)) {
-        if (ec) return false;
-        if (!entry.is_regular_file(ec)) {
-            if (ec) return false;
+    for (const std::string& bucket : live_buckets) {
+        BucketMetadata metadata;
+        const std::error_code load_error =
+            metadata.load_from_disk(data_directory, bucket);
+        if (load_error || metadata.sstable_ids.empty()) {
+            complete = false;
+            std::cerr << "[trl-replay] cannot validate committed SST coverage for "
+                      << bucket << ": "
+                      << (load_error ? load_error.message() : "empty run") << std::endl;
             continue;
         }
-        const std::filesystem::path& path = entry.path();
-        if (path.extension() != ".sst") continue;
-        const std::string stem = path.stem().string();
-        const size_t last_dash = stem.rfind('-');
-        if (last_dash == std::string::npos) continue;
-        const std::string bucket = stem.substr(0, last_dash);
-        if (live.find(bucket) == live.end()) continue;
-        buckets_with_ssts.insert(bucket);
-        std::filesystem::path trl = path;
-        trl.replace_extension(".trl");
-        if (!std::filesystem::is_regular_file(trl, ec) || ec) {
-            complete = false;
-            ec.clear();
-            std::cerr << "[trl-replay] live SST lacks durable witness: "
-                      << path.string() << std::endl;
-        }
-    }
-    for (const std::string& bucket : live) {
-        if (buckets_with_ssts.find(bucket) == buckets_with_ssts.end()) {
-            complete = false;
-            std::cerr << "[trl-replay] live run has no SSTs: " << bucket << std::endl;
+        for (size_t index = 0; index < metadata.sstable_ids.size(); ++index) {
+            const std::filesystem::path sst = metadata.get_sstable_path(
+                index * BucketMetadata::PAGES_PER_SSTABLE, data_directory);
+            std::filesystem::path trl = sst;
+            trl.replace_extension(".trl");
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(trl, ec) || ec) {
+                complete = false;
+                std::cerr << "[trl-replay] committed SST lacks durable witness: "
+                          << sst.string() << std::endl;
+            }
         }
     }
     return complete;
@@ -4583,6 +4575,7 @@ bool Database::TryCompactOneTier() {
         uint32_t merge_out_tier = 0;
         bool transition_marked = false;
         bool output_tier_reserved = false;
+        uint32_t bottom_regeneration_keff = 0;
         uint32_t source_routing_level = RoutingLevelForTier(static_cast<uint32_t>(t));
         auto requeue_fused_sets = [&]() {
             if (fused_sets.empty()) return;
@@ -4881,11 +4874,33 @@ bool Database::TryCompactOneTier() {
                     const uint64_t contract_routes =
                         source_routes > UINT64_MAX - resident_routes
                             ? UINT64_MAX : resident_routes + source_routes;
-                    const uint32_t desired_keff =
+                    const uint32_t desired_keff = std::max<uint32_t>(
+                        geometric_front_insertion_enabled_
+                            ? front_regeneration_keff_floor_ : 0u,
                         trl_map_->ContractKeffForLevel(
-                            dst_li, contract_routes, {src_li}, false);
-                    if (!trl_map_->EnsureLevelCapacityForRegeneration(
-                            dst_li, resident_routes, 0.785, desired_keff)) {
+                            dst_li, contract_routes, {src_li}, false));
+                    const auto capacity =
+                        trl_map_->PrepareLevelCapacityForRegeneration(
+                            dst_li, resident_routes, 0.785, desired_keff,
+                            &bottom_regeneration_keff);
+                    if (capacity ==
+                        TRLMap::RegenerationCapacityResult::kDeferred) {
+                        // Another geometry migration won the single staging
+                        // namespace. This cohort is still wholly live and no
+                        // route or file has changed: release it and let the
+                        // scheduler retry after that migration commits.
+                        merging_tiers_.erase(static_cast<uint32_t>(t));
+                        if (bottom_claimed) {
+                            merging_tiers_.erase(
+                                static_cast<uint32_t>(num_tiers - 1));
+                            bottom_claimed = false;
+                        }
+                        claimed.clear();
+                        requeue_fused_sets();
+                        continue;
+                    }
+                    if (capacity ==
+                        TRLMap::RegenerationCapacityResult::kImpossible) {
                         std::cerr << "[tiering] FATAL: cannot establish resident-bottom "
                                      "capacity at full-hash regeneration boundary: level="
                                   << dst_li << " routes=" << resident_routes
@@ -5042,10 +5057,10 @@ bool Database::TryCompactOneTier() {
             std::cerr << os.str() << std::endl;
         }
 
-        const uint32_t bottom_keff_floor =
-            combined_bottom && geometric_front_insertion_enabled_
-                ? front_regeneration_keff_floor_ : 0u;
-
+        // The claim preflight freezes an exact regeneration contract.  Do not
+        // recompute it after more foreground writes have advanced the global
+        // estimate: an already-published lazy intent is immutable, and the
+        // next fold is responsible for the next K epoch.
         struct RouteRetirementWindow {
             uint16_t output_route_num = 0;
             bool begun = false;
@@ -5291,7 +5306,7 @@ bool Database::TryCompactOneTier() {
                        !peak_compaction_work_.compare_exchange_weak(
                            peak, active, std::memory_order_relaxed)) {}
             },
-            bottom_keff_floor,
+            bottom_regeneration_keff,
             memory_inputs.empty()
                 ? std::function<bool()>([this]() {
                       return shutdown_flag_.load(std::memory_order_acquire);
@@ -7110,16 +7125,21 @@ void Database::PrintBucketStats() const {
         std::cout << "Bucket: " << bucket_id << std::endl;
         std::cout << "  Bucket number: " << metadata.bucket_number << std::endl;
         std::cout << "  Prefix length: " << metadata.prefix_length << " bytes" << std::endl;
-        std::cout << "  Total pages: " << metadata.num_pages() << std::endl;
+        // num_pages() scans the chunk vector to include readable overflow
+        // extents. Compute it once: calling it in the loop condition below
+        // made this diagnostic quadratic for one-page-chunk test geometries
+        // and could make a successful reopen look stuck in route replay.
+        const size_t total_pages = metadata.num_pages();
+        std::cout << "  Total pages: " << total_pages << std::endl;
         
         // Count valid pages
         size_t valid_pages = 0;
-        for (size_t i = 0; i < metadata.num_pages(); ++i) {
+        for (size_t i = 0; i < total_pages; ++i) {
             if (metadata.is_page_valid(i)) {
                 valid_pages++;
             }
         }
-        std::cout << "  Valid pages: " << valid_pages << " / " << metadata.num_pages() << std::endl;
+        std::cout << "  Valid pages: " << valid_pages << " / " << total_pages << std::endl;
         
         // Count SSTables
         std::cout << "  SSTables: " << metadata.sstable_ids.size() << std::endl;
