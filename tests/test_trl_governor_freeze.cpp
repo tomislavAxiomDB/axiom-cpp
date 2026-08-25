@@ -1,6 +1,7 @@
 #include "trl_map.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <future>
@@ -8,6 +9,15 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+namespace {
+
+bool HasValue(const std::vector<uint16_t>& candidates, uint16_t value) {
+    return std::find(candidates.begin(), candidates.end(), value) !=
+           candidates.end();
+}
+
+}  // namespace
 
 int main() {
     using namespace std::chrono_literals;
@@ -31,15 +41,18 @@ int main() {
     map.StartLevelLoadWorkers(0.0, 1ms, 0.0, 0.785, 0.05);
     const uint32_t target_k = map.ContractKeffForLevel(
         0, hashes.size(), {}, false);
+    const uint32_t target_bsp = axiom::TRLMap::MemoryOptimalBitSpacePower(
+        hashes.size(), target_k);
     const uint32_t target_la = std::clamp<uint32_t>(
-        target_k > before[0].cfg.bitSpacePower
-            ? target_k - before[0].cfg.bitSpacePower
+        target_k > target_bsp
+            ? target_k - target_bsp
             : 1u,
-        1u, std::min<uint32_t>(56u, 64u - before[0].cfg.bitSpacePower));
+        1u, std::min<uint32_t>(56u, 64u - target_bsp));
     map.StopLevelLoadWorkers();
     sizing_sweep.unlock();
-    if (target_la == before[0].cfg.lookaheadBits) {
-        std::cerr << "governor freeze test did not create a rela target\n";
+    if (target_bsp == before[0].cfg.bitSpacePower &&
+        target_la == before[0].cfg.lookaheadBits) {
+        std::cerr << "governor freeze test did not create a geometry target\n";
         return 1;
     }
 
@@ -56,6 +69,7 @@ int main() {
     }
     const auto during_transition = map.GetLevelLayout();
     const bool transition_migrated = during_transition.size() != 1 ||
+        during_transition[0].cfg.bitSpacePower != before[0].cfg.bitSpacePower ||
         during_transition[0].cfg.lookaheadBits != before[0].cfg.lookaheadBits;
     if (map.GovernorTransitionDeferrals() == 0 || transition_migrated ||
         map.GovernorSettled()) {
@@ -130,11 +144,228 @@ int main() {
     map.StopLevelLoadWorkers();
     const auto after = map.GetLevelLayout();
     if (!map.GovernorSettled() || after.size() != 1 ||
+        after[0].cfg.bitSpacePower != target_bsp ||
         after[0].cfg.lookaheadBits != target_la) {
-        std::cerr << "deferred governor rela did not converge: expected la="
-                  << target_la << " got="
+        std::cerr << "deferred governor geometry did not converge: expected="
+                  << target_bsp << '/' << target_la << " got="
+                  << (after.empty() ? 0 : after[0].cfg.bitSpacePower) << '/'
                   << (after.empty() ? 0 : after[0].cfg.lookaheadBits) << '\n';
         return 1;
+    }
+    for (uint64_t hash : hashes) {
+        const auto candidates = map.GetByHash(hash);
+        if (std::find(candidates.begin(), candidates.end(), 0) ==
+            candidates.end()) {
+            std::cerr << "ordinary lazy governor widen lost a route\n";
+            return 1;
+        }
+    }
+
+    // Ordinary governor quotient growth uses the same parent-authority split
+    // as the bottom regeneration, but without opening an alternate-width
+    // epoch. Keep readers active across several successive quotient bits and
+    // verify that every old/staging boundary remains visible.
+    axiom::TRLMap lazy_map(uint64_t{1} << 10, 20, 4, 1, "", false);
+    lazy_map.SetInsertDeltaCap(0);
+    std::vector<uint64_t> lazy_hashes;
+    lazy_hashes.reserve(20000);
+    uint64_t state = UINT64_C(0x6a09e667f3bcc909);
+    for (size_t i = 0; i < 20000; ++i) {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        lazy_hashes.push_back(state);
+    }
+    std::sort(lazy_hashes.begin(), lazy_hashes.end());
+    lazy_map.PutHashBatch(lazy_hashes.data(), lazy_hashes.size(), 0,
+                          std::string());
+    std::atomic<bool> stop_reader{false};
+    std::atomic<uint64_t> lazy_misses{0};
+    std::thread reader([&] {
+        size_t i = 0;
+        while (!stop_reader.load(std::memory_order_acquire)) {
+            const auto candidates = lazy_map.GetByHash(
+                lazy_hashes[i++ % lazy_hashes.size()]);
+            if (std::find(candidates.begin(), candidates.end(), 0) ==
+                candidates.end()) {
+                lazy_misses.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+    });
+    lazy_map.StartLevelLoadWorkers(0.0, 1ms, 0.0, 0.785, 0.05);
+    const uint32_t lazy_k = lazy_map.ContractKeffForLevel(
+        0, lazy_hashes.size(), {}, false);
+    const uint32_t lazy_bsp = axiom::TRLMap::MemoryOptimalBitSpacePower(
+        lazy_hashes.size(), lazy_k);
+    if (lazy_bsp <= 10) {
+        lazy_map.StopLevelLoadWorkers();
+        stop_reader.store(true, std::memory_order_release);
+        reader.join();
+        std::cerr << "ordinary lazy fixture did not require quotient growth\n";
+        return 1;
+    }
+    const auto lazy_deadline = std::chrono::steady_clock::now() + 5s;
+    while (!lazy_map.GovernorSettled() &&
+           std::chrono::steady_clock::now() < lazy_deadline) {
+        std::this_thread::sleep_for(1ms);
+    }
+    lazy_map.StopLevelLoadWorkers();
+    stop_reader.store(true, std::memory_order_release);
+    reader.join();
+    const auto lazy_after = lazy_map.GetLevelLayout();
+    if (!lazy_map.GovernorSettled() || lazy_misses.load() != 0 ||
+        lazy_after.size() != 1 ||
+        lazy_after[0].cfg.bitSpacePower != lazy_bsp) {
+        std::cerr << "ordinary lazy governor convergence/read failure bsp="
+                  << (lazy_after.empty() ? 0
+                                         : lazy_after[0].cfg.bitSpacePower)
+                  << " expected=" << lazy_bsp
+                  << " misses=" << lazy_misses.load() << '\n';
+        return 1;
+    }
+
+    // A claimed compaction prepares only its presently active population and
+    // then performs the quotient split through its own destination writes.
+    // Keep the governor frozen for the whole simulated merge: no background
+    // tail drain may be required for old/new routes to remain visible.
+    axiom::TRLMap incoming_map(uint64_t{1} << 10, 20, 4, 1, "", false);
+    incoming_map.SetInsertDeltaCap(0);
+    std::vector<uint64_t> resident_hashes(lazy_hashes.begin(),
+                                          lazy_hashes.begin() + 10000);
+    std::vector<uint64_t> incoming_hashes(lazy_hashes.begin() + 10000,
+                                          lazy_hashes.end());
+    incoming_map.PutHashBatch(resident_hashes.data(), resident_hashes.size(),
+                              0, std::string());
+    incoming_map.NotifyBucketCreated(1);
+    constexpr uint32_t kIncomingK = 30;
+    const uint64_t active_bound =
+        resident_hashes.size() + incoming_hashes.size();
+    const uint32_t incoming_bsp =
+        axiom::TRLMap::MemoryOptimalBitSpacePower(active_bound, kIncomingK);
+    incoming_map.MarkMergeTransition({0}, {0});
+    uint64_t incoming_drain_hold = 0;
+    const auto incoming_prepared =
+        incoming_map.PrepareLevelForActiveIncoming(
+            0, active_bound, kIncomingK, &incoming_drain_hold);
+    if (incoming_prepared !=
+            axiom::TRLMap::RegenerationCapacityResult::kReady ||
+        incoming_drain_hold == 0 ||
+        !incoming_map.GetMemoryBreakdown().migrating) {
+        incoming_map.UnmarkMergeTransition({0}, {0});
+        std::cerr << "active incoming migration was not published\n";
+        return 1;
+    }
+    {
+        auto freeze = incoming_map.AcquireSweepWidthFreeze();
+        incoming_map.PutPublishedHashBatchWidthFrozen(
+            incoming_hashes.data(), nullptr, incoming_hashes.size(),
+            incoming_hashes.size(), 1, false, nullptr);
+    }
+    for (uint64_t hash : resident_hashes) {
+        if (!HasValue(incoming_map.GetByHash(hash), 0)) {
+            incoming_map.UnmarkMergeTransition({0}, {0});
+            std::cerr << "active incoming split lost a resident route\n";
+            return 1;
+        }
+    }
+    for (uint64_t hash : incoming_hashes) {
+        if (!HasValue(incoming_map.GetByHash(hash), 1)) {
+            incoming_map.UnmarkMergeTransition({0}, {0});
+            std::cerr << "active incoming split lost a new route\n";
+            return 1;
+        }
+    }
+    incoming_map.UnmarkMergeTransition({0}, {0});
+
+    // An append and an empty-level reshape are independent of the old-parent
+    // namespace being migrated at level 0. They must publish while the exact
+    // compaction hold is still active, and migration completion must adopt
+    // both changes rather than reverting them.
+    axiom::TRLMap::LevelConfig appended;
+    appended.bitSpacePower = 10;
+    appended.lookaheadBits = 20;
+    appended.valueBits = 2;
+    appended.valueMin = 16;
+    appended.valueMax = 19;
+    auto append_level = std::async(std::launch::async,
+        [&incoming_map, appended] { return incoming_map.AddLevel(appended); });
+    if (append_level.wait_for(2s) != std::future_status::ready ||
+        !append_level.get()) {
+        std::cerr << "structural append did not publish during active migration\n";
+        return 1;
+    }
+    if (!incoming_map.GetMemoryBreakdown().migrating ||
+        incoming_map.GetLevelLayout().size() != 2) {
+        std::cerr << "structural append disturbed active migration\n";
+        return 1;
+    }
+    if (!incoming_map.ResizeEmptyLevel(1, 11, 19) ||
+        !incoming_map.WidenLevelValueSpace(1, 8)) {
+        std::cerr << "independent empty-level mutation did not publish\n";
+        return 1;
+    }
+    const auto during_independent_mutation = incoming_map.GetLevelLayout();
+    if (during_independent_mutation.size() != 2 ||
+        during_independent_mutation[1].cfg.bitSpacePower != 11 ||
+        during_independent_mutation[1].cfg.valueMax != 23) {
+        std::cerr << "independent empty-level state not visible bsp="
+                  << (during_independent_mutation.size() > 1
+                          ? static_cast<unsigned>(
+                                during_independent_mutation[1].cfg.bitSpacePower)
+                          : 0)
+                  << " value-max="
+                  << (during_independent_mutation.size() > 1
+                          ? during_independent_mutation[1].cfg.valueMax : 0)
+                  << '\n';
+        return 1;
+    }
+    uint64_t appended_hash = 0x5ac3d7e91b2468f0ULL;
+    incoming_map.PutHashBatch(&appended_hash, 1, 23, std::string());
+    if (!HasValue(incoming_map.GetByHash(appended_hash), 23)) {
+        std::cerr << "appended level was not routable during migration\n";
+        return 1;
+    }
+    if (!incoming_map.ReleaseActiveIncomingMigration(
+            0, incoming_drain_hold)) {
+        std::cerr << "active incoming migration ownership release failed\n";
+        return 1;
+    }
+    incoming_map.StartLevelLoadWorkers(0.0, 1ms);
+    const auto incoming_deadline = std::chrono::steady_clock::now() + 5s;
+    while (incoming_map.GetMemoryBreakdown().migrating &&
+           std::chrono::steady_clock::now() < incoming_deadline) {
+        std::this_thread::sleep_for(1ms);
+    }
+    incoming_map.StopLevelLoadWorkers();
+    const auto incoming_after = incoming_map.GetLevelLayout();
+    if (incoming_map.GetMemoryBreakdown().migrating ||
+        incoming_after.size() != 2 ||
+        incoming_after[0].cfg.bitSpacePower != incoming_bsp ||
+        incoming_after[1].cfg.bitSpacePower != 11 ||
+        incoming_after[1].cfg.valueMax != 23 ||
+        incoming_map.GetLevelPackedEntryCount(0) != active_bound) {
+        std::cerr << "active incoming migration did not settle exactly bsp="
+                  << (incoming_after.empty()
+                          ? 0 : incoming_after[0].cfg.bitSpacePower)
+                  << " expected=" << incoming_bsp << " entries="
+                  << incoming_map.GetLevelPackedEntryCount(0) << '\n';
+        return 1;
+    }
+    if (!HasValue(incoming_map.GetByHash(appended_hash), 23)) {
+        std::cerr << "migration completion reverted appended-level routes\n";
+        return 1;
+    }
+    for (uint64_t hash : resident_hashes) {
+        if (!HasValue(incoming_map.GetByHash(hash), 0)) {
+            std::cerr << "settled active incoming split lost a resident route\n";
+            return 1;
+        }
+    }
+    for (uint64_t hash : incoming_hashes) {
+        if (!HasValue(incoming_map.GetByHash(hash), 1)) {
+            std::cerr << "settled active incoming split lost a new route\n";
+            return 1;
+        }
     }
 
     std::cout << "TRLMap governor freeze test passed\n";

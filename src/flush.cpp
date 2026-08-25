@@ -1,4 +1,5 @@
 #include "sep_compress.h"   // separator-stream codec knob (read-path Huffman table cost)
+#include "fence_restart.h"
 #include "flush.h"
 #include "flush_sort_executor.h"
 #include "varint.h"
@@ -26,6 +27,8 @@
 #include <iostream>
 #include <zstd.h>
 #include <filesystem>
+#include <atomic>
+#include <chrono>
 
 // Custom error category for flush operations
 class FlushErrorCategory : public std::error_category {
@@ -54,6 +57,113 @@ const FlushErrorCategory& flush_error_category() {
 
 namespace axiom {
 
+namespace {
+
+struct FlushProfileAtomic {
+    std::atomic<uint64_t> flushes{0};
+    std::atomic<uint64_t> successful_flushes{0};
+    std::atomic<uint64_t> records_snapshotted{0};
+    std::atomic<uint64_t> records_emitted{0};
+    std::atomic<uint64_t> sstables_emitted{0};
+    std::atomic<uint64_t> chunks_emitted{0};
+    std::atomic<uint64_t> total_ns{0};
+    std::atomic<uint64_t> snapshot_sort_ns{0};
+    std::atomic<uint64_t> page_acquire_ns{0};
+    std::atomic<uint64_t> page_drain_ns{0};
+    std::atomic<uint64_t> route_batch_ns{0};
+    std::atomic<uint64_t> route_witness_ns{0};
+    std::atomic<uint64_t> fence_encode_ns{0};
+    std::atomic<uint64_t> sstable_fsync_ns{0};
+    std::atomic<uint64_t> metadata_fsync_ns{0};
+    std::atomic<uint64_t> trl_segment_ns{0};
+};
+
+FlushProfileAtomic& FlushProfileCounters() {
+    static FlushProfileAtomic counters;
+    return counters;
+}
+
+uint64_t ElapsedNs(std::chrono::steady_clock::time_point begin) {
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - begin).count());
+}
+
+struct FlushProfileScope {
+    std::chrono::steady_clock::time_point started =
+        std::chrono::steady_clock::now();
+    bool success = false;
+    uint64_t records_snapshotted = 0;
+    uint64_t records_emitted = 0;
+    uint64_t sstables_emitted = 0;
+    uint64_t chunks_emitted = 0;
+    uint64_t snapshot_sort_ns = 0;
+    uint64_t page_acquire_ns = 0;
+    uint64_t page_drain_ns = 0;
+    uint64_t route_batch_ns = 0;
+    uint64_t route_witness_ns = 0;
+    uint64_t fence_encode_ns = 0;
+    uint64_t sstable_fsync_ns = 0;
+    uint64_t metadata_fsync_ns = 0;
+    uint64_t trl_segment_ns = 0;
+
+    ~FlushProfileScope() {
+        FlushProfileAtomic& c = FlushProfileCounters();
+        c.flushes.fetch_add(1, std::memory_order_relaxed);
+        if (success)
+            c.successful_flushes.fetch_add(1, std::memory_order_relaxed);
+        c.records_snapshotted.fetch_add(records_snapshotted,
+                                        std::memory_order_relaxed);
+        c.records_emitted.fetch_add(records_emitted,
+                                    std::memory_order_relaxed);
+        c.sstables_emitted.fetch_add(sstables_emitted,
+                                    std::memory_order_relaxed);
+        c.chunks_emitted.fetch_add(chunks_emitted,
+                                  std::memory_order_relaxed);
+        c.total_ns.fetch_add(ElapsedNs(started), std::memory_order_relaxed);
+        c.snapshot_sort_ns.fetch_add(snapshot_sort_ns,
+                                     std::memory_order_relaxed);
+        c.page_acquire_ns.fetch_add(page_acquire_ns,
+                                    std::memory_order_relaxed);
+        c.page_drain_ns.fetch_add(page_drain_ns, std::memory_order_relaxed);
+        c.route_batch_ns.fetch_add(route_batch_ns, std::memory_order_relaxed);
+        c.route_witness_ns.fetch_add(route_witness_ns,
+                                     std::memory_order_relaxed);
+        c.fence_encode_ns.fetch_add(fence_encode_ns,
+                                    std::memory_order_relaxed);
+        c.sstable_fsync_ns.fetch_add(sstable_fsync_ns,
+                                     std::memory_order_relaxed);
+        c.metadata_fsync_ns.fetch_add(metadata_fsync_ns,
+                                      std::memory_order_relaxed);
+        c.trl_segment_ns.fetch_add(trl_segment_ns,
+                                   std::memory_order_relaxed);
+    }
+};
+
+}  // namespace
+
+FlushProfileStats GetFlushProfileStats() {
+    const FlushProfileAtomic& c = FlushProfileCounters();
+    return {
+        c.flushes.load(std::memory_order_relaxed),
+        c.successful_flushes.load(std::memory_order_relaxed),
+        c.records_snapshotted.load(std::memory_order_relaxed),
+        c.records_emitted.load(std::memory_order_relaxed),
+        c.sstables_emitted.load(std::memory_order_relaxed),
+        c.chunks_emitted.load(std::memory_order_relaxed),
+        c.total_ns.load(std::memory_order_relaxed),
+        c.snapshot_sort_ns.load(std::memory_order_relaxed),
+        c.page_acquire_ns.load(std::memory_order_relaxed),
+        c.page_drain_ns.load(std::memory_order_relaxed),
+        c.route_batch_ns.load(std::memory_order_relaxed),
+        c.route_witness_ns.load(std::memory_order_relaxed),
+        c.fence_encode_ns.load(std::memory_order_relaxed),
+        c.sstable_fsync_ns.load(std::memory_order_relaxed),
+        c.metadata_fsync_ns.load(std::memory_order_relaxed),
+        c.trl_segment_ns.load(std::memory_order_relaxed),
+    };
+}
+
 std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memtables,
     const std::string& bucket_id,
     const std::string& data_directory,
@@ -64,6 +174,8 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     std::error_code& error,
     FlushSortExecutor* sort_executor,
     bool align_small_records) {
+
+    FlushProfileScope profile;
 
     error.clear(); // Initialize to success
 
@@ -107,6 +219,7 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     // snapshots must stay alive for the whole merge.
     using RecordIterator = MemtableSnapshot::const_iterator;
     std::vector<MemtableSnapshot> snapshots;
+    const auto snapshot_t0 = std::chrono::steady_clock::now();
     try {
         if (sort_executor != nullptr) {
             snapshots = sort_executor->BuildSortedSnapshots(memtables);
@@ -117,12 +230,15 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
             }
         }
     } catch (const std::bad_alloc&) {
+        profile.snapshot_sort_ns += ElapsedNs(snapshot_t0);
         error = std::error_code(ENOMEM, std::system_category());
         return std::nullopt;
     }
+    profile.snapshot_sort_ns += ElapsedNs(snapshot_t0);
     size_t snapshot_record_count = 0;
     for (const MemtableSnapshot& snapshot : snapshots)
         snapshot_record_count += snapshot.size();
+    profile.records_snapshotted = snapshot_record_count;
 
     std::vector<RecordIterator> iterators;
     std::vector<RecordIterator> end_iterators;
@@ -223,7 +339,9 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         error = std::error_code(ENOMEM, std::system_category()); // Memory allocation failed
         return std::nullopt;
     }
+    const auto initial_acquire_t0 = std::chrono::steady_clock::now();
     uint8_t* output_buffer = page_writer.Acquire();  // zeroed by the pool
+    profile.page_acquire_ns += ElapsedNs(initial_acquire_t0);
 
     std::vector<uint8_t> ovp_acc(pages_before_flush);
     std::vector<uint8_t> output_valid_pages;
@@ -254,6 +372,10 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         try { log_first_k = static_cast<size_t>(std::stoull(env)); } catch (...) {}
     }
     size_t num_kvs_written = 0;
+    const bool verify_flush_hashes =
+        std::getenv("AXIOM_VERIFY_FLUSH_HASHES") != nullptr;
+    const bool verify_flush_routes =
+        std::getenv("AXIOM_VERIFY_FLUSH_ROUTES") != nullptr;
 
     // Close the current chunk at end_page (exclusive, global page index).
     // The ONLY way a ChunkEntry is created: called at the 1024th-valid-page
@@ -262,28 +384,23 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     // Invariants hold by construction: every chunk emitted exactly once with
     // its final range; inter-chunk separators = chunks - 1.
     auto close_current_chunk = [&](uint64_t end_page) -> bool {
-        static const uint8_t kEmpty = 0;
-        const void* src = separator_acc.empty() ? static_cast<const void*>(&kEmpty)
-                                                : static_cast<const void*>(separator_acc.data());
-        size_t max_compressed_size = ZSTD_compressBound(separator_acc.size());
-        if (max_compressed_size == 0) return false;
-        std::vector<uint8_t> compressed(max_compressed_size);
-        // SEPARATOR stream only (not data pages, not TRLMap segments). Identical to
-        // ZSTD_compress unless AXIOM_SEP_NOHUF=1, which drops the per-block Huffman
-        // literal table so the READ path skips rebuilding it on every Get -- 4.2% of
-        // reader CPU that is per-block, not per-byte, so chunk size cannot reach it.
-        size_t compressed_size = axiom::CompressSeparators(
-            compressed.data(), max_compressed_size,
-            src, separator_acc.size(), zstd_compression_level);
-        if (ZSTD_isError(compressed_size)) return false;
-        compressed.resize(compressed_size);
+        std::vector<uint8_t> encoded;
+        const auto fence_t0 = std::chrono::steady_clock::now();
+        const bool built = BuildFenceBlob(
+            separator_acc.data(), separator_acc.size(),
+            static_cast<uint32_t>(num_seps), zstd_compression_level,
+            RestartFenceEnabled(), &encoded);
+        profile.fence_encode_ns += ElapsedNs(fence_t0);
+        if (!built)
+            return false;
         ChunkEntry entry;
         entry.start_page_index = chunk_start_page;
         entry.end_page_index = end_page;
         entry.num_separators = static_cast<uint32_t>(num_seps);
-        entry.compressed_size = compressed.size();
-        entry.compressed_data = std::move(compressed);
+        entry.compressed_size = encoded.size();
+        entry.compressed_data = std::move(encoded);
         chunk_objects.push_back(std::move(entry));
+        ++profile.chunks_emitted;
         chunk_data_size += chunk_objects.back().compressed_size + VarintSize(chunk_objects.back().compressed_size);
         chunk_ranges.push_back(std::make_pair(chunk_objects.back().start_page_index,
                                               chunk_objects.back().end_page_index));
@@ -332,9 +449,11 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     }
     auto flush_segment_hashes = [&]() {
         if (trl_map != nullptr && !segment_hashes.empty()) {
+            const auto witness_t0 = std::chrono::steady_clock::now();
             trl_map->AppendHashesToSegment(segment_hashes.data(),
                                            segment_hashes.size(),
                                            current_sstable_segment_id);
+            profile.route_witness_ns += ElapsedNs(witness_t0);
             segment_hashes.clear();
         }
     };
@@ -368,6 +487,7 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         // twice before the actual page-buffer copy.
         const MemSpan key = winner_record->key();
         const MemSpan value = winner_record->value();
+        ++profile.records_emitted;
         
         // Accumulate once for the live-map batch and once in the bounded
         // current-SST witness buffer.  The former is folded once per flush;
@@ -381,6 +501,18 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
             const uint64_t route_hash =
                 key.len != 0 ? winner_record->hash()
                              : trl_map->HashOfKey(key.data, key.len);
+            if (verify_flush_hashes &&
+                route_hash != trl_map->HashOfKey(key.data, key.len)) {
+                std::fprintf(stderr,
+                             "[flush-verify] FATAL retained hash mismatch "
+                             "bucket=%s seq=%llu retained=%llu recomputed=%llu\n",
+                             bucket_id.c_str(),
+                             static_cast<unsigned long long>(winner_seq),
+                             static_cast<unsigned long long>(route_hash),
+                             static_cast<unsigned long long>(
+                                 trl_map->HashOfKey(key.data, key.len)));
+                std::abort();
+            }
             flush_all_hashes.push_back(route_hash);
             segment_hashes.push_back(route_hash);
             if (segment_hashes.size() >= 65536) flush_segment_hashes();
@@ -545,7 +677,9 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                 // rollover close, or metadata publish), so a failed page can
                 // never be reported durable.
                 page_writer.Submit(sstable_fd, output_buffer, buffer_size);
+                const auto acquire_t0 = std::chrono::steady_clock::now();
                 output_buffer = page_writer.Acquire();  // already zeroed
+                profile.page_acquire_ns += ElapsedNs(acquire_t0);
 
                 // Bitpack valid pages
                 for (size_t i = 0; i < pages_before_flush; i += 8) {
@@ -629,7 +763,10 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                 }
                 
                 // All queued pages must land before this file is synced+closed.
-                if (int de = page_writer.Drain(); de != 0) {
+                const auto drain_t0 = std::chrono::steady_clock::now();
+                const int drain_error = page_writer.Drain();
+                profile.page_drain_ns += ElapsedNs(drain_t0);
+                if (int de = drain_error; de != 0) {
                     error = std::error_code(de, std::system_category());
                     close(sstable_fd);
                     close(bmeta_fd);
@@ -637,14 +774,20 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                     return std::nullopt;
                 }
                 // sync and close the existing sstable file
-                if (fsync(sstable_fd) < 0) {
+                const auto sstable_fsync_t0 = std::chrono::steady_clock::now();
+                const int sstable_fsync_result = fsync(sstable_fd);
+                profile.sstable_fsync_ns += ElapsedNs(sstable_fsync_t0);
+                if (sstable_fsync_result < 0) {
                     error = std::error_code(errno, std::system_category()); // Sync failed
                     close(sstable_fd);
                     close(bmeta_fd);
                     close(csmeta_fd);
                     return std::nullopt;
                 }
-                if (fsync(bmeta_fd) < 0) {
+                const auto bmeta_fsync_t0 = std::chrono::steady_clock::now();
+                const int bmeta_fsync_result = fsync(bmeta_fd);
+                profile.metadata_fsync_ns += ElapsedNs(bmeta_fsync_t0);
+                if (bmeta_fsync_result < 0) {
                     error = std::error_code(errno, std::system_category()); // Sync bmeta failed
                     close(sstable_fd);
                     close(bmeta_fd);
@@ -652,9 +795,12 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                     return std::nullopt;
                 }
                 flush_segment_hashes();
-                if (!WriteSstableTrlSegment(
+                const auto trl_segment_t0 = std::chrono::steady_clock::now();
+                const bool trl_segment_ok = WriteSstableTrlSegment(
                         trl_map, data_directory, current_sstable_segment_id,
-                        zstd_compression_level, error)) {
+                        zstd_compression_level, error);
+                profile.trl_segment_ns += ElapsedNs(trl_segment_t0);
+                if (!trl_segment_ok) {
                     close(sstable_fd);
                     close(bmeta_fd);
                     close(csmeta_fd);
@@ -665,6 +811,7 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                 sstable_id++;
                 current_sstable_segment_id = segment_id_for(sstable_id);
                 sstable_ids_created.push_back(sstable_id);  // Track new SSTable ID
+                ++profile.sstables_emitted;
                 std::ostringstream new_sstable_name;
                 new_sstable_name << data_directory << "/" << bucket_id << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id << ".sst";
                 sstable_file_path = new_sstable_name.str();
@@ -699,7 +846,10 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         size_t bytes_to_write = actual_pages * 4096;  // block-aligned: O_DIRECT-safe
         page_writer.Submit(sstable_fd, output_buffer, bytes_to_write);
         output_buffer = nullptr;  // owned by the writer from here
-        if (int de = page_writer.Drain(); de != 0) {
+        const auto drain_t0 = std::chrono::steady_clock::now();
+        const int drain_error = page_writer.Drain();
+        profile.page_drain_ns += ElapsedNs(drain_t0);
+        if (int de = drain_error; de != 0) {
             error = std::error_code(de, std::system_category());
             close(sstable_fd);
             close(bmeta_fd);
@@ -788,8 +938,28 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     // The drain must still precede the SST fsync, but not this in-memory index
     // publication.
     if (trl_map != nullptr && !flush_all_hashes.empty()) {
+        const auto route_batch_t0 = std::chrono::steady_clock::now();
         trl_map->PutHashBatch(flush_all_hashes.data(), flush_all_hashes.size(),
                               bucket_id_uint16);
+        profile.route_batch_ns += ElapsedNs(route_batch_t0);
+        if (verify_flush_routes) {
+            for (size_t i = 0; i < flush_all_hashes.size(); ++i) {
+                const auto values = trl_map->GetByHash(flush_all_hashes[i]);
+                if (std::find(values.begin(), values.end(), bucket_id_uint16) ==
+                    values.end()) {
+                    std::fprintf(stderr,
+                                 "[flush-verify] FATAL route absent after batch "
+                                 "bucket=%s index=%llu count=%llu hash=%llu\n",
+                                 bucket_id.c_str(),
+                                 static_cast<unsigned long long>(i),
+                                 static_cast<unsigned long long>(
+                                     flush_all_hashes.size()),
+                                 static_cast<unsigned long long>(
+                                     flush_all_hashes[i]));
+                    std::abort();
+                }
+            }
+        }
         flush_all_hashes.clear();
     }
 
@@ -797,7 +967,10 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     // "if (actual_pages > 0)", so when the last buffer happens to be empty
     // mid-loop submits could still be in flight here. Nothing may be
     // outstanding when this run is declared durable.
-    if (int de = page_writer.Drain(); de != 0) {
+    const auto final_drain_t0 = std::chrono::steady_clock::now();
+    const int final_drain_error = page_writer.Drain();
+    profile.page_drain_ns += ElapsedNs(final_drain_t0);
+    if (int de = final_drain_error; de != 0) {
         error = std::error_code(de, std::system_category());
         close(sstable_fd);
         close(bmeta_fd);
@@ -805,14 +978,20 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         return std::nullopt;
     }
 
-    if (fsync(sstable_fd) < 0) {
+    const auto final_sstable_fsync_t0 = std::chrono::steady_clock::now();
+    const int final_sstable_fsync_result = fsync(sstable_fd);
+    profile.sstable_fsync_ns += ElapsedNs(final_sstable_fsync_t0);
+    if (final_sstable_fsync_result < 0) {
         error = std::error_code(errno, std::system_category()); // Final sync failed
         close(sstable_fd);
         close(bmeta_fd);
         close(csmeta_fd);
         return std::nullopt;
     }
-    if (fsync(bmeta_fd) < 0) {
+    const auto final_bmeta_fsync_t0 = std::chrono::steady_clock::now();
+    const int final_bmeta_fsync_result = fsync(bmeta_fd);
+    profile.metadata_fsync_ns += ElapsedNs(final_bmeta_fsync_t0);
+    if (final_bmeta_fsync_result < 0) {
         error = std::error_code(errno, std::system_category()); // Final sync bmeta failed
         close(sstable_fd);
         close(bmeta_fd);
@@ -820,9 +999,12 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         return std::nullopt;
     }
     flush_segment_hashes();
-    if (!WriteSstableTrlSegment(trl_map, data_directory,
-                                current_sstable_segment_id,
-                                zstd_compression_level, error)) {
+    const auto final_trl_segment_t0 = std::chrono::steady_clock::now();
+    const bool final_trl_segment_ok = WriteSstableTrlSegment(
+        trl_map, data_directory, current_sstable_segment_id,
+        zstd_compression_level, error);
+    profile.trl_segment_ns += ElapsedNs(final_trl_segment_t0);
+    if (!final_trl_segment_ok) {
         close(sstable_fd);
         close(bmeta_fd);
         close(csmeta_fd);
@@ -854,7 +1036,10 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     }
 
     // Sync both files
-    if (fsync(vpmeta_fd) < 0) {
+    const auto vpmeta_fsync_t0 = std::chrono::steady_clock::now();
+    const int vpmeta_fsync_result = fsync(vpmeta_fd);
+    profile.metadata_fsync_ns += ElapsedNs(vpmeta_fsync_t0);
+    if (vpmeta_fsync_result < 0) {
         error = std::error_code(errno, std::system_category()); // Sync vpmeta failed
         close(vpmeta_fd);
         return std::nullopt;
@@ -899,7 +1084,10 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     }
     
     // Sync csmeta file
-    if (fsync(csmeta_fd) < 0) {
+    const auto csmeta_fsync_t0 = std::chrono::steady_clock::now();
+    const int csmeta_fsync_result = fsync(csmeta_fd);
+    profile.metadata_fsync_ns += ElapsedNs(csmeta_fsync_t0);
+    if (csmeta_fsync_result < 0) {
         error = std::error_code(errno, std::system_category()); // Sync csmeta failed
         close(csmeta_fd);
         return std::nullopt;
@@ -920,6 +1108,9 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     // Move chunk entries and inter-chunk separators to metadata
     metadata.chunks = std::move(chunk_objects);
     metadata.chunk_separators = std::move(chunk_seps);
+    // The initial SST is emitted even when no rollover occurs.
+    ++profile.sstables_emitted;
+    profile.success = true;
     
     return metadata;
 }

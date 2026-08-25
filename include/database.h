@@ -38,6 +38,26 @@ namespace axiom {
 class FlushSortExecutor;
 class CompactionExecutor;
 
+// Fixed-point denominator for the L0 admission curve. If x is the fractional
+// count of live generations and F is the full-speed count, admission is
+// min(1, 1 / (x - F)). Thus generation F+1 still runs at full speed, then the
+// rate falls continuously rather than at whole-generation boundaries.
+inline uint64_t L0AdmissionDivisorMilli(
+    size_t logical_runs,
+    uint32_t runs_per_generation,
+    uint32_t full_speed_generations) {
+    if (runs_per_generation == 0) return 1000;
+    const __uint128_t full_runs =
+        static_cast<__uint128_t>(full_speed_generations) *
+        runs_per_generation;
+    if (logical_runs <= full_runs) return 1000;
+    const __uint128_t scaled =
+        (static_cast<__uint128_t>(logical_runs) - full_runs) * 1000u /
+        runs_per_generation;
+    if (scaled <= 1000u) return 1000;
+    return scaled > UINT64_MAX ? UINT64_MAX : static_cast<uint64_t>(scaled);
+}
+
 // Configuration options for the database
 struct DatabaseConfig {
     // Initial number of memtables per MemtableSet. Each is its own shared_mutex
@@ -158,6 +178,13 @@ struct DatabaseConfig {
     // Independently live L0 generations. Each owns exactly k_l0 bucket IDs
     // and a separate routing level, so headroom does not widen L0 values.
     uint32_t l0_max_generations = 4;
+
+    // Initial generations admitted without L0-debt pacing. Above this point,
+    // admission follows min(1, 1 / (x - full_speed_generations)), where x is
+    // fractional L0 occupancy in generations. The separate maximum above is
+    // still the structural hard stop. Values at or above the maximum disable
+    // the inverse portion while retaining that stop.
+    uint32_t l0_full_speed_generations = 2;
 
     // When an oldest L0 generation can be completed by bounded immutable
     // MemtableSets, merge its existing disk runs and those sealed sets
@@ -463,6 +490,29 @@ public:
     uint64_t GetCoalescedL0MaxBatch() const {
         return coalesced_l0_max_batch_.load(std::memory_order_relaxed);
     }
+    struct L0GenerationStats {
+        uint32_t configured_generations = 0;
+        uint32_t full_speed_generations = 0;
+        uint32_t runs_per_generation = 0;
+        size_t current_logical_runs = 0;
+        size_t peak_logical_runs = 0;
+        uint64_t current_admission_divisor_milli = 1000;
+        uint64_t peak_admission_divisor_milli = 1000;
+    };
+    L0GenerationStats GetL0GenerationStats() const {
+        const size_t current = bucket_id_allocator_
+            ? bucket_id_allocator_->GetLogicalRunCountInTier(0) : 0;
+        return {config_.l0_max_generations,
+                config_.l0_full_speed_generations,
+                config_.k_l0,
+                current,
+                peak_l0_logical_runs_.load(std::memory_order_relaxed),
+                L0AdmissionDivisorMilli(
+                    current, config_.k_l0,
+                    config_.l0_full_speed_generations),
+                peak_l0_admission_divisor_milli_.load(
+                    std::memory_order_relaxed)};
+    }
     struct CompactionConcurrencyStats {
         uint64_t active;
         uint64_t peak;
@@ -574,7 +624,11 @@ public:
     
     // In-memory fence/metadata footprint, aggregated across live buckets.
     struct FenceMemory {
-        uint64_t compressed_chunk_seps = 0;  // zstd blocks (intra-chunk separators)
+        uint64_t compressed_chunk_seps = 0;  // all encoded intra-chunk separator blobs
+        uint64_t restart_chunk_seps = 0;
+        uint64_t legacy_chunk_seps = 0;
+        uint64_t restart_chunks = 0;
+        uint64_t legacy_chunks = 0;
         uint64_t inter_chunk_seps = 0;       // raw inter-chunk separators
         uint64_t fence_pointers_raw = 0;
         uint64_t valid_bitmaps = 0;
@@ -585,6 +639,7 @@ public:
     };
     FenceMemory GetFenceMemory() const {
         FenceMemory fm;
+        uint64_t encoded_chunks = 0;
         std::shared_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
         for (const auto& [id, md] : bucket_metadata_) {
             fm.buckets++;
@@ -593,9 +648,17 @@ public:
             fm.sstable_ids += md->sstable_ids.size() * sizeof(uint64_t);
             for (const auto& c : md->chunks) {
                 fm.compressed_chunk_seps += c.compressed_data.size();
+                ++encoded_chunks;
                 fm.chunk_structs += sizeof(c);
             }
             for (const auto& sep : md->chunk_separators) fm.inter_chunk_seps += sep.size();
+        }
+        if (RestartFenceEnabled()) {
+            fm.restart_chunk_seps = fm.compressed_chunk_seps;
+            fm.restart_chunks = encoded_chunks;
+        } else {
+            fm.legacy_chunk_seps = fm.compressed_chunk_seps;
+            fm.legacy_chunks = encoded_chunks;
         }
         fm.total = fm.compressed_chunk_seps + fm.inter_chunk_seps + fm.fence_pointers_raw +
                    fm.valid_bitmaps + fm.sstable_ids + fm.chunk_structs;
@@ -671,10 +734,10 @@ public:
     // multi-minute drain rather than as backpressure at the time it was incurred.
     //
     // WritePressurePct normalises every stage onto one scale so they can be compared:
-    //   100 == that stage's slowdown threshold, 200 == its stop threshold.
-    // Both stages happen to place stop at 2x slowdown (flush 4/2 sets, compaction 4/2
-    // trigger-multiples), so a single pair of thresholds governs all of them and adding a
-    // future stage means adding one term here, not another gate in Put.
+    //   100 == that stage requests slowdown, 200 == its hard stop.
+    // The L0 term additionally publishes a continuous inverse-rate divisor;
+    // the common token bucket applies it when L0 wins or any worse stage is
+    // already applying pressure.
     // True when `tier` is full AND something upstream needs room in it -- the
     // demand-driven merge condition. Shared by the scheduler and CompactionQuiescent so
     // "work remains" cannot mean two different things in the two places.
@@ -781,6 +844,15 @@ private:
     // Assigned at MemtableSet creation, before parallel flush completion can
     // reorder runs. Physical IDs are recyclable and are never an age source.
     std::atomic<uint64_t> next_l0_set_ordinal_{0};
+    // Includes complete and in-flight physical L0 runs. Updated only at run
+    // allocation/reopen boundaries, so it is off every per-record path.
+    std::atomic<size_t> peak_l0_logical_runs_{0};
+    // Current and peak fixed-point denominators for the inverse L0 admission
+    // curve. 1000 means full speed; 1750 means 1/1.75 of the observed flush
+    // rate. Updated at L0 allocation and scheduler scan boundaries, never per
+    // record.
+    std::atomic<uint64_t> l0_admission_divisor_milli_{1000};
+    std::atomic<uint64_t> peak_l0_admission_divisor_milli_{1000};
     // ─── HAZARD SLOTS: writer admission WITHOUT shared cache lines ───
     //
     // MEASURED. Making active_set_mutex_ shared (c1ba5eb) bought +19.6% churn by
@@ -1594,6 +1666,7 @@ private:
         std::vector<std::pair<MemtableSet*, std::string>> flush_batch);
     void AccountImmutableMemtableSet();
     void WaitForImmutableMemtableSlot();
+    void ObserveL0LogicalRuns();
     void CompactionWorkerThread();
     // Scan tiers for one qualifying merge and run it. Returns true if a merge ran.
     bool TryCompactOneTier();
@@ -1601,9 +1674,6 @@ private:
     // output tier before a merge is allowed to allocate into it.
     bool EnsureTierExists(uint32_t tier);
     bool DeepenBeforeBottom(uint64_t expected_geometry_epoch);
-    uint64_t GeometricTierCapacityEntries(uint32_t tier) const;
-    uint8_t GeometricTierCapacityBitSpacePower(uint32_t tier) const;
-    void RestoreGeometricCapacityFloors();
     void RegradeEmptiedTier(uint32_t tier);
     bool PersistTierLayout(uint32_t active_graded_tiers) const;
     void CreateNewWAL();

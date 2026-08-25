@@ -155,6 +155,26 @@ int main() {
                   << metadata->chunk_separators.size() << '\n';
         return 1;
     }
+    if (axiom::RestartFenceEnabled()) {
+        size_t restart_chunks = 0;
+        for (size_t i = 0; i < metadata->chunks.size(); ++i) {
+            const auto& chunk = metadata->chunks[i];
+            if (!axiom::IsRestartFenceBlob(chunk.compressed_data)) {
+                std::cerr << "restart-mode flush emitted a legacy chunk\n";
+                return 1;
+            }
+            ++restart_chunks;
+            if (metadata->dump_chunk_separators(i).size() !=
+                chunk.num_separators) {
+                std::cerr << "flagged flush emitted an undecodable restart chunk\n";
+                return 1;
+            }
+        }
+        if (restart_chunks != metadata->chunks.size()) {
+            std::cerr << "restart-mode flush did not encode every chunk as restart\n";
+            return 1;
+        }
+    }
 
     std::vector<std::string> sstable_paths;
     sstable_paths.reserve(metadata->sstable_ids.size());

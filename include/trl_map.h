@@ -618,6 +618,25 @@ public:
                                             double fill_target = 0.785,
                                             uint32_t desired_keff = 0);
 
+    // Prepare an ordinary multi-value destination for the population owned by
+    // a compaction which has already been claimed. The bound contains only
+    // routes resident in the destination plus routes consumed by that active
+    // compaction; it is never a tier-lifetime or future-run reservation.
+    //
+    // A required quotient growth is published as the same parent-local lazy
+    // migration used by the governor. Compaction route batches split the old
+    // parents they touch and immediately write into the successors, allowing
+    // the migration to run inside the producing compaction instead of as a
+    // serialized post-merge copy.
+    RegenerationCapacityResult PrepareLevelForActiveIncoming(
+        uint32_t level_idx, uint64_t active_population_bound,
+        uint32_t desired_keff, uint64_t* drain_hold_token);
+    // Release only the exact compaction-owned migration returned above. The
+    // epoch token prevents stale cleanup from releasing a later migration on
+    // the same reusable physical level.
+    bool ReleaseActiveIncomingMigration(uint32_t level_idx,
+                                        uint64_t drain_hold_token);
+
 
     // Start a replace epoch covering num_chunks chunks. Replace semantics must apply exactly
     // ONCE per chunk per merge: the body streams hashes in ~8M batches and each batch is
@@ -643,6 +662,13 @@ public:
     uint32_t ContractKeffForLevel(uint32_t level_index, uint64_t n_projected,
                                   const std::vector<uint32_t>& consumed = {},
                                   bool diagnostics = true) const;
+    // Choose the quotient width that minimizes resident routing bytes for a
+    // physical-entry population while preserving one map-wide K.  The
+    // candidate cost includes packed lookahead bits, allocated Chunk segments,
+    // and the per-chunk lock table; value/continuation bits are constant across
+    // candidates and therefore do not affect the minimizing bsp.
+    static uint8_t MemoryOptimalBitSpacePower(uint64_t physical_entries,
+                                               uint32_t contract_keff);
     // A geometric depth insertion opens one new growth epoch.  Full-hash
     // regeneration boundaries (empty-level birth and bottom replacement) may
     // reserve that epoch's next K bit without forcing already-populated levels
@@ -658,12 +684,6 @@ public:
     uint32_t GetDurableTailLevelKeff() const {
         return durable_tail_level_keff_;
     }
-    // A level created or regenerated directly at a geometric lifetime
-    // capacity has already paid for those quotient slots. Keep that physical
-    // level from being reactively narrowed below the paid geometry and then
-    // copied back upward as later runs arrive. The floor is derived by the DB
-    // from persisted fanout geometry; it is not a workload tuning parameter.
-    void SetLevelLoadBitSpaceFloor(uint32_t level_index, uint8_t bsp);
     // Set a level's field width so bsp+lookahead equals an already-computed
     // contract K.  Used by stable-value bottom commits after exact output count
     // is known; geometry is then re-witnessed from the output hash stream.
@@ -706,7 +726,7 @@ public:
     // Widen a level's value SPACE to k_new routable values, moving valueMax and valueBits
     // together (the field must name every value in the span). Repacks entries via the
     // relad path; the stored value is unchanged. Only ever widens.
-    void WidenLevelValueSpace(size_t level_index, uint32_t k_new);
+    bool WidenLevelValueSpace(size_t level_index, uint32_t k_new);
 
     // Replenish the lookahead width for a freshly created bucket (run) ID.
     // Contract: the caller guarantees no live TRLMap entries carry `value`
@@ -1076,20 +1096,31 @@ private:
         size_t old_num_chunks = 0;
         // Widen-only, level-local descending authority frontier. Parents with
         // local index <= frontier remain authoritative; parents above it have
-        // published children 2i/2i+1 and retired their buffers. -1 means the
+        // published their eager one-bit children and retired their buffers. -1 means the
         // widened level is fully migrated. old_chunk_valid remains the general
         // redirect mechanism for narrow/rela and for lock-then-recheck.
         std::atomic<int64_t> widen_frontier{-1};
         uint64_t widen_old_base_chunk = 0;
         uint64_t widen_old_chunk_count = 0;
-        // A stable-bottom fold may leave a one-bit widen published while its
+        // A quotient widen may remain published while foreground/compaction
         // route work migrates parents on first touch.  The existing authority
         // byte and old-parent lock are the complete state machine: authority
         // remains 1 while the lock owner splits, then release-flips to 0 only
-        // after both children are complete.  No per-entry or second per-chunk
-        // state is required.
+        // after all successor children are complete. No per-entry or second per-chunk
+        // state is required.  The historical name is retained because it is
+        // also the permission bit used by every redirect-aware route path.
         bool lazy_regeneration_widen = false;
+        // True only when the lazy widen belongs to a stable-bottom full-hash
+        // refresh. Ordinary governor widens preserve K and do not open an
+        // alternate-width epoch.
+        bool full_hash_regeneration = false;
         uint32_t modified_level = UINT32_MAX;
+        // A compaction-created ordinary widen is demand-driven by that exact
+        // compaction until it releases this hold. The background worker may
+        // then drain cold parents. Ownership is independent of global merge
+        // masks, so unrelated transitions cannot suppress or release it.
+        std::atomic<bool> background_drain_held{false};
+        uint64_t ownership_epoch = 0;
         std::atomic<uint64_t> demand_flips{0};
         std::atomic<uint64_t> demand_split_ns{0};
         // Chunks flipped old->staging so far. Diagnostic only: the memory walk
@@ -1203,10 +1234,10 @@ private:
     Chunk& StagingChunkForWrite(const MigrationState& mig, uint64_t cidx);
     static void FreeChunkSegs(Chunk** segs, size_t num_segs);
     Layout* layout_ = nullptr;  // read via rcu_dereference inside read-side sections
-    bool multi_level_enabled_ = false;
+    std::atomic<bool> multi_level_enabled_{false};
 
     std::unique_ptr<std::atomic<uint64_t>[]> level_packed_entry_counts_;
-    size_t level_packed_entry_counts_len_ = 0;
+    std::atomic<size_t> level_packed_entry_counts_len_{0};
 
     // Global HyperLogLog over key hashes. Live writes observe all 64 bits;
     // restart observes the high-bit prefixes retained by durable .trl
@@ -1232,22 +1263,47 @@ private:
     // it keeps the writer from faulting, it does not keep the data.
     //
     // A writer registers here BEFORE loading the segment pointer and clears after its
-    // post-emit add. Release requires BOTH counters at zero. Both interleavings are then
-    // safe: if release sees the registration it declines; if it does not, it has already
-    // nulled the pointer, so the writer's own load returns null and EnsureSegment gives it
-    // a fresh segment that release is not holding.
+    // post-emit add. Reclamation atomically changes an exact zero to CLOSED before
+    // touching the pointer. It therefore either observes an existing writer and
+    // declines, or prevents a new writer from entering until detachment is complete.
     //
     // Fixed kTrlMaxLevels array: per-level, never per-item, so it does not scale with
     // database size.
+    // The high bit is an atomic close gate used by segment reclamation. A
+    // releaser may detach storage only after changing an exact zero to CLOSED;
+    // writers refuse to enter while CLOSED. This closes the check-to-detach
+    // race that a plain "load == 0" cannot close.
+    static constexpr uint32_t kLevelWritersClosed = uint32_t{1} << 31;
     std::atomic<uint32_t> level_writers_[kTrlMaxLevels] = {};
 
     // RAII registration for the above.
     struct LevelWriterGuard {
         std::atomic<uint32_t>* slot;
         explicit LevelWriterGuard(std::atomic<uint32_t>* s) : slot(s) {
-            if (slot) slot->fetch_add(1, std::memory_order_acq_rel);
+            if (slot == nullptr) return;
+            uint32_t state = slot->load(std::memory_order_acquire);
+            for (;;) {
+                if ((state & kLevelWritersClosed) != 0) {
+                    std::this_thread::yield();
+                    state = slot->load(std::memory_order_acquire);
+                    continue;
+                }
+                if ((state & ~kLevelWritersClosed) ==
+                    kLevelWritersClosed - 1)
+                    std::abort();
+                if (slot->compare_exchange_weak(
+                        state, state + 1, std::memory_order_acq_rel,
+                        std::memory_order_acquire))
+                    break;
+            }
         }
-        ~LevelWriterGuard() { if (slot) slot->fetch_sub(1, std::memory_order_acq_rel); }
+        ~LevelWriterGuard() {
+            if (slot) {
+                const uint32_t old =
+                    slot->fetch_sub(1, std::memory_order_acq_rel);
+                if (old == 0 || (old & kLevelWritersClosed) != 0) std::abort();
+            }
+        }
         LevelWriterGuard(const LevelWriterGuard&) = delete;
         LevelWriterGuard& operator=(const LevelWriterGuard&) = delete;
     };
@@ -1258,18 +1314,20 @@ private:
     // where the widen is a precondition rather than an optimisation.
     bool WidenLevelBitspace(size_t level_index, bool blocking = false,
                             bool lazy_regeneration_widen = false,
-                            uint32_t regeneration_keff_target = 0);
+                            uint32_t regeneration_keff_target = 0,
+                            bool full_hash_regeneration = false,
+                            uint32_t quotient_bsp_target = 0,
+                            bool hold_background_drain = false);
 
     // Narrow trigger: fill (avg entries/slot) below this fraction of a full slot
     // triggers a halving of bitspace. Held strictly below the widen fill ratio
     // (hysteresis band) so a level cannot oscillate. <= 0 disables narrowing.
     double level_load_narrow_threshold_ = 0.0;
-    // K-governor (docs/trlmap_k_governor.md): when > 0, the worker abandons the
-    // widen/narrow thresholds and instead drives each level's bsp toward
-    // round(log2(N_i / target)), i.e. target fill = this value (~ln2 = 0.69).
-    // 0 = legacy threshold mode. Debounce state (below) suppresses reacting to
-    // transient N swings: a target must persist kGovernorStable polls before the
-    // worker steps toward it.
+    // K-governor enable. When both this and the FPR target are positive, the
+    // worker preserves one global K and chooses the per-level bsp/la split by
+    // exact resident-byte cost. In legacy no-FPR mode this remains the fill
+    // target. Debounce state (below) suppresses reacting to transient N swings:
+    // a target must persist kGovernorStable polls before the worker steps.
     double level_load_governor_target_ = 0.0;
     // Governor target negative-query FPR p: when > 0, one K is maintained from
     // distinct key-hash cardinality (via rela), and the per-level bsp/la split
@@ -1278,11 +1336,8 @@ private:
     double level_load_governor_fpr_ = 0.0;
     // Birth-time K horizon established by geometric deepening.  This is not a
     // global eager-migration target: a level below the floor stays at the live
-    // cardinality contract until compaction regenerates it, while a level at
-    // or above the floor is never narrowed back below it.
+    // cardinality contract until compaction regenerates it.
     std::atomic<uint32_t> regeneration_keff_floor_{0};
-    std::array<std::atomic<uint8_t>, kTrlMaxLevels>
-        level_load_bsp_floors_{};
 
     // Levels in merge transition (bit i = level i; kTrlMaxLevels = 64).
     // The rewrite overlap (insert-before-remove) double-counts keys: a
@@ -1296,6 +1351,7 @@ private:
     // DB scheduler at claim/output allocation, cleared in its unclaim path.
     std::atomic<uint64_t> contract_zero_mask_{0};
     std::atomic<uint64_t> action_freeze_mask_{0};
+    std::atomic<uint64_t> next_migration_ownership_epoch_{1};
     std::vector<int> governor_prev_target_;   // per-level last (bsp,la) target key
     std::vector<int> governor_stable_;        // per-level consecutive-poll count
     std::vector<long long> governor_last_migrate_;  // per-level poll of last migration
@@ -1316,7 +1372,6 @@ private:
     std::chrono::milliseconds level_load_poll_period_{1000};
 
     // Serialized with widen_mutex_. Set to target cfg during intra-level widen; empty when steady.
-    std::vector<std::optional<LevelConfig>> level_pending_cfg_;
     std::mutex widen_mutex_;
     // Guards on-demand segment attach for BOTH the live and staging chunk tables.
     //
@@ -1534,8 +1589,8 @@ private:
     // Shared core of WidenLevelBitspace, NarrowLevelBitspace and AddLevel
     // (widen_mutex_ must be held): rebuild the layout for new_cfgs via the
     // staging migration. Exactly one of widened_level / narrowed_level may be
-    // >= 0. widened_level >= 0: that level's bitSpacePower grew by one (its
-    // chunks split-repack, chunks after it shift up, its value_widths decrement).
+    // >= 0. widened_level >= 0: that level's bitSpacePower grew by one or more
+    // bits (its chunks split-repack and its value_widths lose the same prefix).
     // narrowed_level >= 0: that level's bitSpacePower shrank by one (its sibling
     // chunk pairs merge-repack, chunks after it shift down, its value_widths
     // increment). Both -1: pure level append (every chunk handle-transfers, new
@@ -1543,7 +1598,16 @@ private:
     void RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                                  int widened_level, int narrowed_level = -1,
                                  int relad_level = -1, int resized_empty_level = -1,
-                                 bool lazy_regeneration_widen = false);
+                                 bool lazy_regeneration_widen = false,
+                                 bool full_hash_regeneration = false,
+                                 bool hold_background_drain = false);
+    // Publish a geometry/encoding change for a structurally empty level
+    // without entering the map-wide migration namespace. If another level is
+    // lazily migrating, its old-parent base must remain unchanged; completion
+    // adopts this independently published state from the live snapshot.
+    // Caller holds width_freeze_ exclusively and widen_mutex_.
+    bool PublishIndependentEmptyLevelMutationLocked(
+        const std::vector<LevelConfig>& new_cfgs, size_t level_index);
     bool PrepareLazyWidenParentForHashWidthFrozen(const Layout& lay,
                                                   uint32_t level_idx,
                                                   uint64_t hash);
@@ -1558,6 +1622,10 @@ private:
     void CompleteLazyWidenMigrationLocked(Layout* migration_layout,
                                           uint64_t* tail_flips,
                                           uint64_t* tail_split_ns);
+    // Drain a published quotient widen while ordinary route work remains
+    // admitted through the same shared width freeze. Returns true when it
+    // observed an incremental migration (completed or still in progress).
+    bool DrainLazyWidenMigration();
     void RemoveMatchingFromLevel(const Layout& lay, uint32_t level_idx, uint64_t hash,
                                  std::unordered_map<uint16_t, int>& to_remove);
     // One batched removal request for RemoveRoutesByHashBatch: a hash routed

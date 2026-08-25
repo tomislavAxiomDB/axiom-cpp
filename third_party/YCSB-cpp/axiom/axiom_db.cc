@@ -144,10 +144,39 @@ void PrintMemoryPeak() {
             << " recycled_slabs=" << m.recycled_slab_bytes
             << " routing=" << memory_peak.routing_bytes
             << " fences=" << memory_peak.fences.total
+            << " fence_encoded="
+            << memory_peak.fences.compressed_chunk_seps
+            << " fence_restart=" << memory_peak.fences.restart_chunk_seps
+            << " fence_legacy=" << memory_peak.fences.legacy_chunk_seps
+            << " fence_restart_chunks=" << memory_peak.fences.restart_chunks
+            << " fence_legacy_chunks=" << memory_peak.fences.legacy_chunks
             << " malloc_arena=" << memory_peak.malloc_arena
             << " malloc_mmap=" << memory_peak.malloc_mmap
             << " malloc_inuse=" << memory_peak.malloc_inuse
             << " malloc_free=" << memory_peak.malloc_free << '\n';
+
+  const auto& fs = axiom::FenceFormatBuildStats();
+  const uint64_t selected = fs.selected_bytes.load(std::memory_order_relaxed);
+  std::cerr << "[axiom-fence-format] mode="
+            << (axiom::RestartFenceEnabled() ? "restart" : "legacy")
+            << " chunks="
+            << fs.chunks_considered.load(std::memory_order_relaxed)
+            << " restart_chunks="
+            << fs.restart_selected.load(std::memory_order_relaxed)
+            << " legacy_chunks="
+            << fs.legacy_selected.load(std::memory_order_relaxed)
+            << " restart_bytes="
+            << fs.restart_bytes.load(std::memory_order_relaxed)
+            << " legacy_bytes="
+            << fs.legacy_bytes.load(std::memory_order_relaxed)
+            << " selected_bytes=" << selected
+            << " encode_failures="
+            << fs.restart_encode_failures.load(std::memory_order_relaxed)
+            << " oversize_aborts="
+            << fs.restart_oversize_aborts.load(std::memory_order_relaxed)
+            << " build_workspace_peak="
+            << fs.build_workspace_peak.load(std::memory_order_relaxed)
+            << '\n';
 }
 
 void CaptureRoutingMemory(axiom::Database* db) {
@@ -405,6 +434,53 @@ void PrintIoSchedulerStats(const char* phase) {
   }
   std::cerr << '\n';
 }
+
+void PrintFlushProfile(const char* phase) {
+  const auto p = axiom::GetFlushProfileStats();
+  std::cerr << "[axiom-flush-profile] phase=" << phase
+            << " flushes=" << p.flushes
+            << " successful=" << p.successful_flushes
+            << " records_snapshotted=" << p.records_snapshotted
+            << " records_emitted=" << p.records_emitted
+            << " sstables=" << p.sstables_emitted
+            << " chunks=" << p.chunks_emitted
+            << " total_ns=" << p.total_ns
+            << " snapshot_sort_ns=" << p.snapshot_sort_ns
+            << " page_acquire_ns=" << p.page_acquire_ns
+            << " page_drain_ns=" << p.page_drain_ns
+            << " route_batch_ns=" << p.route_batch_ns
+            << " route_witness_ns=" << p.route_witness_ns
+            << " fence_encode_ns=" << p.fence_encode_ns
+            << " sstable_fsync_ns=" << p.sstable_fsync_ns
+            << " metadata_fsync_ns=" << p.metadata_fsync_ns
+            << " trl_segment_ns=" << p.trl_segment_ns << '\n';
+}
+
+void PrintL0Debt(axiom::Database* db, const char* phase) {
+  const auto s = db->GetL0GenerationStats();
+  const uint64_t runs_per_generation =
+      std::max<uint32_t>(1, s.runs_per_generation);
+  const uint64_t capacity =
+      static_cast<uint64_t>(s.configured_generations) * runs_per_generation;
+  const auto generations_for = [runs_per_generation](size_t runs) {
+    return (static_cast<uint64_t>(runs) + runs_per_generation - 1) /
+           runs_per_generation;
+  };
+  std::cerr << "[axiom-l0-debt] phase=" << phase
+            << " configured_generations=" << s.configured_generations
+            << " full_speed_generations=" << s.full_speed_generations
+            << " runs_per_generation=" << s.runs_per_generation
+            << " capacity_runs=" << capacity
+            << " current_runs=" << s.current_logical_runs
+            << " current_generations=" << generations_for(s.current_logical_runs)
+            << " current_admission_divisor_milli="
+            << s.current_admission_divisor_milli
+            << " peak_runs=" << s.peak_logical_runs
+            << " peak_generations=" << generations_for(s.peak_logical_runs)
+            << " peak_admission_divisor_milli="
+            << s.peak_admission_divisor_milli
+            << '\n';
+}
 }
 
 namespace ycsbc {
@@ -465,6 +541,23 @@ void AxiomDB::Init() {
       c.delayed_write_bytes_per_sec);
   c.max_immutable_memtable_sets = U64(
       *props_, "axiom.max_immutable_memtable_sets", c.max_immutable_memtable_sets);
+  const uint64_t l0_max_generations = U64(
+      *props_, "axiom.l0_max_generations", c.l0_max_generations);
+  if (l0_max_generations == 0 ||
+      l0_max_generations > axiom::kTrlMaxLevels - 3) {
+    throw std::runtime_error(
+        "axiom.l0_max_generations must be in [1,61]");
+  }
+  c.l0_max_generations = static_cast<uint32_t>(l0_max_generations);
+  const uint64_t l0_full_speed_generations = U64(
+      *props_, "axiom.l0_full_speed_generations",
+      c.l0_full_speed_generations);
+  if (l0_full_speed_generations > axiom::kTrlMaxLevels - 3) {
+    throw std::runtime_error(
+        "axiom.l0_full_speed_generations must be in [0,61]");
+  }
+  c.l0_full_speed_generations =
+      static_cast<uint32_t>(l0_full_speed_generations);
   c.malloc_trim_interval_ms = U64(
       *props_, "axiom.malloc_trim_interval_ms", c.malloc_trim_interval_ms);
   c.num_flush_threads = U64(*props_, "axiom.flush_threads", 8);
@@ -511,6 +604,9 @@ void AxiomDB::Init() {
             << " expected_entry_bytes=" << c.memtable_expected_entry_bytes
             << " adaptive_memtable_bytes=" << c.max_adaptive_memtable_size
             << " max_immutable_sets=" << c.max_immutable_memtable_sets
+            << " l0_max_generations=" << c.l0_max_generations
+            << " l0_full_speed_generations="
+            << c.l0_full_speed_generations
             << " delayed_write_bps=" << c.delayed_write_bytes_per_sec
             << " flush_slowdown_sets=" << c.flush_backlog_slowdown_sets
             << " flush_stop_sets=" << c.flush_backlog_stop_sets
@@ -591,6 +687,16 @@ void AxiomDB::Cleanup() {
                 << " inflight=" << io.inflight[i] << '\n';
     }
     PrintIoSchedulerStats("foreground");
+    PrintFlushProfile("foreground");
+    PrintL0Debt(db_.get(), "foreground");
+    const auto memtable_locks = axiom::Memtable::GetLockStats();
+    std::cerr << "[axiom-memtable-locks] phase=foreground"
+              << " exclusive_acquires=" << memtable_locks.ex_acq
+              << " exclusive_contended=" << memtable_locks.ex_contend
+              << " exclusive_wait_ns=" << memtable_locks.ex_wait_ns
+              << " read_probes=" << memtable_locks.sh_acq
+              << " read_probe_contended=" << memtable_locks.sh_contend
+              << '\n';
     uint64_t cpu_before[axiom::CpuAccount::kNumCpuClasses]{};
     uint64_t cpu_wall_before[axiom::CpuAccount::kNumCpuClasses]{};
     uint64_t cpu_spans_before[axiom::CpuAccount::kNumCpuClasses]{};
@@ -656,6 +762,8 @@ void AxiomDB::Cleanup() {
                 << " inflight=" << io_after_cleanup.inflight[i] << '\n';
     }
     PrintIoSchedulerStats("settled");
+    PrintFlushProfile("settled");
+    PrintL0Debt(db_.get(), "settled");
     for (int i = 0; i < axiom::CpuAccount::kNumCpuClasses; ++i) {
       const auto c = static_cast<axiom::CpuAccount::Class>(i);
       const auto& counters = axiom::CpuAccount::Instance()[c];
@@ -785,6 +893,21 @@ void AxiomDB::Cleanup() {
                 << " fallback_passes=" << rs.fallback_passes
                 << " zero_cand_reappear=" << rs.zero_cand_reappear << '\n';
     }
+    const auto& fence_lookup = axiom::BucketMetadata::Fence();
+    std::cerr << "[axiom-fence-lookup] calls="
+              << fence_lookup.calls.load(std::memory_order_relaxed)
+              << " restart_calls="
+              << fence_lookup.restart_calls.load(std::memory_order_relaxed)
+              << " restart_decode_failures="
+              << fence_lookup.restart_decode_failures.load(
+                     std::memory_order_relaxed)
+              << " legacy_cache_hits="
+              << fence_lookup.chunk_hits.load(std::memory_order_relaxed)
+              << " legacy_cache_misses="
+              << fence_lookup.chunk_misses.load(std::memory_order_relaxed)
+              << " separators_compared="
+              << fence_lookup.seps_walked.load(std::memory_order_relaxed)
+              << '\n';
     if (routing_requires_reopen) {
       std::cerr << "[axiom-routing-final] state=rollback-requires-reopen "
                    "metrics_suppressed=1 durable_sources_retained=1\n";

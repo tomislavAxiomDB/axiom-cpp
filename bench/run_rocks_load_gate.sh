@@ -13,8 +13,10 @@ target=$1
 record_count=$2
 result_dir=$3
 threads=${4:-16}
+nofile_limit=${ROCKS_YCSB_NOFILE_LIMIT:-262144}
 block_size=${ROCKS_YCSB_BLOCK_SIZE:-8192}
 block_align=${ROCKS_YCSB_BLOCK_ALIGN:-false}
+max_open_files=${ROCKS_YCSB_MAX_OPEN_FILES:--1}
 write_buffer_size=${ROCKS_YCSB_WRITE_BUFFER_SIZE:-}
 max_write_buffers=${ROCKS_YCSB_MAX_WRITE_BUFFERS:-}
 min_write_buffers_to_merge=${ROCKS_YCSB_MIN_WRITE_BUFFERS_TO_MERGE:-}
@@ -46,6 +48,25 @@ if [[ ! -f ${workload} ]]; then
   exit 2
 fi
 
+case ${nofile_limit} in
+  ''|*[!0-9]*) printf 'invalid open-file limit: %s\n' "${nofile_limit}" >&2; exit 2 ;;
+esac
+hard_nofile_limit=$(ulimit -Hn)
+if [[ ${hard_nofile_limit} != unlimited ]] && (( nofile_limit > hard_nofile_limit )); then
+  printf 'requested open-file limit exceeds hard limit: requested=%s hard=%s\n' \
+    "${nofile_limit}" "${hard_nofile_limit}" >&2
+  exit 2
+fi
+current_nofile_limit=$(ulimit -Sn)
+if [[ ${current_nofile_limit} != unlimited ]] && (( current_nofile_limit < nofile_limit )); then
+  if ! ulimit -Sn "${nofile_limit}"; then
+    printf 'unable to raise open-file limit: requested=%s current=%s hard=%s\n' \
+      "${nofile_limit}" "${current_nofile_limit}" "${hard_nofile_limit}" >&2
+    exit 2
+  fi
+fi
+effective_nofile_limit=$(ulimit -Sn)
+
 if [[ -e ${target} ]]; then
   printf 'refusing non-fresh target: %s\n' "${target}" >&2
   exit 2
@@ -76,6 +97,7 @@ append_property() {
 }
 
 append_property rocksdb.write_buffer_size "${write_buffer_size}"
+append_property rocksdb.max_open_files "${max_open_files}"
 append_property rocksdb.max_write_buffer_number "${max_write_buffers}"
 append_property rocksdb.min_write_buffer_number_to_merge "${min_write_buffers_to_merge}"
 append_property rocksdb.max_background_jobs "${max_background_jobs}"
@@ -92,8 +114,9 @@ append_property rocksdb.wal_bytes_per_sync "${wal_bytes_per_sync}"
 command+=(-s -load)
 
 tuning_summary=$(printf \
-  'block_align=%s write_buffer_size=%s max_write_buffers=%s min_write_buffers_to_merge=%s max_background_jobs=%s max_subcompactions=%s target_file_size_base=%s max_bytes_for_level_base=%s l0=%s/%s/%s pipelined_write=%s write_thread_max_yield_usec=%s write_thread_slow_yield_usec=%s wal_bytes_per_sync=%s' \
+  'block_align=%s max_open_files=%s nofile_limit=%s write_buffer_size=%s max_write_buffers=%s min_write_buffers_to_merge=%s max_background_jobs=%s max_subcompactions=%s target_file_size_base=%s max_bytes_for_level_base=%s l0=%s/%s/%s pipelined_write=%s write_thread_max_yield_usec=%s write_thread_slow_yield_usec=%s wal_bytes_per_sync=%s' \
   "${block_align}" \
+  "${max_open_files}" "${effective_nofile_limit}" \
   "${write_buffer_size:-preset}" "${max_write_buffers:-preset}" \
   "${min_write_buffers_to_merge:-preset}" "${max_background_jobs:-preset}" \
   "${max_subcompactions:-preset}" "${target_file_size_base:-preset}" \
@@ -113,6 +136,7 @@ tuning_summary=$(printf \
     "${block_align}"
   printf 'tuning=%s\n' "${tuning_summary}"
   printf 'iostat_device=%s\n' "${iostat_device}"
+  printf 'nofile_limit=%s\n' "${effective_nofile_limit}"
 } > "${status}"
 
 {
@@ -124,6 +148,7 @@ tuning_summary=$(printf \
     "${block_align}"
   printf 'tuning=%s\n' "${tuning_summary}"
   printf 'iostat_device=%s\n' "${iostat_device}"
+  printf 'nofile_limit=%s\n' "${effective_nofile_limit}"
   printf 'completion_boundary=WaitForCompact(flush=true,close_db=true)\n'
   printf 'command='
   printf '%q ' "${command[@]}"

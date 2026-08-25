@@ -1,4 +1,5 @@
 #include "sep_compress.h"   // separator-stream codec knob (read-path Huffman table cost)
+#include "fence_restart.h"
 #include "compaction.h"
 #include "io_retry.h"
 #include <pthread.h>
@@ -2253,18 +2254,12 @@ bool MergePartition(const std::string& data_directory,
     // empty frame). Invariants hold by construction: every chunk emitted
     // exactly once with its final range; inter-chunk separators = chunks - 1.
     auto close_current_chunk = [&](uint64_t end_page) -> bool {
-        static const uint8_t kEmpty = 0;
-        const void* src = separator_acc.empty() ? static_cast<const void*>(&kEmpty)
-                                                : static_cast<const void*>(separator_acc.data());
-        size_t max_compressed_size = ZSTD_compressBound(separator_acc.size());
-        if (max_compressed_size == 0) return false;
-        std::vector<uint8_t> compressed(max_compressed_size);
-        // SEPARATOR stream only -- see the note in src/flush.cpp's close_current_chunk.
-        size_t compressed_size = axiom::CompressSeparators(
-            compressed.data(), max_compressed_size,
-            src, separator_acc.size(), zstd_compression_level);
-        if (ZSTD_isError(compressed_size)) return false;
-        compressed.resize(compressed_size);
+        std::vector<uint8_t> encoded;
+        if (!BuildFenceBlob(separator_acc.data(), separator_acc.size(),
+                            static_cast<uint32_t>(num_seps),
+                            zstd_compression_level, RestartFenceEnabled(),
+                            &encoded))
+            return false;
         ChunkEntry entry;
         entry.start_page_index = chunk_start_page;
         entry.end_page_index = end_page;
@@ -2274,8 +2269,8 @@ bool MergePartition(const std::string& data_directory,
         // filters any chunk whose one-page continuation is not sealed yet.
         entry.readable_end_page_index = end_page + 1;
         entry.num_separators = static_cast<uint32_t>(num_seps);
-        entry.compressed_size = compressed.size();
-        entry.compressed_data = std::move(compressed);
+        entry.compressed_size = encoded.size();
+        entry.compressed_data = std::move(encoded);
         chunk_objects.push_back(std::move(entry));
         // last_key is the final key in the chunk being closed: this callback
         // runs immediately before the first page of the successor chunk is
@@ -3254,7 +3249,7 @@ std::optional<BucketMetadata> CompactRuns(
     const std::function<void(const BucketMetadata&)>& on_output_registered,
     int consumed_level_idx,
     int consumed_level_idx2,
-    const std::function<void(const std::string&)>& on_output_allocated,
+    const std::function<bool(const std::string&)>& on_output_allocated,
     int merge_partitions,
     const std::function<void(const BucketMetadata&)>& on_seal_publish,
     std::optional<uint16_t> output_route_value,
@@ -3304,8 +3299,11 @@ std::optional<BucketMetadata> CompactRuns(
     release_guard.alloc = bucket_id_allocator;
     release_guard.bucket_id = output_bucket_id;
 
-    if (on_output_allocated)
-        on_output_allocated(output_bucket_id);
+    if (on_output_allocated && !on_output_allocated(output_bucket_id)) {
+        error = std::make_error_code(
+            std::errc::resource_unavailable_try_again);
+        return std::nullopt;
+    }
     std::cerr << "[tiering] alloc-out " << output_bucket_id << std::endl;
     const uint32_t output_id = bucket_id_allocator->ParseBucketId(output_bucket_id);
 

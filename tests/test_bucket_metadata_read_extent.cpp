@@ -74,6 +74,19 @@ int main() {
         std::cerr << "in-memory fence/read extents are not independent\n";
         return 1;
     }
+
+    // Publication caches the derived physical extent. Progressive snapshots
+    // copy and extend metadata, so republishing must recompute rather than
+    // retaining the copied value.
+    metadata.CacheNumPagesForPublication();
+    metadata.chunks.front().readable_end_page_index = 3;
+    metadata.CacheNumPagesForPublication();
+    if (metadata.num_pages() != 3) {
+        std::cerr << "republished page extent retained a stale cached value\n";
+        return 1;
+    }
+    metadata.chunks.front().readable_end_page_index = 2;
+    metadata.CacheNumPagesForPublication();
     if (ec = metadata.save_runmeta_atomic(data_dir.string()); ec) {
         std::cerr << "save_runmeta_atomic failed: " << ec.message() << '\n';
         return 1;

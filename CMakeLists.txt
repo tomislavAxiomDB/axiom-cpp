@@ -164,8 +164,29 @@ add_executable(audit_ycsb_bucket EXCLUDE_FROM_ALL
 )
 target_link_libraries(audit_ycsb_bucket PRIVATE axiom_core)
 
+# Compare directly searchable fence candidates against the exact retained
+# legacy bytes in a real database. Excluded from normal builds.
+add_executable(audit_fence_formats EXCLUDE_FROM_ALL
+    bench/audit_fence_formats.cpp
+)
+target_link_libraries(audit_fence_formats PRIVATE axiom_core)
+
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(test_l0_admission_curve
+        tests/test_l0_admission_curve.cpp
+    )
+    target_link_libraries(test_l0_admission_curve PRIVATE axiom_core)
+    add_test(NAME l0_admission_curve COMMAND test_l0_admission_curve)
+
+    add_executable(test_fence_restart
+        tests/test_fence_restart.cpp
+    )
+    target_link_libraries(test_fence_restart PRIVATE axiom_core)
+    add_test(NAME fence_restart COMMAND test_fence_restart)
+    set_tests_properties(fence_restart PROPERTIES
+        ENVIRONMENT "AXIOM_FENCE_RESTART=1")
+
     add_executable(test_bucket_metadata_read_extent
         tests/test_bucket_metadata_read_extent.cpp
     )
@@ -185,6 +206,9 @@ if(BUILD_TESTING)
     )
     target_link_libraries(test_flush_pipeline PRIVATE axiom_core)
     add_test(NAME flush_pipeline COMMAND test_flush_pipeline)
+    add_test(NAME flush_pipeline_restart COMMAND test_flush_pipeline)
+    set_tests_properties(flush_pipeline_restart PROPERTIES
+        ENVIRONMENT "AXIOM_FENCE_RESTART=1")
 
     add_executable(test_page_aligned_format
         tests/test_page_aligned_format.cpp
@@ -238,6 +262,12 @@ if(BUILD_TESTING)
     target_link_libraries(test_trl_governor_freeze PRIVATE axiom_core)
     add_test(NAME trl_governor_freeze COMMAND test_trl_governor_freeze)
     set_tests_properties(trl_governor_freeze PROPERTIES TIMEOUT 10)
+
+    add_executable(test_trl_memory_geometry
+        tests/test_trl_memory_geometry.cpp
+    )
+    target_link_libraries(test_trl_memory_geometry PRIVATE axiom_core)
+    add_test(NAME trl_memory_geometry COMMAND test_trl_memory_geometry)
 
     add_executable(test_geometric_deepening
         tests/test_geometric_deepening.cpp

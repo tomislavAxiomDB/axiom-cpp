@@ -56,16 +56,21 @@ Inputs:
    distinct 64-bit key-hash cardinality (a 16 KiB HyperLogLog) for query FPR.
 2. `p` — target FPR. The accuracy you actually want; becomes an owned dial.
 
-Derived (the whole governor in three lines):
+Derived:
 
 ```
-bsp_i = round( log2( N_i / f_target ) ),  f_target = ln2 ≈ 0.69
 lambda_p = -ln(1-p)
 K        = ceil( log2(U / lambda_p) )
-la_i  = K - bsp_i
+cost_i(bsp) = packed_bits(N_i, K-bsp)
+            + allocated_chunk_segment_bits(bsp)
+            + chunk_lock_bits(bsp)
+bsp_i   = argmin cost_i(bsp)
+la_i    = K - bsp_i
 ```
 
-- `bsp_i` sizes each level's bitspace to optimal fill from its own entry count.
+- `bsp_i` is chosen from the legal integer geometries using the bytes the
+  implementation actually allocates. This includes 4,096-chunk segment
+  rounding instead of approximating the table with a continuous fill target.
 - `K` is the integral output space needed to hold negative-query FPR at `p`.
 - `la_i` is the remainder. Deep/large levels (big bsp) get short lookahead;
   shallow/small levels (small bsp) get long lookahead — all sharing one uniform
@@ -77,7 +82,8 @@ This is exactly parts 2 and 3 of the sizing rule:
 1. `entries == N` (on-disk copies) — **already satisfied for free** (measured
    ratio 1.000; compaction maintains it).
 2. `K` tracks distinct hash cardinality `U` and `p` — the governor's `K`.
-3. `bsp_i` sizes to target fill — the governor's `bsp_i`.
+3. `bsp_i` minimizes live routing bytes for the physical population — the
+   governor's `bsp_i`.
 
 ## 3. Payoffs
 
@@ -97,9 +103,10 @@ This is exactly parts 2 and 3 of the sizing rule:
 
 A control loop (the existing level-load worker) per poll, per level:
 
-1. Read `N_i`, compute `bsp_target = round(log2(N_i / f_target))`, clamped so the
-   level keeps >= 1 chunk (`bsp >= log2(kTrlSlotsPerChunk) = 10`) and pairing is
-   valid for narrow (chunkCount >= 2).
+1. Read `N_i`, enumerate legal `bsp` values, and choose the one minimizing
+   packed lookahead bits plus physically allocated chunk segments and locks.
+   Keep >= 1 chunk (`bsp >= log2(kTrlSlotsPerChunk) = 10`) and at least one
+   lookahead bit.
 2. Step one migration toward target: `bsp_cur < bsp_target` -> widen;
    `bsp_cur > bsp_target` -> narrow. (One step/poll; converges geometrically.)
 3. `la_i = K - bsp_i` follows from the widen/narrow la coupling.
@@ -145,10 +152,8 @@ memory-amplification debt.
 ## 5. Open tensions (design review points)
 
 - **Integer quantization.** `bsp` is integer, so achievable fills are geometric
-  (…0.35, 0.69, 1.38…). We land at the `bsp` whose fill is *nearest* 0.69, not
-  exactly on it. The `la` knob (and `K`) absorb most of the residual; "optimal
-  fill" is really "nearest-integer-to-optimal." Believed small but unverified at
-  scale.
+  and segment allocation is discrete. The byte-cost enumeration handles both
+  directly; there is no rounded continuous target to drift from.
 - **Choosing `p` is policy.** Match RocksDB (~1%)? Stay conservative (0.1%)?
   Everything downstream (bits saved) flows from this number. Owned by us, not the
   governor.
@@ -164,8 +169,9 @@ memory-amplification debt.
 
 ## 6. Build staging
 
-- **Stage 1 (this change): fill targeting.** Worker computes `bsp_target` from
-  `N_i` and `f_target`, steps toward it with a debounce, reusing widen/narrow.
+- **Stage 1 (this change): resident-byte targeting.** Worker computes
+  `bsp_target` from `N_i`, fixed K, packed bits, segment bytes, and lock bytes,
+  then steps toward it with a debounce, reusing widen/narrow.
   Delivers the deepest-level capture and the chunk-table win. `K`/`la` continue
   to follow the existing uniform-K coupling. Selected by config
   `trlmap_governor_fill_target > 0` (0 = legacy threshold mode).
@@ -178,14 +184,14 @@ memory-amplification debt.
        agnostic to the split.
     2. **Split `K` into `(bsp_i, la_i)` per level to minimize memory** — the split
        is FPR-neutral but trades chunk tables (bsp/fill) against buffers (la).
-  Unconstrained, the memory optimum pins `bsp_i = log2(N_i / 0.785)` (fill optimum
-  is K-INDEPENDENT: `C(f) = 1.133/f + log2 f + const(K)`, the K only shifts the
-  curve), so all K variation lands on la — which is why it *looks* like "just
-  adjust la" in the interior. At the boundaries it is genuinely a bsp/la balance:
+  In the continuous approximation the memory optimum pins fill near 0.785
+  (`C(f) = 1.133/f + log2 f + const(K)`), but production enumerates integer bsp
+  and physical segment rounding instead. K only shifts the curve, so all K
+  variation lands on la in the interior. At the boundaries it is genuinely a bsp/la balance:
   a deep level (big bsp) at low K hits `la ≤ floor` and must instead **raise fill
   (lower bsp)** to keep contributing to K; the vb floor and the 64-bit hash
-  ceiling clamp the box too. So per level: target `bsp = log2(N_i/0.785)`,
-  `la = K - bsp`, then clamp `(bsp, la)` into the feasible box
+  ceiling clamp the box too. So per level: minimize the exact resident cost,
+  set `la = K - bsp`, then clamp `(bsp, la)` into the feasible box
   (`la ≥ la_floor`, `bsp ≥ log2(kTrlSlotsPerChunk)`, `bsp+la ≤ 64`).
   Actuators: bsp via widen/narrow (have them) + **la via a new la-repack
   migration** (bsp/slots/bitmap unchanged, only the entry stream repacks to the

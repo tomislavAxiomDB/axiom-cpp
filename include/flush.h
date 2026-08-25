@@ -16,6 +16,30 @@ namespace axiom {
 class TRLMap;
 class FlushSortExecutor;
 
+// Aggregate structural accounting for memtable flushes. Timings are summed
+// wall time across concurrent flushes; record/SST/chunk counts make the number
+// of full-data passes and per-file durability boundaries explicit.
+struct FlushProfileStats {
+    uint64_t flushes = 0;
+    uint64_t successful_flushes = 0;
+    uint64_t records_snapshotted = 0;
+    uint64_t records_emitted = 0;
+    uint64_t sstables_emitted = 0;
+    uint64_t chunks_emitted = 0;
+    uint64_t total_ns = 0;
+    uint64_t snapshot_sort_ns = 0;
+    uint64_t page_acquire_ns = 0;
+    uint64_t page_drain_ns = 0;
+    uint64_t route_batch_ns = 0;
+    uint64_t route_witness_ns = 0;
+    uint64_t fence_encode_ns = 0;
+    uint64_t sstable_fsync_ns = 0;
+    uint64_t metadata_fsync_ns = 0;
+    uint64_t trl_segment_ns = 0;
+};
+
+FlushProfileStats GetFlushProfileStats();
+
 // Flush one or more memtables to disk, performing k-way merge
 // Writes sorted pages and metadata files based on bucket_id
 // data_directory: Directory where SSTable files should be written

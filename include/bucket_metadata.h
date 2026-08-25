@@ -17,6 +17,7 @@
 #include <optional>
 #include <system_error>
 #include <zstd.h>
+#include "fence_restart.h"
 #include "varint.h"
 
 namespace axiom {
@@ -96,6 +97,16 @@ struct BucketMetadata {
     // Built from page metadata to enable efficient key lookups
     std::vector<ChunkEntry> chunks;
 
+private:
+    // Derived once at the metadata publication boundary, immediately before
+    // the object becomes immutable.  This is process-local and deliberately
+    // absent from .rmeta: recovery derives it from the checksummed chunk image.
+    // Zero means "not published/cached" and keeps stack-built test and writer
+    // metadata correct through the scan fallback in num_pages().
+    uint64_t cached_num_pages_ = 0;
+
+public:
+
     // Exact key intervals covered by a partial, durably published compaction
     // output. One interval advances per merge partition. Persisted in .rmeta
     // so bottom-tier redirects can be reconstructed after a crash.
@@ -161,6 +172,39 @@ struct BucketMetadata {
         size_t byte_idx = page_index / 8;
         int bit = page_index % 8;
         return (valid_pages_bitmap[byte_idx] & (1 << bit)) != 0;
+    }
+
+    // Map a valid-page ordinal within a chunk back to its physical page.  The
+    // restart fence format returns the same ordinal the legacy separator walk
+    // reaches; selecting through the existing valid-page bitmap preserves
+    // overflow-page skipping without adding an item-scaled resident index.
+    size_t select_chunk_valid_page(const ChunkEntry& chunk,
+                                   uint32_t ordinal) const {
+        const uint64_t bitmap_pages =
+            static_cast<uint64_t>(valid_pages_bitmap.size()) * 8;
+        const uint64_t end = std::min(chunk.end_page_index, bitmap_pages);
+        if (chunk.start_page_index >= end) return SIZE_MAX;
+
+        uint64_t page = chunk.start_page_index;
+        while (page < end) {
+            const size_t byte_index = static_cast<size_t>(page / 8);
+            const uint64_t byte_base = static_cast<uint64_t>(byte_index) * 8;
+            const unsigned first_bit = static_cast<unsigned>(page - byte_base);
+            const unsigned last_bit = static_cast<unsigned>(
+                std::min<uint64_t>(end, byte_base + 8) - byte_base);
+            const unsigned low_mask = 0xffu << first_bit;
+            const unsigned high_mask =
+                last_bit == 8 ? 0xffu : ((1u << last_bit) - 1u);
+            unsigned bits = valid_pages_bitmap[byte_index] & low_mask & high_mask;
+            const unsigned count = static_cast<unsigned>(__builtin_popcount(bits));
+            if (ordinal < count) {
+                while (ordinal-- != 0) bits &= bits - 1;
+                return byte_base + static_cast<unsigned>(__builtin_ctz(bits));
+            }
+            ordinal -= count;
+            page = byte_base + 8;
+        }
+        return SIZE_MAX;
     }
     
     // Check if a page is an overflow-only page (continuation page)
@@ -372,6 +416,9 @@ struct BucketMetadata {
     // calls — the query hot path must not allocate per lookup (measured: the
     // allocating variants cost ~60% of all read-path CPU cycles).
     bool decompress_chunk_data_into(const ChunkEntry& chunk, std::vector<uint8_t>& out) const {
+        if (RestartFenceEnabled())
+            return DecodeRestartFence(chunk.compressed_data, &out);
+
         // ONE-ENTRY CHUNK CACHE + REUSED DCtx (arch v2 phase 3). Two facts make
         // this safe and cheap: chunk blobs are IMMUTABLE (a ChunkEntry's
         // compressed_data never changes after load, so its data pointer+size
@@ -421,6 +468,12 @@ struct BucketMetadata {
     }
 
     std::vector<uint8_t> decompress_chunk_data(const ChunkEntry& chunk) const {
+        if (RestartFenceEnabled()) {
+            std::vector<uint8_t> decoded;
+            if (!DecodeRestartFence(chunk.compressed_data, &decoded)) return {};
+            return decoded;
+        }
+
         // Get decompressed size
         unsigned long long decompressed_size = ZSTD_getFrameContentSize(
             chunk.compressed_data.data(), chunk.compressed_data.size()
@@ -533,6 +586,8 @@ struct BucketMetadata {
         // disk, or the walk is not bounded the way the code reads. These say which.
         std::atomic<uint64_t> span_total{0};    // (end_page_index - start_page_index) per call
         std::atomic<uint64_t> chunks_total{0};  // chunks.size() per call
+        std::atomic<uint64_t> restart_calls{0};
+        std::atomic<uint64_t> restart_decode_failures{0};
     };
     static FenceCounters& Fence() {
         static FenceCounters f;
@@ -624,6 +679,28 @@ struct BucketMetadata {
         Fence().span_total.fetch_add(chunk.end_page_index - chunk.start_page_index,
                                      std::memory_order_relaxed);
         Fence().chunks_total.fetch_add(chunks.size(), std::memory_order_relaxed);
+
+        if (RestartFenceEnabled()) {
+            uint64_t local_seps = 0;
+            const std::optional<uint32_t> ordinal =
+                FindRestartFencePageOrdinal(chunk.compressed_data, key,
+                                            &local_seps);
+            Fence().restart_calls.fetch_add(1, std::memory_order_relaxed);
+            if (local_seps != 0)
+                Fence().seps_walked.fetch_add(local_seps,
+                                              std::memory_order_relaxed);
+            if (!ordinal || *ordinal > chunk.num_separators) {
+                Fence().restart_decode_failures.fetch_add(
+                    1, std::memory_order_relaxed);
+                return SIZE_MAX;
+            }
+            const size_t page = select_chunk_valid_page(chunk, *ordinal);
+            if (page == SIZE_MAX) {
+                Fence().restart_decode_failures.fetch_add(
+                    1, std::memory_order_relaxed);
+            }
+            return page;
+        }
 
         // Decompress into a per-thread scratch buffer (capacity reused across
         // queries) and walk the varint-framed separator stream IN PLACE. The
@@ -786,16 +863,32 @@ struct BucketMetadata {
             chunk->end_page_index, chunk->readable_end_page_index));
     }
 
-    // Exclusive physical page limit readable by an entry that began before
-    // fence_pages(). Complete/legacy images have no separate continuation
-    // extent, so their fence limit remains authoritative.
-    size_t num_pages() const {
+private:
+    size_t scan_num_pages() const {
         size_t max_page = fence_pages();
         for (const ChunkEntry& chunk : chunks) {
             max_page = std::max<size_t>(
                 max_page, static_cast<size_t>(chunk.readable_end_page_index));
         }
         return max_page;
+    }
+
+public:
+    // Recompute even when a copied metadata image already carries a cached
+    // value: progressive seals and prefix trimming mutate chunks before
+    // republishing the copy.
+    void CacheNumPagesForPublication() {
+        cached_num_pages_ = static_cast<uint64_t>(scan_num_pages());
+    }
+
+    // Exclusive physical page limit readable by an entry that began before
+    // fence_pages(). Complete/legacy images have no separate continuation
+    // extent, so their fence limit remains authoritative. Published metadata
+    // takes the O(1) branch; mutable builder/test objects retain the exact scan.
+    size_t num_pages() const {
+        if (cached_num_pages_ != 0)
+            return static_cast<size_t>(cached_num_pages_);
+        return scan_num_pages();
     }
     
     // Utility function to dump chunk separator data for a given chunk

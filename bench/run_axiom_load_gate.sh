@@ -24,6 +24,8 @@ measurement_type=${YCSB_MEASUREMENT_TYPE:-hdrhistogram}
 pace_compensate=${AXIOM_PACE_COMPENSATE:-0}
 pipeline_budget_bytes=${AXIOM_MEMTABLE_PIPELINE_BUDGET_BYTES:-536870912}
 max_immutable_sets=${AXIOM_MAX_IMMUTABLE_MEMTABLE_SETS:-1}
+l0_max_generations=${AXIOM_L0_MAX_GENERATIONS:-4}
+l0_full_speed_generations=${AXIOM_L0_FULL_SPEED_GENERATIONS:-2}
 delayed_write_bps=${AXIOM_DELAYED_WRITE_BYTES_PER_SEC:-33554432}
 flush_slowdown_sets=${AXIOM_FLUSH_BACKLOG_SLOWDOWN_SETS:-2}
 flush_stop_sets=${AXIOM_FLUSH_BACKLOG_STOP_SETS:-4}
@@ -162,6 +164,17 @@ if [[ ! ${max_immutable_sets} =~ ^[1-9][0-9]*$ ]]; then
   printf 'invalid max immutable set count: %s\n' "${max_immutable_sets}" >&2
   exit 2
 fi
+if [[ ! ${l0_max_generations} =~ ^[1-9][0-9]*$ ]] ||
+   (( l0_max_generations > 61 )); then
+  printf 'invalid L0 generation count: %s\n' "${l0_max_generations}" >&2
+  exit 2
+fi
+if [[ ! ${l0_full_speed_generations} =~ ^[0-9]+$ ]] ||
+   (( l0_full_speed_generations > 61 )); then
+  printf 'invalid L0 full-speed generation count: %s\n' \
+    "${l0_full_speed_generations}" >&2
+  exit 2
+fi
 if [[ ! ${delayed_write_bps} =~ ^[0-9]+$ ]]; then
   printf 'invalid delayed write rate: %s\n' "${delayed_write_bps}" >&2
   exit 2
@@ -220,6 +233,8 @@ command=(
   -p axiom.memtable_pipeline_budget_bytes="${pipeline_budget_bytes}"
   -p axiom.memtable_expected_entry_bytes="${memtable_expected_entry_bytes}"
   -p axiom.max_immutable_memtable_sets="${max_immutable_sets}"
+  -p axiom.l0_max_generations="${l0_max_generations}"
+  -p axiom.l0_full_speed_generations="${l0_full_speed_generations}"
   -p axiom.delayed_write_bytes_per_sec="${delayed_write_bps}"
   -p axiom.flush_backlog_slowdown_sets="${flush_slowdown_sets}"
   -p axiom.flush_backlog_stop_sets="${flush_stop_sets}"
@@ -258,6 +273,8 @@ command=(
     "${lsm_k_l0}" "${lsm_k_general}"
   printf 'memtable_pipeline_budget_bytes=%s\nmax_immutable_memtable_sets=%s\n' \
     "${pipeline_budget_bytes}" "${max_immutable_sets}"
+  printf 'l0_max_generations=%s\n' "${l0_max_generations}"
+  printf 'l0_full_speed_generations=%s\n' "${l0_full_speed_generations}"
   printf 'delayed_write_bytes_per_sec=%s\n' "${delayed_write_bps}"
   printf 'flush_backlog_slowdown_sets=%s\nflush_backlog_stop_sets=%s\n' \
     "${flush_slowdown_sets}" "${flush_stop_sets}"
@@ -287,6 +304,8 @@ command=(
     "${lsm_k_l0}" "${lsm_k_general}"
   printf 'memtable_pipeline_budget_bytes=%s\nmax_immutable_memtable_sets=%s\n' \
     "${pipeline_budget_bytes}" "${max_immutable_sets}"
+  printf 'l0_max_generations=%s\n' "${l0_max_generations}"
+  printf 'l0_full_speed_generations=%s\n' "${l0_full_speed_generations}"
   printf 'delayed_write_bytes_per_sec=%s\n' "${delayed_write_bps}"
   printf 'flush_backlog_slowdown_sets=%s\nflush_backlog_stop_sets=%s\n' \
     "${flush_slowdown_sets}" "${flush_stop_sets}"
@@ -391,6 +410,15 @@ fi
 if ! grep -Fq " lsm_k_general=${lsm_k_general}" "${log}"; then
   add_gate_failure lsm_k_general_config_mismatch
 fi
+if ! grep -Fq " l0_max_generations=${l0_max_generations}" "${log}"; then
+  add_gate_failure l0_generation_config_mismatch
+fi
+if ! grep -Fq " l0_full_speed_generations=${l0_full_speed_generations}" "${log}"; then
+  add_gate_failure l0_full_speed_generation_config_mismatch
+fi
+if ! grep -Eq '^\[axiom-l0-debt\] phase=settled .*peak_generations=[0-9]+' "${log}"; then
+  add_gate_failure l0_debt_diagnostics_missing
+fi
 if ! grep -Eq '^\[axiom-coalesced-l0\] flushes=[0-9]+ input_sets=[0-9]+ max_batch=[0-9]+' "${log}"; then
   add_gate_failure coalesced_l0_diagnostics_missing
 fi
@@ -425,6 +453,8 @@ fi
     "${lsm_k_l0}" "${lsm_k_general}"
   printf 'memtable_pipeline_budget_bytes=%s\nmax_immutable_memtable_sets=%s\n' \
     "${pipeline_budget_bytes}" "${max_immutable_sets}"
+  printf 'l0_max_generations=%s\n' "${l0_max_generations}"
+  printf 'l0_full_speed_generations=%s\n' "${l0_full_speed_generations}"
   printf 'delayed_write_bytes_per_sec=%s\n' "${delayed_write_bps}"
   printf 'flush_backlog_slowdown_sets=%s\nflush_backlog_stop_sets=%s\n' \
     "${flush_slowdown_sets}" "${flush_stop_sets}"

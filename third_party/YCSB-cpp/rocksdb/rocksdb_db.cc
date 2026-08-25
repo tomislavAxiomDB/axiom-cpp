@@ -190,6 +190,70 @@ void PrintMemoryProperties(rocksdb::DB *db, const char *phase) {
   std::cout << std::endl;
 }
 
+void PrintStructuralProperties(rocksdb::DB *db, const char *phase) {
+  struct IntProperty {
+    const char *label;
+    const std::string *name;
+  };
+  const IntProperty int_properties[] = {
+      {"estimated_keys", &rocksdb::DB::Properties::kEstimateNumKeys},
+      {"base_level", &rocksdb::DB::Properties::kBaseLevel},
+      {"total_sst_bytes", &rocksdb::DB::Properties::kTotalSstFilesSize},
+      {"live_sst_bytes", &rocksdb::DB::Properties::kLiveSstFilesSize},
+      {"pending_compaction_bytes",
+       &rocksdb::DB::Properties::kEstimatePendingCompactionBytes},
+      {"immutable_memtables",
+       &rocksdb::DB::Properties::kNumImmutableMemTable},
+      {"running_flushes", &rocksdb::DB::Properties::kNumRunningFlushes},
+      {"running_compactions",
+       &rocksdb::DB::Properties::kNumRunningCompactions},
+      {"actual_delayed_write_rate",
+       &rocksdb::DB::Properties::kActualDelayedWriteRate},
+      {"write_stopped", &rocksdb::DB::Properties::kIsWriteStopped},
+      {"background_errors", &rocksdb::DB::Properties::kBackgroundErrors},
+  };
+
+  std::cout << "ROCKS_STATE phase=" << phase;
+  for (const IntProperty &property : int_properties) {
+    uint64_t value = 0;
+    const bool supported =
+        db->GetAggregatedIntProperty(*property.name, &value);
+    std::cout << " " << property.label << "=";
+    if (supported) {
+      std::cout << value;
+    } else {
+      std::cout << "unsupported";
+    }
+  }
+  std::cout << std::endl;
+
+  struct StringProperty {
+    const char *label;
+    const std::string *name;
+  };
+  const StringProperty string_properties[] = {
+      {"levelstats", &rocksdb::DB::Properties::kLevelStats},
+      {"cfstats", &rocksdb::DB::Properties::kCFStatsNoFileHistogram},
+      {"dbstats", &rocksdb::DB::Properties::kDBStats},
+      {"cf_write_stalls", &rocksdb::DB::Properties::kCFWriteStallStats},
+      {"db_write_stalls", &rocksdb::DB::Properties::kDBWriteStallStats},
+  };
+  for (const StringProperty &property : string_properties) {
+    std::string value;
+    const bool supported = db->GetProperty(*property.name, &value);
+    std::cout << "ROCKS_PROPERTY_BEGIN phase=" << phase
+              << " name=" << property.label << std::endl;
+    if (supported) {
+      std::cout << value;
+      if (value.empty() || value.back() != '\n') std::cout << '\n';
+    } else {
+      std::cout << "unsupported\n";
+    }
+    std::cout << "ROCKS_PROPERTY_END phase=" << phase
+              << " name=" << property.label << std::endl;
+  }
+}
+
 }  // namespace
 
 void RocksdbDB::Init() {
@@ -301,6 +365,12 @@ void RocksdbDB::Cleanup() {
     return;
   }
   PrintMemoryProperties(db_, "cleanup_begin");
+  // This is the foreground/load boundary: YCSB has stopped issuing writes,
+  // while RocksDB is still open and any queued flush/compaction work remains
+  // observable. Lifetime compaction bytes and stall counters explain whether
+  // flat foreground throughput came from bounded write amplification, spare
+  // device headroom, or RocksDB delaying work into cleanup.
+  PrintStructuralProperties(db_, "cleanup_begin");
   if (wait_for_compact_on_cleanup_) {
     rocksdb::WaitForCompactOptions wait_options;
     wait_options.flush = true;
@@ -427,6 +497,11 @@ void RocksdbDB::GetOptions(const utils::Properties &props, rocksdb::Options *opt
       if (int_override != 0) {
         opt->level0_stop_writes_trigger = int_override;
       }
+      int_override = std::stoi(
+          props.GetProperty(PROP_MAX_OPEN_FILES, PROP_MAX_OPEN_FILES_DEFAULT));
+      if (int_override != 0) {
+        opt->max_open_files = int_override;
+      }
 
       const std::string pipelined_write =
           props.GetProperty(PROP_PIPELINED_WRITE, "");
@@ -496,6 +571,7 @@ void RocksdbDB::GetOptions(const utils::Properties &props, rocksdb::Options *opt
                 << " write_thread_slow_yield_usec="
                 << opt->write_thread_slow_yield_usec
                 << " wal_bytes_per_sync=" << opt->wal_bytes_per_sync
+                << " max_open_files=" << opt->max_open_files
                 << " levels=8 level_multiplier=8" << std::endl;
       return;
     }

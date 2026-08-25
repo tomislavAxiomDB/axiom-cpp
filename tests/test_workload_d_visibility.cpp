@@ -75,6 +75,7 @@ int main() {
     ::setenv("AXIOM_WAL_DIRECT", "0", 1);
     ::setenv("AXIOM_WAL_SFR", "0", 1);
     ::setenv("AXIOM_TRLMAP_LAZY_SEGS", "1", 1);
+    ::setenv("AXIOM_READ_FAILURE_FLIGHT", "1", 1);
     const bool full_shape =
         std::getenv("AXIOM_WORKLOAD_D_FULL_SHAPE") != nullptr;
 
@@ -208,6 +209,14 @@ int main() {
                 std::error_code ec;
                 if (!db.Get(key.data(), key.size(), value, ec) || ec ||
                     !ValidValue(key_number, value)) {
+                    // Claim the first failure before collecting diagnostics.  In
+                    // particular, stop writers so the topology and memtable
+                    // ownership below describe the failing instant rather than
+                    // a later, healed flush boundary.
+                    bool expected = false;
+                    if (!failed.compare_exchange_strong(
+                            expected, true, std::memory_order_acq_rel))
+                        return;
                     std::ostringstream os;
                     os << "Get failed after acknowledgement: key=" << key_number
                        << " ack_count=" << count << " ec=" << ec.message()
@@ -220,8 +229,12 @@ int main() {
                     os << " immediate_retry=" << retry
                        << " retry_ec=" << retry_ec.message()
                        << " retry_valid="
-                       << (retry && ValidValue(key_number, retry_value));
-                    fail(os.str());
+                       << (retry && ValidValue(key_number, retry_value))
+                       << '\n' << db.DebugFailureSnapshot(key.data(), key.size());
+                    {
+                        std::lock_guard<std::mutex> lock(failure_mutex);
+                        failure = os.str();
+                    }
                     return;
                 }
                 reads.fetch_add(1, std::memory_order_relaxed);

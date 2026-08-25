@@ -6895,7 +6895,11 @@ int main(int argc, char* argv[]) {
             if (keys <= 0.0) keys = static_cast<double>(reference.size());
             std::cout << "  fence memory: " << fm.total << " B over " << fm.buckets
                       << " buckets (" << (8.0 * fm.total / keys) << " bits/ENTRY): "
-                      << "zstd-seps " << fm.compressed_chunk_seps
+                      << "encoded-seps " << fm.compressed_chunk_seps
+                      << " (restart " << fm.restart_chunk_seps << "/"
+                      << fm.restart_chunks << " chunks, legacy "
+                      << fm.legacy_chunk_seps << "/" << fm.legacy_chunks
+                      << " chunks)"
                       << ", inter-seps " << fm.inter_chunk_seps
                       << ", fence-raw " << fm.fence_pointers_raw
                       << ", bitmaps " << fm.valid_bitmaps

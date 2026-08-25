@@ -31,6 +31,9 @@ rocks_writer_yield_usec=${YCSB_POSTLOAD_ROCKS_WRITER_YIELD_USEC:-500}
 rocks_slow_yield_usec=${YCSB_POSTLOAD_ROCKS_SLOW_YIELD_USEC:-3}
 rocks_wal_bytes_per_sync=${YCSB_POSTLOAD_ROCKS_WAL_BYTES_PER_SYNC:-0}
 axiom_pipeline_budget_bytes=${YCSB_POSTLOAD_AXIOM_PIPELINE_BUDGET_BYTES:-637534208}
+axiom_l0_max_generations=${YCSB_POSTLOAD_AXIOM_L0_MAX_GENERATIONS:-4}
+axiom_l0_full_speed_generations=${YCSB_POSTLOAD_AXIOM_L0_FULL_SPEED_GENERATIONS:-2}
+axiom_delayed_write_bps=${YCSB_POSTLOAD_AXIOM_DELAYED_WRITE_BYTES_PER_SEC:-0}
 delete_database_after_arm=${YCSB_POSTLOAD_DELETE_DATABASE_AFTER_ARM:-false}
 min_available_bytes=${YCSB_POSTLOAD_MIN_AVAILABLE_BYTES:-107374182400}
 
@@ -46,6 +49,25 @@ case ${delete_database_after_arm} in
 esac
 case ${nofile_limit} in
   ''|*[!0-9]*) printf 'invalid open-file limit: %s\n' "${nofile_limit}" >&2; exit 2 ;;
+esac
+case ${axiom_l0_max_generations} in
+  ''|*[!0-9]*) printf 'invalid Axiom L0 generation count: %s\n' "${axiom_l0_max_generations}" >&2; exit 2 ;;
+esac
+if (( axiom_l0_max_generations < 1 || axiom_l0_max_generations > 61 )); then
+  printf 'Axiom L0 generation count must be in [1,61]: %s\n' \
+    "${axiom_l0_max_generations}" >&2
+  exit 2
+fi
+case ${axiom_l0_full_speed_generations} in
+  ''|*[!0-9]*) printf 'invalid Axiom L0 full-speed generation count: %s\n' "${axiom_l0_full_speed_generations}" >&2; exit 2 ;;
+esac
+if (( axiom_l0_full_speed_generations > 61 )); then
+  printf 'Axiom L0 full-speed generation count must be in [0,61]: %s\n' \
+    "${axiom_l0_full_speed_generations}" >&2
+  exit 2
+fi
+case ${axiom_delayed_write_bps} in
+  ''|*[!0-9]*) printf 'invalid Axiom delayed write rate: %s\n' "${axiom_delayed_write_bps}" >&2; exit 2 ;;
 esac
 hard_nofile_limit=$(ulimit -Hn)
 if [[ ${hard_nofile_limit} != unlimited ]] && (( nofile_limit > hard_nofile_limit )); then
@@ -72,19 +94,16 @@ if [[ ! -x ${axiom_binary} || ! -x ${rocks_binary} || ! -f ${workload_file} ]]; 
   exit 2
 fi
 
-if (( start_arm == 1 )); then
-  if [[ -e ${matrix_status} ]]; then
-    printf 'refusing existing matrix status: %s\n' "${matrix_status}" >&2
-    exit 2
-  fi
+if [[ ! -e ${matrix_status} && ! -e ${summary} ]]; then
   mkdir -p "${result_dir}"
   printf 'engine\tworkload\tload_threads\trun_threads\tload_s\tload_txn_s\trun_s\trun_txn_s\tcleanup_s\tsettled_txn_s\tmax_rss_kib\tdb_kib\tread_iops\tread_mib_s\tread_await_ms\twrite_iops\twrite_mib_s\twrite_await_ms\tavg_queue\tdisk_util_pct\n' \
     > "${summary}"
-else
-  if [[ ! -e ${matrix_status} || ! -e ${summary} ]]; then
-    printf 'resume requested but matrix state is absent: %s\n' "${result_dir}" >&2
-    exit 2
-  fi
+elif [[ ! -e ${matrix_status} || ! -e ${summary} ]]; then
+  printf 'incomplete matrix state: %s\n' "${result_dir}" >&2
+  exit 2
+elif (( start_arm == 1 )); then
+  printf 'refusing existing matrix state: %s\n' "${result_dir}" >&2
+  exit 2
 fi
 
 repo_commit=$(git -C "${repo_root}" rev-parse HEAD)
@@ -98,12 +117,18 @@ write_matrix_status() {
     printf 'state=%s\nengine=%s\nworkload=%s\narm=%s\nupdated_utc=%s\n' \
       "${state}" "${engine}" "${workload}" "${arm}" "$(date -u +%FT%TZ)"
     printf 'records=%s\noperations=%s\n' "${records}" "${operations}"
+    printf 'start_arm=%s\n' "${start_arm}"
     printf 'axiom_load_threads=%s\naxiom_run_threads=%s\n' \
       "${axiom_load_threads}" "${axiom_run_threads}"
     printf 'rocks_load_threads=%s\nrocks_run_threads=%s\n' \
       "${rocks_load_threads}" "${rocks_run_threads}"
     printf 'axiom_pipeline_budget_bytes=%s\ndelete_database_after_arm=%s\n' \
       "${axiom_pipeline_budget_bytes}" "${delete_database_after_arm}"
+    printf 'axiom_l0_max_generations=%s\n' "${axiom_l0_max_generations}"
+    printf 'axiom_l0_full_speed_generations=%s\n' \
+      "${axiom_l0_full_speed_generations}"
+    printf 'axiom_delayed_write_bytes_per_sec=%s\n' \
+      "${axiom_delayed_write_bps}"
     printf 'nofile_limit=%s\n' "${effective_nofile_limit}"
     printf 'record_shape=8-byte-key+120-byte-value\n'
     printf 'lifecycle=fresh-load-immediately-followed-by-run-same-process\n'
@@ -202,7 +227,9 @@ run_arm() {
       -p axiom.memtable_pipeline_budget_bytes="${axiom_pipeline_budget_bytes}"
       -p axiom.memtable_expected_entry_bytes=128
       -p axiom.max_immutable_memtable_sets=4
-      -p axiom.delayed_write_bytes_per_sec=0
+      -p axiom.l0_max_generations="${axiom_l0_max_generations}"
+      -p axiom.l0_full_speed_generations="${axiom_l0_full_speed_generations}"
+      -p axiom.delayed_write_bytes_per_sec="${axiom_delayed_write_bps}"
       -p axiom.flush_backlog_slowdown_sets=2
       -p axiom.flush_backlog_stop_sets=4
       -p axiom.adaptive_memtable_bytes=0
@@ -243,6 +270,13 @@ run_arm() {
       "$(date -u +%FT%TZ)" "${engine}" "${workload}" "${arm}"
     printf 'database=%s\nrecords=%s\noperations=%s\nload_threads=%s\nrun_threads=%s\n' \
       "${database}" "${records}" "${operations}" "${load_threads}" "${arm_run_threads}"
+    if [[ ${engine} == AXIOM ]]; then
+      printf 'axiom_l0_max_generations=%s\n' "${axiom_l0_max_generations}"
+      printf 'axiom_l0_full_speed_generations=%s\n' \
+        "${axiom_l0_full_speed_generations}"
+      printf 'axiom_delayed_write_bytes_per_sec=%s\n' \
+        "${axiom_delayed_write_bps}"
+    fi
     printf 'lifecycle=fresh-load-immediately-followed-by-run-same-process\n'
   } > "${status}"
   {
@@ -348,6 +382,18 @@ run_arm() {
   fi
   if [[ ${engine} == AXIOM ]] && ! grep -Fq 'K_FIELD_DRIFT_LEVELS=0' "${log}"; then
     gate=FAILED; reason=k_field_drift
+  fi
+  if [[ ${engine} == AXIOM ]] &&
+     ! grep -Fq " l0_max_generations=${axiom_l0_max_generations}" "${log}"; then
+    gate=FAILED; reason=l0_generation_config
+  fi
+  if [[ ${engine} == AXIOM ]] &&
+     ! grep -Fq " l0_full_speed_generations=${axiom_l0_full_speed_generations}" "${log}"; then
+    gate=FAILED; reason=l0_full_speed_generation_config
+  fi
+  if [[ ${engine} == AXIOM ]] &&
+     ! grep -Eq '^\[axiom-l0-debt\] phase=settled .*peak_generations=[0-9]+' "${log}"; then
+    gate=FAILED; reason=l0_debt_diagnostics
   fi
   if [[ ${engine} == ROCKS ]] && ! grep -Eq '\[rocksdb\] WaitForCompact.*status=OK' "${log}"; then
     gate=FAILED; reason=cleanup_wait_for_compact

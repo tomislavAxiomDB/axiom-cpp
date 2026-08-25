@@ -156,7 +156,8 @@ Database::Database(const DatabaseConfig& config)
         memtable_empty_entry_fixed_bytes_ =
             Memtable::MinimumResidentBytesForEntry(
                 minimum_logical_bytes_per_shard,
-                config_.memtable_expected_entry_bytes, 0, 0);
+                config_.memtable_expected_entry_bytes, 0, 0,
+                /*bounded_extent=*/true);
         if (memtable_empty_entry_fixed_bytes_ >
             memtable_min_resident_bytes_per_shard_) {
             throw std::invalid_argument(
@@ -165,8 +166,9 @@ Database::Database(const DatabaseConfig& config)
                 "or increase memtable_expected_entry_bytes");
         }
         constexpr size_t standard_slab = 1u << 20;
-        const size_t standard_arena = std::min(
-            standard_slab, memtable_min_resident_bytes_per_shard_);
+        const size_t standard_arena =
+            Memtable::ArenaAllocationBytesForEntry(
+                standard_slab, 0, /*bounded_extent=*/true);
         memtable_standard_entry_fits_ =
             standard_arena <= memtable_min_resident_bytes_per_shard_ &&
             memtable_empty_entry_fixed_bytes_ <=
@@ -770,22 +772,23 @@ Database::Database(const DatabaseConfig& config)
         }
         front_layout_recovered_ahead_ = false;
     }
-    RestoreGeometricCapacityFloors();
-    if (config_.trlmap_widen_fill_ratio > 0.0 ||
-        config_.trlmap_governor_fill_target > 0.0) {
-        trl_map_->StartLevelLoadWorkers(
-            config_.trlmap_widen_fill_ratio,
-            std::chrono::milliseconds(config_.trlmap_widen_poll_ms),
-            config_.trlmap_narrow_fill_ratio,
-            config_.trlmap_governor_fill_target,
-            config_.trlmap_governor_fpr,
-            // Compaction-headroom gate: the governor migrates only when
-            // flush+compaction are caught up, so it never stalls a busy
-            // compaction (which caused the thrash/data-loss at 100M).
-            [this]() {
-                return GetFlushQueueSize() == 0 && CompactionQuiescent();
-            });
-    }
+    // The worker has two independent responsibilities: finish already-
+    // published lazy migrations, and optionally make governor decisions. The
+    // former is part of the routing state machine and must exist even when both
+    // governor knobs are disabled; otherwise a compaction-owned migration can
+    // release its demand phase with no actor available to drain cold parents.
+    trl_map_->StartLevelLoadWorkers(
+        config_.trlmap_widen_fill_ratio,
+        std::chrono::milliseconds(config_.trlmap_widen_poll_ms),
+        config_.trlmap_narrow_fill_ratio,
+        config_.trlmap_governor_fill_target,
+        config_.trlmap_governor_fpr,
+        // Compaction-headroom gates optional governor decisions only. A
+        // released migration tail is always safe to drain through its own
+        // parent-authority state machine.
+        [this]() {
+            return GetFlushQueueSize() == 0 && CompactionQuiescent();
+        });
     if (config_.size_tiered) {
         // Marker state must be loaded before resolving the stable value-less
         // bottom route to its currently live physical generation.  Doing this
@@ -847,6 +850,7 @@ Database::Database(const DatabaseConfig& config)
     next_l0_set_ordinal_.store(
         bucket_id_allocator_->NextL0SetOrdinal(config_.k_l0),
         std::memory_order_relaxed);
+    ObserveL0LogicalRuns();
 
     // Load WAL metadata from existing WAL files
     LoadWALMetadata();
@@ -1352,14 +1356,10 @@ uint32_t Database::WritePressurePct(uint8_t* src) const {
     uint32_t worst = FlushPressurePct();
     if (worst != 0 && src) *src = kBpSrcQueue;
     {
-        // Already normalised by TryCompactOneTier: tier 0 ramps 100->199 from 3k/4 to
-        // full, deep tiers publish 199 only when full AND demanded (99 when resting).
-        // Tiers never reach 200 -- the STOP belongs solely to the flush-queue term
-        // above, because queued unflushed sets are the quantity that actually grows
-        // when tier 0 cannot accept a flush. A stop can still happen when the whole
-        // chain is full and a cascade is clearing (that is legitimate); the queue
-        // bound just makes it engage after ~4 sets of buffered ingest instead of
-        // instantly at t0 full. No threshold knobs: structural values only.
+        // Already normalised by TryCompactOneTier: L0 publishes 100 while its
+        // inverse admission curve is active and 200 at the physical generation
+        // limit; deep tiers publish 199 only when full AND demanded (99 while
+        // resting). The flush queue remains an independent bounded-memory stop.
         const uint32_t p = tier_runs_pct_.load(std::memory_order_relaxed);
         if (p > worst) { worst = p; if (src) *src = kBpSrcTier; }
     }
@@ -1446,6 +1446,21 @@ void Database::ApplyWriteBackpressure(size_t write_bytes) {
     }
     if (pace_bps < config_.delayed_write_bytes_per_sec)
         pace_bps = config_.delayed_write_bytes_per_sec;
+    // L0 debt reduces admission smoothly instead of imposing a fixed slowdown
+    // whenever one generation boundary is crossed. Scale AFTER stale-rate
+    // decay, then reapply the configured floor: the floor remains the minimum
+    // useful forward rate, while 0 above still disables pacing altogether.
+    const uint64_t l0_divisor_milli =
+        l0_admission_divisor_milli_.load(std::memory_order_relaxed);
+    if (l0_divisor_milli > 1000) {
+        const __uint128_t scaled =
+            static_cast<__uint128_t>(pace_bps) * 1000u /
+            l0_divisor_milli;
+        pace_bps = scaled > UINT64_MAX
+            ? UINT64_MAX : static_cast<uint64_t>(scaled);
+        if (pace_bps < config_.delayed_write_bytes_per_sec)
+            pace_bps = config_.delayed_write_bytes_per_sec;
+    }
     // NOTE on the rate, kept because it is the first thing a reader will suspect:
     // bpsrc=[q=0 t=3198363] says every paced write is paced by the TIER term,
     // i.e. because COMPACTION is behind, while pace_bps above is a FLUSH-stage
@@ -1554,7 +1569,8 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
             key_len <= slab - value_len;
         if (!memtable_standard_entry_fits_ || !standard_entry) {
             const size_t arena_bytes =
-                Memtable::ArenaAllocationBytesForEntry(key_len, value_len);
+                Memtable::ArenaAllocationBytesForEntry(
+                    key_len, value_len, /*bounded_extent=*/true);
             if (arena_bytes > memtable_min_resident_bytes_per_shard_ ||
                 memtable_empty_entry_fixed_bytes_ >
                     memtable_min_resident_bytes_per_shard_ - arena_bytes) {
@@ -2667,6 +2683,79 @@ std::string Database::DebugFailureSnapshot(const uint8_t* key, size_t key_len) {
     os << "[axiom-read-failure-snapshot] mono=" << std::fixed
        << std::setprecision(6) << static_cast<double>(now_ns) / 1e9
        << "\nprobe: " << DebugProbeKey(key, key_len);
+
+    // Establish whether the missing key is still owned by a searchable
+    // memtable at the instant of failure.  This uses the same lifetime rules as
+    // Get: announce an active-set hazard before taking a reader reference, and
+    // take rotated-set references while holding flush_queue_mutex_.  Probing is
+    // then safe outside the global locks.  A hit here with no disk route means
+    // the foreground Get path lied; no hit means the key has already crossed
+    // the publication boundary and the route/metadata side owns the failure.
+    struct DebugMemtableSet {
+        MemtableSet* set = nullptr;
+        const char* owner = nullptr;
+    };
+    std::vector<DebugMemtableSet> debug_sets;
+    {
+        static thread_local HazardSlotDomain<MemtableSet>::Lease debug_lease;
+        auto& slot = reader_hazards_.Acquire(debug_lease);
+        for (;;) {
+            MemtableSet* set = active_memtable_set_.load(std::memory_order_acquire);
+            if (set == nullptr) break;
+            slot.value.store(set, std::memory_order_release);
+            if (active_memtable_set_.load(std::memory_order_acquire) == set) {
+                set->AddReader();
+                slot.value.store(nullptr, std::memory_order_release);
+                debug_sets.push_back({set, "active"});
+                break;
+            }
+            slot.value.store(nullptr, std::memory_order_release);
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(flush_queue_mutex_);
+        for (const auto& item : flush_queue_) {
+            item.first->AddReader();
+            debug_sets.push_back({item.first, "queued"});
+        }
+        for (MemtableSet* set : flushing_sets_) {
+            set->AddReader();
+            debug_sets.push_back({set, "flushing"});
+        }
+    }
+    os << "\nmemtable-current sets=" << debug_sets.size();
+    const uint64_t debug_hash = static_cast<uint64_t>(
+        MemSpanHash{}(MemSpan{key, static_cast<uint32_t>(key_len)}));
+    for (const DebugMemtableSet& item : debug_sets) {
+        bool found = false;
+        uint64_t best_seq = 0;
+        std::vector<uint8_t> ignored;
+        if (MemtableSet::KeyShardEnabled()) {
+            found = item.set->MemtableForHash(debug_hash)->GetWithSeq(
+                key, key_len, ignored, best_seq);
+        } else {
+            for (Memtable* memtable : item.set->GetMemtables()) {
+                uint64_t seq = 0;
+                std::vector<uint8_t> candidate;
+                if (memtable->GetWithSeq(key, key_len, candidate, seq) &&
+                    (!found || seq > best_seq)) {
+                    found = true;
+                    best_seq = seq;
+                }
+            }
+        }
+        os << "\n  owner=" << item.owner
+           << " generation=" << item.set->L0GenerationSeq()
+           << " slot=" << item.set->L0GenerationSlot();
+        if (const auto range = item.set->GetSequenceRange())
+            os << " seq=" << range->first << '-' << range->second;
+        else
+            os << " seq=empty";
+        os << " key=" << (found ? "FOUND" : "absent");
+        if (found) os << " key_seq=" << best_seq;
+    }
+    for (const DebugMemtableSet& item : debug_sets)
+        item.set->ReleaseReader();
 
     if (trl_map_ != nullptr) {
         const auto layout = trl_map_->GetLevelLayout();
@@ -4436,12 +4525,22 @@ bool Database::TryCompactOneTier() {
             const uint32_t cap = TierHardCap(static_cast<uint32_t>(t));
             uint32_t p;
             if (t == 0) {
-                // The four physical L0 generations are the admission ramp:
-                // two occupied generations slow, three slow harder, and four
-                // stop. A modulo slot is not reusable until its old generation
-                // has been retired completely.
-                p = static_cast<uint32_t>(std::min<uint64_t>(
-                    200, 50ull * runs / std::max<uint32_t>(1, config_.k_l0)));
+                // Extra physical generations are elastic debt, not equally
+                // spaced slowdown thresholds. Keep F generations (and the
+                // first excess generation implied by 1/(x-F)) at full speed,
+                // then request pacing at the separately published inverse
+                // divisor. The last slot remains an unambiguous hard stop.
+                ObserveL0LogicalRuns();
+                if (runs >= cap) {
+                    p = 200;
+                } else if (l0_admission_divisor_milli_.load(
+                               std::memory_order_relaxed) > 1000) {
+                    p = 100;
+                } else {
+                    p = static_cast<uint32_t>(std::min<uint64_t>(
+                        99, 99ull * runs /
+                            std::max<uint32_t>(1, cap)));
+                }
             } else if (runs >= cap) {
                 // NO TIER HARD-STOPS WRITERS ANY MORE -- not even tier 0. Graded K_t
                 // made cap == k, so the old pace-to-stop ramp above k collapsed and a
@@ -4576,6 +4675,10 @@ bool Database::TryCompactOneTier() {
         bool transition_marked = false;
         bool output_tier_reserved = false;
         uint32_t bottom_regeneration_keff = 0;
+        bool prepare_active_incoming = false;
+        uint64_t active_incoming_bound = 0;
+        uint32_t active_incoming_keff = 0;
+        uint64_t active_incoming_drain_hold = 0;
         uint32_t source_routing_level = RoutingLevelForTier(static_cast<uint32_t>(t));
         auto requeue_fused_sets = [&]() {
             if (fused_sets.empty()) return;
@@ -4774,37 +4877,17 @@ bool Database::TryCompactOneTier() {
                 const uint32_t src_li = source_routing_level;
                 const uint32_t dst_li = RoutingLevelForTier(
                     static_cast<uint32_t>(t) + 1u);
-                if (trl_map_->GetLevelPackedEntryCount(dst_li) == 0) {
-                    const uint64_t source_entries =
-                        trl_map_->GetLevelPackedEntryCount(src_li);
-                    const uint64_t n_bound = std::max<uint64_t>(
-                        1, source_entries > UINT64_MAX - fused_memory_entries
-                               ? UINT64_MAX
-                               : source_entries + fused_memory_entries);
-                    const uint32_t output_tier =
-                        static_cast<uint32_t>(t) + 1u;
-                    const uint64_t geometric_capacity =
-                        GeometricTierCapacityEntries(output_tier);
-                    const uint64_t lifetime_bound = std::max(
-                        n_bound, geometric_capacity);
-                    const double fill = config_.trlmap_governor_fill_target > 0.0
-                        ? config_.trlmap_governor_fill_target : 0.785;
-                    // TRLMap's structural minimum is 2^10 chunks; small test
-                    // and early-life populations must not derive an illegal
-                    // empty-level geometry below that floor.
-                    uint8_t bsp = 10;
-                    while (bsp < 60 &&
-                           static_cast<double>(uint64_t{1} << bsp) * fill <
-                               static_cast<double>(lifetime_bound))
-                        ++bsp;
-                    if (lifetime_bound > n_bound) {
-                        std::cerr << "[geometric-capacity-birth] tier="
-                                  << (static_cast<uint32_t>(t) + 1u)
-                                  << " first=" << n_bound
-                                  << " lifetime=" << lifetime_bound
-                                  << " bsp=" << static_cast<unsigned>(bsp)
-                                  << std::endl;
-                    }
+                const uint64_t resident_entries =
+                    trl_map_->GetLevelPackedEntryCount(dst_li);
+                const uint64_t source_entries =
+                    trl_map_->GetLevelPackedEntryCount(src_li);
+                const uint64_t incoming_entries =
+                    source_entries > UINT64_MAX - fused_memory_entries
+                        ? UINT64_MAX
+                        : source_entries + fused_memory_entries;
+                if (resident_entries == 0) {
+                    const uint64_t n_bound =
+                        std::max<uint64_t>(1, incoming_entries);
                     // The output replaces the consumed source in one unified
                     // quotient-maplet hash space. Compute the contract from
                     // the map's distinct-hash sketch: every nonempty level
@@ -4812,19 +4895,19 @@ bool Database::TryCompactOneTier() {
                     // mean candidates and memory, not query-hit probability.
                     uint32_t contract_keff = trl_map_->ContractKeffForLevel(
                         dst_li, n_bound, {src_li});
-                    // K remains distinct from quotient capacity. Every output
-                    // key is re-witnessed from its full hash, so its fingerprint
-                    // field uses the current regeneration contract. The
-                    // lifetime bound above changes only bsp (preallocated
-                    // slots); it does not pretend future physical routes are
-                    // already distinct hashes or pre-spend additional K bits.
                     const uint32_t keff = contract_keff;
+                    // Size only for physical routes owned by this output.  A
+                    // future fanout cohort is not resident data and must not
+                    // reserve a live quotient table.  The full-hash output
+                    // stream can establish the byte-minimal bsp/la split in
+                    // this same regeneration pass.
+                    const uint8_t bsp =
+                        TRLMap::MemoryOptimalBitSpacePower(n_bound, keff);
                     const uint8_t la = static_cast<uint8_t>(
                         std::clamp<uint32_t>(keff > bsp ? keff - bsp : 1, 1, 56));
                     if (std::getenv("AXIOM_TRANSFER_TRACE") != nullptr) {
                         std::cerr << "[empty-destination-birth] src=" << src_li
                                   << " dst=" << dst_li << " n=" << n_bound
-                                  << " lifetime=" << lifetime_bound
                                   << " contract-k=" << contract_keff
                                   << " bsp=" << static_cast<unsigned>(bsp)
                                   << " la=" << static_cast<unsigned>(la)
@@ -4842,21 +4925,20 @@ bool Database::TryCompactOneTier() {
                         requeue_fused_sets();
                         continue;
                     }
-                    // ResizeEmptyLevel can return true after an advisory-empty
-                    // race without changing the populated level. Publish a
-                    // capacity floor only if the physical table actually
-                    // reached that derived geometry.
-                    const uint8_t capacity_bsp =
-                        GeometricTierCapacityBitSpacePower(output_tier);
-                    if (capacity_bsp != 0) {
-                        const auto resized_layout = trl_map_->GetLevelLayout();
-                        if (dst_li < resized_layout.size() &&
-                            resized_layout[dst_li].cfg.bitSpacePower >=
-                                capacity_bsp) {
-                            trl_map_->SetLevelLoadBitSpaceFloor(
-                                dst_li, capacity_bsp);
-                        }
-                    }
+                } else if (!combined_bottom) {
+                    // This is not lifetime preallocation. These routes already
+                    // exist either in the resident destination or in the
+                    // source cohort owned by this claim. Prepare the exact
+                    // active upper bound only after the fresh output value has
+                    // been replenished; its lazy split then runs inside the
+                    // compaction which is adding those routes.
+                    active_incoming_bound =
+                        resident_entries > UINT64_MAX - incoming_entries
+                            ? UINT64_MAX
+                            : resident_entries + incoming_entries;
+                    active_incoming_keff = trl_map_->ContractKeffForLevel(
+                        dst_li, active_incoming_bound, {src_li});
+                    prepare_active_incoming = true;
                 }
                 // A resident-bottom fold freezes both participating levels
                 // below. Capacity growth is part of establishing that
@@ -4969,9 +5051,36 @@ bool Database::TryCompactOneTier() {
         // every exit path. While present, readers redirect routes that already
         // point at the unregistered output to these still-published inputs.
         auto pending_output_num = std::make_shared<std::optional<uint16_t>>();
-        auto on_output_allocated = [&, pending_output_num](const std::string& out_id) {
+        auto on_output_allocated = [&, pending_output_num](
+                                       const std::string& out_id) -> bool {
             const uint16_t out_num =
                 static_cast<uint16_t>(bucket_id_allocator_->ParseBucketId(out_id));
+            if (trl_map_ != nullptr && !combined_bottom) {
+                // This runs before CompactRuns writes or publishes any output
+                // route. Replenish the newly allocated value first so a lazy
+                // multi-bit split can give it the successor's complete width.
+                trl_map_->NotifyBucketCreated(out_num);
+                if (prepare_active_incoming) {
+                    const auto prepared =
+                        trl_map_->PrepareLevelForActiveIncoming(
+                            static_cast<uint32_t>(merge_out_li),
+                            active_incoming_bound, active_incoming_keff,
+                            &active_incoming_drain_hold);
+                    if (prepared ==
+                        TRLMap::RegenerationCapacityResult::kImpossible) {
+                        std::cerr
+                            << "[tiering] FATAL: active incoming routes cannot "
+                               "be represented by destination geometry: level="
+                            << merge_out_li << " bound=" << active_incoming_bound
+                            << " k=" << active_incoming_keff << std::endl;
+                        std::abort();
+                    }
+                    if (prepared !=
+                        TRLMap::RegenerationCapacityResult::kReady) {
+                        return false;
+                    }
+                }
+            }
             {
                 std::lock_guard<std::mutex> lock(compacting_mutex_);
                 auto& inputs = pending_merge_outputs_[out_num];
@@ -4994,9 +5103,24 @@ bool Database::TryCompactOneTier() {
                  combined_bottom ? 1u : 0u, claimed.size(),
                  resident_bottom_value.has_value()
                      ? static_cast<uint64_t>(*resident_bottom_value) + 1u : 0u});
+            return true;
         };
 
         auto unclaim = [&, pending_output_num]() {
+            if (active_incoming_drain_hold != 0) {
+                if (trl_map_ == nullptr || merge_out_li < 0 ||
+                    !trl_map_->ReleaseActiveIncomingMigration(
+                        static_cast<uint32_t>(merge_out_li),
+                        active_incoming_drain_hold)) {
+                    std::cerr
+                        << "[tiering] FATAL: stale or mismatched active-incoming "
+                           "migration release: level="
+                        << merge_out_li << " owner="
+                        << active_incoming_drain_hold << std::endl;
+                    std::abort();
+                }
+                active_incoming_drain_hold = 0;
+            }
             {
                 std::lock_guard<std::mutex> lock(compacting_mutex_);
                 if (transition_marked && trl_map_ != nullptr && merge_out_li >= 0) {
@@ -5646,67 +5770,6 @@ bool Database::EnsureTierExists(uint32_t tier) {
     return false;
 }
 
-uint64_t Database::GeometricTierCapacityEntries(uint32_t tier) const {
-    if (!geometric_front_insertion_enabled_ ||
-        front_leaf_capacity_entries_ == 0 || tier == 0)
-        return 0;
-    const size_t num_tiers = bucket_id_allocator_->NumTiers();
-    if (tier >= num_tiers - 1u) return 0;  // stable bottom sizes from residents
-
-    uint64_t capacity = front_leaf_capacity_entries_;
-    for (uint32_t t = 2; t <= tier; ++t) {
-        const uint64_t fanout = RunsPerMergeForTier(t);
-        if (fanout != 0 && capacity > UINT64_MAX / fanout)
-            return UINT64_MAX;
-        capacity *= fanout;
-    }
-    return capacity;
-}
-
-uint8_t Database::GeometricTierCapacityBitSpacePower(uint32_t tier) const {
-    const uint64_t capacity = GeometricTierCapacityEntries(tier);
-    if (capacity == 0) return 0;
-    const double fill = config_.trlmap_governor_fill_target > 0.0
-        ? config_.trlmap_governor_fill_target : 0.785;
-    uint8_t bsp = 10;
-    while (bsp < 60u &&
-           static_cast<double>(uint64_t{1} << bsp) * fill <
-               static_cast<double>(capacity)) {
-        ++bsp;
-    }
-    return bsp;
-}
-
-void Database::RestoreGeometricCapacityFloors() {
-    if (!geometric_front_insertion_enabled_ ||
-        front_leaf_capacity_entries_ == 0 || !bucket_id_allocator_ ||
-        !trl_map_) {
-        return;
-    }
-    const auto layout = trl_map_->GetLevelLayout();
-    const size_t num_tiers = bucket_id_allocator_->NumTiers();
-    // A physical level retains the largest structural capacity epoch whose
-    // table it already carries. This reconstructs sticky floors after reopen
-    // without adding mutable per-level policy to the durable TRL layout. It
-    // never enlarges a populated table: a shifted older level below its new
-    // lifetime size continues naturally until its next empty regeneration.
-    for (uint32_t tier = 1; static_cast<size_t>(tier) + 1u < num_tiers;
-         ++tier) {
-        const uint32_t level = RoutingLevelForTier(tier);
-        if (level >= layout.size()) continue;
-        const uint8_t current_bsp = layout[level].cfg.bitSpacePower;
-        uint8_t paid_floor = 0;
-        for (uint32_t epoch_tier = 1; epoch_tier <= tier; ++epoch_tier) {
-            const uint8_t epoch_bsp =
-                GeometricTierCapacityBitSpacePower(epoch_tier);
-            if (epoch_bsp != 0 && epoch_bsp <= current_bsp)
-                paid_floor = std::max(paid_floor, epoch_bsp);
-        }
-        if (paid_floor != 0)
-            trl_map_->SetLevelLoadBitSpaceFloor(level, paid_floor);
-    }
-}
-
 bool Database::PersistTierLayout(uint32_t active_graded_tiers) const {
     const std::string path = config_.data_directory + "/layout.meta";
     const std::string temp = path + ".tmp";
@@ -5878,9 +5941,6 @@ bool Database::DeepenBeforeBottom(uint64_t expected_geometry_epoch) {
         std::abort();
     }
     const uint32_t appended_level = static_cast<uint32_t>(layout.size());
-    if (geometric_front_insertion_enabled_)
-        trl_map_->SetLevelLoadBitSpaceFloor(appended_level,
-                                            cfg.bitSpacePower);
     if (geometric_front_insertion_enabled_) {
         front_regeneration_keff_floor_ = prospective_horizon;
         trl_map_->SetRegenerationKeffFloor(
@@ -5957,7 +6017,11 @@ void Database::RegradeEmptiedTier(uint32_t tier) {
                   << trl_map_->GetLevelPackedEntryCount(level) << std::endl;
         std::abort();
     }
-    trl_map_->WidenLevelValueSpace(level, desired);
+    if (!trl_map_->WidenLevelValueSpace(level, desired)) {
+        std::cerr << "[tiering] geometric-regrade deferred tier=" << tier
+                  << " runs=" << current << "->" << desired << std::endl;
+        return;
+    }
     std::cerr << "[tiering] geometric-regrade tier=" << tier
               << " runs=" << current << "->" << desired << std::endl;
 }
@@ -5972,6 +6036,11 @@ void Database::PublishBucketMetadataLocked(const std::string& bucket_id, BucketM
 }
 
 void Database::PublishBucketMetadataLocked(uint16_t bucket_num, BucketMetadata md) {
+    // Publication is the single ownership boundary after which BucketMetadata
+    // is immutable.  Derive the physical read extent once here instead of
+    // rescanning every fence chunk on every 4 KiB foreground read.  This also
+    // refreshes copied-and-mutated progressive snapshots before republishing.
+    md.CacheNumPagesForPublication();
     const uint64_t new_pages = static_cast<uint64_t>(md.num_pages());
     const size_t new_chunks = md.chunks.size();
     const size_t new_sstables = md.sstable_ids.size();
@@ -6131,6 +6200,24 @@ MemtableSet* Database::NewMemtableSet(size_t set_bytes,
     set->AssignL0Position(ordinal / runs,
                           static_cast<uint32_t>(ordinal % runs));
     return set;
+}
+
+void Database::ObserveL0LogicalRuns() {
+    if (!bucket_id_allocator_) return;
+    const size_t current =
+        bucket_id_allocator_->GetLogicalRunCountInTier(0);
+    size_t peak = peak_l0_logical_runs_.load(std::memory_order_relaxed);
+    while (current > peak &&
+           !peak_l0_logical_runs_.compare_exchange_weak(
+               peak, current, std::memory_order_relaxed)) {}
+    const uint64_t divisor = L0AdmissionDivisorMilli(
+        current, config_.k_l0, config_.l0_full_speed_generations);
+    l0_admission_divisor_milli_.store(divisor, std::memory_order_relaxed);
+    uint64_t peak_divisor =
+        peak_l0_admission_divisor_milli_.load(std::memory_order_relaxed);
+    while (divisor > peak_divisor &&
+           !peak_l0_admission_divisor_milli_.compare_exchange_weak(
+               peak_divisor, divisor, std::memory_order_relaxed)) {}
 }
 
 std::string Database::CompactionStateString() const {
@@ -6469,6 +6556,7 @@ void Database::FlushMemtableSets(
             }
         }
     }
+    ObserveL0LogicalRuns();
     if (config_.verbose_tiering) {
         std::cerr << "[tiering] flush start: " << bucket_id << " seq " << seq << std::endl;
     }
@@ -6507,16 +6595,8 @@ void Database::FlushMemtableSets(
             // its K can be nominally adequate while n/2^K and run lengths
             // explode during the fill. Establish both capacity and K from the
             // bounded generation before the first route is written.
-            const double fill = config_.trlmap_governor_fill_target > 0.0
-                ? config_.trlmap_governor_fill_target : 0.785;
-            // ResizeEmptyLevel ultimately rebuilds a TRLMap layout, whose
-            // structural minimum is bitSpacePower=10. Tiny first generations
-            // still use that minimum instead of deriving an invalid layout.
-            uint8_t bsp0 = 10;
-            while (bsp0 < 60 &&
-                   static_cast<double>(uint64_t{1} << bsp0) * fill <
-                       static_cast<double>(std::max<uint64_t>(1, generation_entries)))
-                ++bsp0;
+            const uint8_t bsp0 = TRLMap::MemoryOptimalBitSpacePower(
+                std::max<uint64_t>(1, generation_entries), keff);
             const uint8_t la0 = static_cast<uint8_t>(std::clamp<uint32_t>(
                 keff > bsp0 ? keff - bsp0 : 1u, 1u, 56u));
             // A try-lock refusal is not permission to write with stale spare

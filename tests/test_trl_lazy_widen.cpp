@@ -64,22 +64,27 @@ int main() {
         std::cerr << "lazy successor geometry/epoch not visible\n";
         return 1;
     }
-    // Required geometry changes on an unrelated empty level must defer, not
-    // replace the live parent-authority epoch. A no-op capacity check may
-    // still proceed, which lets already-prepared upper levels keep compacting.
+    // Independent geometry changes on an unrelated empty level publish while
+    // the bottom parent-authority epoch remains live. Completion must adopt
+    // them instead of replacing either snapshot.
     if (!map.ResizeEmptyLevel(1, upper.bitSpacePower,
                              upper.lookaheadBits) ||
-        map.ResizeEmptyLevel(1, upper.bitSpacePower + 1,
-                             upper.lookaheadBits - 1)) {
-        std::cerr << "unrelated empty-level geometry did not defer correctly\n";
+        !map.ResizeEmptyLevel(1, upper.bitSpacePower + 1,
+                              upper.lookaheadBits - 1)) {
+        std::cerr << "unrelated empty-level geometry did not publish\n";
         return 1;
     }
-    map.WidenLevelValueSpace(1, 4);
+    if (!map.WidenLevelValueSpace(1, 4)) {
+        std::cerr << "unrelated empty-level value space did not publish\n";
+        return 1;
+    }
     const auto still_pending = map.GetLevelLayout();
     if (still_pending.size() != 2 ||
         still_pending[kBottomLevel].cfg.bitSpacePower != 15 ||
         !still_pending[kBottomLevel].cfg.alt_width_active ||
-        still_pending[1].cfg.valueMax != upper.valueMax) {
+        still_pending[1].cfg.bitSpacePower != upper.bitSpacePower + 1 ||
+        still_pending[1].cfg.lookaheadBits != upper.lookaheadBits - 1 ||
+        still_pending[1].cfg.valueMax != upper.valueMin + 3) {
         std::cerr << "unrelated geometry replaced lazy migration snapshot\n";
         return 1;
     }
@@ -163,8 +168,12 @@ int main() {
 
     map.FinishValueWidthRefresh(kBottom);
     const auto settled = map.GetMemoryBreakdown();
+    const auto settled_layout = map.GetLevelLayout();
     if (settled.migrating || settled.staging_entries != 0 ||
-        map.ValueWidthRefreshActive(kBottom)) {
+        map.ValueWidthRefreshActive(kBottom) || settled_layout.size() != 2 ||
+        settled_layout[1].cfg.bitSpacePower != upper.bitSpacePower + 1 ||
+        settled_layout[1].cfg.lookaheadBits != upper.lookaheadBits - 1 ||
+        settled_layout[1].cfg.valueMax != upper.valueMin + 3) {
         std::cerr << "lazy widen did not settle/retire staging ownership\n";
         return 1;
     }

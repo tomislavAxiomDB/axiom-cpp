@@ -123,14 +123,15 @@ Memtable::~Memtable() {
 size_t Memtable::MinimumResidentBytesForEntry(size_t max_size,
                                               size_t expected_entry_bytes,
                                               size_t key_bytes,
-                                              size_t value_bytes) {
+                                              size_t value_bytes,
+                                              bool bounded_extent) {
     const size_t slots = SlotCapacity(max_size, expected_entry_bytes);
     const size_t max_records = RecordCapacity(max_size, slots);
     const size_t directories =
         (max_records + kRecordAdmissionSlack + kRecordsPerBlock - 1) /
         kRecordsPerBlock;
     const size_t arena_bytes =
-        ArenaAllocationBytesForEntry(key_bytes, value_bytes);
+        ArenaAllocationBytesForEntry(key_bytes, value_bytes, bounded_extent);
     size_t negative_filter = 0;
     if (NfEnabled()) {
         size_t bits = max_size / 8;
@@ -144,7 +145,20 @@ size_t Memtable::MinimumResidentBytesForEntry(size_t max_size,
 }
 
 size_t Memtable::ArenaAllocationBytesForEntry(size_t key_bytes,
-                                              size_t value_bytes) {
+                                              size_t value_bytes,
+                                              bool bounded_extent) {
+    if (bounded_extent) {
+        if (key_bytes > std::numeric_limits<size_t>::max() - value_bytes)
+            return std::numeric_limits<size_t>::max();
+        const size_t bytes = key_bytes + value_bytes;
+        if (bytes == 0) return 0;
+        const long page_value = ::sysconf(_SC_PAGESIZE);
+        const size_t page = page_value > 0
+            ? static_cast<size_t>(page_value) : size_t{4096};
+        if (bytes > std::numeric_limits<size_t>::max() - (page - 1))
+            return std::numeric_limits<size_t>::max();
+        return ((bytes + page - 1) / page) * page;
+    }
     constexpr size_t slab = 1u << 20;
     bool have_current = false;
     size_t current_used = 0;

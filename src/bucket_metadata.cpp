@@ -61,6 +61,23 @@ bool WriteAll(int fd, const uint8_t* p, size_t n) {
     return true;
 }
 
+std::error_code ValidateConfiguredFenceFormat(const BucketMetadata& metadata,
+                                              const char* operation) {
+    const bool restart_mode = RestartFenceEnabled();
+    for (size_t i = 0; i < metadata.chunks.size(); ++i) {
+        const bool restart_blob =
+            IsRestartFenceBlob(metadata.chunks[i].compressed_data);
+        if (restart_blob == restart_mode) continue;
+        std::cerr << "[bucket_metadata] fence format mismatch during "
+                  << operation << " in " << metadata.bucket_id
+                  << " chunk=" << i << " configured="
+                  << (restart_mode ? "restart" : "legacy") << " actual="
+                  << (restart_blob ? "restart" : "legacy") << '\n';
+        return std::make_error_code(std::errc::illegal_byte_sequence);
+    }
+    return {};
+}
+
 std::error_code LoadRunMeta(const std::string& data_directory,
                             const std::string& bucket_id,
                             BucketMetadata* out) {
@@ -201,6 +218,11 @@ std::error_code LoadRunMeta(const std::string& data_directory,
     if (off + sizeof(uint64_t) != buf.size() ||
         (!parsed.chunks.empty() && parsed.chunk_separators.size() + 1 != parsed.chunks.size()))
         return std::make_error_code(std::errc::illegal_byte_sequence);
+
+    if (const std::error_code format =
+            ValidateConfiguredFenceFormat(parsed, "run-metadata recovery");
+        format)
+        return format;
 
     for (uint64_t sid : parsed.sstable_ids) {
         std::ostringstream name;
@@ -397,6 +419,11 @@ std::error_code BucketMetadata::load_from_disk(
 // NEW VERSION - Loads chunk-based fence pointer format
 std::error_code BucketMetadata::save_runmeta_atomic(
     const std::string& data_directory) const {
+    if (const std::error_code format =
+            ValidateConfiguredFenceFormat(*this, "run-metadata publication");
+        format)
+        return format;
+
     std::vector<uint8_t> buf;
     buf.insert(buf.end(), std::begin(kRunMetaMagic), std::end(kRunMetaMagic));
     AppendScalar<uint32_t>(buf, kRunMetaVersion);
@@ -616,6 +643,11 @@ std::error_code BucketMetadata::load_from_disk(
         chunks.push_back(std::move(entry));
     }
     bmeta_file.close();
+
+    if (const std::error_code format =
+            ValidateConfiguredFenceFormat(*this, "split-metadata recovery");
+        format)
+        return format;
     
     // Load inter-chunk separators from .csmeta file
     // Format: [varint(length)][sep_bytes] for each separator, packed together

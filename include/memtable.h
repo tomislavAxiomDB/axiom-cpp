@@ -377,9 +377,11 @@ public:
     static size_t MinimumResidentBytesForEntry(size_t max_size,
                                                size_t expected_entry_bytes,
                                                size_t key_bytes,
-                                               size_t value_bytes);
+                                               size_t value_bytes,
+                                               bool bounded_extent = false);
     static size_t ArenaAllocationBytesForEntry(size_t key_bytes,
-                                               size_t value_bytes);
+                                               size_t value_bytes,
+                                               bool bounded_extent = false);
 
     // Recycle support: clear contents while keeping the fixed lookup arrays;
     // arena slabs return to the SlabPool.
