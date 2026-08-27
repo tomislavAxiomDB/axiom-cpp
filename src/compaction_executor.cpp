@@ -14,8 +14,10 @@
 namespace axiom {
 
 CompactionExecutor::CompactionExecutor(size_t thread_count,
+                                       size_t partition_parallelism,
                                        size_t max_merge_fan_in)
-    : thread_count_(thread_count) {
+    : thread_count_(thread_count),
+      partition_parallelism_(std::max<size_t>(1, partition_parallelism)) {
     if (thread_count == 0)
         throw std::invalid_argument("CompactionExecutor requires at least one worker");
     if (max_merge_fan_in == 0)
@@ -150,6 +152,7 @@ CompactionExecutor::Stats CompactionExecutor::GetStats() const noexcept {
         peak_workers_.load(std::memory_order_relaxed),
         batches_.load(std::memory_order_relaxed),
         tasks_.load(std::memory_order_relaxed),
+        partition_parallelism_,
     };
 }
 
@@ -168,8 +171,19 @@ void CompactionExecutor::WorkerMain() {
                 if (stopping_) return;
                 continue;
             }
-            item = std::move(queue_.front());
-            queue_.pop_front();
+            // Select from the batch with the fewest workers already active.
+            // The choice and charge occur under one mutex, so a new job can
+            // catch up as lanes return while unused lanes remain borrowable by
+            // every runnable job. Ties retain queue order through min_element.
+            auto runnable = std::min_element(
+                queue_.begin(), queue_.end(), [](const WorkItem& a,
+                                                 const WorkItem& b) {
+                    return a.batch->active < b.batch->active;
+                });
+            if (runnable == queue_.end()) std::abort();
+            item = std::move(*runnable);
+            queue_.erase(runnable);
+            ++item.batch->active;
         }
         Execute(item);
     }
@@ -184,6 +198,12 @@ void CompactionExecutor::Execute(const WorkItem& item) {
         error = std::current_exception();
     }
     WorkerLeft();
+    {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        if (item.batch->active == 0) std::abort();
+        --item.batch->active;
+    }
+    work_available_.notify_all();
     Complete(item.batch, error);
 }
 

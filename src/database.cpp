@@ -787,13 +787,30 @@ Database::Database(const DatabaseConfig& config)
             const size_t derived = hw ? static_cast<size_t>(hw) / 2 : 1;
             config_.num_compaction_threads = std::clamp<size_t>(derived, 1, 8);
         }
+        const size_t per_job =
+            static_cast<size_t>(std::max(1, config_.merge_partitions));
+        const size_t coordinators = config_.num_compaction_threads;
+        const size_t hardware = std::max<size_t>(
+            1, std::thread::hardware_concurrency());
+        const size_t demand = coordinators > SIZE_MAX / per_job
+            ? SIZE_MAX : coordinators * per_job;
+        // Coordinators own logical tier claims; this pool owns range bodies.
+        // Keep the two limits independent so non-adjacent compactions can run
+        // simultaneously without giving a single job the whole machine. Half
+        // the hardware remains available to the independent route stage.
+        const size_t range_budget = std::max<size_t>(
+            coordinators, std::max<size_t>(1, hardware / 2));
+        const size_t aggregate_range_workers =
+            std::max<size_t>(1, std::min(demand, range_budget));
         compaction_executor_ = std::make_unique<CompactionExecutor>(
-            config_.num_compaction_threads,
+            aggregate_range_workers, per_job,
             std::max<uint32_t>(config_.k_l0, config_.k_general));
         trl_map_->SetMigrationRoutePipeline(
             compaction_executor_->route_pipeline());
-        std::cerr << "[compaction-executor] workers="
-                  << config_.num_compaction_threads << std::endl;
+        std::cerr << "[compaction-executor] coordinators=" << coordinators
+                  << " range-workers=" << aggregate_range_workers
+                  << " per-job-partitions=" << per_job
+                  << " scheduling=least-active" << std::endl;
     }
     trl_map_->StartLevelLoadWorkers(
         config_.trlmap_widen_fill_ratio,
@@ -5876,11 +5893,13 @@ bool Database::DeepenBeforeBottom(uint64_t expected_geometry_epoch) {
         std::abort();
     }
     const uint32_t value_base = max_id + 1u;
-    // A front insertion starts the next geometric growth epoch. Reserve one
-    // integral K epoch at full-hash regeneration boundaries: this covers the
-    // entire cardinality interval until the next K threshold (a doubling in
-    // representable distinct hashes) without rewriting any already-populated
-    // level. Repeated front insertions advance the floor one epoch at a time.
+    // A front insertion changes physical fanout, not database cardinality.
+    // Persist the K contract already justified by the observed population so
+    // crash recovery cannot regress it, but never manufacture the next K bit
+    // merely because the tier tree gained a level.  Advancing this value by
+    // one made a 1B database behave like its population had doubled: the
+    // cardinality governor required K35 while geometric birth forced K36 and
+    // turned an otherwise ordinary bottom fold into a full-route refresh.
     uint32_t prospective_horizon = front_regeneration_keff_floor_;
     if (geometric_front_insertion_enabled_) {
         const uint64_t bottom_entries = std::max<uint64_t>(
@@ -5888,8 +5907,7 @@ bool Database::DeepenBeforeBottom(uint64_t expected_geometry_epoch) {
         const uint32_t current_contract = trl_map_->ContractKeffForLevel(
             bottom_routing_level_, bottom_entries, {}, false);
         prospective_horizon = std::min<uint32_t>(
-            64u, std::max(front_regeneration_keff_floor_, current_contract) +
-                     (current_contract < 64u ? 1u : 0u));
+            64u, std::max(front_regeneration_keff_floor_, current_contract));
 
         // The displaced tier immediately below L0 contains the same class of
         // runs the new front will receive. Scale its measured full-cohort

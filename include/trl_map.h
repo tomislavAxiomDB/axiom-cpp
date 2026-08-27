@@ -671,11 +671,11 @@ public:
     // candidates and therefore do not affect the minimizing bsp.
     static uint8_t MemoryOptimalBitSpacePower(uint64_t physical_entries,
                                                uint32_t contract_keff);
-    // A geometric depth insertion opens one new growth epoch.  Full-hash
-    // regeneration boundaries (empty-level birth and bottom replacement) may
-    // reserve that epoch's next K bit without forcing already-populated levels
-    // through an eager map-wide repack.  The governor preserves the floor only
-    // after a level has naturally acquired it.
+    // Persist the population-derived K high-water mark across a geometric
+    // layout publication/restart.  Physical tier birth must never advance this
+    // value: K is a cardinality contract, not a tier-depth contract.  The
+    // governor preserves the floor only after a level has naturally acquired
+    // the population-justified width.
     void SetRegenerationKeffFloor(uint32_t keff);
     uint32_t GetRegenerationKeffFloor() const {
         return regeneration_keff_floor_.load(std::memory_order_relaxed);
@@ -1342,9 +1342,9 @@ private:
     // is solved for memory. Physical version-routes instead determine mean
     // candidate count and memory. 0 = Stage 1 (bsp/fill targeting only).
     double level_load_governor_fpr_ = 0.0;
-    // Birth-time K horizon established by geometric deepening.  This is not a
-    // global eager-migration target: a level below the floor stays at the live
-    // cardinality contract until compaction regenerates it.
+    // Durable population-derived K high-water recorded at geometric layout
+    // publication.  It may preserve an already-required K across restart but
+    // must never be advanced solely by a physical depth change.
     std::atomic<uint32_t> regeneration_keff_floor_{0};
 
     // Levels in merge transition (bit i = level i; kTrlMaxLevels = 64).

@@ -116,6 +116,25 @@ reader-safe RCU layout-rebuild migration (measured 0 reader misses under churn).
 
 ### Stable-bottom capacity and K lifecycle
 
+K is a population contract, never a tier-depth contract.  Publishing a new
+physical tier records the K already required at that boundary; it does not add
+one bit of speculative headroom.  A former `+1` at front insertion made a 1B
+database behave as if its query population had doubled and forced the next
+bottom fold to regenerate every resident route at an unjustified K.  Physical
+tree growth may change the per-level `bsp`/`la` split and capacity, but only a
+population threshold may advance their sum.
+
+The current database has Put/update semantics but no Delete.  Its compact HLL
+therefore remains a practical insert/update-only estimate of the population
+used for the FPR contract.  It must not become a permanent lifetime-insert
+counter: deletion will require deletable live-key population accounting.
+Likewise, equal 64-bit hashes are not proof of key equality.  The physical
+route representation deliberately preserves multiplicity for distinct input
+keys with the same fingerprint so a future delete can retire one without
+removing the other.  A deletion design must preserve that identity rule even
+if it chooses conservative entry-count population (including duplicates) for
+K.
+
 A geometric bottom fold is a full-hash regeneration boundary. When its
 resident population requires one more quotient bit **or the database has
 crossed the next integral K epoch**, capacity preparation

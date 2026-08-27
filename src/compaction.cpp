@@ -3726,7 +3726,7 @@ std::optional<BucketMetadata> CompactRuns(
     std::vector<std::vector<uint8_t>> splitters;
     std::vector<std::vector<std::vector<uint8_t>>> input_first_keys;
     const size_t merge_workers = compaction_executor != nullptr
-        ? compaction_executor->thread_count()
+        ? compaction_executor->partition_parallelism()
         : static_cast<size_t>(std::max(1, merge_partitions));
     // Two key epochs per merge lane create an actual producer/consumer
     // pipeline: once the first wave seals and hands off its route journals,

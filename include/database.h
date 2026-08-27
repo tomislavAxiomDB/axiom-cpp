@@ -1113,10 +1113,9 @@ private:
     // the TRL layout log wins a crash race, recovery reconstructs it from the
     // still-live deepest markers before workers start.
     std::optional<uint64_t> front_deepening_source_max_seq_;
-    // One integral fingerprint epoch of headroom is purchased at each front
-    // insertion and repaid only at natural full-hash regeneration boundaries.
-    // Persisted with the logical layout so reopen and crash-prefix recovery do
-    // not forget why regenerated levels legitimately carry K headroom.
+    // Population-derived K high-water persisted with the logical layout.
+    // Front insertion records the contract already required at publication;
+    // tier depth itself is never allowed to advance it.
     uint32_t front_regeneration_keff_floor_ = 0;
     // Full population of the K-general tier immediately below L0, measured
     // from the displaced pre-insertion tier and scaled by the structural

@@ -33,9 +33,11 @@ public:
         uint64_t peak_workers = 0;
         uint64_t batches = 0;
         uint64_t tasks = 0;
+        uint64_t partition_parallelism = 0;
     };
 
     explicit CompactionExecutor(size_t thread_count,
+                                size_t partition_parallelism = 4,
                                 size_t max_merge_fan_in = 8);
     ~CompactionExecutor();
 
@@ -50,6 +52,12 @@ public:
              const std::function<void(size_t)>& task);
 
     size_t thread_count() const noexcept { return thread_count_; }
+    // Per-job range decomposition is independent of the database-wide worker
+    // bound. Several jobs can use their own ranges concurrently, while one
+    // route epoch is not fragmented merely because other lanes are idle.
+    size_t partition_parallelism() const noexcept {
+        return partition_parallelism_;
+    }
     CompactionReadPipeline* read_pipeline() const noexcept {
         return read_pipeline_.get();
     }
@@ -66,6 +74,9 @@ private:
         std::mutex mutex;
         std::condition_variable completed;
         size_t remaining = 0;
+        // Protected by queue_mutex_. This is runnable ownership, not batch
+        // completion state (which remains protected by mutex above).
+        size_t active = 0;
         std::exception_ptr first_error;
     };
 
@@ -86,6 +97,7 @@ private:
     std::deque<WorkItem> queue_;
     bool stopping_ = false;
     size_t thread_count_ = 0;
+    size_t partition_parallelism_ = 1;
     std::vector<std::thread> workers_;
     // One completion thread for the entire database, with kernel depth equal
     // to the cooperative worker bound. It outlives every worker task.
