@@ -4660,18 +4660,6 @@ bool Database::TryCompactOneTier() {
         // No data or stable-bottom route moves merely to change geometry.
         const bool combined_bottom = (t + 2 == num_tiers);
 
-        // INVARIANT GATE: this merge would create a run in t+1, so refuse if t+1 is
-        // already at its k. Skipping (not returning) is what keeps this livelock-free:
-        // the candidate list is sorted by ID-range occupancy descending with deeper
-        // tiers breaking ties, so a full t+1 sorts AHEAD of t and was already offered a
-        // merge this same pass -- capacity is freed from the bottom up. The deepest tier
-        // either replaces the stable bottom or uses the freshly established geometric
-        // tier, so the chain cannot be blocked end to end.
-        if (!combined_bottom && t + 1 < num_tiers &&
-            !TierHasRoomFor(static_cast<uint32_t>(t + 1))) {
-            continue;   // 4f: bottom output replaces the resident; no room test
-        }
-
         // A merge consumes the tier's FULL capacity K_t and writes one run into t+1 --
         // standard size-tiered behaviour. Note the consequence, which is real and measured:
         // run(t+1) = K_t * run(t), so when a tier's capacity re-grades (2 -> 4 -> 8 as the
@@ -4745,9 +4733,11 @@ bool Database::TryCompactOneTier() {
             // ONE MERGE PER SOURCE TIER (see merging_tiers_). With this held, tier t is
             // the sole producer into t+1 and has at most one unregistered output, so the
             // destination check below is exact.
-            if (merging_tiers_.count(static_cast<uint32_t>(t)) ||
-                (!combined_bottom &&
-                 merging_tiers_.count(static_cast<uint32_t>(t + 1))))
+            const bool source_busy =
+                merging_tiers_.count(static_cast<uint32_t>(t)) != 0;
+            const bool destination_busy = !combined_bottom &&
+                merging_tiers_.count(static_cast<uint32_t>(t + 1)) != 0;
+            if (source_busy || destination_busy)
                 continue;
             // INVARIANT: the output lands in t+1, so t+1 must have room for one more
             // PHYSICAL run. Checked under compacting_mutex_, the same lock the claim
