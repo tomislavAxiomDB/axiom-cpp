@@ -3,6 +3,7 @@
 #include <pthread.h>
 #include <time.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <stdexcept>
 #include <utility>
@@ -121,8 +122,20 @@ void CompactionRoutePipeline::WorkerMain() {
                 if (stopping_) return;
                 continue;
             }
-            item = std::move(queue_.front());
-            queue_.pop_front();
+            // Work-conserving least-active scheduling. A large bottom fold
+            // may keep thousands of bounded slices runnable, but it must not
+            // monopolise every route worker when an independent upper-level
+            // compaction publishes work. There is deliberately no fixed
+            // per-batch cap: a lone batch still consumes the whole machine.
+            auto selected = std::min_element(
+                queue_.begin(), queue_.end(),
+                [](const WorkItem& a, const WorkItem& b) {
+                    return a.batch->active < b.batch->active;
+                });
+            if (selected == queue_.end()) std::abort();
+            item = std::move(*selected);
+            queue_.erase(selected);
+            ++item.batch->active;
             queued_.fetch_sub(1, std::memory_order_relaxed);
         }
 
@@ -157,6 +170,11 @@ void CompactionRoutePipeline::WorkerMain() {
         }
         const uint64_t prior = active_.fetch_sub(1, std::memory_order_relaxed);
         if (prior == 0) std::abort();
+        {
+            std::lock_guard<std::mutex> lock(queue_mutex_);
+            if (item.batch->active == 0) std::abort();
+            --item.batch->active;
+        }
         completed_.fetch_add(1, std::memory_order_relaxed);
         Complete(item.batch, error);
     }

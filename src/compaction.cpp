@@ -1026,12 +1026,14 @@ struct PartitionOutput {
 // domains are chunk-disjoint and therefore run in parallel.
 struct BottomEpochRouteFile {
     std::string route_path;
-    uint64_t count = 0;
+    uint64_t remaining = 0;
+    off_t byte_offset = 0;
     size_t physical_domain = 0;
 };
 
 struct BottomEpochRouteWork {
     std::vector<BottomEpochRouteFile> files;
+    size_t next_file = 0;
     size_t scheduler_domain = 0;
     size_t key_epoch = 0;
 };
@@ -1052,6 +1054,8 @@ struct BottomEpochRouteTransfer {
     uint16_t output_value = 0;
     bool refresh_stable_routes = false;
     uint64_t memory_limit_bytes = 64ULL << 20;
+    uint64_t task_memory_limit_bytes = 64ULL << 20;
+    size_t memory_lanes = 1;
     uint64_t producer_buffer_bytes_per_worker = 0;
 
     std::mutex domain_mutex;
@@ -1062,6 +1066,7 @@ struct BottomEpochRouteTransfer {
     uint64_t memory_peak_bytes = 0;
 
     std::atomic<uint64_t> key_epochs{0};
+    std::atomic<uint64_t> work_items{0};
     std::atomic<uint64_t> tasks{0};
     std::atomic<uint64_t> batches{0};
     std::atomic<uint64_t> output_routes{0};
@@ -1141,16 +1146,16 @@ static size_t BottomEpochBatchCount(const BottomEpochRouteTransfer& transfer,
     size_t hi = static_cast<size_t>(std::min<uint64_t>(
         remaining, static_cast<uint64_t>(SIZE_MAX)));
     if (BottomEpochMemoryBytes(hi, transfer.mask_bytes, stable_reuse) <=
-        transfer.memory_limit_bytes)
+        transfer.task_memory_limit_bytes)
         return hi;
     if (BottomEpochMemoryBytes(1, transfer.mask_bytes, stable_reuse) >
-        transfer.memory_limit_bytes)
+        transfer.task_memory_limit_bytes)
         return 0;
     size_t lo = 1;
     while (lo < hi) {
         const size_t mid = lo + (hi - lo + 1) / 2;
         if (BottomEpochMemoryBytes(mid, transfer.mask_bytes, stable_reuse) <=
-            transfer.memory_limit_bytes)
+            transfer.task_memory_limit_bytes)
             lo = mid;
         else
             hi = mid - 1;
@@ -1190,22 +1195,24 @@ static void ReadBottomEpochVExact(int fd, iovec* vectors, size_t vector_count,
     }
 }
 
-static void ExecuteBottomEpochRouteWork(
+// Execute exactly one memory-bounded slice, then yield the executor lane. The
+// caller requeues incomplete work behind other runnable batches. Scheduler
+// domains remain strictly ordered because a domain has only one active work
+// item and its current item is pushed to the front of that domain's private
+// queue before a successor is submitted.
+static bool ExecuteBottomEpochRouteSlice(
     BottomEpochRouteTransfer& transfer,
     const std::shared_ptr<BottomEpochRouteWork>& work) {
-    struct ScratchGuard {
-        const std::shared_ptr<BottomEpochRouteWork>& work;
-        ~ScratchGuard() {
-            for (const auto& file : work->files) {
-                unlink(file.route_path.c_str());
-            }
-        }
-    } scratch_guard{work};
-
     const bool stable_reuse = std::find(
         transfer.input_values.begin(), transfer.input_values.end(),
         transfer.output_value) != transfer.input_values.end();
-    for (const auto& file : work->files) {
+    while (work->next_file < work->files.size()) {
+        auto& file = work->files[work->next_file];
+        if (file.remaining == 0) {
+            unlink(file.route_path.c_str());
+            ++work->next_file;
+            continue;
+        }
         const int route_fd = open(
             file.route_path.c_str(), O_RDONLY | O_CLOEXEC);
         if (route_fd < 0) {
@@ -1215,87 +1222,107 @@ static void ExecuteBottomEpochRouteWork(
             int fd;
             ~FdGuard() { close(fd); }
         } fd_guard{route_fd};
+        if (file.byte_offset != 0 &&
+            lseek(route_fd, file.byte_offset, SEEK_SET) != file.byte_offset) {
+            throw std::runtime_error("cannot seek bottom-epoch route scratch");
+        }
 
-        uint64_t remaining = file.count;
-        while (remaining != 0) {
-            size_t count = BottomEpochBatchCount(transfer, remaining);
+        size_t count = BottomEpochBatchCount(transfer, file.remaining);
+        if (count == 0)
+            throw std::length_error(
+                "bottom-epoch route item exceeds memory lane");
+        // Every on-disk block is atomic. Cut only between fixed producer
+        // blocks so hashes and masks remain coupled across a yielded slice.
+        if (file.remaining > count) {
+            count -= count % kBottomEpochBufferRecords;
             if (count == 0)
                 throw std::length_error(
-                    "bottom-epoch route item exceeds memory gate");
-            // Every on-disk block is atomic. If a very large physical domain
-            // needs several memory-gated route batches, cut only between the
-            // fixed producer blocks so hashes and masks remain coupled.
-            if (remaining > count) {
-                count -= count % kBottomEpochBufferRecords;
-                if (count == 0)
-                    throw std::length_error(
-                        "bottom-epoch memory gate smaller than one block");
-            }
-            const uint64_t memory_bytes = BottomEpochMemoryBytes(
-                count, transfer.mask_bytes, stable_reuse);
-            BottomEpochMemoryReservation memory_reservation(
-                transfer, memory_bytes);
-
-            MmapLargeVector<uint64_t> hashes(count);
-            MmapLargeVector<uint8_t> masks(count * transfer.mask_bytes);
-            const auto read_begin = std::chrono::steady_clock::now();
-            size_t loaded = 0;
-            while (loaded < count) {
-                const size_t expected = static_cast<size_t>(
-                    std::min<uint64_t>(kBottomEpochBufferRecords,
-                                       remaining - loaded));
-                uint32_t block_count = 0;
-                std::array<iovec, 3> vectors{{
-                    {&block_count, sizeof(block_count)},
-                    {hashes.data() + loaded,
-                     expected * sizeof(uint64_t)},
-                    {masks.data() + loaded * transfer.mask_bytes,
-                     expected * transfer.mask_bytes},
-                }};
-                ReadBottomEpochVExact(route_fd, vectors.data(), vectors.size(),
-                                      "bottom-epoch route block");
-                if (block_count != expected) {
-                    throw std::runtime_error(
-                        "invalid bottom-epoch route block");
-                }
-                loaded += expected;
-            }
-            transfer.read_ns.fetch_add(
-                static_cast<uint64_t>(
-                    std::chrono::duration_cast<std::chrono::nanoseconds>(
-                        std::chrono::steady_clock::now() - read_begin).count()),
-                std::memory_order_relaxed);
-
-            auto width_freeze = transfer.map->AcquireSweepWidthFreeze();
-            const auto stats =
-                transfer.map->RelocatePublishedHashBatchWidthFrozen(
-                    hashes.data(), masks.data(), count, transfer.mask_bytes,
-                    transfer.output_value, transfer.input_values);
-            transfer.batches.fetch_add(1, std::memory_order_relaxed);
-            transfer.output_routes.fetch_add(count, std::memory_order_relaxed);
-            transfer.source_routes.fetch_add(stats.source_routes,
-                                              std::memory_order_relaxed);
-            transfer.inserted_routes.fetch_add(stats.inserted_routes,
-                                                std::memory_order_relaxed);
-            transfer.reused_routes.fetch_add(stats.reused_routes,
-                                              std::memory_order_relaxed);
-            transfer.refreshed_routes.fetch_add(stats.refreshed_routes,
-                                                 std::memory_order_relaxed);
-            transfer.fused_routes.fetch_add(stats.fused_routes,
-                                             std::memory_order_relaxed);
-            transfer.removed_routes.fetch_add(stats.removed_routes,
-                                               std::memory_order_relaxed);
-            transfer.sort_ns.fetch_add(stats.sort_ns,
-                                       std::memory_order_relaxed);
-            transfer.insert_ns.fetch_add(stats.insert_ns,
-                                         std::memory_order_relaxed);
-            transfer.fused_ns.fetch_add(stats.fused_ns,
-                                        std::memory_order_relaxed);
-            transfer.remove_ns.fetch_add(stats.remove_ns,
-                                         std::memory_order_relaxed);
-            remaining -= count;
+                    "bottom-epoch memory lane smaller than one block");
         }
+        const uint64_t memory_bytes = BottomEpochMemoryBytes(
+            count, transfer.mask_bytes, stable_reuse);
+        BottomEpochMemoryReservation memory_reservation(
+            transfer, memory_bytes);
+
+        MmapLargeVector<uint64_t> hashes(count);
+        MmapLargeVector<uint8_t> masks(count * transfer.mask_bytes);
+        const auto read_begin = std::chrono::steady_clock::now();
+        size_t loaded = 0;
+        while (loaded < count) {
+            const size_t expected = static_cast<size_t>(
+                std::min<uint64_t>(kBottomEpochBufferRecords,
+                                   file.remaining - loaded));
+            uint32_t block_count = 0;
+            std::array<iovec, 3> vectors{{
+                {&block_count, sizeof(block_count)},
+                {hashes.data() + loaded,
+                 expected * sizeof(uint64_t)},
+                {masks.data() + loaded * transfer.mask_bytes,
+                 expected * transfer.mask_bytes},
+            }};
+            ReadBottomEpochVExact(route_fd, vectors.data(), vectors.size(),
+                                  "bottom-epoch route block");
+            if (block_count != expected) {
+                throw std::runtime_error(
+                    "invalid bottom-epoch route block");
+            }
+            loaded += expected;
+        }
+        const off_t next_offset = lseek(route_fd, 0, SEEK_CUR);
+        if (next_offset < 0)
+            throw std::runtime_error("cannot tell bottom-epoch route scratch");
+        transfer.read_ns.fetch_add(
+            static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - read_begin).count()),
+            std::memory_order_relaxed);
+
+        auto width_freeze = transfer.map->AcquireSweepWidthFreeze();
+        const auto stats =
+            transfer.map->RelocatePublishedHashBatchWidthFrozen(
+                hashes.data(), masks.data(), count, transfer.mask_bytes,
+                transfer.output_value, transfer.input_values);
+        transfer.batches.fetch_add(1, std::memory_order_relaxed);
+        transfer.output_routes.fetch_add(count, std::memory_order_relaxed);
+        transfer.source_routes.fetch_add(stats.source_routes,
+                                          std::memory_order_relaxed);
+        transfer.inserted_routes.fetch_add(stats.inserted_routes,
+                                            std::memory_order_relaxed);
+        transfer.reused_routes.fetch_add(stats.reused_routes,
+                                          std::memory_order_relaxed);
+        transfer.refreshed_routes.fetch_add(stats.refreshed_routes,
+                                             std::memory_order_relaxed);
+        transfer.fused_routes.fetch_add(stats.fused_routes,
+                                         std::memory_order_relaxed);
+        transfer.removed_routes.fetch_add(stats.removed_routes,
+                                           std::memory_order_relaxed);
+        transfer.sort_ns.fetch_add(stats.sort_ns,
+                                   std::memory_order_relaxed);
+        transfer.insert_ns.fetch_add(stats.insert_ns,
+                                     std::memory_order_relaxed);
+        transfer.fused_ns.fetch_add(stats.fused_ns,
+                                    std::memory_order_relaxed);
+        transfer.remove_ns.fetch_add(stats.remove_ns,
+                                     std::memory_order_relaxed);
+
+        // Commit progress only after the exact relocation succeeds. A slice
+        // is never concurrently touched because its scheduler domain remains
+        // active until the caller has requeued it under domain_mutex.
+        file.remaining -= count;
+        file.byte_offset = next_offset;
+        if (file.remaining == 0) {
+            unlink(file.route_path.c_str());
+            ++work->next_file;
+        }
+        return work->next_file == work->files.size();
     }
+    return true;
+}
+
+static void CleanupBottomEpochRouteWork(
+    const std::shared_ptr<BottomEpochRouteWork>& work) {
+    for (size_t i = work->next_file; i < work->files.size(); ++i)
+        unlink(work->files[i].route_path.c_str());
 }
 
 // domain_mutex must be held.  The successor is submitted before the current
@@ -1310,11 +1337,19 @@ static void SubmitBottomEpochDomainLocked(BottomEpochRouteTransfer& transfer,
     transfer.tasks.fetch_add(1, std::memory_order_relaxed);
     try {
         transfer.pipeline->Submit(transfer.batch, [&transfer, work, domain] {
-            ExecuteBottomEpochRouteWork(transfer, work);
+            bool complete = false;
+            try {
+                complete = ExecuteBottomEpochRouteSlice(transfer, work);
+            } catch (...) {
+                CleanupBottomEpochRouteWork(work);
+                throw;
+            }
             std::lock_guard<std::mutex> lock(transfer.domain_mutex);
-            auto& completed = transfer.domains[domain];
-            if (!completed.active) std::abort();
-            completed.active = false;
+            auto& domain_queue = transfer.domains[domain];
+            if (!domain_queue.active) std::abort();
+            domain_queue.active = false;
+            if (!complete)
+                domain_queue.pending.push_front(work);
             SubmitBottomEpochDomainLocked(transfer, domain);
         });
     } catch (...) {
@@ -1353,11 +1388,12 @@ static void QueueBottomEpochRoutes(BottomEpochRouteTransfer& transfer,
             }
             BottomEpochRouteFile file;
             file.route_path = part.epoch_route_paths[physical_domain];
-            file.count = part.epoch_route_counts[physical_domain];
+            file.remaining = part.epoch_route_counts[physical_domain];
             file.physical_domain = physical_domain;
             work->files.push_back(std::move(file));
         }
         if (work->files.empty()) continue;
+        transfer.work_items.fetch_add(1, std::memory_order_relaxed);
         transfer.domains[scheduler_domain].pending.push_back(std::move(work));
         SubmitBottomEpochDomainLocked(transfer, scheduler_domain);
     }
@@ -3994,6 +4030,31 @@ std::optional<BucketMetadata> CompactRuns(
         if (bottom_epoch_transfer.producer_buffer_bytes_per_worker >
             bottom_epoch_transfer.memory_limit_bytes)
             std::abort();
+        const bool stable_reuse = std::find(
+            bottom_epoch_transfer.input_values.begin(),
+            bottom_epoch_transfer.input_values.end(),
+            bottom_epoch_transfer.output_value) !=
+            bottom_epoch_transfer.input_values.end();
+        const uint64_t minimum_lane_bytes = BottomEpochMemoryBytes(
+            kBottomEpochBufferRecords, bottom_epoch_transfer.mask_bytes,
+            stable_reuse);
+        if (minimum_lane_bytes == 0 ||
+            minimum_lane_bytes > bottom_epoch_transfer.memory_limit_bytes)
+            std::abort();
+        const size_t memory_lanes = static_cast<size_t>(std::max<uint64_t>(
+            1, std::min<uint64_t>({
+                bottom_epoch_transfer.pipeline->worker_count(),
+                bottom_epoch_transfer.domains.size(),
+                bottom_epoch_transfer.memory_limit_bytes /
+                    minimum_lane_bytes})));
+        bottom_epoch_transfer.memory_lanes = memory_lanes;
+        bottom_epoch_transfer.task_memory_limit_bytes =
+            bottom_epoch_transfer.memory_limit_bytes / memory_lanes;
+        if (BottomEpochMemoryBytes(
+                kBottomEpochBufferRecords,
+                bottom_epoch_transfer.mask_bytes, stable_reuse) >
+            bottom_epoch_transfer.task_memory_limit_bytes)
+            std::abort();
         bottom_epoch_transfer_ptr = &bottom_epoch_transfer;
         std::cerr << "[tiering] route-epoch pipeline out="
                   << output_bucket_id
@@ -4008,6 +4069,10 @@ std::optional<BucketMetadata> CompactRuns(
                   << bottom_epoch_transfer.domains.size()
                   << " route-workers="
                   << bottom_epoch_transfer.pipeline->worker_count()
+                  << " memory-lanes="
+                  << bottom_epoch_transfer.memory_lanes
+                  << " memory-per-lane="
+                  << bottom_epoch_transfer.task_memory_limit_bytes
                   << " producer-buffer-per-worker="
                   << bottom_epoch_transfer.producer_buffer_bytes_per_worker
                   << " memory-limit="
@@ -4488,7 +4553,10 @@ std::optional<BucketMetadata> CompactRuns(
                   << " key-epochs="
                   << bottom_epoch_transfer.key_epochs.load(
                          std::memory_order_relaxed)
-                  << " tasks="
+                  << " work-items="
+                  << bottom_epoch_transfer.work_items.load(
+                         std::memory_order_relaxed)
+                  << " slices="
                   << bottom_epoch_transfer.tasks.load(
                          std::memory_order_relaxed)
                   << " batches="

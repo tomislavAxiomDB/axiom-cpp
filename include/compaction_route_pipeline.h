@@ -29,6 +29,10 @@ public:
         std::condition_variable completed;
         uint64_t outstanding = 0;
         std::exception_ptr first_error;
+        // Protected by queue_mutex_. This is executor scheduling state, not
+        // completion state: workers use it to share lanes across independent
+        // route batches without imposing a per-batch concurrency cap.
+        size_t active = 0;
     };
     using BatchHandle = std::shared_ptr<Batch>;
 
