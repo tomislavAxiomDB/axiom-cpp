@@ -1036,6 +1036,10 @@ struct BottomEpochRouteWork {
     size_t next_file = 0;
     size_t scheduler_domain = 0;
     size_t key_epoch = 0;
+    size_t active_count = 0;
+    uint64_t active_memory_bytes = 0;
+    bool memory_waiting = false;
+    std::chrono::steady_clock::time_point memory_wait_begin;
 };
 
 struct BottomEpochRouteTransfer {
@@ -1054,20 +1058,24 @@ struct BottomEpochRouteTransfer {
     uint16_t output_value = 0;
     bool refresh_stable_routes = false;
     uint64_t memory_limit_bytes = 64ULL << 20;
-    uint64_t task_memory_limit_bytes = 64ULL << 20;
-    size_t memory_lanes = 1;
     uint64_t producer_buffer_bytes_per_worker = 0;
 
     std::mutex domain_mutex;
     std::vector<Domain> domains;
+    size_t next_schedule_domain = 0;
+    size_t active_tasks = 0;
+    size_t peak_active_tasks = 0;
     std::mutex memory_mutex;
-    std::condition_variable memory_released;
     uint64_t memory_live_bytes = 0;
     uint64_t memory_peak_bytes = 0;
+    size_t producer_reservation_count = 0;
+    std::atomic<size_t> producer_reservations_claimed{0};
+    std::atomic<size_t> producer_reservations_released{0};
 
     std::atomic<uint64_t> key_epochs{0};
     std::atomic<uint64_t> work_items{0};
     std::atomic<uint64_t> tasks{0};
+    std::atomic<uint64_t> memory_deferrals{0};
     std::atomic<uint64_t> batches{0};
     std::atomic<uint64_t> output_routes{0};
     std::atomic<uint64_t> source_routes{0};
@@ -1084,47 +1092,21 @@ struct BottomEpochRouteTransfer {
     std::atomic<uint64_t> read_ns{0};
 };
 
-class BottomEpochMemoryReservation {
+// The complete producer-buffer population is reserved once before range work
+// is submitted. Individual partitions claim one already-reserved share and
+// release it only after their mmap buffers have been destroyed.
+class BottomEpochProducerReservation {
 public:
-    BottomEpochMemoryReservation(BottomEpochRouteTransfer& transfer,
-                                 uint64_t bytes)
-        : transfer_(&transfer), bytes_(bytes) {
-        if (bytes_ > transfer_->memory_limit_bytes)
-            throw std::length_error("bottom-epoch reservation exceeds memory gate");
-        const auto begin = std::chrono::steady_clock::now();
-        std::unique_lock<std::mutex> lock(transfer_->memory_mutex);
-        transfer_->memory_released.wait(lock, [&] {
-            return transfer_->memory_live_bytes <=
-                transfer_->memory_limit_bytes - bytes_;
-        });
-        transfer_->memory_live_bytes += bytes_;
-        transfer_->memory_peak_bytes = std::max(
-            transfer_->memory_peak_bytes, transfer_->memory_live_bytes);
-        lock.unlock();
-        transfer_->memory_wait_ns.fetch_add(
-            static_cast<uint64_t>(
-                std::chrono::duration_cast<std::chrono::nanoseconds>(
-                    std::chrono::steady_clock::now() - begin).count()),
-            std::memory_order_relaxed);
-    }
-
-    BottomEpochMemoryReservation(const BottomEpochMemoryReservation&) = delete;
-    BottomEpochMemoryReservation& operator=(
-        const BottomEpochMemoryReservation&) = delete;
-
-    ~BottomEpochMemoryReservation() {
-        if (transfer_ == nullptr) return;
-        {
-            std::lock_guard<std::mutex> lock(transfer_->memory_mutex);
-            if (transfer_->memory_live_bytes < bytes_) std::abort();
-            transfer_->memory_live_bytes -= bytes_;
-        }
-        transfer_->memory_released.notify_all();
-    }
+    explicit BottomEpochProducerReservation(
+        BottomEpochRouteTransfer& transfer);
+    BottomEpochProducerReservation(
+        const BottomEpochProducerReservation&) = delete;
+    BottomEpochProducerReservation& operator=(
+        const BottomEpochProducerReservation&) = delete;
+    ~BottomEpochProducerReservation();
 
 private:
     BottomEpochRouteTransfer* transfer_;
-    uint64_t bytes_;
 };
 
 static uint64_t BottomEpochMemoryBytes(size_t count, size_t mask_bytes,
@@ -1146,16 +1128,16 @@ static size_t BottomEpochBatchCount(const BottomEpochRouteTransfer& transfer,
     size_t hi = static_cast<size_t>(std::min<uint64_t>(
         remaining, static_cast<uint64_t>(SIZE_MAX)));
     if (BottomEpochMemoryBytes(hi, transfer.mask_bytes, stable_reuse) <=
-        transfer.task_memory_limit_bytes)
+        transfer.memory_limit_bytes)
         return hi;
     if (BottomEpochMemoryBytes(1, transfer.mask_bytes, stable_reuse) >
-        transfer.task_memory_limit_bytes)
+        transfer.memory_limit_bytes)
         return 0;
     size_t lo = 1;
     while (lo < hi) {
         const size_t mid = lo + (hi - lo + 1) / 2;
         if (BottomEpochMemoryBytes(mid, transfer.mask_bytes, stable_reuse) <=
-            transfer.task_memory_limit_bytes)
+            transfer.memory_limit_bytes)
             lo = mid;
         else
             hi = mid - 1;
@@ -1195,11 +1177,10 @@ static void ReadBottomEpochVExact(int fd, iovec* vectors, size_t vector_count,
     }
 }
 
-// Execute exactly one memory-bounded slice, then yield the executor lane. The
-// caller requeues incomplete work behind other runnable batches. Scheduler
-// domains remain strictly ordered because a domain has only one active work
-// item and its current item is pushed to the front of that domain's private
-// queue before a successor is submitted.
+// Execute exactly the slice whose memory was reserved before submission, then
+// yield the executor lane. Normally a slice is one complete physical hash
+// domain, so the corresponding TRL chunk is rebuilt once. Splitting is only a
+// fallback when one physical domain alone exceeds the complete 64 MiB gate.
 static bool ExecuteBottomEpochRouteSlice(
     BottomEpochRouteTransfer& transfer,
     const std::shared_ptr<BottomEpochRouteWork>& work) {
@@ -1227,22 +1208,13 @@ static bool ExecuteBottomEpochRouteSlice(
             throw std::runtime_error("cannot seek bottom-epoch route scratch");
         }
 
-        size_t count = BottomEpochBatchCount(transfer, file.remaining);
-        if (count == 0)
-            throw std::length_error(
-                "bottom-epoch route item exceeds memory lane");
-        // Every on-disk block is atomic. Cut only between fixed producer
-        // blocks so hashes and masks remain coupled across a yielded slice.
-        if (file.remaining > count) {
-            count -= count % kBottomEpochBufferRecords;
-            if (count == 0)
-                throw std::length_error(
-                    "bottom-epoch memory lane smaller than one block");
-        }
+        const size_t count = work->active_count;
+        if (count == 0 || count > file.remaining)
+            std::abort();
         const uint64_t memory_bytes = BottomEpochMemoryBytes(
             count, transfer.mask_bytes, stable_reuse);
-        BottomEpochMemoryReservation memory_reservation(
-            transfer, memory_bytes);
+        if (memory_bytes != work->active_memory_bytes)
+            std::abort();
 
         MmapLargeVector<uint64_t> hashes(count);
         MmapLargeVector<uint8_t> masks(count * transfer.mask_bytes);
@@ -1325,38 +1297,189 @@ static void CleanupBottomEpochRouteWork(
         unlink(work->files[i].route_path.c_str());
 }
 
-// domain_mutex must be held.  The successor is submitted before the current
-// task returns, so Batch::outstanding cannot transiently reach zero.
-static void SubmitBottomEpochDomainLocked(BottomEpochRouteTransfer& transfer,
-                                          size_t domain) {
-    auto& queue = transfer.domains[domain];
-    if (queue.active || queue.pending.empty()) return;
-    auto work = queue.pending.front();
-    queue.pending.pop_front();
-    queue.active = true;
+// All functions below require domain_mutex. Memory is reserved before a task
+// enters the shared executor, so no executor thread can park on this
+// transfer's private memory gate. Normally the reservation covers one entire
+// physical hash domain; only an individually oversized domain is split at a
+// producer-block boundary.
+static bool PrepareBottomEpochRouteSliceLocked(
+    BottomEpochRouteTransfer& transfer,
+    const std::shared_ptr<BottomEpochRouteWork>& work) {
+    if (work->next_file >= work->files.size() ||
+        work->active_count != 0 || work->active_memory_bytes != 0)
+        std::abort();
+    const auto& file = work->files[work->next_file];
+    size_t count = BottomEpochBatchCount(transfer, file.remaining);
+    if (count == 0)
+        throw std::length_error(
+            "bottom-epoch memory gate smaller than one route record");
+    if (file.remaining > count) {
+        count -= count % kBottomEpochBufferRecords;
+        if (count == 0)
+            throw std::length_error(
+                "bottom-epoch memory gate smaller than one producer block");
+    }
+    const bool stable_reuse = std::find(
+        transfer.input_values.begin(), transfer.input_values.end(),
+        transfer.output_value) != transfer.input_values.end();
+    const uint64_t bytes = BottomEpochMemoryBytes(
+        count, transfer.mask_bytes, stable_reuse);
+    if (bytes == 0 || bytes > transfer.memory_limit_bytes)
+        std::abort();
+    {
+        std::lock_guard<std::mutex> memory_lock(transfer.memory_mutex);
+        if (transfer.memory_live_bytes >
+            transfer.memory_limit_bytes - bytes) {
+            if (!work->memory_waiting) {
+                work->memory_waiting = true;
+                work->memory_wait_begin = std::chrono::steady_clock::now();
+                transfer.memory_deferrals.fetch_add(
+                    1, std::memory_order_relaxed);
+            }
+            return false;
+        }
+        transfer.memory_live_bytes += bytes;
+        transfer.memory_peak_bytes = std::max(
+            transfer.memory_peak_bytes, transfer.memory_live_bytes);
+    }
+    if (work->memory_waiting) {
+        transfer.memory_wait_ns.fetch_add(
+            static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() -
+                    work->memory_wait_begin).count()),
+            std::memory_order_relaxed);
+        work->memory_waiting = false;
+    }
+    work->active_count = count;
+    work->active_memory_bytes = bytes;
+    return true;
+}
+
+static void ReleaseBottomEpochRouteMemoryLocked(
+    BottomEpochRouteTransfer& transfer,
+    const std::shared_ptr<BottomEpochRouteWork>& work) {
+    if (work->active_count == 0 || work->active_memory_bytes == 0)
+        std::abort();
+    {
+        std::lock_guard<std::mutex> memory_lock(transfer.memory_mutex);
+        if (transfer.memory_live_bytes < work->active_memory_bytes)
+            std::abort();
+        transfer.memory_live_bytes -= work->active_memory_bytes;
+    }
+    work->active_count = 0;
+    work->active_memory_bytes = 0;
+}
+
+static void ScheduleBottomEpochRoutesLocked(
+    BottomEpochRouteTransfer& transfer);
+
+static void SubmitPreparedBottomEpochRouteLocked(
+    BottomEpochRouteTransfer& transfer, size_t domain,
+    const std::shared_ptr<BottomEpochRouteWork>& work) {
+    auto& domain_queue = transfer.domains[domain];
+    if (domain_queue.active || work->active_count == 0 ||
+        work->active_memory_bytes == 0)
+        std::abort();
+    domain_queue.active = true;
+    ++transfer.active_tasks;
+    transfer.peak_active_tasks = std::max(
+        transfer.peak_active_tasks, transfer.active_tasks);
     transfer.tasks.fetch_add(1, std::memory_order_relaxed);
     try {
         transfer.pipeline->Submit(transfer.batch, [&transfer, work, domain] {
             bool complete = false;
+            std::exception_ptr error;
             try {
                 complete = ExecuteBottomEpochRouteSlice(transfer, work);
             } catch (...) {
+                error = std::current_exception();
                 CleanupBottomEpochRouteWork(work);
-                throw;
             }
-            std::lock_guard<std::mutex> lock(transfer.domain_mutex);
-            auto& domain_queue = transfer.domains[domain];
-            if (!domain_queue.active) std::abort();
-            domain_queue.active = false;
-            if (!complete)
-                domain_queue.pending.push_front(work);
-            SubmitBottomEpochDomainLocked(transfer, domain);
+            {
+                std::lock_guard<std::mutex> lock(transfer.domain_mutex);
+                auto& completed_domain = transfer.domains[domain];
+                if (!completed_domain.active || transfer.active_tasks == 0)
+                    std::abort();
+                completed_domain.active = false;
+                --transfer.active_tasks;
+                ReleaseBottomEpochRouteMemoryLocked(transfer, work);
+                if (error) {
+                    for (const auto& pending : completed_domain.pending)
+                        CleanupBottomEpochRouteWork(pending);
+                    completed_domain.pending.clear();
+                } else if (!complete) {
+                    completed_domain.pending.push_front(work);
+                }
+                // Submit every newly memory-admissible successor before this
+                // task returns, so outstanding cannot reach zero while the
+                // transfer still owns runnable work.
+                ScheduleBottomEpochRoutesLocked(transfer);
+            }
+            if (error) std::rethrow_exception(error);
         });
     } catch (...) {
-        queue.active = false;
-        queue.pending.push_front(std::move(work));
+        domain_queue.active = false;
+        if (transfer.active_tasks == 0) std::abort();
+        --transfer.active_tasks;
+        ReleaseBottomEpochRouteMemoryLocked(transfer, work);
+        domain_queue.pending.push_front(work);
         throw;
     }
+}
+
+static void ScheduleBottomEpochRoutesLocked(
+    BottomEpochRouteTransfer& transfer) {
+    const size_t domain_count = transfer.domains.size();
+    if (domain_count == 0) std::abort();
+    const size_t task_limit = transfer.pipeline->worker_count();
+    while (transfer.active_tasks < task_limit) {
+        bool submitted = false;
+        for (size_t offset = 0; offset < domain_count; ++offset) {
+            const size_t domain =
+                (transfer.next_schedule_domain + offset) % domain_count;
+            auto& domain_queue = transfer.domains[domain];
+            if (domain_queue.active || domain_queue.pending.empty())
+                continue;
+            auto work = domain_queue.pending.front();
+            if (!PrepareBottomEpochRouteSliceLocked(transfer, work))
+                continue;
+            domain_queue.pending.pop_front();
+            transfer.next_schedule_domain = (domain + 1) % domain_count;
+            SubmitPreparedBottomEpochRouteLocked(transfer, domain, work);
+            submitted = true;
+            break;
+        }
+        if (!submitted) break;
+    }
+}
+
+BottomEpochProducerReservation::BottomEpochProducerReservation(
+    BottomEpochRouteTransfer& transfer)
+    : transfer_(&transfer) {
+    const size_t prior = transfer_->producer_reservations_claimed.fetch_add(
+        1, std::memory_order_relaxed);
+    if (prior >= transfer_->producer_reservation_count)
+        std::abort();
+}
+
+BottomEpochProducerReservation::~BottomEpochProducerReservation() {
+    if (transfer_ == nullptr) return;
+    std::lock_guard<std::mutex> lock(transfer_->domain_mutex);
+    {
+        std::lock_guard<std::mutex> memory_lock(transfer_->memory_mutex);
+        if (transfer_->memory_live_bytes <
+            transfer_->producer_buffer_bytes_per_worker)
+            std::abort();
+        transfer_->memory_live_bytes -=
+            transfer_->producer_buffer_bytes_per_worker;
+    }
+    const size_t released =
+        transfer_->producer_reservations_released.fetch_add(
+            1, std::memory_order_relaxed) + 1;
+    if (released > transfer_->producer_reservation_count)
+        std::abort();
+    ScheduleBottomEpochRoutesLocked(*transfer_);
 }
 
 static void QueueBottomEpochRoutes(BottomEpochRouteTransfer& transfer,
@@ -1395,8 +1518,8 @@ static void QueueBottomEpochRoutes(BottomEpochRouteTransfer& transfer,
         if (work->files.empty()) continue;
         transfer.work_items.fetch_add(1, std::memory_order_relaxed);
         transfer.domains[scheduler_domain].pending.push_back(std::move(work));
-        SubmitBottomEpochDomainLocked(transfer, scheduler_domain);
     }
+    ScheduleBottomEpochRoutesLocked(transfer);
 }
 
 static void WaitBottomEpochRoutes(BottomEpochRouteTransfer& transfer) {
@@ -1405,8 +1528,14 @@ static void WaitBottomEpochRoutes(BottomEpochRouteTransfer& transfer) {
     for (const auto& domain : transfer.domains) {
         if (domain.active || !domain.pending.empty()) std::abort();
     }
+    if (transfer.active_tasks != 0) std::abort();
     std::lock_guard<std::mutex> memory_lock(transfer.memory_mutex);
     if (transfer.memory_live_bytes != 0) std::abort();
+    if (transfer.producer_reservations_claimed.load(
+            std::memory_order_relaxed) != transfer.producer_reservation_count ||
+        transfer.producer_reservations_released.load(
+            std::memory_order_relaxed) != transfer.producer_reservation_count)
+        std::abort();
 }
 
 // Serialize every not-yet-drained chunk entry onto the bmeta byte stream.
@@ -1696,15 +1825,13 @@ bool MergePartition(const std::string& data_directory,
     // Declared before the buffers so its destructor runs after they unmap;
     // memory cannot be handed to a route task while producer capacity is
     // still physically live.
-    std::optional<BottomEpochMemoryReservation> epoch_buffer_reservation;
+    std::optional<BottomEpochProducerReservation> epoch_buffer_reservation;
     std::vector<MmapLargeVector<uint64_t>> epoch_hash_bufs;
     std::vector<MmapLargeVector<uint8_t>> epoch_mask_bufs;
     const bool coalesced_bottom_epoch = bottom_epoch_routes != nullptr;
     if (coalesced_bottom_epoch) {
         const size_t domain_count = bottom_epoch_routes->scratch_domain_count;
-        epoch_buffer_reservation.emplace(
-            *bottom_epoch_routes,
-            bottom_epoch_routes->producer_buffer_bytes_per_worker);
+        epoch_buffer_reservation.emplace(*bottom_epoch_routes);
         out.epoch_route_paths.resize(domain_count);
         out.epoch_route_counts.assign(domain_count, 0);
         epoch_hash_bufs.resize(domain_count);
@@ -4030,31 +4157,20 @@ std::optional<BucketMetadata> CompactRuns(
         if (bottom_epoch_transfer.producer_buffer_bytes_per_worker >
             bottom_epoch_transfer.memory_limit_bytes)
             std::abort();
-        const bool stable_reuse = std::find(
-            bottom_epoch_transfer.input_values.begin(),
-            bottom_epoch_transfer.input_values.end(),
-            bottom_epoch_transfer.output_value) !=
-            bottom_epoch_transfer.input_values.end();
-        const uint64_t minimum_lane_bytes = BottomEpochMemoryBytes(
-            kBottomEpochBufferRecords, bottom_epoch_transfer.mask_bytes,
-            stable_reuse);
-        if (minimum_lane_bytes == 0 ||
-            minimum_lane_bytes > bottom_epoch_transfer.memory_limit_bytes)
+        bottom_epoch_transfer.producer_reservation_count =
+            static_cast<size_t>(P_eff);
+        if (bottom_epoch_transfer.producer_reservation_count >
+            UINT64_MAX /
+                bottom_epoch_transfer.producer_buffer_bytes_per_worker)
             std::abort();
-        const size_t memory_lanes = static_cast<size_t>(std::max<uint64_t>(
-            1, std::min<uint64_t>({
-                bottom_epoch_transfer.pipeline->worker_count(),
-                bottom_epoch_transfer.domains.size(),
-                bottom_epoch_transfer.memory_limit_bytes /
-                    minimum_lane_bytes})));
-        bottom_epoch_transfer.memory_lanes = memory_lanes;
-        bottom_epoch_transfer.task_memory_limit_bytes =
-            bottom_epoch_transfer.memory_limit_bytes / memory_lanes;
-        if (BottomEpochMemoryBytes(
-                kBottomEpochBufferRecords,
-                bottom_epoch_transfer.mask_bytes, stable_reuse) >
-            bottom_epoch_transfer.task_memory_limit_bytes)
+        const uint64_t producer_reservation_bytes =
+            bottom_epoch_transfer.producer_reservation_count *
+            bottom_epoch_transfer.producer_buffer_bytes_per_worker;
+        if (producer_reservation_bytes >
+            bottom_epoch_transfer.memory_limit_bytes)
             std::abort();
+        bottom_epoch_transfer.memory_live_bytes = producer_reservation_bytes;
+        bottom_epoch_transfer.memory_peak_bytes = producer_reservation_bytes;
         bottom_epoch_transfer_ptr = &bottom_epoch_transfer;
         std::cerr << "[tiering] route-epoch pipeline out="
                   << output_bucket_id
@@ -4069,12 +4185,11 @@ std::optional<BucketMetadata> CompactRuns(
                   << bottom_epoch_transfer.domains.size()
                   << " route-workers="
                   << bottom_epoch_transfer.pipeline->worker_count()
-                  << " memory-lanes="
-                  << bottom_epoch_transfer.memory_lanes
-                  << " memory-per-lane="
-                  << bottom_epoch_transfer.task_memory_limit_bytes
+                  << " memory-admission=pre-submit-domain"
                   << " producer-buffer-per-worker="
                   << bottom_epoch_transfer.producer_buffer_bytes_per_worker
+                  << " producer-reserved="
+                  << producer_reservation_bytes
                   << " memory-limit="
                   << bottom_epoch_transfer.memory_limit_bytes << std::endl;
     }
@@ -4559,6 +4674,8 @@ std::optional<BucketMetadata> CompactRuns(
                   << " slices="
                   << bottom_epoch_transfer.tasks.load(
                          std::memory_order_relaxed)
+                  << " peak-admitted="
+                  << bottom_epoch_transfer.peak_active_tasks
                   << " batches="
                   << bottom_epoch_transfer.batches.load(
                          std::memory_order_relaxed)
@@ -4588,7 +4705,10 @@ std::optional<BucketMetadata> CompactRuns(
                   << bottom_epoch_transfer.memory_peak_bytes
                   << " memory-limit-bytes="
                   << bottom_epoch_transfer.memory_limit_bytes
-                  << " memory-wait="
+                  << " memory-deferrals="
+                  << bottom_epoch_transfer.memory_deferrals.load(
+                         std::memory_order_relaxed)
+                  << " memory-admission-wait="
                   << bottom_epoch_transfer.memory_wait_ns.load(
                          std::memory_order_relaxed) / 1e9
                   << "s read="

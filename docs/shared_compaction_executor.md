@@ -28,12 +28,18 @@ fold cannot hide an upper-level route transfer behind a large FIFO backlog.
 There is no fixed per-job cap: a lone route batch may use every route worker.
 
 Bottom route transfers retain their exact 64 MiB per-transfer memory bound.
-That bound is divided into a hardware-derived number of concurrent lanes (no
-more than the route-worker count, scheduler-domain count, or number of minimum
-producer blocks that fit). Each domain executes one lane-sized, block-aligned
-slice and requeues itself before continuing. Consequently a worker never waits
-for memory while holding a reservation larger than its lane, all admitted
-lanes fit under the same unchanged aggregate bound, and requeue points let
-independent batches interleave. File offsets and remaining record counts are
-advanced only after exact route relocation succeeds; domain ordering and route
-ownership are unchanged.
+The complete merge-producer buffer population is reserved before range work
+starts. Route work then reserves its exact conservative scratch bound before
+it enters the shared executor; work that does not fit remains in the
+transfer-private domain queue and occupies no executor thread. Normally one
+task consumes one complete alias-closed physical hash domain, preserving one
+TRL chunk rebuild per key epoch. Only a single domain that exceeds the entire
+64 MiB gate is split at an exact producer-block boundary. Reservations are
+released after buffers unmap and immediately admit round-robin successors.
+
+This makes concurrency the number of complete domains that actually fit the
+unchanged memory budget, rather than the number of executor workers that can
+enter a condition-variable wait. Other route batches use every unoccupied
+worker. File offsets and remaining record counts advance only after exact route
+relocation succeeds; per-domain key-epoch order and route ownership are
+unchanged.
