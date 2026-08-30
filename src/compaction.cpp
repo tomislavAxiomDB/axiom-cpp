@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <stdexcept>
 #include <system_error>
 #include <cerrno>
 #include <sstream>
@@ -287,7 +288,11 @@ struct InlineRouteTransfer {
     bool stable_reuse_possible = false;
     bool refresh_stable_routes = false;
     uint64_t task_target_bytes = 0;
+    uint64_t involved_entries = 0;
+    uint64_t transient_limit_bytes = 0;
+    uint64_t working_fixed_reserve_bytes = 0;
     uint64_t journal_limit_bytes = 0;
+    size_t producer_slice_records = 0;
     bool drain_domains = false;  // protected by route_mutex
     std::atomic<bool> output_readable{false};
     std::atomic<uint64_t> journal_bytes{0};
@@ -944,15 +949,101 @@ static BucketMetadata BuildSealSnapshot(SealShared& ss) {
 // writes a second, tagged copy merely to recover this prefix.
 constexpr unsigned kTransferBucketBits = 6;
 constexpr size_t kTransferBuckets = size_t{1} << kTransferBucketBits;
-constexpr uint64_t kInlineRouteJournalLimit = 64ULL << 20;
+constexpr unsigned kRouteTransientBitsPerEntry = 1;
 // Normal bottom folds use a finer, coupled radix journal.  Each block in one
 // file contains output hashes and their exact contributor masks in the same
-// order.  Eight prefix bits keep a 1B fold's per-key-range task small enough
-// for several route workers to run under one fixed 64MiB memory gate, while
-// every task still owns disjoint TRL chunk prefixes.
+// order. Eight prefix bits keep a 1B fold's per-key-range task small enough
+// for several route workers to run inside its population-derived transient
+// budget, while every task still owns disjoint TRL chunk prefixes.
 constexpr unsigned kBottomEpochBucketBits = 8;
 constexpr size_t kBottomEpochBuckets = size_t{1} << kBottomEpochBucketBits;
 constexpr size_t kBottomEpochBufferRecords = 4096;
+
+struct RouteTransientBudget {
+    uint64_t involved_entries = 0;
+    uint64_t bytes = 0;
+    std::vector<uint32_t> levels;
+};
+
+static RouteTransientBudget BuildRouteTransientBudget(
+    TRLMap& map, const std::vector<uint16_t>& input_values,
+    const std::vector<uint8_t>& routed_inputs, uint16_t output_value,
+    int consumed_level_idx, int consumed_level_idx2) {
+    const auto layout = map.GetLevelLayout();
+    std::vector<uint8_t> involved(layout.size(), 0);
+    auto include_level = [&](uint32_t level) {
+        if (level >= involved.size()) {
+            throw std::out_of_range(
+                "route transient budget names an absent TRL level");
+        }
+        involved[level] = 1;
+    };
+    auto include_value = [&](uint16_t value) {
+        for (const auto& level : layout) {
+            if (value >= level.cfg.valueMin &&
+                value <= level.cfg.valueMax) {
+                include_level(level.levelIdx);
+                return;
+            }
+        }
+        throw std::out_of_range(
+            "route transient budget names an unroutable value");
+    };
+
+    include_value(output_value);
+    for (size_t i = 0; i < input_values.size(); ++i) {
+        if (i < routed_inputs.size() && routed_inputs[i])
+            include_value(input_values[i]);
+    }
+    if (consumed_level_idx >= 0)
+        include_level(static_cast<uint32_t>(consumed_level_idx));
+    if (consumed_level_idx2 >= 0)
+        include_level(static_cast<uint32_t>(consumed_level_idx2));
+
+    RouteTransientBudget result;
+    for (size_t level = 0; level < involved.size(); ++level) {
+        if (!involved[level]) continue;
+        const uint64_t entries = map.GetLevelPackedEntryCount(level);
+        if (entries > UINT64_MAX - result.involved_entries)
+            throw std::overflow_error(
+                "route transient population overflows");
+        result.involved_entries += entries;
+        result.levels.push_back(static_cast<uint32_t>(level));
+    }
+    if (result.involved_entries >
+        (UINT64_MAX - 7u) / kRouteTransientBitsPerEntry) {
+        throw std::overflow_error("route transient budget overflows");
+    }
+    const uint64_t bits =
+        result.involved_entries * kRouteTransientBitsPerEntry;
+    result.bytes = bits / 8u + static_cast<uint64_t>((bits & 7u) != 0);
+    if (result.bytes == 0)
+        throw std::logic_error("route transfer has no involved entries");
+    return result;
+}
+
+static uint64_t InlineJournalLimitForBudget(
+    uint64_t total_bytes, size_t mask_bytes, size_t route_workers,
+    uint64_t* fixed_reserve_bytes) {
+    const uint64_t input_slots = static_cast<uint64_t>(mask_bytes) * 8u;
+    if (input_slots > UINT64_MAX / 24u) {
+        throw std::overflow_error("route workspace reserve overflows");
+    }
+    const uint64_t fixed_per_worker = input_slots * 24u;
+    if (fixed_per_worker != 0 &&
+        route_workers > UINT64_MAX / fixed_per_worker) {
+        throw std::overflow_error("route workspace reserve overflows");
+    }
+    const uint64_t fixed =
+        static_cast<uint64_t>(route_workers) * fixed_per_worker;
+    if (fixed_reserve_bytes != nullptr) *fixed_reserve_bytes = fixed;
+    if (fixed >= total_bytes) return 0;
+    // The relocation primitive's variable workspace is never larger than the
+    // compact input vectors it processes. Keep at most half of the remaining
+    // budget in journal buffers; the other half funds that simultaneously
+    // live workspace. The small per-input routing arrays are reserved above.
+    return (total_bytes - fixed) / 2u;
+}
 struct TransferSourceRecord {
     uint64_t hash;
     uint16_t value;
@@ -1055,9 +1146,11 @@ struct BottomEpochRouteTransfer {
     size_t mask_bytes = 0;
     unsigned domain_bits = 0;
     size_t scratch_domain_count = 0;
+    size_t producer_block_records = kBottomEpochBufferRecords;
     uint16_t output_value = 0;
     bool refresh_stable_routes = false;
-    uint64_t memory_limit_bytes = 64ULL << 20;
+    uint64_t involved_entries = 0;
+    uint64_t memory_limit_bytes = 0;
     uint64_t producer_buffer_bytes_per_worker = 0;
 
     std::mutex domain_mutex;
@@ -1227,7 +1320,7 @@ static bool ExecuteBottomEpochRouteSlice(
         size_t loaded = 0;
         while (loaded < count) {
             const size_t expected = static_cast<size_t>(
-                std::min<uint64_t>(kBottomEpochBufferRecords,
+                std::min<uint64_t>(transfer.producer_block_records,
                                    file.remaining - loaded));
             uint32_t block_count = 0;
             std::array<iovec, 3> vectors{{
@@ -1345,7 +1438,7 @@ static bool PrepareBottomEpochRouteSliceLocked(
             // end only between complete blocks, never between coupled hashes
             // and provenance masks.
             if (file.remaining > count)
-                count -= count % kBottomEpochBufferRecords;
+                count -= count % transfer.producer_block_records;
             if (count == 0) return false;
             bytes = BottomEpochMemoryBytes(
                 count, transfer.mask_bytes, stable_reuse);
@@ -1458,7 +1551,7 @@ static void ScheduleBottomEpochRoutesLocked(
         transfer.input_values.begin(), transfer.input_values.end(),
         transfer.output_value) != transfer.input_values.end();
     const uint64_t minimum_lane_bytes = BottomEpochMemoryBytes(
-        kBottomEpochBufferRecords, transfer.mask_bytes, stable_reuse);
+        transfer.producer_block_records, transfer.mask_bytes, stable_reuse);
     const size_t memory_lane_limit = minimum_lane_bytes == 0
         ? 1 : static_cast<size_t>(std::max<uint64_t>(
             1, transfer.memory_limit_bytes / minimum_lane_bytes));
@@ -1956,9 +2049,11 @@ bool MergePartition(const std::string& data_directory,
             };
             create_empty(out.epoch_route_paths[domain],
                          "bottom-epoch-route-create");
-            epoch_hash_bufs[domain].reserve(kBottomEpochBufferRecords);
+            epoch_hash_bufs[domain].reserve(
+                bottom_epoch_routes->producer_block_records);
             epoch_mask_bufs[domain].reserve(
-                kBottomEpochBufferRecords * bottom_epoch_routes->mask_bytes);
+                bottom_epoch_routes->producer_block_records *
+                    bottom_epoch_routes->mask_bytes);
         }
     }
     auto write_domain_scratch = [&](int fd, const void* data, size_t bytes) {
@@ -1980,7 +2075,8 @@ bool MergePartition(const std::string& data_directory,
     };
     auto write_epoch_block = [&](int fd, const uint64_t* hashes,
                                  const uint8_t* masks, size_t count) {
-        if (count == 0 || count > kBottomEpochBufferRecords)
+        if (count == 0 ||
+            count > bottom_epoch_routes->producer_block_records)
             std::abort();
         uint32_t block_count = static_cast<uint32_t>(count);
         std::array<iovec, 3> vectors{{
@@ -2210,12 +2306,15 @@ bool MergePartition(const std::string& data_directory,
     }
     auto reserve_inline_buffer = [&]() {
         if (!inline_relocation || inline_hash_buffer.capacity() != 0) return;
-        const uint64_t requested = 65536 * sizeof(uint64_t) +
-                                   65536 * inline_mask_bytes;
+        if (inline_routes->producer_slice_records == 0) std::abort();
+        const uint64_t requested =
+            static_cast<uint64_t>(inline_routes->producer_slice_records) *
+            (sizeof(uint64_t) + inline_mask_bytes);
         std::unique_lock<std::mutex> lock(inline_routes->route_mutex);
         WaitForInlineJournalBudgetLocked(*inline_routes, lock, requested);
-        inline_hash_buffer.reserve(65536);
-        inline_mask_buffer.reserve(65536 * inline_mask_bytes);
+        inline_hash_buffer.reserve(inline_routes->producer_slice_records);
+        inline_mask_buffer.reserve(
+            inline_routes->producer_slice_records * inline_mask_bytes);
         const uint64_t bytes =
             inline_hash_buffer.capacity() * sizeof(uint64_t) +
             inline_mask_buffer.capacity() * sizeof(uint8_t);
@@ -2651,7 +2750,8 @@ bool MergePartition(const std::string& data_directory,
                             uint8_t{1} << (ci % 8u));
                     }
                     ++out.epoch_route_counts[domain];
-                    if (hashes.size() >= kBottomEpochBufferRecords)
+                    if (hashes.size() >=
+                        bottom_epoch_routes->producer_block_records)
                         flush_epoch_domain(domain);
                 } else {
                     ++out.route_relocations_omitted;
@@ -3210,7 +3310,9 @@ bool MergePartition(const std::string& data_directory,
             inline_buffer_end_page = current_page +
                 ((last_byte_pos % kPageSize) > 2 ? 1 : 0);
         }
-        if (inline_relocation && inline_hash_buffer.size() >= 65536) {
+        if (inline_relocation &&
+            inline_hash_buffer.size() >=
+                inline_routes->producer_slice_records) {
             seal_inline_slice(inline_buffer_end_page);
         }
 
@@ -3759,6 +3861,23 @@ std::optional<BucketMetadata> CompactRuns(
             routed_inputs.push_back(0);
         }
     }
+    RouteTransientBudget route_transient_budget;
+    uint64_t inline_journal_limit_bytes = 0;
+    uint64_t inline_working_fixed_reserve_bytes = 0;
+    const size_t route_worker_capacity =
+        compaction_executor != nullptr &&
+                compaction_executor->route_pipeline() != nullptr
+            ? compaction_executor->route_pipeline()->worker_count()
+            : 1u;
+    if (upper_route_transfer || bottom_route_transfer) {
+        route_transient_budget = BuildRouteTransientBudget(
+            *trl_map, flip_inputs, routed_inputs, route_output_num,
+            consumed_level_idx, consumed_level_idx2);
+        const size_t route_mask_bytes = (flip_inputs.size() + 7u) / 8u;
+        inline_journal_limit_bytes = InlineJournalLimitForBudget(
+            route_transient_budget.bytes, route_mask_bytes,
+            route_worker_capacity, &inline_working_fixed_reserve_bytes);
+    }
     // A disk-only whole-level transfer whose complete exact route journal no
     // longer fits the established in-memory journal bound uses key-range
     // epochs. Each merge epoch durably publishes its covered output range,
@@ -3787,8 +3906,9 @@ std::optional<BucketMetadata> CompactRuns(
             ? UINT64_MAX
             : upper_source_routes * exact_route_record_bytes;
     const bool upper_requires_external_epochs = upper_route_transfer &&
-        upper_source_routes >
-            kInlineRouteJournalLimit / exact_route_record_bytes;
+        (inline_journal_limit_bytes < exact_route_record_bytes ||
+         upper_source_routes >
+             inline_journal_limit_bytes / exact_route_record_bytes);
     const bool route_epoch_transfer =
         (upper_requires_external_epochs ||
          (bottom_route_transfer && physical_bottom_inputs <= 1)) &&
@@ -4214,6 +4334,14 @@ std::optional<BucketMetadata> CompactRuns(
         bottom_epoch_transfer.mask_bytes = (flip_inputs.size() + 7u) / 8u;
         bottom_epoch_transfer.output_value = route_output_num;
         bottom_epoch_transfer.refresh_stable_routes = refresh_resident_routes;
+        bottom_epoch_transfer.involved_entries =
+            route_transient_budget.involved_entries;
+        bottom_epoch_transfer.memory_limit_bytes =
+            route_transient_budget.bytes;
+        bottom_epoch_transfer.producer_reservation_count =
+            static_cast<size_t>(P_eff);
+        if (bottom_epoch_transfer.producer_reservation_count == 0)
+            std::abort();
         std::vector<uint16_t> domain_values = flip_inputs;
         domain_values.push_back(route_output_num);
         {
@@ -4222,6 +4350,42 @@ std::optional<BucketMetadata> CompactRuns(
                 kBottomEpochBucketBits,
                 trl_map->MinChunkPrefixBitsWidthFrozen(domain_values));
         }
+        const uint64_t route_record_bytes = sizeof(uint64_t) +
+            static_cast<uint64_t>(bottom_epoch_transfer.mask_bytes);
+        size_t block_records = 0;
+        while (true) {
+            const uint64_t domain_count =
+                uint64_t{1} << bottom_epoch_transfer.domain_bits;
+            uint64_t producer_wave_bytes = route_record_bytes;
+            if (domain_count > UINT64_MAX / producer_wave_bytes) {
+                producer_wave_bytes = UINT64_MAX;
+            } else {
+                producer_wave_bytes *= domain_count;
+            }
+            if (producer_wave_bytes != UINT64_MAX &&
+                bottom_epoch_transfer.producer_reservation_count <=
+                    UINT64_MAX / producer_wave_bytes) {
+                producer_wave_bytes *=
+                    bottom_epoch_transfer.producer_reservation_count;
+                // Producer buffers consume no more than half of the total
+                // transient allowance, leaving the other half for admitted
+                // input vectors and their relocation workspace.
+                block_records = static_cast<size_t>(std::min<uint64_t>(
+                    kBottomEpochBufferRecords,
+                    (bottom_epoch_transfer.memory_limit_bytes / 2u) /
+                        producer_wave_bytes));
+            }
+            if (block_records != 0 ||
+                bottom_epoch_transfer.domain_bits == 0) {
+                break;
+            }
+            --bottom_epoch_transfer.domain_bits;
+        }
+        if (block_records == 0) {
+            throw std::length_error(
+                "route transient budget cannot fund one epoch record");
+        }
+        bottom_epoch_transfer.producer_block_records = block_records;
         bottom_epoch_transfer.scratch_domain_count =
             size_t{1} << bottom_epoch_transfer.domain_bits;
         unsigned scheduler_domain_bits = 0;
@@ -4239,7 +4403,8 @@ std::optional<BucketMetadata> CompactRuns(
         bottom_epoch_transfer.domains.resize(
             size_t{1} << scheduler_domain_bits);
         const uint64_t bytes_per_domain =
-            static_cast<uint64_t>(kBottomEpochBufferRecords) *
+            static_cast<uint64_t>(
+                bottom_epoch_transfer.producer_block_records) *
             (sizeof(uint64_t) + bottom_epoch_transfer.mask_bytes);
         if (bottom_epoch_transfer.scratch_domain_count >
             UINT64_MAX / bytes_per_domain)
@@ -4249,8 +4414,6 @@ std::optional<BucketMetadata> CompactRuns(
         if (bottom_epoch_transfer.producer_buffer_bytes_per_worker >
             bottom_epoch_transfer.memory_limit_bytes)
             std::abort();
-        bottom_epoch_transfer.producer_reservation_count =
-            static_cast<size_t>(P_eff);
         if (bottom_epoch_transfer.producer_reservation_count >
             UINT64_MAX /
                 bottom_epoch_transfer.producer_buffer_bytes_per_worker)
@@ -4269,7 +4432,12 @@ std::optional<BucketMetadata> CompactRuns(
                   << " scope=" << (upper_route_transfer ? "upper" : "bottom")
                   << " source-routes=" << upper_source_routes
                   << " exact-journal-bytes=" << upper_route_journal_bytes
-                  << " inline-journal-limit=" << kInlineRouteJournalLimit
+                  << " involved-entries="
+                  << bottom_epoch_transfer.involved_entries
+                  << " transient-bits-per-entry="
+                  << kRouteTransientBitsPerEntry
+                  << " inline-journal-limit="
+                  << inline_journal_limit_bytes
                   << " key-epochs=" << P_eff
                   << " hash-domains="
                   << bottom_epoch_transfer.scratch_domain_count
@@ -4281,6 +4449,8 @@ std::optional<BucketMetadata> CompactRuns(
                   << " route-parallelism=memory-adaptive"
                   << " producer-buffer-per-worker="
                   << bottom_epoch_transfer.producer_buffer_bytes_per_worker
+                  << " producer-block-records="
+                  << bottom_epoch_transfer.producer_block_records
                   << " producer-reserved="
                   << producer_reservation_bytes
                   << " memory-limit="
@@ -4289,12 +4459,11 @@ std::optional<BucketMetadata> CompactRuns(
     InlineRouteTransfer inline_transfer;
     InlineRouteTransfer* inline_transfer_ptr = nullptr;
     if (inline_route_transfer) {
-        // One output-SST worth of compact journal storage is the hard bound
-        // for the entire active compaction, independent of input cursors or
-        // record count. Half is available to domain accumulators while half
-        // absorbs published slices and queued work. Four high-hash domains
-        // preserve chunk ownership for the current geometries and turn
-        // key-order frontiers into chunk-local mutation batches.
+        // The transfer owns one transient bit per entry in the unique source
+        // and destination TRL levels it actually mutates. At most half of the
+        // variable allowance holds compact journal records; the other half
+        // funds the relocation primitive's simultaneously live workspace.
+        // Producer slices are sized from that same journal allowance.
         inline_transfer.output_bucket_id = output_bucket_id;
         inline_transfer.output_bucket_number = output_bucket_uint16;
         inline_transfer.output_value = route_output_num;
@@ -4307,7 +4476,14 @@ std::optional<BucketMetadata> CompactRuns(
             flip_inputs.begin(), flip_inputs.end(), route_output_num) !=
             flip_inputs.end();
         inline_transfer.refresh_stable_routes = refresh_resident_routes;
-        inline_transfer.journal_limit_bytes = kInlineRouteJournalLimit;
+        inline_transfer.involved_entries =
+            route_transient_budget.involved_entries;
+        inline_transfer.transient_limit_bytes =
+            route_transient_budget.bytes;
+        inline_transfer.working_fixed_reserve_bytes =
+            inline_working_fixed_reserve_bytes;
+        inline_transfer.journal_limit_bytes =
+            inline_journal_limit_bytes;
         inline_transfer.route_pipeline = compaction_executor != nullptr
             ? compaction_executor->route_pipeline() : nullptr;
         if (inline_transfer.route_pipeline != nullptr)
@@ -4335,10 +4511,27 @@ std::optional<BucketMetadata> CompactRuns(
         }
         const size_t domain_count = size_t{1} << inline_transfer.domain_bits;
         inline_transfer.domains.resize(domain_count);
-        inline_transfer.task_target_bytes =
-            kInlineRouteJournalLimit / (2 * domain_count);
+        const uint64_t route_record_bytes = sizeof(uint64_t) +
+            static_cast<uint64_t>(inline_transfer.mask_bytes);
+        const size_t producer_count =
+            static_cast<size_t>(std::max(1, P_eff));
+        if (producer_count > UINT64_MAX / route_record_bytes ||
+            inline_transfer.journal_limit_bytes / 2u <
+                producer_count * route_record_bytes) {
+            throw std::length_error(
+                "route transient budget cannot fund producer slices");
+        }
+        inline_transfer.producer_slice_records =
+            static_cast<size_t>(std::min<uint64_t>(
+                65536u,
+                (inline_transfer.journal_limit_bytes / 2u) /
+                    (producer_count * route_record_bytes)));
+        inline_transfer.task_target_bytes = std::max<uint64_t>(
+            route_record_bytes,
+            inline_transfer.journal_limit_bytes /
+                (2u * domain_count));
         inline_transfer.parts.resize(
-            static_cast<size_t>(std::max(1, P_eff)));
+            producer_count);
         inline_transfer_ptr = &inline_transfer;
     }
     // Disk-only whole-level epochs can advance source frontiers behind their
@@ -4752,6 +4945,15 @@ std::optional<BucketMetadata> CompactRuns(
                       << ex.what() << std::endl;
             std::abort();
         }
+        if (bottom_epoch_transfer.memory_peak_bytes >
+            bottom_epoch_transfer.memory_limit_bytes) {
+            std::cerr << "[tiering] FATAL: route-epoch transient peak "
+                      << bottom_epoch_transfer.memory_peak_bytes
+                      << " exceeds population-derived limit "
+                      << bottom_epoch_transfer.memory_limit_bytes
+                      << std::endl;
+            std::abort();
+        }
         uint64_t omitted_routes = 0;
         for (const PartitionOutput& part : parts)
             omitted_routes += part.route_relocations_omitted;
@@ -4806,6 +5008,10 @@ std::optional<BucketMetadata> CompactRuns(
                   << bottom_epoch_transfer.removed_routes.load(
                          std::memory_order_relaxed)
                   << " omitted-routes=" << omitted_routes
+                  << " involved-entries="
+                  << bottom_epoch_transfer.involved_entries
+                  << " transient-bits-per-entry="
+                  << kRouteTransientBitsPerEntry
                   << " memory-peak-bytes="
                   << bottom_epoch_transfer.memory_peak_bytes
                   << " memory-limit-bytes="
@@ -4845,6 +5051,17 @@ std::optional<BucketMetadata> CompactRuns(
                       << journal_live << " working=" << working_live << std::endl;
             std::abort();
         }
+        const uint64_t route_peak =
+            inline_transfer.peak_total_route_bytes.load(
+                std::memory_order_relaxed);
+        if (route_peak > inline_transfer.transient_limit_bytes) {
+            std::cerr << "[tiering] FATAL: in-band route transient peak "
+                      << route_peak
+                      << " exceeds population-derived limit "
+                      << inline_transfer.transient_limit_bytes
+                      << std::endl;
+            std::abort();
+        }
         uint64_t omitted_routes = 0;
         for (const PartitionOutput& part : parts)
             omitted_routes += part.route_relocations_omitted;
@@ -4878,8 +5095,15 @@ std::optional<BucketMetadata> CompactRuns(
                   << inline_transfer.peak_working_bytes.load(
                          std::memory_order_relaxed)
                   << " total-route-peak-bytes="
-                  << inline_transfer.peak_total_route_bytes.load(
-                         std::memory_order_relaxed)
+                  << route_peak
+                  << " involved-entries="
+                  << inline_transfer.involved_entries
+                  << " transient-bits-per-entry="
+                  << kRouteTransientBitsPerEntry
+                  << " transient-limit-bytes="
+                  << inline_transfer.transient_limit_bytes
+                  << " working-fixed-reserve-bytes="
+                  << inline_transfer.working_fixed_reserve_bytes
                   << " tasks="
                   << inline_transfer.tasks.load(std::memory_order_relaxed)
                   << " domain-bits=" << inline_transfer.domain_bits
@@ -4887,6 +5111,8 @@ std::optional<BucketMetadata> CompactRuns(
                   << inline_transfer.task_target_bytes
                   << " journal-limit-bytes="
                   << inline_transfer.journal_limit_bytes
+                  << " producer-slice-records="
+                  << inline_transfer.producer_slice_records
                   << " backpressure="
                   << inline_transfer.backpressure_ns.load(
                          std::memory_order_relaxed) / 1e9

@@ -27,11 +27,36 @@ selects queued work from the batch with the fewest active workers, so a bottom
 fold cannot hide an upper-level route transfer behind a large FIFO backlog.
 There is no fixed per-job cap: a lone route batch may use every route worker.
 
-Bottom route transfers retain their exact 64 MiB per-transfer memory bound.
-The complete merge-producer buffer population is reserved before range work
-starts. Route work then reserves its exact conservative scratch bound before
-it enters the shared executor; work that does not fit remains in the
-transfer-private domain queue and occupies no executor thread.
+Every route transfer now derives its userspace transient-memory allowance from
+the TRL population it actually touches. The source and destination values are
+mapped to physical TRL levels, explicit consumed levels are included, and each
+physical level is counted once. If those levels currently contain `N` packed
+entries, the complete transfer receives exactly `ceil(N / 8)` bytes: one
+transient bit per involved entry. A tiny upper fold therefore cannot inherit a
+bottom-fold-sized allocation, while a billion-entry bottom fold is not held to
+an unrelated fixed byte constant.
+
+For an in-memory transfer, the compact journal may consume at most half of the
+allowance left after reserving the relocation primitive's fixed per-worker
+arrays. The other half covers its variable workspace, whose conservative upper
+bound is no larger than the admitted compact input plus those fixed arrays. An
+upper transfer whose complete exact journal cannot satisfy that proof uses the
+external epoch representation instead.
+
+For an external epoch transfer, the complete merge-producer buffer population
+and every admitted route batch share the same allowance. Producer blocks are
+sized from at most half of it. Route work then reserves its exact input-vector
+and conservative relocation-scratch bound before entering the shared executor;
+work that does not fit remains in the transfer-private domain queue and occupies
+no executor thread. Runtime peak accounting is checked against the derived
+allowance at transfer completion.
+
+The temporary `.route` streams are disk scratch and are intentionally outside
+this userspace allocation budget. They are currently written and read through
+buffered file descriptors, so the one-bit result is a process transient-memory
+bound, not yet a claim that Linux page-cache residency is also bounded to one
+bit per entry. A whole-machine memory claim requires direct I/O or an equally
+auditable cache-eviction policy for those streams.
 
 Granularity is memory-adaptive. The scheduler targets every hardware-derived
 route worker that can hold at least one indivisible producer block. It first
@@ -58,9 +83,12 @@ ownership are unchanged. Thus the policy spends extra mutations only when
 complete-domain memory geometry would otherwise strand executor capacity; it
 never adds memory debt.
 
-The 1B workload-A validation (`memory-adaptive-f2-g8-1b-A-20260827T0613Z`)
-kept the 64 MiB route bound exactly (67,108,860 bytes at the load peak and
-67,108,734 bytes in the mixed phase). The mixed fold used all 24 route lanes,
-omitted 674,192,164 stable routes, and completed without a zero-throughput
+The historical 1B workload-A validation
+(`memory-adaptive-f2-g8-1b-A-20260827T0613Z`) predates the population-derived
+policy and used the former 64 MiB route bound (67,108,860 bytes at the load peak
+and 67,108,734 bytes in the mixed phase). The mixed fold used all 24 route
+lanes, omitted 674,192,164 stable routes, and completed without a zero-throughput
 window. Foreground workload-A throughput was 1.46948 Mops/s (1.46118 Mops/s
-settled), 9.25% above the clean control and 4.05% above fixed route lanes.
+settled), 9.25% above the clean control and 4.05% above fixed route lanes. Those
+numbers remain the checkpoint baseline; they are not attributed to the new
+one-bit policy until it is benchmarked at the same scale.
