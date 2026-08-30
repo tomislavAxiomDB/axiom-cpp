@@ -329,6 +329,13 @@ public:
         uint64_t contended = 0;
         uint64_t wait_ns = 0;
         uint64_t hold_ns = 0;
+        // Destination rebuild work, accumulated by the packed insertion
+        // kernel. These counts expose repeated chunk reconstruction directly:
+        // one acquisition can reread and rewrite a much larger resident run
+        // than the frontier which triggered it.
+        uint64_t resident_entries_read = 0;
+        uint64_t result_entries_written = 0;
+        uint64_t allocated_bytes = 0;
     };
     struct PublishedRelocationStats {
         uint64_t source_routes = 0;   // physical contributors consumed
@@ -337,6 +344,7 @@ public:
         uint64_t refreshed_routes = 0;
         uint64_t fused_routes = 0;
         uint64_t removed_routes = 0;
+        uint64_t deferred_routes = 0;
         uint64_t sort_ns = 0;
         uint64_t insert_ns = 0;
         uint64_t fused_ns = 0;
@@ -348,7 +356,18 @@ public:
     };
     PublishedRelocationStats RelocatePublishedHashBatchWidthFrozen(
         uint64_t* hashes, uint8_t* masks, size_t n, size_t mask_bytes,
-        uint16_t output_value, const std::vector<uint16_t>& input_values);
+        uint16_t output_value, const std::vector<uint16_t>& input_values,
+        int32_t deferred_source_level = -1);
+    // Complete the whole-level ownership transition opened by relocation with
+    // `deferred_source_level`. The caller has already made every destination
+    // route readable and joined every relocation task. Exact journal
+    // provenance must cover the complete resident source population; only then
+    // is the level reset once instead of rebuilding its chunks per source key.
+    // `transient_duplicate_routes` is the destination population held outside
+    // normal accounting while source and destination coexist.
+    uint64_t RetirePublishedRouteSourceLevel(
+        uint32_t source_level, uint64_t expected_routes,
+        uint64_t transient_duplicate_routes);
     // Conservative peak temporary storage inside the primitive. The compact
     // journal buffers owned by the caller are not included.
     static uint64_t PublishedRelocationScratchUpperBound(

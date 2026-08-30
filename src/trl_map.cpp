@@ -7133,7 +7133,8 @@ uint64_t TRLMap::PublishedRelocationScratchUpperBound(
 TRLMap::PublishedRelocationStats
 TRLMap::RelocatePublishedHashBatchWidthFrozen(
     uint64_t* hashes, uint8_t* masks, size_t n, size_t mask_bytes,
-    uint16_t output_value, const std::vector<uint16_t>& input_values) {
+    uint16_t output_value, const std::vector<uint16_t>& input_values,
+    int32_t deferred_source_level) {
     if (n == 0) return {};
     if (hashes == nullptr ||
         (mask_bytes != 0 && masks == nullptr) ||
@@ -7142,6 +7143,52 @@ TRLMap::RelocatePublishedHashBatchWidthFrozen(
     }
     if (mask_bytes != 0 && n > SIZE_MAX / mask_bytes)
         throw std::length_error("published route provenance batch is too large");
+
+    // A whole-level source is kept authoritative until every destination
+    // frontier is readable. Mark its input positions once, then erase only
+    // those provenance bits from the per-batch mutation stream. Destination
+    // insertion and stable-output refresh still use the same exact record;
+    // only the redundant per-key source repack is deferred to one level reset.
+    std::vector<uint8_t> deferred_inputs(input_values.size(), 0);
+    if (deferred_source_level >= 0) {
+        RcuReadGuard rcu;
+        const Layout& lay = *rcu_dereference(layout_);
+        const uint32_t source_level =
+            static_cast<uint32_t>(deferred_source_level);
+        if (source_level >= lay.levels.size() || lay.levels.empty()) {
+            throw std::invalid_argument(
+                "published deferred source level is outside the layout");
+        }
+        const uint32_t output_level = LevelForValue(lay.levels, output_value);
+        if (output_level >= lay.levels.size() || output_level == source_level ||
+            output_value < lay.levels[output_level].cfg.valueMin ||
+            output_value > lay.levels[output_level].cfg.valueMax) {
+            throw std::invalid_argument(
+                "published deferred source aliases the destination level");
+        }
+        bool saw_source = false;
+        for (size_t vi = 0; vi < input_values.size(); ++vi) {
+            const uint16_t value = input_values[vi];
+            const uint32_t level = LevelForValue(lay.levels, value);
+            if (level >= lay.levels.size() ||
+                value < lay.levels[level].cfg.valueMin ||
+                value > lay.levels[level].cfg.valueMax) {
+                throw std::invalid_argument(
+                    "published deferred input is outside the layout");
+            }
+            if (level == source_level) {
+                deferred_inputs[vi] = 1;
+                saw_source = true;
+            } else if (level != output_level) {
+                throw std::invalid_argument(
+                    "published deferred transfer spans a third level");
+            }
+        }
+        if (!saw_source) {
+            throw std::invalid_argument(
+                "published deferred source level has no input");
+        }
+    }
 
     const auto sort_begin = std::chrono::steady_clock::now();
     // One stable radix over the coupled hash/provenance records. Numeric hash
@@ -7200,6 +7247,7 @@ TRLMap::RelocatePublishedHashBatchWidthFrozen(
     size_t insert_count = 0;
     size_t reuse_count = 0;
     uint64_t source_routes = 0;
+    uint64_t deferred_routes = 0;
     std::vector<uint8_t> retained_actions;
     if (has_stable_input) retained_actions.resize(n, 0);
     for (size_t hi = 0; hi < n; ++hi) {
@@ -7209,6 +7257,12 @@ TRLMap::RelocatePublishedHashBatchWidthFrozen(
             if ((masks[hi * mask_bytes + vi / 8u] & bit) == 0) continue;
             if (source_routes == UINT64_MAX) std::abort();
             ++source_routes;
+            if (deferred_inputs[vi] != 0) {
+                if (deferred_routes == UINT64_MAX) std::abort();
+                ++deferred_routes;
+                masks[hi * mask_bytes + vi / 8u] &=
+                    static_cast<uint8_t>(~bit);
+            }
             if (retained == input_values.size() &&
                 input_values[vi] == output_value) {
                 retained = vi;
@@ -7276,10 +7330,24 @@ TRLMap::RelocatePublishedHashBatchWidthFrozen(
     struct TransientGuard {
         TRLMap* map;
         uint64_t count;
+        bool release;
         ~TransientGuard() {
-            map->AdjustTransientDuplicateEntries(-static_cast<int64_t>(count));
+            if (release) {
+                map->AdjustTransientDuplicateEntries(
+                    -static_cast<int64_t>(count));
+            }
         }
-    } transient_guard{this, static_cast<uint64_t>(insert_count)};
+    } transient_guard{
+        this, static_cast<uint64_t>(insert_count),
+        deferred_source_level < 0};
+    if (deferred_source_level >= 0 && insert_count > deferred_routes) {
+        std::fprintf(stderr,
+                     "[trlmap] FATAL destination insertion lacks deferred "
+                     "source coverage inserted=%zu deferred=%llu\n",
+                     insert_count,
+                     static_cast<unsigned long long>(deferred_routes));
+        std::abort();
+    }
     const uint64_t remaining_removed_routes =
         MutatePublishedRoutesBySortedProvenanceWidthFrozen(
             hashes, masks, n, mask_bytes, input_values, output_value,
@@ -7290,7 +7358,11 @@ TRLMap::RelocatePublishedHashBatchWidthFrozen(
     const uint64_t removed_routes =
         fused_removed_routes + remaining_removed_routes;
     const auto removed = std::chrono::steady_clock::now();
-    if (removed_routes != source_routes - reuse_count) std::abort();
+    if (reuse_count > source_routes ||
+        deferred_routes > source_routes - reuse_count ||
+        removed_routes != source_routes - reuse_count - deferred_routes) {
+        std::abort();
+    }
     stats.source_routes = source_routes;
     stats.inserted_routes = static_cast<uint64_t>(insert_count);
     stats.reused_routes = static_cast<uint64_t>(reuse_count);
@@ -7299,6 +7371,7 @@ TRLMap::RelocatePublishedHashBatchWidthFrozen(
     stats.fused_routes = fuse_stable_destination
         ? static_cast<uint64_t>(n) : 0;
     stats.removed_routes = removed_routes;
+    stats.deferred_routes = deferred_routes;
     stats.sort_ns = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             classified - sort_begin).count());
@@ -7310,6 +7383,59 @@ TRLMap::RelocatePublishedHashBatchWidthFrozen(
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             removed - inserted).count());
     return stats;
+}
+
+uint64_t TRLMap::RetirePublishedRouteSourceLevel(
+    uint32_t source_level, uint64_t expected_routes,
+    uint64_t transient_duplicate_routes) {
+    if (source_level >= kTrlMaxLevels ||
+        transient_duplicate_routes > expected_routes ||
+        transient_duplicate_routes > static_cast<uint64_t>(INT64_MAX)) {
+        throw std::invalid_argument("invalid published bulk source retirement");
+    }
+    // Relocation is defined over packed storage. A nonempty insert delta would
+    // be an uncounted second authority that ResetLevelSlot cannot retire.
+    if (delta_entries_.load(std::memory_order_acquire) != 0) {
+        throw std::logic_error(
+            "published bulk source retirement has undrained insert delta");
+    }
+
+    // Join with every shared relocation freeze and exclude geometry changes
+    // across the population proof and reset. Lock order matches the ordinary
+    // geometry writers: width freeze before widen_mutex_ inside ResetLevelSlot.
+    std::unique_lock<std::shared_mutex> freeze(width_freeze_);
+    const size_t level_count =
+        level_packed_entry_counts_len_.load(std::memory_order_acquire);
+    if (source_level >= level_count) {
+        throw std::invalid_argument(
+            "published bulk source level is outside the layout");
+    }
+    const uint64_t resident = GetLevelPackedEntryCount(source_level);
+    if (resident != expected_routes) {
+        std::fprintf(stderr,
+                     "[trlmap] FATAL bulk source population mismatch "
+                     "level=%u resident=%llu expected=%llu\n",
+                     source_level,
+                     static_cast<unsigned long long>(resident),
+                     static_cast<unsigned long long>(expected_routes));
+        std::abort();
+    }
+
+    ResetLevelSlot(source_level);
+    const uint64_t remaining = GetLevelPackedEntryCount(source_level);
+    if (remaining != 0) {
+        std::fprintf(stderr,
+                     "[trlmap] FATAL bulk source retirement incomplete "
+                     "level=%u remaining=%llu\n",
+                     source_level,
+                     static_cast<unsigned long long>(remaining));
+        std::abort();
+    }
+    if (transient_duplicate_routes != 0) {
+        AdjustTransientDuplicateEntries(
+            -static_cast<int64_t>(transient_duplicate_routes));
+    }
+    return resident;
 }
 
 unsigned TRLMap::MinChunkPrefixBitsWidthFrozen(
@@ -8402,6 +8528,11 @@ void TRLMap::PutPublishedHashBatchWidthFrozen(
         const uint32_t new_count =
             old_count + static_cast<uint32_t>(group_inserts);
         const size_t new_heap = HeapAllocationSize(new_count, bpe);
+        if (lock_stats != nullptr) {
+            lock_stats->resident_entries_read += old_count;
+            lock_stats->result_entries_written += new_count;
+            lock_stats->allocated_bytes += new_heap;
+        }
         const uint64_t new_handle = TrlEntriesAlloc(new_heap);
         if (new_handle == 0) {
             // The old chunk is still intact. Do not fall back to the generic

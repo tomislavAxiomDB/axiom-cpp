@@ -47,6 +47,10 @@ public:
         uint64_t max_queue_wait_ns = 0;
         uint64_t worker_wall_ns = 0;
         uint64_t worker_cpu_ns = 0;
+        uint64_t scratch_live_bytes = 0;
+        uint64_t scratch_peak_bytes = 0;
+        uint64_t scratch_write_bytes = 0;
+        uint64_t scratch_read_bytes = 0;
     };
 
     explicit CompactionRoutePipeline(size_t worker_count);
@@ -58,6 +62,12 @@ public:
     BatchHandle CreateBatch() const;
     void Submit(const BatchHandle& batch, std::function<void()> task);
     void Wait(const BatchHandle& batch);
+    // Account the complete lifetime of disposable direct-I/O route scratch.
+    // Writes become live only after the aligned syscall completes; bytes stop
+    // being live only after the backing directory entry is gone.
+    void AccountScratchWrite(uint64_t bytes) noexcept;
+    void AccountScratchRead(uint64_t bytes) noexcept;
+    void AccountScratchUnlink(uint64_t bytes) noexcept;
     size_t worker_count() const noexcept { return workers_.size(); }
     Stats GetStats() const noexcept;
 
@@ -87,6 +97,10 @@ private:
     std::atomic<uint64_t> max_queue_wait_ns_{0};
     std::atomic<uint64_t> worker_wall_ns_{0};
     std::atomic<uint64_t> worker_cpu_ns_{0};
+    std::atomic<uint64_t> scratch_live_bytes_{0};
+    std::atomic<uint64_t> scratch_peak_bytes_{0};
+    std::atomic<uint64_t> scratch_write_bytes_{0};
+    std::atomic<uint64_t> scratch_read_bytes_{0};
 };
 
 }  // namespace axiom

@@ -91,6 +91,28 @@ void CompactionRoutePipeline::Wait(const BatchHandle& batch) {
     if (batch->first_error) std::rethrow_exception(batch->first_error);
 }
 
+void CompactionRoutePipeline::AccountScratchWrite(uint64_t bytes) noexcept {
+    const uint64_t written = scratch_write_bytes_.fetch_add(
+        bytes, std::memory_order_relaxed);
+    const uint64_t prior = scratch_live_bytes_.fetch_add(
+        bytes, std::memory_order_relaxed);
+    if (written > UINT64_MAX - bytes || prior > UINT64_MAX - bytes)
+        std::abort();
+    UpdateMax(scratch_peak_bytes_, prior + bytes);
+}
+
+void CompactionRoutePipeline::AccountScratchRead(uint64_t bytes) noexcept {
+    const uint64_t prior = scratch_read_bytes_.fetch_add(
+        bytes, std::memory_order_relaxed);
+    if (prior > UINT64_MAX - bytes) std::abort();
+}
+
+void CompactionRoutePipeline::AccountScratchUnlink(uint64_t bytes) noexcept {
+    const uint64_t prior = scratch_live_bytes_.fetch_sub(
+        bytes, std::memory_order_relaxed);
+    if (prior < bytes) std::abort();
+}
+
 CompactionRoutePipeline::Stats
 CompactionRoutePipeline::GetStats() const noexcept {
     return {
@@ -104,6 +126,10 @@ CompactionRoutePipeline::GetStats() const noexcept {
         max_queue_wait_ns_.load(std::memory_order_relaxed),
         worker_wall_ns_.load(std::memory_order_relaxed),
         worker_cpu_ns_.load(std::memory_order_relaxed),
+        scratch_live_bytes_.load(std::memory_order_relaxed),
+        scratch_peak_bytes_.load(std::memory_order_relaxed),
+        scratch_write_bytes_.load(std::memory_order_relaxed),
+        scratch_read_bytes_.load(std::memory_order_relaxed),
     };
 }
 

@@ -440,6 +440,72 @@ int main() {
             return 1;
     }
 
+    // A complete source level remains readable while destination batches are
+    // installed. Exact provenance is accumulated instead of mutating that
+    // source per hash; the terminal population proof permits one level reset.
+    axiom::TRLMap::LevelConfig bulk_source_cfg;
+    bulk_source_cfg.bitSpacePower = 14;
+    bulk_source_cfg.lookaheadBits = 4;
+    bulk_source_cfg.valueBits = 0;
+    bulk_source_cfg.valueMin = 0;
+    bulk_source_cfg.valueMax = 0;
+    axiom::TRLMap::LevelConfig bulk_destination_cfg = bulk_source_cfg;
+    bulk_destination_cfg.valueMin = 1;
+    bulk_destination_cfg.valueMax = 1;
+    axiom::TRLMap bulk_map(
+        std::vector<axiom::TRLMap::LevelConfig>{
+            bulk_source_cfg, bulk_destination_cfg},
+        1, "", false);
+    bulk_map.SetInsertDeltaCap(0);
+    std::vector<uint64_t> bulk_hashes{
+        kNewcomer, kFirst, kNextWidthAlias, kLater};
+    bulk_map.PutHashBatch(
+        bulk_hashes.data(), bulk_hashes.size(), 0, std::string());
+    uint64_t bulk_inserted = 0;
+    {
+        auto freeze = bulk_map.AcquireSweepWidthFreeze();
+        std::vector<uint8_t> provenance(bulk_hashes.size(), 0x01);
+        const auto stats = bulk_map.RelocatePublishedHashBatchWidthFrozen(
+            bulk_hashes.data(), provenance.data(), bulk_hashes.size(), 1,
+            1, {0}, /*deferred_source_level=*/0);
+        if (stats.source_routes != bulk_hashes.size() ||
+            stats.inserted_routes != bulk_hashes.size() ||
+            stats.reused_routes != 0 || stats.removed_routes != 0 ||
+            stats.deferred_routes != bulk_hashes.size()) {
+            std::cerr << "bulk relocation accounting mismatch\n";
+            return 1;
+        }
+        if (bulk_map.GetLevelPackedEntryCount(0) != bulk_hashes.size() ||
+            bulk_map.GetLevelPackedEntryCount(1) != bulk_hashes.size()) {
+            std::cerr << "bulk relocation did not preserve coexistence\n";
+            return 1;
+        }
+        bulk_inserted = stats.inserted_routes;
+    }
+    for (uint64_t hash : bulk_hashes) {
+        if (!ExpectRoute(bulk_map, hash, 0, true,
+                         "bulk source before terminal reset") ||
+            !ExpectRoute(bulk_map, hash, 1, true,
+                         "bulk destination before terminal reset")) {
+            return 1;
+        }
+    }
+    if (bulk_map.RetirePublishedRouteSourceLevel(
+            0, bulk_hashes.size(), bulk_inserted) != bulk_hashes.size() ||
+        bulk_map.GetLevelPackedEntryCount(0) != 0 ||
+        bulk_map.GetLevelPackedEntryCount(1) != bulk_hashes.size()) {
+        std::cerr << "bulk source terminal reset mismatch\n";
+        return 1;
+    }
+    for (uint64_t hash : bulk_hashes) {
+        if (!ExpectRoute(bulk_map, hash, 0, false,
+                         "bulk source after terminal reset") ||
+            !ExpectRoute(bulk_map, hash, 1, true,
+                         "bulk destination after terminal reset")) {
+            return 1;
+        }
+    }
+
     std::cout << "TRLMap frontier multiplicity test passed\n";
     return 0;
 }

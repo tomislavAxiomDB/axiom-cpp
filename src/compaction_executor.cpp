@@ -92,6 +92,10 @@ CompactionExecutor::~CompactionExecutor() {
                   << " max-queue-wait=" << stats.max_queue_wait_ns / 1e6
                   << "ms worker-wall=" << stats.worker_wall_ns / 1e9 << "s"
                   << " worker-cpu=" << stats.worker_cpu_ns / 1e9 << "s"
+                  << " scratch-live-bytes=" << stats.scratch_live_bytes
+                  << " scratch-peak-bytes=" << stats.scratch_peak_bytes
+                  << " scratch-write-bytes=" << stats.scratch_write_bytes
+                  << " scratch-read-bytes=" << stats.scratch_read_bytes
                   << std::endl;
     }
 }
