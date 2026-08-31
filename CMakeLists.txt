@@ -263,6 +263,13 @@ if(BUILD_TESTING)
     target_link_libraries(test_rinne_memory_stats PRIVATE rinne_rt)
     add_test(NAME rinne_memory_stats COMMAND test_rinne_memory_stats)
 
+    add_executable(test_handle_table_dense_reuse
+        tests/test_handle_table_dense_reuse.cpp
+    )
+    target_link_libraries(test_handle_table_dense_reuse PRIVATE rinne_rt)
+    add_test(NAME handle_table_dense_reuse
+             COMMAND test_handle_table_dense_reuse)
+
     add_executable(test_process_memory
         tests/test_process_memory.cpp
     )

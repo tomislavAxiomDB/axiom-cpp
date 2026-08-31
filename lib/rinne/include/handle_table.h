@@ -1,7 +1,10 @@
 #pragma once
+#include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
 #include <sys/mman.h>
 #include <thread>
 #include <vector>
@@ -338,6 +341,15 @@ public:
 
 private:
     static constexpr std::uint64_t BATCH = 64;
+    // Handle retirement and replacement are intentionally allowed to happen
+    // on different workers. Keeping every retired id in the retiring thread's
+    // private vector stranded millions of reusable entries in long-lived
+    // compaction threads: a 2B run touched 13.44M HandleEntry cells despite a
+    // 2.97M peak-live population. Retain a small hot cache per thread, but
+    // exchange ids through the table-wide pool in batches so the global high
+    // water follows concurrent live handles rather than thread affinity.
+    static constexpr std::size_t LOCAL_RECYCLE_KEEP = BATCH;
+    static constexpr std::size_t LOCAL_RECYCLE_SPILL = 4 * BATCH;
 
     struct ThreadLocal {
         std::vector<std::uint64_t> free_list;
@@ -364,6 +376,7 @@ private:
         ThreadLocal& t = tl();
         t.bind(this);
         std::uint64_t idx = 0;
+        if (t.free_list.empty()) refill_recycled(t);
         if (!t.free_list.empty()) {
             idx = t.free_list.back();
             t.free_list.pop_back();
@@ -402,9 +415,43 @@ private:
         ThreadLocal& t = tl();
         t.bind(this);
         t.free_list.push_back(idx);
+        if (t.free_list.size() >= LOCAL_RECYCLE_SPILL)
+            spill_recycled(t);
+    }
+
+    void refill_recycled(ThreadLocal& t) {
+#ifdef RINNE_NO_HRECYCLE
+        (void)t;
+#else
+        std::lock_guard<std::mutex> lock(recycled_mutex_);
+        const std::size_t take =
+            std::min<std::size_t>(BATCH, recycled_indices_.size());
+        if (take == 0) return;
+        const auto begin = recycled_indices_.end() -
+                           static_cast<std::ptrdiff_t>(take);
+        t.free_list.insert(t.free_list.end(), begin,
+                           recycled_indices_.end());
+        recycled_indices_.resize(recycled_indices_.size() - take);
+#endif
+    }
+
+    void spill_recycled(ThreadLocal& t) {
+#ifndef RINNE_NO_HRECYCLE
+        if (t.free_list.size() <= LOCAL_RECYCLE_KEEP) return;
+        const auto begin = t.free_list.begin() +
+                           static_cast<std::ptrdiff_t>(LOCAL_RECYCLE_KEEP);
+        std::lock_guard<std::mutex> lock(recycled_mutex_);
+        recycled_indices_.insert(recycled_indices_.end(), begin,
+                                 t.free_list.end());
+        t.free_list.resize(LOCAL_RECYCLE_KEEP);
+#else
+        (void)t;
+#endif
     }
 
     HandleEntry*               arena_ = nullptr;
+    std::mutex                 recycled_mutex_;
+    std::vector<std::uint64_t> recycled_indices_;
     std::atomic<std::uint64_t> next_handle_{1};
     std::atomic<std::uint64_t> max_issued_handle_{0};
     std::atomic<std::uint64_t> live_handles_{0};
