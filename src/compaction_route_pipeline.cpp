@@ -1,4 +1,5 @@
 #include "compaction_route_pipeline.h"
+#include "vma_name.h"
 
 #include <pthread.h>
 #include <time.h>
@@ -113,6 +114,73 @@ void CompactionRoutePipeline::AccountScratchUnlink(uint64_t bytes) noexcept {
     if (prior < bytes) std::abort();
 }
 
+void CompactionRoutePipeline::AccountRouteMemory(
+    uint64_t scratch_bytes, uint64_t map_debt_bytes,
+    uint64_t map_transient_bytes) noexcept {
+    std::lock_guard<std::mutex> lock(route_memory_mutex_);
+    auto add = [](uint64_t& target, uint64_t value) {
+        if (target > UINT64_MAX - value) std::abort();
+        target += value;
+    };
+    add(route_memory_.scratch_reserved_live_bytes, scratch_bytes);
+    add(route_memory_.map_debt_reserved_live_bytes, map_debt_bytes);
+    add(route_memory_.map_transient_reserved_live_bytes,
+        map_transient_bytes);
+    route_memory_.scratch_reserved_peak_bytes = std::max(
+        route_memory_.scratch_reserved_peak_bytes,
+        route_memory_.scratch_reserved_live_bytes);
+    route_memory_.map_debt_reserved_peak_bytes = std::max(
+        route_memory_.map_debt_reserved_peak_bytes,
+        route_memory_.map_debt_reserved_live_bytes);
+    route_memory_.map_transient_reserved_peak_bytes = std::max(
+        route_memory_.map_transient_reserved_peak_bytes,
+        route_memory_.map_transient_reserved_live_bytes);
+    if (route_memory_.scratch_reserved_live_bytes >
+            UINT64_MAX - route_memory_.map_debt_reserved_live_bytes ||
+        route_memory_.scratch_reserved_live_bytes +
+                route_memory_.map_debt_reserved_live_bytes >
+            UINT64_MAX - route_memory_.map_transient_reserved_live_bytes) {
+        std::abort();
+    }
+    route_memory_.gate_reserved_live_bytes =
+        route_memory_.scratch_reserved_live_bytes +
+        route_memory_.map_debt_reserved_live_bytes +
+        route_memory_.map_transient_reserved_live_bytes;
+    route_memory_.gate_reserved_peak_bytes = std::max(
+        route_memory_.gate_reserved_peak_bytes,
+        route_memory_.gate_reserved_live_bytes);
+    if (route_memory_.sequence == UINT64_MAX) std::abort();
+    ++route_memory_.sequence;
+}
+
+void CompactionRoutePipeline::ReleaseRouteMemory(
+    uint64_t scratch_bytes, uint64_t map_debt_bytes,
+    uint64_t map_transient_bytes) noexcept {
+    std::lock_guard<std::mutex> lock(route_memory_mutex_);
+    if (route_memory_.scratch_reserved_live_bytes < scratch_bytes ||
+        route_memory_.map_debt_reserved_live_bytes < map_debt_bytes ||
+        route_memory_.map_transient_reserved_live_bytes <
+            map_transient_bytes) {
+        std::abort();
+    }
+    route_memory_.scratch_reserved_live_bytes -= scratch_bytes;
+    route_memory_.map_debt_reserved_live_bytes -= map_debt_bytes;
+    route_memory_.map_transient_reserved_live_bytes -=
+        map_transient_bytes;
+    route_memory_.gate_reserved_live_bytes =
+        route_memory_.scratch_reserved_live_bytes +
+        route_memory_.map_debt_reserved_live_bytes +
+        route_memory_.map_transient_reserved_live_bytes;
+    if (route_memory_.sequence == UINT64_MAX) std::abort();
+    ++route_memory_.sequence;
+}
+
+CompactionRoutePipeline::RouteMemoryStats
+CompactionRoutePipeline::GetRouteMemoryStats() const noexcept {
+    std::lock_guard<std::mutex> lock(route_memory_mutex_);
+    return route_memory_;
+}
+
 CompactionRoutePipeline::Stats
 CompactionRoutePipeline::GetStats() const noexcept {
     return {
@@ -137,6 +205,7 @@ void CompactionRoutePipeline::WorkerMain() {
 #if defined(__linux__)
     (void)pthread_setname_np(pthread_self(), "axiom-route");
 #endif
+    NameCurrentThreadStack();
     for (;;) {
         WorkItem item;
         {

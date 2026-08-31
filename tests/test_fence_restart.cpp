@@ -74,7 +74,8 @@ bool CheckDirectSearch(const std::vector<std::vector<uint8_t>>& separators,
     return true;
 }
 
-void SetValid(std::vector<uint8_t>* bitmap, size_t page) {
+template <typename Bitmap>
+void SetValid(Bitmap* bitmap, size_t page) {
     if (bitmap->size() <= page / 8) bitmap->resize(page / 8 + 1, 0);
     (*bitmap)[page / 8] |= static_cast<uint8_t>(1u << (page % 8));
 }
@@ -224,7 +225,6 @@ int main() {
     chunk.end_page_index = valid_pages.back() + 1;
     chunk.num_separators = static_cast<uint32_t>(fixed.size());
     chunk.compressed_data = direct;
-    chunk.compressed_size = direct.size();
     direct_md.chunks.push_back(chunk);
     for (const auto& query : fixed_queries) {
         const uint32_t ordinal = ReferenceOrdinal(fixed, query);
@@ -272,7 +272,6 @@ int main() {
     chunk.end_page_index = fixed.size() + 1;
     chunk.readable_end_page_index = chunk.end_page_index;
     chunk.compressed_data = direct;
-    chunk.compressed_size = direct.size();
     durable.chunks = {chunk};
     if ((ec = durable.save_runmeta_atomic(data_dir.string()))) {
         std::cerr << "direct run-metadata save failed: " << ec.message() << '\n';
@@ -285,7 +284,6 @@ int main() {
     mismatched.bucket_id = "bucket-20";
     mismatched.bucket_number = 20;
     mismatched.chunks.front().compressed_data = legacy;
-    mismatched.chunks.front().compressed_size = legacy.size();
     if (!(ec = mismatched.save_runmeta_atomic(data_dir.string()))) {
         std::cerr << "run-metadata publication accepted a legacy chunk in restart mode\n";
         return 1;

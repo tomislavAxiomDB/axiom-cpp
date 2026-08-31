@@ -130,6 +130,9 @@ class PoolAllocator {
     friend struct DecommitQueue;
 public:
     using Handle = std::uint64_t;
+    // Runtime handles expose only a 31-bit id (see rinne_rt.cpp::hid), so the
+    // slab reverse map does not need a 64-bit cell for each block.
+    using ReverseHandle = std::uint32_t;
     static constexpr Handle kNull = 0;
 
     explicit PoolAllocator(std::size_t min_slab_bytes = 0, std::size_t max_slab_bytes = 0);
@@ -379,13 +382,13 @@ private:
         return reinterpret_cast<std::uint64_t*>(d - sc.rev_bytes_per_slab - kBitmapBytesPerSlab);
     }
 
-    static std::uint64_t* slab_rev(const SizeClass& sc, std::uint64_t slab_idx) {
+    static ReverseHandle* slab_rev(const SizeClass& sc, std::uint64_t slab_idx) {
         std::uint8_t* d = slab_data(sc, slab_idx);
-        return reinterpret_cast<std::uint64_t*>(d - sc.rev_bytes_per_slab);
+        return reinterpret_cast<ReverseHandle*>(d - sc.rev_bytes_per_slab);
     }
 
-    static std::uint64_t* slab_rev(const SizeClass& sc, std::uint8_t* data) {
-        return reinterpret_cast<std::uint64_t*>(data - sc.rev_bytes_per_slab);
+    static ReverseHandle* slab_rev(const SizeClass& sc, std::uint8_t* data) {
+        return reinterpret_cast<ReverseHandle*>(data - sc.rev_bytes_per_slab);
     }
 
     // Hot data first: class_info_ accessed on every pin.

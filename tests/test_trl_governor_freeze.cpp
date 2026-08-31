@@ -416,9 +416,17 @@ int main() {
     }
     parallel_drain_map.StopLevelLoadWorkers();
     const auto route_stats_after = drain_pipeline.GetStats();
+    const auto parallel_drain_memory =
+        parallel_drain_map.GetMemoryBreakdown();
     if (parallel_drain_map.GetMemoryBreakdown().migrating ||
         route_stats_after.submitted - route_stats_before.submitted != 4 ||
         route_stats_after.completed - route_stats_before.completed != 4 ||
+        parallel_drain_memory.lazy_widen_drain_limit_bytes == 0 ||
+        parallel_drain_memory.lazy_widen_drain_peak_bytes == 0 ||
+        parallel_drain_memory.lazy_widen_drain_peak_bytes >
+            parallel_drain_memory.lazy_widen_drain_limit_bytes ||
+        parallel_drain_memory.lazy_widen_drain_max_parent_bytes >
+            parallel_drain_memory.lazy_widen_drain_peak_bytes ||
         parallel_drain_map.GetLevelLayout()[0].cfg.bitSpacePower !=
             parallel_drain_bsp) {
         std::cerr << "cold tail did not drain through all route lanes"
@@ -426,6 +434,10 @@ int main() {
                   << (route_stats_after.submitted - route_stats_before.submitted)
                   << " completed="
                   << (route_stats_after.completed - route_stats_before.completed)
+                  << " transient-peak="
+                  << parallel_drain_memory.lazy_widen_drain_peak_bytes
+                  << " transient-limit="
+                  << parallel_drain_memory.lazy_widen_drain_limit_bytes
                   << " bsp="
                   << static_cast<unsigned>(
                          parallel_drain_map.GetLevelLayout()[0].cfg.bitSpacePower)

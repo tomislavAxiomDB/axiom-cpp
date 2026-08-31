@@ -2,6 +2,7 @@
 #define TRL_MAP_H
 
 #include <chrono>
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <cstdlib>
@@ -59,21 +60,54 @@ inline constexpr uint64_t TrlSlotBitOffsetInChunk(uint64_t global_slot) {
 // stay in place because the rinne runtime passes non-handle values (high bit
 // clear) through untouched, so all TRLMap code is byte-identical across modes.
 #ifdef AXIOM_TRLMAP_MALLOC_ENTRIES
-inline uint64_t TrlEntriesAlloc(size_t n) {
+using TrlEntriesHandle = uint64_t;
+inline TrlEntriesHandle TrlEntriesAlloc(size_t n) {
     return (uint64_t)(uintptr_t)std::malloc(n);
 }
-inline uint64_t TrlEntriesRealloc(uint64_t h, size_t n) {
+inline TrlEntriesHandle TrlEntriesRealloc(TrlEntriesHandle h, size_t n) {
     // Same contract as rinne_hrealloc: 0 on failure with the old block
     // intact; h==0 allocates fresh (realloc(NULL, n) == malloc(n)).
     return (uint64_t)(uintptr_t)std::realloc((void*)(uintptr_t)h, n);
 }
-inline void TrlEntriesFree(uint64_t h) {
+inline void TrlEntriesFree(TrlEntriesHandle h) {
     std::free((void*)(uintptr_t)h);
 }
+inline uint64_t TrlEntriesRuntimeHandle(TrlEntriesHandle h) { return h; }
+inline size_t TrlEntriesRequestBlockSize(size_t n) { return n; }
+inline size_t TrlEntriesBlockSize(TrlEntriesHandle, size_t requested) {
+    return requested;
+}
 #else
-inline uint64_t TrlEntriesAlloc(size_t n) { return rinne_halloc(n); }
-inline uint64_t TrlEntriesRealloc(uint64_t h, size_t n) { return rinne_hrealloc(h, n); }
-inline void TrlEntriesFree(uint64_t h) { rinne_hfree(h); }
+// A Rinne runtime handle is [tag:1, id:31, byte-offset:32].  Chunk entry
+// buffers always retain the allocation base (offset zero), so storing the id
+// is lossless and removes four bytes from every Chunk.
+using TrlEntriesHandle = uint32_t;
+inline constexpr uint64_t kTrlEntriesRuntimeTag = UINT64_C(1) << 63;
+inline TrlEntriesHandle TrlEntriesHandleFromRuntime(uint64_t h) {
+    return (h & kTrlEntriesRuntimeTag) == 0
+        ? 0
+        : static_cast<TrlEntriesHandle>((h >> 32) & UINT64_C(0x7fffffff));
+}
+inline uint64_t TrlEntriesRuntimeHandle(TrlEntriesHandle h) {
+    return h == 0 ? 0 : kTrlEntriesRuntimeTag | (static_cast<uint64_t>(h) << 32);
+}
+inline TrlEntriesHandle TrlEntriesAlloc(size_t n) {
+    return TrlEntriesHandleFromRuntime(rinne_halloc(n));
+}
+inline TrlEntriesHandle TrlEntriesRealloc(TrlEntriesHandle h, size_t n) {
+    return TrlEntriesHandleFromRuntime(
+        rinne_hrealloc(TrlEntriesRuntimeHandle(h), n));
+}
+inline void TrlEntriesFree(TrlEntriesHandle h) {
+    rinne_hfree(TrlEntriesRuntimeHandle(h));
+}
+inline size_t TrlEntriesRequestBlockSize(size_t n) {
+    return rinne_request_block_size(n);
+}
+inline size_t TrlEntriesBlockSize(TrlEntriesHandle h, size_t requested) {
+    return h == 0 ? 0 : std::max(
+        requested, rinne_block_size(TrlEntriesRuntimeHandle(h)));
+}
 #endif
 
 // Chunk represents one bitmap region of kTrlSlotsPerChunk bits in the global slot space.
@@ -81,9 +115,13 @@ inline void TrlEntriesFree(uint64_t h) { rinne_hfree(h); }
 struct Chunk {
     static constexpr size_t kBitmapBytes = kTrlChunkBitmapBytes;
     std::array<uint8_t, kBitmapBytes> bitmap; // kTrlSlotsPerChunk-slot bitmap for this chunk
-    uint64_t entries_handle = 0; // Rinne pool handle for this chunk's packed entries buffer (0 = unallocated)
-    uint32_t elementCount = 0;   // packed entries in this chunk
-    uint32_t capacityBytes = 0;  // bytes allocated for `entries_handle`; 0 => derive from HeapAllocationSize(elementCount) only
+    TrlEntriesHandle entries_handle = 0; // Rinne id (or malloc pointer in allocator A/B mode)
+    uint32_t elementCount = 0;
+#ifdef AXIOM_TRLMAP_MALLOC_ENTRIES
+    // malloc pointers do not encode their requested size. Keep the capacity
+    // only in allocator A/B builds; Rinne derives it from the handle's class.
+    uint32_t capacityBytes = 0;
+#endif
 
     Chunk() = default;
     Chunk(const Chunk&) = delete;
@@ -92,7 +130,11 @@ struct Chunk {
     // Move transfers the handle and nulls the source so the destructor frees it exactly once.
     Chunk(Chunk&& o) noexcept
         : bitmap(o.bitmap), entries_handle(o.entries_handle),
-          elementCount(o.elementCount), capacityBytes(o.capacityBytes) {
+          elementCount(o.elementCount)
+#ifdef AXIOM_TRLMAP_MALLOC_ENTRIES
+          , capacityBytes(o.capacityBytes)
+#endif
+    {
         o.entries_handle = 0;
     }
     Chunk& operator=(Chunk&& o) noexcept {
@@ -101,7 +143,9 @@ struct Chunk {
             bitmap = o.bitmap;
             entries_handle = o.entries_handle;
             elementCount = o.elementCount;
+#ifdef AXIOM_TRLMAP_MALLOC_ENTRIES
             capacityBytes = o.capacityBytes;
+#endif
             o.entries_handle = 0;
         }
         return *this;
@@ -113,6 +157,28 @@ struct Chunk {
         }
     }
 };
+
+#ifndef AXIOM_TRLMAP_MALLOC_ENTRIES
+static_assert(AXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2 != 10 || sizeof(Chunk) == 136,
+              "default Rinne Chunk layout changed unexpectedly");
+#endif
+
+inline size_t TrlChunkEntriesCapacity(const Chunk& chunk) {
+#ifdef AXIOM_TRLMAP_MALLOC_ENTRIES
+    return chunk.entries_handle == 0 ? 0 : chunk.capacityBytes;
+#else
+    return TrlEntriesBlockSize(chunk.entries_handle, 0);
+#endif
+}
+
+inline void TrlChunkSetEntriesCapacity(Chunk& chunk, size_t bytes) {
+#ifdef AXIOM_TRLMAP_MALLOC_ENTRIES
+    chunk.capacityBytes = static_cast<uint32_t>(bytes);
+#else
+    (void)chunk;
+    (void)bytes;
+#endif
+}
 
 // TRLMap represents a Temporally-Regenerative Lookahead map
 // This is a chunked bitmap structure for efficient key-to-bucket mapping
@@ -357,7 +423,8 @@ public:
     PublishedRelocationStats RelocatePublishedHashBatchWidthFrozen(
         uint64_t* hashes, uint8_t* masks, size_t n, size_t mask_bytes,
         uint16_t output_value, const std::vector<uint16_t>& input_values,
-        int32_t deferred_source_level = -1);
+        int32_t deferred_source_level = -1,
+        bool packed_sources_only = false);
     // Complete the whole-level ownership transition opened by relocation with
     // `deferred_source_level`. The caller has already made every destination
     // route readable and joined every relocation task. Exact journal
@@ -368,10 +435,29 @@ public:
     uint64_t RetirePublishedRouteSourceLevel(
         uint32_t source_level, uint64_t expected_routes,
         uint64_t transient_duplicate_routes);
+    // Complete one alias-closed high-hash ownership domain opened by
+    // relocation with `deferred_source_level`. Every destination record for
+    // this domain has committed and no later producer may append to it.
+    // Domain boundaries must fall on whole source chunks; the source range is
+    // then population-checked and cleared once, avoiding per-key repacks while
+    // allowing its entry buffers and empty segments to retire progressively.
+    uint64_t RetirePublishedRouteSourceDomain(
+        uint32_t source_level, unsigned domain_bits, uint64_t domain,
+        uint64_t expected_routes, uint64_t transient_duplicate_routes);
     // Conservative peak temporary storage inside the primitive. The compact
     // journal buffers owned by the caller are not included.
     static uint64_t PublishedRelocationScratchUpperBound(
-        size_t output_count, size_t mask_bytes, bool stable_reuse_possible);
+        size_t output_count, size_t mask_bytes, bool stable_reuse_possible,
+        bool packed_sources_only = false);
+    // Allocator-visible temporary map storage which one relocation task can
+    // require inside a chunk-aligned hash domain. This includes the old/new
+    // overlap of a packed chunk replacement and, when the named levels cross
+    // a lazy widen, the largest authoritative parent's successor payload plus
+    // split metadata/workspace. The caller adds this to the same admission
+    // gate as its journal buffers and held destination growth.
+    uint64_t PublishedRelocationMapTransientUpperBound(
+        unsigned domain_bits, uint64_t domain, uint16_t output_value,
+        const std::vector<uint16_t>& input_values);
     // Number of leading hash bits identifying a whole source chunk for all of
     // `values`. The caller must hold AcquireSweepWidthFreeze(). A transfer
     // domain using no more than this many bits cannot split an alias class.
@@ -657,6 +743,12 @@ public:
     // the same reusable physical level.
     bool ReleaseActiveIncomingMigration(uint32_t level_idx,
                                         uint64_t drain_hold_token);
+    // A level cannot be destructively retired while it is the old side of a
+    // published lazy widen. Once a source tier is claimed (and geometry
+    // actions are frozen), finish any released migration before route
+    // relocation begins. Returns false only while another compaction still
+    // owns the migration.
+    bool SettleReleasedMigrationForSource(uint32_t level_idx);
 
 
     // Start a replace epoch covering num_chunks chunks. Replace semantics must apply exactly
@@ -834,8 +926,8 @@ public:
     // counts remain the denominator for memory and mean-candidate reporting.
     uint64_t GetDistinctHashEstimate() const;
 
-    // Diagnostic: sum of capacityBytes across all chunks — the exact number of
-    // bytes currently allocated (via Rinne) for entries buffers. Reads are
+    // Diagnostic: sum of allocator block bytes across all chunks — the exact
+    // bytes currently allocated for entry buffers. Reads are
     // unlocked/relaxed, so the value is approximate under concurrent writes;
     // exact when the map is quiescent.
     uint64_t GetTotalEntriesCapacityBytes() const;
@@ -904,6 +996,23 @@ public:
         //   layout_rebuilds / release_calls / release_skipped(non-empty) give the rates.
         uint64_t useful_segs = 0;
         uint64_t seg_bytes = 0;   // sizeof(Chunk) * kChunksPerSeg
+        // Allocator-charged topology footprint. `table_bytes` and
+        // `seg_slack_bytes` above describe the requested Chunk objects, while
+        // these fields include malloc size-class/page rounding and its in-band
+        // allocation header. The directory and lock allocations are included
+        // as well: they are resident TRLMap storage, not entry payload.
+        uint64_t chunk_segment_requested_bytes = 0;
+        uint64_t chunk_segment_allocation_bytes = 0;
+        uint64_t chunk_segment_allocator_overhead_bytes = 0;
+        uint64_t chunk_directory_requested_bytes = 0;
+        uint64_t chunk_directory_allocation_bytes = 0;
+        uint64_t chunk_directory_allocator_overhead_bytes = 0;
+        uint64_t lock_allocation_bytes = 0;
+        uint64_t lock_allocator_overhead_bytes = 0;
+        uint64_t migration_authority_requested_bytes = 0;
+        uint64_t migration_authority_allocation_bytes = 0;
+        uint64_t migration_authority_allocator_overhead_bytes = 0;
+        uint64_t topology_allocation_bytes = 0;
         uint64_t seg_allocs = 0;
         uint64_t seg_frees = 0;
         uint64_t layout_rebuilds = 0;
@@ -920,12 +1029,19 @@ public:
         // sample with a hot flip read 655.7M entries against ~409M real. Treat
         // nonzero-dirty samples as upper bounds, not readings.
         uint64_t mig_flips_walk = 0;
+        // Last completed cold lazy-widen drain. Unlike migrating storage
+        // above, these are admission-control diagnostics: peak is the sum of
+        // concurrently reserved successor payload + split workspace.
+        uint64_t lazy_widen_drain_limit_bytes = 0;
+        uint64_t lazy_widen_drain_peak_bytes = 0;
+        uint64_t lazy_widen_drain_max_parent_bytes = 0;
+        uint64_t lazy_widen_drain_deferrals = 0;
     };
     MemoryBreakdown GetMemoryBreakdown() const;
     void AdjustTransientDuplicateEntries(int64_t delta);
     void AdjustRetiringLevel(uint32_t level_idx, int delta);
 
-    // Sum of chunk buffer capacityBytes for one level (main layout only, no staging).
+    // Sum of entry-buffer allocator block bytes for one level (main layout only).
     uint64_t GetLevelEntriesCapacityBytes(size_t level_index) const;
 
     // Current registry lookahead width for a value (255 if unrouted). Used
@@ -1399,6 +1515,14 @@ private:
     double level_load_widen_threshold_ = 0.0;
     std::chrono::milliseconds level_load_poll_period_{1000};
 
+    // Only one cold-parent drain may walk a migration at a time. Its route
+    // lanes share an explicit population-derived admission gate, so parallel
+    // draining cannot multiply old/new parent overlap without bound.
+    std::mutex lazy_widen_drain_mutex_;
+    std::atomic<uint64_t> lazy_widen_drain_limit_bytes_{0};
+    std::atomic<uint64_t> lazy_widen_drain_peak_bytes_{0};
+    std::atomic<uint64_t> lazy_widen_drain_max_parent_bytes_{0};
+    std::atomic<uint64_t> lazy_widen_drain_deferrals_{0};
     // Serialized with widen_mutex_. Set to target cfg during intra-level widen; empty when steady.
     std::mutex widen_mutex_;
     // Guards on-demand segment attach for BOTH the live and staging chunk tables.
@@ -1654,6 +1778,7 @@ private:
     // admitted through the same shared width freeze. Returns true when it
     // observed an incremental migration (completed or still in progress).
     bool DrainLazyWidenMigration();
+    bool DrainLazyWidenMigrationUnlocked();
     void RemoveMatchingFromLevel(const Layout& lay, uint32_t level_idx, uint64_t hash,
                                  std::unordered_map<uint16_t, int>& to_remove);
     // One batched removal request for RemoveRoutesByHashBatch: a hash routed

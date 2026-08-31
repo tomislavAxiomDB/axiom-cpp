@@ -167,11 +167,11 @@ size_t CountBottomEpochScratch(const std::filesystem::path& data_dir) {
 }
 
 int CrashChild(const std::filesystem::path& data_dir) {
-    ::setenv("AXIOM_CRASH_AFTER_BOTTOM_SOURCE_FRAGMENT_COMMITS", "1", 1);
+    ::setenv("AXIOM_CRASH_AFTER_BOTTOM_SOURCE_DOMAIN_RETIREMENTS", "1", 1);
     axiom::Database db(TestConfig(data_dir));
     if (!PutRange(db, kCrashBase, kCrashCount)) return 2;
     db.Shutdown();
-    std::cerr << "bottom fold did not reach the injected crash boundary\n";
+    std::cerr << "bottom fold did not retire a source hash domain\n";
     return 3;
 }
 
@@ -202,6 +202,29 @@ int main(int argc, char** argv) {
         axiom::Database db(TestConfig(data_dir));
         if (!PutRange(db, kBaselineBase, kBaselineCount)) return 1;
         db.Shutdown();
+        const auto route_memory = db.GetRouteTransientMemoryStats();
+        if (route_memory.scratch_reserved_live_bytes != 0 ||
+            route_memory.map_debt_reserved_live_bytes != 0 ||
+            route_memory.map_transient_reserved_live_bytes != 0 ||
+            route_memory.gate_reserved_live_bytes != 0 ||
+            route_memory.scratch_reserved_peak_bytes == 0 ||
+            route_memory.gate_reserved_peak_bytes <
+                route_memory.scratch_reserved_peak_bytes) {
+            std::cerr << "route transient ledger failed to drain/account: "
+                      << "scratch-live="
+                      << route_memory.scratch_reserved_live_bytes
+                      << " scratch-peak="
+                      << route_memory.scratch_reserved_peak_bytes
+                      << " map-debt-live="
+                      << route_memory.map_debt_reserved_live_bytes
+                      << " map-transient-live="
+                      << route_memory.map_transient_reserved_live_bytes
+                      << " gate-live="
+                      << route_memory.gate_reserved_live_bytes
+                      << " gate-peak="
+                      << route_memory.gate_reserved_peak_bytes << '\n';
+            return 1;
+        }
     }
 
     const pid_t child = ::fork();
@@ -217,7 +240,8 @@ int main(int argc, char** argv) {
     int status = 0;
     if (::waitpid(child, &status, 0) != child || !WIFEXITED(status) ||
         WEXITSTATUS(status) != 86) {
-        std::cerr << "crash child did not exit at injection boundary: status="
+        std::cerr << "crash child did not exit after source-domain retirement: "
+                     "status="
                   << status << '\n';
         return 1;
     }

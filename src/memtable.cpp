@@ -98,7 +98,8 @@ Memtable::Memtable(size_t max_size, size_t expected_entry_bytes,
     // IsFull() also trips on slot occupancy, so exceeding capacity is
     // impossible rather than merely unlikely; an early rotation is harmless.
     const size_t cap = SlotCapacity(max_size, expected_entry_bytes);
-    slots_ = MmapLargeVector<std::atomic<SlotId>>(cap);
+    slots_ = MmapLargeVector<std::atomic<SlotId>>(
+        cap, MmapLargeAllocator<std::atomic<SlotId>>("axiom-memtable-aux"));
     for (auto& sl : slots_) sl.store(0, std::memory_order_relaxed);
     slot_mask_ = cap - 1;
     entries_ = 0;
@@ -195,7 +196,9 @@ void Memtable::Reset(size_t max_size, size_t expected_entry_bytes,
     // hint. Resize in either direction while the object is dead; otherwise an
     // old conservative table silently defeats right-sizing for that instance.
     if (required_slots != slots_.size()) {
-        slots_ = MmapLargeVector<std::atomic<SlotId>>(required_slots);
+        slots_ = MmapLargeVector<std::atomic<SlotId>>(
+            required_slots,
+            MmapLargeAllocator<std::atomic<SlotId>>("axiom-memtable-aux"));
         for (auto& sl : slots_) sl.store(0, std::memory_order_relaxed);
         slot_mask_ = required_slots - 1;
     }
@@ -434,7 +437,8 @@ bool Memtable::GetWithSeq(const uint8_t* key, size_t key_len,
 }
 
 MemtableSnapshot Memtable::SnapshotSorted() const {
-    MemtableSnapshot records;
+    MemtableSnapshot records(
+        MmapLargeAllocator<MemtableRecord>("axiom-memtable-aux"));
     {
         // Shared lock still taken: this runs on rotated (sealed) sets, and it
         // excludes a concurrent Reset recycling the arena underneath us.

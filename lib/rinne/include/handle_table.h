@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <new>
 #include <sys/mman.h>
 #include <thread>
 #include <vector>
@@ -49,8 +50,12 @@ public:
     static constexpr std::uint64_t LOCK_BIT   = 1ULL << 63;
     static constexpr std::uint64_t RESIZE_BIT = 1ULL << 62;
     static constexpr std::uint64_t EMPTY      = 0;
+    // Public Rinne handles encode this id in 31 bits.  Crossing the limit
+    // would alias an older handle in hid(), so fail allocation instead.
+    static constexpr std::uint64_t MAX_HANDLE_ID = 0x7FFFFFFFULL;
 
-    static constexpr std::size_t ARENA_SIZE = 1ULL << 40;  // 1 TB virtual
+    static constexpr std::size_t ARENA_SIZE =
+        (MAX_HANDLE_ID + 1) * sizeof(HandleEntry);  // 48 GiB virtual
 
     HandleTable() {
         arena_ = static_cast<HandleEntry*>(
@@ -352,7 +357,7 @@ private:
     static constexpr std::size_t LOCAL_RECYCLE_SPILL = 4 * BATCH;
 
     struct ThreadLocal {
-        std::vector<std::uint64_t> free_list;
+        std::vector<std::uint32_t> free_list;
         std::uint64_t batch_base = 0;
         std::uint64_t batch_end  = 0;
         HandleTable*  owner      = nullptr;
@@ -387,6 +392,7 @@ private:
                 t.batch_end  = t.batch_base + BATCH;
             }
             idx = t.batch_base++;
+            if (idx > MAX_HANDLE_ID) throw std::bad_alloc();
             fresh_allocations_.fetch_add(1, std::memory_order_relaxed);
             std::uint64_t old_max = max_issued_handle_.load(std::memory_order_relaxed);
             while (old_max < idx &&
@@ -414,7 +420,7 @@ private:
 #endif
         ThreadLocal& t = tl();
         t.bind(this);
-        t.free_list.push_back(idx);
+        t.free_list.push_back(static_cast<std::uint32_t>(idx));
         if (t.free_list.size() >= LOCAL_RECYCLE_SPILL)
             spill_recycled(t);
     }
@@ -451,7 +457,7 @@ private:
 
     HandleEntry*               arena_ = nullptr;
     std::mutex                 recycled_mutex_;
-    std::vector<std::uint64_t> recycled_indices_;
+    std::vector<std::uint32_t> recycled_indices_;
     std::atomic<std::uint64_t> next_handle_{1};
     std::atomic<std::uint64_t> max_issued_handle_{0};
     std::atomic<std::uint64_t> live_handles_{0};

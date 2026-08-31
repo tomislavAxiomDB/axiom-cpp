@@ -43,6 +43,20 @@ int main() {
         handles.push_back(handle);
     }
 
+    const uint32_t payload_class =
+        axiom::PoolHandleWord::smallest_class_at_least(sizeof(Payload));
+    const auto geometry = pool.GetDiag(payload_class);
+    const size_t expected_reverse_bytes =
+        static_cast<size_t>(geometry.blocks_per_slab) *
+        sizeof(axiom::PoolAllocator::ReverseHandle);
+    if (geometry.rev_bytes_per_slab != expected_reverse_bytes ||
+        sizeof(axiom::PoolAllocator::ReverseHandle) != sizeof(uint32_t)) {
+        std::cerr << "reverse-map geometry is not one 32-bit handle per block: got "
+                  << geometry.rev_bytes_per_slab << " expected "
+                  << expected_reverse_bytes << '\n';
+        return 1;
+    }
+
     // Every fresh thread frees a block in slab 1 while slab 0 remains the
     // donor. The former registry assigned each such thread a permanent,
     // monotonically increasing ID into a fixed 256-element array.

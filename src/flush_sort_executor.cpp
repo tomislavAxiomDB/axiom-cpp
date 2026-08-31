@@ -5,6 +5,7 @@
 #include <stdexcept>
 
 #include "io_account.h"
+#include "vma_name.h"
 
 namespace axiom {
 
@@ -102,6 +103,7 @@ void FlushSortExecutor::WorkerMain() {
 #if defined(__linux__)
     (void)pthread_setname_np(pthread_self(), "axiom-flsort");
 #endif
+    NameCurrentThreadStack();
     while (true) {
         Task task;
         {

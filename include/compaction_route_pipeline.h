@@ -53,6 +53,23 @@ public:
         uint64_t scratch_read_bytes = 0;
     };
 
+    // Database-wide live reservation ledger for compaction route memory.
+    // `scratch_*` is memory outside TRLMap/Rinne and therefore belongs in
+    // physical SEG accounting. The map components share the same admission
+    // gate, but are reported only as diagnostics: their actual residency is
+    // already present in Rinne RSS and adding them again would double count.
+    struct RouteMemoryStats {
+        uint64_t sequence = 0;
+        uint64_t scratch_reserved_live_bytes = 0;
+        uint64_t scratch_reserved_peak_bytes = 0;
+        uint64_t map_debt_reserved_live_bytes = 0;
+        uint64_t map_debt_reserved_peak_bytes = 0;
+        uint64_t map_transient_reserved_live_bytes = 0;
+        uint64_t map_transient_reserved_peak_bytes = 0;
+        uint64_t gate_reserved_live_bytes = 0;
+        uint64_t gate_reserved_peak_bytes = 0;
+    };
+
     explicit CompactionRoutePipeline(size_t worker_count);
     ~CompactionRoutePipeline();
 
@@ -68,6 +85,13 @@ public:
     void AccountScratchWrite(uint64_t bytes) noexcept;
     void AccountScratchRead(uint64_t bytes) noexcept;
     void AccountScratchUnlink(uint64_t bytes) noexcept;
+    void AccountRouteMemory(uint64_t scratch_bytes,
+                            uint64_t map_debt_bytes,
+                            uint64_t map_transient_bytes) noexcept;
+    void ReleaseRouteMemory(uint64_t scratch_bytes,
+                            uint64_t map_debt_bytes,
+                            uint64_t map_transient_bytes) noexcept;
+    RouteMemoryStats GetRouteMemoryStats() const noexcept;
     size_t worker_count() const noexcept { return workers_.size(); }
     Stats GetStats() const noexcept;
 
@@ -101,6 +125,9 @@ private:
     std::atomic<uint64_t> scratch_peak_bytes_{0};
     std::atomic<uint64_t> scratch_write_bytes_{0};
     std::atomic<uint64_t> scratch_read_bytes_{0};
+
+    mutable std::mutex route_memory_mutex_;
+    RouteMemoryStats route_memory_;
 };
 
 }  // namespace axiom

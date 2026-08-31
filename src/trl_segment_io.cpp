@@ -28,7 +28,8 @@ bool WriteSstableTrlSegment(TRLMap* trl_map,
                   << segment_id << std::endl;
         std::abort();
     }
-    MmapLargeVector<uint8_t> compressed(max_compressed);
+    MmapLargeVector<uint8_t> compressed(
+        max_compressed, MmapLargeAllocator<uint8_t>("axiom-trl-work"));
     // Compress even an empty segment.  A valid empty Zstd frame is
     // distinguishable from a torn/truncated zero-byte sidecar at recovery.
     static constexpr uint8_t kEmptyInput = 0;

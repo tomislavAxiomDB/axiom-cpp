@@ -1,6 +1,7 @@
 #include "compaction_executor.h"
 #include "compaction_read_pipeline.h"
 #include "compaction_route_pipeline.h"
+#include "vma_name.h"
 
 #include <pthread.h>
 
@@ -164,6 +165,7 @@ void CompactionExecutor::WorkerMain() {
 #if defined(__linux__)
     (void)pthread_setname_np(pthread_self(), "axiom-part");
 #endif
+    NameCurrentThreadStack();
     while (true) {
         WorkItem item;
         {

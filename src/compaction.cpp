@@ -16,6 +16,7 @@
 #include "compaction_executor.h"
 #include "compaction_read_pipeline.h"
 #include "compaction_route_pipeline.h"
+#include "heap_accounting.h"
 #include <fcntl.h>
 #include <sys/uio.h>
 #include <unistd.h>
@@ -61,6 +62,14 @@ bool BottomRouteMutationRequired(
 namespace {
 
 constexpr size_t kPageSize = 4096;
+using RouteProducerFills = TrackedHeapVector<
+    uint16_t, TrackedHeapTag::kRouteProducerStaging>;
+using RouteProducerHashes = TrackedHeapVector<
+    uint64_t, TrackedHeapTag::kRouteProducerStaging>;
+using RouteProducerMasks = TrackedHeapVector<
+    uint8_t, TrackedHeapTag::kRouteProducerStaging>;
+using RunMetadataIoBytes = TrackedHeapVector<
+    uint8_t, TrackedHeapTag::kRunMetadataIo>;
 std::mutex g_compaction_log_mutex;
 
 // Reuse same validation as flush: pages_before_flush constraints
@@ -248,10 +257,10 @@ struct InlineRouteTransfer {
     };
 
     struct PerPart {
-        std::vector<ChunkEntry> chunks;
-        std::vector<std::vector<uint8_t>> separators;
-        std::vector<uint64_t> sstable_ids;
-        std::vector<uint8_t> valid_pages;
+        BucketMetadataVector<ChunkEntry> chunks;
+        BucketMetadataVector<BucketMetadataBytes> separators;
+        BucketMetadataVector<uint64_t> sstable_ids;
+        BucketMetadataBytes valid_pages;
         std::vector<uint8_t> first_key;
         std::vector<uint8_t> last_key;
         bool any = false;
@@ -335,6 +344,18 @@ struct InlineRouteWork {
     uint64_t owned_bytes = 0;
 };
 
+static void AccountInlineRouteScratch(InlineRouteTransfer* transfer,
+                                      uint64_t bytes) noexcept {
+    if (bytes != 0 && transfer->route_pipeline != nullptr)
+        transfer->route_pipeline->AccountRouteMemory(bytes, 0, 0);
+}
+
+static void ReleaseInlineRouteScratch(InlineRouteTransfer* transfer,
+                                      uint64_t bytes) noexcept {
+    if (bytes != 0 && transfer->route_pipeline != nullptr)
+        transfer->route_pipeline->ReleaseRouteMemory(bytes, 0, 0);
+}
+
 static void ReleaseInlineRouteWork(
     InlineRouteTransfer* transfer,
     const std::shared_ptr<InlineRouteWork>& work,
@@ -348,6 +369,7 @@ static void ReleaseInlineRouteWork(
     const uint64_t prior = transfer->journal_bytes.fetch_sub(
         owned_bytes, std::memory_order_relaxed);
     if (prior < owned_bytes) std::abort();
+    ReleaseInlineRouteScratch(transfer, owned_bytes);
 
     // The waiter announces itself while holding route_mutex and rechecks the
     // predicate before sleeping. A completion that observes that announcement
@@ -413,6 +435,7 @@ struct InlineWorkingGuard {
         const uint64_t prior = transfer->working_bytes.fetch_add(
             amount, std::memory_order_relaxed);
         if (prior > UINT64_MAX - amount) std::abort();
+        AccountInlineRouteScratch(transfer, amount);
         const uint64_t live = prior + amount;
         UpdateInlinePeak(transfer->peak_working_bytes, live);
         const uint64_t journal = transfer->journal_bytes.load(
@@ -427,6 +450,7 @@ struct InlineWorkingGuard {
         const uint64_t prior = transfer->working_bytes.fetch_sub(
             bytes, std::memory_order_relaxed);
         if (prior < bytes) std::abort();
+        ReleaseInlineRouteScratch(transfer, bytes);
     }
 };
 
@@ -675,8 +699,9 @@ static void ScatterInlineSlices(
     for (const auto& domain : transfer.domains)
         capacity_after += InlineDomainBytes(domain);
     if (capacity_after < capacity_before) std::abort();
-    transfer.journal_bytes.fetch_add(capacity_after - capacity_before,
-                                     std::memory_order_relaxed);
+    const uint64_t added = capacity_after - capacity_before;
+    transfer.journal_bytes.fetch_add(added, std::memory_order_relaxed);
+    AccountInlineRouteScratch(&transfer, added);
     UpdateInlinePeak(transfer.peak_journal_bytes,
                      transfer.journal_bytes.load(std::memory_order_relaxed));
     UpdateInlinePeak(transfer.peak_total_route_bytes,
@@ -711,6 +736,7 @@ static void ScatterInlineSlices(
     const uint64_t prior = transfer.journal_bytes.fetch_sub(
         released, std::memory_order_relaxed);
     if (prior < released) std::abort();
+    ReleaseInlineRouteScratch(&transfer, released);
 
     for (size_t domain = 0; domain < domain_count; ++domain) {
         if (InlineDomainBytes(transfer.domains[domain]) >=
@@ -875,10 +901,10 @@ static size_t DurableFragmentSstQuantum() {
 struct SealShared {
     std::mutex mu;
     struct PerPart {
-        std::vector<ChunkEntry> chunks;              // partition-ID space, sealed only
-        std::vector<std::vector<uint8_t>> seps;      // in-stream separators, sealed only
-        std::vector<uint64_t> sstable_ids;           // sealed sstables, id order
-        std::vector<uint8_t> valid_pages;            // sealed pages' bitmap bytes
+        BucketMetadataVector<ChunkEntry> chunks;     // partition-ID space, sealed only
+        BucketMetadataVector<BucketMetadataBytes> seps; // in-stream separators, sealed only
+        BucketMetadataVector<uint64_t> sstable_ids;  // sealed sstables, id order
+        BucketMetadataBytes valid_pages;             // sealed pages' bitmap bytes
         std::vector<uint8_t> first_key, last_key;    // for boundary separators
         bool any = false;
     };
@@ -948,6 +974,45 @@ static BucketMetadata BuildSealSnapshot(SealShared& ss) {
     return m;
 }
 
+// Persist one partition in a position-independent form.  Its physical SST
+// ids remain unchanged, while chunk page indices are rebased to slot zero.
+// Recovery can therefore concatenate independently committed partitions in
+// key order without rewriting an already durable fragment when an earlier
+// partition grows or first becomes visible.
+static BucketMetadata BuildSealFragment(const SealShared& ss, size_t part_id) {
+    const auto& part = ss.parts.at(part_id);
+    BucketMetadata fragment;
+    fragment.bucket_id = ss.output_bucket_id;
+    fragment.bucket_number = ss.output_bucket_number;
+    fragment.prefix_length = 2;
+    if (!part.any || part.chunks.empty() || part.sstable_ids.empty())
+        return fragment;
+    const uint64_t delta_pages =
+        part.sstable_ids.front() * BucketMetadata::PAGES_PER_SSTABLE;
+    fragment.chunks.reserve(part.chunks.size());
+    for (const ChunkEntry& chunk : part.chunks) {
+        if (chunk.start_page_index < delta_pages ||
+            chunk.end_page_index < delta_pages ||
+            (chunk.readable_end_page_index != 0 &&
+             chunk.readable_end_page_index < delta_pages))
+            std::abort();
+        ChunkEntry local = chunk;
+        local.start_page_index -= delta_pages;
+        local.end_page_index -= delta_pages;
+        if (local.readable_end_page_index != 0)
+            local.readable_end_page_index -= delta_pages;
+        fragment.chunks.push_back(std::move(local));
+    }
+    fragment.chunk_separators.reserve(part.seps.size());
+    for (const auto& separator : part.seps) {
+        fragment.chunk_separators.emplace_back(separator);
+    }
+    fragment.sstable_ids = part.sstable_ids;
+    fragment.valid_pages_bitmap = part.valid_pages;
+    fragment.published_key_ranges.emplace_back(part.first_key, part.last_key);
+    return fragment;
+}
+
 // Exact route retirement is an external high-hash radix partition. Emit its
 // final domains directly from each merge partition so the coordinator never
 // writes a second, tagged copy merely to recover this prefix.
@@ -955,12 +1020,13 @@ constexpr unsigned kTransferBucketBits = 6;
 constexpr size_t kTransferBuckets = size_t{1} << kTransferBucketBits;
 constexpr unsigned kRouteTransientBitsPerEntry = 1;
 // The external journal exists specifically to keep route population off RAM.
-// Its complete resident footprint -- producer blocks plus admitted consumer
-// vectors and relocation scratch -- is therefore bounded by the one-bit route
-// transition allowance, with a small fixed floor so direct I/O never collapses
-// to single-page blocks on tiny folds. Larger populations go to disk and are
-// consumed in bounded slices; they must never increase RAM beyond this gate.
-constexpr uint64_t kExternalRouteTransientMinimumBytes = 64ULL << 20;
+// Its complete resident footprint -- producer blocks, admitted consumer
+// vectors/relocation scratch, and map-resident destination routes whose source
+// has not retired yet -- shares the one-bit route transition allowance. A
+// small fixed floor keeps genuinely tiny folds from collapsing to page-sized
+// direct I/O; it is overtaken by the population allowance at 64M entries and
+// therefore cannot silently turn into multiple bits per entry at scale.
+constexpr uint64_t kExternalRouteTransientMinimumBytes = 8ULL << 20;
 // Normal bottom folds use a finer, coupled radix journal. Each block in one
 // file contains output hashes and their exact contributor masks in the same
 // order. Every fold has at least 256 chunk-disjoint domains. A population-large
@@ -971,20 +1037,23 @@ constexpr uint64_t kExternalRouteTransientMinimumBytes = 64ULL << 20;
 constexpr unsigned kBottomEpochBaselineBucketBits = 8;
 constexpr unsigned kBottomEpochMaximumBucketBits = 9;
 constexpr size_t kRouteEpochExpandedDomainMinBlockBytes = 48u << 10;
-// Small upper epochs are insertion-only and retain the per-job two-wave range
-// shape plus 64 domains. Once their real one-bit population allowance reaches
-// 32 MiB, the measured cost is no longer journal I/O but limited production
+// Small upper epochs retain the per-job range shape. Once their real one-bit
+// population allowance reaches the fixed-I/O crossover, the measured cost is
+// no longer journal I/O but limited production
 // followed by repeated mutation of very broad domains. Those epochs borrow
 // all aggregate range lanes in two waves and may refine to 512 domains,
-// subject to the same 48 KiB direct-block test and the unchanged half-gate
-// producer allowance.
+// subject to the same 48 KiB direct-block test and the unchanged shared gate.
 constexpr unsigned kUpperEpochBaselineBucketBits = 6;
 constexpr unsigned kUpperEpochMaximumBucketBits = 9;
 constexpr uint64_t kUpperEpochParallelPopulationBytes =
-    kExternalRouteTransientMinimumBytes / 2u;
+    kExternalRouteTransientMinimumBytes;
 constexpr size_t kBottomEpochBufferRecords = 1u << 17;
 constexpr size_t kBottomEpochDirectBlockTargetBytes = 1u << 20;
-constexpr size_t kBottomEpochRouteCohorts = 2;
+// Destination work cannot safely retire a hash domain until every producer is
+// closed. Keeping multiple producer cohorts therefore creates destination
+// debt which cannot be reclaimed; one shared cohort preserves producer
+// parallelism without opening that unbounded overlap.
+constexpr size_t kBottomEpochRouteCohorts = 1;
 // Merge ranges stage a small fixed batch per radix domain before taking the
 // shared cohort-writer lock. This is configuration-sized (never item-sized),
 // charged to the same route-memory gate, and amortizes writer synchronization
@@ -1011,7 +1080,7 @@ class DirectScratchBlock {
 public:
     DirectScratchBlock() = default;
     explicit DirectScratchBlock(size_t bytes) { Reset(bytes); }
-    ~DirectScratchBlock() { std::free(data_); }
+    ~DirectScratchBlock() { Release(); }
     DirectScratchBlock(const DirectScratchBlock&) = delete;
     DirectScratchBlock& operator=(const DirectScratchBlock&) = delete;
     DirectScratchBlock(DirectScratchBlock&& other) noexcept
@@ -1021,7 +1090,7 @@ public:
     }
     DirectScratchBlock& operator=(DirectScratchBlock&& other) noexcept {
         if (this == &other) return *this;
-        std::free(data_);
+        Release();
         data_ = other.data_;
         bytes_ = other.bytes_;
         other.data_ = nullptr;
@@ -1041,6 +1110,8 @@ public:
         }
         data_ = static_cast<uint8_t*>(allocation);
         bytes_ = bytes;
+        RecordTrackedHeapAllocation(
+            TrackedHeapTag::kRouteDirectScratch, data_, bytes_);
         std::memset(data_, 0, bytes_);
     }
 
@@ -1049,6 +1120,15 @@ public:
     size_t size() const { return bytes_; }
 
 private:
+    void Release() noexcept {
+        if (data_ == nullptr) return;
+        RecordTrackedHeapDeallocation(
+            TrackedHeapTag::kRouteDirectScratch, data_, bytes_);
+        std::free(data_);
+        data_ = nullptr;
+        bytes_ = 0;
+    }
+
     uint8_t* data_ = nullptr;
     size_t bytes_ = 0;
 };
@@ -1215,10 +1295,10 @@ struct PartitionOutput {
     double t_trlseg = 0;   // WriteSstableTrlSegment (compress+write+fsync .trl)
     double t_refill = 0;   // SortedRunReader::RefillBuffer (incl. prefetch wait)
     double t_route_scratch = 0;  // synchronous O_DIRECT route spill
-    std::vector<uint8_t> valid_pages;
-    std::vector<ChunkEntry> chunk_objects;   // page indices in the partition's ID space until commit rebases them
-    std::vector<std::vector<uint8_t>> chunk_seps;
-    std::vector<uint64_t> sstable_ids;
+    BucketMetadataBytes valid_pages;
+    BucketMetadataVector<ChunkEntry> chunk_objects;  // page indices in the partition's ID space until commit rebases them
+    BucketMetadataVector<BucketMetadataBytes> chunk_seps;
+    BucketMetadataVector<uint64_t> sstable_ids;
     std::vector<uint8_t> first_key;          // first/last emitted key: commit derives the
     std::vector<uint8_t> last_key;           // partition-boundary chunk separators from these
 };
@@ -1245,6 +1325,12 @@ struct BottomEpochRouteWork {
     uint64_t remaining = 0;
     size_t active_count = 0;
     uint64_t active_memory_bytes = 0;
+    // Allocator-visible old/new chunk overlap and lazy-widen parent workspace
+    // for this complete hash domain. It is reserved in every slice because a
+    // producer-block boundary need not coincide with a migration parent.
+    uint64_t map_transient_bytes = 0;
+    uint64_t completed_inserted_routes = 0;
+    uint64_t completed_deferred_routes = 0;
     bool memory_waiting = false;
     std::chrono::steady_clock::time_point memory_wait_begin;
 };
@@ -1282,14 +1368,21 @@ struct BottomEpochRouteCohort {
 
 struct BottomEpochRouteProducerStaging {
     size_t records_per_domain = 0;
-    std::vector<uint16_t> fills;
-    std::vector<uint64_t> hashes;
-    std::vector<uint8_t> masks;
+    RouteProducerFills fills;
+    RouteProducerHashes hashes;
+    RouteProducerMasks masks;
 };
 
 struct BottomEpochRouteTransfer {
     struct Domain {
         bool active = false;
+        bool admitted = false;
+        bool retirement_submitted = false;
+        bool retired = false;
+        uint64_t journal_routes = 0;
+        uint64_t debt_reserved_bytes = 0;
+        uint64_t inserted_routes = 0;
+        uint64_t deferred_routes = 0;
         std::deque<std::shared_ptr<BottomEpochRouteWork>> pending;
     };
 
@@ -1308,6 +1401,8 @@ struct BottomEpochRouteTransfer {
     size_t direct_block_bytes = 0;
     size_t direct_read_bytes = 0;
     uint16_t output_value = 0;
+    uint32_t destination_bits_per_entry = 0;
+    uint64_t destination_chunks_per_domain = 0;
     bool refresh_stable_routes = false;
     int32_t deferred_source_level = -1;
     uint64_t involved_entries = 0;
@@ -1322,9 +1417,15 @@ struct BottomEpochRouteTransfer {
     size_t next_schedule_domain = 0;
     size_t active_tasks = 0;
     size_t peak_active_tasks = 0;
+    size_t admitted_domains = 0;
+    size_t peak_admitted_domains = 0;
+    bool retirement_active = false;
     std::mutex memory_mutex;
     uint64_t memory_live_bytes = 0;
     uint64_t memory_peak_bytes = 0;
+    uint64_t map_debt_live_bytes = 0;
+    uint64_t map_debt_peak_bytes = 0;
+    uint64_t map_transient_reserve_peak_bytes = 0;
     size_t producer_partition_count = 0;
     std::vector<size_t> producer_cohorts;
     std::vector<BottomEpochRouteCohort> cohorts;
@@ -1348,6 +1449,9 @@ struct BottomEpochRouteTransfer {
     std::atomic<uint64_t> fused_routes{0};
     std::atomic<uint64_t> removed_routes{0};
     std::atomic<uint64_t> deferred_routes{0};
+    std::atomic<uint64_t> retired_routes{0};
+    std::atomic<uint64_t> retired_domains{0};
+    std::atomic<uint64_t> retirement_ns{0};
     std::atomic<uint64_t> memory_wait_ns{0};
     std::atomic<uint64_t> sort_ns{0};
     std::atomic<uint64_t> insert_ns{0};
@@ -1456,40 +1560,50 @@ static void SampleBottomEpochActivityLocked(
 
 static uint64_t BottomEpochMemoryBytes(size_t count, size_t mask_bytes,
                                        bool stable_reuse_possible,
-                                       size_t direct_block_bytes) {
+                                       size_t direct_block_bytes,
+                                       uint64_t map_transient_bytes) {
     if (count > UINT64_MAX / (sizeof(uint64_t) + mask_bytes))
         return UINT64_MAX;
     const uint64_t input = static_cast<uint64_t>(count) *
         (sizeof(uint64_t) + static_cast<uint64_t>(mask_bytes));
     const uint64_t scratch = TRLMap::PublishedRelocationScratchUpperBound(
-        count, mask_bytes, stable_reuse_possible);
+        count, mask_bytes, stable_reuse_possible,
+        /*packed_sources_only=*/true);
     if (scratch > UINT64_MAX - input) return UINT64_MAX;
     const uint64_t vectors_and_scratch = input + scratch;
-    return direct_block_bytes > UINT64_MAX - vectors_and_scratch
-        ? UINT64_MAX : vectors_and_scratch + direct_block_bytes;
+    if (direct_block_bytes > UINT64_MAX - vectors_and_scratch)
+        return UINT64_MAX;
+    const uint64_t with_direct =
+        vectors_and_scratch + direct_block_bytes;
+    return map_transient_bytes > UINT64_MAX - with_direct
+        ? UINT64_MAX : with_direct + map_transient_bytes;
 }
 
 static size_t BottomEpochBatchCount(const BottomEpochRouteTransfer& transfer,
                                     uint64_t remaining,
-                                    uint64_t byte_limit) {
+                                    uint64_t byte_limit,
+                                    uint64_t map_transient_bytes) {
     const bool stable_reuse = std::find(
         transfer.input_values.begin(), transfer.input_values.end(),
         transfer.output_value) != transfer.input_values.end();
     size_t hi = static_cast<size_t>(std::min<uint64_t>(
         remaining, static_cast<uint64_t>(SIZE_MAX)));
     if (BottomEpochMemoryBytes(hi, transfer.mask_bytes, stable_reuse,
-                               transfer.direct_read_bytes) <=
+                               transfer.direct_read_bytes,
+                               map_transient_bytes) <=
         byte_limit)
         return hi;
     if (BottomEpochMemoryBytes(1, transfer.mask_bytes, stable_reuse,
-                               transfer.direct_read_bytes) >
+                               transfer.direct_read_bytes,
+                               map_transient_bytes) >
         byte_limit)
         return 0;
     size_t lo = 1;
     while (lo < hi) {
         const size_t mid = lo + (hi - lo + 1) / 2;
         if (BottomEpochMemoryBytes(mid, transfer.mask_bytes, stable_reuse,
-                                   transfer.direct_read_bytes) <=
+                                   transfer.direct_read_bytes,
+                                   map_transient_bytes) <=
             byte_limit)
             lo = mid;
         else
@@ -1836,17 +1950,24 @@ static bool ExecuteBottomEpochRouteSlice(
         transfer.output_value) != transfer.input_values.end();
     if (work->next_file >= work->files.size() || work->remaining == 0)
         std::abort();
+    if (work->completed_inserted_routes != 0 ||
+        work->completed_deferred_routes != 0) {
+        std::abort();
+    }
 
     const size_t count = work->active_count;
     if (count == 0 || count > work->remaining) std::abort();
     const uint64_t memory_bytes = BottomEpochMemoryBytes(
         count, transfer.mask_bytes, stable_reuse,
-        transfer.direct_read_bytes);
+        transfer.direct_read_bytes, work->map_transient_bytes);
     if (memory_bytes != work->active_memory_bytes) std::abort();
 
     const auto alloc_begin = std::chrono::steady_clock::now();
-    MmapLargeVector<uint64_t> hashes(count);
-    MmapLargeVector<uint8_t> masks(count * transfer.mask_bytes);
+    MmapLargeVector<uint64_t> hashes(
+        count, MmapLargeAllocator<uint64_t>("axiom-compaction-work"));
+    MmapLargeVector<uint8_t> masks(
+        count * transfer.mask_bytes,
+        MmapLargeAllocator<uint8_t>("axiom-compaction-work"));
     DirectScratchBlock direct_block(transfer.direct_read_bytes);
     transfer.read_alloc_ns.fetch_add(
         static_cast<uint64_t>(
@@ -2038,7 +2159,8 @@ static bool ExecuteBottomEpochRouteSlice(
         transfer.map->RelocatePublishedHashBatchWidthFrozen(
             hashes.data(), masks.data(), count, transfer.mask_bytes,
             transfer.output_value, transfer.input_values,
-            transfer.deferred_source_level);
+            transfer.deferred_source_level,
+            /*packed_sources_only=*/true);
     transfer.batches.fetch_add(1, std::memory_order_relaxed);
     transfer.output_routes.fetch_add(count, std::memory_order_relaxed);
     transfer.source_routes.fetch_add(stats.source_routes,
@@ -2055,6 +2177,8 @@ static bool ExecuteBottomEpochRouteSlice(
                                        std::memory_order_relaxed);
     transfer.deferred_routes.fetch_add(stats.deferred_routes,
                                         std::memory_order_relaxed);
+    work->completed_inserted_routes = stats.inserted_routes;
+    work->completed_deferred_routes = stats.deferred_routes;
     transfer.sort_ns.fetch_add(stats.sort_ns, std::memory_order_relaxed);
     transfer.insert_ns.fetch_add(stats.insert_ns, std::memory_order_relaxed);
     transfer.fused_ns.fetch_add(stats.fused_ns, std::memory_order_relaxed);
@@ -2176,7 +2300,7 @@ static bool PrepareBottomEpochRouteSliceLocked(
         work->remaining, static_cast<uint64_t>(SIZE_MAX)));
     uint64_t bytes = BottomEpochMemoryBytes(
         count, transfer.mask_bytes, stable_reuse,
-        transfer.direct_read_bytes);
+        transfer.direct_read_bytes, work->map_transient_bytes);
     {
         std::lock_guard<std::mutex> memory_lock(transfer.memory_mutex);
         if (transfer.memory_live_bytes > transfer.memory_limit_bytes)
@@ -2193,7 +2317,8 @@ static bool PrepareBottomEpochRouteSliceLocked(
                     1, std::memory_order_relaxed);
             }
             count = BottomEpochBatchCount(
-                transfer, work->remaining, byte_limit);
+                transfer, work->remaining, byte_limit,
+                work->map_transient_bytes);
             // Every producer block is atomic on disk. A yielded domain may
             // end only between complete blocks, never between coupled hashes
             // and provenance masks.
@@ -2203,7 +2328,7 @@ static bool PrepareBottomEpochRouteSliceLocked(
             if (count == 0) return false;
             bytes = BottomEpochMemoryBytes(
                 count, transfer.mask_bytes, stable_reuse,
-                transfer.direct_read_bytes);
+                transfer.direct_read_bytes, work->map_transient_bytes);
             if (bytes == 0 || bytes > byte_limit) return false;
         }
         if (bytes == 0 || bytes > transfer.memory_limit_bytes)
@@ -2211,6 +2336,10 @@ static bool PrepareBottomEpochRouteSliceLocked(
         transfer.memory_live_bytes += bytes;
         transfer.memory_peak_bytes = std::max(
             transfer.memory_peak_bytes, transfer.memory_live_bytes);
+        if (bytes < work->map_transient_bytes) std::abort();
+        transfer.pipeline->AccountRouteMemory(
+            bytes - work->map_transient_bytes, 0,
+            work->map_transient_bytes);
     }
     if (work->memory_waiting) {
         transfer.memory_wait_ns.fetch_add(
@@ -2242,19 +2371,224 @@ static void ReleaseBottomEpochRouteMemoryLocked(
         if (transfer.memory_live_bytes < work->active_memory_bytes)
             std::abort();
         transfer.memory_live_bytes -= work->active_memory_bytes;
+        if (work->active_memory_bytes < work->map_transient_bytes)
+            std::abort();
+        transfer.pipeline->ReleaseRouteMemory(
+            work->active_memory_bytes - work->map_transient_bytes, 0,
+            work->map_transient_bytes);
     }
     work->active_count = 0;
     work->active_memory_bytes = 0;
 }
 
+// domain_mutex is held. Destination credit is reserved before the first route
+// from a domain can be inserted and remains charged while any source route in
+// that domain is still authoritative. It shares memory_live_bytes with the
+// producer/consumer workspace, making the one-bit allowance a single cap
+// instead of two unrelated caps with the same name.
+static bool AdmitBottomEpochDomainLocked(
+    BottomEpochRouteTransfer& transfer, size_t domain,
+    uint64_t minimum_workspace_bytes) {
+    if (domain >= transfer.domains.size()) std::abort();
+    auto& state = transfer.domains[domain];
+    if (state.active || state.admitted || state.retirement_submitted ||
+        state.retired || state.pending.empty() || state.journal_routes == 0 ||
+        state.debt_reserved_bytes != 0) {
+        std::abort();
+    }
+    const uint64_t debt = RouteDestinationDebtUpperBound(
+        state.journal_routes, transfer.destination_bits_per_entry,
+        transfer.destination_chunks_per_domain);
+    if (debt == UINT64_MAX || debt > transfer.memory_limit_bytes ||
+        minimum_workspace_bytes > transfer.memory_limit_bytes - debt) {
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> memory_lock(transfer.memory_mutex);
+        if (transfer.memory_live_bytes > transfer.memory_limit_bytes)
+            std::abort();
+        const uint64_t available =
+            transfer.memory_limit_bytes - transfer.memory_live_bytes;
+        if (debt > available || minimum_workspace_bytes > available - debt)
+            return false;
+        transfer.memory_live_bytes += debt;
+        transfer.memory_peak_bytes = std::max(
+            transfer.memory_peak_bytes, transfer.memory_live_bytes);
+        transfer.map_debt_live_bytes += debt;
+        transfer.map_debt_peak_bytes = std::max(
+            transfer.map_debt_peak_bytes, transfer.map_debt_live_bytes);
+        transfer.pipeline->AccountRouteMemory(0, debt, 0);
+    }
+    state.admitted = true;
+    state.debt_reserved_bytes = debt;
+    ++transfer.admitted_domains;
+    transfer.peak_admitted_domains = std::max(
+        transfer.peak_admitted_domains, transfer.admitted_domains);
+    return true;
+}
+
+// domain_mutex is held. Credit may be returned only after the source clear has
+// completed; returning it when insertion finishes recreates the original
+// unbounded duplicate-route bug.
+static void ReleaseBottomEpochDomainDebtLocked(
+    BottomEpochRouteTransfer& transfer, size_t domain) {
+    if (domain >= transfer.domains.size()) std::abort();
+    auto& state = transfer.domains[domain];
+    if (!state.admitted || state.debt_reserved_bytes == 0 ||
+        transfer.admitted_domains == 0) {
+        std::abort();
+    }
+    const uint64_t debt = state.debt_reserved_bytes;
+    {
+        std::lock_guard<std::mutex> memory_lock(transfer.memory_mutex);
+        if (transfer.memory_live_bytes < debt ||
+            transfer.map_debt_live_bytes < debt) {
+            std::abort();
+        }
+        transfer.memory_live_bytes -= debt;
+        transfer.map_debt_live_bytes -= debt;
+        transfer.pipeline->ReleaseRouteMemory(0, debt, 0);
+    }
+    state.debt_reserved_bytes = 0;
+    state.admitted = false;
+    --transfer.admitted_domains;
+}
+
 static void ScheduleBottomEpochRoutesLocked(
     BottomEpochRouteTransfer& transfer);
+
+// domain_mutex is held. A retirement task is admitted only after every
+// producer cohort has been released and this domain has drained its complete
+// ordered journal. Its source range is chunk-disjoint from every other domain,
+// and the TRLMap primitive serializes only the short source clear/segment
+// detach while destination relocations continue on the shared route pool.
+static void SubmitBottomEpochDomainRetirementLocked(
+    BottomEpochRouteTransfer& transfer, size_t domain) {
+    if (domain >= transfer.domains.size() ||
+        transfer.next_cohort_to_release != transfer.cohorts.size() ||
+        transfer.retirement_active) {
+        std::abort();
+    }
+    auto& state = transfer.domains[domain];
+    if (state.active || state.retirement_submitted || state.retired ||
+        !state.pending.empty()) {
+        std::abort();
+    }
+    if ((state.journal_routes != 0) != state.admitted ||
+        (state.admitted && state.debt_reserved_bytes == 0)) {
+        std::abort();
+    }
+    const uint64_t expected_routes = state.deferred_routes;
+    const uint64_t transient_routes = state.inserted_routes;
+    if (transient_routes > expected_routes) std::abort();
+
+    state.active = true;
+    state.retirement_submitted = true;
+    transfer.retirement_active = true;
+    SampleBottomEpochActivityLocked(transfer);
+    ++transfer.active_tasks;
+    transfer.peak_active_tasks = std::max(
+        transfer.peak_active_tasks, transfer.active_tasks);
+    try {
+        transfer.pipeline->Submit(
+            transfer.batch,
+            [&transfer, domain, expected_routes, transient_routes] {
+                uint64_t retired = 0;
+                uint64_t retirement_ns = 0;
+                std::exception_ptr error;
+                try {
+                    const auto retirement_begin =
+                        std::chrono::steady_clock::now();
+                    retired =
+                        transfer.map->RetirePublishedRouteSourceDomain(
+                            static_cast<uint32_t>(
+                                transfer.deferred_source_level),
+                            transfer.domain_bits, domain, expected_routes,
+                            transient_routes);
+                    static std::atomic<long> crash_countdown{[] {
+                        const char* value = std::getenv(
+                            "AXIOM_CRASH_AFTER_BOTTOM_SOURCE_DOMAIN_RETIREMENTS");
+                        return value != nullptr
+                            ? std::max<long>(
+                                  0, std::strtol(value, nullptr, 10))
+                            : 0;
+                    }()};
+                    long remaining =
+                        crash_countdown.load(std::memory_order_relaxed);
+                    while (remaining > 0 &&
+                           !crash_countdown.compare_exchange_weak(
+                               remaining, remaining - 1,
+                               std::memory_order_acq_rel,
+                               std::memory_order_relaxed)) {}
+                    if (remaining == 1) {
+                        std::cerr
+                            << "[tiering] injected crash after volatile "
+                               "source-domain retirement domain="
+                            << domain << " retired-routes=" << retired
+                            << std::endl;
+                        _exit(86);
+                    }
+                    retirement_ns = static_cast<uint64_t>(
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::steady_clock::now() -
+                            retirement_begin).count());
+                } catch (...) {
+                    error = std::current_exception();
+                }
+                {
+                    std::lock_guard<std::mutex> lock(
+                        transfer.domain_mutex);
+                    auto& completed = transfer.domains[domain];
+                    if (!completed.active ||
+                        !completed.retirement_submitted ||
+                        completed.retired || transfer.active_tasks == 0 ||
+                        !transfer.retirement_active ||
+                        completed.deferred_routes != expected_routes ||
+                        completed.inserted_routes != transient_routes) {
+                        std::abort();
+                    }
+                    completed.active = false;
+                    completed.retirement_submitted = false;
+                    transfer.retirement_active = false;
+                    SampleBottomEpochActivityLocked(transfer);
+                    --transfer.active_tasks;
+                    if (!error) {
+                        if (retired != expected_routes) std::abort();
+                        if (completed.admitted)
+                            ReleaseBottomEpochDomainDebtLocked(
+                                transfer, domain);
+                        completed.retired = true;
+                        transfer.retired_routes.fetch_add(
+                            retired, std::memory_order_relaxed);
+                        transfer.retired_domains.fetch_add(
+                            1, std::memory_order_relaxed);
+                        transfer.retirement_ns.fetch_add(
+                            retirement_ns, std::memory_order_relaxed);
+                        // Submit every newly eligible successor before this
+                        // task returns so the shared batch cannot expose a
+                        // false zero between domain generations.
+                        ScheduleBottomEpochRoutesLocked(transfer);
+                    }
+                }
+                if (error) std::rethrow_exception(error);
+            });
+    } catch (...) {
+        state.active = false;
+        state.retirement_submitted = false;
+        transfer.retirement_active = false;
+        if (transfer.active_tasks == 0) std::abort();
+        SampleBottomEpochActivityLocked(transfer);
+        --transfer.active_tasks;
+        throw;
+    }
+}
 
 static void SubmitPreparedBottomEpochRouteLocked(
     BottomEpochRouteTransfer& transfer, size_t domain,
     const std::shared_ptr<BottomEpochRouteWork>& work) {
     auto& domain_queue = transfer.domains[domain];
-    if (domain_queue.active || work->active_count == 0 ||
+    if (domain_queue.active || !domain_queue.admitted ||
+        domain_queue.debt_reserved_bytes == 0 || work->active_count == 0 ||
         work->active_memory_bytes == 0)
         std::abort();
     domain_queue.active = true;
@@ -2286,8 +2620,31 @@ static void SubmitPreparedBottomEpochRouteLocked(
                     for (const auto& pending : completed_domain.pending)
                         CleanupBottomEpochRouteWork(transfer, pending);
                     completed_domain.pending.clear();
-                } else if (!complete) {
-                    completed_domain.pending.push_front(work);
+                } else {
+                    if (completed_domain.inserted_routes >
+                            UINT64_MAX - work->completed_inserted_routes ||
+                        completed_domain.deferred_routes >
+                            UINT64_MAX - work->completed_deferred_routes) {
+                        std::abort();
+                    }
+                    completed_domain.inserted_routes +=
+                        work->completed_inserted_routes;
+                    completed_domain.deferred_routes +=
+                        work->completed_deferred_routes;
+                    work->completed_inserted_routes = 0;
+                    work->completed_deferred_routes = 0;
+                    if (!completed_domain.admitted ||
+                        completed_domain.inserted_routes >
+                            completed_domain.journal_routes ||
+                        RouteDestinationDebtUpperBound(
+                            completed_domain.inserted_routes,
+                            transfer.destination_bits_per_entry,
+                            transfer.destination_chunks_per_domain) >
+                            completed_domain.debt_reserved_bytes) {
+                        std::abort();
+                    }
+                    if (!complete)
+                        completed_domain.pending.push_front(work);
                 }
                 // Submit every newly memory-admissible successor before this
                 // task returns, so outstanding cannot reach zero while the
@@ -2317,15 +2674,17 @@ static void ScheduleBottomEpochRoutesLocked(
         transfer.output_value) != transfer.input_values.end();
     const uint64_t minimum_lane_bytes = BottomEpochMemoryBytes(
         transfer.producer_block_records, transfer.mask_bytes, stable_reuse,
-        transfer.direct_read_bytes);
+        transfer.direct_read_bytes,
+        transfer.map_transient_reserve_peak_bytes);
     const size_t memory_lane_limit = minimum_lane_bytes == 0
         ? 1 : static_cast<size_t>(std::max<uint64_t>(
             1, transfer.memory_limit_bytes / minimum_lane_bytes));
-    // Every transfer targets every shared route worker that can hold at least
-    // one indivisible producer block. The admission loop keeps complete
-    // physical domains whenever they fit these exact equal shares, so small
-    // domains pay no extra TRL rebuild. It fragments only when domain size
-    // itself would strand workers while fixed route memory remains available.
+    // Every transfer may use every shared route worker that can hold at least
+    // one indivisible producer block. Actual concurrency is chosen below from
+    // complete-domain footprints. Splitting a domain merely to fill all
+    // hardware lanes is forbidden: every split revisits the same destination
+    // chunks and can turn a bounded net route debt into allocator-sized
+    // rebuild churn.
     const size_t target_tasks = std::min(task_limit, memory_lane_limit);
     uint64_t target_peak = transfer.target_tasks_peak.load(
         std::memory_order_relaxed);
@@ -2333,8 +2692,39 @@ static void ScheduleBottomEpochRoutesLocked(
            !transfer.target_tasks_peak.compare_exchange_weak(
                target_peak, target_tasks, std::memory_order_relaxed)) {}
 
+    // A domain is not closed until every producer cohort has published its
+    // journal. Consuming an early cohort makes destination routes resident but
+    // leaves retirement unsafe, which is exactly how the old breadth-first
+    // scheduler accumulated an epoch-sized duplicate population.
+    if (transfer.next_cohort_to_release != transfer.cohorts.size()) return;
+
+    auto submit_retirement = [&](bool admitted_only) {
+        if (transfer.retirement_active) return false;
+        for (size_t offset = 0; offset < domain_count; ++offset) {
+            const size_t domain =
+                (transfer.next_schedule_domain + offset) % domain_count;
+            const auto& state = transfer.domains[domain];
+            if (state.active || state.retirement_submitted || state.retired ||
+                !state.pending.empty()) {
+                continue;
+            }
+            if (admitted_only ? !state.admitted
+                              : state.journal_routes != 0) {
+                continue;
+            }
+            transfer.next_schedule_domain = (domain + 1) % domain_count;
+            SubmitBottomEpochDomainRetirementLocked(transfer, domain);
+            return true;
+        }
+        return false;
+    };
+
     while (transfer.active_tasks < task_limit) {
-        bool submitted = false;
+        // A drained admitted domain is the highest-priority work in the epoch:
+        // retirement releases both its source buffers and its held destination
+        // credit. No virgin domain is admitted ahead of it.
+        if (submit_retirement(/*admitted_only=*/true)) continue;
+
         uint64_t available = 0;
         {
             std::lock_guard<std::mutex> memory_lock(transfer.memory_mutex);
@@ -2343,29 +2733,28 @@ static void ScheduleBottomEpochRoutesLocked(
             available = transfer.memory_limit_bytes -
                 transfer.memory_live_bytes;
         }
-        if (available == 0) break;
+        bool submitted = false;
 
-        // Reserve an equal exact share for every missing hardware lane. A
-        // complete domain fitting that share stays whole. After the target is
-        // met, any further complete domain that fits may use the remaining
-        // bytes because it adds parallelism without another TRL rebuild.
-        const size_t lanes_needed = target_tasks > transfer.active_tasks
-            ? target_tasks - transfer.active_tasks : 1;
-        const uint64_t whole_limit = transfer.active_tasks < target_tasks
-            ? available / lanes_needed : available;
+        // Finish a complete already-admitted domain whenever its entire
+        // remaining journal fits the currently free gate. It is deliberately
+        // allowed to consume more than an equal worker share: source retirement
+        // will return both its held destination credit and source storage, while
+        // slicing it would repeatedly allocate successively larger versions of
+        // the same destination chunks.
         for (size_t offset = 0; offset < domain_count; ++offset) {
             const size_t domain =
                 (transfer.next_schedule_domain + offset) % domain_count;
             auto& domain_queue = transfer.domains[domain];
-            if (domain_queue.active || domain_queue.pending.empty())
+            if (domain_queue.active || !domain_queue.admitted ||
+                domain_queue.pending.empty())
                 continue;
             auto work = domain_queue.pending.front();
             const uint64_t whole_bytes = BottomEpochMemoryBytes(
                 static_cast<size_t>(std::min<uint64_t>(
                     work->remaining, static_cast<uint64_t>(SIZE_MAX))),
                 transfer.mask_bytes, stable_reuse,
-                transfer.direct_read_bytes);
-            if (whole_bytes > whole_limit ||
+                transfer.direct_read_bytes, work->map_transient_bytes);
+            if (whole_bytes > available ||
                 !PrepareBottomEpochRouteSliceLocked(
                     transfer, work, whole_bytes))
                 continue;
@@ -2377,31 +2766,126 @@ static void ScheduleBottomEpochRoutesLocked(
         }
         if (submitted) continue;
 
-        // No whole domain can preserve the requested shape. Divide the free
-        // bytes across every missing lane, at exact producer-block boundaries.
-        if (transfer.active_tasks >= target_tasks) break;
-
-        const size_t partial_lanes_needed =
-            target_tasks - transfer.active_tasks;
-        const uint64_t partial_limit = available / partial_lanes_needed;
-        if (partial_limit == 0) break;
+        // Admit a virgin domain only when its debt and complete consumer
+        // workspace fit together right now, then submit it immediately. This
+        // prevents idle admitted domains from consuming the credit which would
+        // have let an active domain remain whole.
         for (size_t offset = 0; offset < domain_count; ++offset) {
             const size_t domain =
                 (transfer.next_schedule_domain + offset) % domain_count;
-            auto& domain_queue = transfer.domains[domain];
-            if (domain_queue.active || domain_queue.pending.empty())
+            auto& state = transfer.domains[domain];
+            if (state.active || state.admitted || state.retired ||
+                state.retirement_submitted || state.pending.empty()) {
                 continue;
-            auto work = domain_queue.pending.front();
+            }
+            auto work = state.pending.front();
+            const uint64_t whole_bytes = BottomEpochMemoryBytes(
+                static_cast<size_t>(std::min<uint64_t>(
+                    work->remaining, static_cast<uint64_t>(SIZE_MAX))),
+                transfer.mask_bytes, stable_reuse,
+                transfer.direct_read_bytes, work->map_transient_bytes);
+            if (whole_bytes == UINT64_MAX ||
+                !AdmitBottomEpochDomainLocked(
+                    transfer, domain, whole_bytes)) {
+                continue;
+            }
             if (!PrepareBottomEpochRouteSliceLocked(
-                    transfer, work, partial_limit))
-                continue;
-            domain_queue.pending.pop_front();
+                    transfer, work, whole_bytes)) {
+                std::abort();
+            }
+            state.pending.pop_front();
             transfer.next_schedule_domain = (domain + 1) % domain_count;
             SubmitPreparedBottomEpochRouteLocked(transfer, domain, work);
             submitted = true;
             break;
         }
-        if (!submitted) break;
+        if (submitted) continue;
+
+        // Journal-empty domains still require the same exact source-population
+        // proof, but they carry no destination debt. Run those checks only when
+        // no completed debt-bearing domain is waiting for the retirement slot.
+        if (submit_retirement(/*admitted_only=*/false)) continue;
+
+        // If any submitted whole-domain mutation or retirement can free
+        // credit, wait for it. Fragmenting another domain in the meantime is
+        // exactly the rebuild amplification this scheduler exists to avoid.
+        if (transfer.active_tasks != 0) break;
+
+        // Only a domain whose complete workspace cannot fit the *entire* gate
+        // may be split. Keep that one domain as the sole debt owner and give
+        // each slice all remaining workspace, so the number of rebuild passes
+        // is the minimum imposed by the hard cap.
+        for (size_t offset = 0; offset < domain_count; ++offset) {
+            const size_t domain =
+                (transfer.next_schedule_domain + offset) % domain_count;
+            auto& state = transfer.domains[domain];
+            if (state.active || !state.admitted || state.pending.empty())
+                continue;
+            auto work = state.pending.front();
+            if (!PrepareBottomEpochRouteSliceLocked(
+                    transfer, work, available)) {
+                continue;
+            }
+            state.pending.pop_front();
+            transfer.next_schedule_domain = (domain + 1) % domain_count;
+            SubmitPreparedBottomEpochRouteLocked(transfer, domain, work);
+            submitted = true;
+            break;
+        }
+        if (submitted) continue;
+
+        if (transfer.admitted_domains == 0) {
+            for (size_t offset = 0; offset < domain_count; ++offset) {
+                const size_t domain =
+                    (transfer.next_schedule_domain + offset) % domain_count;
+                auto& state = transfer.domains[domain];
+                if (state.active || state.admitted || state.retired ||
+                    state.retirement_submitted || state.pending.empty()) {
+                    continue;
+                }
+                if (!AdmitBottomEpochDomainLocked(
+                        transfer, domain, minimum_lane_bytes)) {
+                    continue;
+                }
+                uint64_t partial_limit = 0;
+                {
+                    std::lock_guard<std::mutex> memory_lock(
+                        transfer.memory_mutex);
+                    if (transfer.memory_live_bytes >
+                        transfer.memory_limit_bytes) {
+                        std::abort();
+                    }
+                    partial_limit = transfer.memory_limit_bytes -
+                        transfer.memory_live_bytes;
+                }
+                auto work = state.pending.front();
+                if (!PrepareBottomEpochRouteSliceLocked(
+                        transfer, work, partial_limit)) {
+                    std::abort();
+                }
+                state.pending.pop_front();
+                transfer.next_schedule_domain =
+                    (domain + 1) % domain_count;
+                SubmitPreparedBottomEpochRouteLocked(
+                    transfer, domain, work);
+                submitted = true;
+                break;
+            }
+        }
+        if (submitted) continue;
+
+        // With no task capable of releasing credit, failure to admit any
+        // remaining journal is a structural sizing error rather than a reason
+        // to violate the cap or deadlock the route batch.
+        if (transfer.active_tasks == 0 && transfer.admitted_domains == 0) {
+            for (const auto& state : transfer.domains) {
+                if (!state.pending.empty()) {
+                    throw std::length_error(
+                        "route destination domain exceeds transient cap");
+                }
+            }
+        }
+        break;
     }
 }
 
@@ -2439,7 +2923,11 @@ static void ReleaseReadyBottomEpochCohortsLocked(
             }
             if (records != work->remaining) std::abort();
             transfer.work_items.fetch_add(1, std::memory_order_relaxed);
-            transfer.domains[domain].pending.push_back(work);
+            auto& state = transfer.domains[domain];
+            if (state.journal_routes > UINT64_MAX - records)
+                std::abort();
+            state.journal_routes += records;
+            state.pending.push_back(work);
         }
         cohort.released = true;
         transfer.key_epochs.fetch_add(1, std::memory_order_relaxed);
@@ -2490,6 +2978,13 @@ static uint64_t FinalizeBottomEpochRouteCohort(
         work->scheduler_domain = domain;
         work->key_epoch = cohort_index;
         work->remaining = writer.records;
+        work->map_transient_bytes =
+            transfer.map->PublishedRelocationMapTransientUpperBound(
+                transfer.domain_bits, domain, transfer.output_value,
+                transfer.input_values);
+        transfer.map_transient_reserve_peak_bytes = std::max(
+            transfer.map_transient_reserve_peak_bytes,
+            work->map_transient_bytes);
         BottomEpochRouteFile file;
         file.route_path = writer.path;
         file.remaining = writer.records;
@@ -2508,6 +3003,8 @@ static uint64_t FinalizeBottomEpochRouteCohort(
         }
         transfer.memory_live_bytes -= cohort.producer_buffer_bytes;
     }
+    transfer.pipeline->ReleaseRouteMemory(
+        cohort.producer_buffer_bytes, 0, 0);
     return tail_write_ns;
 }
 
@@ -2557,9 +3054,16 @@ static void WaitBottomEpochRoutes(BottomEpochRouteTransfer& transfer) {
     std::lock_guard<std::mutex> lock(transfer.domain_mutex);
     SampleBottomEpochActivityLocked(transfer);
     for (const auto& domain : transfer.domains) {
-        if (domain.active || !domain.pending.empty()) std::abort();
+        if (domain.active || domain.admitted ||
+            domain.retirement_submitted || !domain.retired ||
+            domain.debt_reserved_bytes != 0 || !domain.pending.empty()) {
+            std::abort();
+        }
     }
-    if (transfer.active_tasks != 0) std::abort();
+    if (transfer.active_tasks != 0 || transfer.admitted_domains != 0 ||
+        transfer.retirement_active) {
+        std::abort();
+    }
     if (transfer.next_cohort_to_release != transfer.cohorts.size() ||
         transfer.producer_partitions.load(std::memory_order_relaxed) !=
             transfer.producer_partition_count) {
@@ -2573,21 +3077,31 @@ static void WaitBottomEpochRoutes(BottomEpochRouteTransfer& transfer) {
     }
     if (transfer.scratch_live_bytes.load(std::memory_order_relaxed) != 0)
         std::abort();
+    if (transfer.retired_domains.load(std::memory_order_relaxed) !=
+            transfer.domains.size() ||
+        transfer.retired_routes.load(std::memory_order_relaxed) !=
+            transfer.deferred_routes.load(std::memory_order_relaxed)) {
+        std::abort();
+    }
     std::lock_guard<std::mutex> memory_lock(transfer.memory_mutex);
-    if (transfer.memory_live_bytes != 0) std::abort();
+    if (transfer.memory_live_bytes != 0 ||
+        transfer.map_debt_live_bytes != 0) {
+        std::abort();
+    }
 }
 
 // Serialize every not-yet-drained chunk entry onto the bmeta byte stream.
 // (Was duplicated at the sstable-rotation and end-of-run sites.)
-void DrainChunksToBmeta(const std::vector<ChunkEntry>& chunk_objects,
+void DrainChunksToBmeta(const BucketMetadataVector<ChunkEntry>& chunk_objects,
                         size_t& chunks_written,
-                        std::vector<uint8_t>& bmeta_buf) {
+                        RunMetadataIoBytes& bmeta_buf) {
     while (chunks_written < chunk_objects.size()) {
         const ChunkEntry& chunk = chunk_objects[chunks_written];
-        size_t compressed_length_varint_size = VarintSize(chunk.compressed_size);
+        const size_t compressed_size = chunk.compressed_data.size();
+        size_t compressed_length_varint_size = VarintSize(compressed_size);
         size_t total_chunk_entry_size = 2 * sizeof(uint64_t) + sizeof(uint32_t) +
-            compressed_length_varint_size + chunk.compressed_size;
-        std::vector<uint8_t> chunk_entry(total_chunk_entry_size);
+            compressed_length_varint_size + compressed_size;
+        RunMetadataIoBytes chunk_entry(total_chunk_entry_size);
         size_t offset = 0;
         uint64_t start_page_le = chunk.start_page_index;
         std::memcpy(chunk_entry.data() + offset, &start_page_le, sizeof(uint64_t));
@@ -2598,9 +3112,9 @@ void DrainChunksToBmeta(const std::vector<ChunkEntry>& chunk_objects,
         uint32_t num_separators_le = chunk.num_separators;
         std::memcpy(chunk_entry.data() + offset, &num_separators_le, sizeof(uint32_t));
         offset += sizeof(uint32_t);
-        EncodeVarint(chunk_entry.data() + offset, compressed_length_varint_size, chunk.compressed_size);
+        EncodeVarint(chunk_entry.data() + offset, compressed_length_varint_size, compressed_size);
         offset += compressed_length_varint_size;
-        std::memcpy(chunk_entry.data() + offset, chunk.compressed_data.data(), chunk.compressed_size);
+        std::memcpy(chunk_entry.data() + offset, chunk.compressed_data.data(), compressed_size);
         bmeta_buf.insert(bmeta_buf.end(), chunk_entry.begin(), chunk_entry.end());
         chunks_written++;
     }
@@ -2617,12 +3131,12 @@ bool WriteRunMetaFilesAtomic(const std::string& data_directory,
                              const std::string& bucket_id,
                              const BucketMetadata& meta,
                              std::error_code& error) {
-    std::vector<uint8_t> bmeta_buf;
+    RunMetadataIoBytes bmeta_buf;
     {
         size_t drained = 0;
         DrainChunksToBmeta(meta.chunks, drained, bmeta_buf);
     }
-    std::vector<uint8_t> csmeta_buf;
+    RunMetadataIoBytes csmeta_buf;
     {
         size_t total_size = 0;
         for (const auto& sep : meta.chunk_separators)
@@ -2696,8 +3210,13 @@ bool WriteRunMetaFilesAtomic(const std::string& data_directory,
     }
     // The legacy triplet remains for compatibility and tooling, but rmeta is
     // the single recovery commit point. A crash before this rename observes
-    // the preceding complete image; a crash after it observes this one.
+    // the preceding fragment manifest; a crash after it observes this one.
     error = meta.save_runmeta_atomic(data_directory);
+    if (error) return false;
+    // A complete .rmeta always wins during recovery.  Fragment artifacts are
+    // now unreachable and can be reclaimed without creating a visibility gap.
+    error = BucketMetadata::remove_runmeta_fragments(
+        data_directory, bucket_id);
     return !error;
 }
 
@@ -2754,7 +3273,7 @@ bool MergePartition(const std::string& data_directory,
                     SealShared* seal_shared = nullptr,
                     size_t seal_part = 0,
                     const std::function<void(const BucketMetadata&)>* on_seal_publish = nullptr,
-                    const std::function<void(const BucketMetadata&, size_t,
+                    const std::function<void(BucketMetadata&&, size_t,
                                              const std::vector<size_t>&, bool)>*
                         on_durable_seal = nullptr,
                     bool spill_source_provenance = false,
@@ -2989,11 +3508,11 @@ bool MergePartition(const std::string& data_directory,
     // serializes the bmeta bytes from them after any partition rebase).
     // Durability contract unchanged: the run only exists at
     // RegisterCompactedRun, which follows all metadata fsyncs.
-    std::vector<uint8_t> output_valid_pages;
+    BucketMetadataBytes output_valid_pages;
     std::vector<uint8_t> separator_acc;
     uint64_t num_seps = 0;
-    std::vector<ChunkEntry> chunk_objects;
-    std::vector<std::vector<uint8_t>> chunk_seps;
+    BucketMetadataVector<ChunkEntry> chunk_objects;
+    BucketMetadataVector<BucketMetadataBytes> chunk_seps;
     // Exact key frontier for every closed chunk. A seal can land precisely at
     // an SST boundary while the last closed chunk's final value continues in
     // the next (not-yet-readable) file, so partial snapshots may publish a
@@ -3001,7 +3520,7 @@ bool MergePartition(const std::string& data_directory,
     std::vector<std::vector<uint8_t>> chunk_last_keys;
     uint64_t chunk_start_page = first_sstable_id * 16384;
     uint64_t chunk_valid_pages = 0;  // valid pages in the CURRENT (open) chunk
-    std::vector<uint64_t> sstable_ids_created;
+    BucketMetadataVector<uint64_t> sstable_ids_created;
     sstable_ids_created.push_back(first_sstable_id);
 
     uint64_t last_byte_pos = 2;
@@ -3107,6 +3626,7 @@ bool MergePartition(const std::string& data_directory,
             inline_mask_buffer.capacity() * sizeof(uint8_t);
         inline_routes->journal_bytes.fetch_add(bytes,
                                                 std::memory_order_relaxed);
+        AccountInlineRouteScratch(inline_routes, bytes);
         UpdateInlinePeak(inline_routes->peak_journal_bytes,
                          inline_routes->journal_bytes.load(
                              std::memory_order_relaxed));
@@ -3410,7 +3930,6 @@ bool MergePartition(const std::string& data_directory,
         // filters any chunk whose one-page continuation is not sealed yet.
         entry.readable_end_page_index = end_page + 1;
         entry.num_separators = static_cast<uint32_t>(num_seps);
-        entry.compressed_size = encoded.size();
         entry.compressed_data = std::move(encoded);
         chunk_objects.push_back(std::move(entry));
         // last_key is the final key in the chunk being closed: this callback
@@ -3460,9 +3979,15 @@ bool MergePartition(const std::string& data_directory,
         }
         size_t winner_idx = matched_cursors.front();
         for (size_t ci : matched_cursors) {
-            if (cursors[ci].recency_rank > cursors[winner_idx].recency_rank ||
-                (cursors[ci].recency_rank == cursors[winner_idx].recency_rank &&
-                 cursors[ci].Sequence() > cursors[winner_idx].Sequence()))
+            // Operation sequence is the per-record recency authority. A
+            // coalesced physical run spans several logical generations, so
+            // its run-wide max sequence can overlap another input's range and
+            // must not override the actual record sequence. The run rank is
+            // only the deterministic fallback for legacy/equal sequences.
+            if (cursors[ci].Sequence() > cursors[winner_idx].Sequence() ||
+                (cursors[ci].Sequence() == cursors[winner_idx].Sequence() &&
+                 cursors[ci].recency_rank >
+                     cursors[winner_idx].recency_rank))
                 winner_idx = ci;
         }
         const MemSpan key = cursors[winner_idx].Key();
@@ -3847,7 +4372,8 @@ bool MergePartition(const std::string& data_directory,
                         : chunk_last_keys[n_ch - 1];
                     pp.any = n_ch > 0;
                     snap = BuildSealSnapshot(*seal_shared);
-                    (*on_durable_seal)(snap, seal_part, source_progress,
+                    (*on_durable_seal)(std::move(snap), seal_part,
+                                       source_progress,
                                        /*part_complete=*/false);
                 }
                 if (eager_frontier) {
@@ -4269,7 +4795,7 @@ bool MergePartition(const std::string& data_directory,
         pp.last_key = last_key;
         pp.any = !chunk_objects.empty();
         snap = BuildSealSnapshot(*seal_shared);
-        (*on_durable_seal)(snap, seal_part, source_progress,
+        (*on_durable_seal)(std::move(snap), seal_part, source_progress,
                            /*part_complete=*/true);
     }
     // The final durable-seal callback above publishes this range's output and
@@ -4386,6 +4912,49 @@ bool MergePartition(const std::string& data_directory,
 
 }  // namespace
 
+uint64_t RouteDestinationDebtUpperBound(
+    uint64_t output_records, uint32_t bits_per_entry,
+    uint64_t destination_chunks) {
+    if (output_records == 0) return 0;
+    if (bits_per_entry == 0 || destination_chunks == 0)
+        return UINT64_MAX;
+    if (output_records > (UINT64_MAX - 7u) / bits_per_entry)
+        return UINT64_MAX;
+    const uint64_t packed_bits = output_records * bits_per_entry;
+    const uint64_t packed_bytes = packed_bits / 8u +
+        static_cast<uint64_t>((packed_bits & 7u) != 0);
+
+    // HeapAllocationSize rounds the entry count to four and the resulting byte
+    // count to sixteen. Across Rinne's complete pooled-class table and its
+    // page-rounded large path, allocator-visible block bytes are at most
+    // 17/16 of that requested total. Each transient successor also owns one
+    // 24-byte handle-table slot. This is allocator-visible accounting without
+    // charging a fictitious whole page to every small packed chunk.
+    const uint64_t per_chunk_rounding =
+        (static_cast<uint64_t>(bits_per_entry) * 3u + 7u) / 8u +
+        16u;
+    const uint64_t touched_chunks = std::min(
+        output_records, destination_chunks);
+    if (per_chunk_rounding != 0 &&
+        touched_chunks > (UINT64_MAX - packed_bytes) /
+            per_chunk_rounding) {
+        return UINT64_MAX;
+    }
+    const uint64_t requested =
+        packed_bytes + touched_chunks * per_chunk_rounding;
+    if (requested > (UINT64_MAX - 15u) / 17u)
+        return UINT64_MAX;
+    const uint64_t allocator_blocks =
+        (requested * 17u + 15u) / 16u;
+    constexpr uint64_t kRinneHandleEntryBytes = 24u;
+    if (touched_chunks >
+        (UINT64_MAX - allocator_blocks) / kRinneHandleEntryBytes) {
+        return UINT64_MAX;
+    }
+    return allocator_blocks +
+        touched_chunks * kRinneHandleEntryBytes;
+}
+
 ExternalRouteEpochPlan PlanExternalRouteEpoch(
     bool bottom_epoch,
     uint64_t population_budget_bytes,
@@ -4438,7 +5007,7 @@ std::optional<BucketMetadata> CompactRuns(
     uint32_t bottom_regeneration_keff,
     const std::function<bool()>& should_cancel,
     const std::function<void(const BucketMetadata&)>& on_output_rollback,
-    const std::function<void(const CompactionFragmentCommit&)>&
+    const std::function<void(CompactionFragmentCommit&&)>&
         on_fragment_commit,
     const std::vector<CompactionMemtableInput>* memory_inputs,
     FlushSortExecutor* sort_executor,
@@ -4953,13 +5522,12 @@ std::optional<BucketMetadata> CompactRuns(
     size_t desired_partitions = route_epoch_transfer
         ? route_epoch_plan.desired_partitions : merge_workers;
     if (route_epoch_transfer) {
-        // Retain the conservative half-gate range-count fallback. Physical
-        // route writers are shared by cohort/domain rather than owned by a
-        // range, but every range still needs its fixed staging population.
-        // Reducing data ranges here is the bounded fallback on exceptionally
-        // small configurations.
+        // Physical route writers are shared by cohort/domain rather than owned
+        // by a range, but every range still needs its fixed staging population.
+        // Producer and consumer phases are disjoint, so the range-count
+        // fallback is sized from the complete shared gate.
         const size_t direct_producer_limit = static_cast<size_t>(
-            (route_epoch_memory_limit_bytes / 2u) /
+            route_epoch_memory_limit_bytes /
             kRouteScratchDirectAlignment);
         if (direct_producer_limit == 0) {
             throw std::length_error(
@@ -4981,7 +5549,8 @@ std::optional<BucketMetadata> CompactRuns(
         // Selecting only D interval boundaries per input keeps planning O(K*D)
         // decompressions regardless of database size while preserving each
         // input's key distribution and weighting it by its physical size.
-        auto fence_at_rank = [](const BucketMetadata& meta, uint64_t rank) {
+        auto fence_at_rank = [](const BucketMetadata& meta,
+                                uint64_t rank) -> std::vector<uint8_t> {
             std::vector<uint8_t> result;
             uint64_t consumed = 0;
             for (size_t ci = 0; ci < meta.chunks.size(); ++ci) {
@@ -4996,7 +5565,8 @@ std::optional<BucketMetadata> CompactRuns(
                 const uint64_t offset = rank - consumed;
                 if (offset == 0 && ci > 0 &&
                     ci - 1 < meta.chunk_separators.size()) {
-                    return meta.chunk_separators[ci - 1];
+                    const auto& separator = meta.chunk_separators[ci - 1];
+                    return {separator.begin(), separator.end()};
                 }
                 const auto page_separators = meta.dump_chunk_separators(ci);
                 if (page_separators.empty()) return result;
@@ -5230,6 +5800,36 @@ std::optional<BucketMetadata> CompactRuns(
             bottom_epoch_transfer.domain_bits = std::min<unsigned>(
                 route_epoch_plan.maximum_domain_bits,
                 trl_map->MinChunkPrefixBitsWidthFrozen(domain_values));
+            const auto route_layout = trl_map->GetLevelLayout();
+            const auto destination = std::find_if(
+                route_layout.begin(), route_layout.end(),
+                [route_output_num](const TRLMap::LevelLayout& level) {
+                    return route_output_num >= level.cfg.valueMin &&
+                        route_output_num <= level.cfg.valueMax;
+                });
+            if (destination == route_layout.end() ||
+                destination->bitsPerEntry == 0 ||
+                destination->cfg.bitSpacePower < kTrlSlotsPerChunkLog2 ||
+                bottom_epoch_transfer.domain_bits >
+                    destination->cfg.bitSpacePower -
+                        kTrlSlotsPerChunkLog2) {
+                throw std::logic_error(
+                    "route destination cannot form chunk-aligned debt domains");
+            }
+            const uint64_t expected_chunks = uint64_t{1} <<
+                (destination->cfg.bitSpacePower -
+                 kTrlSlotsPerChunkLog2);
+            if (destination->chunkCount != expected_chunks) {
+                throw std::logic_error(
+                    "route destination chunk geometry is not integral");
+            }
+            bottom_epoch_transfer.destination_bits_per_entry =
+                destination->bitsPerEntry;
+            bottom_epoch_transfer.destination_chunks_per_domain =
+                destination->chunkCount >>
+                    bottom_epoch_transfer.domain_bits;
+            if (bottom_epoch_transfer.destination_chunks_per_domain == 0)
+                std::abort();
         }
         const size_t route_record_bytes = sizeof(uint64_t) +
             bottom_epoch_transfer.mask_bytes;
@@ -5261,21 +5861,12 @@ std::optional<BucketMetadata> CompactRuns(
                     candidate_staging_bytes *
                     bottom_epoch_transfer.producer_partition_count;
             }
-            // A route cohort cannot become readable until its last producer
-            // has sealed every writer. Finalization destroys that cohort's
-            // blocks and releases its staging reservation before any consumer
-            // work is queued. A bottom fold which qualified for 512 domains
-            // can therefore fund the complete two-cohort producer population
-            // from the whole one-bit gate: when consumers become runnable, at
-            // least the first cohort's producer population is already gone.
-            // The 256-domain bottom shape and upper epochs keep the established
-            // half-gate balance between producer I/O and consumer slice size.
-            const bool expanded_bottom_domains = bottom_route_transfer &&
-                bottom_epoch_transfer.domain_bits >
-                    kBottomEpochBaselineBucketBits;
-            const uint64_t producer_budget = expanded_bottom_domains
-                ? bottom_epoch_transfer.memory_limit_bytes
-                : bottom_epoch_transfer.memory_limit_bytes / 2u;
+            // Consumers remain closed until the sole producer cohort is
+            // finalized, because only then is every hash domain complete and
+            // independently retireable. Producer blocks can therefore use the
+            // whole shared gate without overlapping destination debt.
+            const uint64_t producer_budget =
+                bottom_epoch_transfer.memory_limit_bytes;
             if (domain_count <= UINT64_MAX / route_cohort_count &&
                 candidate_staging_reservation < producer_budget) {
                 // One buffer per cohort/domain is sufficient: all key ranges
@@ -5320,14 +5911,13 @@ std::optional<BucketMetadata> CompactRuns(
             if (expanded_domains &&
                 domain_count <= UINT64_MAX / route_cohort_count &&
                 candidate_staging_reservation <
-                    bottom_epoch_transfer.memory_limit_bytes / 2u) {
-                // Every expansion is qualified against the original half-gate
-                // I/O shape. Bottom epochs may use the other half only after
-                // qualifying, which restores larger physical blocks without
-                // changing the domain choice. Upper epochs always remain on
-                // the half-gate producer allowance.
+                    bottom_epoch_transfer.memory_limit_bytes) {
+                // Every expansion is qualified against the actual producer
+                // phase gate. There is no consumer or map debt during this
+                // phase, so a fictitious half-gate would only force broad
+                // domains and make later retirement coarser.
                 const uint64_t qualification_writer_budget =
-                    bottom_epoch_transfer.memory_limit_bytes / 2u -
+                    bottom_epoch_transfer.memory_limit_bytes -
                     candidate_staging_reservation;
                 const uint64_t qualification_buffer_count =
                     domain_count * route_cohort_count;
@@ -5426,12 +6016,8 @@ std::optional<BucketMetadata> CompactRuns(
         const uint64_t producer_reservation_bytes =
             writer_reservation_bytes +
             bottom_epoch_transfer.producer_staging_reserved_bytes;
-        const bool expanded_bottom_domains = bottom_route_transfer &&
-            bottom_epoch_transfer.domain_bits >
-                kBottomEpochBaselineBucketBits;
-        const uint64_t producer_budget = expanded_bottom_domains
-            ? bottom_epoch_transfer.memory_limit_bytes
-            : bottom_epoch_transfer.memory_limit_bytes / 2u;
+        const uint64_t producer_budget =
+            bottom_epoch_transfer.memory_limit_bytes;
         if (producer_reservation_bytes > producer_budget)
             std::abort();
         for (size_t cohort_index = 0;
@@ -5487,33 +6073,18 @@ std::optional<BucketMetadata> CompactRuns(
         }
 
         // A consumer can read several adjacent producer blocks with one
-        // O_DIRECT operation. Size that bounce buffer from the memory which
-        // remains after the complete cohort/domain matrix is reserved, while
-        // preserving enough per-lane room for one block's admitted records
-        // and relocation scratch. This changes syscall granularity only; the
-        // route-record admission bound remains the same shared gate.
+        // O_DIRECT operation. Preserve enough per-lane room for one block's
+        // admitted records and relocation scratch. This changes syscall
+        // granularity only; runtime workspace and destination debt remain on
+        // the same shared gate.
         const size_t route_lane_count = std::max<size_t>(
             1, std::min(bottom_epoch_transfer.pipeline->worker_count(),
                         bottom_epoch_transfer.domains.size()));
-        uint64_t consumer_admission_bytes =
-            bottom_epoch_transfer.memory_limit_bytes -
-            producer_reservation_bytes;
-        // ReleaseReadyBottomEpochCohortsLocked cannot enqueue even the first
-        // route domain until cohort zero is finalized, and finalization
-        // subtracts this exact reservation first. Size the read bounce buffer
-        // from that actual admission frontier rather than pretending both
-        // producer cohorts are still resident. Runtime admission continues to
-        // charge every task against memory_live_bytes, so this changes no cap.
-        if (bottom_route_transfer) {
-            if (bottom_epoch_transfer.cohorts.empty() ||
-                bottom_epoch_transfer.cohorts.front().producer_buffer_bytes >
-                    bottom_epoch_transfer.memory_limit_bytes -
-                        consumer_admission_bytes) {
-                std::abort();
-            }
-            consumer_admission_bytes +=
-                bottom_epoch_transfer.cohorts.front().producer_buffer_bytes;
-        }
+        // No consumer is admitted until all producer storage has been
+        // released. Size its bounce buffer from the full phase-exclusive gate;
+        // runtime admission then shares that gate with held destination debt.
+        const uint64_t consumer_admission_bytes =
+            bottom_epoch_transfer.memory_limit_bytes;
         const uint64_t bytes_per_route_lane =
             consumer_admission_bytes / route_lane_count;
         const bool stable_reuse = std::find(
@@ -5523,7 +6094,7 @@ std::optional<BucketMetadata> CompactRuns(
             bottom_epoch_transfer.input_values.end();
         const uint64_t lane_bytes_without_bounce = BottomEpochMemoryBytes(
             bottom_epoch_transfer.producer_block_records,
-            bottom_epoch_transfer.mask_bytes, stable_reuse, 0);
+            bottom_epoch_transfer.mask_bytes, stable_reuse, 0, 0);
         uint64_t coalesced_read_bytes =
             bottom_epoch_transfer.direct_block_bytes;
         if (lane_bytes_without_bounce < bytes_per_route_lane) {
@@ -5546,6 +6117,8 @@ std::optional<BucketMetadata> CompactRuns(
             static_cast<size_t>(coalesced_read_bytes);
         bottom_epoch_transfer.memory_live_bytes = producer_reservation_bytes;
         bottom_epoch_transfer.memory_peak_bytes = producer_reservation_bytes;
+        bottom_epoch_transfer.pipeline->AccountRouteMemory(
+            producer_reservation_bytes, 0, 0);
         bottom_epoch_transfer_ptr = &bottom_epoch_transfer;
         std::cerr << "[tiering] route-epoch pipeline out="
                   << output_bucket_id
@@ -5567,6 +6140,10 @@ std::optional<BucketMetadata> CompactRuns(
                   << bottom_epoch_transfer.scratch_domain_count
                   << " scheduler-domains="
                   << bottom_epoch_transfer.domains.size()
+                  << " destination-bits-per-entry="
+                  << bottom_epoch_transfer.destination_bits_per_entry
+                  << " destination-chunks-per-domain="
+                  << bottom_epoch_transfer.destination_chunks_per_domain
                   << " route-workers="
                   << bottom_epoch_transfer.pipeline->worker_count()
                   << " memory-admission=pre-submit-domain"
@@ -5593,7 +6170,7 @@ std::optional<BucketMetadata> CompactRuns(
                   << (route_transient_budget.bytes >=
                               kExternalRouteTransientMinimumBytes
                           ? "population-bit"
-                          : "64MiB-floor")
+                          : "8MiB-fixed-floor")
                   << " memory-limit="
                   << bottom_epoch_transfer.memory_limit_bytes << std::endl;
     }
@@ -5697,15 +6274,23 @@ std::optional<BucketMetadata> CompactRuns(
         std::vector<size_t>(input_runs.size(), 0));
     std::vector<char> fragment_part_complete(
         static_cast<size_t>(std::max(1, P_eff)), 0);
+    std::vector<char> fragment_manifested(
+        static_cast<size_t>(std::max(1, P_eff)), 0);
+    std::vector<uint32_t> manifested_fragments;
     std::vector<size_t> fragment_retired(input_runs.size(), 0);
+    uint64_t fragment_image_writes = 0;
+    uint64_t fragment_image_bytes = 0;
+    uint64_t fragment_manifest_writes = 0;
+    uint64_t fragment_manifest_bytes = 0;
+    uint64_t former_flat_image_bytes = 0;
     bool output_registered_early = false;
     bool progressive_source_committed = false;
-    std::function<void(const BucketMetadata&, size_t,
+    std::function<void(BucketMetadata&&, size_t,
                        const std::vector<size_t>&, bool)>
         durable_seal_handler;
     if (progressive_fragments) {
         durable_seal_handler =
-            [&](const BucketMetadata& snap, size_t part,
+            [&](BucketMetadata&& snap, size_t part,
                 const std::vector<size_t>& progress, bool part_complete) {
                 // MergePartition calls this while holding seal_shared.mu, so
                 // snapshots, partition progress, and source frontier commits
@@ -5713,14 +6298,14 @@ std::optional<BucketMetadata> CompactRuns(
                 fragment_progress[part] = progress;
                 fragment_part_complete[part] = part_complete ? 1 : 0;
 
-                auto persist = [&](const BucketMetadata& md,
-                                   const char* what) {
+                auto persist = [&](auto&& save, const char* what) {
                     for (uint64_t attempt = 0;;) {
-                        std::error_code mec = md.save_runmeta_atomic(data_directory);
+                        std::error_code mec = save();
                         if (!mec) return;
                         if (IoErrnoIsBug(mec.value())) {
                             std::cerr << "[compaction] FATAL bug-class " << what
-                                      << " rmeta errno=" << mec.value() << std::endl;
+                                      << " metadata errno=" << mec.value()
+                                      << std::endl;
                             std::abort();
                         }
                         IoRetryBackoff(what, mec.value(), ++attempt,
@@ -5728,10 +6313,49 @@ std::optional<BucketMetadata> CompactRuns(
                     }
                 };
 
-                // Destination durability is the first half of the invariant:
-                // no source metadata can advance past bytes not named by this
-                // atomically committed output image.
-                persist(snap, "fragment-output-meta");
+                // Destination durability is the first half of the invariant.
+                // The partition image is position-independent and replaces
+                // only that partition's prior frontier.  The manifest names
+                // it only after the image is durable; existing manifest
+                // entries can observe a monotonic replacement directly.
+                BucketMetadata fragment = BuildSealFragment(seal_shared, part);
+                const std::optional<uint64_t> fragment_bytes =
+                    fragment.runmeta_encoded_bytes();
+                const std::optional<uint64_t> flat_bytes =
+                    snap.runmeta_encoded_bytes();
+                if (!fragment_bytes.has_value() || !flat_bytes.has_value()) {
+                    std::cerr << "[compaction] FATAL: fragment metadata size overflow"
+                              << std::endl;
+                    std::abort();
+                }
+                persist(
+                    [&] {
+                        return fragment.save_runmeta_fragment_atomic(
+                            data_directory, static_cast<uint32_t>(part));
+                    },
+                    "fragment-output-image");
+                ++fragment_image_writes;
+                fragment_image_bytes += *fragment_bytes;
+                former_flat_image_bytes += *flat_bytes;
+                if (!fragment_manifested[part]) {
+                    std::vector<uint32_t> next = manifested_fragments;
+                    next.insert(std::lower_bound(
+                                    next.begin(), next.end(),
+                                    static_cast<uint32_t>(part)),
+                                static_cast<uint32_t>(part));
+                    persist(
+                        [&] {
+                            return BucketMetadata::save_runmeta_manifest_atomic(
+                                data_directory, output_bucket_id, next);
+                        },
+                        "fragment-output-manifest");
+                    ++fragment_manifest_writes;
+                    fragment_manifest_bytes +=
+                        sizeof(uint64_t) * 2 + sizeof(uint32_t) * 2 +
+                        next.size() * sizeof(uint32_t);
+                    manifested_fragments = std::move(next);
+                    fragment_manifested[part] = 1;
+                }
                 if (!output_registered_early) {
                     for (uint64_t attempt = 0;;) {
                         std::error_code rec;
@@ -5788,14 +6412,16 @@ std::optional<BucketMetadata> CompactRuns(
                     --frontier_part;
                 }
 
+                const size_t sealed_sstables = snap.sstable_ids.size();
                 CompactionFragmentCommit commit;
-                commit.output = snap;
+                commit.output = std::move(snap);
+                std::vector<std::vector<std::string>> retired_sst_paths;
                 for (size_t i = 0; i < input_runs.size(); ++i) {
-                    // Bulk route retirement deliberately keeps the complete
-                    // source run authoritative until every destination route
-                    // is installed. Publishing a trimmed source suffix here
-                    // would strand the deferred source witnesses on already
-                    // unlinked prefix SSTs.
+                    // Whole-level route transfer keeps the complete durable
+                    // source run as its crash-recovery witness. In-memory
+                    // hash domains may retire after their destination domains
+                    // publish, but trimming or unlinking the source here would
+                    // make a mid-transfer restart depend on volatile progress.
                     if (whole_source_level_retirement) continue;
                     if (durable_key_frontier == nullptr) continue;
                     const size_t candidate_page =
@@ -5828,19 +6454,24 @@ std::optional<BucketMetadata> CompactRuns(
                     if (target <= fragment_retired[i] || !trimmed.has_value())
                         continue;
 
-                    persist(*trimmed, "fragment-source-meta");
-                    commit.sources.push_back(*trimmed);
+                    persist(
+                        [&] {
+                            return trimmed->save_runmeta_atomic(data_directory);
+                        },
+                        "fragment-source-meta");
+                    commit.sources.push_back(std::move(*trimmed));
                     std::vector<std::string> retired_paths;
                     for (size_t s = fragment_retired[i]; s < target; ++s)
                         retired_paths.push_back(input_runs[i].sst_paths[s]);
-                    commit.retired_sst_paths.push_back(std::move(retired_paths));
+                    retired_sst_paths.push_back(std::move(retired_paths));
                     fragment_retired[i] = target;
                 }
 
                 // The owner publishes destination + source suffixes under one
                 // resolver lifetime generation and drains readers holding the
                 // old metadata. Only then may physical names disappear.
-                on_fragment_commit(commit);
+                const size_t source_updates = commit.sources.size();
+                on_fragment_commit(std::move(commit));
                 // A fresh upper output starts read-suppressed so no route can
                 // name data before its first durable metadata image exists.
                 // This callback has now published that image. Unsuppress at
@@ -5853,20 +6484,20 @@ std::optional<BucketMetadata> CompactRuns(
                     trl_map->SetValueReadSuppressed(route_output_num, false);
                     output_value_read_guard.active = false;
                 }
-                for (const auto& paths : commit.retired_sst_paths) {
+                for (const auto& paths : retired_sst_paths) {
                     for (const std::string& path : paths)
                         UnlinkSstAndTrl(path);
                 }
-                if (!commit.sources.empty()) progressive_source_committed = true;
+                if (source_updates != 0) progressive_source_committed = true;
                 std::cerr << "[tiering] fragment-commit out=" << output_bucket_id
-                          << " sealed-ssts=" << snap.sstable_ids.size()
-                          << " source-updates=" << commit.sources.size() << std::endl;
+                          << " sealed-ssts=" << sealed_sstables
+                          << " source-updates=" << source_updates << std::endl;
                 // With whole-level retirement, the crash boundary is the
                 // durable output fragment itself: the source intentionally has
                 // no metadata update and remains completely recoverable.
                 const bool bottom_fragment_boundary =
                     bottom_route_transfer && whole_source_level_retirement;
-                if (!commit.sources.empty() || bottom_fragment_boundary) {
+                if (source_updates != 0 || bottom_fragment_boundary) {
                     static std::atomic<long> crash_any_countdown{[] {
                         const char* e = std::getenv(
                             "AXIOM_CRASH_AFTER_SOURCE_FRAGMENT_COMMITS");
@@ -5887,7 +6518,7 @@ std::optional<BucketMetadata> CompactRuns(
                         return remaining == 1;
                     };
                     const bool injected =
-                        (!commit.sources.empty() &&
+                        (source_updates != 0 &&
                          count_down(crash_any_countdown)) ||
                         (bottom_route_transfer &&
                          count_down(crash_bottom_countdown));
@@ -6006,6 +6637,7 @@ std::optional<BucketMetadata> CompactRuns(
             const size_t s_end = std::min(s_hi + 1, m - 1);
             PartitionInputRun run;
             run.vpmeta_path = input_runs[i].vpmeta_path;
+            run.recency_rank = input_runs[i].recency_rank;
             run.skip_leading_partial = input_runs[i].skip_leading_partial || (s_lo > 0);
             run.source_sst_begin = s_lo;
             run.sst_paths.assign(paths.begin() + static_cast<ptrdiff_t>(s_lo),
@@ -6155,8 +6787,10 @@ std::optional<BucketMetadata> CompactRuns(
                   << " whole-slices="
                   << bottom_epoch_transfer.whole_slices.load(
                          std::memory_order_relaxed)
-                  << " peak-admitted="
+                  << " peak-active-tasks="
                   << bottom_epoch_transfer.peak_active_tasks
+                  << " peak-admitted-domains="
+                  << bottom_epoch_transfer.peak_admitted_domains
                   << " partial-slices="
                   << bottom_epoch_transfer.partial_slices.load(
                          std::memory_order_relaxed)
@@ -6193,6 +6827,16 @@ std::optional<BucketMetadata> CompactRuns(
                   << " deferred-routes="
                   << bottom_epoch_transfer.deferred_routes.load(
                          std::memory_order_relaxed)
+                  << " retired-routes="
+                  << bottom_epoch_transfer.retired_routes.load(
+                         std::memory_order_relaxed)
+                  << " retired-domains="
+                  << bottom_epoch_transfer.retired_domains.load(
+                         std::memory_order_relaxed)
+                  << " retirement="
+                  << bottom_epoch_transfer.retirement_ns.load(
+                         std::memory_order_relaxed) / 1e9
+                  << "s"
                   << " omitted-routes=" << omitted_routes
                   << " involved-entries="
                   << bottom_epoch_transfer.involved_entries
@@ -6202,6 +6846,13 @@ std::optional<BucketMetadata> CompactRuns(
                   << bottom_epoch_transfer.population_budget_bytes
                   << " memory-peak-bytes="
                   << bottom_epoch_transfer.memory_peak_bytes
+                  << " map-debt-peak-bytes="
+                  << bottom_epoch_transfer.map_debt_peak_bytes
+                  << " map-transient-reserve-peak-bytes="
+                  << bottom_epoch_transfer
+                         .map_transient_reserve_peak_bytes
+                  << " destination-bits-per-entry="
+                  << bottom_epoch_transfer.destination_bits_per_entry
                   << " scratch-peak-bytes="
                   << bottom_epoch_transfer.scratch_peak_bytes.load(
                          std::memory_order_relaxed)
@@ -6526,10 +7177,10 @@ std::optional<BucketMetadata> CompactRuns(
     // to a POSITION in sstable_ids; the id value only names the file, so id
     // gaps are legal on disk). Every non-final partition's bitmap pads to
     // full 16384-page slots — its last sstable is partial mid-run.
-    std::vector<uint8_t> output_valid_pages;
-    std::vector<uint64_t> all_sstable_ids;
-    std::vector<ChunkEntry> all_chunks;
-    std::vector<std::vector<uint8_t>> all_chunk_seps;
+    BucketMetadataBytes output_valid_pages;
+    BucketMetadataVector<uint64_t> all_sstable_ids;
+    BucketMetadataVector<ChunkEntry> all_chunks;
+    BucketMetadataVector<BucketMetadataBytes> all_chunk_seps;
     {
         std::vector<size_t> live;
         for (size_t p = 0; p < parts.size(); ++p) {
@@ -6819,7 +7470,9 @@ std::optional<BucketMetadata> CompactRuns(
         // a normally distributed domain in one chunk-grouped pass; only an
         // unusually skewed domain is subdivided.
         constexpr size_t kTransferBatch = 1u << 20;
-        MmapLargeVector<uint64_t> output_batch(kTransferBatch);
+        MmapLargeVector<uint64_t> output_batch(
+            kTransferBatch,
+            MmapLargeAllocator<uint64_t>("axiom-compaction-work"));
         std::vector<std::vector<uint64_t>> hashes_by_value(source_values.size());
         if (source_values.empty() && expected_sources != 0) std::abort();
         std::vector<int16_t> source_value_index(size_t{1} << 16, int16_t{-1});
@@ -6827,7 +7480,10 @@ std::optional<BucketMetadata> CompactRuns(
             source_value_index[source_values[i]] = static_cast<int16_t>(i);
         for (auto& hashes : hashes_by_value)
             hashes.reserve(kTransferBatch / std::max<size_t>(1, source_values.size()) + 1);
-        MmapLargeVector<TransferSourceRecord> source_batch(kTransferBatch);
+        MmapLargeVector<TransferSourceRecord> source_batch(
+            kTransferBatch,
+            MmapLargeAllocator<TransferSourceRecord>(
+                "axiom-compaction-work"));
         DirectScratchBlock output_read_block(kRouteScratchDirectAlignment);
         DirectScratchBlock source_read_block(kRouteScratchDirectAlignment);
         auto read_provenance_block = [&](int fd, DirectScratchBlock& block,
@@ -7035,10 +7691,21 @@ std::optional<BucketMetadata> CompactRuns(
                     data_directory + "/" + output_bucket_id + ".vpmeta");
                 remove_output_artifact(
                     data_directory + "/" + output_bucket_id + ".rmeta");
+                remove_output_artifact(
+                    data_directory + "/" + output_bucket_id + ".rmanifest");
                 // Persist the invalidation before removing data files. Without
                 // this ordering a power loss could resurrect vpmeta while some
                 // SST unlinks survive, publishing a torn output on recovery.
                 sync_output_directory();
+                if (std::error_code fragment_ec =
+                        BucketMetadata::remove_runmeta_fragments(
+                            data_directory, output_bucket_id);
+                    fragment_ec) {
+                    std::cerr << "[tiering] FATAL: cannot remove canceled-output "
+                                 "metadata fragments: "
+                              << fragment_ec.message() << std::endl;
+                    std::abort();
+                }
                 for (uint64_t sid : metadata.sstable_ids) {
                     std::ostringstream sst;
                     sst << data_directory << "/" << output_bucket_id << "-"
@@ -7209,10 +7876,10 @@ std::optional<BucketMetadata> CompactRuns(
     }
 
     // Every emitted physical KV installed exactly one output route during the
-    // merge body. Registration makes the complete output readable; only now
-    // can the consumed source slot be cleared. This follows the disk merge's
-    // same-key deduplication while retaining separate entries for distinct KVs
-    // that happen to share a packed fingerprint.
+    // merge body. External epochs have already retired each source hash domain
+    // after that domain's complete durable output became readable; the checks
+    // here prove the terminal transition. Inline transfers retain their source
+    // through complete output registration and still use one terminal reset.
     if (whole_source_level_retirement) {
         const uint64_t source_routes = route_epoch_transfer
             ? bottom_epoch_transfer.source_routes.load(
@@ -7245,16 +7912,46 @@ std::optional<BucketMetadata> CompactRuns(
                       << " deferred=" << deferred_routes << std::endl;
             std::abort();
         }
-        const auto bulk_begin = std::chrono::steady_clock::now();
-        const uint64_t retired = trl_map->RetirePublishedRouteSourceLevel(
-            static_cast<uint32_t>(consumed_level_idx), deferred_routes,
-            inserted_routes);
-        const double bulk_seconds = std::chrono::duration<double>(
-            std::chrono::steady_clock::now() - bulk_begin).count();
-        std::cerr << "[tiering] bulk-source-retirement committed level="
-                  << consumed_level_idx << " retired=" << retired
-                  << " destination=" << inserted_routes
-                  << " reset=" << bulk_seconds << "s" << std::endl;
+        if (route_epoch_transfer) {
+            const uint64_t retired_routes =
+                bottom_epoch_transfer.retired_routes.load(
+                    std::memory_order_relaxed);
+            const uint64_t retired_domains =
+                bottom_epoch_transfer.retired_domains.load(
+                    std::memory_order_relaxed);
+            const uint64_t remaining = trl_map->GetLevelPackedEntryCount(
+                static_cast<uint32_t>(consumed_level_idx));
+            if (retired_routes != deferred_routes || remaining != 0 ||
+                retired_domains != bottom_epoch_transfer.domains.size()) {
+                std::cerr
+                    << "[tiering] FATAL: source-domain retirement incomplete"
+                    << " level=" << consumed_level_idx
+                    << " retired=" << retired_routes << "/"
+                    << deferred_routes
+                    << " domains=" << retired_domains << "/"
+                    << bottom_epoch_transfer.domains.size()
+                    << " remaining=" << remaining << std::endl;
+                std::abort();
+            }
+            std::cerr
+                << "[tiering] source-domain-retirement committed level="
+                << consumed_level_idx << " retired=" << retired_routes
+                << " destination=" << inserted_routes
+                << " domains=" << retired_domains << std::endl;
+        } else {
+            const auto bulk_begin = std::chrono::steady_clock::now();
+            const uint64_t retired =
+                trl_map->RetirePublishedRouteSourceLevel(
+                    static_cast<uint32_t>(consumed_level_idx),
+                    deferred_routes, inserted_routes);
+            const double bulk_seconds = std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - bulk_begin).count();
+            std::cerr
+                << "[tiering] bulk-source-retirement committed level="
+                << consumed_level_idx << " retired=" << retired
+                << " destination=" << inserted_routes
+                << " reset=" << bulk_seconds << "s" << std::endl;
+        }
     } else if (upper_route_transfer && !exact_route_retirement) {
         trl_map->ResetLevelSlot(static_cast<uint32_t>(consumed_level_idx));
     } else if (bottom_route_transfer && !exact_route_retirement) {
@@ -7335,6 +8032,7 @@ std::optional<BucketMetadata> CompactRuns(
         // never publishes a source whose SST deletion is only partly durable.
         std::filesystem::remove(data_directory + "/" + bucket_id + ".vpmeta", ec);
         std::filesystem::remove(data_directory + "/" + bucket_id + ".rmeta", ec);
+        std::filesystem::remove(data_directory + "/" + bucket_id + ".rmanifest", ec);
         int dir_fd = open(data_directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         if (dir_fd < 0 || fsync(dir_fd) != 0) {
             const int e = errno ? errno : EIO;
@@ -7344,6 +8042,14 @@ std::optional<BucketMetadata> CompactRuns(
             std::abort();
         }
         close(dir_fd);
+        if (std::error_code fragment_ec =
+                BucketMetadata::remove_runmeta_fragments(
+                    data_directory, bucket_id);
+            fragment_ec) {
+            std::cerr << "[tiering] FATAL: source fragment cleanup failed: "
+                      << fragment_ec.message() << std::endl;
+            std::abort();
+        }
         for (size_t s = 0; s < input_runs[j].sst_paths.size(); ++s)
             UnlinkSstAndTrl(input_runs[j].sst_paths[s]);
         std::filesystem::remove(data_directory + "/" + bucket_id + ".bmeta", ec);
@@ -7381,6 +8087,20 @@ std::optional<BucketMetadata> CompactRuns(
                   << " sweep+del=" << sec(t_f4, t_f5)
                   << " total=" << sec(t_f0, t_f5)
                   << " P=" << P_eff << std::endl;
+        if (fragment_image_writes != 0) {
+            const uint64_t actual_bytes =
+                fragment_image_bytes + fragment_manifest_bytes;
+            const uint64_t avoided_bytes = former_flat_image_bytes > actual_bytes
+                ? former_flat_image_bytes - actual_bytes : 0;
+            std::cerr << "[tiering] fragment-metadata " << output_bucket_id
+                      << " image-writes=" << fragment_image_writes
+                      << " image-bytes=" << fragment_image_bytes
+                      << " manifest-writes=" << fragment_manifest_writes
+                      << " manifest-bytes=" << fragment_manifest_bytes
+                      << " actual-bytes=" << actual_bytes
+                      << " former-flat-bytes=" << former_flat_image_bytes
+                      << " avoided-bytes=" << avoided_bytes << std::endl;
+        }
     }
     return metadata;
 }

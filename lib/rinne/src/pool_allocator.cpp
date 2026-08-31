@@ -203,7 +203,8 @@ void PoolAllocator::initSlabPolicy() {
 
         s.blocks_per_slab = kSlabBlocks;
         s.slab_bytes = static_cast<std::size_t>(kSlabBlocks) * B;
-        s.rev_bytes_per_slab = static_cast<std::size_t>(kSlabBlocks) * sizeof(std::uint64_t);
+        s.rev_bytes_per_slab =
+            static_cast<std::size_t>(kSlabBlocks) * sizeof(ReverseHandle);
         s.mmap_bytes_per_slab = kBitmapBytesPerSlab + s.rev_bytes_per_slab + s.slab_bytes;
 
         // Eagerly mmap meta arena (MAP_NORESERVE — pages fault on demand).
@@ -468,7 +469,8 @@ PoolAllocator::Handle PoolAllocator::Allocate(std::size_t bytes) {
         std::memcpy(dslab_data + std::size_t(dstripe) * sizeof(LargeDescriptor),
                     &desc, sizeof(LargeDescriptor));
 
-        __atomic_store_n(&slab_rev(dsc, dslab_data)[dstripe], dh, __ATOMIC_RELEASE);
+        __atomic_store_n(&slab_rev(dsc, dslab_data)[dstripe],
+                         static_cast<ReverseHandle>(dh), __ATOMIC_RELEASE);
         return dh;
     }
 
@@ -486,7 +488,8 @@ PoolAllocator::Handle PoolAllocator::Allocate(std::size_t bytes) {
                        + static_cast<std::size_t>(stripe) * sc.block_size;
     Handle h = handle_table_.insert(packed, addr);
 
-    __atomic_store_n(&slab_rev(sc, slab_base)[stripe], h, __ATOMIC_RELEASE);
+    __atomic_store_n(&slab_rev(sc, slab_base)[stripe],
+                     static_cast<ReverseHandle>(h), __ATOMIC_RELEASE);
     return h;
 }
 
@@ -521,7 +524,8 @@ PoolAllocator::Handle PoolAllocator::AllocateInit(std::size_t bytes,
         std::memcpy(dslab_data + std::size_t(dstripe) * sizeof(LargeDescriptor),
                     &desc, sizeof(LargeDescriptor));
 
-        __atomic_store_n(&slab_rev(dsc, dslab_data)[dstripe], dh, __ATOMIC_RELEASE);
+        __atomic_store_n(&slab_rev(dsc, dslab_data)[dstripe],
+                         static_cast<ReverseHandle>(dh), __ATOMIC_RELEASE);
         return dh;
     }
 
@@ -540,7 +544,8 @@ PoolAllocator::Handle PoolAllocator::AllocateInit(std::size_t bytes,
     Handle h = handle_table_.insert(packed, addr);
     std::memcpy(addr, src, copy_len);
 
-    __atomic_store_n(&slab_rev(sc, slab_base)[stripe], h, __ATOMIC_RELEASE);
+    __atomic_store_n(&slab_rev(sc, slab_base)[stripe],
+                     static_cast<ReverseHandle>(h), __ATOMIC_RELEASE);
     return h;
 }
 
@@ -592,7 +597,7 @@ PoolAllocator::Handle PoolAllocator::Reallocate(Handle h, std::size_t new_bytes)
     std::uint64_t new_packed;
     std::uint8_t* new_dst;
     std::size_t copy_bytes;
-    std::uint64_t* new_rev_slot;   // see the header comment: published only after the fill
+    ReverseHandle* new_rev_slot;   // see the header comment: published only after the fill
 
     if (new_is_large) {
         const std::uint32_t used_pages = pagesForBytes(new_bytes);
@@ -669,7 +674,8 @@ PoolAllocator::Handle PoolAllocator::Reallocate(Handle h, std::size_t new_bytes)
         }
         // No copy happens on this path, so the block is final as-is: publish it now or it
         // is never reachable by compaction.
-        __atomic_store_n(new_rev_slot, new_h, __ATOMIC_RELEASE);
+        __atomic_store_n(new_rev_slot, static_cast<ReverseHandle>(new_h),
+                         __ATOMIC_RELEASE);
         return new_h;
     }
     if (!PoolHandleWord::valid(packed)) {
@@ -680,7 +686,8 @@ PoolAllocator::Handle PoolAllocator::Reallocate(Handle h, std::size_t new_bytes)
             std::fflush(stderr);
             std::abort();
         }
-        __atomic_store_n(new_rev_slot, new_h, __ATOMIC_RELEASE);
+        __atomic_store_n(new_rev_slot, static_cast<ReverseHandle>(new_h),
+                         __ATOMIC_RELEASE);
         handle_table_.recycle_index(h);
         return new_h;
     }
@@ -764,7 +771,8 @@ PoolAllocator::Handle PoolAllocator::Reallocate(Handle h, std::size_t new_bytes)
 
     // THE BLOCK IS NOW FILLED -- only now is it safe for the donor scan to see it and move
     // it. Every return below this point is covered by this single store.
-    __atomic_store_n(new_rev_slot, new_h, __ATOMIC_RELEASE);
+    __atomic_store_n(new_rev_slot, static_cast<ReverseHandle>(new_h),
+                     __ATOMIC_RELEASE);
 
     // ── slab-0 free ──────────────────────────────────────────────
     if (freed_slab == base) {
@@ -809,7 +817,8 @@ PoolAllocator::Handle PoolAllocator::Reallocate(Handle h, std::size_t new_bytes)
         }
 
         std::uint64_t* bm = reinterpret_cast<std::uint64_t*>(base_data - sc.rev_bytes_per_slab - kBitmapBytesPerSlab);
-        std::uint64_t* rev = reinterpret_cast<std::uint64_t*>(base_data - sc.rev_bytes_per_slab);
+        ReverseHandle* rev =
+            reinterpret_cast<ReverseHandle*>(base_data - sc.rev_bytes_per_slab);
 
         Handle H_move = 0;
         std::uint32_t donor_stripe = 0;
@@ -929,7 +938,8 @@ PoolAllocator::Handle PoolAllocator::Reallocate(Handle h, std::size_t new_bytes)
             handle_table_.update_and_unlock(H_move, packed, addr);
         }
 
-        __atomic_store_n(&slab_rev(sc, freed_slab)[freed_stripe], H_move, __ATOMIC_RELEASE);
+        __atomic_store_n(&slab_rev(sc, freed_slab)[freed_stripe],
+                         static_cast<ReverseHandle>(H_move), __ATOMIC_RELEASE);
 
         std::uint32_t d_word_idx = donor_stripe / 64;
         std::uint64_t d_bit = 1ULL << (donor_stripe % 64);
@@ -1001,7 +1011,8 @@ PoolAllocator::Allocation PoolAllocator::AllocatePacked(std::size_t bytes) {
         std::memcpy(dslab_data + std::size_t(dstripe) * sizeof(LargeDescriptor),
                     &desc, sizeof(LargeDescriptor));
 
-        __atomic_store_n(&slab_rev(dsc, dslab_data)[dstripe], dh, __ATOMIC_RELEASE);
+        __atomic_store_n(&slab_rev(dsc, dslab_data)[dstripe],
+                         static_cast<ReverseHandle>(dh), __ATOMIC_RELEASE);
         return {dh, dpacked};
     }
 
@@ -1019,7 +1030,8 @@ PoolAllocator::Allocation PoolAllocator::AllocatePacked(std::size_t bytes) {
                        + static_cast<std::size_t>(stripe) * sc.block_size;
     Handle h = handle_table_.insert(packed, addr);
 
-    __atomic_store_n(&slab_rev(sc, slab_base)[stripe], h, __ATOMIC_RELEASE);
+    __atomic_store_n(&slab_rev(sc, slab_base)[stripe],
+                     static_cast<ReverseHandle>(h), __ATOMIC_RELEASE);
     return {h, packed};
 }
 
@@ -1062,7 +1074,8 @@ PoolAllocator::Allocation PoolAllocator::AllocatePackedInit(
         std::memcpy(dslab_data + std::size_t(dstripe) * sizeof(LargeDescriptor),
                     &desc, sizeof(LargeDescriptor));
 
-        __atomic_store_n(&slab_rev(dsc, dslab_data)[dstripe], dh, __ATOMIC_RELEASE);
+        __atomic_store_n(&slab_rev(dsc, dslab_data)[dstripe],
+                         static_cast<ReverseHandle>(dh), __ATOMIC_RELEASE);
         return {dh, dpacked};
     }
 
@@ -1082,7 +1095,8 @@ PoolAllocator::Allocation PoolAllocator::AllocatePackedInit(
 
     std::memcpy(addr, src, copy_len);
 
-    __atomic_store_n(&slab_rev(sc, slab_base)[stripe], h, __ATOMIC_RELEASE);
+    __atomic_store_n(&slab_rev(sc, slab_base)[stripe],
+                     static_cast<ReverseHandle>(h), __ATOMIC_RELEASE);
     return {h, packed};
 }
 
@@ -1164,7 +1178,7 @@ PoolAllocator::ReadResult PoolAllocator::ReadSeqlock(
     if (!data || offset + count > sc.block_size)
         return Read(h, cached_packed, offset, count, out);  // slow path
 
-    const std::uint64_t* rev = reinterpret_cast<const std::uint64_t*>(
+    const ReverseHandle* rev = reinterpret_cast<const ReverseHandle*>(
         data - sc.rev_bytes_per_slab);
 
     if (__atomic_load_n(&rev[stripe], __ATOMIC_ACQUIRE) != h)
@@ -1242,7 +1256,8 @@ void PoolAllocator::gapBaseSlabEntry(SizeClass& sc, std::uint64_t slab,
     // App-freed stripe: clear its rev entry so the ghost-slab drain gate
     // never waits on this (soon recycled) handle. Dead blocks have no
     // legal readers; only relocated-out stripes need the grace gate.
-    __atomic_store_n(&slab_rev(sc, slab)[stripe], std::uint64_t(0), __ATOMIC_RELEASE);
+    __atomic_store_n(&slab_rev(sc, slab)[stripe], ReverseHandle{0},
+                     __ATOMIC_RELEASE);
 
     std::uint64_t* bm = slab_bitmap(sc, slab);
     std::uint32_t word_idx = stripe / 64;
@@ -1354,7 +1369,8 @@ void PoolAllocator::Deallocate(Handle h) {
         }
 
         std::uint64_t* bm = reinterpret_cast<std::uint64_t*>(base_data - sc.rev_bytes_per_slab - kBitmapBytesPerSlab);
-        std::uint64_t* rev = reinterpret_cast<std::uint64_t*>(base_data - sc.rev_bytes_per_slab);
+        ReverseHandle* rev =
+            reinterpret_cast<ReverseHandle*>(base_data - sc.rev_bytes_per_slab);
 
         Handle H_move = 0;
         std::uint32_t donor_stripe = 0;
@@ -1478,7 +1494,8 @@ void PoolAllocator::Deallocate(Handle h) {
             handle_table_.update_and_unlock(H_move, packed, addr);
         }
 
-        __atomic_store_n(&slab_rev(sc, freed_slab)[freed_stripe], H_move, __ATOMIC_RELEASE);
+        __atomic_store_n(&slab_rev(sc, freed_slab)[freed_stripe],
+                         static_cast<ReverseHandle>(H_move), __ATOMIC_RELEASE);
 
         std::uint32_t d_word_idx = donor_stripe / 64;
         std::uint64_t d_bit = 1ULL << (donor_stripe % 64);
@@ -1641,7 +1658,7 @@ PoolAllocator::Allocation PoolAllocator::ReallocatePacked(
     std::uint64_t new_packed;
     std::uint8_t* new_dst;
     std::size_t copy_bytes;
-    std::uint64_t* new_rev_slot;   // published only after the fill; see Reallocate's comment
+    ReverseHandle* new_rev_slot;   // published only after the fill; see Reallocate's comment
 
     if (new_is_large) {
         const std::uint32_t used_pages = pagesForBytes(new_bytes);
@@ -1697,11 +1714,13 @@ PoolAllocator::Allocation PoolAllocator::ReallocatePacked(
     if (!handle_table_.lookup_and_remove(h, &packed, h_hash)) {
         // No copy on this path: the block is final, so publish it now or compaction can
         // never reach it. See the comment on Reallocate for the measured defect.
-        __atomic_store_n(new_rev_slot, new_h, __ATOMIC_RELEASE);
+        __atomic_store_n(new_rev_slot, static_cast<ReverseHandle>(new_h),
+                         __ATOMIC_RELEASE);
         return {new_h, new_packed};
     }
     if (!PoolHandleWord::valid(packed)) {
-        __atomic_store_n(new_rev_slot, new_h, __ATOMIC_RELEASE);
+        __atomic_store_n(new_rev_slot, static_cast<ReverseHandle>(new_h),
+                         __ATOMIC_RELEASE);
         handle_table_.recycle_index(h);
         return {new_h, new_packed};
     }
@@ -1785,7 +1804,8 @@ PoolAllocator::Allocation PoolAllocator::ReallocatePacked(
 
     // THE BLOCK IS NOW FILLED -- only now is it safe for the donor scan to see it and move
     // it. Every return below this point is covered by this single store.
-    __atomic_store_n(new_rev_slot, new_h, __ATOMIC_RELEASE);
+    __atomic_store_n(new_rev_slot, static_cast<ReverseHandle>(new_h),
+                     __ATOMIC_RELEASE);
 
     // ── slab-0 free ──────────────────────────────────────────────
     if (freed_slab == base) {
@@ -1830,7 +1850,8 @@ PoolAllocator::Allocation PoolAllocator::ReallocatePacked(
         }
 
         std::uint64_t* bm = reinterpret_cast<std::uint64_t*>(base_data - sc.rev_bytes_per_slab - kBitmapBytesPerSlab);
-        std::uint64_t* rev = reinterpret_cast<std::uint64_t*>(base_data - sc.rev_bytes_per_slab);
+        ReverseHandle* rev =
+            reinterpret_cast<ReverseHandle*>(base_data - sc.rev_bytes_per_slab);
 
         Handle H_move = 0;
         std::uint32_t donor_stripe = 0;
@@ -1950,7 +1971,8 @@ PoolAllocator::Allocation PoolAllocator::ReallocatePacked(
             handle_table_.update_and_unlock(H_move, packed, addr);
         }
 
-        __atomic_store_n(&slab_rev(sc, freed_slab)[freed_stripe], H_move, __ATOMIC_RELEASE);
+        __atomic_store_n(&slab_rev(sc, freed_slab)[freed_stripe],
+                         static_cast<ReverseHandle>(H_move), __ATOMIC_RELEASE);
 
         std::uint32_t d_word_idx = donor_stripe / 64;
         std::uint64_t d_bit = 1ULL << (donor_stripe % 64);
@@ -2180,7 +2202,8 @@ void PoolAllocator::drainGhostSlabs() {
         while (list) {
             auto* node = reinterpret_cast<GhostSlabNode*>(list);
             std::uint8_t* next = node->next;
-            std::uint64_t* rev = reinterpret_cast<std::uint64_t*>(list + kBitmapBytesPerSlab);
+            ReverseHandle* rev =
+                reinterpret_cast<ReverseHandle*>(list + kBitmapBytesPerSlab);
 
             std::uint32_t blocked = 0;
             HandleEntry* arena = handle_table_.get_arena();
@@ -2194,7 +2217,8 @@ void PoolAllocator::drainGhostSlabs() {
                 if ((lp & 0xFFFFFFFFULL) != 0 || handle_table_.rc_read(hd) != 0) {
                     ++blocked;
                 } else {
-                    __atomic_store_n(&rev[u], std::uint64_t(0), __ATOMIC_RELAXED);
+                    __atomic_store_n(&rev[u], ReverseHandle{0},
+                                     __ATOMIC_RELAXED);
                 }
             }
 
@@ -2352,7 +2376,8 @@ void PoolAllocator::TryRelocateOnRelease(Handle h) {
     std::uint64_t new_packed = PoolHandleWord::pack(ci, new_slab, new_stripe);
     handle_table_.update_and_unlock(h, new_packed, new_addr);
 
-    __atomic_store_n(&slab_rev(sc, new_slab)[new_stripe], h, __ATOMIC_RELEASE);
+    __atomic_store_n(&slab_rev(sc, new_slab)[new_stripe],
+                     static_cast<ReverseHandle>(h), __ATOMIC_RELEASE);
 
     std::uint64_t* bm = slab_bitmap(sc, slab);
     std::uint32_t word_idx = old_stripe / 64;

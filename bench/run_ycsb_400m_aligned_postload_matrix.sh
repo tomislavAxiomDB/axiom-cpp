@@ -3,6 +3,8 @@ set -uo pipefail
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 ycsb_root=${repo_root}/third_party/YCSB-cpp
+fast_rss_sampler=${repo_root}/bench/sample_process_rss.sh
+smaps_reporter=${YCSB_POSTLOAD_SMAPS_REPORTER:-${repo_root}/build/axiom-memory-report}
 
 records=${YCSB_POSTLOAD_RECORDS:-400000000}
 operations=${YCSB_POSTLOAD_OPERATIONS:-400000000}
@@ -138,6 +140,8 @@ axiom_l0_max_generations=${YCSB_POSTLOAD_AXIOM_L0_MAX_GENERATIONS:-4}
 axiom_l0_full_speed_generations=${YCSB_POSTLOAD_AXIOM_L0_FULL_SPEED_GENERATIONS:-2}
 axiom_delayed_write_bps=${YCSB_POSTLOAD_AXIOM_DELAYED_WRITE_BYTES_PER_SEC:-0}
 axiom_memory_sample_ms=${YCSB_POSTLOAD_AXIOM_MEMORY_SAMPLE_MS:-0}
+axiom_routing_sample_ms=${YCSB_POSTLOAD_AXIOM_ROUTING_SAMPLE_MS:-1000}
+fast_rss_sample_ms=${YCSB_POSTLOAD_FAST_RSS_SAMPLE_MS:-250}
 fiocal_dev_file=${YCSB_POSTLOAD_FIOCAL_DEV_FILE:-}
 fiocal_duration=${YCSB_POSTLOAD_FIOCAL_DURATION:-30}
 fiocal_combined_duration=${YCSB_POSTLOAD_FIOCAL_COMBINED_DURATION:-30}
@@ -179,6 +183,16 @@ esac
 case ${axiom_memory_sample_ms} in
   ''|*[!0-9]*) printf 'invalid Axiom memory sample interval: %s\n' "${axiom_memory_sample_ms}" >&2; exit 2 ;;
 esac
+case ${axiom_routing_sample_ms} in
+  ''|*[!0-9]*) printf 'invalid Axiom routing sample interval: %s\n' "${axiom_routing_sample_ms}" >&2; exit 2 ;;
+esac
+case ${fast_rss_sample_ms} in
+  ''|*[!0-9]*) printf 'invalid fast RSS sample interval: %s\n' "${fast_rss_sample_ms}" >&2; exit 2 ;;
+esac
+if (( axiom_routing_sample_ms == 0 )); then
+  printf 'Axiom routing sample interval must be positive\n' >&2
+  exit 2
+fi
 case ${fiocal_duration} in
   ''|*[!0-9]*) printf 'invalid fio calibration duration: %s\n' "${fiocal_duration}" >&2; exit 2 ;;
 esac
@@ -224,6 +238,14 @@ if [[ ! -x ${axiom_binary} || ! -x ${rocks_binary} || ! -f ${workload_file} ]]; 
     "${axiom_binary}" "${rocks_binary}" "${workload_file}" >&2
   exit 2
 fi
+if (( fast_rss_sample_ms > 0 )) && [[ ! -f ${fast_rss_sampler} ]]; then
+  printf 'missing fast RSS sampler: %s\n' "${fast_rss_sampler}" >&2
+  exit 2
+fi
+if (( fast_rss_sample_ms > 0 )) && [[ ! -x ${smaps_reporter} ]]; then
+  printf 'missing smaps reporter: %s\n' "${smaps_reporter}" >&2
+  exit 2
+fi
 
 if [[ ! -e ${matrix_status} && ! -e ${summary} ]]; then
   mkdir -p "${result_dir}"
@@ -241,6 +263,8 @@ repo_commit=$(git -C "${repo_root}" rev-parse HEAD)
 repo_diff_sha256=$(git -C "${repo_root}" diff --binary | sha256sum | awk '{print $1}')
 axiom_binary_sha256=$(sha256sum "${axiom_binary}" | awk '{print $1}')
 rocks_binary_sha256=$(sha256sum "${rocks_binary}" | awk '{print $1}')
+fast_rss_sampler_sha256=$(sha256sum "${fast_rss_sampler}" | awk '{print $1}')
+smaps_reporter_sha256=$(sha256sum "${smaps_reporter}" | awk '{print $1}')
 
 write_matrix_status() {
   local state=$1 engine=$2 workload=$3 arm=$4
@@ -262,6 +286,8 @@ write_matrix_status() {
     printf 'axiom_delayed_write_bytes_per_sec=%s\n' \
       "${axiom_delayed_write_bps}"
     printf 'axiom_memory_sample_ms=%s\n' "${axiom_memory_sample_ms}"
+    printf 'axiom_routing_sample_ms=%s\n' "${axiom_routing_sample_ms}"
+    printf 'fast_rss_sample_ms=%s\n' "${fast_rss_sample_ms}"
     printf 'fiocal_dev_file=%s\nfiocal_duration=%s\nfiocal_combined_duration=%s\n' \
       "${fiocal_dev_file:-disabled}" "${fiocal_duration}" \
       "${fiocal_combined_duration}"
@@ -272,6 +298,8 @@ write_matrix_status() {
       "${result_dir}" "${repo_commit}" "${repo_diff_sha256}"
     printf 'axiom_binary_sha256=%s\nrocks_binary_sha256=%s\n' \
       "${axiom_binary_sha256}" "${rocks_binary_sha256}"
+    printf 'fast_rss_sampler_sha256=%s\n' "${fast_rss_sampler_sha256}"
+    printf 'smaps_reporter_sha256=%s\n' "${smaps_reporter_sha256}"
   } > "${matrix_status}"
 }
 
@@ -345,6 +373,9 @@ run_arm() {
   local time_log=${arm_dir}/load-run.time
   local iostat_log=${arm_dir}/load-run.iostat
   local resource_log=${arm_dir}/load-run-resources.tsv
+  local fast_rss_log=${arm_dir}/fast-rss-samples.tsv
+  local fast_rss_peak_prefix=${arm_dir}/fast-rss-peak
+  local fast_rss_peak_report=${arm_dir}/fast-rss-peak.breakdown.tsv
   local status=${arm_dir}/load-run.status
   local fiocal_pre_log=${arm_dir}/fiocal-pre.log
   local fiocal_post_log=${arm_dir}/fiocal-post.log
@@ -406,7 +437,7 @@ run_arm() {
       -p axiom.trlmap_governor_fill=0.785
       -p axiom.trlmap_governor_fpr=0.05
       -p axiom.trlmap_governor_poll_ms=100
-      -p axiom.routing_sample_ms=250
+      -p axiom.routing_sample_ms="${axiom_routing_sample_ms}"
       -p axiom.routing_samples_path="${arm_dir}/routing-samples.tsv"
       -p axiom.memory_sample_ms="${axiom_memory_sample_ms}"
       -p axiom.memory_samples_path="${arm_dir}/memory-samples.tsv"
@@ -445,7 +476,9 @@ run_arm() {
       printf 'axiom_delayed_write_bytes_per_sec=%s\n' \
         "${axiom_delayed_write_bps}"
       printf 'axiom_memory_sample_ms=%s\n' "${axiom_memory_sample_ms}"
+      printf 'axiom_routing_sample_ms=%s\n' "${axiom_routing_sample_ms}"
     fi
+    printf 'fast_rss_sample_ms=%s\n' "${fast_rss_sample_ms}"
     printf 'lifecycle=fresh-load-immediately-followed-by-run-same-process\n'
   } > "${status}"
   {
@@ -483,6 +516,14 @@ run_arm() {
     return "${early_rc}"
   fi
 
+  local fast_rss_pid=
+  if (( fast_rss_sample_ms > 0 )); then
+    /usr/bin/bash "${fast_rss_sampler}" \
+      "${pid}" "${fast_rss_log}" "${fast_rss_sample_ms}" \
+      "${fast_rss_peak_prefix}" &
+    fast_rss_pid=$!
+  fi
+
   local tick=0
   while kill -0 "${pid}" 2>/dev/null; do
     local rss anon file read_bytes write_bytes db_kib fs_avail phase progress
@@ -510,6 +551,14 @@ run_arm() {
 
   wait "${timer_pid}"
   local rc=$?
+  if [[ -n ${fast_rss_pid} ]]; then
+    wait "${fast_rss_pid}" 2>/dev/null || true
+  fi
+  if (( fast_rss_sample_ms > 0 )) &&
+     [[ -s ${fast_rss_peak_prefix}.smaps ]]; then
+    "${smaps_reporter}" "${fast_rss_peak_prefix}.smaps" \
+      > "${fast_rss_peak_report}"
+  fi
   kill "${iostat_pid}" 2>/dev/null || true
   wait "${iostat_pid}" 2>/dev/null || true
   if ! run_fiocal "arm${arm}-${engine}-${workload}-post" \
@@ -545,6 +594,16 @@ run_arm() {
   ' "${iostat_log}")
   max_rss_kib=$(awk -F: '/Maximum resident set size/{gsub(/^[[:space:]]+/,"",$2);print $2}' "${time_log}")
   db_kib=$(du -sk "${database}" 2>/dev/null | awk '{print $1}')
+  local fast_rss_samples=0 fast_rss_max_kib=disabled fast_rss_max_hwm_kib=disabled
+  if (( fast_rss_sample_ms > 0 )) && [[ -f ${fast_rss_log} ]]; then
+    read -r fast_rss_samples fast_rss_max_kib fast_rss_max_hwm_kib < <(
+      awk -F'\t' 'NR > 1 {
+        count++
+        if ($6 + 0 > rss) rss = $6 + 0
+        if ($7 + 0 > hwm) hwm = $7 + 0
+      } END { print count + 0, rss + 0, hwm + 0 }' "${fast_rss_log}"
+    )
+  fi
 
   local gate=COMPLETE reason=none
   if [[ ${rc} -ne 0 ]]; then gate=FAILED; reason=benchmark_exit_${rc}; fi
@@ -572,16 +631,115 @@ run_arm() {
      ! grep -Eq '^\[axiom-memory-ledger-settled\] ' "${log}"; then
     gate=FAILED; reason=memory_ledger_missing
   fi
+  if [[ ${engine} == AXIOM ]] &&
+     ! grep -Eq '^\[axiom-routing-segpeak\].*physical_accounting_valid=1.*numerator=rinne-smaps-rss\+topology-malloc-footprint\+route-scratch-reserved.*map_reservations_in_numerator=0' "${log}"; then
+    gate=FAILED; reason=trlmap_seg_physical_accounting
+  fi
+  if [[ ${engine} == AXIOM ]] &&
+     ! grep -Eq '^\[axiom-routing-memory\].*physical_accounting_valid=1.*numerator=rinne-smaps-rss\+topology-malloc-footprint\+route-scratch-reserved.*map_reservations_in_numerator=0' "${log}"; then
+    gate=FAILED; reason=trlmap_settled_physical_accounting
+  fi
+  if [[ ${engine} == AXIOM ]] &&
+     ! awk -F'\t' '
+       NR == 1 {
+         columns = NF
+         for (i = 1; i <= NF; ++i) {
+           if ($i == "rinne_rss_bytes") rinne = 1
+           if ($i == "topology_allocation_bytes") topology = 1
+           if ($i == "route_scratch_reserved_bytes") scratch = 1
+           if ($i == "route_memory_accounting_stable") stable = 1
+           if ($i == "bpe_without_fences") bpe = 1
+         }
+         next
+       }
+       NF != columns { bad = 1 }
+       END { exit (NR < 2 || bad || !rinne || !topology || !scratch || !stable || !bpe) }
+     ' "${arm_dir}/routing-samples.tsv" 2>/dev/null; then
+    gate=FAILED; reason=routing_physical_schema
+  fi
   if [[ ${engine} == AXIOM ]] && (( axiom_memory_sample_ms > 0 )) &&
      ! awk -F'\t' '
-       NR == 1 { columns = NF; next }
+       NR == 1 {
+         columns = NF
+         for (i = 1; i <= NF; ++i) {
+           if ($i == "routing_route_scratch_reserved_bytes") scratch = 1
+           if ($i == "routing_route_memory_stable") stable = 1
+           if ($i == "physical_rss_reconciliation_gap_kib") rss_gap = i
+           if ($i == "physical_va_reconciliation_gap_kib") va_gap = i
+           if ($i == "glibc_nonmain_arena_rss_kib") glibc_arena = 1
+           if ($i == "thread_stacks_rss_kib") stacks = 1
+           if ($i == "axiom_memtable_aux_rss_kib") memtable_aux = 1
+           if ($i == "axiom_reader_work_rss_kib") reader_work = 1
+           if ($i == "axiom_wal_buffers_rss_kib") wal_buffers = 1
+           if ($i == "axiom_flush_work_rss_kib") flush_work = 1
+           if ($i == "axiom_compaction_work_rss_kib") compaction_work = 1
+           if ($i == "axiom_trl_work_rss_kib") trl_work = 1
+           if ($i == "anonymous_rw_large_rss_kib") anon_large = 1
+           if ($i == "anonymous_rw_medium_rss_kib") anon_medium = 1
+           if ($i == "anonymous_rw_small_rss_kib") anon_small = 1
+           if ($i == "bucket_metadata_heap_current_chunk_bytes") bucket_chunks = 1
+           if ($i == "bucket_metadata_malloc_pair_stable") bucket_stable = i
+           if ($i == "tracked_heap_total_current_chunk_bytes") tracked_total = 1
+           if ($i == "route_direct_scratch_heap_current_chunk_bytes") route_direct = 1
+           if ($i == "route_producer_staging_heap_current_chunk_bytes") route_staging = 1
+           if ($i == "run_metadata_io_heap_current_chunk_bytes") run_metadata = 1
+           if ($i == "malloc_attribution_pair_stable") attribution_stable = i
+           if ($i == "malloc_inuse_residual_after_attributed_chunks") malloc_residual = 1
+           if ($i == "malloc_arena_vma_exact") arena_exact = i
+         }
+         next
+       }
        NF != columns { bad = 1 }
-       END { exit (NR < 3 || bad) }
+       rss_gap && $rss_gap != 0 { bad = 1 }
+       va_gap && $va_gap != 0 { bad = 1 }
+       arena_exact && $arena_exact == 1 { saw_arena_exact = 1 }
+       bucket_stable && $bucket_stable == 1 { saw_bucket_stable = 1 }
+       attribution_stable && $attribution_stable == 1 { saw_attribution_stable = 1 }
+       END {
+         exit (NR < 3 || bad || !scratch || !stable || !rss_gap || !va_gap ||
+               !glibc_arena || !stacks || !anon_large || !anon_medium ||
+               !anon_small || !memtable_aux || !reader_work || !wal_buffers ||
+               !flush_work || !compaction_work || !trl_work || !arena_exact ||
+               !bucket_chunks || !bucket_stable || !malloc_residual ||
+               !tracked_total || !route_direct || !route_staging ||
+               !run_metadata || !attribution_stable ||
+               !saw_arena_exact || !saw_bucket_stable ||
+               !saw_attribution_stable)
+       }
      ' "${arm_dir}/memory-samples.tsv" 2>/dev/null; then
     gate=FAILED; reason=memory_ledger_schema
   fi
   if [[ ${engine} == ROCKS ]] && ! grep -Eq '\[rocksdb\] WaitForCompact.*status=OK' "${log}"; then
     gate=FAILED; reason=cleanup_wait_for_compact
+  fi
+  if (( fast_rss_sample_ms > 0 )) &&
+     ! awk -F'\t' '
+       NR == 1 {
+         valid = ($1 == "sequence" && $2 == "unix_us" &&
+                  $3 == "elapsed_ms" && $4 == "capture_us" &&
+                  $5 == "pid" && $6 == "vmrss_kib" &&
+                  $7 == "vmhwm_kib" && $8 == "rssanon_kib" &&
+                  $9 == "rssfile_kib" && $10 == "rssshmem_kib")
+         next
+       }
+       NF != 10 { bad = 1 }
+       { samples++ }
+       END { exit (!valid || bad || samples < 1) }
+     ' "${fast_rss_log}" 2>/dev/null; then
+    gate=FAILED; reason=fast_rss_samples
+  fi
+  if (( fast_rss_sample_ms > 0 )) &&
+     { [[ ! -s ${fast_rss_peak_prefix}.smaps ]] ||
+       [[ ! -s ${fast_rss_peak_prefix}.status-before ]] ||
+       [[ ! -s ${fast_rss_peak_prefix}.status-after ]] ||
+       [[ ! -s ${fast_rss_peak_prefix}.meta ]]; }; then
+    gate=FAILED; reason=fast_rss_peak_snapshot
+  fi
+  if (( fast_rss_sample_ms > 0 )) &&
+     { [[ ! -s ${fast_rss_peak_report} ]] ||
+       ! grep -Fq $'reconciliation\trss_gap_kib=0\tva_gap_kib=0\tvalid=1' \
+         "${fast_rss_peak_report}"; }; then
+    gate=FAILED; reason=fast_rss_peak_accounting
   fi
 
   if [[ ${gate} == COMPLETE && ${delete_database_after_arm} == true ]]; then
@@ -615,8 +773,18 @@ run_arm() {
       "${cleanup_s:-missing}" "${settled_txn_s}"
     printf 'max_rss_kib=%s\ndb_kib=%s\nall_phases_%s\nrun_%s\n' \
       "${max_rss_kib:-missing}" "${db_kib:-missing}" "${disk_all}" "${disk_run}"
-    printf 'log=%s\ntime_log=%s\niostat=%s\nresources=%s\n' \
-      "${log}" "${time_log}" "${iostat_log}" "${resource_log}"
+    printf 'fast_rss_sample_ms=%s\nfast_rss_sample_count=%s\n' \
+      "${fast_rss_sample_ms}" "${fast_rss_samples}"
+    printf 'fast_rss_max_kib=%s\nfast_rss_max_hwm_kib=%s\n' \
+      "${fast_rss_max_kib}" "${fast_rss_max_hwm_kib}"
+    printf 'log=%s\ntime_log=%s\niostat=%s\nresources=%s\nfast_rss_samples=%s\n' \
+      "${log}" "${time_log}" "${iostat_log}" "${resource_log}" \
+      "${fast_rss_log}"
+    if (( fast_rss_sample_ms > 0 )); then
+      printf 'fast_rss_peak_smaps=%s\nfast_rss_peak_meta=%s\n' \
+        "${fast_rss_peak_prefix}.smaps" "${fast_rss_peak_prefix}.meta"
+      printf 'fast_rss_peak_breakdown=%s\n' "${fast_rss_peak_report}"
+    fi
     if [[ ${engine} == AXIOM ]] && (( axiom_memory_sample_ms > 0 )); then
       printf 'memory_samples=%s\n' "${arm_dir}/memory-samples.tsv"
     fi
@@ -645,10 +813,11 @@ run_arm() {
     "${write_mib:-missing}" "${write_await:-missing}" "${avg_queue:-missing}" \
     "${util:-missing}" >> "${summary}"
 
-  printf '[postload-result] arm=%s engine=%s workload=%s state=%s load_txn_s=%s run_txn_s=%s settled_txn_s=%s rss_kib=%s db_kib=%s run_%s\n' \
+  printf '[postload-result] arm=%s engine=%s workload=%s state=%s load_txn_s=%s run_txn_s=%s settled_txn_s=%s rss_kib=%s fast_rss_kib=%s fast_rss_hwm_kib=%s db_kib=%s run_%s\n' \
     "${arm}" "${engine}" "${workload}" "${gate}" \
     "${load_txn_s:-missing}" "${run_txn_s:-missing}" "${settled_txn_s}" \
-    "${max_rss_kib:-missing}" "${db_kib:-missing}" "${disk_run}"
+    "${max_rss_kib:-missing}" "${fast_rss_max_kib}" \
+    "${fast_rss_max_hwm_kib}" "${db_kib:-missing}" "${disk_run}"
   [[ ${gate} == COMPLETE ]]
 }
 

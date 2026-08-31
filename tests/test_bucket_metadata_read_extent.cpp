@@ -17,7 +17,6 @@ axiom::ChunkEntry EmptyChunk(uint64_t begin, uint64_t end) {
                                &chunk.compressed_data)) {
         return {};
     }
-    chunk.compressed_size = chunk.compressed_data.size();
     return chunk;
 }
 

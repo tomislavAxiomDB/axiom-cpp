@@ -62,7 +62,8 @@ inline constexpr bool RestartFenceEnabled() noexcept {
     return true;
 }
 
-inline bool IsRestartFenceBlob(const std::vector<uint8_t>& blob) {
+template <typename ByteContainer>
+inline bool IsRestartFenceBlob(const ByteContainer& blob) {
     return blob.size() >= kRestartFenceMagic.size() &&
            std::memcmp(blob.data(), kRestartFenceMagic.data(),
                        kRestartFenceMagic.size()) == 0;
@@ -210,7 +211,8 @@ struct Header {
     size_t payload_off = 0;
 };
 
-inline bool ParseHeader(const std::vector<uint8_t>& blob, Header* header) {
+template <typename ByteContainer>
+inline bool ParseHeader(const ByteContainer& blob, Header* header) {
     if (!IsRestartFenceBlob(blob) || blob.size() < kHeaderBytes ||
         blob[4] != kRestartFenceVersion)
         return false;
@@ -236,7 +238,8 @@ inline bool ParseHeader(const std::vector<uint8_t>& blob, Header* header) {
     return header->payload_off <= blob.size();
 }
 
-inline bool RestartOffset(const std::vector<uint8_t>& blob,
+template <typename ByteContainer>
+inline bool RestartOffset(const ByteContainer& blob,
                           const Header& header, uint32_t restart,
                           size_t* absolute_off) {
     if (restart >= header.restarts) return false;
@@ -255,7 +258,8 @@ inline bool RestartOffset(const std::vector<uint8_t>& blob,
     return *absolute_off <= blob.size();
 }
 
-inline bool FirstKey(const std::vector<uint8_t>& blob, const Header& header,
+template <typename ByteContainer>
+inline bool FirstKey(const ByteContainer& blob, const Header& header,
                      uint32_t restart, const uint8_t** key, size_t* key_size) {
     size_t off = 0;
     if (!RestartOffset(blob, header, restart, &off)) return false;
@@ -438,8 +442,9 @@ inline bool EncodeRestartFence(const uint8_t* stream, size_t stream_size,
 // predecessor search. Separator i is the first key of valid page i+1, so the
 // first separator strictly greater than the query names candidate page ordinal
 // i. Equality advances to the next page, matching the legacy walk exactly.
+template <typename ByteContainer>
 inline std::optional<uint32_t> FindRestartFencePageOrdinal(
-    const std::vector<uint8_t>& blob, const std::vector<uint8_t>& key,
+    const ByteContainer& blob, const std::vector<uint8_t>& key,
     uint64_t* separators_compared = nullptr) {
     using namespace fence_restart_detail;
     Header header;
@@ -523,7 +528,8 @@ inline std::optional<uint32_t> FindRestartFencePageOrdinal(
     return base + count;
 }
 
-inline bool DecodeRestartFence(const std::vector<uint8_t>& blob,
+template <typename ByteContainer>
+inline bool DecodeRestartFence(const ByteContainer& blob,
                                std::vector<uint8_t>* separator_stream) {
     using namespace fence_restart_detail;
     Header header;
@@ -591,9 +597,10 @@ inline bool DecodeRestartFence(const std::vector<uint8_t>& blob,
     return true;
 }
 
+template <typename SelectedBytes>
 inline bool BuildFenceBlob(const uint8_t* separator_stream, size_t stream_size,
                            uint32_t separators, int zstd_level,
-                           bool restart_mode, std::vector<uint8_t>* selected) {
+                           bool restart_mode, SelectedBytes* selected) {
     if (selected == nullptr || (separator_stream == nullptr && stream_size != 0))
         return false;
     const uint8_t empty = 0;

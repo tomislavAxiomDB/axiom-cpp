@@ -215,6 +215,8 @@ bool BucketIdAllocator::removeOrphanMarkers(std::error_code& ec) {
   for (const auto& r : runs_) {
     std::string vpmeta_path = vpmeta_prefix + BucketIdToString(r.id) + ".vpmeta";
     std::string runmeta_path = vpmeta_prefix + BucketIdToString(r.id) + ".rmeta";
+    std::string manifest_path =
+        vpmeta_prefix + BucketIdToString(r.id) + ".rmanifest";
     std::error_code fec;
     const bool have_vpmeta = std::filesystem::exists(vpmeta_path, fec);
     if (fec) {
@@ -222,15 +224,21 @@ bool BucketIdAllocator::removeOrphanMarkers(std::error_code& ec) {
       return false;
     }
     const bool have_runmeta = std::filesystem::exists(runmeta_path, fec);
-    if (have_vpmeta || have_runmeta) {
-      kept.push_back(r);
-    } else if (fec) {
+    if (fec) {
       ec = fec;
       return false;
+    }
+    const bool have_manifest = std::filesystem::exists(manifest_path, fec);
+    if (fec) {
+      ec = fec;
+      return false;
+    }
+    if (have_vpmeta || have_runmeta || have_manifest) {
+      kept.push_back(r);
     } else {
-      // Missing vpmeta is the durable invalidation point for an output whose
-      // publication did not complete (or whose terminal rollback was cut by a
-      // crash). Remove every artifact belonging to this exact bucket ID before
+      // Missing every recovery metadata commit point durably invalidates an
+      // output whose publication did not complete (or whose terminal rollback
+      // was cut by a crash). Remove every artifact belonging to this exact bucket ID before
       // making the pathname reusable. Merely deleting the marker left stale
       // high-numbered SSTs behind; a later, smaller run reusing the ID would
       // discover those files as part of itself.

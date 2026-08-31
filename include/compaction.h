@@ -34,9 +34,6 @@ struct CompactionFragmentCommit {
     // Source metadata images after advancing a chunk-safe SST prefix. Empty
     // when this seal did not make a physical-retirement frontier advance.
     std::vector<BucketMetadata> sources;
-    // Paths made unreachable by `sources`, grouped by source in the same
-    // order. The owner drains readers before CompactRuns unlinks them.
-    std::vector<std::vector<std::string>> retired_sst_paths;
 };
 
 // A stable-bottom output already owns one route witness for every key present
@@ -53,9 +50,9 @@ bool BottomRouteMutationRequired(
 
 // Structural shape of a disk-backed exact-route epoch. Population budget is
 // the existing one-bit-per-involved-entry allowance, not a second memory
-// reservation. Large upper epochs may borrow the database-wide range lanes
-// and finer hash domains; small upper epochs retain the cheaper per-job
-// two-wave, 64-domain layout.
+// reservation. Population-large epochs may borrow the database-wide range
+// lanes and finer hash domains; small upper epochs retain the cheaper per-job
+// range shape.
 struct ExternalRouteEpochPlan {
     size_t desired_partitions = 1;
     unsigned baseline_domain_bits = 0;
@@ -67,6 +64,16 @@ ExternalRouteEpochPlan PlanExternalRouteEpoch(
     uint64_t population_budget_bytes,
     size_t per_job_partitions,
     size_t aggregate_range_workers);
+
+// Conservative allocator-visible growth of packed destination entry buffers
+// when at most `output_records` routes are inserted across at most
+// `destination_chunks` chunks. This includes the TRLMap's four-entry/16-byte
+// rounding and Rinne's size-class or committed-page rounding. External route
+// admission holds this amount until the matching source domain has retired.
+uint64_t RouteDestinationDebtUpperBound(
+    uint64_t output_records,
+    uint32_t bits_per_entry,
+    uint64_t destination_chunks);
 
 // K-way merge of sorted runs and write a single new run (same format as flush).
 // Gets output bucket ID from allocator before merging; on success, frees input run IDs
@@ -168,7 +175,10 @@ std::optional<BucketMetadata> CompactRuns(
     // output rmeta+marker and every trimmed source rmeta are durable. The
     // callback atomically publishes those images and drains old source-reader
     // leases; on return the listed SST/.trl pairs are safe to unlink.
-    const std::function<void(const CompactionFragmentCommit&)>&
+    // The callback consumes the metadata images. It returns only after old
+    // source readers have drained; CompactRuns then unlinks the corresponding
+    // SST prefixes retained outside this ownership transfer.
+    const std::function<void(CompactionFragmentCommit&&)>&
         on_fragment_commit = nullptr,
     // Optional sealed generations merged directly after the disk inputs.
     // Their sequence ranges extend the output marker and their records are

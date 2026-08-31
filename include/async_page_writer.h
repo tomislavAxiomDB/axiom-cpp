@@ -13,6 +13,7 @@
 
 #include "io_account.h"
 #include "io_retry.h"
+#include "vma_name.h"
 
 namespace axiom {
 
@@ -105,6 +106,7 @@ public:
 private:
     struct Item { int fd; uint8_t* buf; size_t n; };
     void Run() {
+        NameCurrentThreadStack();
         for (;;) {
             Item it{};
             {

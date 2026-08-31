@@ -37,6 +37,9 @@ struct WALConfig {
 // Flat staging + one write() per flush removes all of it.
 class WALByteBuffer {
 public:
+    WALByteBuffer()
+        : storage_(MmapLargeAllocator<UninitializedByte>(
+              "axiom-wal-buffer")) {}
     void reserve(size_t bytes) { storage_.reserve(bytes); }
     void resize(size_t bytes) { storage_.resize(bytes); }
     void clear() noexcept { storage_.clear(); }

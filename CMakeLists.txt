@@ -95,6 +95,7 @@ add_library(axiom_core STATIC
     src/wal.cpp
     src/dump_metadata.cpp
     src/bucket_metadata.cpp
+    src/heap_accounting.cpp
     src/compaction.cpp
     src/bucket_id_allocator.cpp
     src/process_memory.cpp
@@ -107,6 +108,11 @@ add_executable(axiom-cpp
     tests/test_trlmap_serialize.cpp
     tests/test_absl_btree_mem.cpp
 )
+
+add_executable(axiom-memory-report
+    tools/process_memory_report.cpp
+)
+target_link_libraries(axiom-memory-report PRIVATE axiom_core)
 
 # Include directories
 target_include_directories(axiom_core PUBLIC
@@ -195,6 +201,31 @@ if(BUILD_TESTING)
     add_test(NAME bucket_metadata_read_extent
              COMMAND test_bucket_metadata_read_extent)
 
+    add_executable(test_bucket_metadata_heap_accounting
+        tests/test_bucket_metadata_heap_accounting.cpp
+    )
+    target_link_libraries(test_bucket_metadata_heap_accounting PRIVATE axiom_core)
+    add_test(NAME bucket_metadata_heap_accounting
+             COMMAND test_bucket_metadata_heap_accounting)
+
+    add_executable(test_heap_accounting
+        tests/test_heap_accounting.cpp
+    )
+    target_link_libraries(test_heap_accounting PRIVATE axiom_core)
+    add_test(NAME heap_accounting COMMAND test_heap_accounting)
+
+    add_executable(test_runmeta_streaming
+        tests/test_runmeta_streaming.cpp
+    )
+    target_link_libraries(test_runmeta_streaming PRIVATE axiom_core)
+    add_test(NAME runmeta_streaming COMMAND test_runmeta_streaming)
+
+    add_executable(test_runmeta_fragments
+        tests/test_runmeta_fragments.cpp
+    )
+    target_link_libraries(test_runmeta_fragments PRIVATE axiom_core)
+    add_test(NAME runmeta_fragments COMMAND test_runmeta_fragments)
+
     add_executable(test_database_nowal_rotation
         tests/test_database_nowal_rotation.cpp
     )
@@ -275,6 +306,12 @@ if(BUILD_TESTING)
     )
     target_link_libraries(test_process_memory PRIVATE axiom_core)
     add_test(NAME process_memory COMMAND test_process_memory)
+
+    add_executable(test_trl_memory_accounting
+        tests/test_trl_memory_accounting.cpp
+    )
+    target_link_libraries(test_trl_memory_accounting PRIVATE axiom_core)
+    add_test(NAME trl_memory_accounting COMMAND test_trl_memory_accounting)
 
     add_executable(test_trl_governor_freeze
         tests/test_trl_governor_freeze.cpp

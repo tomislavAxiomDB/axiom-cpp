@@ -3,6 +3,7 @@
 #include "io_account.h"
 #include "io_retry.h"
 #include "varint.h"
+#include "vma_name.h"
 #include <fcntl.h>
 #include <unistd.h>
 #include <cstdlib>
@@ -255,6 +256,7 @@ size_t SortedRunReader::GetCurrentSstIndex() const {
 void SortedRunReader::StartPrefetchWorker() {
     if (pf_worker_.joinable()) return;
     pf_worker_ = std::thread([this]() {
+        NameCurrentThreadStack();
         std::unique_lock<std::mutex> lk(pf_mu_);
         for (;;) {
             pf_cv_.wait(lk, [this]() { return pf_shutdown_ || pf_inflight_; });

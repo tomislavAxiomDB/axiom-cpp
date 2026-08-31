@@ -672,7 +672,7 @@ void TestTRLMapMultiLevel(int numThreads, int numElements,
     rinne_dump_pool_stats();  // Rinne pool committed-page breakdown while the structure is live
     {
         const uint64_t cap = trlMap.GetTotalEntriesCapacityBytes();
-        std::cout << "[TRLMap live] entries buffers allocated (sum of chunk capacityBytes): "
+        std::cout << "[TRLMap live] entries buffers allocated (allocator block bytes): "
                   << cap << " B (~" << (cap / (1024.0 * 1024.0)) << " MiB)" << std::endl;
     }
 

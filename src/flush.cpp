@@ -344,12 +344,12 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     profile.page_acquire_ns += ElapsedNs(initial_acquire_t0);
 
     std::vector<uint8_t> ovp_acc(pages_before_flush);
-    std::vector<uint8_t> output_valid_pages;
+    BucketMetadataBytes output_valid_pages;
 
     std::vector<uint8_t> separator_acc(0); // Temporary separator accumulator for within chunks
     uint64_t num_seps = 0;
-    std::vector<ChunkEntry> chunk_objects; // Chunk entries with compressed data
-    std::vector<std::vector<uint8_t>> chunk_seps; // Separators between chunks
+    BucketMetadataVector<ChunkEntry> chunk_objects; // Chunk entries with compressed data
+    BucketMetadataVector<BucketMetadataBytes> chunk_seps; // Separators between chunks
     std::vector<std::pair<uint64_t, uint64_t>> chunk_ranges; // Ranges of pages in each chunk
     uint64_t chunk_start_page = 0;
     uint64_t chunk_valid_pages = 0;  // valid pages in the CURRENT (open) chunk
@@ -357,7 +357,7 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     uint64_t chunk_data_size = 0;
     uint64_t chunks_written = 0; // Track how many chunks have been written to disk
 
-    std::vector<uint64_t> sstable_ids_created;  // Track all SSTable IDs created
+    BucketMetadataVector<uint64_t> sstable_ids_created;  // Track all SSTable IDs created
     sstable_ids_created.push_back(0);  // Track initial SSTable ID
     // uint64_t last_byte_pos = 0;
     uint64_t last_byte_pos = 2;
@@ -397,11 +397,12 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         entry.start_page_index = chunk_start_page;
         entry.end_page_index = end_page;
         entry.num_separators = static_cast<uint32_t>(num_seps);
-        entry.compressed_size = encoded.size();
         entry.compressed_data = std::move(encoded);
         chunk_objects.push_back(std::move(entry));
         ++profile.chunks_emitted;
-        chunk_data_size += chunk_objects.back().compressed_size + VarintSize(chunk_objects.back().compressed_size);
+        const size_t compressed_bytes =
+            chunk_objects.back().compressed_data.size();
+        chunk_data_size += compressed_bytes + VarintSize(compressed_bytes);
         chunk_ranges.push_back(std::make_pair(chunk_objects.back().start_page_index,
                                               chunk_objects.back().end_page_index));
         chunk_start_page = end_page;
@@ -441,8 +442,10 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     // cores busy. The per-SST recovery witness remains separate: it is emitted
     // from the same streamed hashes and fsync'd before publication, but is
     // replayed only when reopening the database, never during compaction.
-    MmapLargeVector<uint64_t> flush_all_hashes;
-    MmapLargeVector<uint64_t> segment_hashes;
+    MmapLargeVector<uint64_t> flush_all_hashes(
+        MmapLargeAllocator<uint64_t>("axiom-flush-work"));
+    MmapLargeVector<uint64_t> segment_hashes(
+        MmapLargeAllocator<uint64_t>("axiom-flush-work"));
     if (trl_map != nullptr) {
         flush_all_hashes.reserve(snapshot_record_count);
         segment_hashes.reserve(65536);
@@ -717,11 +720,12 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                     const auto& chunk = chunk_objects[chunks_written];
                     
                     // Format: [start_page (64-bit)][end_page (64-bit)][num_separators (32-bit)][compressed_length_varint][compressed_chunk_data]
-                    size_t compressed_length_varint_size = VarintSize(chunk.compressed_size);
+                    const size_t compressed_size = chunk.compressed_data.size();
+                    size_t compressed_length_varint_size = VarintSize(compressed_size);
                     
                     size_t total_chunk_entry_size = 2*sizeof(uint64_t) + 
                                                      sizeof(uint32_t) +
-                                                     compressed_length_varint_size + chunk.compressed_size;
+                                                     compressed_length_varint_size + compressed_size;
                     std::vector<uint8_t> chunk_entry;
                     chunk_entry.resize(total_chunk_entry_size);
                     
@@ -739,10 +743,10 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                     std::memcpy(chunk_entry.data() + offset, &num_separators_le, sizeof(uint32_t));
                     offset += sizeof(uint32_t);
                     // Write compressed_length
-                    EncodeVarint(chunk_entry.data() + offset, compressed_length_varint_size, chunk.compressed_size);
+                    EncodeVarint(chunk_entry.data() + offset, compressed_length_varint_size, compressed_size);
                     offset += compressed_length_varint_size;
                     // Write compressed_chunk_data
-                    std::memcpy(chunk_entry.data() + offset, chunk.compressed_data.data(), chunk.compressed_size);
+                    std::memcpy(chunk_entry.data() + offset, chunk.compressed_data.data(), compressed_size);
                     
                     // Write to bmeta file
                     ssize_t bytes_written_out = write(bmeta_fd, chunk_entry.data(), chunk_entry.size());
@@ -883,11 +887,12 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         const auto& chunk = chunk_objects[chunks_written];
         
         // Format: [start_page (64-bit)][end_page (64-bit)][num_separators (32-bit)][compressed_length_varint][compressed_chunk_data]
-        size_t compressed_length_varint_size = VarintSize(chunk.compressed_size);
+        const size_t compressed_size = chunk.compressed_data.size();
+        size_t compressed_length_varint_size = VarintSize(compressed_size);
         
         size_t total_chunk_entry_size = 2*sizeof(uint64_t) + 
                                          sizeof(uint32_t) +
-                                         compressed_length_varint_size + chunk.compressed_size;
+                                         compressed_length_varint_size + compressed_size;
         std::vector<uint8_t> chunk_entry;
         chunk_entry.resize(total_chunk_entry_size);
         
@@ -905,10 +910,10 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         std::memcpy(chunk_entry.data() + offset, &num_separators_le, sizeof(uint32_t));
         offset += sizeof(uint32_t);
         // Write compressed_length
-        EncodeVarint(chunk_entry.data() + offset, compressed_length_varint_size, chunk.compressed_size);
+        EncodeVarint(chunk_entry.data() + offset, compressed_length_varint_size, compressed_size);
         offset += compressed_length_varint_size;
         // Write compressed_chunk_data
-        std::memcpy(chunk_entry.data() + offset, chunk.compressed_data.data(), chunk.compressed_size);
+        std::memcpy(chunk_entry.data() + offset, chunk.compressed_data.data(), compressed_size);
         
         // Write to bmeta file
         ssize_t bytes_written_out = write(bmeta_fd, chunk_entry.data(), chunk_entry.size());

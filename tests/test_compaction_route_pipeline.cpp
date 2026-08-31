@@ -5,6 +5,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <mutex>
 #include <stdexcept>
 
@@ -25,11 +26,11 @@ int main() {
         return 1;
     }
 
-    // Small upper epochs retain the per-job shape. At exactly 32 MiB of real
+    // Small upper epochs retain the per-job shape. At exactly 8 MiB of real
     // one-bit population, upper epochs borrow all range workers in two waves
     // and become eligible for adaptive domains. Bottom epochs always use that
     // aggregate shape; none of these choices changes the memory allowance.
-    constexpr uint64_t kLargeUpperBudget = 32ULL << 20;
+    constexpr uint64_t kLargeUpperBudget = 8ULL << 20;
     const auto small_upper = axiom::PlanExternalRouteEpoch(
         false, kLargeUpperBudget - 1, 2, 8);
     const auto large_upper = axiom::PlanExternalRouteEpoch(
@@ -49,8 +50,54 @@ int main() {
         return 1;
     }
 
+    // Packed destination debt includes entry-count, byte, and allocator-page
+    // rounding once per possibly touched chunk, and saturates instead of
+    // wrapping. This is the credit held until source-domain retirement.
+    if (axiom::RouteDestinationDebtUpperBound(0, 7, 1) != 0 ||
+        axiom::RouteDestinationDebtUpperBound(1, 7, 1) != 46 ||
+        axiom::RouteDestinationDebtUpperBound(100, 7, 10) != 536 ||
+        axiom::RouteDestinationDebtUpperBound(2, 7, 100) != 91 ||
+        axiom::RouteDestinationDebtUpperBound(
+            std::numeric_limits<uint64_t>::max(), 7, 1) !=
+            std::numeric_limits<uint64_t>::max()) {
+        std::cerr << "route destination debt bound mismatch\n";
+        return 1;
+    }
+
     constexpr size_t kWorkers = 4;
     axiom::CompactionRoutePipeline pipeline(kWorkers);
+
+    // The database-wide route-memory ledger separates non-Rinne scratch from
+    // allocator-visible map reservations. Concurrent transfers aggregate in
+    // one gate, peaks remain monotonic, and releases restore exact live zero.
+    pipeline.AccountRouteMemory(100, 20, 3);
+    pipeline.AccountRouteMemory(40, 5, 2);
+    auto route_memory = pipeline.GetRouteMemoryStats();
+    if (route_memory.sequence != 2 ||
+        route_memory.scratch_reserved_live_bytes != 140 ||
+        route_memory.scratch_reserved_peak_bytes != 140 ||
+        route_memory.map_debt_reserved_live_bytes != 25 ||
+        route_memory.map_debt_reserved_peak_bytes != 25 ||
+        route_memory.map_transient_reserved_live_bytes != 5 ||
+        route_memory.map_transient_reserved_peak_bytes != 5 ||
+        route_memory.gate_reserved_live_bytes != 170 ||
+        route_memory.gate_reserved_peak_bytes != 170) {
+        std::cerr << "route memory aggregation mismatch\n";
+        return 1;
+    }
+    pipeline.ReleaseRouteMemory(100, 20, 3);
+    pipeline.ReleaseRouteMemory(40, 5, 2);
+    route_memory = pipeline.GetRouteMemoryStats();
+    if (route_memory.sequence != 4 ||
+        route_memory.scratch_reserved_live_bytes != 0 ||
+        route_memory.map_debt_reserved_live_bytes != 0 ||
+        route_memory.map_transient_reserved_live_bytes != 0 ||
+        route_memory.gate_reserved_live_bytes != 0 ||
+        route_memory.scratch_reserved_peak_bytes != 140 ||
+        route_memory.gate_reserved_peak_bytes != 170) {
+        std::cerr << "route memory release/peak mismatch\n";
+        return 1;
+    }
 
     // Every worker must be independently runnable. The tasks form a barrier:
     // a pipeline with fewer than four active workers cannot release it.

@@ -8,6 +8,7 @@
 
 #include <cstring>
 #include <ctime>
+#include <cstdint>
 
 #include <algorithm>
 #include <string>
@@ -34,6 +35,7 @@ void ParseCommandLine(int argc, const char *argv[], ycsbc::utils::Properties &pr
 std::vector<std::pair<int64_t, int64_t>> LoadRateSchedule(const std::string &rate_file);
 
 void StatusThread(ycsbc::Measurements *measurements, ycsbc::utils::CountDownLatch *latch, int interval) {
+  ycsbc::NameThreadStackForMemoryLedger();
   using namespace std::chrono;
   time_point<system_clock> start = system_clock::now();
   bool done = false;
@@ -96,6 +98,7 @@ std::vector<std::pair<int64_t, int64_t>> LoadRateSchedule(const std::string &rat
 void RateLimitThread(std::vector<std::pair<int64_t, int64_t>> rate_schedule,
                      std::vector<ycsbc::utils::RateLimiter *> rate_limiters,
                      ycsbc::utils::CountDownLatch *latch) {
+  ycsbc::NameThreadStackForMemoryLedger();
   int64_t num_threads = rate_limiters.size();
 
   int64_t last_time = 0;
@@ -161,7 +164,8 @@ int main(const int argc, const char *argv[]) {
 
   // load phase
   if (do_load) {
-    const int total_ops = stoi(props[ycsbc::CoreWorkload::RECORD_COUNT_PROPERTY]);
+    const uint64_t total_ops =
+        stoull(props[ycsbc::CoreWorkload::RECORD_COUNT_PROPERTY]);
 
     std::cout << "Load threads: " << load_threads << std::endl;
     ycsbc::utils::CountDownLatch latch(load_threads);
@@ -173,10 +177,11 @@ int main(const int argc, const char *argv[]) {
       status_future = std::async(std::launch::async, StatusThread,
                                  measurements, &latch, status_interval);
     }
-    std::vector<std::future<int>> client_threads;
+    std::vector<std::future<uint64_t>> client_threads;
     for (int i = 0; i < load_threads; ++i) {
-      int thread_ops = total_ops / load_threads;
-      if (i < total_ops % load_threads) {
+      uint64_t thread_ops = total_ops / static_cast<uint64_t>(load_threads);
+      if (static_cast<uint64_t>(i) <
+          total_ops % static_cast<uint64_t>(load_threads)) {
         thread_ops++;
       }
 
@@ -185,7 +190,7 @@ int main(const int argc, const char *argv[]) {
     }
     assert((int)client_threads.size() == load_threads);
 
-    int sum = 0;
+    uint64_t sum = 0;
     for (auto &n : client_threads) {
       assert(n.valid());
       sum += n.get();
@@ -224,7 +229,7 @@ int main(const int argc, const char *argv[]) {
     }
     std::cout << "Run threads: " << run_threads << std::endl;
     // initial ops per second, unlimited if <= 0
-    const int64_t ops_limit = std::stoi(props.GetProperty("limit.ops", "0"));
+    const int64_t ops_limit = std::stoll(props.GetProperty("limit.ops", "0"));
     // rate file path for dynamic rate limiting, format "time_stamp_sec new_ops_per_second" per line
     std::string rate_file = props.GetProperty("limit.file", "");
     std::vector<std::pair<int64_t, int64_t>> rate_schedule;
@@ -238,7 +243,8 @@ int main(const int argc, const char *argv[]) {
       }
     }
 
-    const int total_ops = stoi(props[ycsbc::CoreWorkload::OPERATION_COUNT_PROPERTY]);
+    const uint64_t total_ops =
+        stoull(props[ycsbc::CoreWorkload::OPERATION_COUNT_PROPERTY]);
 
     ycsbc::utils::CountDownLatch latch(run_threads);
     ycsbc::utils::Timer<double> timer;
@@ -249,11 +255,12 @@ int main(const int argc, const char *argv[]) {
       status_future = std::async(std::launch::async, StatusThread,
                                  measurements, &latch, status_interval);
     }
-    std::vector<std::future<int>> client_threads;
+    std::vector<std::future<uint64_t>> client_threads;
     std::vector<ycsbc::utils::RateLimiter *> rate_limiters;
     for (int i = 0; i < run_threads; ++i) {
-      int thread_ops = total_ops / run_threads;
-      if (i < total_ops % run_threads) {
+      uint64_t thread_ops = total_ops / static_cast<uint64_t>(run_threads);
+      if (static_cast<uint64_t>(i) <
+          total_ops % static_cast<uint64_t>(run_threads)) {
         thread_ops++;
       }
       ycsbc::utils::RateLimiter *rlim = nullptr;
@@ -273,7 +280,7 @@ int main(const int argc, const char *argv[]) {
 
     assert((int)client_threads.size() == run_threads);
 
-    int sum = 0;
+    uint64_t sum = 0;
     for (auto &n : client_threads) {
       assert(n.valid());
       sum += n.get();

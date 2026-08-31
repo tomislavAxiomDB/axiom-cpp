@@ -1,6 +1,7 @@
 #include "memory_ledger.h"
 
 #include "database.h"
+#include "heap_accounting.h"
 #include "process_memory.h"
 #include "rinne_rt.h"
 
@@ -74,8 +75,33 @@ struct RoutingLogical {
   uint64_t empty_table_bytes = 0;
   uint64_t segment_slack_bytes = 0;
   uint64_t lock_bytes = 0;
+  uint64_t chunk_segment_requested_bytes = 0;
+  uint64_t chunk_segment_allocation_bytes = 0;
+  uint64_t chunk_segment_allocator_overhead_bytes = 0;
+  uint64_t chunk_directory_requested_bytes = 0;
+  uint64_t chunk_directory_allocation_bytes = 0;
+  uint64_t chunk_directory_allocator_overhead_bytes = 0;
+  uint64_t lock_allocation_bytes = 0;
+  uint64_t lock_allocator_overhead_bytes = 0;
+  uint64_t migration_authority_requested_bytes = 0;
+  uint64_t migration_authority_allocation_bytes = 0;
+  uint64_t migration_authority_allocator_overhead_bytes = 0;
+  uint64_t topology_allocation_bytes = 0;
+  uint64_t rinne_rss_bytes = 0;
+  uint64_t route_scratch_reserved_bytes = 0;
+  uint64_t route_scratch_reserved_peak_bytes = 0;
+  uint64_t route_map_debt_reserved_bytes = 0;
+  uint64_t route_map_debt_reserved_peak_bytes = 0;
+  uint64_t route_map_transient_reserved_bytes = 0;
+  uint64_t route_map_transient_reserved_peak_bytes = 0;
+  uint64_t route_gate_reserved_bytes = 0;
+  uint64_t route_gate_reserved_peak_bytes = 0;
+  uint64_t route_memory_sequence = 0;
+  uint64_t accounted_bytes = 0;
+  uint64_t accounted_bytes_with_fences = 0;
   uint64_t migration_flips = 0;
   bool fence_stable = false;
+  bool route_memory_stable = false;
   bool migrating = false;
 };
 
@@ -94,6 +120,33 @@ bool SameFences(const axiom::Database::FenceMemory& a,
          a.buckets == b.buckets;
 }
 
+bool SameBucketMetadataHeapState(
+    const axiom::BucketMetadataHeapStats& a,
+    const axiom::BucketMetadataHeapStats& b) {
+  return a.current_requested_bytes == b.current_requested_bytes &&
+         a.current_usable_bytes == b.current_usable_bytes &&
+         a.current_chunk_bytes == b.current_chunk_bytes &&
+         a.current_allocations == b.current_allocations &&
+         a.allocation_calls == b.allocation_calls &&
+         a.deallocation_calls == b.deallocation_calls;
+}
+
+bool SameTrackedHeapState(const axiom::TrackedHeapSnapshot& a,
+                          const axiom::TrackedHeapSnapshot& b) {
+  return a.sequence == b.sequence;
+}
+
+int64_t SignedDifference(uint64_t lhs, uint64_t rhs) {
+  if (lhs >= rhs) {
+    const uint64_t delta = lhs - rhs;
+    return delta > static_cast<uint64_t>(INT64_MAX)
+        ? INT64_MAX : static_cast<int64_t>(delta);
+  }
+  const uint64_t delta = rhs - lhs;
+  return delta > static_cast<uint64_t>(INT64_MAX)
+      ? INT64_MIN : -static_cast<int64_t>(delta);
+}
+
 struct LedgerSnapshot {
   uint64_t sequence = 0;
   uint64_t unix_ms = 0;
@@ -107,11 +160,21 @@ struct LedgerSnapshot {
   axiom::Database::MemtableMemoryStats memtables;
   axiom::Database::MemtablePipelineStats pipeline;
   axiom::Database::FenceMemory fences;
+  axiom::BucketMetadataHeapStats bucket_metadata_heap;
+  axiom::TrackedHeapSnapshot tracked_heap;
+  bool bucket_metadata_malloc_pair_stable = false;
+  bool tracked_heap_malloc_pair_stable = false;
+  bool malloc_attribution_pair_stable = false;
   RoutingLogical routing;
   uint64_t malloc_arena = 0;
   uint64_t malloc_mmap = 0;
+  uint64_t malloc_mmap_count = 0;
   uint64_t malloc_inuse = 0;
   uint64_t malloc_free = 0;
+  uint64_t malloc_attributed_chunk_bytes = 0;
+  int64_t malloc_inuse_residual_after_attributed_chunks = 0;
+  int64_t malloc_arena_vma_gap = 0;
+  bool malloc_arena_vma_exact = false;
 };
 
 void AppendUsageHeader(std::ostream& out, const char* prefix) {
@@ -123,13 +186,43 @@ void AppendUsage(std::ostream& out, const axiom::VmaMemoryUsage& usage) {
   out << '\t' << usage.rss_kib << '\t' << usage.virtual_kib;
 }
 
+void AppendTrackedHeapHeader(std::ostream& out, const char* prefix) {
+  out << '\t' << prefix << "_current_requested_bytes"
+      << '\t' << prefix << "_current_usable_bytes"
+      << '\t' << prefix << "_current_chunk_bytes"
+      << '\t' << prefix << "_peak_requested_bytes"
+      << '\t' << prefix << "_peak_usable_bytes"
+      << '\t' << prefix << "_peak_chunk_bytes"
+      << '\t' << prefix << "_current_allocations"
+      << '\t' << prefix << "_peak_allocations"
+      << '\t' << prefix << "_allocation_calls"
+      << '\t' << prefix << "_deallocation_calls";
+}
+
+void AppendTrackedHeapStats(
+    std::ostream& out, const axiom::TrackedHeapAllocationStats& stats) {
+  out << '\t' << stats.current_requested_bytes
+      << '\t' << stats.current_usable_bytes
+      << '\t' << stats.current_chunk_bytes
+      << '\t' << stats.peak_requested_bytes
+      << '\t' << stats.peak_usable_bytes
+      << '\t' << stats.peak_chunk_bytes
+      << '\t' << stats.current_allocations
+      << '\t' << stats.peak_allocations
+      << '\t' << stats.allocation_calls
+      << '\t' << stats.deallocation_calls;
+}
+
 std::string Header() {
   std::ostringstream out;
   out << "sequence\tunix_ms\telapsed_ms\tcapture_ms\tlabel"
       << "\tvmrss_before_kib\tvmrss_after_kib\tvmhwm_kib\tvmsize_kib"
       << "\trssanon_kib\trssfile_kib\trssshmem_kib\tthreads"
       << "\tsmaps_rss_kib\tsmaps_pss_kib\tsmaps_anonymous_kib"
-      << "\tsmaps_private_dirty_kib\tvmrss_smaps_gap_kib";
+      << "\tsmaps_private_dirty_kib\tvmrss_smaps_gap_kib"
+      << "\tclassified_rss_kib\tclassified_va_kib"
+      << "\tphysical_rss_reconciliation_gap_kib"
+      << "\tphysical_va_reconciliation_gap_kib";
   AppendUsageHeader(out, "rinne_total");
   AppendUsageHeader(out, "rinne_megaslab");
   AppendUsageHeader(out, "rinne_slab_meta");
@@ -143,10 +236,29 @@ std::string Header() {
   AppendUsageHeader(out, "axiom_mmap_large");
   AppendUsageHeader(out, "axiom_memtable_arena");
   AppendUsageHeader(out, "axiom_memtable_records");
+  AppendUsageHeader(out, "axiom_memtable_aux");
   AppendUsageHeader(out, "axiom_reader_buffers");
+  AppendUsageHeader(out, "axiom_reader_work");
+  AppendUsageHeader(out, "axiom_wal_buffers");
+  AppendUsageHeader(out, "axiom_flush_work");
+  AppendUsageHeader(out, "axiom_compaction_work");
+  AppendUsageHeader(out, "axiom_trl_work");
   AppendUsageHeader(out, "axiom_other");
+  AppendUsageHeader(out, "glibc_arena_total");
   AppendUsageHeader(out, "heap");
+  AppendUsageHeader(out, "glibc_nonmain_arena");
+  AppendUsageHeader(out, "glibc_nonmain_arena_reservation");
   AppendUsageHeader(out, "thread_stacks");
+  AppendUsageHeader(out, "thread_stack_guards");
+  AppendUsageHeader(out, "anonymous_rw_large");
+  AppendUsageHeader(out, "anonymous_rw_medium");
+  AppendUsageHeader(out, "anonymous_rw_small");
+  AppendUsageHeader(out, "anonymous_read_only");
+  AppendUsageHeader(out, "anonymous_executable");
+  AppendUsageHeader(out, "anonymous_no_access");
+  AppendUsageHeader(out, "named_anonymous_other");
+  // Compatibility aggregate for old analyses.  It is not a physical leaf and
+  // is therefore never added to Classified().
   AppendUsageHeader(out, "other_anonymous");
   AppendUsageHeader(out, "file_backed");
   AppendUsageHeader(out, "special");
@@ -185,26 +297,96 @@ std::string Header() {
       << "\trouting_table_bytes\trouting_main_table_bytes"
       << "\trouting_staging_table_bytes\trouting_empty_table_bytes"
       << "\trouting_segment_slack_bytes\trouting_lock_bytes"
+      << "\trouting_chunk_segment_requested_bytes"
+      << "\trouting_chunk_segment_allocation_bytes"
+      << "\trouting_chunk_segment_allocator_overhead_bytes"
+      << "\trouting_chunk_directory_requested_bytes"
+      << "\trouting_chunk_directory_allocation_bytes"
+      << "\trouting_chunk_directory_allocator_overhead_bytes"
+      << "\trouting_lock_allocation_bytes"
+      << "\trouting_lock_allocator_overhead_bytes"
+      << "\trouting_migration_authority_requested_bytes"
+      << "\trouting_migration_authority_allocation_bytes"
+      << "\trouting_migration_authority_allocator_overhead_bytes"
+      << "\trouting_topology_allocation_bytes\trouting_rinne_rss_bytes"
+      << "\trouting_route_scratch_reserved_bytes"
+      << "\trouting_route_scratch_reserved_peak_bytes"
+      << "\trouting_route_map_debt_reserved_bytes"
+      << "\trouting_route_map_debt_reserved_peak_bytes"
+      << "\trouting_route_map_transient_reserved_bytes"
+      << "\trouting_route_map_transient_reserved_peak_bytes"
+      << "\trouting_route_gate_reserved_bytes"
+      << "\trouting_route_gate_reserved_peak_bytes"
+      << "\trouting_route_memory_sequence"
+      << "\trouting_accounted_bytes\trouting_accounted_bytes_with_fences"
+      << "\trouting_bpe_physical\tfence_bpe_physical"
+      << "\trouting_bpe_with_fences"
       << "\trouting_migration_flips\trouting_migrating"
-      << "\trouting_fence_stable\tfence_total_bytes"
+      << "\trouting_fence_stable\trouting_route_memory_stable"
+      << "\tfence_total_bytes"
       << "\tfence_encoded_bytes\tfence_inter_chunk_bytes"
       << "\tfence_pointer_bytes\tfence_bitmap_bytes"
       << "\tfence_sstable_id_bytes\tfence_chunk_struct_bytes"
-      << "\tfence_buckets\tmalloc_arena\tmalloc_mmap\tmalloc_inuse"
-      << "\tmalloc_free";
+      << "\tfence_buckets"
+      << "\tbucket_metadata_heap_current_requested_bytes"
+      << "\tbucket_metadata_heap_current_usable_bytes"
+      << "\tbucket_metadata_heap_current_chunk_bytes"
+      << "\tbucket_metadata_heap_peak_requested_bytes"
+      << "\tbucket_metadata_heap_peak_usable_bytes"
+      << "\tbucket_metadata_heap_peak_chunk_bytes"
+      << "\tbucket_metadata_heap_current_allocations"
+      << "\tbucket_metadata_heap_peak_allocations"
+      << "\tbucket_metadata_heap_allocation_calls"
+      << "\tbucket_metadata_heap_deallocation_calls"
+      << "\tbucket_metadata_malloc_pair_stable";
+  AppendTrackedHeapHeader(out, "tracked_heap_total");
+  AppendTrackedHeapHeader(out, "route_direct_scratch_heap");
+  AppendTrackedHeapHeader(out, "route_producer_staging_heap");
+  AppendTrackedHeapHeader(out, "run_metadata_io_heap");
+  out << "\ttracked_heap_sequence"
+      << "\ttracked_heap_malloc_pair_stable"
+      << "\tmalloc_attribution_pair_stable"
+      << "\tmalloc_attributed_chunk_bytes"
+      << "\tmalloc_inuse_residual_after_attributed_chunks"
+      << "\tmalloc_arena\tmalloc_mmap\tmalloc_mmap_count"
+      << "\tmalloc_inuse\tmalloc_free\tmalloc_arena_vma_gap_bytes"
+      << "\tmalloc_arena_vma_exact";
   return out.str();
 }
 
 std::string Row(const LedgerSnapshot& s) {
   const auto rinne_physical = s.process.RinneTotal();
   const auto axiom_physical = s.process.AxiomMappedTotal();
+  const auto glibc_arena_physical = s.process.GlibcArenaTotal();
+  const auto anonymous_other = s.process.AnonymousOtherTotal();
+  const auto classified = s.process.Classified();
   const int64_t rss_gap = static_cast<int64_t>(s.proc_after.vm_rss_kib) -
                           static_cast<int64_t>(s.process.total.rss_kib);
+  const int64_t classified_rss_gap =
+      static_cast<int64_t>(s.process.total.rss_kib) -
+      static_cast<int64_t>(classified.rss_kib);
+  const int64_t classified_va_gap =
+      static_cast<int64_t>(s.process.total.virtual_kib) -
+      static_cast<int64_t>(classified.virtual_kib);
   const auto& r = s.rinne;
   const auto& m = s.memtables;
   const auto& p = s.pipeline;
   const auto& route = s.routing;
   const auto& f = s.fences;
+  const auto& b = s.bucket_metadata_heap;
+  const auto tracked_total = s.tracked_heap.Total();
+  const auto& route_direct = s.tracked_heap.Get(
+      axiom::TrackedHeapTag::kRouteDirectScratch);
+  const auto& route_staging = s.tracked_heap.Get(
+      axiom::TrackedHeapTag::kRouteProducerStaging);
+  const auto& run_metadata = s.tracked_heap.Get(
+      axiom::TrackedHeapTag::kRunMetadataIo);
+  const auto bits_per_route = [&route](uint64_t bytes) {
+    return route.physical_routes == 0
+               ? 0.0
+               : 8.0 * static_cast<double>(bytes) /
+                     static_cast<double>(route.physical_routes);
+  };
   std::ostringstream out;
   out << s.sequence << '\t' << s.unix_ms << '\t' << s.elapsed_ms << '\t'
       << s.capture_ms << '\t' << s.label << '\t'
@@ -214,7 +396,9 @@ std::string Row(const LedgerSnapshot& s) {
       << s.proc_after.rss_shmem_kib << '\t' << s.proc_after.threads << '\t'
       << s.process.total.rss_kib << '\t' << s.process.total.pss_kib << '\t'
       << s.process.total.anonymous_kib << '\t'
-      << s.process.total.private_dirty_kib << '\t' << rss_gap;
+      << s.process.total.private_dirty_kib << '\t' << rss_gap << '\t'
+      << classified.rss_kib << '\t' << classified.virtual_kib << '\t'
+      << classified_rss_gap << '\t' << classified_va_gap;
   AppendUsage(out, rinne_physical);
   AppendUsage(out, s.process.rinne_megaslab);
   AppendUsage(out, s.process.rinne_slab_meta);
@@ -228,11 +412,28 @@ std::string Row(const LedgerSnapshot& s) {
   AppendUsage(out, s.process.axiom_mmap_large);
   AppendUsage(out, s.process.axiom_memtable_arena);
   AppendUsage(out, s.process.axiom_memtable_records);
+  AppendUsage(out, s.process.axiom_memtable_aux);
   AppendUsage(out, s.process.axiom_reader_buffers);
+  AppendUsage(out, s.process.axiom_reader_work);
+  AppendUsage(out, s.process.axiom_wal_buffers);
+  AppendUsage(out, s.process.axiom_flush_work);
+  AppendUsage(out, s.process.axiom_compaction_work);
+  AppendUsage(out, s.process.axiom_trl_work);
   AppendUsage(out, s.process.axiom_other);
+  AppendUsage(out, glibc_arena_physical);
   AppendUsage(out, s.process.heap);
+  AppendUsage(out, s.process.glibc_nonmain_arenas);
+  AppendUsage(out, s.process.glibc_nonmain_arena_reservations);
   AppendUsage(out, s.process.thread_stacks);
-  AppendUsage(out, s.process.other_anonymous);
+  AppendUsage(out, s.process.thread_stack_guards);
+  AppendUsage(out, s.process.anonymous_rw_large);
+  AppendUsage(out, s.process.anonymous_rw_medium);
+  AppendUsage(out, s.process.anonymous_rw_small);
+  AppendUsage(out, s.process.anonymous_read_only);
+  AppendUsage(out, s.process.anonymous_executable);
+  AppendUsage(out, s.process.anonymous_no_access);
+  AppendUsage(out, s.process.named_anonymous_other);
+  AppendUsage(out, anonymous_other);
   AppendUsage(out, s.process.file_backed);
   AppendUsage(out, s.process.special);
   out << '\t' << r.active_slab_count << '\t' << r.active_slab_bytes
@@ -273,13 +474,62 @@ std::string Row(const LedgerSnapshot& s) {
       << '\t' << route.table_bytes << '\t' << route.main_table_bytes << '\t'
       << route.staging_table_bytes << '\t' << route.empty_table_bytes << '\t'
       << route.segment_slack_bytes << '\t' << route.lock_bytes << '\t'
+      << route.chunk_segment_requested_bytes << '\t'
+      << route.chunk_segment_allocation_bytes << '\t'
+      << route.chunk_segment_allocator_overhead_bytes << '\t'
+      << route.chunk_directory_requested_bytes << '\t'
+      << route.chunk_directory_allocation_bytes << '\t'
+      << route.chunk_directory_allocator_overhead_bytes << '\t'
+      << route.lock_allocation_bytes << '\t'
+      << route.lock_allocator_overhead_bytes << '\t'
+      << route.migration_authority_requested_bytes << '\t'
+      << route.migration_authority_allocation_bytes << '\t'
+      << route.migration_authority_allocator_overhead_bytes << '\t'
+      << route.topology_allocation_bytes << '\t' << route.rinne_rss_bytes
+      << '\t' << route.route_scratch_reserved_bytes
+      << '\t' << route.route_scratch_reserved_peak_bytes
+      << '\t' << route.route_map_debt_reserved_bytes
+      << '\t' << route.route_map_debt_reserved_peak_bytes
+      << '\t' << route.route_map_transient_reserved_bytes
+      << '\t' << route.route_map_transient_reserved_peak_bytes
+      << '\t' << route.route_gate_reserved_bytes
+      << '\t' << route.route_gate_reserved_peak_bytes
+      << '\t' << route.route_memory_sequence
+      << '\t' << route.accounted_bytes << '\t'
+      << route.accounted_bytes_with_fences << '\t' << std::setprecision(12)
+      << bits_per_route(route.accounted_bytes) << '\t'
+      << bits_per_route(f.total) << '\t'
+      << bits_per_route(route.accounted_bytes_with_fences) << '\t'
       << route.migration_flips << '\t' << (route.migrating ? 1 : 0) << '\t'
-      << (route.fence_stable ? 1 : 0) << '\t' << f.total << '\t'
+      << (route.fence_stable ? 1 : 0) << '\t'
+      << (route.route_memory_stable ? 1 : 0) << '\t' << f.total << '\t'
       << f.compressed_chunk_seps << '\t' << f.inter_chunk_seps << '\t'
       << f.fence_pointers_raw << '\t' << f.valid_bitmaps << '\t'
       << f.sstable_ids << '\t' << f.chunk_structs << '\t' << f.buckets
+      << '\t' << b.current_requested_bytes
+      << '\t' << b.current_usable_bytes
+      << '\t' << b.current_chunk_bytes
+      << '\t' << b.peak_requested_bytes
+      << '\t' << b.peak_usable_bytes
+      << '\t' << b.peak_chunk_bytes
+      << '\t' << b.current_allocations
+      << '\t' << b.peak_allocations
+      << '\t' << b.allocation_calls
+      << '\t' << b.deallocation_calls
+      << '\t' << (s.bucket_metadata_malloc_pair_stable ? 1 : 0);
+  AppendTrackedHeapStats(out, tracked_total);
+  AppendTrackedHeapStats(out, route_direct);
+  AppendTrackedHeapStats(out, route_staging);
+  AppendTrackedHeapStats(out, run_metadata);
+  out << '\t' << s.tracked_heap.sequence
+      << '\t' << (s.tracked_heap_malloc_pair_stable ? 1 : 0)
+      << '\t' << (s.malloc_attribution_pair_stable ? 1 : 0)
+      << '\t' << s.malloc_attributed_chunk_bytes
+      << '\t' << s.malloc_inuse_residual_after_attributed_chunks
       << '\t' << s.malloc_arena << '\t' << s.malloc_mmap << '\t'
-      << s.malloc_inuse << '\t' << s.malloc_free;
+      << s.malloc_mmap_count << '\t' << s.malloc_inuse << '\t'
+      << s.malloc_free << '\t' << s.malloc_arena_vma_gap << '\t'
+      << (s.malloc_arena_vma_exact ? 1 : 0);
   return out.str();
 }
 
@@ -287,8 +537,17 @@ void PrintSnapshot(const char* prefix, const LedgerSnapshot& s) {
   if (!s.process.valid) return;
   const auto rinne_physical = s.process.RinneTotal();
   const auto axiom_physical = s.process.AxiomMappedTotal();
+  const auto glibc_arena_physical = s.process.GlibcArenaTotal();
+  const auto anonymous_other = s.process.AnonymousOtherTotal();
+  const auto classified = s.process.Classified();
   const int64_t gap = static_cast<int64_t>(s.proc_after.vm_rss_kib) -
                       static_cast<int64_t>(s.process.total.rss_kib);
+  const auto bits_per_route = [&s](uint64_t bytes) {
+    return s.routing.physical_routes == 0
+               ? 0.0
+               : 8.0 * static_cast<double>(bytes) /
+                     static_cast<double>(s.routing.physical_routes);
+  };
   std::cerr << prefix << " source_label=" << s.label
             << " sequence=" << s.sequence
             << " elapsed_ms=" << s.elapsed_ms
@@ -297,6 +556,10 @@ void PrintSnapshot(const char* prefix, const LedgerSnapshot& s) {
             << " vmhwm_kib=" << s.proc_after.vm_hwm_kib
             << " smaps_rss_kib=" << s.process.total.rss_kib
             << " vmrss_smaps_gap_kib=" << gap
+            << " classified_rss_kib=" << classified.rss_kib
+            << " physical_rss_reconciliation_gap_kib="
+            << static_cast<int64_t>(s.process.total.rss_kib) -
+                   static_cast<int64_t>(classified.rss_kib)
             << " rinne_rss_kib=" << rinne_physical.rss_kib
             << " rinne_megaslab_rss_kib="
             << s.process.rinne_megaslab.rss_kib
@@ -312,13 +575,105 @@ void PrintSnapshot(const char* prefix, const LedgerSnapshot& s) {
                 s.process.rinne_slab_meta.rss_kib -
                 s.process.rinne_large_regions.rss_kib)
             << " axiom_named_rss_kib=" << axiom_physical.rss_kib
+            << " axiom_memtable_aux_rss_kib="
+            << s.process.axiom_memtable_aux.rss_kib
+            << " axiom_reader_work_rss_kib="
+            << s.process.axiom_reader_work.rss_kib
+            << " axiom_wal_buffer_rss_kib="
+            << s.process.axiom_wal_buffers.rss_kib
+            << " axiom_flush_work_rss_kib="
+            << s.process.axiom_flush_work.rss_kib
+            << " axiom_compaction_work_rss_kib="
+            << s.process.axiom_compaction_work.rss_kib
+            << " axiom_trl_work_rss_kib="
+            << s.process.axiom_trl_work.rss_kib
+            << " glibc_arena_rss_kib=" << glibc_arena_physical.rss_kib
             << " heap_rss_kib=" << s.process.heap.rss_kib
+            << " glibc_nonmain_arena_rss_kib="
+            << s.process.glibc_nonmain_arenas.rss_kib
+            << " glibc_nonmain_arena_reservation_rss_kib="
+            << s.process.glibc_nonmain_arena_reservations.rss_kib
             << " thread_stack_rss_kib=" << s.process.thread_stacks.rss_kib
-            << " other_anon_rss_kib=" << s.process.other_anonymous.rss_kib
+            << " thread_stack_guard_rss_kib="
+            << s.process.thread_stack_guards.rss_kib
+            << " anonymous_rw_large_rss_kib="
+            << s.process.anonymous_rw_large.rss_kib
+            << " anonymous_rw_medium_rss_kib="
+            << s.process.anonymous_rw_medium.rss_kib
+            << " anonymous_rw_small_rss_kib="
+            << s.process.anonymous_rw_small.rss_kib
+            << " anonymous_read_only_rss_kib="
+            << s.process.anonymous_read_only.rss_kib
+            << " anonymous_executable_rss_kib="
+            << s.process.anonymous_executable.rss_kib
+            << " anonymous_no_access_rss_kib="
+            << s.process.anonymous_no_access.rss_kib
+            << " named_anonymous_other_rss_kib="
+            << s.process.named_anonymous_other.rss_kib
+            << " other_anon_rss_kib=" << anonymous_other.rss_kib
             << " file_rss_kib=" << s.process.file_backed.rss_kib
             << " special_rss_kib=" << s.process.special.rss_kib
             << " logical_routing_bytes=" << s.routing.bytes
             << " logical_fence_bytes=" << s.fences.total
+            << " bucket_metadata_heap_current_requested_bytes="
+            << s.bucket_metadata_heap.current_requested_bytes
+            << " bucket_metadata_heap_current_usable_bytes="
+            << s.bucket_metadata_heap.current_usable_bytes
+            << " bucket_metadata_heap_current_chunk_bytes="
+            << s.bucket_metadata_heap.current_chunk_bytes
+            << " bucket_metadata_heap_peak_chunk_bytes="
+            << s.bucket_metadata_heap.peak_chunk_bytes
+            << " bucket_metadata_heap_current_allocations="
+            << s.bucket_metadata_heap.current_allocations
+            << " bucket_metadata_heap_peak_allocations="
+            << s.bucket_metadata_heap.peak_allocations
+            << " bucket_metadata_malloc_pair_stable="
+            << (s.bucket_metadata_malloc_pair_stable ? 1 : 0)
+            << " trlmap_rinne_rss_bytes=" << s.routing.rinne_rss_bytes
+            << " trlmap_chunk_segment_requested_bytes="
+            << s.routing.chunk_segment_requested_bytes
+            << " trlmap_chunk_segment_allocation_bytes="
+            << s.routing.chunk_segment_allocation_bytes
+            << " trlmap_chunk_segment_allocator_overhead_bytes="
+            << s.routing.chunk_segment_allocator_overhead_bytes
+            << " trlmap_chunk_directory_allocation_bytes="
+            << s.routing.chunk_directory_allocation_bytes
+            << " trlmap_lock_allocation_bytes="
+            << s.routing.lock_allocation_bytes
+            << " trlmap_migration_authority_allocation_bytes="
+            << s.routing.migration_authority_allocation_bytes
+            << " trlmap_topology_allocation_bytes="
+            << s.routing.topology_allocation_bytes
+            << " trlmap_route_scratch_reserved_bytes="
+            << s.routing.route_scratch_reserved_bytes
+            << " trlmap_route_scratch_reserved_peak_bytes="
+            << s.routing.route_scratch_reserved_peak_bytes
+            << " trlmap_route_map_debt_reserved_bytes="
+            << s.routing.route_map_debt_reserved_bytes
+            << " trlmap_route_map_debt_reserved_peak_bytes="
+            << s.routing.route_map_debt_reserved_peak_bytes
+            << " trlmap_route_map_transient_reserved_bytes="
+            << s.routing.route_map_transient_reserved_bytes
+            << " trlmap_route_map_transient_reserved_peak_bytes="
+            << s.routing.route_map_transient_reserved_peak_bytes
+            << " trlmap_route_gate_reserved_bytes="
+            << s.routing.route_gate_reserved_bytes
+            << " trlmap_route_gate_reserved_peak_bytes="
+            << s.routing.route_gate_reserved_peak_bytes
+            << " trlmap_route_memory_stable="
+            << (s.routing.route_memory_stable ? 1 : 0)
+            << " trlmap_accounted_bytes=" << s.routing.accounted_bytes
+            << " trlmap_accounted_bytes_with_fences="
+            << s.routing.accounted_bytes_with_fences
+            << " trlmap_physical_routes=" << s.routing.physical_routes
+            << std::setprecision(12)
+            << " trlmap_bpe_physical="
+            << bits_per_route(s.routing.accounted_bytes)
+            << " fence_bpe_physical=" << bits_per_route(s.fences.total)
+            << " trlmap_bpe_with_fences="
+            << bits_per_route(s.routing.accounted_bytes_with_fences)
+            << " trlmap_bpe_numerator=rinne-smaps-rss+topology-malloc-footprint+route-scratch-reserved"
+            << " trlmap_map_reservations_in_numerator=0"
             << " logical_memtable_bytes="
             << (s.memtables.active.TotalAllocated() +
                 s.memtables.immutable.TotalAllocated() +
@@ -331,7 +686,31 @@ void PrintSnapshot(const char* prefix, const LedgerSnapshot& s) {
             << " rinne_handle_live=" << s.rinne.handle_live
             << " rinne_handle_peak_live=" << s.rinne.handle_peak_live
             << " malloc_inuse=" << s.malloc_inuse
-            << " malloc_free=" << s.malloc_free << '\n';
+            << " malloc_free=" << s.malloc_free
+            << " malloc_attributed_chunk_bytes="
+            << s.malloc_attributed_chunk_bytes
+            << " route_direct_scratch_heap_chunk_bytes="
+            << s.tracked_heap.Get(
+                   axiom::TrackedHeapTag::kRouteDirectScratch)
+                   .current_chunk_bytes
+            << " route_producer_staging_heap_chunk_bytes="
+            << s.tracked_heap.Get(
+                   axiom::TrackedHeapTag::kRouteProducerStaging)
+                   .current_chunk_bytes
+            << " run_metadata_io_heap_chunk_bytes="
+            << s.tracked_heap.Get(
+                   axiom::TrackedHeapTag::kRunMetadataIo)
+                   .current_chunk_bytes
+            << " malloc_attribution_pair_stable="
+            << (s.malloc_attribution_pair_stable ? 1 : 0)
+            << " malloc_inuse_residual_after_attributed_chunks="
+            << s.malloc_inuse_residual_after_attributed_chunks
+            << " malloc_mmap=" << s.malloc_mmap
+            << " malloc_mmap_count=" << s.malloc_mmap_count
+            << " malloc_arena_vma_gap_bytes="
+            << s.malloc_arena_vma_gap
+            << " malloc_arena_vma_exact="
+            << (s.malloc_arena_vma_exact ? 1 : 0) << '\n';
 }
 
 }  // namespace
@@ -339,16 +718,21 @@ void PrintSnapshot(const char* prefix, const LedgerSnapshot& s) {
 struct AxiomMemoryLedger::Impl {
   bool enabled = false;
   uint64_t interval_ms = 0;
+  uint64_t bpe_entry_floor = 1;
   uint64_t sequence = 0;
   std::chrono::steady_clock::time_point started;
   std::chrono::steady_clock::time_point next_sample;
   std::ofstream output;
   std::string path;
   LedgerSnapshot peak;
+  LedgerSnapshot trlmap_peak;
+  LedgerSnapshot trlmap_bpe_worst;
   LedgerSnapshot foreground;
   LedgerSnapshot settled;
 
-  LedgerSnapshot Take(axiom::Database* db, const char* label) {
+  LedgerSnapshot Take(
+      axiom::Database* db, const char* label,
+      const axiom::ProcessMemorySnapshot* supplied_process_memory) {
     const auto capture_started = std::chrono::steady_clock::now();
     LedgerSnapshot sample;
     sample.sequence = sequence++;
@@ -363,6 +747,7 @@ struct AxiomMemoryLedger::Impl {
 
     sample.memtables = db->GetMemtableMemoryStats();
     sample.pipeline = db->GetMemtablePipelineStats();
+    const auto route_memory_before = db->GetRouteTransientMemoryStats();
     const auto fences_before = db->GetFenceMemory();
     if (const auto* trl = db->GetTRLMap()) {
       const auto memory = trl->GetMemoryBreakdown();
@@ -383,6 +768,29 @@ struct AxiomMemoryLedger::Impl {
       sample.routing.empty_table_bytes = memory.empty_table_bytes;
       sample.routing.segment_slack_bytes = memory.seg_slack_bytes;
       sample.routing.lock_bytes = memory.lock_bytes;
+      sample.routing.chunk_segment_requested_bytes =
+          memory.chunk_segment_requested_bytes;
+      sample.routing.chunk_segment_allocation_bytes =
+          memory.chunk_segment_allocation_bytes;
+      sample.routing.chunk_segment_allocator_overhead_bytes =
+          memory.chunk_segment_allocator_overhead_bytes;
+      sample.routing.chunk_directory_requested_bytes =
+          memory.chunk_directory_requested_bytes;
+      sample.routing.chunk_directory_allocation_bytes =
+          memory.chunk_directory_allocation_bytes;
+      sample.routing.chunk_directory_allocator_overhead_bytes =
+          memory.chunk_directory_allocator_overhead_bytes;
+      sample.routing.lock_allocation_bytes = memory.lock_allocation_bytes;
+      sample.routing.lock_allocator_overhead_bytes =
+          memory.lock_allocator_overhead_bytes;
+      sample.routing.migration_authority_requested_bytes =
+          memory.migration_authority_requested_bytes;
+      sample.routing.migration_authority_allocation_bytes =
+          memory.migration_authority_allocation_bytes;
+      sample.routing.migration_authority_allocator_overhead_bytes =
+          memory.migration_authority_allocator_overhead_bytes;
+      sample.routing.topology_allocation_bytes =
+          memory.topology_allocation_bytes;
       sample.routing.migration_flips = memory.mig_flips_walk;
       sample.routing.migrating = memory.migrating;
       sample.routing.bytes = memory.buffer_cap_bytes + memory.table_bytes +
@@ -393,14 +801,88 @@ struct AxiomMemoryLedger::Impl {
     sample.routing.bytes_with_fences =
         sample.routing.bytes + sample.fences.total;
     rinne_get_memory_stats(&sample.rinne);
+    sample.process = supplied_process_memory != nullptr
+        ? *supplied_process_memory : axiom::ReadProcessMemorySnapshot();
 #if defined(__GLIBC__)
-    const auto malloc = mallinfo2();
-    sample.malloc_arena = malloc.arena;
-    sample.malloc_mmap = malloc.hblkhd;
-    sample.malloc_inuse = malloc.uordblks;
-    sample.malloc_free = malloc.fordblks;
+    // Pair the process-wide glibc counters with every allocation-side counter
+    // across one mutation-free interval. This makes the subtraction an
+    // actual same-state ledger instead of a merge of observations separated
+    // by the comparatively slow smaps walk.
+    for (unsigned attempt = 0; attempt < 8; ++attempt) {
+      const auto before = axiom::GetBucketMetadataHeapStats();
+      const auto tracked_before = axiom::GetTrackedHeapSnapshot();
+      const auto malloc = mallinfo2();
+      const auto tracked_after = axiom::GetTrackedHeapSnapshot();
+      const auto after = axiom::GetBucketMetadataHeapStats();
+      sample.bucket_metadata_heap = after;
+      sample.tracked_heap = tracked_after;
+      sample.malloc_arena = malloc.arena;
+      sample.malloc_mmap = malloc.hblkhd;
+      sample.malloc_mmap_count = malloc.hblks;
+      sample.malloc_inuse = malloc.uordblks;
+      sample.malloc_free = malloc.fordblks;
+      sample.bucket_metadata_malloc_pair_stable =
+          SameBucketMetadataHeapState(before, after);
+      sample.tracked_heap_malloc_pair_stable =
+          SameTrackedHeapState(tracked_before, tracked_after);
+      sample.malloc_attribution_pair_stable =
+          sample.bucket_metadata_malloc_pair_stable &&
+          sample.tracked_heap_malloc_pair_stable;
+      if (sample.malloc_attribution_pair_stable) break;
+    }
+    sample.malloc_arena_vma_gap = SignedDifference(
+        sample.process.GlibcArenaTotal().virtual_kib * 1024,
+        sample.malloc_arena);
+    sample.malloc_arena_vma_exact = sample.malloc_arena_vma_gap == 0;
+#else
+    sample.bucket_metadata_heap = axiom::GetBucketMetadataHeapStats();
+    sample.tracked_heap = axiom::GetTrackedHeapSnapshot();
+    if (sample.process.glibc_counters_valid) {
+      sample.malloc_arena = sample.process.glibc_arena_bytes;
+      sample.malloc_mmap = sample.process.glibc_mmap_bytes;
+      sample.malloc_mmap_count = sample.process.glibc_mmap_count;
+      sample.malloc_inuse = sample.process.glibc_inuse_bytes;
+      sample.malloc_free = sample.process.glibc_free_bytes;
+      sample.malloc_arena_vma_gap =
+          sample.process.glibc_arena_vma_gap_bytes;
+      sample.malloc_arena_vma_exact =
+          sample.process.glibc_arena_vma_exact;
+    }
 #endif
-    sample.process = axiom::ReadProcessMemorySnapshot();
+    const auto route_memory_after = db->GetRouteTransientMemoryStats();
+    sample.routing.route_memory_stable =
+        route_memory_before.sequence == route_memory_after.sequence;
+    sample.routing.route_memory_sequence = route_memory_after.sequence;
+    sample.routing.route_scratch_reserved_bytes =
+        route_memory_after.scratch_reserved_live_bytes;
+    sample.routing.route_scratch_reserved_peak_bytes =
+        route_memory_after.scratch_reserved_peak_bytes;
+    sample.routing.route_map_debt_reserved_bytes =
+        route_memory_after.map_debt_reserved_live_bytes;
+    sample.routing.route_map_debt_reserved_peak_bytes =
+        route_memory_after.map_debt_reserved_peak_bytes;
+    sample.routing.route_map_transient_reserved_bytes =
+        route_memory_after.map_transient_reserved_live_bytes;
+    sample.routing.route_map_transient_reserved_peak_bytes =
+        route_memory_after.map_transient_reserved_peak_bytes;
+    sample.routing.route_gate_reserved_bytes =
+        route_memory_after.gate_reserved_live_bytes;
+    sample.routing.route_gate_reserved_peak_bytes =
+        route_memory_after.gate_reserved_peak_bytes;
+    sample.routing.rinne_rss_bytes =
+        sample.process.RinneTotal().rss_kib * 1024;
+    sample.routing.accounted_bytes = sample.routing.rinne_rss_bytes +
+        sample.routing.topology_allocation_bytes +
+        sample.routing.route_scratch_reserved_bytes;
+    sample.routing.accounted_bytes_with_fences =
+        sample.routing.accounted_bytes + sample.fences.total;
+    sample.malloc_attributed_chunk_bytes =
+        sample.routing.topology_allocation_bytes +
+        sample.bucket_metadata_heap.current_chunk_bytes +
+        sample.tracked_heap.Total().current_chunk_bytes;
+    sample.malloc_inuse_residual_after_attributed_chunks =
+        SignedDifference(sample.malloc_inuse,
+                         sample.malloc_attributed_chunk_bytes);
     sample.proc_after = ReadProcStats();
     sample.capture_ms = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -416,6 +898,28 @@ struct AxiomMemoryLedger::Impl {
     }
     if (sample.process.total.rss_kib > peak.process.total.rss_kib)
       peak = sample;
+    if (sample.routing.migration_flips == 0 &&
+        sample.routing.fence_stable &&
+        sample.routing.route_memory_stable &&
+        sample.routing.accounted_bytes >
+            trlmap_peak.routing.accounted_bytes) {
+      trlmap_peak = sample;
+    }
+    if (sample.routing.migration_flips == 0 &&
+        sample.routing.fence_stable &&
+        sample.routing.route_memory_stable &&
+        sample.routing.physical_routes >= bpe_entry_floor) {
+      const long double candidate =
+          static_cast<long double>(sample.routing.accounted_bytes) /
+          sample.routing.physical_routes;
+      const long double incumbent =
+          trlmap_bpe_worst.routing.physical_routes == 0
+              ? -1.0L
+              : static_cast<long double>(
+                    trlmap_bpe_worst.routing.accounted_bytes) /
+                    trlmap_bpe_worst.routing.physical_routes;
+      if (candidate > incumbent) trlmap_bpe_worst = sample;
+    }
     if (sample.label == "foreground-end") foreground = sample;
     if (sample.label == "settled") settled = sample;
   }
@@ -424,10 +928,14 @@ struct AxiomMemoryLedger::Impl {
 AxiomMemoryLedger::AxiomMemoryLedger() : impl_(std::make_unique<Impl>()) {}
 AxiomMemoryLedger::~AxiomMemoryLedger() = default;
 
-void AxiomMemoryLedger::Start(const std::string& path, uint64_t interval_ms) {
+void AxiomMemoryLedger::Start(const std::string& path, uint64_t interval_ms,
+                              uint64_t record_count) {
   impl_ = std::make_unique<Impl>();
   impl_->enabled = interval_ms != 0;
   impl_->interval_ms = interval_ms;
+  // Match the routing SEG extrema: preserve the complete sparse prefix in the
+  // sample stream, but do not let seed geometry define the named BPE worst.
+  impl_->bpe_entry_floor = std::max<uint64_t>(1, record_count / 10);
   impl_->path = path;
   impl_->started = std::chrono::steady_clock::now();
   impl_->next_sample = impl_->started;
@@ -444,20 +952,27 @@ void AxiomMemoryLedger::Start(const std::string& path, uint64_t interval_ms) {
   }
   std::cerr << "[axiom-memory-ledger] state=started interval_ms="
             << interval_ms << " path=" << (path.empty() ? "log-only" : path)
-            << " physical_source=smaps logical_overlap=reported-not-summed\n";
+            << " physical_source=smaps logical_overlap=reported-not-summed"
+            << " trlmap_bpe_numerator=rinne-smaps-rss+topology-malloc-footprint+route-scratch-reserved"
+            << " map_reservations=diagnostic-already-in-rinne-rss"
+            << " trlmap_bpe_floor_routes=" << impl_->bpe_entry_floor << '\n';
 }
 
-void AxiomMemoryLedger::MaybeCapture(axiom::Database* db) {
+void AxiomMemoryLedger::MaybeCapture(
+    axiom::Database* db,
+    const axiom::ProcessMemorySnapshot* process_memory) {
   if (!impl_->enabled || db == nullptr) return;
   const auto now = std::chrono::steady_clock::now();
   if (now < impl_->next_sample) return;
-  impl_->Record(impl_->Take(db, "periodic"));
+  impl_->Record(impl_->Take(db, "periodic", process_memory));
   impl_->next_sample = now + std::chrono::milliseconds(impl_->interval_ms);
 }
 
-void AxiomMemoryLedger::Capture(axiom::Database* db, const char* label) {
+void AxiomMemoryLedger::Capture(
+    axiom::Database* db, const char* label,
+    const axiom::ProcessMemorySnapshot* process_memory) {
   if (!impl_->enabled || db == nullptr) return;
-  impl_->Record(impl_->Take(db, label));
+  impl_->Record(impl_->Take(db, label, process_memory));
 }
 
 void AxiomMemoryLedger::PrintAndClose() {
@@ -467,6 +982,8 @@ void AxiomMemoryLedger::PrintAndClose() {
     impl_->output.close();
   }
   PrintSnapshot("[axiom-memory-ledger-peak]", impl_->peak);
+  PrintSnapshot("[axiom-trlmap-accounted-peak]", impl_->trlmap_peak);
+  PrintSnapshot("[axiom-trlmap-bpe-worst]", impl_->trlmap_bpe_worst);
   PrintSnapshot("[axiom-memory-ledger-foreground]", impl_->foreground);
   PrintSnapshot("[axiom-memory-ledger-settled]", impl_->settled);
   std::cerr << "[axiom-memory-ledger] state=complete samples="

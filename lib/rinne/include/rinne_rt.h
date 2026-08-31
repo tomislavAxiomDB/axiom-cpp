@@ -14,6 +14,10 @@ void     rinne_hfree(uint64_t handle);
 uint64_t rinne_hrealloc(uint64_t handle, size_t new_size);
 
 size_t rinne_block_size(uint64_t handle);
+/* Allocator-visible usable bytes selected for a request without allocating.
+ * Pooled requests return their size-class width; large requests return their
+ * committed-page width (reserved virtual tail is intentionally excluded). */
+size_t rinne_request_block_size(size_t requested_size);
 void   rinne_trim(void);
 
 void*  rinne_pin_and_translate_v14(uint64_t handle);

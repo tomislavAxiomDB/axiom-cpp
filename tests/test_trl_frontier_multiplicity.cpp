@@ -407,13 +407,16 @@ int main() {
     wide_map.NotifyBucketCreated(kDestination);
     const uint64_t compact_scratch =
         axiom::TRLMap::PublishedRelocationScratchUpperBound(1, 9, false);
+    constexpr uint64_t kAccountingBatch = 65536;
     const uint64_t direct_insert_scratch =
-        axiom::TRLMap::PublishedRelocationScratchUpperBound(1024, 1, false);
+        axiom::TRLMap::PublishedRelocationScratchUpperBound(
+            kAccountingBatch, 1, false);
     const uint64_t stable_insert_scratch =
-        axiom::TRLMap::PublishedRelocationScratchUpperBound(1024, 1, true);
+        axiom::TRLMap::PublishedRelocationScratchUpperBound(
+            kAccountingBatch, 1, true);
     if (compact_scratch >= 65u * 40u ||
-        direct_insert_scratch != 1024u * 9u ||
-        stable_insert_scratch != 1024u * 9u + 8u * 24u) {
+        direct_insert_scratch != kAccountingBatch * 8u + 8u * 24u ||
+        stable_insert_scratch != kAccountingBatch * 9u + 8u * 24u) {
         std::cerr << "published relocation scratch accounting mismatch\n";
         return 1;
     }
@@ -457,8 +460,14 @@ int main() {
             bulk_source_cfg, bulk_destination_cfg},
         1, "", false);
     bulk_map.SetInsertDeltaCap(0);
+    // One source in each two-bit high-hash domain. The retirement test below
+    // proves that a committed domain disappears independently while every
+    // not-yet-committed domain remains readable.
     std::vector<uint64_t> bulk_hashes{
-        kNewcomer, kFirst, kNextWidthAlias, kLater};
+        UINT64_C(0x1000000000001234),
+        UINT64_C(0x5000000000005678),
+        UINT64_C(0x9000000000009abc),
+        UINT64_C(0xd00000000000def0)};
     bulk_map.PutHashBatch(
         bulk_hashes.data(), bulk_hashes.size(), 0, std::string());
     uint64_t bulk_inserted = 0;
@@ -490,11 +499,31 @@ int main() {
             return 1;
         }
     }
-    if (bulk_map.RetirePublishedRouteSourceLevel(
-            0, bulk_hashes.size(), bulk_inserted) != bulk_hashes.size() ||
+    uint64_t bulk_retired = 0;
+    constexpr unsigned kBulkDomainBits = 2;
+    for (uint64_t domain = 0; domain < (uint64_t{1} << kBulkDomainBits);
+         ++domain) {
+        uint64_t expected = 0;
+        for (uint64_t hash : bulk_hashes)
+            expected += (hash >> (64 - kBulkDomainBits)) == domain;
+        bulk_retired += bulk_map.RetirePublishedRouteSourceDomain(
+            0, kBulkDomainBits, domain, expected, expected);
+        for (uint64_t hash : bulk_hashes) {
+            const bool domain_committed =
+                (hash >> (64 - kBulkDomainBits)) <= domain;
+            if (!ExpectRoute(bulk_map, hash, 0, !domain_committed,
+                             "source-domain retirement") ||
+                !ExpectRoute(bulk_map, hash, 1, true,
+                             "source-domain destination")) {
+                return 1;
+            }
+        }
+    }
+    if (bulk_retired != bulk_hashes.size() ||
+        bulk_inserted != bulk_hashes.size() ||
         bulk_map.GetLevelPackedEntryCount(0) != 0 ||
         bulk_map.GetLevelPackedEntryCount(1) != bulk_hashes.size()) {
-        std::cerr << "bulk source terminal reset mismatch\n";
+        std::cerr << "bulk source-domain retirement mismatch\n";
         return 1;
     }
     for (uint64_t hash : bulk_hashes) {

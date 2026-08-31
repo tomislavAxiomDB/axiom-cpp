@@ -163,7 +163,9 @@ private:
     size_t last_record_sst_index_ = 0;
 
     uint8_t* read_buffer_ = nullptr;       // O_DIRECT-aligned, for reading pages
-    MmapLargeVector<uint8_t> logical_buffer_;  // KV stream (valid page headers stripped)
+    MmapLargeVector<uint8_t> logical_buffer_{
+        MmapLargeAllocator<uint8_t>("axiom-reader-work")};
+    // KV stream (valid page headers stripped)
     size_t parse_pos_ = 0;
     size_t run_stream_offset_ = 0;         // bytes consumed from run so far (for logging positions)
 

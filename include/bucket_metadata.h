@@ -14,13 +14,167 @@
 #include <sstream>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <optional>
+#include <memory>
+#include <new>
 #include <system_error>
+#include <type_traits>
 #include <zstd.h>
 #include "fence_restart.h"
 #include "varint.h"
 
 namespace axiom {
+
+// Exact glibc-side footprint of every live BucketMetadata-owned allocation,
+// including unpublished compaction inputs and output/seal snapshots.  The
+// published fence ledger alone cannot see those transient duplicate objects.
+struct BucketMetadataHeapStats {
+    uint64_t current_requested_bytes = 0;
+    uint64_t current_usable_bytes = 0;
+    uint64_t current_chunk_bytes = 0;
+    uint64_t peak_requested_bytes = 0;
+    uint64_t peak_usable_bytes = 0;
+    uint64_t peak_chunk_bytes = 0;
+    uint64_t current_allocations = 0;
+    uint64_t peak_allocations = 0;
+    uint64_t allocation_calls = 0;
+    uint64_t deallocation_calls = 0;
+};
+
+void RecordBucketMetadataAllocation(void* pointer,
+                                    uint64_t requested_bytes) noexcept;
+void RecordBucketMetadataDeallocation(void* pointer,
+                                      uint64_t requested_bytes) noexcept;
+BucketMetadataHeapStats GetBucketMetadataHeapStats() noexcept;
+
+template <typename T>
+class BucketMetadataAllocator {
+public:
+    using value_type = T;
+    using propagate_on_container_move_assignment = std::true_type;
+    using is_always_equal = std::true_type;
+
+    BucketMetadataAllocator() noexcept = default;
+    template <typename U>
+    BucketMetadataAllocator(const BucketMetadataAllocator<U>&) noexcept {}
+
+    [[nodiscard]] T* allocate(std::size_t count) {
+        T* pointer = std::allocator<T>{}.allocate(count);
+        RecordBucketMetadataAllocation(
+            pointer, static_cast<uint64_t>(count) * sizeof(T));
+        return pointer;
+    }
+
+    void deallocate(T* pointer, std::size_t count) noexcept {
+        RecordBucketMetadataDeallocation(
+            pointer, static_cast<uint64_t>(count) * sizeof(T));
+        std::allocator<T>{}.deallocate(pointer, count);
+    }
+
+    template <typename U>
+    struct rebind {
+        using other = BucketMetadataAllocator<U>;
+    };
+};
+
+template <typename T, typename U>
+bool operator==(const BucketMetadataAllocator<T>&,
+                const BucketMetadataAllocator<U>&) noexcept {
+    return true;
+}
+
+template <typename T, typename U>
+bool operator!=(const BucketMetadataAllocator<T>&,
+                const BucketMetadataAllocator<U>&) noexcept {
+    return false;
+}
+
+template <typename T>
+class BucketMetadataVector
+    : public std::vector<T, BucketMetadataAllocator<T>> {
+    using Base = std::vector<T, BucketMetadataAllocator<T>>;
+
+public:
+    using Base::Base;
+    using Base::operator=;
+
+    BucketMetadataVector() = default;
+    BucketMetadataVector(const BucketMetadataVector&) = default;
+    BucketMetadataVector(BucketMetadataVector&&) noexcept = default;
+    BucketMetadataVector& operator=(const BucketMetadataVector&) = default;
+    BucketMetadataVector& operator=(BucketMetadataVector&&) noexcept = default;
+
+    template <typename OtherAllocator>
+    BucketMetadataVector(const std::vector<T, OtherAllocator>& other)
+        : Base(other.begin(), other.end()) {}
+
+    template <typename OtherAllocator>
+    BucketMetadataVector(std::vector<T, OtherAllocator>&& other)
+        : Base(std::make_move_iterator(other.begin()),
+               std::make_move_iterator(other.end())) {}
+
+    template <typename OtherAllocator>
+    BucketMetadataVector& operator=(
+        const std::vector<T, OtherAllocator>& other) {
+        this->assign(other.begin(), other.end());
+        return *this;
+    }
+
+    template <typename OtherAllocator>
+    BucketMetadataVector& operator=(std::vector<T, OtherAllocator>&& other) {
+        this->assign(std::make_move_iterator(other.begin()),
+                     std::make_move_iterator(other.end()));
+        return *this;
+    }
+};
+
+template <typename T, typename U, typename OtherAllocator,
+          std::enable_if_t<
+              !std::is_same_v<T, U> ||
+              !std::is_same_v<OtherAllocator,
+                              BucketMetadataAllocator<T>>, int> = 0>
+bool operator==(const BucketMetadataVector<T>& lhs,
+                const std::vector<U, OtherAllocator>& rhs) {
+    return lhs.size() == rhs.size() &&
+           std::equal(lhs.begin(), lhs.end(), rhs.begin(),
+                      [](const auto& a, const auto& b) { return a == b; });
+}
+
+template <typename T, typename U, typename OtherAllocator,
+          std::enable_if_t<
+              !std::is_same_v<T, U> ||
+              !std::is_same_v<OtherAllocator,
+                              BucketMetadataAllocator<T>>, int> = 0>
+bool operator==(const std::vector<U, OtherAllocator>& lhs,
+                const BucketMetadataVector<T>& rhs) {
+    return rhs == lhs;
+}
+
+template <typename T, typename U, typename OtherAllocator,
+          std::enable_if_t<
+              !std::is_same_v<T, U> ||
+              !std::is_same_v<OtherAllocator,
+                              BucketMetadataAllocator<T>>, int> = 0>
+bool operator!=(const BucketMetadataVector<T>& lhs,
+                const std::vector<U, OtherAllocator>& rhs) {
+    return !(lhs == rhs);
+}
+
+template <typename T, typename U, typename OtherAllocator,
+          std::enable_if_t<
+              !std::is_same_v<T, U> ||
+              !std::is_same_v<OtherAllocator,
+                              BucketMetadataAllocator<T>>, int> = 0>
+bool operator!=(const std::vector<U, OtherAllocator>& lhs,
+                const BucketMetadataVector<T>& rhs) {
+    return !(lhs == rhs);
+}
+
+using BucketMetadataBytes = BucketMetadataVector<uint8_t>;
+using BucketMetadataRange =
+    std::pair<BucketMetadataBytes, BucketMetadataBytes>;
+using BucketMetadataRanges = BucketMetadataVector<BucketMetadataRange>;
 
 // Chunk entry for hierarchical binary search
 // Each chunk represents a contiguous range of pages with non-overlapping key ranges
@@ -39,10 +193,13 @@ struct ChunkEntry {
     // Number of separators in this chunk (for metadata reporting without decompression)
     uint32_t num_separators = 0;
     
-    // Compressed chunk data (zstd-compressed separators within this chunk)
-    size_t compressed_size = 0;  // Size of compressed data
-    std::vector<uint8_t> compressed_data;  // Compressed separators for pages within this chunk
+    // Compressed chunk data (zstd-compressed separators within this chunk).
+    // Its vector already owns the authoritative length; retaining a second
+    // size_t cost eight bytes per resident chunk and could disagree with it.
+    BucketMetadataBytes compressed_data;
 };
+static_assert(sizeof(ChunkEntry) == 56,
+              "ChunkEntry resident layout changed unexpectedly");
 
 // Bucket metadata: in-memory representation of bucket metadata files
 struct BucketMetadata {
@@ -66,10 +223,10 @@ struct BucketMetadata {
     // Flat array: all fence pointer data, tightly packed
     // Entry size = prefix_length + 4 bytes (prefix_bytes + 3-byte diff_depth + 1-byte differentiator)
     // Format per entry: [prefix_bytes...] [diff_depth_high] [diff_depth_mid] [diff_depth_low] [differentiator]
-    std::vector<uint8_t> fence_pointers_raw;
+    BucketMetadataBytes fence_pointers_raw;
     
     // Valid pages bitmap: 1 bit per page, 8 pages per byte
-    std::vector<uint8_t> valid_pages_bitmap;
+    BucketMetadataBytes valid_pages_bitmap;
     
     // Old stuff - likely to be deleted
     // // Prefix lengths: 2 bits per page, packed (4 pages per byte)
@@ -80,7 +237,7 @@ struct BucketMetadata {
     // std::vector<uint8_t> prefix_lengths;
     
     // SSTable IDs in this bucket (sorted)
-    std::vector<uint64_t> sstable_ids;
+    BucketMetadataVector<uint64_t> sstable_ids;
 
     // True when the first live SST begins with the continuation of a record
     // whose first bytes were in an incrementally retired predecessor SST.
@@ -91,11 +248,11 @@ struct BucketMetadata {
     // Inter-chunk separators (uncompressed, for top-level binary search)
     // Each separator is the minimal key that separates one chunk from the next
     // Format: [varint(length)][separator_bytes] for each separator
-    std::vector<std::vector<uint8_t>> chunk_separators;
+    BucketMetadataVector<BucketMetadataBytes> chunk_separators;
     
     // Chunks for hierarchical binary search
     // Built from page metadata to enable efficient key lookups
-    std::vector<ChunkEntry> chunks;
+    BucketMetadataVector<ChunkEntry> chunks;
 
 private:
     // Derived once at the metadata publication boundary, immediately before
@@ -110,8 +267,7 @@ public:
     // Exact key intervals covered by a partial, durably published compaction
     // output. One interval advances per merge partition. Persisted in .rmeta
     // so bottom-tier redirects can be reconstructed after a crash.
-    std::vector<std::pair<std::vector<uint8_t>, std::vector<uint8_t>>>
-        published_key_ranges;
+    BucketMetadataRanges published_key_ranges;
 
     // Pages per SSTable (constant: all SSTables except last have 16384 pages)
     static constexpr size_t PAGES_PER_SSTABLE = 16384;
@@ -406,7 +562,10 @@ public:
         return 0;  // Equal
     }
 
-    int compare_key_to_separator(const std::vector<uint8_t>& key, const std::vector<uint8_t>& separator) const {
+    template <typename Allocator>
+    int compare_key_to_separator(
+        const std::vector<uint8_t>& key,
+        const std::vector<uint8_t, Allocator>& separator) const {
         return compare_key_to_separator(key, separator.data(), separator.size());
     }
     
@@ -801,6 +960,23 @@ public:
     // legacy bmeta/vpmeta/csmeta triplet this has a single atomic rename commit
     // point, which is required before a compaction may retire source SSTs.
     std::error_code save_runmeta_atomic(const std::string& data_directory) const;
+    std::optional<uint64_t> runmeta_encoded_bytes() const;
+
+    // Progressive compaction persists each partition-local metadata image
+    // independently.  The tiny manifest is the commit point naming the exact
+    // set of durable fragments; load_from_disk reconstructs the ordinary flat
+    // BucketMetadata image in partition order.  A terminal .rmeta supersedes
+    // the manifest and fragments.
+    std::error_code save_runmeta_fragment_atomic(
+        const std::string& data_directory,
+        uint32_t fragment_ordinal) const;
+    static std::error_code save_runmeta_manifest_atomic(
+        const std::string& data_directory,
+        const std::string& bucket_id,
+        const std::vector<uint32_t>& fragment_ordinals);
+    static std::error_code remove_runmeta_fragments(
+        const std::string& data_directory,
+        const std::string& bucket_id);
 
     // Return the live suffix after removing `sstable_count` complete leading
     // SSTs.  The cut is accepted only when no retained fence chunk begins in
@@ -923,7 +1099,7 @@ public:
         os << "Chunk " << chunk_index << ":" << std::endl;
         os << "  Page range: [" << chunk.start_page_index << ", " << chunk.end_page_index << ")" << std::endl;
         os << "  Number of separators: " << chunk.num_separators << std::endl;
-        os << "  Compressed size: " << chunk.compressed_size << " bytes" << std::endl;
+        os << "  Compressed size: " << chunk.compressed_data.size() << " bytes" << std::endl;
         
         // Decompress and parse separators
         std::vector<uint8_t> decompressed = decompress_chunk_data(chunk);

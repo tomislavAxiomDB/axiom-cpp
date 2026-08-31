@@ -1,6 +1,7 @@
 #include "compaction_read_pipeline.h"
 
 #include "io_account.h"
+#include "vma_name.h"
 
 #include <liburing.h>
 #include <pthread.h>
@@ -64,6 +65,7 @@ struct CompactionReadPipeline::State {
 #if defined(__linux__)
         (void)pthread_setname_np(pthread_self(), "axiom-cmp-io");
 #endif
+        NameCurrentThreadStack();
         for (;;) {
             std::shared_ptr<Request> request;
             bool wait_for_completion = false;

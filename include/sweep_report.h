@@ -28,6 +28,7 @@
 #include "bucket_metadata.h"
 #include "database.h"
 #include "io_account.h"
+#include "vma_name.h"
 
 namespace axiom {
 
@@ -60,6 +61,7 @@ private:
 
     void Run() {
         pthread_setname_np(pthread_self(), "axiom-swrep");
+        NameCurrentThreadStack();
         uint64_t pn[S_COUNT], pns[S_COUNT];
         for (int i = 0; i < S_COUNT; ++i) {
             const auto g = db_.GetSegment(i);

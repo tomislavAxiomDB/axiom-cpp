@@ -108,6 +108,14 @@ size_t rinne_block_size(uint64_t h) {
     }
     return pool().GetBlockSize(hid(h));
 }
+size_t rinne_request_block_size(size_t requested_size) {
+    const std::uint32_t ci =
+        axiom::PoolHandleWord::smallest_class_at_least(requested_size);
+    if (ci != 0)
+        return axiom::PoolHandleWord::block_size_for_class(ci);
+    if (requested_size == 0 || requested_size > SIZE_MAX - 4095u) return 0;
+    return (requested_size + 4095u) & ~size_t{4095u};
+}
 void rinne_trim(void) { pool().TrimMemory(); }
 
 void rinne_get_memory_stats(rinne_memory_stats* out) {

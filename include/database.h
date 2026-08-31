@@ -527,6 +527,18 @@ public:
         uint64_t retired_reader_wait_ns;
     };
     CompactionConcurrencyStats GetCompactionConcurrencyStats() const;
+    struct RouteTransientMemoryStats {
+        uint64_t sequence = 0;
+        uint64_t scratch_reserved_live_bytes = 0;
+        uint64_t scratch_reserved_peak_bytes = 0;
+        uint64_t map_debt_reserved_live_bytes = 0;
+        uint64_t map_debt_reserved_peak_bytes = 0;
+        uint64_t map_transient_reserved_live_bytes = 0;
+        uint64_t map_transient_reserved_peak_bytes = 0;
+        uint64_t gate_reserved_live_bytes = 0;
+        uint64_t gate_reserved_peak_bytes = 0;
+    };
+    RouteTransientMemoryStats GetRouteTransientMemoryStats() const;
     
     // Force flush of all memtables to SSTables (blocks until complete)
     // Useful for testing and ensuring data is persisted to disk
@@ -1401,7 +1413,7 @@ private:
     absl::flat_hash_map<uint16_t, uint16_t> bucket_route_redirects_;
     struct BucketRangeRedirect {
         uint16_t output = 0;
-        std::vector<std::pair<std::vector<uint8_t>, std::vector<uint8_t>>> ranges;
+        BucketMetadataRanges ranges;
     };
     // Bounded by active compactions x partition count, never by entries. It
     // lets stale source fingerprints reach already-sealed destination ranges
@@ -1686,7 +1698,7 @@ private:
         uint16_t route_value = 0;
         std::optional<uint16_t> old_bucket;
         uint16_t new_bucket = 0;
-        std::vector<std::pair<std::vector<uint8_t>, std::vector<uint8_t>>> ranges;
+        BucketMetadataRanges ranges;
     } bottom_transition_;
     uint16_t bottom_route_value_ = 0;
     std::optional<uint16_t> bottom_resident_bucket_;

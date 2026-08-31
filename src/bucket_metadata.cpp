@@ -1,4 +1,7 @@
 #include "bucket_metadata.h"
+#include "heap_accounting.h"
+
+#include <malloc.h>
 #include "varint.h"
 #include <fstream>
 #include <sstream>
@@ -10,6 +13,7 @@
 #include <cerrno>
 #include <cstring>
 #include <limits>
+#include <mutex>
 #include <type_traits>
 #include <sys/stat.h>
 
@@ -17,12 +21,96 @@ namespace axiom {
 
 namespace {
 
+struct BucketMetadataHeapCounters {
+    std::mutex mutex;
+    BucketMetadataHeapStats stats;
+};
+
+BucketMetadataHeapCounters& MetadataHeapCounters() {
+    static BucketMetadataHeapCounters counters;
+    return counters;
+}
+
+struct AllocationFootprint {
+    uint64_t usable = 0;
+    uint64_t chunk = 0;
+};
+
+AllocationFootprint MetadataAllocationFootprint(void* pointer) noexcept {
+    if (pointer == nullptr) return {};
+    const uint64_t usable = malloc_usable_size(pointer);
+    const size_t raw_size = *(reinterpret_cast<const size_t*>(pointer) - 1);
+    const uint64_t chunk = raw_size & ~static_cast<size_t>(0x7);
+    return {usable, chunk};
+}
+
+}  // namespace
+
+void RecordBucketMetadataAllocation(void* pointer,
+                                    uint64_t requested_bytes) noexcept {
+    if (pointer == nullptr) return;
+    const AllocationFootprint footprint =
+        MetadataAllocationFootprint(pointer);
+    auto& counters = MetadataHeapCounters();
+    std::lock_guard<std::mutex> lock(counters.mutex);
+    auto& stats = counters.stats;
+    stats.current_requested_bytes += requested_bytes;
+    stats.current_usable_bytes += footprint.usable;
+    stats.current_chunk_bytes += footprint.chunk;
+    ++stats.current_allocations;
+    ++stats.allocation_calls;
+    stats.peak_requested_bytes = std::max(
+        stats.peak_requested_bytes, stats.current_requested_bytes);
+    stats.peak_usable_bytes = std::max(
+        stats.peak_usable_bytes, stats.current_usable_bytes);
+    stats.peak_chunk_bytes = std::max(
+        stats.peak_chunk_bytes, stats.current_chunk_bytes);
+    stats.peak_allocations = std::max(
+        stats.peak_allocations, stats.current_allocations);
+}
+
+void RecordBucketMetadataDeallocation(void* pointer,
+                                      uint64_t requested_bytes) noexcept {
+    if (pointer == nullptr) return;
+    const AllocationFootprint footprint =
+        MetadataAllocationFootprint(pointer);
+    auto& counters = MetadataHeapCounters();
+    std::lock_guard<std::mutex> lock(counters.mutex);
+    auto& stats = counters.stats;
+    if (stats.current_requested_bytes < requested_bytes ||
+        stats.current_usable_bytes < footprint.usable ||
+        stats.current_chunk_bytes < footprint.chunk ||
+        stats.current_allocations == 0) {
+        std::abort();
+    }
+    stats.current_requested_bytes -= requested_bytes;
+    stats.current_usable_bytes -= footprint.usable;
+    stats.current_chunk_bytes -= footprint.chunk;
+    --stats.current_allocations;
+    ++stats.deallocation_calls;
+}
+
+BucketMetadataHeapStats GetBucketMetadataHeapStats() noexcept {
+    auto& counters = MetadataHeapCounters();
+    std::lock_guard<std::mutex> lock(counters.mutex);
+    return counters.stats;
+}
+
+namespace {
+
 constexpr char kRunMetaMagic[8] = {'A', 'X', 'R', 'M', 'E', 'T', 'A', '1'};
 constexpr uint32_t kRunMetaVersion = 3;
+constexpr char kRunMetaManifestMagic[8] = {
+    'A', 'X', 'R', 'M', 'A', 'N', 'F', '1'};
+constexpr uint32_t kRunMetaManifestVersion = 1;
+constexpr uint32_t kMaxRunMetaFragments = 1U << 20;
 constexpr uint64_t kMaxRunMetaBytes = 4ULL * 1024 * 1024 * 1024;
+constexpr size_t kRunMetaWriteBufferBytes = 8ULL * 1024 * 1024;
+constexpr uint64_t kRunMetaChecksumSeed = 1469598103934665603ULL;
+using RunMetadataIoBytes = TrackedHeapVector<
+    uint8_t, TrackedHeapTag::kRunMetadataIo>;
 
-uint64_t RunMetaChecksum(const uint8_t* p, size_t n) {
-    uint64_t h = 1469598103934665603ULL;
+uint64_t ExtendRunMetaChecksum(uint64_t h, const uint8_t* p, size_t n) {
     for (size_t i = 0; i < n; ++i) {
         h ^= p[i];
         h *= 1099511628211ULL;
@@ -30,12 +118,8 @@ uint64_t RunMetaChecksum(const uint8_t* p, size_t n) {
     return h;
 }
 
-template <typename T>
-void AppendScalar(std::vector<uint8_t>& out, T value) {
-    static_assert(std::is_integral_v<T>);
-    const size_t old = out.size();
-    out.resize(old + sizeof(T));
-    std::memcpy(out.data() + old, &value, sizeof(T));
+uint64_t RunMetaChecksum(const uint8_t* p, size_t n) {
+    return ExtendRunMetaChecksum(kRunMetaChecksumSeed, p, n);
 }
 
 template <typename T>
@@ -45,6 +129,14 @@ bool ConsumeScalar(const std::vector<uint8_t>& in, size_t& off, T* value) {
     std::memcpy(value, in.data() + off, sizeof(T));
     off += sizeof(T);
     return true;
+}
+
+template <typename T>
+void AppendScalar(std::vector<uint8_t>* out, T value) {
+    static_assert(std::is_integral_v<T>);
+    const size_t offset = out->size();
+    out->resize(offset + sizeof(T));
+    std::memcpy(out->data() + offset, &value, sizeof(T));
 }
 
 bool WriteAll(int fd, const uint8_t* p, size_t n) {
@@ -60,6 +152,171 @@ bool WriteAll(int fd, const uint8_t* p, size_t n) {
     }
     return true;
 }
+
+std::string RunMetaPath(const std::string& data_directory,
+                        const std::string& bucket_id) {
+    return data_directory + "/" + bucket_id + ".rmeta";
+}
+
+std::string RunMetaManifestPath(const std::string& data_directory,
+                                const std::string& bucket_id) {
+    return data_directory + "/" + bucket_id + ".rmanifest";
+}
+
+std::string RunMetaFragmentPath(const std::string& data_directory,
+                                const std::string& bucket_id,
+                                uint32_t fragment_ordinal) {
+    return data_directory + "/" + bucket_id + ".rfrag-" +
+           std::to_string(fragment_ordinal);
+}
+
+std::error_code SyncDirectory(const std::string& data_directory) {
+    const int fd = ::open(data_directory.c_str(),
+                          O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return std::error_code(errno, std::system_category());
+    if (::fsync(fd) != 0) {
+        const int e = errno;
+        ::close(fd);
+        return std::error_code(e, std::system_category());
+    }
+    if (::close(fd) != 0)
+        return std::error_code(errno, std::system_category());
+    return {};
+}
+
+std::error_code AtomicReplaceBytes(const std::string& data_directory,
+                                   const std::string& path,
+                                   const uint8_t* data,
+                                   size_t size) {
+    const std::string tmp = path + ".tmp";
+    const int fd = ::open(tmp.c_str(),
+                          O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return std::error_code(errno, std::system_category());
+    if (!WriteAll(fd, data, size) || ::fsync(fd) != 0) {
+        const int e = errno ? errno : EIO;
+        ::close(fd);
+        std::error_code ignored;
+        std::filesystem::remove(tmp, ignored);
+        return std::error_code(e, std::system_category());
+    }
+    if (::close(fd) != 0) {
+        const int e = errno;
+        std::error_code ignored;
+        std::filesystem::remove(tmp, ignored);
+        return std::error_code(e, std::system_category());
+    }
+    std::error_code ec;
+    std::filesystem::rename(tmp, path, ec);
+    if (ec) {
+        std::error_code ignored;
+        std::filesystem::remove(tmp, ignored);
+        return ec;
+    }
+    return SyncDirectory(data_directory);
+}
+
+bool AddRunMetaEncodedBytes(uint64_t* total, uint64_t bytes) {
+    if (*total > kMaxRunMetaBytes ||
+        bytes > kMaxRunMetaBytes - *total)
+        return false;
+    *total += bytes;
+    return true;
+}
+
+std::optional<uint64_t> RunMetaEncodedBytes(
+    const BucketMetadata& metadata) {
+    uint64_t bytes = 0;
+    const auto add = [&](uint64_t amount) {
+        return AddRunMetaEncodedBytes(&bytes, amount);
+    };
+    if (!add(sizeof(kRunMetaMagic)) || !add(sizeof(uint32_t) * 2) ||
+        !add(sizeof(uint8_t) * 8) || !add(sizeof(uint64_t) * 5))
+        return std::nullopt;
+    for (size_t i = 0; i < metadata.sstable_ids.size(); ++i) {
+        if (!add(sizeof(uint64_t))) return std::nullopt;
+    }
+    for (const ChunkEntry& chunk : metadata.chunks) {
+        if (!add(sizeof(uint64_t) * 4 + sizeof(uint32_t)) ||
+            !add(static_cast<uint64_t>(chunk.compressed_data.size())))
+            return std::nullopt;
+    }
+    for (const auto& separator : metadata.chunk_separators) {
+        if (!add(sizeof(uint64_t)) ||
+            !add(static_cast<uint64_t>(separator.size())))
+            return std::nullopt;
+    }
+    for (const auto& range : metadata.published_key_ranges) {
+        if (!add(sizeof(uint64_t)) ||
+            !add(static_cast<uint64_t>(range.first.size())) ||
+            !add(sizeof(uint64_t)) ||
+            !add(static_cast<uint64_t>(range.second.size())))
+            return std::nullopt;
+    }
+    if (!add(static_cast<uint64_t>(metadata.valid_pages_bitmap.size())) ||
+        !add(sizeof(uint64_t)))
+        return std::nullopt;
+    return bytes;
+}
+
+// The durable format is unchanged: this writer emits the same native-endian
+// byte stream and trailing FNV checksum as the former monolithic vector. Its
+// only owned payload storage is a fixed 8 MiB staging buffer. Large resident
+// fields (notably the valid-page bitmap and compressed fence blobs) can flow
+// directly from the immutable metadata image to the file, so progressive
+// publication never materializes another run-sized byte image.
+class RunMetaStreamWriter {
+public:
+    explicit RunMetaStreamWriter(int fd)
+        : fd_(fd), buffer_(kRunMetaWriteBufferBytes) {}
+
+    template <typename T>
+    bool AppendScalar(T value) {
+        static_assert(std::is_integral_v<T>);
+        return AppendPayload(reinterpret_cast<const uint8_t*>(&value),
+                             sizeof(value));
+    }
+
+    bool AppendPayload(const uint8_t* data, size_t size) {
+        if (size == 0) return true;
+        checksum_ = ExtendRunMetaChecksum(checksum_, data, size);
+        payload_bytes_ += static_cast<uint64_t>(size);
+
+        while (size != 0) {
+            if (used_ == 0 && size >= buffer_.size())
+                return WriteAll(fd_, data, size);
+            const size_t available = buffer_.size() - used_;
+            const size_t copied = std::min(size, available);
+            std::memcpy(buffer_.data() + used_, data, copied);
+            used_ += copied;
+            data += copied;
+            size -= copied;
+            if (used_ == buffer_.size() && !Flush()) return false;
+        }
+        return true;
+    }
+
+    bool Finish(uint64_t expected_encoded_bytes) {
+        if (payload_bytes_ + sizeof(uint64_t) != expected_encoded_bytes)
+            return false;
+        if (!Flush()) return false;
+        return WriteAll(fd_, reinterpret_cast<const uint8_t*>(&checksum_),
+                        sizeof(checksum_));
+    }
+
+private:
+    bool Flush() {
+        if (used_ == 0) return true;
+        if (!WriteAll(fd_, buffer_.data(), used_)) return false;
+        used_ = 0;
+        return true;
+    }
+
+    int fd_;
+    RunMetadataIoBytes buffer_;
+    size_t used_ = 0;
+    uint64_t payload_bytes_ = 0;
+    uint64_t checksum_ = kRunMetaChecksumSeed;
+};
 
 std::error_code ValidateConfiguredFenceFormat(const BucketMetadata& metadata,
                                               const char* operation) {
@@ -78,10 +335,102 @@ std::error_code ValidateConfiguredFenceFormat(const BucketMetadata& metadata,
     return {};
 }
 
-std::error_code LoadRunMeta(const std::string& data_directory,
-                            const std::string& bucket_id,
-                            BucketMetadata* out) {
-    const std::string path = data_directory + "/" + bucket_id + ".rmeta";
+std::error_code SaveRunMetaImageAtomic(
+    const BucketMetadata& metadata,
+    const std::string& data_directory,
+    const std::string& path,
+    const char* operation) {
+    if (const std::error_code format =
+            ValidateConfiguredFenceFormat(metadata, operation);
+        format)
+        return format;
+
+    const std::optional<uint64_t> encoded_bytes =
+        RunMetaEncodedBytes(metadata);
+    if (!encoded_bytes.has_value())
+        return std::make_error_code(std::errc::file_too_large);
+
+    const std::string tmp = path + ".tmp";
+    const int fd = ::open(tmp.c_str(),
+                          O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return std::error_code(errno, std::system_category());
+    RunMetaStreamWriter writer(fd);
+    bool wrote = writer.AppendPayload(
+        reinterpret_cast<const uint8_t*>(kRunMetaMagic),
+        sizeof(kRunMetaMagic));
+    wrote = wrote && writer.AppendScalar<uint32_t>(kRunMetaVersion);
+    wrote = wrote && writer.AppendScalar<uint32_t>(
+        static_cast<uint32_t>(metadata.prefix_length));
+    wrote = wrote && writer.AppendScalar<uint8_t>(
+        metadata.leading_partial ? 1 : 0);
+    for (unsigned i = 0; wrote && i < 7; ++i)
+        wrote = writer.AppendScalar<uint8_t>(0);
+    wrote = wrote && writer.AppendScalar<uint64_t>(
+        metadata.sstable_ids.size());
+    wrote = wrote && writer.AppendScalar<uint64_t>(metadata.chunks.size());
+    wrote = wrote && writer.AppendScalar<uint64_t>(
+        metadata.chunk_separators.size());
+    wrote = wrote && writer.AppendScalar<uint64_t>(
+        metadata.valid_pages_bitmap.size());
+    wrote = wrote && writer.AppendScalar<uint64_t>(
+        metadata.published_key_ranges.size());
+    for (uint64_t sid : metadata.sstable_ids)
+        wrote = wrote && writer.AppendScalar<uint64_t>(sid);
+    for (const ChunkEntry& chunk : metadata.chunks) {
+        wrote = wrote && writer.AppendScalar<uint64_t>(
+            chunk.start_page_index);
+        wrote = wrote && writer.AppendScalar<uint64_t>(chunk.end_page_index);
+        wrote = wrote && writer.AppendScalar<uint64_t>(
+            chunk.readable_end_page_index);
+        wrote = wrote && writer.AppendScalar<uint32_t>(chunk.num_separators);
+        wrote = wrote && writer.AppendScalar<uint64_t>(
+            chunk.compressed_data.size());
+        wrote = wrote && writer.AppendPayload(
+            chunk.compressed_data.data(), chunk.compressed_data.size());
+    }
+    for (const auto& separator : metadata.chunk_separators) {
+        wrote = wrote && writer.AppendScalar<uint64_t>(separator.size());
+        wrote = wrote && writer.AppendPayload(separator.data(), separator.size());
+    }
+    for (const auto& range : metadata.published_key_ranges) {
+        wrote = wrote && writer.AppendScalar<uint64_t>(range.first.size());
+        wrote = wrote && writer.AppendPayload(range.first.data(),
+                                              range.first.size());
+        wrote = wrote && writer.AppendScalar<uint64_t>(range.second.size());
+        wrote = wrote && writer.AppendPayload(range.second.data(),
+                                              range.second.size());
+    }
+    wrote = wrote && writer.AppendPayload(
+        metadata.valid_pages_bitmap.data(),
+        metadata.valid_pages_bitmap.size());
+    wrote = wrote && writer.Finish(*encoded_bytes);
+    if (!wrote || ::fsync(fd) != 0) {
+        const int e = errno ? errno : EIO;
+        ::close(fd);
+        std::error_code ignored;
+        std::filesystem::remove(tmp, ignored);
+        return std::error_code(e, std::system_category());
+    }
+    if (::close(fd) != 0) {
+        const int e = errno;
+        std::error_code ignored;
+        std::filesystem::remove(tmp, ignored);
+        return std::error_code(e, std::system_category());
+    }
+    std::error_code ec;
+    std::filesystem::rename(tmp, path, ec);
+    if (ec) {
+        std::error_code ignored;
+        std::filesystem::remove(tmp, ignored);
+        return ec;
+    }
+    return SyncDirectory(data_directory);
+}
+
+std::error_code LoadRunMetaImage(const std::string& data_directory,
+                                 const std::string& bucket_id,
+                                 const std::string& path,
+                                 BucketMetadata* out) {
     int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return std::error_code(errno, std::system_category());
     struct stat st {};
@@ -169,7 +518,6 @@ std::error_code LoadRunMeta(const std::string& data_directory,
             off > buf.size() || buf.size() - off < sizeof(uint64_t) ||
             compressed > buf.size() - off - sizeof(uint64_t))
             return std::make_error_code(std::errc::illegal_byte_sequence);
-        c.compressed_size = static_cast<size_t>(compressed);
         c.compressed_data.assign(buf.begin() + static_cast<ptrdiff_t>(off),
                                  buf.begin() + static_cast<ptrdiff_t>(off + compressed));
         off += static_cast<size_t>(compressed);
@@ -233,6 +581,190 @@ std::error_code LoadRunMeta(const std::string& data_directory,
             return ec ? ec : std::make_error_code(std::errc::no_such_file_or_directory);
     }
     *out = std::move(parsed);
+    return {};
+}
+
+std::error_code ReadBoundedFile(const std::string& path,
+                                uint64_t max_bytes,
+                                std::vector<uint8_t>* out) {
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return std::error_code(errno, std::system_category());
+    struct stat st {};
+    if (::fstat(fd, &st) != 0 || st.st_size < 0 ||
+        static_cast<uint64_t>(st.st_size) > max_bytes) {
+        const int e = errno ? errno : EFBIG;
+        ::close(fd);
+        return std::error_code(e, std::system_category());
+    }
+    out->resize(static_cast<size_t>(st.st_size));
+    size_t got = 0;
+    while (got < out->size()) {
+        const ssize_t n = ::read(fd, out->data() + got, out->size() - got);
+        if (n > 0) {
+            got += static_cast<size_t>(n);
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        ::close(fd);
+        return std::make_error_code(std::errc::io_error);
+    }
+    if (::close(fd) != 0)
+        return std::error_code(errno, std::system_category());
+    return {};
+}
+
+std::error_code LoadRunMetaManifest(const std::string& data_directory,
+                                    const std::string& bucket_id,
+                                    BucketMetadata* out) {
+    constexpr uint64_t kMaxManifestBytes =
+        sizeof(kRunMetaManifestMagic) + sizeof(uint32_t) * 2ULL +
+        sizeof(uint32_t) * static_cast<uint64_t>(kMaxRunMetaFragments) +
+        sizeof(uint64_t);
+    std::vector<uint8_t> bytes;
+    if (std::error_code ec = ReadBoundedFile(
+            RunMetaManifestPath(data_directory, bucket_id),
+            kMaxManifestBytes, &bytes);
+        ec)
+        return ec;
+    constexpr size_t kManifestFixed = sizeof(kRunMetaManifestMagic) +
+                                      sizeof(uint32_t) * 2 +
+                                      sizeof(uint64_t);
+    if (bytes.size() < kManifestFixed ||
+        std::memcmp(bytes.data(), kRunMetaManifestMagic,
+                    sizeof(kRunMetaManifestMagic)) != 0)
+        return std::make_error_code(std::errc::illegal_byte_sequence);
+    uint64_t stored_checksum = 0;
+    std::memcpy(&stored_checksum,
+                bytes.data() + bytes.size() - sizeof(stored_checksum),
+                sizeof(stored_checksum));
+    if (RunMetaChecksum(bytes.data(), bytes.size() - sizeof(stored_checksum)) !=
+        stored_checksum)
+        return std::make_error_code(std::errc::illegal_byte_sequence);
+
+    size_t offset = sizeof(kRunMetaManifestMagic);
+    uint32_t version = 0;
+    uint32_t count = 0;
+    if (!ConsumeScalar(bytes, offset, &version) ||
+        version != kRunMetaManifestVersion ||
+        !ConsumeScalar(bytes, offset, &count) || count == 0 ||
+        count > kMaxRunMetaFragments ||
+        offset + static_cast<uint64_t>(count) * sizeof(uint32_t) +
+                sizeof(uint64_t) != bytes.size())
+        return std::make_error_code(std::errc::illegal_byte_sequence);
+    std::vector<uint32_t> fragments(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!ConsumeScalar(bytes, offset, &fragments[i]) ||
+            (i != 0 && fragments[i] <= fragments[i - 1]))
+            return std::make_error_code(std::errc::illegal_byte_sequence);
+    }
+
+    BucketMetadata assembled;
+    assembled.bucket_id = bucket_id;
+    const size_t dash = bucket_id.find('-');
+    if (dash == std::string::npos)
+        return std::make_error_code(std::errc::invalid_argument);
+    try {
+        assembled.bucket_number = std::stoull(bucket_id.substr(dash + 1));
+    } catch (...) {
+        return std::make_error_code(std::errc::invalid_argument);
+    }
+
+    uint64_t base_slot = 0;
+    uint64_t previous_sstable = 0;
+    bool have_previous_sstable = false;
+    const BucketMetadataBytes* previous_last = nullptr;
+    for (size_t ordinal = 0; ordinal < fragments.size(); ++ordinal) {
+        BucketMetadata fragment;
+        if (std::error_code ec = LoadRunMetaImage(
+                data_directory, bucket_id,
+                RunMetaFragmentPath(data_directory, bucket_id,
+                                    fragments[ordinal]),
+                &fragment);
+            ec)
+            return ec;
+        if (fragment.leading_partial || fragment.sstable_ids.empty() ||
+            fragment.chunks.empty() ||
+            fragment.published_key_ranges.size() != 1 ||
+            fragment.chunk_separators.size() + 1 != fragment.chunks.size() ||
+            (ordinal != 0 && fragment.prefix_length != assembled.prefix_length))
+            return std::make_error_code(std::errc::illegal_byte_sequence);
+        if (ordinal == 0) assembled.prefix_length = fragment.prefix_length;
+
+        for (size_t i = 0; i < fragment.sstable_ids.size(); ++i) {
+            const uint64_t sid = fragment.sstable_ids[i];
+            if ((i != 0 && sid <= fragment.sstable_ids[i - 1]) ||
+                (have_previous_sstable && sid <= previous_sstable))
+                return std::make_error_code(std::errc::illegal_byte_sequence);
+            previous_sstable = sid;
+            have_previous_sstable = true;
+        }
+        const uint64_t part_slots = fragment.sstable_ids.size();
+        constexpr uint64_t kBitmapBytesPerSstable =
+            BucketMetadata::PAGES_PER_SSTABLE / 8;
+        if (part_slots > kMaxRunMetaBytes / kBitmapBytesPerSstable ||
+            base_slot > kMaxRunMetaBytes / kBitmapBytesPerSstable - part_slots)
+            return std::make_error_code(std::errc::file_too_large);
+        const uint64_t part_pages =
+            part_slots * BucketMetadata::PAGES_PER_SSTABLE;
+        const uint64_t base_pages =
+            base_slot * BucketMetadata::PAGES_PER_SSTABLE;
+        if (fragment.valid_pages_bitmap.size() >
+            part_slots * kBitmapBytesPerSstable)
+            return std::make_error_code(std::errc::illegal_byte_sequence);
+        uint64_t previous_chunk_end = 0;
+        bool have_previous_chunk = false;
+        for (ChunkEntry& chunk : fragment.chunks) {
+            if (chunk.start_page_index >= chunk.end_page_index ||
+                chunk.end_page_index > part_pages ||
+                (chunk.readable_end_page_index != 0 &&
+                 (chunk.readable_end_page_index < chunk.end_page_index ||
+                  chunk.readable_end_page_index > part_pages)) ||
+                (have_previous_chunk &&
+                 chunk.start_page_index < previous_chunk_end))
+                return std::make_error_code(std::errc::illegal_byte_sequence);
+            previous_chunk_end = chunk.end_page_index;
+            have_previous_chunk = true;
+            chunk.start_page_index += base_pages;
+            chunk.end_page_index += base_pages;
+            if (chunk.readable_end_page_index != 0)
+                chunk.readable_end_page_index += base_pages;
+            assembled.chunks.push_back(std::move(chunk));
+        }
+
+        auto& range = fragment.published_key_ranges.front();
+        if (previous_last != nullptr) {
+            size_t different = 0;
+            const size_t common = std::min(range.first.size(),
+                                           previous_last->size());
+            while (different < common &&
+                   range.first[different] == (*previous_last)[different])
+                ++different;
+            assembled.chunk_separators.emplace_back(
+                range.first.begin(),
+                range.first.begin() + static_cast<ptrdiff_t>(
+                    std::min(different + 1, range.first.size())));
+        }
+        for (auto& separator : fragment.chunk_separators)
+            assembled.chunk_separators.push_back(std::move(separator));
+        assembled.valid_pages_bitmap.insert(
+            assembled.valid_pages_bitmap.end(),
+            fragment.valid_pages_bitmap.begin(),
+            fragment.valid_pages_bitmap.end());
+        base_slot += part_slots;
+        if (ordinal + 1 < fragments.size()) {
+            assembled.valid_pages_bitmap.resize(
+                static_cast<size_t>(base_slot * kBitmapBytesPerSstable), 0);
+        }
+        assembled.sstable_ids.insert(assembled.sstable_ids.end(),
+                                     fragment.sstable_ids.begin(),
+                                     fragment.sstable_ids.end());
+        assembled.published_key_ranges.push_back(std::move(range));
+        previous_last = &assembled.published_key_ranges.back().second;
+    }
+    if (assembled.chunk_separators.size() + 1 != assembled.chunks.size() ||
+        !RunMetaEncodedBytes(assembled).has_value())
+        return std::make_error_code(std::errc::illegal_byte_sequence);
+    *out = std::move(assembled);
     return {};
 }
 
@@ -419,79 +951,72 @@ std::error_code BucketMetadata::load_from_disk(
 // NEW VERSION - Loads chunk-based fence pointer format
 std::error_code BucketMetadata::save_runmeta_atomic(
     const std::string& data_directory) const {
-    if (const std::error_code format =
-            ValidateConfiguredFenceFormat(*this, "run-metadata publication");
-        format)
-        return format;
+    return SaveRunMetaImageAtomic(
+        *this, data_directory, RunMetaPath(data_directory, bucket_id),
+        "run-metadata publication");
+}
 
-    std::vector<uint8_t> buf;
-    buf.insert(buf.end(), std::begin(kRunMetaMagic), std::end(kRunMetaMagic));
-    AppendScalar<uint32_t>(buf, kRunMetaVersion);
-    AppendScalar<uint32_t>(buf, static_cast<uint32_t>(prefix_length));
-    AppendScalar<uint8_t>(buf, leading_partial ? 1 : 0);
-    for (unsigned i = 0; i < 7; ++i) AppendScalar<uint8_t>(buf, 0);
-    AppendScalar<uint64_t>(buf, sstable_ids.size());
-    AppendScalar<uint64_t>(buf, chunks.size());
-    AppendScalar<uint64_t>(buf, chunk_separators.size());
-    AppendScalar<uint64_t>(buf, valid_pages_bitmap.size());
-    AppendScalar<uint64_t>(buf, published_key_ranges.size());
-    for (uint64_t sid : sstable_ids) AppendScalar<uint64_t>(buf, sid);
-    for (const ChunkEntry& c : chunks) {
-        AppendScalar<uint64_t>(buf, c.start_page_index);
-        AppendScalar<uint64_t>(buf, c.end_page_index);
-        AppendScalar<uint64_t>(buf, c.readable_end_page_index);
-        AppendScalar<uint32_t>(buf, c.num_separators);
-        AppendScalar<uint64_t>(buf, c.compressed_data.size());
-        buf.insert(buf.end(), c.compressed_data.begin(), c.compressed_data.end());
-    }
-    for (const auto& sep : chunk_separators) {
-        AppendScalar<uint64_t>(buf, sep.size());
-        buf.insert(buf.end(), sep.begin(), sep.end());
-    }
-    for (const auto& range : published_key_ranges) {
-        AppendScalar<uint64_t>(buf, range.first.size());
-        buf.insert(buf.end(), range.first.begin(), range.first.end());
-        AppendScalar<uint64_t>(buf, range.second.size());
-        buf.insert(buf.end(), range.second.begin(), range.second.end());
-    }
-    buf.insert(buf.end(), valid_pages_bitmap.begin(), valid_pages_bitmap.end());
-    AppendScalar<uint64_t>(buf, RunMetaChecksum(buf.data(), buf.size()));
-    if (buf.size() > kMaxRunMetaBytes)
-        return std::make_error_code(std::errc::file_too_large);
+std::optional<uint64_t> BucketMetadata::runmeta_encoded_bytes() const {
+    return RunMetaEncodedBytes(*this);
+}
 
-    const std::string path = data_directory + "/" + bucket_id + ".rmeta";
-    const std::string tmp = path + ".tmp";
-    int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    if (fd < 0) return std::error_code(errno, std::system_category());
-    if (!WriteAll(fd, buf.data(), buf.size()) || ::fsync(fd) != 0) {
-        const int e = errno ? errno : EIO;
-        ::close(fd);
-        std::error_code ignored;
-        std::filesystem::remove(tmp, ignored);
-        return std::error_code(e, std::system_category());
+std::error_code BucketMetadata::save_runmeta_fragment_atomic(
+    const std::string& data_directory,
+    uint32_t fragment_ordinal) const {
+    return SaveRunMetaImageAtomic(
+        *this, data_directory,
+        RunMetaFragmentPath(data_directory, bucket_id, fragment_ordinal),
+        "run-metadata fragment publication");
+}
+
+std::error_code BucketMetadata::save_runmeta_manifest_atomic(
+    const std::string& data_directory,
+    const std::string& bucket_id,
+    const std::vector<uint32_t>& fragment_ordinals) {
+    if (fragment_ordinals.empty() ||
+        fragment_ordinals.size() > kMaxRunMetaFragments)
+        return std::make_error_code(std::errc::invalid_argument);
+    for (size_t i = 1; i < fragment_ordinals.size(); ++i) {
+        if (fragment_ordinals[i] <= fragment_ordinals[i - 1])
+            return std::make_error_code(std::errc::invalid_argument);
     }
-    if (::close(fd) != 0) {
-        const int e = errno;
-        std::error_code ignored;
-        std::filesystem::remove(tmp, ignored);
-        return std::error_code(e, std::system_category());
-    }
+    std::vector<uint8_t> bytes;
+    bytes.reserve(sizeof(kRunMetaManifestMagic) + sizeof(uint32_t) * 2 +
+                  fragment_ordinals.size() * sizeof(uint32_t) +
+                  sizeof(uint64_t));
+    bytes.insert(bytes.end(), std::begin(kRunMetaManifestMagic),
+                 std::end(kRunMetaManifestMagic));
+    AppendScalar(&bytes, kRunMetaManifestVersion);
+    AppendScalar(&bytes, static_cast<uint32_t>(fragment_ordinals.size()));
+    for (uint32_t fragment : fragment_ordinals)
+        AppendScalar(&bytes, fragment);
+    AppendScalar(&bytes, RunMetaChecksum(bytes.data(), bytes.size()));
+    return AtomicReplaceBytes(
+        data_directory, RunMetaManifestPath(data_directory, bucket_id),
+        bytes.data(), bytes.size());
+}
+
+std::error_code BucketMetadata::remove_runmeta_fragments(
+    const std::string& data_directory,
+    const std::string& bucket_id) {
+    bool removed_any = false;
     std::error_code ec;
-    std::filesystem::rename(tmp, path, ec);
-    if (ec) {
-        std::error_code ignored;
-        std::filesystem::remove(tmp, ignored);
-        return ec;
+    const bool removed_manifest = std::filesystem::remove(
+        RunMetaManifestPath(data_directory, bucket_id), ec);
+    if (ec) return ec;
+    removed_any = removed_manifest;
+    const std::string fragment_prefix = bucket_id + ".rfrag-";
+    for (const auto& entry :
+         std::filesystem::directory_iterator(data_directory, ec)) {
+        if (ec) return ec;
+        if (!entry.is_regular_file()) continue;
+        const std::string name = entry.path().filename().string();
+        if (name.rfind(fragment_prefix, 0) != 0) continue;
+        if (std::filesystem::remove(entry.path(), ec)) removed_any = true;
+        if (ec) return ec;
     }
-    int dfd = ::open(data_directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dfd < 0) return std::error_code(errno, std::system_category());
-    if (::fsync(dfd) != 0) {
-        const int e = errno;
-        ::close(dfd);
-        return std::error_code(e, std::system_category());
-    }
-    ::close(dfd);
-    return {};
+    if (ec) return ec;
+    return removed_any ? SyncDirectory(data_directory) : std::error_code{};
 }
 
 std::optional<BucketMetadata> BucketMetadata::trim_sstable_prefix(
@@ -545,14 +1070,28 @@ std::error_code BucketMetadata::load_from_disk(
     const std::string& bucket_id_param) {
 
     const std::string runmeta_path =
-        data_directory + "/" + bucket_id_param + ".rmeta";
+        RunMetaPath(data_directory, bucket_id_param);
     std::error_code runmeta_ec;
     const bool have_runmeta = std::filesystem::is_regular_file(
         runmeta_path, runmeta_ec);
     if (runmeta_ec == std::errc::no_such_file_or_directory)
         runmeta_ec.clear();
     if (runmeta_ec) return runmeta_ec;
-    if (have_runmeta) return LoadRunMeta(data_directory, bucket_id_param, this);
+    if (have_runmeta) {
+        return LoadRunMetaImage(data_directory, bucket_id_param,
+                                runmeta_path, this);
+    }
+
+    const std::string manifest_path =
+        RunMetaManifestPath(data_directory, bucket_id_param);
+    std::error_code manifest_ec;
+    const bool have_manifest = std::filesystem::is_regular_file(
+        manifest_path, manifest_ec);
+    if (manifest_ec == std::errc::no_such_file_or_directory)
+        manifest_ec.clear();
+    if (manifest_ec) return manifest_ec;
+    if (have_manifest)
+        return LoadRunMetaManifest(data_directory, bucket_id_param, this);
     
     this->bucket_id = bucket_id_param;
     
@@ -631,8 +1170,6 @@ std::error_code BucketMetadata::load_from_disk(
         if (varint_bytes_read == 0) {
             return std::make_error_code(std::errc::invalid_argument);
         }
-        entry.compressed_size = compressed_length;
-        
         // Read compressed_chunk_data
         entry.compressed_data.resize(compressed_length);
         bmeta_file.read(reinterpret_cast<char*>(entry.compressed_data.data()), compressed_length);

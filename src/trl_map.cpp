@@ -2,6 +2,7 @@
 #include "bucket_metadata.h"
 #include "compaction_route_pipeline.h"
 #include "debug_flight_recorder.h"
+#include "vma_name.h"
 #include <pthread.h>
 #include <zstd.h>
 #include <chrono>
@@ -31,6 +32,9 @@
 #include <optional>
 #include <queue>
 #include <shared_mutex>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 #include <nlohmann/json.hpp>
 
@@ -47,6 +51,89 @@
 #include <urcu/pointer.h>
 
 namespace {
+
+struct PublishedRadixFrame {
+    size_t begin = 0;
+    size_t end = 0;
+    unsigned shift = 0;
+};
+
+// An MSD American-flag radix needs no item-scaled auxiliary array. At each
+// of the eight byte depths, at most 255 sibling ranges can remain pending
+// while one range is being descended, so this fixed stack is a hard bound.
+constexpr size_t kPublishedRadixMaxFrames = 1u + 8u * 255u;
+constexpr uint64_t kPublishedRadixFixedScratchBytes =
+    sizeof(PublishedRadixFrame) * kPublishedRadixMaxFrames +
+    3u * 256u * sizeof(size_t);
+
+// One lazy parent may fan out by at most this many quotient bits. The bound is
+// large enough for active-incoming capacity preparation (which can jump more
+// than the governor's usual few bits) while capping per-parent child metadata
+// at 4096 counters/positions.
+constexpr uint32_t kMaxLazyWidenBitsPerMigration = 12;
+constexpr size_t kMaxLazyWidenFanout =
+    size_t{1} << kMaxLazyWidenBitsPerMigration;
+
+static void SortPublishedRecordsInPlace(
+    uint64_t* hashes, uint8_t* masks, size_t n, size_t mask_bytes) {
+    if (n < 2) return;
+    std::array<PublishedRadixFrame, kPublishedRadixMaxFrames> pending{};
+    size_t pending_size = 1;
+    pending[0] = PublishedRadixFrame{0, n, 56};
+    std::array<size_t, 256> counts{};
+    std::array<size_t, 256> begins{};
+    std::array<size_t, 256> cursors{};
+
+    auto swap_record = [&](size_t a, size_t b) {
+        if (a == b) return;
+        std::swap(hashes[a], hashes[b]);
+        for (size_t byte = 0; byte < mask_bytes; ++byte) {
+            std::swap(masks[a * mask_bytes + byte],
+                      masks[b * mask_bytes + byte]);
+        }
+    };
+
+    while (pending_size != 0) {
+        const PublishedRadixFrame frame = pending[--pending_size];
+        if (frame.end - frame.begin < 2) continue;
+        counts.fill(0);
+        for (size_t i = frame.begin; i < frame.end; ++i)
+            ++counts[(hashes[i] >> frame.shift) & 0xffu];
+
+        size_t sum = frame.begin;
+        for (size_t bucket = 0; bucket < counts.size(); ++bucket) {
+            begins[bucket] = sum;
+            cursors[bucket] = sum;
+            sum += counts[bucket];
+        }
+        if (sum != frame.end) std::abort();
+
+        for (size_t bucket = 0; bucket < counts.size(); ++bucket) {
+            const size_t end = begins[bucket] + counts[bucket];
+            while (cursors[bucket] < end) {
+                const size_t at = cursors[bucket];
+                const size_t target =
+                    (hashes[at] >> frame.shift) & 0xffu;
+                if (target == bucket) {
+                    ++cursors[bucket];
+                    continue;
+                }
+                if (cursors[target] >= begins[target] + counts[target])
+                    std::abort();
+                swap_record(at, cursors[target]++);
+            }
+        }
+
+        if (frame.shift == 0) continue;
+        const unsigned next_shift = frame.shift - 8;
+        for (size_t bucket = counts.size(); bucket-- > 0;) {
+            if (counts[bucket] < 2) continue;
+            if (pending_size == pending.size()) std::abort();
+            pending[pending_size++] = PublishedRadixFrame{
+                begins[bucket], begins[bucket] + counts[bucket], next_shift};
+        }
+    }
+}
 
 #if defined(__SANITIZE_THREAD__)
 // liburcu is not itself TSAN-instrumented, so expose its grace-period edge to
@@ -169,6 +256,30 @@ inline void UnlockChunkAt(std::atomic<uint8_t>* locks, uint64_t chunkIdx) {
     locks[chunkIdx].store(0, std::memory_order_release);
 }
 
+struct TrlMallocFootprint {
+    uint64_t allocation_bytes = 0;
+    uint64_t overhead_bytes = 0;
+};
+
+// Charge the complete allocator-side footprint of one live malloc allocation,
+// not merely the requested payload. On glibc, malloc_usable_size includes bin
+// and page rounding; one size_t is the in-band chunk header not exposed as
+// usable storage. (The other apparent header word aliases the preceding live
+// chunk's usable tail and must not be charged twice.) Other allocators retain
+// exact requested-byte accounting rather than inventing an overhead estimate.
+TrlMallocFootprint TrlAllocationFootprint(const void* ptr,
+                                          uint64_t requested_bytes) {
+    if (ptr == nullptr) return {};
+    uint64_t allocation_bytes = requested_bytes;
+#if defined(__GLIBC__)
+    allocation_bytes = std::max<uint64_t>(
+        requested_bytes,
+        static_cast<uint64_t>(
+            malloc_usable_size(const_cast<void*>(ptr)))) + sizeof(size_t);
+#endif
+    return {allocation_bytes, allocation_bytes - requested_bytes};
+}
+
 }  // namespace
 
 // ─── Rinne pool: per-chunk entries buffer access ────────────────────────────
@@ -187,11 +298,13 @@ inline void UnlockChunkAt(std::atomic<uint8_t>* locks, uint64_t chunkIdx) {
 //     realloc (reassigning the returned handle), then re-pin.
 
 // Pin+translate a chunk's entries handle; nullptr for an unallocated (0) handle.
-static inline uint8_t* PinEntries(uint64_t handle) {
-    return handle ? static_cast<uint8_t*>(rinne_pin_and_translate_v14(handle)) : nullptr;
+static inline uint8_t* PinEntries(axiom::TrlEntriesHandle handle) {
+    return handle ? static_cast<uint8_t*>(rinne_pin_and_translate_v14(
+                        axiom::TrlEntriesRuntimeHandle(handle)))
+                  : nullptr;
 }
-static inline void ReleaseEntries(uint64_t handle) {
-    if (handle) rinne_release_v14(handle);
+static inline void ReleaseEntries(axiom::TrlEntriesHandle handle) {
+    if (handle) rinne_release_v14(axiom::TrlEntriesRuntimeHandle(handle));
 }
 
 // Debug validation (env AXIOM_TRLMAP_VALIDATE=1): recount the structural
@@ -257,9 +370,10 @@ static bool ValidateChunkLocked(const axiom::Chunk& chunk, uint32_t bpe, const c
 // (reads and in-place mutations only — no hrealloc while in scope).
 namespace {
 struct EntriesPin {
-    uint64_t h;
+    axiom::TrlEntriesHandle h;
     uint8_t* ptr;
-    explicit EntriesPin(uint64_t handle) : h(handle), ptr(PinEntries(handle)) {}
+    explicit EntriesPin(axiom::TrlEntriesHandle handle)
+        : h(handle), ptr(PinEntries(handle)) {}
     ~EntriesPin() { ReleaseEntries(h); }
     EntriesPin(const EntriesPin&) = delete;
     EntriesPin& operator=(const EntriesPin&) = delete;
@@ -297,8 +411,46 @@ static inline size_t HeapAllocationSize(uint32_t elementCount, uint32_t bitsPerE
     return RoundUpTo16(CalculateAllocationSize(ElementCapForHeap(elementCount), bitsPerEntry));
 }
 
-static inline uint32_t HeapSizeToChunkCapacity(size_t heapBytes) {
-    return static_cast<uint32_t>(heapBytes);
+static uint64_t LazyWidenParentTransientUpperBound(
+    uint32_t entries, uint32_t bits_per_entry, uint64_t fanout) {
+    if (entries == 0) return 0;
+    if (bits_per_entry == 0 || fanout == 0 ||
+        entries > (UINT64_MAX - 7u) / bits_per_entry) {
+        return UINT64_MAX;
+    }
+    auto saturated_add = [](uint64_t a, uint64_t b) {
+        return a > UINT64_MAX - b ? UINT64_MAX : a + b;
+    };
+    auto saturated_mul = [](uint64_t a, uint64_t b) {
+        return a != 0 && b > UINT64_MAX / a ? UINT64_MAX : a * b;
+    };
+    const uint64_t packed_bits =
+        static_cast<uint64_t>(entries) * bits_per_entry;
+    const uint64_t packed_bytes =
+        packed_bits / 8u + static_cast<uint64_t>((packed_bits & 7u) != 0);
+    const uint64_t children = std::min<uint64_t>(entries, fanout);
+    const uint64_t heap_rounding =
+        (static_cast<uint64_t>(bits_per_entry) * 3u + 7u) / 8u + 16u;
+    const uint64_t requested_payload = saturated_add(
+        packed_bytes, saturated_mul(children, heap_rounding));
+    uint64_t payload = UINT64_MAX;
+    if (requested_payload <= (UINT64_MAX - 15u) / 17u) {
+        // Conservative pooled-allocation class rounding plus one dense Rinne
+        // handle-table slot for every nonempty successor child.
+        payload = (requested_payload * 17u + 15u) / 16u;
+        payload = saturated_add(payload, saturated_mul(children, 24u));
+    }
+    const uint64_t fixed_metadata =
+        kMaxLazyWidenFanout * (sizeof(uint32_t) + sizeof(uint16_t));
+    const uint64_t child_descriptors = saturated_mul(children, 32u);
+    // SplitRepackWidenedChunk allocates only max_run entries, but charging the
+    // whole parent makes this an upper bound without an extra decoding pass.
+    const uint64_t run_order =
+        saturated_mul(entries, sizeof(uint32_t));
+    return saturated_add(
+        payload,
+        saturated_add(fixed_metadata,
+                      saturated_add(child_descriptors, run_order)));
 }
 
 // Give buffer capacity back after removals (chunk lock held, NO pin held on
@@ -325,17 +477,17 @@ static void MaybeShrinkChunkEntries(axiom::Chunk& chunk, uint32_t bitsPerEntry,
     if (chunk.elementCount == 0) {
         axiom::TrlEntriesFree(chunk.entries_handle);
         chunk.entries_handle = 0;
-        chunk.capacityBytes = 0;
+        axiom::TrlChunkSetEntriesCapacity(chunk, 0);
         return;
     }
     const size_t needed = HeapAllocationSize(chunk.elementCount, bitsPerEntry);
-    const size_t current = static_cast<size_t>(chunk.capacityBytes);
+    const size_t current = axiom::TrlChunkEntriesCapacity(chunk);
     if (current == 0 || needed >= current) return;
     if (!exact && needed >= current / 2) return;
     uint64_t newHandle = axiom::TrlEntriesRealloc(chunk.entries_handle, needed);
     if (newHandle == 0) return;  // shrink failure keeps the old buffer — harmless
     chunk.entries_handle = newHandle;
-    chunk.capacityBytes = HeapSizeToChunkCapacity(needed);
+    axiom::TrlChunkSetEntriesCapacity(chunk, needed);
 }
 
 // First allocation for a chunk's entries buffer: same as HeapAllocationSize(0, bitsPerEntry).
@@ -681,7 +833,7 @@ uint64_t TRLMap::GetTotalEntriesCapacityBytes() const {
     uint64_t sum = 0;
     for (size_t c = 0; c < lay.num_chunks; ++c) {
         Chunk* chunk = LoadLayoutChunk(lay, c);
-        if (chunk != nullptr) sum += chunk->capacityBytes;
+        if (chunk != nullptr) sum += TrlChunkEntriesCapacity(*chunk);
     }
     if (lay.mig != nullptr) {
         for (size_t li = 0; li < lay.mig->staging_levels.size(); ++li) {
@@ -693,7 +845,7 @@ uint64_t TRLMap::GetTotalEntriesCapacityBytes() const {
                     local = (((local >> kChunkSegLog2) + 1) << kChunkSegLog2) - 1;
                     continue;
                 }
-                sum += chunk->capacityBytes;
+                sum += TrlChunkEntriesCapacity(*chunk);
             }
         }
     }
@@ -707,6 +859,14 @@ static std::atomic<uint64_t> g_seg_allocs{0}, g_seg_frees{0}, g_layout_rebuilds{
 
 TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
     MemoryBreakdown mb;
+    mb.lazy_widen_drain_limit_bytes =
+        lazy_widen_drain_limit_bytes_.load(std::memory_order_relaxed);
+    mb.lazy_widen_drain_peak_bytes =
+        lazy_widen_drain_peak_bytes_.load(std::memory_order_relaxed);
+    mb.lazy_widen_drain_max_parent_bytes =
+        lazy_widen_drain_max_parent_bytes_.load(std::memory_order_relaxed);
+    mb.lazy_widen_drain_deferrals =
+        lazy_widen_drain_deferrals_.load(std::memory_order_relaxed);
     const int64_t duplicate_entries =
         transient_duplicate_entries_.load(std::memory_order_relaxed);
     mb.duplicate_entries = duplicate_entries > 0
@@ -715,6 +875,26 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
     // what lazy materialization would never have allocated.
     RcuReadGuard rcu;
     const Layout& lay = *rcu_dereference(layout_);
+    mb.seg_bytes = sizeof(Chunk) * kChunksPerSeg;
+    std::unordered_set<const LevelStorage*> accounted_storages;
+    const auto account_storage = [&](const LevelStorage& storage) {
+        if (!accounted_storages.insert(&storage).second) return;
+        const uint64_t directory_requested =
+            storage.num_segs * sizeof(Chunk*);
+        const TrlMallocFootprint directory = TrlAllocationFootprint(
+            storage.chunk_segs, directory_requested);
+        mb.chunk_directory_requested_bytes += directory_requested;
+        mb.chunk_directory_allocation_bytes += directory.allocation_bytes;
+        mb.chunk_directory_allocator_overhead_bytes += directory.overhead_bytes;
+
+        const uint64_t locks_requested =
+            storage.num_chunks * sizeof(std::atomic<uint8_t>);
+        const TrlMallocFootprint locks = TrlAllocationFootprint(
+            storage.lock_bitmap, locks_requested);
+        mb.lock_bytes += locks_requested;
+        mb.lock_allocation_bytes += locks.allocation_bytes;
+        mb.lock_allocator_overhead_bytes += locks.overhead_bytes;
+    };
     // Walk-race detector: the walk covers old then staging, not atomically. A
     // chunk the migration flips in between is counted on BOTH sides. Capture
     // the flip counter across the whole walk; a nonzero delta labels this
@@ -724,6 +904,7 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
     uint64_t attached_total = 0;
     for (size_t level_idx = 0; level_idx < lay.levels.size(); ++level_idx) {
         const auto& lv = lay.levels[level_idx];
+        account_storage(*lv.storage);
         MemoryBreakdown::Level L;
         L.nominal_chunks = lv.chunkCount;
         L.entries = 0;
@@ -736,7 +917,7 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
             ++L.attached_chunks;
             if (ch->elementCount == 0) L.empty_table_bytes += sizeof(Chunk);
             L.entries += ch->elementCount;
-            L.cap_entry_bytes += ch->capacityBytes;
+            L.cap_entry_bytes += TrlChunkEntriesCapacity(*ch);
             L.used_entry_bytes +=
                 (static_cast<uint64_t>(ch->elementCount) * lv.bitsPerEntry + 7) / 8;
         }
@@ -764,6 +945,12 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
             Chunk* seg = LoadChunkSegment(lv.storage->chunk_segs, s);
             if (seg == nullptr) continue;
             ++mb.attached_segs;
+            const TrlMallocFootprint allocation =
+                TrlAllocationFootprint(seg, mb.seg_bytes);
+            mb.chunk_segment_allocation_bytes +=
+                allocation.allocation_bytes;
+            mb.chunk_segment_allocator_overhead_bytes +=
+                allocation.overhead_bytes;
             bool useful = false;
             const size_t limit = std::min(kChunksPerSeg,
                 lv.storage->num_chunks - std::min(lv.storage->num_chunks, s * kChunksPerSeg));
@@ -790,6 +977,7 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
         for (size_t li = 0; li < mig.staging_levels.size(); ++li) {
             const auto& lv = mig.staging_levels[li];
             if (li < lay.levels.size() && lv.storage == lay.levels[li].storage) continue;
+            account_storage(*lv.storage);
             for (uint64_t local = 0; local < lv.chunkCount; ++local) {
                 const Chunk* ch = LoadChunkAt(lv.storage->chunk_segs, local);
                 if (ch == nullptr) {
@@ -799,7 +987,7 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
                 ++staging_attached_chunks;
                 if (ch->elementCount == 0) mb.empty_table_bytes += sizeof(Chunk);
                 mb.entries += ch->elementCount;
-                mb.buffer_cap_bytes += ch->capacityBytes;
+                mb.buffer_cap_bytes += TrlChunkEntriesCapacity(*ch);
                 mb.buffer_used_bytes +=
                     (static_cast<uint64_t>(ch->elementCount) * lv.bitsPerEntry + 7) / 8;
             }
@@ -812,6 +1000,12 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
                 Chunk* seg = LoadChunkSegment(lv.storage->chunk_segs, s);
                 if (seg == nullptr) continue;
                 ++mb.attached_segs;
+                const TrlMallocFootprint allocation =
+                    TrlAllocationFootprint(seg, mb.seg_bytes);
+                mb.chunk_segment_allocation_bytes +=
+                    allocation.allocation_bytes;
+                mb.chunk_segment_allocator_overhead_bytes +=
+                    allocation.overhead_bytes;
                 bool useful = false;
                 const size_t limit = std::min(kChunksPerSeg,
                     lv.storage->num_chunks - std::min(lv.storage->num_chunks,
@@ -825,8 +1019,14 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
         mb.staging_buffer_cap_bytes = mb.buffer_cap_bytes - cap_before_staging;
         mb.staging_buffer_used_bytes = mb.buffer_used_bytes - used_before_staging;
         mb.staging_table_bytes = staging_attached_chunks * sizeof(Chunk);
+        mb.migration_authority_requested_bytes =
+            mig.old_num_chunks * sizeof(std::atomic<uint8_t>);
+        const TrlMallocFootprint authority = TrlAllocationFootprint(
+            mig.old_chunk_valid, mb.migration_authority_requested_bytes);
+        mb.migration_authority_allocation_bytes = authority.allocation_bytes;
+        mb.migration_authority_allocator_overhead_bytes =
+            authority.overhead_bytes;
     }
-    mb.seg_bytes       = sizeof(Chunk) * kChunksPerSeg;
     mb.seg_allocs      = g_seg_allocs.load(std::memory_order_relaxed);
     mb.seg_frees       = g_seg_frees.load(std::memory_order_relaxed);
     mb.layout_rebuilds = g_layout_rebuilds.load(std::memory_order_relaxed);
@@ -836,13 +1036,12 @@ TRLMap::MemoryBreakdown TRLMap::GetMemoryBreakdown() const {
     const uint64_t seg_covered = mb.attached_segs * kChunksPerSeg;
     mb.seg_slack_bytes =
         seg_covered > attached_total ? (seg_covered - attached_total) * sizeof(Chunk) : 0;
-    mb.lock_bytes = lay.num_chunks;  // one byte per chunk across level-local stores
+    mb.chunk_segment_requested_bytes = mb.attached_segs * mb.seg_bytes;
+    mb.topology_allocation_bytes =
+        mb.chunk_segment_allocation_bytes +
+        mb.chunk_directory_allocation_bytes + mb.lock_allocation_bytes +
+        mb.migration_authority_allocation_bytes;
     if (mb.migrating) {
-        for (size_t li = 0; li < lay.mig->staging_levels.size(); ++li) {
-            const LevelState& lv = lay.mig->staging_levels[li];
-            if (li < lay.levels.size() && lv.storage == lay.levels[li].storage) continue;
-            mb.lock_bytes += lv.storage->num_chunks;
-        }
         mb.mig_flips_walk =
             lay.mig->flips.load(std::memory_order_relaxed) - flips_before;
     }
@@ -878,7 +1077,7 @@ uint64_t TRLMap::GetLevelEntriesCapacityBytes(size_t level_index) const {
     uint64_t sum = 0;
     for (uint64_t c = ll.baseChunk; c < ll.baseChunk + ll.chunkCount && c < lay.num_chunks; ++c) {
         Chunk* chunk = LoadLayoutChunk(lay, c);
-        if (chunk != nullptr) sum += chunk->capacityBytes;
+        if (chunk != nullptr) sum += TrlChunkEntriesCapacity(*chunk);
     }
     return sum;
 }
@@ -2018,6 +2217,7 @@ void TRLMap::StartCheckpointWorker() {
         // apart. See project_axiom_reader_runqueue: reader runqueue wait is set by total
         // CPU volume, so any core spent here is a core readers queue behind.
         pthread_setname_np(pthread_self(), "axiom-ckpt");
+        NameCurrentThreadStack();
         uint64_t threshold;
         {
             RcuReadGuard rcu;
@@ -2299,6 +2499,7 @@ bool TRLMap::Replay() {
     size_t reclaimed_orphan_files = 0;
     uint64_t reclaimed_orphan_bytes = 0;
     std::unordered_set<uint16_t> live_buckets;
+    std::unordered_map<uint16_t, uint64_t> live_bucket_max_seq;
     std::vector<std::string> trl_paths;
     std::vector<std::string> sst_paths;
     std::vector<std::string> legacy_chk_paths;
@@ -2331,7 +2532,7 @@ bool TRLMap::Replay() {
                 }
                 // Exact route retirement spills merge-local provenance and
                 // hash-domain streams.  They are deliberately NOT a recovery
-                // journal: marker+rmeta name the durable physical fragments,
+                // journal: marker+run metadata name the durable physical fragments,
                 // and their .trl witnesses rebuild the routing map before a
                 // restarted compaction re-witnesses provenance from the SSTs.
                 // A crash can therefore leave these files at dataset scale,
@@ -2396,12 +2597,28 @@ bool TRLMap::Replay() {
                         continue;
                     }
                     const uint16_t bucket = static_cast<uint16_t>(id);
+                    const size_t seq_dash = name.find('-', end + 1);
+                    const size_t marker_suffix = name.rfind(".marker");
+                    if (seq_dash == std::string::npos ||
+                        marker_suffix == std::string::npos ||
+                        seq_dash + 1 >= marker_suffix) {
+                        std::cerr << "[trl-replay] malformed marker sequence: "
+                                  << name << std::endl;
+                        ok = false;
+                        continue;
+                    }
+                    const uint64_t max_seq = std::stoull(
+                        name.substr(seq_dash + 1,
+                                    marker_suffix - (seq_dash + 1)));
                     const std::filesystem::path vpmeta =
                         std::filesystem::path(trlmap_dir_) /
                         ("bucket-" + std::to_string(bucket) + ".vpmeta");
                     const std::filesystem::path runmeta =
                         std::filesystem::path(trlmap_dir_) /
                         ("bucket-" + std::to_string(bucket) + ".rmeta");
+                    const std::filesystem::path manifest =
+                        std::filesystem::path(trlmap_dir_) /
+                        ("bucket-" + std::to_string(bucket) + ".rmanifest");
                     std::error_code vp_ec;
                     const bool have_vpmeta =
                         std::filesystem::is_regular_file(vpmeta, vp_ec);
@@ -2413,6 +2630,7 @@ bool TRLMap::Replay() {
                         ok = false;
                     } else if (have_vpmeta) {
                         live_buckets.insert(bucket);
+                        live_bucket_max_seq[bucket] = max_seq;
                     } else {
                         const bool have_runmeta =
                             std::filesystem::is_regular_file(runmeta, vp_ec);
@@ -2424,6 +2642,22 @@ bool TRLMap::Replay() {
                             ok = false;
                         } else if (have_runmeta) {
                             live_buckets.insert(bucket);
+                            live_bucket_max_seq[bucket] = max_seq;
+                        } else {
+                            const bool have_manifest =
+                                std::filesystem::is_regular_file(
+                                    manifest, vp_ec);
+                            if (vp_ec == std::errc::no_such_file_or_directory)
+                                vp_ec.clear();
+                            if (vp_ec) {
+                                std::cerr << "[trl-replay] cannot inspect fragment manifest for bucket "
+                                          << bucket << ": " << vp_ec.message()
+                                          << std::endl;
+                                ok = false;
+                            } else if (have_manifest) {
+                                live_buckets.insert(bucket);
+                                live_bucket_max_seq[bucket] = max_seq;
+                            }
                         }
                     }
                 } else if (extension == ".trl") {
@@ -2450,7 +2684,7 @@ bool TRLMap::Replay() {
     };
     std::sort(legacy_chk_paths.begin(), legacy_chk_paths.end(), legacy_by_seq);
     std::sort(legacy_log_paths.begin(), legacy_log_paths.end(), legacy_by_seq);
-    // The database format uses marker+rmeta+SST+.trl.  The standalone
+    // The database format uses marker+run-metadata+SST+.trl.  The standalone
     // single-level checkpoint API predates it and has no run markers at all.
     // Select that decoder only when the directory is unambiguously legacy;
     // numeric .log leftovers can never override an authoritative DB replay.
@@ -2459,7 +2693,7 @@ bool TRLMap::Replay() {
         return ReplayLegacyCheckpointLog(legacy_chk_paths, legacy_log_paths);
     }
 
-    // rmeta is also the authoritative list of physical fragments inside a
+    // Run metadata is also the authoritative list of physical fragments inside a
     // live marker. A crash between its atomic source-prefix commit and the
     // following unlink can leave obsolete SST/.trl names in the directory;
     // replaying those witnesses would resurrect intentionally retired routes.
@@ -2477,13 +2711,14 @@ bool TRLMap::Replay() {
         live_sstables[bucket].insert(md.sstable_ids.begin(), md.sstable_ids.end());
     }
 
-    // A progressive fragment commit publishes one atomic rmeta image while
+    // A progressive fragment commit publishes one atomic fragment image while
     // other merge lanes may still have open files under the same destination
     // bucket name. After a crash those files are neither inputs nor members of
     // the committed output image. Marker membership alone is therefore too
-    // coarse: rmeta's exact SST ID set is the physical authority. Reclaim every
+    // coarse: the reconstructed metadata's exact SST ID set is the physical
+    // authority. Reclaim every
     // parseable file outside it before coverage validation, while failing
-    // closed (and preserving files) for a live bucket whose rmeta did not load.
+    // closed (and preserving files) for a live bucket whose metadata did not load.
     enum class PhysicalState { kCommitted, kOrphan, kUnknown };
     auto physical_state = [&](const std::string& path) {
         uint16_t bucket = 0;
@@ -2584,6 +2819,7 @@ bool TRLMap::Replay() {
     struct ReplayFile {
         std::string path;
         uint16_t route_value = 0;
+        uint64_t max_seq = 0;
         uint64_t compressed_bytes = 0;
         uint64_t records = 0;
         uint32_t min_known_bits = 65;
@@ -2624,6 +2860,14 @@ bool TRLMap::Replay() {
 
         ReplayFile file;
         file.path = path;
+        const auto seq = live_bucket_max_seq.find(bucket);
+        if (seq == live_bucket_max_seq.end()) {
+            std::cerr << "[trl-replay] live bucket lacks marker recency: "
+                      << bucket << std::endl;
+            ok = false;
+            continue;
+        }
+        file.max_seq = seq->second;
         if (!route_value_for_physical_bucket(bucket, &file.route_value)) {
             std::cerr << "[trl-replay] live bucket " << bucket
                       << " is outside the persisted routing layout" << std::endl;
@@ -2748,6 +2992,17 @@ bool TRLMap::Replay() {
         }
         valid_files.push_back(std::move(file));
     }
+
+    // PutHashBatchDirect prepends each replayed witness. Replay durable runs
+    // oldest-to-newest so the materialized alias runs remain newest-first.
+    // Bucket IDs are recycled and carry no recency information.
+    std::sort(valid_files.begin(), valid_files.end(),
+              [](const ReplayFile& a, const ReplayFile& b) {
+                  if (a.max_seq != b.max_seq) return a.max_seq < b.max_seq;
+                  if (a.route_value != b.route_value)
+                      return a.route_value < b.route_value;
+                  return a.path < b.path;
+              });
 
     uint32_t replay_global_k = 0;
     if (derive_replay_geometry && replayed_hashes != 0) {
@@ -3229,7 +3484,14 @@ void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
     const uint32_t bsp_new = new_lv.cfg.bitSpacePower;
     if (bsp_new <= bsp_old) std::abort();
     const uint32_t promoted_bits = bsp_new - bsp_old;
-    if (promoted_bits >= 63) std::abort();
+    // Lazy quotient jumps are capped by WidenLevelBitspace so a parent has a
+    // fixed maximum number of children. Keeping this assertion at the mutation
+    // boundary prevents an accidental future caller from turning a single
+    // parent copy into topology-sized temporary metadata.
+    if (promoted_bits == 0 ||
+        promoted_bits > kMaxLazyWidenBitsPerMigration) {
+        std::abort();
+    }
     const uint64_t fanout = uint64_t{1} << promoted_bits;
     if (local_i > (UINT64_MAX - new_lv.baseChunk) / fanout)
         std::abort();
@@ -3257,13 +3519,13 @@ void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
     uint8_t* src = parentPin.ptr;
     if (src == nullptr) return;
 
-    // ── Pass 1: decode the promoted prefix once and obtain exact sparse
-    // child sizes. Old slot s expands to (s << promoted_bits) | prefix.
-    // Only children which receive entries acquire a segment or payload.
-    std::vector<uint64_t> entry_prefix(ec);
-    std::vector<uint64_t> entry_child(ec);
-    std::unordered_map<uint64_t, uint32_t> child_counts;
-    child_counts.reserve(static_cast<size_t>(std::min<uint64_t>(fanout, ec)));
+    // ── Pass 1: obtain exact sparse child sizes. Old slot s expands to
+    // (s << promoted_bits) | prefix. The former implementation retained two
+    // uint64_t arrays for every parent entry (16 bytes/route) solely to avoid
+    // decoding the packed prefix again in pass 2. A lazy jump has a fixed
+    // children, so fixed child counters plus a second packed-stream decode
+    // remove that item-scaled migration debt entirely.
+    std::array<uint32_t, kMaxLazyWidenFanout> child_counts{};
     uint32_t max_run = 0;
     uint32_t entry_idx = 0;
     for (uint64_t bit_off = 0;
@@ -3285,8 +3547,7 @@ void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
             const uint64_t child_local =
                 expanded >> kTrlSlotsPerChunkLog2;
             if (child_local >= fanout) std::abort();
-            entry_prefix[entry_idx] = prefix;
-            entry_child[entry_idx] = child_local;
+            if (child_counts[child_local] == UINT32_MAX) std::abort();
             ++child_counts[child_local];
 
             const uint64_t cont = UnpackBits(src, ebo, 1);
@@ -3310,19 +3571,30 @@ void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
         bool locked = false;
     };
     std::vector<ChildOutput> children;
-    children.reserve(child_counts.size());
-    for (const auto& [local, count] : child_counts)
-        children.push_back(ChildOutput{local, count, 0, nullptr, false});
-    std::sort(children.begin(), children.end(),
-              [](const ChildOutput& a, const ChildOutput& b) {
-                  return a.local < b.local;
-              });
-    std::unordered_map<uint64_t, size_t> child_position;
-    child_position.reserve(children.size());
-    for (size_t i = 0; i < children.size(); ++i)
-        child_position.emplace(children[i].local, i);
+    children.reserve(static_cast<size_t>(std::min<uint64_t>(fanout, ec)));
+    std::array<uint16_t, kMaxLazyWidenFanout> child_position{};
+    child_position.fill(UINT16_MAX);
+    for (uint64_t local = 0; local < fanout; ++local) {
+        if (child_counts[local] == 0) continue;
+        if (children.size() >= UINT16_MAX) std::abort();
+        child_position[local] = static_cast<uint16_t>(children.size());
+        children.push_back(ChildOutput{
+            local, child_counts[local], 0, nullptr, false});
+    }
     // Preallocate the only pass-2 scratch before taking staging locks.
     std::vector<uint32_t> order(max_run);
+
+    auto entry_prefix = [&](uint32_t index) {
+        const size_t ebo = static_cast<size_t>(index) * bpe_old;
+        const uint64_t la = UnpackBits(src, ebo + 1, la_field_old);
+        const uint64_t vl = UnpackBits(
+            src, ebo + 1 + la_field_old, vb);
+        if (vl >= old_lv.value_widths.size()) std::abort();
+        const uint8_t width =
+            old_lv.value_widths[static_cast<size_t>(vl)];
+        if (width < promoted_bits || width > la_field_old) std::abort();
+        return (la >> (width - promoted_bits)) & promoted_mask;
+    };
 
     auto release_child_locks = [&]() {
         for (ChildOutput& output : children) {
@@ -3352,7 +3624,7 @@ void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
             const size_t heap = HeapAllocationSize(output.count, bpe_new);
             child.entries_handle = TrlEntriesAlloc(heap);
             if (child.entries_handle == 0) throw std::bad_alloc();
-            child.capacityBytes = HeapSizeToChunkCapacity(heap);
+            TrlChunkSetEntriesCapacity(child, heap);
             output.dst = PinEntries(child.entries_handle);
             std::memset(output.dst, 0, heap);
         }
@@ -3381,17 +3653,25 @@ void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
             order[j] = run_start + j;
         std::sort(order.begin(), order.begin() + run_size,
                   [&](uint32_t a, uint32_t b) {
-                      if (entry_prefix[a] != entry_prefix[b])
-                          return entry_prefix[a] < entry_prefix[b];
+                      const uint64_t prefix_a = entry_prefix(a);
+                      const uint64_t prefix_b = entry_prefix(b);
+                      if (prefix_a != prefix_b)
+                          return prefix_a < prefix_b;
                       return a < b;
                   });
 
         for (uint32_t j = 0; j < run_size; ++j) {
             const uint32_t i = order[j];
-            const uint64_t prefix = entry_prefix[i];
-            const auto pos = child_position.find(entry_child[i]);
-            if (pos == child_position.end()) std::abort();
-            ChildOutput& output = children[pos->second];
+            const uint64_t prefix = entry_prefix(i);
+            const uint64_t expanded =
+                (bit_off << promoted_bits) | prefix;
+            const uint64_t child_local =
+                expanded >> kTrlSlotsPerChunkLog2;
+            if (child_local >= fanout ||
+                child_position[child_local] == UINT16_MAX) {
+                std::abort();
+            }
+            ChildOutput& output = children[child_position[child_local]];
             const size_t ebo = static_cast<size_t>(i) * bpe_old;
             const uint64_t la = UnpackBits(src, ebo + 1, la_field_old);
             const uint64_t vl = UnpackBits(
@@ -3408,13 +3688,11 @@ void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
             ++output.out;
 
             const bool end_subrun =
-                j + 1 == run_size || entry_prefix[order[j + 1]] != prefix;
+                j + 1 == run_size || entry_prefix(order[j + 1]) != prefix;
             if (end_subrun) {
                 PackBits(output.dst,
                          static_cast<size_t>(output.out - 1) * bpe_new,
                          1, 1);
-                const uint64_t expanded =
-                    (bit_off << promoted_bits) | prefix;
                 const uint64_t child_slot =
                     expanded & (kTrlSlotsPerChunk - 1ULL);
                 const uint64_t gc = gc0 + output.local;
@@ -3477,7 +3755,7 @@ bool TRLMap::MigrateLazyWidenParentWidthFrozen(
         if (parent->entries_handle != 0)
             TrlEntriesFree(parent->entries_handle);
         parent->entries_handle = 0;
-        parent->capacityBytes = 0;
+        TrlChunkSetEntriesCapacity(*parent, 0);
         parent->elementCount = 0;
         parent->bitmap = {};
     }
@@ -3636,10 +3914,21 @@ void TRLMap::CompleteLazyWidenMigrationLocked(
 }
 
 bool TRLMap::DrainLazyWidenMigration() {
+    std::unique_lock<std::mutex> drain_lock(
+        lazy_widen_drain_mutex_, std::try_to_lock);
+    if (!drain_lock.owns_lock()) return false;
+    return DrainLazyWidenMigrationUnlocked();
+}
+
+bool TRLMap::DrainLazyWidenMigrationUnlocked() {
     uint32_t level_idx = UINT32_MAX;
     uint64_t drained = 0;
     uint64_t drain_ns = 0;
     uint64_t worker_sum_ns = 0;
+    uint64_t transient_limit_bytes = 0;
+    uint64_t transient_peak_bytes = 0;
+    uint64_t transient_max_parent_bytes = 0;
+    uint64_t transient_deferrals = 0;
     size_t parallel_workers = 1;
     size_t parallel_tasks = 1;
     {
@@ -3662,40 +3951,106 @@ bool TRLMap::DrainLazyWidenMigration() {
         const auto begin = std::chrono::steady_clock::now();
         const uint64_t first = mig->old_chunk_base;
         const uint64_t end = first + mig->old_num_chunks;
+        const LevelState& old_level = migration_layout->levels[level_idx];
+        const LevelState& new_level = mig->staging_levels[level_idx];
+        const uint32_t promoted_bits =
+            new_level.cfg.bitSpacePower - old_level.cfg.bitSpacePower;
+        if (promoted_bits == 0 ||
+            promoted_bits > kMaxLazyWidenBitsPerMigration) {
+            std::abort();
+        }
+        const uint64_t fanout = uint64_t{1} << promoted_bits;
+        const uint64_t population =
+            level_packed_entry_counts_[level_idx].load(
+                std::memory_order_acquire);
+        constexpr uint64_t kMigrationTransientMinimumBytes = 8ULL << 20;
+        transient_limit_bytes = std::max<uint64_t>(
+            kMigrationTransientMinimumBytes,
+            population / 8u + static_cast<uint64_t>((population & 7u) != 0));
+
+        std::mutex admission_mutex;
+        std::condition_variable admission_cv;
+        uint64_t transient_live_bytes = 0;
+        auto parent_bound = [&](uint64_t cidx) {
+            uint32_t entries = 0;
+            LockLayoutChunk(*migration_layout, cidx);
+            if (MigrationAuthority(mig, cidx) != 0) {
+                const Chunk* parent = LoadLayoutChunk(
+                    *migration_layout, cidx);
+                if (parent != nullptr) entries = parent->elementCount;
+            }
+            UnlockLayoutChunk(*migration_layout, cidx);
+            return LazyWidenParentTransientUpperBound(
+                entries, new_level.bitsPerEntry, fanout);
+        };
+        auto migrate_parent = [&](uint64_t cidx) {
+            const uint64_t reserve = parent_bound(cidx);
+            if (reserve == UINT64_MAX || reserve > transient_limit_bytes) {
+                std::fprintf(
+                    stderr,
+                    "[trlmap] FATAL lazy-widen parent exceeds transient cap "
+                    "level=%u parent=%llu reserve=%llu cap=%llu\n",
+                    level_idx, static_cast<unsigned long long>(cidx),
+                    static_cast<unsigned long long>(reserve),
+                    static_cast<unsigned long long>(transient_limit_bytes));
+                std::abort();
+            }
+            {
+                std::unique_lock<std::mutex> lock(admission_mutex);
+                if (reserve > transient_limit_bytes - transient_live_bytes)
+                    ++transient_deferrals;
+                admission_cv.wait(lock, [&] {
+                    return reserve <=
+                        transient_limit_bytes - transient_live_bytes;
+                });
+                transient_live_bytes += reserve;
+                transient_peak_bytes = std::max(
+                    transient_peak_bytes, transient_live_bytes);
+                transient_max_parent_bytes = std::max(
+                    transient_max_parent_bytes, reserve);
+            }
+            bool migrated = false;
+            try {
+                migrated = MigrateLazyWidenParentWidthFrozen(
+                    *migration_layout, level_idx, cidx,
+                    /*demand=*/false);
+            } catch (...) {
+                {
+                    std::lock_guard<std::mutex> lock(admission_mutex);
+                    if (transient_live_bytes < reserve) std::abort();
+                    transient_live_bytes -= reserve;
+                }
+                admission_cv.notify_all();
+                throw;
+            }
+            {
+                std::lock_guard<std::mutex> lock(admission_mutex);
+                if (transient_live_bytes < reserve) std::abort();
+                transient_live_bytes -= reserve;
+            }
+            admission_cv.notify_all();
+            return migrated;
+        };
+
         CompactionRoutePipeline* pipeline =
             migration_route_pipeline_.load(std::memory_order_acquire);
         if (pipeline != nullptr && pipeline->worker_count() > 1 && end > first) {
-            // One dynamically scheduled lane per route worker. Each lane pulls
-            // one independently owned chunk segment at a time, which balances
-            // sparse/dense parents without queueing half a million tasks and
-            // lets every route CPU participate. Parent authority plus the old
-            // parent lock remains the exactly-once ownership boundary if a
-            // concurrent demand-side route task reaches the same segment.
             parallel_workers = std::min<uint64_t>(
                 pipeline->worker_count(), end - first);
             parallel_tasks = parallel_workers;
-            constexpr uint64_t kDrainGrain = kChunksPerSeg;
             std::atomic<uint64_t> next_parent{first};
             std::atomic<uint64_t> parallel_drained{0};
             std::atomic<uint64_t> parallel_worker_ns{0};
             const auto batch = pipeline->CreateBatch();
             for (size_t task = 0; task < parallel_tasks; ++task) {
-                pipeline->Submit(batch, [&, migration_layout, level_idx, end] {
+                pipeline->Submit(batch, [&, end] {
                     const auto worker_begin = std::chrono::steady_clock::now();
                     uint64_t local_drained = 0;
                     for (;;) {
-                        const uint64_t range_begin =
-                            next_parent.fetch_add(
-                                kDrainGrain, std::memory_order_relaxed);
-                        if (range_begin >= end) break;
-                        const uint64_t range_end = std::min<uint64_t>(
-                            end, range_begin + kDrainGrain);
-                        for (uint64_t cidx = range_begin;
-                             cidx < range_end; ++cidx) {
-                            local_drained += MigrateLazyWidenParentWidthFrozen(
-                                *migration_layout, level_idx, cidx,
-                                /*demand=*/false);
-                        }
+                        const uint64_t cidx = next_parent.fetch_add(
+                            1, std::memory_order_relaxed);
+                        if (cidx >= end) break;
+                        local_drained += migrate_parent(cidx);
                     }
                     parallel_drained.fetch_add(
                         local_drained, std::memory_order_relaxed);
@@ -3712,17 +4067,13 @@ bool TRLMap::DrainLazyWidenMigration() {
             worker_sum_ns =
                 parallel_worker_ns.load(std::memory_order_relaxed);
         } else {
-            for (uint64_t cidx = first; cidx < end; ++cidx) {
-                if (MigrateLazyWidenParentWidthFrozen(
-                        *migration_layout, level_idx, cidx,
-                        /*demand=*/false)) {
-                    ++drained;
-                }
-            }
+            for (uint64_t cidx = first; cidx < end; ++cidx)
+                drained += migrate_parent(cidx);
             worker_sum_ns = static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now() - begin).count());
         }
+        if (transient_live_bytes != 0) std::abort();
         drain_ns = static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - begin).count());
@@ -3745,16 +4096,52 @@ bool TRLMap::DrainLazyWidenMigration() {
                 migration_layout, &completion_tail, &completion_tail_ns);
         }
     }
+    lazy_widen_drain_limit_bytes_.store(
+        transient_limit_bytes, std::memory_order_relaxed);
+    lazy_widen_drain_peak_bytes_.store(
+        transient_peak_bytes, std::memory_order_relaxed);
+    lazy_widen_drain_max_parent_bytes_.store(
+        transient_max_parent_bytes, std::memory_order_relaxed);
+    lazy_widen_drain_deferrals_.store(
+        transient_deferrals, std::memory_order_relaxed);
     std::cerr << "[trl-lazy-widen-drain] level=" << level_idx
               << " worker_parents=" << drained
               << " workers=" << parallel_workers
               << " tasks=" << parallel_tasks
+              << " transient-limit=" << transient_limit_bytes
+              << " transient-peak=" << transient_peak_bytes
+              << " transient-max-parent=" << transient_max_parent_bytes
+              << " transient-deferrals=" << transient_deferrals
               << " worker_s=" << drain_ns / 1e9
               << " worker_sum_s=" << worker_sum_ns / 1e9
               << " completion_tail=" << completion_tail
               << " completion_tail_s=" << completion_tail_ns / 1e9
               << std::endl;
     return true;
+}
+
+bool TRLMap::SettleReleasedMigrationForSource(uint32_t level_idx) {
+    std::unique_lock<std::mutex> drain_lock(lazy_widen_drain_mutex_);
+    {
+        RcuReadGuard rcu;
+        Layout* lay = rcu_dereference(layout_);
+        if (lay == nullptr || lay->mig == nullptr ||
+            !lay->mig->lazy_regeneration_widen ||
+            lay->mig->modified_level != level_idx) {
+            return true;
+        }
+        if (lay->mig->background_drain_held.load(
+                std::memory_order_acquire)) {
+            return false;
+        }
+    }
+
+    (void)DrainLazyWidenMigrationUnlocked();
+
+    RcuReadGuard rcu;
+    Layout* lay = rcu_dereference(layout_);
+    return lay == nullptr || lay->mig == nullptr ||
+           lay->mig->modified_level != level_idx;
 }
 
 void TRLMap::MergeRepackNarrowedChunk(Layout& snap, MigrationState& mig,
@@ -3790,7 +4177,7 @@ void TRLMap::MergeRepackNarrowedChunk(Layout& snap, MigrationState& mig,
         UnlockStagingChunk(mig, gc);
         throw std::bad_alloc();
     }
-    child.capacityBytes = HeapSizeToChunkCapacity(heap);
+    TrlChunkSetEntriesCapacity(child, heap);
     uint8_t* dst = PinEntries(child.entries_handle);
     std::memset(dst, 0, heap);
 
@@ -3917,7 +4304,7 @@ void TRLMap::ReLaRepackChunk(Layout& snap, MigrationState& mig,
         UnlockStagingChunk(mig, cidx);
         throw std::bad_alloc();
     }
-    child.capacityBytes = HeapSizeToChunkCapacity(heap);
+    TrlChunkSetEntriesCapacity(child, heap);
     uint8_t* dst = PinEntries(child.entries_handle);
     std::memset(dst, 0, heap);
 
@@ -4350,6 +4737,8 @@ TRLMap::PrepareLevelForActiveIncoming(
             return RegenerationCapacityResult::kReady;
 
         const uint32_t promoted = target_bsp - level.cfg.bitSpacePower;
+        if (promoted > kMaxLazyWidenBitsPerMigration)
+            return RegenerationCapacityResult::kImpossible;
         for (size_t vi = 0; vi < level.value_widths.size(); ++vi) {
             if (level.value_widths[vi] >= promoted) continue;
             const uint32_t value =
@@ -4478,7 +4867,12 @@ bool TRLMap::WidenLevelBitspace(size_t level_index, bool blocking,
     uint32_t bsp_new = bsp_old + 1u;
     if (lazy_regeneration_widen && !full_hash_regeneration &&
         quotient_bsp_target > bsp_new) {
-        bsp_new = std::min<uint32_t>(quotient_bsp_target, 60u);
+        // One lazy migration may jump several quotient bits, but its per-parent
+        // child metadata must remain a fixed bound. Larger governor moves are
+        // completed as successive migrations after each one promotes.
+        bsp_new = std::min<uint32_t>(
+            std::min<uint32_t>(quotient_bsp_target, 60u),
+            bsp_old + kMaxLazyWidenBitsPerMigration);
     }
     if (bsp_new <= bsp_old || bsp_new > 60u) return false;
     const uint32_t promoted_bits = bsp_new - bsp_old;
@@ -5148,7 +5542,7 @@ void TRLMap::ResetLevelSlot(uint32_t level_idx) {
             ch.entries_handle = 0;
         }
         ch.elementCount = 0;
-        ch.capacityBytes = 0;
+        TrlChunkSetEntriesCapacity(ch, 0);
         ch.bitmap.fill(0);
         // VALIDATE THE RESET. This is the one bitmap-clearing mutation with no structural
         // check, and it runs on the consumed level right after every merge commit -- which
@@ -5301,8 +5695,7 @@ size_t TRLMap::ReleaseEmptySegmentsInLevel(uint32_t level_idx) {
             if (seg == nullptr) continue;
             bool empty = true;
             for (size_t i = 0; i < kChunksPerSeg; ++i) {
-                if (seg[i].elementCount != 0 || seg[i].entries_handle != 0 ||
-                    seg[i].capacityBytes != 0) {
+                if (seg[i].elementCount != 0 || seg[i].entries_handle != 0) {
                     empty = false;
                     break;
                 }
@@ -5764,7 +6157,7 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                 mig->flips.fetch_add(1, std::memory_order_relaxed);
                 if (sch.entries_handle != 0) TrlEntriesFree(sch.entries_handle);
                 sch.entries_handle = 0;
-                sch.capacityBytes = 0;
+                TrlChunkSetEntriesCapacity(sch, 0);
                 sch.elementCount = 0;
                 sch.bitmap = {};
                 UnlockLayoutChunk(*snap2, sib);
@@ -5801,7 +6194,7 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                 TrlEntriesFree(ch.entries_handle);
             }
             ch.entries_handle = 0;
-            ch.capacityBytes = 0;
+            TrlChunkSetEntriesCapacity(ch, 0);
             ch.elementCount = 0;
             ch.bitmap = {};
             UnlockLayoutChunk(*snap2, cidx);
@@ -6646,6 +7039,7 @@ void TRLMap::StartLevelLoadWorkers(double widen_load_threshold, std::chrono::mil
     level_load_stop_.store(false, std::memory_order_relaxed);
     level_load_thread_ = std::thread([this]() {
         pthread_setname_np(pthread_self(), "axiom-lvload");
+        NameCurrentThreadStack();
         LevelLoadWorkerMain();
     });
 }
@@ -7101,40 +7495,146 @@ void TRLMap::PutHashBatchWidthFrozen(uint64_t* hashes, size_t n, uint16_t value)
 }
 
 uint64_t TRLMap::PublishedRelocationScratchUpperBound(
-    size_t output_count, size_t mask_bytes, bool stable_reuse_possible) {
+    size_t output_count, size_t mask_bytes, bool stable_reuse_possible,
+    bool packed_sources_only) {
     const uint64_t outputs = static_cast<uint64_t>(output_count);
     const uint64_t input_slots =
         mask_bytes > UINT64_MAX / 8u ? UINT64_MAX
                                      : static_cast<uint64_t>(mask_bytes) * 8u;
     if (mask_bytes > UINT64_MAX - sizeof(uint64_t) ||
         outputs > UINT64_MAX / (sizeof(uint64_t) + mask_bytes) ||
-        outputs > UINT64_MAX / (stable_reuse_possible ? 9u : 8u) ||
+        (!packed_sources_only &&
+         outputs > UINT64_MAX / (stable_reuse_possible ? 9u : 8u)) ||
         input_slots > UINT64_MAX / 24u)
         return UINT64_MAX;
-    // Pair-radix scratch dies before either packed mutation begins. The dense
-    // compaction insert consumes that sorted stream directly and allocates no
-    // per-output routing record or newcomer subset. Retirement likewise
-    // consumes the caller's compact provenance bits directly: no request is
-    // expanded per physical contributor. A stable action byte may coexist
-    // with an 8-byte/output delta fallback vector, plus two fixed-width arrays
-    // per input slot for level routing and population accounting.
-    const uint64_t pair_radix =
-        outputs * (sizeof(uint64_t) + static_cast<uint64_t>(mask_bytes));
-    const uint64_t direct_outputs =
-        outputs * (stable_reuse_possible ? 9u : 8u);
+    // Sorting is an in-place American-flag radix with a fixed-depth range
+    // stack; it has no item-scaled second copy. The dense compaction insert
+    // consumes that sorted stream directly and allocates no per-output routing
+    // record or newcomer subset. Retirement likewise consumes the caller's
+    // compact provenance bits directly. A stable action byte may coexist with
+    // an 8-byte/output delta fallback vector, plus fixed-width arrays per input
+    // slot for level routing and population accounting.
+    const uint64_t radix = output_count > 1
+        ? kPublishedRadixFixedScratchBytes : 0;
+    const uint64_t direct_outputs = packed_sources_only
+        ? outputs * static_cast<uint64_t>(stable_reuse_possible)
+        : outputs * (stable_reuse_possible ? 9u : 8u);
     // Per-input level routing, exact source counts, and a reused dense list of
     // only the inputs routed to the physical level currently being scanned.
     const uint64_t direct_inputs = input_slots * 24u;
     if (direct_outputs > UINT64_MAX - direct_inputs) return UINT64_MAX;
     const uint64_t direct_mutation = direct_outputs + direct_inputs;
-    return std::max(pair_radix, direct_mutation);
+    return std::max(radix, direct_mutation);
+}
+
+uint64_t TRLMap::PublishedRelocationMapTransientUpperBound(
+    unsigned domain_bits, uint64_t domain, uint16_t output_value,
+    const std::vector<uint16_t>& input_values) {
+    if (domain_bits >= 64 ||
+        domain >= (uint64_t{1} << domain_bits)) {
+        throw std::invalid_argument("published relocation domain is invalid");
+    }
+
+    auto domain_chunk_range = [&](const LevelState& level) {
+        const unsigned prefix_bits =
+            level.cfg.bitSpacePower > kTrlSlotsPerChunkLog2
+                ? level.cfg.bitSpacePower - kTrlSlotsPerChunkLog2
+                : 0u;
+        if (domain_bits > prefix_bits ||
+            level.chunkCount % (uint64_t{1} << domain_bits) != 0) {
+            throw std::invalid_argument(
+                "published relocation domain splits a route chunk");
+        }
+        const uint64_t per_domain =
+            level.chunkCount >> domain_bits;
+        return std::pair<uint64_t, uint64_t>{
+            level.baseChunk + domain * per_domain,
+            level.baseChunk + (domain + 1u) * per_domain};
+    };
+
+    auto freeze = AcquireSweepWidthFreeze();
+    RcuReadGuard rcu;
+    const Layout& lay = *rcu_dereference(layout_);
+    if (lay.levels.empty()) return 0;
+
+    std::vector<uint32_t> involved_levels;
+    auto include_value = [&](uint16_t value) {
+        const uint32_t level = LevelForValue(lay.levels, value);
+        if (level >= lay.levels.size() ||
+            value < lay.levels[level].cfg.valueMin ||
+            value > lay.levels[level].cfg.valueMax) {
+            throw std::invalid_argument(
+                "published relocation value is outside the layout");
+        }
+        if (std::find(involved_levels.begin(), involved_levels.end(), level) ==
+            involved_levels.end()) {
+            involved_levels.push_back(level);
+        }
+    };
+    include_value(output_value);
+    for (uint16_t value : input_values) include_value(value);
+
+    uint64_t replacement_overlap = 0;
+    uint64_t widen_overlap = 0;
+    auto observe_chunk = [&](const LevelState& level, uint64_t chunk_idx,
+                             bool authoritative_parent,
+                             const LevelState* successor) {
+        LockLevelChunk(level, chunk_idx);
+        const Chunk* chunk = LoadChunkAt(
+            level.storage->chunk_segs, chunk_idx - level.baseChunk);
+        if (chunk != nullptr) {
+            const uint64_t charged = TrlChunkEntriesCapacity(*chunk);
+            replacement_overlap = std::max(replacement_overlap, charged);
+            if (authoritative_parent && successor != nullptr &&
+                chunk->elementCount != 0) {
+                const uint32_t promoted =
+                    successor->cfg.bitSpacePower -
+                    level.cfg.bitSpacePower;
+                if (promoted == 0 ||
+                    promoted > kMaxLazyWidenBitsPerMigration) {
+                    std::abort();
+                }
+                widen_overlap = std::max(
+                    widen_overlap,
+                    LazyWidenParentTransientUpperBound(
+                        chunk->elementCount, successor->bitsPerEntry,
+                        uint64_t{1} << promoted));
+            }
+        }
+        UnlockLevelChunk(level, chunk_idx);
+    };
+
+    for (uint32_t level_idx : involved_levels) {
+        const LevelState& main = lay.levels[level_idx];
+        const auto [main_begin, main_end] = domain_chunk_range(main);
+        const bool modified =
+            lay.mig != nullptr && lay.mig->lazy_regeneration_widen &&
+            lay.mig->modified_level == level_idx;
+        const LevelState* successor = modified
+            ? &lay.mig->staging_levels[level_idx] : nullptr;
+        for (uint64_t chunk_idx = main_begin;
+             chunk_idx < main_end; ++chunk_idx) {
+            const bool authoritative = modified &&
+                MigrationAuthority(lay.mig, chunk_idx) != 0;
+            observe_chunk(main, chunk_idx, authoritative, successor);
+        }
+        if (!modified) continue;
+
+        const auto [staging_begin, staging_end] =
+            domain_chunk_range(*successor);
+        for (uint64_t chunk_idx = staging_begin;
+             chunk_idx < staging_end; ++chunk_idx) {
+            observe_chunk(*successor, chunk_idx, false, nullptr);
+        }
+    }
+    return std::max(replacement_overlap, widen_overlap);
 }
 
 TRLMap::PublishedRelocationStats
 TRLMap::RelocatePublishedHashBatchWidthFrozen(
     uint64_t* hashes, uint8_t* masks, size_t n, size_t mask_bytes,
     uint16_t output_value, const std::vector<uint16_t>& input_values,
-    int32_t deferred_source_level) {
+    int32_t deferred_source_level, bool packed_sources_only) {
     if (n == 0) return {};
     if (hashes == nullptr ||
         (mask_bytes != 0 && masks == nullptr) ||
@@ -7143,6 +7643,11 @@ TRLMap::RelocatePublishedHashBatchWidthFrozen(
     }
     if (mask_bytes != 0 && n > SIZE_MAX / mask_bytes)
         throw std::length_error("published route provenance batch is too large");
+    if (packed_sources_only &&
+        delta_entries_.load(std::memory_order_acquire) != 0) {
+        throw std::logic_error(
+            "packed-only published relocation found insert-delta entries");
+    }
 
     // A whole-level source is kept authoritative until every destination
     // frontier is readable. Mark its input positions once, then erase only
@@ -7191,48 +7696,10 @@ TRLMap::RelocatePublishedHashBatchWidthFrozen(
     }
 
     const auto sort_begin = std::chrono::steady_clock::now();
-    // One stable radix over the coupled hash/provenance records. Numeric hash
-    // order is chunk order at every TRL level, regardless of that level's bsp,
-    // so this single ordering serves both destination insertion and all source
-    // retirement levels.
-    if (n > 1) {
-        MmapLargeVector<uint64_t> hash_scratch(n);
-        MmapLargeVector<uint8_t> mask_scratch(n * mask_bytes);
-        uint64_t* src_hashes = hashes;
-        uint64_t* dst_hashes = hash_scratch.data();
-        uint8_t* src_masks = masks;
-        uint8_t* dst_masks = mask_scratch.data();
-        for (unsigned shift = 0; shift < 64; shift += 8) {
-            size_t count[256] = {0};
-            for (size_t i = 0; i < n; ++i)
-                ++count[(src_hashes[i] >> shift) & 0xffu];
-            unsigned nonempty = 0;
-            for (size_t c : count) nonempty += c != 0;
-            if (nonempty < 2) continue;
-            size_t sum = 0;
-            for (unsigned b = 0; b < 256; ++b) {
-                const size_t c = count[b];
-                count[b] = sum;
-                sum += c;
-            }
-            for (size_t i = 0; i < n; ++i) {
-                const size_t dst =
-                    count[(src_hashes[i] >> shift) & 0xffu]++;
-                dst_hashes[dst] = src_hashes[i];
-                if (mask_bytes != 0) {
-                    std::memcpy(dst_masks + dst * mask_bytes,
-                                src_masks + i * mask_bytes, mask_bytes);
-                }
-            }
-            std::swap(src_hashes, dst_hashes);
-            std::swap(src_masks, dst_masks);
-        }
-        if (src_hashes != hashes) {
-            std::memcpy(hashes, src_hashes, n * sizeof(uint64_t));
-            if (mask_bytes != 0)
-                std::memcpy(masks, src_masks, n * mask_bytes);
-        }
-    }
+    // Numeric hash order is chunk order at every TRL level, regardless of
+    // that level's bsp, so one coupled in-place ordering serves destination
+    // insertion and every source retirement level.
+    SortPublishedRecordsInPlace(hashes, masks, n, mask_bytes);
 
     // A bottom generation changes physical files while retaining one stable
     // logical route value. For every output hash already contributed by that
@@ -7383,6 +7850,195 @@ TRLMap::RelocatePublishedHashBatchWidthFrozen(
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             removed - inserted).count());
     return stats;
+}
+
+uint64_t TRLMap::RetirePublishedRouteSourceDomain(
+    uint32_t source_level, unsigned domain_bits, uint64_t domain,
+    uint64_t expected_routes, uint64_t transient_duplicate_routes) {
+    if (source_level >= kTrlMaxLevels || domain_bits >= 64 ||
+        transient_duplicate_routes > expected_routes ||
+        transient_duplicate_routes > static_cast<uint64_t>(INT64_MAX)) {
+        throw std::invalid_argument("invalid published source-domain retirement");
+    }
+    // Relocation is defined over packed storage. A delta entry would not be
+    // owned by the chunk range proved below and could survive its retirement.
+    if (delta_entries_.load(std::memory_order_acquire) != 0) {
+        throw std::logic_error(
+            "published source-domain retirement has undrained insert delta");
+    }
+
+    std::vector<Chunk*> victims;
+    uint64_t removed = 0;
+    {
+        // Domain boundaries were derived under this same geometry freeze. A
+        // shared hold lets disjoint destination domains continue relocating;
+        // widen_mutex_ serializes the short source clear and segment detach.
+        std::shared_lock<std::shared_mutex> freeze(width_freeze_);
+        std::lock_guard<std::mutex> layout_lock(widen_mutex_);
+        RcuReadGuard rcu;
+        Layout* cur = rcu_dereference(layout_);
+        if (cur == nullptr || source_level >= cur->levels.size() ||
+            source_level >= level_packed_entry_counts_len_) {
+            throw std::invalid_argument(
+                "published source-domain level is outside the layout");
+        }
+        if (cur->mig != nullptr &&
+            cur->mig->modified_level == source_level) {
+            throw std::logic_error(
+                "published source-domain level is migrating");
+        }
+
+        const LevelState& st = cur->levels[source_level];
+        const unsigned chunk_prefix_bits =
+            st.cfg.bitSpacePower > kTrlSlotsPerChunkLog2
+                ? st.cfg.bitSpacePower - kTrlSlotsPerChunkLog2
+                : 0U;
+        if (domain_bits > chunk_prefix_bits) {
+            throw std::invalid_argument(
+                "published source domain splits a source chunk");
+        }
+        const uint64_t domain_count = uint64_t{1} << domain_bits;
+        if (domain >= domain_count || st.chunkCount % domain_count != 0) {
+            throw std::invalid_argument(
+                "published source domain is outside the source geometry");
+        }
+        const uint64_t chunks_per_domain = st.chunkCount / domain_count;
+        const uint64_t local_begin = domain * chunks_per_domain;
+        const uint64_t local_end = local_begin + chunks_per_domain;
+
+        // A whole-level transition promises that no producer can target the
+        // consumed source. Close its normal writer gate anyway, so the
+        // population proof and destructive clear cannot race an unaccounted
+        // late writer. Destination writers use a different physical level.
+        uint32_t expected_writers = 0;
+        if (!level_writers_[source_level].compare_exchange_strong(
+                expected_writers, kLevelWritersClosed,
+                std::memory_order_acq_rel, std::memory_order_acquire)) {
+            throw std::logic_error(
+                "published source-domain retirement found an active writer");
+        }
+        struct ReopenWriterGate {
+            std::atomic<uint32_t>& slot;
+            ~ReopenWriterGate() {
+                const uint32_t old = slot.exchange(0, std::memory_order_release);
+                if (old != kLevelWritersClosed) std::abort();
+            }
+        } reopen{level_writers_[source_level]};
+
+        // Prove the complete range before changing it. The closed writer gate,
+        // width freeze, and deferred-source relocation contract make the two
+        // passes stable; a provenance/geometry mismatch therefore fails with
+        // the source still intact.
+        for (uint64_t local = local_begin; local < local_end; ++local) {
+            const uint64_t cidx = st.baseChunk + local;
+            LockLevelChunk(st, cidx);
+            const Chunk* chunk = LoadLevelChunk(st, cidx);
+            if (chunk != nullptr) {
+                if (removed > UINT64_MAX - chunk->elementCount) std::abort();
+                removed += chunk->elementCount;
+            }
+            UnlockLevelChunk(st, cidx);
+        }
+        if (removed != expected_routes) {
+            std::fprintf(stderr,
+                         "[trlmap] FATAL source-domain population mismatch "
+                         "level=%u bits=%u domain=%llu resident=%llu "
+                         "expected=%llu\n",
+                         source_level, domain_bits,
+                         static_cast<unsigned long long>(domain),
+                         static_cast<unsigned long long>(removed),
+                         static_cast<unsigned long long>(expected_routes));
+            std::abort();
+        }
+        const uint64_t resident_before =
+            level_packed_entry_counts_[source_level].load(
+                std::memory_order_acquire);
+        if (resident_before < removed) std::abort();
+
+        for (uint64_t local = local_begin; local < local_end; ++local) {
+            const uint64_t cidx = st.baseChunk + local;
+            LockLevelChunk(st, cidx);
+            Chunk* chunk = LoadLevelChunk(st, cidx);
+            if (chunk != nullptr) {
+                if (chunk->entries_handle != 0) {
+                    TrlEntriesFree(chunk->entries_handle);
+                    chunk->entries_handle = 0;
+                }
+                chunk->elementCount = 0;
+                TrlChunkSetEntriesCapacity(*chunk, 0);
+                chunk->bitmap.fill(0);
+                if (!ValidateChunkLocked(*chunk, st.bitsPerEntry,
+                                         "retire-source-domain-post", cidx)) {
+                    std::abort();
+                }
+            }
+            UnlockLevelChunk(st, cidx);
+        }
+
+        uint64_t resident_after = resident_before;
+        if (removed != 0) {
+            const uint64_t prior =
+                level_packed_entry_counts_[source_level].fetch_sub(
+                    removed, std::memory_order_acq_rel);
+            if (prior != resident_before || prior < removed) std::abort();
+            resident_after = prior - removed;
+        }
+        if (resident_after == 0) {
+            for (uint32_t value = st.cfg.valueMin;
+                 value <= st.cfg.valueMax; ++value) {
+                if (value < kTrlMaxValueId) {
+                    value_entries_[value].store(
+                        0, std::memory_order_relaxed);
+                }
+                if (value == UINT16_MAX) break;
+            }
+        }
+
+        // Detach any segment made completely empty by this domain while the
+        // source writer gate is still closed. The segment may straddle a
+        // domain boundary; in that case the later domain which empties its
+        // final chunk performs the detach.
+        if (LazySegmentsEnabled() && local_begin != local_end) {
+            g_release_calls.fetch_add(1, std::memory_order_relaxed);
+            std::lock_guard<std::mutex> attach_lock(seg_attach_mutex_);
+            const uint64_t first_seg = local_begin >> kChunkSegLog2;
+            const uint64_t last_seg = (local_end - 1) >> kChunkSegLog2;
+            for (uint64_t seg_idx = first_seg; seg_idx <= last_seg; ++seg_idx) {
+                Chunk* seg = LoadChunkSegment(
+                    st.storage->chunk_segs, seg_idx);
+                if (seg == nullptr) continue;
+                bool empty = true;
+                for (size_t i = 0; i < kChunksPerSeg; ++i) {
+                    if (seg[i].elementCount != 0 ||
+                        seg[i].entries_handle != 0) {
+                        empty = false;
+                        break;
+                    }
+                }
+                if (!empty) continue;
+                Chunk* detached = __atomic_exchange_n(
+                    &st.storage->chunk_segs[seg_idx],
+                    static_cast<Chunk*>(nullptr), __ATOMIC_ACQ_REL);
+                if (detached != seg) std::abort();
+                victims.push_back(detached);
+            }
+        }
+
+        if (transient_duplicate_routes != 0) {
+            AdjustTransientDuplicateEntries(
+                -static_cast<int64_t>(transient_duplicate_routes));
+        }
+    }
+
+    if (!victims.empty()) {
+        g_seg_frees.fetch_add(victims.size(), std::memory_order_relaxed);
+        TrlSynchronizeRcu();
+        for (Chunk* seg : victims) {
+            for (size_t i = 0; i < kChunksPerSeg; ++i) seg[i].~Chunk();
+            std::free(seg);
+        }
+    }
+    return removed;
 }
 
 uint64_t TRLMap::RetirePublishedRouteSourceLevel(
@@ -7780,7 +8436,8 @@ void TRLMap::PutHashBatchDirect(uint64_t* hashes, size_t n, uint16_t value,
     // array is reordered IN PLACE -- segment bytes were appended above, so
     // the .trl stream keeps arrival order.
     if (!presorted && n > 1) {
-        MmapLargeVector<uint64_t> tmp(n);
+        MmapLargeVector<uint64_t> tmp(
+            n, MmapLargeAllocator<uint64_t>("axiom-trl-work"));
         uint64_t ored = 0;
         for (size_t i = 0; i < n; ++i) ored |= hashes[i];
         uint64_t* srcb = hashes;
@@ -7935,7 +8592,8 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value,
     // the grace period, every flush convoyed at NotifyBucketCreated, writers
     // stalled at the L0 id gate 190s+). They are collected here and inserted
     // after the guard drops, in bounded re-guarded groups.
-    MmapLargeVector<uint64_t> deferred;
+    MmapLargeVector<uint64_t> deferred(
+        MmapLargeAllocator<uint64_t>("axiom-trl-work"));
     {
     RcuReadGuard rcu;
     const Layout& lay = *rcu_dereference(layout_);
@@ -8000,7 +8658,8 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value,
     // directly from the known level instead of re-walking the level vector
     // per hash (LevelForValue was a per-hash call inside this hot function).
     const uint64_t routeBase = st.baseSlot;
-    MmapLargeVector<BatchItem> items(n);
+    MmapLargeVector<BatchItem> items(
+        n, MmapLargeAllocator<BatchItem>("axiom-trl-work"));
     for (size_t i = 0; i < n; ++i) {
         const uint64_t local =
             (bitSpacePower == 0) ? 0 : (hashes[i] >> (64 - bitSpacePower));
@@ -8363,7 +9022,7 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value,
         }
         const uint64_t oldHandle = chunk.entries_handle;
         chunk.entries_handle = newHandle;
-        chunk.capacityBytes = HeapSizeToChunkCapacity(newHeap);
+        TrlChunkSetEntriesCapacity(chunk, newHeap);
         chunk.elementCount = dstEntry;
         if (oldHandle != 0) TrlEntriesFree(oldHandle);
         // Structure check: runends must equal set bitmap bits, or run
@@ -8892,7 +9551,7 @@ void TRLMap::PutPublishedHashBatchWidthFrozen(
         }
         const uint64_t old_handle = chunk.entries_handle;
         chunk.entries_handle = new_handle;
-        chunk.capacityBytes = HeapSizeToChunkCapacity(new_heap);
+        TrlChunkSetEntriesCapacity(chunk, new_heap);
         chunk.elementCount = dst_entry;
         if (old_handle != 0) TrlEntriesFree(old_handle);
         if (!ValidateChunkLocked(chunk, bpe, "published-insert-post",
@@ -10103,7 +10762,7 @@ bool TRLMap::TransferLevelFingerprints(uint32_t source_level,
         Chunk& ch = ChunkAt(lay, cidx);
         if (ch.entries_handle != 0) TrlEntriesFree(ch.entries_handle);
         ch.entries_handle = 0;
-        ch.capacityBytes = 0;
+        TrlChunkSetEntriesCapacity(ch, 0);
         ch.elementCount = 0;
         ch.bitmap = {};
         UnlockLayoutChunk(lay, cidx);
@@ -10755,7 +11414,7 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
         }
         const uint64_t old_handle = chunk.entries_handle;
         chunk.entries_handle = new_handle;
-        chunk.capacityBytes = HeapSizeToChunkCapacity(new_heap);
+        TrlChunkSetEntriesCapacity(chunk, new_heap);
         chunk.elementCount = dst_entry;
         if (old_handle != 0) TrlEntriesFree(old_handle);
         if (drops != 0) MaybeShrinkChunkEntries(chunk, bpe, true);
@@ -11895,7 +12554,10 @@ void TRLMap::AppendHashesToSegment(const uint64_t* hashes, size_t n, const std::
     const size_t payload_bytes = (num_bits + 7) / 8;     // num_bits is a multiple of 8
     SegmentShard& sh = SegmentShardFor(sstable_id);
     std::lock_guard<std::mutex> lock(sh.mu);
-    MmapLargeVector<uint8_t>& vec = sh.map[sstable_id];
+    auto [segment_it, inserted] = sh.map.try_emplace(
+        sstable_id, MmapLargeAllocator<uint8_t>("axiom-trl-work"));
+    (void)inserted;
+    MmapLargeVector<uint8_t>& vec = segment_it->second;
     size_t prev = vec.size();
     vec.resize(prev + n * (1 + payload_bytes));
     uint8_t* out = vec.data() + prev;
@@ -12061,7 +12723,7 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
         uint8_t* init = PinEntries(chunk.entries_handle);
         std::memset(init, 0, initialHeap);
         ReleaseEntries(chunk.entries_handle);
-        chunk.capacityBytes = HeapSizeToChunkCapacity(initialHeap);
+        TrlChunkSetEntriesCapacity(chunk, initialHeap);
         *elementCount = 0;
     }
 
@@ -12231,8 +12893,7 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
     uint32_t newElementCount = *elementCount + 1;
     size_t newHeapSize = HeapAllocationSize(newElementCount, bitsPerEntry);
     size_t logicalCurrentHeap = HeapAllocationSize(*elementCount, bitsPerEntry);
-    const size_t physicalHeapCap =
-        chunk.capacityBytes != 0 ? static_cast<size_t>(chunk.capacityBytes) : logicalCurrentHeap;
+    const size_t physicalHeapCap = TrlChunkEntriesCapacity(chunk);
 
     // BISECT THE LOSS. Signature is contOnes==1 regardless of entry count (13, 33, 37),
     // i.e. every prior entry reads zero and only the newest keeps its bit. Count the
@@ -12265,7 +12926,7 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
         }
         chunk.entries_handle = newHandle;
         base = PinEntries(chunk.entries_handle);
-        chunk.capacityBytes = HeapSizeToChunkCapacity(newHeapSize);
+        TrlChunkSetEntriesCapacity(chunk, newHeapSize);
         std::memset(base + logicalCurrentHeap, 0, newHeapSize - logicalCurrentHeap);
     }
 
@@ -12479,10 +13140,7 @@ bool TRLMap::DeserializeChunk(uint64_t chunkIdx, const uint8_t* data, size_t dat
         return true;
     }
     size_t neededHeap = HeapAllocationSize(ec, expectedBitsPerEntry);
-    size_t logicalCurrentHeap =
-        chunk.entries_handle != 0 ? HeapAllocationSize(chunk.elementCount, expectedBitsPerEntry) : 0;
-    size_t physicalHeapCap =
-        chunk.capacityBytes != 0 ? static_cast<size_t>(chunk.capacityBytes) : logicalCurrentHeap;
+    size_t physicalHeapCap = TrlChunkEntriesCapacity(chunk);
     if (neededHeap > physicalHeapCap) {
         // No pin held across realloc; rinne_hrealloc(0, ...) allocates fresh.
         uint64_t newHandle = TrlEntriesRealloc(chunk.entries_handle, neededHeap);
@@ -12491,9 +13149,9 @@ bool TRLMap::DeserializeChunk(uint64_t chunkIdx, const uint8_t* data, size_t dat
             return false;
         }
         chunk.entries_handle = newHandle;
-        chunk.capacityBytes = HeapSizeToChunkCapacity(neededHeap);
+        TrlChunkSetEntriesCapacity(chunk, neededHeap);
     } else if (chunk.entries_handle != 0) {
-        chunk.capacityBytes = HeapSizeToChunkCapacity(physicalHeapCap);
+        TrlChunkSetEntriesCapacity(chunk, physicalHeapCap);
     }
     uint8_t* dst = PinEntries(chunk.entries_handle);
     std::memcpy(dst, data + TRLMAP_CHUNK_HEADER_SIZE + axiom::kTrlChunkBitmapBytes, entryBytes);

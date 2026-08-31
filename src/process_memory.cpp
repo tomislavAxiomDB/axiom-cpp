@@ -4,6 +4,8 @@
 #include <cctype>
 #include <cstdio>
 #include <fstream>
+#include <limits>
+#include <malloc.h>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -82,10 +84,26 @@ bool IsNamed(const std::string& path, const char* name) {
     return path == std::string("[anon:") + name + "]";
 }
 
+bool IsNamedPrefix(const std::string& path, const char* prefix) {
+    return path.rfind(std::string("[anon:") + prefix, 0) == 0;
+}
+
+bool IsNoAccess(const VmaRecord& record) {
+    return record.permissions.rfind("---", 0) == 0;
+}
+
+bool IsReadWritePrivate(const VmaRecord& record) {
+    return record.permissions.rfind("rw-p", 0) == 0;
+}
+
 bool IsThreadStack(const std::vector<VmaRecord>& records, std::size_t index) {
     const VmaRecord& current = records[index];
     if (current.path == "[stack]" || current.path.rfind("[stack:", 0) == 0)
         return true;
+    if (IsNamedPrefix(current.path, "axiom-thread-stack") ||
+        IsNamedPrefix(current.path, "ycsb-thread-stack")) {
+        return true;
+    }
     if (!current.path.empty() || current.permissions.size() < 2 ||
         current.permissions[0] != 'r' || current.permissions[1] != 'w' ||
         current.usage.virtual_kib < 128 || current.usage.virtual_kib > 65536 ||
@@ -96,6 +114,70 @@ bool IsThreadStack(const std::vector<VmaRecord>& records, std::size_t index) {
     return guard.end == current.start && guard.path.empty() &&
            guard.permissions.rfind("---", 0) == 0 &&
            guard.usage.virtual_kib <= 1024;
+}
+
+bool IsThreadStackGuard(const std::vector<VmaRecord>& records,
+                        std::size_t index) {
+    if (index + 1 >= records.size()) return false;
+    const VmaRecord& current = records[index];
+    if (!current.path.empty() || !IsNoAccess(current)) return false;
+    const VmaRecord& next = records[index + 1];
+    return current.end == next.start && IsThreadStack(records, index + 1);
+}
+
+// glibc non-main arenas are allocated as 64 MiB-aligned heap regions on
+// 64-bit Linux. Adjacent arena mappings coalesce in /proc/*/smaps, so one RW
+// VMA may span several complete regions and a committed prefix of the final
+// region. The latter is followed by PROT_NONE through the next 64 MiB
+// boundary. We also reconcile committed bytes with mallinfo2().arena; the
+// geometry classification remains observable even if a concurrent arena
+// change makes that adjacent counter comparison non-zero.
+void IdentifyGlibcNonmainArenas(const std::vector<VmaRecord>& records,
+                                std::vector<bool>& committed,
+                                std::vector<bool>& reserved) {
+    constexpr uint64_t kArenaRegionBytes = 64ULL * 1024 * 1024;
+    committed.assign(records.size(), false);
+    reserved.assign(records.size(), false);
+    for (std::size_t i = 0; i < records.size(); ++i) {
+        const VmaRecord& current = records[i];
+        if (!current.path.empty() || !IsReadWritePrivate(current) ||
+            current.start % kArenaRegionBytes != 0 ||
+            current.end <= current.start) {
+            continue;
+        }
+        if (current.end % kArenaRegionBytes == 0) {
+            committed[i] = true;
+            continue;
+        }
+        if (current.end >
+            std::numeric_limits<uint64_t>::max() -
+                (kArenaRegionBytes - 1)) {
+            continue;
+        }
+        const uint64_t region_end =
+            (current.end + kArenaRegionBytes - 1) /
+            kArenaRegionBytes * kArenaRegionBytes;
+        if (i + 1 >= records.size()) continue;
+        const VmaRecord& tail = records[i + 1];
+        if (tail.start == current.end && tail.end == region_end &&
+            tail.path.empty() && IsNoAccess(tail)) {
+            committed[i] = true;
+            reserved[i + 1] = true;
+        }
+    }
+}
+
+int64_t SignedDifference(uint64_t lhs, uint64_t rhs) {
+    if (lhs >= rhs) {
+        const uint64_t delta = lhs - rhs;
+        return delta > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())
+            ? std::numeric_limits<int64_t>::max()
+            : static_cast<int64_t>(delta);
+    }
+    const uint64_t delta = rhs - lhs;
+    return delta > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())
+        ? std::numeric_limits<int64_t>::min()
+        : -static_cast<int64_t>(delta);
 }
 
 VmaMemoryUsage Sum(std::initializer_list<VmaMemoryUsage> values) {
@@ -114,17 +196,60 @@ VmaMemoryUsage ProcessMemorySnapshot::RinneTotal() const {
 
 VmaMemoryUsage ProcessMemorySnapshot::AxiomMappedTotal() const {
     return Sum({axiom_mmap_large, axiom_memtable_arena,
-                axiom_memtable_records, axiom_reader_buffers, axiom_other});
+                axiom_memtable_records, axiom_memtable_aux,
+                axiom_reader_buffers, axiom_reader_work,
+                axiom_wal_buffers, axiom_flush_work,
+                axiom_compaction_work, axiom_trl_work, axiom_other});
+}
+
+VmaMemoryUsage ProcessMemorySnapshot::GlibcArenaTotal() const {
+    return Sum({heap, glibc_nonmain_arenas});
+}
+
+VmaMemoryUsage ProcessMemorySnapshot::AnonymousOtherTotal() const {
+    return Sum({glibc_nonmain_arenas, glibc_nonmain_arena_reservations,
+                thread_stack_guards, anonymous_rw_large,
+                anonymous_rw_medium, anonymous_rw_small,
+                anonymous_read_only, anonymous_executable,
+                anonymous_no_access, named_anonymous_other});
 }
 
 VmaMemoryUsage ProcessMemorySnapshot::Classified() const {
-    return Sum({RinneTotal(), AxiomMappedTotal(), heap, thread_stacks,
-                other_anonymous, file_backed, special});
+    return Sum({RinneTotal(), AxiomMappedTotal(), heap,
+                glibc_nonmain_arenas,
+                glibc_nonmain_arena_reservations, thread_stacks,
+                thread_stack_guards, anonymous_rw_large,
+                anonymous_rw_medium, anonymous_rw_small,
+                anonymous_read_only, anonymous_executable,
+                anonymous_no_access, named_anonymous_other,
+                file_backed, special});
 }
 
 ProcessMemorySnapshot ReadProcessMemorySnapshot() {
+    ProcessMemorySnapshot result =
+        ReadProcessMemorySnapshotFile("/proc/self/smaps");
+#if defined(__GLIBC__)
+    const auto malloc = mallinfo2();
+    result.glibc_counters_valid = true;
+    result.glibc_arena_bytes = malloc.arena;
+    result.glibc_mmap_bytes = malloc.hblkhd;
+    result.glibc_mmap_count = malloc.hblks;
+    result.glibc_inuse_bytes = malloc.uordblks;
+    result.glibc_free_bytes = malloc.fordblks;
+    const uint64_t arena_vma_bytes =
+        result.GlibcArenaTotal().virtual_kib * 1024;
+    result.glibc_arena_vma_gap_bytes =
+        SignedDifference(arena_vma_bytes, result.glibc_arena_bytes);
+    result.glibc_arena_vma_exact =
+        result.glibc_arena_vma_gap_bytes == 0;
+#endif
+    return result;
+}
+
+ProcessMemorySnapshot ReadProcessMemorySnapshotFile(
+    const std::string& smaps_path) {
     ProcessMemorySnapshot result;
-    std::ifstream input("/proc/self/smaps");
+    std::ifstream input(smaps_path);
     if (!input) return result;
 
     std::vector<VmaRecord> records;
@@ -162,6 +287,11 @@ ProcessMemorySnapshot ReadProcessMemorySnapshot() {
     if (have_current) records.push_back(std::move(current));
     if (records.empty()) return result;
 
+    std::vector<bool> glibc_arena;
+    std::vector<bool> glibc_arena_reservation;
+    IdentifyGlibcNonmainArenas(records, glibc_arena,
+                               glibc_arena_reservation);
+
     for (std::size_t i = 0; i < records.size(); ++i) {
         const VmaRecord& vma = records[i];
         result.total += vma.usage;
@@ -189,16 +319,49 @@ ProcessMemorySnapshot ReadProcessMemorySnapshot() {
             category = &result.axiom_memtable_arena;
         else if (IsNamed(vma.path, "axiom-memtable-records"))
             category = &result.axiom_memtable_records;
+        else if (IsNamed(vma.path, "axiom-memtable-aux"))
+            category = &result.axiom_memtable_aux;
         else if (IsNamed(vma.path, "axiom-reader-buffer"))
             category = &result.axiom_reader_buffers;
-        else if (vma.path.rfind("[anon:axiom-", 0) == 0)
-            category = &result.axiom_other;
+        else if (IsNamed(vma.path, "axiom-reader-work"))
+            category = &result.axiom_reader_work;
+        else if (IsNamed(vma.path, "axiom-wal-buffer"))
+            category = &result.axiom_wal_buffers;
+        else if (IsNamed(vma.path, "axiom-flush-work"))
+            category = &result.axiom_flush_work;
+        else if (IsNamed(vma.path, "axiom-compaction-work"))
+            category = &result.axiom_compaction_work;
+        else if (IsNamed(vma.path, "axiom-trl-work"))
+            category = &result.axiom_trl_work;
         else if (vma.path == "[heap]")
             category = &result.heap;
+        else if (glibc_arena[i])
+            category = &result.glibc_nonmain_arenas;
+        else if (glibc_arena_reservation[i])
+            category = &result.glibc_nonmain_arena_reservations;
         else if (IsThreadStack(records, i))
             category = &result.thread_stacks;
-        else if (vma.path.empty() || vma.path.rfind("[anon:", 0) == 0)
-            category = &result.other_anonymous;
+        else if (IsThreadStackGuard(records, i))
+            category = &result.thread_stack_guards;
+        else if (vma.path.rfind("[anon:axiom-", 0) == 0)
+            category = &result.axiom_other;
+        else if (vma.path.rfind("[anon:", 0) == 0)
+            category = &result.named_anonymous_other;
+        else if (vma.path.empty() && IsNoAccess(vma))
+            category = &result.anonymous_no_access;
+        else if (vma.path.empty() && vma.permissions.size() >= 3 &&
+                 vma.permissions[2] == 'x')
+            category = &result.anonymous_executable;
+        else if (vma.path.empty() && vma.permissions.size() >= 2 &&
+                 vma.permissions[1] == 'w') {
+            if (vma.usage.virtual_kib >= 64 * 1024)
+                category = &result.anonymous_rw_large;
+            else if (vma.usage.virtual_kib >= 1024)
+                category = &result.anonymous_rw_medium;
+            else
+                category = &result.anonymous_rw_small;
+        } else if (vma.path.empty())
+            category = &result.anonymous_read_only;
         else if (!vma.path.empty() && vma.path.front() == '/')
             category = &result.file_backed;
         else

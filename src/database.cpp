@@ -5,11 +5,13 @@
 #include "database.h"
 #include "flush_sort_executor.h"
 #include "compaction_executor.h"
+#include "compaction_route_pipeline.h"
 #include "io_account.h"
 #include "uring_read.h"   // per-thread io_uring for foreground page reads
 #include "compaction.h"
 #include "debug_flight_recorder.h"
 #include "varint.h"
+#include "vma_name.h"
 #include <zstd.h>
 #include <filesystem>
 #include <system_error>
@@ -994,6 +996,27 @@ Database::GetCompactionConcurrencyStats() const {
         route_visibility_wait_ns_.load(std::memory_order_relaxed),
         route_visibility_hold_ns_.load(std::memory_order_relaxed),
         retired_reader_wait_ns_.load(std::memory_order_relaxed),
+    };
+}
+
+Database::RouteTransientMemoryStats
+Database::GetRouteTransientMemoryStats() const {
+    if (compaction_executor_ == nullptr ||
+        compaction_executor_->route_pipeline() == nullptr) {
+        return {};
+    }
+    const auto stats =
+        compaction_executor_->route_pipeline()->GetRouteMemoryStats();
+    return {
+        stats.sequence,
+        stats.scratch_reserved_live_bytes,
+        stats.scratch_reserved_peak_bytes,
+        stats.map_debt_reserved_live_bytes,
+        stats.map_debt_reserved_peak_bytes,
+        stats.map_transient_reserved_live_bytes,
+        stats.map_transient_reserved_peak_bytes,
+        stats.gate_reserved_live_bytes,
+        stats.gate_reserved_peak_bytes,
     };
 }
 
@@ -4278,6 +4301,7 @@ void Database::FlushWorkerThread() {
     // 1.62 cores" unanswerable without call-graph unwinding (broken through libc
     // here -- no frame pointers). With names, perf --sort comm,sym separates them.
     pthread_setname_np(pthread_self(), "axiom-flush");
+    NameCurrentThreadStack();
     while (!shutdown_flag_.load(std::memory_order_acquire)) {
         std::vector<std::pair<MemtableSet*, std::string>> flush_batch;
         bool held_for_fused_l0 = false;
@@ -4473,6 +4497,7 @@ void Database::CompactionWorkerThread() {
     // 1.62 cores" unanswerable without call-graph unwinding (broken through libc
     // here -- no frame pointers). With names, perf --sort comm,sym separates them.
     pthread_setname_np(pthread_self(), "axiom-cmpct");
+    NameCurrentThreadStack();
     while (!shutdown_flag_.load(std::memory_order_acquire)) {
         if (!TryCompactOneTier()) {
             // Wait for a flush publish or merge commit to change the picture;
@@ -5178,6 +5203,17 @@ bool Database::TryCompactOneTier() {
                  combined_bottom ? 1u : 0u});
         };
 
+        // The claim freezes geometry on both participating levels. Finish a
+        // released destination widen before this level becomes a destructively
+        // retired source; otherwise a fast cascade can outrun the background
+        // poll and reach source-domain retirement with mixed authority.
+        if (trl_map_ != nullptr &&
+            !trl_map_->SettleReleasedMigrationForSource(
+                source_routing_level)) {
+            unclaim();
+            continue;
+        }
+
         // Size-tiered: the merged run always goes to the NEXT tier, created on
         // demand when this merge promotes past the deepest level.
         const int output_tier = static_cast<int>(t + 1);
@@ -5495,11 +5531,17 @@ bool Database::TryCompactOneTier() {
                 if (active == 0) std::abort();
             },
             [this, &input_ids, combined_bottom](
-                const CompactionFragmentCommit& commit) {
+                CompactionFragmentCommit&& commit) {
                 // Block new candidate resolution, atomically replace the
                 // destination/source metadata views, then drain every reader
                 // that preleased an older source view. CompactRuns unlinks
                 // only after this callback returns.
+                std::vector<uint16_t> source_bucket_numbers;
+                source_bucket_numbers.reserve(commit.sources.size());
+                for (const BucketMetadata& source : commit.sources) {
+                    source_bucket_numbers.push_back(
+                        static_cast<uint16_t>(source.bucket_number));
+                }
                 const auto visibility_wait_start =
                     std::chrono::steady_clock::now();
                 std::chrono::steady_clock::time_point visibility_acquired;
@@ -5509,8 +5551,6 @@ bool Database::TryCompactOneTier() {
                     visibility_acquired = std::chrono::steady_clock::now();
                     std::unique_lock<std::shared_mutex> metadata_lock(
                         bucket_metadata_mutex_);
-                    PublishBucketMetadataLocked(commit.output.bucket_id,
-                                                commit.output);
                     const uint16_t out_num = static_cast<uint16_t>(
                         commit.output.bucket_number);
                     if (combined_bottom) {
@@ -5537,8 +5577,17 @@ bool Database::TryCompactOneTier() {
                                     out_num, commit.output.published_key_ranges};
                         }
                     }
-                    for (const BucketMetadata& source : commit.sources)
-                        PublishBucketMetadataLocked(source.bucket_id, source);
+                    // All redirect/range copies above are configuration-sized.
+                    // The run-sized images cross their sole ownership boundary
+                    // here and move directly into immutable shared publication.
+                    PublishBucketMetadataLocked(out_num,
+                                                std::move(commit.output));
+                    for (BucketMetadata& source : commit.sources) {
+                        const uint16_t source_num = static_cast<uint16_t>(
+                            source.bucket_number);
+                        PublishBucketMetadataLocked(source_num,
+                                                    std::move(source));
+                    }
                 }
                 const auto visibility_released =
                     std::chrono::steady_clock::now();
@@ -5554,14 +5603,13 @@ bool Database::TryCompactOneTier() {
                         std::chrono::duration_cast<std::chrono::nanoseconds>(
                             visibility_released - visibility_acquired).count()),
                     std::memory_order_relaxed);
-                if (!commit.sources.empty()) {
+                if (!source_bucket_numbers.empty()) {
                     const auto reader_wait_start =
                         std::chrono::steady_clock::now();
                     std::unique_lock<std::mutex> wait_lock(reader_quiesce_mutex_);
-                    reader_quiesce_cv_.wait(wait_lock, [this, &commit] {
-                        for (const BucketMetadata& source : commit.sources) {
-                            const uint32_t n = static_cast<uint32_t>(
-                                source.bucket_number);
+                    reader_quiesce_cv_.wait(
+                        wait_lock, [this, &source_bucket_numbers] {
+                        for (uint16_t n : source_bucket_numbers) {
                             if (n < bucket_reader_refs_.size() &&
                                 bucket_reader_refs_[n].load(
                                     std::memory_order_acquire) != 0)
@@ -5580,8 +5628,8 @@ bool Database::TryCompactOneTier() {
                     // FD after its metadata replacement. The zero-ref point
                     // proves none remain; remove their late entries before
                     // CompactRuns unlinks the retired SST prefixes.
-                    for (const BucketMetadata& source : commit.sources)
-                        fd_cache_.DropBucket(source.bucket_number);
+                    for (uint16_t source_num : source_bucket_numbers)
+                        fd_cache_.DropBucket(source_num);
                 }
             },
             memory_inputs.empty() ? nullptr : &memory_inputs,
@@ -6796,6 +6844,7 @@ void Database::WalRingEnqueue(uint8_t kind, const uint8_t* key, size_t key_len,
 }
 
 void Database::MallocTrimThreadMain() {
+    NameCurrentThreadStack();
     // Return glibc's free bins to the OS on a coarse timer. Sleeps in short
     // slices so shutdown is prompt without making the trim itself frequent.
     const auto interval =
@@ -6853,6 +6902,7 @@ bool Database::TryScheduleWalSync() {
 
 void Database::WalSyncThreadMain() {
     pthread_setname_np(pthread_self(), "axiom-walsync");
+    NameCurrentThreadStack();
     for (;;) {
         int sync_fd = -1;
         {
@@ -6900,6 +6950,7 @@ void Database::StopWalSyncThread() {
 
 void Database::WalDrainThreadMain() {
     pthread_setname_np(pthread_self(), "axiom-wal");
+    NameCurrentThreadStack();
     const uint64_t mask = kWalRingCells - 1;
     // Group fsync policy (docs/wal_design.md): entries append to the WAL's
     // flat buffer (size-triggered write() WITHOUT fsync); the drainer fsyncs
@@ -7261,9 +7312,7 @@ void Database::PrintBucketStats() const {
         uint64_t total_compressed_size = 0;
         uint64_t total_uncompressed_size = 0;
         for (const auto& chunk : metadata.chunks) {
-            chunks_size += sizeof(chunk.start_page_index) + sizeof(chunk.end_page_index) + 
-                          sizeof(chunk.num_separators) +
-                          sizeof(chunk.compressed_size) + chunk.compressed_data.size();
+            chunks_size += sizeof(ChunkEntry) + chunk.compressed_data.size();
             total_separators += static_cast<uint64_t>(chunk.num_separators);
             total_compressed_size += chunk.compressed_data.size();
             
