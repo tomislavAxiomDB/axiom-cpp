@@ -4,6 +4,8 @@
 #include <cstring>
 #include <sys/mman.h>
 
+#include "vma_name.h"
+
 // ─── Per-Thread Pin Hash Table ────────────────────────────────────────
 //
 // Open-addressing hash table: handle_id → thread-local pin count.
@@ -26,6 +28,7 @@ public:
         void* mem = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE,
                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (mem == MAP_FAILED) __builtin_trap();
+        NameAnonymousVma(mem, bytes, "rinne-pin-table");
         auto* t = static_cast<PinTable*>(mem);
         t->capacity_ = cap;
         t->mask_ = cap - 1;
@@ -33,11 +36,25 @@ public:
         t->shift_ = shift;
         t->mmap_size_ = bytes;
         std::memset(t->entries_, 0, cap * sizeof(PinEntry));
+        mapped_tables_.fetch_add(1, std::memory_order_relaxed);
+        mapped_bytes_.fetch_add(PageRound(bytes), std::memory_order_relaxed);
         return t;
     }
 
     static void destroy(PinTable* t) {
-        if (t) ::munmap(t, t->mmap_size_);
+        if (t) {
+            mapped_tables_.fetch_sub(1, std::memory_order_relaxed);
+            mapped_bytes_.fetch_sub(PageRound(t->mmap_size_),
+                                    std::memory_order_relaxed);
+            ::munmap(t, t->mmap_size_);
+        }
+    }
+
+    static std::uint64_t mapped_tables() {
+        return mapped_tables_.load(std::memory_order_relaxed);
+    }
+    static std::uint64_t mapped_bytes() {
+        return mapped_bytes_.load(std::memory_order_relaxed);
     }
 
     // Returns pointer to entry if found (count > 0), else nullptr.
@@ -108,6 +125,14 @@ public:
     }
 
 private:
+    static std::size_t PageRound(std::size_t bytes) {
+        constexpr std::size_t page = 4096;
+        return (bytes + page - 1) & ~(page - 1);
+    }
+
+    inline static std::atomic<std::uint64_t> mapped_tables_{0};
+    inline static std::atomic<std::uint64_t> mapped_bytes_{0};
+
     void insert_during_rehash(std::uint32_t id, std::uint32_t count) {
         std::uint32_t idx = id & mask_;
         for (std::uint32_t i = 0; i < capacity_; i++) {
@@ -224,6 +249,14 @@ public:
         slots_ = static_cast<std::atomic<PinTable*>*>(
             ::mmap(nullptr, REGISTRY_VIRT_SIZE, PROT_READ | PROT_WRITE,
                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0));
+        if (slots_ != MAP_FAILED)
+            NameAnonymousVma(slots_, REGISTRY_VIRT_SIZE,
+                             "rinne-pin-registry");
+    }
+
+    ~PinRegistry() {
+        if (slots_ && slots_ != MAP_FAILED)
+            ::munmap(slots_, REGISTRY_VIRT_SIZE);
     }
 
     // Register a new thread, returns a slot pointer for the thread to update.

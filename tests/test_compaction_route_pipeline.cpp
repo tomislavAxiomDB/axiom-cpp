@@ -25,6 +25,30 @@ int main() {
         return 1;
     }
 
+    // Small upper epochs retain the per-job shape. At exactly 32 MiB of real
+    // one-bit population, upper epochs borrow all range workers in two waves
+    // and become eligible for adaptive domains. Bottom epochs always use that
+    // aggregate shape; none of these choices changes the memory allowance.
+    constexpr uint64_t kLargeUpperBudget = 32ULL << 20;
+    const auto small_upper = axiom::PlanExternalRouteEpoch(
+        false, kLargeUpperBudget - 1, 2, 8);
+    const auto large_upper = axiom::PlanExternalRouteEpoch(
+        false, kLargeUpperBudget, 2, 8);
+    const auto bottom = axiom::PlanExternalRouteEpoch(
+        true, 1, 2, 8);
+    if (small_upper.desired_partitions != 4 ||
+        small_upper.baseline_domain_bits != 6 ||
+        small_upper.maximum_domain_bits != 6 ||
+        large_upper.desired_partitions != 16 ||
+        large_upper.baseline_domain_bits != 6 ||
+        large_upper.maximum_domain_bits != 9 ||
+        bottom.desired_partitions != 16 ||
+        bottom.baseline_domain_bits != 8 ||
+        bottom.maximum_domain_bits != 9) {
+        std::cerr << "external route epoch plan mismatch\n";
+        return 1;
+    }
+
     constexpr size_t kWorkers = 4;
     axiom::CompactionRoutePipeline pipeline(kWorkers);
 

@@ -65,6 +65,13 @@ device whose read ceiling transiently halved; app-side MiB/s against fio's decim
   test dirs (`rm -rf build/test-data`) — a stale dir produced a false gate failure that
   looked exactly like a regression in the change under test.
 - Use tracked background tasks, not `nohup`, so runs can be listed and stopped by ID.
+  `bench/run_ycsb_400m_aligned_postload_matrix.sh` defaults to a transient
+  `systemd --user` service for exactly this reason; do not set
+  `YCSB_POSTLOAD_FOREGROUND=true` for a long run. Its launch line reports the
+  unit name. Inspect it with `systemctl --user status UNIT` and
+  `journalctl --user-unit UNIT`, or stop the complete process group with
+  `systemctl --user stop UNIT`. The `ubuntu` user must retain login lingering
+  so the unit survives SSH and browser-session loss.
 
 ## 5. Report numbers, always
 

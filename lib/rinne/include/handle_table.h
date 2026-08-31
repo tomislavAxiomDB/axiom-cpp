@@ -6,6 +6,8 @@
 #include <thread>
 #include <vector>
 
+#include "vma_name.h"
+
 // ─── HandleTable (Slot Map) ─────────────────────────────────────────
 //
 // Flat indexed array: handle = index, each entry = {packed, addr_rc}.
@@ -21,7 +23,7 @@
 // each other's writes.
 //
 // Every operation is O(1) with a single indexed load or store.
-// Memory: 16 bytes per handle, MAP_NORESERVE.
+// Memory: 24 bytes per handle, MAP_NORESERVE.
 
 static constexpr std::uint64_t ADDR_MASK = (1ULL << 48) - 1;
 static constexpr std::uint64_t RC_ONE    = 1ULL << 48;
@@ -51,6 +53,8 @@ public:
         arena_ = static_cast<HandleEntry*>(
             ::mmap(nullptr, ARENA_SIZE, PROT_READ | PROT_WRITE,
                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0));
+        if (arena_ != MAP_FAILED)
+            NameAnonymousVma(arena_, ARENA_SIZE, "rinne-handle-table");
         next_handle_.store(1, std::memory_order_relaxed);
     }
 
@@ -359,19 +363,39 @@ private:
     std::uint64_t alloc_index() {
         ThreadLocal& t = tl();
         t.bind(this);
+        std::uint64_t idx = 0;
         if (!t.free_list.empty()) {
-            std::uint64_t idx = t.free_list.back();
+            idx = t.free_list.back();
             t.free_list.pop_back();
-            return idx;
+            recycled_allocations_.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            if (t.batch_base == t.batch_end) {
+                t.batch_base = next_handle_.fetch_add(BATCH, std::memory_order_relaxed);
+                t.batch_end  = t.batch_base + BATCH;
+            }
+            idx = t.batch_base++;
+            fresh_allocations_.fetch_add(1, std::memory_order_relaxed);
+            std::uint64_t old_max = max_issued_handle_.load(std::memory_order_relaxed);
+            while (old_max < idx &&
+                   !max_issued_handle_.compare_exchange_weak(
+                       old_max, idx, std::memory_order_relaxed,
+                       std::memory_order_relaxed)) {
+            }
         }
-        if (t.batch_base == t.batch_end) {
-            t.batch_base = next_handle_.fetch_add(BATCH, std::memory_order_relaxed);
-            t.batch_end  = t.batch_base + BATCH;
+        const std::uint64_t live =
+            live_handles_.fetch_add(1, std::memory_order_relaxed) + 1;
+        std::uint64_t old_peak = peak_live_handles_.load(std::memory_order_relaxed);
+        while (old_peak < live &&
+               !peak_live_handles_.compare_exchange_weak(
+                   old_peak, live, std::memory_order_relaxed,
+                   std::memory_order_relaxed)) {
         }
-        return t.batch_base++;
+        return idx;
     }
 
     void free_index(std::uint64_t idx) {
+        live_handles_.fetch_sub(1, std::memory_order_relaxed);
+        retired_handles_.fetch_add(1, std::memory_order_relaxed);
 #ifdef RINNE_NO_HRECYCLE
         (void)idx; return;  // diagnostic: handle indices are never reused
 #endif
@@ -382,11 +406,35 @@ private:
 
     HandleEntry*               arena_ = nullptr;
     std::atomic<std::uint64_t> next_handle_{1};
+    std::atomic<std::uint64_t> max_issued_handle_{0};
+    std::atomic<std::uint64_t> live_handles_{0};
+    std::atomic<std::uint64_t> peak_live_handles_{0};
+    std::atomic<std::uint64_t> fresh_allocations_{0};
+    std::atomic<std::uint64_t> recycled_allocations_{0};
+    std::atomic<std::uint64_t> retired_handles_{0};
 public:
     // High-water handle id: commit-on-touch arena footprint upper bound
     // (recycled ids stay under it). Diagnostic only.
     std::uint64_t high_water() const {
         return next_handle_.load(std::memory_order_relaxed);
+    }
+    std::uint64_t max_issued_handle() const {
+        return max_issued_handle_.load(std::memory_order_relaxed);
+    }
+    std::uint64_t live_handles() const {
+        return live_handles_.load(std::memory_order_relaxed);
+    }
+    std::uint64_t peak_live_handles() const {
+        return peak_live_handles_.load(std::memory_order_relaxed);
+    }
+    std::uint64_t fresh_allocations() const {
+        return fresh_allocations_.load(std::memory_order_relaxed);
+    }
+    std::uint64_t recycled_allocations() const {
+        return recycled_allocations_.load(std::memory_order_relaxed);
+    }
+    std::uint64_t retired_handles() const {
+        return retired_handles_.load(std::memory_order_relaxed);
     }
 private:
 };

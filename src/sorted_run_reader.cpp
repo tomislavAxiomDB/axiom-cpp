@@ -92,11 +92,14 @@ bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std:
         vpmeta_.clear();
         return false;
     }
+    NameAnonymousVma(aligned, ReadChunkBytes(), "axiom-reader-buffer");
     read_buffer_ = static_cast<uint8_t*>(aligned);
     if (prefetch_enabled_) {
         void* aligned2 = ::mmap(nullptr, ReadChunkBytes(), PROT_READ | PROT_WRITE,
                                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (aligned2 != MAP_FAILED) {
+            NameAnonymousVma(aligned2, ReadChunkBytes(),
+                             "axiom-reader-buffer");
             spare_buffer_ = static_cast<uint8_t*>(aligned2);   // prefetch target
         }
     }

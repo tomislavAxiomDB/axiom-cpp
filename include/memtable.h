@@ -251,6 +251,8 @@ private:
                     extent_mapping_size_ = 0;
                     throw std::bad_alloc();
                 }
+                NameAnonymousVma(mapping, extent_mapping_size_,
+                                 "axiom-memtable-arena");
                 extent_base_ = static_cast<uint8_t*>(mapping);
                 cur_ = extent_base_;
             }
@@ -518,6 +520,8 @@ private:
                 record_extent_bytes_ = 0;
                 throw std::bad_alloc();
             }
+            NameAnonymousVma(p, record_extent_bytes_,
+                             "axiom-memtable-records");
             record_extent_ = static_cast<MemSlot*>(p);
         }
         if (offset == 0) {

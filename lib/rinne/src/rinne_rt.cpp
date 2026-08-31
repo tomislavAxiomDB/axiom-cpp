@@ -1,6 +1,7 @@
 #include "rinne_rt.h"
 #include "pool_allocator.h"
 #include "handle_table.h"
+#include "decommit_queue.h"
 #include <cstring>
 #include <cstdlib>
 #include <cstdio>
@@ -109,25 +110,61 @@ size_t rinne_block_size(uint64_t h) {
 }
 void rinne_trim(void) { pool().TrimMemory(); }
 
+void rinne_get_memory_stats(rinne_memory_stats* out) {
+    if (!out) return;
+    std::memset(out, 0, sizeof(*out));
+    out->struct_version = 1;
+    if (!g_pool) return;
+
+    const auto memory = g_pool->GetMemoryStats();
+    const HandleTable& handles = g_pool->handle_table();
+    const std::uint64_t max_issued = handles.max_issued_handle();
+    const std::uint64_t raw_hte = max_issued == 0 ? 0 :
+        (max_issued + 1) * static_cast<std::uint64_t>(sizeof(HandleEntry));
+
+    out->active_slab_count = memory.active_slab_count;
+    out->active_slab_bytes = memory.active_slab_bytes;
+    out->ghost_slab_count = memory.ghost_slab_count;
+    out->ghost_slab_bytes = memory.ghost_slab_bytes;
+    out->recycled_slab_count = memory.recycled_slab_count;
+    out->recycled_slab_bytes = memory.recycled_slab_bytes;
+    out->megaslab_reserved_bytes = memory.megaslab_reserved_bytes;
+    out->megaslab_claimed_bytes = memory.megaslab_claimed_bytes;
+    out->megaslabs_with_claims = memory.megaslabs_with_claims;
+    out->meta_reserved_bytes = memory.meta_reserved_bytes;
+    out->meta_highwater_bytes = memory.meta_highwater_bytes;
+    out->handle_table_reserved_bytes = HandleTable::ARENA_SIZE;
+    out->handle_table_highwater_bytes = (raw_hte + 4095) & ~uint64_t{4095};
+    out->handle_highwater = handles.high_water();
+    out->handle_max_issued = max_issued;
+    out->handle_live = handles.live_handles();
+    out->handle_peak_live = handles.peak_live_handles();
+    out->handle_fresh_allocations = handles.fresh_allocations();
+    out->handle_recycled_allocations = handles.recycled_allocations();
+    out->handle_retirements = handles.retired_handles();
+    out->pin_registry_reserved_bytes = PinRegistry::REGISTRY_VIRT_SIZE;
+    out->pin_registry_threads = g_pool->pin_registry().thread_count();
+    out->pin_table_mapped_bytes = PinTable::mapped_bytes();
+    out->pin_table_mapped_count = PinTable::mapped_tables();
+    out->large_live_regions = memory.large_live_regions;
+    out->large_live_reserved_bytes = memory.large_live_reserved_bytes;
+    out->large_cached_regions = memory.large_cached_regions;
+    out->large_cached_reserved_bytes = memory.large_cached_reserved_bytes;
+    out->large_stack_reserved_bytes = memory.large_stack_reserved_bytes;
+    out->large_stack_highwater_bytes = memory.large_stack_highwater_bytes;
+    out->pool_object_bytes = sizeof(*g_pool);
+    out->decommit_queue_bytes = sizeof(axiom::DecommitQueue);
+}
+
 void rinne_footprint(uint64_t* slab_committed, uint64_t* live_slabs,
                      uint64_t* hte_bytes) {
-    uint64_t sc = 0, ls = 0;
-    for (uint32_t ci = 1; ci < 255; ci++) {
-        auto d = pool().GetDiag(ci);
-        // live_slabs is not maintained on this path; the active window is
-        // frontier - base, same derivation as the teardown SlabStats dump.
-        const uint64_t frontier = pool().sc_frontier(ci);
-        const uint64_t active =
-            frontier > d.slab_base_index ? frontier - d.slab_base_index : 0;
-        if (active == 0) continue;
-        ls += active;
-        sc += active * d.mmap_bytes_per_slab;
-    }
-    const uint64_t hw = pool().handle_table().high_water();
-    const uint64_t raw = hw * sizeof(HandleEntry);
-    if (slab_committed) *slab_committed = sc;
-    if (live_slabs) *live_slabs = ls;
-    if (hte_bytes) *hte_bytes = (raw + 4095) & ~uint64_t{4095};
+    rinne_memory_stats stats{};
+    rinne_get_memory_stats(&stats);
+    if (slab_committed)
+        *slab_committed = stats.active_slab_bytes + stats.ghost_slab_bytes;
+    if (live_slabs)
+        *live_slabs = stats.active_slab_count + stats.ghost_slab_count;
+    if (hte_bytes) *hte_bytes = stats.handle_table_highwater_bytes;
 }
 
 #ifdef RINNE_PIN_DIAG
@@ -322,51 +359,60 @@ void rinne_release_v14(uint64_t h) {
     rinne_release_cold(h);
 }
 
-// Diagnostic: per-class committed-page accounting while the pool is live.
-// committed_est = live_slabs * mmap_bytes_per_slab (a slab that is never
-// reclaimed stays committed regardless of how many blocks inside are free).
+// Diagnostic: per-class active-slab accounting plus the complete allocator
+// ledger while the pool is live. Retired ghosts have already been removed
+// from class metadata, so their exact count and bytes come from the ghost
+// queue counters instead of being inferred from slab_base_index.
 void rinne_dump_pool_stats(void) {
     if (!g_pool) { fprintf(stderr, "[PoolStats] (no pool)\n"); return; }
     auto& p = pool();
 
-    size_t total_committed = 0;
-    size_t total_ghost_bytes = 0;
-    size_t total_window_bytes = 0;
     fprintf(stderr,
-        "[PoolStats] class | block_sz | base | frontier | ghost_slabs | window_slabs | slab_mmap_B | committed_MB\n");
+        "[PoolStats] class | block_sz | base | frontier | active_slabs | slab_mmap_B | active_MB\n");
     for (uint32_t ci = 1; ci <= 255; ci++) {
-        if (p.sc_frontier(ci) == 0) continue;
         auto d = p.GetDiag(ci);
         auto cs = p.sc_committed_slabs(ci);
         if (cs.below_base + cs.at_or_above == 0) continue;
-        size_t ghost_b = (size_t)cs.below_base * d.mmap_bytes_per_slab;
-        size_t window_b = (size_t)cs.at_or_above * d.mmap_bytes_per_slab;
-        total_ghost_bytes += ghost_b;
-        total_window_bytes += window_b;
-        total_committed += ghost_b + window_b;
+        const size_t active_slabs = cs.below_base + cs.at_or_above;
+        const size_t active_bytes = active_slabs * d.mmap_bytes_per_slab;
         size_t blksz = (ci == 255) ? 0 : axiom::PoolHandleWord::block_size_for_class(ci);
         fprintf(stderr,
-            "[PoolStats]  %3u  | %6zu   | %4lu | %8lu | %11lu | %12lu | %9zu | %8.2f\n",
+            "[PoolStats]  %3u  | %6zu   | %4lu | %8lu | %12zu | %9zu | %8.2f\n",
             ci, blksz, d.slab_base_index, p.sc_frontier(ci),
-            cs.below_base, cs.at_or_above, d.mmap_bytes_per_slab,
-            (ghost_b + window_b) / (1024.0 * 1024.0));
+            active_slabs, d.mmap_bytes_per_slab,
+            active_bytes / (1024.0 * 1024.0));
     }
 
-    const auto& mp = p.megapool();
-    size_t claimed = 0;
-    int mi = mp.current_idx.load(std::memory_order_acquire);
-    for (int i = 0; i <= mi && i < axiom::MegaslabPool::kNumMegaslabs; ++i) {
-        claimed += mp.cursors[i].load(std::memory_order_relaxed);
-    }
-
+    const auto memory = p.GetMemoryStats();
+    rinne_memory_stats stats{};
+    rinne_get_memory_stats(&stats);
     fprintf(stderr,
-        "[PoolStats] TOTAL committed=%.1f MB (ghosts below base: %.1f MB, active window: %.1f MB)\n",
-        total_committed / (1024.0 * 1024.0), total_ghost_bytes / (1024.0 * 1024.0),
-        total_window_bytes / (1024.0 * 1024.0));
-    fprintf(stderr, "[PoolStats] megapool: megaslabs_used=%d  va_claimed=%.1f MB\n",
-            mi + 1, claimed / (1024.0 * 1024.0));
-    fprintf(stderr, "[PoolStats] ghost slabs pending reclaim: %lu\n",
-            (unsigned long)p.ghost_pending());
+        "[PoolStats] LEDGER active_slabs=%lu active_bytes=%lu "
+        "ghost_slabs=%lu ghost_bytes=%lu recycled_slabs=%lu "
+        "recycled_bytes=%lu megaslabs_with_claims=%lu "
+        "megaslab_claimed_bytes=%lu meta_highwater_bytes=%lu "
+        "handle_table_highwater_bytes=%lu handle_live=%lu "
+        "handle_peak_live=%lu pin_threads=%lu pin_table_mapped_bytes=%lu "
+        "large_live_regions=%lu large_live_reserved_bytes=%lu "
+        "large_cached_regions=%lu large_cached_reserved_bytes=%lu\n",
+        (unsigned long)memory.active_slab_count,
+        (unsigned long)memory.active_slab_bytes,
+        (unsigned long)memory.ghost_slab_count,
+        (unsigned long)memory.ghost_slab_bytes,
+        (unsigned long)memory.recycled_slab_count,
+        (unsigned long)memory.recycled_slab_bytes,
+        (unsigned long)memory.megaslabs_with_claims,
+        (unsigned long)memory.megaslab_claimed_bytes,
+        (unsigned long)memory.meta_highwater_bytes,
+        (unsigned long)stats.handle_table_highwater_bytes,
+        (unsigned long)stats.handle_live,
+        (unsigned long)stats.handle_peak_live,
+        (unsigned long)stats.pin_registry_threads,
+        (unsigned long)stats.pin_table_mapped_bytes,
+        (unsigned long)memory.large_live_regions,
+        (unsigned long)memory.large_live_reserved_bytes,
+        (unsigned long)memory.large_cached_regions,
+        (unsigned long)memory.large_cached_reserved_bytes);
     fprintf(stderr,
         "[PoolStats] large: cache_hits=%lu cache_misses=%lu realloc_inplace=%lu realloc_cross_tier=%lu\n",
         p.large_diag_.cache_hits.load(), p.large_diag_.cache_misses.load(),

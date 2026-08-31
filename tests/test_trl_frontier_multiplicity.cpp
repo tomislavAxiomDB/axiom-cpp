@@ -506,6 +506,48 @@ int main() {
         }
     }
 
+    // A route cohort concatenates several key-range journals before the
+    // coupled radix. Equal full hashes can therefore arrive more than once in
+    // one batch even though the corresponding keys came from disjoint ranges.
+    // Preserve every anonymous packed witness and destination multiplicity;
+    // coalescing is a chunk-rebuild optimization, never hash deduplication.
+    axiom::TRLMap cohort_map(
+        std::vector<axiom::TRLMap::LevelConfig>{
+            bulk_source_cfg, bulk_destination_cfg},
+        1, "", false);
+    cohort_map.SetInsertDeltaCap(0);
+    std::vector<uint64_t> cohort_sources{
+        kLater, kFirst, kLater, kFirst};
+    cohort_map.PutHashBatch(
+        cohort_sources.data(), cohort_sources.size(), 0, std::string());
+    uint64_t cohort_inserted = 0;
+    {
+        auto freeze = cohort_map.AcquireSweepWidthFreeze();
+        std::vector<uint8_t> provenance(cohort_sources.size(), 0x01);
+        const auto stats = cohort_map.RelocatePublishedHashBatchWidthFrozen(
+            cohort_sources.data(), provenance.data(), cohort_sources.size(),
+            1, 1, {0}, /*deferred_source_level=*/0);
+        if (stats.source_routes != cohort_sources.size() ||
+            stats.inserted_routes != cohort_sources.size() ||
+            stats.reused_routes != 0 || stats.removed_routes != 0 ||
+            stats.deferred_routes != cohort_sources.size() ||
+            cohort_map.GetLevelPackedEntryCount(0) !=
+                cohort_sources.size() ||
+            cohort_map.GetLevelPackedEntryCount(1) !=
+                cohort_sources.size()) {
+            std::cerr << "coalesced route cohort lost collision multiplicity\n";
+            return 1;
+        }
+        cohort_inserted = stats.inserted_routes;
+    }
+    cohort_map.RetirePublishedRouteSourceLevel(
+        0, cohort_sources.size(), cohort_inserted);
+    if (cohort_map.GetLevelPackedEntryCount(0) != 0 ||
+        cohort_map.GetLevelPackedEntryCount(1) != cohort_sources.size()) {
+        std::cerr << "coalesced route cohort retirement mismatch\n";
+        return 1;
+    }
+
     std::cout << "TRLMap frontier multiplicity test passed\n";
     return 0;
 }

@@ -9,6 +9,8 @@
 #include <type_traits>
 #include <vector>
 
+#include "vma_name.h"
+
 namespace axiom {
 
 // Allocator for explicitly selected, single-owner arrays with phase-bounded
@@ -38,6 +40,7 @@ public:
         void* p = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE,
                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (p == MAP_FAILED) throw std::bad_alloc();
+        NameAnonymousVma(p, bytes, "axiom-mmap-large");
         return static_cast<T*>(p);
     }
 

@@ -97,6 +97,7 @@ add_library(axiom_core STATIC
     src/bucket_metadata.cpp
     src/compaction.cpp
     src/bucket_id_allocator.cpp
+    src/process_memory.cpp
 )
 
 # Add source files
@@ -255,6 +256,18 @@ if(BUILD_TESTING)
     target_link_libraries(test_rinne_scan_slot_reuse PRIVATE rinne_rt)
     add_test(NAME rinne_scan_slot_reuse
              COMMAND test_rinne_scan_slot_reuse)
+
+    add_executable(test_rinne_memory_stats
+        tests/test_rinne_memory_stats.cpp
+    )
+    target_link_libraries(test_rinne_memory_stats PRIVATE rinne_rt)
+    add_test(NAME rinne_memory_stats COMMAND test_rinne_memory_stats)
+
+    add_executable(test_process_memory
+        tests/test_process_memory.cpp
+    )
+    target_link_libraries(test_process_memory PRIVATE axiom_core)
+    add_test(NAME process_memory COMMAND test_process_memory)
 
     add_executable(test_trl_governor_freeze
         tests/test_trl_governor_freeze.cpp

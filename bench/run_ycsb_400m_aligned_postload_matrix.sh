@@ -20,6 +20,105 @@ start_arm=${YCSB_POSTLOAD_START_ARM:-1}
 stop_after=${YCSB_POSTLOAD_STOP_AFTER:-}
 plan_spec=${YCSB_POSTLOAD_PLAN:-"AXIOM:B ROCKS:B AXIOM:A ROCKS:A AXIOM:D ROCKS:D AXIOM:F ROCKS:F"}
 nofile_limit=${YCSB_POSTLOAD_NOFILE_LIMIT:-262144}
+foreground=${YCSB_POSTLOAD_FOREGROUND:-false}
+tracked_service=${YCSB_POSTLOAD_TRACKED_SERVICE:-}
+
+case ${foreground} in
+  true|false) ;;
+  *) printf 'invalid foreground value: %s\n' "${foreground}" >&2; exit 2 ;;
+esac
+
+# Benchmarks default to a transient user service so losing the invoking SSH,
+# browser, or agent terminal cannot deliver SIGHUP or tear down their cgroup.
+# The user manager has a stable unit ID for status/stop operations and retains
+# stdout in the journal. Set YCSB_POSTLOAD_FOREGROUND=true only when a caller
+# deliberately needs synchronous execution tied to its own process lifetime.
+if [[ -z ${tracked_service} && ${foreground} == false ]]; then
+  if ! systemctl --user is-system-running >/dev/null 2>&1; then
+    printf 'the user service manager is unavailable; refusing an untracked benchmark\n' >&2
+    exit 2
+  fi
+  result_hash=$(printf '%s' "${result_dir}" | sha256sum | awk '{print substr($1,1,16)}')
+  tracked_service=${YCSB_POSTLOAD_UNIT:-axiom-ycsb-postload-${records}-${result_hash}}
+  case ${tracked_service} in
+    ''|*[!A-Za-z0-9_.:@-]*)
+      printf 'invalid tracked service name: %s\n' "${tracked_service}" >&2
+      exit 2
+      ;;
+  esac
+  if systemctl --user cat "${tracked_service}.service" >/dev/null 2>&1; then
+    printf 'tracked service already exists: %s.service\n' "${tracked_service}" >&2
+    exit 2
+  fi
+
+  mkdir -p "${result_dir}"
+  tracked_status=${result_dir}/tracked-service.status
+  {
+    printf 'state=SUBMITTING\nunit=%s.service\nsubmitted_utc=%s\n' \
+      "${tracked_service}" "$(date -u +%FT%TZ)"
+    printf 'result_dir=%s\nlauncher_pid=%s\n' "${result_dir}" "$$"
+  } > "${tracked_status}"
+
+  forwarded_environment=()
+  while IFS= read -r -d '' entry; do
+    name=${entry%%=*}
+    case ${name} in
+      YCSB_POSTLOAD_TRACKED_SERVICE|YCSB_POSTLOAD_VERSION|YCSB_POSTLOAD_RESULT_DIR) ;;
+      YCSB_POSTLOAD_*) forwarded_environment+=(--setenv="${entry}") ;;
+    esac
+  done < <(env -0)
+
+  if ! systemd-run --user --quiet --collect \
+      --unit="${tracked_service}" \
+      --property=Type=exec \
+      --property=Restart=no \
+      --property=KillMode=control-group \
+      --property=TimeoutStopSec=30s \
+      --working-directory="${repo_root}" \
+      --setenv="YCSB_POSTLOAD_TRACKED_SERVICE=${tracked_service}" \
+      --setenv="YCSB_POSTLOAD_VERSION=${run_version}" \
+      --setenv="YCSB_POSTLOAD_RESULT_DIR=${result_dir}" \
+      "${forwarded_environment[@]}" \
+      /usr/bin/bash "${repo_root}/bench/run_ycsb_400m_aligned_postload_matrix.sh"; then
+    {
+      printf 'state=SUBMIT_FAILED\nunit=%s.service\nfinished_utc=%s\n' \
+        "${tracked_service}" "$(date -u +%FT%TZ)"
+      printf 'result_dir=%s\nlauncher_pid=%s\n' "${result_dir}" "$$"
+    } > "${tracked_status}"
+    exit 1
+  fi
+
+  printf '[postload-tracked] unit=%s.service result_dir=%s status=%s\n' \
+    "${tracked_service}" "${result_dir}" "${tracked_status}"
+  systemctl --user show "${tracked_service}.service" \
+    --property=ActiveState --property=SubState --property=MainPID \
+    --property=ExecMainStatus --no-pager
+  exit 0
+fi
+
+if [[ -n ${tracked_service} ]]; then
+  tracked_status=${result_dir}/tracked-service.status
+  update_tracked_status() {
+    local exit_code=$?
+    local matrix_state=missing
+    if [[ -f ${matrix_status:-} ]]; then
+      matrix_state=$(awk -F= '$1=="state" {print $2; exit}' \
+        "${matrix_status}" 2>/dev/null || printf missing)
+    fi
+    {
+      printf 'state=EXITED\nunit=%s.service\nfinished_utc=%s\n' \
+        "${tracked_service}" "$(date -u +%FT%TZ)"
+      printf 'result_dir=%s\nservice_pid=%s\nexit=%s\nmatrix_state=%s\n' \
+        "${result_dir}" "$$" "${exit_code}" "${matrix_state:-missing}"
+    } > "${tracked_status}"
+  }
+  trap update_tracked_status EXIT
+  {
+    printf 'state=RUNNING\nunit=%s.service\nstarted_utc=%s\n' \
+      "${tracked_service}" "$(date -u +%FT%TZ)"
+    printf 'result_dir=%s\nservice_pid=%s\n' "${result_dir}" "$$"
+  } > "${tracked_status}"
+fi
 
 read -r -a plan <<< "${plan_spec}"
 plan_count=${#plan[@]}
@@ -38,6 +137,10 @@ axiom_pipeline_budget_bytes=${YCSB_POSTLOAD_AXIOM_PIPELINE_BUDGET_BYTES:-6375342
 axiom_l0_max_generations=${YCSB_POSTLOAD_AXIOM_L0_MAX_GENERATIONS:-4}
 axiom_l0_full_speed_generations=${YCSB_POSTLOAD_AXIOM_L0_FULL_SPEED_GENERATIONS:-2}
 axiom_delayed_write_bps=${YCSB_POSTLOAD_AXIOM_DELAYED_WRITE_BYTES_PER_SEC:-0}
+axiom_memory_sample_ms=${YCSB_POSTLOAD_AXIOM_MEMORY_SAMPLE_MS:-0}
+fiocal_dev_file=${YCSB_POSTLOAD_FIOCAL_DEV_FILE:-}
+fiocal_duration=${YCSB_POSTLOAD_FIOCAL_DURATION:-30}
+fiocal_combined_duration=${YCSB_POSTLOAD_FIOCAL_COMBINED_DURATION:-30}
 delete_database_after_arm=${YCSB_POSTLOAD_DELETE_DATABASE_AFTER_ARM:-false}
 min_available_bytes=${YCSB_POSTLOAD_MIN_AVAILABLE_BYTES:-107374182400}
 
@@ -73,6 +176,20 @@ fi
 case ${axiom_delayed_write_bps} in
   ''|*[!0-9]*) printf 'invalid Axiom delayed write rate: %s\n' "${axiom_delayed_write_bps}" >&2; exit 2 ;;
 esac
+case ${axiom_memory_sample_ms} in
+  ''|*[!0-9]*) printf 'invalid Axiom memory sample interval: %s\n' "${axiom_memory_sample_ms}" >&2; exit 2 ;;
+esac
+case ${fiocal_duration} in
+  ''|*[!0-9]*) printf 'invalid fio calibration duration: %s\n' "${fiocal_duration}" >&2; exit 2 ;;
+esac
+case ${fiocal_combined_duration} in
+  ''|*[!0-9]*) printf 'invalid fio combined duration: %s\n' "${fiocal_combined_duration}" >&2; exit 2 ;;
+esac
+if [[ -n ${fiocal_dev_file} ]] &&
+   (( fiocal_duration == 0 || fiocal_combined_duration == 0 )); then
+  printf 'fio calibration durations must be positive\n' >&2
+  exit 2
+fi
 hard_nofile_limit=$(ulimit -Hn)
 if [[ ${hard_nofile_limit} != unlimited ]] && (( nofile_limit > hard_nofile_limit )); then
   printf 'requested open-file limit exceeds hard limit: requested=%s hard=%s\n' \
@@ -144,6 +261,10 @@ write_matrix_status() {
       "${axiom_l0_full_speed_generations}"
     printf 'axiom_delayed_write_bytes_per_sec=%s\n' \
       "${axiom_delayed_write_bps}"
+    printf 'axiom_memory_sample_ms=%s\n' "${axiom_memory_sample_ms}"
+    printf 'fiocal_dev_file=%s\nfiocal_duration=%s\nfiocal_combined_duration=%s\n' \
+      "${fiocal_dev_file:-disabled}" "${fiocal_duration}" \
+      "${fiocal_combined_duration}"
     printf 'nofile_limit=%s\n' "${effective_nofile_limit}"
     printf 'record_shape=8-byte-key+120-byte-value\n'
     printf 'lifecycle=fresh-load-immediately-followed-by-run-same-process\n'
@@ -152,6 +273,29 @@ write_matrix_status() {
     printf 'axiom_binary_sha256=%s\nrocks_binary_sha256=%s\n' \
       "${axiom_binary_sha256}" "${rocks_binary_sha256}"
   } > "${matrix_status}"
+}
+
+run_fiocal() {
+  local tag=$1 output=$2
+  [[ -z ${fiocal_dev_file} ]] && return 0
+  if pgrep -x ycsb >/dev/null || pgrep -x axiom-cpp >/dev/null ||
+     pgrep -x fio >/dev/null; then
+    printf 'refusing fio calibration while benchmark or fio process is active: tag=%s\n' \
+      "${tag}" >&2
+    return 2
+  fi
+  if ! env DEV_FILE="${fiocal_dev_file}" DUR="${fiocal_duration}" \
+      DURC="${fiocal_combined_duration}" \
+      "${repo_root}/bench/fiocal.sh" "${tag}" > "${output}" 2>&1; then
+    printf 'fio calibration failed: tag=%s log=%s\n' "${tag}" "${output}" >&2
+    return 2
+  fi
+  if ! grep -Eq '^FIOCAL ' "${output}"; then
+    printf 'fio calibration produced no result: tag=%s log=%s\n' \
+      "${tag}" "${output}" >&2
+    return 2
+  fi
+  tail -n 1 "${output}"
 }
 
 workload_mix() {
@@ -202,6 +346,8 @@ run_arm() {
   local iostat_log=${arm_dir}/load-run.iostat
   local resource_log=${arm_dir}/load-run-resources.tsv
   local status=${arm_dir}/load-run.status
+  local fiocal_pre_log=${arm_dir}/fiocal-pre.log
+  local fiocal_post_log=${arm_dir}/fiocal-post.log
 
   if [[ -e ${database} || -e ${status} ]]; then
     printf 'refusing non-fresh arm: database=%s status=%s\n' \
@@ -216,6 +362,10 @@ run_arm() {
     return 2
   fi
   mkdir -p "${arm_dir}"
+  if ! run_fiocal "arm${arm}-${engine}-${workload}-pre" \
+      "${fiocal_pre_log}"; then
+    return 2
+  fi
 
   local -a common=(
     "${binary}" -db "$( [[ ${engine} == AXIOM ]] && printf axiom || printf rocksdb )"
@@ -258,6 +408,8 @@ run_arm() {
       -p axiom.trlmap_governor_poll_ms=100
       -p axiom.routing_sample_ms=250
       -p axiom.routing_samples_path="${arm_dir}/routing-samples.tsv"
+      -p axiom.memory_sample_ms="${axiom_memory_sample_ms}"
+      -p axiom.memory_samples_path="${arm_dir}/memory-samples.tsv"
       -p axiom.debug_misses=0 -p axiom.align_small_records=true
       -load -run
     )
@@ -292,6 +444,7 @@ run_arm() {
         "${axiom_l0_full_speed_generations}"
       printf 'axiom_delayed_write_bytes_per_sec=%s\n' \
         "${axiom_delayed_write_bps}"
+      printf 'axiom_memory_sample_ms=%s\n' "${axiom_memory_sample_ms}"
     fi
     printf 'lifecycle=fresh-load-immediately-followed-by-run-same-process\n'
   } > "${status}"
@@ -359,6 +512,10 @@ run_arm() {
   local rc=$?
   kill "${iostat_pid}" 2>/dev/null || true
   wait "${iostat_pid}" 2>/dev/null || true
+  if ! run_fiocal "arm${arm}-${engine}-${workload}-post" \
+      "${fiocal_post_log}"; then
+    return 2
+  fi
 
   local load_s load_ops load_txn_s run_s run_ops run_txn_s cleanup_s settled_txn_s
   load_s=$(awk '/^Load runtime\(sec\):/{print $3}' "${log}" | tail -1)
@@ -411,6 +568,18 @@ run_arm() {
      ! grep -Eq '^\[axiom-l0-debt\] phase=settled .*peak_generations=[0-9]+' "${log}"; then
     gate=FAILED; reason=l0_debt_diagnostics
   fi
+  if [[ ${engine} == AXIOM ]] && (( axiom_memory_sample_ms > 0 )) &&
+     ! grep -Eq '^\[axiom-memory-ledger-settled\] ' "${log}"; then
+    gate=FAILED; reason=memory_ledger_missing
+  fi
+  if [[ ${engine} == AXIOM ]] && (( axiom_memory_sample_ms > 0 )) &&
+     ! awk -F'\t' '
+       NR == 1 { columns = NF; next }
+       NF != columns { bad = 1 }
+       END { exit (NR < 3 || bad) }
+     ' "${arm_dir}/memory-samples.tsv" 2>/dev/null; then
+    gate=FAILED; reason=memory_ledger_schema
+  fi
   if [[ ${engine} == ROCKS ]] && ! grep -Eq '\[rocksdb\] WaitForCompact.*status=OK' "${log}"; then
     gate=FAILED; reason=cleanup_wait_for_compact
   fi
@@ -448,6 +617,13 @@ run_arm() {
       "${max_rss_kib:-missing}" "${db_kib:-missing}" "${disk_all}" "${disk_run}"
     printf 'log=%s\ntime_log=%s\niostat=%s\nresources=%s\n' \
       "${log}" "${time_log}" "${iostat_log}" "${resource_log}"
+    if [[ ${engine} == AXIOM ]] && (( axiom_memory_sample_ms > 0 )); then
+      printf 'memory_samples=%s\n' "${arm_dir}/memory-samples.tsv"
+    fi
+    if [[ -n ${fiocal_dev_file} ]]; then
+      printf 'fiocal_pre=%s\nfiocal_post=%s\n' \
+        "${fiocal_pre_log}" "${fiocal_post_log}"
+    fi
   } > "${status}"
 
   local samples read_iops read_mib read_await write_iops write_mib write_await avg_queue util

@@ -107,6 +107,7 @@ struct alignas(64) LargeTierState {
     std::uint32_t count    = 0;
     std::uint32_t capacity = 0;
     std::uint32_t live_count = 0;
+    std::uint32_t high_water_count = 0;
 };
 
 // ─── Pool allocator ─────────────────────────────────────────────────
@@ -230,6 +231,32 @@ public:
     };
     [[nodiscard]] DiagStats GetDiag(std::uint32_t sc_idx) const;
 
+    // Read-only logical allocator ledger. Resident bytes are deliberately not
+    // estimated here: all Rinne VMAs carry ownership names and the process
+    // memory sampler reads their exact RSS from /proc/self/smaps. These fields
+    // explain the allocator geometry behind those resident pages without
+    // double-counting them as a second physical-memory total.
+    struct MemoryStats {
+        std::uint64_t active_slab_count = 0;
+        std::uint64_t active_slab_bytes = 0;
+        std::uint64_t ghost_slab_count = 0;
+        std::uint64_t ghost_slab_bytes = 0;
+        std::uint64_t recycled_slab_count = 0;
+        std::uint64_t recycled_slab_bytes = 0;
+        std::uint64_t megaslab_reserved_bytes = 0;
+        std::uint64_t megaslab_claimed_bytes = 0;
+        std::uint64_t megaslabs_with_claims = 0;
+        std::uint64_t meta_reserved_bytes = 0;
+        std::uint64_t meta_highwater_bytes = 0;
+        std::uint64_t large_live_regions = 0;
+        std::uint64_t large_live_reserved_bytes = 0;
+        std::uint64_t large_cached_regions = 0;
+        std::uint64_t large_cached_reserved_bytes = 0;
+        std::uint64_t large_stack_reserved_bytes = 0;
+        std::uint64_t large_stack_highwater_bytes = 0;
+    };
+    [[nodiscard]] MemoryStats GetMemoryStats();
+
     void TrimMemory();
 
     struct LargeDiag {
@@ -330,6 +357,7 @@ private:
         // ops are per-slab-lifecycle, not per-block.
         alignas(64) std::atomic<std::uint8_t> va_free_lock{0};
         std::uint8_t* va_free_head = nullptr;
+        std::atomic<std::uint64_t> va_free_count{0};
 
 #ifdef POOL_DIAG
         std::atomic<std::uint64_t> pulls{0};
@@ -392,6 +420,7 @@ private:
     std::atomic<std::uint8_t*> ghost_head_{nullptr};
     std::atomic<std::uint8_t> ghost_drain_lock_{0};
     std::atomic<std::uint64_t> ghost_pending_{0};
+    std::atomic<std::uint64_t> ghost_pending_bytes_{0};
     void drainGhostSlabs();
 
     std::array<SizeClass, kNumSizeClasses> sc_;

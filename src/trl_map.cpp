@@ -10759,6 +10759,11 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
         chunk.elementCount = dst_entry;
         if (old_handle != 0) TrlEntriesFree(old_handle);
         if (drops != 0) MaybeShrinkChunkEntries(chunk, bpe, true);
+        if (lock_stats != nullptr) {
+            lock_stats->resident_entries_read += old_count;
+            lock_stats->result_entries_written += dst_entry;
+            lock_stats->allocated_bytes += new_heap;
+        }
         if (!ValidateChunkLocked(chunk, bpe, "published-fused-post",
                                  group_chunk)) {
             std::abort();

@@ -3,6 +3,8 @@
 #include "core/db_factory.h"
 #include "core/core_workload.h"
 #include "io_account.h"
+#include "memory_ledger.h"
+#include "rinne_rt.h"
 
 #include <algorithm>
 #include <atomic>
@@ -74,6 +76,7 @@ std::chrono::steady_clock::time_point routing_sampler_started;
 std::vector<RoutingSample> routing_samples;
 std::string routing_samples_path;
 std::ofstream routing_samples_out;
+ycsbc::AxiomMemoryLedger memory_ledger;
 
 constexpr const char* kRoutingSamplesHeader =
     "sequence\tunix_ms\telapsed_ms\texact\tmigration_flips_during_walk\t"
@@ -101,6 +104,7 @@ struct MemoryPeak {
   size_t malloc_mmap = 0;
   size_t malloc_inuse = 0;
   size_t malloc_free = 0;
+  rinne_memory_stats rinne{};
 };
 MemoryPeak memory_peak;
 
@@ -141,6 +145,7 @@ void CaptureMemoryPeak(axiom::Database* db) {
   sample.malloc_inuse = mi.uordblks;
   sample.malloc_free = mi.fordblks;
 #endif
+  rinne_get_memory_stats(&sample.rinne);
   memory_peak = sample;
 }
 
@@ -198,7 +203,22 @@ void PrintMemoryPeak() {
             << " malloc_arena=" << memory_peak.malloc_arena
             << " malloc_mmap=" << memory_peak.malloc_mmap
             << " malloc_inuse=" << memory_peak.malloc_inuse
-            << " malloc_free=" << memory_peak.malloc_free << '\n';
+            << " malloc_free=" << memory_peak.malloc_free
+            << " rinne_active_slab_bytes="
+            << memory_peak.rinne.active_slab_bytes
+            << " rinne_ghost_slab_bytes="
+            << memory_peak.rinne.ghost_slab_bytes
+            << " rinne_recycled_slab_bytes="
+            << memory_peak.rinne.recycled_slab_bytes
+            << " rinne_hte_highwater_bytes="
+            << memory_peak.rinne.handle_table_highwater_bytes
+            << " rinne_handle_live=" << memory_peak.rinne.handle_live
+            << " rinne_handle_peak_live="
+            << memory_peak.rinne.handle_peak_live
+            << " rinne_large_live_reserved_bytes="
+            << memory_peak.rinne.large_live_reserved_bytes
+            << " rinne_large_cached_reserved_bytes="
+            << memory_peak.rinne.large_cached_reserved_bytes << '\n';
 
   const auto& fs = axiom::FenceFormatBuildStats();
   const uint64_t selected = fs.selected_bytes.load(std::memory_order_relaxed);
@@ -401,6 +421,7 @@ void StartRoutingSampler(axiom::Database* db, uint64_t record_count,
     while (!routing_sampler_stop.load(std::memory_order_acquire)) {
       CaptureRoutingMemory(db);
       CaptureMemoryPeak(db);
+      memory_ledger.MaybeCapture(db);
       const uint64_t slices = std::max<uint64_t>(1, sample_ms / 10);
       for (uint64_t i = 0; i < slices; ++i) {
         if (routing_sampler_stop.load(std::memory_order_acquire)) break;
@@ -442,6 +463,7 @@ void StopRoutingSampler(axiom::Database* db) {
   if (routing_sampler.joinable()) routing_sampler.join();
   CaptureRoutingMemory(db);
   CaptureMemoryPeak(db);
+  memory_ledger.Capture(db, "foreground-end");
   PrintMemoryPeak();
 }
 
@@ -728,6 +750,8 @@ void AxiomDB::Init() {
   const char* lazy_env = std::getenv("AXIOM_TRLMAP_LAZY_SEGS");
   const bool lazy_segments = lazy_env == nullptr || lazy_env[0] != '0';
   const char* arena_env = std::getenv("MALLOC_ARENA_MAX");
+  const uint64_t memory_sample_ms =
+      U64(*props_, "axiom.memory_sample_ms", 0);
   // The status thread writes progress concurrently. Build this record first
   // and emit it with one stream insertion so progress cannot splice digits
   // into a value and make the load gate reject a healthy run.
@@ -770,11 +794,15 @@ void AxiomDB::Init() {
             << " trl_governor_fpr=" << c.trlmap_governor_fpr
             << " trl_governor_poll_ms=" << c.trlmap_widen_poll_ms
             << " malloc_arena_max=" << (arena_env ? arena_env : "unset")
-            << " lazy_segments=" << (lazy_segments ? 1 : 0) << '\n';
+            << " lazy_segments=" << (lazy_segments ? 1 : 0)
+            << " memory_sample_ms=" << memory_sample_ms << '\n';
   std::cerr << config_line.str();
   db_ = std::make_unique<axiom::Database>(c);
   routing_samples_path = props_->GetProperty(
       "axiom.routing_samples_path", "");
+  memory_ledger.Start(
+      props_->GetProperty("axiom.memory_samples_path", ""),
+      memory_sample_ms);
   StartRoutingSampler(db_.get(), U64(*props_, "recordcount", 0),
                       U64(*props_, "axiom.routing_sample_ms", 250));
 }
@@ -962,6 +990,7 @@ void AxiomDB::Cleanup() {
               << " waited_ms=" << governor_wait_ms
               << " routing_requires_reopen=" << (routing_requires_reopen ? 1 : 0)
               << '\n';
+    memory_ledger.Capture(db_.get(), "settled");
     if (!routing_requires_reopen) CaptureRoutingMemory(db_.get());
     PrintRoutingSamples();
     PrintRoutingPeak("[axiom-routing-segpeak]", routing_byte_peak);
@@ -1146,6 +1175,7 @@ void AxiomDB::Cleanup() {
     // arms should report no Rinne pool and are measured by /proc instead.
     std::cerr << "[axiom-rinne-pool] live-at-cleanup\n";
     rinne_dump_pool_stats();
+    memory_ledger.PrintAndClose();
     db_.reset();
   }
 }

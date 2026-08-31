@@ -51,6 +51,23 @@ bool BottomRouteMutationRequired(
     const std::vector<size_t>& contributing_input_indexes,
     const std::vector<uint8_t>& routed_inputs);
 
+// Structural shape of a disk-backed exact-route epoch. Population budget is
+// the existing one-bit-per-involved-entry allowance, not a second memory
+// reservation. Large upper epochs may borrow the database-wide range lanes
+// and finer hash domains; small upper epochs retain the cheaper per-job
+// two-wave, 64-domain layout.
+struct ExternalRouteEpochPlan {
+    size_t desired_partitions = 1;
+    unsigned baseline_domain_bits = 0;
+    unsigned maximum_domain_bits = 0;
+};
+
+ExternalRouteEpochPlan PlanExternalRouteEpoch(
+    bool bottom_epoch,
+    uint64_t population_budget_bytes,
+    size_t per_job_partitions,
+    size_t aggregate_range_workers);
+
 // K-way merge of sorted runs and write a single new run (same format as flush).
 // Gets output bucket ID from allocator before merging; on success, frees input run IDs
 // and registers the new run, then deletes input run files.

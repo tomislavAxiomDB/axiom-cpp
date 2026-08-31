@@ -1,6 +1,7 @@
 #include <cstdlib>
 #include "pool_allocator.h"
 #include "decommit_queue.h"
+#include "vma_name.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -155,6 +156,8 @@ PoolAllocator::PoolAllocator(std::size_t, std::size_t) {
                          PROT_READ | PROT_WRITE,
                          MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         if (p == MAP_FAILED) throw std::bad_alloc();
+        NameAnonymousVma(p, MegaslabPool::kMegaslabSize,
+                         "rinne-megaslab");
         megapool_.bases[i] = static_cast<std::uint8_t*>(p);
     }
 
@@ -211,6 +214,7 @@ void PoolAllocator::initSlabPolicy() {
             s.meta = nullptr;
             throw std::bad_alloc();
         }
+        NameAnonymousVma(s.meta, kMetaArenaBytes, "rinne-slab-meta");
     }
 }
 
@@ -247,6 +251,7 @@ void PoolAllocator::ensureSlabCommitted(SizeClass& sc, std::uint64_t slab_idx) {
             if (sc.va_free_head != nullptr) {
                 result = sc.va_free_head;
                 sc.va_free_head = *reinterpret_cast<std::uint8_t**>(result);
+                sc.va_free_count.fetch_sub(1, std::memory_order_relaxed);
             }
             sc.va_free_lock.store(0, std::memory_order_release);
             return result;
@@ -313,6 +318,7 @@ void PoolAllocator::initLargeTiers() {
         void* s = ::mmap(nullptr, stack_bytes, PROT_READ | PROT_WRITE,
                          MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         if (s == MAP_FAILED) throw std::bad_alloc();
+        NameAnonymousVma(s, stack_bytes, "rinne-large-stack");
 
         large_tiers_[t].stack    = static_cast<void**>(s);
         large_tiers_[t].capacity = cap;
@@ -347,6 +353,7 @@ void* PoolAllocator::obtainLargeRegion(int tier, std::uint32_t reserved_pages) {
                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     DIAG_TIMER_ADD(large_diag_.mmap_ns);
     if (p == MAP_FAILED) return nullptr;
+    NameAnonymousVma(p, bytes, "rinne-large-region");
 
     while (t.lock.exchange(1, std::memory_order_acquire) != 0) {
         while (t.lock.load(std::memory_order_relaxed) != 0)
@@ -383,6 +390,7 @@ void DecommitQueue::reclaim_to_tier(void* ptr, LargeTierState* ts) {
     }
 
     ts->stack[ts->count++] = ptr;
+    ts->high_water_count = std::max(ts->high_water_count, ts->count);
     ts->lock.store(0, std::memory_order_release);
 }
 
@@ -2125,6 +2133,7 @@ void PoolAllocator::decommitSlab(SizeClass& sc, std::uint64_t slab) {
         ghost_list_lock_.store(0, std::memory_order_release);
     }
     ghost_pending_.fetch_add(1, std::memory_order_relaxed);
+    ghost_pending_bytes_.fetch_add(claim_bytes, std::memory_order_relaxed);
 
     drainGhostSlabs();
 }
@@ -2205,9 +2214,12 @@ void PoolAllocator::drainGhostSlabs() {
                     }
                     *reinterpret_cast<std::uint8_t**>(list) = sc.va_free_head;
                     sc.va_free_head = list;
+                    sc.va_free_count.fetch_add(1, std::memory_order_relaxed);
                     sc.va_free_lock.store(0, std::memory_order_release);
                 }
                 ghost_pending_.fetch_sub(1, std::memory_order_relaxed);
+                ghost_pending_bytes_.fetch_sub(claim_bytes,
+                                               std::memory_order_relaxed);
 #ifdef POOL_DIAG
                 sc.slabs_reclaimed.fetch_add(1, std::memory_order_relaxed);
 #endif
@@ -2406,6 +2418,85 @@ PoolAllocator::DiagStats PoolAllocator::GetDiag(std::uint32_t ci) const {
     d.rev_bytes_per_slab = sc.rev_bytes_per_slab;
     d.blocks_per_slab = sc.blocks_per_slab;
     return d;
+}
+
+PoolAllocator::MemoryStats PoolAllocator::GetMemoryStats() {
+    MemoryStats out;
+    out.megaslab_reserved_bytes =
+        static_cast<std::uint64_t>(MegaslabPool::kNumMegaslabs) *
+        MegaslabPool::kMegaslabSize;
+
+    for (std::size_t ci = 1; ci < kNumSizeClasses; ++ci) {
+        SizeClass& sc = sc_[ci];
+        if (sc.block_size == 0 || sc.meta == nullptr) continue;
+        out.meta_reserved_bytes += kMetaArenaBytes;
+
+        const std::uint64_t next_slot =
+            sc.next_slot.load(std::memory_order_acquire);
+        if (next_slot == 0) continue;
+        const std::uint64_t slab_limit =
+            (next_slot + kSlabMask) >> kSlabShift;
+        const std::uint64_t highwater_raw =
+            slab_limit * static_cast<std::uint64_t>(sizeof(SlabMeta));
+        out.meta_highwater_bytes +=
+            (highwater_raw + page_size_ - 1) & ~(page_size_ - 1);
+
+        for (std::uint64_t slab = 0; slab < slab_limit; ++slab) {
+            const auto data = reinterpret_cast<std::uintptr_t>(
+                __atomic_load_n(&sc.meta[slab].data, __ATOMIC_ACQUIRE));
+            if (data > kSlabInstalling) {
+                ++out.active_slab_count;
+                out.active_slab_bytes +=
+                    (sc.mmap_bytes_per_slab + page_size_ - 1) &
+                    ~(page_size_ - 1);
+            }
+        }
+
+        const std::uint64_t recycled =
+            sc.va_free_count.load(std::memory_order_relaxed);
+        out.recycled_slab_count += recycled;
+        out.recycled_slab_bytes += recycled *
+            ((sc.mmap_bytes_per_slab + page_size_ - 1) & ~(page_size_ - 1));
+    }
+
+    out.ghost_slab_count = ghost_pending_.load(std::memory_order_relaxed);
+    out.ghost_slab_bytes =
+        ghost_pending_bytes_.load(std::memory_order_relaxed);
+
+    for (int i = 0; i < MegaslabPool::kNumMegaslabs; ++i) {
+        const std::uint64_t cursor =
+            megapool_.cursors[i].load(std::memory_order_relaxed);
+        if (cursor == 0) continue;
+        ++out.megaslabs_with_claims;
+        out.megaslab_claimed_bytes +=
+            std::min<std::uint64_t>(cursor, MegaslabPool::kMegaslabSize);
+    }
+
+    for (int tier = 0; tier < kLargeTiers; ++tier) {
+        LargeTierState& state = large_tiers_[tier];
+        while (state.lock.exchange(1, std::memory_order_acquire) != 0) {
+            while (state.lock.load(std::memory_order_relaxed) != 0)
+                __builtin_ia32_pause();
+        }
+        const std::uint64_t live = state.live_count;
+        const std::uint64_t cached = state.count;
+        const std::uint64_t stack_highwater = state.high_water_count;
+        const std::uint64_t capacity = state.capacity;
+        state.lock.store(0, std::memory_order_release);
+
+        const std::uint64_t region_bytes =
+            (static_cast<std::uint64_t>(kMinLargeReservationPages) << tier) *
+            kLargePageBytes;
+        out.large_live_regions += live;
+        out.large_live_reserved_bytes += live * region_bytes;
+        out.large_cached_regions += cached;
+        out.large_cached_reserved_bytes += cached * region_bytes;
+        out.large_stack_reserved_bytes += capacity * sizeof(void*);
+        const std::uint64_t stack_raw = stack_highwater * sizeof(void*);
+        out.large_stack_highwater_bytes +=
+            (stack_raw + page_size_ - 1) & ~(page_size_ - 1);
+    }
+    return out;
 }
 
 // ─── TrimMemory ─────────────────────────────────────────────────────

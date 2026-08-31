@@ -28,10 +28,50 @@ bool     rinne_is_pool_addr(void* addr);
  * callable at any point (e.g. mid-benchmark). */
 void rinne_dump_pool_stats(void);
 
-/* Exact committed footprint of the pool, for memory ledgers:
- * slab_committed = sum over classes of live_slabs * mmap_bytes_per_slab
- * (payload + slab bitmap + reverse map); hte_bytes = handle-table
- * commit-on-touch high-water (entries * 24B, page-rounded). Read-only. */
+typedef struct rinne_memory_stats {
+    uint64_t struct_version;
+    uint64_t active_slab_count;
+    uint64_t active_slab_bytes;
+    uint64_t ghost_slab_count;
+    uint64_t ghost_slab_bytes;
+    uint64_t recycled_slab_count;
+    uint64_t recycled_slab_bytes;
+    uint64_t megaslab_reserved_bytes;
+    uint64_t megaslab_claimed_bytes;
+    uint64_t megaslabs_with_claims;
+    uint64_t meta_reserved_bytes;
+    uint64_t meta_highwater_bytes;
+    uint64_t handle_table_reserved_bytes;
+    uint64_t handle_table_highwater_bytes;
+    uint64_t handle_highwater;
+    uint64_t handle_max_issued;
+    uint64_t handle_live;
+    uint64_t handle_peak_live;
+    uint64_t handle_fresh_allocations;
+    uint64_t handle_recycled_allocations;
+    uint64_t handle_retirements;
+    uint64_t pin_registry_reserved_bytes;
+    uint64_t pin_registry_threads;
+    uint64_t pin_table_mapped_bytes;
+    uint64_t pin_table_mapped_count;
+    uint64_t large_live_regions;
+    uint64_t large_live_reserved_bytes;
+    uint64_t large_cached_regions;
+    uint64_t large_cached_reserved_bytes;
+    uint64_t large_stack_reserved_bytes;
+    uint64_t large_stack_highwater_bytes;
+    uint64_t pool_object_bytes;
+    uint64_t decommit_queue_bytes;
+} rinne_memory_stats;
+
+/* Complete logical allocator ledger. Exact resident bytes are reported by the
+ * process smaps ledger using the rinne-* VMA names; the two views are kept
+ * separate so logical ownership is never added to physical RSS twice. */
+void rinne_get_memory_stats(rinne_memory_stats* out);
+
+/* Compatibility summary derived from rinne_get_memory_stats:
+ * slab_committed includes active plus not-yet-reclaimed ghost slabs;
+ * hte_bytes is handle-table commit-on-touch high-water. */
 void rinne_footprint(uint64_t* slab_committed, uint64_t* live_slabs,
                      uint64_t* hte_bytes);
 
