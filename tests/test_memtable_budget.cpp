@@ -1,9 +1,11 @@
 #include "memtable_budget.h"
 #include "memtable.h"
 
+#include <atomic>
 #include <chrono>
 #include <future>
 #include <iostream>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -101,6 +103,121 @@ int main() {
         return 1;
     }
     survivor.Reset();
+
+    // Compaction workspace consumes the same hard cap. The 250-byte request
+    // rounds to 256; the first memtable grant must shrink to leave one viable
+    // successor, and the successor consumes the final 128 bytes exactly.
+    Controller shared_budget(1024, 128, 64);
+    auto workspace = shared_budget.ReserveWorkspace(250);
+    auto shared_first = shared_budget.Reserve(800);
+    auto shared_second = shared_budget.Reserve(800);
+    const auto shared_full = shared_budget.GetSnapshot();
+    if (!Expect(workspace.bytes() == 256,
+                "workspace grant was not aligned upward") ||
+        !Expect(shared_first.bytes() == 640 && shared_second.bytes() == 128,
+                "workspace did not constrain memtable grants") ||
+        !Expect(shared_full.reserved_bytes +
+                        shared_full.workspace_reserved_bytes ==
+                    shared_full.total_bytes,
+                "shared memtable/workspace cap was exceeded") ||
+        !Expect(shared_full.workspace_peak_reserved_bytes == 256 &&
+                    shared_full.workspace_live_reservations == 1 &&
+                    shared_full.workspace_grant_count == 1,
+                "workspace grant accounting is wrong")) {
+        return 1;
+    }
+    workspace.Reset();
+    const auto shared_released = shared_budget.GetSnapshot();
+    if (!Expect(shared_released.workspace_reserved_bytes == 0 &&
+                    shared_released.workspace_live_reservations == 0,
+                "workspace reservation did not release through RAII")) {
+        return 1;
+    }
+
+    // A pending fold must not prevent the active memtable from rotating. Until
+    // enough bytes have drained to admit both the fold and one viable set, a
+    // successor generation remains legal; releasing an older generation then
+    // admits the already-pending fold.
+    Controller rotation_budget(1024, 128, 64);
+    auto rotation_first = rotation_budget.Reserve(384);
+    auto rotation_second = rotation_budget.Reserve(384);
+    auto pending_workspace = std::async(std::launch::async, [&] {
+        return rotation_budget.ReserveWorkspace(384);
+    });
+    const auto pending_deadline = std::chrono::steady_clock::now() +
+                                  std::chrono::seconds(1);
+    while (rotation_budget.GetSnapshot().pending_workspace_bytes == 0 &&
+           std::chrono::steady_clock::now() < pending_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if (!Expect(rotation_budget.GetSnapshot().pending_workspace_bytes == 384,
+                "workspace request did not publish pending priority") ||
+        !Expect(pending_workspace.wait_for(std::chrono::milliseconds(20)) ==
+                    std::future_status::timeout,
+                "workspace request did not wait for existing generations")) {
+        rotation_first.Reset();
+        if (pending_workspace.valid()) pending_workspace.wait();
+        return 1;
+    }
+    auto rotation_successor = rotation_budget.Reserve(384);
+    if (!Expect(rotation_successor.bytes() == 128,
+                "pending workspace deadlocked active memtable rotation")) {
+        rotation_first.Reset();
+        pending_workspace.wait();
+        return 1;
+    }
+    rotation_first.Reset();
+    if (!Expect(pending_workspace.wait_for(std::chrono::seconds(1)) ==
+                    std::future_status::ready,
+                "workspace was not admitted after an older set drained")) {
+        return 1;
+    }
+    auto admitted_workspace = pending_workspace.get();
+    const auto admitted = rotation_budget.GetSnapshot();
+    if (!Expect(admitted_workspace.bytes() == 384 &&
+                    admitted.workspace_reserved_bytes == 384 &&
+                    admitted.reserved_bytes == 512,
+                "post-drain shared-budget accounting is wrong") ||
+        !Expect(admitted.workspace_wait_count == 1 &&
+                    admitted.workspace_wait_ns != 0,
+                "workspace wait was not recorded")) {
+        return 1;
+    }
+
+    // Shutdown must cancel a pending fold admission without leaking pending
+    // priority or fabricating a reservation.
+    Controller cancel_budget(512, 128, 64);
+    auto cancel_blocker = cancel_budget.Reserve(384);
+    std::atomic<bool> cancel{false};
+    auto canceled_workspace = std::async(std::launch::async, [&] {
+        return cancel_budget.ReserveWorkspace(128, [&] {
+            return cancel.load(std::memory_order_relaxed);
+        });
+    });
+    const auto cancel_deadline = std::chrono::steady_clock::now() +
+                                 std::chrono::seconds(1);
+    while (cancel_budget.GetSnapshot().pending_workspace_bytes == 0 &&
+           std::chrono::steady_clock::now() < cancel_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    cancel.store(true, std::memory_order_relaxed);
+    if (!Expect(canceled_workspace.wait_for(std::chrono::seconds(1)) ==
+                    std::future_status::ready,
+                "pending workspace did not observe cancellation")) {
+        cancel_blocker.Reset();
+        return 1;
+    }
+    auto canceled_token = canceled_workspace.get();
+    const auto canceled = cancel_budget.GetSnapshot();
+    if (!Expect(!canceled_token,
+                "canceled workspace returned a live reservation") ||
+        !Expect(canceled.pending_workspace_bytes == 0 &&
+                    canceled.workspace_reserved_bytes == 0 &&
+                    canceled.workspace_cancel_count == 1 &&
+                    canceled.workspace_wait_count == 1,
+                "workspace cancellation accounting is wrong")) {
+        return 1;
+    }
 
     // A smaller reservation must also produce smaller fixed lookup geometry.
     // Keeping the preferred generation's slots in a shrunken generation was

@@ -5676,7 +5676,8 @@ bool Database::TryCompactOneTier() {
                 return it == bucket_metadata_.end()
                     ? std::shared_ptr<const BucketMetadata>{}
                     : it->second;
-            });
+            },
+            memtable_budget_.get());
 
         // Input metadata and redirects retire atomically inside the reader
         // epoch barrier above. Keeping a second, post-return redirect cleanup

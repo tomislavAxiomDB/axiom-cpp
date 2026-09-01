@@ -1576,7 +1576,25 @@ void AxiomDB::Cleanup() {
               << " grant_count=" << ms.grant_count
               << " shrunk_grant_count=" << ms.shrunk_grant_count
               << " reservation_wait_count=" << ms.reservation_wait_count
-              << " reservation_wait_ns=" << ms.reservation_wait_ns << '\n';
+              << " reservation_wait_ns=" << ms.reservation_wait_ns
+              << " compaction_workspace_reserved_bytes="
+              << ms.compaction_workspace_reserved_bytes
+              << " compaction_workspace_peak_reserved_bytes="
+              << ms.compaction_workspace_peak_reserved_bytes
+              << " compaction_workspace_live_reservations="
+              << ms.compaction_workspace_live_reservations
+              << " compaction_workspace_peak_live_reservations="
+              << ms.compaction_workspace_peak_live_reservations
+              << " compaction_workspace_pending_bytes="
+              << ms.compaction_workspace_pending_bytes
+              << " compaction_workspace_grant_count="
+              << ms.compaction_workspace_grant_count
+              << " compaction_workspace_wait_count="
+              << ms.compaction_workspace_wait_count
+              << " compaction_workspace_wait_ns="
+              << ms.compaction_workspace_wait_ns
+              << " compaction_workspace_cancel_count="
+              << ms.compaction_workspace_cancel_count << '\n';
     std::cerr << "[axiom-memtable-shards] initial=" << msh.initial_shards
               << " maximum=" << msh.maximum_shards
               << " current=" << msh.current_shards

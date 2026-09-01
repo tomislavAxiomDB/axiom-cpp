@@ -577,6 +577,15 @@ public:
         uint64_t shrunk_grant_count = 0;
         uint64_t reservation_wait_count = 0;
         uint64_t reservation_wait_ns = 0;
+        size_t compaction_workspace_reserved_bytes = 0;
+        size_t compaction_workspace_peak_reserved_bytes = 0;
+        size_t compaction_workspace_live_reservations = 0;
+        size_t compaction_workspace_peak_live_reservations = 0;
+        size_t compaction_workspace_pending_bytes = 0;
+        uint64_t compaction_workspace_grant_count = 0;
+        uint64_t compaction_workspace_wait_count = 0;
+        uint64_t compaction_workspace_wait_ns = 0;
+        uint64_t compaction_workspace_cancel_count = 0;
     };
     MemtablePipelineStats GetMemtablePipelineStats() const {
         MemtableBudgetController::Snapshot budget;
@@ -597,7 +606,16 @@ public:
                 budget.grant_count,
                 budget.shrunk_grant_count,
                 budget.wait_count,
-                budget.wait_ns};
+                budget.wait_ns,
+                budget.workspace_reserved_bytes,
+                budget.workspace_peak_reserved_bytes,
+                budget.workspace_live_reservations,
+                budget.workspace_peak_live_reservations,
+                budget.pending_workspace_bytes,
+                budget.workspace_grant_count,
+                budget.workspace_wait_count,
+                budget.workspace_wait_ns,
+                budget.workspace_cancel_count};
     }
     struct MemtableShardStats {
         size_t initial_shards = 0;

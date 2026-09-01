@@ -84,6 +84,16 @@ public:
     // merge body. Per-chunk accounting, not per-record -- negligible overhead.
     double RefillSeconds() const { return refill_seconds_; }
 
+    // Conservative resident admission for one open cursor.  Prefetch normally
+    // owns both the current and spare chunks; mmap failure may make the real
+    // footprint smaller, never larger.
+    static size_t ResidentBufferBytes(bool enable_prefetch) {
+        const size_t chunk = ReadChunkBytes();
+        if (!enable_prefetch) return chunk;
+        return chunk > static_cast<size_t>(-1) / 2
+            ? static_cast<size_t>(-1) : chunk * 2;
+    }
+
 private:
     static constexpr size_t kPageSize = 4096;
     static constexpr size_t kPagesPerSstable = 16384;

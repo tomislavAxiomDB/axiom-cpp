@@ -12,6 +12,7 @@
 #include "async_page_writer.h"
 #include "io_account.h"
 #include "memtable.h"
+#include "memtable_budget.h"
 #include "flush_sort_executor.h"
 #include "compaction_executor.h"
 #include "compaction_read_pipeline.h"
@@ -65,6 +66,10 @@ bool BottomRouteMutationRequired(
 namespace {
 
 constexpr size_t kPageSize = 4096;
+constexpr size_t kCompactionWritePages = 256;
+constexpr size_t kCompactionWriteBuffersPerRange = 8;
+constexpr size_t kCompactionWriteBytesPerRange =
+    kPageSize * kCompactionWritePages * kCompactionWriteBuffersPerRange;
 using RouteProducerFills = TrackedHeapVector<
     uint16_t, TrackedHeapTag::kRouteProducerStaging>;
 using RouteProducerHashes = TrackedHeapVector<
@@ -3546,7 +3551,7 @@ bool MergePartition(const std::string& data_directory,
     // 397 at 1MB -- merge output is strictly sequential, so take the large
     // unit. All buffer-relative logic below is generic in the unit; 256
     // divides 16384 and satisfies ValidateFlushParams' constraints.
-    pages_before_flush = 256;
+    pages_before_flush = kCompactionWritePages;
     const size_t buffer_size = kPageSize * pages_before_flush;
     // Merge output pages go through AsyncPageWriter for the same reason as the
     // flush path (see async_page_writer.h): this thread alternates heavy CPU
@@ -3555,7 +3560,9 @@ bool MergePartition(const std::string& data_directory,
     // compaction is the DOMINANT byte consumer -- its read traffic alone is
     // 228 MB/s and it writes 2.5x the bytes per user op that a load does -- so
     // decoupling here matters more in steady state than the flush side did.
-    AsyncPageWriter page_writer(buffer_size, 8, IoAccount::kCompactWrite);  // 8x1MB
+    AsyncPageWriter page_writer(
+        buffer_size, static_cast<int>(kCompactionWriteBuffersPerRange),
+        IoAccount::kCompactWrite);
     if (page_writer.alloc_failed()) {
         close(sstable_fd);
         { std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " page buffer alloc" << std::endl; error = std::error_code(ENOMEM, std::system_category()); }
@@ -5074,7 +5081,8 @@ std::optional<BucketMetadata> CompactRuns(
     FlushSortExecutor* sort_executor,
     CompactionExecutor* compaction_executor,
     const std::function<std::shared_ptr<const BucketMetadata>(
-        const std::string&)>& input_metadata_lookup) {
+        const std::string&)>& input_metadata_lookup,
+    MemtableBudgetController* shared_memory_budget) {
     const auto t_f0 = std::chrono::steady_clock::now();
     error.clear();
     if (input_bucket_ids.empty() &&
@@ -5570,6 +5578,14 @@ std::optional<BucketMetadata> CompactRuns(
     const bool body_refresh_resident_routes =
         refresh_resident_routes && !inline_route_transfer &&
         !route_epoch_transfer;
+    CompactionReadPipeline* cooperative_read_pipeline = nullptr;
+    if (compaction_executor != nullptr &&
+        compaction_executor->read_pipeline() != nullptr &&
+        compaction_executor->read_pipeline()->available()) {
+        cooperative_read_pipeline = compaction_executor->read_pipeline();
+    }
+    bool reader_prefetch = compaction_executor == nullptr ||
+                           cooperative_read_pipeline != nullptr;
     // ---- Stage B cooperative range planning (docs/partitioned_merges.md) ----
     // Every input chunk represents approximately the same amount of physical
     // data. Pool all of their ordered fence separators and select weighted
@@ -5599,6 +5615,81 @@ std::optional<BucketMetadata> CompactRuns(
         merge_workers, aggregate_range_workers);
     size_t desired_partitions = route_epoch_transfer
         ? route_epoch_plan.desired_partitions : merge_workers;
+    if (route_epoch_transfer && shared_memory_budget != nullptr) {
+        // Partition count is also resident-memory concurrency: every active
+        // range owns one writer ring plus one reader cursor per disk input.
+        // Constrain the plan before splitters are selected so even deliberately
+        // small database configurations can share the hard pipeline cap rather
+        // than discovering after planning that their fold cannot be admitted.
+        const auto budget = shared_memory_budget->GetSnapshot();
+        // One active minimum generation always exists. Keep a second minimum
+        // free for its next rotation while the fold is resident; otherwise an
+        // idle active generation and a waiting fold can deadlock shutdown.
+        const uint64_t two_minimum_sets =
+            budget.minimum_set_bytes <= UINT64_MAX / 2
+                ? 2 * static_cast<uint64_t>(budget.minimum_set_bytes)
+                : UINT64_MAX;
+        const uint64_t workspace_capacity =
+            budget.total_bytes > two_minimum_sets
+                ? budget.total_bytes - two_minimum_sets : 0;
+        auto bytes_per_range = [&](bool prefetch) -> uint64_t {
+            const uint64_t reader_buffer_bytes =
+                SortedRunReader::ResidentBufferBytes(prefetch);
+            if (disk_input_count != 0 &&
+                reader_buffer_bytes > UINT64_MAX / disk_input_count) {
+                throw std::overflow_error(
+                    "compaction reader workspace per range overflows");
+            }
+            const uint64_t reader_bytes =
+                reader_buffer_bytes * disk_input_count;
+            if (reader_bytes > UINT64_MAX -
+                    kCompactionWriteBytesPerRange) {
+                throw std::overflow_error(
+                    "compaction workspace per range overflows");
+            }
+            return reader_bytes + kCompactionWriteBytesPerRange;
+        };
+        auto memory_limited_ranges = [&](bool prefetch) -> size_t {
+            if (route_epoch_memory_limit_bytes >= workspace_capacity)
+                return 0;
+            const uint64_t per_range = bytes_per_range(prefetch);
+            return per_range == 0 ? 0 : static_cast<size_t>(
+                (workspace_capacity - route_epoch_memory_limit_bytes) /
+                per_range);
+        };
+        size_t memory_limited_partitions =
+            memory_limited_ranges(reader_prefetch);
+        const bool planned_prefetch = reader_prefetch;
+        if (memory_limited_partitions == 0 && reader_prefetch) {
+            // A spare chunk is a throughput optimization, not a correctness
+            // requirement. Drop it before rejecting a valid small-cap fold.
+            reader_prefetch = false;
+            memory_limited_partitions = memory_limited_ranges(false);
+        }
+        if (memory_limited_partitions == 0) {
+            throw std::length_error(
+                "shared pipeline budget cannot fund one compaction range");
+        }
+        const size_t unconstrained_partitions = desired_partitions;
+        desired_partitions = std::min(
+            desired_partitions, std::max<size_t>(1, memory_limited_partitions));
+        if (desired_partitions != unconstrained_partitions ||
+            reader_prefetch != planned_prefetch) {
+            const uint64_t per_range = bytes_per_range(reader_prefetch);
+            std::cerr << "[tiering] compaction-memory-plan out="
+                      << output_bucket_id
+                      << " requested-ranges=" << unconstrained_partitions
+                      << " admitted-ranges=" << desired_partitions
+                      << " reader-prefetch=" << (reader_prefetch ? 1 : 0)
+                      << " reader-bytes-per-range="
+                      << per_range - kCompactionWriteBytesPerRange
+                      << " writer-bytes-per-range="
+                      << kCompactionWriteBytesPerRange
+                      << " route-bytes=" << route_epoch_memory_limit_bytes
+                      << " workspace-capacity=" << workspace_capacity
+                      << std::endl;
+        }
+    }
     if (route_epoch_transfer) {
         // Physical route writers are shared by cohort/domain rather than owned
         // by a range, but every range still needs its fixed staging population.
@@ -5766,14 +5857,79 @@ std::optional<BucketMetadata> CompactRuns(
             }
         }
     }
-    CompactionReadPipeline* cooperative_read_pipeline = nullptr;
-    if (compaction_executor != nullptr &&
-        compaction_executor->read_pipeline() != nullptr &&
-        compaction_executor->read_pipeline()->available()) {
-        cooperative_read_pipeline = compaction_executor->read_pipeline();
+    MemtableBudgetController::WorkspaceReservation
+        compaction_workspace_reservation;
+    uint64_t compaction_reader_reservation_bytes = 0;
+    uint64_t compaction_writer_reservation_bytes = 0;
+    uint64_t compaction_route_reservation_bytes = 0;
+    uint64_t compaction_workspace_reservation_bytes = 0;
+    if (shared_memory_budget != nullptr && route_epoch_transfer) {
+        const uint64_t active_ranges = static_cast<uint64_t>(
+            compaction_executor != nullptr
+                ? std::min<size_t>(static_cast<size_t>(P_eff),
+                                   compaction_executor->thread_count())
+                : static_cast<size_t>(P_eff));
+        auto checked_product = [](uint64_t a, uint64_t b,
+                                  const char* what) -> uint64_t {
+            if (a != 0 && b > UINT64_MAX / a)
+                throw std::overflow_error(what);
+            return a * b;
+        };
+        const uint64_t cursor_count = checked_product(
+            active_ranges, static_cast<uint64_t>(disk_input_count),
+            "compaction reader count overflows");
+        compaction_reader_reservation_bytes = checked_product(
+            cursor_count,
+            static_cast<uint64_t>(
+                SortedRunReader::ResidentBufferBytes(reader_prefetch)),
+            "compaction reader workspace overflows");
+        compaction_writer_reservation_bytes = checked_product(
+            active_ranges,
+            static_cast<uint64_t>(kCompactionWriteBytesPerRange),
+            "compaction writer workspace overflows");
+        compaction_route_reservation_bytes =
+            route_epoch_memory_limit_bytes;
+        if (compaction_reader_reservation_bytes >
+                UINT64_MAX - compaction_writer_reservation_bytes ||
+            compaction_reader_reservation_bytes +
+                    compaction_writer_reservation_bytes >
+                UINT64_MAX - compaction_route_reservation_bytes) {
+            throw std::overflow_error("compaction workspace overflows");
+        }
+        compaction_workspace_reservation_bytes =
+            compaction_reader_reservation_bytes +
+            compaction_writer_reservation_bytes +
+            compaction_route_reservation_bytes;
+        if (compaction_workspace_reservation_bytes > SIZE_MAX)
+            throw std::overflow_error("compaction workspace exceeds size_t");
+        const auto before = shared_memory_budget->GetSnapshot();
+        const auto admission_begin = std::chrono::steady_clock::now();
+        compaction_workspace_reservation =
+            shared_memory_budget->ReserveWorkspace(
+                static_cast<size_t>(compaction_workspace_reservation_bytes),
+                should_cancel);
+        const uint64_t admission_wait_ns = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - admission_begin).count());
+        if (!compaction_workspace_reservation) {
+            error = std::make_error_code(std::errc::operation_canceled);
+            return std::nullopt;
+        }
+        const auto after = shared_memory_budget->GetSnapshot();
+        std::cerr << "[tiering] compaction-memory-admission out="
+                  << output_bucket_id
+                  << " requested="
+                  << compaction_workspace_reservation.bytes()
+                  << " reader=" << compaction_reader_reservation_bytes
+                  << " writer=" << compaction_writer_reservation_bytes
+                  << " route=" << compaction_route_reservation_bytes
+                  << " memtable-reserved-before=" << before.reserved_bytes
+                  << " memtable-reserved-after=" << after.reserved_bytes
+                  << " workspace-reserved-after="
+                  << after.workspace_reserved_bytes
+                  << " waited=" << admission_wait_ns / 1e9 << "s"
+                  << std::endl;
     }
-    const bool reader_prefetch = compaction_executor == nullptr ||
-                                 cooperative_read_pipeline != nullptr;
     std::cerr << "[tiering] cooperative-plan out=" << output_bucket_id
               << " tasks=" << P_eff
               << " workers=" << (compaction_executor != nullptr
@@ -5781,8 +5937,10 @@ std::optional<BucketMetadata> CompactRuns(
                                       : static_cast<size_t>(P_eff))
               << " weighted-boundaries=" << splitters.size()
               << " reader-prefetch="
-              << (cooperative_read_pipeline != nullptr
-                      ? "uring-shared" : (reader_prefetch ? "legacy" : "off"))
+              << (reader_prefetch
+                      ? (cooperative_read_pipeline != nullptr
+                             ? "uring-shared" : "legacy")
+                      : "off")
               << " async-depth="
               << (cooperative_read_pipeline != nullptr
                       ? cooperative_read_pipeline->GetStats().capacity : 0)
@@ -6904,6 +7062,10 @@ std::optional<BucketMetadata> CompactRuns(
                           std::chrono::duration_cast<std::chrono::nanoseconds>(
                               std::chrono::steady_clock::now() -
                               bottom_epoch_transfer.retirement_begin).count());
+            // Range readers/writers have joined and the route batch plus its
+            // deferred source reclamation are complete.  Return shared
+            // pipeline headroom before commit-only metadata work.
+            compaction_workspace_reservation.Reset();
         } catch (const std::exception& ex) {
             std::cerr << "[tiering] FATAL: route-epoch pipeline: "
                       << ex.what() << std::endl;

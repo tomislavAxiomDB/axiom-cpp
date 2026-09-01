@@ -325,6 +325,15 @@ std::string Header() {
       << "\trecycled_memtable_slab_bytes\tmemtable_reserved_now"
       << "\tmemtable_reserved_peak\tmemtable_live_reservations"
       << "\tmemtable_peak_live_reservations"
+      << "\tcompaction_workspace_reserved_now"
+      << "\tcompaction_workspace_reserved_peak"
+      << "\tcompaction_workspace_live_reservations"
+      << "\tcompaction_workspace_peak_live_reservations"
+      << "\tcompaction_workspace_pending_bytes"
+      << "\tcompaction_workspace_grant_count"
+      << "\tcompaction_workspace_wait_count"
+      << "\tcompaction_workspace_wait_ns"
+      << "\tcompaction_workspace_cancel_count"
       << "\trouting_bytes\trouting_bytes_with_fences"
       << "\trouting_entries\trouting_physical_routes"
       << "\trouting_duplicate_entries\trouting_staging_entries"
@@ -526,6 +535,15 @@ std::string Row(const LedgerSnapshot& s) {
       << m.recycled_slab_bytes << '\t' << p.current_reserved_bytes << '\t'
       << p.peak_reserved_bytes << '\t' << p.live_reservations << '\t'
       << p.peak_live_reservations
+      << '\t' << p.compaction_workspace_reserved_bytes
+      << '\t' << p.compaction_workspace_peak_reserved_bytes
+      << '\t' << p.compaction_workspace_live_reservations
+      << '\t' << p.compaction_workspace_peak_live_reservations
+      << '\t' << p.compaction_workspace_pending_bytes
+      << '\t' << p.compaction_workspace_grant_count
+      << '\t' << p.compaction_workspace_wait_count
+      << '\t' << p.compaction_workspace_wait_ns
+      << '\t' << p.compaction_workspace_cancel_count
       << '\t' << route.bytes << '\t' << route.bytes_with_fences << '\t'
       << route.entries << '\t' << route.physical_routes << '\t'
       << route.duplicate_entries << '\t' << route.staging_entries << '\t'

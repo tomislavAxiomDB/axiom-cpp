@@ -16,6 +16,7 @@ namespace axiom {
 class TRLMap;
 class BucketIdAllocator;
 class Memtable;
+class MemtableBudgetController;
 class FlushSortExecutor;
 class CompactionExecutor;
 
@@ -206,7 +207,12 @@ std::optional<BucketMetadata> CompactRuns(
     // second complete vector image. Progressive source publication replaces
     // this pointer with a shared suffix as its frontier advances.
     const std::function<std::shared_ptr<const BucketMetadata>(
-        const std::string&)>& input_metadata_lookup = nullptr);
+        const std::string&)>& input_metadata_lookup = nullptr,
+    // Database-wide resident gate shared with live memtable generations.
+    // Exact external-route folds reserve their reader, writer, and route
+    // workspace here before allocating it, preventing independent bounded
+    // subsystems from stacking into an unbounded process high-water mark.
+    MemtableBudgetController* shared_memory_budget = nullptr);
 
 // First key of an sstable file (partition-splitter source; empty on error).
 std::vector<uint8_t> SstableFirstKey(const std::string& sst_path);
