@@ -149,19 +149,23 @@ promotes the successor. This is the same long-standing
 `widen now, replenish at regeneration` lifecycle; only the parent work is moved
 under the compaction already scanning those hashes.
 
-The K-only case is load-bearing. A stable bottom may remain at K while upper
-levels grow the database to K+1; that is regeneration debt, not permission for
-an eager whole-bottom rewrite. At the next bottom fold, its one lazy quotient
-widen both prepares the new capacity epoch and exposes a successor field at
-K+1. The fold replenishes that field from full hashes. Between those causal
-boundaries there is no successor allocation and therefore no persistent
-migration memory debt.
+The K-only case is load-bearing. A stable bottom may remain at its last
+full-hash-witnessed K while upper levels grow the database through later
+integral K epochs; that is regeneration debt, not permission for an eager
+whole-bottom rewrite. The bottom's population and stored witness do not change
+during that interval. At the next bottom fold, its one lazy quotient widen
+prepares the new capacity epoch and exposes a successor field at the current K.
+The fold replenishes the complete field from full hashes, including a multi-bit
+K gap. Between those causal boundaries there is no successor allocation and
+therefore no persistent migration memory debt.
 
 Drain diagnostics report that bounded state separately as
-`K_FIELD_PENDING_LEVELS`; `K_FIELD_DRIFT_LEVELS` is reserved for an ordinary
-level lag or a stable bottom lagging by more than one integral epoch. This keeps
-the correctness gate strict without mistaking the intended
-prepare-at-fold/replenish-during-fold lifecycle for a failed eager rewrite.
+`K_FIELD_PENDING_LEVELS`, with the complete distance exposed by
+`K_FIELD_PENDING_BITS` and `K_FIELD_PENDING_MAX_BITS`.
+`K_FIELD_DRIFT_LEVELS` is reserved for an ordinary level lag or a stable bottom
+whose field has fallen below its last witnessed regeneration floor. This keeps
+the correctness gate strict without mistaking database growth between causal
+prepare-at-fold/replenish-during-fold boundaries for a failed eager rewrite.
 
 The migration state is parent-local: the existing old-parent authority byte and
 chunk lock are sufficient. There is no per-entry generation bit, shadow route

@@ -10218,6 +10218,8 @@ std::string TRLMap::DrainDiagString() const {
     double fc_now_total = 0.0;
     int field_k_drift_levels = 0;
     int field_k_pending_levels = 0;
+    int field_k_pending_bits = 0;
+    int field_k_pending_max_bits = 0;
     int field_k_headroom_levels = 0;
     int global_k = 0;
     if (level_load_governor_fpr_ > 0.0) {
@@ -10280,14 +10282,22 @@ std::string TRLMap::DrainDiagString() const {
                     regeneration_keff_floor_.load(std::memory_order_relaxed));
                 const bool stable_bottom =
                     st.cfg.valueBits == 0 && st.cfg.valueMin == st.cfg.valueMax;
-                // A stable bottom is regenerated only by its next fold.  One
-                // integral K step after the last fold is therefore causal
-                // debt, not an illegal field: that fold will open the lazy
-                // bsp+1 successor and replenish it from full hashes.  More
-                // than one step, or any ordinary level lag, remains hard drift.
-                if (stable_bottom && global_k == field_k + 1 &&
+                // A stable bottom is regenerated only by its next fold.  Its
+                // population and witnessed field remain fixed between folds,
+                // while upper levels can advance global K by more than one
+                // integral epoch before the next causal boundary.  The next
+                // fold can replenish the complete gap from full hashes (the
+                // 2B run exercised K32 -> K34 in one epoch), so the invariant
+                // is that the field has not fallen below its last witnessed
+                // regeneration floor -- not that global growth stopped after
+                // one bit.  Keep the entire gap visible as pending debt.
+                const int pending_bits = global_k - field_k;
+                if (stable_bottom && regeneration_floor > 0 &&
                     field_k >= regeneration_floor) {
                     ++field_k_pending_levels;
+                    field_k_pending_bits += pending_bits;
+                    field_k_pending_max_bits =
+                        std::max(field_k_pending_max_bits, pending_bits);
                 } else {
                     ++field_k_drift_levels;
                 }
@@ -10345,6 +10355,8 @@ std::string TRLMap::DrainDiagString() const {
        << " K_GLOBAL=" << global_k
        << " K_FIELD_DRIFT_LEVELS=" << field_k_drift_levels
        << " K_FIELD_PENDING_LEVELS=" << field_k_pending_levels
+       << " K_FIELD_PENDING_BITS=" << field_k_pending_bits
+       << " K_FIELD_PENDING_MAX_BITS=" << field_k_pending_max_bits
        << " K_FIELD_HEADROOM_LEVELS=" << field_k_headroom_levels
        << " K_REGEN_FLOOR="
        << regeneration_keff_floor_.load(std::memory_order_relaxed)

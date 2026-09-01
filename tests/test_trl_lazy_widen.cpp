@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <iostream>
 #include <random>
@@ -330,6 +331,52 @@ int main() {
         }
     }
     k_only_map.FinishValueWidthRefresh(kBottom);
+
+    // Stable-bottom debt is measured from the last full-hash regeneration
+    // floor, not from an assumed one-bit bound on database growth between
+    // folds.  Drive the distinct sketch far enough to advance global K by
+    // multiple epochs while the stable population remains at K=21.  This is
+    // pending causal debt; falling below the witnessed floor is hard drift.
+    std::vector<uint64_t> epoch_hashes(300000);
+    for (uint64_t& hash : epoch_hashes) hash = rng();
+    axiom::TRLMap::LevelConfig epoch_bottom = bottom;
+    epoch_bottom.bitSpacePower = 18;
+    epoch_bottom.lookaheadBits = 3;  // witnessed K=21
+    axiom::TRLMap epoch_map(
+        std::vector<axiom::TRLMap::LevelConfig>{epoch_bottom}, 1, "", false,
+        0.05, 0.785, 21);
+    epoch_map.SetInsertDeltaCap(0);
+    epoch_map.PutHashBatch(epoch_hashes.data(), epoch_hashes.size(), kBottom,
+                           std::string());
+    epoch_map.StartLevelLoadWorkers(0.0, std::chrono::milliseconds(100), 0.0, 0.785,
+                                    0.05, [] { return true; });
+    const std::string pending_diag = epoch_map.DrainDiagString();
+    epoch_map.StopLevelLoadWorkers();
+    if (pending_diag.find("K_FIELD_DRIFT_LEVELS=0") == std::string::npos ||
+        pending_diag.find("K_FIELD_PENDING_LEVELS=1") == std::string::npos ||
+        pending_diag.find("K_FIELD_PENDING_BITS=2") == std::string::npos ||
+        pending_diag.find("K_FIELD_PENDING_MAX_BITS=2") == std::string::npos) {
+        std::cerr << "multi-epoch stable-bottom debt was misclassified: "
+                  << pending_diag << '\n';
+        return 1;
+    }
+
+    axiom::TRLMap drift_map(
+        std::vector<axiom::TRLMap::LevelConfig>{epoch_bottom}, 1, "", false,
+        0.05, 0.785, 22);
+    drift_map.SetInsertDeltaCap(0);
+    drift_map.PutHashBatch(epoch_hashes.data(), epoch_hashes.size(), kBottom,
+                           std::string());
+    drift_map.StartLevelLoadWorkers(0.0, std::chrono::milliseconds(100), 0.0, 0.785,
+                                    0.05, [] { return true; });
+    const std::string drift_diag = drift_map.DrainDiagString();
+    drift_map.StopLevelLoadWorkers();
+    if (drift_diag.find("K_FIELD_DRIFT_LEVELS=1") == std::string::npos ||
+        drift_diag.find("K_FIELD_PENDING_LEVELS=0") == std::string::npos) {
+        std::cerr << "below-floor stable-bottom drift was not rejected: "
+                  << drift_diag << '\n';
+        return 1;
+    }
 
     // Metadata published for an unrelated level while the bottom successor is
     // visible must survive final promotion without mutating that RCU-visible
