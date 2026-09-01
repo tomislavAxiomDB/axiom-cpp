@@ -1420,7 +1420,13 @@ struct BottomEpochRouteTransfer {
     size_t peak_active_tasks = 0;
     size_t admitted_domains = 0;
     size_t peak_admitted_domains = 0;
-    bool retirement_active = false;
+    size_t active_retirements = 0;
+    size_t peak_active_retirements = 0;
+    std::chrono::steady_clock::time_point retirement_begin{};
+    uint64_t retirement_wall_ns = 0;
+    uint64_t retirement_reclaim_ns = 0;
+    std::unique_ptr<TRLMap::PublishedSourceRetirementEpoch>
+        source_retirement_epoch;
     std::mutex memory_mutex;
     uint64_t memory_live_bytes = 0;
     uint64_t memory_peak_bytes = 0;
@@ -2460,14 +2466,13 @@ static void ScheduleBottomEpochRoutesLocked(
 
 // domain_mutex is held. A retirement task is admitted only after every
 // producer cohort has been released and this domain has drained its complete
-// ordered journal. Its source range is chunk-disjoint from every other domain,
-// and the TRLMap primitive serializes only the short source clear/segment
-// detach while destination relocations continue on the shared route pool.
+// ordered journal. Source ranges are chunk-disjoint, so the shared route pool
+// clears several at once; the epoch joins their segment reclamation once.
 static void SubmitBottomEpochDomainRetirementLocked(
     BottomEpochRouteTransfer& transfer, size_t domain) {
     if (domain >= transfer.domains.size() ||
         transfer.next_cohort_to_release != transfer.cohorts.size() ||
-        transfer.retirement_active) {
+        transfer.source_retirement_epoch == nullptr) {
         std::abort();
     }
     auto& state = transfer.domains[domain];
@@ -2485,7 +2490,13 @@ static void SubmitBottomEpochDomainRetirementLocked(
 
     state.active = true;
     state.retirement_submitted = true;
-    transfer.retirement_active = true;
+    if (transfer.active_retirements == 0 &&
+        transfer.retired_domains.load(std::memory_order_relaxed) == 0) {
+        transfer.retirement_begin = std::chrono::steady_clock::now();
+    }
+    ++transfer.active_retirements;
+    transfer.peak_active_retirements = std::max(
+        transfer.peak_active_retirements, transfer.active_retirements);
     SampleBottomEpochActivityLocked(transfer);
     ++transfer.active_tasks;
     transfer.peak_active_tasks = std::max(
@@ -2502,8 +2513,7 @@ static void SubmitBottomEpochDomainRetirementLocked(
                         std::chrono::steady_clock::now();
                     retired =
                         transfer.map->RetirePublishedRouteSourceDomain(
-                            static_cast<uint32_t>(
-                                transfer.deferred_source_level),
+                            *transfer.source_retirement_epoch,
                             transfer.domain_bits, domain, expected_routes,
                             transient_routes);
                     static std::atomic<long> crash_countdown{[] {
@@ -2543,14 +2553,14 @@ static void SubmitBottomEpochDomainRetirementLocked(
                     if (!completed.active ||
                         !completed.retirement_submitted ||
                         completed.retired || transfer.active_tasks == 0 ||
-                        !transfer.retirement_active ||
+                        transfer.active_retirements == 0 ||
                         completed.deferred_routes != expected_routes ||
                         completed.inserted_routes != transient_routes) {
                         std::abort();
                     }
                     completed.active = false;
                     completed.retirement_submitted = false;
-                    transfer.retirement_active = false;
+                    --transfer.active_retirements;
                     SampleBottomEpochActivityLocked(transfer);
                     --transfer.active_tasks;
                     if (!error) {
@@ -2576,7 +2586,8 @@ static void SubmitBottomEpochDomainRetirementLocked(
     } catch (...) {
         state.active = false;
         state.retirement_submitted = false;
-        transfer.retirement_active = false;
+        if (transfer.active_retirements == 0) std::abort();
+        --transfer.active_retirements;
         if (transfer.active_tasks == 0) std::abort();
         SampleBottomEpochActivityLocked(transfer);
         --transfer.active_tasks;
@@ -2700,7 +2711,6 @@ static void ScheduleBottomEpochRoutesLocked(
     if (transfer.next_cohort_to_release != transfer.cohorts.size()) return;
 
     auto submit_retirement = [&](bool admitted_only) {
-        if (transfer.retirement_active) return false;
         for (size_t offset = 0; offset < domain_count; ++offset) {
             const size_t domain =
                 (transfer.next_schedule_domain + offset) % domain_count;
@@ -3062,7 +3072,7 @@ static void WaitBottomEpochRoutes(BottomEpochRouteTransfer& transfer) {
         }
     }
     if (transfer.active_tasks != 0 || transfer.admitted_domains != 0 ||
-        transfer.retirement_active) {
+        transfer.active_retirements != 0) {
         std::abort();
     }
     if (transfer.next_cohort_to_release != transfer.cohorts.size() ||
@@ -6692,6 +6702,11 @@ std::optional<BucketMetadata> CompactRuns(
         retiring_level_guard.levels.push_back(static_cast<uint32_t>(consumed_level_idx2));
         trl_map->AdjustRetiringLevel(static_cast<uint32_t>(consumed_level_idx2), 1);
     }
+    if (route_epoch_transfer) {
+        bottom_epoch_transfer.source_retirement_epoch =
+            trl_map->BeginPublishedRouteSourceRetirement(
+                static_cast<uint32_t>(consumed_level_idx));
+    }
 
     // Establish the reader-generation boundary before ANY route mutation.
     // First-bottom creation flips routes behind sealed output during the body;
@@ -6875,6 +6890,20 @@ std::optional<BucketMetadata> CompactRuns(
     if (route_epoch_transfer) {
         try {
             WaitBottomEpochRoutes(bottom_epoch_transfer);
+            const auto reclaim_begin = std::chrono::steady_clock::now();
+            trl_map->FinishPublishedRouteSourceRetirement(
+                *bottom_epoch_transfer.source_retirement_epoch);
+            bottom_epoch_transfer.retirement_reclaim_ns =
+                static_cast<uint64_t>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now() - reclaim_begin).count());
+            bottom_epoch_transfer.retirement_wall_ns =
+                bottom_epoch_transfer.retirement_begin.time_since_epoch().count() == 0
+                    ? 0
+                    : static_cast<uint64_t>(
+                          std::chrono::duration_cast<std::chrono::nanoseconds>(
+                              std::chrono::steady_clock::now() -
+                              bottom_epoch_transfer.retirement_begin).count());
         } catch (const std::exception& ex) {
             std::cerr << "[tiering] FATAL: route-epoch pipeline: "
                       << ex.what() << std::endl;
@@ -6936,6 +6965,8 @@ std::optional<BucketMetadata> CompactRuns(
                          std::memory_order_relaxed)
                   << " peak-active-tasks="
                   << bottom_epoch_transfer.peak_active_tasks
+                  << " peak-active-retirements="
+                  << bottom_epoch_transfer.peak_active_retirements
                   << " peak-admitted-domains="
                   << bottom_epoch_transfer.peak_admitted_domains
                   << " partial-slices="
@@ -6983,6 +7014,10 @@ std::optional<BucketMetadata> CompactRuns(
                   << " retirement="
                   << bottom_epoch_transfer.retirement_ns.load(
                          std::memory_order_relaxed) / 1e9
+                  << "s retirement-wall="
+                  << bottom_epoch_transfer.retirement_wall_ns / 1e9
+                  << "s retirement-reclaim="
+                  << bottom_epoch_transfer.retirement_reclaim_ns / 1e9
                   << "s"
                   << " omitted-routes=" << omitted_routes
                   << " involved-entries="

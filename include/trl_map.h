@@ -435,6 +435,37 @@ public:
     uint64_t RetirePublishedRouteSourceLevel(
         uint32_t source_level, uint64_t expected_routes,
         uint64_t transient_duplicate_routes);
+    // A whole-source retirement epoch closes the source writer gate once and
+    // pins that level's physical geometry while disjoint high-hash domains are
+    // cleared in parallel. Empty chunk-table segments are detached at Finish,
+    // after every domain has joined, and reclaimed behind one RCU grace period.
+    // The token is RAII: destroying an unfinished token performs Finish.
+    class PublishedSourceRetirementEpoch {
+    public:
+        ~PublishedSourceRetirementEpoch();
+        PublishedSourceRetirementEpoch(
+            PublishedSourceRetirementEpoch&&) noexcept;
+        PublishedSourceRetirementEpoch& operator=(
+            PublishedSourceRetirementEpoch&&) noexcept;
+        PublishedSourceRetirementEpoch(
+            const PublishedSourceRetirementEpoch&) = delete;
+        PublishedSourceRetirementEpoch& operator=(
+            const PublishedSourceRetirementEpoch&) = delete;
+
+    private:
+        struct Impl;
+        explicit PublishedSourceRetirementEpoch(std::unique_ptr<Impl> impl);
+        std::unique_ptr<Impl> impl_;
+        friend class TRLMap;
+    };
+    std::unique_ptr<PublishedSourceRetirementEpoch>
+    BeginPublishedRouteSourceRetirement(uint32_t source_level);
+    uint64_t RetirePublishedRouteSourceDomain(
+        PublishedSourceRetirementEpoch& epoch, unsigned domain_bits,
+        uint64_t domain, uint64_t expected_routes,
+        uint64_t transient_duplicate_routes);
+    void FinishPublishedRouteSourceRetirement(
+        PublishedSourceRetirementEpoch& epoch) noexcept;
     // Complete one alias-closed high-hash ownership domain opened by
     // relocation with `deferred_source_level`. Every destination record for
     // this domain has committed and no later producer may append to it.
@@ -1585,6 +1616,11 @@ private:
         read_suppressed_value_words_{};
     std::atomic<int64_t> transient_duplicate_entries_{0};
     std::array<std::atomic<uint32_t>, kTrlMaxLevels> retiring_level_refs_{};
+    // Unlike retiring_level_refs_ (telemetry), this is a physical-geometry pin.
+    // A route epoch raises it while its token owns the source writer gate;
+    // geometry mutators defer that exact level until Finish.
+    std::array<std::atomic<uint32_t>, kTrlMaxLevels>
+        published_source_retirement_refs_{};
     // NotifyBucketCreated (width replenish == regeneration) events per level:
     // the debt-PAYDOWN rate. Deep accumulator levels are expected to sit near
     // zero under demand-driven merging — that expectation is the finding.

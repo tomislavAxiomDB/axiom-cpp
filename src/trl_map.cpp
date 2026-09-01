@@ -5015,6 +5015,10 @@ bool TRLMap::WidenLevelBitspace(size_t level_index, bool blocking,
     // this thread performs them, so plain reads of layout_ are safe here.
     Layout* cur = layout_;
     if (cur->levels.empty() || level_index >= cur->levels.size()) return false;
+    if (published_source_retirement_refs_[level_index].load(
+            std::memory_order_acquire) != 0) {
+        return false;
+    }
     if (cur->mig != nullptr) return false;
     if (full_hash_regeneration) {
         const LevelConfig& cfg = cur->levels[level_index].cfg;
@@ -5116,6 +5120,10 @@ void TRLMap::NarrowLevelBitspace(size_t level_index) {
     // Single writer (widen_mutex_ serializes all layout_ transitions).
     Layout* cur = layout_;
     if (cur->levels.empty() || level_index >= cur->levels.size()) return;
+    if (published_source_retirement_refs_[level_index].load(
+            std::memory_order_acquire) != 0) {
+        return;
+    }
     if (cur->mig != nullptr) return;
     const LevelState& lv = cur->levels[level_index];
     // Need >= 2 chunks to merge pairs, and the narrowed level must keep >= 1
@@ -5162,6 +5170,10 @@ bool TRLMap::RelaLevelBitspace(size_t level_index, uint32_t la_new,
     std::lock_guard<std::mutex> lock(widen_mutex_);
     Layout* cur = layout_;
     if (cur->levels.empty() || level_index >= cur->levels.size()) return false;
+    if (published_source_retirement_refs_[level_index].load(
+            std::memory_order_acquire) != 0) {
+        return false;
+    }
     const LevelState& lv = cur->levels[level_index];
     const uint32_t bsp = lv.cfg.bitSpacePower;
     const uint32_t la_old = lv.cfg.lookaheadBits;
@@ -5197,6 +5209,10 @@ bool TRLMap::WidenLevelValueSpace(size_t level_index, uint32_t k_new) {
     std::lock_guard<std::mutex> lock(widen_mutex_);
     Layout* cur = layout_;
     if (cur->levels.empty() || level_index >= cur->levels.size()) return false;
+    if (published_source_retirement_refs_[level_index].load(
+            std::memory_order_acquire) != 0) {
+        return false;
+    }
     const LevelState& lv = cur->levels[level_index];
     const uint32_t span_old =
         static_cast<uint32_t>(lv.cfg.valueMax - lv.cfg.valueMin) + 1u;
@@ -5247,6 +5263,10 @@ bool TRLMap::PublishIndependentEmptyLevelMutationLocked(
         level_index >= cur->levels.size() ||
         level_index >= level_packed_entry_counts_len_ ||
         level_index >= kTrlMaxLevels) {
+        return false;
+    }
+    if (published_source_retirement_refs_[level_index].load(
+            std::memory_order_acquire) != 0) {
         return false;
     }
     if (cur->mig != nullptr && cur->mig->modified_level == level_index)
@@ -5446,6 +5466,10 @@ bool TRLMap::ResizeEmptyLevel(uint32_t level_idx, uint8_t bsp, uint8_t la) {
     std::lock_guard<std::mutex> lock(widen_mutex_);
     Layout* cur = layout_;
     if (cur->levels.empty() || level_idx >= cur->levels.size()) return false;
+    if (published_source_retirement_refs_[level_idx].load(
+            std::memory_order_acquire) != 0) {
+        return false;
+    }
     if (level_idx < level_packed_entry_counts_len_ &&
         level_packed_entry_counts_[level_idx].load(std::memory_order_acquire) != 0)
         return true;   // not empty: geometry is the governor's business
@@ -5488,6 +5512,10 @@ bool TRLMap::ActivateLevelSegments(uint32_t level_idx) {
     std::lock_guard<std::mutex> lock(widen_mutex_);
     Layout* cur = layout_;
     if (level_idx >= cur->levels.size()) return false;
+    if (published_source_retirement_refs_[level_idx].load(
+            std::memory_order_acquire) != 0) {
+        return false;
+    }
     const LevelState& st = cur->levels[level_idx];
     for (uint64_t local = 0; local < st.chunkCount;) {
         const uint64_t s = local >> kChunkSegLog2;
@@ -5554,6 +5582,11 @@ bool TRLMap::RelabelPreconditionsOk(const std::vector<TRLMap::LevelState>& level
 bool TRLMap::CanRelabelLevelValue(uint32_t level_idx, uint16_t new_value) const {
     RcuReadGuard rcu;
     const Layout& lay = *rcu_dereference(layout_);
+    if (level_idx < published_source_retirement_refs_.size() &&
+        published_source_retirement_refs_[level_idx].load(
+            std::memory_order_acquire) != 0) {
+        return false;
+    }
     int sib = -1;
     return RelabelPreconditionsOk(lay.levels, level_idx, new_value,
                                   level_packed_entry_counts_.get(),
@@ -5585,6 +5618,10 @@ bool TRLMap::RelabelLevelValue(uint32_t level_idx, uint16_t new_value) {
     std::lock_guard<std::mutex> lock(widen_mutex_);
     Layout* cur = layout_;
     if (level_idx >= cur->levels.size()) return false;
+    if (published_source_retirement_refs_[level_idx].load(
+            std::memory_order_acquire) != 0) {
+        return false;
+    }
     if (cur->mig != nullptr) return false;   // never true under widen_mutex_, but explicit
 
     const uint16_t old_value = cur->levels[level_idx].cfg.valueMin;
@@ -5680,6 +5717,14 @@ void TRLMap::ResetLevelSlot(uint32_t level_idx) {
     std::lock_guard<std::mutex> lock(widen_mutex_);   // excludes migrations
     Layout* cur = layout_;
     if (level_idx >= cur->levels.size()) return;
+    if (published_source_retirement_refs_[level_idx].load(
+            std::memory_order_acquire) != 0) {
+        std::fprintf(stderr,
+                     "[trlmap] FATAL level reset raced published source "
+                     "retirement level=%u\n",
+                     level_idx);
+        std::abort();
+    }
     const LevelState& st = cur->levels[level_idx];
     uint64_t removed = 0;
     for (uint64_t local = 0; local < st.chunkCount; ++local) {
@@ -8021,191 +8066,330 @@ TRLMap::RelocatePublishedHashBatchWidthFrozen(
     return stats;
 }
 
+struct TRLMap::PublishedSourceRetirementEpoch::Impl {
+    TRLMap* map = nullptr;
+    uint32_t source_level = 0;
+    LevelState source;
+    std::atomic<uint64_t> active_domains{0};
+    std::atomic<uint64_t> retired_routes{0};
+    std::atomic<bool> finished{false};
+    bool writer_gate_closed = false;
+    std::vector<Chunk*> victims;
+
+    Impl(TRLMap* owner, uint32_t level, const LevelState& state)
+        : map(owner), source_level(level), source(state) {
+        victims.reserve(source.storage->num_segs);
+    }
+};
+
+TRLMap::PublishedSourceRetirementEpoch::PublishedSourceRetirementEpoch(
+    std::unique_ptr<Impl> impl)
+    : impl_(std::move(impl)) {}
+
+TRLMap::PublishedSourceRetirementEpoch::~PublishedSourceRetirementEpoch() {
+    if (impl_ != nullptr &&
+        !impl_->finished.load(std::memory_order_acquire)) {
+        impl_->map->FinishPublishedRouteSourceRetirement(*this);
+    }
+}
+
+TRLMap::PublishedSourceRetirementEpoch::PublishedSourceRetirementEpoch(
+    PublishedSourceRetirementEpoch&& other) noexcept
+    : impl_(std::move(other.impl_)) {}
+
+TRLMap::PublishedSourceRetirementEpoch&
+TRLMap::PublishedSourceRetirementEpoch::operator=(
+    PublishedSourceRetirementEpoch&& other) noexcept {
+    if (this == &other) return *this;
+    if (impl_ != nullptr &&
+        !impl_->finished.load(std::memory_order_acquire)) {
+        impl_->map->FinishPublishedRouteSourceRetirement(*this);
+    }
+    impl_ = std::move(other.impl_);
+    return *this;
+}
+
+std::unique_ptr<TRLMap::PublishedSourceRetirementEpoch>
+TRLMap::BeginPublishedRouteSourceRetirement(uint32_t source_level) {
+    if (source_level >= kTrlMaxLevels) {
+        throw std::invalid_argument(
+            "invalid published source-retirement epoch level");
+    }
+    if (delta_entries_.load(std::memory_order_acquire) != 0) {
+        throw std::logic_error(
+            "published source-retirement epoch has undrained insert delta");
+    }
+
+    // Synchronize with a geometry writer which may already be in flight, then
+    // publish a level-local pin before releasing the shared side. Geometry
+    // writers recheck the pin after acquiring the exclusive side.
+    std::shared_lock<std::shared_mutex> freeze(width_freeze_);
+    std::lock_guard<std::mutex> layout_lock(widen_mutex_);
+    Layout* cur = layout_;
+    if (cur == nullptr || source_level >= cur->levels.size() ||
+        source_level >= level_packed_entry_counts_len_) {
+        throw std::invalid_argument(
+            "published source-retirement epoch level is outside the layout");
+    }
+    if (cur->mig != nullptr && cur->mig->modified_level == source_level) {
+        throw std::logic_error(
+            "published source-retirement epoch level is migrating");
+    }
+
+    auto token = std::unique_ptr<PublishedSourceRetirementEpoch>(
+        new PublishedSourceRetirementEpoch(
+            std::make_unique<PublishedSourceRetirementEpoch::Impl>(
+                this, source_level, cur->levels[source_level])));
+    for (;;) {
+        uint32_t expected_writers = 0;
+        if (level_writers_[source_level].compare_exchange_strong(
+                expected_writers, kLevelWritersClosed,
+                std::memory_order_acq_rel, std::memory_order_acquire)) {
+            break;
+        }
+        if ((expected_writers & kLevelWritersClosed) != 0) {
+            token->impl_->finished.store(true, std::memory_order_release);
+            throw std::logic_error(
+                "published source-retirement epoch found a closed writer gate");
+        }
+        // A writer admitted before the compaction claim may still be posting
+        // its packed count. No new source writer is legal after that claim, so
+        // let the bounded incumbent drain and then close the exact-zero gate.
+        std::this_thread::yield();
+    }
+    token->impl_->writer_gate_closed = true;
+    const uint32_t prior =
+        published_source_retirement_refs_[source_level].fetch_add(
+            1, std::memory_order_acq_rel);
+    if (prior != 0) std::abort();
+    return token;
+}
+
 uint64_t TRLMap::RetirePublishedRouteSourceDomain(
-    uint32_t source_level, unsigned domain_bits, uint64_t domain,
-    uint64_t expected_routes, uint64_t transient_duplicate_routes) {
-    if (source_level >= kTrlMaxLevels || domain_bits >= 64 ||
+    PublishedSourceRetirementEpoch& epoch, unsigned domain_bits,
+    uint64_t domain, uint64_t expected_routes,
+    uint64_t transient_duplicate_routes) {
+    auto* impl = epoch.impl_.get();
+    if (impl == nullptr || impl->map != this ||
+        !impl->writer_gate_closed ||
+        impl->finished.load(std::memory_order_acquire) || domain_bits >= 64 ||
         transient_duplicate_routes > expected_routes ||
         transient_duplicate_routes > static_cast<uint64_t>(INT64_MAX)) {
         throw std::invalid_argument("invalid published source-domain retirement");
     }
-    // Relocation is defined over packed storage. A delta entry would not be
-    // owned by the chunk range proved below and could survive its retirement.
     if (delta_entries_.load(std::memory_order_acquire) != 0) {
         throw std::logic_error(
             "published source-domain retirement has undrained insert delta");
     }
 
-    std::vector<Chunk*> victims;
-    uint64_t removed = 0;
+    const uint64_t active_before =
+        impl->active_domains.fetch_add(1, std::memory_order_acq_rel);
+    if (active_before == UINT64_MAX) std::abort();
+    struct ActiveDomainGuard {
+        std::atomic<uint64_t>& active;
+        ~ActiveDomainGuard() {
+            const uint64_t prior = active.fetch_sub(1, std::memory_order_acq_rel);
+            if (prior == 0) std::abort();
+        }
+    } active_guard{impl->active_domains};
+
+    // The captured LevelState owns the physical store, and the epoch's
+    // level-local pin makes every source geometry writer defer. Avoid the
+    // map-wide width freeze here: an unrelated queued geometry writer must not
+    // convoy later retirement waves.
     {
-        // Domain boundaries were derived under this same geometry freeze. A
-        // shared hold lets disjoint destination domains continue relocating;
-        // widen_mutex_ serializes the short source clear and segment detach.
-        std::shared_lock<std::shared_mutex> freeze(width_freeze_);
-        std::lock_guard<std::mutex> layout_lock(widen_mutex_);
         RcuReadGuard rcu;
-        Layout* cur = rcu_dereference(layout_);
-        if (cur == nullptr || source_level >= cur->levels.size() ||
-            source_level >= level_packed_entry_counts_len_) {
-            throw std::invalid_argument(
-                "published source-domain level is outside the layout");
-        }
-        if (cur->mig != nullptr &&
-            cur->mig->modified_level == source_level) {
+        const Layout* cur = rcu_dereference(layout_);
+        if (cur == nullptr || impl->source_level >= cur->levels.size() ||
+            (cur->mig != nullptr &&
+             cur->mig->modified_level == impl->source_level)) {
             throw std::logic_error(
-                "published source-domain level is migrating");
+                "published source-domain epoch lost stable source geometry");
         }
-
-        const LevelState& st = cur->levels[source_level];
-        const unsigned chunk_prefix_bits =
-            st.cfg.bitSpacePower > kTrlSlotsPerChunkLog2
-                ? st.cfg.bitSpacePower - kTrlSlotsPerChunkLog2
-                : 0U;
-        if (domain_bits > chunk_prefix_bits) {
-            throw std::invalid_argument(
-                "published source domain splits a source chunk");
-        }
-        const uint64_t domain_count = uint64_t{1} << domain_bits;
-        if (domain >= domain_count || st.chunkCount % domain_count != 0) {
-            throw std::invalid_argument(
-                "published source domain is outside the source geometry");
-        }
-        const uint64_t chunks_per_domain = st.chunkCount / domain_count;
-        const uint64_t local_begin = domain * chunks_per_domain;
-        const uint64_t local_end = local_begin + chunks_per_domain;
-
-        // A whole-level transition promises that no producer can target the
-        // consumed source. Close its normal writer gate anyway, so the
-        // population proof and destructive clear cannot race an unaccounted
-        // late writer. Destination writers use a different physical level.
-        uint32_t expected_writers = 0;
-        if (!level_writers_[source_level].compare_exchange_strong(
-                expected_writers, kLevelWritersClosed,
-                std::memory_order_acq_rel, std::memory_order_acquire)) {
+        const LevelState& current = cur->levels[impl->source_level];
+        if (current.storage.get() != impl->source.storage.get() ||
+            current.chunkCount != impl->source.chunkCount ||
+            current.bitsPerEntry != impl->source.bitsPerEntry ||
+            current.cfg.bitSpacePower != impl->source.cfg.bitSpacePower ||
+            current.cfg.valueMin != impl->source.cfg.valueMin ||
+            current.cfg.valueMax != impl->source.cfg.valueMax) {
+            std::fprintf(
+                stderr,
+                "[trlmap] source-retirement geometry drift level=%u "
+                "storage=%p/%p chunks=%llu/%llu bpe=%u/%u bsp=%u/%u "
+                "values=%u..%u/%u..%u\n",
+                impl->source_level,
+                static_cast<void*>(current.storage.get()),
+                static_cast<void*>(impl->source.storage.get()),
+                static_cast<unsigned long long>(current.chunkCount),
+                static_cast<unsigned long long>(impl->source.chunkCount),
+                current.bitsPerEntry, impl->source.bitsPerEntry,
+                static_cast<unsigned>(current.cfg.bitSpacePower),
+                static_cast<unsigned>(impl->source.cfg.bitSpacePower),
+                static_cast<unsigned>(current.cfg.valueMin),
+                static_cast<unsigned>(current.cfg.valueMax),
+                static_cast<unsigned>(impl->source.cfg.valueMin),
+                static_cast<unsigned>(impl->source.cfg.valueMax));
             throw std::logic_error(
-                "published source-domain retirement found an active writer");
-        }
-        struct ReopenWriterGate {
-            std::atomic<uint32_t>& slot;
-            ~ReopenWriterGate() {
-                const uint32_t old = slot.exchange(0, std::memory_order_release);
-                if (old != kLevelWritersClosed) std::abort();
-            }
-        } reopen{level_writers_[source_level]};
-
-        // Prove the complete range before changing it. The closed writer gate,
-        // width freeze, and deferred-source relocation contract make the two
-        // passes stable; a provenance/geometry mismatch therefore fails with
-        // the source still intact.
-        for (uint64_t local = local_begin; local < local_end; ++local) {
-            const uint64_t cidx = st.baseChunk + local;
-            LockLevelChunk(st, cidx);
-            const Chunk* chunk = LoadLevelChunk(st, cidx);
-            if (chunk != nullptr) {
-                if (removed > UINT64_MAX - chunk->elementCount) std::abort();
-                removed += chunk->elementCount;
-            }
-            UnlockLevelChunk(st, cidx);
-        }
-        if (removed != expected_routes) {
-            std::fprintf(stderr,
-                         "[trlmap] FATAL source-domain population mismatch "
-                         "level=%u bits=%u domain=%llu resident=%llu "
-                         "expected=%llu\n",
-                         source_level, domain_bits,
-                         static_cast<unsigned long long>(domain),
-                         static_cast<unsigned long long>(removed),
-                         static_cast<unsigned long long>(expected_routes));
-            std::abort();
-        }
-        const uint64_t resident_before =
-            level_packed_entry_counts_[source_level].load(
-                std::memory_order_acquire);
-        if (resident_before < removed) std::abort();
-
-        for (uint64_t local = local_begin; local < local_end; ++local) {
-            const uint64_t cidx = st.baseChunk + local;
-            LockLevelChunk(st, cidx);
-            Chunk* chunk = LoadLevelChunk(st, cidx);
-            if (chunk != nullptr) {
-                if (chunk->entries_handle != 0) {
-                    TrlEntriesFree(chunk->entries_handle);
-                    chunk->entries_handle = 0;
-                }
-                chunk->elementCount = 0;
-                TrlChunkSetEntriesCapacity(*chunk, 0);
-                chunk->bitmap.fill(0);
-                if (!ValidateChunkLocked(*chunk, st.bitsPerEntry,
-                                         "retire-source-domain-post", cidx)) {
-                    std::abort();
-                }
-            }
-            UnlockLevelChunk(st, cidx);
-        }
-
-        uint64_t resident_after = resident_before;
-        if (removed != 0) {
-            const uint64_t prior =
-                level_packed_entry_counts_[source_level].fetch_sub(
-                    removed, std::memory_order_acq_rel);
-            if (prior != resident_before || prior < removed) std::abort();
-            resident_after = prior - removed;
-        }
-        if (resident_after == 0) {
-            for (uint32_t value = st.cfg.valueMin;
-                 value <= st.cfg.valueMax; ++value) {
-                if (value < kTrlMaxValueId) {
-                    value_entries_[value].store(
-                        0, std::memory_order_relaxed);
-                }
-                if (value == UINT16_MAX) break;
-            }
-        }
-
-        // Detach any segment made completely empty by this domain while the
-        // source writer gate is still closed. The segment may straddle a
-        // domain boundary; in that case the later domain which empties its
-        // final chunk performs the detach.
-        if (LazySegmentsEnabled() && local_begin != local_end) {
-            g_release_calls.fetch_add(1, std::memory_order_relaxed);
-            std::lock_guard<std::mutex> attach_lock(seg_attach_mutex_);
-            const uint64_t first_seg = local_begin >> kChunkSegLog2;
-            const uint64_t last_seg = (local_end - 1) >> kChunkSegLog2;
-            for (uint64_t seg_idx = first_seg; seg_idx <= last_seg; ++seg_idx) {
-                Chunk* seg = LoadChunkSegment(
-                    st.storage->chunk_segs, seg_idx);
-                if (seg == nullptr) continue;
-                bool empty = true;
-                for (size_t i = 0; i < kChunksPerSeg; ++i) {
-                    if (seg[i].elementCount != 0 ||
-                        seg[i].entries_handle != 0) {
-                        empty = false;
-                        break;
-                    }
-                }
-                if (!empty) continue;
-                Chunk* detached = __atomic_exchange_n(
-                    &st.storage->chunk_segs[seg_idx],
-                    static_cast<Chunk*>(nullptr), __ATOMIC_ACQ_REL);
-                if (detached != seg) std::abort();
-                victims.push_back(detached);
-            }
-        }
-
-        if (transient_duplicate_routes != 0) {
-            AdjustTransientDuplicateEntries(
-                -static_cast<int64_t>(transient_duplicate_routes));
+                "published source-domain epoch source geometry changed");
         }
     }
 
+    const LevelState& st = impl->source;
+    const unsigned chunk_prefix_bits =
+        st.cfg.bitSpacePower > kTrlSlotsPerChunkLog2
+            ? st.cfg.bitSpacePower - kTrlSlotsPerChunkLog2
+            : 0U;
+    if (domain_bits > chunk_prefix_bits) {
+        throw std::invalid_argument(
+            "published source domain splits a source chunk");
+    }
+    const uint64_t domain_count = uint64_t{1} << domain_bits;
+    if (domain >= domain_count || st.chunkCount % domain_count != 0) {
+        throw std::invalid_argument(
+            "published source domain is outside the source geometry");
+    }
+    const uint64_t chunks_per_domain = st.chunkCount / domain_count;
+    const uint64_t local_begin = domain * chunks_per_domain;
+    const uint64_t local_end = local_begin + chunks_per_domain;
+
+    // First prove the complete disjoint range, then clear it. A provenance
+    // mismatch therefore leaves this domain intact.
+    uint64_t removed = 0;
+    for (uint64_t local = local_begin; local < local_end; ++local) {
+        const uint64_t cidx = st.baseChunk + local;
+        LockLevelChunk(st, cidx);
+        const Chunk* chunk = LoadLevelChunk(st, cidx);
+        if (chunk != nullptr) {
+            if (removed > UINT64_MAX - chunk->elementCount) std::abort();
+            removed += chunk->elementCount;
+        }
+        UnlockLevelChunk(st, cidx);
+    }
+    if (removed != expected_routes) {
+        std::fprintf(stderr,
+                     "[trlmap] FATAL source-domain population mismatch "
+                     "level=%u bits=%u domain=%llu resident=%llu "
+                     "expected=%llu\n",
+                     impl->source_level, domain_bits,
+                     static_cast<unsigned long long>(domain),
+                     static_cast<unsigned long long>(removed),
+                     static_cast<unsigned long long>(expected_routes));
+        std::abort();
+    }
+
+    for (uint64_t local = local_begin; local < local_end; ++local) {
+        const uint64_t cidx = st.baseChunk + local;
+        LockLevelChunk(st, cidx);
+        Chunk* chunk = LoadLevelChunk(st, cidx);
+        if (chunk != nullptr) {
+            if (chunk->entries_handle != 0) {
+                TrlEntriesFree(chunk->entries_handle);
+                chunk->entries_handle = 0;
+            }
+            chunk->elementCount = 0;
+            TrlChunkSetEntriesCapacity(*chunk, 0);
+            chunk->bitmap.fill(0);
+            if (!ValidateChunkLocked(*chunk, st.bitsPerEntry,
+                                     "retire-source-domain-post", cidx)) {
+                std::abort();
+            }
+        }
+        UnlockLevelChunk(st, cidx);
+    }
+
+    uint64_t resident_after =
+        level_packed_entry_counts_[impl->source_level].load(
+            std::memory_order_acquire);
+    if (removed != 0) {
+        const uint64_t prior =
+            level_packed_entry_counts_[impl->source_level].fetch_sub(
+                removed, std::memory_order_acq_rel);
+        if (prior < removed) std::abort();
+        resident_after = prior - removed;
+    }
+    if (resident_after == 0) {
+        for (uint32_t value = st.cfg.valueMin;
+             value <= st.cfg.valueMax; ++value) {
+            if (value < kTrlMaxValueId) {
+                value_entries_[value].store(0, std::memory_order_relaxed);
+            }
+            if (value == UINT16_MAX) break;
+        }
+    }
+    if (transient_duplicate_routes != 0) {
+        AdjustTransientDuplicateEntries(
+            -static_cast<int64_t>(transient_duplicate_routes));
+    }
+    impl->retired_routes.fetch_add(removed, std::memory_order_relaxed);
+    return removed;
+}
+
+void TRLMap::FinishPublishedRouteSourceRetirement(
+    PublishedSourceRetirementEpoch& epoch) noexcept {
+    auto* impl = epoch.impl_.get();
+    if (impl == nullptr || impl->map != this) std::abort();
+    if (impl->finished.load(std::memory_order_acquire)) return;
+    if (!impl->writer_gate_closed ||
+        impl->active_domains.load(std::memory_order_acquire) != 0) {
+        std::abort();
+    }
+
+    // No source writer can attach or populate a segment, and every domain
+    // worker has joined. Empty scans are therefore race-free without the
+    // global layout mutex. Delaying only the small chunk skeletons until this
+    // join lets payload buffers retire progressively while collapsing hundreds
+    // of per-domain RCU waits into one.
+    std::vector<Chunk*>& victims = impl->victims;
+    victims.clear();
+    if (LazySegmentsEnabled()) {
+        g_release_calls.fetch_add(1, std::memory_order_relaxed);
+        std::lock_guard<std::mutex> attach_lock(seg_attach_mutex_);
+        const LevelState& st = impl->source;
+        for (size_t seg_idx = 0; seg_idx < st.storage->num_segs; ++seg_idx) {
+            Chunk* seg = LoadChunkSegment(st.storage->chunk_segs, seg_idx);
+            if (seg == nullptr) continue;
+            bool empty = true;
+            for (size_t i = 0; i < kChunksPerSeg; ++i) {
+                if (seg[i].elementCount != 0 || seg[i].entries_handle != 0) {
+                    empty = false;
+                    break;
+                }
+            }
+            if (!empty) continue;
+            Chunk* detached = __atomic_exchange_n(
+                &st.storage->chunk_segs[seg_idx],
+                static_cast<Chunk*>(nullptr), __ATOMIC_ACQ_REL);
+            if (detached != seg) std::abort();
+            victims.push_back(detached);
+        }
+    }
     if (!victims.empty()) {
         g_seg_frees.fetch_add(victims.size(), std::memory_order_relaxed);
         TrlSynchronizeRcu();
-        for (Chunk* seg : victims) {
-            FreeChunkSegment(seg);
-        }
+        for (Chunk* seg : victims) FreeChunkSegment(seg);
     }
+
+    const uint32_t gate =
+        level_writers_[impl->source_level].exchange(
+            0, std::memory_order_release);
+    if (gate != kLevelWritersClosed) std::abort();
+    const uint32_t refs =
+        published_source_retirement_refs_[impl->source_level].fetch_sub(
+            1, std::memory_order_acq_rel);
+    if (refs != 1) std::abort();
+    impl->writer_gate_closed = false;
+    impl->finished.store(true, std::memory_order_release);
+}
+
+uint64_t TRLMap::RetirePublishedRouteSourceDomain(
+    uint32_t source_level, unsigned domain_bits, uint64_t domain,
+    uint64_t expected_routes, uint64_t transient_duplicate_routes) {
+    auto epoch = BeginPublishedRouteSourceRetirement(source_level);
+    const uint64_t removed = RetirePublishedRouteSourceDomain(
+        *epoch, domain_bits, domain, expected_routes,
+        transient_duplicate_routes);
+    FinishPublishedRouteSourceRetirement(*epoch);
     return removed;
 }
 

@@ -1,9 +1,11 @@
 #include "trl_map.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <iostream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -501,13 +503,14 @@ int main() {
     }
     uint64_t bulk_retired = 0;
     constexpr unsigned kBulkDomainBits = 2;
+    auto bulk_epoch = bulk_map.BeginPublishedRouteSourceRetirement(0);
     for (uint64_t domain = 0; domain < (uint64_t{1} << kBulkDomainBits);
          ++domain) {
         uint64_t expected = 0;
         for (uint64_t hash : bulk_hashes)
             expected += (hash >> (64 - kBulkDomainBits)) == domain;
         bulk_retired += bulk_map.RetirePublishedRouteSourceDomain(
-            0, kBulkDomainBits, domain, expected, expected);
+            *bulk_epoch, kBulkDomainBits, domain, expected, expected);
         for (uint64_t hash : bulk_hashes) {
             const bool domain_committed =
                 (hash >> (64 - kBulkDomainBits)) <= domain;
@@ -519,6 +522,7 @@ int main() {
             }
         }
     }
+    bulk_map.FinishPublishedRouteSourceRetirement(*bulk_epoch);
     if (bulk_retired != bulk_hashes.size() ||
         bulk_inserted != bulk_hashes.size() ||
         bulk_map.GetLevelPackedEntryCount(0) != 0 ||
@@ -533,6 +537,82 @@ int main() {
                          "bulk destination after terminal reset")) {
             return 1;
         }
+    }
+
+    // Exercise the production epoch shape: disjoint domains clear in parallel,
+    // concurrently decrement one packed population, and join segment reclaim
+    // only after the final worker exits.
+    constexpr unsigned kParallelDomainBits = 6;
+    constexpr uint64_t kParallelDomains =
+        uint64_t{1} << kParallelDomainBits;
+    axiom::TRLMap::LevelConfig parallel_source_cfg = bulk_source_cfg;
+    parallel_source_cfg.bitSpacePower = 20;
+    axiom::TRLMap::LevelConfig parallel_destination_cfg =
+        parallel_source_cfg;
+    parallel_destination_cfg.valueMin = 1;
+    parallel_destination_cfg.valueMax = 1;
+    axiom::TRLMap parallel_map(
+        std::vector<axiom::TRLMap::LevelConfig>{
+            parallel_source_cfg, parallel_destination_cfg},
+        1, "", false);
+    parallel_map.SetInsertDeltaCap(0);
+    std::vector<uint64_t> parallel_hashes;
+    parallel_hashes.reserve(kParallelDomains);
+    for (uint64_t domain = 0; domain < kParallelDomains; ++domain) {
+        parallel_hashes.push_back(
+            (domain << (64 - kParallelDomainBits)) |
+            UINT64_C(0x0000000000001234));
+    }
+    parallel_map.PutHashBatch(
+        parallel_hashes.data(), parallel_hashes.size(), 0, std::string());
+    {
+        auto freeze = parallel_map.AcquireSweepWidthFreeze();
+        std::vector<uint8_t> provenance(parallel_hashes.size(), 0x01);
+        const auto stats =
+            parallel_map.RelocatePublishedHashBatchWidthFrozen(
+                parallel_hashes.data(), provenance.data(),
+                parallel_hashes.size(), 1, 1, {0},
+                /*deferred_source_level=*/0);
+        if (stats.deferred_routes != parallel_hashes.size() ||
+            stats.inserted_routes != parallel_hashes.size()) {
+            std::cerr << "parallel source setup mismatch\n";
+            return 1;
+        }
+    }
+    auto parallel_epoch =
+        parallel_map.BeginPublishedRouteSourceRetirement(0);
+    std::atomic<uint64_t> next_domain{0};
+    std::atomic<uint64_t> parallel_retired{0};
+    std::atomic<bool> parallel_failed{false};
+    std::vector<std::thread> retirement_workers;
+    for (size_t worker = 0; worker < 8; ++worker) {
+        retirement_workers.emplace_back([&] {
+            try {
+                for (;;) {
+                    const uint64_t domain =
+                        next_domain.fetch_add(1, std::memory_order_relaxed);
+                    if (domain >= kParallelDomains) break;
+                    parallel_retired.fetch_add(
+                        parallel_map.RetirePublishedRouteSourceDomain(
+                            *parallel_epoch, kParallelDomainBits, domain,
+                            /*expected_routes=*/1,
+                            /*transient_duplicate_routes=*/1),
+                        std::memory_order_relaxed);
+                }
+            } catch (...) {
+                parallel_failed.store(true, std::memory_order_relaxed);
+            }
+        });
+    }
+    for (auto& worker : retirement_workers) worker.join();
+    parallel_map.FinishPublishedRouteSourceRetirement(*parallel_epoch);
+    if (parallel_failed.load(std::memory_order_relaxed) ||
+        parallel_retired.load(std::memory_order_relaxed) !=
+            parallel_hashes.size() ||
+        parallel_map.GetLevelPackedEntryCount(0) != 0 ||
+        parallel_map.GetLevelPackedEntryCount(1) != parallel_hashes.size()) {
+        std::cerr << "parallel source-domain retirement mismatch\n";
+        return 1;
     }
 
     // A route cohort concatenates several key-range journals before the
