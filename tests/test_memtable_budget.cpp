@@ -104,22 +104,26 @@ int main() {
     }
     survivor.Reset();
 
-    // Compaction workspace consumes the same hard cap. The 250-byte request
-    // rounds to 256; the first memtable grant must shrink to leave one viable
-    // successor, and the successor consumes the final 128 bytes exactly.
-    Controller shared_budget(1024, 128, 64);
-    auto workspace = shared_budget.ReserveWorkspace(250);
-    auto shared_first = shared_budget.Reserve(800);
-    auto shared_second = shared_budget.Reserve(800);
-    const auto shared_full = shared_budget.GetSnapshot();
+    // The 768-byte memtable partition and 256-byte workspace partition exactly
+    // fill a 1,024-byte resident pipeline limit. Neither side may borrow from
+    // the other; this is what makes compaction admission independent of
+    // memtable retirement.
+    Controller partitioned_budget(768, 128, 64, 1024);
+    auto workspace = partitioned_budget.ReserveWorkspace(250);
+    auto shared_first = partitioned_budget.Reserve(800);
+    auto shared_second = partitioned_budget.Reserve(800);
+    const auto shared_full = partitioned_budget.GetSnapshot();
     if (!Expect(workspace.bytes() == 256,
                 "workspace grant was not aligned upward") ||
         !Expect(shared_first.bytes() == 640 && shared_second.bytes() == 128,
-                "workspace did not constrain memtable grants") ||
+                "memtable partition did not constrain memtable grants") ||
+        !Expect(shared_full.memtable_limit_bytes == 768 &&
+                    shared_full.total_bytes == 1024,
+                "partitioned resident limits are wrong") ||
         !Expect(shared_full.reserved_bytes +
                         shared_full.workspace_reserved_bytes ==
                     shared_full.total_bytes,
-                "shared memtable/workspace cap was exceeded") ||
+                "combined resident cap was exceeded") ||
         !Expect(shared_full.workspace_peak_reserved_bytes == 256 &&
                     shared_full.workspace_live_reservations == 1 &&
                     shared_full.workspace_grant_count == 1,
@@ -127,57 +131,58 @@ int main() {
         return 1;
     }
     workspace.Reset();
-    const auto shared_released = shared_budget.GetSnapshot();
+    const auto shared_released = partitioned_budget.GetSnapshot();
     if (!Expect(shared_released.workspace_reserved_bytes == 0 &&
                     shared_released.workspace_live_reservations == 0,
                 "workspace reservation did not release through RAII")) {
         return 1;
     }
 
-    // A pending fold must not prevent the active memtable from rotating. Until
-    // enough bytes have drained to admit both the fold and one viable set, a
-    // successor generation remains legal; releasing an older generation then
-    // admits the already-pending fold.
-    Controller rotation_budget(1024, 128, 64);
-    auto rotation_first = rotation_budget.Reserve(384);
-    auto rotation_second = rotation_budget.Reserve(384);
+    // Regression for the workload deadlock: fill the memtable partition to
+    // 100%, then admit a fold immediately. A later fold may wait for older fold
+    // workspace, but releasing workspace must admit it while memtables remain
+    // completely full.
+    Controller saturated_budget(512, 128, 64, 1024);
+    auto saturated_first = saturated_budget.Reserve(384);
+    auto saturated_second = saturated_budget.Reserve(384);
+    auto first_workspace = saturated_budget.ReserveWorkspace(384);
+    auto second_workspace = saturated_budget.ReserveWorkspace(128);
+    const auto saturated = saturated_budget.GetSnapshot();
+    if (!Expect(saturated.reserved_bytes == 512 &&
+                    saturated.workspace_reserved_bytes == 512,
+                "full memtables did not coexist with dedicated workspace")) {
+        return 1;
+    }
     auto pending_workspace = std::async(std::launch::async, [&] {
-        return rotation_budget.ReserveWorkspace(384);
+        return saturated_budget.ReserveWorkspace(128);
     });
     const auto pending_deadline = std::chrono::steady_clock::now() +
                                   std::chrono::seconds(1);
-    while (rotation_budget.GetSnapshot().pending_workspace_bytes == 0 &&
+    while (saturated_budget.GetSnapshot().pending_workspace_bytes == 0 &&
            std::chrono::steady_clock::now() < pending_deadline) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    if (!Expect(rotation_budget.GetSnapshot().pending_workspace_bytes == 384,
+    if (!Expect(saturated_budget.GetSnapshot().pending_workspace_bytes == 128,
                 "workspace request did not publish pending priority") ||
         !Expect(pending_workspace.wait_for(std::chrono::milliseconds(20)) ==
                     std::future_status::timeout,
-                "workspace request did not wait for existing generations")) {
-        rotation_first.Reset();
+                "workspace request did not wait for older workspace")) {
+        second_workspace.Reset();
         if (pending_workspace.valid()) pending_workspace.wait();
         return 1;
     }
-    auto rotation_successor = rotation_budget.Reserve(384);
-    if (!Expect(rotation_successor.bytes() == 128,
-                "pending workspace deadlocked active memtable rotation")) {
-        rotation_first.Reset();
-        pending_workspace.wait();
-        return 1;
-    }
-    rotation_first.Reset();
+    second_workspace.Reset();
     if (!Expect(pending_workspace.wait_for(std::chrono::seconds(1)) ==
                     std::future_status::ready,
-                "workspace was not admitted after an older set drained")) {
+                "workspace was not admitted after older workspace drained")) {
         return 1;
     }
     auto admitted_workspace = pending_workspace.get();
-    const auto admitted = rotation_budget.GetSnapshot();
-    if (!Expect(admitted_workspace.bytes() == 384 &&
-                    admitted.workspace_reserved_bytes == 384 &&
+    const auto admitted = saturated_budget.GetSnapshot();
+    if (!Expect(admitted_workspace.bytes() == 128 &&
+                    admitted.workspace_reserved_bytes == 512 &&
                     admitted.reserved_bytes == 512,
-                "post-drain shared-budget accounting is wrong") ||
+                "post-drain partitioned-budget accounting is wrong") ||
         !Expect(admitted.workspace_wait_count == 1 &&
                     admitted.workspace_wait_ns != 0,
                 "workspace wait was not recorded")) {
@@ -186,8 +191,8 @@ int main() {
 
     // Shutdown must cancel a pending fold admission without leaking pending
     // priority or fabricating a reservation.
-    Controller cancel_budget(512, 128, 64);
-    auto cancel_blocker = cancel_budget.Reserve(384);
+    Controller cancel_budget(256, 128, 64, 512);
+    auto cancel_blocker = cancel_budget.ReserveWorkspace(256);
     std::atomic<bool> cancel{false};
     auto canceled_workspace = std::async(std::launch::async, [&] {
         return cancel_budget.ReserveWorkspace(128, [&] {
@@ -208,6 +213,7 @@ int main() {
         return 1;
     }
     auto canceled_token = canceled_workspace.get();
+    cancel_blocker.Reset();
     const auto canceled = cancel_budget.GetSnapshot();
     if (!Expect(!canceled_token,
                 "canceled workspace returned a live reservation") ||

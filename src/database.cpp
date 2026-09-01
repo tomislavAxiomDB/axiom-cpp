@@ -138,10 +138,20 @@ Database::Database(const DatabaseConfig& config)
             throw std::invalid_argument("memtable shard count overflows byte alignment");
         }
         const size_t set_alignment = memtable_shard_limit_ * page_bytes;
+        if (config_.resident_pipeline_budget_bytes != 0 &&
+            config_.resident_pipeline_budget_bytes <
+                config_.memtable_pipeline_budget_bytes) {
+            throw std::invalid_argument(
+                "resident_pipeline_budget_bytes is below the memtable budget");
+        }
+        const size_t resident_pipeline_budget_bytes =
+            config_.resident_pipeline_budget_bytes == 0
+                ? config_.memtable_pipeline_budget_bytes
+                : config_.resident_pipeline_budget_bytes;
         memtable_budget_ = std::make_unique<MemtableBudgetController>(
             config_.memtable_pipeline_budget_bytes,
             config_.memtable_pipeline_budget_bytes / generations,
-            set_alignment);
+            set_alignment, resident_pipeline_budget_bytes);
         const auto budget = memtable_budget_->GetSnapshot();
         memtable_min_resident_bytes_per_shard_ =
             budget.minimum_set_bytes / memtable_shard_limit_;
@@ -151,7 +161,11 @@ Database::Database(const DatabaseConfig& config)
         std::cerr << "[memtable-budget] mode=dynamic-reservations"
                   << " configured_bytes="
                   << config_.memtable_pipeline_budget_bytes
-                  << " usable_bytes=" << budget.total_bytes
+                  << " usable_bytes=" << budget.memtable_limit_bytes
+                  << " resident_pipeline_budget_bytes="
+                  << budget.total_bytes
+                  << " compaction_workspace_budget_bytes="
+                  << budget.total_bytes - budget.memtable_limit_bytes
                   << " minimum_set_bytes=" << budget.minimum_set_bytes
                   << " preferred_set_bytes="
                   << config_.num_memtables * config_.max_memtable_size
@@ -5677,7 +5691,9 @@ bool Database::TryCompactOneTier() {
                     ? std::shared_ptr<const BucketMetadata>{}
                     : it->second;
             },
-            memtable_budget_.get());
+            config_.resident_pipeline_budget_bytes >
+                    config_.memtable_pipeline_budget_bytes
+                ? memtable_budget_.get() : nullptr);
 
         // Input metadata and redirects retire atomically inside the reader
         // epoch barrier above. Keeping a second, post-return redirect cleanup

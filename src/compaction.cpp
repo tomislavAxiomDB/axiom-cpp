@@ -5619,19 +5619,14 @@ std::optional<BucketMetadata> CompactRuns(
         // Partition count is also resident-memory concurrency: every active
         // range owns one writer ring plus one reader cursor per disk input.
         // Constrain the plan before splitters are selected so even deliberately
-        // small database configurations can share the hard pipeline cap rather
-        // than discovering after planning that their fold cannot be admitted.
+        // small database configurations can honor the resident pipeline cap
+        // rather than discovering after planning that their fold cannot be admitted.
         const auto budget = shared_memory_budget->GetSnapshot();
-        // One active minimum generation always exists. Keep a second minimum
-        // free for its next rotation while the fold is resident; otherwise an
-        // idle active generation and a waiting fold can deadlock shutdown.
-        const uint64_t two_minimum_sets =
-            budget.minimum_set_bytes <= UINT64_MAX / 2
-                ? 2 * static_cast<uint64_t>(budget.minimum_set_bytes)
-                : UINT64_MAX;
+        // This is dedicated, non-borrowable fold headroom. Planning against
+        // it guarantees admission can wait only for an older fold, never for
+        // memtables whose retirement may depend on this compaction.
         const uint64_t workspace_capacity =
-            budget.total_bytes > two_minimum_sets
-                ? budget.total_bytes - two_minimum_sets : 0;
+            budget.total_bytes - budget.memtable_limit_bytes;
         auto bytes_per_range = [&](bool prefetch) -> uint64_t {
             const uint64_t reader_buffer_bytes =
                 SortedRunReader::ResidentBufferBytes(prefetch);

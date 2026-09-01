@@ -104,6 +104,14 @@ struct DatabaseConfig {
     // immutable slots were empty.
     size_t memtable_pipeline_budget_bytes = 0;
 
+    // Hard combined ceiling for memtable reservations plus admitted resident
+    // compaction workspace. Zero disables compaction admission and preserves
+    // the memtable-only behavior. When set, it must be at least
+    // memtable_pipeline_budget_bytes; their difference is non-borrowable fold
+    // headroom, so a tier-making compaction can never wait for the memtables it
+    // is responsible for draining.
+    size_t resident_pipeline_budget_bytes = 0;
+
     // Expected encoded bytes per distinct entry, used only to right-size the
     // fixed lock-free slot array. It is not a correctness limit: if entries are
     // smaller than the hint, occupancy reaches 70% first and safely rotates the
@@ -565,6 +573,7 @@ public:
         size_t queued_sets = 0;
         size_t set_capacity_bytes = 0;
         size_t pipeline_budget_bytes = 0;
+        size_t resident_pipeline_budget_bytes = 0;
         size_t minimum_set_reservation_bytes = 0;
         size_t current_reserved_bytes = 0;
         size_t peak_reserved_bytes = 0;
@@ -594,7 +603,8 @@ public:
                 peak_immutable_memtable_sets_.load(std::memory_order_relaxed),
                 flush_queue_len_.load(std::memory_order_relaxed),
                 config_.num_memtables * config_.max_memtable_size,
-                config_.memtable_pipeline_budget_bytes,
+                budget.memtable_limit_bytes,
+                budget.total_bytes,
                 budget.minimum_set_bytes,
                 budget.reserved_bytes,
                 budget.peak_reserved_bytes,

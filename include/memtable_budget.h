@@ -13,14 +13,20 @@
 
 namespace axiom {
 
-// Hard byte admission shared by live MemtableSets and resident compaction
-// workspace.
+// Hard byte admission for live MemtableSets and resident compaction workspace.
 //
 // A reservation represents the maximum resident footprint granted to one
 // generation, not its current allocation.  Reserving the cap up front makes
 // the aggregate invariant independent of allocation timing:
 //
+//     sum(live_set.resident_limit) <= memtable_limit_bytes
+//     compaction_workspace <= total_bytes - memtable_limit_bytes
 //     sum(live_set.resident_limit) + compaction_workspace <= total_bytes
+//
+// The two sub-budgets are deliberately non-borrowing. A fold is part of the
+// dependency chain that lets immutable memtables flush and retire; making fold
+// admission wait for those same memtables creates a circular wait at a full
+// tier. Reserved workspace can wait only for older workspace to finish.
 //
 // Reservation is move-only and releases through RAII.  MemtableSet owns it as
 // its first data member, so the reservation is returned only after all shard
@@ -30,8 +36,10 @@ namespace axiom {
 class MemtableBudgetController {
 private:
     struct State {
-        State(size_t total, size_t minimum, size_t alignment)
-            : total_bytes(total), minimum_set_bytes(minimum), alignment_bytes(alignment) {}
+        State(size_t total, size_t memtable_limit, size_t minimum,
+              size_t alignment)
+            : total_bytes(total), memtable_limit_bytes(memtable_limit),
+              minimum_set_bytes(minimum), alignment_bytes(alignment) {}
 
         std::mutex mutex;
         // Only one workspace request publishes priority at a time.  Active
@@ -41,6 +49,7 @@ private:
         std::mutex workspace_request_mutex;
         std::condition_variable available;
         const size_t total_bytes;
+        const size_t memtable_limit_bytes;
         const size_t minimum_set_bytes;
         const size_t alignment_bytes;
         size_t reserved_bytes = 0;
@@ -68,6 +77,7 @@ private:
 public:
     struct Snapshot {
         size_t total_bytes = 0;
+        size_t memtable_limit_bytes = 0;
         size_t minimum_set_bytes = 0;
         size_t reserved_bytes = 0;
         size_t peak_reserved_bytes = 0;
@@ -193,9 +203,12 @@ public:
         size_t bytes_ = 0;
     };
 
-    MemtableBudgetController(size_t total_bytes, size_t minimum_set_bytes,
-                             size_t alignment_bytes)
-        : state_(CreateState(total_bytes, minimum_set_bytes, alignment_bytes)) {}
+    MemtableBudgetController(size_t memtable_limit_bytes,
+                             size_t minimum_set_bytes,
+                             size_t alignment_bytes,
+                             size_t total_bytes = 0)
+        : state_(CreateState(memtable_limit_bytes, minimum_set_bytes,
+                             alignment_bytes, total_bytes)) {}
 
     MemtableBudgetController(const MemtableBudgetController&) = delete;
     MemtableBudgetController& operator=(const MemtableBudgetController&) = delete;
@@ -208,31 +221,17 @@ public:
     Reservation Reserve(size_t preferred_bytes) {
         const size_t preferred = std::max(
             state_->minimum_set_bytes,
-            AlignDown(std::min(preferred_bytes, state_->total_bytes),
+            AlignDown(std::min(preferred_bytes,
+                               state_->memtable_limit_bytes),
                       state_->alignment_bytes));
         const auto wait_start = std::chrono::steady_clock::now();
         std::unique_lock<std::mutex> lock(state_->mutex);
         bool waited = false;
         auto can_reserve = [this] {
-            if (state_->workspace_reserved_bytes > state_->total_bytes ||
-                state_->reserved_bytes >
-                    state_->total_bytes - state_->workspace_reserved_bytes) {
-                return false;
-            }
-            const size_t remaining = state_->total_bytes -
-                state_->workspace_reserved_bytes - state_->reserved_bytes;
-            if (remaining < state_->minimum_set_bytes) return false;
-            // Once enough headroom exists to admit the published workspace
-            // request while retaining one viable successor generation, do
-            // not let a racing rotation steal it.  Before that point rotations
-            // remain legal: completed active sets must be able to hand off to
-            // a successor so their own reservation can drain.
-            if (state_->pending_workspace_bytes != 0 &&
-                remaining >= state_->pending_workspace_bytes +
-                    state_->minimum_set_bytes) {
-                return false;
-            }
-            return true;
+            return state_->reserved_bytes <=
+                       state_->memtable_limit_bytes &&
+                   state_->memtable_limit_bytes - state_->reserved_bytes >=
+                       state_->minimum_set_bytes;
         };
         while (!can_reserve()) {
             waited = true;
@@ -245,8 +244,8 @@ public:
                     std::chrono::steady_clock::now() - wait_start).count());
         }
 
-        const size_t remaining = state_->total_bytes -
-            state_->workspace_reserved_bytes - state_->reserved_bytes;
+        const size_t remaining =
+            state_->memtable_limit_bytes - state_->reserved_bytes;
         size_t grantable = remaining;
         if (remaining >= state_->minimum_set_bytes &&
             remaining - state_->minimum_set_bytes >=
@@ -283,21 +282,22 @@ public:
         return Reservation(state_, grant);
     }
 
-    // Reserve resident compaction workspace from the same hard byte gate as
-    // live memtable generations.  The request retains one minimum generation
-    // of headroom, so foreground rotation can always make progress.  Existing
-    // generations drain naturally; once the request is admissible, pending
-    // priority prevents a racing generation grant from taking its bytes.
-    // Cancellation is polled only while waiting and returns an empty token.
+    // Reserve resident compaction workspace from its dedicated part of the
+    // process-pipeline bound. The request never waits for memtables; that is a
+    // liveness requirement because this compaction may be what lets them drain.
+    // Cancellation is polled only while waiting for older workspace and returns
+    // an empty token.
     WorkspaceReservation ReserveWorkspace(
         size_t requested_bytes,
         const std::function<bool()>& should_cancel = {}) {
         if (requested_bytes == 0) return {};
         const size_t bytes = AlignUp(requested_bytes,
                                      state_->alignment_bytes);
-        if (bytes > state_->total_bytes - state_->minimum_set_bytes) {
+        const size_t workspace_limit =
+            state_->total_bytes - state_->memtable_limit_bytes;
+        if (bytes > workspace_limit) {
             throw std::length_error(
-                "compaction workspace leaves no viable memtable generation");
+                "compaction workspace exceeds its dedicated resident budget");
         }
 
         std::unique_lock<std::mutex> request_lock(
@@ -322,14 +322,9 @@ public:
                 state_->available.notify_all();
                 return {};
             }
-            if (state_->workspace_reserved_bytes <= state_->total_bytes &&
-                state_->reserved_bytes <= state_->total_bytes -
-                    state_->workspace_reserved_bytes) {
-                const size_t remaining = state_->total_bytes -
-                    state_->workspace_reserved_bytes -
-                    state_->reserved_bytes;
-                if (remaining >= bytes + state_->minimum_set_bytes) break;
-            }
+            if (state_->workspace_reserved_bytes <= workspace_limit &&
+                workspace_limit - state_->workspace_reserved_bytes >= bytes)
+                break;
             waited = true;
             state_->available.wait_for(lock, std::chrono::milliseconds(50));
         }
@@ -357,6 +352,7 @@ public:
     Snapshot GetSnapshot() const {
         std::lock_guard<std::mutex> lock(state_->mutex);
         return {state_->total_bytes,
+                state_->memtable_limit_bytes,
                 state_->minimum_set_bytes,
                 state_->reserved_bytes,
                 state_->peak_reserved_bytes,
@@ -394,19 +390,29 @@ private:
         return value + delta;
     }
 
-    static std::shared_ptr<State> CreateState(size_t total_bytes,
+    static std::shared_ptr<State> CreateState(size_t memtable_limit_bytes,
                                                size_t minimum_set_bytes,
-                                               size_t alignment_bytes) {
+                                               size_t alignment_bytes,
+                                               size_t total_bytes) {
         if (alignment_bytes == 0) {
             throw std::invalid_argument("memtable budget alignment must be nonzero");
         }
-        const size_t total = AlignDown(total_bytes, alignment_bytes);
+        const size_t memtable_limit =
+            AlignDown(memtable_limit_bytes, alignment_bytes);
+        const size_t requested_total = total_bytes == 0
+            ? memtable_limit_bytes : total_bytes;
+        const size_t total = AlignDown(requested_total, alignment_bytes);
         const size_t minimum = AlignDown(minimum_set_bytes, alignment_bytes);
-        if (minimum == 0 || total < minimum) {
+        if (minimum == 0 || memtable_limit < minimum) {
             throw std::invalid_argument(
                 "memtable pipeline budget cannot hold one viable set");
         }
-        return std::make_shared<State>(total, minimum, alignment_bytes);
+        if (total < memtable_limit) {
+            throw std::invalid_argument(
+                "resident pipeline budget is below memtable limit");
+        }
+        return std::make_shared<State>(total, memtable_limit, minimum,
+                                       alignment_bytes);
     }
 
     std::shared_ptr<State> state_;

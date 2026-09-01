@@ -322,7 +322,9 @@ std::string Header() {
       << "\timmutable_memtable_arena\timmutable_memtable_records"
       << "\timmutable_memtable_slots\timmutable_memtable_record_directory"
       << "\tpooled_memtable_total\tpooled_memtable_objects"
-      << "\trecycled_memtable_slab_bytes\tmemtable_reserved_now"
+      << "\trecycled_memtable_slab_bytes\tmemtable_reservation_limit"
+      << "\tresident_pipeline_limit\tcompaction_workspace_limit"
+      << "\tmemtable_reserved_now"
       << "\tmemtable_reserved_peak\tmemtable_live_reservations"
       << "\tmemtable_peak_live_reservations"
       << "\tcompaction_workspace_reserved_now"
@@ -532,7 +534,12 @@ std::string Row(const LedgerSnapshot& s) {
       << '\t' << m.immutable.record_blocks << '\t' << m.immutable.slot_array
       << '\t' << m.immutable.record_directory << '\t'
       << m.pooled.TotalAllocated() << '\t' << m.pooled.objects << '\t'
-      << m.recycled_slab_bytes << '\t' << p.current_reserved_bytes << '\t'
+      << m.recycled_slab_bytes << '\t' << p.pipeline_budget_bytes << '\t'
+      << p.resident_pipeline_budget_bytes << '\t'
+      << (p.resident_pipeline_budget_bytes >= p.pipeline_budget_bytes
+              ? p.resident_pipeline_budget_bytes - p.pipeline_budget_bytes
+              : 0)
+      << '\t' << p.current_reserved_bytes << '\t'
       << p.peak_reserved_bytes << '\t' << p.live_reservations << '\t'
       << p.peak_live_reservations
       << '\t' << p.compaction_workspace_reserved_bytes

@@ -1223,6 +1223,9 @@ void AxiomDB::Init() {
   c.memtable_pipeline_budget_bytes = U64(
       *props_, "axiom.memtable_pipeline_budget_bytes",
       c.memtable_pipeline_budget_bytes);
+  c.resident_pipeline_budget_bytes = U64(
+      *props_, "axiom.resident_pipeline_budget_bytes",
+      c.resident_pipeline_budget_bytes);
   c.memtable_expected_entry_bytes = U64(
       *props_, "axiom.memtable_expected_entry_bytes", c.memtable_expected_entry_bytes);
   c.max_adaptive_memtable_size = U64(*props_, "axiom.adaptive_memtable_bytes", c.max_adaptive_memtable_size);
@@ -1297,6 +1300,8 @@ void AxiomDB::Init() {
             << " memtable_bytes_per_shard=" << c.max_memtable_size
             << " memtable_pipeline_budget_bytes="
             << c.memtable_pipeline_budget_bytes
+            << " resident_pipeline_budget_bytes="
+            << c.resident_pipeline_budget_bytes
             << " expected_entry_bytes=" << c.memtable_expected_entry_bytes
             << " adaptive_memtable_bytes=" << c.max_adaptive_memtable_size
             << " max_immutable_sets=" << c.max_immutable_memtable_sets
@@ -1563,6 +1568,14 @@ void AxiomDB::Cleanup() {
               << " queued_sets_now=" << ms.queued_sets
               << " set_capacity_bytes=" << ms.set_capacity_bytes
               << " pipeline_budget_bytes=" << ms.pipeline_budget_bytes
+              << " resident_pipeline_budget_bytes="
+              << ms.resident_pipeline_budget_bytes
+              << " compaction_workspace_budget_bytes="
+              << (ms.resident_pipeline_budget_bytes >=
+                          ms.pipeline_budget_bytes
+                      ? ms.resident_pipeline_budget_bytes -
+                            ms.pipeline_budget_bytes
+                      : 0)
               << " min_set_reservation_bytes="
               << ms.minimum_set_reservation_bytes
               << " reserved_bytes_now=" << ms.current_reserved_bytes

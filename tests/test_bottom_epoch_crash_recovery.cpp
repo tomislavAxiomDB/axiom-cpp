@@ -78,6 +78,7 @@ axiom::DatabaseConfig TestConfig(const std::filesystem::path& data_dir) {
     config.adaptive_memtable_shards = false;
     config.max_memtable_size = 256u << 10;
     config.memtable_pipeline_budget_bytes = 48u << 20;
+    config.resident_pipeline_budget_bytes = 96u << 20;
     config.memtable_expected_entry_bytes = 128;
     config.max_immutable_memtable_sets = 4;
     config.flush_backlog_slowdown_sets = 2;

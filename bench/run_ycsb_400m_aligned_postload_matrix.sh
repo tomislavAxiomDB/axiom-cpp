@@ -137,6 +137,7 @@ rocks_writer_yield_usec=${YCSB_POSTLOAD_ROCKS_WRITER_YIELD_USEC:-500}
 rocks_slow_yield_usec=${YCSB_POSTLOAD_ROCKS_SLOW_YIELD_USEC:-3}
 rocks_wal_bytes_per_sync=${YCSB_POSTLOAD_ROCKS_WAL_BYTES_PER_SYNC:-0}
 axiom_pipeline_budget_bytes=${YCSB_POSTLOAD_AXIOM_PIPELINE_BUDGET_BYTES:-637534208}
+axiom_resident_pipeline_budget_bytes=${YCSB_POSTLOAD_AXIOM_RESIDENT_PIPELINE_BUDGET_BYTES:-0}
 axiom_l0_max_generations=${YCSB_POSTLOAD_AXIOM_L0_MAX_GENERATIONS:-4}
 axiom_l0_full_speed_generations=${YCSB_POSTLOAD_AXIOM_L0_FULL_SPEED_GENERATIONS:-2}
 axiom_delayed_write_bps=${YCSB_POSTLOAD_AXIOM_DELAYED_WRITE_BYTES_PER_SEC:-0}
@@ -181,6 +182,15 @@ fi
 case ${axiom_delayed_write_bps} in
   ''|*[!0-9]*) printf 'invalid Axiom delayed write rate: %s\n' "${axiom_delayed_write_bps}" >&2; exit 2 ;;
 esac
+case ${axiom_resident_pipeline_budget_bytes} in
+  ''|*[!0-9]*) printf 'invalid Axiom resident pipeline budget: %s\n' "${axiom_resident_pipeline_budget_bytes}" >&2; exit 2 ;;
+esac
+if (( axiom_resident_pipeline_budget_bytes != 0 &&
+      axiom_resident_pipeline_budget_bytes < axiom_pipeline_budget_bytes )); then
+  printf 'Axiom resident pipeline budget is below memtable budget: resident=%s memtable=%s\n' \
+    "${axiom_resident_pipeline_budget_bytes}" "${axiom_pipeline_budget_bytes}" >&2
+  exit 2
+fi
 case ${axiom_memory_sample_ms} in
   ''|*[!0-9]*) printf 'invalid Axiom memory sample interval: %s\n' "${axiom_memory_sample_ms}" >&2; exit 2 ;;
 esac
@@ -285,6 +295,8 @@ write_matrix_status() {
       "${rocks_load_threads}" "${rocks_run_threads}"
     printf 'axiom_pipeline_budget_bytes=%s\ndelete_database_after_arm=%s\n' \
       "${axiom_pipeline_budget_bytes}" "${delete_database_after_arm}"
+    printf 'axiom_resident_pipeline_budget_bytes=%s\n' \
+      "${axiom_resident_pipeline_budget_bytes}"
     printf 'axiom_l0_max_generations=%s\n' "${axiom_l0_max_generations}"
     printf 'axiom_l0_full_speed_generations=%s\n' \
       "${axiom_l0_full_speed_generations}"
@@ -429,6 +441,7 @@ run_arm() {
       -p axiom.memtable_shards=32 -p axiom.adaptive_memtable_shards=true
       -p axiom.memtable_bytes=11960320
       -p axiom.memtable_pipeline_budget_bytes="${axiom_pipeline_budget_bytes}"
+      -p axiom.resident_pipeline_budget_bytes="${axiom_resident_pipeline_budget_bytes}"
       -p axiom.memtable_expected_entry_bytes=128
       -p axiom.max_immutable_memtable_sets=4
       -p axiom.l0_max_generations="${axiom_l0_max_generations}"
