@@ -451,6 +451,93 @@ int main() {
         }
     }
 
+    // Complete one entire old topology segment while the compaction hold is
+    // still active. The governor may not drain the cold second segment yet,
+    // but it must detach and RCU-reclaim the completed first segment instead
+    // of retaining that 544-KiB skeleton until final promotion.
+    axiom::TRLMap reclaim_map(uint64_t{1} << 23, 7, 1, 1, "", false);
+    reclaim_map.SetInsertDeltaCap(0);
+    std::vector<uint64_t> reclaim_hashes;
+    reclaim_hashes.reserve(4096);
+    for (uint64_t chunk = 0; chunk < 4096; ++chunk) {
+        const uint64_t slot = chunk << 10;
+        reclaim_hashes.push_back(slot << (64 - 23));
+    }
+    reclaim_map.PutHashBatch(reclaim_hashes.data(), reclaim_hashes.size(),
+                             0, std::string());
+    reclaim_map.NotifyBucketCreated(1);
+    reclaim_map.MarkMergeTransition({0}, {0});
+    uint64_t reclaim_hold = 0;
+    if (reclaim_map.PrepareLevelForActiveIncoming(
+            0, 20000000, 30, &reclaim_hold) !=
+            axiom::TRLMap::RegenerationCapacityResult::kReady ||
+        reclaim_hold == 0) {
+        reclaim_map.UnmarkMergeTransition({0}, {0});
+        std::cerr << "segment-reclaim migration was not prepared\n";
+        return 1;
+    }
+    {
+        auto freeze = reclaim_map.AcquireSweepWidthFreeze();
+        reclaim_map.PutPublishedHashBatchWidthFrozen(
+            reclaim_hashes.data(), nullptr, reclaim_hashes.size(),
+            reclaim_hashes.size(), 1, false, nullptr);
+    }
+    const auto before_reclaim = reclaim_map.GetMemoryBreakdown();
+    if (!before_reclaim.migrating || before_reclaim.main_table_bytes == 0 ||
+        before_reclaim.migration_retirement_allocation_bytes == 0) {
+        reclaim_map.UnmarkMergeTransition({0}, {0});
+        std::cerr << "segment-reclaim fixture did not retain completed old segment\n";
+        return 1;
+    }
+    reclaim_map.StartLevelLoadWorkers(0.0, 1ms);
+    const auto reclaim_deadline = std::chrono::steady_clock::now() + 2s;
+    axiom::TRLMap::MemoryBreakdown after_reclaim;
+    do {
+        std::this_thread::sleep_for(1ms);
+        after_reclaim = reclaim_map.GetMemoryBreakdown();
+    } while (after_reclaim.migration_old_segments_detached == 0 &&
+             std::chrono::steady_clock::now() < reclaim_deadline);
+    reclaim_map.StopLevelLoadWorkers();
+    if (!after_reclaim.migrating ||
+        after_reclaim.migration_old_segments_detached != 1 ||
+        after_reclaim.migration_old_segment_bytes_detached !=
+            after_reclaim.seg_bytes ||
+        after_reclaim.main_table_bytes != 0 ||
+        after_reclaim.seg_frees <= before_reclaim.seg_frees) {
+        reclaim_map.UnmarkMergeTransition({0}, {0});
+        std::cerr << "completed old segment was not progressively reclaimed"
+                  << " detached="
+                  << after_reclaim.migration_old_segments_detached
+                  << " main-bytes=" << after_reclaim.main_table_bytes
+                  << " frees-before=" << before_reclaim.seg_frees
+                  << " frees-after=" << after_reclaim.seg_frees << '\n';
+        return 1;
+    }
+    reclaim_map.UnmarkMergeTransition({0}, {0});
+    if (!reclaim_map.ReleaseActiveIncomingMigration(0, reclaim_hold)) {
+        std::cerr << "segment-reclaim ownership release failed\n";
+        return 1;
+    }
+    reclaim_map.StartLevelLoadWorkers(0.0, 1ms);
+    const auto reclaim_settle_deadline =
+        std::chrono::steady_clock::now() + 5s;
+    while (reclaim_map.GetMemoryBreakdown().migrating &&
+           std::chrono::steady_clock::now() < reclaim_settle_deadline) {
+        std::this_thread::sleep_for(1ms);
+    }
+    reclaim_map.StopLevelLoadWorkers();
+    if (reclaim_map.GetMemoryBreakdown().migrating) {
+        std::cerr << "segment-reclaim migration did not settle\n";
+        return 1;
+    }
+    for (uint64_t hash : reclaim_hashes) {
+        if (!HasValue(reclaim_map.GetByHash(hash), 0) ||
+            !HasValue(reclaim_map.GetByHash(hash), 1)) {
+            std::cerr << "segment-reclaim migration lost a route\n";
+            return 1;
+        }
+    }
+
     std::cout << "TRLMap governor freeze test passed\n";
     return 0;
 }

@@ -86,6 +86,12 @@ struct RoutingLogical {
   uint64_t migration_authority_requested_bytes = 0;
   uint64_t migration_authority_allocation_bytes = 0;
   uint64_t migration_authority_allocator_overhead_bytes = 0;
+  uint64_t migration_retirement_requested_bytes = 0;
+  uint64_t migration_retirement_allocation_bytes = 0;
+  uint64_t migration_retirement_allocator_overhead_bytes = 0;
+  uint64_t migration_old_segments_detached = 0;
+  uint64_t migration_old_segment_bytes_detached = 0;
+  uint64_t topology_malloc_allocation_bytes = 0;
   uint64_t topology_allocation_bytes = 0;
   uint64_t rinne_rss_bytes = 0;
   uint64_t route_scratch_reserved_bytes = 0;
@@ -99,8 +105,12 @@ struct RoutingLogical {
   uint64_t route_memory_sequence = 0;
   uint64_t accounted_bytes = 0;
   uint64_t accounted_bytes_with_fences = 0;
+  uint64_t bucket_metadata_allocation_bytes = 0;
+  uint64_t run_metadata_io_allocation_bytes = 0;
   uint64_t migration_flips = 0;
   bool fence_stable = false;
+  bool bucket_metadata_stable = false;
+  bool run_metadata_io_stable = false;
   bool route_memory_stable = false;
   bool migrating = false;
 };
@@ -128,12 +138,34 @@ bool SameBucketMetadataHeapState(
          a.current_chunk_bytes == b.current_chunk_bytes &&
          a.current_allocations == b.current_allocations &&
          a.allocation_calls == b.allocation_calls &&
-         a.deallocation_calls == b.deallocation_calls;
+         a.deallocation_calls == b.deallocation_calls &&
+         a.current_fence_image_requested_bytes ==
+             b.current_fence_image_requested_bytes &&
+         a.current_fence_image_usable_bytes ==
+             b.current_fence_image_usable_bytes &&
+         a.current_fence_image_chunk_bytes ==
+             b.current_fence_image_chunk_bytes &&
+         a.current_fence_images == b.current_fence_images &&
+         a.fence_image_allocation_calls ==
+             b.fence_image_allocation_calls &&
+         a.fence_image_deallocation_calls ==
+             b.fence_image_deallocation_calls;
 }
 
 bool SameTrackedHeapState(const axiom::TrackedHeapSnapshot& a,
                           const axiom::TrackedHeapSnapshot& b) {
   return a.sequence == b.sequence;
+}
+
+bool SameTrackedHeapAllocationState(
+    const axiom::TrackedHeapAllocationStats& a,
+    const axiom::TrackedHeapAllocationStats& b) {
+  return a.current_requested_bytes == b.current_requested_bytes &&
+         a.current_usable_bytes == b.current_usable_bytes &&
+         a.current_chunk_bytes == b.current_chunk_bytes &&
+         a.current_allocations == b.current_allocations &&
+         a.allocation_calls == b.allocation_calls &&
+         a.deallocation_calls == b.deallocation_calls;
 }
 
 int64_t SignedDifference(uint64_t lhs, uint64_t rhs) {
@@ -239,9 +271,13 @@ std::string Header() {
   AppendUsageHeader(out, "axiom_memtable_aux");
   AppendUsageHeader(out, "axiom_reader_buffers");
   AppendUsageHeader(out, "axiom_reader_work");
+  AppendUsageHeader(out, "axiom_flush_write_buffers");
+  AppendUsageHeader(out, "axiom_compaction_write_buffers");
   AppendUsageHeader(out, "axiom_wal_buffers");
   AppendUsageHeader(out, "axiom_flush_work");
   AppendUsageHeader(out, "axiom_compaction_work");
+  AppendUsageHeader(out, "axiom_route_scratch");
+  AppendUsageHeader(out, "axiom_trl_topology");
   AppendUsageHeader(out, "axiom_trl_work");
   AppendUsageHeader(out, "axiom_other");
   AppendUsageHeader(out, "glibc_arena_total");
@@ -308,6 +344,12 @@ std::string Header() {
       << "\trouting_migration_authority_requested_bytes"
       << "\trouting_migration_authority_allocation_bytes"
       << "\trouting_migration_authority_allocator_overhead_bytes"
+      << "\trouting_migration_retirement_requested_bytes"
+      << "\trouting_migration_retirement_allocation_bytes"
+      << "\trouting_migration_retirement_allocator_overhead_bytes"
+      << "\trouting_migration_old_segments_detached"
+      << "\trouting_migration_old_segment_bytes_detached"
+      << "\trouting_topology_malloc_allocation_bytes"
       << "\trouting_topology_allocation_bytes\trouting_rinne_rss_bytes"
       << "\trouting_route_scratch_reserved_bytes"
       << "\trouting_route_scratch_reserved_peak_bytes"
@@ -319,10 +361,14 @@ std::string Header() {
       << "\trouting_route_gate_reserved_peak_bytes"
       << "\trouting_route_memory_sequence"
       << "\trouting_accounted_bytes\trouting_accounted_bytes_with_fences"
+      << "\trouting_bucket_metadata_allocation_bytes"
+      << "\trouting_run_metadata_io_allocation_bytes"
       << "\trouting_bpe_physical\tfence_bpe_physical"
       << "\trouting_bpe_with_fences"
       << "\trouting_migration_flips\trouting_migrating"
-      << "\trouting_fence_stable\trouting_route_memory_stable"
+      << "\trouting_fence_stable\trouting_bucket_metadata_stable"
+      << "\trouting_run_metadata_io_stable"
+      << "\trouting_route_memory_stable"
       << "\tfence_total_bytes"
       << "\tfence_encoded_bytes\tfence_inter_chunk_bytes"
       << "\tfence_pointer_bytes\tfence_bitmap_bytes"
@@ -338,6 +384,16 @@ std::string Header() {
       << "\tbucket_metadata_heap_peak_allocations"
       << "\tbucket_metadata_heap_allocation_calls"
       << "\tbucket_metadata_heap_deallocation_calls"
+      << "\tbucket_metadata_fence_image_current_requested_bytes"
+      << "\tbucket_metadata_fence_image_current_usable_bytes"
+      << "\tbucket_metadata_fence_image_current_chunk_bytes"
+      << "\tbucket_metadata_fence_image_peak_requested_bytes"
+      << "\tbucket_metadata_fence_image_peak_usable_bytes"
+      << "\tbucket_metadata_fence_image_peak_chunk_bytes"
+      << "\tbucket_metadata_fence_image_current_allocations"
+      << "\tbucket_metadata_fence_image_peak_allocations"
+      << "\tbucket_metadata_fence_image_allocation_calls"
+      << "\tbucket_metadata_fence_image_deallocation_calls"
       << "\tbucket_metadata_malloc_pair_stable";
   AppendTrackedHeapHeader(out, "tracked_heap_total");
   AppendTrackedHeapHeader(out, "route_direct_scratch_heap");
@@ -415,9 +471,13 @@ std::string Row(const LedgerSnapshot& s) {
   AppendUsage(out, s.process.axiom_memtable_aux);
   AppendUsage(out, s.process.axiom_reader_buffers);
   AppendUsage(out, s.process.axiom_reader_work);
+  AppendUsage(out, s.process.axiom_flush_write_buffers);
+  AppendUsage(out, s.process.axiom_compaction_write_buffers);
   AppendUsage(out, s.process.axiom_wal_buffers);
   AppendUsage(out, s.process.axiom_flush_work);
   AppendUsage(out, s.process.axiom_compaction_work);
+  AppendUsage(out, s.process.axiom_route_scratch);
+  AppendUsage(out, s.process.axiom_trl_topology);
   AppendUsage(out, s.process.axiom_trl_work);
   AppendUsage(out, s.process.axiom_other);
   AppendUsage(out, glibc_arena_physical);
@@ -485,6 +545,12 @@ std::string Row(const LedgerSnapshot& s) {
       << route.migration_authority_requested_bytes << '\t'
       << route.migration_authority_allocation_bytes << '\t'
       << route.migration_authority_allocator_overhead_bytes << '\t'
+      << route.migration_retirement_requested_bytes << '\t'
+      << route.migration_retirement_allocation_bytes << '\t'
+      << route.migration_retirement_allocator_overhead_bytes << '\t'
+      << route.migration_old_segments_detached << '\t'
+      << route.migration_old_segment_bytes_detached << '\t'
+      << route.topology_malloc_allocation_bytes << '\t'
       << route.topology_allocation_bytes << '\t' << route.rinne_rss_bytes
       << '\t' << route.route_scratch_reserved_bytes
       << '\t' << route.route_scratch_reserved_peak_bytes
@@ -496,12 +562,18 @@ std::string Row(const LedgerSnapshot& s) {
       << '\t' << route.route_gate_reserved_peak_bytes
       << '\t' << route.route_memory_sequence
       << '\t' << route.accounted_bytes << '\t'
-      << route.accounted_bytes_with_fences << '\t' << std::setprecision(12)
+      << route.accounted_bytes_with_fences << '\t'
+      << route.bucket_metadata_allocation_bytes << '\t'
+      << route.run_metadata_io_allocation_bytes << '\t'
+      << std::setprecision(12)
       << bits_per_route(route.accounted_bytes) << '\t'
-      << bits_per_route(f.total) << '\t'
+      << bits_per_route(route.bucket_metadata_allocation_bytes +
+                        route.run_metadata_io_allocation_bytes) << '\t'
       << bits_per_route(route.accounted_bytes_with_fences) << '\t'
       << route.migration_flips << '\t' << (route.migrating ? 1 : 0) << '\t'
       << (route.fence_stable ? 1 : 0) << '\t'
+      << (route.bucket_metadata_stable ? 1 : 0) << '\t'
+      << (route.run_metadata_io_stable ? 1 : 0) << '\t'
       << (route.route_memory_stable ? 1 : 0) << '\t' << f.total << '\t'
       << f.compressed_chunk_seps << '\t' << f.inter_chunk_seps << '\t'
       << f.fence_pointers_raw << '\t' << f.valid_bitmaps << '\t'
@@ -516,6 +588,16 @@ std::string Row(const LedgerSnapshot& s) {
       << '\t' << b.peak_allocations
       << '\t' << b.allocation_calls
       << '\t' << b.deallocation_calls
+      << '\t' << b.current_fence_image_requested_bytes
+      << '\t' << b.current_fence_image_usable_bytes
+      << '\t' << b.current_fence_image_chunk_bytes
+      << '\t' << b.peak_fence_image_requested_bytes
+      << '\t' << b.peak_fence_image_usable_bytes
+      << '\t' << b.peak_fence_image_chunk_bytes
+      << '\t' << b.current_fence_images
+      << '\t' << b.peak_fence_images
+      << '\t' << b.fence_image_allocation_calls
+      << '\t' << b.fence_image_deallocation_calls
       << '\t' << (s.bucket_metadata_malloc_pair_stable ? 1 : 0);
   AppendTrackedHeapStats(out, tracked_total);
   AppendTrackedHeapStats(out, route_direct);
@@ -579,12 +661,20 @@ void PrintSnapshot(const char* prefix, const LedgerSnapshot& s) {
             << s.process.axiom_memtable_aux.rss_kib
             << " axiom_reader_work_rss_kib="
             << s.process.axiom_reader_work.rss_kib
+            << " axiom_flush_write_buffer_rss_kib="
+            << s.process.axiom_flush_write_buffers.rss_kib
+            << " axiom_compaction_write_buffer_rss_kib="
+            << s.process.axiom_compaction_write_buffers.rss_kib
             << " axiom_wal_buffer_rss_kib="
             << s.process.axiom_wal_buffers.rss_kib
             << " axiom_flush_work_rss_kib="
             << s.process.axiom_flush_work.rss_kib
             << " axiom_compaction_work_rss_kib="
             << s.process.axiom_compaction_work.rss_kib
+            << " axiom_route_scratch_rss_kib="
+            << s.process.axiom_route_scratch.rss_kib
+            << " axiom_trl_topology_rss_kib="
+            << s.process.axiom_trl_topology.rss_kib
             << " axiom_trl_work_rss_kib="
             << s.process.axiom_trl_work.rss_kib
             << " glibc_arena_rss_kib=" << glibc_arena_physical.rss_kib
@@ -627,6 +717,14 @@ void PrintSnapshot(const char* prefix, const LedgerSnapshot& s) {
             << s.bucket_metadata_heap.current_allocations
             << " bucket_metadata_heap_peak_allocations="
             << s.bucket_metadata_heap.peak_allocations
+            << " bucket_metadata_fence_image_requested_bytes="
+            << s.bucket_metadata_heap.current_fence_image_requested_bytes
+            << " bucket_metadata_fence_image_usable_bytes="
+            << s.bucket_metadata_heap.current_fence_image_usable_bytes
+            << " bucket_metadata_fence_image_allocation_bytes="
+            << s.bucket_metadata_heap.current_fence_image_chunk_bytes
+            << " bucket_metadata_unique_fence_images="
+            << s.bucket_metadata_heap.current_fence_images
             << " bucket_metadata_malloc_pair_stable="
             << (s.bucket_metadata_malloc_pair_stable ? 1 : 0)
             << " trlmap_rinne_rss_bytes=" << s.routing.rinne_rss_bytes
@@ -642,6 +740,14 @@ void PrintSnapshot(const char* prefix, const LedgerSnapshot& s) {
             << s.routing.lock_allocation_bytes
             << " trlmap_migration_authority_allocation_bytes="
             << s.routing.migration_authority_allocation_bytes
+            << " trlmap_migration_retirement_allocation_bytes="
+            << s.routing.migration_retirement_allocation_bytes
+            << " trlmap_migration_old_segments_detached="
+            << s.routing.migration_old_segments_detached
+            << " trlmap_migration_old_segment_bytes_detached="
+            << s.routing.migration_old_segment_bytes_detached
+            << " trlmap_topology_malloc_allocation_bytes="
+            << s.routing.topology_malloc_allocation_bytes
             << " trlmap_topology_allocation_bytes="
             << s.routing.topology_allocation_bytes
             << " trlmap_route_scratch_reserved_bytes="
@@ -662,6 +768,10 @@ void PrintSnapshot(const char* prefix, const LedgerSnapshot& s) {
             << s.routing.route_gate_reserved_peak_bytes
             << " trlmap_route_memory_stable="
             << (s.routing.route_memory_stable ? 1 : 0)
+            << " trlmap_bucket_metadata_stable="
+            << (s.routing.bucket_metadata_stable ? 1 : 0)
+            << " trlmap_run_metadata_io_stable="
+            << (s.routing.run_metadata_io_stable ? 1 : 0)
             << " trlmap_accounted_bytes=" << s.routing.accounted_bytes
             << " trlmap_accounted_bytes_with_fences="
             << s.routing.accounted_bytes_with_fences
@@ -669,10 +779,16 @@ void PrintSnapshot(const char* prefix, const LedgerSnapshot& s) {
             << std::setprecision(12)
             << " trlmap_bpe_physical="
             << bits_per_route(s.routing.accounted_bytes)
-            << " fence_bpe_physical=" << bits_per_route(s.fences.total)
+            << " fence_bpe_physical="
+            << bits_per_route(
+                   s.routing.bucket_metadata_allocation_bytes +
+                   s.routing.run_metadata_io_allocation_bytes)
+            << " logical_fence_bits_per_route="
+            << bits_per_route(s.fences.total)
             << " trlmap_bpe_with_fences="
             << bits_per_route(s.routing.accounted_bytes_with_fences)
-            << " trlmap_bpe_numerator=rinne-smaps-rss+topology-malloc-footprint+route-scratch-reserved"
+            << " trlmap_bpe_numerator=rinne-smaps-rss+topology-physical-footprint+route-scratch-reserved"
+            << " trlmap_allin_bpe_numerator=route-numerator+bucket-metadata-malloc-chunk-footprint+run-metadata-io-malloc-chunk-footprint"
             << " trlmap_map_reservations_in_numerator=0"
             << " logical_memtable_bytes="
             << (s.memtables.active.TotalAllocated() +
@@ -749,6 +865,10 @@ struct AxiomMemoryLedger::Impl {
     sample.pipeline = db->GetMemtablePipelineStats();
     const auto route_memory_before = db->GetRouteTransientMemoryStats();
     const auto fences_before = db->GetFenceMemory();
+    const auto bucket_metadata_before =
+        axiom::GetBucketMetadataHeapStats();
+    const auto tracked_heap_capture_before =
+        axiom::GetTrackedHeapSnapshot();
     if (const auto* trl = db->GetTRLMap()) {
       const auto memory = trl->GetMemoryBreakdown();
       sample.routing.entries = memory.entries;
@@ -789,6 +909,18 @@ struct AxiomMemoryLedger::Impl {
           memory.migration_authority_allocation_bytes;
       sample.routing.migration_authority_allocator_overhead_bytes =
           memory.migration_authority_allocator_overhead_bytes;
+      sample.routing.migration_retirement_requested_bytes =
+          memory.migration_retirement_requested_bytes;
+      sample.routing.migration_retirement_allocation_bytes =
+          memory.migration_retirement_allocation_bytes;
+      sample.routing.migration_retirement_allocator_overhead_bytes =
+          memory.migration_retirement_allocator_overhead_bytes;
+      sample.routing.migration_old_segments_detached =
+          memory.migration_old_segments_detached;
+      sample.routing.migration_old_segment_bytes_detached =
+          memory.migration_old_segment_bytes_detached;
+      sample.routing.topology_malloc_allocation_bytes =
+          memory.topology_malloc_allocation_bytes;
       sample.routing.topology_allocation_bytes =
           memory.topology_allocation_bytes;
       sample.routing.migration_flips = memory.mig_flips_walk;
@@ -849,6 +981,14 @@ struct AxiomMemoryLedger::Impl {
           sample.process.glibc_arena_vma_exact;
     }
 #endif
+    sample.routing.bucket_metadata_stable =
+        SameBucketMetadataHeapState(bucket_metadata_before,
+                                    sample.bucket_metadata_heap);
+    sample.routing.run_metadata_io_stable =
+        SameTrackedHeapAllocationState(
+        tracked_heap_capture_before.Get(
+            axiom::TrackedHeapTag::kRunMetadataIo),
+        sample.tracked_heap.Get(axiom::TrackedHeapTag::kRunMetadataIo));
     const auto route_memory_after = db->GetRouteTransientMemoryStats();
     sample.routing.route_memory_stable =
         route_memory_before.sequence == route_memory_after.sequence;
@@ -874,10 +1014,17 @@ struct AxiomMemoryLedger::Impl {
     sample.routing.accounted_bytes = sample.routing.rinne_rss_bytes +
         sample.routing.topology_allocation_bytes +
         sample.routing.route_scratch_reserved_bytes;
+    sample.routing.bucket_metadata_allocation_bytes =
+        sample.bucket_metadata_heap.current_chunk_bytes;
+    sample.routing.run_metadata_io_allocation_bytes =
+        sample.tracked_heap.Get(axiom::TrackedHeapTag::kRunMetadataIo)
+            .current_chunk_bytes;
     sample.routing.accounted_bytes_with_fences =
-        sample.routing.accounted_bytes + sample.fences.total;
+        sample.routing.accounted_bytes +
+        sample.routing.bucket_metadata_allocation_bytes +
+        sample.routing.run_metadata_io_allocation_bytes;
     sample.malloc_attributed_chunk_bytes =
-        sample.routing.topology_allocation_bytes +
+        sample.routing.topology_malloc_allocation_bytes +
         sample.bucket_metadata_heap.current_chunk_bytes +
         sample.tracked_heap.Total().current_chunk_bytes;
     sample.malloc_inuse_residual_after_attributed_chunks =
@@ -900,23 +1047,28 @@ struct AxiomMemoryLedger::Impl {
       peak = sample;
     if (sample.routing.migration_flips == 0 &&
         sample.routing.fence_stable &&
+        sample.routing.bucket_metadata_stable &&
+        sample.routing.run_metadata_io_stable &&
         sample.routing.route_memory_stable &&
-        sample.routing.accounted_bytes >
-            trlmap_peak.routing.accounted_bytes) {
+        sample.routing.accounted_bytes_with_fences >
+            trlmap_peak.routing.accounted_bytes_with_fences) {
       trlmap_peak = sample;
     }
     if (sample.routing.migration_flips == 0 &&
         sample.routing.fence_stable &&
+        sample.routing.bucket_metadata_stable &&
+        sample.routing.run_metadata_io_stable &&
         sample.routing.route_memory_stable &&
         sample.routing.physical_routes >= bpe_entry_floor) {
       const long double candidate =
-          static_cast<long double>(sample.routing.accounted_bytes) /
+          static_cast<long double>(
+              sample.routing.accounted_bytes_with_fences) /
           sample.routing.physical_routes;
       const long double incumbent =
           trlmap_bpe_worst.routing.physical_routes == 0
               ? -1.0L
               : static_cast<long double>(
-                    trlmap_bpe_worst.routing.accounted_bytes) /
+                    trlmap_bpe_worst.routing.accounted_bytes_with_fences) /
                     trlmap_bpe_worst.routing.physical_routes;
       if (candidate > incumbent) trlmap_bpe_worst = sample;
     }
@@ -953,7 +1105,8 @@ void AxiomMemoryLedger::Start(const std::string& path, uint64_t interval_ms,
   std::cerr << "[axiom-memory-ledger] state=started interval_ms="
             << interval_ms << " path=" << (path.empty() ? "log-only" : path)
             << " physical_source=smaps logical_overlap=reported-not-summed"
-            << " trlmap_bpe_numerator=rinne-smaps-rss+topology-malloc-footprint+route-scratch-reserved"
+            << " trlmap_bpe_numerator=rinne-smaps-rss+topology-physical-footprint+route-scratch-reserved"
+            << " trlmap_allin_bpe_numerator=route-numerator+bucket-metadata-malloc-chunk-footprint+run-metadata-io-malloc-chunk-footprint"
             << " map_reservations=diagnostic-already-in-rinne-rss"
             << " trlmap_bpe_floor_routes=" << impl_->bpe_entry_floor << '\n';
 }

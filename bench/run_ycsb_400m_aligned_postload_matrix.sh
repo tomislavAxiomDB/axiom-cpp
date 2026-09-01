@@ -5,6 +5,7 @@ repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 ycsb_root=${repo_root}/third_party/YCSB-cpp
 fast_rss_sampler=${repo_root}/bench/sample_process_rss.sh
 smaps_reporter=${YCSB_POSTLOAD_SMAPS_REPORTER:-${repo_root}/build/axiom-memory-report}
+measurement_guard=${repo_root}/bench/guard_benchmark_measurement.sh
 
 records=${YCSB_POSTLOAD_RECORDS:-400000000}
 operations=${YCSB_POSTLOAD_OPERATIONS:-400000000}
@@ -246,6 +247,10 @@ if (( fast_rss_sample_ms > 0 )) && [[ ! -x ${smaps_reporter} ]]; then
   printf 'missing smaps reporter: %s\n' "${smaps_reporter}" >&2
   exit 2
 fi
+if [[ ! -x ${measurement_guard} ]]; then
+  printf 'missing measurement guard: %s\n' "${measurement_guard}" >&2
+  exit 2
+fi
 
 if [[ ! -e ${matrix_status} && ! -e ${summary} ]]; then
   mkdir -p "${result_dir}"
@@ -288,6 +293,7 @@ write_matrix_status() {
     printf 'axiom_memory_sample_ms=%s\n' "${axiom_memory_sample_ms}"
     printf 'axiom_routing_sample_ms=%s\n' "${axiom_routing_sample_ms}"
     printf 'fast_rss_sample_ms=%s\n' "${fast_rss_sample_ms}"
+    printf 'measurement_policy=no-ptrace-or-intrusive-profilers\n'
     printf 'fiocal_dev_file=%s\nfiocal_duration=%s\nfiocal_combined_duration=%s\n' \
       "${fiocal_dev_file:-disabled}" "${fiocal_duration}" \
       "${fiocal_combined_duration}"
@@ -376,6 +382,7 @@ run_arm() {
   local fast_rss_log=${arm_dir}/fast-rss-samples.tsv
   local fast_rss_peak_prefix=${arm_dir}/fast-rss-peak
   local fast_rss_peak_report=${arm_dir}/fast-rss-peak.breakdown.tsv
+  local measurement_guard_status=${arm_dir}/measurement-validity.status
   local status=${arm_dir}/load-run.status
   local fiocal_pre_log=${arm_dir}/fiocal-pre.log
   local fiocal_post_log=${arm_dir}/fiocal-post.log
@@ -479,6 +486,7 @@ run_arm() {
       printf 'axiom_routing_sample_ms=%s\n' "${axiom_routing_sample_ms}"
     fi
     printf 'fast_rss_sample_ms=%s\n' "${fast_rss_sample_ms}"
+    printf 'measurement_policy=no-ptrace-or-intrusive-profilers\n'
     printf 'lifecycle=fresh-load-immediately-followed-by-run-same-process\n'
   } > "${status}"
   {
@@ -524,6 +532,10 @@ run_arm() {
     fast_rss_pid=$!
   fi
 
+  /usr/bin/bash "${measurement_guard}" "${pid}" \
+    "${measurement_guard_status}" 1 &
+  local measurement_guard_pid=$!
+
   local tick=0
   while kill -0 "${pid}" 2>/dev/null; do
     local rss anon file read_bytes write_bytes db_kib fs_avail phase progress
@@ -551,6 +563,8 @@ run_arm() {
 
   wait "${timer_pid}"
   local rc=$?
+  local measurement_guard_rc=0
+  wait "${measurement_guard_pid}" || measurement_guard_rc=$?
   if [[ -n ${fast_rss_pid} ]]; then
     wait "${fast_rss_pid}" 2>/dev/null || true
   fi
@@ -607,6 +621,10 @@ run_arm() {
 
   local gate=COMPLETE reason=none
   if [[ ${rc} -ne 0 ]]; then gate=FAILED; reason=benchmark_exit_${rc}; fi
+  if [[ ${measurement_guard_rc} -ne 0 ]] ||
+     ! grep -Fqx 'state=VALID_COMPLETE' "${measurement_guard_status}"; then
+    gate=FAILED; reason=intrusive_profiler_detected
+  fi
   if [[ ${load_ops:-missing} != "${records}" ]]; then gate=FAILED; reason=load_count; fi
   if [[ ${run_ops:-missing} != "${operations}" ]]; then gate=FAILED; reason=run_count; fi
   if grep -Eq 'FATAL|READ-FAILED|INSERT-FAILED|UPDATE-FAILED|status=incomplete|Caught exception' "${log}"; then
@@ -632,11 +650,11 @@ run_arm() {
     gate=FAILED; reason=memory_ledger_missing
   fi
   if [[ ${engine} == AXIOM ]] &&
-     ! grep -Eq '^\[axiom-routing-segpeak\].*physical_accounting_valid=1.*numerator=rinne-smaps-rss\+topology-malloc-footprint\+route-scratch-reserved.*map_reservations_in_numerator=0' "${log}"; then
+     ! grep -Eq '^\[axiom-routing-segpeak\].*physical_accounting_valid=1.*numerator=rinne-smaps-rss\+topology-physical-footprint\+route-scratch-reserved.*map_reservations_in_numerator=0' "${log}"; then
     gate=FAILED; reason=trlmap_seg_physical_accounting
   fi
   if [[ ${engine} == AXIOM ]] &&
-     ! grep -Eq '^\[axiom-routing-memory\].*physical_accounting_valid=1.*numerator=rinne-smaps-rss\+topology-malloc-footprint\+route-scratch-reserved.*map_reservations_in_numerator=0' "${log}"; then
+     ! grep -Eq '^\[axiom-routing-memory\].*physical_accounting_valid=1.*numerator=rinne-smaps-rss\+topology-physical-footprint\+route-scratch-reserved.*map_reservations_in_numerator=0' "${log}"; then
     gate=FAILED; reason=trlmap_settled_physical_accounting
   fi
   if [[ ${engine} == AXIOM ]] &&
@@ -648,12 +666,20 @@ run_arm() {
            if ($i == "topology_allocation_bytes") topology = 1
            if ($i == "route_scratch_reserved_bytes") scratch = 1
            if ($i == "route_memory_accounting_stable") stable = 1
+           if ($i == "bucket_metadata_allocation_bytes") bmeta = 1
+           if ($i == "bucket_metadata_accounting_stable") bmeta_stable = 1
+           if ($i == "run_metadata_io_allocation_bytes") runmeta = 1
+           if ($i == "run_metadata_io_accounting_stable") runmeta_stable = 1
            if ($i == "bpe_without_fences") bpe = 1
          }
          next
        }
        NF != columns { bad = 1 }
-       END { exit (NR < 2 || bad || !rinne || !topology || !scratch || !stable || !bpe) }
+       END {
+         exit (NR < 2 || bad || !rinne || !topology || !scratch ||
+               !stable || !bmeta || !bmeta_stable || !runmeta ||
+               !runmeta_stable || !bpe)
+       }
      ' "${arm_dir}/routing-samples.tsv" 2>/dev/null; then
     gate=FAILED; reason=routing_physical_schema
   fi
@@ -673,6 +699,7 @@ run_arm() {
            if ($i == "axiom_wal_buffers_rss_kib") wal_buffers = 1
            if ($i == "axiom_flush_work_rss_kib") flush_work = 1
            if ($i == "axiom_compaction_work_rss_kib") compaction_work = 1
+           if ($i == "axiom_route_scratch_rss_kib") route_scratch = 1
            if ($i == "axiom_trl_work_rss_kib") trl_work = 1
            if ($i == "anonymous_rw_large_rss_kib") anon_large = 1
            if ($i == "anonymous_rw_medium_rss_kib") anon_medium = 1
@@ -683,6 +710,11 @@ run_arm() {
            if ($i == "route_direct_scratch_heap_current_chunk_bytes") route_direct = 1
            if ($i == "route_producer_staging_heap_current_chunk_bytes") route_staging = 1
            if ($i == "run_metadata_io_heap_current_chunk_bytes") run_metadata = 1
+           if ($i == "routing_bucket_metadata_allocation_bytes") routing_bmeta = 1
+           if ($i == "routing_run_metadata_io_allocation_bytes") routing_runmeta = 1
+           if ($i == "routing_bucket_metadata_stable") routing_bmeta_stable = 1
+           if ($i == "routing_run_metadata_io_stable") routing_runmeta_stable = 1
+           if ($i == "bucket_metadata_fence_image_current_chunk_bytes") fence_images = 1
            if ($i == "malloc_attribution_pair_stable") attribution_stable = i
            if ($i == "malloc_inuse_residual_after_attributed_chunks") malloc_residual = 1
            if ($i == "malloc_arena_vma_exact") arena_exact = i
@@ -699,10 +731,13 @@ run_arm() {
          exit (NR < 3 || bad || !scratch || !stable || !rss_gap || !va_gap ||
                !glibc_arena || !stacks || !anon_large || !anon_medium ||
                !anon_small || !memtable_aux || !reader_work || !wal_buffers ||
-               !flush_work || !compaction_work || !trl_work || !arena_exact ||
+               !flush_work || !compaction_work || !route_scratch ||
+               !trl_work || !arena_exact ||
                !bucket_chunks || !bucket_stable || !malloc_residual ||
                !tracked_total || !route_direct || !route_staging ||
-               !run_metadata || !attribution_stable ||
+               !run_metadata || !routing_bmeta || !routing_runmeta ||
+               !routing_bmeta_stable || !routing_runmeta_stable ||
+               !fence_images || !attribution_stable ||
                !saw_arena_exact || !saw_bucket_stable ||
                !saw_attribution_stable)
        }
@@ -777,6 +812,8 @@ run_arm() {
       "${fast_rss_sample_ms}" "${fast_rss_samples}"
     printf 'fast_rss_max_kib=%s\nfast_rss_max_hwm_kib=%s\n' \
       "${fast_rss_max_kib}" "${fast_rss_max_hwm_kib}"
+    printf 'measurement_guard_status=%s\nmeasurement_guard_exit=%s\n' \
+      "${measurement_guard_status}" "${measurement_guard_rc}"
     printf 'log=%s\ntime_log=%s\niostat=%s\nresources=%s\nfast_rss_samples=%s\n' \
       "${log}" "${time_log}" "${iostat_log}" "${resource_log}" \
       "${fast_rss_log}"

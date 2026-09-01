@@ -61,10 +61,19 @@ int main() {
         memory.chunk_segment_allocation_bytes +
         memory.chunk_directory_allocation_bytes +
         memory.lock_allocation_bytes +
-        memory.migration_authority_allocation_bytes;
+        memory.migration_authority_allocation_bytes +
+        memory.migration_retirement_allocation_bytes;
+    const uint64_t topology_malloc =
+        memory.chunk_directory_allocation_bytes +
+        memory.lock_allocation_bytes +
+        memory.migration_authority_allocation_bytes +
+        memory.migration_retirement_allocation_bytes;
     if (memory.topology_allocation_bytes != topology ||
+        memory.topology_malloc_allocation_bytes != topology_malloc ||
         memory.migration_authority_requested_bytes != 0 ||
-        memory.migration_authority_allocation_bytes != 0) {
+        memory.migration_authority_allocation_bytes != 0 ||
+        memory.migration_retirement_requested_bytes != 0 ||
+        memory.migration_retirement_allocation_bytes != 0) {
         std::cerr << "TRLMap topology total is incomplete\n";
         return 1;
     }

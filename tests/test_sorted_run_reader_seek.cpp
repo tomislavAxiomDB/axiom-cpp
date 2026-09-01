@@ -1,5 +1,7 @@
 #include "sorted_run_reader.h"
+#include "varint.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -38,6 +40,61 @@ bool CreateSparseSstable(const std::filesystem::path& path, size_t pages) {
         fd, static_cast<off_t>(pages * kPageSize));
     const int close_result = ::close(fd);
     return truncate_result == 0 && close_result == 0;
+}
+
+bool WriteRefillBoundarySstable(const std::filesystem::path& path,
+                                std::vector<uint8_t>* expected_key,
+                                std::vector<uint8_t>* expected_value) {
+    constexpr size_t kReadChunkPages = 256;
+    constexpr size_t kPayloadPerPage = kPageSize - 2;
+    constexpr size_t kChunkPayload = kReadChunkPages * kPayloadPerPage;
+    // Three key-length bytes plus this key leave exactly one byte in the first
+    // 1 MiB read chunk. A two-byte value-length varint therefore straddles the
+    // refill, followed by a value that also spans it.
+    const uint32_t key_size = static_cast<uint32_t>(kChunkPayload - 4);
+    expected_key->assign(key_size, 0x4b);
+    expected_value->assign(130, 0x56);
+
+    std::vector<uint8_t> stream;
+    stream.reserve(kChunkPayload + expected_value->size() + 16);
+    auto append_varint = [&](uint32_t value) {
+        uint8_t encoded[axiom::VARINT_MAX_BYTES]{};
+        const size_t bytes = axiom::EncodeVarint(
+            encoded, sizeof(encoded), value);
+        if (bytes == 0) return false;
+        stream.insert(stream.end(), encoded, encoded + bytes);
+        return true;
+    };
+    if (!append_varint(key_size)) return false;
+    stream.insert(stream.end(), expected_key->begin(), expected_key->end());
+    if (!append_varint(static_cast<uint32_t>(expected_value->size())))
+        return false;
+    stream.insert(stream.end(), expected_value->begin(), expected_value->end());
+    if (!append_varint(1)) return false;
+    stream.push_back(0x2a);
+    if (!append_varint(1)) return false;
+    stream.push_back(0x7e);
+
+    const size_t pages = (stream.size() + kPayloadPerPage - 1) /
+                         kPayloadPerPage;
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return false;
+    size_t consumed = 0;
+    bool ok = true;
+    for (size_t page_index = 0; page_index < pages; ++page_index) {
+        std::array<uint8_t, kPageSize> page{};
+        page[1] = 2;
+        const size_t take = std::min(kPayloadPerPage,
+                                     stream.size() - consumed);
+        std::copy_n(stream.data() + consumed, take, page.data() + 2);
+        consumed += take;
+        if (::write(fd, page.data(), page.size()) !=
+            static_cast<ssize_t>(page.size())) {
+            ok = false;
+            break;
+        }
+    }
+    return ::close(fd) == 0 && ok;
 }
 
 }  // namespace
@@ -100,6 +157,28 @@ int main() {
     if (!reader.Next(key, value) || key != std::vector<uint8_t>{0x20} ||
         value != std::vector<uint8_t>{0xb0}) {
         std::cerr << "fixed-slot seek did not land on the target SST\n";
+        return 1;
+    }
+
+    reader.Close();
+    const auto refill = data_dir / "refill-boundary.sst";
+    std::vector<uint8_t> expected_key;
+    std::vector<uint8_t> expected_value;
+    if (!WriteRefillBoundarySstable(refill, &expected_key, &expected_value) ||
+        !reader.Open({refill.string()},
+                     (data_dir / "deliberately-absent.vpmeta").string(),
+                     false, 0, false)) {
+        std::cerr << "cannot create/open refill-boundary fixture\n";
+        return 1;
+    }
+    if (!reader.Next(key, value) || key != expected_key ||
+        value != expected_value || !reader.LastValueSpannedPages()) {
+        std::cerr << "record crossing a reader refill was decoded incorrectly\n";
+        return 1;
+    }
+    if (!reader.Next(key, value) || key != std::vector<uint8_t>{0x2a} ||
+        value != std::vector<uint8_t>{0x7e} || reader.Next(key, value)) {
+        std::cerr << "reader lost framing after a refill-spanning record\n";
         return 1;
     }
 

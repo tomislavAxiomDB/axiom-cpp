@@ -8,14 +8,15 @@
 #include <condition_variable>
 #include <mutex>
 #include <thread>
-#include "mmap_large_allocator.h"
 
 namespace axiom {
 
 class CompactionReadPipeline;
 
-// Reads a sorted run: one or more SSTables plus a valid-pages bitmap (.vpmeta).
-// All pages reserve a 2-byte header; the reader skips 2 bytes on every page (vpmeta is not used for layout).
+// Reads a sorted run from one or more SSTables. All pages reserve a 2-byte
+// header; the stream skips those bytes directly. `vpmeta_path` remains in the
+// public Open signature for call-site compatibility, but the bitmap is not
+// needed to decode this format and is deliberately not loaded per cursor.
 class SortedRunReader {
 public:
     SortedRunReader() = default;
@@ -73,7 +74,7 @@ public:
     // yet emitted cursor key, so it is a safe source-retirement frontier.
     size_t GetLastRecordSstIndex() const { return last_record_sst_index_; }
 
-    bool IsOpen() const { return !sst_paths_.empty() && read_buffer_ != nullptr && !vpmeta_.empty(); }
+    bool IsOpen() const { return !sst_paths_.empty() && read_buffer_ != nullptr; }
 
     // When true, Next() logs each entry's key/value varint positions and decoded lengths to stderr.
     void SetEntryLogging(bool enable) { log_entries_ = enable; }
@@ -114,14 +115,19 @@ private:
     static size_t ReadChunkBytes() { return kPageSize * ReadChunkPages(); }
 
     bool RefillBuffer();
-    bool PageValid(uint64_t global_page) const;
+    bool EnsurePayload(bool* refilled = nullptr);
+    bool ReadStreamByte(uint8_t* byte, bool* refilled = nullptr);
+    bool ReadStreamVarint(uint32_t* value, uint8_t bytes[5],
+                          size_t* byte_count, bool* refilled = nullptr);
+    bool CopyStreamBytes(std::vector<uint8_t>* out, size_t count,
+                         bool* refilled = nullptr);
+    size_t SstIndexForLogicalOffset(size_t logical_offset) const;
     // Byte offset in the SST file for logical position (0 = first payload byte; valid-page headers count in file).
     size_t LogicalToFileOffset(size_t logical_offset) const;
 
     std::vector<std::string> sst_paths_;
     std::vector<uint64_t> sst_page_offsets_;  // cumulative pages before each file
     uint64_t total_pages_ = 0;
-    std::vector<uint8_t> vpmeta_;
 
     // PREFETCH. RefillBuffer's 1MB O_DIRECT read left the merge thread idle for
     // its whole duration: a ~500MB input run is ~500 such reads at ~3ms, ~1.5s
@@ -162,12 +168,13 @@ private:
     uint64_t global_page_ = 0;
     size_t last_record_sst_index_ = 0;
 
-    uint8_t* read_buffer_ = nullptr;       // O_DIRECT-aligned, for reading pages
-    MmapLargeVector<uint8_t> logical_buffer_{
-        MmapLargeAllocator<uint8_t>("axiom-reader-work")};
-    // KV stream (valid page headers stripped)
+    uint8_t* read_buffer_ = nullptr;       // O_DIRECT-aligned; payload compacted in place
+    // KV stream inside read_buffer_ after its per-page two-byte headers have
+    // been compacted away. Keeping a second chunk-sized logical vector here
+    // duplicated every live reader's payload solely to make it contiguous.
+    size_t payload_bytes_ = 0;
     size_t parse_pos_ = 0;
-    size_t run_stream_offset_ = 0;         // bytes consumed from run so far (for logging positions)
+    size_t run_stream_offset_ = 0;         // logical offset represented by read_buffer_[0]
 
     double refill_seconds_ = 0.0;           // cumulative RefillBuffer wall time
     bool last_key_spanned_pages_ = false;   // last returned KV had key that crossed pages

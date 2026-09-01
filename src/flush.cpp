@@ -350,7 +350,6 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     uint64_t num_seps = 0;
     BucketMetadataVector<ChunkEntry> chunk_objects; // Chunk entries with compressed data
     BucketMetadataVector<BucketMetadataBytes> chunk_seps; // Separators between chunks
-    std::vector<std::pair<uint64_t, uint64_t>> chunk_ranges; // Ranges of pages in each chunk
     uint64_t chunk_start_page = 0;
     uint64_t chunk_valid_pages = 0;  // valid pages in the CURRENT (open) chunk
     // uint64_t chunk_end_page = 0;
@@ -403,8 +402,6 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         const size_t compressed_bytes =
             chunk_objects.back().compressed_data.size();
         chunk_data_size += compressed_bytes + VarintSize(compressed_bytes);
-        chunk_ranges.push_back(std::make_pair(chunk_objects.back().start_page_index,
-                                              chunk_objects.back().end_page_index));
         chunk_start_page = end_page;
         separator_acc.clear();
         num_seps = 0;
@@ -496,11 +493,10 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         // current-SST witness buffer.  The former is folded once per flush;
         // the latter is taken and persisted at each SST seal.
         if (trl_map != nullptr) {
-            // Put already computed and retained this exact XXH3 hash in the
-            // immutable slot. Reuse it instead of hashing every key again on
-            // the flush path. MemSpanHash historically maps an empty key to
-            // zero, while TRLMap::HashOfKey hashes the empty byte string, so
-            // retain the old flush behavior for that edge case.
+            // The compact slot keeps only a 32-bit lookup tag. Recompute the
+            // full route hash once for each emitted winner. MemSpanHash maps
+            // an empty key to zero, while TRLMap::HashOfKey hashes the empty
+            // byte string, so retain the old flush behavior for that edge.
             const uint64_t route_hash =
                 key.len != 0 ? winner_record->hash()
                              : trl_map->HashOfKey(key.data, key.len);

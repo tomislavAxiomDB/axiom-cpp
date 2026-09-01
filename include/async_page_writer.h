@@ -9,6 +9,7 @@
 #include <mutex>
 #include <thread>
 #include <condition_variable>
+#include <sys/mman.h>
 #include <unistd.h>
 
 #include "io_account.h"
@@ -52,12 +53,22 @@ public:
                     IoAccount::Class io_class = IoAccount::kFlushWrite)
         : buf_size_(buf_size), io_class_(io_class) {
         for (int i = 0; i < nbuf; ++i) {
-            void* p = nullptr;
+            void* p = MAP_FAILED;
             // ENOMEM is environmental: block and retry (memory frees as
             // in-flight merges and flushes complete). alloc_failed_ is
             // retained for call-site compatibility but can no longer be set.
-            for (uint64_t attempt = 0; posix_memalign(&p, 4096, buf_size) != 0; )
-                IoRetryBackoff("pagewriter-alloc", ENOMEM, ++attempt);
+            for (uint64_t attempt = 0;;) {
+                p = ::mmap(nullptr, buf_size_, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                if (p != MAP_FAILED) break;
+                IoRetryBackoff("pagewriter-mmap", errno ? errno : ENOMEM,
+                               ++attempt);
+            }
+            NameAnonymousVma(
+                p, buf_size_,
+                io_class_ == IoAccount::kCompactWrite
+                    ? "axiom-compaction-write-buffer"
+                    : "axiom-flush-write-buffer");
             std::memset(p, 0, buf_size);
             owned_.push_back(static_cast<uint8_t*>(p));
             free_.push_back(static_cast<uint8_t*>(p));
@@ -71,7 +82,7 @@ public:
         }
         cv_work_.notify_all();
         if (thread_.joinable()) thread_.join();
-        for (uint8_t* p : owned_) free(p);
+        for (uint8_t* p : owned_) (void)::munmap(p, buf_size_);
     }
     AsyncPageWriter(const AsyncPageWriter&) = delete;
     AsyncPageWriter& operator=(const AsyncPageWriter&) = delete;

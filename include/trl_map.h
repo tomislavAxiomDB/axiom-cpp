@@ -996,11 +996,11 @@ public:
         //   layout_rebuilds / release_calls / release_skipped(non-empty) give the rates.
         uint64_t useful_segs = 0;
         uint64_t seg_bytes = 0;   // sizeof(Chunk) * kChunksPerSeg
-        // Allocator-charged topology footprint. `table_bytes` and
-        // `seg_slack_bytes` above describe the requested Chunk objects, while
-        // these fields include malloc size-class/page rounding and its in-band
-        // allocation header. The directory and lock allocations are included
-        // as well: they are resident TRLMap storage, not entry payload.
+        // Physically charged topology footprint. `table_bytes` and
+        // `seg_slack_bytes` above describe the requested Chunk objects. Chunk
+        // segments are direct named mappings; the directory, locks, and
+        // migration authority remain malloc allocations and include their
+        // allocator-side footprints.
         uint64_t chunk_segment_requested_bytes = 0;
         uint64_t chunk_segment_allocation_bytes = 0;
         uint64_t chunk_segment_allocator_overhead_bytes = 0;
@@ -1012,6 +1012,12 @@ public:
         uint64_t migration_authority_requested_bytes = 0;
         uint64_t migration_authority_allocation_bytes = 0;
         uint64_t migration_authority_allocator_overhead_bytes = 0;
+        uint64_t migration_retirement_requested_bytes = 0;
+        uint64_t migration_retirement_allocation_bytes = 0;
+        uint64_t migration_retirement_allocator_overhead_bytes = 0;
+        uint64_t migration_old_segments_detached = 0;
+        uint64_t migration_old_segment_bytes_detached = 0;
+        uint64_t topology_malloc_allocation_bytes = 0;
         uint64_t topology_allocation_bytes = 0;
         uint64_t seg_allocs = 0;
         uint64_t seg_frees = 0;
@@ -1237,6 +1243,15 @@ private:
         std::atomic<uint8_t>* old_chunk_valid = nullptr;
         uint64_t old_chunk_base = 0;
         size_t old_num_chunks = 0;
+        // One small countdown per old 4096-chunk segment. A parent decrements
+        // its segment only after its payload is cleared and its chunk lock is
+        // released. Zero therefore means the directory pointer can be
+        // detached; an RCU grace period then makes the segment safe to unmap
+        // while the rest of the migration continues.
+        std::atomic<uint16_t>* old_segment_remaining = nullptr;
+        size_t old_num_segments = 0;
+        std::shared_ptr<LevelStorage> old_storage;
+        std::atomic<uint64_t> old_segments_detached{0};
         // Widen-only, level-local descending authority frontier. Parents with
         // local index <= frontier remain authoritative; parents above it have
         // published their eager one-bit children and retired their buffers. -1 means the
@@ -1346,6 +1361,8 @@ private:
     // bsp28 is 64 segments / 37.7 MB at fill 0.06 while its L4 source sits at 0.65 -- and
     // that is the whole of the remaining peak bits/entry.
     static Chunk** AllocChunkSegs(size_t num_chunks, size_t* num_segs_out);
+    static Chunk* AllocChunkSegment();
+    static void FreeChunkSegment(Chunk* segment) noexcept;
 
     // Attach a chunk segment on demand, returning it (null only on allocation failure).
     // Fast path is a single acquire load. See seg_attach_mutex_ for why the allocating path
@@ -1376,6 +1393,11 @@ private:
     // that lost 1733 routes.
     Chunk& StagingChunkForWrite(const MigrationState& mig, uint64_t cidx);
     static void FreeChunkSegs(Chunk** segs, size_t num_segs);
+    static bool CompleteMigrationChunkStorageRelease(
+        MigrationState* mig, uint64_t old_chunk_idx);
+    static void CollectCompletedMigrationSegments(
+        MigrationState* mig, std::vector<Chunk*>* victims);
+    size_t ReclaimCompletedMigrationSegments();
     Layout* layout_ = nullptr;  // read via rcu_dereference inside read-side sections
     std::atomic<bool> multi_level_enabled_{false};
 
@@ -1781,16 +1803,15 @@ private:
     bool DrainLazyWidenMigrationUnlocked();
     void RemoveMatchingFromLevel(const Layout& lay, uint32_t level_idx, uint64_t hash,
                                  std::unordered_map<uint16_t, int>& to_remove);
-    // One batched removal request for RemoveRoutesByHashBatch: a hash routed
-    // to its slot in one level, removing up to one entry per value in the
-    // batch's shared value list (consumed_mask tracks which are spent).
+    // One batched removal request for RemoveRoutesByHashBatch. Chunk, slot,
+    // and lookahead are pure functions of hash plus the frozen LevelState, so
+    // retaining them here multiplied compaction scratch without adding any
+    // information. consumed_mask tracks which shared values are spent.
     struct RemoveBatchItem {
-        uint64_t chunkIdx;
-        uint32_t bitOff;
-        uint64_t la;    // full-width lookahead extraction for the target level
-        uint64_t hash;  // for the per-hash fallback
+        uint64_t hash;
         uint64_t consumed_mask;  // bit i set = shared values[i] already removed
     };
+    static_assert(sizeof(RemoveBatchItem) == 16);
     using RemoveBatchItems = MmapLargeVector<RemoveBatchItem>;
     // Grouped-by-chunk core: one in-place linear repack per touched chunk,
     // dropping ≤1 entry per (item, shared value). Migration-redirected chunks

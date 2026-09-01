@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cerrno>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <algorithm>
 #include <chrono>
@@ -45,6 +46,7 @@ bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std:
     prefetch_enabled_ = enable_prefetch;
     read_pipeline_ = read_pipeline;
     pending_initial_skip_ = skip_leading_partial;
+    (void)vpmeta_path;
 
     sst_paths_ = sst_paths;
     sst_page_offsets_.clear();
@@ -67,30 +69,10 @@ bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std:
         sst_page_offsets_.push_back(total_pages_);
     }
 
-    size_t vpmeta_size = (total_pages_ + 7) / 8;
-    vpmeta_.resize(vpmeta_size);
-    int vpfd = open(vpmeta_path.c_str(), O_RDONLY);
-    if (vpfd < 0) {
-        // Incrementally sealed output fragments may have only the canonical
-        // rmeta image. The stream reader never consults vpmeta for layout, so
-        // retain a correctly-sized dummy bitmap instead of rejecting an
-        // otherwise complete run.
-        vpmeta_.assign(vpmeta_size, 0);
-    } else {
-        ssize_t nvp = read(vpfd, vpmeta_.data(), vpmeta_size);
-        close(vpfd);
-        if (nvp < 0 || static_cast<size_t>(nvp) != vpmeta_size) {
-            std::cerr << "[SortedRunReader::Open] vpmeta read size wrong path=" << vpmeta_path << " expected=" << vpmeta_size << " got=" << nvp << " errno=" << errno << std::endl;
-            vpmeta_.clear();
-            return false;
-        }
-    }
-
     void* aligned = ::mmap(nullptr, ReadChunkBytes(), PROT_READ | PROT_WRITE,
                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (aligned == MAP_FAILED) {
         std::cerr << "[SortedRunReader::Open] read-buffer mmap failed" << std::endl;
-        vpmeta_.clear();
         return false;
     }
     NameAnonymousVma(aligned, ReadChunkBytes(), "axiom-reader-buffer");
@@ -132,7 +114,7 @@ bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std:
     }
     current_sst_index_ = dense_start_sst;
     global_page_ = start_page;
-    logical_buffer_.clear();
+    payload_bytes_ = 0;
     parse_pos_ = 0;
     // run_stream_offset_ is the logical byte offset of the buffer start, the same
     // page * payload_per_page relation the sstable-rollover path uses.
@@ -151,7 +133,6 @@ bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std:
             (void)::munmap(spare_buffer_, ReadChunkBytes());
             spare_buffer_ = nullptr;
         }
-        vpmeta_.clear();
         return false;
     }
 
@@ -181,25 +162,17 @@ void SortedRunReader::Close() {
     pf_bytes_ = 0;
     pf_token_ = 0;
     read_pipeline_ = nullptr;
-    logical_buffer_.clear();
+    payload_bytes_ = 0;
     parse_pos_ = 0;
     run_stream_offset_ = 0;
     pending_initial_skip_ = false;
     prefetch_enabled_ = true;
-    vpmeta_.clear();
     sst_paths_.clear();
     sst_page_offsets_.clear();
     total_pages_ = 0;
     current_sst_index_ = 0;
     global_page_ = 0;
     last_record_sst_index_ = 0;
-}
-
-bool SortedRunReader::PageValid(uint64_t global_page) const {
-    if (global_page >= total_pages_) return false;
-    size_t byte_idx = global_page / 8;
-    size_t bit_idx = global_page % 8;
-    return (vpmeta_[byte_idx] & (1u << bit_idx)) != 0;
 }
 
 size_t SortedRunReader::LogicalToFileOffset(size_t logical_offset) const {
@@ -215,9 +188,13 @@ size_t SortedRunReader::LogicalToFileOffset(size_t logical_offset) const {
 }
 
 size_t SortedRunReader::GetCurrentSstIndex() const {
+    return SstIndexForLogicalOffset(run_stream_offset_ + parse_pos_);
+}
+
+size_t SortedRunReader::SstIndexForLogicalOffset(
+    size_t logical_offset) const {
     if (sst_paths_.empty() || sst_page_offsets_.size() <= 1) return 0;
     const size_t payload_per_page = kPageSize - 2;
-    const size_t logical_offset = run_stream_offset_ + parse_pos_;
     const uint64_t page_index = static_cast<uint64_t>(logical_offset / payload_per_page);
     for (size_t i = 0; i < sst_paths_.size(); ++i) {
         if (page_index < sst_page_offsets_[i + 1])
@@ -475,11 +452,11 @@ bool SortedRunReader::RefillBuffer() {
         }
     }
 
-    const size_t data_start = 2;   // all pages reserve 2-byte header
-    const size_t data_len = kPageSize - 2;
-    if (kPageSize < 2) return false;
+    constexpr size_t data_start = 2;   // all pages reserve 2-byte header
+    size_t payload_out = 0;
     for (size_t p = 0; p < num_pages; p++) {
-        const uint8_t* page = read_buffer_ + p * kPageSize;
+        uint8_t* page = read_buffer_ + p * kPageSize;
+        size_t first = data_start;
         if (pending_initial_skip_) {
             // Mid-run subset open: the 2-byte page header is the in-page offset
             // of the first record START (0 = pure continuation page). Bytes
@@ -488,20 +465,72 @@ bool SortedRunReader::RefillBuffer() {
             const size_t h = (static_cast<size_t>(page[0]) << 8) | page[1];
             if (h == 0 || h >= kPageSize) continue;  // no record starts here
             pending_initial_skip_ = false;
-            // logical_buffer_ is still empty here. Preserve the physical
+            // The payload buffer is still empty here. Preserve the physical
             // payload coordinate of the first retained byte so padding skips,
             // SST ownership, and entry logging remain page-exact even when a
             // partition begins after an incoming continuation tail.
             run_stream_offset_ =
                 static_cast<size_t>(global_page_ + p) * (kPageSize - 2) +
                 (h - 2);
-            logical_buffer_.insert(logical_buffer_.end(), page + h, page + kPageSize);
-            continue;
+            first = h;
         }
-        logical_buffer_.insert(logical_buffer_.end(), page + data_start, page + data_start + data_len);
+        const size_t kept = kPageSize - first;
+        std::memmove(read_buffer_ + payload_out, page + first, kept);
+        payload_out += kept;
     }
 
+    payload_bytes_ = payload_out;
     global_page_ += num_pages;
+    return true;
+}
+
+bool SortedRunReader::EnsurePayload(bool* refilled) {
+    while (parse_pos_ >= payload_bytes_) {
+        if (global_page_ >= total_pages_) return false;
+        run_stream_offset_ += parse_pos_;
+        parse_pos_ = 0;
+        payload_bytes_ = 0;
+        if (!RefillBuffer()) return false;
+        if (refilled != nullptr) *refilled = true;
+    }
+    return true;
+}
+
+bool SortedRunReader::ReadStreamByte(uint8_t* byte, bool* refilled) {
+    if (!EnsurePayload(refilled)) return false;
+    *byte = read_buffer_[parse_pos_++];
+    return true;
+}
+
+bool SortedRunReader::ReadStreamVarint(uint32_t* value, uint8_t bytes[5],
+                                       size_t* byte_count, bool* refilled) {
+    uint32_t decoded = 0;
+    for (size_t i = 0; i < VARINT_MAX_BYTES; ++i) {
+        uint8_t byte = 0;
+        if (!ReadStreamByte(&byte, refilled)) return false;
+        bytes[i] = byte;
+        decoded = (decoded << 7) | static_cast<uint32_t>(byte & 0x7f);
+        if ((byte & 0x80) == 0) {
+            *value = decoded;
+            *byte_count = i + 1;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool SortedRunReader::CopyStreamBytes(std::vector<uint8_t>* out, size_t count,
+                                      bool* refilled) {
+    out->resize(count);
+    size_t copied = 0;
+    while (copied < count) {
+        if (!EnsurePayload(refilled)) return false;
+        const size_t available = payload_bytes_ - parse_pos_;
+        const size_t take = std::min(count - copied, available);
+        std::memcpy(out->data() + copied, read_buffer_ + parse_pos_, take);
+        parse_pos_ += take;
+        copied += take;
+    }
     return true;
 }
 
@@ -514,31 +543,15 @@ bool SortedRunReader::Next(std::vector<uint8_t>& key, std::vector<uint8_t>& valu
         last_key_spanned_pages_ = false;
         last_value_spanned_pages_ = false;
 
-        if (parse_pos_ >= logical_buffer_.size()) {
-            if (global_page_ >= total_pages_) return false;
-            // Fully consumed: reset instead of appending after the dead
-            // prefix. The mid-record span paths already trim; this bounds the
-            // buffer strictly at ~one read chunk in the aligned case too.
-            run_stream_offset_ += parse_pos_;
-            logical_buffer_.clear();
-            parse_pos_ = 0;
-            if (!RefillBuffer()) return false;
-            continue;
-        }
+        if (!EnsurePayload()) return false;
 
-        size_t avail = logical_buffer_.size() - parse_pos_;
+        const size_t record_stream_offset = run_stream_offset_ + parse_pos_;
         uint32_t key_len = 0;
+        uint8_t key_varint[VARINT_MAX_BYTES]{};
         size_t key_varint_bytes = 0;
-        while (true) {
-            avail = logical_buffer_.size() - parse_pos_;
-            auto decoded = DecodeVarint(logical_buffer_.data() + parse_pos_, avail);
-            key_len = decoded.first;
-            key_varint_bytes = decoded.second;
-            if (key_varint_bytes != 0) break;
-            if (global_page_ >= total_pages_) return false;
-            last_key_spanned_pages_ = true;
-            if (!RefillBuffer()) return false;
-        }
+        if (!ReadStreamVarint(&key_len, key_varint, &key_varint_bytes,
+                              &last_key_spanned_pages_))
+            return false;
         if (key_len == 0) {
             // Canonical SST records never use a length-0 key; zero is the
             // existing tail-padding sentinel. Historically it appeared only
@@ -551,104 +564,53 @@ bool SortedRunReader::Next(std::vector<uint8_t>& key, std::vector<uint8_t>& valu
             constexpr size_t kPayloadPerPage = kPageSize - 2;
             const size_t logical_pos = run_stream_offset_ + parse_pos_;
             const size_t in_page = logical_pos % kPayloadPerPage;
-            parse_pos_ += kPayloadPerPage - in_page;
+            if (in_page != 0) parse_pos_ += kPayloadPerPage - in_page;
             continue;
         }
-        last_record_sst_index_ = GetCurrentSstIndex();
+        last_record_sst_index_ =
+            SstIndexForLogicalOffset(record_stream_offset);
         if (log_entries_) {
-            size_t key_varint_start = LogicalToFileOffset(run_stream_offset_ + parse_pos_);
+            size_t key_varint_start = LogicalToFileOffset(record_stream_offset);
             std::cerr << "  key_len_varint stream_pos=" << key_varint_start
                       << " in_page=" << (key_varint_start % kPageSize)
                       << " decoded=" << key_len << " varint_bytes=" << key_varint_bytes
                       << " varint_hex=";
-            LogVarintHex(logical_buffer_.data() + parse_pos_, key_varint_bytes);
+            LogVarintHex(key_varint, key_varint_bytes);
             std::cerr << std::endl;
         }
-        parse_pos_ += key_varint_bytes;
-        avail = logical_buffer_.size() - parse_pos_;
 
         if (log_entries_) {
             size_t key_start = LogicalToFileOffset(run_stream_offset_ + parse_pos_);
             std::cerr << "  key_start stream_pos=" << key_start
                       << " in_page=" << (key_start % kPageSize) << std::endl;
         }
-        if (avail < key_len) {
-            key.resize(key_len);
-            size_t copied = 0;
-            while (copied < key_len) {
-                if (parse_pos_ >= logical_buffer_.size()) {
-                    run_stream_offset_ += parse_pos_;
-                    logical_buffer_.erase(logical_buffer_.begin(), logical_buffer_.begin() + static_cast<ptrdiff_t>(parse_pos_));
-                    parse_pos_ = 0;
-                    if (global_page_ >= total_pages_) return false;
-                    last_key_spanned_pages_ = true;
-                    if (!RefillBuffer()) return false;
-                    continue;
-                }
-                size_t to_copy = std::min(key_len - copied, logical_buffer_.size() - parse_pos_);
-                std::memcpy(key.data() + copied, logical_buffer_.data() + parse_pos_, to_copy);
-                copied += to_copy;
-                parse_pos_ += to_copy;
-            }
-        } else {
-            key.assign(logical_buffer_.begin() + static_cast<ptrdiff_t>(parse_pos_),
-                       logical_buffer_.begin() + static_cast<ptrdiff_t>(parse_pos_ + key_len));
-            parse_pos_ += key_len;
-        }
-        avail = logical_buffer_.size() - parse_pos_;
+        if (!CopyStreamBytes(&key, key_len, &last_key_spanned_pages_))
+            return false;
 
         uint32_t value_len = 0;
+        uint8_t value_varint[VARINT_MAX_BYTES]{};
         size_t value_varint_bytes = 0;
-        while (true) {
-            avail = logical_buffer_.size() - parse_pos_;
-            auto decoded = DecodeVarint(logical_buffer_.data() + parse_pos_, avail);
-            value_len = decoded.first;
-            value_varint_bytes = decoded.second;
-            if (value_varint_bytes != 0) break;
-            if (global_page_ >= total_pages_) return false;
-            last_value_spanned_pages_ = true;
-            if (!RefillBuffer()) return false;
-        }
+        if (!ReadStreamVarint(&value_len, value_varint, &value_varint_bytes,
+                              &last_value_spanned_pages_))
+            return false;
         if (log_entries_) {
-            size_t value_varint_start = LogicalToFileOffset(run_stream_offset_ + parse_pos_);
+            const size_t value_varint_start =
+                LogicalToFileOffset(run_stream_offset_ + parse_pos_ -
+                                    value_varint_bytes);
             std::cerr << "  value_len_varint stream_pos=" << value_varint_start
                       << " in_page=" << (value_varint_start % kPageSize)
                       << " decoded=" << value_len << " varint_bytes=" << value_varint_bytes
                       << " varint_hex=";
-            LogVarintHex(logical_buffer_.data() + parse_pos_, value_varint_bytes);
+            LogVarintHex(value_varint, value_varint_bytes);
             std::cerr << std::endl;
         }
-        parse_pos_ += value_varint_bytes;
         if (log_entries_) {
             size_t value_start = LogicalToFileOffset(run_stream_offset_ + parse_pos_);
             std::cerr << "  value_start stream_pos=" << value_start
                       << " in_page=" << (value_start % kPageSize) << std::endl;
         }
-        avail = logical_buffer_.size() - parse_pos_;
-
-        if (avail < value_len) {
-            value.resize(value_len);
-            size_t copied = 0;
-            while (copied < value_len) {
-                if (parse_pos_ >= logical_buffer_.size()) {
-                    run_stream_offset_ += parse_pos_;
-                    logical_buffer_.erase(logical_buffer_.begin(), logical_buffer_.begin() + static_cast<ptrdiff_t>(parse_pos_));
-                    parse_pos_ = 0;
-                    if (global_page_ >= total_pages_) return false;
-                    last_value_spanned_pages_ = true;
-                    if (!RefillBuffer()) return false;
-                    continue;
-                }
-                size_t to_copy = std::min(value_len - copied, logical_buffer_.size() - parse_pos_);
-                std::memcpy(value.data() + copied, logical_buffer_.data() + parse_pos_, to_copy);
-                copied += to_copy;
-                parse_pos_ += to_copy;
-            }
-        } else {
-            value.assign(logical_buffer_.begin() + static_cast<ptrdiff_t>(parse_pos_),
-                         logical_buffer_.begin() + static_cast<ptrdiff_t>(parse_pos_ + value_len));
-            parse_pos_ += value_len;
-        }
+        if (!CopyStreamBytes(&value, value_len, &last_value_spanned_pages_))
+            return false;
 
         return true;
     }

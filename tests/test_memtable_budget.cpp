@@ -5,6 +5,7 @@
 #include <future>
 #include <iostream>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -131,6 +132,52 @@ int main() {
         !Expect(large_set.ResidentBudgetBytes() == (32u << 20) &&
                     small_set.ResidentBudgetBytes() == (16u << 20),
                 "MemtableSet did not own its byte reservation")) {
+        return 1;
+    }
+
+    // Keep the measured production lookup geometry. A page-rounded 134,144-slot
+    // experiment raised occupancy to nearly 70% and materially regressed load.
+    axiom::Memtable ycsb_geometry(11960320, 128);
+    const auto ycsb_memory = ycsb_geometry.GetMemoryUsage();
+    constexpr size_t expected_slots = 262144;
+    if (!Expect(ycsb_memory.slot_array == expected_slots * sizeof(uint32_t),
+                "YCSB slot geometry lost low-occupancy probe headroom") ||
+        !Expect((expected_slots & (expected_slots - 1)) == 0,
+                "YCSB slot geometry is not a power of two")) {
+        return 1;
+    }
+
+    // The compact 32-byte record stores common lengths inline and prefixes
+    // unusually large payloads with their full uint32 length. Exercise both
+    // extended fields and an update that reuses the prefixed key.
+    if (!Expect(sizeof(axiom::MemtableSlot) == 32,
+                "memtable slot is not 32 bytes")) {
+        return 1;
+    }
+    axiom::Memtable extended_lengths(2u << 20, 128, 4u << 20);
+    std::vector<uint8_t> long_key(65535, 0x4b);
+    std::vector<uint8_t> long_value(65536, 0x56);
+    std::vector<uint8_t> replacement(70000, 0x52);
+    std::vector<uint8_t> observed;
+    uint64_t observed_sequence = 0;
+    if (!Expect(extended_lengths.Put(
+                    long_key.data(), long_key.size(), long_value.data(),
+                    long_value.size(), 7) ==
+                    axiom::Memtable::PutResult::kInserted,
+                "extended-length insert failed") ||
+        !Expect(extended_lengths.Get(long_key.data(), long_key.size(),
+                                    observed) && observed == long_value,
+                "extended-length value did not round-trip") ||
+        !Expect(extended_lengths.Put(
+                    long_key.data(), long_key.size(), replacement.data(),
+                    replacement.size(), 8) ==
+                    axiom::Memtable::PutResult::kInserted,
+                "extended-length update failed") ||
+        !Expect(extended_lengths.GetWithSeq(
+                    long_key.data(), long_key.size(), observed,
+                    observed_sequence) && observed == replacement &&
+                    observed_sequence == 8,
+                "extended-length update did not round-trip")) {
         return 1;
     }
 

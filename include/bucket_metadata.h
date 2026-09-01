@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <climits>
+#include <cstdlib>
 #include <string>
 #include <vector>
 #include <algorithm>
@@ -18,6 +19,7 @@
 #include <optional>
 #include <memory>
 #include <new>
+#include <stdexcept>
 #include <system_error>
 #include <type_traits>
 #include <zstd.h>
@@ -25,6 +27,11 @@
 #include "varint.h"
 
 namespace axiom {
+
+enum class BucketMetadataAllocationKind : uint8_t {
+    kGeneral = 0,
+    kFenceImage,
+};
 
 // Exact glibc-side footprint of every live BucketMetadata-owned allocation,
 // including unpublished compaction inputs and output/seal snapshots.  The
@@ -40,12 +47,26 @@ struct BucketMetadataHeapStats {
     uint64_t peak_allocations = 0;
     uint64_t allocation_calls = 0;
     uint64_t deallocation_calls = 0;
+    uint64_t current_fence_image_requested_bytes = 0;
+    uint64_t current_fence_image_usable_bytes = 0;
+    uint64_t current_fence_image_chunk_bytes = 0;
+    uint64_t peak_fence_image_requested_bytes = 0;
+    uint64_t peak_fence_image_usable_bytes = 0;
+    uint64_t peak_fence_image_chunk_bytes = 0;
+    uint64_t current_fence_images = 0;
+    uint64_t peak_fence_images = 0;
+    uint64_t fence_image_allocation_calls = 0;
+    uint64_t fence_image_deallocation_calls = 0;
 };
 
 void RecordBucketMetadataAllocation(void* pointer,
-                                    uint64_t requested_bytes) noexcept;
+                                    uint64_t requested_bytes,
+                                    BucketMetadataAllocationKind kind =
+                                        BucketMetadataAllocationKind::kGeneral) noexcept;
 void RecordBucketMetadataDeallocation(void* pointer,
-                                      uint64_t requested_bytes) noexcept;
+                                      uint64_t requested_bytes,
+                                      BucketMetadataAllocationKind kind =
+                                          BucketMetadataAllocationKind::kGeneral) noexcept;
 BucketMetadataHeapStats GetBucketMetadataHeapStats() noexcept;
 
 template <typename T>
@@ -176,6 +197,299 @@ using BucketMetadataRange =
     std::pair<BucketMetadataBytes, BucketMetadataBytes>;
 using BucketMetadataRanges = BucketMetadataVector<BucketMetadataRange>;
 
+// Immutable fence images are copied into several progressive metadata
+// snapshots while a compaction is sealing. One allocation contains an 8-byte
+// intrusive owner immediately followed by the encoded image. Sharing it is
+// safe (published metadata never mutates), prevents every snapshot from
+// duplicating the dominant metadata payload, and avoids a separate ownership
+// allocation. Mutating access detaches, preserving the construction and
+// corruption-test API.
+class SharedFenceBytes {
+    struct Storage;
+
+public:
+    using value_type = uint8_t;
+    using size_type = size_t;
+    using iterator = uint8_t*;
+    using const_iterator = const uint8_t*;
+
+    SharedFenceBytes() noexcept = default;
+
+    explicit SharedFenceBytes(size_t count) {
+        storage_ = MakeFilledStorage(count, uint8_t{0});
+    }
+
+    SharedFenceBytes(size_t count, uint8_t value) {
+        storage_ = MakeFilledStorage(count, value);
+    }
+
+    template <typename InputIt,
+              std::enable_if_t<!std::is_integral_v<InputIt>, int> = 0>
+    SharedFenceBytes(InputIt first, InputIt last) {
+        assign(first, last);
+    }
+
+    SharedFenceBytes(std::initializer_list<uint8_t> bytes) {
+        assign(bytes.begin(), bytes.end());
+    }
+
+    SharedFenceBytes(const SharedFenceBytes& other) noexcept
+        : storage_(other.storage_) {
+        Retain(storage_);
+    }
+
+    SharedFenceBytes(SharedFenceBytes&& other) noexcept
+        : storage_(other.storage_) {
+        other.storage_ = nullptr;
+    }
+
+    SharedFenceBytes& operator=(const SharedFenceBytes& other) noexcept {
+        Storage* next = other.storage_;
+        Retain(next);
+        Release(storage_);
+        storage_ = next;
+        return *this;
+    }
+
+    SharedFenceBytes& operator=(SharedFenceBytes&& other) noexcept {
+        if (this == &other) return *this;
+        Release(storage_);
+        storage_ = other.storage_;
+        other.storage_ = nullptr;
+        return *this;
+    }
+
+    ~SharedFenceBytes() { Release(storage_); }
+
+    template <typename Allocator>
+    SharedFenceBytes& operator=(const std::vector<uint8_t, Allocator>& bytes) {
+        assign(bytes.begin(), bytes.end());
+        return *this;
+    }
+
+    template <typename Allocator>
+    SharedFenceBytes& operator=(std::vector<uint8_t, Allocator>&& bytes) {
+        Reset(MakeStorage(bytes.data(), bytes.size()));
+        return *this;
+    }
+
+    SharedFenceBytes& operator=(std::initializer_list<uint8_t> bytes) {
+        assign(bytes.begin(), bytes.end());
+        return *this;
+    }
+
+    size_t size() const noexcept {
+        return storage_ != nullptr ? storage_->size : 0;
+    }
+
+    size_t capacity() const noexcept { return size(); }
+
+    bool empty() const noexcept { return size() == 0; }
+
+    const uint8_t* data() const noexcept {
+        return Payload(storage_);
+    }
+
+    uint8_t* data() {
+        Detach();
+        return Payload(storage_);
+    }
+
+    const_iterator begin() const noexcept { return data(); }
+    const_iterator end() const noexcept {
+        const uint8_t* first = data();
+        return first == nullptr ? nullptr : first + size();
+    }
+    iterator begin() { return data(); }
+    iterator end() {
+        uint8_t* first = data();
+        return first == nullptr ? nullptr : first + size();
+    }
+
+    const uint8_t& operator[](size_t index) const noexcept {
+        return Payload(storage_)[index];
+    }
+
+    uint8_t& operator[](size_t index) {
+        Detach();
+        return Payload(storage_)[index];
+    }
+
+    void clear() noexcept { Reset(nullptr); }
+
+    void resize(size_t count) { resize(count, uint8_t{0}); }
+
+    void resize(size_t count, uint8_t value) {
+        if (count == 0) {
+            clear();
+            return;
+        }
+        if (count == size()) return;
+        Storage* replacement = MakeFilledStorage(count, value);
+        const size_t retained = std::min(count, size());
+        if (retained != 0)
+            std::memcpy(Payload(replacement),
+                        Payload(storage_),
+                        retained);
+        Reset(replacement);
+    }
+
+    template <typename InputIt,
+              std::enable_if_t<!std::is_integral_v<InputIt>, int> = 0>
+    void assign(InputIt first, InputIt last) {
+        std::vector<uint8_t> bytes(first, last);
+        Reset(MakeStorage(bytes.data(), bytes.size()));
+    }
+
+    void swap(SharedFenceBytes& other) noexcept {
+        std::swap(storage_, other.storage_);
+    }
+
+    friend bool operator==(const SharedFenceBytes& lhs,
+                           const SharedFenceBytes& rhs) noexcept {
+        return lhs.size() == rhs.size() &&
+               (lhs.empty() ||
+                std::memcmp(lhs.data(), rhs.data(), lhs.size()) == 0);
+    }
+
+    friend bool operator!=(const SharedFenceBytes& lhs,
+                           const SharedFenceBytes& rhs) noexcept {
+        return !(lhs == rhs);
+    }
+
+    template <typename Allocator>
+    friend bool operator==(const SharedFenceBytes& lhs,
+                           const std::vector<uint8_t, Allocator>& rhs) {
+        return lhs.size() == rhs.size() &&
+               (lhs.empty() ||
+                std::memcmp(lhs.data(), rhs.data(), lhs.size()) == 0);
+    }
+
+    template <typename Allocator>
+    friend bool operator!=(const SharedFenceBytes& lhs,
+                           const std::vector<uint8_t, Allocator>& rhs) {
+        return !(lhs == rhs);
+    }
+
+    template <typename Allocator>
+    friend bool operator==(const std::vector<uint8_t, Allocator>& lhs,
+                           const SharedFenceBytes& rhs) {
+        return rhs == lhs;
+    }
+
+    template <typename Allocator>
+    friend bool operator!=(const std::vector<uint8_t, Allocator>& lhs,
+                           const SharedFenceBytes& rhs) {
+        return !(rhs == lhs);
+    }
+
+    // Requested bytes attributed to the exact bucket-metadata ledger for the
+    // unique owner and its payload. Copies deliberately report the same
+    // allocation; physical ownership sums must de-duplicate by identity.
+    size_t tracked_requested_bytes() const noexcept {
+        return storage_ == nullptr
+            ? 0
+            : AllocationUnits(storage_->size) * sizeof(AllocationUnit);
+    }
+
+    const void* storage_identity() const noexcept { return storage_; }
+
+private:
+    struct Storage {
+        explicit Storage(uint32_t payload_size) noexcept
+            : references(1), size(payload_size) {}
+
+        std::atomic<uint32_t> references;
+        uint32_t size;
+    };
+    static_assert(sizeof(Storage) == 8,
+                  "shared fence allocation header must stay compact");
+
+    using AllocationUnit = uint64_t;
+
+    static size_t AllocationUnits(uint32_t payload_size) noexcept {
+        constexpr size_t unit = sizeof(AllocationUnit);
+        const size_t bytes = sizeof(Storage) + payload_size;
+        return (bytes + unit - 1) / unit;
+    }
+
+    static Storage* AllocateStorage(size_t payload_size) {
+        if (payload_size == 0) return nullptr;
+        if (payload_size > UINT32_MAX)
+            throw std::length_error("fence image exceeds 32-bit size");
+        const uint32_t size32 = static_cast<uint32_t>(payload_size);
+        const size_t units = AllocationUnits(size32);
+        std::allocator<AllocationUnit> allocator;
+        AllocationUnit* allocation = allocator.allocate(units);
+        RecordBucketMetadataAllocation(
+            allocation, units * sizeof(AllocationUnit),
+            BucketMetadataAllocationKind::kFenceImage);
+        return ::new (static_cast<void*>(allocation)) Storage(size32);
+    }
+
+    static uint8_t* Payload(Storage* storage) noexcept {
+        return storage == nullptr
+            ? nullptr
+            : reinterpret_cast<uint8_t*>(storage) + sizeof(Storage);
+    }
+
+    static const uint8_t* Payload(const Storage* storage) noexcept {
+        return storage == nullptr
+            ? nullptr
+            : reinterpret_cast<const uint8_t*>(storage) + sizeof(Storage);
+    }
+
+    static Storage* MakeStorage(const uint8_t* bytes, size_t size) {
+        Storage* storage = AllocateStorage(size);
+        if (storage != nullptr) std::memcpy(Payload(storage), bytes, size);
+        return storage;
+    }
+
+    static Storage* MakeFilledStorage(size_t size, uint8_t value) {
+        Storage* storage = AllocateStorage(size);
+        if (storage != nullptr) std::memset(Payload(storage), value, size);
+        return storage;
+    }
+
+    static void Retain(Storage* storage) noexcept {
+        if (storage == nullptr) return;
+        if (storage->references.fetch_add(1, std::memory_order_relaxed) ==
+            UINT32_MAX) {
+            std::abort();
+        }
+    }
+
+    static void Release(Storage* storage) noexcept {
+        if (storage == nullptr) return;
+        if (storage->references.fetch_sub(1, std::memory_order_acq_rel) != 1)
+            return;
+        const size_t units = AllocationUnits(storage->size);
+        storage->~Storage();
+        RecordBucketMetadataDeallocation(
+            storage, units * sizeof(AllocationUnit),
+            BucketMetadataAllocationKind::kFenceImage);
+        std::allocator<AllocationUnit> allocator;
+        allocator.deallocate(
+            reinterpret_cast<AllocationUnit*>(storage), units);
+    }
+
+    void Reset(Storage* storage) noexcept {
+        Release(storage_);
+        storage_ = storage;
+    }
+
+    void Detach() {
+        if (storage_ == nullptr ||
+            storage_->references.load(std::memory_order_acquire) == 1)
+            return;
+        Storage* detached = MakeStorage(Payload(storage_), storage_->size);
+        Release(storage_);
+        storage_ = detached;
+    }
+
+    Storage* storage_ = nullptr;
+};
+
 // Chunk entry for hierarchical binary search
 // Each chunk represents a contiguous range of pages with non-overlapping key ranges
 struct ChunkEntry {
@@ -194,11 +508,12 @@ struct ChunkEntry {
     uint32_t num_separators = 0;
     
     // Compressed chunk data (zstd-compressed separators within this chunk).
-    // Its vector already owns the authoritative length; retaining a second
-    // size_t cost eight bytes per resident chunk and could disagree with it.
-    BucketMetadataBytes compressed_data;
+    // The immutable owner has the authoritative length and is shared by
+    // progressive snapshots; retaining another size_t here would waste eight
+    // bytes per resident chunk and could disagree with it.
+    SharedFenceBytes compressed_data;
 };
-static_assert(sizeof(ChunkEntry) == 56,
+static_assert(sizeof(ChunkEntry) == 40,
               "ChunkEntry resident layout changed unexpectedly");
 
 // Bucket metadata: in-memory representation of bucket metadata files

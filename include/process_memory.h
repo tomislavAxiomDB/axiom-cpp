@@ -44,9 +44,13 @@ struct ProcessMemorySnapshot {
     VmaMemoryUsage axiom_memtable_aux;
     VmaMemoryUsage axiom_reader_buffers;
     VmaMemoryUsage axiom_reader_work;
+    VmaMemoryUsage axiom_flush_write_buffers;
+    VmaMemoryUsage axiom_compaction_write_buffers;
     VmaMemoryUsage axiom_wal_buffers;
     VmaMemoryUsage axiom_flush_work;
     VmaMemoryUsage axiom_compaction_work;
+    VmaMemoryUsage axiom_route_scratch;
+    VmaMemoryUsage axiom_trl_topology;
     VmaMemoryUsage axiom_trl_work;
     VmaMemoryUsage axiom_other;
 

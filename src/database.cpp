@@ -32,6 +32,7 @@
 #include <atomic>
 #include <limits>
 #include <stdexcept>
+#include "absl/container/inlined_vector.h"
 
 namespace axiom {
 
@@ -1137,7 +1138,28 @@ bool Database::TierWantsMerge(uint32_t tier) const {
     if (k_above == 0) return false;
     if (tier == 1 && FusedL0GenerationReady()) return true;
     if (tier - 1 == 0) return L0GenerationReadyOnDisk();
-    return bucket_id_allocator_->GetCompleteRunsInTier(tier - 1).size() >= k_above;
+
+    const size_t upstream_runs =
+        bucket_id_allocator_->GetCompleteRunsInTier(tier - 1).size();
+    const size_t num_tiers = bucket_id_allocator_->NumTiers();
+    if (static_cast<size_t>(tier) + 2u == num_tiers) {
+        // A stable-bottom fold is orders of magnitude longer than an upper
+        // promotion. Waiting until the feeder is itself full consumes all of
+        // the only structural runway before starting that fold. The remaining
+        // upper tiers then fill while it runs, all memtable reservations become
+        // live, and the next rotation blocks every writer in Reserve() (22.43 s
+        // in the 1B run).
+        //
+        // One completed feeder run is real downstream demand, not speculative
+        // fill-driven compaction: this full penultimate cohort must be folded
+        // before that feeder can eventually drain into it. Start at that first
+        // demand signal and let the feeder's still-empty slots absorb arrivals
+        // during the fold. This changes no tier capacity, memory limit, or fold
+        // frequency; it only moves unavoidable work earlier within the same
+        // structural cycle.
+        return upstream_runs != 0;
+    }
+    return upstream_runs >= k_above;
 }
 
 uint32_t Database::RunsPerMergeForTier(uint32_t tier) const {
@@ -3033,7 +3055,7 @@ bool Database::Get(const uint8_t* key, size_t key_len,
     // destruction drains readers (WaitForReaders), which is what keeps a key in
     // flight to disk continuously findable.
     struct SetReaderGuard {
-        std::vector<MemtableSet*> sets;
+        absl::InlinedVector<MemtableSet*, 8> sets;
         ~SetReaderGuard() { for (MemtableSet* s : sets) s->ReleaseReader(); }
     } reader_guard;
 
@@ -3110,7 +3132,7 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                             std::chrono::steady_clock::now() - t0).count()));
                 }
             } probe_timer{this, pr0};
-            auto memtables = active->GetMemtables();
+            const auto& memtables = active->GetMemtables();
             // memtable_checks.fetch_add(memtables.size());
             // if (debug) {
             //     std::cout << "[Get #" << call_num << "] Checking " << memtables.size() << " memtables" << std::endl;
@@ -3202,7 +3224,7 @@ bool Database::Get(const uint8_t* key, size_t key_len,
         // Newest-first order is preserved (flush_queue_ back-to-front, then
         // flushing_sets_ back-to-front), which is what makes the newest value
         // for a key win.
-        std::vector<MemtableSet*> rotated;
+        absl::InlinedVector<MemtableSet*, 8> rotated;
         {
             const auto fq1 = std::chrono::steady_clock::now();
             std::lock_guard<std::mutex> lock(flush_queue_mutex_);
@@ -3234,7 +3256,7 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                 }
                 continue;
             }
-            auto memtables = s->GetMemtables();
+            const auto& memtables = s->GetMemtables();
             std::vector<uint8_t> best_val;
             uint64_t best_seq = 0;
             bool have = false;
@@ -3273,7 +3295,7 @@ bool Database::Get(const uint8_t* key, size_t key_len,
     //                           publish, and memtables are searched first)
     //   stale / commit-race  -> skip + flag; a miss re-resolves on the
     //                           bounded retry ladder (races are microseconds)
-    std::vector<uint16_t> bucket_order;   // numeric: no per-candidate string
+    absl::InlinedVector<uint16_t, 8> bucket_order;  // numeric, usually one
     bool had_unresolved = false;
     auto resolve_candidates = [&](std::vector<uint16_t>& candidates) {
         bucket_order.clear();
@@ -3303,7 +3325,7 @@ bool Database::Get(const uint8_t* key, size_t key_len,
             candidates.erase(std::unique(candidates.begin(), candidates.end()),
                              candidates.end());
         }
-        std::vector<std::pair<uint64_t, uint16_t>> by_recency;  // (max_seq, bucket)
+        absl::InlinedVector<std::pair<uint64_t, uint16_t>, 8> by_recency;
         by_recency.reserve(candidates.size());
         // L2 has one stable route identity. Resolve it from the full lookup key
         // and the published partition frontiers to exactly one physical run.
@@ -3354,7 +3376,7 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                 }
             }
         }
-        std::vector<uint16_t> unresolved;
+        absl::InlinedVector<uint16_t, 4> unresolved;
         std::unordered_map<uint16_t, std::vector<uint16_t>> pending;
         std::unordered_set<uint16_t> pending_flush_values;
         {
@@ -3382,7 +3404,7 @@ bool Database::Get(const uint8_t* key, size_t key_len,
             }
             by_recency.push_back({range->second, v});
         }
-        std::vector<uint16_t> pending_outputs;
+        absl::InlinedVector<uint16_t, 4> pending_outputs;
         if (!unresolved.empty()) {
             for (uint16_t v : unresolved) {
                 bool pending_flush = false, pending_merge = false;
@@ -3445,7 +3467,7 @@ bool Database::Get(const uint8_t* key, size_t key_len,
         }
         for (const auto& [out, inputs] : pending) {
             bucket_order.push_back(out);
-            std::vector<std::pair<uint64_t, uint16_t>> input_recency;
+            absl::InlinedVector<std::pair<uint64_t, uint16_t>, 8> input_recency;
             input_recency.reserve(inputs.size());
             for (uint16_t in : inputs) {
                 // The pending-merge descriptor outlives physical input
@@ -3471,7 +3493,7 @@ bool Database::Get(const uint8_t* key, size_t key_len,
         }
         // An input may already be a genuine TRL candidate. Preserve the first
         // occurrence (output-before-input ordering) and avoid duplicate I/O.
-        std::vector<uint16_t> unique_order;
+        absl::InlinedVector<uint16_t, 8> unique_order;
         unique_order.reserve(bucket_order.size());
         for (uint16_t v : bucket_order) {
             if (std::find(unique_order.begin(), unique_order.end(), v) == unique_order.end())
@@ -3538,7 +3560,9 @@ bool Database::Get(const uint8_t* key, size_t key_len,
         uint16_t physical = 0;
         bool active = false;
     };
-    std::unordered_map<uint16_t, PreleasedCandidate> preleased;
+    // bucket_order is already unique and stable. Keep leases in the same
+    // order instead of allocating a hash table and one node per disk Get.
+    absl::InlinedVector<PreleasedCandidate, 8> preleased;
     preleased.reserve(bucket_order.size());
     {
         std::shared_lock<std::shared_mutex> metadata_lock(bucket_metadata_mutex_);
@@ -3556,8 +3580,8 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                 std::abort();
             }
             bucket_reader_refs_[resolved].fetch_add(1, std::memory_order_acq_rel);
-            preleased.emplace(bucket_id,
-                              PreleasedCandidate{it->second, resolved, true});
+            preleased.push_back(
+                PreleasedCandidate{it->second, resolved, true});
         }
     }
     if (route_lifetime_lock.owns_lock()) route_lifetime_lock.unlock();
@@ -3569,14 +3593,16 @@ bool Database::Get(const uint8_t* key, size_t key_len,
             reader_quiesce_cv_.notify_all();
     };
     auto release_all_preleases = [&]() {
-        for (auto& kv : preleased) release_prelease(kv.second);
+        for (auto& lease : preleased) release_prelease(lease);
     };
 
     // Exactly one resolution and one probe pass. Publication precedes route
     // retirement, and the preleases keep selected physical files alive.
     {
-        for (const uint16_t bucket_id : bucket_order) {
-            auto& lease = preleased.at(bucket_id);
+        for (size_t candidate_index = 0;
+             candidate_index < bucket_order.size(); ++candidate_index) {
+            const uint16_t bucket_id = bucket_order[candidate_index];
+            auto& lease = preleased[candidate_index];
             std::shared_ptr<const BucketMetadata> metadata_ptr = lease.metadata;
             auto release_reader_lease = [&]() {
                 release_prelease(lease);
@@ -4013,7 +4039,8 @@ void Database::ForceFlush() {
         std::lock_guard<std::shared_mutex> lock(active_set_mutex_);
         if (active_memtable_set_.load(std::memory_order_relaxed)) {
             // Check if any memtables have data
-            auto memtables = active_memtable_set_.load(std::memory_order_relaxed)->GetMemtables();
+            const auto& memtables =
+                active_memtable_set_.load(std::memory_order_relaxed)->GetMemtables();
             bool has_data = false;
             for (Memtable* memtable : memtables) {
                 if (memtable->GetSize() > 0) {
@@ -5532,15 +5559,19 @@ bool Database::TryCompactOneTier() {
             },
             [this, &input_ids, combined_bottom](
                 CompactionFragmentCommit&& commit) {
-                // Block new candidate resolution, atomically replace the
-                // destination/source metadata views, then drain every reader
-                // that preleased an older source view. CompactRuns unlinks
-                // only after this callback returns.
+                // Block new candidate resolution and atomically replace the
+                // destination/source metadata views. A physical source-prefix
+                // retirement then drains preleased readers before CompactRuns
+                // unlinks it. View-only whole-level epochs retain those files
+                // as recovery inputs, so old snapshots decay by shared ownership
+                // without a synchronous reader barrier.
+                const bool retire_source_files = commit.retire_source_files;
                 std::vector<uint16_t> source_bucket_numbers;
                 source_bucket_numbers.reserve(commit.sources.size());
-                for (const BucketMetadata& source : commit.sources) {
+                for (const auto& source : commit.sources) {
+                    if (source == nullptr) std::abort();
                     source_bucket_numbers.push_back(
-                        static_cast<uint16_t>(source.bucket_number));
+                        static_cast<uint16_t>(source->bucket_number));
                 }
                 const auto visibility_wait_start =
                     std::chrono::steady_clock::now();
@@ -5582,9 +5613,9 @@ bool Database::TryCompactOneTier() {
                     // here and move directly into immutable shared publication.
                     PublishBucketMetadataLocked(out_num,
                                                 std::move(commit.output));
-                    for (BucketMetadata& source : commit.sources) {
+                    for (auto& source : commit.sources) {
                         const uint16_t source_num = static_cast<uint16_t>(
-                            source.bucket_number);
+                            source->bucket_number);
                         PublishBucketMetadataLocked(source_num,
                                                     std::move(source));
                     }
@@ -5603,7 +5634,7 @@ bool Database::TryCompactOneTier() {
                         std::chrono::duration_cast<std::chrono::nanoseconds>(
                             visibility_released - visibility_acquired).count()),
                     std::memory_order_relaxed);
-                if (!source_bucket_numbers.empty()) {
+                if (retire_source_files && !source_bucket_numbers.empty()) {
                     const auto reader_wait_start =
                         std::chrono::steady_clock::now();
                     std::unique_lock<std::mutex> wait_lock(reader_quiesce_mutex_);
@@ -5624,8 +5655,8 @@ bool Database::TryCompactOneTier() {
                                 .count()),
                         std::memory_order_relaxed);
                     wait_lock.unlock();
-                    // Readers of the superseded source snapshot can acquire an
-                    // FD after its metadata replacement. The zero-ref point
+                    // Readers of the superseded source snapshot can acquire
+                    // an FD after its metadata replacement. The zero-ref point
                     // proves none remain; remove their late entries before
                     // CompactRuns unlinks the retired SST prefixes.
                     for (uint16_t source_num : source_bucket_numbers)
@@ -5634,7 +5665,18 @@ bool Database::TryCompactOneTier() {
             },
             memory_inputs.empty() ? nullptr : &memory_inputs,
             flush_sort_executor_.get(),
-            compaction_executor_.get());
+            compaction_executor_.get(),
+            [this](const std::string& bucket_id)
+                -> std::shared_ptr<const BucketMetadata> {
+                const uint16_t bucket_num = static_cast<uint16_t>(
+                    bucket_id_allocator_->ParseBucketId(bucket_id));
+                std::shared_lock<std::shared_mutex> lock(
+                    bucket_metadata_mutex_);
+                const auto it = bucket_metadata_.find(bucket_num);
+                return it == bucket_metadata_.end()
+                    ? std::shared_ptr<const BucketMetadata>{}
+                    : it->second;
+            });
 
         // Input metadata and redirects retire atomically inside the reader
         // epoch barrier above. Keeping a second, post-return redirect cleanup
@@ -6100,31 +6142,39 @@ void Database::PublishBucketMetadataLocked(const std::string& bucket_id, BucketM
 }
 
 void Database::PublishBucketMetadataLocked(uint16_t bucket_num, BucketMetadata md) {
-    // Publication is the single ownership boundary after which BucketMetadata
-    // is immutable.  Derive the physical read extent once here instead of
-    // rescanning every fence chunk on every 4 KiB foreground read.  This also
-    // refreshes copied-and-mutated progressive snapshots before republishing.
-    md.CacheNumPagesForPublication();
-    const uint64_t new_pages = static_cast<uint64_t>(md.num_pages());
-    const size_t new_chunks = md.chunks.size();
-    const size_t new_sstables = md.sstable_ids.size();
-    const size_t new_ranges = md.published_key_ranges.size();
+    // Charge the immutable object and its shared-owner control block to the
+    // same exact ledger as every dynamic field it owns.  Using make_shared
+    // here left the BucketMetadata object itself in the residual malloc pool.
+    auto shared = std::allocate_shared<BucketMetadata>(
+        BucketMetadataAllocator<BucketMetadata>{}, std::move(md));
+    PublishBucketMetadataLocked(bucket_num, std::move(shared));
+}
+
+void Database::PublishBucketMetadataLocked(
+    uint16_t bucket_num, std::shared_ptr<BucketMetadata> md) {
+    if (md == nullptr || md->bucket_number != bucket_num) {
+        std::cerr << "FATAL: invalid shared BucketMetadata publication"
+                  << std::endl;
+        std::abort();
+    }
+    md->CacheNumPagesForPublication();
+    const uint64_t new_pages = static_cast<uint64_t>(md->num_pages());
+    const size_t new_chunks = md->chunks.size();
+    const size_t new_sstables = md->sstable_ids.size();
+    const size_t new_ranges = md->published_key_ranges.size();
     auto it = bucket_metadata_.find(bucket_num);
     const bool replacing = it != bucket_metadata_.end();
     if (replacing) {
-        // Sealed SSTs are immutable within one live run. Progressive output
-        // snapshots and trimmed source snapshots therefore keep the run's
-        // incarnation and reuse cache entries for unchanged SST ids.
-        md.fd_cache_incarnation = it->second->fd_cache_incarnation;
+        md->fd_cache_incarnation = it->second->fd_cache_incarnation;
     } else {
         if (next_fd_cache_incarnation_ == 0) {
             std::cerr << "FATAL: FD-cache bucket incarnation exhausted"
                       << std::endl;
             std::abort();
         }
-        md.fd_cache_incarnation = next_fd_cache_incarnation_++;
+        md->fd_cache_incarnation = next_fd_cache_incarnation_++;
     }
-    auto shared = std::make_shared<const BucketMetadata>(std::move(md));
+    std::shared_ptr<const BucketMetadata> shared = std::move(md);
     if (it != bucket_metadata_.end()) {
         // Re-publish of a live id (recovery/reload): discount the old extent
         // first. Readers already holding the old pointer keep a valid object —
@@ -6494,7 +6544,7 @@ void Database::FlushMemtableSets(
     // numbers, not input order, choose the winner for duplicate keys.
     std::vector<Memtable*> memtables;
     for (const auto& item : flush_batch) {
-        std::vector<Memtable*> set_memtables = item.first->GetMemtables();
+        const auto& set_memtables = item.first->GetMemtables();
         memtables.insert(memtables.end(), set_memtables.begin(), set_memtables.end());
     }
 

@@ -198,8 +198,12 @@ VmaMemoryUsage ProcessMemorySnapshot::AxiomMappedTotal() const {
     return Sum({axiom_mmap_large, axiom_memtable_arena,
                 axiom_memtable_records, axiom_memtable_aux,
                 axiom_reader_buffers, axiom_reader_work,
+                axiom_flush_write_buffers,
+                axiom_compaction_write_buffers,
                 axiom_wal_buffers, axiom_flush_work,
-                axiom_compaction_work, axiom_trl_work, axiom_other});
+                axiom_compaction_work, axiom_route_scratch,
+                axiom_trl_topology,
+                axiom_trl_work, axiom_other});
 }
 
 VmaMemoryUsage ProcessMemorySnapshot::GlibcArenaTotal() const {
@@ -325,12 +329,20 @@ ProcessMemorySnapshot ReadProcessMemorySnapshotFile(
             category = &result.axiom_reader_buffers;
         else if (IsNamed(vma.path, "axiom-reader-work"))
             category = &result.axiom_reader_work;
+        else if (IsNamed(vma.path, "axiom-flush-write-buffer"))
+            category = &result.axiom_flush_write_buffers;
+        else if (IsNamed(vma.path, "axiom-compaction-write-buffer"))
+            category = &result.axiom_compaction_write_buffers;
         else if (IsNamed(vma.path, "axiom-wal-buffer"))
             category = &result.axiom_wal_buffers;
         else if (IsNamed(vma.path, "axiom-flush-work"))
             category = &result.axiom_flush_work;
         else if (IsNamed(vma.path, "axiom-compaction-work"))
             category = &result.axiom_compaction_work;
+        else if (IsNamed(vma.path, "axiom-route-scratch"))
+            category = &result.axiom_route_scratch;
+        else if (IsNamed(vma.path, "axiom-trl-topology"))
+            category = &result.axiom_trl_topology;
         else if (IsNamed(vma.path, "axiom-trl-work"))
             category = &result.axiom_trl_work;
         else if (vma.path == "[heap]")

@@ -17,12 +17,15 @@
 #include "compaction_read_pipeline.h"
 #include "compaction_route_pipeline.h"
 #include "heap_accounting.h"
+#include "vma_name.h"
 #include <fcntl.h>
+#include <sys/mman.h>
 #include <sys/uio.h>
 #include <unistd.h>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <limits>
 #include <stdexcept>
 #include <system_error>
 #include <cerrno>
@@ -68,8 +71,6 @@ using RouteProducerHashes = TrackedHeapVector<
     uint64_t, TrackedHeapTag::kRouteProducerStaging>;
 using RouteProducerMasks = TrackedHeapVector<
     uint8_t, TrackedHeapTag::kRouteProducerStaging>;
-using RunMetadataIoBytes = TrackedHeapVector<
-    uint8_t, TrackedHeapTag::kRunMetadataIo>;
 std::mutex g_compaction_log_mutex;
 
 // Reuse same validation as flush: pages_before_flush constraints
@@ -1103,16 +1104,18 @@ public:
             bytes % kRouteScratchDirectAlignment != 0) {
             throw std::invalid_argument("invalid direct scratch block size");
         }
-        void* allocation = nullptr;
-        if (posix_memalign(&allocation, kRouteScratchDirectAlignment,
-                           bytes) != 0) {
+        void* allocation = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE,
+                                  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (allocation == MAP_FAILED) {
             throw std::bad_alloc();
         }
+        NameAnonymousVma(allocation, bytes, "axiom-route-scratch");
         data_ = static_cast<uint8_t*>(allocation);
         bytes_ = bytes;
-        RecordTrackedHeapAllocation(
-            TrackedHeapTag::kRouteDirectScratch, data_, bytes_);
-        std::memset(data_, 0, bytes_);
+        // Fresh anonymous pages are already zeroed. Besides avoiding a
+        // redundant faulting pass, mmap keeps the burst of one aligned block
+        // per route domain out of ptmalloc's arenas. munmap below returns the
+        // phase-bounded footprint to the kernel deterministically.
     }
 
     uint8_t* data() { return data_; }
@@ -1122,9 +1125,7 @@ public:
 private:
     void Release() noexcept {
         if (data_ == nullptr) return;
-        RecordTrackedHeapDeallocation(
-            TrackedHeapTag::kRouteDirectScratch, data_, bytes_);
-        std::free(data_);
+        (void)::munmap(data_, bytes_);
         data_ = nullptr;
         bytes_ = 0;
     }
@@ -3090,34 +3091,70 @@ static void WaitBottomEpochRoutes(BottomEpochRouteTransfer& transfer) {
     }
 }
 
-// Serialize every not-yet-drained chunk entry onto the bmeta byte stream.
-// (Was duplicated at the sstable-rotation and end-of-run sites.)
-void DrainChunksToBmeta(const BucketMetadataVector<ChunkEntry>& chunk_objects,
-                        size_t& chunks_written,
-                        RunMetadataIoBytes& bmeta_buf) {
-    while (chunks_written < chunk_objects.size()) {
-        const ChunkEntry& chunk = chunk_objects[chunks_written];
-        const size_t compressed_size = chunk.compressed_data.size();
-        size_t compressed_length_varint_size = VarintSize(compressed_size);
-        size_t total_chunk_entry_size = 2 * sizeof(uint64_t) + sizeof(uint32_t) +
-            compressed_length_varint_size + compressed_size;
-        RunMetadataIoBytes chunk_entry(total_chunk_entry_size);
-        size_t offset = 0;
-        uint64_t start_page_le = chunk.start_page_index;
-        std::memcpy(chunk_entry.data() + offset, &start_page_le, sizeof(uint64_t));
-        offset += sizeof(uint64_t);
-        uint64_t end_page_le = chunk.end_page_index;
-        std::memcpy(chunk_entry.data() + offset, &end_page_le, sizeof(uint64_t));
-        offset += sizeof(uint64_t);
-        uint32_t num_separators_le = chunk.num_separators;
-        std::memcpy(chunk_entry.data() + offset, &num_separators_le, sizeof(uint32_t));
-        offset += sizeof(uint32_t);
-        EncodeVarint(chunk_entry.data() + offset, compressed_length_varint_size, compressed_size);
-        offset += compressed_length_varint_size;
-        std::memcpy(chunk_entry.data() + offset, chunk.compressed_data.data(), compressed_size);
-        bmeta_buf.insert(bmeta_buf.end(), chunk_entry.begin(), chunk_entry.end());
-        chunks_written++;
+bool WriteRunMetadataBytes(int fd, const uint8_t* data, size_t size,
+                           std::error_code& error) {
+    while (size != 0) {
+        const ssize_t written = ::write(fd, data, size);
+        if (written > 0) {
+            data += static_cast<size_t>(written);
+            size -= static_cast<size_t>(written);
+            continue;
+        }
+        if (written < 0 && errno == EINTR) continue;
+        error = written < 0
+            ? std::error_code(errno, std::system_category())
+            : std::make_error_code(std::errc::io_error);
+        return false;
     }
+    return true;
+}
+
+template <typename WriteBody>
+bool AtomicWriteRunMetadataFile(const std::string& path,
+                                WriteBody&& write_body,
+                                std::error_code& error) {
+    const std::string tmp = path + ".tmp";
+    const int fd = ::open(tmp.c_str(),
+                          O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) {
+        error = std::error_code(errno, std::system_category());
+        return false;
+    }
+
+    const auto discard_tmp = [&] {
+        (void)::close(fd);
+        std::error_code ignored;
+        std::filesystem::remove(tmp, ignored);
+    };
+    if (!write_body(fd, error)) {
+        if (!error) error = std::make_error_code(std::errc::io_error);
+        discard_tmp();
+        return false;
+    }
+
+    int sync_result;
+    do {
+        sync_result = ::fsync(fd);
+    } while (sync_result != 0 && errno == EINTR);
+    if (sync_result != 0) {
+        error = std::error_code(errno, std::system_category());
+        discard_tmp();
+        return false;
+    }
+    if (::close(fd) != 0) {
+        error = std::error_code(errno, std::system_category());
+        std::error_code ignored;
+        std::filesystem::remove(tmp, ignored);
+        return false;
+    }
+
+    std::filesystem::rename(tmp, path, error);
+    if (error) {
+        std::error_code ignored;
+        std::filesystem::remove(tmp, ignored);
+        return false;
+    }
+    return true;
 }
 
 // Atomically persist a run's three metadata files (bmeta/vpmeta/csmeta) from
@@ -3131,82 +3168,96 @@ bool WriteRunMetaFilesAtomic(const std::string& data_directory,
                              const std::string& bucket_id,
                              const BucketMetadata& meta,
                              std::error_code& error) {
-    RunMetadataIoBytes bmeta_buf;
-    {
-        size_t drained = 0;
-        DrainChunksToBmeta(meta.chunks, drained, bmeta_buf);
-    }
-    RunMetadataIoBytes csmeta_buf;
-    {
-        size_t total_size = 0;
-        for (const auto& sep : meta.chunk_separators)
-            total_size += VarintSize(sep.size()) + sep.size();
-        csmeta_buf.resize(total_size);
-        size_t offset = 0;
-        for (const auto& sep : meta.chunk_separators) {
-            const size_t varint_size = VarintSize(sep.size());
-            EncodeVarint(csmeta_buf.data() + offset, varint_size, sep.size());
-            offset += varint_size;
-            std::memcpy(csmeta_buf.data() + offset, sep.data(), sep.size());
-            offset += sep.size();
-        }
-    }
-    struct OneFile {
-        std::string path;
-        const uint8_t* data;
-        size_t size;
-    };
     const std::string base = data_directory + "/" + bucket_id;
-    const OneFile files[3] = {
-        {base + ".bmeta", bmeta_buf.data(), bmeta_buf.size()},
-        {base + ".vpmeta", meta.valid_pages_bitmap.data(), meta.valid_pages_bitmap.size()},
-        {base + ".csmeta", csmeta_buf.data(), csmeta_buf.size()},
-    };
-    for (const OneFile& f : files) {
-        const std::string tmp = f.path + ".tmp";
-        int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (fd < 0) {
-            const int e_ = errno;
-            std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__
-                      << " errno=" << e_ << std::endl;
-            error = std::error_code(e_, std::system_category());
-            return false;
-        }
-        if (f.size != 0) {
-            const ssize_t n = write(fd, f.data, f.size);
-            if (n < 0 || static_cast<size_t>(n) != f.size) {
-                const int e_ = errno;
-                std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__
-                          << " short-or-err meta write, errno=" << e_ << std::endl;
-                error = (n < 0) ? std::error_code(e_, std::system_category())
-                                : std::make_error_code(std::errc::io_error);
-                close(fd);
-                std::error_code ec;
-                std::filesystem::remove(tmp, ec);
-                return false;
-            }
-        }
-        if (fsync(fd) < 0) {
-            const int e_ = errno;
-            std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__
-                      << " errno=" << e_ << std::endl;
-            error = std::error_code(e_, std::system_category());
-            close(fd);
-            std::error_code ec;
-            std::filesystem::remove(tmp, ec);
-            return false;
-        }
-        close(fd);
-        std::error_code rec;
-        std::filesystem::rename(tmp, f.path, rec);
-        if (rec) {
-            std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__
-                      << " meta rename: " << rec.message() << std::endl;
-            error = rec;
-            std::error_code ec;
-            std::filesystem::remove(tmp, ec);
-            return false;
-        }
+
+    // Stream the compatibility images from their already-resident fields.
+    // Building a second, contiguous bmeta image transiently allocated 99.82 MiB
+    // at 1B and left most of its glibc arena resident after publication.
+    if (!AtomicWriteRunMetadataFile(
+            base + ".bmeta",
+            [&](int fd, std::error_code& io_error) {
+                std::array<uint8_t,
+                           2 * sizeof(uint64_t) + sizeof(uint32_t) +
+                               VARINT_MAX_BYTES> header{};
+                for (const ChunkEntry& chunk : meta.chunks) {
+                    const size_t compressed_size = chunk.compressed_data.size();
+                    if (compressed_size > std::numeric_limits<uint32_t>::max()) {
+                        io_error = std::make_error_code(
+                            std::errc::value_too_large);
+                        return false;
+                    }
+                    size_t offset = 0;
+                    std::memcpy(header.data() + offset,
+                                &chunk.start_page_index, sizeof(uint64_t));
+                    offset += sizeof(uint64_t);
+                    std::memcpy(header.data() + offset,
+                                &chunk.end_page_index, sizeof(uint64_t));
+                    offset += sizeof(uint64_t);
+                    std::memcpy(header.data() + offset,
+                                &chunk.num_separators, sizeof(uint32_t));
+                    offset += sizeof(uint32_t);
+                    const size_t encoded = EncodeVarint(
+                        header.data() + offset, VARINT_MAX_BYTES,
+                        static_cast<uint32_t>(compressed_size));
+                    if (encoded == 0) {
+                        io_error = std::make_error_code(
+                            std::errc::invalid_argument);
+                        return false;
+                    }
+                    offset += encoded;
+                    if (!WriteRunMetadataBytes(
+                            fd, header.data(), offset, io_error) ||
+                        !WriteRunMetadataBytes(
+                            fd, chunk.compressed_data.data(), compressed_size,
+                            io_error)) {
+                        return false;
+                    }
+                }
+                return true;
+            },
+            error)) {
+        return false;
+    }
+    if (!AtomicWriteRunMetadataFile(
+            base + ".vpmeta",
+            [&](int fd, std::error_code& io_error) {
+                return WriteRunMetadataBytes(
+                    fd, meta.valid_pages_bitmap.data(),
+                    meta.valid_pages_bitmap.size(), io_error);
+            },
+            error)) {
+        return false;
+    }
+    if (!AtomicWriteRunMetadataFile(
+            base + ".csmeta",
+            [&](int fd, std::error_code& io_error) {
+                std::array<uint8_t, VARINT_MAX_BYTES> length{};
+                for (const auto& separator : meta.chunk_separators) {
+                    if (separator.size() >
+                        std::numeric_limits<uint32_t>::max()) {
+                        io_error = std::make_error_code(
+                            std::errc::value_too_large);
+                        return false;
+                    }
+                    const size_t encoded = EncodeVarint(
+                        length.data(), length.size(),
+                        static_cast<uint32_t>(separator.size()));
+                    if (encoded == 0) {
+                        io_error = std::make_error_code(
+                            std::errc::invalid_argument);
+                        return false;
+                    }
+                    if (!WriteRunMetadataBytes(
+                            fd, length.data(), encoded, io_error) ||
+                        !WriteRunMetadataBytes(
+                            fd, separator.data(), separator.size(), io_error)) {
+                        return false;
+                    }
+                }
+                return true;
+            },
+            error)) {
+        return false;
     }
     // The legacy triplet remains for compatibility and tooling, but rmeta is
     // the single recovery commit point. A crash before this rename observes
@@ -5011,7 +5062,9 @@ std::optional<BucketMetadata> CompactRuns(
         on_fragment_commit,
     const std::vector<CompactionMemtableInput>* memory_inputs,
     FlushSortExecutor* sort_executor,
-    CompactionExecutor* compaction_executor) {
+    CompactionExecutor* compaction_executor,
+    const std::function<std::shared_ptr<const BucketMetadata>(
+        const std::string&)>& input_metadata_lookup) {
     const auto t_f0 = std::chrono::steady_clock::now();
     error.clear();
     if (input_bucket_ids.empty() &&
@@ -5094,7 +5147,7 @@ std::optional<BucketMetadata> CompactRuns(
     // its readers from these paths, and the commit tail below deletes exactly
     // these paths (never a re-scan -- the directory has moved on by then).
     std::vector<PartitionInputRun> input_runs;
-    std::vector<BucketMetadata> input_metadata;
+    std::vector<std::shared_ptr<const BucketMetadata>> input_metadata;
     size_t memory_shard_count = 0;
     if (memory_inputs != nullptr) {
         for (const auto& input : *memory_inputs)
@@ -5105,9 +5158,24 @@ std::optional<BucketMetadata> CompactRuns(
     for (size_t input_idx = 0; input_idx < input_bucket_ids.size(); ++input_idx) {
         const std::string& bucket_id = input_bucket_ids[input_idx];
         PartitionInputRun run;
-        BucketMetadata source_meta;
-        error = source_meta.load_from_disk(data_directory, bucket_id);
-        if (error || source_meta.sstable_ids.empty()) {
+        std::shared_ptr<const BucketMetadata> published_source;
+        if (input_metadata_lookup != nullptr)
+            published_source = input_metadata_lookup(bucket_id);
+        std::shared_ptr<const BucketMetadata> source_meta;
+        if (published_source != nullptr &&
+            published_source->bucket_id == bucket_id &&
+            !published_source->sstable_ids.empty()) {
+            source_meta = std::move(published_source);
+        } else {
+            BucketMetadata loaded;
+            error = loaded.load_from_disk(data_directory, bucket_id);
+            if (!error && !loaded.sstable_ids.empty()) {
+                source_meta = std::allocate_shared<BucketMetadata>(
+                    BucketMetadataAllocator<BucketMetadata>{},
+                    std::move(loaded));
+            }
+        }
+        if (error || source_meta == nullptr || source_meta->sstable_ids.empty()) {
             std::cerr << "[compact-enoent] stage=discover input=" << bucket_id
                       << " inputs=[";
             for (const auto& x : input_bucket_ids) std::cerr << " " << x;
@@ -5116,7 +5184,7 @@ std::optional<BucketMetadata> CompactRuns(
             return std::nullopt;
         }
         run.vpmeta_path = data_directory + "/" + bucket_id + ".vpmeta";
-        run.skip_leading_partial = source_meta.leading_partial;
+        run.skip_leading_partial = source_meta->leading_partial;
         if (memory_inputs != nullptr && !memory_inputs->empty()) {
             const auto range = bucket_id_allocator->GetRunSeqRange(
                 bucket_id_allocator->ParseBucketId(bucket_id));
@@ -5130,7 +5198,7 @@ std::optional<BucketMetadata> CompactRuns(
             // disk-only compactions.
             run.recency_rank = input_idx;
         }
-        for (uint64_t sid : source_meta.sstable_ids) {
+        for (uint64_t sid : source_meta->sstable_ids) {
             std::ostringstream path;
             path << data_directory << "/" << bucket_id << "-" << std::hex
                  << std::setfill('0') << std::setw(4) << sid << ".sst";
@@ -5578,7 +5646,8 @@ std::optional<BucketMetadata> CompactRuns(
             return result;
         };
 
-        for (const BucketMetadata& meta : input_metadata) {
+        for (const auto& meta_ptr : input_metadata) {
+            const BucketMetadata& meta = *meta_ptr;
             uint64_t pages = 0;
             for (const ChunkEntry& chunk : meta.chunks) {
                 if (chunk.end_page_index > chunk.start_page_index)
@@ -6277,7 +6346,11 @@ std::optional<BucketMetadata> CompactRuns(
     std::vector<char> fragment_manifested(
         static_cast<size_t>(std::max(1, P_eff)), 0);
     std::vector<uint32_t> manifested_fragments;
-    std::vector<size_t> fragment_retired(input_runs.size(), 0);
+    // Absolute count of source SSTs already removed from both the published
+    // run and input_metadata.  Keeping the compaction-local metadata rebased
+    // to this frontier lets committed prefix fence owners die immediately
+    // instead of retaining a complete source image until CompactRuns returns.
+    std::vector<size_t> fragment_retired(disk_input_count, 0);
     uint64_t fragment_image_writes = 0;
     uint64_t fragment_image_bytes = 0;
     uint64_t fragment_manifest_writes = 0;
@@ -6415,21 +6488,42 @@ std::optional<BucketMetadata> CompactRuns(
                 const size_t sealed_sstables = snap.sstable_ids.size();
                 CompactionFragmentCommit commit;
                 commit.output = std::move(snap);
+                commit.retire_source_files = !whole_source_level_retirement;
                 std::vector<std::vector<std::string>> retired_sst_paths;
-                for (size_t i = 0; i < input_runs.size(); ++i) {
-                    // Whole-level route transfer keeps the complete durable
-                    // source run as its crash-recovery witness. In-memory
-                    // hash domains may retire after their destination domains
-                    // publish, but trimming or unlinking the source here would
-                    // make a mid-transfer restart depend on volatile progress.
-                    if (whole_source_level_retirement) continue;
+                struct MetadataAdvance {
+                    size_t input_index;
+                    size_t absolute_sst_frontier;
+                    std::shared_ptr<const BucketMetadata> suffix;
+                };
+                std::vector<MetadataAdvance> metadata_advances;
+                for (size_t i = 0; i < disk_input_count; ++i) {
+                    // Whole-level route transfer keeps the complete ON-DISK
+                    // source image as its crash-recovery witness. Its
+                    // published in-memory view may still advance to the
+                    // unread suffix: covered keys resolve to the durable
+                    // output fragment through the range redirect, and a
+                    // restart reconstructs from the untouched full image.
                     if (durable_key_frontier == nullptr) continue;
+                    const size_t metadata_base = fragment_retired[i];
+                    if (metadata_base > input_runs[i].sst_paths.size() ||
+                        input_metadata[i]->sstable_ids.size() !=
+                            input_runs[i].sst_paths.size() - metadata_base) {
+                        std::cerr << "[compaction] FATAL: progressive source "
+                                     "metadata frontier mismatch input="
+                                  << i << " base=" << metadata_base
+                                  << " retained="
+                                  << input_metadata[i]->sstable_ids.size()
+                                  << " physical="
+                                  << input_runs[i].sst_paths.size() << std::endl;
+                        std::abort();
+                    }
                     const size_t candidate_page =
-                        input_metadata[i].find_candidate_page(
+                        input_metadata[i]->find_candidate_page(
                             *durable_key_frontier);
                     size_t raw = candidate_page == SIZE_MAX
-                        ? 0
-                        : candidate_page / BucketMetadata::PAGES_PER_SSTABLE;
+                        ? metadata_base
+                        : metadata_base +
+                            candidate_page / BucketMetadata::PAGES_PER_SSTABLE;
                     // Never outrun the merge reader even if corrupt fences
                     // overstate progress.  This is intentionally redundant
                     // with the key ordering invariant and makes the safe side
@@ -6441,37 +6535,70 @@ std::optional<BucketMetadata> CompactRuns(
                     // makes every checkpoint a conventional nonempty run on
                     // recovery and leaves the final ID/marker retirement to
                     // the existing exact route-transfer boundary.
-                    if (!input_metadata[i].sstable_ids.empty())
-                        raw = std::min(raw,
-                            input_metadata[i].sstable_ids.size() - 1);
+                    if (!input_runs[i].sst_paths.empty())
+                        raw = std::min(raw, input_runs[i].sst_paths.size() - 1);
                     size_t target = raw;
                     std::optional<BucketMetadata> trimmed;
-                    while (target > fragment_retired[i]) {
-                        trimmed = input_metadata[i].trim_sstable_prefix(target);
+                    while (target > metadata_base) {
+                        trimmed = input_metadata[i]->trim_sstable_prefix(
+                            target - metadata_base);
                         if (trimmed.has_value()) break;
                         --target;
                     }
-                    if (target <= fragment_retired[i] || !trimmed.has_value())
+                    if (target <= metadata_base || !trimmed.has_value())
                         continue;
+                    if (trimmed->sstable_ids.size() !=
+                        input_runs[i].sst_paths.size() - target) {
+                        std::cerr << "[compaction] FATAL: progressive source "
+                                     "metadata suffix mismatch input="
+                                  << i << " target=" << target
+                                  << " retained="
+                                  << trimmed->sstable_ids.size()
+                                  << " physical="
+                                  << input_runs[i].sst_paths.size() << std::endl;
+                        std::abort();
+                    }
 
-                    persist(
-                        [&] {
-                            return trimmed->save_runmeta_atomic(data_directory);
-                        },
-                        "fragment-source-meta");
-                    commit.sources.push_back(std::move(*trimmed));
-                    std::vector<std::string> retired_paths;
-                    for (size_t s = fragment_retired[i]; s < target; ++s)
-                        retired_paths.push_back(input_runs[i].sst_paths[s]);
-                    retired_sst_paths.push_back(std::move(retired_paths));
-                    fragment_retired[i] = target;
+                    if (commit.retire_source_files) {
+                        persist(
+                            [&] {
+                                return trimmed->save_runmeta_atomic(
+                                    data_directory);
+                            },
+                            "fragment-source-meta");
+                    }
+                    // One immutable suffix is shared by the database map and
+                    // this compaction's frontier. Readers that still hold the
+                    // previous image release it naturally by refcount.
+                    auto shared_suffix =
+                        std::allocate_shared<BucketMetadata>(
+                            BucketMetadataAllocator<BucketMetadata>{},
+                            std::move(*trimmed));
+                    metadata_advances.push_back(
+                        MetadataAdvance{i, target, shared_suffix});
+                    commit.sources.push_back(std::move(shared_suffix));
+                    if (commit.retire_source_files) {
+                        std::vector<std::string> retired_paths;
+                        for (size_t s = metadata_base; s < target; ++s)
+                            retired_paths.push_back(input_runs[i].sst_paths[s]);
+                        retired_sst_paths.push_back(std::move(retired_paths));
+                    }
                 }
 
                 // The owner publishes destination + source suffixes under one
-                // resolver lifetime generation and drains readers holding the
-                // old metadata. Only then may physical names disappear.
-                const size_t source_updates = commit.sources.size();
+                // resolver lifetime generation. Old view-only snapshots decay
+                // by shared ownership. A physical source-prefix retirement
+                // additionally drains source readers before names disappear.
+                const size_t source_view_updates = commit.sources.size();
+                const size_t source_file_updates =
+                    commit.retire_source_files ? source_view_updates : 0;
                 on_fragment_commit(std::move(commit));
+                for (MetadataAdvance& advance : metadata_advances) {
+                    input_metadata[advance.input_index] =
+                        std::move(advance.suffix);
+                    fragment_retired[advance.input_index] =
+                        advance.absolute_sst_frontier;
+                }
                 // A fresh upper output starts read-suppressed so no route can
                 // name data before its first durable metadata image exists.
                 // This callback has now published that image. Unsuppress at
@@ -6488,16 +6615,20 @@ std::optional<BucketMetadata> CompactRuns(
                     for (const std::string& path : paths)
                         UnlinkSstAndTrl(path);
                 }
-                if (source_updates != 0) progressive_source_committed = true;
+                if (source_file_updates != 0)
+                    progressive_source_committed = true;
                 std::cerr << "[tiering] fragment-commit out=" << output_bucket_id
                           << " sealed-ssts=" << sealed_sstables
-                          << " source-updates=" << source_updates << std::endl;
+                          << " source-view-updates=" << source_view_updates
+                          << " source-file-updates=" << source_file_updates
+                          << std::endl;
                 // With whole-level retirement, the crash boundary is the
                 // durable output fragment itself: the source intentionally has
-                // no metadata update and remains completely recoverable.
+                // no durable metadata update and remains completely
+                // recoverable from its full on-disk image.
                 const bool bottom_fragment_boundary =
                     bottom_route_transfer && whole_source_level_retirement;
-                if (source_updates != 0 || bottom_fragment_boundary) {
+                if (source_file_updates != 0 || bottom_fragment_boundary) {
                     static std::atomic<long> crash_any_countdown{[] {
                         const char* e = std::getenv(
                             "AXIOM_CRASH_AFTER_SOURCE_FRAGMENT_COMMITS");
@@ -6518,7 +6649,7 @@ std::optional<BucketMetadata> CompactRuns(
                         return remaining == 1;
                     };
                     const bool injected =
-                        (source_updates != 0 &&
+                        (source_file_updates != 0 &&
                          count_down(crash_any_countdown)) ||
                         (bottom_route_transfer &&
                          count_down(crash_bottom_countdown));
@@ -6611,7 +6742,7 @@ std::optional<BucketMetadata> CompactRuns(
         // partition). Used only to pick a start page; a load failure degrades to
         // the previous scan-from-the-subset-start behavior, never to a wrong
         // result.
-        const std::vector<BucketMetadata>& input_meta = input_metadata;
+        const auto& input_meta = input_metadata;
         std::vector<char> input_meta_ok(input_bucket_ids.size(), 1);
         auto subset_for = [&](size_t i, const std::vector<uint8_t>& lo,
                               const std::vector<uint8_t>& hi) {
@@ -6651,7 +6782,7 @@ std::optional<BucketMetadata> CompactRuns(
             static const bool seek_disabled =
                 std::getenv("AXIOM_NO_MERGE_SEEK") != nullptr;
             if (!lo.empty() && input_meta_ok[i] && !seek_disabled) {
-                const size_t cand = input_meta[i].find_candidate_page(lo);
+                const size_t cand = input_meta[i]->find_candidate_page(lo);
                 if (cand != SIZE_MAX) {
                     const uint64_t base =
                         static_cast<uint64_t>(s_lo) * BucketMetadata::PAGES_PER_SSTABLE;
@@ -6665,16 +6796,32 @@ std::optional<BucketMetadata> CompactRuns(
         parts.resize(static_cast<size_t>(P_eff));
         std::vector<std::error_code> perrs(static_cast<size_t>(P_eff));
         std::vector<char> pok(static_cast<size_t>(P_eff), 0);
+        // Materialize every partition's source view before workers start.
+        // Progressive fragment commits rebase input_metadata as source
+        // prefixes retire; no worker may still be consulting that mutable
+        // metadata to derive its initial seek position at that point.
+        std::vector<std::vector<PartitionInputRun>> partition_inputs(
+            static_cast<size_t>(P_eff));
+        for (size_t ordinal = 0;
+             ordinal < static_cast<size_t>(P_eff); ++ordinal) {
+            const std::vector<uint8_t>& lo =
+                ordinal == 0 ? kNoBound : splitters[ordinal - 1];
+            const std::vector<uint8_t>& hi =
+                ordinal + 1 == static_cast<size_t>(P_eff)
+                    ? kNoBound : splitters[ordinal];
+            auto& prepared = partition_inputs[ordinal];
+            prepared.reserve(input_runs.size());
+            for (size_t i = 0; i < input_runs.size(); ++i)
+                prepared.push_back(subset_for(i, lo, hi));
+        }
         auto merge_task = [&](size_t ordinal) {
             const int p = static_cast<int>(ordinal);
             const std::vector<uint8_t>& lo =
                 (p == 0) ? kNoBound : splitters[ordinal - 1];
             const std::vector<uint8_t>& hi =
                 (p == P_eff - 1) ? kNoBound : splitters[ordinal];
-            std::vector<PartitionInputRun> my_inputs;
-            my_inputs.reserve(input_runs.size());
-            for (size_t i = 0; i < input_runs.size(); ++i)
-                my_inputs.push_back(subset_for(i, lo, hi));
+            const std::vector<PartitionInputRun>& my_inputs =
+                partition_inputs[ordinal];
             pok[ordinal] = MergePartition(
                 data_directory, output_bucket_id, my_inputs,
                 ordinal * id_block, pages_before_flush, chunk_num_pages,

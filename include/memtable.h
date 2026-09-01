@@ -15,6 +15,7 @@
 #include <memory>
 #include <unordered_map>
 #include <limits>
+#include <stdexcept>
 #include <sys/mman.h>
 #include <unistd.h>
 #include "absl/container/flat_hash_map.h"
@@ -65,21 +66,39 @@ struct MemtableEntryRef {
 struct MemtableSlot {
     const uint8_t* key = nullptr;
     const uint8_t* value = nullptr;
-    uint32_t key_len = 0;
-    uint32_t value_len = 0;
     uint64_t sequence_number = 0;
-    uint64_t hash = 0;
+    uint32_t hash_tag = 0;
+    uint16_t key_len_code = 0;
+    uint16_t value_len_code = 0;
+
+    static constexpr uint16_t kExtendedLength = UINT16_MAX;
+
+    static uint32_t DecodeLength(const uint8_t* data,
+                                 uint16_t code) noexcept {
+        if (code != kExtendedLength) return code;
+        uint32_t length = 0;
+        std::memcpy(&length, data - sizeof(length), sizeof(length));
+        return length;
+    }
+    uint32_t key_len() const noexcept {
+        return DecodeLength(key, key_len_code);
+    }
+    uint32_t value_len() const noexcept {
+        return DecodeLength(value, value_len_code);
+    }
 };
+static_assert(sizeof(MemtableSlot) == 32,
+              "memtable slots must remain one 32-byte cache-line half");
 
 // Key-sorted flush view. Keep only a pointer to the already-resident immutable
 // slot: the old copied representation plus index and gather buffers occupied
 // 84 B/entry during sorting. This representation occupies 8 B/entry.
 struct MemtableRecord {
     const MemtableSlot* slot = nullptr;
-    MemSpan key() const { return {slot->key, slot->key_len}; }
-    MemSpan value() const { return {slot->value, slot->value_len}; }
+    MemSpan key() const { return {slot->key, slot->key_len()}; }
+    MemSpan value() const { return {slot->value, slot->value_len()}; }
     uint64_t sequence_number() const { return slot->sequence_number; }
-    uint64_t hash() const { return slot->hash; }
+    uint64_t hash() const { return MemSpanHash{}(key()); }
 };
 using MemtableSnapshot = MmapLargeVector<MemtableRecord>;
 static_assert(sizeof(MemtableRecord) == sizeof(void*),
@@ -183,6 +202,15 @@ public:
         uint8_t* dst = Alloc(n);
         std::memcpy(dst, src, n);
         return dst;
+    }
+    const uint8_t* CopyWithU32LengthPrefix(const uint8_t* src, size_t n) {
+        if (n > UINT32_MAX || n > std::numeric_limits<size_t>::max() - 4)
+            throw std::length_error("memtable payload exceeds uint32 length");
+        uint8_t* allocation = Alloc(n + 4);
+        const uint32_t length = static_cast<uint32_t>(n);
+        std::memcpy(allocation, &length, sizeof(length));
+        if (n != 0) std::memcpy(allocation + 4, src, n);
+        return allocation + 4;
     }
     size_t Used() const { return used_; }
     size_t AllocatedBytes() const {
@@ -553,11 +581,27 @@ private:
         // its budget after writers have already filled it.
         const size_t snapshot_bytes =
             (entries_ + (new_key ? 1 : 0)) * sizeof(MemtableRecord);
+        const size_t stored_key_bytes = new_key
+            ? StoredPayloadAllocationBytes(key_bytes) : 0;
+        const size_t stored_value_bytes =
+            StoredPayloadAllocationBytes(value_bytes);
+        if (stored_key_bytes == std::numeric_limits<size_t>::max() ||
+            stored_value_bytes == std::numeric_limits<size_t>::max()) {
+            return true;
+        }
         const size_t arena_growth = arena_.AdditionalAllocationBytes(
-            new_key ? key_bytes : 0, value_bytes);
+            stored_key_bytes, stored_value_bytes);
         if (arena_growth == std::numeric_limits<size_t>::max()) return true;
         return ResidentBytesLocked() + record_growth + arena_growth +
                    snapshot_bytes > max_resident_bytes_;
+    }
+    static size_t StoredPayloadAllocationBytes(size_t bytes) {
+        if (bytes > UINT32_MAX)
+            return std::numeric_limits<size_t>::max();
+        if (bytes < MemtableSlot::kExtendedLength) return bytes;
+        if (bytes > std::numeric_limits<size_t>::max() - 4)
+            return std::numeric_limits<size_t>::max();
+        return bytes + 4;
     }
     void PublishFullnessLocked();
     const MemSlot* RecordForId(SlotId id) const {
@@ -829,8 +873,7 @@ public:
     // also use low bits, making every key in a shard congruent mod num_memtables_
     // so their slots collide into 1/num_memtables_ of the table. Measured on 2M
     // keys: (h % 8) used 1 of 8 slot-residue classes; ((h >> 32) % 8) used 8 of 8
-    // with 0.307% shard skew. Silent and catastrophic if got wrong, which is why
-    // it was unit-tested before being written (scratchpad/shardmap.cpp).
+    // with 0.307% shard skew.
     static bool KeyShardEnabled() {
         static const bool on = [] {
             const char* e = std::getenv("AXIOM_MT_KEYSHARD");
@@ -853,8 +896,9 @@ public:
     // Check if all memtables are full
     bool AreAllFull() const;
 
-    // Get all memtables for flushing (call after locking)
-    std::vector<Memtable*> GetMemtables() const;
+    // Geometry is immutable for the set's lifetime. Returning the owned vector
+    // avoids allocating and copying one pointer array on every Get probe.
+    const std::vector<Memtable*>& GetMemtables() const { return memtables_; }
     Memtable::MemoryUsage GetMemoryUsage() const;
 
     // Lock the set to prevent new writes (call before moving to flush queue)

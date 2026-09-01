@@ -28,6 +28,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <filesystem>
+#include <functional>
 #include <iostream>
 #include <condition_variable>
 #include "absl/container/btree_map.h"
@@ -1406,7 +1407,14 @@ private:
     // one cache miss and no allocation. On-disk names are unchanged -- this is
     // purely the in-memory index, and callers that need the string form (logging,
     // paths) convert at the point of use via BucketIdToString.
-    absl::flat_hash_map<uint16_t, std::shared_ptr<const BucketMetadata>> bucket_metadata_;
+    using BucketMetadataPtr = std::shared_ptr<const BucketMetadata>;
+    using BucketMetadataMapValue =
+        std::pair<const uint16_t, BucketMetadataPtr>;
+    using BucketMetadataMapAllocator =
+        BucketMetadataAllocator<BucketMetadataMapValue>;
+    absl::flat_hash_map<uint16_t, BucketMetadataPtr,
+                        absl::Hash<uint16_t>, std::equal_to<uint16_t>,
+                        BucketMetadataMapAllocator> bucket_metadata_;
     // Commit-window redirects used while packed routes move from consumed
     // levels into a compacted output. Bounded by merge-input count; protected
     // by bucket_metadata_mutex_.
@@ -1666,6 +1674,8 @@ private:
     // lockstep with the map, so every mutation path must go through them.
     void PublishBucketMetadataLocked(const std::string& bucket_id, BucketMetadata md);
     void PublishBucketMetadataLocked(uint16_t bucket_num, BucketMetadata md);
+    void PublishBucketMetadataLocked(
+        uint16_t bucket_num, std::shared_ptr<BucketMetadata> md);
     void RetireBucketMetadataLocked(const std::string& bucket_id);
     void RetireBucketMetadataLocked(uint16_t bucket_num);
     void EnsureActiveMemtableSet();

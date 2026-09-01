@@ -50,9 +50,15 @@ int main(int argc, char** argv) {
     PrintUsage("axiom_memtable_aux", snapshot.axiom_memtable_aux);
     PrintUsage("axiom_reader_buffers", snapshot.axiom_reader_buffers);
     PrintUsage("axiom_reader_work", snapshot.axiom_reader_work);
+    PrintUsage("axiom_flush_write_buffers",
+               snapshot.axiom_flush_write_buffers);
+    PrintUsage("axiom_compaction_write_buffers",
+               snapshot.axiom_compaction_write_buffers);
     PrintUsage("axiom_wal_buffers", snapshot.axiom_wal_buffers);
     PrintUsage("axiom_flush_work", snapshot.axiom_flush_work);
     PrintUsage("axiom_compaction_work", snapshot.axiom_compaction_work);
+    PrintUsage("axiom_route_scratch", snapshot.axiom_route_scratch);
+    PrintUsage("axiom_trl_topology", snapshot.axiom_trl_topology);
     PrintUsage("axiom_trl_work", snapshot.axiom_trl_work);
     PrintUsage("axiom_other", snapshot.axiom_other);
     PrintUsage("glibc_main_arena", snapshot.heap);

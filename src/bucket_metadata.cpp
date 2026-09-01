@@ -47,7 +47,8 @@ AllocationFootprint MetadataAllocationFootprint(void* pointer) noexcept {
 }  // namespace
 
 void RecordBucketMetadataAllocation(void* pointer,
-                                    uint64_t requested_bytes) noexcept {
+                                    uint64_t requested_bytes,
+                                    BucketMetadataAllocationKind kind) noexcept {
     if (pointer == nullptr) return;
     const AllocationFootprint footprint =
         MetadataAllocationFootprint(pointer);
@@ -67,10 +68,31 @@ void RecordBucketMetadataAllocation(void* pointer,
         stats.peak_chunk_bytes, stats.current_chunk_bytes);
     stats.peak_allocations = std::max(
         stats.peak_allocations, stats.current_allocations);
+    if (kind == BucketMetadataAllocationKind::kFenceImage) {
+        stats.current_fence_image_requested_bytes += requested_bytes;
+        stats.current_fence_image_usable_bytes += footprint.usable;
+        stats.current_fence_image_chunk_bytes += footprint.chunk;
+        ++stats.current_fence_images;
+        ++stats.fence_image_allocation_calls;
+        stats.peak_fence_image_requested_bytes = std::max(
+            stats.peak_fence_image_requested_bytes,
+            stats.current_fence_image_requested_bytes);
+        stats.peak_fence_image_usable_bytes = std::max(
+            stats.peak_fence_image_usable_bytes,
+            stats.current_fence_image_usable_bytes);
+        stats.peak_fence_image_chunk_bytes = std::max(
+            stats.peak_fence_image_chunk_bytes,
+            stats.current_fence_image_chunk_bytes);
+        stats.peak_fence_images = std::max(
+            stats.peak_fence_images, stats.current_fence_images);
+    } else if (kind != BucketMetadataAllocationKind::kGeneral) {
+        std::abort();
+    }
 }
 
 void RecordBucketMetadataDeallocation(void* pointer,
-                                      uint64_t requested_bytes) noexcept {
+                                      uint64_t requested_bytes,
+                                      BucketMetadataAllocationKind kind) noexcept {
     if (pointer == nullptr) return;
     const AllocationFootprint footprint =
         MetadataAllocationFootprint(pointer);
@@ -88,6 +110,21 @@ void RecordBucketMetadataDeallocation(void* pointer,
     stats.current_chunk_bytes -= footprint.chunk;
     --stats.current_allocations;
     ++stats.deallocation_calls;
+    if (kind == BucketMetadataAllocationKind::kFenceImage) {
+        if (stats.current_fence_image_requested_bytes < requested_bytes ||
+            stats.current_fence_image_usable_bytes < footprint.usable ||
+            stats.current_fence_image_chunk_bytes < footprint.chunk ||
+            stats.current_fence_images == 0) {
+            std::abort();
+        }
+        stats.current_fence_image_requested_bytes -= requested_bytes;
+        stats.current_fence_image_usable_bytes -= footprint.usable;
+        stats.current_fence_image_chunk_bytes -= footprint.chunk;
+        --stats.current_fence_images;
+        ++stats.fence_image_deallocation_calls;
+    } else if (kind != BucketMetadataAllocationKind::kGeneral) {
+        std::abort();
+    }
 }
 
 BucketMetadataHeapStats GetBucketMetadataHeapStats() noexcept {
@@ -105,7 +142,7 @@ constexpr char kRunMetaManifestMagic[8] = {
 constexpr uint32_t kRunMetaManifestVersion = 1;
 constexpr uint32_t kMaxRunMetaFragments = 1U << 20;
 constexpr uint64_t kMaxRunMetaBytes = 4ULL * 1024 * 1024 * 1024;
-constexpr size_t kRunMetaWriteBufferBytes = 8ULL * 1024 * 1024;
+constexpr size_t kRunMetaWriteBufferBytes = 1ULL * 1024 * 1024;
 constexpr uint64_t kRunMetaChecksumSeed = 1469598103934665603ULL;
 using RunMetadataIoBytes = TrackedHeapVector<
     uint8_t, TrackedHeapTag::kRunMetadataIo>;
@@ -1034,18 +1071,32 @@ std::optional<BucketMetadata> BucketMetadata::trim_sstable_prefix(
         chunks[first_chunk].start_page_index < cut_pages)
         return std::nullopt;
 
-    BucketMetadata trimmed = *this;
+    BucketMetadata trimmed;
+    trimmed.bucket_id = bucket_id;
+    trimmed.bucket_number = bucket_number;
+    trimmed.fd_cache_incarnation = fd_cache_incarnation;
+    trimmed.prefix_length = prefix_length;
     trimmed.leading_partial = true;
-    trimmed.sstable_ids.erase(
-        trimmed.sstable_ids.begin(),
-        trimmed.sstable_ids.begin() + static_cast<ptrdiff_t>(sstable_count));
+    trimmed.sstable_ids.assign(
+        sstable_ids.begin() + static_cast<ptrdiff_t>(sstable_count),
+        sstable_ids.end());
+    const size_t cut_fence_bytes = cut_pages * entry_size();
+    if (cut_fence_bytes > fence_pointers_raw.size()) {
+        if (!fence_pointers_raw.empty()) return std::nullopt;
+    } else {
+        trimmed.fence_pointers_raw.assign(
+            fence_pointers_raw.begin() +
+                static_cast<ptrdiff_t>(cut_fence_bytes),
+            fence_pointers_raw.end());
+    }
     const size_t cut_bitmap_bytes = sstable_count * (PAGES_PER_SSTABLE / 8);
-    if (cut_bitmap_bytes > trimmed.valid_pages_bitmap.size()) return std::nullopt;
-    trimmed.valid_pages_bitmap.erase(
-        trimmed.valid_pages_bitmap.begin(),
-        trimmed.valid_pages_bitmap.begin() + static_cast<ptrdiff_t>(cut_bitmap_bytes));
-    trimmed.chunks.erase(trimmed.chunks.begin(),
-                         trimmed.chunks.begin() + static_cast<ptrdiff_t>(first_chunk));
+    if (cut_bitmap_bytes > valid_pages_bitmap.size()) return std::nullopt;
+    trimmed.valid_pages_bitmap.assign(
+        valid_pages_bitmap.begin() +
+            static_cast<ptrdiff_t>(cut_bitmap_bytes),
+        valid_pages_bitmap.end());
+    trimmed.chunks.assign(
+        chunks.begin() + static_cast<ptrdiff_t>(first_chunk), chunks.end());
     for (ChunkEntry& c : trimmed.chunks) {
         c.start_page_index -= cut_pages;
         c.end_page_index -= cut_pages;
@@ -1054,14 +1105,16 @@ std::optional<BucketMetadata> BucketMetadata::trim_sstable_prefix(
                 ? c.readable_end_page_index - cut_pages
                 : 0;
     }
-    const size_t sep_drop = std::min(first_chunk, trimmed.chunk_separators.size());
-    trimmed.chunk_separators.erase(
-        trimmed.chunk_separators.begin(),
-        trimmed.chunk_separators.begin() + static_cast<ptrdiff_t>(sep_drop));
+    const size_t sep_drop = std::min(first_chunk, chunk_separators.size());
+    trimmed.chunk_separators.assign(
+        chunk_separators.begin() + static_cast<ptrdiff_t>(sep_drop),
+        chunk_separators.end());
     if (!trimmed.chunks.empty() &&
         trimmed.chunk_separators.size() + 1 != trimmed.chunks.size())
         return std::nullopt;
     if (trimmed.chunks.empty()) trimmed.chunk_separators.clear();
+    trimmed.published_key_ranges = published_key_ranges;
+    trimmed.CacheNumPagesForPublication();
     return trimmed;
 }
 

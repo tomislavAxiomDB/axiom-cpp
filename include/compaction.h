@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 #include <system_error>
@@ -32,8 +33,17 @@ struct CompactionMemtableInput {
 struct CompactionFragmentCommit {
     BucketMetadata output;
     // Source metadata images after advancing a chunk-safe SST prefix. Empty
-    // when this seal did not make a physical-retirement frontier advance.
-    std::vector<BucketMetadata> sources;
+    // when this seal did not advance the readable source suffix. A whole-level
+    // route epoch publishes these suffixes in memory while deliberately
+    // retaining the complete durable source image for crash recovery.
+    // The compactor and published database map share each immutable suffix.
+    // Keeping one object here avoids a second complete vector image solely for
+    // compaction-local frontier tracking.
+    std::vector<std::shared_ptr<BucketMetadata>> sources;
+    // True only when `sources` were also persisted and their omitted SST
+    // prefixes may be unlinked after the reader barrier. False means this is
+    // an in-memory visibility trim over still-durable recovery inputs.
+    bool retire_source_files = false;
 };
 
 // A stable-bottom output already owns one route witness for every key present
@@ -171,13 +181,13 @@ std::optional<BucketMetadata> CompactRuns(
     // Undo the caller-side publication performed by on_output_registered.
     // Invoked before the canceled output's files and allocator marker retire.
     const std::function<void(const BucketMetadata&)>& on_output_rollback = nullptr,
-    // Durable physical-fragment frontier. CompactRuns invokes this only after
-    // output rmeta+marker and every trimmed source rmeta are durable. The
-    // callback atomically publishes those images and drains old source-reader
-    // leases; on return the listed SST/.trl pairs are safe to unlink.
-    // The callback consumes the metadata images. It returns only after old
-    // source readers have drained; CompactRuns then unlinks the corresponding
-    // SST prefixes retained outside this ownership transfer.
+    // Progressive fragment frontier. CompactRuns invokes this after the output
+    // rmeta+marker is durable. Physical source-prefix retirement also requires
+    // each trimmed source rmeta to be durable; in-memory-only source views keep
+    // the full durable source image unchanged for restart reconstruction.
+    // The callback atomically publishes the images. It drains source-reader
+    // leases only for physical retirement; CompactRuns may then unlink the
+    // corresponding SST prefixes retained outside this ownership transfer.
     const std::function<void(CompactionFragmentCommit&&)>&
         on_fragment_commit = nullptr,
     // Optional sealed generations merged directly after the disk inputs.
@@ -190,7 +200,13 @@ std::optional<BucketMetadata> CompactRuns(
     // at weighted on-disk chunk boundaries and every range is pulled from this
     // database-wide bounded pool. Fragment completion order is arbitrary;
     // assembly, publication, and source retirement remain key-order exact.
-    CompactionExecutor* compaction_executor = nullptr);
+    CompactionExecutor* compaction_executor = nullptr,
+    // Borrow the database's immutable published source image. CompactRuns
+    // shares that immutable image directly, avoiding both load_from_disk and a
+    // second complete vector image. Progressive source publication replaces
+    // this pointer with a shared suffix as its frontier advances.
+    const std::function<std::shared_ptr<const BucketMetadata>(
+        const std::string&)>& input_metadata_lookup = nullptr);
 
 // First key of an sstable file (partition-splitter source; empty on error).
 std::vector<uint8_t> SstableFirstKey(const std::string& sst_path);
