@@ -735,12 +735,13 @@ public:
         kImpossible,
     };
 
-    // Stable-bottom regeneration variant.  The final quotient bit is prepared
-    // as a parent-local migration: compaction's first route batch touching an
-    // old parent splits it into the disjoint successor store, then immediately
-    // writes full-width witnesses there.  Untouched parents are completed at
-    // FinishValueWidthRefresh.  This preserves the ordinary synchronous API
-    // above for callers that do not own a complete full-hash regeneration.
+    // Stable-bottom regeneration variant. The required quotient bits are
+    // prepared as one bounded parent-local migration: compaction's first route
+    // batch touching an old parent splits it into the disjoint successor
+    // stores, then immediately writes full-width witnesses there. Untouched
+    // parents are completed at FinishValueWidthRefresh. This preserves the
+    // ordinary synchronous API above for callers that do not own a complete
+    // full-hash regeneration.
     //
     // Prepare distinguishes a transiently occupied migration namespace from
     // a genuinely impossible geometry.  When a lazy intent already exists,

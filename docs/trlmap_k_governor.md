@@ -136,16 +136,16 @@ if it chooses conservative entry-count population (including duplicates) for
 K.
 
 A geometric bottom fold is a full-hash regeneration boundary. When its
-resident population requires one more quotient bit **or the database has
-crossed the next integral K epoch**, capacity preparation
-publishes `(bsp+1, retained-field)` before the fold starts and decrements the
-valid width of the old witness by one: the promoted bit moved from lookahead
-into the slot, so effective K is unchanged. It does not wait for an eager
-whole-level copy. Each compaction route batch splits the old parents named by
-its hashes into a separate successor store on first touch, then emits/refreshed
-full-width witnesses there. The bottom fold's exact contract K is applied to
-that prepared geometry, and completion replenishes the stable value width and
-promotes the successor. This is the same long-standing
+resident population requires more quotient capacity **or the database has
+crossed the next integral K epoch**, capacity preparation publishes the
+complete bounded quotient jump before the fold starts and decrements the valid
+width of the old witness by the number of promoted bits: those bits moved from
+lookahead into the slot, so effective K is unchanged. It does not wait for an
+eager whole-level copy. Each compaction route batch splits the old parents
+named by its hashes into disjoint successor stores on first touch, then
+emits/refreshed full-width witnesses there. The bottom fold's exact contract K
+is applied to that prepared geometry, and completion replenishes the stable
+value width and promotes the successor. This is the same long-standing
 `widen now, replenish at regeneration` lifecycle; only the parent work is moved
 under the compaction already scanning those hashes.
 

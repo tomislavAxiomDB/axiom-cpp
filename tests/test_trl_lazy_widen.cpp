@@ -244,6 +244,66 @@ int main() {
         }
     }
 
+    // A bottom may cross more than one quotient-capacity boundary between
+    // full-hash folds. Publish the complete jump in one parent namespace: a
+    // one-bit successor would remain above the requested fill target and used
+    // to make preparation abort at scale.
+    axiom::TRLMap::LevelConfig jump_bottom;
+    jump_bottom.bitSpacePower = 10;
+    jump_bottom.lookaheadBits = 6;
+    jump_bottom.valueBits = 0;
+    jump_bottom.valueMin = kBottom;
+    jump_bottom.valueMax = kBottom;
+    axiom::TRLMap jump_map(
+        std::vector<axiom::TRLMap::LevelConfig>{jump_bottom});
+    jump_map.SetInsertDeltaCap(0);
+    std::vector<uint64_t> jump_hashes(hashes.begin(), hashes.begin() + 700);
+    jump_map.PutHashBatch(jump_hashes.data(), jump_hashes.size(), kBottom,
+                          std::string());
+    uint32_t jump_keff = 0;
+    if (jump_map.PrepareLevelCapacityForRegeneration(
+            0, 2500, 0.785, 20, &jump_keff) !=
+            axiom::TRLMap::RegenerationCapacityResult::kReady ||
+        jump_keff != 20) {
+        std::cerr << "multi-bit bottom capacity preparation failed\n";
+        return 1;
+    }
+    const auto jump_pending = jump_map.GetLevelLayout();
+    const auto jump_memory = jump_map.GetMemoryBreakdown();
+    if (jump_pending.size() != 1 ||
+        jump_pending[0].cfg.bitSpacePower != 12 ||
+        jump_pending[0].cfg.lookaheadBits != 8 ||
+        jump_pending[0].cfg.alt_width != 4 ||
+        !jump_pending[0].cfg.alt_width_active ||
+        !jump_memory.migrating || jump_memory.staging_entries != 0) {
+        std::cerr << "multi-bit bottom successor geometry is wrong\n";
+        return 1;
+    }
+    std::sort(jump_hashes.begin(), jump_hashes.end());
+    {
+        std::vector<uint8_t> provenance(jump_hashes.size(), 1);
+        auto freeze = jump_map.AcquireSweepWidthFreeze();
+        const auto stats = jump_map.RelocatePublishedHashBatchWidthFrozen(
+            jump_hashes.data(), provenance.data(), jump_hashes.size(), 1,
+            kBottom, std::vector<uint16_t>{kBottom});
+        if (stats.refreshed_routes != jump_hashes.size()) {
+            std::cerr << "multi-bit bottom refresh lost routes\n";
+            return 1;
+        }
+    }
+    jump_map.FinishValueWidthRefresh(kBottom);
+    const auto jump_settled = jump_map.GetMemoryBreakdown();
+    if (jump_settled.migrating || jump_settled.staging_entries != 0) {
+        std::cerr << "multi-bit bottom migration did not settle\n";
+        return 1;
+    }
+    for (uint64_t hash : jump_hashes) {
+        if (!HasValue(jump_map.GetByHash(hash), kBottom)) {
+            std::cerr << "route missing after multi-bit bottom completion\n";
+            return 1;
+        }
+    }
+
     // K growth is an independent reason to open the same lazy quotient epoch.
     // The resident table is deliberately far below its capacity threshold, so
     // this cannot pass by accidentally exercising the capacity trigger.

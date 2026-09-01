@@ -4824,22 +4824,43 @@ TRLMap::PrepareLevelCapacityForRegeneration(
         }
         if (bsp >= 60)
             return RegenerationCapacityResult::kImpossible;
-        // One bottom regeneration owns one parent namespace.  Capacity growth
-        // and a newly-due K epoch deliberately share its single quotient
-        // widen: bsp steals the prepared bit now, while the full-hash stream
-        // replenishes the successor field.  A second namespace cannot be
-        // layered on a half-migrated one.
+        // One bottom regeneration owns one parent namespace. Capacity growth
+        // and a newly-due K epoch share one bounded parent-local quotient
+        // jump: bsp promotes every required prefix bit now, while the
+        // full-hash stream replenishes the successor field. A second namespace
+        // cannot be layered on a half-migrated one, so select the complete
+        // capacity target before publishing this migration.
         if (pending_here)
             return RegenerationCapacityResult::kImpossible;
 
+        uint32_t target_bsp = bsp;
+        while (target_bsp < 60u &&
+               static_cast<double>(uint64_t{1} << target_bsp) * fill_target <
+                   static_cast<double>(n_projected)) {
+            ++target_bsp;
+        }
+        if (target_bsp >= 60u &&
+            static_cast<double>(uint64_t{1} << target_bsp) * fill_target <
+                static_cast<double>(n_projected)) {
+            return RegenerationCapacityResult::kImpossible;
+        }
+        // K-only debt still needs a regeneration epoch even when the resident
+        // quotient table already has enough slots. Promoting one prefix bit
+        // opens that epoch without allocating a shadow route population.
+        if (target_bsp == bsp && !contract_ready) ++target_bsp;
+        if (target_bsp <= bsp || target_bsp > 60u ||
+            target_bsp - bsp > kMaxLazyWidenBitsPerMigration) {
+            return RegenerationCapacityResult::kImpossible;
+        }
         const uint32_t live_k = MinLiveKnownBits(level_idx);
-        if (live_k == 0 || live_k <= bsp)
+        if (live_k == 0 || live_k < target_bsp)
             return RegenerationCapacityResult::kImpossible;
         if (!WidenLevelBitspace(level_index_cast(level_idx),
                                 /*blocking=*/true,
                                 /*lazy_regeneration_widen=*/true,
                                 desired_keff,
-                                /*full_hash_regeneration=*/true)) {
+                                /*full_hash_regeneration=*/true,
+                                target_bsp)) {
             // A competing migration can win between the RCU observation and
             // the exclusive writer lock.  Re-observe once so that case is
             // reported as deferred rather than structurally impossible.
@@ -5026,8 +5047,7 @@ bool TRLMap::WidenLevelBitspace(size_t level_index, bool blocking,
     }
     const uint32_t bsp_old = cur->levels[level_index].cfg.bitSpacePower;
     uint32_t bsp_new = bsp_old + 1u;
-    if (lazy_regeneration_widen && !full_hash_regeneration &&
-        quotient_bsp_target > bsp_new) {
+    if (lazy_regeneration_widen && quotient_bsp_target > bsp_new) {
         // One lazy migration may jump several quotient bits, but its per-parent
         // child metadata must remain a fixed bound. Larger governor moves are
         // completed as successive migrations after each one promotes.
