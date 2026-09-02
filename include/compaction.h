@@ -59,22 +59,48 @@ bool BottomRouteMutationRequired(
     const std::vector<size_t>& contributing_input_indexes,
     const std::vector<uint8_t>& routed_inputs);
 
-// Structural shape of a disk-backed exact-route epoch. Population budget is
-// the existing one-bit-per-involved-entry allowance, not a second memory
-// reservation. Population-large epochs may borrow the database-wide range
-// lanes and finer hash domains; small upper epochs retain the cheaper per-job
-// range shape.
+// Structural shape of a disk-backed exact-route epoch. External epochs use
+// the executor which actually owns the work; their shape is not selected from
+// a database-population threshold.
 struct ExternalRouteEpochPlan {
     size_t desired_partitions = 1;
-    unsigned baseline_domain_bits = 0;
-    unsigned maximum_domain_bits = 0;
 };
 
 ExternalRouteEpochPlan PlanExternalRouteEpoch(
-    bool bottom_epoch,
-    uint64_t population_budget_bytes,
     size_t per_job_partitions,
     size_t aggregate_range_workers);
+
+// Runtime geometry for the external exact-route journal. The planner chooses
+// the smallest destination-mutation radix which can keep the currently
+// configured route workers memory-admissible. Source retirement may use a
+// coarser chunk-aligned radix. Both are driven only by this fold's population,
+// exact one-bit gate, record representation, and published TRL geometry.
+struct ExternalRouteDomainPlan {
+    unsigned domain_bits = 0;
+    size_t domain_count = 1;
+    unsigned retirement_domain_bits = 0;
+    size_t retirement_domain_count = 1;
+    size_t projected_lanes = 1;
+    size_t producer_block_records = 0;
+    size_t direct_block_bytes = 0;
+    uint64_t producer_staging_bytes_per_partition = 0;
+    uint64_t producer_staging_reserved_bytes = 0;
+    uint64_t scheduler_metadata_bytes = 0;
+    uint64_t extent_index_bytes = 0;
+    size_t extent_capacity = 0;
+};
+
+ExternalRouteDomainPlan PlanExternalRouteDomains(
+    uint64_t route_records_upper_bound,
+    uint64_t memory_limit_bytes,
+    size_t mask_bytes,
+    bool stable_reuse_possible,
+    uint32_t destination_bits_per_entry,
+    uint64_t destination_chunks,
+    unsigned mutation_chunk_prefix_bits,
+    unsigned source_chunk_prefix_bits,
+    size_t route_workers,
+    size_t producer_partitions);
 
 // Conservative allocator-visible growth of packed destination entry buffers
 // when at most `output_records` routes are inserted across at most

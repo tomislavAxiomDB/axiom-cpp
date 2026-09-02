@@ -116,6 +116,7 @@ bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std:
     global_page_ = start_page;
     payload_bytes_ = 0;
     parse_pos_ = 0;
+    discarded_prefix_bytes_ = 0;
     // run_stream_offset_ is the logical byte offset of the buffer start, the same
     // page * payload_per_page relation the sstable-rollover path uses.
     run_stream_offset_ = static_cast<size_t>(start_page) * (kPageSize - 2);
@@ -164,6 +165,7 @@ void SortedRunReader::Close() {
     read_pipeline_ = nullptr;
     payload_bytes_ = 0;
     parse_pos_ = 0;
+    discarded_prefix_bytes_ = 0;
     run_stream_offset_ = 0;
     pending_initial_skip_ = false;
     prefetch_enabled_ = true;
@@ -431,6 +433,10 @@ bool SortedRunReader::RefillBuffer() {
         std::abort();
     }
 
+    // This buffer now owns a freshly read chunk. Any prefix discarded while
+    // it held the preceding chunk has been replaced by the direct read.
+    discarded_prefix_bytes_ = 0;
+
     size_t bytes_read = static_cast<size_t>(n);
     size_t num_pages = bytes_read / kPageSize;
 
@@ -486,6 +492,7 @@ bool SortedRunReader::RefillBuffer() {
 
 bool SortedRunReader::EnsurePayload(bool* refilled) {
     while (parse_pos_ >= payload_bytes_) {
+        DiscardConsumedBuffer();
         if (global_page_ >= total_pages_) return false;
         run_stream_offset_ += parse_pos_;
         parse_pos_ = 0;
@@ -494,6 +501,30 @@ bool SortedRunReader::EnsurePayload(bool* refilled) {
         if (refilled != nullptr) *refilled = true;
     }
     return true;
+}
+
+void SortedRunReader::DiscardConsumedPrefix() noexcept {
+    if (read_buffer_ == nullptr || parse_pos_ <= discarded_prefix_bytes_)
+        return;
+    // Retire in 256 KiB batches: four madvise calls per full 1 MiB chunk,
+    // while the cursor retains at most one batch of already-consumed pages.
+    // parse_pos_ is a logical payload offset inside the compacted buffer, so
+    // every byte below it is dead once Next() has copied the complete record.
+    constexpr size_t kDiscardQuantumBytes = 256u << 10;
+    const size_t discard_to =
+        parse_pos_ / kDiscardQuantumBytes * kDiscardQuantumBytes;
+    if (discard_to <= discarded_prefix_bytes_) return;
+    (void)::madvise(read_buffer_ + discarded_prefix_bytes_,
+                    discard_to - discarded_prefix_bytes_, MADV_DONTNEED);
+    discarded_prefix_bytes_ = discard_to;
+}
+
+void SortedRunReader::DiscardConsumedBuffer() noexcept {
+    if (read_buffer_ == nullptr) return;
+    // The current chunk is exhausted. Drop even its retained tail before the
+    // buffer becomes the next prefetch target or is reused by a sync read.
+    (void)::madvise(read_buffer_, ReadChunkBytes(), MADV_DONTNEED);
+    discarded_prefix_bytes_ = ReadChunkBytes();
 }
 
 bool SortedRunReader::ReadStreamByte(uint8_t* byte, bool* refilled) {
@@ -565,6 +596,7 @@ bool SortedRunReader::Next(std::vector<uint8_t>& key, std::vector<uint8_t>& valu
             const size_t logical_pos = run_stream_offset_ + parse_pos_;
             const size_t in_page = logical_pos % kPayloadPerPage;
             if (in_page != 0) parse_pos_ += kPayloadPerPage - in_page;
+            DiscardConsumedPrefix();
             continue;
         }
         last_record_sst_index_ =
@@ -612,6 +644,7 @@ bool SortedRunReader::Next(std::vector<uint8_t>& key, std::vector<uint8_t>& valu
         if (!CopyStreamBytes(&value, value_len, &last_value_spanned_pages_))
             return false;
 
+        DiscardConsumedPrefix();
         return true;
     }
 }

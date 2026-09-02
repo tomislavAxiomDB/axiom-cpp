@@ -862,6 +862,7 @@ public:
 
 private:
     friend struct FdCacheEpochTestPeer;
+    friend struct FlushOwnershipTestPeer;
 
     // Configuration
     DatabaseConfig config_;

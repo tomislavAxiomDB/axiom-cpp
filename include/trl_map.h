@@ -74,6 +74,7 @@ inline void TrlEntriesFree(TrlEntriesHandle h) {
 }
 inline uint64_t TrlEntriesRuntimeHandle(TrlEntriesHandle h) { return h; }
 inline size_t TrlEntriesRequestBlockSize(size_t n) { return n; }
+inline size_t TrlEntriesHandleSlotBytes() { return 0; }
 inline size_t TrlEntriesBlockSize(TrlEntriesHandle, size_t requested) {
     return requested;
 }
@@ -103,6 +104,9 @@ inline void TrlEntriesFree(TrlEntriesHandle h) {
 }
 inline size_t TrlEntriesRequestBlockSize(size_t n) {
     return rinne_request_block_size(n);
+}
+inline size_t TrlEntriesHandleSlotBytes() {
+    return rinne_handle_entry_size();
 }
 inline size_t TrlEntriesBlockSize(TrlEntriesHandle h, size_t requested) {
     return h == 0 ? 0 : std::max(

@@ -69,7 +69,9 @@ public:
                 io_class_ == IoAccount::kCompactWrite
                     ? "axiom-compaction-write-buffer"
                     : "axiom-flush-write-buffer");
-            std::memset(p, 0, buf_size);
+            // Fresh anonymous mappings already read as zero. Eagerly touching
+            // every page made the complete maximum queue depth resident even
+            // for a short fold which used only one or two buffers.
             owned_.push_back(static_cast<uint8_t*>(p));
             free_.push_back(static_cast<uint8_t*>(p));
         }
@@ -162,7 +164,12 @@ private:
                 }
                 io.Settle(static_cast<ssize_t>(off));
             }
-            std::memset(it.buf, 0, buf_size_);
+            // The submitted bytes are durable and no producer owns this
+            // buffer. Discard the whole mapping before returning it to the
+            // pool: MADV_DONTNEED both restores the zero-fill contract and
+            // retires completed write pages from RSS immediately. A producer
+            // faults back only the pages it actually fills next.
+            (void)::madvise(it.buf, buf_size_, MADV_DONTNEED);
             {
                 std::lock_guard<std::mutex> l(m_);
                 if (e && !err_) err_ = e;

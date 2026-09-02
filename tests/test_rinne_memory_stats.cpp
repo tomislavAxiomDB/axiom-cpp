@@ -1,9 +1,15 @@
 #include "rinne_rt.h"
+#include "handle_table.h"
 
 #include <cstdint>
 #include <iostream>
 
 int main() {
+    if (rinne_handle_entry_size() != sizeof(HandleEntry)) {
+        std::cerr << "public Rinne handle-entry size drifted from its layout\n";
+        return 1;
+    }
+
     rinne_memory_stats initial{};
     rinne_get_memory_stats(&initial);
     if (initial.struct_version != 1 ||

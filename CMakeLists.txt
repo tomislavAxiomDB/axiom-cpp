@@ -242,6 +242,14 @@ if(BUILD_TESTING)
     set_tests_properties(flush_pipeline_restart PROPERTIES
         ENVIRONMENT "AXIOM_FENCE_RESTART=1")
 
+    add_executable(test_flush_compaction_handoff
+        tests/test_flush_compaction_handoff.cpp
+    )
+    target_link_libraries(test_flush_compaction_handoff PRIVATE axiom_core)
+    add_test(NAME flush_compaction_handoff
+             COMMAND test_flush_compaction_handoff)
+    set_tests_properties(flush_compaction_handoff PROPERTIES TIMEOUT 30)
+
     add_executable(test_page_aligned_format
         tests/test_page_aligned_format.cpp
     )

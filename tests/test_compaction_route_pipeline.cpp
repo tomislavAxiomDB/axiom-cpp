@@ -1,5 +1,6 @@
 #include "compaction_route_pipeline.h"
 #include "compaction.h"
+#include "trl_map.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -26,37 +27,124 @@ int main() {
         return 1;
     }
 
-    // Small upper epochs retain the per-job shape. At exactly 8 MiB of real
-    // one-bit population, upper epochs borrow all range workers in two waves
-    // and become eligible for adaptive domains. Bottom epochs always use that
-    // aggregate shape; none of these choices changes the memory allowance.
-    constexpr uint64_t kLargeUpperBudget = 8ULL << 20;
-    const auto small_upper = axiom::PlanExternalRouteEpoch(
-        false, kLargeUpperBudget - 1, 2, 8);
-    const auto large_upper = axiom::PlanExternalRouteEpoch(
-        false, kLargeUpperBudget, 2, 8);
-    const auto bottom = axiom::PlanExternalRouteEpoch(
-        true, 1, 2, 8);
-    if (small_upper.desired_partitions != 4 ||
-        small_upper.baseline_domain_bits != 6 ||
-        small_upper.maximum_domain_bits != 6 ||
-        large_upper.desired_partitions != 16 ||
-        large_upper.baseline_domain_bits != 6 ||
-        large_upper.maximum_domain_bits != 9 ||
-        bottom.desired_partitions != 16 ||
-        bottom.baseline_domain_bits != 8 ||
-        bottom.maximum_domain_bits != 9) {
+    // Every external epoch uses the executor which owns it. Its shape cannot
+    // jump at a database-population threshold.
+    const auto epoch_plan = axiom::PlanExternalRouteEpoch(2, 8);
+    if (epoch_plan.desired_partitions != 8) {
         std::cerr << "external route epoch plan mismatch\n";
+        return 1;
+    }
+
+    // Route radix width is derived from the exact fold population, memory
+    // gate, worker count, and chunk geometry. This representative geometry
+    // requires more than the former nine-bit ceiling; the result must still
+    // fit the producer gate and use one aligned block per domain.
+    constexpr uint64_t kRouteGate = 278ULL << 20;
+    const auto domains = axiom::PlanExternalRouteDomains(
+        UINT64_C(2333091668), kRouteGate, 1, false, 8,
+        UINT64_C(1) << 22, 22, 9, 24, 5);
+    const uint64_t producer_bytes =
+        static_cast<uint64_t>(domains.domain_count) *
+        domains.direct_block_bytes +
+        domains.producer_staging_reserved_bytes +
+        domains.extent_index_bytes + domains.scheduler_metadata_bytes;
+    if (domains.domain_count != (size_t{1} << domains.domain_bits) ||
+        domains.domain_count <= 512 || domains.projected_lanes != 24 ||
+        domains.retirement_domain_bits != 9 ||
+        domains.retirement_domain_count != 512 ||
+        domains.domain_count % domains.retirement_domain_count != 0 ||
+        domains.producer_block_records == 0 ||
+        domains.direct_block_bytes == 0 ||
+        domains.direct_block_bytes % 4096 != 0 ||
+        domains.extent_capacity == 0 || producer_bytes > kRouteGate) {
+        std::cerr << "adaptive external route-domain plan mismatch: bits="
+                  << domains.domain_bits
+                  << " domains=" << domains.domain_count
+                  << " lanes=" << domains.projected_lanes
+                  << " producer=" << producer_bytes << '\n';
+        return 1;
+    }
+
+    // The measured 2B deep-fold geometry used to consume 150,011,904 of its
+    // 153,491,440-byte allowance: 120 MiB of writer blocks alone. Preserve
+    // all 24 mutation lanes while bounding the writer matrix to four 1 MiB
+    // requests per live worker (96 MiB here), independent of route-domain
+    // count.
+    const auto measured_fold = axiom::PlanExternalRouteDomains(
+        UINT64_C(1227931520), UINT64_C(153491440), 1, false, 7,
+        UINT64_C(2097152), 21, 11, 24, 8);
+    const uint64_t measured_producer_bytes =
+        static_cast<uint64_t>(measured_fold.domain_count) *
+            measured_fold.direct_block_bytes +
+        measured_fold.producer_staging_reserved_bytes +
+        measured_fold.extent_index_bytes +
+        measured_fold.scheduler_metadata_bytes;
+    if (measured_fold.domain_count != 2048 ||
+        measured_fold.projected_lanes != 24 ||
+        measured_fold.direct_block_bytes != 49152 ||
+        measured_fold.extent_index_bytes > (4ULL << 20) ||
+        measured_producer_bytes > (119ULL << 20)) {
+        std::cerr << "bounded-I/O measured fold plan mismatch: domains="
+                  << measured_fold.domain_count
+                  << " lanes=" << measured_fold.projected_lanes
+                  << " block=" << measured_fold.direct_block_bytes
+                  << " producer=" << measured_producer_bytes
+                  << " extents=" << measured_fold.extent_index_bytes
+                  << '\n';
+        return 1;
+    }
+
+    // Regression for the measured 1B upper fold which selected 2,048
+    // domains but could fund only one 4 KiB block per domain. That multiplied
+    // direct writes sixfold and stretched an otherwise equal fold from 21.8s
+    // to 53.8s. A coarser exact domain plan fits the same one-bit gate with
+    // requests large enough to avoid page-at-a-time journaling.
+    const auto one_billion_fold = axiom::PlanExternalRouteDomains(
+        UINT64_C(315394240), UINT64_C(39424280), 1, false, 7,
+        UINT64_C(524288), 11, 11, 24, 8);
+    const uint64_t one_billion_producer_bytes =
+        static_cast<uint64_t>(one_billion_fold.domain_count) *
+            one_billion_fold.direct_block_bytes +
+        one_billion_fold.producer_staging_reserved_bytes +
+        one_billion_fold.extent_index_bytes +
+        one_billion_fold.scheduler_metadata_bytes;
+    if (one_billion_fold.domain_count >= 2048 ||
+        one_billion_fold.direct_block_bytes < (48u << 10) ||
+        one_billion_fold.projected_lanes == 0 ||
+        one_billion_producer_bytes > UINT64_C(39424280)) {
+        std::cerr << "1B direct-I/O floor plan mismatch: domains="
+                  << one_billion_fold.domain_count
+                  << " lanes=" << one_billion_fold.projected_lanes
+                  << " block=" << one_billion_fold.direct_block_bytes
+                  << " producer=" << one_billion_producer_bytes << '\n';
+        return 1;
+    }
+
+    // Published geometry is a correctness ceiling. A narrow map may expose
+    // fewer independent domains, but the planner must never invent prefixes
+    // beyond it in an attempt to hit a tuned concurrency target.
+    const auto narrow = axiom::PlanExternalRouteDomains(
+        UINT64_C(1000000), 8ULL << 20, 1, false, 8,
+        UINT64_C(1) << 3, 3, 2, 24, 2);
+    if (narrow.domain_bits > 3 || narrow.domain_count > 8 ||
+        narrow.retirement_domain_bits > 2 ||
+        narrow.retirement_domain_count > 4 ||
+        narrow.projected_lanes > narrow.domain_count) {
+        std::cerr << "route-domain geometry ceiling mismatch\n";
         return 1;
     }
 
     // Packed destination debt includes entry-count, byte, and allocator-page
     // rounding once per possibly touched chunk, and saturates instead of
     // wrapping. This is the credit held until source-domain retirement.
+    const uint64_t handle_entry_bytes = axiom::TrlEntriesHandleSlotBytes();
     if (axiom::RouteDestinationDebtUpperBound(0, 7, 1) != 0 ||
-        axiom::RouteDestinationDebtUpperBound(1, 7, 1) != 46 ||
-        axiom::RouteDestinationDebtUpperBound(100, 7, 10) != 536 ||
-        axiom::RouteDestinationDebtUpperBound(2, 7, 100) != 91 ||
+        axiom::RouteDestinationDebtUpperBound(1, 7, 1) !=
+            22 + handle_entry_bytes ||
+        axiom::RouteDestinationDebtUpperBound(100, 7, 10) !=
+            296 + 10 * handle_entry_bytes ||
+        axiom::RouteDestinationDebtUpperBound(2, 7, 100) !=
+            43 + 2 * handle_entry_bytes ||
         axiom::RouteDestinationDebtUpperBound(
             std::numeric_limits<uint64_t>::max(), 7, 1) !=
             std::numeric_limits<uint64_t>::max()) {
@@ -174,6 +262,9 @@ int main() {
         return 1;
     }
 
-    std::cout << "compaction route pipeline test passed\n";
+    std::cout << "compaction route pipeline test passed: 1B-domains="
+              << one_billion_fold.domain_count
+              << " block=" << one_billion_fold.direct_block_bytes
+              << " lanes=" << one_billion_fold.projected_lanes << '\n';
     return 0;
 }

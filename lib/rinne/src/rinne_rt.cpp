@@ -116,6 +116,7 @@ size_t rinne_request_block_size(size_t requested_size) {
     if (requested_size == 0 || requested_size > SIZE_MAX - 4095u) return 0;
     return (requested_size + 4095u) & ~size_t{4095u};
 }
+size_t rinne_handle_entry_size(void) { return sizeof(HandleEntry); }
 void rinne_trim(void) { pool().TrimMemory(); }
 
 void rinne_get_memory_stats(rinne_memory_stats* out) {

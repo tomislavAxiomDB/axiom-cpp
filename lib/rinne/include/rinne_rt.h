@@ -18,6 +18,9 @@ size_t rinne_block_size(uint64_t handle);
  * Pooled requests return their size-class width; large requests return their
  * committed-page width (reserved virtual tail is intentionally excluded). */
 size_t rinne_request_block_size(size_t requested_size);
+/* Resident handle-table bytes committed by each newly touched handle slot.
+ * Callers use this instead of duplicating Rinne's private HandleEntry layout. */
+size_t rinne_handle_entry_size(void);
 void   rinne_trim(void);
 
 void*  rinne_pin_and_translate_v14(uint64_t handle);

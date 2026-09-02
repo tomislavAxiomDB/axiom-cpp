@@ -6524,12 +6524,15 @@ void Database::FlushMemtableSets(
     struct ImmutableSetGuard {
         Database* db;
         size_t count;
-        ~ImmutableSetGuard() {
+        void Release() {
+            if (count == 0) return;
             const size_t old = db->immutable_memtable_sets_.fetch_sub(
                 count, std::memory_order_acq_rel);
             if (old < count) std::abort();
+            count = 0;
             db->flush_backlog_cv_.notify_all();
         }
+        ~ImmutableSetGuard() { Release(); }
     } immutable_guard{this, flush_batch.size()};
     // Unregister from the in-flight readable set (under flush_queue_mutex_)
     // strictly BEFORE deletion; called only after the run's metadata is
@@ -6800,10 +6803,13 @@ void Database::FlushMemtableSets(
         }
     }
     
-    // If flush succeeded, add BucketMetadata to in-memory map, then mark the run complete
-    // (publish metadata first so the run is never schedulable for compaction before it is
-    // visible to Get).
-    if (!error && metadata_opt.has_value()) {
+    // Publish the durable run first, but do not make it compaction-eligible
+    // yet. The source MemtableSets still own an equivalent resident image and
+    // their sorted snapshots. Advertising the run before destroying those
+    // sets allowed a newly-triggered fold to fault its complete reader/writer
+    // workspace while up to the whole immutable pipeline remained resident.
+    const bool published = !error && metadata_opt.has_value();
+    if (published) {
         {
             std::unique_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
             PublishBucketMetadataLocked(bucket_id, std::move(*metadata_opt));
@@ -6817,10 +6823,6 @@ void Database::FlushMemtableSets(
             std::lock_guard<std::mutex> lock(compacting_mutex_);
             pending_flush_buckets_.erase(flush_bucket_num);
         }
-        bucket_id_allocator_->NotifyL0Complete(bucket_id_allocator_->ParseBucketId(bucket_id));
-        // A new complete tier-0 run may have reached the merge trigger: wake the
-        // compaction workers now instead of at their next 50ms poll.
-        compaction_cv_.notify_all();
 
         // The one physical run now durably covers every input sequence range;
         // retire all contributing WALs only after publication.
@@ -6855,6 +6857,23 @@ void Database::FlushMemtableSets(
     // Unregister all inputs together. No new reader can find them after this;
     // destroy_batch drains probes before returning their memtables to the pool.
     destroy_batch();
+    // The reservation is a member of MemtableSet and was released last in its
+    // destructor. Retire the logical immutable charge at the same ownership
+    // boundary rather than leaving it live until this function returns.
+    immutable_guard.Release();
+
+    if (published) {
+        // Eligibility is the final ownership transfer: a run can become a
+        // compaction input only after no source MemtableSet or registered
+        // reader can still retain its in-memory representation. Metadata and
+        // routes were made readable above, so removing the fallback before
+        // this transition never creates a read-visibility gap.
+        bucket_id_allocator_->NotifyL0Complete(
+            bucket_id_allocator_->ParseBucketId(bucket_id));
+        // A newly completed L0 generation may now be mergeable. Wake the
+        // workers only after every contributing memory owner has retired.
+        compaction_cv_.notify_all();
+    }
     
     // TODO: Handle error appropriately (log, metrics, etc.)
     if (error) {

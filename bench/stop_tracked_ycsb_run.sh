@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  printf 'usage: %s STATUS_FILE EXPECTED_UNIT EXPECTED_MAIN_PID STOP_REQUEST_UTC\n' "$0" >&2
+  exit 2
+}
+
+[[ $# == 4 ]] || usage
+
+status_file=$1
+expected_unit=$2
+expected_main_pid=$3
+stop_request_utc=$4
+
+case ${expected_unit} in
+  axiom-ycsb-postload-*.service) ;;
+  *) printf 'refusing unexpected unit: %s\n' "${expected_unit}" >&2; exit 2 ;;
+esac
+case ${expected_main_pid} in
+  ''|*[!0-9]*) printf 'invalid expected main PID: %s\n' "${expected_main_pid}" >&2; exit 2 ;;
+esac
+[[ ${stop_request_utc} =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || {
+  printf 'invalid stop-request timestamp: %s\n' "${stop_request_utc}" >&2
+  exit 2
+}
+[[ -f ${status_file} ]] || {
+  printf 'tracked status does not exist: %s\n' "${status_file}" >&2
+  exit 2
+}
+
+status_unit=$(awk -F= '$1 == "unit" { print $2; exit }' "${status_file}")
+status_pid=$(awk -F= '$1 == "service_pid" { print $2; exit }' "${status_file}")
+status_state=$(awk -F= '$1 == "state" { print $2; exit }' "${status_file}")
+status_started_utc=$(awk -F= '$1 == "started_utc" { print $2; exit }' "${status_file}")
+status_result=$(awk -F= '$1 == "result_dir" { print substr($0, index($0, "=") + 1); exit }' \
+  "${status_file}")
+
+[[ ${status_unit} == "${expected_unit}" ]] || {
+  printf 'unit identity mismatch: expected=%s status=%s\n' \
+    "${expected_unit}" "${status_unit:-missing}" >&2
+  exit 2
+}
+[[ ${status_pid} == "${expected_main_pid}" ]] || {
+  printf 'PID identity mismatch: expected=%s status=%s\n' \
+    "${expected_main_pid}" "${status_pid:-missing}" >&2
+  exit 2
+}
+[[ ${status_state} == RUNNING ]] || {
+  printf 'tracked run is not RUNNING: state=%s result_dir=%s\n' \
+    "${status_state:-missing}" "${status_result:-missing}" >&2
+  exit 2
+}
+[[ ${status_started_utc} =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || {
+  printf 'tracked status has no valid start timestamp: %s\n' \
+    "${status_started_utc:-missing}" >&2
+  exit 2
+}
+[[ ${status_started_utc} < ${stop_request_utc} || ${status_started_utc} == "${stop_request_utc}" ]] || {
+  printf 'refusing replacement launched after stop request: started=%s request=%s unit=%s\n' \
+    "${status_started_utc}" "${stop_request_utc}" "${expected_unit}" >&2
+  exit 2
+}
+
+active_state=$(systemctl --user show "${expected_unit}" -p ActiveState --value)
+main_pid=$(systemctl --user show "${expected_unit}" -p MainPID --value)
+[[ ${active_state} == active ]] || {
+  printf 'tracked unit is not active: unit=%s state=%s\n' \
+    "${expected_unit}" "${active_state:-missing}" >&2
+  exit 2
+}
+[[ ${main_pid} == "${expected_main_pid}" ]] || {
+  printf 'live PID identity mismatch: expected=%s actual=%s\n' \
+    "${expected_main_pid}" "${main_pid:-missing}" >&2
+  exit 2
+}
+
+printf 'stopping exact tracked run: unit=%s pid=%s result_dir=%s\n' \
+  "${expected_unit}" "${expected_main_pid}" "${status_result}"
+systemctl --user stop "${expected_unit}"
+
+active_state=$(systemctl --user show "${expected_unit}" -p ActiveState --value)
+[[ ${active_state} == inactive ]] || {
+  printf 'tracked unit did not stop: unit=%s state=%s\n' \
+    "${expected_unit}" "${active_state}" >&2
+  exit 1
+}

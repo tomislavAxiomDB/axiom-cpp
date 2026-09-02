@@ -47,3 +47,18 @@ preferences as hypotheses; preserve measured facts and project invariants.
   cost into cleanup, recovery, memory amplification, or another phase.
 - Leave complete, reviewable work. Do not commit unless requested; when asked
   to commit, include tests and benchmark tooling needed to reproduce the claim.
+
+## Tracked benchmark lifecycle
+
+- Bind every stop request, when it is received, to the exact tracked-service
+  status path, systemd unit, main PID, and request UTC timestamp. A stop request
+  applies only to the run that existed at that time.
+- Never carry a stop request across a replacement launch. Before stopping a
+  benchmark, use `bench/stop_tracked_ycsb_run.sh`; do not issue a bare
+  `systemctl stop`. The guard must reject a PID mismatch and any service whose
+  `started_utc` is later than the stop request.
+- After context compaction or handoff, reconstruct the timestamped launch/stop
+  sequence from the session transcript and `tracked-service.status` before any
+  process termination or database cleanup. Do not infer the target from the
+  phrase "current run" in a summary.
+- A side question never ends monitoring of an active requested benchmark.

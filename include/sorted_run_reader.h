@@ -131,6 +131,8 @@ private:
                           size_t* byte_count, bool* refilled = nullptr);
     bool CopyStreamBytes(std::vector<uint8_t>* out, size_t count,
                          bool* refilled = nullptr);
+    void DiscardConsumedPrefix() noexcept;
+    void DiscardConsumedBuffer() noexcept;
     size_t SstIndexForLogicalOffset(size_t logical_offset) const;
     // Byte offset in the SST file for logical position (0 = first payload byte; valid-page headers count in file).
     size_t LogicalToFileOffset(size_t logical_offset) const;
@@ -184,6 +186,7 @@ private:
     // duplicated every live reader's payload solely to make it contiguous.
     size_t payload_bytes_ = 0;
     size_t parse_pos_ = 0;
+    size_t discarded_prefix_bytes_ = 0;
     size_t run_stream_offset_ = 0;         // logical offset represented by read_buffer_[0]
 
     double refill_seconds_ = 0.0;           // cumulative RefillBuffer wall time

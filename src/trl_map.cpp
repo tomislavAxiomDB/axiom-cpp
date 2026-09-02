@@ -436,10 +436,12 @@ static uint64_t LazyWidenParentTransientUpperBound(
         packed_bytes, saturated_mul(children, heap_rounding));
     uint64_t payload = UINT64_MAX;
     if (requested_payload <= (UINT64_MAX - 15u) / 17u) {
-        // Conservative pooled-allocation class rounding plus one dense Rinne
-        // handle-table slot for every nonempty successor child.
+        // Conservative pooled-allocation class rounding plus the active TRL
+        // allocator's handle slot (zero in direct-malloc A/B mode) for every
+        // nonempty successor child.
         payload = (requested_payload * 17u + 15u) / 16u;
-        payload = saturated_add(payload, saturated_mul(children, 24u));
+        payload = saturated_add(payload, saturated_mul(
+            children, axiom::TrlEntriesHandleSlotBytes()));
     }
     const uint64_t fixed_metadata =
         kMaxLazyWidenFanout * (sizeof(uint32_t) + sizeof(uint16_t));
