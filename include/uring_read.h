@@ -51,6 +51,95 @@ public:
         return on;
     }
 
+    // ─── BATCHED READS FOR RANGE SCANS ───
+    // A scan needs one page group from EVERY visible run before it can merge a
+    // single record, so issuing them one blocking pread at a time costs R
+    // device round trips per scan. PreadBatch submits all of them on the
+    // calling thread's ring in one io_uring_submit and harvests all of them,
+    // so the wait is one round trip plus the slowest completion. Same
+    // per-thread ring as Pread (no cross-thread handoff), same fallback rule:
+    // if the ring is unavailable every request degrades to a plain pread and
+    // the contract still holds. Default ON for scans; AXIOM_SCAN_URING=0 is
+    // the A/B arm that issues the identical requests sequentially.
+    struct Request {
+        int fd = -1;
+        void* buf = nullptr;
+        size_t len = 0;
+        off_t off = 0;
+        ssize_t result = -1;   // pread(2) semantics; errno-negative on failure
+    };
+    static bool BatchEnabled() {
+        static const bool on = [] {
+            const char* e = std::getenv("AXIOM_SCAN_URING");
+            return !(e && e[0] == '0');
+        }();
+        return on;
+    }
+    static void PreadBatch(Request* reqs, size_t n) {
+        if (n == 0) return;
+        Ring& r = Tl();
+        if (!BatchEnabled() || !r.ok) {
+            for (size_t i = 0; i < n; ++i)
+                reqs[i].result = ::pread(reqs[i].fd, reqs[i].buf, reqs[i].len, reqs[i].off);
+            return;
+        }
+        size_t issued = 0;
+        while (issued < n) {
+            // One ring-depth group at a time; a scan touching more runs than
+            // the depth simply takes several submissions.
+            size_t group = 0;
+            while (issued + group < n && group < kRingDepth) {
+                io_uring_sqe* sqe = io_uring_get_sqe(&r.ring);
+                if (sqe == nullptr) break;
+                Request& q = reqs[issued + group];
+                io_uring_prep_read(sqe, q.fd, q.buf, static_cast<unsigned>(q.len), q.off);
+                io_uring_sqe_set_data64(sqe, static_cast<uint64_t>(issued + group));
+                ++group;
+            }
+            if (group == 0) {
+                // Ring full or unavailable: finish this one synchronously.
+                Request& q = reqs[issued];
+                q.result = ::pread(q.fd, q.buf, q.len, q.off);
+                ++issued;
+                continue;
+            }
+            const int sub = io_uring_submit(&r.ring);
+            if (sub < 0) {
+                for (size_t i = 0; i < group; ++i) {
+                    Request& q = reqs[issued + i];
+                    q.result = ::pread(q.fd, q.buf, q.len, q.off);
+                }
+                issued += group;
+                continue;
+            }
+            size_t harvested = 0;
+            while (harvested < group) {
+                io_uring_cqe* cqe = nullptr;
+                const int rc = io_uring_wait_cqe(&r.ring, &cqe);
+                if (rc < 0 || cqe == nullptr) {
+                    // Cannot reissue into buffers that may still be in flight;
+                    // report failure for the remainder of this group.
+                    for (size_t i = 0; i < group; ++i)
+                        if (reqs[issued + i].result == -1 && reqs[issued + i].len != 0)
+                            reqs[issued + i].result = -(rc < 0 ? -rc : EIO);
+                    break;
+                }
+                const uint64_t idx = io_uring_cqe_get_data64(cqe);
+                if (idx >= issued && idx < issued + group)
+                    reqs[idx].result = cqe->res;
+                io_uring_cqe_seen(&r.ring, cqe);
+                ++harvested;
+            }
+            issued += group;
+        }
+        for (size_t i = 0; i < n; ++i) {
+            if (reqs[i].result < -1) {   // io_uring negative errno -> pread form
+                errno = static_cast<int>(-reqs[i].result);
+                reqs[i].result = -1;
+            }
+        }
+    }
+
     // pread(2)-identical contract.
     static ssize_t Pread(int fd, void* buf, size_t len, off_t off) {
         Ring& r = Tl();
@@ -79,6 +168,7 @@ public:
     }
 
 private:
+    static constexpr unsigned kRingDepth = 64;
     struct Ring {
         io_uring ring{};
         bool ok = false;
@@ -86,10 +176,10 @@ private:
             unsigned flags = 0;
             if (EnvOn("AXIOM_URING_SQPOLL")) flags |= IORING_SETUP_SQPOLL;
             if (EnvOn("AXIOM_URING_IOPOLL")) flags |= IORING_SETUP_IOPOLL;
-            // Depth 8: a synchronous caller has ONE read outstanding, so this is
-            // slack for the fallback paths, not a pipelining budget. Depth cannot
-            // add concurrency the caller does not have.
-            if (io_uring_queue_init(8, &ring, flags) == 0) ok = true;
+            // A synchronous point read has ONE read outstanding; a range scan's
+            // first wave has one per visible run. The depth bounds one scan
+            // submission, not a pipelining budget across scans.
+            if (io_uring_queue_init(kRingDepth, &ring, flags) == 0) ok = true;
         }
         ~Ring() { if (ok) io_uring_queue_exit(&ring); }
         Ring(const Ring&) = delete;

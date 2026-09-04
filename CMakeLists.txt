@@ -92,6 +92,7 @@ add_library(axiom_core STATIC
     src/compaction_route_pipeline.cpp
     src/sorted_run_reader.cpp
     src/database.cpp
+    src/database_scan.cpp
     src/wal.cpp
     src/dump_metadata.cpp
     src/bucket_metadata.cpp
@@ -463,6 +464,13 @@ if(BUILD_TESTING)
     target_link_libraries(test_hazard_slot_domain PRIVATE axiom_core)
     add_test(NAME hazard_slot_domain COMMAND test_hazard_slot_domain)
     set_tests_properties(hazard_slot_domain PROPERTIES TIMEOUT 30)
+
+    add_executable(test_database_scan
+        tests/test_database_scan.cpp
+    )
+    target_link_libraries(test_database_scan PRIVATE axiom_core)
+    add_test(NAME database_scan COMMAND test_database_scan)
+    set_tests_properties(database_scan PROPERTIES TIMEOUT 120)
 endif()
 
 # TRLMap: slots per chunk = 2^N (default N=10 => 1024). Override: -DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=11

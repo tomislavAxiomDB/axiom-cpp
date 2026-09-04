@@ -219,6 +219,7 @@ void Memtable::Reset(size_t max_size, size_t expected_entry_bytes,
     entries_ = 0;
     ReleaseRecordExtent();
     rec_count_ = 0;
+    ResetOrderIndexLocked();
     max_record_count_ = RecordCapacity(max_size, required_slots);
     const size_t required_blocks = (max_record_count_ + kRecordAdmissionSlack +
                                     kRecordsPerBlock - 1) / kRecordsPerBlock;
@@ -252,6 +253,7 @@ void Memtable::PrepareForPool() {
     entries_ = 0;
     ReleaseRecordExtent();
     rec_count_ = 0;
+    ResetOrderIndexLocked();
     for (size_t i = 0; i < rec_block_capacity_; ++i)
         rec_block_index_[i].store(nullptr, std::memory_order_relaxed);
     arena_.ReleaseSlabs();
@@ -342,6 +344,9 @@ Memtable::PutResult Memtable::Put(const uint8_t* key, size_t key_len,
             ns->sequence_number = sequence_number;
             ns->hash_tag = hash_tag;
             slots_[i].store(ns_id, std::memory_order_release);
+            // Ordered-scan visibility: a plain release store (writers are
+            // serialised by rw_lock_, so no RMW is needed). See OrderIndex.
+            published_records_.store(rec_count_, std::memory_order_release);
             ++entries_;
             total_on_disk_size_ += new_entry_size;
             PublishFullnessLocked();
@@ -371,6 +376,7 @@ Memtable::PutResult Memtable::Put(const uint8_t* key, size_t key_len,
             ns->sequence_number = sequence_number;
             ns->hash_tag = hash_tag;
             slots_[i].store(ns_id, std::memory_order_release);
+            published_records_.store(rec_count_, std::memory_order_release);
             total_on_disk_size_ = total_on_disk_size_ - old_entry_size + new_entry_size;
             PublishFullnessLocked();
             return PutResult::kInserted;
@@ -491,6 +497,135 @@ MemtableSnapshot Memtable::SnapshotSorted() const {
     return records;
 }
 
+std::shared_ptr<const Memtable::OrderIndexState>
+Memtable::OrderIndex(size_t published_records) {
+    auto state = std::atomic_load_explicit(&order_state_,
+                                           std::memory_order_acquire);
+    if (published_records <= (state ? state->indexed_records : 0)) return state;
+
+    // Never block on another builder: the caller can always fall back to a
+    // linear filter of the unindexed records for this one call.
+    std::unique_lock<std::mutex> build(order_build_mutex_, std::try_to_lock);
+    if (!build.owns_lock()) return state;
+    state = std::atomic_load_explicit(&order_state_, std::memory_order_acquire);
+    const size_t covered = state ? state->indexed_records : 0;
+    if (published_records <= covered) return state;
+
+    auto next = std::make_shared<OrderIndexState>();
+    if (state) next->runs = state->runs;   // shares the surviving run arrays
+    const auto less = [this](const OrderEntry& a, const OrderEntry& b) {
+        return EntryLess(a, b);
+    };
+
+    // Merge the tail while the last kOrderMergeFanout full runs sit at one
+    // level, so a shard holds O(log N) runs.
+    const auto merge_tail = [&]() {
+        for (;;) {
+            const size_t n = next->runs.size();
+            if (n < kOrderMergeFanout) return;
+            const uint8_t level = next->runs[n - 1].level;
+            for (size_t i = n - kOrderMergeFanout; i < n; ++i)
+                if (next->runs[i].level != level || next->runs[i].partial) return;
+            size_t total = 0;
+            for (size_t i = n - kOrderMergeFanout; i < n; ++i)
+                total += next->runs[i].count;
+            std::shared_ptr<OrderEntry[]> merged(new OrderEntry[total]);
+            std::shared_ptr<OrderEntry[]> scratch(new OrderEntry[total]);
+            OrderEntry* out = merged.get();
+            OrderEntry* tmp = scratch.get();
+            const OrderRun& first = next->runs[n - kOrderMergeFanout];
+            std::copy(first.entries.get(), first.entries.get() + first.count, out);
+            size_t out_count = first.count;
+            for (size_t i = n - kOrderMergeFanout + 1; i < n; ++i) {
+                const OrderRun& r = next->runs[i];
+                std::merge(out, out + out_count, r.entries.get(),
+                           r.entries.get() + r.count, tmp, less);
+                out_count += r.count;
+                std::swap(out, tmp);
+            }
+            if (out != merged.get()) std::swap(merged, scratch);
+            OrderRun run;
+            run.entries = std::move(merged);
+            run.count = static_cast<uint32_t>(total);
+            run.first_index = first.first_index;
+            run.level = static_cast<uint8_t>(level + 1);
+            next->runs.resize(n - kOrderMergeFanout);
+            next->runs.push_back(std::move(run));
+        }
+    };
+
+    // Build BLOCK BY BLOCK in index order: each full block of kOrderBlockRecords
+    // consecutive records is sorted on its own and pushed, so a whole
+    // unindexed shard costs O(n log block) plus the geometric merges, not a
+    // pass over every remaining entry per block (the previous carve was
+    // quadratic on the first scan after a load and produced a 30 s ramp at
+    // 100M). The previous trailing partial run, if any, is absorbed into the
+    // first block it belongs to; records past the last full block become the
+    // new partial run.
+    size_t block_first = covered;
+    std::vector<OrderEntry> carry;
+    if (!next->runs.empty() && next->runs.back().partial) {
+        const OrderRun& p = next->runs.back();
+        carry.assign(p.entries.get(), p.entries.get() + p.count);
+        block_first = p.first_index;
+        next->runs.pop_back();
+    }
+    std::vector<OrderEntry> block;
+    block.reserve(kOrderBlockRecords);
+    while (block_first + kOrderBlockRecords <= published_records) {
+        const size_t block_end = block_first + kOrderBlockRecords;
+        block.clear();
+        // Records already in the carry are sorted; the rest of the block is
+        // fresh and sorted here, then the two are merged.
+        const size_t fresh_from = block_first + carry.size();
+        for (size_t idx = fresh_from; idx < block_end; ++idx)
+            block.push_back(EntryFor(idx));
+        std::sort(block.begin(), block.end(), less);
+        OrderRun run;
+        run.entries = std::shared_ptr<OrderEntry[]>(new OrderEntry[kOrderBlockRecords]);
+        std::merge(carry.begin(), carry.end(), block.begin(), block.end(),
+                   run.entries.get(), less);
+        carry.clear();
+        run.count = static_cast<uint32_t>(kOrderBlockRecords);
+        run.first_index = static_cast<uint32_t>(block_first);
+        run.level = 0;
+        run.partial = false;
+        next->runs.push_back(std::move(run));
+        merge_tail();
+        block_first = block_end;
+    }
+    if (block_first < published_records) {
+        // Partial trailing run: carry (sorted) merged with the fresh remainder.
+        block.clear();
+        for (size_t idx = block_first + carry.size(); idx < published_records; ++idx)
+            block.push_back(EntryFor(idx));
+        std::sort(block.begin(), block.end(), less);
+        const size_t count = carry.size() + block.size();
+        OrderRun run;
+        run.entries = std::shared_ptr<OrderEntry[]>(new OrderEntry[count]);
+        std::merge(carry.begin(), carry.end(), block.begin(), block.end(),
+                   run.entries.get(), less);
+        run.count = static_cast<uint32_t>(count);
+        run.first_index = static_cast<uint32_t>(block_first);
+        run.level = 0;
+        run.partial = true;
+        next->runs.push_back(std::move(run));
+    }
+    next->indexed_records = published_records;
+    size_t bytes = 0;
+    for (const OrderRun& r : next->runs) bytes += r.count * sizeof(OrderEntry);
+    next->bytes = bytes;
+    // Charged before publication so the shard's resident accounting never
+    // lags the allocation it describes.
+    order_index_bytes_.store(bytes, std::memory_order_relaxed);
+    OrderIndexBuildCounter().fetch_add(1, std::memory_order_relaxed);
+    std::atomic_store_explicit(
+        &order_state_,
+        std::shared_ptr<const OrderIndexState>(std::move(next)),
+        std::memory_order_release);
+    return std::atomic_load_explicit(&order_state_, std::memory_order_acquire);
+}
+
 size_t Memtable::GetSize() const {
     std::shared_lock<std::shared_mutex> lock(rw_lock_);
     return total_on_disk_size_;
@@ -511,6 +646,7 @@ Memtable::MemoryUsage Memtable::GetMemoryUsage() const {
     m.arena_used = arena_.Used();
     m.arena_allocated = arena_.AllocatedBytes();
     m.slot_array = slots_.capacity() * sizeof(slots_[0]);
+    m.order_index = order_index_bytes_.load(std::memory_order_relaxed);
     m.record_blocks = RecordAllocatedBytes();
     m.record_directory = rec_block_capacity_ * sizeof(std::atomic<MemSlot*>);
     m.negative_filter = nf_words_ * sizeof(std::atomic<uint64_t>);

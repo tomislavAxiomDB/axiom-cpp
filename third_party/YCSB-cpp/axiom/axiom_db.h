@@ -31,6 +31,12 @@ class AxiomDB final : public DB {
   static std::atomic<uint64_t> read_not_found_count_;
   static std::atomic<uint64_t> read_get_error_count_;
   static std::atomic<uint64_t> read_decode_error_count_;
+  // Workload E accounting: transactions and returned items are different
+  // quantities and both are reported.
+  static std::atomic<uint64_t> scan_count_;
+  static std::atomic<uint64_t> scan_items_;
+  static std::atomic<uint64_t> scan_error_count_;
+  static std::atomic<uint64_t> scan_decode_error_count_;
 };
 
 DB* NewAxiomDB();

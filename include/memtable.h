@@ -368,6 +368,8 @@ private:
 class Memtable {
 public:
     enum class PutResult { kInserted, kFull, kTooLarge };
+    // Record ids: zero is empty; records are published as record index + 1.
+    using SlotId = uint32_t;
     struct MemoryUsage {
         size_t arena_used = 0;
         size_t arena_allocated = 0;
@@ -375,11 +377,12 @@ public:
         size_t record_blocks = 0;
         size_t record_directory = 0;
         size_t negative_filter = 0;
+        size_t order_index = 0;
         size_t flush_snapshot_reservation = 0;
         size_t entries = 0;
         size_t TotalAllocated() const {
             return arena_allocated + slot_array + record_blocks +
-                   record_directory + negative_filter;
+                   record_directory + negative_filter + order_index;
         }
         size_t BudgetedBytes() const {
             return TotalAllocated() + flush_snapshot_reservation;
@@ -391,6 +394,7 @@ public:
             record_blocks += o.record_blocks;
             record_directory += o.record_directory;
             negative_filter += o.negative_filter;
+            order_index += o.order_index;
             flush_snapshot_reservation += o.flush_snapshot_reservation;
             entries += o.entries;
             return *this;
@@ -463,6 +467,124 @@ public:
     std::optional<std::pair<uint64_t, uint64_t>> GetSequenceRange() const;
     bool IsFull() const;
 
+    // ─── ORDERED SCAN VIEW: built by READERS, never by the write path ───
+    //
+    // WHY THIS SHAPE. The discarded range-scan branch maintained a compact
+    // ordered index on every insert (bit-packed leaves, a delta, a rank
+    // recompute under an exclusive shard lock on every scan) and load
+    // throughput fell 12.4% (docs/range_scan_postmortem_2026-09-03.md). A
+    // memtable's records are ALREADY an append log in insertion order: NewRecord
+    // hands out record index rec_count_ and the extent is stable for the
+    // memtable's lifetime. Order can therefore be derived lazily from that log
+    // instead of maintained eagerly against it.
+    //
+    // MECHANISM. Completed 512-record blocks of the log are sorted by key into
+    // small SlotId arrays, published as an immutable OrderIndexState (atomic
+    // shared_ptr; readers copy the pointer, never lock), and merged
+    // geometrically (fanout 8) so a shard holds O(log N) sorted runs. Records
+    // past the last complete block are the unsorted tail, which a scan filters
+    // linearly (at most 511 records per shard). The work is done by whichever
+    // scan first needs it, under a try-lock so no scan ever blocks on another
+    // builder; a scan that loses the try-lock treats the unbuilt records as
+    // tail for this one call. Every block is sorted exactly once per set.
+    //
+    // WRITE PATH COST. One plain release store of the published record count
+    // per Put (published_records_). Nothing else. A database that never scans
+    // never allocates or sorts anything here, so load-only throughput is
+    // unchanged by construction rather than by measurement alone.
+    //
+    // MEMORY. 4 bytes per indexed record, allocated only once a scan runs on
+    // this set, charged to the shard's resident limit so the hard pipeline
+    // budget stays exact, and freed with the set. Per-config bound: it can never
+    // exceed the memtable budget, and it does not scale with the database.
+    //
+    // VISIBILITY. A record is published for readers when its slot id has been
+    // release-stored AND published_records_ has been release-stored past its
+    // index. A scan reads PublishedRecordCount() first, then only records below
+    // that count, so it never observes a half-constructed record. Superseded
+    // versions stay in the log; the merge above resolves duplicates by
+    // sequence number exactly as Get does within a set.
+    static constexpr size_t kOrderBlockRecords = 512;
+    static constexpr size_t kOrderMergeFanout = 8;
+    // One index entry: the key's first eight bytes (big-endian, zero padded)
+    // beside the record id. Searching and merging compare the inline prefix
+    // and touch the 32-byte record only on a prefix tie, so a lower_bound over
+    // a run is a handful of contiguous 12-byte loads instead of a pointer
+    // chase per compare (measured: pointer-chasing searches made the memtable
+    // side of a scan ~3 ms of CPU at 10M records). Zero padding can only
+    // create ties that the full compare resolves; it never inverts the order.
+    struct __attribute__((packed)) OrderEntry {
+        uint64_t prefix;
+        SlotId id;
+    };
+    static_assert(sizeof(OrderEntry) == 12, "OrderEntry must stay 12 bytes");
+    static uint64_t KeyPrefix(const uint8_t* key, uint32_t len) {
+        uint64_t p = 0;
+        const uint32_t n = len < 8 ? len : 8;
+        for (uint32_t i = 0; i < n; ++i) p |= static_cast<uint64_t>(key[i]) << (56 - 8 * i);
+        return p;
+    }
+    struct OrderRun {
+        std::shared_ptr<OrderEntry[]> entries;  // sorted by (key asc, sequence desc)
+        uint32_t count = 0;
+        uint32_t first_index = 0;   // covers record indices [first_index, first_index + count)
+        uint8_t level = 0;          // full: count == kOrderBlockRecords * fanout^level
+        bool partial = false;       // trailing run below one block; replaced on the next build
+    };
+    struct OrderIndexState {
+        std::vector<OrderRun> runs;      // ascending first_index, disjoint, contiguous from 0
+        size_t indexed_records = 0;      // records [0, indexed_records) are inside runs
+        size_t bytes = 0;                // sum of run array bytes
+    };
+    size_t PublishedRecordCount() const {
+        return published_records_.load(std::memory_order_acquire);
+    }
+    // Record by log index; the caller must have observed PublishedRecordCount()
+    // > index. Its key/value/sequence are immutable.
+    const MemtableSlot* RecordAtIndex(size_t index) const {
+        return RecordForId(static_cast<SlotId>(index + 1));
+    }
+    // Returns the ordered view covering the first `published_records` records
+    // if this call could build (or they were already indexed). May return a
+    // state covering fewer records (another scan holds the builder lock) or
+    // null (nothing indexed yet); the caller filters [indexed_records,
+    // published_records) linearly. Never blocks on another builder. Each call
+    // that extends the index sorts only the records added since the previous
+    // build and re-merges at most one trailing partial run.
+    std::shared_ptr<const OrderIndexState> OrderIndex(size_t published_records);
+    // Number of builds that extended an ordered view (diagnostic).
+    static uint64_t OrderIndexBuilds() {
+        return OrderIndexBuildCounter().load(std::memory_order_relaxed);
+    }
+    // Order for the sorted runs: key ascending, then sequence DESCENDING. A
+    // superseded version stays in the log beside its replacement; putting the
+    // newest first means a cursor's head is always the version that must win,
+    // and every later same-key entry is a duplicate the merge skips. Without
+    // the tie-break the heap could emit an old version while the new one was
+    // still behind it in the same cursor (caught by test_database_scan).
+    bool EntryLess(const OrderEntry& a, const OrderEntry& b) const {
+        if (a.prefix != b.prefix) return a.prefix < b.prefix;
+        const MemSlot* ra = RecordForId(a.id);
+        const MemSlot* rb = RecordForId(b.id);
+        const MemSpan ka{ra->key, ra->key_len()};
+        const MemSpan kb{rb->key, rb->key_len()};
+        if (MemSpanLess(ka, kb)) return true;
+        if (MemSpanLess(kb, ka)) return false;
+        return ra->sequence_number > rb->sequence_number;
+    }
+    // entry.key < probe, for lower_bound.
+    bool EntryKeyBelow(const OrderEntry& e, uint64_t probe_prefix,
+                       const MemSpan& probe) const {
+        if (e.prefix != probe_prefix) return e.prefix < probe_prefix;
+        const MemSlot* r = RecordForId(e.id);
+        return MemSpanLess(MemSpan{r->key, r->key_len()}, probe);
+    }
+    OrderEntry EntryFor(size_t index) const {
+        const MemSlot* r = RecordForId(static_cast<SlotId>(index + 1));
+        return OrderEntry{KeyPrefix(r->key, r->key_len()),
+                          static_cast<SlotId>(index + 1)};
+    }
+
 private:
     // ─── LOCK-FREE READS ───
     //
@@ -498,7 +620,6 @@ private:
     // stays dead in the arena until Reset, which matches the existing
     // "updates replace" accounting (the arena is bulk-freed).
     using MemSlot = MemtableSlot;
-    using SlotId = uint32_t;  // zero is empty; records are published as index + 1
     MmapLargeVector<std::atomic<SlotId>> slots_;  // pre-sized, power of two
     size_t slot_mask_ = 0;
     size_t entries_ = 0;            // occupancy; guarded by rw_lock_ like the table was
@@ -567,7 +688,26 @@ private:
                slots_.capacity() * sizeof(slots_[0]) +
                RecordAllocatedBytes() +
                rec_block_capacity_ * sizeof(std::atomic<MemSlot*>) +
-               nf_words_ * sizeof(std::atomic<uint64_t>);
+               nf_words_ * sizeof(std::atomic<uint64_t>) +
+               order_index_bytes_.load(std::memory_order_relaxed);
+    }
+    // Ordered scan view state (see OrderIndex above). order_state_ is read
+    // with atomic_load and replaced with atomic_store; builders serialise on
+    // order_build_mutex_ by try-lock only.
+    std::atomic<size_t> published_records_{0};
+    std::shared_ptr<const OrderIndexState> order_state_;
+    std::mutex order_build_mutex_;
+    std::atomic<size_t> order_index_bytes_{0};
+    static std::atomic<uint64_t>& OrderIndexBuildCounter() {
+        static std::atomic<uint64_t> v{0};
+        return v;
+    }
+    void ResetOrderIndexLocked() {
+        std::atomic_store_explicit(
+            &order_state_, std::shared_ptr<const OrderIndexState>{},
+            std::memory_order_release);
+        order_index_bytes_.store(0, std::memory_order_relaxed);
+        published_records_.store(0, std::memory_order_release);
     }
     bool WouldExceedResidentLimit(bool new_key, size_t key_bytes,
                                   size_t value_bytes) const {

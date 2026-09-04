@@ -14,7 +14,7 @@ expected_main_pid=$3
 stop_request_utc=$4
 
 case ${expected_unit} in
-  axiom-ycsb-postload-*.service) ;;
+  axiom-ycsb-postload-*.service|axiom-ycsb-range-e-*.service) ;;
   *) printf 'refusing unexpected unit: %s\n' "${expected_unit}" >&2; exit 2 ;;
 esac
 case ${expected_main_pid} in

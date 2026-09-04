@@ -1,0 +1,918 @@
+// Database::Scan -- ordered range read across memtables and published runs.
+//
+// See docs/range_scan_plan_2026-09-03.md. Every published run gets a cursor
+// positioned by the in-memory fences; every memtable shard contributes cursors
+// over its reader-built ordered view (Memtable::OrderIndex) plus a linear
+// filter of its unindexed tail; a heap merges them newest-first per key.
+//
+// I/O shape. A cursor owns two page slabs. The FIRST WAVE reads every run's
+// starting page group in one io_uring submission, so the scan pays one device
+// round trip before it can merge, not one per run. A REFILL for the run the
+// merge is waiting on also prefetches, into the standby slab, any other run
+// that is sitting on the last page of its buffer, so the second wave is
+// usually the last. Page-group size per run is derived from the run's share
+// of resident pages and an adaptive records-per-page estimate; it only sizes
+// a read and never decides correctness, and it never exceeds
+// kMaxPagesPerRead.
+//
+// It reuses Get's snapshot protocol exactly: register on memtable sets and
+// lease runs under the same locks Get takes, release every lock before I/O,
+// and let the existing retirement barriers keep files and memtables alive.
+// The write path is untouched; the only memtable change behind this file is
+// one release store per Put (Memtable::published_records_).
+
+#include "database.h"
+#include "uring_read.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <iostream>
+#include <memory>
+#include <queue>
+#include <vector>
+
+#include <stdlib.h>
+
+#include "absl/container/inlined_vector.h"
+
+namespace axiom {
+namespace {
+
+constexpr size_t kPageBytes = 4096;
+constexpr size_t kMaxPagesPerRead = 4;
+constexpr size_t kSlabBytes = kMaxPagesPerRead * kPageBytes;
+constexpr uint64_t kMemtableRecencyBit = uint64_t{1} << 63;
+// Disk recency for a run whose sequence range is not yet registered (an
+// early-registered compaction output). Newer than every registered run, older
+// than every memtable record, matching Get's "pending output first" rule.
+constexpr uint64_t kPendingOutputRecency = kMemtableRecencyBit - 1;
+
+// Fixed per-thread scan workspace: two aligned slabs per run cursor, grown on
+// demand and never freed. Bounded by the largest live run count this thread
+// has scanned (a per-cursor bound), never by item count.
+struct ScanWorkspace {
+    std::vector<uint8_t*> slabs;
+    std::vector<std::vector<Memtable::OrderEntry>> tails;
+    // Adaptive records-per-page estimate (EMA over decoded entry pages).
+    double records_per_page = 32.0;
+    ~ScanWorkspace() {
+        for (uint8_t* p : slabs) ::free(p);
+    }
+    uint8_t* Slab(size_t i) {
+        while (slabs.size() <= i) {
+            void* p = nullptr;
+            if (::posix_memalign(&p, kPageBytes, kSlabBytes) != 0) return nullptr;
+            slabs.push_back(static_cast<uint8_t*>(p));
+        }
+        return slabs[i];
+    }
+    // Tail vectors are reused across scans but must not RETAIN the one-time
+    // burst of a still-unindexed shard: the first scans after a load see up to
+    // a whole shard unindexed and materialise ~47K entries per shard, and a
+    // retained 12-byte-entry capacity per shard per thread measured 714 MB of
+    // glibc arena RSS at 100M (245 MB when entries were 4 bytes). Anything
+    // beyond a small steady-state capacity is released after the scan.
+    static constexpr size_t kTailRetainEntries = 4096;
+    std::vector<Memtable::OrderEntry>& Tail(size_t i) {
+        if (tails.size() <= i) tails.resize(i + 1);
+        tails[i].clear();
+        return tails[i];
+    }
+    void ReleaseOversizedTails() {
+        for (auto& t : tails) {
+            if (t.capacity() > kTailRetainEntries) {
+                std::vector<Memtable::OrderEntry>().swap(t);
+            }
+        }
+    }
+    void ObservePage(uint32_t records) {
+        if (records == 0) return;
+        records_per_page = 0.875 * records_per_page + 0.125 * records;
+    }
+};
+
+ScanWorkspace& Workspace() {
+    static thread_local ScanWorkspace ws;
+    return ws;
+}
+
+// One published run.
+struct RunCursor {
+    std::shared_ptr<const BucketMetadata> metadata;
+    uint16_t bucket = 0;
+    uint64_t recency = 0;
+    double share = 0.0;          // fraction of resident pages held by this run
+
+    // Two slabs: active (holds the page being decoded) and standby (prefetch).
+    uint8_t* slab[2] = {nullptr, nullptr};
+    size_t slab_first[2] = {0, 0};
+    size_t slab_pages[2] = {0, 0};
+    int active = 0;
+    uint8_t* page = nullptr;     // current decode page, inside the active slab
+    size_t cur_page = SIZE_MAX;  // index of `page`
+    size_t next_page = 0;        // next page index to decode
+    size_t fence_limit = 0;      // exclusive: pages where a record may begin
+    size_t readable_limit = 0;   // exclusive: pages a record may continue into
+    size_t offset = kPageBytes;  // parse offset; >= kPageBytes loads a page
+    uint32_t page_records = 0;   // records decoded on the current entry page
+    bool exhausted = false;
+    bool failed = false;
+    const char* failure = nullptr;
+    MemSpan key{};
+    MemSpan value{};
+    uint64_t pages_read = 0;
+    uint64_t pages_decoded = 0;   // entry and continuation pages the decoder consumed
+
+    // A field lives either in the page buffer or in scratch. Spans are
+    // resolved only once the record is complete, because a straddling value
+    // refills the page after the key was read (non-aligned runs) and scratch
+    // may reallocate while the value is gathered.
+    struct FieldRef {
+        const uint8_t* page_ptr = nullptr;
+        size_t scratch_off = 0;
+        uint32_t len = 0;
+        bool in_scratch = false;
+        bool present = false;
+    };
+    FieldRef key_ref;
+    FieldRef value_ref;
+    std::vector<uint8_t> scratch;
+
+    void Fail(const char* why) {
+        failed = true;
+        exhausted = true;
+        failure = why;
+    }
+    bool SlabHas(int s, size_t p) const {
+        return slab_pages[s] != 0 && p >= slab_first[s] &&
+               p < slab_first[s] + slab_pages[s];
+    }
+    // Points `page` at index p if it is buffered in either slab.
+    bool Select(size_t p) {
+        int s = -1;
+        if (SlabHas(active, p)) s = active;
+        else if (SlabHas(active ^ 1, p)) s = active ^ 1;
+        if (s < 0) return false;
+        if (s != active) {
+            PreserveInPageFields();
+            active = s;
+        }
+        page = slab[active] + (p - slab_first[active]) * kPageBytes;
+        cur_page = p;
+        return true;
+    }
+    // True when the next page to decode is not buffered (a refill will be
+    // needed before this cursor can advance), and the cursor is live.
+    bool AtBufferEnd() const {
+        return !exhausted && next_page < readable_limit &&
+               !SlabHas(active, next_page) && !SlabHas(active ^ 1, next_page);
+    }
+    // The page is about to change: any field still referenced in place must
+    // be copied out first.
+    void PreserveInPageFields() {
+        for (FieldRef* f : {&key_ref, &value_ref}) {
+            if (!f->present || f->in_scratch || f->page_ptr == nullptr) continue;
+            f->scratch_off = scratch.size();
+            scratch.insert(scratch.end(), f->page_ptr, f->page_ptr + f->len);
+            f->in_scratch = true;
+            f->page_ptr = nullptr;
+        }
+    }
+    MemSpan Resolve(const FieldRef& f) const {
+        return MemSpan{f.in_scratch ? scratch.data() + f.scratch_off : f.page_ptr,
+                       f.len};
+    }
+};
+
+// Reader: bool(RunCursor& c, size_t first_page) -- must leave page `first_page`
+// buffered in one of c's slabs (issuing a wave), or return false on failure.
+template <class Reader>
+bool EnsurePage(RunCursor& c, Reader& read, size_t p) {
+    if (c.Select(p)) return true;
+    if (!read(c, p)) return false;
+    return c.Select(p);
+}
+
+template <class Reader>
+bool LoadEntryPage(RunCursor& c, Reader& read, ScanWorkspace& ws) {
+    const BucketMetadata& md = *c.metadata;
+    for (;;) {
+        if (c.next_page >= c.fence_limit) {
+            c.exhausted = true;
+            return false;
+        }
+        if (md.is_page_valid(c.next_page)) break;
+        // A page where no record begins: a continuation/padding page inside a
+        // chunk, or an inter-partition gap between chunks. Skip within a chunk
+        // page by page; jump over a gap by chunk so a partitioned output's id
+        // block gap costs one binary search rather than thousands of steps.
+        if (md.chunk_for_page(c.next_page) != nullptr) {
+            ++c.next_page;
+            continue;
+        }
+        auto it = std::upper_bound(
+            md.chunks.begin(), md.chunks.end(), c.next_page,
+            [](size_t page, const ChunkEntry& chunk) {
+                return page < chunk.start_page_index;
+            });
+        if (it == md.chunks.end()) {
+            c.exhausted = true;
+            return false;
+        }
+        c.next_page = static_cast<size_t>(it->start_page_index);
+    }
+    ws.ObservePage(c.page_records);
+    c.page_records = 0;
+    if (!EnsurePage(c, read, c.next_page)) {
+        if (!c.failed) c.Fail("entry-page-read");
+        return false;
+    }
+    ++c.pages_decoded;
+    ++c.next_page;
+    const uint16_t start =
+        static_cast<uint16_t>(static_cast<uint16_t>(c.page[0]) << 8 | c.page[1]);
+    if (start < 2 || start >= kPageBytes) {
+        c.Fail("entry-page-header");
+        return false;
+    }
+    c.offset = start;
+    return true;
+}
+
+template <class Reader>
+bool LoadContinuationPage(RunCursor& c, Reader& read) {
+    if (c.next_page >= c.readable_limit) {
+        c.Fail("continuation-eof");
+        return false;
+    }
+    c.PreserveInPageFields();
+    if (!EnsurePage(c, read, c.next_page)) {
+        if (!c.failed) c.Fail("continuation-read");
+        return false;
+    }
+    ++c.pages_decoded;
+    ++c.next_page;
+    c.offset = 2;
+    return true;
+}
+
+// Same MSB-first varint the writer emits and Get decodes.
+template <class Reader>
+bool ReadVarint(RunCursor& c, Reader& read, uint32_t& out) {
+    uint32_t v = 0;
+    for (;;) {
+        if (c.offset >= kPageBytes && !LoadContinuationPage(c, read)) return false;
+        const uint8_t b = c.page[c.offset++];
+        v = (v << 7) | (b & 0x7Fu);
+        if ((b & 0x80u) == 0) break;
+    }
+    out = v;
+    return true;
+}
+
+// Bytes of a key or value. In place when the field sits inside the current
+// page (always true under align_small_records); otherwise gathered into the
+// cursor's scratch across continuation pages.
+template <class Reader>
+bool ReadBytes(RunCursor& c, Reader& read, uint32_t n, RunCursor::FieldRef& f) {
+    f.len = n;
+    if (c.offset + n <= kPageBytes) {
+        f.page_ptr = c.page + c.offset;
+        f.in_scratch = false;
+        f.present = true;
+        c.offset += n;
+        return true;
+    }
+    // Gathering will change pages: move any in-place field out FIRST so its
+    // bytes are not appended in the middle of this field's scratch region.
+    c.PreserveInPageFields();
+    f.in_scratch = true;
+    f.page_ptr = nullptr;
+    f.scratch_off = c.scratch.size();
+    f.present = true;
+    uint32_t done = 0;
+    while (done < n) {
+        if (c.offset >= kPageBytes && !LoadContinuationPage(c, read)) return false;
+        const uint32_t take = static_cast<uint32_t>(
+            std::min<size_t>(n - done, kPageBytes - c.offset));
+        c.scratch.insert(c.scratch.end(), c.page + c.offset,
+                         c.page + c.offset + take);
+        c.offset += take;
+        done += take;
+    }
+    return true;
+}
+
+// Advances to the next record. false when exhausted or failed.
+template <class Reader>
+bool AdvanceRun(RunCursor& c, Reader& read, ScanWorkspace& ws) {
+    for (;;) {
+        if (c.exhausted) return false;
+        if (c.offset >= kPageBytes && !LoadEntryPage(c, read, ws)) return false;
+        c.scratch.clear();
+        c.key_ref = RunCursor::FieldRef{};
+        c.value_ref = RunCursor::FieldRef{};
+        uint32_t key_len = 0;
+        if (!ReadVarint(c, read, key_len)) return false;
+        if (key_len == 0) {
+            // Padding sentinel: no further record begins on this page.
+            c.offset = kPageBytes;
+            continue;
+        }
+        if (!ReadBytes(c, read, key_len, c.key_ref)) return false;
+        uint32_t value_len = 0;
+        if (!ReadVarint(c, read, value_len)) return false;
+        if (!ReadBytes(c, read, value_len, c.value_ref)) return false;
+        c.key = c.Resolve(c.key_ref);
+        c.value = c.Resolve(c.value_ref);
+        ++c.page_records;
+        return true;
+    }
+}
+
+// One sorted run of index entries inside one memtable shard, or its sorted tail.
+struct MemCursor {
+    const Memtable* memtable = nullptr;
+    const Memtable::OrderEntry* entries = nullptr;
+    uint32_t count = 0;
+    uint32_t pos = 0;
+    const MemtableSlot* Record() const {
+        return memtable->RecordAtIndex(static_cast<size_t>(entries[pos].id) - 1);
+    }
+};
+
+struct HeapEntry {
+    MemSpan key;
+    uint64_t recency;
+    uint32_t cursor;
+    bool memtable;
+};
+// std::priority_queue is a max-heap; "greater" here means later in scan
+// order: larger key, or equal key with LOWER recency (older version).
+struct HeapLater {
+    bool operator()(const HeapEntry& a, const HeapEntry& b) const {
+        if (MemSpanLess(b.key, a.key)) return true;
+        if (MemSpanLess(a.key, b.key)) return false;
+        return a.recency < b.recency;
+    }
+};
+
+}  // namespace
+
+Database::ScanStats Database::GetScanStats() const {
+    ScanStats s;
+    s.scans = scan_stat_scans_.load(std::memory_order_relaxed);
+    s.items = scan_stat_items_.load(std::memory_order_relaxed);
+    s.memtable_items = scan_stat_memtable_items_.load(std::memory_order_relaxed);
+    s.disk_items = scan_stat_disk_items_.load(std::memory_order_relaxed);
+    s.runs_consulted = scan_stat_runs_.load(std::memory_order_relaxed);
+    s.pages_read = scan_stat_pages_.load(std::memory_order_relaxed);
+    s.page_bytes = scan_stat_page_bytes_.load(std::memory_order_relaxed);
+    s.memtable_cursors = scan_stat_memtable_cursors_.load(std::memory_order_relaxed);
+    s.memtable_tail_records = scan_stat_tail_records_.load(std::memory_order_relaxed);
+    s.memtable_index_builds = scan_stat_index_builds_.load(std::memory_order_relaxed);
+    s.waves = scan_stat_waves_.load(std::memory_order_relaxed);
+    s.pages_decoded = scan_stat_pages_decoded_.load(std::memory_order_relaxed);
+    s.errors = scan_stat_errors_.load(std::memory_order_relaxed);
+    return s;
+}
+
+void Database::ReadScanPages(ScanPageRead* reads, size_t n) {
+    if (n == 0) return;
+    struct Pin {
+        FdCache::Key key;
+        FdCache::Ent* ent = nullptr;
+    };
+    absl::InlinedVector<Pin, 16> pins(n);
+    absl::InlinedVector<UringRead::Request, 16> reqs(n);
+    for (size_t i = 0; i < n; ++i) {
+        ScanPageRead& r = reads[i];
+        const BucketMetadata& md = *r.metadata;
+        const size_t sst_index = r.first_page / BucketMetadata::PAGES_PER_SSTABLE;
+        const uint64_t fd_sst_id =
+            md.sstable_ids.empty()
+                ? static_cast<uint64_t>(sst_index)
+                : md.sstable_ids[std::min(sst_index, md.sstable_ids.size() - 1)];
+        pins[i].key = FdCache::Key{md.fd_cache_incarnation, fd_sst_id};
+        pins[i].ent = fd_cache_.Acquire(
+            pins[i].key, md.bucket_number,
+            md.get_sstable_path(r.first_page, config_.data_directory).c_str());
+        reqs[i].fd = pins[i].ent ? pins[i].ent->fd : -1;
+        reqs[i].buf = r.buf;
+        reqs[i].len = r.pages * kPageBytes;
+        reqs[i].off = static_cast<off_t>(
+            md.get_page_offset_in_sstable(r.first_page) * kPageBytes);
+        reqs[i].result = -1;
+        r.result = -1;
+    }
+    // ONE SCHEDULED OPERATION PER WAVE. The scheduler's contract is that the
+    // submitting thread claims capacity immediately before its operation; the
+    // wave is that operation. Taking a permit per page group instead
+    // (measured, 10M Workload E): 672K grants waited 1,389 s in aggregate,
+    // 2.07 ms each against 167 us of device service, and kernel time reached
+    // 307 s as 96 threads thrashed the admission mutex three times per scan.
+    // It also deadlocks a single thread at depth one. One permit per wave
+    // charges the wave's total bytes, so the throughput the depth controller
+    // measures is still the bytes the device moved; only the inflight unit
+    // becomes "one submission" rather than "one read".
+    absl::InlinedVector<UringRead::Request, 16> issue;
+    absl::InlinedVector<size_t, 16> issue_index;
+    size_t wave_bytes = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (reqs[i].fd < 0) continue;
+        issue.push_back(reqs[i]);
+        issue_index.push_back(i);
+        wave_bytes += reqs[i].len;
+    }
+    if (!issue.empty()) {
+        // SCAN WAVES BYPASS SCHEDULER ADMISSION BY DEFAULT; AXIOM_SCAN_IO_SCHED=1
+        // restores it for an A/B on one binary. Per-class accounting is kept
+        // either way. MEASURED (10M Workload E, 96 threads, 16 malloc arenas,
+        // adjacent arms, same binary): with admission 24,372 tx/s, without
+        // 73,915 tx/s. With admission the learned productive depth settled at
+        // 12 waves, 664K waves waited 1,300 s in aggregate (1.96 ms each)
+        // against 174 us of device service, and kernel time reached 792 s on
+        // the admission mutex/condvar. At 100M without admission the device
+        // ran at 585K IOPS / 2.72 GB/s, i.e. at its fio ceiling, so the
+        // scheduler was not protecting anything the device could not serve.
+        // Whether scan reads should ever re-enter the scheduler (e.g. while a
+        // compaction is reading) remains the author's policy decision.
+        static const bool scheduled = [] {
+            const char* e = std::getenv("AXIOM_SCAN_IO_SCHED");
+            return e && e[0] == '1';
+        }();
+        ssize_t moved = 0;
+        if (scheduled) {
+            IoScope io(IoAccount::kGetRead, wave_bytes);
+            UringRead::PreadBatch(issue.data(), issue.size());
+            for (size_t k = 0; k < issue.size(); ++k) {
+                reqs[issue_index[k]].result = issue[k].result;
+                if (issue[k].result > 0) moved += issue[k].result;
+            }
+            io.Settle(moved);
+        } else {
+#if AXIOM_INSTRUMENT
+            IoAccount::Counters& k = IoAccount::Instance()[IoAccount::kGetRead];
+            k.inflight.fetch_add(1, std::memory_order_relaxed);
+            const auto t0 = std::chrono::steady_clock::now();
+#endif
+            UringRead::PreadBatch(issue.data(), issue.size());
+            for (size_t k2 = 0; k2 < issue.size(); ++k2) {
+                reqs[issue_index[k2]].result = issue[k2].result;
+                if (issue[k2].result > 0) moved += issue[k2].result;
+            }
+#if AXIOM_INSTRUMENT
+            const uint64_t ns = static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - t0).count());
+            k.inflight.fetch_sub(1, std::memory_order_relaxed);
+            k.ops.fetch_add(1, std::memory_order_relaxed);
+            k.bytes.fetch_add(moved > 0 ? static_cast<uint64_t>(moved) : 0,
+                              std::memory_order_relaxed);
+            k.busy_ns.fetch_add(ns, std::memory_order_relaxed);
+#endif
+        }
+    }
+    scan_stat_waves_.fetch_add(1, std::memory_order_relaxed);
+    for (size_t i = 0; i < n; ++i) {
+        ScanPageRead& r = reads[i];
+        r.result = reqs[i].result;
+        if (pins[i].ent) {
+            fd_cache_.Release(pins[i].key, pins[i].ent);
+            if (r.result < 0) fd_cache_.DropBucket(r.metadata->bucket_number);
+        }
+        if (r.result > 0) {
+            stat_page_reads_.fetch_add(
+                static_cast<uint64_t>(r.result) / kPageBytes,
+                std::memory_order_relaxed);
+        }
+    }
+}
+
+bool Database::Scan(const uint8_t* start_key, size_t start_len, size_t limit,
+                    std::vector<ScanRecord>& out, std::error_code& error) {
+    static thread_local ScanBuffer buffer;
+    out.clear();
+    if (!Scan(start_key, start_len, limit, buffer, error)) return false;
+    out.reserve(buffer.entries.size());
+    for (size_t i = 0; i < buffer.entries.size(); ++i) {
+        ScanRecord rec;
+        rec.key.assign(buffer.Key(i), buffer.Key(i) + buffer.entries[i].key_len);
+        rec.value.assign(buffer.Value(i),
+                         buffer.Value(i) + buffer.entries[i].value_len);
+        out.push_back(std::move(rec));
+    }
+    return true;
+}
+
+bool Database::Scan(const uint8_t* start_key, size_t start_len, size_t limit,
+                    ScanBuffer& out, std::error_code& error) {
+    error = std::error_code{};
+    out.Clear();
+    scan_stat_scans_.fetch_add(1, std::memory_order_relaxed);
+    if (limit == 0) return true;
+    const MemSpan start{start_key, static_cast<uint32_t>(start_len)};
+    ScanWorkspace& ws = Workspace();
+
+    // ── 1. Memtable sets: register as a reader, exactly as Get does. ──
+    struct SetReaderGuard {
+        absl::InlinedVector<MemtableSet*, 8> sets;
+        ~SetReaderGuard() { for (MemtableSet* s : sets) s->ReleaseReader(); }
+    } reader_guard;
+    {
+        static thread_local HazardSlotDomain<MemtableSet>::Lease reader_lease;
+        auto& reader_slot = reader_hazards_.Acquire(reader_lease);
+        std::atomic<MemtableSet*>& my_rhazard = reader_slot.value;
+        for (;;) {
+            MemtableSet* p = active_memtable_set_.load(std::memory_order_acquire);
+            if (p == nullptr) break;
+            my_rhazard.store(p, std::memory_order_release);
+            if (active_memtable_set_.load(std::memory_order_acquire) == p) {
+                p->AddReader();
+                my_rhazard.store(nullptr, std::memory_order_release);
+                reader_guard.sets.push_back(p);
+                break;
+            }
+            my_rhazard.store(nullptr, std::memory_order_release);
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(flush_queue_mutex_);
+        for (auto it = flush_queue_.rbegin(); it != flush_queue_.rend(); ++it) {
+            it->first->AddReader();
+            reader_guard.sets.push_back(it->first);
+        }
+        for (auto it = flushing_sets_.rbegin(); it != flushing_sets_.rend(); ++it) {
+            (*it)->AddReader();
+            reader_guard.sets.push_back(*it);
+        }
+    }
+
+    // ── 2. Published runs: lease every one under the metadata lock. ──
+    std::vector<RunCursor> runs;
+    {
+        std::shared_lock<std::shared_mutex> route_lifetime(
+            routed_resolver_lifetime_mutex_);
+        std::shared_lock<std::shared_mutex> metadata_lock(bucket_metadata_mutex_);
+        runs.reserve(bucket_metadata_.size());
+        for (const auto& [bucket, md] : bucket_metadata_) {
+            RunCursor c;
+            c.metadata = md;
+            c.bucket = bucket;
+            bucket_reader_refs_[bucket].fetch_add(1, std::memory_order_acq_rel);
+            runs.push_back(std::move(c));
+        }
+    }
+    struct LeaseGuard {
+        Database* db;
+        std::vector<RunCursor>& runs;
+        ~LeaseGuard() {
+            for (RunCursor& c : runs) {
+                if (db->bucket_reader_refs_[c.bucket].fetch_sub(
+                        1, std::memory_order_acq_rel) == 1)
+                    db->reader_quiesce_cv_.notify_all();
+            }
+        }
+    } lease_guard{this, runs};
+    // Recency: registered runs by their maximum sequence; an output that has
+    // not registered yet is a pending compaction output and ranks above every
+    // registered run (its contents are the newest merged versions).
+    for (RunCursor& c : runs) {
+        auto range = bucket_id_allocator_
+            ? bucket_id_allocator_->GetRunSeqRange(c.bucket)
+            : std::nullopt;
+        c.recency = range ? range->second : kPendingOutputRecency;
+    }
+
+    // ── 3. Position every run cursor from its fences (no I/O yet). ──
+    std::vector<uint8_t> start_vec(start_key, start_key + start_len);
+    size_t total_pages = 0;
+    for (RunCursor& c : runs) total_pages += c.metadata->num_pages();
+    for (size_t i = 0; i < runs.size(); ++i) {
+        RunCursor& c = runs[i];
+        c.slab[0] = ws.Slab(2 * i);
+        c.slab[1] = ws.Slab(2 * i + 1);
+        if (c.slab[0] == nullptr || c.slab[1] == nullptr) {
+            error = std::make_error_code(std::errc::not_enough_memory);
+            scan_stat_errors_.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        const BucketMetadata& md = *c.metadata;
+        c.fence_limit = md.fence_pages();
+        c.readable_limit = md.num_pages();
+        c.share = total_pages ? static_cast<double>(md.num_pages()) / total_pages : 0.0;
+        size_t candidate = start_len == 0 ? SIZE_MAX : md.find_candidate_page(start_vec);
+        // SIZE_MAX: the start key precedes the run's first key (or the run is
+        // empty), so the cursor begins at the first page that holds a record.
+        c.next_page = candidate == SIZE_MAX ? 0 : candidate;
+        c.offset = kPageBytes;
+    }
+    scan_stat_runs_.fetch_add(runs.size(), std::memory_order_relaxed);
+
+    // Page-group size for a run: one page plus the run's expected share of the
+    // records still wanted. Sizes a read only; never a correctness input.
+    auto pages_for = [&](const RunCursor& c, size_t first) -> size_t {
+        const size_t remaining =
+            limit > out.entries.size() ? limit - out.entries.size() : 1;
+        const double expected = remaining * c.share / std::max(1.0, ws.records_per_page);
+        size_t k = 1 + static_cast<size_t>(expected + 0.5);
+        k = std::min(k, kMaxPagesPerRead);
+        // Never cross an SST file or the run's readable extent.
+        const size_t in_sst = BucketMetadata::PAGES_PER_SSTABLE -
+                              (first % BucketMetadata::PAGES_PER_SSTABLE);
+        k = std::min(k, in_sst);
+        if (first + k > c.readable_limit) k = c.readable_limit - first;
+        return std::max<size_t>(k, 1);
+    };
+    // Issue one wave: the primary cursor's group at `first` into its standby
+    // slab, plus a standby prefetch for every other live cursor already on
+    // the last page of its buffer.
+    absl::InlinedVector<ScanPageRead, 16> wave;
+    absl::InlinedVector<std::pair<uint32_t, int>, 16> wave_targets;  // (cursor, slab)
+    auto issue_wave = [&](RunCursor* primary, size_t first) -> bool {
+        wave.clear();
+        wave_targets.clear();
+        for (uint32_t i = 0; i < runs.size(); ++i) {
+            RunCursor& c = runs[i];
+            size_t page_first = 0;
+            if (&c == primary) {
+                page_first = first;
+            } else {
+                if (!c.AtBufferEnd() || c.cur_page == SIZE_MAX) continue;
+                // Prefetch only when this run is likely to need another page
+                // before the scan reaches its limit: its expected remaining
+                // contribution (share of the records still wanted) must be at
+                // least half a page. Unconditional prefetch read pages that
+                // the merge never consumed (measured 10.75 pages per scan
+                // against a floor near 8).
+                {
+                    const size_t remaining =
+                        limit > out.entries.size() ? limit - out.entries.size() : 0;
+                    const double expected_items = remaining * c.share;
+                    if (expected_items < 0.5 * std::max(1.0, ws.records_per_page))
+                        continue;
+                }
+                // Standby must be free: an unread prefetch there is still
+                // the pages this cursor will want next.
+                if (c.slab_pages[c.active ^ 1] != 0 &&
+                    c.slab_first[c.active ^ 1] >= c.next_page) continue;
+                page_first = c.next_page;
+            }
+            if (page_first >= c.readable_limit) {
+                if (&c == primary) return false;
+                continue;
+            }
+            const int target = c.active ^ 1;
+            ScanPageRead r;
+            r.metadata = c.metadata.get();
+            r.first_page = page_first;
+            r.pages = pages_for(c, page_first);
+            r.buf = c.slab[target];
+            wave.push_back(r);
+            wave_targets.push_back({i, target});
+        }
+        ReadScanPages(wave.data(), wave.size());
+        bool primary_ok = primary == nullptr;
+        for (size_t k = 0; k < wave.size(); ++k) {
+            RunCursor& c = runs[wave_targets[k].first];
+            const int target = wave_targets[k].second;
+            const ScanPageRead& r = wave[k];
+            const size_t got = r.result > 0
+                ? static_cast<size_t>(r.result) / kPageBytes : 0;
+            if (got == 0) {
+                if (&c == primary) c.Fail("wave-read");
+                c.slab_pages[target] = 0;
+                continue;
+            }
+            c.slab_first[target] = r.first_page;
+            c.slab_pages[target] = got;
+            c.pages_read += got;
+            if (&c == primary) primary_ok = true;
+        }
+        return primary_ok;
+    };
+    auto read_into = [&](RunCursor& c, size_t first) -> bool {
+        return issue_wave(&c, first);
+    };
+
+    // ── 4. Memtable cursors over the ordered views. ──
+    std::vector<std::shared_ptr<const Memtable::OrderIndexState>> keep_states;
+    std::vector<MemCursor> mem;
+    uint64_t tail_records = 0;
+    const uint64_t builds_before = Memtable::OrderIndexBuilds();
+    size_t tail_slot = 0;
+    const uint64_t start_prefix = Memtable::KeyPrefix(start_key, static_cast<uint32_t>(start_len));
+    for (MemtableSet* set : reader_guard.sets) {
+        for (Memtable* mt : set->GetMemtables()) {
+            const size_t published = mt->PublishedRecordCount();
+            if (published == 0) continue;
+            std::shared_ptr<const Memtable::OrderIndexState> state =
+                mt->OrderIndex(published);
+            size_t indexed = 0;
+            if (state) {
+                indexed = state->indexed_records;
+                for (const Memtable::OrderRun& run : state->runs) {
+                    const Memtable::OrderEntry* lo = run.entries.get();
+                    const Memtable::OrderEntry* hi = lo + run.count;
+                    if (start_len != 0) {
+                        lo = std::lower_bound(
+                            lo, hi, start,
+                            [mt, start_prefix](const Memtable::OrderEntry& e,
+                                               const MemSpan& s) {
+                                return mt->EntryKeyBelow(e, start_prefix, s);
+                            });
+                    }
+                    if (lo == hi) continue;
+                    MemCursor c;
+                    c.memtable = mt;
+                    c.entries = lo;
+                    c.count = static_cast<uint32_t>(hi - lo);
+                    c.pos = 0;
+                    mem.push_back(c);
+                }
+                keep_states.push_back(std::move(state));
+            }
+            if (indexed < published) {
+                // Records published since the last build: a linear filter,
+                // normally a handful because every scan extends the index.
+                // This cursor can contribute at most `limit` records, so keep
+                // only the `limit` smallest matching entries in a bounded
+                // max-heap while walking. The first scans after a load see
+                // whole shards unindexed; materialising every match there
+                // (~47K entries per shard) was the 714 MB arena RSS peak at
+                // 100M. Bounded selection never allocates beyond `limit`.
+                std::vector<Memtable::OrderEntry>& tail = ws.Tail(tail_slot++);
+                const auto less = [mt](const Memtable::OrderEntry& a,
+                                       const Memtable::OrderEntry& b) {
+                    return mt->EntryLess(a, b);
+                };
+                for (size_t idx = indexed; idx < published; ++idx) {
+                    const Memtable::OrderEntry e = mt->EntryFor(idx);
+                    if (start_len != 0 && mt->EntryKeyBelow(e, start_prefix, start))
+                        continue;
+                    if (tail.size() < limit) {
+                        tail.push_back(e);
+                        std::push_heap(tail.begin(), tail.end(), less);
+                    } else if (less(e, tail.front())) {
+                        std::pop_heap(tail.begin(), tail.end(), less);
+                        tail.back() = e;
+                        std::push_heap(tail.begin(), tail.end(), less);
+                    }
+                }
+                tail_records += published - indexed;
+                if (!tail.empty()) {
+                    std::sort_heap(tail.begin(), tail.end(), less);
+                    MemCursor c;
+                    c.memtable = mt;
+                    c.entries = tail.data();
+                    c.count = static_cast<uint32_t>(tail.size());
+                    c.pos = 0;
+                    mem.push_back(c);
+                }
+            }
+        }
+    }
+    scan_stat_memtable_cursors_.fetch_add(mem.size(), std::memory_order_relaxed);
+    scan_stat_tail_records_.fetch_add(tail_records, std::memory_order_relaxed);
+    scan_stat_index_builds_.fetch_add(Memtable::OrderIndexBuilds() - builds_before,
+                                      std::memory_order_relaxed);
+
+    // ── 5. First wave: every run's starting page group in one submission. ──
+    {
+        wave.clear();
+        wave_targets.clear();
+        for (uint32_t i = 0; i < runs.size(); ++i) {
+            RunCursor& c = runs[i];
+            // Start at the first page that can begin a record at or after the
+            // candidate, so the wave reads useful pages.
+            const BucketMetadata& md = *c.metadata;
+            size_t p = c.next_page;
+            while (p < c.fence_limit && !md.is_page_valid(p)) ++p;
+            if (p >= c.fence_limit) { c.exhausted = true; continue; }
+            c.next_page = p;
+            ScanPageRead r;
+            r.metadata = c.metadata.get();
+            r.first_page = p;
+            r.pages = pages_for(c, p);
+            r.buf = c.slab[1];
+            wave.push_back(r);
+            wave_targets.push_back({i, 1});
+        }
+        ReadScanPages(wave.data(), wave.size());
+        for (size_t k = 0; k < wave.size(); ++k) {
+            RunCursor& c = runs[wave_targets[k].first];
+            const ScanPageRead& r = wave[k];
+            const size_t got = r.result > 0
+                ? static_cast<size_t>(r.result) / kPageBytes : 0;
+            if (got == 0) { c.Fail("first-wave-read"); continue; }
+            c.slab_first[1] = r.first_page;
+            c.slab_pages[1] = got;
+            c.pages_read += got;
+        }
+    }
+
+    // ── 6. Prime the heap: first record >= start from every cursor. ──
+    std::priority_queue<HeapEntry, std::vector<HeapEntry>, HeapLater> heap;
+    for (uint32_t i = 0; i < mem.size(); ++i) {
+        const MemtableSlot* r = mem[i].Record();
+        heap.push(HeapEntry{MemSpan{r->key, r->key_len()},
+                            kMemtableRecencyBit | r->sequence_number, i, true});
+    }
+    bool failed = false;
+    for (uint32_t i = 0; i < runs.size(); ++i) {
+        RunCursor& c = runs[i];
+        while (AdvanceRun(c, read_into, ws)) {
+            if (start_len == 0 || !MemSpanLess(c.key, start)) {
+                heap.push(HeapEntry{c.key, c.recency, i, false});
+                break;
+            }
+        }
+        if (c.failed) { failed = true; break; }
+    }
+
+    // ── 7. Merge newest-first per key until the limit. ──
+    // Emit into the caller's flat buffer; the last emitted key is addressed by
+    // offset there, so duplicate detection allocates nothing either.
+    auto emit = [&](const MemSpan& k, const MemSpan& v) {
+        ScanBuffer::Entry e;
+        e.key_offset = static_cast<uint32_t>(out.bytes.size());
+        e.key_len = k.len;
+        out.bytes.insert(out.bytes.end(), k.data, k.data + k.len);
+        e.value_offset = static_cast<uint32_t>(out.bytes.size());
+        e.value_len = v.len;
+        out.bytes.insert(out.bytes.end(), v.data, v.data + v.len);
+        out.entries.push_back(e);
+    };
+    auto is_duplicate = [&](const MemSpan& k) {
+        if (out.entries.empty()) return false;
+        const ScanBuffer::Entry& last = out.entries.back();
+        return k.len == last.key_len &&
+               (k.len == 0 ||
+                std::memcmp(k.data, out.bytes.data() + last.key_offset, k.len) == 0);
+    };
+    uint64_t mem_items = 0;
+    uint64_t disk_items = 0;
+    while (!failed && !heap.empty() && out.entries.size() < limit) {
+        HeapEntry top = heap.top();
+        heap.pop();
+        const bool duplicate = is_duplicate(top.key);
+        if (top.memtable) {
+            MemCursor& c = mem[top.cursor];
+            if (!duplicate) {
+                const MemtableSlot* r = c.Record();
+                emit(MemSpan{r->key, r->key_len()}, MemSpan{r->value, r->value_len()});
+                ++mem_items;
+            }
+            if (++c.pos < c.count) {
+                const MemtableSlot* r = c.Record();
+                heap.push(HeapEntry{MemSpan{r->key, r->key_len()},
+                                    kMemtableRecencyBit | r->sequence_number,
+                                    top.cursor, true});
+            }
+        } else {
+            RunCursor& c = runs[top.cursor];
+            if (!duplicate) {
+                emit(c.key, c.value);
+                ++disk_items;
+            }
+            // The emitted copy is complete; the page may now change.
+            if (AdvanceRun(c, read_into, ws)) {
+                heap.push(HeapEntry{c.key, c.recency, top.cursor, false});
+            } else if (c.failed) {
+                failed = true;
+            }
+        }
+    }
+
+    uint64_t pages = 0;
+    for (const RunCursor& c : runs) pages += c.pages_read;
+    scan_stat_pages_.fetch_add(pages, std::memory_order_relaxed);
+    uint64_t decoded = 0;
+    for (const RunCursor& c : runs) decoded += c.pages_decoded;
+    scan_stat_pages_decoded_.fetch_add(decoded, std::memory_order_relaxed);
+    scan_stat_page_bytes_.fetch_add(pages * kPageBytes, std::memory_order_relaxed);
+    scan_stat_items_.fetch_add(out.entries.size(), std::memory_order_relaxed);
+    scan_stat_memtable_items_.fetch_add(mem_items, std::memory_order_relaxed);
+    scan_stat_disk_items_.fetch_add(disk_items, std::memory_order_relaxed);
+    // Merge is complete, so no cursor references a tail buffer any more.
+    ws.ReleaseOversizedTails();
+
+    if (failed || std::any_of(runs.begin(), runs.end(),
+                              [](const RunCursor& c) { return c.failed; })) {
+        // A leased run's pages cannot legitimately disappear; report it as an
+        // I/O error rather than returning a silently truncated result.
+        const RunCursor* bad = nullptr;
+        for (const RunCursor& c : runs) if (c.failed) { bad = &c; break; }
+        std::cerr << "[scan] read failure on leased run bucket="
+                  << (bad ? bad->metadata->bucket_id : std::string("?"))
+                  << " stage=" << (bad && bad->failure ? bad->failure : "?")
+                  << " next_page=" << (bad ? bad->next_page : 0) << '\n';
+        scan_stat_errors_.fetch_add(1, std::memory_order_relaxed);
+        error = std::make_error_code(std::errc::io_error);
+        return false;
+    }
+    return true;
+}
+
+}  // namespace axiom

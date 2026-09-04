@@ -471,6 +471,63 @@ public:
              std::vector<uint8_t>& value_out,
              std::error_code& error);
 
+    // ─── RANGE SCAN (docs/range_scan_plan_2026-09-03.md) ───
+    // Returns at most `limit` records with key >= start_key in ascending key
+    // order, one version per key, newest by the same rule Get uses: memtable
+    // records by sequence number, disk runs by recency, memtables over runs.
+    // Visibility matches Get: active set, rotated and flushing sets, and every
+    // published run. start_len == 0 scans from the first key. Returns false
+    // with `error` set only on an I/O failure against a leased run.
+    struct ScanRecord {
+        std::vector<uint8_t> key;
+        std::vector<uint8_t> value;
+    };
+    // Allocation-free result form: records are appended into one reusable byte
+    // buffer and addressed by offsets. A caller that keeps one ScanBuffer per
+    // thread pays no heap traffic per scan once its capacity has warmed up.
+    // MEASURED reason (10M Workload E, 96 threads, MALLOC_ARENA_MAX=2): per-
+    // record allocations put 96 threads on two glibc arenas, 30.5M voluntary
+    // context switches and 861 s of kernel time in a 34 s run; the same binary
+    // with 16 arenas ran 4.5x faster. Not allocating is the fix that does not
+    // depend on an environment variable.
+    struct ScanBuffer {
+        struct Entry {
+            uint32_t key_offset = 0;
+            uint32_t key_len = 0;
+            uint32_t value_offset = 0;
+            uint32_t value_len = 0;
+        };
+        std::vector<uint8_t> bytes;
+        std::vector<Entry> entries;
+        void Clear() { bytes.clear(); entries.clear(); }
+        const uint8_t* Key(size_t i) const { return bytes.data() + entries[i].key_offset; }
+        const uint8_t* Value(size_t i) const { return bytes.data() + entries[i].value_offset; }
+    };
+    bool Scan(const uint8_t* start_key, size_t start_len, size_t limit,
+              ScanBuffer& out, std::error_code& error);
+    // Convenience form for tests and callers that want owned records.
+    bool Scan(const uint8_t* start_key, size_t start_len, size_t limit,
+              std::vector<ScanRecord>& out, std::error_code& error);
+    // Relaxed counters for the scan path, decomposed so a benchmark can report
+    // pages and bytes per scan, memtable work per scan, and where items came
+    // from. Read once at the end of a phase and differenced.
+    struct ScanStats {
+        uint64_t scans = 0;
+        uint64_t items = 0;
+        uint64_t memtable_items = 0;
+        uint64_t disk_items = 0;
+        uint64_t runs_consulted = 0;
+        uint64_t pages_read = 0;
+        uint64_t pages_decoded = 0;   // pages the merge actually consumed; read - decoded = wasted
+        uint64_t page_bytes = 0;
+        uint64_t memtable_cursors = 0;
+        uint64_t memtable_tail_records = 0;
+        uint64_t memtable_index_builds = 0;
+        uint64_t waves = 0;   // batched I/O submissions (first wave + refills)
+        uint64_t errors = 0;
+    };
+    ScanStats GetScanStats() const;
+
     // MISS AUTOPSY: re-walk the disk-probe chain for one key with per-stage
     // tracing (candidates, metadata shape, fence result, file mapping, raw
     // pread). Diagnostic only; returns a single-line report.
@@ -1510,6 +1567,33 @@ private:
     mutable std::atomic<uint64_t> stat_zero_cand_reappear_{0};
     // fp by tier of the probed run (index clamped; see ReadStats::probe_fp_tier).
     mutable std::array<std::atomic<uint64_t>, 16> stat_probe_fp_tier_{};
+    // Scan I/O: one contiguous multi-page read per request, all requests of a
+    // wave issued together (UringRead::PreadBatch). Pins each request's fd for
+    // the duration, charges each to the IoScheduler as kGetRead, and records
+    // pread(2)-style results. Pages are not validity-checked here; the decoder
+    // consults the bitmap.
+    struct ScanPageRead {
+        const BucketMetadata* metadata = nullptr;
+        size_t first_page = 0;
+        size_t pages = 0;
+        uint8_t* buf = nullptr;
+        ssize_t result = -1;
+    };
+    void ReadScanPages(ScanPageRead* reads, size_t n);
+    // Scan-path counters (see ScanStats).
+    mutable std::atomic<uint64_t> scan_stat_waves_{0};
+    mutable std::atomic<uint64_t> scan_stat_pages_decoded_{0};
+    mutable std::atomic<uint64_t> scan_stat_scans_{0};
+    mutable std::atomic<uint64_t> scan_stat_items_{0};
+    mutable std::atomic<uint64_t> scan_stat_memtable_items_{0};
+    mutable std::atomic<uint64_t> scan_stat_disk_items_{0};
+    mutable std::atomic<uint64_t> scan_stat_runs_{0};
+    mutable std::atomic<uint64_t> scan_stat_pages_{0};
+    mutable std::atomic<uint64_t> scan_stat_page_bytes_{0};
+    mutable std::atomic<uint64_t> scan_stat_memtable_cursors_{0};
+    mutable std::atomic<uint64_t> scan_stat_tail_records_{0};
+    mutable std::atomic<uint64_t> scan_stat_index_builds_{0};
+    mutable std::atomic<uint64_t> scan_stat_errors_{0};
 
     // Put-path stall attribution (see WriteStallDiagString). A site is timed
     // ONLY when it actually blocks — try_lock failure, pressure >= 100, or the

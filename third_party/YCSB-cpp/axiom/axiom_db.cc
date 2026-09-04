@@ -1187,6 +1187,41 @@ std::atomic<uint32_t> AxiomDB::debug_miss_count_{0};
 std::atomic<uint64_t> AxiomDB::read_not_found_count_{0};
 std::atomic<uint64_t> AxiomDB::read_get_error_count_{0};
 std::atomic<uint64_t> AxiomDB::read_decode_error_count_{0};
+std::atomic<uint64_t> AxiomDB::scan_count_{0};
+std::atomic<uint64_t> AxiomDB::scan_items_{0};
+std::atomic<uint64_t> AxiomDB::scan_error_count_{0};
+std::atomic<uint64_t> AxiomDB::scan_decode_error_count_{0};
+
+namespace {
+void PrintScanStats(const axiom::Database* db, const char* phase,
+                    uint64_t adapter_scans, uint64_t adapter_items,
+                    uint64_t scan_errors, uint64_t decode_errors) {
+  const auto s = db->GetScanStats();
+  const double per = s.scans ? 1.0 / static_cast<double>(s.scans) : 0.0;
+  std::cerr << "[axiom-scan] phase=" << phase
+            << " scans=" << s.scans
+            << " items=" << s.items
+            << " adapter_scans=" << adapter_scans
+            << " adapter_items=" << adapter_items
+            << " items_per_scan=" << static_cast<double>(s.items) * per
+            << " pages_per_scan=" << static_cast<double>(s.pages_read) * per
+            << " pages_decoded_per_scan=" << static_cast<double>(s.pages_decoded) * per
+            << " waves_per_scan=" << static_cast<double>(s.waves) * per
+            << " bytes_per_scan=" << static_cast<double>(s.page_bytes) * per
+            << " runs_per_scan=" << static_cast<double>(s.runs_consulted) * per
+            << " memtable_items_per_scan="
+            << static_cast<double>(s.memtable_items) * per
+            << " disk_items_per_scan=" << static_cast<double>(s.disk_items) * per
+            << " memtable_cursors_per_scan="
+            << static_cast<double>(s.memtable_cursors) * per
+            << " tail_records_per_scan="
+            << static_cast<double>(s.memtable_tail_records) * per
+            << " index_builds=" << s.memtable_index_builds
+            << " scan_errors=" << scan_errors
+            << " db_errors=" << s.errors
+            << " decode_errors=" << decode_errors << '\n';
+}
+}  // namespace
 
 void AxiomDB::Init() {
   std::lock_guard<std::mutex> lock(mu_);
@@ -1197,6 +1232,10 @@ void AxiomDB::Init() {
   read_not_found_count_.store(0, std::memory_order_relaxed);
   read_get_error_count_.store(0, std::memory_order_relaxed);
   read_decode_error_count_.store(0, std::memory_order_relaxed);
+  scan_count_.store(0, std::memory_order_relaxed);
+  scan_items_.store(0, std::memory_order_relaxed);
+  scan_error_count_.store(0, std::memory_order_relaxed);
+  scan_decode_error_count_.store(0, std::memory_order_relaxed);
   axiom::DatabaseConfig c;
   c.data_directory = props_->GetProperty("axiom.dbpath", "./axiom-ycsb-data");
   c.size_tiered = Bool(*props_, "axiom.size_tiered", true);
@@ -1383,6 +1422,11 @@ void AxiomDB::Cleanup() {
               << " decode_error="
               << read_decode_error_count_.load(std::memory_order_relaxed)
               << '\n';
+    PrintScanStats(db_.get(), "foreground",
+                   scan_count_.load(std::memory_order_relaxed),
+                   scan_items_.load(std::memory_order_relaxed),
+                   scan_error_count_.load(std::memory_order_relaxed),
+                   scan_decode_error_count_.load(std::memory_order_relaxed));
     for (int i = 0; i < axiom::IoAccount::kNumClasses; ++i) {
       const auto c = static_cast<axiom::IoAccount::Class>(i);
       std::cerr << "[axiom-io-foreground] class=" << axiom::IoAccount::Name(c)
@@ -1520,7 +1564,16 @@ void AxiomDB::Cleanup() {
     // boundary: require five consecutive settled observations, then stop/join
     // the worker so the final metrics cannot race a new governor pass.
     bool governor_settled = false;
+    bool governor_timed_out = false;
     uint64_t governor_wait_ms = 0;
+    // The wait is BOUNDED. Completed benchmarks used to sit here indefinitely
+    // when the governor never reported five consecutive settled polls (three
+    // Workload E processes had to be frozen and later stopped by hand on
+    // 2026-09-03). Storage work is already drained by Shutdown(); a settle
+    // timeout only means the final routing metrics are captured mid-governor
+    // and must be read with that caveat, which the state line records.
+    const uint64_t governor_settle_timeout_ms =
+        U64(*props_, "axiom.governor_settle_timeout_ms", 120000);
     if (auto* trl = db_->GetTRLMap()) {
       if (!routing_requires_reopen) {
         constexpr uint64_t kPollMs = 100;
@@ -1529,24 +1582,35 @@ void AxiomDB::Cleanup() {
         while (stable < 5) {
           stable = trl->GovernorSettled() ? stable + 1 : 0;
           if (stable < 5) {
+            if (governor_settle_timeout_ms != 0 &&
+                governor_wait_ms >= governor_settle_timeout_ms) {
+              governor_timed_out = true;
+              break;
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(kPollMs));
             governor_wait_ms += kPollMs;
             if (governor_wait_ms % kProgressMs == 0) {
               std::cerr << "[axiom-governor-settle] state=waiting"
-                        << " waited_ms=" << governor_wait_ms << '\n';
+                        << " waited_ms=" << governor_wait_ms
+                        << " timeout_ms=" << governor_settle_timeout_ms
+                        << '\n';
             }
           }
         }
-        governor_settled = true;
+        governor_settled = !governor_timed_out;
       }
       trl->StopLevelLoadWorkers();
     }
     cleanup_memory_sampler_stop.store(true, std::memory_order_release);
     if (cleanup_memory_sampler.joinable()) cleanup_memory_sampler.join();
     std::cerr << "[axiom-governor-settle] state="
-              << (routing_requires_reopen ? "skipped-reopen"
-                                          : (governor_settled ? "settled" : "unavailable"))
+              << (routing_requires_reopen
+                      ? "skipped-reopen"
+                      : (governor_settled
+                             ? "settled"
+                             : (governor_timed_out ? "timeout" : "unavailable")))
               << " waited_ms=" << governor_wait_ms
+              << " timeout_ms=" << governor_settle_timeout_ms
               << " routing_requires_reopen=" << (routing_requires_reopen ? 1 : 0)
               << '\n';
     const auto settled_process_memory = !routing_requires_reopen
@@ -1961,8 +2025,45 @@ DB::Status AxiomDB::Update(const std::string& table, const std::string& key, std
   return Insert(table, key, current);
 }
 
-DB::Status AxiomDB::Scan(const std::string&, const std::string&, int,
-                         const std::vector<std::string>*, std::vector<std::vector<Field>>&) { return kNotImplemented; }
+DB::Status AxiomDB::Scan(const std::string&, const std::string& key, int record_count,
+                         const std::vector<std::string>* wanted,
+                         std::vector<std::vector<Field>>& result) {
+  if (record_count <= 0) return kOK;
+  // Reused per thread: no per-scan vector allocation for the record list
+  // itself; the Field strings YCSB requires are unavoidable and identical for
+  // every binding.
+  static thread_local axiom::Database::ScanBuffer records;
+  std::error_code ec;
+  if (!db_->Scan(reinterpret_cast<const uint8_t*>(key.data()), key.size(),
+                 static_cast<size_t>(record_count), records, ec)) {
+    scan_error_count_.fetch_add(1, std::memory_order_relaxed);
+    return kError;
+  }
+  result.clear();
+  result.reserve(records.entries.size());
+  static thread_local std::vector<uint8_t> value_bytes;
+  for (size_t i = 0; i < records.entries.size(); ++i) {
+    value_bytes.assign(records.Value(i),
+                       records.Value(i) + records.entries[i].value_len);
+    std::vector<Field> all;
+    if (!Decode(value_bytes, all)) {
+      scan_decode_error_count_.fetch_add(1, std::memory_order_relaxed);
+      return kError;
+    }
+    if (!wanted) {
+      result.push_back(std::move(all));
+    } else {
+      std::vector<Field> picked;
+      for (const auto& f : all)
+        for (const auto& name : *wanted)
+          if (f.name == name) picked.push_back(f);
+      result.push_back(std::move(picked));
+    }
+  }
+  scan_count_.fetch_add(1, std::memory_order_relaxed);
+  scan_items_.fetch_add(records.entries.size(), std::memory_order_relaxed);
+  return kOK;
+}
 DB::Status AxiomDB::Delete(const std::string&, const std::string&) { return kNotImplemented; }
 DB* NewAxiomDB() { return new AxiomDB; }
 namespace { const bool registered = DBFactory::RegisterDB("axiom", NewAxiomDB); }
