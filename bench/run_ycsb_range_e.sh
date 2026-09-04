@@ -106,9 +106,14 @@ if [[ ${foreground} != true ]]; then
     printf 'extra_props=%s\nextra_env=%s\nfiocal_dev_file=%s\n' \
       "${extra_props}" "${extra_env}" "${fiocal_dev_file}"
   } > "${result_dir}/launch.env"
+  # Descriptor limit: a 1B-record Axiom database has ~2,350 SST files and
+  # RocksDB about half that; the default soft limit of 1,024 produced EMFILE
+  # on every scan and on the WAL sync worker at 1B (2026-09-04). Raise it for
+  # the unit; the value is clamped to the user manager's hard limit.
   systemd-run --user --quiet --collect --unit="${unit}" \
     --property=Type=exec --property=KillMode=control-group \
     --property=TimeoutStopSec=30s \
+    --property=LimitNOFILE="${RANGE_E_NOFILE:-1048576}" \
     --setenv=RANGE_E_FOREGROUND=true \
     --setenv=RANGE_E_RESULT_DIR="${result_dir}" \
     --setenv=RANGE_E_UNIT="${unit}.service" \

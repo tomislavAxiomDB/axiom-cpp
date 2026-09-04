@@ -1,4 +1,5 @@
 #include <sys/statvfs.h>
+#include <sys/resource.h>
 #include <malloc.h>   // malloc_trim (periodic allocator trim; see DatabaseConfig)
 #include <cmath>
 #include <pthread.h>
@@ -104,6 +105,30 @@ Database::Database(const DatabaseConfig& config)
     // Create data directory if it doesn't exist
     std::error_code ec;
     std::filesystem::create_directories(config_.data_directory, ec);
+
+    // Descriptor budget. Every live SST is a file the fd cache may hold open
+    // and every scanning thread pins one file per visible run; at 1B records
+    // (~2,350 SSTs, 96 threads) the inherited soft limit of 1,024 failed every
+    // scan and the WAL sync worker with EMFILE (2026-09-04). Raise the soft
+    // limit to the hard limit once, here, so a database's correctness does not
+    // depend on the launching shell's ulimit. Logged so a run records what it
+    // actually had.
+    {
+        struct rlimit nofile{};
+        if (::getrlimit(RLIMIT_NOFILE, &nofile) == 0) {
+            const rlim_t before = nofile.rlim_cur;
+            if (nofile.rlim_cur != RLIM_INFINITY &&
+                (nofile.rlim_max == RLIM_INFINITY || nofile.rlim_cur < nofile.rlim_max)) {
+                nofile.rlim_cur = nofile.rlim_max;
+                if (::setrlimit(RLIMIT_NOFILE, &nofile) != 0) nofile.rlim_cur = before;
+            }
+            std::cerr << "[config] nofile soft=" << before
+                      << " -> " << nofile.rlim_cur
+                      << " hard=" << nofile.rlim_max
+                      << " fd_cache_capacity=" << (FdCache::kShards * FdCache::kPerShardCap)
+                      << '\n';
+        }
+    }
 
     // Resolve num_memtables == 0 (AUTO) FIRST: it is the memtable shard count, and every
     // use below -- the slab retention cap, the memtable pool cap, AdaptiveSetBytes(), and

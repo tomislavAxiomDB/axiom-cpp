@@ -1310,7 +1310,14 @@ private:
             std::unordered_map<Key, Ent*, KeyHash> map;
         };
         static constexpr size_t kShards = 16;
-        static constexpr size_t kPerShardCap = 24;    // <= 384 cached fds total
+        // Sized for live physical files, not a small constant: a 1B database
+        // holds ~2,350 SSTs and 96 scanning threads pin ~13 runs' files each,
+        // so a 384-entry cache thrashed and, together with pinned dooms,
+        // pushed open descriptors past a 1,024 soft limit (every scan failed
+        // with EMFILE on 2026-09-04). 8,192 cached descriptors is a per-file
+        // bound, never a per-item one; the constructor raises RLIMIT_NOFILE
+        // to cover it.
+        static constexpr size_t kPerShardCap = 512;   // <= 8192 cached fds total
         std::array<Shard, kShards> shards;
 
         static size_t ShardOf(const Key& key) {
