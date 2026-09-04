@@ -224,3 +224,104 @@ flat. That is the number the 1B run will measure.
 - `axiom-e-100m-nosched-arena16.20260903T185656Z.H5oUZM` (Axiom first 100M)
 - `axiom-e-100m-final.20260903T191849Z.lCM375` (Axiom final 100M)
 - `axiom-rocks-e-100m.*` (RocksDB 100M)
+
+## 1B Workload E (2026-09-04): 1B x 128 B, 100M transactions, 96 threads
+
+Same binary as the 100M final (683443b), launcher `bench/run_ycsb_range_e.sh` with
+`LimitNOFILE=1048576` (the first 1B attempt failed every scan with EMFILE at 2,351 SSTs
+against the default 1,024 descriptors; the fix is uncommitted). Serial: RocksDB
+first (`/mnt/nvme1/axiom-rocks-e-1b.20260904T155626Z.V6FJ0i`), Axiom after
+(`/mnt/nvme1/axiom-e-1b.20260904T164302Z.rGYD5w`). Zero errors in both.
+
+| | Axiom | RocksDB |
+|---|---|---|
+| Load time / rate | 687.7 s / 1.454M rec/s | 1,055 s / 948K rec/s |
+| Run throughput (whole run) | 48,792 tx/s | 64,166 tx/s |
+| Scan mean / p99 / p99.9 / max | 2.06 / 5.11 / 7.39 / 78.5 ms | 1.57 / 3.14 / 4.95 / 16.1 ms |
+| Peak RSS (whole process) | 2.16 GB (1.88 GB run phase) | 3.33 GB |
+| Device during run | 600K r/s, 2.52 GB/s, 4.3 KB/read, r_await 0.74 ms, 100% util | 454K r/s, 1.78 GB/s, 4.0 KB/read, r_await 0.18 ms |
+| Reads per scan (device) | 13.9 | 7.1 |
+| Bytes per scan | 56.9 KB | 28.4 KB |
+| Files on disk at end | 2,229 SSTs / 144 GB | 1,298 SSTs / ~150 GB |
+| CPU (user+sys, load+run) | 37,415 s | 35,716 s |
+
+Axiom `[axiom-scan]`: pages_per_scan 13.90, pages_decoded 13.68, waves 2.34,
+runs_per_scan 11.51, items 50.50 (memtable 0.03), memtable_cursors_per_scan 245,
+tail_records 0.52, index_builds 12.8M.
+
+Axiom is at the fio device ceiling for the entire run phase; RocksDB is not
+(r_await 0.18 ms, 454K IOPS), so RocksDB's limit is CPU/software while Axiom's is
+bytes per scan. Timeline: minute 1 at ~25K tx/s while two leftover load merges wrote
+0.9-1.3 GB/s onto the saturated device; minutes 2-12 steady at 55.7K tx/s with 10 runs;
+then each of three memtable flushes (Workload E's 5% inserts) added one visible run and
+stepped throughput down (51K, 47K, 43.5K) because no merge fired to absorb them. RSS
+sawtooth 1.47-1.78 GB is the active memtable fill/flush; scan-side allocations grew
+~10 MB over the run.
+
+### Where the run count comes from (tier attribution)
+
+Final layout (bucket = one sorted run partitioned into non-overlapping SSTs; a scan
+reads about one page per run):
+
+| Tier | Runs live at end | Run size | Share of the 11.5 runs/scan |
+|---|---|---|---|
+| L0 (flushes during run phase) | 5 (buckets 19-23) | 0.02-0.24 GB | ~1.5-2 avg (13-17%) |
+| L1 (8 flushes merged) | 1 (bucket 59) | 0.9 GB | 1 (9%) |
+| L2 (8 L1 runs merged) | 8 (buckets 35, 52-58) | 7.4-9.3 GB | 8 (70%) |
+| L3 bottom | 1 (bucket 50) | 72 GB | 1 (9%) |
+
+L2 sat at exactly its trigger K=8 for the whole run phase: the load left it one run
+short of a cascade, the minute-1 merge of L1 filled it, and 4.75M inserts cannot
+produce another L1 run to trigger the L2->L3 cascade. This is the size-tiered
+steady state by design (`RunsPerMergeForTier`: merge fires only when a tier is FULL,
+runs <= K invariant), so a read-heavy phase after a load runs at the worst-case
+run count. RocksDB's leveled tree (L0 empty, L4-L7 = 4 runs) reads 7.1 blocks/scan of
+which ~3 are index blocks (meta_direct_nocache), i.e. RocksDB pays 1.75 reads per
+run vs Axiom's 1.21, but has 2.9x fewer runs.
+
+Pages beyond runs (13.9 vs 11.5): the 72 GB bottom holds 48% of keys, so a 50-record
+scan takes ~24 records (3 KB) from it and straddles a 4 KB page ~75% of the time; the
+eight L2 runs add ~0.1 straddles each; standby prefetch ~0.8. Larger pages would trade
+IOPS for bytes on a device saturated on both.
+
+Levers (author decisions, none implemented):
+1. Idle-time merge settle: lower the effective trigger when the flush queue has been
+   empty for N s (e.g. merge at >= K/2). Would have collapsed L2 into L3 in ~100 s of
+   the run phase and taken runs/scan from 11.5 to ~4-5, i.e. ~90-100K tx/s at the
+   device ceiling. Costs nothing on ingest rate; costs bounded early-merge WA in mixed
+   workloads. Compatible with the runs <= K invariant.
+2. K=4 for the tiers between L0 and the bottom (k_general): expected runs/scan
+   ~13 -> ~9 in steady state; WA grows from log_8 to log_4 tiers (roughly 4 -> 6); also
+   saves one TRLMap value bit per entry at those tiers. Load-rate cost must be measured
+   (load device writes peaked 0.9-1.3 GB/s of 2.7).
+3. Memtable/L0: only ~2 runs of 11.5; not worth memory.
+4. Read-side skipping of non-contributing small runs would need per-run key filters
+   (memory scaling with items) -- rejected under the standing rule.
+
+Follow-ups: bound FdCache descriptors in code; the 245 memtable cursors per scan are
+free while device-bound but become CPU once run count drops.
+
+### k_general=4 arm (2026-09-04), same binary, same launcher, `-p axiom.k_general=4`
+
+Result dir `/mnt/nvme1/axiom-e-1b-k4.20260904T174442Z.ZJwt4k`. Tree grew 8,4,4,2,1 ->
+8,4,4,4,2,1 (one tier deeper than the k=8 tree's 8,8,8,4,2,1).
+
+| | k=8 baseline | k_general=4 |
+|---|---|---|
+| Load | 687.7 s / 1.454M rec/s | 763.5 s / 1.310M rec/s (+11% time) |
+| Load stalls (10 s bins < 0.8M/s) | ~60 s | ~110 s, two 30-50 s cascades |
+| Run throughput | 48,792 tx/s | 53,082 tx/s (+8.8%) |
+| Scan mean / p99 / p99.9 | 2.06 / 5.11 / 7.39 ms | 1.89 / 4.23 / 5.58 ms |
+| Steady windows (before/after run-phase flushes) | 55.7K -> 51K -> 47K -> 43.5K | 62.6K -> 56.6K -> 51.8K -> 47.8K |
+| pages / decoded / bytes / runs per scan | 13.90 / 13.68 / 56.9 KB / 11.51 | 13.19 / 12.86 / 54.0 KB / 10.73 |
+| Device | 600K r/s, 2.52 GB/s | 601K r/s, 2.60 GB/s |
+| Peak RSS | 2.16 GB | 2.17 GB |
+| Errors | 0 | 0 |
+
+Verdict: a wash (+9% scans for +11% load). Narrowing K bought ~0.8 runs/scan because
+the tree gained a tier and the load stopped with the newest K=4 tier full (layout at
+run start: L0 2, T1 4, T2 1, T3 2, T4 1, bottom 1 = 11 runs vs baseline 10-15). The
+late step-downs are identical in both: each run-phase memtable flush (~1.8M records)
+adds an L0 run that never merges because a generation needs 8 flushes (~14M inserts)
+and Workload E supplies 4.75M. Not adopted. Points at an age/idle-triggered fold
+(author's TTL idea) rather than K.
