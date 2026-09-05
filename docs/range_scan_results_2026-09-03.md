@@ -325,3 +325,168 @@ late step-downs are identical in both: each run-phase memtable flush (~1.8M reco
 adds an L0 run that never merges because a generation needs 8 flushes (~14M inserts)
 and Workload E supplies 4.75M. Not adopted. Points at an age/idle-triggered fold
 (author's TTL idea) rather than K.
+
+## SplinterDB, 100M Workload E (2026-09-04)
+
+Adapter `third_party/YCSB-cpp/splinterdb` had no Scan; implemented on
+`splinterdb_iterator_init(greater_than_or_equal)` with the adapter's field
+encoding. Vendored library patched with a 4-line `disable_scan_prefetch`
+config flag: range iterators otherwise read ahead >= 2 extents (256 KB) per
+compacted branch regardless of `prefetch_budget`, and the first arm read
+640 KB per 50-record scan. Compaction read-ahead is untouched. SplinterDB's
+compile-time MAX_THREADS is 64 shared with its background workers, so client
+threads are 20-48, not the 96 the other engines used. Cache is its buffer
+pool and holds trunk and index pages; 1 GB = the other engines' RSS at 100M.
+
+| Arm | Threads / normal bg / memtable bg | Store | Load | Scans | Mean / p99 | Reads per scan | RSS |
+|---|---|---|---|---|---|---|---|
+| 1: as previously used, read-ahead on, file grows | 48 / 6 / 2 | 160 GB, grown | 689 s, 145K/s | ~6.3K tx/s (stopped at 360 s) | 7.9 ms / 19 ms | 16 at 40 KB = 640 KB | 1.31 GB |
+| 2: header thread guidance, read-ahead off, file grows | 20 / 32 / 2 | 160 GB, grown | ~157K/s (stopped in load) | | | | |
+| 3: + data file pre-written | 20 / 32 / 2 | 96 GB pre-written | 33.9 s, 2.95M/s | 59,587 tx/s | 0.35 / 1.36 ms | 5.9 at 4 KB | 1.32 GB |
+| 4: client-heavy thread split | 40 / 16 / 2 | 96 GB pre-written | 57.4 s, 1.74M/s | 88,686 tx/s | 0.47 / 1.52 ms | 5.6 at 4 KB | 1.30 GB |
+| 5: tight store, 1.5x data | 20 / 32 / 2 | 20 GB pre-written | 36.7 s, 2.72M/s | 58,701 tx/s | 0.35 / 1.38 ms | ~5.9 | 1.23 GB |
+
+Load bottleneck (arms 1-2): SplinterDB fallocates only its first 128 KiB extent
+and grows the file by extending O_DIRECT writes; XFS takes the inode lock
+exclusively for those, and 84 of 285 thread samples sat in xfs_ilock /
+inode_dio_wait. 10M x 128 B, 20 threads: as-is 165K/s, fallocated 325K/s,
+fully pre-written 4.6M/s. The launcher now pre-writes the store (default on,
+`RANGE_E_SPLINTER_PREWRITE`). This is how SplinterDB is meant to be deployed
+(fixed-size store / raw device), so arms 3-5 are the fair ones. Axiom's load
+was sampled the same way: zero xfs_ilock samples (one writer per SST file);
+its load waits are its own pacing (hrtimer_nanosleep) and flush handoffs.
+
+Space: arm 1's file reached 64 GB for 12.8 GB of data because the extent
+allocator's clock hand sweeps the configured capacity before reusing freed
+extents; arm 5 at 20 GB completed with zero "Out of Space" messages, so live
+footprint is <= 1.5x. `reclaim_threshold` is a dead knob in this vendored tree.
+
+Side finding: arm 1 showed the device sustaining 4.07 GB/s at 40 KB reads
+vs 2.6 GB/s at 4 KB, i.e. large-extent reads buy ~1.6x more bytes/s on top of
+the IOPS saving (relevant to the interleaved-tier layout discussion).
+
+100M three-way (best arms): Axiom 96,696 tx/s @ 96 thr, 1.03 ms, 7.56 reads,
+0.91 GB; RocksDB 82,430 @ 96 thr, 1.22 ms, 7.1 reads, 1.03 GB; SplinterDB
+88,686 @ 40 thr, 0.47 ms, 5.6 reads, 1.30 GB. SplinterDB is not device-bound
+in arm 4 (499K IOPS, r_await 0.16 ms); it is bound by the thread cap.
+
+## SplinterDB, 1B Workload E (2026-09-04): deadlocked
+
+Config: 40 clients / 16 normal / 2 memtable workers, cache 2 GB (Axiom's 1B
+peak RSS), store 256 GB pre-written (91 s), scan read-ahead off. Result dir
+`/mnt/nvme1/axiom-splinter-e-1b.20260904T211323Z.X5fqnd`.
+
+Load: 629.6 s, 1.588M rec/s (Axiom 687.7 s, RocksDB 1,055 s), 1.55-1.9M/s
+throughout with no cascade stalls (16 workers compact continuously; device
+writes 0.8-1.8 GB/s). RSS 2.44 -> 2.69 GB.
+
+Scan phase: 51.6K tx/s steady for 85 s, 0.81 ms mean, p99 2.5 ms, 569K
+reads/s at 4 KB = 11.0 reads per scan (5.6 at 100M), device 100% busy. At 1B
+its scan working set no longer fits the 2 GB cache and it is IOPS-bound like
+Axiom (12.3 reads/scan, 48.8K) while RocksDB (7.1 reads, 64.2K) is not.
+
+Then it deadlocked: 0 ops and 0 device I/O for 80+ s with 32 cores spinning.
+gdb backtraces (hang-backtraces.txt in the result dir): 39 threads spin in
+clockcache_get_read on cache entry 25108, flagged CC_WRITELOCKED, reached from
+btree_lookup_node_async in the range/lookup path; thread 5 holds a write lock
+and is in clockcache_get_write(entry 19571) via btree_split_child_leaf <-
+btree_insert, waiting for readers of 19571 to drain; ~20 threads in condvar
+waits. A lock-order inversion between leaf split and async lookup inside the
+vendored SplinterDB. Not reproduced at 100M (five arms, one with the same
+config). Whether the disable_scan_prefetch patch (which only zeroes the
+range iterator's read-ahead lookahead) affects lock ordering is not ruled out;
+a repeat with read-ahead on would separate that.
+
+### SplinterDB cache-to-data ratio (100M, 40/16/2, read-ahead off)
+
+| Cache | Cache / data | Scans | Mean | Reads per scan | RSS |
+|---|---|---|---|---|---|
+| 1 GB | 8% | 88,686 tx/s | 0.47 ms | 5.6 | 1.30 GB |
+| 256 MB | 2% | 48,266 tx/s | 0.87 ms | 10.7 | 0.43 GB |
+| 2 GB at 1B (1.6%) | 1.6% | 51.6K tx/s | 0.81 ms | 11.0 | 2.69 GB |
+
+Reads per scan track the cache-to-data ratio, not the absolute cache: at ~2%
+SplinterDB reads as many pages per scan as Axiom does with no cache at all.
+Result dir `/mnt/nvme1/axiom-splinter-e-100m-cache256.20260904T213132Z.JKm0zT`.
+
+### SplinterDB cache floor (100M, 40 clients / 16 normal / 2 memtable workers)
+
+The cache is the only path between the engine and the disk (memtable flush,
+branch packing, compaction, filters and every read all pin cache pages), it is
+allocated once at open, and it cannot grow. Below a floor the engine does not
+slow down, it deadlocks:
+
+| Cache | Outcome |
+|---|---|
+| 64 MB | deadlocked during load at 1.85M records |
+| 128 MB | deadlocked during load at 23.3M records; 57 threads in clockcache_move_hand / clockcache_get_free_page / clockcache_try_evict: the eviction sweep finds no unpinned page |
+| 256 MB | load and 10M-op E completed (48.3K tx/s, 10.7 reads/scan) |
+| 1 GB | completed (88.7K tx/s zipfian; 54.8K tx/s / 9.6 reads per scan with uniform scan starts) |
+
+Uniform vs zipfian at 1 GB shows ~40% of SplinterDB's zipfian scan edge at
+100M was hot-page hits in the buffer pool; Axiom and RocksDB (meta_direct_nocache)
+cache no data. The 1B hang at 2 GB (85 s into E on a freshly loaded store) has
+the same clock-cache signature. Result dirs: axiom-splinter-e-100m-cache64.*,
+-cache128.* (hang-backtraces.txt), -cache256.*, -uniform.*.
+
+### SplinterDB 1B cache floor, scan phase on a settled store (in progress)
+
+Method: load 1B once with a 4 GB cache (base store, 607.6 s at 1.646M rec/s,
+peak RSS 4.93 GB), then reopen it with a candidate cache and run 30M Workload E
+operations (40 clients / 16 normal / 2 memtable workers, read-ahead off). PASS =
+YCSB finishes; HANG = ops counter frozen 150 s (gdb stacks captured, run stopped
+via the tracked stop script). Driver: `bench/splinter_cache_floor_probe.sh`.
+
+| Cache | Result | Throughput | Mean / p99 scan | Reads per scan | Peak RSS |
+|---|---|---|---|---|---|
+| 2,560 MB | PASS (30M ops, 536 s) | 55,920 tx/s | 0.75 / 2.31 ms (max 384 ms) | 10.0 | 2.84 GB |
+| 2,048 MB | HANG after 25.1M ops (~500 s) | ~53K until the wedge | 0.79 / 2.40 ms | | |
+
+The 2,048 MB hang has the same signature as the first 1B hang (39 threads in
+clockcache_get_read on a write-locked entry from btree_lookup_node_async), so the
+freshly-loaded store was not required; a passing 30M-op probe is therefore a
+weak guarantee for a 100M-op run. Fixed overhead above the cache in the run
+phase: 0.28-0.34 GB.
+
+Also observed: after the hung process at 2,048 MB was stopped (SIGTERM via the
+tracked stop script), the store could no longer be opened
+("Failed to mount existing SplinterDB instance: Invalid argument", exit 134),
+despite use_log=true. The base store had to be reloaded, and the bisection now
+probes a per-probe XFS reflink clone of a pristine base so a hang cannot poison
+later probes.
+
+Bisection result (2026-09-04 23:40Z, pristine base
+`/mnt/nvme1/axiom-splinter-1b-base2.20260904T225953Z.OjFVqB/db`, reflink clone per
+probe, driver `bench/splinter_cache_floor_probe.sh`):
+
+| Cache | Result | Throughput | Mean / p99 scan | Reads per scan | Peak RSS |
+|---|---|---|---|---|---|
+| 2,560 MB | PASS | 55,920 tx/s | 0.75 / 2.31 ms | 10.0 | 2.84 GB |
+| 2,304 MB | PASS | 50,620 tx/s | 0.83 / 2.83 ms | 10.5 | 2.58 GB |
+| 2,176 MB | PASS | 49,764 tx/s | 0.84 / 2.85 ms | 10.7 | 2.45 GB |
+| 2,048 MB | HANG at 25.1M ops | | | | |
+
+Floor for a 30M-op Workload E run phase at 1B with 40/16/2 threads: cache
+between 2,048 and 2,176 MB, i.e. about 2.45 GB of process memory, 1.7% of the
+128 GB dataset. At that floor SplinterDB scans at 49.8K tx/s with 10.7 reads per
+scan; Axiom at 2.16 GB peak RSS scans at 48.8K with 12.3 reads per scan and no
+cache. Lower bound only: 2,048 MB survived 25M operations before wedging.
+
+Load at the floor cache (2,176 MB, 40/16/2, 256 GB store), 2026-09-05: 1B records in
+629.4 s at 1.589M rec/s (4 GB cache: 591.9-607.6 s), no stall, peak RSS 2.61 GiB (2,736,200 kB)
+(`/mnt/nvme1/axiom-splinter-1b-load-c2176.20260905T210809Z.1D23VX`). Memory above
+the cache, measured from /proc/<pid>/smaps: fixed 0.31 GB (256 MB extent refcount
+table = 4 B per 4 KB page of the declared 256 GB store, 34 MB cache entry table,
+12 MB pin/thread refcounts) plus load-only compaction scratch that grows from
+~0.1 GiB early to ~0.18 GiB late (3 MB blocks per worker). Run phase: 2.45 GiB peak.
+UNITS: RSS figures in this section are GiB = kB/1048576 (the probe scripts' convention);
+earlier sections quoted time -v kB divided by 1e6. Axiom 1B peak 2,155,760 kB = 2.06 GiB;
+RocksDB 1B 3,333,236 kB = 3.18 GiB.
+
+SplinterDB memory-parity summary at 1B (peak RSS, 40 client threads):
+| | load peak | run peak | E scans |
+|---|---|---|---|
+| SplinterDB, cache 2,176 MiB (floor) | 2.61 GiB | 2.45 GiB | 49.8K tx/s, 10.7 reads/scan |
+| Axiom, no cache, 96 threads | 2.06 GiB | ~1.8 GiB | 48.8K tx/s, 12.3 reads/scan |
+Note: bench/sample_process_rss.sh was not executable, so the launcher's 250 ms RSS
+sampler never ran in these sessions; peaks come from /usr/bin/time -v. Fixed 2026-09-05.
