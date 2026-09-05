@@ -317,7 +317,7 @@ splinterdb_init_config(const splinterdb_config *kvs_cfg, // IN
                          (log_config *)&kvs->log_cfg,
                          &kvs->trunk_node_cfg,
                          cfg.queue_scale_percent,
-                         cfg.prefetch_budget,
+                         cfg.disable_scan_prefetch ? 0 : cfg.prefetch_budget,
                          cfg.use_log,
                          cfg.checkpoint_log_size_bytes,
                          cfg.use_stats,

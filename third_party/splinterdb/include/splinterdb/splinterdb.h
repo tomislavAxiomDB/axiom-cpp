@@ -169,6 +169,12 @@ typedef struct splinterdb_config {
    // devices such as networked/cloud volumes. Zero selects a default suited to
    // local SSDs.
    uint64 prefetch_budget;
+
+   // Range scans read ahead at least PREFETCH_MIN_EXTENT_LOOKAHEAD extents per
+   // compacted branch regardless of the budget, which a short scan (tens of
+   // records) cannot amortize. Setting this leaves compaction read-ahead at
+   // prefetch_budget but disables read-ahead in range iterators.
+   _Bool disable_scan_prefetch;
 } splinterdb_config;
 
 ///////////////////////////////////////
