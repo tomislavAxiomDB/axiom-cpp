@@ -25,21 +25,63 @@ records=${RANGE_E_RECORDS:-100000000}
 operations=${RANGE_E_OPS:-10000000}
 threads=${RANGE_E_THREADS:-96}
 phases=${RANGE_E_PHASES:-"load run"}
-scan_proportion=${RANGE_E_SCAN_PROPORTION:-0.95}
-insert_proportion=${RANGE_E_INSERT_PROPORTION:-0.05}
+# YCSB core workload letter. E is the historical default of this launcher; the
+# others use the standard core proportions and request distributions.
+#   A read .50 update .50 zipfian     B read .95 update .05 zipfian
+#   C read 1.0 zipfian                D read .95 insert .05 latest
+#   E scan .95 insert .05 zipfian     F read .50 rmw .50 zipfian
+wl=${RANGE_E_WORKLOAD_LETTER:-E}
+case ${wl} in
+  A) p_read=0.50; p_update=0.50; p_rmw=0; p_scan=0; p_insert=0; dist=zipfian ;;
+  B) p_read=0.95; p_update=0.05; p_rmw=0; p_scan=0; p_insert=0; dist=zipfian ;;
+  C) p_read=1.0;  p_update=0;    p_rmw=0; p_scan=0; p_insert=0; dist=zipfian ;;
+  D) p_read=0.95; p_update=0;    p_rmw=0; p_scan=0; p_insert=0.05; dist=latest ;;
+  E) p_read=0;    p_update=0;    p_rmw=0; p_scan=${RANGE_E_SCAN_PROPORTION:-0.95}; p_insert=${RANGE_E_INSERT_PROPORTION:-0.05}; dist=zipfian ;;
+  F) p_read=0.50; p_update=0;    p_rmw=0.50; p_scan=0; p_insert=0; dist=zipfian ;;
+  *) printf 'invalid RANGE_E_WORKLOAD_LETTER: %s\n' "${wl}" >&2; exit 2 ;;
+esac
+scan_proportion=${p_scan}
+insert_proportion=${p_insert}
+# Optional override of the workload's request distribution (zipfian|uniform|latest),
+# e.g. to separate hot-page cache hits from structural read cost.
+dist=${RANGE_E_DIST:-${dist}}
+# Reuse an already-loaded database directory (the `db` dir of a previous run of
+# the same engine) for a run-only phase: no pre-write, engine opens existing.
+reuse_db=${RANGE_E_REUSE_DB:-}
 min_scan=${RANGE_E_MIN_SCAN:-1}
 max_scan=${RANGE_E_MAX_SCAN:-100}
 db_root=${RANGE_E_DB_ROOT:-/mnt/nvme1}
-engine=${RANGE_E_ENGINE:-axiom}   # axiom | rocks
-case ${engine} in axiom|rocks) ;; *) printf 'invalid engine: %s\n' "${engine}" >&2; exit 2 ;; esac
+engine=${RANGE_E_ENGINE:-axiom}   # axiom | rocks | splinter
+case ${engine} in axiom|rocks|splinter) ;; *) printf 'invalid engine: %s\n' "${engine}" >&2; exit 2 ;; esac
 if [[ ${engine} == rocks ]]; then
   ycsb=${RANGE_E_YCSB:-${repo_root}/third_party/YCSB-cpp/build-rocks/ycsb}
+elif [[ ${engine} == splinter ]]; then
+  ycsb=${RANGE_E_YCSB:-${repo_root}/third_party/YCSB-cpp/build-splinter/ycsb}
 else
   ycsb=${RANGE_E_YCSB:-${repo_root}/third_party/YCSB-cpp/build-axiom/ycsb}
 fi
 # RocksDB gets the matrix script's best-known load treatment (16 load threads,
 # 4 KiB aligned blocks, 16 background jobs, 4 subcompactions); run threads match.
 rocks_load_threads=${RANGE_E_ROCKS_LOAD_THREADS:-16}
+# SplinterDB registers every thread that touches the handle against a
+# compile-time MAX_THREADS of 64, shared with its background workers, the
+# main thread and YCSB's status thread. 96 client threads cannot fit, so the
+# splinter engine clamps the client count; background workers are sized to
+# leave headroom under the cap. Cache is its buffer pool (all reads go through
+# it) and is set to the RSS the other engines showed at 100M.
+splinter_threads=${RANGE_E_SPLINTER_THREADS:-48}
+splinter_cache_mb=${RANGE_E_SPLINTER_CACHE_MB:-1024}
+splinter_disk_gb=${RANGE_E_SPLINTER_DISK_GB:-96}
+# splinterdb.h: ~1 memtable bg thread per 10 inserting threads, 1-2 normal bg
+# threads per inserting thread; all count against MAX_THREADS=64.
+splinter_memtable_bg=${RANGE_E_SPLINTER_MEMTABLE_BG:-2}
+splinter_normal_bg=${RANGE_E_SPLINTER_NORMAL_BG:-6}
+# Range iterators read ahead >= 2 extents (256 KB) per compacted branch; the
+# first 100M E arm read 640 KB per 50-record scan. false disables scan
+# read-ahead only (compaction read-ahead keeps prefetch_kb / default).
+splinter_scan_prefetch=${RANGE_E_SPLINTER_SCAN_PREFETCH:-true}
+splinter_prewrite=${RANGE_E_SPLINTER_PREWRITE:-true}
+if [[ ${engine} == splinter ]]; then threads=${splinter_threads}; fi
 workload=${RANGE_E_WORKLOAD:-${repo_root}/third_party/YCSB-cpp/workloads/axiom-turtlekv-128b}
 fiocal_dev_file=${RANGE_E_FIOCAL_DEV_FILE:-/mnt/nvme1/fio_frontier_test}
 fiocal_duration=${RANGE_E_FIOCAL_DURATION:-30}
@@ -99,12 +141,15 @@ if [[ ${foreground} != true ]]; then
       "${tag}" "${engine}" "${records}" "${operations}" "${threads}" "${phases}"
     printf 'scan_proportion=%s\ninsert_proportion=%s\nmin_scan=%s\nmax_scan=%s\n' \
       "${scan_proportion}" "${insert_proportion}" "${min_scan}" "${max_scan}"
+    printf 'workload_letter=%s\nreuse_db=%s\nrequest_distribution=%s\n' "${wl}" "${reuse_db}" "${dist}"
     printf 'ycsb=%s\nycsb_sha256=%s\n' "${ycsb}" "$(sha256sum "${ycsb}" | awk '{print $1}')"
     printf 'repo_commit=%s\nrepo_dirty_sha256=%s\n' \
       "$(git -C "${repo_root}" rev-parse HEAD 2>/dev/null || echo unknown)" \
       "$(git -C "${repo_root}" diff 2>/dev/null | sha256sum | awk '{print $1}')"
     printf 'extra_props=%s\nextra_env=%s\nfiocal_dev_file=%s\n' \
       "${extra_props}" "${extra_env}" "${fiocal_dev_file}"
+    printf 'splinter_threads=%s\nsplinter_cache_mb=%s\nsplinter_memtable_bg=%s\nsplinter_normal_bg=%s\nsplinter_scan_prefetch=%s\n' \
+      "${splinter_threads}" "${splinter_cache_mb}" "${splinter_memtable_bg}" "${splinter_normal_bg}" "${splinter_scan_prefetch}"
   } > "${result_dir}/launch.env"
   # Descriptor limit: a 1B-record Axiom database has ~2,350 SST files and
   # RocksDB about half that; the default soft limit of 1,024 produced EMFILE
@@ -131,6 +176,15 @@ if [[ ${foreground} != true ]]; then
     --setenv=RANGE_E_FIOCAL_DURATION="${fiocal_duration}" \
     --setenv=RANGE_E_EXTRA_PROPS="${extra_props}" \
     --setenv=RANGE_E_EXTRA_ENV="${extra_env}" \
+    --setenv=RANGE_E_SPLINTER_THREADS="${splinter_threads}" \
+    --setenv=RANGE_E_SPLINTER_CACHE_MB="${splinter_cache_mb}" \
+    --setenv=RANGE_E_SPLINTER_DISK_GB="${splinter_disk_gb}" \
+    --setenv=RANGE_E_SPLINTER_MEMTABLE_BG="${splinter_memtable_bg}" \
+    --setenv=RANGE_E_SPLINTER_NORMAL_BG="${splinter_normal_bg}" \
+    --setenv=RANGE_E_SPLINTER_SCAN_PREFETCH="${splinter_scan_prefetch}" \
+    --setenv=RANGE_E_SPLINTER_PREWRITE="${splinter_prewrite}" \
+    --setenv=RANGE_E_WORKLOAD_LETTER="${wl}" --setenv=RANGE_E_DIST="${dist}" \
+    --setenv=RANGE_E_REUSE_DB="${reuse_db}" \
     "${BASH_SOURCE[0]}"
   printf '[range-e-tracked] unit=%s.service result_dir=%s status=%s/tracked-service.status\n' \
     "${unit}" "${result_dir}" "${result_dir}"
@@ -141,6 +195,10 @@ fi
 [[ -n ${result_dir} ]] || { result_dir=${db_root}/axiom-${tag}.$(date -u +%Y%m%dT%H%M%SZ); mkdir -p "${result_dir}"; }
 status=${result_dir}/tracked-service.status
 db=${result_dir}/db
+if [[ -n ${reuse_db} ]]; then
+  [[ -d ${reuse_db} ]] || { printf 'reuse_db missing: %s\n' "${reuse_db}" >&2; exit 2; }
+  db=${reuse_db}
+fi
 log=${result_dir}/run.log
 started_utc=$(now_utc)
 {
@@ -164,13 +222,32 @@ iostat_pid=$!
 
 db_binding=axiom; load_threads=${threads}
 if [[ ${engine} == rocks ]]; then db_binding=rocksdb; load_threads=${rocks_load_threads}; fi
+if [[ ${engine} == splinter ]]; then
+  db_binding=splinterdb; threads=${splinter_threads}; load_threads=${splinter_threads}
+  mkdir -p "${db}"
+  # SplinterDB fallocates only its first 128 KiB extent and grows the file by
+  # extending O_DIRECT writes. On XFS every extending write takes the inode
+  # lock exclusively, and 20 inserting threads spent most samples in
+  # xfs_ilock (2026-09-04). MEASURED, 10M x 128 B, 20 threads: as-is 165K/s,
+  # fallocated 325K/s, fully pre-written 4.6M/s. Pre-write the whole file so
+  # the engine's writes are plain overwrites of allocated, written extents.
+  if [[ -z ${reuse_db} && ${splinter_prewrite} == true && ! -e ${db}/splinter.db ]]; then
+    prewrite_start=$(date +%s.%N)
+    dd if=/dev/zero of="${db}/splinter.db" bs=1M count=$((splinter_disk_gb * 1024)) \
+      oflag=direct status=none
+    printf 'splinter_prewrite_gb=%s\nsplinter_prewrite_seconds=%.1f\n' \
+      "${splinter_disk_gb}" "$(echo "$(date +%s.%N) - ${prewrite_start}" | bc -l)" \
+      >> "${result_dir}/tracked-service.status"
+  fi
+fi
 common=(
   "${ycsb}" -db "${db_binding}" -threads "${threads}" -P "${workload}"
   -p loadthreadcount="${load_threads}" -p runthreadcount="${threads}"
   -p recordcount="${records}" -p operationcount="${operations}"
-  -p readproportion=0 -p updateproportion=0 -p readmodifywriteproportion=0
+  -p readproportion="${p_read}" -p updateproportion="${p_update}"
+  -p readmodifywriteproportion="${p_rmw}"
   -p scanproportion="${scan_proportion}" -p insertproportion="${insert_proportion}"
-  -p requestdistribution=zipfian
+  -p requestdistribution="${dist}"
   -p minscanlength="${min_scan}" -p maxscanlength="${max_scan}"
   -p scanlengthdistribution=uniform
   -p measurementtype=hdrhistogram -s
@@ -216,10 +293,27 @@ rocks_props=(
   -p rocksdb.wal_bytes_per_sync=0
   -p rocksdb.sync=false -p rocksdb.wait_for_compact_on_cleanup=true
 )
+splinter_props=(
+  -p splinterdb.dbpath="${db}/splinter.db"
+  -p splinterdb.direct=true -p splinterdb.use_log=true
+  -p splinterdb.cache_mb="${splinter_cache_mb}" -p splinterdb.checkpoint_mb=1024
+  -p splinterdb.disk_gb="${splinter_disk_gb}"
+  -p splinterdb.page_kb=4 -p splinterdb.extent_kb=128
+  -p splinterdb.memtable_mb=24 -p splinterdb.fanout=8
+  -p splinterdb.io_qd=256 -p splinterdb.filter_hash_bits=26
+  -p splinterdb.memtable_bg="${splinter_memtable_bg}" -p splinterdb.normal_bg="${splinter_normal_bg}"
+  -p splinterdb.scan_prefetch="${splinter_scan_prefetch}"
+  -p splinterdb.open_existing="$([[ -n ${reuse_db} ]] && echo true || echo false)"
+)
 if [[ ${engine} == rocks ]]; then
   command=(
     env "${extra_environment[@]}"
     "${common[@]}" "${rocks_props[@]}" "${extra[@]}" ${load_flag} ${run_flag}
+  )
+elif [[ ${engine} == splinter ]]; then
+  command=(
+    env "${extra_environment[@]}"
+    "${common[@]}" "${splinter_props[@]}" "${extra[@]}" ${load_flag} ${run_flag}
   )
 else
   # MALLOC_ARENA_MAX=16, not the matrix script's 2. MEASURED on one binary,
