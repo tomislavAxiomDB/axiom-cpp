@@ -29,6 +29,19 @@
 //                           reached 99,979 iops on this virtio-blk device, so it
 //                           is supported).
 //
+// COMPLETIONS ARE NEVER LEFT ON THE RING (2026-09-06). io_uring_enter(GETEVENTS)
+// returns -EINTR when a signal lands on the waiting thread -- a ptrace attach
+// (gdb, strace), SIGSTOP/SIGCONT, a profiler -- and the kernel does not restart
+// it. An earlier version treated that as a failed read and returned with the
+// completion still queued; every later batch on that thread then paired one
+// stale completion with one of its own left behind, so one request per scan
+// failed forever and pages landed in the wrong slab (1B Workload E, 1.16M
+// "[scan] read failure on leased run" lines and 4,332 garbage entry-page
+// headers the second a debugger attached). Waits now retry EINTR, every
+// completion carries the generation of the batch that issued it and is checked,
+// and a batch never returns before all of its completions are consumed.
+// tests/test_uring_eintr.cpp storms the scan threads with signals.
+//
 // FAILURE IS ALWAYS A FALLBACK, NEVER AN ERROR. If the ring cannot be created,
 // no SQE is available, or submit fails, this returns a plain pread on the same
 // fd/buffer/offset. A missing ring must never turn into a missing key.
@@ -36,7 +49,9 @@
 
 #include <cerrno>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <unistd.h>
 
 namespace axiom {
@@ -87,13 +102,14 @@ public:
         while (issued < n) {
             // One ring-depth group at a time; a scan touching more runs than
             // the depth simply takes several submissions.
+            const uint64_t seq = ++r.batch_seq;
             size_t group = 0;
             while (issued + group < n && group < kRingDepth) {
                 io_uring_sqe* sqe = io_uring_get_sqe(&r.ring);
                 if (sqe == nullptr) break;
                 Request& q = reqs[issued + group];
                 io_uring_prep_read(sqe, q.fd, q.buf, static_cast<unsigned>(q.len), q.off);
-                io_uring_sqe_set_data64(sqe, static_cast<uint64_t>(issued + group));
+                io_uring_sqe_set_data64(sqe, Tag(seq, issued + group));
                 ++group;
             }
             if (group == 0) {
@@ -103,28 +119,36 @@ public:
                 ++issued;
                 continue;
             }
-            const int sub = io_uring_submit(&r.ring);
-            if (sub < 0) {
+            if (!SubmitAll(r, group)) {
+                // Nothing of ours is in flight (the ring is drained between
+                // groups), so the prepared-but-unsubmitted SQEs are discarded
+                // with the ring and the group is served synchronously.
+                ResetRing(r);
                 for (size_t i = 0; i < group; ++i) {
                     Request& q = reqs[issued + i];
                     q.result = ::pread(q.fd, q.buf, q.len, q.off);
                 }
                 issued += group;
+                if (!r.ok) {
+                    for (size_t i = issued; i < n; ++i)
+                        reqs[i].result = ::pread(reqs[i].fd, reqs[i].buf, reqs[i].len, reqs[i].off);
+                    return;
+                }
                 continue;
             }
+            // HARVEST EXACTLY THIS GROUP. Every completion we submitted is
+            // taken off the ring before this returns, whatever it takes: a
+            // request that returns early would leave completions queued, and
+            // the next batch would then pair one stale completion with one of
+            // its own left behind, failing one request per wave forever and
+            // landing bytes in the wrong slab (see the header comment).
             size_t harvested = 0;
             while (harvested < group) {
                 io_uring_cqe* cqe = nullptr;
-                const int rc = io_uring_wait_cqe(&r.ring, &cqe);
-                if (rc < 0 || cqe == nullptr) {
-                    // Cannot reissue into buffers that may still be in flight;
-                    // report failure for the remainder of this group.
-                    for (size_t i = 0; i < group; ++i)
-                        if (reqs[issued + i].result == -1 && reqs[issued + i].len != 0)
-                            reqs[issued + i].result = -(rc < 0 ? -rc : EIO);
-                    break;
-                }
-                const uint64_t idx = io_uring_cqe_get_data64(cqe);
+                WaitCqe(r, &cqe);
+                const uint64_t data = io_uring_cqe_get_data64(cqe);
+                if (TagSeq(data) != seq) FatalForeignCompletion(data, seq);
+                const size_t idx = TagIndex(data);
                 if (idx >= issued && idx < issued + group)
                     reqs[idx].result = cqe->res;
                 io_uring_cqe_seen(&r.ring, cqe);
@@ -147,20 +171,22 @@ public:
 
         io_uring_sqe* sqe = io_uring_get_sqe(&r.ring);
         if (sqe == nullptr) return ::pread(fd, buf, len, off);
+        const uint64_t seq = ++r.batch_seq;
         io_uring_prep_read(sqe, fd, buf, static_cast<unsigned>(len), off);
+        io_uring_sqe_set_data64(sqe, Tag(seq, 0));
 
-        const int sub = io_uring_submit(&r.ring);
-        if (sub < 0) return ::pread(fd, buf, len, off);
-
-        io_uring_cqe* cqe = nullptr;
-        int rc = Harvest(r, &cqe);
-        if (rc < 0 || cqe == nullptr) {
-            // Nothing to salvage safely: the SQE may still be in flight against
-            // this buffer, so DO NOT reissue into it. Report the error and let
-            // the caller's retry ladder re-resolve, exactly as a failed pread.
-            errno = -rc;
-            return -1;
+        if (!SubmitAll(r, 1)) {
+            ResetRing(r);
+            return ::pread(fd, buf, len, off);
         }
+
+        // The completion is ours and MUST be consumed before returning: the
+        // buffer belongs to the caller and the ring must be empty for the next
+        // read on this thread (same invariant as PreadBatch).
+        io_uring_cqe* cqe = nullptr;
+        Harvest(r, &cqe);
+        const uint64_t data = io_uring_cqe_get_data64(cqe);
+        if (TagSeq(data) != seq) FatalForeignCompletion(data, seq);
         const int res = cqe->res;
         io_uring_cqe_seen(&r.ring, cqe);
         if (res < 0) { errno = -res; return -1; }
@@ -172,19 +198,30 @@ private:
     struct Ring {
         io_uring ring{};
         bool ok = false;
-        Ring() {
+        // Per-thread submission generation. Every SQE's user_data carries the
+        // generation of the batch that issued it (high 32 bits) and its index
+        // within that batch (low 32 bits), so a completion is verifiably OURS.
+        uint64_t batch_seq = 0;
+        Ring() { Init(); }
+        ~Ring() { if (ok) io_uring_queue_exit(&ring); }
+        Ring(const Ring&) = delete;
+        Ring& operator=(const Ring&) = delete;
+        void Init() {
             unsigned flags = 0;
             if (EnvOn("AXIOM_URING_SQPOLL")) flags |= IORING_SETUP_SQPOLL;
             if (EnvOn("AXIOM_URING_IOPOLL")) flags |= IORING_SETUP_IOPOLL;
             // A synchronous point read has ONE read outstanding; a range scan's
             // first wave has one per visible run. The depth bounds one scan
             // submission, not a pipelining budget across scans.
-            if (io_uring_queue_init(kRingDepth, &ring, flags) == 0) ok = true;
+            ok = io_uring_queue_init(kRingDepth, &ring, flags) == 0;
         }
-        ~Ring() { if (ok) io_uring_queue_exit(&ring); }
-        Ring(const Ring&) = delete;
-        Ring& operator=(const Ring&) = delete;
     };
+
+    static uint64_t Tag(uint64_t seq, size_t idx) {
+        return (seq << 32) | static_cast<uint64_t>(idx & 0xFFFFFFFFu);
+    }
+    static uint64_t TagSeq(uint64_t data) { return data >> 32; }
+    static size_t TagIndex(uint64_t data) { return static_cast<size_t>(data & 0xFFFFFFFFu); }
 
     static bool EnvOn(const char* n) {
         const char* e = std::getenv(n);
@@ -206,8 +243,50 @@ private:
         return r;
     }
 
-    // Returns 0 on success (cqe set), or -errno.
-    static int Harvest(Ring& r, io_uring_cqe** cqe) {
+    // Submits `want` prepared SQEs, retrying the transient errnos. Returns
+    // false only when the kernel refused outright (nothing was submitted).
+    // io_uring_submit returns the count actually handed to the kernel; a short
+    // count leaves the remainder in the SQ ring and the next call submits it.
+    static bool SubmitAll(Ring& r, size_t want) {
+        size_t done = 0;
+        int transient = 0;
+        while (done < want) {
+            const int sub = io_uring_submit(&r.ring);
+            if (sub > 0) { done += static_cast<size_t>(sub); transient = 0; continue; }
+            if (sub == 0) { if (++transient > 1000) return false; Pause(); continue; }
+            if (sub == -EINTR || sub == -EAGAIN || sub == -EBUSY) {
+                if (++transient > 1000) return false;
+                Pause();
+                continue;
+            }
+            return false;
+        }
+        return true;
+    }
+
+    // Blocks until one completion is available. -EINTR (a signal, a ptrace
+    // attach, SIGSTOP/SIGCONT: the kernel does NOT restart io_uring_enter) and
+    // -EAGAIN are retried indefinitely: our I/O is in flight into the caller's
+    // buffers, so returning without it is never an option. Any other error
+    // leaves the ring unusable with I/O outstanding; there is no way to make
+    // that safe, so it is fatal rather than a silently wrong read.
+    static void WaitCqe(Ring& r, io_uring_cqe** cqe) {
+        int consecutive = 0;
+        for (;;) {
+            *cqe = nullptr;
+            const int rc = io_uring_wait_cqe(&r.ring, cqe);
+            if (rc == 0 && *cqe != nullptr) return;
+            if (rc == -EINTR || rc == -EAGAIN || rc == 0) { consecutive = 0; continue; }
+            if (++consecutive < 1000) { Pause(); continue; }
+            std::fprintf(stderr,
+                "[uring] FATAL: io_uring_wait_cqe failed persistently rc=%d "
+                "with reads in flight; cannot continue safely\n", rc);
+            std::abort();
+        }
+    }
+
+    // Spin for the configured budget, then block (WaitCqe semantics).
+    static void Harvest(Ring& r, io_uring_cqe** cqe) {
         const uint64_t budget = SpinNs();
         if (budget > 0) {
             // IOPOLL requires the ring to be pumped for completions to land at
@@ -219,21 +298,46 @@ private:
             for (;;) {
                 if (iopoll) io_uring_submit_and_wait(&r.ring, 0);
                 if (io_uring_peek_cqe(&r.ring, cqe) == 0 && *cqe != nullptr)
-                    return 0;
+                    return;
                 struct timespec t1;
                 clock_gettime(CLOCK_MONOTONIC, &t1);
                 const uint64_t el =
                     static_cast<uint64_t>(t1.tv_sec - t0.tv_sec) * 1000000000ull +
                     static_cast<uint64_t>(t1.tv_nsec - t0.tv_nsec);
                 if (el >= budget) break;
-#if defined(__x86_64__) || defined(__i386__)
-                __builtin_ia32_pause();
-#endif
+                Pause();
             }
         }
-        // Blocking wait: the completion is ours and the thread has nothing else
-        // to do, which is precisely the synchronous contract the caller wants.
-        return io_uring_wait_cqe(&r.ring, cqe);
+        WaitCqe(r, cqe);
+    }
+
+    // Discards a ring that holds only unsubmitted SQEs (nothing in flight)
+    // and creates a fresh one. Called only from the submit-failure path,
+    // where that precondition holds by construction.
+    static void ResetRing(Ring& r) {
+        if (r.ok) io_uring_queue_exit(&r.ring);
+        r.ok = false;
+        r.Init();
+    }
+
+    [[noreturn]] static void FatalForeignCompletion(uint64_t data, uint64_t seq) {
+        std::fprintf(stderr,
+            "[uring] FATAL: completion from another batch (tag seq=%llu idx=%llu, "
+            "expected seq=%llu): the per-thread ring lost a completion; "
+            "continuing would deliver bytes to the wrong buffer\n",
+            static_cast<unsigned long long>(TagSeq(data)),
+            static_cast<unsigned long long>(TagIndex(data)),
+            static_cast<unsigned long long>(seq));
+        std::abort();
+    }
+
+    static void Pause() {
+#if defined(__x86_64__) || defined(__i386__)
+        __builtin_ia32_pause();
+#else
+        struct timespec ts{0, 1000};
+        nanosleep(&ts, nullptr);
+#endif
     }
 };
 
