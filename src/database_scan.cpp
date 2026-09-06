@@ -476,15 +476,20 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n) {
         // the admission mutex/condvar. At 100M without admission the device
         // ran at 585K IOPS / 2.72 GB/s, i.e. at its fio ceiling, so the
         // scheduler was not protecting anything the device could not serve.
-        // Whether scan reads should ever re-enter the scheduler (e.g. while a
-        // compaction is reading) remains the author's policy decision.
+        // 2026-09-06: with AXIOM_SCAN_IO_SCHED=1 the wave is admitted as ONE
+        // operation of class kScanRead that occupies issue.size() device
+        // requests of depth when AXIOM_IO_SCHED_MODE=units (see IoScheduler::
+        // Mode). Under the default `ops` mode it is still charged as one op,
+        // which is the arm that measured 24K tx/s above. Whether scan reads
+        // re-enter the scheduler by default remains the author's decision.
         static const bool scheduled = [] {
             const char* e = std::getenv("AXIOM_SCAN_IO_SCHED");
             return e && e[0] == '1';
         }();
         ssize_t moved = 0;
         if (scheduled) {
-            IoScope io(IoAccount::kGetRead, wave_bytes);
+            IoScope io(IoAccount::kScanRead, wave_bytes,
+                       static_cast<uint32_t>(issue.size()));
             UringRead::PreadBatch(issue.data(), issue.size());
             for (size_t k = 0; k < issue.size(); ++k) {
                 reqs[issue_index[k]].result = issue[k].result;
@@ -493,7 +498,7 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n) {
             io.Settle(moved);
         } else {
 #if AXIOM_INSTRUMENT
-            IoAccount::Counters& k = IoAccount::Instance()[IoAccount::kGetRead];
+            IoAccount::Counters& k = IoAccount::Instance()[IoAccount::kScanRead];
             k.inflight.fetch_add(1, std::memory_order_relaxed);
             const auto t0 = std::chrono::steady_clock::now();
 #endif

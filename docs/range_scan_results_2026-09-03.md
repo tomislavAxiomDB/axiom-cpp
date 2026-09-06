@@ -691,3 +691,217 @@ Remaining: the first two minutes pay for ~120 GB of folds under the scans (settl
 wait does not cover folds); on 3 runs the process is at 27-28 cores with the
 device at 440-470K reads/s, so CPU (fence search ~13%, io_uring ~19%, malloc
 ~7%) and client concurrency are the next limits.
+
+## 1B fold + L0 close + memtable index, NO page cache (2026-09-06): run invalidated, reader bug found and fixed
+
+Result dir `/mnt/nvme1/axiom-e-1b-fold-l0close-nocache.20260906T153838Z.FUcV2D`
+(`RANGE_E_AXIOM_PAGE_CACHE_MB=0`, `fold_idle_ms=3000`, memtable index on). Load
+662.4 s at 1.510M rec/s, no folds or closes during the load, 20-24 live runs at
+the end, peak RSS 2.05 GiB. Same binary lineage as the 155,850 tx/s cached run.
+
+**Run phase before the incident (0-430 s, valid):**
+
+| Minute | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+|---|---|---|---|---|---|---|---|
+| tx/s | 26.7K | 24.1K | 26.2K | 19.8K | 16.9K | 56.5K | 20.3K |
+| live runs | 15 | 15 | 10 | 10 | 10 -> 6 | 6 | 7 |
+
+Folds: T2 7->1 (144 s, ran under the scans from run start), T1 4->1 (151 s) and
+T3 2->1 (~380 s, the two 447M-key runs) concurrently from 160 s. Uncached, a scan
+costs one device page per live run (17 device reads/scan at 15 runs, 6.5 at 7),
+and while a fold is writing (1.0-1.6 GB/s) or contending for the device the scan
+rate halves again. This arm is the uncached lower bound for this layout timing;
+the fold-only arm's 73.9K steady on 8 runs came after its folds finished.
+
+**Why the folds crawled (measured, not fixed yet).** `/proc/<tid>/wchan` showed 23
+of the 24 `axiom-route` workers in `xfs_ilock` at every sample, all on ONE file:
+`bucket-40-bottom-epoch-c0.route`, the 3.9 GB route scratch file, opened
+`O_CREAT|O_TRUNC|O_DIRECT` and grown by concurrent direct writes. XFS serialises
+extent allocation on the inode lock, the same bug that capped SplinterDB's load
+at 145K/s until its store was pre-written. The T2 fold's partitions spent
+74-88% of their loop in `routeio` waits with route lanes "zero-active" 90% of
+the time (`route-epoch bottleneck ... zero-active=116.25s` of 128.6 s). The
+extent capacity is known at open (`extent-capacity=61924` x 64 KiB = the 3.9 GB
+observed), so the file can be pre-sized and pre-written like the SplinterDB
+store. Open item.
+
+**The incident (run 430 s = 15:58:22 UTC): 1,164,094 `[scan] read failure on
+leased run` lines in 110 s, on every live bucket including brand-new L0 runs,
+at arbitrary valid pages; 4,332 `entry-page-header` failures = garbage page
+bytes. Run stopped at 620 s; results invalid.** Root cause, established from the
+run log, `/proc`, and a reproduction:
+
+1. At 15:58:1x I attached gdb to the live process to sample eight client threads.
+   94 of the 96 client threads were blocked in `io_uring_enter(GETEVENTS)`
+   (wchan `io_cqring_wait`); a ptrace attach makes that syscall return `-EINTR`,
+   and the kernel does not restart it.
+2. `UringRead::PreadBatch` treated the `-EINTR` from `io_uring_wait_cqe` as
+   fatal and returned with the group's completions still queued. Every later
+   batch on that thread harvested one stale completion (whose index landed on
+   one of its own requests) and left one of its own behind, so one request per
+   wave failed for the rest of the run and page bytes landed in the wrong slab.
+   `UringRead::Pread` (Get path) had the same hole. Zero failures were logged in
+   every 10 s interval before the attach; the burst starts in the interval
+   containing it. The earlier 1B runs (0 failures) were never attached to.
+3. Reproduction: `tests/test_uring_eintr.cpp` runs 8 scan threads against a
+   model and storms them with SIGUSR1 (handler without SA_RESTART) for 3 s.
+   Unfixed reader: 364,087 of 372,200 scans bad during the storm and 247,929 of
+   252,929 bad AFTER it (permanent poisoning). Fixed reader: 0 bad of 638,421
+   during 89,064 signals and 0 of 423,459 after.
+
+Fix (`include/uring_read.h`): waits retry `-EINTR`/`-EAGAIN`; every SQE's
+user_data carries the issuing batch's generation and is checked on harvest (a
+foreign completion is fatal, never silently delivered); a batch never returns
+before all of its completions are consumed; a refused submit resets the ring
+(nothing in flight at that point by construction) and serves the group with
+`pread`. Same for `Pread`.
+
+Rule adopted: no ptrace attach (gdb/strace) to a live benchmark; passive
+observation only (`/proc`, iostat, the run's own logs).
+
+## I/O scheduler depth unit (2026-09-06): `AXIOM_IO_SCHED_MODE`, scan class, A/B ladder
+
+Question from the author: the wave path bypasses admission because admission cost
+74K -> 24K tx/s at 10M; do Gets, which are still admitted one 4 KiB read at a
+time, pay the same? And can scans re-enter the scheduler as whole units with
+their own class so they can push back on compaction I/O?
+
+Mechanism, all flag-gated, defaults unchanged (`include/io_account.h`):
+
+| Flag | Effect |
+|---|---|
+| `AXIOM_IO_SCHED_MODE=ops` (default) | one admitted operation = one unit of issue depth (every result before this date) |
+| `AXIOM_IO_SCHED_MODE=units` | an operation occupies as many depth units as device requests it issues; an operation wider than the limit is admitted on an idle device; the depth controller samples the grant that filled the limit as far as the width allows and steps exploration to the next width boundary (a 6-wide wave under a limit of 7 is the sample for 7, and the next probe after 12 is 18, not 13) |
+| `AXIOM_IO_SCHED_MODE=off` | `Acquire` returns an invalid ticket without the mutex: no admission at all (the control arm) |
+| `AXIOM_SCAN_IO_SCHED=1` | scan waves enter admission as ONE operation of the new class `scan-rd` (`IoAccount::kScanRead`), charged as `issue.size()` requests; without it (default) waves bypass admission and are accounted under `scan-rd` |
+
+`test_io_scheduler_units` covers fixed-depth packing (3+1 fits in 4, a third
+waits, a 16-wide op is admitted when idle), ops-mode indifference to width, the
+off mode, and adaptive learning with 6-wide operations (the first cut stalled
+at depth 1 because it probed 2..7 one at a time and every probe measured the
+same single wave in flight; fixed by the width-boundary step and by rating
+against the measured depth instead of the nominal limit). Suite 47/47.
+`trl_governor_freeze` failed 4/4 at 16:1x (segment not reclaimed within its
+window) and passed at 16:44 with no TRLMap change in between: timing-flaky,
+untouched.
+
+Ladder: `bench/run_io_sched_ab.sh`, 10M records, 96 threads, one binary,
+adjacent arms, fio-bracketed by the launcher, summary in `<AB_OUT>/summary.tsv`.
+
+### Ladder results (10M records, 96 threads, one binary, adjacent arms, 2026-09-06 16:44-17:02Z)
+
+Summary: `/mnt/nvme1/axiom-io-sched-ab.20260906T164437Z/summary.tsv`. C = 5M Gets,
+E = 2M transactions (95% scans of 1-100 records). No page cache, no idle fold.
+
+| Arm | Admission | ops/s | mean | p99 | learned depth | runs at run phase | pages/scan | kernel time |
+|---|---|---|---|---|---|---|---|---|
+| C-ops | on, 1 op = 1 depth unit | 251,049 | 0.38 ms | 1.09 ms | 90 ops | | | 79.7 s |
+| C-off | none | **449,475** | 0.21 ms | 2.39 ms | | | | 35.8 s |
+| E-bypass | scan waves bypass (2026-09-03 default) | **154,481** | 0.64 ms | 1.34 ms | | 3 (2,1) | 5.10 | 57.5 s |
+| E-units | wave = N requests | 50,224 | 2.00 ms | 19.0 ms | 280 requests | 4 (3,1) | 6.21 | 104.3 s |
+| E-ops | wave = 1 op | 82,964 | 1.21 ms | 19.6 ms | 91 ops | 3 (2,1) | 5.07 | 97.7 s |
+
+Wave queueing under admission: E-units 2.78M grants waited 2,495 s total (0.90 ms
+each) against 1,067 s of service; E-ops 2.53M grants waited 1,301 s (0.51 ms) against
+763 s. Load phases: 4.17 s admitted vs 2.89 s off on C (flush/compaction writes are
+admitted too). E-units sat on a 4-run layout, E-ops and E-bypass on 3; that explains
+at most a fifth of E-units' gap and none of E-ops'.
+
+Conclusions: (1) Gets pay 44% of their throughput to admission; the learned depth of
+90 was the mutex convoy's ceiling, not the drive's. (2) Charging waves in device
+requests fixed the controller's currency (280 requests instead of 12 waves) and did
+not matter: the admission path itself is the cost. (3) The tail is the one thing
+admission bought (Get p99 1.09 vs 2.39 ms). Redesign written up in
+`docs/io_scheduler_redesign_2026-09-06.md` and implemented as `AXIOM_IO_SCHED_MODE=latency`
+(new default): foreground never waits, background yields to a latency-steered budget
+with a floor. Legacy engine selectable as `legacy-ops` / `legacy-units`; `off` unchanged.
+`test_io_scheduler_latency` (foreground never blocks behind a full budget; throttle,
+release, floor, idle open; 96+8-thread soak) passes.
+
+### Latency engine verification, 100M (2026-09-06 17:09-17:30Z, one binary, adjacent, fio-bracketed)
+
+`AXIOM_IO_SCHED_MODE=latency` (new default) vs `off`. C = 20M Gets, E = 10M
+transactions; no cache, no fold (fold-under-load is the 1B pair below).
+
+| Arm | ops/s | mean | p99 | load | layout | engine counters |
+|---|---|---|---|---|---|---|
+| C-latency | 448,338 | 0.213 ms | 0.64 ms | 62.1 s | 2,1,1,1 | base 84 us, 825 throttles / 2,040 releases, bg waited 124 s over 45K acquisitions |
+| C-off | 449,235 | 0.213 ms | 0.67 ms | 59.0 s | 1,1,1,1 | |
+| E-latency | 92,275 | 1.08 ms | 5.37 ms | 59.3 s | 3,1,1,1 (6 runs) | base 524 us, 125 throttles / 297 releases, 4 idle opens |
+| E-off | 76,583 | 1.31 ms | 3.10 ms | 61.4 s | 5,1,1,1 (8 runs) | |
+
+Foreground under the latency engine equals no-admission on throughput and mean
+(C within 0.2%); the E difference is layout (6 vs 8 runs), not the engine. Load
+times 62.1/59.0/59.3/61.4 s across on/off/on/off: the 3 s seen on the C pair is
+inside the spread. Versus the legacy engine on the same box: Gets 251K -> 448K.
+Author asked for the load-cost question to be settled at 1B; that pair (E, 1B,
+100M tx, fold 3000 ms, cache 512 MiB, latency then off) launched 17:30Z.
+
+### 1B Workload E pair (2026-09-06 17:30-18:35Z): latency engine vs no admission
+
+1B x 128 B, 100M tx, 96 threads, fold 3000 ms, L0 close, memtable index, page
+cache 512 MiB, same binary, adjacent, fio-bracketed. Result dirs
+`/mnt/nvme1/axiom-iosched-E-latency.20260906T173051Z.lBvOal` and
+`/mnt/nvme1/axiom-iosched-E-off.20260906T18*`.
+
+| | latency engine | admission off |
+|---|---|---|
+| tx/s whole run | 151,318 | **158,469** |
+| scan mean / p99 | 0.64 / 3.35 ms | 0.61 / 3.13 ms |
+| load | 694.4 s (1.44M/s) | 634.5 s (1.58M/s) |
+| tier 2 fold body (7 runs, 447M keys) | 111 s | 65 s |
+| tier 3 fold body (2 big runs) | 82 s | 61 s |
+| final layout | 0,1,1,0,1,1 (4 runs), 5.15 runs/scan | 0,1,1,0,1,1 (4 runs), 4.82 runs/scan |
+| peak RSS | 2.32 GiB | 2.63 GiB |
+| per minute | 55,61,123,172,208,193,179,178,178,163,150K | 40,98,176,208,200,186,178,178,173,156K |
+| engine counters | base 231 us, target 347, 1,205 throttles / 2,902 releases, bg waited 2,815 s over 785K acquisitions | |
+
+Reference (legacy engine, same config, 2026-09-06 07:50Z): 155,850 tx/s, 0.62 ms, load 655.5 s.
+
+Conclusions. (1) The load cost is real: +9.4% with WAL latency steering the budget
+(merges under the load 517 s of body vs 474; extra dips in the cascade minutes).
+Fixed in code: only reads steer (`IoScheduler::Steers`); WAL stays foreground and
+unadmitted. Not yet re-measured at 1B. (2) Protecting scans from folds cost more
+than it bought: the engine won minute 1 (55K vs 40K) and lost minutes 2-4 because
+throttled folds took twice as long and the tree stayed wide. On this drive a fold
+at full speed under 96 scanning threads finishes in ~1 min. (3) The fold
+starvation in the no-cache run (144 s / 380 s) was the LEGACY scheduler admitting
+compaction I/O (plus the scratch-file inode lock), not scans: with no admission the
+same folds took 65 s / 61 s. Recommendation to the author: default to no admission
+(keep accounting), keep the latency engine behind its flag for slower devices,
+delete the legacy engine.
+
+### 1B Workload E, NO cache, fold + L0 close + memtable index, admission off (2026-09-06 18:21-18:56Z)
+
+Result dir `/mnt/nvme1/axiom-iosched-E-off.20260906T182106Z.TFYQSD`
+(`AXIOM_IO_SCHED_MODE=off`, fold 3000 ms, cache 0, 100M tx, 96 threads). The
+valid replacement for the run invalidated by the debugger attach.
+
+| | Value |
+|---|---|
+| Load | 640.2 s at 1.562M rec/s (cached off arm: 634.5 s; latency engine: 694.4 s) |
+| Run, whole 100M | **82,376 tx/s** (1,213.9 s) |
+| Scan mean / p99 | 1.21 / 6.73 ms |
+| Per minute | 26, 23, 20, 20, 23, 32, 59, 63, 156, 130, 130, 129, 110, 110, 110, 104, 96, 96, 95, 95 K/s |
+| Folds / closes | idle-l0-close (gen 138), fold T1 8->1, fold T2 8->1 (300 s body), fold T3 2->1 (100 s), idle-l0-close (gen 139), fold T1 2->1 |
+| Layout | wide at run start -> 3 runs (0,0,1,0,1,1) at end; 5.27 runs and 7.46 pages per scan whole-run |
+| Device | 453K reads/s avg over the run; 545-587K (ceiling) from minute 9 on |
+| Peak RSS | 2.06 GiB |
+| Errors | 0 |
+
+Reading. Minutes 1-8 (20-63K/s) are the fold under the scans: the T2 fold's
+second partition took 211 s with 7 of 24 route workers in `xfs_ilock` on the
+growing route scratch file (first partition 55 s), and the drive itself served
+only 121K reads/s at 0.95 ms for ~2 min after the eight inputs were freed.
+Minutes 9-20 are the uncached steady state: 156K on 3 runs, decaying to 95K as
+run-phase flushes add L0 runs, device-capped at 585K reads/s the whole way.
+Whole-run history, uncached: baseline 48,792 -> fold-only 73.9K steady (legacy
+engine) -> **82,376 whole-run / 95-156K steady** here; RocksDB 64,166. Cached
+same config: 158,469.
+
+Two levers remain, both measured here, neither touching the TRLMap or the tiering:
+(1) pre-size/pre-write the route scratch file (partition 55 s vs 211 s is the
+inode lock); (2) continuation waves in uncached scans are single reads issued
+serially (queue depth ~150 for 96 threads with ~10 runs = 1.5 reads outstanding
+per thread while the drive idles at 250K/s), so a deeper per-cursor prefetch
+would cut scan latency on wide layouts.

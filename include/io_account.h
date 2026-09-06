@@ -29,6 +29,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <limits>
 #include <mutex>
@@ -76,6 +77,7 @@ public:
         kFlushWrite,      // memtable flush output pages
         kWalWrite,        // WAL append
         kWalFsync,        // WAL durability barrier
+        kScanRead,        // range-scan page waves (one wave = N device reads)
         kNumClasses
     };
 
@@ -346,6 +348,7 @@ public:
             case kFlushWrite: return "flu-wr";
             case kWalWrite: return "wal-wr";
             case kWalFsync: return "wal-fsync";
+            case kScanRead: return "scan-rd";
             default: return "?";
         }
     }
@@ -432,8 +435,93 @@ public:
         uint64_t requested_units = 1;
         uint64_t queued_ns = 0;
         uint32_t issue_depth = 0;
+        uint32_t depth_weight = 1;   // device requests this ticket occupies
         bool valid = false;
+        // latency engine
+        bool foreground = false;         // never admitted
+        bool steers = false;             // feeds the latency controller (reads only)
+        bool bg_idle_at_issue = false;   // no background units in flight at issue
     };
+
+    // DEPTH UNIT (AXIOM_IO_SCHED_MODE, 2026-09-06).
+    //   ops   (default) one admitted operation = one unit of issue depth, the
+    //         behaviour every result before this date was measured with.
+    //   units one admitted operation occupies as many depth units as DEVICE
+    //         REQUESTS it issues. A range-scan wave submits one read per
+    //         visible run in a single io_uring_submit, so under `ops` a learned
+    //         depth of 12 meant 12 waves = ~100 reads at the drive, a fifth of
+    //         what saturates it (measured 10M Workload E: 24,372 tx/s with the
+    //         wave admitted as one op, 73,915 with admission bypassed). Under
+    //         `units` the controller's depth is in the same currency as the
+    //         drive's queue whatever mix of single reads and waves is issued.
+    //         An operation wider than the whole limit is still admitted when
+    //         nothing is in flight, so progress never depends on the limit.
+    //   off   Acquire returns an invalid ticket without taking the mutex; no
+    //         admission and no per-class queue statistics. The A/B control.
+    //
+    // REDESIGN (2026-09-06, docs/io_scheduler_redesign_2026-09-06.md). Both
+    // `ops` and `units` are the LEGACY admission engine: one global mutex taken
+    // twice per I/O, a condvar sleep when the depth is full, and a controller
+    // that learns "productive depth" from aggregate throughput. Measured on one
+    // binary, adjacent arms, 10M records, 96 threads: Workload C 251K Gets/s
+    // admitted vs 449K with admission off; Workload E 154K tx/s with waves
+    // bypassing admission vs 50K (units) / 83K (ops) admitted. The mutex, not
+    // the drive, set the pace, and the controller learned that ceiling.
+    //
+    //   latency  (default) FOREGROUND NEVER WAITS, BACKGROUND YIELDS. Gets,
+    //            scan waves and WAL I/O are never admitted; they are timed. The
+    //            background classes (compaction read/write, flush write) share
+    //            one budget of 4 KiB units in flight, acquired by CAS and waited
+    //            for on a condvar only background threads touch. The budget is
+    //            steered by foreground service latency against a baseline
+    //            learned from foreground completions issued with no background
+    //            in flight: above target it shrinks (never below a floor), below
+    //            it grows (never above a cap), and with no foreground traffic it
+    //            opens to the cap so idle-time folds run at device speed.
+    //            Knobs: AXIOM_IO_BG_LATENCY_FACTOR (1.5), AXIOM_IO_BG_FLOOR_UNITS
+    //            (64 = 256 KiB), AXIOM_IO_BG_CAP_UNITS (16384 = 64 MiB).
+    enum class Mode : int { kOps = 0, kUnits = 1, kOff = 2, kLatency = 3 };
+    static Mode ModeFromEnv() {
+        const char* e = std::getenv("AXIOM_IO_SCHED_MODE");
+        if (e == nullptr || e[0] == '\0') return Mode::kLatency;
+        if (std::strncmp(e, "legacy-units", 12) == 0) return Mode::kUnits;
+        if (std::strncmp(e, "legacy", 6) == 0) return Mode::kOps;   // legacy, legacy-ops
+        if (e[0] == 'l' || e[0] == 'L') return Mode::kLatency;
+        if (e[0] == 'u' || e[0] == 'U') return Mode::kUnits;
+        if (e[0] == 'o' && (e[1] == 'f' || e[1] == 'F')) return Mode::kOff;
+        if (e[0] == 'o' || e[0] == 'O') return Mode::kOps;
+        return Mode::kLatency;
+    }
+    static const char* ModeName(Mode m) {
+        switch (m) {
+            case Mode::kOps: return "legacy-ops";
+            case Mode::kUnits: return "legacy-units";
+            case Mode::kOff: return "off";
+            case Mode::kLatency: return "latency";
+        }
+        return "?";
+    }
+    static bool IsForeground(IoAccount::Class c) {
+        return c == IoAccount::kGetRead || c == IoAccount::kScanRead ||
+               c == IoAccount::kWalWrite || c == IoAccount::kWalFsync;
+    }
+    // Only READS steer the background budget. WAL writes are foreground (never
+    // admitted) but not a pressure signal: measured 2026-09-06 at 1B, with WAL
+    // latency steering, the load took 694 s against 635 s with the scheduler
+    // off (+9.4%), merges under the load ran 517 s of body time against 474,
+    // and the per-minute rate showed extra dips in the cascade windows. A
+    // write-heavy load has no reads, so with reads as the only signal the
+    // budget sits at the cap and the load is untouched; the moment reads
+    // appear their latency takes over.
+    static bool Steers(IoAccount::Class c) {
+        return c == IoAccount::kGetRead || c == IoAccount::kScanRead;
+    }
+    static uint64_t EnvU64(const char* n, uint64_t dflt) {
+        const char* e = std::getenv(n);
+        if (e == nullptr || e[0] == '\0') return dflt;
+        const unsigned long long v = std::strtoull(e, nullptr, 10);
+        return v == 0 ? dflt : static_cast<uint64_t>(v);
+    }
 
     struct ClassStats {
         uint64_t queued = 0;
@@ -454,12 +542,27 @@ public:
     struct Stats {
         uint32_t slots = 1;
         uint32_t inflight = 0;
+        Mode mode = Mode::kOps;
         bool adaptive = false;
         uint32_t productive_depth = 1;
         uint32_t exploration_depth = 0;
         uint64_t depth_explorations = 0;
         uint32_t tier_pressure = 0;
         uint32_t flush_pressure = 0;
+        // latency engine
+        uint64_t bg_limit_units = 0;
+        uint64_t bg_inflight_units = 0;
+        uint64_t bg_floor_units = 0;
+        uint64_t bg_cap_units = 0;
+        uint64_t fg_lat_us = 0;       // last control window's foreground mean
+        uint64_t fg_base_us = 0;      // learned no-background baseline
+        uint64_t target_us = 0;
+        uint64_t ticks = 0;
+        uint64_t throttles = 0;       // ticks that shrank the budget
+        uint64_t releases = 0;        // ticks that grew it
+        uint64_t idle_opens = 0;      // ticks with no foreground traffic
+        uint64_t bg_waits = 0;        // background acquisitions that had to wait
+        uint64_t bg_wait_ns = 0;
         std::array<ClassStats, IoAccount::kNumClasses> classes{};
     };
 
@@ -467,23 +570,191 @@ public:
     // zero-argument singleton starts at one and learns upward without a ceiling.
     // The sample target is injectable so controller tests need not manufacture
     // production-sized windows; it is not exposed through DatabaseConfig.
+    // Legacy engines take `fixed_depth` (0 = adaptive). The latency engine
+    // takes its floor/cap/factor from the last three parameters; a test can
+    // pin them, the singleton reads them from the environment.
     explicit IoScheduler(uint32_t fixed_depth = 0,
-                         uint64_t depth_sample_target = 256)
+                         uint64_t depth_sample_target = 256,
+                         Mode mode = Mode::kOps,
+                         uint64_t bg_floor_units = 64,
+                         uint64_t bg_cap_units = 16384,
+                         uint32_t latency_factor_x1000 = 1500)
         : adaptive_(fixed_depth == 0),
+          mode_(mode),
           issue_limit_(fixed_depth == 0 ? 1u : std::max(1u, fixed_depth)),
           productive_depth_(issue_limit_),
-          depth_sample_target_(std::max<uint64_t>(1, depth_sample_target)) {
+          depth_sample_target_(std::max<uint64_t>(1, depth_sample_target)),
+          bg_floor_(std::max<uint64_t>(1, bg_floor_units)),
+          bg_cap_(std::max<uint64_t>(bg_floor_, bg_cap_units)),
+          lat_factor_x1000_(std::max<uint32_t>(1000, latency_factor_x1000)),
+          bg_limit_(bg_cap_) {
+        if (mode_ == Mode::kLatency && fixed_depth != 0)
+            bg_limit_.store(std::min<uint64_t>(bg_cap_, std::max<uint64_t>(bg_floor_, fixed_depth)));
     }
 
     static IoScheduler& Instance() {
-        static IoScheduler scheduler;
+        static IoScheduler scheduler(
+            0, 256, ModeFromEnv(),
+            EnvU64("AXIOM_IO_BG_FLOOR_UNITS", 64),
+            EnvU64("AXIOM_IO_BG_CAP_UNITS", 16384),
+            static_cast<uint32_t>(EnvU64("AXIOM_IO_BG_LATENCY_FACTOR_X1000", 1500)));
         return scheduler;
     }
 
-    Ticket Acquire(IoAccount::Class io_class, size_t bytes) {
+    Mode mode() const { return mode_; }
+
+    // ─── latency engine ───
+    Ticket AcquireLatency(IoAccount::Class io_class, size_t bytes, uint32_t requests) {
+        Ticket t;
+        t.io_class = io_class;
+        t.requested_units = WorkUnits(bytes);
+        t.depth_weight = std::max<uint32_t>(1, requests);
+        t.valid = true;
+        if (IsForeground(io_class)) {
+            t.foreground = true;
+            t.steers = Steers(io_class);
+            t.bg_idle_at_issue = bg_inflight_.load(std::memory_order_relaxed) == 0;
+            lt_class_grants_[io_class].fetch_add(1, std::memory_order_relaxed);
+            return t;
+        }
+        const uint64_t units = t.requested_units;
+        const uint64_t arrival_ns = NowNs();
+        bool waited = false;
+        for (;;) {
+            uint64_t cur = bg_inflight_.load(std::memory_order_relaxed);
+            const uint64_t limit = bg_limit_.load(std::memory_order_relaxed);
+            // A unit wider than the whole budget still issues on an idle
+            // background: progress never depends on the budget.
+            if (cur == 0 || cur + units <= limit) {
+                if (bg_inflight_.compare_exchange_weak(cur, cur + units,
+                                                       std::memory_order_acq_rel,
+                                                       std::memory_order_relaxed))
+                    break;
+                continue;
+            }
+            waited = true;
+            std::unique_lock<std::mutex> lk(bg_mu_);
+            // Timed: a budget raised from the foreground side is posted with
+            // a notify taken without this mutex, so a wakeup could be lost;
+            // 1 ms is far below any background operation's service time.
+            bg_cv_.wait_for(lk, std::chrono::milliseconds(1));
+        }
+        if (waited) {
+            const uint64_t w = NowNs() - arrival_ns;
+            bg_waits_.fetch_add(1, std::memory_order_relaxed);
+            bg_wait_ns_.fetch_add(w, std::memory_order_relaxed);
+            lt_class_wait_ns_[io_class].fetch_add(w, std::memory_order_relaxed);
+        }
+        t.queued_ns = waited ? NowNs() - arrival_ns : 0;
+        lt_class_grants_[io_class].fetch_add(1, std::memory_order_relaxed);
+        lt_class_inflight_[io_class].fetch_add(units, std::memory_order_relaxed);
+        return t;
+    }
+
+    void CompleteLatency(const Ticket& t, uint64_t service_ns, size_t bytes) {
+        const uint64_t units = bytes == 0 ? t.requested_units : WorkUnits(bytes);
+        lt_class_service_ns_[t.io_class].fetch_add(service_ns, std::memory_order_relaxed);
+        lt_class_units_[t.io_class].fetch_add(std::max<uint64_t>(1, units), std::memory_order_relaxed);
+        if (t.foreground) {
+            if (!t.steers) return;
+            fg_win_ns_.fetch_add(service_ns, std::memory_order_relaxed);
+            fg_win_n_.fetch_add(1, std::memory_order_relaxed);
+            if (t.bg_idle_at_issue) {
+                idle_win_ns_.fetch_add(service_ns, std::memory_order_relaxed);
+                idle_win_n_.fetch_add(1, std::memory_order_relaxed);
+            }
+            if ((fg_completions_.fetch_add(1, std::memory_order_relaxed) & (kTickCompletions - 1)) ==
+                kTickCompletions - 1)
+                TryTick(false);
+            return;
+        }
+        // Background: return the units, wake waiters, and run the idle tick
+        // when the foreground has been silent for a control interval.
+        const uint64_t taken = t.requested_units;
+        uint64_t cur = bg_inflight_.load(std::memory_order_relaxed);
+        for (;;) {
+            const uint64_t next = cur >= taken ? cur - taken : 0;
+            if (bg_inflight_.compare_exchange_weak(cur, next, std::memory_order_acq_rel,
+                                                   std::memory_order_relaxed))
+                break;
+        }
+        lt_class_inflight_[t.io_class].fetch_sub(
+            std::min<uint64_t>(taken, lt_class_inflight_[t.io_class].load(std::memory_order_relaxed)),
+            std::memory_order_relaxed);
+        {
+            std::lock_guard<std::mutex> lk(bg_mu_);
+            bg_cv_.notify_all();
+        }
+        const uint64_t now = NowNs();
+        if (now - last_tick_ns_.load(std::memory_order_relaxed) > kIdleTickNs &&
+            fg_win_n_.load(std::memory_order_relaxed) == 0)
+            TryTick(true);
+    }
+
+    // One controller step. At most one thread runs it at a time (CAS guard);
+    // nobody blocks on it. `idle` marks a step triggered by a background
+    // completion after a foreground-silent interval.
+    void TryTick(bool idle) {
+        uint32_t expected = 0;
+        if (!tick_lock_.compare_exchange_strong(expected, 1u, std::memory_order_acq_rel))
+            return;
+        const uint64_t now = NowNs();
+        const uint64_t n = fg_win_n_.exchange(0, std::memory_order_relaxed);
+        const uint64_t ns = fg_win_ns_.exchange(0, std::memory_order_relaxed);
+        const uint64_t in = idle_win_n_.exchange(0, std::memory_order_relaxed);
+        const uint64_t ins = idle_win_ns_.exchange(0, std::memory_order_relaxed);
+        ticks_.fetch_add(1, std::memory_order_relaxed);
+        last_tick_ns_.store(now, std::memory_order_relaxed);
+        if (in > 0) {
+            const uint64_t mean = ins / in;
+            const uint64_t base = fg_base_ns_.load(std::memory_order_relaxed);
+            // EWMA 1/8 after seeding; the baseline follows the workload's own
+            // read shape (page size, cache hit mix) and the drive's state.
+            fg_base_ns_.store(base == 0 ? mean : base - base / 8 + mean / 8,
+                              std::memory_order_relaxed);
+        }
+        const uint64_t base = fg_base_ns_.load(std::memory_order_relaxed);
+        const uint64_t limit = bg_limit_.load(std::memory_order_relaxed);
+        uint64_t next = limit;
+        if (n == 0) {
+            // No foreground traffic in the window: open toward the cap.
+            if (idle || (now - last_fg_ns_.load(std::memory_order_relaxed)) > kIdleTickNs) {
+                next = std::min<uint64_t>(bg_cap_, limit + std::max<uint64_t>(limit / 2, 64));
+                idle_opens_.fetch_add(1, std::memory_order_relaxed);
+            }
+        } else {
+            last_fg_ns_.store(now, std::memory_order_relaxed);
+            const uint64_t mean = ns / n;
+            fg_lat_ns_.store(mean, std::memory_order_relaxed);
+            if (base != 0) {
+                const uint64_t target = base * lat_factor_x1000_ / 1000u;
+                if (mean > target) {
+                    next = std::max<uint64_t>(bg_floor_, limit - limit / 4);
+                    if (next != limit) throttles_.fetch_add(1, std::memory_order_relaxed);
+                } else if (mean * 10 < target * 8) {
+                    next = std::min<uint64_t>(bg_cap_, limit + std::max<uint64_t>(limit / 8, 64));
+                    if (next != limit) releases_.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+        }
+        if (next != limit) {
+            bg_limit_.store(next, std::memory_order_relaxed);
+            if (next > limit) bg_cv_.notify_all();   // without bg_mu_: waiters use timed waits
+        }
+        tick_lock_.store(0, std::memory_order_release);
+    }
+
+    // `requests` is the number of device requests the operation will issue
+    // (a scan wave: one per visible run). It weights issue depth only under
+    // Mode::kUnits; bytes drive the work units and the rate estimate in every
+    // mode.
+    Ticket Acquire(IoAccount::Class io_class, size_t bytes, uint32_t requests = 1) {
         const size_t index = static_cast<size_t>(io_class);
         if (index >= classes_.size()) return {};
+        if (mode_ == Mode::kOff) return {};
+        if (mode_ == Mode::kLatency) return AcquireLatency(io_class, bytes, requests);
         const uint64_t units = WorkUnits(bytes);
+        const uint32_t weight = mode_ == Mode::kUnits ? std::max<uint32_t>(1, requests) : 1u;
         const uint64_t arrival_ns = NowNs();
 
         std::unique_lock<std::mutex> lock(mutex_);
@@ -494,7 +765,11 @@ public:
         state.waiting_units += units;
         for (;;) {
             const ClassChoice choice = BestClassLocked();
-            if (total_inflight_ < issue_limit_ && choice.index == index) {
+            // An operation wider than the whole limit is admitted when the
+            // device is idle: at least one operation can always issue.
+            const bool fits = total_inflight_ == 0 ||
+                              total_inflight_ + weight <= issue_limit_;
+            if (fits && choice.index == index) {
                 if (state.waiting == 0 || state.waiting_units < units)
                     std::abort();
                 --state.waiting;
@@ -503,7 +778,7 @@ public:
                 ++state.inflight;
                 state.inflight_units += units;
                 ++state.grants;
-                ++total_inflight_;
+                total_inflight_ += weight;
                 ++total_grants_;
 
                 const uint64_t claim_ns = NowNs();
@@ -517,6 +792,7 @@ public:
                 ticket.requested_units = units;
                 ticket.queued_ns = queued_ns;
                 ticket.issue_depth = total_inflight_;
+                ticket.depth_weight = weight;
                 ticket.valid = true;
                 return ticket;
             }
@@ -526,6 +802,7 @@ public:
 
     void Complete(const Ticket& ticket, uint64_t service_ns, size_t bytes) {
         if (!ticket.valid) return;
+        if (mode_ == Mode::kLatency) { CompleteLatency(ticket, service_ns, bytes); return; }
         std::lock_guard<std::mutex> lock(mutex_);
         const size_t index = static_cast<size_t>(ticket.io_class);
         if (index >= classes_.size()) return;
@@ -534,15 +811,16 @@ public:
                                           : WorkUnits(bytes);
         state.service_ns += service_ns;
         state.service_units += std::max<uint64_t>(1, units);
-        UpdateDepthControllerLocked(ticket.issue_depth, service_ns,
-                                    std::max<uint64_t>(1, units));
+        UpdateDepthControllerLocked(ticket.issue_depth, ticket.depth_weight,
+                                    service_ns, std::max<uint64_t>(1, units));
 
         if (state.inflight > 0) --state.inflight;
         if (state.inflight_units >= ticket.requested_units)
             state.inflight_units -= ticket.requested_units;
         else
             state.inflight_units = 0;
-        if (total_inflight_ > 0) --total_inflight_;
+        total_inflight_ = total_inflight_ >= ticket.depth_weight
+            ? total_inflight_ - ticket.depth_weight : 0u;
         NotifyAdmissibleLocked();
     }
 
@@ -558,10 +836,44 @@ public:
     }
 
     Stats GetStats() const {
+        if (mode_ == Mode::kLatency) {
+            Stats st;
+            st.mode = mode_;
+            st.adaptive = true;
+            st.bg_limit_units = bg_limit_.load(std::memory_order_relaxed);
+            st.bg_inflight_units = bg_inflight_.load(std::memory_order_relaxed);
+            st.bg_floor_units = bg_floor_;
+            st.bg_cap_units = bg_cap_;
+            st.slots = static_cast<uint32_t>(std::min<uint64_t>(st.bg_limit_units, UINT32_MAX));
+            st.inflight = static_cast<uint32_t>(std::min<uint64_t>(st.bg_inflight_units, UINT32_MAX));
+            st.productive_depth = st.slots;
+            st.fg_lat_us = fg_lat_ns_.load(std::memory_order_relaxed) / 1000;
+            st.fg_base_us = fg_base_ns_.load(std::memory_order_relaxed) / 1000;
+            st.target_us = st.fg_base_us * lat_factor_x1000_ / 1000u;
+            st.ticks = ticks_.load(std::memory_order_relaxed);
+            st.throttles = throttles_.load(std::memory_order_relaxed);
+            st.releases = releases_.load(std::memory_order_relaxed);
+            st.idle_opens = idle_opens_.load(std::memory_order_relaxed);
+            st.bg_waits = bg_waits_.load(std::memory_order_relaxed);
+            st.bg_wait_ns = bg_wait_ns_.load(std::memory_order_relaxed);
+            st.tier_pressure = tier_pressure_.load(std::memory_order_relaxed);
+            st.flush_pressure = flush_pressure_.load(std::memory_order_relaxed);
+            for (size_t i = 0; i < IoAccount::kNumClasses; ++i) {
+                ClassStats& c = st.classes[i];
+                c.grants = lt_class_grants_[i].load(std::memory_order_relaxed);
+                c.queue_ns = lt_class_wait_ns_[i].load(std::memory_order_relaxed);
+                c.service_ns = lt_class_service_ns_[i].load(std::memory_order_relaxed);
+                c.service_units = lt_class_units_[i].load(std::memory_order_relaxed);
+                c.inflight_units = lt_class_inflight_[i].load(std::memory_order_relaxed);
+                c.productive_depth = st.slots;
+            }
+            return st;
+        }
         std::lock_guard<std::mutex> lock(mutex_);
         Stats stats;
         stats.slots = issue_limit_;
         stats.inflight = total_inflight_;
+        stats.mode = mode_;
         stats.adaptive = adaptive_;
         stats.productive_depth = productive_depth_;
         stats.exploration_depth = exploration_depth_;
@@ -601,11 +913,15 @@ private:
     struct DepthSample {
         uint64_t completions = 0;
         uint64_t units = 0;
+        uint64_t depth_sum = 0;      // issue depth of each sampled grant
+        uint32_t max_weight = 1;     // widest operation completed in the window
         long double service_ns = 0;
 
         void Reset() {
             completions = 0;
             units = 0;
+            depth_sum = 0;
+            max_weight = 1;
             service_ns = 0;
         }
     };
@@ -665,29 +981,72 @@ private:
             classes_[choice.index].admissible.notify_one();
     }
 
+    // Units moved per unit of service time at the concurrency the samples
+    // were actually issued at. With unit-weight operations every sample sits
+    // exactly at `depth`; with wide operations the queue holds the largest
+    // multiple of the width that fits, and charging the nominal limit would
+    // credit depth the device never saw.
     static long double AggregateRate(uint32_t depth,
                                      const DepthSample& sample) {
         if (sample.units == 0 || sample.service_ns <= 0) return 0;
-        return static_cast<long double>(depth) * sample.units /
-               sample.service_ns;
+        const long double measured = sample.completions != 0
+            ? static_cast<long double>(sample.depth_sum) / sample.completions
+            : static_cast<long double>(depth);
+        return measured * sample.units / sample.service_ns;
     }
 
+    void ArmReprobeLocked() {
+        const uint64_t interval = depth_sample_target_ >
+                std::numeric_limits<uint64_t>::max() / 256u
+            ? std::numeric_limits<uint64_t>::max()
+            : depth_sample_target_ * 256u;
+        next_reprobe_grant_ = total_grants_ >
+                std::numeric_limits<uint64_t>::max() - interval
+            ? std::numeric_limits<uint64_t>::max()
+            : total_grants_ + interval;
+    }
+
+    // Smallest limit that admits one more operation of width w than `limit`
+    // does now. With w == 1 this is limit + 1.
+    static uint32_t NextWiderFitLocked(uint32_t limit, uint32_t w) {
+        const uint64_t fits = std::max<uint64_t>(1, limit / w);
+        const uint64_t next = (fits + 1) * static_cast<uint64_t>(w);
+        return next > std::numeric_limits<uint32_t>::max()
+            ? std::numeric_limits<uint32_t>::max()
+            : static_cast<uint32_t>(next);
+    }
+
+    // Under Mode::kUnits operations are w requests wide, so depths between
+    // multiples of w admit no more concurrency than the multiple below them:
+    // exploring them one at a time measured a flat rate and stalled the
+    // controller at one operation in flight (test_io_scheduler_units). Every
+    // candidate depth is therefore pushed to the next width boundary; with
+    // w == 1 (every operation before 2026-09-06) the arithmetic is unchanged.
     uint32_t NextExplorationDepthLocked() {
         if (productive_depth_ == std::numeric_limits<uint32_t>::max())
             return 0;
+        const uint32_t w = std::max<uint32_t>(1, weight_hint_);
         if (rejected_depth_ > productive_depth_ + 1u) {
-            return productive_depth_ +
-                   (rejected_depth_ - productive_depth_) / 2u;
+            uint32_t mid = productive_depth_ +
+                           (rejected_depth_ - productive_depth_) / 2u;
+            if (w > 1) mid = (mid / w) * w;
+            if (mid > productive_depth_) return mid;
+            // Nothing admissible lies between: treat as adjacent and back off.
+            rejected_depth_ = productive_depth_ + 1u;
+            ArmReprobeLocked();
         }
         if (rejected_depth_ == productive_depth_ + 1u) {
             if (total_grants_ < next_reprobe_grant_) return 0;
-            return rejected_depth_;
+            return w > 1 ? NextWiderFitLocked(productive_depth_, w)
+                         : rejected_depth_;
         }
         const uint32_t step = std::max<uint32_t>(1, productive_depth_ / 4u);
-        return productive_depth_ >
+        uint32_t next = productive_depth_ >
                 std::numeric_limits<uint32_t>::max() - step
             ? std::numeric_limits<uint32_t>::max()
             : productive_depth_ + step;
+        if (w > 1) next = std::max(next, NextWiderFitLocked(productive_depth_, w));
+        return next;
     }
 
     void MaybeStartDepthExplorationLocked() {
@@ -695,6 +1054,7 @@ private:
             depth_sample_.completions < depth_sample_target_ ||
             TotalWaitingLocked() == 0)
             return;
+        weight_hint_ = depth_sample_.max_weight;
         const uint32_t next = NextExplorationDepthLocked();
         if (next == 0 || next <= productive_depth_) return;
         baseline_rate_ = AggregateRate(productive_depth_, depth_sample_);
@@ -725,28 +1085,33 @@ private:
         } else {
             rejected_depth_ = trial;
             issue_limit_ = productive_depth_;
-            if (rejected_depth_ == productive_depth_ + 1u) {
-                const uint64_t interval = depth_sample_target_ >
-                        std::numeric_limits<uint64_t>::max() / 256u
-                    ? std::numeric_limits<uint64_t>::max()
-                    : depth_sample_target_ * 256u;
-                next_reprobe_grant_ = total_grants_ >
-                        std::numeric_limits<uint64_t>::max() - interval
-                    ? std::numeric_limits<uint64_t>::max()
-                    : total_grants_ + interval;
-            }
+            if (rejected_depth_ == productive_depth_ + 1u) ArmReprobeLocked();
         }
     }
 
     void UpdateDepthControllerLocked(uint32_t issue_depth,
+                                     uint32_t depth_weight,
                                      uint64_t service_ns,
                                      uint64_t units) {
         if (!adaptive_) return;
         const uint32_t sampled_depth = exploration_depth_ != 0
             ? exploration_depth_ : productive_depth_;
-        if (issue_depth == sampled_depth && service_ns != 0) {
+        // A grant is a sample at the sampled depth when the queue was as full
+        // as this operation's width allows: it started below the depth and
+        // one more operation of the same width would not have fit. With
+        // weight 1 this is exactly the old `issue_depth == sampled_depth`.
+        // A 6-wide operation under a limit of 7 lands at 6 and is the sample
+        // for 7; requiring an exact landing left the controller exploring a
+        // depth no grant could reach (found by test_io_scheduler_units).
+        depth_sample_.max_weight = std::max(depth_sample_.max_weight, depth_weight);
+        const uint32_t before_grant = issue_depth >= depth_weight
+            ? issue_depth - depth_weight : 0u;
+        const uint64_t next_fit = static_cast<uint64_t>(issue_depth) + depth_weight;
+        if (before_grant < sampled_depth && sampled_depth < next_fit &&
+            service_ns != 0) {
             ++depth_sample_.completions;
             depth_sample_.units += units;
+            depth_sample_.depth_sum += issue_depth;
             depth_sample_.service_ns += service_ns;
         }
         if (exploration_depth_ != 0)
@@ -756,10 +1121,12 @@ private:
     }
 
     const bool adaptive_;
+    const Mode mode_;
     uint32_t issue_limit_ = 1;
     uint32_t productive_depth_ = 1;
     uint32_t exploration_depth_ = 0;
     uint32_t rejected_depth_ = 0;
+    uint32_t weight_hint_ = 1;     // widest operation seen in the last sample
     const uint64_t depth_sample_target_;
     uint64_t depth_explorations_ = 0;
     uint64_t total_grants_ = 0;
@@ -772,6 +1139,30 @@ private:
     long double virtual_floor_ = 0;
     std::atomic<uint32_t> tier_pressure_{0};
     std::atomic<uint32_t> flush_pressure_{0};
+
+    // ─── latency engine state (fixed size; nothing scales with items) ───
+    static constexpr uint64_t kTickCompletions = 256;      // power of two
+    static constexpr uint64_t kIdleTickNs = 20ull * 1000 * 1000;
+    const uint64_t bg_floor_ = 64;
+    const uint64_t bg_cap_ = 16384;
+    const uint32_t lat_factor_x1000_ = 1500;
+    std::atomic<uint64_t> bg_limit_{16384};
+    std::atomic<uint64_t> bg_inflight_{0};
+    std::mutex bg_mu_;                    // background waiters only
+    std::condition_variable bg_cv_;
+    std::atomic<uint64_t> fg_win_ns_{0}, fg_win_n_{0};
+    std::atomic<uint64_t> idle_win_ns_{0}, idle_win_n_{0};
+    std::atomic<uint64_t> fg_completions_{0};
+    std::atomic<uint64_t> fg_base_ns_{0}, fg_lat_ns_{0};
+    std::atomic<uint64_t> last_tick_ns_{0}, last_fg_ns_{0};
+    std::atomic<uint32_t> tick_lock_{0};
+    std::atomic<uint64_t> ticks_{0}, throttles_{0}, releases_{0}, idle_opens_{0};
+    std::atomic<uint64_t> bg_waits_{0}, bg_wait_ns_{0};
+    std::atomic<uint64_t> lt_class_grants_[IoAccount::kNumClasses]{};
+    std::atomic<uint64_t> lt_class_wait_ns_[IoAccount::kNumClasses]{};
+    std::atomic<uint64_t> lt_class_service_ns_[IoAccount::kNumClasses]{};
+    std::atomic<uint64_t> lt_class_units_[IoAccount::kNumClasses]{};
+    std::atomic<uint64_t> lt_class_inflight_[IoAccount::kNumClasses]{};
 };
 
 // RAII around one device operation. Bytes are passed at CONSTRUCTION as the
@@ -782,9 +1173,9 @@ public:
     // Scheduling happens first and outside the instrumentation guard. The device
     // timer starts only after a slot is granted, so busy_ns remains syscall/device
     // service time while scheduler queueing is reported separately.
-    IoScope(IoAccount::Class c, size_t bytes) {
+    IoScope(IoAccount::Class c, size_t bytes, uint32_t requests = 1) {
         policy_bytes_ = bytes;
-        scheduler_ticket_ = IoScheduler::Instance().Acquire(c, bytes);
+        scheduler_ticket_ = IoScheduler::Instance().Acquire(c, bytes, requests);
         policy_t0_ = std::chrono::steady_clock::now();
 #if AXIOM_INSTRUMENT
         c_ = c;

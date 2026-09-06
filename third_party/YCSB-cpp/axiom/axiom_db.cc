@@ -1105,6 +1105,7 @@ bool Decode(const std::vector<uint8_t>& in, std::vector<ycsbc::DB::Field>& field
 void PrintIoSchedulerStats(const char* phase) {
   const auto stats = axiom::IoScheduler::Instance().GetStats();
   std::cerr << "[axiom-io-scheduler] phase=" << phase
+            << " mode=" << axiom::IoScheduler::ModeName(stats.mode)
             << " slots=" << stats.slots
             << " inflight=" << stats.inflight
             << " adaptive=" << (stats.adaptive ? 1 : 0)
@@ -1113,6 +1114,21 @@ void PrintIoSchedulerStats(const char* phase) {
             << " depth_explorations=" << stats.depth_explorations
             << " tier_pressure=" << stats.tier_pressure
             << " flush_pressure=" << stats.flush_pressure;
+  if (stats.mode == axiom::IoScheduler::Mode::kLatency) {
+    std::cerr << " bg_limit_units=" << stats.bg_limit_units
+              << " bg_inflight_units=" << stats.bg_inflight_units
+              << " bg_floor=" << stats.bg_floor_units
+              << " bg_cap=" << stats.bg_cap_units
+              << " fg_lat_us=" << stats.fg_lat_us
+              << " fg_base_us=" << stats.fg_base_us
+              << " target_us=" << stats.target_us
+              << " ticks=" << stats.ticks
+              << " throttles=" << stats.throttles
+              << " releases=" << stats.releases
+              << " idle_opens=" << stats.idle_opens
+              << " bg_waits=" << stats.bg_waits
+              << " bg_wait_ms=" << stats.bg_wait_ns / 1000000;
+  }
   for (int i = 0; i < axiom::IoAccount::kNumClasses; ++i) {
     const auto c = static_cast<axiom::IoAccount::Class>(i);
     const auto& s = stats.classes[static_cast<size_t>(i)];
