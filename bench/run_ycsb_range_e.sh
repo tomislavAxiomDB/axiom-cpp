@@ -81,6 +81,12 @@ splinter_normal_bg=${RANGE_E_SPLINTER_NORMAL_BG:-6}
 # read-ahead only (compaction read-ahead keeps prefetch_kb / default).
 splinter_scan_prefetch=${RANGE_E_SPLINTER_SCAN_PREFETCH:-true}
 splinter_prewrite=${RANGE_E_SPLINTER_PREWRITE:-true}
+# Axiom page cache budget in MiB (0 = off, the engine default). A comparison
+# instrument for memory-parity arms against engines that cache data.
+axiom_page_cache_mb=${RANGE_E_AXIOM_PAGE_CACHE_MB:-0}
+# Axiom idle fold: merge resting tiers after this many ms without write activity
+# (0 = off, the engine default).
+axiom_fold_idle_ms=${RANGE_E_AXIOM_FOLD_IDLE_MS:-0}
 if [[ ${engine} == splinter ]]; then threads=${splinter_threads}; fi
 workload=${RANGE_E_WORKLOAD:-${repo_root}/third_party/YCSB-cpp/workloads/axiom-turtlekv-128b}
 fiocal_dev_file=${RANGE_E_FIOCAL_DEV_FILE:-/mnt/nvme1/fio_frontier_test}
@@ -141,7 +147,7 @@ if [[ ${foreground} != true ]]; then
       "${tag}" "${engine}" "${records}" "${operations}" "${threads}" "${phases}"
     printf 'scan_proportion=%s\ninsert_proportion=%s\nmin_scan=%s\nmax_scan=%s\n' \
       "${scan_proportion}" "${insert_proportion}" "${min_scan}" "${max_scan}"
-    printf 'workload_letter=%s\nreuse_db=%s\nrequest_distribution=%s\n' "${wl}" "${reuse_db}" "${dist}"
+    printf 'workload_letter=%s\nreuse_db=%s\nrequest_distribution=%s\naxiom_page_cache_mb=%s\naxiom_fold_idle_ms=%s\n' "${wl}" "${reuse_db}" "${dist}" "${axiom_page_cache_mb}" "${axiom_fold_idle_ms}"
     printf 'ycsb=%s\nycsb_sha256=%s\n' "${ycsb}" "$(sha256sum "${ycsb}" | awk '{print $1}')"
     printf 'repo_commit=%s\nrepo_dirty_sha256=%s\n' \
       "$(git -C "${repo_root}" rev-parse HEAD 2>/dev/null || echo unknown)" \
@@ -183,6 +189,8 @@ if [[ ${foreground} != true ]]; then
     --setenv=RANGE_E_SPLINTER_NORMAL_BG="${splinter_normal_bg}" \
     --setenv=RANGE_E_SPLINTER_SCAN_PREFETCH="${splinter_scan_prefetch}" \
     --setenv=RANGE_E_SPLINTER_PREWRITE="${splinter_prewrite}" \
+    --setenv=RANGE_E_AXIOM_PAGE_CACHE_MB="${axiom_page_cache_mb}" \
+    --setenv=RANGE_E_AXIOM_FOLD_IDLE_MS="${axiom_fold_idle_ms}" \
     --setenv=RANGE_E_WORKLOAD_LETTER="${wl}" --setenv=RANGE_E_DIST="${dist}" \
     --setenv=RANGE_E_REUSE_DB="${reuse_db}" \
     "${BASH_SOURCE[0]}"
@@ -278,6 +286,8 @@ axiom_props=(
   -p axiom.memory_sample_ms=250
   -p axiom.memory_samples_path="${result_dir}/memory-samples.tsv"
   -p axiom.debug_misses=0 -p axiom.align_small_records=true
+  -p axiom.page_cache_bytes=$(( axiom_page_cache_mb * 1048576 ))
+  -p axiom.fold_idle_ms="${axiom_fold_idle_ms}"
 )
 # shellcheck disable=SC2206
 extra=(${extra_props})

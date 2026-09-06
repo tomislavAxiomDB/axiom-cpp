@@ -490,3 +490,80 @@ SplinterDB memory-parity summary at 1B (peak RSS, 40 client threads):
 | Axiom, no cache, 96 threads | 2.06 GiB | ~1.8 GiB | 48.8K tx/s, 12.3 reads/scan |
 Note: bench/sample_process_rss.sh was not executable, so the launcher's 250 ms RSS
 sampler never ran in these sessions; peaks come from /usr/bin/time -v. Fixed 2026-09-05.
+
+## Axiom page cache (2026-09-05)
+
+`include/page_cache.h`: fixed-budget, 64-shard, CLOCK-evicted cache of 4 KiB
+SSTable pages, consulted by Get (ReadBucketPage) and Scan (ReadScanPages,
+all-or-nothing per page group), populated from successful device reads, keyed
+by (bucket fd-cache incarnation, sstable id, page offset) = the FdCache's file
+identity plus offset, dropped by incarnation at bucket retirement. Copy-in /
+copy-out under a shard mutex; no pins. Off by default
+(`DatabaseConfig::page_cache_bytes = 0`; adapter `axiom.page_cache_bytes`;
+launcher `RANGE_E_AXIOM_PAGE_CACHE_MB`). Compaction reads bypass it. It is a
+comparison instrument: engines that cache data (SplinterDB) were measured
+serving ~40% of their zipfian scan edge from the buffer pool; this lets Axiom
+be compared at equal memory with and without data caching.
+
+10M smoke, 256 MiB cache (20% of data), 96 threads: 178,914 tx/s (no cache at
+10M: ~110K), hit rate 0.60, 2.24 of 5.04 pages/scan from cache, peak RSS 795 MB.
+Tests: test_database_scan runs every model check with a 16 MiB cache across
+flush / compaction / reopen and asserts hits > 0 (546-66,813 hits per case).
+
+Reopen cost at 1B (2026-09-05): reopening the 1B store for a run-only phase
+rebuilt the TRLMap from the .trl witnesses single-threaded (one core at 100%,
+6.2 GB of .trl read in the first minutes, then CPU-bound insertion); after
+620 s RSS had reached 482 MB of the ~1.2 GiB map and no scan had started. The
+run was abandoned in favour of load+run in one process. Relevant to any
+campaign that reuses an Axiom store across run phases: at 1B the reopen costs
+more than the load (668 s). RocksDB and SplinterDB reopen in seconds.
+
+1B, 512 MiB cache, load+run (`/mnt/nvme1/axiom-e-1b-cache512-v2.20260905T230802Z.PZQuUg`):
+load 657.3 s at 1.521M rec/s (cache idle during load). The load ended with the
+tree at its worst legal shape: L0 7 flush runs, T1 full at 8, T2 7, T3 1,
+bottom 1 = 24 runs (the uncached baseline's run phase saw 10-15). Early scan
+phase: 35.1K tx/s at 601K device reads/s = 17.1 device reads per scan against
+~29 expected uncached for 24 runs (1.21 pages per run), i.e. the cache is
+absorbing roughly 40% of page reads, but the layout makes whole-run throughput
+incomparable with the uncached run; the L0 generation completes after ~1 more
+run-phase flush and cascades T1->T2->T3, so the run is bimodal. Compare on
+pages served from cache per scan ([axiom-scan] cache_pages_per_scan) and on
+matched-layout windows, not on the whole-run mean.
+
+## Idle fold (2026-09-05)
+
+`DatabaseConfig::fold_idle_ms` (adapter `axiom.fold_idle_ms`, launcher
+`RANGE_E_AXIOM_FOLD_IDLE_MS`; 0 = off, default). Demand-driven merging leaves a
+tier resting at any run count up to K until an upstream arrival forces it, so a
+read-heavy phase after a load runs at whatever shape the load stopped in
+(measured 2026-09-05: 24 live runs after one 1B load vs 10-15 after an adjacent
+one; 2.4x in Workload E). When the write path has been idle for fold_idle_ms (no
+flush published, no merge committed, flush queue empty, nothing in flight, no L0
+generation ready) the scheduler adds fold candidates: tiers 1..(bottom-3) with
+>= fold_min_runs (default 2) complete runs merge ALL of them into the next tier
+as one output, partial cohort allowed. L0 keeps its generation rule (a partial
+generation cannot be merged without retiring the routing level a later slot
+still needs) and the penultimate tier keeps the bottom-fold/deepening rules.
+Implementation: `IdleFoldEligible()`, `NoteWriteActivity()` at flush completion
+and merge commit, `Cand::fold` in TryCompactOneTier, two relaxed claim checks;
+`RunsPerTier()` and `IdleFolds()` exposed; the adapter prints `[axiom-tiers]`.
+Test `tests/test_idle_fold.cpp`: builds a 4-tier tree with 2 runs resting in
+tier 1, waits idle, asserts a fold fired and live runs fell (2 -> 1), then
+model-checks scans before, after, and after reopen. Suite: 43/43.
+
+### 1B Workload E, idle fold on (fold_idle_ms=3000), cache off (2026-09-06)
+
+`/mnt/nvme1/axiom-e-1b-fold.20260905T234349Z.5yyPK6`. Load 679.2 s at 1.472M rec/s,
+zero folds during the load (write path never idle). Scan phase started at
+18 runs (L0 4, T1 5, T2 7, T3 1, bottom 1). Three idle folds fired in the
+first ~6 minutes of the run phase: T2 7->1 (53 GB), T1 5->1 (5 GB), T3 2->1
+(61 GB, 164 s), taking the layout to 8 runs (L0 5, T2 1, T4 1, bottom 1).
+While folds ran, scans dropped to 14-21K tx/s (device shared with 1 GB/s of
+merge writes and the route-build reads). After the last fold: 73.9-75.2K tx/s
+steady at 600K device reads/s = 8.1 reads per scan, no cache, 96 threads.
+Cumulative at the 630 s stop: 46.6K tx/s (folds inside the measured window).
+Per-minute: 21.5, 17.1, 14.2, 48.3, 36.0, 26.3, 75.2, 73.9, 73.9, 73.9K/s.
+Uncached baseline (same binary lineage, 10-15 runs): 48.8K; RocksDB 1B: 64.2K.
+The folds would have been free had they run before the scan phase: the
+adapter's settle window (governor only) does not wait for them. Stopped by the
+author at 630 s to start the fold + cache arm.
