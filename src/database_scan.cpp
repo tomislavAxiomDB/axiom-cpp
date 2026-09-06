@@ -335,9 +335,16 @@ bool AdvanceRun(RunCursor& c, Reader& read, ScanWorkspace& ws) {
 struct MemCursor {
     const Memtable* memtable = nullptr;
     const Memtable::OrderEntry* entries = nullptr;
+    // Set-level merged view (immutable sets): entries carry their shard.
+    const MemtableSet::MergedEntry* merged = nullptr;
+    const std::vector<Memtable*>* shards = nullptr;
     uint32_t count = 0;
     uint32_t pos = 0;
     const MemtableSlot* Record() const {
+        if (merged) {
+            const MemtableSet::MergedEntry& e = merged[pos];
+            return (*shards)[e.shard]->RecordAtIndex(static_cast<size_t>(e.id) - 1);
+        }
         return memtable->RecordAtIndex(static_cast<size_t>(entries[pos].id) - 1);
     }
 };
@@ -751,12 +758,40 @@ bool Database::Scan(const uint8_t* start_key, size_t start_len, size_t limit,
 
     // ── 4. Memtable cursors over the ordered views. ──
     std::vector<std::shared_ptr<const Memtable::OrderIndexState>> keep_states;
+    std::vector<std::shared_ptr<const MemtableSet::MergedOrderIndex>> keep_merged;
     std::vector<MemCursor> mem;
     uint64_t tail_records = 0;
     const uint64_t builds_before = Memtable::OrderIndexBuilds();
     size_t tail_slot = 0;
     const uint64_t start_prefix = Memtable::KeyPrefix(start_key, static_cast<uint32_t>(start_len));
     for (MemtableSet* set : reader_guard.sets) {
+        // Immutable sets: one merged cursor for the whole set when available.
+        if (auto merged = set->MergedOrder()) {
+            const std::vector<Memtable*>& shards = set->GetMemtables();
+            const MemtableSet::MergedEntry* lo = merged->entries.data();
+            const MemtableSet::MergedEntry* hi = lo + merged->entries.size();
+            if (start_len != 0) {
+                lo = std::lower_bound(
+                    lo, hi, start,
+                    [&shards, start_prefix](const MemtableSet::MergedEntry& e,
+                                            const MemSpan& s) {
+                        if (e.prefix != start_prefix) return e.prefix < start_prefix;
+                        const MemtableSlot* r =
+                            shards[e.shard]->RecordAtIndex(static_cast<size_t>(e.id) - 1);
+                        return MemSpanLess(MemSpan{r->key, r->key_len()}, s);
+                    });
+            }
+            if (lo != hi) {
+                MemCursor c;
+                c.merged = lo;
+                c.shards = &shards;
+                c.count = static_cast<uint32_t>(hi - lo);
+                c.pos = 0;
+                mem.push_back(c);
+            }
+            keep_merged.push_back(std::move(merged));
+            continue;
+        }
         for (Memtable* mt : set->GetMemtables()) {
             const size_t published = mt->PublishedRecordCount();
             if (published == 0) continue;

@@ -567,3 +567,76 @@ Uncached baseline (same binary lineage, 10-15 runs): 48.8K; RocksDB 1B: 64.2K.
 The folds would have been free had they run before the scan phase: the
 adapter's settle window (governor only) does not wait for them. Stopped by the
 author at 630 s to start the fold + cache arm.
+
+### 1B Workload E, idle fold + 512 MiB page cache (2026-09-06)
+
+`/mnt/nvme1/axiom-e-1b-fold-cache512.20260906T000721Z.COGBcN`. 1B records,
+100M transactions, 96 threads, fold_idle_ms=3000, page_cache_bytes=512 MiB.
+
+| | Value |
+|---|---|
+| Load | 663.8 s at 1.506M rec/s (no folds during the load) |
+| Run, whole 100M | **114,371 tx/s** (874 s), folds inside the window |
+| Scan mean / p90 / p99 / p99.9 | 0.84 / 1.50 / 3.81 / 9.35 ms |
+| Per minute | 29, 60, 118, 121, 116, 114, 110, 109, 170, 138, 150, 130, 156, 146 K/s |
+| Folds | 3 (T2 7->1, T1 3->1, T3 2->1) in the first ~2.5 min of the run phase |
+| Layout | 18 runs at run start -> 9 after folds -> 4 after the L0 generation merged (~min 9) -> 6 at end (run-phase flushes) |
+| Pages per scan | 9.38 read, 3.84 from cache, 5.5 from the device (avg over the run) |
+| Cache | hit rate 0.47, 364M hits, 526M inserts, 29K drops at retirements |
+| Device, run phase | 480K reads/s average; below the 600K ceiling from minute 9 on |
+| Peak RSS | 2.24 GiB (2,345,800 kB) |
+| Errors | 0 |
+
+Steady windows: 114-121K tx/s on 9 runs (4.7 device reads/scan), 141-170K on 4
+runs (2.6-3.3 device reads/scan, device at 380-490K reads/s, process at 30
+cores: CPU-bound, the first Axiom scan regime below the device ceiling).
+
+1B Workload E summary, all at 96 threads unless noted:
+| Configuration | tx/s | dev reads/scan | peak RSS |
+|---|---|---|---|
+| Axiom, 2026-09-04 (no fold, no cache) | 48.8K | 12.3 | 2.06 GiB |
+| RocksDB | 64.2K | 7.1 | 3.18 GiB |
+| SplinterDB, floor cache, 40 thr | 49.8K | 10.7 | 2.45 GiB |
+| Axiom, fold (steady, 8 runs) | 73.9K | 8.1 | ~2.0 GiB |
+| Axiom, fold + 512 MiB cache, whole run | 114.4K | 5.5 | 2.24 GiB |
+| Axiom, fold + cache, steady on 4 runs | 141-170K | 2.6-3.3 | 2.24 GiB |
+
+### Scan CPU: memtable cursor consolidation (2026-09-06)
+
+perf on the 30-core phase of the fold+cache 1B run (12 s, 499 Hz): Database::Scan
+self + memcmp 55% (27% memtable order-index probing: 245 cursors/scan for 0.03
+records and 61M index rebuilds over 100M scans; 13% fence page search), kernel
+19% (io_uring), malloc/free 7%. Fix (reader side only; Put path untouched):
+`kOrderBuildMinRecords=8` (skip rebuilds below 8 unindexed records per shard,
+the linear tail filter covers them), per-shard consolidation into one run when
+the index holds <= 65,536 entries (sentinel level 0xFF), and
+`MemtableSet::MergedOrder()`: one merged cursor per immutable set (16 B per
+record, bounded by the memtable budget), with per-shard fallback while a build
+is in progress or the set is still writable.
+
+10M Workload E, 96 threads, 256 MiB cache, like-for-like:
+| | before | after |
+|---|---|---|
+| tx/s | 178,914 | 252,292 |
+| mean / p99 scan | 0.51 / 1.65 ms | 0.35 / 0.96 ms |
+| memtable cursors per scan | 316 | 51 |
+| index builds per 1M scans | 1.0M | 90K |
+| peak RSS | 795 MB | 853 MB |
+Tests: 43/43 (test_database_scan model-checks memtable/flushed/mixed phases).
+
+1B fold + 512 MiB cache with the consolidated memtable index
+(`/mnt/nvme1/axiom-e-1b-fold-cache512-memidx.20260906T005322Z.MiP4PP`):
+load 664.7 s at 1.504M rec/s (write path unchanged); run 111,763 tx/s whole
+(894.7 s), mean 0.89 / p99 3.75 ms; memtable cursors per scan 52.8 (was 244.6),
+index builds 2.8M (was 61M), tail records 112; cache hit rate 0.46, 4.47 of
+10.84 pages per scan from cache; peak RSS 2.31 GiB (2,420,800 kB, +70 MB for
+the merged set indices); zero errors. Per minute: 32, 68, 146, 130, 130, 130,
+116, 116, 116, 112, 105, 105, 104, 185K. The whole-run mean is BELOW the
+previous run's 114.4K only because this load's L0 generation completed at
+minute 14 instead of minute 9, so 12 minutes ran on 8-10 runs (device-bound at
+600K reads/s) and one on 4 runs. Like-for-like by phase: 9 runs 130K vs
+114-121K before; 4 runs 158-188K at 24-26 cores vs 141-170K at 30 cores. The
+device-bound phases do not move with CPU work, as expected; the CPU-bound phase
+gained ~12-25%. Remaining CPU: fence page search ~13%, io_uring ~19%, malloc
+~7%. Remaining structural item: L0's partial generation (4-7 flush runs) cannot
+fold, so the tree sits at 8-10 runs until the 8th run-phase flush lands.

@@ -498,10 +498,15 @@ MemtableSnapshot Memtable::SnapshotSorted() const {
 }
 
 std::shared_ptr<const Memtable::OrderIndexState>
-Memtable::OrderIndex(size_t published_records) {
+Memtable::OrderIndex(size_t published_records, bool force) {
     auto state = std::atomic_load_explicit(&order_state_,
                                            std::memory_order_acquire);
     if (published_records <= (state ? state->indexed_records : 0)) return state;
+    // Below the batch threshold the scan's tail filter handles the unindexed
+    // records; rebuilding per scan measured 61M builds over 100M scans.
+    if (!force && state &&
+        published_records - state->indexed_records < kOrderBuildMinRecords)
+        return state;
 
     // Never block on another builder: the caller can always fall back to a
     // linear filter of the unindexed records for this one call.
@@ -610,6 +615,34 @@ Memtable::OrderIndex(size_t published_records) {
         run.level = 0;
         run.partial = true;
         next->runs.push_back(std::move(run));
+    }
+    // Consolidate a small index into one run: one cursor per shard for scans.
+    // The consolidated run carries a sentinel level so merge_tail never pairs
+    // it with block runs; the next build appends blocks and consolidates again.
+    {
+        size_t total = 0;
+        for (const OrderRun& r : next->runs) total += r.count;
+        if (next->runs.size() > 1 && total <= kOrderConsolidateMax) {
+            std::shared_ptr<OrderEntry[]> a(new OrderEntry[total]);
+            std::shared_ptr<OrderEntry[]> b(new OrderEntry[total]);
+            OrderEntry* out = a.get();
+            OrderEntry* tmp = b.get();
+            size_t n = 0;
+            for (const OrderRun& r : next->runs) {
+                std::merge(out, out + n, r.entries.get(), r.entries.get() + r.count,
+                           tmp, less);
+                n += r.count;
+                std::swap(out, tmp);
+            }
+            OrderRun run;
+            run.entries = (out == a.get()) ? a : b;
+            run.count = static_cast<uint32_t>(total);
+            run.first_index = 0;
+            run.level = kOrderConsolidatedLevel;
+            run.partial = false;
+            next->runs.clear();
+            next->runs.push_back(std::move(run));
+        }
     }
     next->indexed_records = published_records;
     size_t bytes = 0;
@@ -842,6 +875,74 @@ std::optional<std::pair<uint64_t, uint64_t>> MemtableSet::GetSequenceRange() con
     return std::make_pair(lo, hi);
 }
 
+std::shared_ptr<const MemtableSet::MergedOrderIndex> MemtableSet::MergedOrder() {
+    auto cur = std::atomic_load_explicit(&merged_order_, std::memory_order_acquire);
+    if (cur) return cur;
+    // Only a sealed, writer-drained set has final contents.
+    if (!is_locked_.load(std::memory_order_acquire) ||
+        inflight_writers_.load(std::memory_order_acquire) != 0)
+        return nullptr;
+    std::unique_lock<std::mutex> lk(merged_build_mutex_, std::try_to_lock);
+    if (!lk.owns_lock()) return nullptr;
+    cur = std::atomic_load_explicit(&merged_order_, std::memory_order_acquire);
+    if (cur) return cur;
+    struct Src {
+        const Memtable* mt;
+        uint16_t shard;
+        const Memtable::OrderEntry* p;
+        const Memtable::OrderEntry* e;
+    };
+    std::vector<Src> srcs;
+    auto idx = std::make_shared<MergedOrderIndex>();
+    size_t total = 0;
+    for (size_t s = 0; s < memtables_.size(); ++s) {
+        Memtable* mt = memtables_[s];
+        const size_t published = mt->PublishedRecordCount();
+        if (published == 0) continue;
+        auto st = mt->OrderIndex(published, /*force=*/true);
+        if (!st || st->indexed_records < published) return nullptr;  // builder busy; retry later
+        for (const Memtable::OrderRun& r : st->runs) {
+            if (r.count == 0) continue;
+            srcs.push_back({mt, static_cast<uint16_t>(s), r.entries.get(),
+                            r.entries.get() + r.count});
+            total += r.count;
+        }
+        idx->keep.push_back(std::move(st));
+    }
+    idx->entries.reserve(total);
+    // "later" = greater key, or equal key with the older sequence (newest first).
+    auto later = [](const Src& x, const Src& y) -> bool {
+        const Memtable::OrderEntry& a = *x.p;
+        const Memtable::OrderEntry& b = *y.p;
+        if (a.prefix != b.prefix) return a.prefix > b.prefix;
+        const MemtableSlot* ra = x.mt->RecordAtIndex(static_cast<size_t>(a.id) - 1);
+        const MemtableSlot* rb = y.mt->RecordAtIndex(static_cast<size_t>(b.id) - 1);
+        const MemSpan ka{ra->key, ra->key_len()};
+        const MemSpan kb{rb->key, rb->key_len()};
+        if (MemSpanLess(kb, ka)) return true;
+        if (MemSpanLess(ka, kb)) return false;
+        return ra->sequence_number < rb->sequence_number;
+    };
+    std::vector<size_t> heap;
+    heap.reserve(srcs.size());
+    for (size_t i = 0; i < srcs.size(); ++i) heap.push_back(i);
+    auto cmp = [&](size_t x, size_t y) { return later(srcs[x], srcs[y]); };  // max-heap on "earlier"
+    std::make_heap(heap.begin(), heap.end(), cmp);
+    while (!heap.empty()) {
+        std::pop_heap(heap.begin(), heap.end(), cmp);
+        const size_t i = heap.back();
+        heap.pop_back();
+        Src& s = srcs[i];
+        idx->entries.push_back(MergedEntry{s.p->prefix, s.p->id, s.shard, 0});
+        if (++s.p != s.e) {
+            heap.push_back(i);
+            std::push_heap(heap.begin(), heap.end(), cmp);
+        }
+    }
+    std::shared_ptr<const MergedOrderIndex> done(std::move(idx));
+    std::atomic_store_explicit(&merged_order_, done, std::memory_order_release);
+    return done;
+}
 bool MemtableSet::AreAllFull() const {
     for (const auto& memtable : memtables_) {
         if (!memtable->IsFull()) {

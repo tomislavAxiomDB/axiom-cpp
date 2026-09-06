@@ -506,6 +506,19 @@ public:
     // sequence number exactly as Get does within a set.
     static constexpr size_t kOrderBlockRecords = 512;
     static constexpr size_t kOrderMergeFanout = 8;
+    // Scan-side CPU (2026-09-06, 1B Workload E at 150K scans/s, 30 cores): 27%
+    // of all cycles were memtable order-index probing -- 245 cursors per scan
+    // for 0.03 records, and 61M index rebuilds over 100M scans because every
+    // scan that saw a new insert rebuilt. Two reader-side rules fix that
+    // without touching the write path:
+    //  * a build is skipped while fewer than kOrderBuildMinRecords records are
+    //    unindexed (the scan's linear tail filter covers them);
+    //  * after a build, a shard whose index holds at most kOrderConsolidateMax
+    //    entries is merged into ONE run (O(n) on ~3K entries per shard here),
+    //    so a shard costs one cursor, not one per log-structured run.
+    static constexpr size_t kOrderBuildMinRecords = 8;
+    static constexpr size_t kOrderConsolidateMax = 65536;
+    static constexpr uint8_t kOrderConsolidatedLevel = 0xFF;
     // One index entry: the key's first eight bytes (big-endian, zero padded)
     // beside the record id. Searching and merging compare the inline prefix
     // and touch the 32-byte record only on a prefix tie, so a lower_bound over
@@ -551,7 +564,10 @@ public:
     // published_records) linearly. Never blocks on another builder. Each call
     // that extends the index sorts only the records added since the previous
     // build and re-merges at most one trailing partial run.
-    std::shared_ptr<const OrderIndexState> OrderIndex(size_t published_records);
+    // force: build even below kOrderBuildMinRecords (immutable sets, whose
+    // records are final, index everything once).
+    std::shared_ptr<const OrderIndexState> OrderIndex(size_t published_records,
+                                                      bool force = false);
     // Number of builds that extended an ordered view (diagnostic).
     static uint64_t OrderIndexBuilds() {
         return OrderIndexBuildCounter().load(std::memory_order_relaxed);
@@ -1032,6 +1048,24 @@ public:
         return m->IsFull() ? nullptr : m;
     }
     Memtable* MemtableForHash(uint64_t h) const { return memtables_[ShardForHash(h)]; }
+    // Set-level merged order view for an IMMUTABLE (locked, writer-drained)
+    // set: every shard's index merged into one array sorted by (key asc,
+    // sequence desc), so a scan opens one cursor per set instead of one per
+    // shard run (32 shards x several runs before). Reader-built once under a
+    // try_lock; ~16 B per record of the set, bounded by the memtable budget.
+    // Returns nullptr while the set is still writable or another reader is
+    // building; callers then fall back to per-shard cursors.
+    struct __attribute__((packed)) MergedEntry {
+        uint64_t prefix;
+        Memtable::SlotId id;
+        uint16_t shard;
+        uint16_t pad = 0;
+    };
+    struct MergedOrderIndex {
+        std::vector<MergedEntry> entries;
+        std::vector<std::shared_ptr<const Memtable::OrderIndexState>> keep;
+    };
+    std::shared_ptr<const MergedOrderIndex> MergedOrder();
 
     // Check if all memtables are full
     bool AreAllFull() const;
@@ -1140,6 +1174,8 @@ private:
     std::atomic<uint64_t> observed_writer_mask_{0};
     std::atomic<size_t> leased_shards_{0};
     std::atomic<size_t> lease_misses_{0};
+    std::shared_ptr<const MergedOrderIndex> merged_order_;
+    std::mutex merged_build_mutex_;
     std::atomic<bool> is_locked_;
     // In-flight writers that have SELECTED a memtable from this set but have
     // not finished storing yet. Lock() only stops FUTURE selections; without
