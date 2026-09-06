@@ -33,6 +33,7 @@
 #include <condition_variable>
 #include "absl/container/btree_map.h"
 #include "absl/container/flat_hash_map.h"
+#include "page_cache.h"
 
 namespace axiom {
 
@@ -224,6 +225,14 @@ struct DatabaseConfig {
     // on the next page. Oversized records retain the continuation format.
     // Readers accept both layouts, so a database may contain mixed runs.
     bool align_small_records = false;
+
+    // Fixed-budget in-memory cache of 4 KiB SSTable pages for Get and Scan
+    // (include/page_cache.h). 0 = off, the default. Compaction reads bypass it.
+    // A comparison instrument as much as a feature: it lets Axiom be compared
+    // with engines that cache data (SplinterDB's buffer pool) at equal memory;
+    // report it in every result that uses it. Bound is this config value;
+    // nothing about it scales with item count.
+    size_t page_cache_bytes = 0;
     
     // Number of valid pages per chunk for fence pointer indexing (default: 1024)
     size_t chunk_num_pages = 1024;
@@ -398,6 +407,20 @@ struct DatabaseConfig {
     bool fixed_run_size = false;
     // Compaction worker poll interval when idle (ms).
     size_t compaction_poll_ms = 50;
+    // IDLE FOLD (2026-09-05). Demand-driven merging leaves a tier resting at
+    // any run count up to K until an upstream arrival forces it; a read-heavy
+    // phase after a load therefore runs at whatever shape the load stopped in
+    // (measured at 1B: 24 live runs vs 10-15 for an adjacent load, 2.4x in
+    // Workload E throughput). When the write path has been idle for
+    // fold_idle_ms (no flush published, no merge committed, flush queue empty,
+    // nothing in flight, no L0 generation ready), a tier >= 1 that is not the
+    // penultimate/bottom pair and holds >= fold_min_runs complete runs merges
+    // ALL of them into the next tier as one output, partial cohort included.
+    // This changes when a merge fires, not what a merge does, and only lowers
+    // run counts; the runs <= K invariant is untouched. Costs write
+    // amplification only where there is no ingest to slow. 0 = off (default).
+    size_t fold_idle_ms = 0;
+    size_t fold_min_runs = 2;
     // Periodic malloc_trim(0) interval in ms; 0 disables. The 1-second default
     // keeps flush/compaction transient arenas from masquerading as live DB
     // memory while remaining coarse enough to avoid allocator hot-path work.
@@ -525,8 +548,15 @@ public:
         uint64_t memtable_index_builds = 0;
         uint64_t waves = 0;   // batched I/O submissions (first wave + refills)
         uint64_t errors = 0;
+        uint64_t cache_pages = 0;   // scan pages served from the page cache
     };
     ScanStats GetScanStats() const;
+    // Complete runs per tier, index 0 = L0 (physical runs), last = bottom.
+    std::vector<size_t> RunsPerTier() const;
+    // Number of idle-fold merges claimed (DatabaseConfig::fold_idle_ms).
+    uint64_t IdleFolds() const { return stat_idle_folds_.load(std::memory_order_relaxed); }
+    // Page cache counters; zero-valued with budget 0 when the cache is off.
+    PageCache::Stats GetPageCacheStats() const;
 
     // MISS AUTOPSY: re-walk the disk-probe chain for one key with per-stage
     // tracing (candidates, metadata shape, fence result, file mapping, raw
@@ -840,6 +870,12 @@ public:
     // demand-driven merge condition. Shared by the scheduler and CompactionQuiescent so
     // "work remains" cannot mean two different things in the two places.
     bool TierWantsMerge(uint32_t tier) const;
+    // True when the write path has been idle long enough for idle folds
+    // (see DatabaseConfig::fold_idle_ms).
+    bool IdleFoldEligible() const;
+    void NoteWriteActivity();
+    std::atomic<uint64_t> last_write_activity_ns_{0};
+    std::atomic<uint64_t> stat_idle_folds_{0};
     // True when the oldest L0 generation has every slot represented by either
     // a complete disk run or a sealed set still in the flush queue.  This is
     // the single demand predicate for fused L0: both L0 scheduling and the
@@ -1379,6 +1415,9 @@ private:
         }
     };
     mutable FdCache fd_cache_;
+    // Optional page cache (DatabaseConfig::page_cache_bytes). Keyed by the
+    // FdCache's file identity plus page offset; see include/page_cache.h.
+    std::unique_ptr<PageCache> page_cache_;
     // Serialized by bucket_metadata_mutex_. Zero is reserved for metadata that
     // has not yet crossed the publication boundary.
     uint64_t next_fd_cache_incarnation_ = 1;
@@ -1589,6 +1628,7 @@ private:
     void ReadScanPages(ScanPageRead* reads, size_t n);
     // Scan-path counters (see ScanStats).
     mutable std::atomic<uint64_t> scan_stat_waves_{0};
+    mutable std::atomic<uint64_t> scan_stat_cache_pages_{0};
     mutable std::atomic<uint64_t> scan_stat_pages_decoded_{0};
     mutable std::atomic<uint64_t> scan_stat_scans_{0};
     mutable std::atomic<uint64_t> scan_stat_items_{0};

@@ -360,6 +360,11 @@ struct HeapLater {
 
 }  // namespace
 
+PageCache::Stats Database::GetPageCacheStats() const {
+    if (!page_cache_) return PageCache::Stats{};
+    return page_cache_->GetStats();
+}
+
 Database::ScanStats Database::GetScanStats() const {
     ScanStats s;
     s.scans = scan_stat_scans_.load(std::memory_order_relaxed);
@@ -375,6 +380,7 @@ Database::ScanStats Database::GetScanStats() const {
     s.waves = scan_stat_waves_.load(std::memory_order_relaxed);
     s.pages_decoded = scan_stat_pages_decoded_.load(std::memory_order_relaxed);
     s.errors = scan_stat_errors_.load(std::memory_order_relaxed);
+    s.cache_pages = scan_stat_cache_pages_.load(std::memory_order_relaxed);
     return s;
 }
 
@@ -386,6 +392,9 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n) {
     };
     absl::InlinedVector<Pin, 16> pins(n);
     absl::InlinedVector<UringRead::Request, 16> reqs(n);
+    // Pages at the front of each group served from the page cache; the device
+    // read, if any, covers only the remaining suffix (still one contiguous I/O).
+    absl::InlinedVector<size_t, 16> prefix(n, 0);
     for (size_t i = 0; i < n; ++i) {
         ScanPageRead& r = reads[i];
         const BucketMetadata& md = *r.metadata;
@@ -405,6 +414,30 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n) {
             md.get_page_offset_in_sstable(r.first_page) * kPageBytes);
         reqs[i].result = -1;
         r.result = -1;
+        // Page cache: serve the leading resident pages of the group from
+        // memory and read only the missing suffix. A group's page count varies
+        // with the scan length (uniform 1..100), so the same hot start key asks
+        // for 2 pages one time and 3 the next; all-or-nothing matching measured
+        // ~5% device-read savings at 1B where prefix matching is expected to
+        // give the zipfian hot set (2026-09-05).
+        if (page_cache_ && pins[i].ent) {
+            const uint64_t off0 = md.get_page_offset_in_sstable(r.first_page);
+            size_t hit = 0;
+            for (; hit < r.pages; ++hit) {
+                const PageCache::Key k{md.fd_cache_incarnation, fd_sst_id, off0 + hit};
+                if (!page_cache_->Lookup(k, r.buf + hit * kPageBytes)) break;
+            }
+            if (hit > 0) scan_stat_cache_pages_.fetch_add(hit, std::memory_order_relaxed);
+            if (hit == r.pages) {
+                reqs[i].result = static_cast<ssize_t>(r.pages * kPageBytes);
+                reqs[i].fd = -1;   // nothing to issue for this group
+            } else if (hit > 0) {
+                prefix[i] = hit;
+                reqs[i].buf = r.buf + hit * kPageBytes;
+                reqs[i].off += static_cast<off_t>(hit * kPageBytes);
+                reqs[i].len = (r.pages - hit) * kPageBytes;
+            }
+        }
     }
     // ONE SCHEDULED OPERATION PER WAVE. The scheduler's contract is that the
     // submitting thread claims capacity immediately before its operation; the
@@ -479,8 +512,28 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n) {
         ScanPageRead& r = reads[i];
         r.result = reqs[i].result;
         if (pins[i].ent) {
+            const bool issued = reqs[i].fd >= 0;
             fd_cache_.Release(pins[i].key, pins[i].ent);
-            if (r.result < 0) fd_cache_.DropBucket(r.metadata->bucket_number);
+            if (issued && r.result < 0) fd_cache_.DropBucket(r.metadata->bucket_number);
+            // Populate the cache with pages the device just returned (full
+            // cache hits set fd = -1 and are skipped here; a partial hit
+            // inserts only the suffix that was read).
+            if (page_cache_ && issued && r.result > 0) {
+                const BucketMetadata& md = *r.metadata;
+                const uint64_t off0 =
+                    md.get_page_offset_in_sstable(r.first_page) + prefix[i];
+                const size_t got = static_cast<size_t>(r.result) / kPageBytes;
+                for (size_t p = 0; p < got; ++p) {
+                    const PageCache::Key k{md.fd_cache_incarnation, pins[i].key.sstable_id, off0 + p};
+                    page_cache_->Insert(k, r.buf + (prefix[i] + p) * kPageBytes);
+                }
+            }
+            // A cached prefix is valid data whether or not the suffix read
+            // succeeded: report prefix + suffix pages.
+            if (prefix[i] > 0) {
+                const ssize_t suffix = r.result > 0 ? r.result : 0;
+                r.result = static_cast<ssize_t>(prefix[i] * kPageBytes) + suffix;
+            }
         }
         if (r.result > 0) {
             stat_page_reads_.fetch_add(

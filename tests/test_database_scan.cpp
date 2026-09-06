@@ -105,9 +105,11 @@ bool CheckMany(axiom::Database& db, const Model& model, std::mt19937_64& rng,
     return true;
 }
 
-axiom::DatabaseConfig Config(const std::string& dir, bool aligned) {
+axiom::DatabaseConfig Config(const std::string& dir, bool aligned,
+                             size_t page_cache_bytes = 0) {
     axiom::DatabaseConfig c;
     c.data_directory = dir;
+    c.page_cache_bytes = page_cache_bytes;
     c.disable_wal = true;
     c.size_tiered = true;
     c.fixed_run_size = true;
@@ -135,7 +137,7 @@ axiom::DatabaseConfig Config(const std::string& dir, bool aligned) {
 }
 
 bool RunCase(bool aligned, size_t value_len, uint64_t key_space,
-             const char* label) {
+             const char* label, size_t page_cache_bytes = 0) {
     const std::filesystem::path dir =
         std::filesystem::temp_directory_path() /
         ("axiom-scan-" + std::string(label) + "-" + std::to_string(::getpid()));
@@ -148,7 +150,7 @@ bool RunCase(bool aligned, size_t value_len, uint64_t key_space,
 
     std::mt19937_64 rng(0x5eed + key_space);
     Model model;
-    const auto config = Config(dir.string(), aligned);
+    const auto config = Config(dir.string(), aligned, page_cache_bytes);
     {
         axiom::Database db(config);
         // Phase A: memtable only, inserted in shuffled order with overwrites.
@@ -189,6 +191,20 @@ bool RunCase(bool aligned, size_t value_len, uint64_t key_space,
             std::cerr << label << ": scan stats did not count\n";
             return false;
         }
+        if (page_cache_bytes > 0) {
+            // The reopened database re-reads every run from disk once and then
+            // serves repeats from the cache; zero hits would mean the cache is
+            // not consulted on this path at all.
+            const auto pc = db.GetPageCacheStats();
+            if (pc.hits == 0 || pc.inserts == 0) {
+                std::cerr << label << ": page cache never hit (hits=" << pc.hits
+                          << " inserts=" << pc.inserts << ")\n";
+                return false;
+            }
+            std::cout << label << ": page cache hits=" << pc.hits << " misses=" << pc.misses
+                      << " inserts=" << pc.inserts << " evictions=" << pc.evictions
+                      << " drops=" << pc.drops << "\n";
+        }
         db.Shutdown();
     }
     std::cout << label << " passed\n";
@@ -208,6 +224,12 @@ int main() {
     // Oversized values spanning several pages in both layouts.
     if (!RunCase(true, 9000, 400, "aligned-9000b")) return 1;
     if (!RunCase(false, 9000, 400, "unaligned-9000b")) return 1;
+    // Page cache on (16 MiB): every phase re-checks the model after flushes,
+    // compactions and a reopen, so a stale hit (a page served for a retired or
+    // republished run) would surface as a scan mismatch.
+    if (!RunCase(true, 120, 6000, "cache-aligned-120b", 16u << 20)) return 1;
+    if (!RunCase(false, 700, 3000, "cache-unaligned-700b", 16u << 20)) return 1;
+    if (!RunCase(false, 9000, 400, "cache-unaligned-9000b", 16u << 20)) return 1;
     std::cout << "database range scan passed\n";
     return 0;
 }

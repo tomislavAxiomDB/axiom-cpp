@@ -1219,7 +1219,27 @@ void PrintScanStats(const axiom::Database* db, const char* phase,
             << " index_builds=" << s.memtable_index_builds
             << " scan_errors=" << scan_errors
             << " db_errors=" << s.errors
-            << " decode_errors=" << decode_errors << '\n';
+            << " decode_errors=" << decode_errors
+            << " cache_pages_per_scan=" << static_cast<double>(s.cache_pages) * per << '\n';
+  {
+    const auto tiers = db->RunsPerTier();
+    std::cerr << "[axiom-tiers] phase=" << phase << " runs_per_tier=";
+    size_t total = 0;
+    for (size_t i = 0; i < tiers.size(); ++i) { std::cerr << (i ? "," : "") << tiers[i]; total += tiers[i]; }
+    std::cerr << " total=" << total << " idle_folds=" << db->IdleFolds() << '\n';
+  }
+  const auto pc = db->GetPageCacheStats();
+  const uint64_t lookups = pc.hits + pc.misses;
+  std::cerr << "[axiom-cache] phase=" << phase
+            << " budget_mb=" << (pc.budget_bytes >> 20)
+            << " slots=" << pc.slots
+            << " resident=" << pc.resident
+            << " hits=" << pc.hits
+            << " misses=" << pc.misses
+            << " hit_rate=" << (lookups ? static_cast<double>(pc.hits) / static_cast<double>(lookups) : 0.0)
+            << " inserts=" << pc.inserts
+            << " evictions=" << pc.evictions
+            << " drops=" << pc.drops << '\n';
 }
 }  // namespace
 
@@ -1246,6 +1266,9 @@ void AxiomDB::Init() {
   c.disable_wal = Bool(*props_, "axiom.disable_wal", false);
   c.align_small_records = Bool(
       *props_, "axiom.align_small_records", c.align_small_records);
+  c.page_cache_bytes = U64(*props_, "axiom.page_cache_bytes", c.page_cache_bytes);
+  c.fold_idle_ms = U64(*props_, "axiom.fold_idle_ms", c.fold_idle_ms);
+  c.fold_min_runs = U64(*props_, "axiom.fold_min_runs", c.fold_min_runs);
   c.wal_max_bytes_threshold = U64(
       *props_, "axiom.wal_max_bytes", c.wal_max_bytes_threshold);
   c.wal_max_entries_threshold = U64(

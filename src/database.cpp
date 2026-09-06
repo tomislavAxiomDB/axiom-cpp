@@ -129,6 +129,18 @@ Database::Database(const DatabaseConfig& config)
                       << '\n';
         }
     }
+    NoteWriteActivity();
+    if (config_.fold_idle_ms > 0) {
+        std::cerr << "[config] fold_idle_ms=" << config_.fold_idle_ms
+                  << " fold_min_runs=" << config_.fold_min_runs << '\n';
+    }
+    if (config_.page_cache_bytes > 0) {
+        page_cache_ = std::make_unique<PageCache>(config_.page_cache_bytes, 4096);
+        std::cerr << "[config] page_cache_bytes=" << config_.page_cache_bytes
+                  << " slots=" << page_cache_->GetStats().slots
+                  << " enabled=" << (page_cache_->enabled() ? 1 : 0) << '\n';
+        if (!page_cache_->enabled()) page_cache_.reset();
+    }
 
     // Resolve num_memtables == 0 (AUTO) FIRST: it is the memtable shard count, and every
     // use below -- the slab retention cap, the memtable pool cap, AdaptiveSetBytes(), and
@@ -1162,6 +1174,36 @@ bool Database::L0GenerationReadyOnDisk() const {
                        [](uint8_t value) { return value != 0; });
 }
 
+std::vector<size_t> Database::RunsPerTier() const {
+    std::vector<size_t> out;
+    if (!bucket_id_allocator_) return out;
+    const size_t n = bucket_id_allocator_->NumTiers();
+    out.reserve(n);
+    for (size_t t = 0; t < n; ++t) {
+        out.push_back(t == 0
+            ? bucket_id_allocator_->GetPhysicalRunCountInTier(0)
+            : bucket_id_allocator_->GetCompleteRunsInTier(static_cast<uint32_t>(t)).size());
+    }
+    return out;
+}
+void Database::NoteWriteActivity() {
+    last_write_activity_ns_.store(
+        static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count()),
+        std::memory_order_relaxed);
+}
+bool Database::IdleFoldEligible() const {
+    if (config_.fold_idle_ms == 0) return false;
+    if (flush_queue_len_.load(std::memory_order_relaxed) != 0) return false;
+    if (in_flight_flushes_.load(std::memory_order_relaxed) != 0) return false;
+    if (in_flight_compactions_.load(std::memory_order_relaxed) != 0) return false;
+    if (L0GenerationReadyOnDisk()) return false;   // the normal path owns that
+    const uint64_t now = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+    const uint64_t last = last_write_activity_ns_.load(std::memory_order_relaxed);
+    return now - last >= static_cast<uint64_t>(config_.fold_idle_ms) * 1000000ull;
+}
 bool Database::TierWantsMerge(uint32_t tier) const {
     // A tier merges iff it is FULL and something upstream needs room in it. Used by both
     // the compaction scheduler and CompactionQuiescent, deliberately: they must agree on
@@ -3008,6 +3050,13 @@ bool Database::ReadBucketPage(
     // Old and new incarnations consequently cannot alias in the cache, while
     // an old reader remains free to finish on its pinned, unlinked file.
     const FdCache::Key fd_key{metadata.fd_cache_incarnation, fd_sst_id};
+    // Page cache: same identity as the fd key plus the offset within the file.
+    const PageCache::Key pc_key{metadata.fd_cache_incarnation, fd_sst_id,
+                                static_cast<uint64_t>(page_offset_in_sstable)};
+    if (page_cache_ && page_cache_->Lookup(pc_key, aligned_buffer)) {
+        *bytes_read_out = 4096;
+        return true;
+    }
     const auto t_open0 = std::chrono::steady_clock::now();
     FdCache::Ent* ent = fd_cache_.Acquire(
         fd_key,
@@ -3051,6 +3100,7 @@ bool Database::ReadBucketPage(
         return false;
     }
     
+    if (page_cache_ && bytes_read == 4096) page_cache_->Insert(pc_key, aligned_buffer);
     // Set output parameters
     *bytes_read_out = bytes_read;
     stat_page_reads_.fetch_add(1, std::memory_order_relaxed);
@@ -4589,7 +4639,8 @@ bool Database::TryCompactOneTier() {
     // livelocked during the drain: tier 0 stayed at trigger, bounced off tier
     // 1's full range every pass, and tier 1 was never scanned — observed at
     // 10M scale as flush backpressure exhausting its deadline.)
-    struct Cand { double occupancy; size_t tier; uint32_t k; bool fused_ready; };
+    struct Cand { double occupancy; size_t tier; uint32_t k; bool fused_ready; bool fold; };
+    const bool fold_ok = IdleFoldEligible();
     std::vector<Cand> cands;
     uint32_t max_runs_pct = 0;   // published for write admission control below
     // A live deepest-fold candidate publishes the rendezvous only while
@@ -4683,7 +4734,8 @@ bool Database::TryCompactOneTier() {
             }
             if (p > max_runs_pct) max_runs_pct = p;
         }
-        if (runs < k && !fused_ready) continue;
+        bool fold = false;
+        const bool below_trigger = (runs < k && !fused_ready);
         // DEMAND-DRIVEN, NOT FILL-DRIVEN. Being full is necessary but NOT sufficient: a
         // tier spills only when something upstream actually needs room in it.
         //
@@ -4711,11 +4763,23 @@ bool Database::TryCompactOneTier() {
         // deepest is served first, freeing space from the bottom up. The recursion
         // terminates at the stable bottom; when its ownership trigger fires, one
         // new graded destination is established before the fold proceeds.
-        if (!fused_ready && !TierWantsMerge(static_cast<uint32_t>(t))) continue;
+        if (below_trigger ||
+            (!fused_ready && !TierWantsMerge(static_cast<uint32_t>(t)))) {
+            // Not a demand-driven candidate. IDLE FOLD: tiers 1..(bottom-3) with
+            // enough complete runs merge them down while the write path is
+            // quiet (DatabaseConfig::fold_idle_ms). L0 keeps its generation
+            // rule (a partial generation cannot be merged without retiring a
+            // routing level a later slot still needs); the penultimate tier
+            // keeps the bottom-fold and deepening rules.
+            if (!(fold_ok && t >= 1 && t + 2 < num_tiers &&
+                  physical_runs >= config_.fold_min_runs))
+                continue;
+            fold = true;
+        }
         const auto [lo, hi] = bucket_id_allocator_->TierRange(static_cast<uint32_t>(t));
         const double range = static_cast<double>(hi - lo + 1);
         cands.push_back({static_cast<double>(physical_runs) / range,
-                         t, k, fused_ready});
+                         t, k, fused_ready, fold});
     }
     // Publish unconditionally, then wake stop-stalled writers only when pressure FELL.
     // Shares flush_backlog_cv_ with the flush-queue term deliberately: one gate, one
@@ -4839,7 +4903,7 @@ bool Database::TryCompactOneTier() {
             auto runs = bucket_id_allocator_->GetCompleteRunsInTier(
                 static_cast<uint32_t>(t));
             if (runs.empty() ||
-                (t != 0 && runs.size() < c.k && !c.fused_ready))
+                (t != 0 && runs.size() < c.k && !c.fused_ready && !c.fold))
                 continue;
             if (t == 0 && runs.front().generation_seq) {
                 const uint64_t generation = *runs.front().generation_seq;
@@ -4913,9 +4977,15 @@ bool Database::TryCompactOneTier() {
                 }
                 logical_claimed = claimed.size();
             }
-            if (logical_claimed + fused_sets.size() != c.k) {
+            if (logical_claimed + fused_sets.size() != c.k &&
+                !(c.fold && logical_claimed >= config_.fold_min_runs)) {
                 claimed.clear();
                 continue;
+            }
+            if (c.fold) {
+                stat_idle_folds_.fetch_add(1, std::memory_order_relaxed);
+                std::cerr << "[tiering] idle-fold tier=" << t << " inputs="
+                          << logical_claimed << " k=" << c.k << std::endl;
             }
             // This is the first point at which the snapshot is proven to name
             // a live, unclaimed, complete deepest cohort. Publishing earlier
@@ -5739,6 +5809,7 @@ bool Database::TryCompactOneTier() {
                     RetireBucketMetadataLocked(bid);
                 }
             }
+            NoteWriteActivity();
             RecordDatabaseEvent(DebugFlightKind::kDbMergeCommit,
                 {static_cast<uint64_t>(t), static_cast<uint64_t>(output_tier),
                  metadata_opt->bucket_number, combined_bottom ? 1u : 0u,
@@ -6248,6 +6319,7 @@ void Database::RetireBucketMetadataLocked(uint16_t bucket_num) {
     // files' blocks allocated otherwise. Pinned fds are doomed and closed by
     // their last releaser, so in-flight preads still complete safely.
     fd_cache_.DropBucket(it->second->bucket_number);
+    if (page_cache_) page_cache_->DropIncarnation(it->second->fd_cache_incarnation);
     // Erasing drops this map's reference only: a reader mid-probe on the retired
     // run holds its own, so its in-flight page reads stay valid to completion.
     bucket_metadata_.erase(it);
@@ -6893,6 +6965,7 @@ void Database::FlushMemtableSets(
         // reader can still retain its in-memory representation. Metadata and
         // routes were made readable above, so removing the fallback before
         // this transition never creates a read-visibility gap.
+        NoteWriteActivity();
         bucket_id_allocator_->NotifyL0Complete(
             bucket_id_allocator_->ParseBucketId(bucket_id));
         // A newly completed L0 generation may now be mergeable. Wake the

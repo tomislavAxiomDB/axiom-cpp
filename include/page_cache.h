@@ -1,0 +1,224 @@
+#pragma once
+// PageCache: a fixed-budget, sharded, CLOCK-evicted cache of 4 KiB SSTable
+// pages for the Get and Scan read paths.
+//
+// WHY IT EXISTS (2026-09-05). At 1B records Workload E pins the device at its
+// IOPS ceiling (600K reads/s) for every engine that caches no data; the
+// comparison engines that do cache (SplinterDB's buffer pool) serve YCSB's
+// zipfian hot start keys from memory and were measured reading 5.6 pages per
+// scan against 9.6 with uniform starts. This cache exists so Axiom can be
+// compared at equal memory WITH data caching as well as without. It is OFF by
+// default (DatabaseConfig::page_cache_bytes == 0) and every result line that
+// uses it says so.
+//
+// IDENTITY. A page is keyed by (bucket fd-cache incarnation, sstable id, page
+// offset within the sstable): exactly the file identity the FdCache uses plus
+// the offset. Paths and page POSITIONS are not identities (eager-supersession
+// republications shift positions; bucket numbers are reused), but a sealed
+// sstable's bytes at a given offset never change for the life of its
+// incarnation, so a hit can never serve another file's bytes. Pages of a
+// retired bucket are dropped eagerly by incarnation and could not alias anyway.
+//
+// MEMORY. slots = budget / page_bytes, allocated once per shard (page-aligned,
+// touched lazily so RSS grows only as the cache fills) plus ~48 B of map entry
+// per slot. Nothing here scales with item count; the bound is the config.
+//
+// CONCURRENCY. Copy in, copy out under a per-shard mutex (64 shards). A 4 KiB
+// memcpy under the lock is ~300 ns; at 600K pages/s that is <0.3 core. Copying
+// keeps cursor buffers (O_DIRECT slabs) independent of eviction, so no pins,
+// no hazard pointers, no lifetime coupling with readers.
+//
+// EVICTION. CLOCK with one reference bit per slot: hits set it, the hand clears
+// it on the first pass and evicts on the second. Insert of a key already
+// present is a no-op (the resident copy is by construction identical).
+#include <algorithm>
+#include <atomic>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
+#include <vector>
+
+namespace axiom {
+
+class PageCache {
+public:
+    struct Key {
+        uint64_t incarnation = 0;
+        uint64_t sstable_id = 0;
+        uint64_t page = 0;   // offset within the sstable, in pages
+        bool operator==(const Key& o) const {
+            return incarnation == o.incarnation && sstable_id == o.sstable_id &&
+                   page == o.page;
+        }
+    };
+    struct KeyHash {
+        size_t operator()(const Key& k) const {
+            uint64_t x = k.incarnation * 0x9E3779B97F4A7C15ull;
+            x ^= (k.sstable_id + 0x632BE59BD9B4E019ull) * 0xBF58476D1CE4E5B9ull;
+            x ^= x >> 29;
+            x += k.page * 0x94D049BB133111EBull;
+            x ^= x >> 32;
+            x *= 0xD6E8FEB86659FD93ull;
+            x ^= x >> 32;
+            return static_cast<size_t>(x);
+        }
+    };
+    struct Stats {
+        uint64_t budget_bytes = 0;
+        uint64_t slots = 0;
+        uint64_t resident = 0;    // slots currently holding a page
+        uint64_t hits = 0;
+        uint64_t misses = 0;      // lookups that found nothing
+        uint64_t inserts = 0;
+        uint64_t evictions = 0;
+        uint64_t drops = 0;       // pages removed by DropIncarnation
+    };
+
+    PageCache(size_t budget_bytes, size_t page_bytes = 4096)
+        : page_bytes_(page_bytes), budget_bytes_(budget_bytes) {
+        const size_t total_slots = budget_bytes / page_bytes;
+        const size_t per_shard = total_slots / kShards;
+        if (per_shard == 0) return;   // too small to be useful: stays disabled
+        for (auto& s : shards_) {
+            void* p = nullptr;
+            if (::posix_memalign(&p, page_bytes_, per_shard * page_bytes_) != 0) {
+                // Leave earlier shards allocated; mark this one empty. The cache
+                // simply holds fewer pages.
+                continue;
+            }
+            s.base = static_cast<uint8_t*>(p);
+            s.slots.resize(per_shard);
+            s.map.reserve(per_shard + per_shard / 4);
+            slots_ += per_shard;
+        }
+        enabled_ = slots_ > 0;
+    }
+    ~PageCache() {
+        for (auto& s : shards_) std::free(s.base);
+    }
+    PageCache(const PageCache&) = delete;
+    PageCache& operator=(const PageCache&) = delete;
+
+    bool enabled() const { return enabled_; }
+
+    // Copies the page into dst (page_bytes) and returns true on a hit.
+    bool Lookup(const Key& key, void* dst) {
+        if (!enabled_) return false;
+        Shard& s = shards_[ShardOf(key)];
+        std::lock_guard<std::mutex> lk(s.mu);
+        auto it = s.map.find(key);
+        if (it == s.map.end()) {
+            misses_.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        Slot& slot = s.slots[it->second];
+        slot.ref = 1;
+        std::memcpy(dst, s.base + static_cast<size_t>(it->second) * page_bytes_,
+                    page_bytes_);
+        hits_.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+
+    // Copies src (page_bytes) into the cache under key, evicting by CLOCK.
+    void Insert(const Key& key, const void* src) {
+        if (!enabled_) return;
+        Shard& s = shards_[ShardOf(key)];
+        std::lock_guard<std::mutex> lk(s.mu);
+        if (s.slots.empty() || s.map.find(key) != s.map.end()) return;
+        uint32_t victim;
+        if (s.filled < s.slots.size()) {
+            victim = static_cast<uint32_t>(s.filled++);
+        } else {
+            // Second-chance sweep: at most two passes find a slot.
+            for (;;) {
+                Slot& cand = s.slots[s.hand];
+                if (cand.ref) {
+                    cand.ref = 0;
+                    s.hand = (s.hand + 1) % static_cast<uint32_t>(s.slots.size());
+                    continue;
+                }
+                victim = s.hand;
+                s.hand = (s.hand + 1) % static_cast<uint32_t>(s.slots.size());
+                break;
+            }
+            s.map.erase(s.slots[victim].key);
+            evictions_.fetch_add(1, std::memory_order_relaxed);
+        }
+        Slot& slot = s.slots[victim];
+        slot.key = key;
+        slot.ref = 1;
+        std::memcpy(s.base + static_cast<size_t>(victim) * page_bytes_, src,
+                    page_bytes_);
+        s.map.emplace(key, victim);
+        inserts_.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    // Removes every page of a retired bucket incarnation. O(resident) under the
+    // shard locks; called at bucket retirement, which is rare.
+    void DropIncarnation(uint64_t incarnation) {
+        if (!enabled_) return;
+        uint64_t dropped = 0;
+        for (auto& s : shards_) {
+            std::lock_guard<std::mutex> lk(s.mu);
+            for (auto it = s.map.begin(); it != s.map.end();) {
+                if (it->first.incarnation == incarnation) {
+                    // Leave the slot's bytes; mark it free by giving it a key
+                    // that can never be looked up (incarnation 0 is reserved)
+                    // and clearing its reference so the hand takes it first.
+                    Slot& slot = s.slots[it->second];
+                    slot.key = Key{};
+                    slot.ref = 0;
+                    it = s.map.erase(it);
+                    ++dropped;
+                } else {
+                    ++it;
+                }
+            }
+        }
+        drops_.fetch_add(dropped, std::memory_order_relaxed);
+    }
+
+    Stats GetStats() const {
+        Stats st;
+        st.budget_bytes = budget_bytes_;
+        st.slots = slots_;
+        for (const auto& s : shards_) {
+            std::lock_guard<std::mutex> lk(s.mu);
+            st.resident += s.map.size();
+        }
+        st.hits = hits_.load(std::memory_order_relaxed);
+        st.misses = misses_.load(std::memory_order_relaxed);
+        st.inserts = inserts_.load(std::memory_order_relaxed);
+        st.evictions = evictions_.load(std::memory_order_relaxed);
+        st.drops = drops_.load(std::memory_order_relaxed);
+        return st;
+    }
+
+private:
+    static constexpr size_t kShards = 64;
+    struct Slot {
+        Key key;
+        uint8_t ref = 0;
+    };
+    struct Shard {
+        mutable std::mutex mu;
+        std::unordered_map<Key, uint32_t, KeyHash> map;
+        std::vector<Slot> slots;
+        uint8_t* base = nullptr;
+        size_t filled = 0;     // slots handed out before the first eviction
+        uint32_t hand = 0;
+    };
+    static size_t ShardOf(const Key& k) { return KeyHash{}(k) % kShards; }
+
+    const size_t page_bytes_;
+    const size_t budget_bytes_;
+    size_t slots_ = 0;
+    bool enabled_ = false;
+    Shard shards_[kShards];
+    std::atomic<uint64_t> hits_{0}, misses_{0}, inserts_{0}, evictions_{0}, drops_{0};
+};
+
+}  // namespace axiom
