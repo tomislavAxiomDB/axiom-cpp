@@ -1226,7 +1226,7 @@ void PrintScanStats(const axiom::Database* db, const char* phase,
     std::cerr << "[axiom-tiers] phase=" << phase << " runs_per_tier=";
     size_t total = 0;
     for (size_t i = 0; i < tiers.size(); ++i) { std::cerr << (i ? "," : "") << tiers[i]; total += tiers[i]; }
-    std::cerr << " total=" << total << " idle_folds=" << db->IdleFolds() << '\n';
+    std::cerr << " total=" << total << " idle_folds=" << db->IdleFolds() << " idle_l0_closes=" << db->IdleL0Closes() << '\n';
   }
   const auto pc = db->GetPageCacheStats();
   const uint64_t lookups = pc.hits + pc.misses;
@@ -1269,6 +1269,7 @@ void AxiomDB::Init() {
   c.page_cache_bytes = U64(*props_, "axiom.page_cache_bytes", c.page_cache_bytes);
   c.fold_idle_ms = U64(*props_, "axiom.fold_idle_ms", c.fold_idle_ms);
   c.fold_min_runs = U64(*props_, "axiom.fold_min_runs", c.fold_min_runs);
+  c.fold_l0_min_runs = U64(*props_, "axiom.fold_l0_min_runs", c.fold_l0_min_runs);
   c.wal_max_bytes_threshold = U64(
       *props_, "axiom.wal_max_bytes", c.wal_max_bytes_threshold);
   c.wal_max_entries_threshold = U64(

@@ -1121,6 +1121,11 @@ public:
     }
     uint64_t L0GenerationSeq() const { return l0_generation_seq_; }
     uint32_t L0GenerationSlot() const { return l0_generation_slot_; }
+    // Idle L0 close (Database::TryCloseL0GenerationIdle): the sealed set's
+    // flush covers this many logical slots so the open generation completes
+    // without waiting for arrivals that may never come. 0 = ordinary (one).
+    void SetL0SpanOverride(uint32_t span) { l0_span_override_ = span; }
+    uint32_t L0SpanOverride() const { return l0_span_override_; }
     std::optional<std::pair<uint64_t, uint64_t>> GetSequenceRange() const;
 
     // ── Reader registration (read-path convoy fix) ──────────────────────────
@@ -1191,6 +1196,7 @@ private:
     size_t num_memtables_;
     uint64_t l0_generation_seq_ = 0;
     uint32_t l0_generation_slot_ = 0;
+    uint32_t l0_span_override_ = 0;
     mutable std::atomic<int> readers_{0};
 };
 

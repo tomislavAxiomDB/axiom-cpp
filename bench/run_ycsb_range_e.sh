@@ -123,6 +123,15 @@ now_utc() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
 if [[ ${foreground} != true ]]; then
   # Serial only: two device-heavy runs invalidate both.
+  # A 1B store is ~150 GB (Axiom) to 256 GB (SplinterDB pre-written); a load
+  # that runs out of space dies mid-WAL-sync (2026-09-06, 3.5 TB disk full of
+  # earlier stores). Refuse rather than start a run that cannot finish.
+  min_free_gb=${RANGE_E_MIN_FREE_GB:-400}
+  free_gb=$(df -BG --output=avail "${db_root}" | tail -1 | tr -dc '0-9')
+  if (( free_gb < min_free_gb )); then
+    printf 'refusing to launch: %s has %s GB free, need %s GB (RANGE_E_MIN_FREE_GB)\n' "${db_root}" "${free_gb}" "${min_free_gb}" >&2
+    exit 2
+  fi
   if pgrep -x ycsb >/dev/null || pgrep -x axiom-cpp >/dev/null || pgrep -x fio >/dev/null; then
     printf 'refusing to launch: a ycsb/axiom-cpp/fio process is already running\n' >&2
     pgrep -a -x ycsb; pgrep -a -x axiom-cpp; pgrep -a -x fio

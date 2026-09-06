@@ -640,3 +640,54 @@ device-bound phases do not move with CPU work, as expected; the CPU-bound phase
 gained ~12-25%. Remaining CPU: fence page search ~13%, io_uring ~19%, malloc
 ~7%. Remaining structural item: L0's partial generation (4-7 flush runs) cannot
 fold, so the tree sits at 8-10 runs until the 8th run-phase flush lands.
+
+### Idle L0 close (2026-09-06)
+
+`DatabaseConfig::fold_l0_min_runs` (default 4; adapter `axiom.fold_l0_min_runs`).
+With the idle fold active and the write path quiet, an OPEN L0 generation
+holding >= fold_l0_min_runs logical slots is completed by sealing the non-empty
+active set (ForceFlush-style: lock, drain writer slots, enqueue) with
+`MemtableSet::L0SpanOverride = k_l0 - slot`, so its flush covers the remaining
+slots; `next_l0_set_ordinal_` is bumped to the next generation boundary so the
+successor set opens generation+1 at slot 0; the ordinary L0 merge then promotes
+the generation. No routing level is retired early: the generation's level is
+retired by the same merge that always retired it, once every logical slot is
+covered. An empty active set leaves the generation open (nothing to flush).
+`Database::TryCloseL0GenerationIdle()`, called first in TryCompactOneTier when
+IdleFoldEligible(). Test: test_idle_fold leaves 2 flushed runs + 500 unflushed
+records in an open generation, goes idle, and asserts L0 drains to 0 runs
+with the model intact and after reopen. Suite 43/43.
+
+### 1B Workload E: idle fold + idle L0 close + 512 MiB cache (2026-09-06)
+
+`/mnt/nvme1/axiom-e-1b-fold-l0close-cache512-v2.20260906T075040Z.nwsFLm` (the
+first attempt died of ENOSPC at 621M records; every earlier store's db dir was
+deleted with the author's approval and the launcher now refuses to start below
+400 GB free).
+
+| | Value |
+|---|---|
+| Load | 655.5 s at 1.526M rec/s (no folds/closes during the load) |
+| Run, whole 100M | **155,850 tx/s** (641.6 s), folds inside the window |
+| Scan mean / p90 / p99 / p99.9 | 0.62 / 1.07 / 3.74 / 9.26 ms |
+| Per minute | 36, 66, 168, 167, 166, 167, 220, 216, 215, 193 K/s |
+| Folds / closes | 3 idle folds (T2 8->1 at run start, T3 2->1, T1 2->1), 1 idle L0 close (generation 139, 4 slots filled, sealed slot 4 span 4) |
+| Layout | 28 runs at run start -> 6 by minute 3 -> 3 at minute 6.5 -> 6 at end (run-phase flushes) |
+| Pages per scan | 7.29 read, 2.97 from cache (hit rate 0.48), device 474K reads/s avg |
+| Steady windows | 6 runs: 166-168K tx/s; 3 runs: 208-220K tx/s at 27-28 cores, 2.1 device reads/scan |
+| Peak RSS | 2.46 GiB (2,582,016 kB) |
+| Errors | 0 |
+
+1B Workload E, whole-run history (same binary lineage, same workload, 96 threads):
+| Configuration | tx/s | mean | peak RSS |
+|---|---|---|---|
+| Axiom 2026-09-04, no fold, no cache | 48,792 | 2.06 ms | 2.06 GiB |
+| RocksDB | 64,166 | 1.57 ms | 3.18 GiB |
+| SplinterDB, floor cache, 40 thr | 49,764 | 0.84 ms | 2.45 GiB |
+| Axiom, fold + cache | 114,371 | 0.84 ms | 2.24 GiB |
+| Axiom, fold + cache + memtable index | 111,763 | 0.89 ms | 2.31 GiB |
+| Axiom, fold + L0 close + cache + memtable index | **155,850** | **0.62 ms** | 2.46 GiB |
+Remaining: the first two minutes pay for ~120 GB of folds under the scans (settle
+wait does not cover folds); on 3 runs the process is at 27-28 cores with the
+device at 440-470K reads/s, so CPU (fence search ~13%, io_uring ~19%, malloc
+~7%) and client concurrency are the next limits.

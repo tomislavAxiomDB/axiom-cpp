@@ -121,6 +121,7 @@ int main() {
     c.flush_backlog_slowdown_sets = 1;
     c.fold_idle_ms = 300;
     c.fold_min_runs = 2;
+    c.fold_l0_min_runs = 2;
 
     const uint64_t key_space = 400000;
     const size_t value_len = 120;
@@ -189,6 +190,51 @@ int main() {
             return 1;
         }
         if (!CheckMany(db, model, rng, key_space, "after-fold")) return 1;
+
+        // Idle L0 close: leave >= fold_l0_min_runs flushed runs in the OPEN L0
+        // generation plus some unflushed records in the active set, go idle,
+        // and expect the generation to be completed (active set sealed with a
+        // spanning flush) and promoted, i.e. L0 drains to zero runs.
+        {
+            const auto before = db.RunsPerTier();
+            int flushed = 0;
+            while (flushed < static_cast<int>(c.fold_l0_min_runs)) {
+                for (int j = 0; j < 2000; ++j, ++written) {
+                    const uint64_t key = rng() % key_space;
+                    const Key k = EncodeKey(key);
+                    const auto v = MakeValue(key, written, value_len);
+                    if (db.Put(k.data(), k.size(), v.data(), v.size())) return 1;
+                    model[k] = v;
+                }
+                db.ForceFlush();
+                ++flushed;
+                // ForceFlush completes an L0 generation whenever it fills one;
+                // stop as soon as the open generation holds enough runs.
+                const auto t = db.RunsPerTier();
+                if (!t.empty() && t[0] >= c.fold_l0_min_runs) break;
+            }
+            for (int j = 0; j < 500; ++j, ++written) {   // unflushed records in the active set
+                const uint64_t key = rng() % key_space;
+                const Key k = EncodeKey(key);
+                const auto v = MakeValue(key, written, value_len);
+                if (db.Put(k.data(), k.size(), v.data(), v.size())) return 1;
+                model[k] = v;
+            }
+            const auto shaped_l0 = db.RunsPerTier();
+            std::cout << "l0 before close: runs_per_tier[0]=" << (shaped_l0.empty() ? 0 : shaped_l0[0])
+                      << " (was " << (before.empty() ? 0 : before[0]) << ")\n";
+            const auto deadline2 = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+            bool drained = false;
+            while (std::chrono::steady_clock::now() < deadline2) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                const auto t = db.RunsPerTier();
+                if (!t.empty() && t[0] == 0 && db.IdleL0Closes() > 0) { drained = true; break; }
+            }
+            std::cout << "idle l0 closes=" << db.IdleL0Closes() << " l0 runs now="
+                      << db.RunsPerTier()[0] << '\n';
+            if (!drained) { std::cerr << "L0 generation was not closed and promoted while idle\n"; return 1; }
+            if (!CheckMany(db, model, rng, key_space, "after-l0-close")) return 1;
+        }
         db.Shutdown();
     }
     {

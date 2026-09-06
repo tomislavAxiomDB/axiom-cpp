@@ -421,6 +421,15 @@ struct DatabaseConfig {
     // amplification only where there is no ingest to slow. 0 = off (default).
     size_t fold_idle_ms = 0;
     size_t fold_min_runs = 2;
+    // Idle L0 close: with the fold active and the write path quiet, an OPEN L0
+    // generation holding >= fold_l0_min_runs logical slots is completed by
+    // sealing the (non-empty) active set with a flush that spans the remaining
+    // slots; the ordinary L0 merge then promotes the generation. Bounds the
+    // shape a read phase runs at (measured 2026-09-06: 8-10 runs for 12 of 14
+    // minutes because 4-7 L0 flush runs could not merge until the 8th arrived).
+    // The minimum keeps a trickle of inserts from producing a tiny run every
+    // idle interval.
+    size_t fold_l0_min_runs = 4;
     // Periodic malloc_trim(0) interval in ms; 0 disables. The 1-second default
     // keeps flush/compaction transient arenas from masquerading as live DB
     // memory while remaining coarse enough to avoid allocator hot-path work.
@@ -555,6 +564,7 @@ public:
     std::vector<size_t> RunsPerTier() const;
     // Number of idle-fold merges claimed (DatabaseConfig::fold_idle_ms).
     uint64_t IdleFolds() const { return stat_idle_folds_.load(std::memory_order_relaxed); }
+    uint64_t IdleL0Closes() const { return stat_l0_closes_.load(std::memory_order_relaxed); }
     // Page cache counters; zero-valued with budget 0 when the cache is off.
     PageCache::Stats GetPageCacheStats() const;
 
@@ -873,7 +883,11 @@ public:
     // True when the write path has been idle long enough for idle folds
     // (see DatabaseConfig::fold_idle_ms).
     bool IdleFoldEligible() const;
+    // Completes an open L0 generation while idle (see fold_l0_min_runs).
+    // Returns true when a set was sealed for that purpose.
+    bool TryCloseL0GenerationIdle();
     void NoteWriteActivity();
+    std::atomic<uint64_t> stat_l0_closes_{0};
     std::atomic<uint64_t> last_write_activity_ns_{0};
     std::atomic<uint64_t> stat_idle_folds_{0};
     // True when the oldest L0 generation has every slot represented by either

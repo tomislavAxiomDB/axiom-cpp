@@ -1204,6 +1204,75 @@ bool Database::IdleFoldEligible() const {
     const uint64_t last = last_write_activity_ns_.load(std::memory_order_relaxed);
     return now - last >= static_cast<uint64_t>(config_.fold_idle_ms) * 1000000ull;
 }
+bool Database::TryCloseL0GenerationIdle() {
+    if (config_.fold_idle_ms == 0 || config_.fold_l0_min_runs == 0) return false;
+    const uint32_t k = config_.k_l0;
+    // The oldest L0 generation on disk must be the OPEN one: partial, and the
+    // active set must be its next slot. Anything else is either complete
+    // (ordinary merge) or not ours to touch.
+    const auto runs = bucket_id_allocator_->GetCompleteRunsInTier(0);
+    if (runs.empty() || !runs.front().generation_seq.has_value()) return false;
+    const uint64_t gen = *runs.front().generation_seq;
+    std::vector<uint8_t> present(k, 0);
+    for (const auto& r : runs) {
+        if (!r.generation_seq || *r.generation_seq != gen) return false;  // two generations on disk
+        if (!r.generation_slot) continue;
+        const uint32_t first = *r.generation_slot;
+        if (first >= k) continue;
+        const uint32_t span = std::min<uint32_t>(std::max<uint32_t>(1, r.generation_span), k - first);
+        for (uint32_t s = first; s < first + span; ++s) present[s] = 1;
+    }
+    const size_t filled = static_cast<size_t>(std::count(present.begin(), present.end(), uint8_t{1}));
+    if (filled >= k || filled < config_.fold_l0_min_runs) return false;
+    uint32_t next_slot = 0;
+    while (next_slot < k && present[next_slot]) ++next_slot;
+    if (next_slot >= k) return false;
+    for (uint32_t s = next_slot; s < k; ++s) if (present[s]) return false;  // holes: not ours
+    std::lock_guard<std::shared_mutex> lock(active_set_mutex_);
+    MemtableSet* active = active_memtable_set_.load(std::memory_order_relaxed);
+    if (active == nullptr) return false;
+    if (active->L0GenerationSeq() != gen || active->L0GenerationSlot() != next_slot) return false;
+    bool has_data = false;
+    for (Memtable* mt : active->GetMemtables()) if (mt->GetSize() > 0) { has_data = true; break; }
+    if (!has_data) return false;   // nothing to flush; the generation stays open
+    {
+        std::lock_guard<std::mutex> queue_lock(flush_queue_mutex_);
+        if (!flush_queue_.empty()) return false;
+    }
+    if (in_flight_flushes_.load(std::memory_order_relaxed) != 0) return false;
+    std::string wal_file_path;
+    {
+        std::lock_guard<std::mutex> wal_lock(wal_mutex_);
+        if (wal_) wal_file_path = current_wal_file_path_;
+    }
+    WaitForImmutableMemtableSlot();
+    MemtableSet* sealing = active;
+    sealing->Lock();
+    WaitForWriterSlots(sealing);
+    sealing->SetL0SpanOverride(k - next_slot);
+    const size_t successor_shards = sealing->GetCount();
+    {
+        std::lock_guard<std::mutex> queue_lock(flush_queue_mutex_);
+        flush_queue_.push_back({sealing, wal_file_path});
+        AccountImmutableMemtableSet();
+        flush_queue_len_.store(flush_queue_.size(), std::memory_order_relaxed);
+        active_memtable_set_ = nullptr;
+    }
+    // The next set opens generation gen+1 at slot 0.
+    const uint64_t want = (gen + 1) * static_cast<uint64_t>(k);
+    uint64_t cur = next_l0_set_ordinal_.load(std::memory_order_relaxed);
+    while (cur < want &&
+           !next_l0_set_ordinal_.compare_exchange_weak(cur, want, std::memory_order_relaxed)) {}
+    active_memtable_set_ = NewMemtableSet(AdaptiveSetBytes(), successor_shards);
+    RotateWALAsync();
+    compaction_cv_.notify_all();
+    flush_backlog_cv_.notify_all();
+    stat_l0_closes_.fetch_add(1, std::memory_order_relaxed);
+    NoteWriteActivity();
+    std::cerr << "[tiering] idle-l0-close generation=" << gen << " filled=" << filled
+              << " sealed_slot=" << next_slot << " span=" << (k - next_slot) << std::endl;
+    return true;
+}
 bool Database::TierWantsMerge(uint32_t tier) const {
     // A tier merges iff it is FULL and something upstream needs room in it. Used by both
     // the compaction scheduler and CompactionQuiescent, deliberately: they must agree on
@@ -4641,6 +4710,9 @@ bool Database::TryCompactOneTier() {
     // 10M scale as flush backpressure exhausting its deadline.)
     struct Cand { double occupancy; size_t tier; uint32_t k; bool fused_ready; bool fold; };
     const bool fold_ok = IdleFoldEligible();
+    // Idle L0 close comes first: it produces the flush that makes the open
+    // generation mergeable, and the next pass sees it as an ordinary L0 merge.
+    if (fold_ok && TryCloseL0GenerationIdle()) return true;
     std::vector<Cand> cands;
     uint32_t max_runs_pct = 0;   // published for write admission control below
     // A live deepest-fold candidate publishes the rendezvous only while
@@ -6753,10 +6825,16 @@ void Database::FlushMemtableSets(
             auto next_gripe = t0 + std::chrono::seconds(10);
             bool id_waited = false;
             for (;;) {
+                // An idle L0 close seals a set whose flush must cover the rest
+                // of its generation (MemtableSet::L0SpanOverride).
+                uint32_t span = static_cast<uint32_t>(flush_batch.size());
+                if (first_set->L0SpanOverride() > span) span = first_set->L0SpanOverride();
+                if (first_slot < config_.k_l0 && span > config_.k_l0 - first_slot)
+                    span = static_cast<uint32_t>(config_.k_l0) - first_slot;
                 bucket_id = bucket_id_allocator_->AllocateForL0(
                     op_range->first, op_range->second,
                     generation, first_slot,
-                    static_cast<uint32_t>(flush_batch.size()), config_.k_l0,
+                    span, config_.k_l0,
                     config_.l0_max_generations, alloc_ec);
                 if (!alloc_ec && !bucket_id.empty()) break;
                 id_waited = true;
