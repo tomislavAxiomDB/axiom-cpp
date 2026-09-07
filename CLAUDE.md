@@ -51,9 +51,15 @@ device whose read ceiling transiently halved; app-side MiB/s against fio's decim
 ## 4. Benchmark protocol on this box is not optional
 
 - **Serial only.** `pgrep` before every timed run. Two concurrent runs invalidate both.
-- **Adjacent, same-binary arms only** for any comparison. Device state moves churn 7.5%
-  between identical configs; Rmax has spanned 265-386 MiB/s within a session and recovers
-  when idle, so it is load-dependent, not monotonic decay.
+- **Reuse existing controls; do not automatically rerun them.** The author
+  explicitly rejected repeated fresh controls on 2026-09-07. Select the closest
+  valid existing baseline with matching scale, workload, cache/durability settings,
+  and relevant engine configuration. Report differences and device-state uncertainty
+  honestly; they are not automatic authorization for another control. A fresh
+  control requires the author's approval, with the specific comparison gap and
+  decision it would resolve explained first. Adjacent same-binary pairs can improve
+  attribution but are not a mandatory ritual. Device state can move churn 7.5%
+  between identical configs; Rmax has spanned 265-386 MiB/s within a session.
 - **Bracket every arm** with `bench/fiocal.sh` (see `bench/bracketed_ab.sh`). Never carry
   a device constant across sessions — the frontier was quoted at 1.651 for days when the
   device offered 1.908.
@@ -81,7 +87,11 @@ signatures) — but do not let progress ticks displace the task.
 
 ## 6. Hard constraints on this project
 
-- The TRLMap and the tiering/leveling structure it depends on **do not change**.
+- The TRLMap's structure, resident memory usage, transient-memory inflation
+  bounds, and the tiering/leveling structure **do not change**. This is not a
+  blanket ban on TRLMap implementation changes: compaction may use the existing
+  transient workspace more efficiently within those same bounds (author
+  clarification, 2026-09-07).
 - Do not add memory that scales with item count. Per-config or per-cursor bounds are fine.
 - The block cache is deferred by the author until disk saturation is demonstrated. Do not
   re-propose it.

@@ -280,6 +280,12 @@ if(BUILD_TESTING)
     add_test(NAME trl_frontier_multiplicity
              COMMAND test_trl_frontier_multiplicity)
 
+    add_executable(test_published_route_sort
+        tests/test_published_route_sort.cpp
+    )
+    target_include_directories(test_published_route_sort PRIVATE include)
+    add_test(NAME published_route_sort COMMAND test_published_route_sort)
+
     add_executable(test_trl_widen_batch_routes
         tests/test_trl_widen_batch_routes.cpp
     )

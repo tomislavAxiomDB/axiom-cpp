@@ -14,6 +14,34 @@ preferences as hypotheses; preserve measured facts and project invariants.
   and I/O actually go. Do not optimize a suspicious-looking construct without
   evidence that it matters.
 
+## Completion and failed experiments
+
+- Keep the user's requested outcome separate from the current optimization
+  candidate. A failed or inconclusive experiment rejects only that candidate;
+  it does not resolve the bottleneck or complete the task.
+- After a negative result, record what was learned, choose the next
+  evidence-backed diagnostic or implementation, and execute it within the
+  authorized scope without waiting for another user prompt to continue.
+- Every diagnostic must answer a concrete question that determines a change or
+  distinguishes causes. Once there is enough evidence for a safe implementation,
+  implement and test it; do not drift into endless audits or benchmark reruns.
+- A major serialization point remains unresolved until it is removed or reduced
+  with a representative end-to-end improvement, or its necessity is demonstrated
+  from the actual dependency and correctness requirements. A wait-site label or
+  failed workaround is not that demonstration. If the required improvement is
+  prevented by a hard constraint, explain the evidence and tradeoffs and request
+  a decision rather than claiming the optimization is complete.
+- Before ending execution, check the parent acceptance criteria: deliver the
+  verified requested outcome, honor an explicit user pause or redirection, or
+  report a concrete blocker requiring user input or an external change after
+  exhausting safe, relevant alternatives. "The test finished", "this fix did not
+  help", and "the next fix points to" are not completion conditions.
+- Carry the unfinished objective, measured bottleneck, rejected candidates,
+  tracked run identities, and next executable action through handoffs. Do not
+  mark the parent task complete when only an experiment has finished.
+- These completion rules do not relax correctness, durability, memory, benchmark
+  validity, authorization, or the tracked benchmark stop-request safeguards.
+
 ## Design and implementation
 
 - Fix unnecessary work and poor algorithmic shape before micro-optimizing.
@@ -45,6 +73,10 @@ preferences as hypotheses; preserve measured facts and project invariants.
   Routing BPE excludes fences unless explicitly labeled otherwise.
 - Compare against a valid baseline and reject changes whose apparent win moves
   cost into cleanup, recovery, memory amplification, or another phase.
+- Reuse suitable existing control runs. Do not launch a fresh control merely to
+  obtain an adjacent or same-binary pair. Explain any material comparability gap
+  and obtain the user's approval before spending another run on a new control;
+  otherwise test the candidate and report the existing baseline's caveats.
 - Leave complete, reviewable work. Do not commit unless requested; when asked
   to commit, include tests and benchmark tooling needed to reproduce the claim.
 

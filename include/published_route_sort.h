@@ -1,0 +1,106 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+
+namespace axiom::detail {
+
+struct PublishedRadixFrame {
+    size_t begin = 0;
+    size_t end = 0;
+    unsigned shift = 0;
+};
+
+// Unchanged fixed bound: at each of eight byte depths, at most 255 sibling
+// ranges wait while one is descended. Neither path allocates item-sized scratch.
+constexpr size_t kPublishedRadixMaxFrames = 1u + 8u * 255u;
+constexpr uint64_t kPublishedRadixFixedScratchBytes =
+    sizeof(PublishedRadixFrame) * kPublishedRadixMaxFrames +
+    3u * 256u * sizeof(size_t);
+constexpr size_t kPublishedSortLeafRecords = 32;
+
+// Numeric hash order is chunk order at every TRL level. Every permutation must
+// carry the complete provenance mask with its hash; duplicate hashes retain
+// their exact multiset of masks (no stable ordering is required). The caller
+// owns both arrays exclusively. This does not touch map geometry or routes.
+// finish_small_leaves=false retains the former radix for same-binary A/B.
+inline void SortPublishedRecordsInPlace(
+    uint64_t* hashes, uint8_t* masks, size_t n, size_t mask_bytes,
+    bool finish_small_leaves) {
+    if (n < 2) return;
+    std::array<PublishedRadixFrame, kPublishedRadixMaxFrames> pending{};
+    size_t pending_size = 1;
+    pending[0] = PublishedRadixFrame{0, n, 56};
+    std::array<size_t, 256> counts{};
+    std::array<size_t, 256> begins{};
+    std::array<size_t, 256> cursors{};
+
+    auto swap_record = [&](size_t a, size_t b) {
+        if (a == b) return;
+        std::swap(hashes[a], hashes[b]);
+        for (size_t byte = 0; byte < mask_bytes; ++byte) {
+            std::swap(masks[a * mask_bytes + byte],
+                      masks[b * mask_bytes + byte]);
+        }
+    };
+
+    while (pending_size != 0) {
+        const PublishedRadixFrame frame = pending[--pending_size];
+        const size_t count = frame.end - frame.begin;
+        if (count < 2) continue;
+        if (finish_small_leaves && count <= kPublishedSortLeafRecords) {
+            // Finishing a tiny leaf avoids clearing/scanning 256 counters at
+            // each remaining radix depth. Adjacent coupled swaps require no
+            // mask copy, auxiliary record array, or additional stack buffer.
+            // The fixed cutoff bounds the quadratic work to at most 496 swaps.
+            for (size_t i = frame.begin + 1; i < frame.end; ++i) {
+                for (size_t j = i;
+                     j > frame.begin && hashes[j] < hashes[j - 1]; --j) {
+                    swap_record(j, j - 1);
+                }
+            }
+            continue;
+        }
+        counts.fill(0);
+        for (size_t i = frame.begin; i < frame.end; ++i)
+            ++counts[(hashes[i] >> frame.shift) & 0xffu];
+
+        size_t sum = frame.begin;
+        for (size_t bucket = 0; bucket < counts.size(); ++bucket) {
+            begins[bucket] = sum;
+            cursors[bucket] = sum;
+            sum += counts[bucket];
+        }
+        if (sum != frame.end) std::abort();
+
+        for (size_t bucket = 0; bucket < counts.size(); ++bucket) {
+            const size_t end = begins[bucket] + counts[bucket];
+            while (cursors[bucket] < end) {
+                const size_t at = cursors[bucket];
+                const size_t target =
+                    (hashes[at] >> frame.shift) & 0xffu;
+                if (target == bucket) {
+                    ++cursors[bucket];
+                    continue;
+                }
+                if (cursors[target] >= begins[target] + counts[target])
+                    std::abort();
+                swap_record(at, cursors[target]++);
+            }
+        }
+
+        if (frame.shift == 0) continue;
+        const unsigned next_shift = frame.shift - 8;
+        for (size_t bucket = counts.size(); bucket-- > 0;) {
+            if (counts[bucket] < 2) continue;
+            if (pending_size == pending.size()) std::abort();
+            pending[pending_size++] = PublishedRadixFrame{
+                begins[bucket], begins[bucket] + counts[bucket], next_shift};
+        }
+    }
+}
+
+}  // namespace axiom::detail

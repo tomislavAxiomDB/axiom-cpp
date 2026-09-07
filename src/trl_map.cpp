@@ -1,6 +1,7 @@
 #include "trl_map.h"
 #include "bucket_metadata.h"
 #include "compaction_route_pipeline.h"
+#include "published_route_sort.h"
 #include "debug_flight_recorder.h"
 #include "vma_name.h"
 #include <pthread.h>
@@ -53,19 +54,7 @@
 
 namespace {
 
-struct PublishedRadixFrame {
-    size_t begin = 0;
-    size_t end = 0;
-    unsigned shift = 0;
-};
-
-// An MSD American-flag radix needs no item-scaled auxiliary array. At each
-// of the eight byte depths, at most 255 sibling ranges can remain pending
-// while one range is being descended, so this fixed stack is a hard bound.
-constexpr size_t kPublishedRadixMaxFrames = 1u + 8u * 255u;
-constexpr uint64_t kPublishedRadixFixedScratchBytes =
-    sizeof(PublishedRadixFrame) * kPublishedRadixMaxFrames +
-    3u * 256u * sizeof(size_t);
+using axiom::detail::kPublishedRadixFixedScratchBytes;
 
 // One lazy parent may fan out by at most this many quotient bits. The bound is
 // large enough for active-incoming capacity preparation (which can jump more
@@ -77,63 +66,14 @@ constexpr size_t kMaxLazyWidenFanout =
 
 static void SortPublishedRecordsInPlace(
     uint64_t* hashes, uint8_t* masks, size_t n, size_t mask_bytes) {
-    if (n < 2) return;
-    std::array<PublishedRadixFrame, kPublishedRadixMaxFrames> pending{};
-    size_t pending_size = 1;
-    pending[0] = PublishedRadixFrame{0, n, 56};
-    std::array<size_t, 256> counts{};
-    std::array<size_t, 256> begins{};
-    std::array<size_t, 256> cursors{};
-
-    auto swap_record = [&](size_t a, size_t b) {
-        if (a == b) return;
-        std::swap(hashes[a], hashes[b]);
-        for (size_t byte = 0; byte < mask_bytes; ++byte) {
-            std::swap(masks[a * mask_bytes + byte],
-                      masks[b * mask_bytes + byte]);
-        }
-    };
-
-    while (pending_size != 0) {
-        const PublishedRadixFrame frame = pending[--pending_size];
-        if (frame.end - frame.begin < 2) continue;
-        counts.fill(0);
-        for (size_t i = frame.begin; i < frame.end; ++i)
-            ++counts[(hashes[i] >> frame.shift) & 0xffu];
-
-        size_t sum = frame.begin;
-        for (size_t bucket = 0; bucket < counts.size(); ++bucket) {
-            begins[bucket] = sum;
-            cursors[bucket] = sum;
-            sum += counts[bucket];
-        }
-        if (sum != frame.end) std::abort();
-
-        for (size_t bucket = 0; bucket < counts.size(); ++bucket) {
-            const size_t end = begins[bucket] + counts[bucket];
-            while (cursors[bucket] < end) {
-                const size_t at = cursors[bucket];
-                const size_t target =
-                    (hashes[at] >> frame.shift) & 0xffu;
-                if (target == bucket) {
-                    ++cursors[bucket];
-                    continue;
-                }
-                if (cursors[target] >= begins[target] + counts[target])
-                    std::abort();
-                swap_record(at, cursors[target]++);
-            }
-        }
-
-        if (frame.shift == 0) continue;
-        const unsigned next_shift = frame.shift - 8;
-        for (size_t bucket = counts.size(); bucket-- > 0;) {
-            if (counts[bucket] < 2) continue;
-            if (pending_size == pending.size()) std::abort();
-            pending[pending_size++] = PublishedRadixFrame{
-                begins[bucket], begins[bucket] + counts[bucket], next_shift};
-        }
-    }
+    // The bounded small-leaf finish is the default; =0 retains the old radix.
+    // Cached once per process, outside the per-record/leaf work.
+    static const bool finish_small_leaves = [] {
+        const char* value = std::getenv("AXIOM_PUBLISHED_SORT_SMALL_LEAVES");
+        return value == nullptr || std::strcmp(value, "1") == 0;
+    }();
+    axiom::detail::SortPublishedRecordsInPlace(
+        hashes, masks, n, mask_bytes, finish_small_leaves);
 }
 
 #if defined(__SANITIZE_THREAD__)
