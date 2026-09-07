@@ -103,6 +103,12 @@ struct RunCursor {
     uint16_t bucket = 0;
     uint64_t recency = 0;
     double share = 0.0;          // fraction of resident pages held by this run
+    // An exact durable output covers this source through this inclusive key.
+    // The span belongs to an output metadata image leased in the same runs
+    // snapshot, not to the mutable redirect map. No per-key state is added.
+    MemSpan deferred_through{};
+    bool deferred = false;
+    bool initial_read_done = false;
 
     // Two slabs: active (holds the page being decoded) and standby (prefetch).
     uint8_t* slab[2] = {nullptr, nullptr};
@@ -354,6 +360,7 @@ struct HeapEntry {
     uint64_t recency;
     uint32_t cursor;
     bool memtable;
+    bool deferred = false;
 };
 // std::priority_queue is a max-heap; "greater" here means later in scan
 // order: larger key, or equal key with LOWER recency (older version).
@@ -361,6 +368,9 @@ struct HeapLater {
     bool operator()(const HeapEntry& a, const HeapEntry& b) const {
         if (MemSpanLess(b.key, a.key)) return true;
         if (MemSpanLess(a.key, b.key)) return false;
+        // Coverage is inclusive. Emit real records at the boundary before
+        // activating a source that can contribute only strictly after it.
+        if (a.deferred != b.deferred) return a.deferred;
         return a.recency < b.recency;
     }
 };
@@ -379,6 +389,8 @@ Database::ScanStats Database::GetScanStats() const {
     s.memtable_items = scan_stat_memtable_items_.load(std::memory_order_relaxed);
     s.disk_items = scan_stat_disk_items_.load(std::memory_order_relaxed);
     s.runs_consulted = scan_stat_runs_.load(std::memory_order_relaxed);
+    s.runs_deferred = scan_stat_runs_deferred_.load(std::memory_order_relaxed);
+    s.runs_resumed = scan_stat_runs_resumed_.load(std::memory_order_relaxed);
     s.pages_read = scan_stat_pages_.load(std::memory_order_relaxed);
     s.page_bytes = scan_stat_page_bytes_.load(std::memory_order_relaxed);
     s.memtable_cursors = scan_stat_memtable_cursors_.load(std::memory_order_relaxed);
@@ -481,8 +493,12 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n) {
         // requests of depth when AXIOM_IO_SCHED_MODE=units (see IoScheduler::
         // Mode). Under the default `ops` mode it is still charged as one op,
         // which is the arm that measured 24K tx/s above. Whether scan reads
-        // re-enter the scheduler by default remains the author's decision.
+        // re-enter legacy admission remains opt-in. Latency mode only observes
+        // foreground reads; its Acquire never waits or takes the admission
+        // mutex, and needs these completions to steer background work.
         static const bool scheduled = [] {
+            if (IoScheduler::Instance().mode() == IoScheduler::Mode::kLatency)
+                return true;
             const char* e = std::getenv("AXIOM_SCAN_IO_SCHED");
             return e && e[0] == '1';
         }();
@@ -615,16 +631,72 @@ bool Database::Scan(const uint8_t* start_key, size_t start_len, size_t limit,
     }
 
     // ── 2. Published runs: lease every one under the metadata lock. ──
+    static const bool defer_covered = [] {
+        const char* e = std::getenv("AXIOM_SCAN_DEFER_COVERED");
+        return e == nullptr || e[0] != '0';
+    }();
     std::vector<RunCursor> runs;
+    uint64_t deferred_runs = 0;
     {
         std::shared_lock<std::shared_mutex> route_lifetime(
             routed_resolver_lifetime_mutex_);
         std::shared_lock<std::shared_mutex> metadata_lock(bucket_metadata_mutex_);
+        // Resolve only exact source->output relationships, never infer
+        // coverage from recency or from an unsuccessful fence lookup. Require
+        // the output to be in this same immutable, physically leased snapshot.
+        const auto covered_through = [&](uint16_t source, uint16_t output,
+                                         const BucketMetadataRanges& ranges) {
+            MemSpan result{};
+            const auto target = bucket_metadata_.find(output);
+            if (source == output || target == bucket_metadata_.end()) return result;
+            // Keep the covering output active. Chained transitions take the
+            // ordinary read path instead of depending on another deferred run.
+            if (bucket_route_range_redirects_.contains(output) ||
+                (bottom_transition_.active &&
+                 bottom_transition_.old_bucket == output)) return result;
+            for (const auto& range : ranges) {
+                const MemSpan first{range.first.data(),
+                                    static_cast<uint32_t>(range.first.size())};
+                const MemSpan last{range.second.data(),
+                                   static_cast<uint32_t>(range.second.size())};
+                if (MemSpanLess(start, first) || MemSpanLess(last, start)) continue;
+                for (const auto& published : target->second->published_key_ranges) {
+                    const MemSpan output_first{
+                        published.first.data(),
+                        static_cast<uint32_t>(published.first.size())};
+                    const MemSpan output_last{
+                        published.second.data(),
+                        static_cast<uint32_t>(published.second.size())};
+                    if (MemSpanLess(start, output_first) ||
+                        MemSpanLess(output_last, start) ||
+                        MemSpanLess(last, output_last)) continue;
+                    // This bound is no wider than the source's redirect and
+                    // points into the shared output image, which survives map
+                    // replacement and source retirement until Scan returns.
+                    return output_last;
+                }
+            }
+            return result;
+        };
         runs.reserve(bucket_metadata_.size());
         for (const auto& [bucket, md] : bucket_metadata_) {
             RunCursor c;
             c.metadata = md;
             c.bucket = bucket;
+            if (defer_covered) {
+                const auto redirect = bucket_route_range_redirects_.find(bucket);
+                if (redirect != bucket_route_range_redirects_.end()) {
+                    c.deferred_through = covered_through(
+                        bucket, redirect->second.output, redirect->second.ranges);
+                } else if (bottom_transition_.active &&
+                           bottom_transition_.old_bucket == bucket) {
+                    c.deferred_through = covered_through(
+                        bucket, bottom_transition_.new_bucket,
+                        bottom_transition_.ranges);
+                }
+                c.deferred = c.deferred_through.data != nullptr;
+                deferred_runs += c.deferred;
+            }
             bucket_reader_refs_[bucket].fetch_add(1, std::memory_order_acq_rel);
             runs.push_back(std::move(c));
         }
@@ -667,6 +739,7 @@ bool Database::Scan(const uint8_t* start_key, size_t start_len, size_t limit,
         c.fence_limit = md.fence_pages();
         c.readable_limit = md.num_pages();
         c.share = total_pages ? static_cast<double>(md.num_pages()) / total_pages : 0.0;
+        if (c.deferred) continue;
         size_t candidate = start_len == 0 ? SIZE_MAX : md.find_candidate_page(start_vec);
         // SIZE_MAX: the start key precedes the run's first key (or the run is
         // empty), so the cursor begins at the first page that holds a record.
@@ -871,12 +944,16 @@ bool Database::Scan(const uint8_t* start_key, size_t start_len, size_t limit,
     scan_stat_index_builds_.fetch_add(Memtable::OrderIndexBuilds() - builds_before,
                                       std::memory_order_relaxed);
 
-    // ── 5. First wave: every run's starting page group in one submission. ──
-    {
+    // ── 5. Prime active runs together; covered sources stay I/O-free. ──
+    // Reused at the first coverage boundary to activate ALL deferred sources
+    // in one batch, rather than serializing a separate round trip per source.
+    const auto initial_wave = [&] {
         wave.clear();
         wave_targets.clear();
         for (uint32_t i = 0; i < runs.size(); ++i) {
             RunCursor& c = runs[i];
+            if (c.deferred || c.initial_read_done) continue;
+            c.initial_read_done = true;
             // Start at the first page that can begin a record at or after the
             // candidate, so the wave reads useful pages.
             const BucketMetadata& md = *c.metadata;
@@ -903,7 +980,8 @@ bool Database::Scan(const uint8_t* start_key, size_t start_len, size_t limit,
             c.slab_pages[1] = got;
             c.pages_read += got;
         }
-    }
+    };
+    initial_wave();
 
     // ── 6. Prime the heap: first record >= start from every cursor. ──
     std::priority_queue<HeapEntry, std::vector<HeapEntry>, HeapLater> heap;
@@ -915,6 +993,10 @@ bool Database::Scan(const uint8_t* start_key, size_t start_len, size_t limit,
     bool failed = false;
     for (uint32_t i = 0; i < runs.size(); ++i) {
         RunCursor& c = runs[i];
+        if (c.deferred) {
+            heap.push(HeapEntry{c.deferred_through, c.recency, i, false, true});
+            continue;
+        }
         while (AdvanceRun(c, read_into, ws)) {
             if (start_len == 0 || !MemSpanLess(c.key, start)) {
                 heap.push(HeapEntry{c.key, c.recency, i, false});
@@ -946,9 +1028,39 @@ bool Database::Scan(const uint8_t* start_key, size_t start_len, size_t limit,
     };
     uint64_t mem_items = 0;
     uint64_t disk_items = 0;
+    absl::InlinedVector<uint32_t, 16> resumed;
+    std::vector<uint8_t> resume_key;
     while (!failed && !heap.empty() && out.entries.size() < limit) {
         HeapEntry top = heap.top();
         heap.pop();
+        if (top.deferred) {
+            if (!runs[top.cursor].deferred) continue;  // stale boundary marker
+            resumed.clear();
+            for (uint32_t i = 0; i < runs.size(); ++i) {
+                RunCursor& c = runs[i];
+                if (!c.deferred) continue;
+                c.deferred = false;
+                resumed.push_back(i);
+                resume_key.assign(c.deferred_through.data,
+                                  c.deferred_through.data + c.deferred_through.len);
+                const size_t candidate = c.metadata->find_candidate_page(resume_key);
+                c.next_page = candidate == SIZE_MAX ? 0 : candidate;
+            }
+            initial_wave();
+            for (uint32_t i : resumed) {
+                RunCursor& c = runs[i];
+                while (AdvanceRun(c, read_into, ws)) {
+                    // The complete inclusive covered interval came from the
+                    // output. Do not reintroduce older source copies at its end.
+                    if (MemSpanLess(c.deferred_through, c.key)) {
+                        heap.push(HeapEntry{c.key, c.recency, i, false});
+                        break;
+                    }
+                }
+                if (c.failed) { failed = true; break; }
+            }
+            continue;
+        }
         const bool duplicate = is_duplicate(top.key);
         if (top.memtable) {
             MemCursor& c = mem[top.cursor];
@@ -956,6 +1068,7 @@ bool Database::Scan(const uint8_t* start_key, size_t start_len, size_t limit,
                 const MemtableSlot* r = c.Record();
                 emit(MemSpan{r->key, r->key_len()}, MemSpan{r->value, r->value_len()});
                 ++mem_items;
+                if (out.entries.size() == limit) break;
             }
             if (++c.pos < c.count) {
                 const MemtableSlot* r = c.Record();
@@ -968,6 +1081,10 @@ bool Database::Scan(const uint8_t* start_key, size_t start_len, size_t limit,
             if (!duplicate) {
                 emit(c.key, c.value);
                 ++disk_items;
+                // The caller owns a complete copy of the requested result.
+                // Advancing again can refill (and fail on) a page outside the
+                // requested range; no cursor is needed once the limit is met.
+                if (out.entries.size() == limit) break;
             }
             // The emitted copy is complete; the page may now change.
             if (AdvanceRun(c, read_into, ws)) {
@@ -988,6 +1105,12 @@ bool Database::Scan(const uint8_t* start_key, size_t start_len, size_t limit,
     scan_stat_items_.fetch_add(out.entries.size(), std::memory_order_relaxed);
     scan_stat_memtable_items_.fetch_add(mem_items, std::memory_order_relaxed);
     scan_stat_disk_items_.fetch_add(disk_items, std::memory_order_relaxed);
+    // Configuration-sized counters, updated only on the coverage path. The
+    // settled/no-redirect path adds neither an atomic update nor a clock read.
+    if (deferred_runs != 0)
+        scan_stat_runs_deferred_.fetch_add(deferred_runs, std::memory_order_relaxed);
+    if (!resumed.empty())
+        scan_stat_runs_resumed_.fetch_add(resumed.size(), std::memory_order_relaxed);
     // Merge is complete, so no cursor references a tail buffer any more.
     ws.ReleaseOversizedTails();
 

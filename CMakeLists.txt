@@ -225,6 +225,9 @@ if(BUILD_TESTING)
         tests/test_runmeta_fragments.cpp
     )
     target_link_libraries(test_runmeta_fragments PRIVATE axiom_core)
+    # Observe/inject fsync only in this test binary; no production I/O hook.
+    set_property(TARGET test_runmeta_fragments APPEND_STRING PROPERTY
+        LINK_FLAGS " -Wl,--wrap=fsync")
     add_test(NAME runmeta_fragments COMMAND test_runmeta_fragments)
 
     add_executable(test_database_nowal_rotation
@@ -470,6 +473,15 @@ if(BUILD_TESTING)
     )
     target_link_libraries(test_database_scan PRIVATE axiom_core)
     add_test(NAME database_scan COMMAND test_database_scan)
+    add_test(NAME database_scan_feedback
+             COMMAND test_database_scan --check-scan-feedback)
+    set_tests_properties(database_scan_feedback PROPERTIES TIMEOUT 120)
+    add_test(NAME database_scan_limit
+             COMMAND test_database_scan --check-scan-limit)
+    set_tests_properties(database_scan_limit PROPERTIES TIMEOUT 120)
+    add_test(NAME database_scan_coverage
+             COMMAND test_database_scan --check-scan-coverage)
+    set_tests_properties(database_scan_coverage PROPERTIES TIMEOUT 120)
     add_executable(test_idle_fold tests/test_idle_fold.cpp)
     target_link_libraries(test_idle_fold PRIVATE axiom_core)
     add_test(NAME idle_fold COMMAND test_idle_fold)

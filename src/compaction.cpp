@@ -10,6 +10,7 @@
 #include "trl_map.h"
 #include "trl_segment_io.h"
 #include "async_page_writer.h"
+#include "phase_trace.h"
 #include "io_account.h"
 #include "memtable.h"
 #include "memtable_budget.h"
@@ -3696,6 +3697,7 @@ template <typename WriteBody>
 bool AtomicWriteRunMetadataFile(const std::string& path,
                                 WriteBody&& write_body,
                                 std::error_code& error) {
+    PhaseTrace trace(path);
     const std::string tmp = path + ".tmp";
     const int fd = ::open(tmp.c_str(),
                           O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
@@ -3703,6 +3705,7 @@ bool AtomicWriteRunMetadataFile(const std::string& path,
         error = std::error_code(errno, std::system_category());
         return false;
     }
+    trace.Mark("compat-open");
 
     const auto discard_tmp = [&] {
         (void)::close(fd);
@@ -3714,11 +3717,13 @@ bool AtomicWriteRunMetadataFile(const std::string& path,
         discard_tmp();
         return false;
     }
+    trace.Mark("compat-write");
 
     int sync_result;
     do {
         sync_result = ::fsync(fd);
     } while (sync_result != 0 && errno == EINTR);
+    trace.Mark("compat-fsync");
     if (sync_result != 0) {
         error = std::error_code(errno, std::system_category());
         discard_tmp();
@@ -3732,6 +3737,7 @@ bool AtomicWriteRunMetadataFile(const std::string& path,
     }
 
     std::filesystem::rename(tmp, path, error);
+    trace.Mark("compat-close-rename");
     if (error) {
         std::error_code ignored;
         std::filesystem::remove(tmp, ignored);
@@ -3752,6 +3758,7 @@ bool WriteRunMetaFilesAtomic(const std::string& data_directory,
                              const BucketMetadata& meta,
                              std::error_code& error) {
     const std::string base = data_directory + "/" + bucket_id;
+    PhaseTrace trace(base);
 
     // Stream the compatibility images from their already-resident fields.
     // Building a second, contiguous bmeta image transiently allocated 99.82 MiB
@@ -3845,13 +3852,12 @@ bool WriteRunMetaFilesAtomic(const std::string& data_directory,
     // The legacy triplet remains for compatibility and tooling, but rmeta is
     // the single recovery commit point. A crash before this rename observes
     // the preceding fragment manifest; a crash after it observes this one.
-    error = meta.save_runmeta_atomic(data_directory);
+    // Finalization owns the persist-before-prune ordering. Generic fragment
+    // deletion still uses a durability barrier in source retirement/rollback.
+    error = meta.finalize_runmeta_atomic(data_directory);
     if (error) return false;
-    // A complete .rmeta always wins during recovery.  Fragment artifacts are
-    // now unreachable and can be reclaimed without creating a visibility gap.
-    error = BucketMetadata::remove_runmeta_fragments(
-        data_directory, bucket_id);
-    return !error;
+    trace.Mark("commit-all-metadata");
+    return true;
 }
 
 // The merge body of a compaction (Stage A2 extraction,
@@ -8386,6 +8392,7 @@ std::optional<BucketMetadata> CompactRuns(
     if (refresh_source_routes)
         trl_map->FinishValueWidthRefresh(refresh_source_values.front());
     const auto t_f2 = std::chrono::steady_clock::now();  // plan+merge body
+    PhaseTrace commit_trace(output_bucket_id);
 
     // ---- commit assembly: concatenate partition outputs in partition order
     // (= id order = key order). Chunk page indices rebase from each
@@ -8454,6 +8461,7 @@ std::optional<BucketMetadata> CompactRuns(
     metadata.sstable_ids = std::move(all_sstable_ids);
     metadata.chunks = std::move(all_chunks);
     metadata.chunk_separators = std::move(all_chunk_seps);
+    commit_trace.Mark("merge-assembly");
 
     // Commit end-writes through the atomic writer (write-temp + fsync +
     // rename per file): the idempotent-from-memory retry unit — after a
@@ -8480,6 +8488,7 @@ std::optional<BucketMetadata> CompactRuns(
         }
     }
     const auto t_f3 = std::chrono::steady_clock::now();  // assembly+end-writes
+    commit_trace.Mark("merge-metadata");
 
     // Only on success, commit in this order:
     //   1. Register the compacted run and let the caller publish its metadata — a concurrent
@@ -8520,6 +8529,7 @@ std::optional<BucketMetadata> CompactRuns(
         output_value_read_guard.active = false;
     }
     const auto t_f4 = std::chrono::steady_clock::now();  // register+publish
+    commit_trace.Mark("merge-register-publish");
 
     if (exact_route_retirement) {
         const auto transfer_profile_start = std::chrono::steady_clock::now();
@@ -9289,6 +9299,7 @@ std::optional<BucketMetadata> CompactRuns(
 
     {
         const auto t_f5 = std::chrono::steady_clock::now();
+        commit_trace.Mark("merge-retire-delete");
         auto sec = [](std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) {
             return std::chrono::duration<double>(b - a).count();
         };

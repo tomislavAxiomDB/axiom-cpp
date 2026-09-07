@@ -1,7 +1,9 @@
 #include "bucket_metadata.h"
 #include "heap_accounting.h"
+#include "phase_trace.h"
 
 #include <malloc.h>
+#include <cstdlib>
 #include "varint.h"
 #include <fstream>
 #include <sstream>
@@ -208,6 +210,7 @@ std::string RunMetaFragmentPath(const std::string& data_directory,
 }
 
 std::error_code SyncDirectory(const std::string& data_directory) {
+    PhaseTrace trace(data_directory);
     const int fd = ::open(data_directory.c_str(),
                           O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) return std::error_code(errno, std::system_category());
@@ -218,7 +221,33 @@ std::error_code SyncDirectory(const std::string& data_directory) {
     }
     if (::close(fd) != 0)
         return std::error_code(errno, std::system_category());
+    trace.Mark("metadata-directory-sync");
     return {};
+}
+
+std::error_code RemoveRunMetaFragments(
+    const std::string& data_directory,
+    const std::string& bucket_id,
+    bool sync_removals) {
+    bool removed_any = false;
+    std::error_code ec;
+    const bool removed_manifest = std::filesystem::remove(
+        RunMetaManifestPath(data_directory, bucket_id), ec);
+    if (ec) return ec;
+    removed_any = removed_manifest;
+    const std::string fragment_prefix = bucket_id + ".rfrag-";
+    for (const auto& entry :
+         std::filesystem::directory_iterator(data_directory, ec)) {
+        if (ec) return ec;
+        if (!entry.is_regular_file()) continue;
+        const std::string name = entry.path().filename().string();
+        if (name.rfind(fragment_prefix, 0) != 0) continue;
+        if (std::filesystem::remove(entry.path(), ec)) removed_any = true;
+        if (ec) return ec;
+    }
+    if (ec) return ec;
+    return removed_any && sync_removals
+        ? SyncDirectory(data_directory) : std::error_code{};
 }
 
 std::error_code AtomicReplaceBytes(const std::string& data_directory,
@@ -377,6 +406,7 @@ std::error_code SaveRunMetaImageAtomic(
     const std::string& data_directory,
     const std::string& path,
     const char* operation) {
+    PhaseTrace trace(path);
     if (const std::error_code format =
             ValidateConfiguredFenceFormat(metadata, operation);
         format)
@@ -391,6 +421,7 @@ std::error_code SaveRunMetaImageAtomic(
     const int fd = ::open(tmp.c_str(),
                           O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     if (fd < 0) return std::error_code(errno, std::system_category());
+    trace.Mark("rmeta-validate-open");
     RunMetaStreamWriter writer(fd);
     bool wrote = writer.AppendPayload(
         reinterpret_cast<const uint8_t*>(kRunMetaMagic),
@@ -441,7 +472,10 @@ std::error_code SaveRunMetaImageAtomic(
         metadata.valid_pages_bitmap.data(),
         metadata.valid_pages_bitmap.size());
     wrote = wrote && writer.Finish(*encoded_bytes);
-    if (!wrote || ::fsync(fd) != 0) {
+    trace.Mark("rmeta-stream", *encoded_bytes);
+    const bool synced = wrote && ::fsync(fd) == 0;
+    trace.Mark("rmeta-fsync");
+    if (!synced) {
         const int e = errno ? errno : EIO;
         ::close(fd);
         std::error_code ignored;
@@ -456,6 +490,7 @@ std::error_code SaveRunMetaImageAtomic(
     }
     std::error_code ec;
     std::filesystem::rename(tmp, path, ec);
+    trace.Mark("rmeta-close-rename");
     if (ec) {
         std::error_code ignored;
         std::filesystem::remove(tmp, ignored);
@@ -993,6 +1028,28 @@ std::error_code BucketMetadata::save_runmeta_atomic(
         "run-metadata publication");
 }
 
+std::error_code BucketMetadata::finalize_runmeta_atomic(
+    const std::string& data_directory) const {
+    PhaseTrace trace(bucket_id);
+    if (std::error_code ec = save_runmeta_atomic(data_directory)) return ec;
+    trace.Mark("commit-durable-rmeta");
+    // The publication above includes both the file fsync and the directory
+    // fsync of its rename. Never prune fragments if either operation fails.
+    // No live state depends on the obsolete names staying deleted. Recovery
+    // always prefers the now-durable .rmeta, even if all fragment unlinks are
+    // lost on a crash. Later source invalidation retains its own directory
+    // barrier before any SSTs are removed. Do not extend this optimization to
+    // generic cleanup: only this API establishes durable supersession first.
+    // Same-binary benchmark/rollback control. This only reinstates the old,
+    // redundant cleanup barrier; it never disables a live-data barrier.
+    const char* legacy_sync = std::getenv("AXIOM_RUNMETA_PRUNE_SYNC");
+    const bool sync_removals = legacy_sync && legacy_sync[0] == '1';
+    const std::error_code ec = RemoveRunMetaFragments(
+        data_directory, bucket_id, sync_removals);
+    trace.Mark("commit-remove-fragments");
+    return ec;
+}
+
 std::optional<uint64_t> BucketMetadata::runmeta_encoded_bytes() const {
     return RunMetaEncodedBytes(*this);
 }
@@ -1036,24 +1093,8 @@ std::error_code BucketMetadata::save_runmeta_manifest_atomic(
 std::error_code BucketMetadata::remove_runmeta_fragments(
     const std::string& data_directory,
     const std::string& bucket_id) {
-    bool removed_any = false;
-    std::error_code ec;
-    const bool removed_manifest = std::filesystem::remove(
-        RunMetaManifestPath(data_directory, bucket_id), ec);
-    if (ec) return ec;
-    removed_any = removed_manifest;
-    const std::string fragment_prefix = bucket_id + ".rfrag-";
-    for (const auto& entry :
-         std::filesystem::directory_iterator(data_directory, ec)) {
-        if (ec) return ec;
-        if (!entry.is_regular_file()) continue;
-        const std::string name = entry.path().filename().string();
-        if (name.rfind(fragment_prefix, 0) != 0) continue;
-        if (std::filesystem::remove(entry.path(), ec)) removed_any = true;
-        if (ec) return ec;
-    }
-    if (ec) return ec;
-    return removed_any ? SyncDirectory(data_directory) : std::error_code{};
+    return RemoveRunMetaFragments(
+        data_directory, bucket_id, /*sync_removals=*/true);
 }
 
 std::optional<BucketMetadata> BucketMetadata::trim_sstable_prefix(

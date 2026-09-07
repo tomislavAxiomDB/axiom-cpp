@@ -17,8 +17,9 @@
 #   RANGE_E_TAG=baseline-load RANGE_E_PHASES=load bench/run_ycsb_range_e.sh
 #   RANGE_E_TAG=e-phase2 RANGE_E_PHASES="load run" bench/run_ycsb_range_e.sh
 set -euo pipefail
+export TZ=UTC
 
-repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+repo_root=${RANGE_E_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}
 
 tag=${RANGE_E_TAG:-range-e}
 records=${RANGE_E_RECORDS:-100000000}
@@ -147,6 +148,10 @@ if [[ ${foreground} != true ]]; then
   result_dir=${db_root}/axiom-${tag}.${stamp}.${suffix}
   unit=axiom-ycsb-range-e-${tag}-${stamp}
   mkdir -p "${result_dir}"
+  # Bash may read the remainder of its source after the benchmark finishes.
+  # Run an immutable per-launch copy so subsequent harness edits cannot corrupt
+  # the running shell's parser position or its final status publication.
+  cp -- "${BASH_SOURCE[0]}" "${result_dir}/runner.sh"
   {
     printf 'state=SUBMITTING\nunit=%s.service\nresult_dir=%s\nsubmitted_utc=%s\n' \
       "${unit}" "${result_dir}" "$(now_utc)"
@@ -175,6 +180,7 @@ if [[ ${foreground} != true ]]; then
     --property=TimeoutStopSec=30s \
     --property=LimitNOFILE="${RANGE_E_NOFILE:-1048576}" \
     --setenv=RANGE_E_FOREGROUND=true \
+    --setenv=RANGE_E_REPO_ROOT="${repo_root}" \
     --setenv=RANGE_E_RESULT_DIR="${result_dir}" \
     --setenv=RANGE_E_UNIT="${unit}.service" \
     --setenv=RANGE_E_TAG="${tag}" --setenv=RANGE_E_RECORDS="${records}" \
@@ -202,7 +208,7 @@ if [[ ${foreground} != true ]]; then
     --setenv=RANGE_E_AXIOM_FOLD_IDLE_MS="${axiom_fold_idle_ms}" \
     --setenv=RANGE_E_WORKLOAD_LETTER="${wl}" --setenv=RANGE_E_DIST="${dist}" \
     --setenv=RANGE_E_REUSE_DB="${reuse_db}" \
-    "${BASH_SOURCE[0]}"
+    "${result_dir}/runner.sh"
   printf '[range-e-tracked] unit=%s.service result_dir=%s status=%s/tracked-service.status\n' \
     "${unit}" "${result_dir}" "${result_dir}"
   exit 0
@@ -234,7 +240,8 @@ run_fiocal() {
 
 run_fiocal "${tag}-pre" "${result_dir}/fiocal-pre.log"
 
-iostat -y -x -d -m 1 > "${result_dir}/iostat.log" 2>&1 &
+# Every report carries a UTC timestamp; never align independent tools by row.
+TZ=UTC S_TIME_FORMAT=ISO iostat -y -t -x -d -m 1 > "${result_dir}/iostat.log" 2>&1 &
 iostat_pid=$!
 
 db_binding=axiom; load_threads=${threads}

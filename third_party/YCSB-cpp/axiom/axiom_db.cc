@@ -6,6 +6,7 @@
 #include "io_account.h"
 #include "memory_ledger.h"
 #include "process_memory.h"
+#include "phase_trace.h"
 #include "rinne_rt.h"
 #include "vma_name.h"
 
@@ -856,10 +857,48 @@ void StartRoutingSampler(axiom::Database* db, uint64_t record_count,
   routing_sampler_stop.store(false, std::memory_order_release);
   routing_sampler = std::thread([db, sample_ms] {
     NameCurrentThreadStack();
+    // Reuse the existing sampler, not the scan hot path. Cumulative counters
+    // plus absolute timestamps support exact per-window deltas across folds.
+    std::ofstream scans;
+    const char* scan_progress = std::getenv("AXIOM_SCAN_PROGRESS");
+    if ((axiom::PhaseTrace::Enabled() ||
+         (scan_progress && scan_progress[0] == '1')) && !routing_samples_path.empty()) {
+      scans.open(routing_samples_path + ".scans.tsv");
+      scans << "unix_us\tmono_us\tscans\titems\truns\tpages\tdecoded\twaves"
+               "\tmem_cursors\ttail_records\terrors\tscan_io_ops\tscan_io_ns"
+               "\tscan_io_bytes\tcmp_read_ops\tcmp_read_ns\tcmp_read_bytes"
+               "\tcmp_write_ops\tcmp_write_ns\tcmp_write_bytes\tbg_limit"
+               "\tbg_inflight\tscan_grants\tscan_queue_ns\tfg_lat_us\tfg_base_us"
+               "\tthrottles\ttiers\tdeferred_runs\tresumed_runs\n";
+    }
     while (!routing_sampler_stop.load(std::memory_order_acquire)) {
       const auto process_memory = CaptureRoutingMemory(db);
       CaptureMemoryPeak(db);
       memory_ledger.MaybeCapture(db, &process_memory);
+      if (scans) {
+        const auto s = db->GetScanStats();
+        const auto io = axiom::IoAccount::Instance().Snapshot();
+        const auto sched = axiom::IoScheduler::Instance().GetStats();
+        const auto utc = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        scans << utc << '\t' << io.wall_ns / 1000 << '\t' << s.scans
+              << '\t' << s.items << '\t' << s.runs_consulted
+              << '\t' << s.pages_read << '\t' << s.pages_decoded << '\t' << s.waves
+              << '\t' << s.memtable_cursors << '\t' << s.memtable_tail_records
+              << '\t' << s.errors;
+        for (auto c : {axiom::IoAccount::kScanRead, axiom::IoAccount::kCompactRead,
+                       axiom::IoAccount::kCompactWrite})
+          scans << '\t' << io.ops[c] << '\t' << io.busy_ns[c] << '\t' << io.bytes[c];
+        scans << '\t' << sched.bg_limit_units << '\t' << sched.bg_inflight_units
+              << '\t' << sched.classes[axiom::IoAccount::kScanRead].grants
+              << '\t' << sched.classes[axiom::IoAccount::kScanRead].queue_ns
+              << '\t' << sched.fg_lat_us << '\t' << sched.fg_base_us
+              << '\t' << sched.throttles << '\t';
+        const auto tiers = db->RunsPerTier();
+        for (size_t i = 0; i < tiers.size(); ++i) scans << (i ? "," : "") << tiers[i];
+        scans << '\t' << s.runs_deferred << '\t' << s.runs_resumed << '\n';
+        scans.flush();
+      }
       const uint64_t slices = std::max<uint64_t>(1, sample_ms / 10);
       for (uint64_t i = 0; i < slices; ++i) {
         if (routing_sampler_stop.load(std::memory_order_acquire)) break;
@@ -1225,6 +1264,8 @@ void PrintScanStats(const axiom::Database* db, const char* phase,
             << " waves_per_scan=" << static_cast<double>(s.waves) * per
             << " bytes_per_scan=" << static_cast<double>(s.page_bytes) * per
             << " runs_per_scan=" << static_cast<double>(s.runs_consulted) * per
+            << " deferred_runs=" << s.runs_deferred
+            << " resumed_runs=" << s.runs_resumed
             << " memtable_items_per_scan="
             << static_cast<double>(s.memtable_items) * per
             << " disk_items_per_scan=" << static_cast<double>(s.disk_items) * per

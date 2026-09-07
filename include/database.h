@@ -549,6 +549,8 @@ public:
         uint64_t memtable_items = 0;
         uint64_t disk_items = 0;
         uint64_t runs_consulted = 0;
+        uint64_t runs_deferred = 0;  // sources covered by a leased durable output
+        uint64_t runs_resumed = 0;   // deferred sources activated at a boundary
         uint64_t pages_read = 0;
         uint64_t pages_decoded = 0;   // pages the merge actually consumed; read - decoded = wasted
         uint64_t page_bytes = 0;
@@ -970,6 +972,7 @@ public:
 private:
     friend struct FdCacheEpochTestPeer;
     friend struct FlushOwnershipTestPeer;
+    friend struct ScanCoverageTestPeer;
 
     // Configuration
     DatabaseConfig config_;
@@ -1649,6 +1652,8 @@ private:
     mutable std::atomic<uint64_t> scan_stat_memtable_items_{0};
     mutable std::atomic<uint64_t> scan_stat_disk_items_{0};
     mutable std::atomic<uint64_t> scan_stat_runs_{0};
+    mutable std::atomic<uint64_t> scan_stat_runs_deferred_{0};
+    mutable std::atomic<uint64_t> scan_stat_runs_resumed_{0};
     mutable std::atomic<uint64_t> scan_stat_pages_{0};
     mutable std::atomic<uint64_t> scan_stat_page_bytes_{0};
     mutable std::atomic<uint64_t> scan_stat_memtable_cursors_{0};

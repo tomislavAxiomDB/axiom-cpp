@@ -1275,6 +1275,12 @@ public:
     // legacy bmeta/vpmeta/csmeta triplet this has a single atomic rename commit
     // point, which is required before a compaction may retire source SSTs.
     std::error_code save_runmeta_atomic(const std::string& data_directory) const;
+    // Commit the authoritative image durably before pruning its superseded
+    // fragments. A crash may retain any subset of those obsolete names;
+    // load_from_disk must still use the complete .rmeta, never the fragments.
+    // Unlike generic fragment removal, cleanup here needs no second barrier.
+    std::error_code finalize_runmeta_atomic(
+        const std::string& data_directory) const;
     std::optional<uint64_t> runmeta_encoded_bytes() const;
 
     // Progressive compaction persists each partition-local metadata image

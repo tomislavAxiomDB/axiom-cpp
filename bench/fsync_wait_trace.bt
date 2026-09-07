@@ -1,0 +1,43 @@
+#!/usr/bin/env bpftrace
+// sudo bpftrace bench/fsync_wait_trace.bt PID SECONDS
+// Attribute sleeping time inside fsync to the stack at switch-out. Keep event
+// counts separate from summed sleep time. Exclude the tracepoint's preemption
+// marker (R+): only interruptible/uninterruptible sleep state bits qualify.
+BEGIN { @began = nsecs; }
+tracepoint:syscalls:sys_enter_fsync
+/pid == $1/
+{
+  @start[tid] = nsecs;
+  @fd[tid] = args.fd;
+}
+tracepoint:sched:sched_switch
+{
+  $next = args.next_pid;
+  if (@sleep_start[$next]) {
+    @blocked_us[@sleep_comm[$next], @sleep_stack[$next]] =
+        sum((nsecs - @sleep_start[$next]) / 1000);
+    delete(@sleep_start[$next]); delete(@sleep_comm[$next]); delete(@sleep_stack[$next]);
+  }
+  $prev = args.prev_pid;
+  if (@start[$prev] && (args.prev_state & 3)) {
+    @blocked[str(args.prev_comm), kstack] = count();
+    @sleep_start[$prev] = nsecs;
+    @sleep_comm[$prev] = str(args.prev_comm);
+    @sleep_stack[$prev] = kstack;
+  }
+}
+tracepoint:syscalls:sys_exit_fsync
+/@start[tid]/
+{
+  $elapsed = nsecs - @start[tid];
+  if ($elapsed > 10000000) {
+    printf("end_mono_ns=%llu comm=%s tid=%d fd=%d fsync_us=%llu ret=%d\n",
+           nsecs, comm, tid, @fd[tid], $elapsed / 1000, args.ret);
+  }
+  delete(@start[tid]); delete(@fd[tid]);
+}
+interval:s:1 { if (nsecs - @began >= $2 * 1000000000) { exit(); } }
+END {
+  clear(@start); clear(@fd); clear(@began);
+  clear(@sleep_start); clear(@sleep_comm); clear(@sleep_stack);
+}

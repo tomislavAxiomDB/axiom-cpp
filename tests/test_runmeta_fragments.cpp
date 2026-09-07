@@ -2,6 +2,8 @@
 #include "fence_restart.h"
 
 #include <cstdint>
+#include <cerrno>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -10,6 +12,37 @@
 #include <vector>
 
 #include <unistd.h>
+#include <sys/stat.h>
+
+namespace {
+bool capture_syncs = false;
+bool fail_directory_sync = false;
+bool fail_file_sync = false;
+uint64_t directory_syncs = 0;
+uint64_t file_syncs = 0;
+}
+
+extern "C" int __real_fsync(int fd);
+extern "C" int __wrap_fsync(int fd) {
+    if (capture_syncs) {
+        struct stat st {};
+        if (::fstat(fd, &st) != 0) return -1;
+        if (S_ISDIR(st.st_mode)) {
+            ++directory_syncs;
+            if (fail_directory_sync) {
+                errno = EIO;
+                return -1;
+            }
+        } else {
+            ++file_syncs;
+            if (fail_file_sync) {
+                errno = EIO;
+                return -1;
+            }
+        }
+    }
+    return __real_fsync(fd);
+}
 
 namespace {
 
@@ -85,6 +118,7 @@ bool ExpectSinglePart(const axiom::BucketMetadata& metadata,
 }  // namespace
 
 int main() {
+    ::unsetenv("AXIOM_RUNMETA_PRUNE_SYNC");
     const std::filesystem::path data_dir =
         std::filesystem::temp_directory_path() /
         ("axiom-runmeta-fragments-" + std::to_string(::getpid()));
@@ -259,6 +293,98 @@ int main() {
         return 1;
     }
 
-    std::cout << "fragmented run metadata recovery test passed\n";
+    // Re-create fragment authority and fail each publication durability step.
+    // A visible rename is not yet a durable commit: all fragments must remain.
+    std::filesystem::remove(data_dir / "bucket-9.rmeta", ec);
+    if (ec || !WriteFile(manifest, committed_manifest) ||
+        (ec = part0.save_runmeta_fragment_atomic(data_dir.string(), 0)) ||
+        (ec = part1.save_runmeta_fragment_atomic(data_dir.string(), 1))) {
+        std::cerr << "cannot set up finalization regression\n";
+        return 1;
+    }
+    for (const bool fail_file : {true, false}) {
+        capture_syncs = true;
+        fail_file_sync = fail_file;
+        fail_directory_sync = !fail_file;
+        ec = terminal.finalize_runmeta_atomic(data_dir.string());
+        capture_syncs = false;
+        fail_directory_sync = fail_file_sync = false;
+        if (!ec || !std::filesystem::exists(manifest) ||
+            !std::filesystem::exists(data_dir / "bucket-9.rfrag-0") ||
+            !std::filesystem::exists(fragment1)) {
+            std::cerr << "failed durable publication pruned recovery fragments\n";
+            return 1;
+        }
+    }
+
+    directory_syncs = file_syncs = 0;
+    capture_syncs = true;
+    ec = terminal.finalize_runmeta_atomic(data_dir.string());
+    capture_syncs = false;
+    if (ec || directory_syncs != 1 || file_syncs != 1 ||
+        std::filesystem::exists(manifest) ||
+        std::filesystem::exists(fragment1)) {
+        std::cerr << "finalization barriers: file=" << file_syncs
+                  << " directory=" << directory_syncs << " error="
+                  << ec.message() << " (expected 1 file + 1 directory)\n";
+        return 1;
+    }
+
+    // Model cleanup unlinks lost on a crash. Even an incomplete/corrupt old
+    // manifest must not be consulted after durable terminal publication.
+    for (unsigned mask = 0; mask < 8; ++mask) {
+        for (const auto& path : {manifest, data_dir / "bucket-9.rfrag-0", fragment1})
+            std::filesystem::remove(path, ec);
+        damaged = committed_manifest;
+        damaged.front() ^= 0x20;
+        if (((mask & 1) && !WriteFile(manifest, damaged)) ||
+            ((mask & 2) && !WriteFile(data_dir / "bucket-9.rfrag-0", fragment_bytes)) ||
+            ((mask & 4) && !WriteFile(fragment1, std::vector<uint8_t>{0xff})) ||
+            (ec = loaded.load_from_disk(data_dir.string(), "bucket-9")) ||
+            !loaded.published_key_ranges.empty() ||
+            loaded.sstable_ids != terminal.sstable_ids ||
+            loaded.valid_pages_bitmap != terminal.valid_pages_bitmap ||
+            loaded.chunks.size() != terminal.chunks.size() ||
+            loaded.chunks.back().end_page_index != terminal.chunks.back().end_page_index) {
+            std::cerr << "obsolete fragment resurrection changed recovery, mask="
+                      << mask << " error=" << ec.message() << '\n';
+            return 1;
+        }
+    }
+
+    // Generic cleanup also serves rollback/source deletion: retain its barrier.
+    directory_syncs = file_syncs = 0;
+    capture_syncs = true;
+    ec = axiom::BucketMetadata::remove_runmeta_fragments(data_dir.string(), "bucket-9");
+    capture_syncs = false;
+    if (ec || directory_syncs != 1) {
+        std::cerr << "generic fragment cleanup lost its durability barrier\n";
+        return 1;
+    }
+
+    // The same-binary comparison switch must reproduce exactly the old
+    // extra cleanup sync, without changing the durable publication itself.
+    if ((ec = part0.save_runmeta_fragment_atomic(data_dir.string(), 0)) ||
+        (ec = axiom::BucketMetadata::save_runmeta_manifest_atomic(
+             data_dir.string(), "bucket-9", {0})) ||
+        ::setenv("AXIOM_RUNMETA_PRUNE_SYNC", "1", 1) != 0) {
+        std::cerr << "cannot set up legacy cleanup comparison\n";
+        return 1;
+    }
+    directory_syncs = file_syncs = 0;
+    capture_syncs = true;
+    ec = terminal.finalize_runmeta_atomic(data_dir.string());
+    capture_syncs = false;
+    ::unsetenv("AXIOM_RUNMETA_PRUNE_SYNC");
+    if (ec || directory_syncs != 2 || file_syncs != 1 ||
+        std::filesystem::exists(manifest) ||
+        std::filesystem::exists(data_dir / "bucket-9.rfrag-0")) {
+        std::cerr << "legacy cleanup comparison did not restore 1 file + 2 directory syncs\n";
+        return 1;
+    }
+
+    std::cout << "finalization: file_syncs=1 directory_syncs=1 stale_states=8\n"
+              << "legacy comparison: file_syncs=1 directory_syncs=2\n"
+              << "fragmented run metadata recovery test passed\n";
     return 0;
 }

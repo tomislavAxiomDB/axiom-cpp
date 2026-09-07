@@ -1,0 +1,82 @@
+#!/usr/bin/env bpftrace
+// Usage: sudo bpftrace bench/block_request_trace.bt MAJOR MINOR SECONDS
+// Sample 1/256 of reads and ALL non-reads (rare slow metadata writes matter).
+// Pair by live struct request*, NOT by LBA:
+// concurrent reads of a hot page are distinct requests. Reissues retain the
+// original sample and are counted. A completed pointer is removed before reuse.
+// Kernel BTF must expose request/q/disk and typed raw block tracepoints.
+// blk_mq_end_request alone is NOT sufficient: NVMe batch completions bypass it.
+// Diagnostic only: the probes themselves add overhead. Preserve stdout/stderr.
+BEGIN
+{
+  @began = nsecs;
+  printf("# anchor_mono_ns=%llu sample=reads:1/256,nonreads:all device=%d:%d\n", nsecs, $1, $2);
+  time("# anchor_utc=%Y-%m-%dT%H:%M:%SZ\n");
+  printf("# end_mono_ns issue_mono_ns op bytes sector comm latency_us hctx issue_cpu complete_cpu flags\n");
+}
+
+rawtracepoint:vmlinux:block_rq_issue
+{
+  $rq = args.rq;
+  $key = (uint64)$rq;
+  if ($rq->q->disk->major == $1 && $rq->q->disk->first_minor == $2) {
+    @issued = count();
+    if (@start[$key]) {
+      @reissued_samples = count();
+    } else if (($rq->cmd_flags & 255) != 0 || (rand & 255) == 0) {
+      @start[$key] = nsecs;
+      @bytes[$key] = $rq->__data_len;
+      @remaining[$key] = $rq->__data_len;
+      @sector[$key] = $rq->__sector;
+      @op[$key] = $rq->cmd_flags & 255;
+      @who[$key] = comm;
+      @hctx[$key] = $rq->mq_hctx->queue_num;
+      @issue_cpu[$key] = cpu;
+      @flags[$key] = $rq->cmd_flags;
+      @sampled = count();
+    }
+  }
+}
+
+rawtracepoint:vmlinux:block_rq_complete
+/@start[(uint64)args.rq]/
+{
+  $key = (uint64)args.rq;
+  if (args.nr_bytes < @remaining[$key]) {
+    @remaining[$key] -= args.nr_bytes;
+    @partial_completions = count();
+  } else {
+  $now = nsecs;
+  printf("%llu %llu %d %u %llu %s %llu %u %u %u %u\n", $now, @start[$key],
+         @op[$key], @bytes[$key], @sector[$key], @who[$key],
+         ($now - @start[$key]) / 1000, @hctx[$key], @issue_cpu[$key], cpu, @flags[$key]);
+  delete(@start[$key]);
+  delete(@bytes[$key]);
+  delete(@remaining[$key]);
+  delete(@sector[$key]);
+  delete(@op[$key]);
+  delete(@who[$key]);
+  delete(@hctx[$key]); delete(@issue_cpu[$key]); delete(@flags[$key]);
+  @completed_samples = count();
+  }
+}
+
+interval:s:1
+{
+  if (nsecs - @began >= $3 * 1000000000) { exit(); }
+}
+
+END
+{
+  // Counts permit checking coverage and samples still in flight at detach.
+  print(@issued);
+  print(@sampled);
+  print(@completed_samples);
+  print(@reissued_samples);
+  print(@partial_completions);
+  clear(@start); clear(@bytes); clear(@sector); clear(@op); clear(@who);
+  clear(@issued); clear(@sampled); clear(@completed_samples);
+  clear(@remaining); clear(@partial_completions);
+  clear(@hctx); clear(@issue_cpu); clear(@flags);
+  clear(@reissued_samples); clear(@began);
+}

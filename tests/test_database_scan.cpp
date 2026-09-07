@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -12,9 +13,94 @@
 #include <map>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
+#include <fcntl.h>
 #include <unistd.h>
+
+namespace axiom {
+
+// Deterministically publish the same immutable destination + source redirect
+// snapshot as a durable fragment commit, using real flushed SSTs. No timing
+// hooks, production callbacks, fake readers, or changes to the tiering engine.
+struct ScanCoverageTestPeer {
+    static std::vector<uint16_t> Buckets(Database& db) {
+        std::shared_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
+        std::vector<uint16_t> result;
+        for (const auto& entry : db.bucket_metadata_) result.push_back(entry.first);
+        std::sort(result.begin(), result.end());
+        return result;
+    }
+
+    static void Publish(Database& db, const std::vector<uint16_t>& sources,
+                        uint16_t output, const BucketMetadataRanges& ranges,
+                        bool enabled, bool bottom = false) {
+        std::unique_lock<std::shared_mutex> lifetime(db.routed_resolver_lifetime_mutex_);
+        std::unique_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
+        BucketMetadata snapshot = *db.bucket_metadata_.at(output);
+        snapshot.published_key_ranges = ranges;
+        db.PublishBucketMetadataLocked(output, std::move(snapshot));
+        db.bucket_route_range_redirects_.clear();
+        db.bottom_transition_.active = false;
+        db.bottom_transition_.old_bucket.reset();
+        db.bottom_transition_.ranges.clear();
+        if (!enabled) return;
+        for (size_t i = 0; i < sources.size(); ++i) {
+            if (bottom && i == 0) {
+                db.bottom_transition_.active = true;
+                db.bottom_transition_.output_complete = false;
+                db.bottom_transition_.old_bucket = sources[i];
+                db.bottom_transition_.new_bucket = output;
+                db.bottom_transition_.ranges = ranges;
+            } else {
+                db.bucket_route_range_redirects_[sources[i]] =
+                    Database::BucketRangeRedirect{output, ranges};
+            }
+        }
+    }
+
+    static bool PersistOutput(Database& db, uint16_t output) {
+        std::shared_ptr<const BucketMetadata> snapshot;
+        {
+            std::shared_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
+            snapshot = db.bucket_metadata_.at(output);
+        }
+        return !snapshot->save_runmeta_atomic(db.config_.data_directory);
+    }
+
+    static bool LeasesReleased(Database& db) {
+        for (uint16_t bucket : Buckets(db)) {
+            if (db.bucket_reader_refs_[bucket].load(std::memory_order_acquire) != 0)
+                return false;
+        }
+        return true;
+    }
+
+    static std::shared_ptr<const BucketMetadata> HideOutput(Database& db, uint16_t output) {
+        std::unique_lock<std::shared_mutex> lifetime(db.routed_resolver_lifetime_mutex_);
+        std::unique_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
+        auto snapshot = db.bucket_metadata_.at(output);
+        db.RetireBucketMetadataLocked(output);
+        return snapshot;
+    }
+
+    static void RestoreOutput(Database& db, const BucketMetadata& snapshot) {
+        std::unique_lock<std::shared_mutex> lifetime(db.routed_resolver_lifetime_mutex_);
+        std::unique_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
+        db.PublishBucketMetadataLocked(static_cast<uint16_t>(snapshot.bucket_number), snapshot);
+    }
+
+    static void SetRedirect(Database& db, uint16_t source, uint16_t output,
+                            const BucketMetadataRanges& ranges) {
+        std::unique_lock<std::shared_mutex> lifetime(db.routed_resolver_lifetime_mutex_);
+        std::unique_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
+        db.bucket_route_range_redirects_[source] =
+            Database::BucketRangeRedirect{output, ranges};
+    }
+};
+
+}  // namespace axiom
 
 namespace {
 
@@ -136,8 +222,230 @@ axiom::DatabaseConfig Config(const std::string& dir, bool aligned,
     return c;
 }
 
+bool CheckCoveredSources() {
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() /
+        ("axiom-scan-coverage-" + std::to_string(::getpid()));
+    struct Cleanup {
+        std::filesystem::path path;
+        ~Cleanup() { std::error_code ec; std::filesystem::remove_all(path, ec); }
+    } cleanup{dir};
+    auto config = Config(dir.string(), true);
+    config.k_l0 = 8;
+    config.k_general = 8;
+    config.l0_max_generations = 8;
+    config.coalesced_l0_flush = false;
+    config.fused_l0_promotion = false;
+    Model model;
+    {
+        axiom::Database db(config);
+        std::vector<uint16_t> known;
+        auto flush_one = [&]() -> uint16_t {
+            db.ForceFlush();
+            auto now = axiom::ScanCoverageTestPeer::Buckets(db);
+            std::vector<uint16_t> added;
+            std::set_difference(now.begin(), now.end(), known.begin(), known.end(),
+                                std::back_inserter(added));
+            known = std::move(now);
+            if (added.size() != 1) {
+                std::cerr << "coverage fixture expected one new run, got "
+                          << added.size() << '\n';
+                return UINT16_MAX;
+            }
+            return added.front();
+        };
+        for (uint64_t key = 0; key < 32; key += 2)
+            if (!Put(db, model, key, 1, 120)) return false;
+        const uint16_t source_a = flush_one();
+        for (uint64_t key = 0; key < 32; ++key)
+            if (!Put(db, model, key, 2, 120)) return false;
+        const uint16_t source_b = flush_one();
+        // The destination contains two disjoint durable intervals, with a gap
+        // and a trailing suffix still present only in the input runs.
+        for (uint64_t key = 0; key < 28; ++key) {
+            if (key >= 16 && key < 24) continue;
+            if (!Put(db, model, key, 2, 120)) return false;
+        }
+        const uint16_t output = flush_one();
+        if (source_a == UINT16_MAX || source_b == UINT16_MAX || output == UINT16_MAX)
+            return false;
+        const std::vector<uint16_t> sources{source_a, source_b};
+        axiom::BucketMetadataRanges ranges;
+        ranges.emplace_back(EncodeKey(0), EncodeKey(15));
+        ranges.emplace_back(EncodeKey(24), EncodeKey(27));
+        axiom::ScanCoverageTestPeer::Publish(db, sources, output, ranges, false);
+        if (!axiom::ScanCoverageTestPeer::PersistOutput(db, output)) return false;
+
+        auto counted = [&](uint64_t start, size_t limit, uint64_t pages,
+                           uint64_t waves, const char* label) {
+            const auto before = db.GetScanStats();
+            if (!CheckScan(db, model, EncodeKey(start), limit, label)) return false;
+            const auto after = db.GetScanStats();
+            const uint64_t actual_pages = after.pages_read - before.pages_read;
+            const uint64_t actual_waves = after.waves - before.waves;
+            const uint64_t deferred = after.runs_deferred - before.runs_deferred;
+            const uint64_t resumed = after.runs_resumed - before.runs_resumed;
+            std::cout << label << " pages=" << actual_pages
+                      << " waves=" << actual_waves << " deferred=" << deferred
+                      << " resumed=" << resumed << '\n';
+            if (actual_pages != pages || actual_waves != waves) {
+                std::cerr << label << " expected pages=" << pages
+                          << " waves=" << waves << '\n';
+                return false;
+            }
+            if ((pages == 1 && (deferred != 2 || resumed != 0)) ||
+                (waves == 2 && (deferred != 2 || resumed != 2))) return false;
+            return true;
+        };
+        if (!counted(2, 3, 3, 1, "coverage control")) return false;
+        axiom::ScanCoverageTestPeer::Publish(db, sources, output, ranges, true);
+        if (!counted(2, 3, 1, 1, "covered sources deferred")) return false;
+        if (!counted(15, 1, 1, 1, "inclusive coverage end")) return false;
+        if (!counted(15, 2, 3, 2, "boundary sources batched")) return false;
+        const auto hidden_output = axiom::ScanCoverageTestPeer::HideOutput(db, output);
+        const bool missing_ok = counted(2, 3, 2, 1, "missing output keeps sources");
+        axiom::ScanCoverageTestPeer::RestoreOutput(db, *hidden_output);
+        if (!missing_ok) return false;
+        for (uint16_t source : sources)
+            axiom::ScanCoverageTestPeer::SetRedirect(db, source, source, ranges);
+        if (!counted(2, 3, 3, 1, "self redirects keep sources")) return false;
+        axiom::ScanCoverageTestPeer::Publish(db, sources, output, ranges, true);
+        axiom::ScanCoverageTestPeer::SetRedirect(db, output, source_a, ranges);
+        if (!counted(2, 3, 3, 1, "chained redirects keep sources")) return false;
+        axiom::ScanCoverageTestPeer::Publish(db, sources, output, ranges, true);
+        for (uint64_t start : {0, 1, 14, 15, 16, 23, 24, 25, 27, 28, 31, 32}) {
+            for (size_t limit : {size_t{1}, size_t{2}, size_t{5}, size_t{40}}) {
+                if (!CheckScan(db, model, EncodeKey(start), limit, "coverage edges"))
+                    return false;
+            }
+        }
+        if (!CheckScan(db, model, Key{}, 40, "empty start")) return false;
+        axiom::ScanCoverageTestPeer::Publish(db, sources, output, ranges, true, true);
+        if (!counted(2, 3, 1, 1, "bottom source deferred")) return false;
+
+        // A newer independent run, then a newer memtable version, must remain
+        // visible: only the explicitly named merge sources may be deferred.
+        if (!Put(db, model, 4, 8, 120) || flush_one() == UINT16_MAX ||
+            !Put(db, model, 2, 9, 120)) return false;
+        if (!CheckScan(db, model, EncodeKey(0), 20, "unrelated newer versions"))
+            return false;
+
+        std::atomic<bool> failed{false};
+        std::vector<std::thread> readers;
+        for (uint64_t reader = 0; reader < 4; ++reader) {
+            readers.emplace_back([&, reader] {
+                std::mt19937_64 rng(17 + reader);
+                for (size_t scan = 0; scan < 500; ++scan) {
+                    if (!CheckScan(db, model, EncodeKey(rng() % 34),
+                                   1 + rng() % 40, "replaced coverage snapshot")) {
+                        failed.store(true, std::memory_order_relaxed);
+                        return;
+                    }
+                }
+            });
+        }
+        for (size_t replacement = 0; replacement < 500; ++replacement) {
+            axiom::ScanCoverageTestPeer::Publish(
+                db, sources, output, ranges, replacement % 2 == 0,
+                replacement % 3 == 0);
+        }
+        for (auto& reader : readers) reader.join();
+        if (failed.load() || !axiom::ScanCoverageTestPeer::LeasesReleased(db))
+            return false;
+        axiom::ScanCoverageTestPeer::Publish(db, sources, output, {}, false);
+        if (!axiom::ScanCoverageTestPeer::PersistOutput(db, output)) return false;
+        db.ForceFlush();
+        db.Shutdown();
+    }
+    {
+        axiom::Database db(config);
+        if (!CheckScan(db, model, Key{}, 40, "coverage fixture reopen")) return false;
+        db.Shutdown();
+    }
+    return true;
+}
+
+bool CheckScanStopsAtLimit() {
+    const std::filesystem::path dir =
+        std::filesystem::temp_directory_path() /
+        ("axiom-scan-limit-" + std::to_string(::getpid()));
+    struct Cleanup {
+        std::filesystem::path path;
+        ~Cleanup() { std::error_code e; std::filesystem::remove_all(path, e); }
+    } cleanup{dir};
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+
+    axiom::Database db(Config(dir.string(), true));
+    Model model;
+    // One record fills the 4094-byte page payload exactly: key varint (1),
+    // key (8), value varint (2), value (4083). Advancing past any emitted
+    // record therefore decodes a new page. No cache or concurrent writers.
+    for (uint64_t key = 0; key < 16; ++key) {
+        if (!Put(db, model, key, 1, 4083)) return false;
+    }
+    db.ForceFlush();
+
+    // Run in a fresh process so the adaptive initial read size starts from
+    // its default. Both limits request one page per wave at this geometry.
+    for (size_t limit : {size_t{1}, size_t{3}}) {
+        const auto before = db.GetScanStats();
+        if (!CheckScan(db, model, EncodeKey(0), limit, "stop-at-limit"))
+            return false;
+        const auto after = db.GetScanStats();
+        const uint64_t pages = after.pages_read - before.pages_read;
+        const uint64_t decoded = after.pages_decoded - before.pages_decoded;
+        const uint64_t waves = after.waves - before.waves;
+        const uint64_t disk_items = after.disk_items - before.disk_items;
+        if (disk_items != limit || pages != limit || decoded != limit ||
+            waves != limit || after.errors != before.errors) {
+            std::cerr << "scan advanced after its limit: limit=" << limit
+                      << " disk_items=" << disk_items << " pages=" << pages
+                      << " decoded=" << decoded << " waves=" << waves << '\n';
+            return false;
+        }
+        std::cout << "scan stopped at limit=" << limit << " pages=" << pages
+                  << " decoded=" << decoded << " waves=" << waves << '\n';
+    }
+
+    // Corrupt ONLY the second page of this test's private SST. A one-record
+    // result is already complete on page zero and must still succeed; asking
+    // for two records must continue to surface the decoder error. This also
+    // guards against merely hiding errors instead of eliminating the read.
+    std::filesystem::path sstable;
+    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+        if (entry.path().extension() != ".sst") continue;
+        if (!sstable.empty()) {
+            std::cerr << "scan-limit fixture unexpectedly has multiple SSTs\n";
+            return false;
+        }
+        sstable = entry.path();
+    }
+    if (sstable.empty()) return false;
+    const int fd = ::open(sstable.c_str(), O_WRONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    const uint8_t invalid_header[2] = {0, 0};
+    const bool corrupted =
+        ::pwrite(fd, invalid_header, sizeof(invalid_header), 4096) ==
+            static_cast<ssize_t>(sizeof(invalid_header)) &&
+        ::fsync(fd) == 0;
+    const int close_result = ::close(fd);
+    if (!corrupted || close_result != 0) return false;
+    if (!CheckScan(db, model, EncodeKey(0), 1, "unneeded-corrupt-page"))
+        return false;
+    std::vector<axiom::Database::ScanRecord> got;
+    const Key start = EncodeKey(0);
+    if (db.Scan(start.data(), start.size(), 2, got, ec) ||
+        ec != std::errc::io_error) {
+        std::cerr << "scan failed to report corruption inside its limit\n";
+        return false;
+    }
+    db.Shutdown();
+    return true;
+}
+
 bool RunCase(bool aligned, size_t value_len, uint64_t key_space,
-             const char* label, size_t page_cache_bytes = 0) {
+             const char* label, size_t page_cache_bytes = 0,
+             bool check_scan_feedback = false) {
     const std::filesystem::path dir =
         std::filesystem::temp_directory_path() /
         ("axiom-scan-" + std::string(label) + "-" + std::to_string(::getpid()));
@@ -185,7 +493,35 @@ bool RunCase(bool aligned, size_t value_len, uint64_t key_space,
     }
     {
         axiom::Database db(config);
-        if (!CheckMany(db, model, rng, key_space, "reopened")) return false;
+        auto& scheduler = axiom::IoScheduler::Instance();
+        const auto before = scheduler.GetStats();
+        // Real disk scans must feed latency mode without opting into the
+        // legacy admission path. Hold the ENTIRE background budget throughout
+        // the scans: a foreground admission regression times this test out.
+        const size_t held_bytes = before.bg_cap_units * 4096;
+        const auto held = check_scan_feedback
+            ? scheduler.Acquire(axiom::IoAccount::kCompactWrite, held_bytes)
+            : axiom::IoScheduler::Ticket{};
+        const bool scanned = CheckMany(db, model, rng, key_space, "reopened");
+        scheduler.Complete(held, 1, held_bytes);
+        if (!scanned) return false;
+        if (check_scan_feedback) {
+            const auto after = scheduler.GetStats();
+            const auto& a = after.classes[axiom::IoAccount::kScanRead];
+            const auto& b = before.classes[axiom::IoAccount::kScanRead];
+            if (after.mode != axiom::IoScheduler::Mode::kLatency ||
+                a.grants <= b.grants || a.service_ns <= b.service_ns ||
+                a.queue_ns != 0 || after.ticks <= before.ticks ||
+                after.bg_inflight_units != 0) {
+                std::cerr << "real scans did not provide nonblocking feedback: grants="
+                          << a.grants - b.grants << " queue_ns=" << a.queue_ns
+                          << " ticks=" << after.ticks - before.ticks << '\n';
+                return false;
+            }
+            std::cout << "real scan feedback: grants=" << a.grants - b.grants
+                      << " queue_ns=" << a.queue_ns
+                      << " ticks=" << after.ticks - before.ticks << '\n';
+        }
         const auto stats = db.GetScanStats();
         if (stats.scans == 0 || stats.items == 0 || stats.pages_read == 0) {
             std::cerr << label << ": scan stats did not count\n";
@@ -213,10 +549,23 @@ bool RunCase(bool aligned, size_t value_len, uint64_t key_space,
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     ::setenv("AXIOM_WAL_DIRECT", "0", 1);
     ::setenv("AXIOM_WAL_SFR", "0", 1);
     ::setenv("AXIOM_TRLMAP_LAZY_SEGS", "1", 1);
+    if (argc == 2 && std::string(argv[1]) == "--check-scan-coverage") {
+        ::setenv("AXIOM_IO_SCHED_MODE", "off", 1);
+        return CheckCoveredSources() ? 0 : 1;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--check-scan-limit") {
+        ::setenv("AXIOM_IO_SCHED_MODE", "off", 1);
+        return CheckScanStopsAtLimit() ? 0 : 1;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--check-scan-feedback") {
+        ::setenv("AXIOM_IO_SCHED_MODE", "latency", 1);
+        ::unsetenv("AXIOM_SCAN_IO_SCHED");
+        return RunCase(true, 120, 6000, "scan-feedback", 0, true) ? 0 : 1;
+    }
     // Aligned pages (the production shape): records never straddle.
     if (!RunCase(true, 120, 6000, "aligned-120b")) return 1;
     // Unaligned pages with records that straddle page boundaries.
