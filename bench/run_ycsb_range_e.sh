@@ -208,6 +208,10 @@ if [[ ${foreground} != true ]]; then
     --setenv=RANGE_E_AXIOM_FOLD_IDLE_MS="${axiom_fold_idle_ms}" \
     --setenv=RANGE_E_WORKLOAD_LETTER="${wl}" --setenv=RANGE_E_DIST="${dist}" \
     --setenv=RANGE_E_REUSE_DB="${reuse_db}" \
+    --setenv=RANGE_E_PROFILE_ROOT="${RANGE_E_PROFILE_ROOT:-}" \
+    --setenv=RANGE_E_PROFILE_MODE="${RANGE_E_PROFILE_MODE:-full}" \
+    --setenv=RANGE_E_PROFILE_INTERVAL_MS="${RANGE_E_PROFILE_INTERVAL_MS:-0}" \
+    --setenv=RANGE_E_PROFILE_DEVICE="${RANGE_E_PROFILE_DEVICE:-nvme1n1}" \
     "${result_dir}/runner.sh"
   printf '[range-e-tracked] unit=%s.service result_dir=%s status=%s/tracked-service.status\n' \
     "${unit}" "${result_dir}" "${result_dir}"
@@ -362,17 +366,36 @@ sleep 1
 ycsb_pid=$(pgrep -P "${ycsb_wrapper_pid}" -x ycsb || pgrep -x ycsb | head -1 || true)
 printf 'ycsb_pid=%s\n' "${ycsb_pid:-unknown}" >> "${status}"
 rss_pid=""
+profile_pid=""
 if [[ -n ${ycsb_pid} ]]; then
   "${repo_root}/bench/sample_process_rss.sh" "${ycsb_pid}" \
     "${result_dir}/fast-rss-samples.tsv" 250 "${result_dir}/fast-rss-peak" \
     > "${result_dir}/rss-sampler.log" 2>&1 &
   rss_pid=$!
+  if [[ ${engine} == axiom && -n ${RANGE_E_PROFILE_ROOT:-} ]]; then
+    if [[ /proc/${ycsb_pid}/exe -ef ${ycsb} ]]; then
+      profile_dir=$(mktemp -d "${RANGE_E_PROFILE_ROOT%/}/axiom-${tag}.XXXXXXXX")
+      printf 'profile_dir=%s\n' "${profile_dir}" >> "${status}"
+      bash "${repo_root}/bench/profile_axiom_process.sh" "${ycsb_pid}" "${profile_dir}" \
+        49 "${RANGE_E_PROFILE_MODE:-full}" \
+        > "${result_dir}/profile-launcher.log" 2>&1 &
+      profile_pid=$!
+    else
+      printf 'profile refused: PID does not match the configured binary\n' >&2
+      printf 'profile_refused=binary-mismatch\n' >> "${status}"
+    fi
+  fi
 fi
 set +e
 wait "${ycsb_wrapper_pid}"; exit_code=$?
 set -e
 kill "${iostat_pid}" 2>/dev/null || true; wait "${iostat_pid}" 2>/dev/null || true
 [[ -n ${rss_pid} ]] && { kill "${rss_pid}" 2>/dev/null || true; wait "${rss_pid}" 2>/dev/null || true; }
+if [[ -n ${profile_pid} ]]; then
+  profile_exit=0
+  wait "${profile_pid}" || profile_exit=$?
+  printf 'profile_exit=%s\n' "${profile_exit}" >> "${status}"
+fi
 
 run_fiocal "${tag}-post" "${result_dir}/fiocal-post.log"
 

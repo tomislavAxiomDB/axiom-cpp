@@ -62,6 +62,34 @@ int main() {
         }
     }
 
-    std::cout << "TRLMap 16-value provenance retirement test passed\n";
+    // A legal K=64 layout can still have an entry wider than a machine word:
+    // 1 continuation + 54 fingerprint + 16 value bits. Exercise high value
+    // bits and survivor copies through the shared pack/unpack callers.
+    axiom::TRLMap wide_map(uint64_t{1} << 10, 54, 16, 1, "", false);
+    wide_map.SetInsertDeltaCap(0);
+    std::vector<uint64_t> wide_hashes;
+    for (uint64_t i = 1; i <= 1024; ++i)
+        wide_hashes.push_back(i * UINT64_C(0x9e3779b97f4a7c15));
+    std::sort(wide_hashes.begin(), wide_hashes.end());
+    wide_map.PutHashBatch(wide_hashes.data(), wide_hashes.size(), 50000, std::string());
+    wide_map.PutHashBatch(wide_hashes.data(), wide_hashes.size(), 65534, std::string());
+    for (uint64_t hash : wide_hashes) {
+        if (!Contains(wide_map.GetByHash(hash), 50000) ||
+            !Contains(wide_map.GetByHash(hash), 65534)) {
+            std::cerr << "wide packed insertion lost high value bits\n";
+            return 1;
+        }
+    }
+    std::vector<std::vector<uint64_t>> wide_retirement{wide_hashes};
+    wide_map.RemoveRoutesByHashBatchesIncremental(wide_retirement, {50000});
+    for (uint64_t hash : wide_hashes) {
+        if (Contains(wide_map.GetByHash(hash), 50000) ||
+            !Contains(wide_map.GetByHash(hash), 65534)) {
+            std::cerr << "wide packed retirement changed a surviving entry\n";
+            return 1;
+        }
+    }
+
+    std::cout << "TRLMap multi-value and wide-entry retirement tests passed\n";
     return 0;
 }

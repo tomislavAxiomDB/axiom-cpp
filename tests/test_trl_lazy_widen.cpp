@@ -55,6 +55,15 @@ int main() {
         return 1;
     }
     const auto pending = map.GetLevelLayout();
+    {
+        auto freeze = map.AcquireSweepWidthFreeze();
+        const unsigned child_bits = map.MinChunkPrefixBitsWidthFrozen({kBottom});
+        const unsigned parent_bits = map.MinChunkPrefixBitsWidthFrozen({kBottom}, true);
+        if (child_bits != parent_bits + 1) {
+            std::cerr << "streaming domains must include whole lazy parents\n";
+            return 1;
+        }
+    }
     if (pending.size() != 2 ||
         pending[kBottomLevel].cfg.bitSpacePower != 15 ||
         pending[kBottomLevel].cfg.lookaheadBits != 5 ||

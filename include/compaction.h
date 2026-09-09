@@ -111,11 +111,14 @@ struct ExternalRouteInnerPlan {
 // Spend only spare space in the existing gate after admitting a whole journal
 // domain. Children share its record arrays and destination debt; their fixed
 // scratch and simultaneous map-replacement overlap are charged separately.
+// Streaming callers may disable the whole-domain preference and pass their
+// per-buffer worker share; the byte/geometry limits are identical either way.
 ExternalRouteInnerPlan PlanExternalRouteInnerParallel(
     uint64_t whole_workspace_bytes, uint64_t available_bytes,
     uint64_t map_transient_bytes, size_t count, size_t mask_bytes,
     size_t block_records, unsigned domain_bits,
-    unsigned mutation_chunk_prefix_bits, size_t route_workers);
+    unsigned mutation_chunk_prefix_bits, size_t route_workers,
+    bool preserve_whole_domain_concurrency = true);
 
 // Conservative allocator-visible growth of packed destination entry buffers
 // when at most `output_records` routes are inserted across at most

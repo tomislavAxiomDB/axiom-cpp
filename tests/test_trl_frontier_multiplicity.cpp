@@ -657,6 +657,53 @@ int main() {
         return 1;
     }
 
+    // Sparse source frontiers leave long untouched packed intervals on both
+    // sides of the changed runs. The first two passes remove one witness from
+    // selected two-entry runs, then empty those runs; the final pass consumes
+    // every survivor. Check exact counts and all still-live source witnesses.
+    axiom::TRLMap sparse_source_map(uint64_t{1} << 14, 4, 4, 1, "", false);
+    sparse_source_map.SetInsertDeltaCap(0);
+    sparse_source_map.NotifyBucketCreated(kSource);
+    sparse_source_map.NotifyBucketCreated(kDestination);
+    std::vector<uint64_t> sparse_all;
+    std::vector<uint64_t> sparse_first;
+    std::vector<uint64_t> sparse_second;
+    std::vector<uint64_t> sparse_remaining;
+    for (uint32_t slot = 3; slot < 8000; slot += 3) {
+        for (uint32_t la : {1u, 2u}) {
+            const uint64_t hash = hash_for(slot, la, slot + la);
+            sparse_all.push_back(hash);
+            if ((slot / 3u) % 97u != 0) sparse_remaining.push_back(hash);
+            else if (la == 1u) sparse_first.push_back(hash);
+            else sparse_second.push_back(hash);
+        }
+    }
+    sparse_source_map.PutHashBatch(sparse_all.data(), sparse_all.size(),
+                                   kSource, std::string());
+    size_t sparse_moved = 0;
+    for (auto* frontier : {&sparse_first, &sparse_second, &sparse_remaining}) {
+        {
+            auto freeze = sparse_source_map.AcquireSweepWidthFreeze();
+            std::vector<uint8_t> provenance(frontier->size(), 1);
+            const auto stats = sparse_source_map.RelocatePublishedHashBatchWidthFrozen(
+                frontier->data(), provenance.data(), frontier->size(), 1,
+                kDestination, {kSource}, -1, true);
+            sparse_moved += frontier->size();
+            if (stats.removed_routes != frontier->size() ||
+                sparse_source_map.CountPackedEntriesForValuesWidthFrozen({kSource}) !=
+                    sparse_all.size() - sparse_moved ||
+                sparse_source_map.CountPackedEntriesForValuesWidthFrozen({kDestination}) !=
+                    sparse_moved) return 1;
+        }
+        for (uint64_t hash : *frontier)
+            if (!ExpectRoute(sparse_source_map, hash, kDestination, true,
+                             "coalesced source interval destination")) return 1;
+        if (frontier != &sparse_remaining)
+            for (uint64_t hash : sparse_remaining)
+                if (!ExpectRoute(sparse_source_map, hash, kSource, true,
+                                 "untouched source interval survivor")) return 1;
+    }
+
     std::cout << "TRLMap frontier multiplicity test passed\n";
     return 0;
 }

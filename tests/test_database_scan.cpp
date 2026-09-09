@@ -98,6 +98,22 @@ struct ScanCoverageTestPeer {
         db.bucket_route_range_redirects_[source] =
             Database::BucketRangeRedirect{output, ranges};
     }
+
+    static void PendingSequence(Database& db, uint16_t source, uint16_t output,
+                                bool enable) {
+        const auto range = db.bucket_id_allocator_->GetRunSeqRange(source);
+        if (!range) std::abort();
+        {
+            std::lock_guard<std::mutex> lock(db.compacting_mutex_);
+            if (enable) db.pending_merge_outputs_[output] = {source};
+            else db.pending_merge_outputs_.erase(output);
+        }
+        std::unique_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
+        BucketMetadata snapshot = *db.bucket_metadata_.at(output);
+        snapshot.pending_compaction_max_seq = enable
+            ? std::optional<uint64_t>(range->second) : std::nullopt;
+        db.PublishBucketMetadataLocked(output, std::move(snapshot));
+    }
 };
 
 }  // namespace axiom
@@ -364,6 +380,58 @@ bool CheckCoveredSources() {
     return true;
 }
 
+bool CheckPendingRecency() {
+    const auto dir = std::filesystem::temp_directory_path() /
+        ("axiom-pending-recency-" + std::to_string(::getpid()));
+    struct Cleanup {
+        std::filesystem::path path;
+        ~Cleanup() { std::error_code ec; std::filesystem::remove_all(path, ec); }
+    } cleanup{dir};
+    auto config = Config(dir.string(), true);
+    config.k_l0 = 8;
+    config.k_general = 8;
+    config.l0_max_generations = 8;
+    config.coalesced_l0_flush = false;
+    config.fused_l0_promotion = false;
+    axiom::Database db(config);
+    Model scratch;
+    auto write_run = [&](uint64_t version) -> uint16_t {
+        const auto before = axiom::ScanCoverageTestPeer::Buckets(db);
+        if (!Put(db, scratch, 42, version, 120)) return UINT16_MAX;
+        db.ForceFlush();
+        const auto after = axiom::ScanCoverageTestPeer::Buckets(db);
+        std::vector<uint16_t> added;
+        std::set_difference(after.begin(), after.end(), before.begin(), before.end(),
+                            std::back_inserter(added));
+        return added.size() == 1 ? added.front() : UINT16_MAX;
+    };
+    const uint16_t source = write_run(1);
+    const uint16_t newer = write_run(2);
+    // Materialize an old source's compaction image after the independent
+    // newer run. The test peer assigns its actual logical source frontier,
+    // exactly as a streaming publication does; wall-clock creation is not
+    // recency. All data/fences/readers are real flushed disk objects.
+    const uint16_t output = write_run(1);
+    if (source == UINT16_MAX || newer == UINT16_MAX || output == UINT16_MAX)
+        return false;
+    axiom::ScanCoverageTestPeer::PendingSequence(db, source, output, true);
+    Model expected;
+    expected[EncodeKey(42)] = MakeValue(42, 2, 120);
+    std::vector<uint8_t> value;
+    std::error_code error;
+    const auto key = EncodeKey(42);
+    const bool got = db.Get(key.data(), key.size(), value, error);
+    const bool scanned = CheckScan(db, expected, key, 1, "partial output recency");
+    axiom::ScanCoverageTestPeer::PendingSequence(db, source, output, false);
+    if (!got || error || value != expected.begin()->second || !scanned) {
+        std::cerr << "partial output hid an unrelated newer disk version\n";
+        return false;
+    }
+    db.Shutdown();
+    std::cout << "pending compaction recency passed for point and range reads\n";
+    return true;
+}
+
 bool CheckScanStopsAtLimit() {
     const std::filesystem::path dir =
         std::filesystem::temp_directory_path() /
@@ -553,6 +621,8 @@ int main(int argc, char** argv) {
     ::setenv("AXIOM_WAL_DIRECT", "0", 1);
     ::setenv("AXIOM_WAL_SFR", "0", 1);
     ::setenv("AXIOM_TRLMAP_LAZY_SEGS", "1", 1);
+    if (argc == 2 && std::string(argv[1]) == "--check-pending-recency")
+        return CheckPendingRecency() ? 0 : 1;
     if (argc == 2 && std::string(argv[1]) == "--check-scan-coverage") {
         ::setenv("AXIOM_IO_SCHED_MODE", "off", 1);
         return CheckCoveredSources() ? 0 : 1;

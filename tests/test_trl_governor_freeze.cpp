@@ -542,6 +542,80 @@ int main() {
         }
     }
 
+    // Width-only migration must not depend on the route pool it excludes.
+    // Occupy every lane, keep point reads active, and force a populated
+    // identity migration across four independently owned topology segments.
+    axiom::CompactionRoutePipeline occupied_pool(4);
+    axiom::TRLMap rela_map(uint64_t{1} << 24, 8, 1, 1, "", false);
+    rela_map.SetInsertDeltaCap(0);
+    rela_map.SetMigrationRoutePipeline(&occupied_pool);
+    std::vector<uint64_t> rela_hashes;
+    for (size_t i = 0; i < 200000; ++i) {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        rela_hashes.push_back(state);
+    }
+    std::sort(rela_hashes.begin(), rela_hashes.end());
+    rela_map.PutHashBatch(rela_hashes.data(), rela_hashes.size(), 0, std::string());
+    std::promise<void> release_pool;
+    auto released = release_pool.get_future().share();
+    std::atomic<size_t> occupied{0};
+    const auto occupied_batch = occupied_pool.CreateBatch();
+    for (size_t lane = 0; lane < 4; ++lane) {
+        occupied_pool.Submit(occupied_batch, [&] {
+            occupied.fetch_add(1, std::memory_order_release);
+            released.wait();
+        });
+    }
+    while (occupied.load(std::memory_order_acquire) != 4)
+        std::this_thread::yield();
+    std::atomic<bool> rela_reader_stop{false};
+    std::atomic<uint64_t> rela_read_misses{0};
+    std::thread rela_reader([&] {
+        size_t next = 0;
+        while (!rela_reader_stop.load(std::memory_order_acquire)) {
+            if (!HasValue(rela_map.GetByHash(rela_hashes[next++ % rela_hashes.size()]), 0))
+                rela_read_misses.fetch_add(1, std::memory_order_relaxed);
+        }
+    });
+    auto rela_future = std::async(std::launch::async, [&] {
+        return rela_map.WidenLevelValueSpace(0, 4);
+    });
+    const bool rela_blocked = rela_future.wait_for(5s) != std::future_status::ready;
+    release_pool.set_value();
+    occupied_pool.Wait(occupied_batch);
+    const bool rela_ok = rela_future.get();
+    rela_reader_stop.store(true, std::memory_order_release);
+    rela_reader.join();
+    const auto rela_memory = occupied_pool.GetRouteMemoryStats();
+    if (rela_blocked || !rela_ok || rela_read_misses.load() != 0 ||
+        rela_map.GetMemoryBreakdown().migrating ||
+        rela_map.GetLevelPackedEntryCount(0) != rela_hashes.size() ||
+        rela_map.GetLevelLayout()[0].cfg.valueBits != 2 ||
+        occupied_pool.GetStats().submitted != 4 ||
+        rela_memory.map_transient_reserved_peak_bytes == 0 ||
+        rela_memory.map_transient_reserved_peak_bytes > (8ULL << 20) ||
+        rela_memory.gate_reserved_live_bytes != 0) {
+        std::cerr << "parallel width migration failed: blocked=" << rela_blocked
+                  << " misses=" << rela_read_misses.load()
+                  << " peak=" << rela_memory.map_transient_reserved_peak_bytes << '\n';
+        return 1;
+    }
+    for (uint64_t hash : rela_hashes) {
+        if (!HasValue(rela_map.GetByHash(hash), 0)) {
+            std::cerr << "parallel width migration lost a resident route\n";
+            return 1;
+        }
+    }
+    rela_map.PutHashBatch(rela_hashes.data(), rela_hashes.size(), 3, std::string());
+    for (uint64_t hash : rela_hashes) {
+        if (!HasValue(rela_map.GetByHash(hash), 3)) {
+            std::cerr << "parallel width migration lost a widened value\n";
+            return 1;
+        }
+    }
+
     std::cout << "TRLMap governor freeze test passed\n";
     return 0;
 }

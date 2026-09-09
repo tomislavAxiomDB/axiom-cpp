@@ -2,6 +2,8 @@
 #include "bucket_metadata.h"
 #include "compaction_route_pipeline.h"
 #include "published_route_sort.h"
+#include "packed_route_bits.h"
+#include "phase_trace.h"
 #include "debug_flight_recorder.h"
 #include "vma_name.h"
 #include <pthread.h>
@@ -1969,21 +1971,8 @@ void TRLMap::ReleaseAllWriterSlots() {
 
 // Helper to pack bits into a byte array at a bit offset (used by AppendL0LogEntry and below)
 static inline void PackBits(uint8_t* data, size_t bitOffset, uint64_t value, uint32_t numBits) {
-    size_t byteIdx = bitOffset / 8;
-    size_t bitIdx = bitOffset % 8;
-    for (uint32_t i = 0; i < numBits; i++) {
-        uint64_t bit = (value >> i) & 1;
-        if (bit) {
-            data[byteIdx] |= (1 << bitIdx);
-        } else {
-            data[byteIdx] &= ~(1 << bitIdx);
-        }
-        bitIdx++;
-        if (bitIdx >= 8) {
-            bitIdx = 0;
-            byteIdx++;
-        }
-    }
+    assert(numBits <= 64);
+    detail::StorePackedRouteBits(data, bitOffset, value, numBits);
 }
 
 void TRLMap::AppendL0LogEntry(const Layout& lay, uint64_t hash, uint16_t value) {
@@ -2275,25 +2264,8 @@ void TRLMap::StopCheckpointWorker() {
 }
 
 static inline uint64_t UnpackBits(const uint8_t* data, size_t bitOffset, uint32_t numBits) {
-    size_t byteIdx = bitOffset / 8;
-    size_t bitIdx = bitOffset % 8;
-    uint64_t result = 0;
-    for (uint32_t i = 0; i < numBits; i++) {
-        uint64_t bit = (data[byteIdx] >> bitIdx) & 1;
-        result |= (bit << i);
-        bitIdx++;
-        if (bitIdx >= 8) {
-            bitIdx = 0;
-            byteIdx++;
-        }
-    }
-    return result;
-}
-
-// Copy numBits from src to dst (safe for overlapping regions if copy order is correct).
-static inline void CopyEntryBits(uint8_t* data, size_t srcBitOffset, size_t dstBitOffset, uint32_t numBits) {
-    uint64_t val = UnpackBits(data, srcBitOffset, numBits);
-    PackBits(data, dstBitOffset, val, numBits);
+    assert(numBits <= 64);
+    return detail::LoadPackedRouteBits(data, bitOffset, numBits);
 }
 
 bool TRLMap::ReplayLegacyCheckpointLog(
@@ -4394,7 +4366,6 @@ void TRLMap::ReLaRepackChunk(Layout& snap, MigrationState& mig,
     // supported and never requested: K_t only rises.
     const uint8_t vb_old = old_lv.cfg.valueBits;
     const uint8_t vb_new = new_lv.cfg.valueBits;
-    const uint32_t bpe_old = old_lv.bitsPerEntry;
     const uint32_t bpe_new = new_lv.bitsPerEntry;
 
     const size_t heap = HeapAllocationSize(ec, bpe_new);
@@ -4418,34 +4389,171 @@ void TRLMap::ReLaRepackChunk(Layout& snap, MigrationState& mig,
         return;
     }
 
-    for (uint32_t i = 0; i < ec; ++i) {
-        const size_t sbo = static_cast<size_t>(i) * bpe_old;
-        const uint64_t cont = UnpackBits(src, sbo, 1);
-        const uint64_t la = UnpackBits(src, sbo + 1, la_old);
-        const uint64_t val = UnpackBits(src, sbo + 1 + la_old, vb_old);
-        // Stored la holds w valid bits right-aligned (high bits zero), w =
-        // this value's registry width. On decrease past w, keep the TOP la_new
-        // of those w bits; otherwise the value is unchanged (zero-pad handles a
-        // wider field). value_widths clamp to la_new is done in the caller.
-        const uint8_t w = old_lv.value_widths[static_cast<size_t>(val)];
-        uint64_t la_new_bits;
-        if (la_new >= la_old || w <= la_new) {
-            la_new_bits = la;
-        } else {
-            la_new_bits = la >> (static_cast<uint32_t>(w) - la_new);
-        }
-
-        const size_t dbo = static_cast<size_t>(i) * bpe_new;
-        PackBits(dst, dbo, cont, 1);
-        if (la_new > 0) PackBits(dst, dbo + 1, la_new_bits, la_new);
-        PackBits(dst, dbo + 1 + la_new, val, vb_new);
-    }
+    detail::RepackRouteEntryWidths(src, dst, ec, la_old, la_new,
+                                  vb_old, vb_new, old_lv.value_widths.data());
 
     child.elementCount = ec;
     // Third migration path, same gap.
     if (!ValidateChunkLocked(child, bpe_new, "rela-repack-child", cidx)) std::abort();
     ReleaseEntries(child.entries_handle);
     UnlockStagingChunk(mig, cidx);
+}
+
+void TRLMap::RepackWidthMigrationChunks(Layout& snap, MigrationState& mig,
+                                       size_t level_index) {
+    const std::string trace_subject = "level-" + std::to_string(level_index);
+    PhaseTrace trace(trace_subject);
+    trace.Mark("trl.rela.begin");
+    const auto started = std::chrono::steady_clock::now();
+    const LevelState& old_level = snap.levels[level_index];
+    const LevelState& new_level = mig.staging_levels[level_index];
+    const uint64_t first = old_level.baseChunk;
+    const uint64_t count = old_level.chunkCount;
+    CompactionRoutePipeline* pipeline =
+        migration_route_pipeline_.load(std::memory_order_acquire);
+    // Identity mapping has no cross-parent dependency. Keep the existing
+    // 16-segment reclamation envelope, with one owner per segment to avoid
+    // cache-line sharing in the bitmap/authority arrays. Never queue these
+    // jobs onto route workers: the caller holds their exclusive width lock.
+    constexpr uint64_t kReclaimSegments = 16;
+    const size_t workers = std::max<size_t>(1, std::min<uint64_t>(
+        pipeline == nullptr ? 1 : pipeline->worker_count(),
+        std::min<uint64_t>(kReclaimSegments,
+                          (count + kChunksPerSeg - 1) / kChunksPerSeg)));
+    const uint64_t population = level_packed_entry_counts_[level_index].load(
+        std::memory_order_acquire);
+    const uint64_t limit = std::max<uint64_t>(8ULL << 20,
+        population / 8u + static_cast<uint64_t>((population & 7u) != 0));
+    std::mutex admission_mutex;
+    std::condition_variable admission_cv;
+    uint64_t live = 0, peak = 0, largest_parent = 0;
+    uint64_t tasks = 0;
+    uint64_t admission_ns = 0, deferrals = 0, reclaim_ns = 0;
+    std::atomic<uint64_t> worker_cpu_ns{0}, worker_wall_ns{0};
+    auto cpu_now = [] {
+        timespec time{};
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time);
+        return static_cast<uint64_t>(time.tv_sec) * 1000000000u + time.tv_nsec;
+    };
+
+    auto migrate = [&](uint64_t cidx) {
+        LockLayoutChunk(snap, cidx);
+        Chunk* parent = LoadLayoutChunk(snap, cidx);
+        // Reserve under the parent lock: ordinary point writers cannot grow
+        // the source after its replacement allocation has been bounded.
+        const uint64_t reserve = LazyWidenParentTransientUpperBound(
+            parent == nullptr ? 0 : parent->elementCount,
+            new_level.bitsPerEntry, 1);
+        if (reserve == UINT64_MAX) std::abort();
+        {
+            const auto requested = std::chrono::steady_clock::now();
+            std::unique_lock<std::mutex> lock(admission_mutex);
+            // An individually oversized parent retains the old serial path's
+            // one-parent allowance, but cannot overlap any other replacement.
+            auto fits = [&] {
+                return live == 0 || (reserve <= limit && live <= limit - reserve);
+            };
+            if (!fits()) ++deferrals;
+            admission_cv.wait(lock, fits);
+            admission_ns += static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - requested).count());
+            live += reserve;
+            peak = std::max(peak, live);
+            largest_parent = std::max(largest_parent, reserve);
+        }
+        if (pipeline != nullptr) pipeline->AccountRouteMemory(0, 0, reserve);
+        if (parent != nullptr) ReLaRepackChunk(snap, mig, level_index, cidx);
+        // Identical publication/retirement ordering to the serial migration:
+        // publish staging authority under the old lock, then free the source.
+        RetireMigrationChunk(&mig, cidx);
+        mig.flips.fetch_add(1, std::memory_order_relaxed);
+        if (parent != nullptr) {
+            if (parent->entries_handle != 0) TrlEntriesFree(parent->entries_handle);
+            parent->entries_handle = 0;
+            TrlChunkSetEntriesCapacity(*parent, 0);
+            parent->elementCount = 0;
+            parent->bitmap = {};
+        }
+        UnlockLayoutChunk(snap, cidx);
+        (void)CompleteMigrationChunkStorageRelease(&mig, cidx);
+        if (pipeline != nullptr) pipeline->ReleaseRouteMemory(0, 0, reserve);
+        {
+            std::lock_guard<std::mutex> lock(admission_mutex);
+            if (live < reserve) std::abort();
+            live -= reserve;
+        }
+        admission_cv.notify_all();
+    };
+
+    for (uint64_t batch = 0; batch < count; batch += kReclaimSegments * kChunksPerSeg) {
+        const uint64_t end = std::min(count, batch + kReclaimSegments * kChunksPerSeg);
+        std::atomic<uint64_t> next_segment{batch};
+        auto work = [&] {
+            const auto wall_begin = std::chrono::steady_clock::now();
+            const uint64_t cpu_begin = cpu_now();
+            try {
+                for (;;) {
+                    const uint64_t segment = next_segment.fetch_add(
+                        kChunksPerSeg, std::memory_order_relaxed);
+                    if (segment >= end) break;
+                    const uint64_t segment_end = std::min(end, segment + kChunksPerSeg);
+                    for (uint64_t local = segment; local < segment_end; ++local)
+                        migrate(first + local);
+                }
+            } catch (...) {
+                // Once source authority has moved, reverting the old snapshot
+                // would discard migrated routes. Fail closed and let durable
+                // database recovery rebuild; never publish a partial rollback.
+                std::fprintf(stderr, "[trlmap] FATAL width migration failed level=%zu\n", level_index);
+                std::abort();
+            }
+            worker_cpu_ns.fetch_add(cpu_now() - cpu_begin, std::memory_order_relaxed);
+            worker_wall_ns.fetch_add(static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - wall_begin).count()),
+                std::memory_order_relaxed);
+        };
+        std::array<std::thread, kReclaimSegments - 1> lanes;
+        size_t created = 0;
+        for (size_t lane = 1; lane < workers; ++lane) {
+            try {
+                lanes[created] = std::thread([&] {
+                    pthread_setname_np(pthread_self(), "axiom-rela");
+                    work();
+                });
+                ++created;
+            } catch (const std::system_error&) {
+                // Thread creation is optional; existing lanes plus the caller
+                // still consume the complete segment queue and join normally.
+                break;
+            }
+        }
+        tasks += created + 1;
+        work();
+        for (size_t lane = 0; lane < created; ++lane) lanes[lane].join();
+        if (live != 0 || peak > std::max(limit, largest_parent)) std::abort();
+        // No migration worker holds a parent pointer past this join. Readers
+        // retain the unchanged RCU grace-period protection during reclamation.
+        const auto reclaim_begin = std::chrono::steady_clock::now();
+        (void)ReclaimCompletedMigrationSegments();
+        reclaim_ns += static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - reclaim_begin).count());
+    }
+    const double seconds = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - started).count();
+    std::fprintf(stderr,
+        "[trl-rela-parallel] level=%zu entries=%llu chunks=%llu workers=%zu tasks=%llu "
+        "transient-limit=%llu transient-peak=%llu transient-max-parent=%llu seconds=%.6f "
+        "worker_cpu_s=%.6f worker_wall_s=%.6f admission_s=%.6f deferrals=%llu reclaim_s=%.6f\n",
+        level_index, static_cast<unsigned long long>(population),
+        static_cast<unsigned long long>(count), workers,
+        static_cast<unsigned long long>(tasks), static_cast<unsigned long long>(limit),
+        static_cast<unsigned long long>(peak), static_cast<unsigned long long>(largest_parent), seconds,
+        worker_cpu_ns.load() / 1e9, worker_wall_ns.load() / 1e9, admission_ns / 1e9,
+        static_cast<unsigned long long>(deferrals), reclaim_ns / 1e9);
+    trace.Mark("trl.rela.complete");
 }
 
 void TRLMap::NotifyBucketCreated(uint16_t value) {
@@ -6214,7 +6322,9 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
         const size_t migrate_count = mod_level >= 0
             ? static_cast<size_t>(snap2->levels[static_cast<size_t>(mod_level)].chunkCount)
             : 0;
-        for (size_t step = 0; step < migrate_count; ++step) {
+        if (relad_level >= 0) {
+            RepackWidthMigrationChunks(*snap2, *mig, static_cast<size_t>(relad_level));
+        } else for (size_t step = 0; step < migrate_count; ++step) {
             const size_t cidx = widened_level >= 0
                 ? migrate_begin + migrate_count - 1 - step : migrate_begin + step;
             const uint32_t chunk_level = LevelForChunkIdxInLayout(cidx, snap2->levels);
@@ -8409,14 +8519,15 @@ uint64_t TRLMap::RetirePublishedRouteSourceLevel(
 }
 
 unsigned TRLMap::MinChunkPrefixBitsWidthFrozen(
-    const std::vector<uint16_t>& values) const {
+    const std::vector<uint16_t>& values, bool include_lazy_parents) const {
     RcuReadGuard rcu;
     const Layout& lay = *rcu_dereference(layout_);
     unsigned result = 64;
     for (uint16_t value : values) {
         const uint32_t li = LevelForValue(lay.levels, value);
         const LevelState& st =
-            lay.mig != nullptr && lay.mig->lazy_regeneration_widen &&
+            !include_lazy_parents &&
+                    lay.mig != nullptr && lay.mig->lazy_regeneration_widen &&
                     lay.mig->modified_level == li
                 ? lay.mig->staging_levels[li] : lay.levels[li];
         const unsigned bsp = st.cfg.bitSpacePower;
@@ -9118,7 +9229,13 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value,
             const uint64_t packed = (cont & 1ULL)
                                   | ((laBits & laMask) << 1)
                                   | ((val & valMask) << (1 + lookaheadBits));
-            PackBits(dst, bo, packed, bitsPerEntry);
+            if (bitsPerEntry <= 64) {
+                PackBits(dst, bo, packed, bitsPerEntry);
+            } else {
+                PackBits(dst, bo, cont, 1);
+                PackBits(dst, bo + 1, laBits, lookaheadBits);
+                PackBits(dst, bo + 1 + lookaheadBits, val, valueBits);
+            }
             ++dstEntry;
         };
 
@@ -9550,7 +9667,13 @@ void TRLMap::PutPublishedHashBatchWidthFrozen(
                 (continuation & 1ULL) |
                 ((lookahead & la_mask) << 1) |
                 ((entry_value & value_mask) << (1 + la_bits));
-            PackBits(dst, bit, packed, bpe);
+            if (bpe <= 64) {
+                PackBits(dst, bit, packed, bpe);
+            } else {
+                PackBits(dst, bit, continuation, 1);
+                PackBits(dst, bit + 1, lookahead, la_bits);
+                PackBits(dst, bit + 1 + la_bits, entry_value, value_bits);
+            }
             ++dst_entry;
         };
         auto advance_selected = [&](size_t i) {
@@ -10082,13 +10205,13 @@ bool TRLMap::RemoveMatchingFromLevelSide(const LevelState& st, Chunk** chunk_seg
     size_t tempBitOff = 0;
     for (uint32_t j = runStart; j < runEnd; j++) {
         if (remove_set.count(j)) continue;
-        uint64_t val = UnpackBits(targetArray, static_cast<size_t>(j) * bpe, bpe);
-        PackBits(temp.data(), tempBitOff, val, bpe);
+        CopyBitsAcross(temp.data(), tempBitOff, targetArray,
+                       static_cast<size_t>(j) * bpe, bpe);
         tempBitOff += bpe;
     }
     for (uint32_t i = 0; i < keptCount; i++) {
-        uint64_t val = UnpackBits(temp.data(), static_cast<size_t>(i) * bpe, bpe);
-        PackBits(targetArray, (static_cast<size_t>(runStart) + i) * bpe, val, bpe);
+        CopyBitsAcross(targetArray, (static_cast<size_t>(runStart) + i) * bpe,
+                       temp.data(), static_cast<size_t>(i) * bpe, bpe);
     }
 
     if (keptCount > 0) {
@@ -11501,7 +11624,13 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
             const uint64_t packed =
                 ((lookahead & la_mask) << 1) |
                 ((entry_value & value_mask) << (1 + la_bits));
-            PackBits(dst, bit, packed, bpe);
+            if (bpe <= 64) {
+                PackBits(dst, bit, packed, bpe);
+            } else {
+                PackBits(dst, bit, 0, 1);
+                PackBits(dst, bit + 1, lookahead, la_bits);
+                PackBits(dst, bit + 1 + la_bits, entry_value, value_bits);
+            }
             ++dst_entry;
         };
 
@@ -12087,17 +12216,58 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
             uint64_t drops = 0;
             size_t request_pos = group_begin;
 
-            for (uint32_t slot_bit = 0;
-                 slot_bit < kTrlSlotsPerChunk && src_entry < old_count;
-                 ++slot_bit) {
-                while (request_pos < group_end) {
-                    uint64_t request_chunk = 0;
-                    uint32_t request_slot = 0;
-                    route(hashes[request_pos], &request_chunk,
-                          &request_slot, nullptr);
-                    if (request_slot >= slot_bit) break;
-                    ++request_pos;
+            // Untouched source intervals are bit-identical. Count their runs
+            // from bitmap words, advance over runends, and shift each entire
+            // interval once. The cursor never revisits a bitmap bit modified
+            // by an earlier requested slot. This uses no new packed storage.
+            uint32_t old_slot_cursor = 0;
+            auto old_runs_before = [&](uint32_t end_slot) {
+                uint32_t runs = 0;
+                uint32_t slot = old_slot_cursor;
+                while (slot < end_slot) {
+                    const uint32_t word_index = slot >> 6u;
+                    uint64_t word = 0;
+                    std::memcpy(&word, &chunk.bitmap[word_index * 8u], sizeof(word));
+                    word &= ~UINT64_C(0) << (slot & 63u);
+                    const uint32_t word_end = std::min(end_slot, (word_index + 1u) << 6u);
+                    if ((word_end & 63u) != 0)
+                        word &= (UINT64_C(1) << (word_end & 63u)) - 1u;
+                    runs += static_cast<uint32_t>(__builtin_popcountll(word));
+                    slot = word_end;
                 }
+                old_slot_cursor = end_slot;
+                return runs;
+            };
+            auto copy_old_runs = [&](uint32_t runs) {
+                if (runs == 0) return;
+                const uint32_t begin = src_entry;
+                uint32_t completed = 0;
+                while (src_entry < old_count && completed < runs) {
+                    const size_t bit = static_cast<size_t>(src_entry) * bpe;
+                    completed += (arr[bit >> 3u] >> (bit & 7u)) & 1u;
+                    ++src_entry;
+                }
+                if (completed != runs) std::abort();
+                if (dst_entry != begin)
+                    ShiftBitsLeft(arr, static_cast<size_t>(begin) * bpe,
+                                  static_cast<size_t>(dst_entry) * bpe,
+                                  static_cast<size_t>(src_entry - begin) * bpe);
+                dst_entry += src_entry - begin;
+            };
+
+            while (request_pos < group_end) {
+                // A hash routed only to another physical level must not
+                // split this level's otherwise contiguous untouched span.
+                while (request_pos < group_end &&
+                       !hash_contributes_to_level(request_pos) &&
+                       !(refresh_here && retained_actions[request_pos] == 1))
+                    ++request_pos;
+                if (request_pos == group_end) break;
+                uint64_t request_chunk = 0;
+                uint32_t slot_bit = 0;
+                route(hashes[request_pos], &request_chunk, &slot_bit, nullptr);
+                copy_old_runs(old_runs_before(slot_bit));
+                old_slot_cursor = slot_bit + 1u;
                 const size_t request_begin = request_pos;
                 while (request_pos < group_end) {
                     uint64_t request_chunk = 0;
@@ -12123,21 +12293,8 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
                     slot_has_work = hash_contributes_to_level(hi);
                 }
 
-                const uint32_t run_begin = src_entry;
                 if (!slot_has_work) {
-                    do {
-                        const size_t bit = static_cast<size_t>(src_entry) * bpe;
-                        const bool run_end = UnpackBits(arr, bit, 1) != 0;
-                        ++src_entry;
-                        if (run_end) break;
-                    } while (src_entry < old_count);
-                    if (dst_entry != run_begin) {
-                        ShiftBitsLeft(
-                            arr, static_cast<size_t>(run_begin) * bpe,
-                            static_cast<size_t>(dst_entry) * bpe,
-                            static_cast<size_t>(src_entry - run_begin) * bpe);
-                    }
-                    dst_entry += src_entry - run_begin;
+                    copy_old_runs(1);
                     continue;
                 }
 
@@ -12155,11 +12312,18 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
                     }
                     const size_t src_bit =
                         static_cast<size_t>(src_entry) * bpe;
-                    run_done = UnpackBits(arr, src_bit, 1) != 0;
-                    uint64_t entry_la = la_bits == 0
-                        ? 0 : UnpackBits(arr, src_bit + 1, la_bits);
-                    const uint64_t value_local =
-                        UnpackBits(arr, src_bit + 1 + la_bits, value_bits);
+                    // Decode the packed entry once, not bit-by-bit once per
+                    // field. Wider layouts retain separate bounded fields.
+                    const uint64_t packed = bpe <= 64
+                        ? detail::LoadPackedRouteBits(arr, src_bit, bpe) : 0;
+                    run_done = bpe <= 64 ? (packed & 1u) != 0
+                        : detail::LoadPackedRouteBits(arr, src_bit, 1) != 0;
+                    const uint64_t entry_la = bpe <= 64
+                        ? (packed >> 1u) & ((UINT64_C(1) << la_bits) - 1u)
+                        : detail::LoadPackedRouteBits(arr, src_bit + 1, la_bits);
+                    const uint64_t value_local = value_bits == 0 ? 0 : bpe <= 64
+                        ? packed >> (1u + la_bits)
+                        : detail::LoadPackedRouteBits(arr, src_bit + 1 + la_bits, value_bits);
                     const uint16_t value = static_cast<uint16_t>(
                         st.cfg.valueMin + value_local);
                     ++src_entry;
@@ -12233,11 +12397,14 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
 
                     const size_t dst_bit =
                         static_cast<size_t>(dst_entry) * bpe;
-                    PackBits(arr, dst_bit, 0, 1);
-                    if (la_bits != 0)
-                        PackBits(arr, dst_bit + 1, entry_la, la_bits);
-                    PackBits(arr, dst_bit + 1 + la_bits,
-                             value_local, value_bits);
+                    if (bpe <= 64) {
+                        detail::StorePackedRouteBits(arr, dst_bit, packed & ~UINT64_C(1), bpe);
+                    } else {
+                        detail::StorePackedRouteBits(arr, dst_bit, 0, 1);
+                        detail::StorePackedRouteBits(arr, dst_bit + 1, entry_la, la_bits);
+                        detail::StorePackedRouteBits(arr, dst_bit + 1 + la_bits,
+                                                     value_local, value_bits);
+                    }
                     last_kept_bit = dst_bit;
                     ++dst_entry;
                     ++kept_in_run;
@@ -12276,6 +12443,7 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
                 }
             }
 
+            copy_old_runs(old_runs_before(kTrlSlotsPerChunk));
             if (src_entry != old_count || dst_entry + drops != old_count) {
                 std::fprintf(stderr,
                              "[trlmap] FATAL direct route conservation failure "
@@ -12771,13 +12939,13 @@ void TRLMap::CompactHashWithLayout(const Layout& lay, uint64_t hash,
     size_t tempBitOff = 0;
     for (uint32_t j = runStart; j < runEnd; j++) {
         if (remove_set.count(j)) continue;
-        uint64_t val = UnpackBits(targetArray, j * bitsPerEntry, bitsPerEntry);
-        PackBits(temp.data(), tempBitOff, val, bitsPerEntry);
+        CopyBitsAcross(temp.data(), tempBitOff, targetArray,
+                       static_cast<size_t>(j) * bitsPerEntry, bitsPerEntry);
         tempBitOff += bitsPerEntry;
     }
     for (uint32_t i = 0; i < keptCount; i++) {
-        uint64_t val = UnpackBits(temp.data(), i * bitsPerEntry, bitsPerEntry);
-        PackBits(targetArray, (runStart + i) * bitsPerEntry, val, bitsPerEntry);
+        CopyBitsAcross(targetArray, static_cast<size_t>(runStart + i) * bitsPerEntry,
+                       temp.data(), static_cast<size_t>(i) * bitsPerEntry, bitsPerEntry);
     }
 
     // Last kept entry is no longer the slot end; set its continuation bit to 0.

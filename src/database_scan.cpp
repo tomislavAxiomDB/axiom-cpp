@@ -712,10 +712,15 @@ bool Database::Scan(const uint8_t* start_key, size_t start_len, size_t limit,
             }
         }
     } lease_guard{this, runs};
-    // Recency: registered runs by their maximum sequence; an output that has
-    // not registered yet is a pending compaction output and ranks above every
-    // registered run (its contents are the newest merged versions).
+    // A partial output inherits its source sequence frontier. It supersedes
+    // those sources, not an unrelated newer flush. Read this from the same
+    // immutable metadata image as its fences; terminal markers take over once
+    // the output is fully committed.
     for (RunCursor& c : runs) {
+        if (c.metadata->pending_compaction_max_seq) {
+            c.recency = *c.metadata->pending_compaction_max_seq;
+            continue;
+        }
         auto range = bucket_id_allocator_
             ? bucket_id_allocator_->GetRunSeqRange(c.bucket)
             : std::nullopt;

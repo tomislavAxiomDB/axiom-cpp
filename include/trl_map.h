@@ -496,7 +496,11 @@ public:
     // Number of leading hash bits identifying a whole source chunk for all of
     // `values`. The caller must hold AcquireSweepWidthFreeze(). A transfer
     // domain using no more than this many bits cannot split an alias class.
-    unsigned MinChunkPrefixBitsWidthFrozen(const std::vector<uint16_t>& values) const;
+    // Streaming callers also include authoritative lazy-widen parents: two
+    // successor domains must not concurrently claim their common old parent.
+    unsigned MinChunkPrefixBitsWidthFrozen(
+        const std::vector<uint16_t>& values,
+        bool include_lazy_parents = false) const;
     // Exact commit check for a shared physical level. Returns the number of
     // packed entries whose value is in `values`; caller holds the width freeze.
     uint64_t CountPackedEntriesForValuesWidthFrozen(
@@ -1986,6 +1990,10 @@ private:
     // chunk's lock; the child is exclusive until valid[] flips.
     void ReLaRepackChunk(Layout& snap, MigrationState& mig,
                          size_t level_index, uint64_t cidx);
+    // Same identity migration, using bounded, independent segment workers.
+    // Caller retains exclusive width/layout ownership until every worker joins.
+    void RepackWidthMigrationChunks(Layout& snap, MigrationState& mig,
+                                    size_t level_index);
     // Set a level's lookahead field to la_new (bsp fixed) to move K = bsp+la
     // toward a target. Clamped to [1, 56] and bsp+la_new <= 64. Governor calls
     // are nonblocking and retry on their next poll; blocking is reserved for

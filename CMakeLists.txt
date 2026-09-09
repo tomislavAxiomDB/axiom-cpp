@@ -418,6 +418,17 @@ if(BUILD_TESTING)
     add_test(NAME bottom_epoch_crash_recovery
              COMMAND test_bottom_epoch_crash_recovery)
     set_tests_properties(bottom_epoch_crash_recovery PROPERTIES TIMEOUT 180)
+    add_test(NAME streaming_route_crash_recovery
+             COMMAND test_bottom_epoch_crash_recovery --streaming)
+    set_tests_properties(streaming_route_crash_recovery PROPERTIES TIMEOUT 180)
+
+    add_executable(test_streaming_route_journal tests/test_streaming_route_journal.cpp)
+    target_link_libraries(test_streaming_route_journal PRIVATE axiom_core)
+    add_test(NAME streaming_route_journal COMMAND test_streaming_route_journal)
+    add_executable(test_packed_route_bits tests/test_packed_route_bits.cpp)
+    target_include_directories(test_packed_route_bits PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    add_test(NAME packed_route_bits COMMAND test_packed_route_bits)
+    set_tests_properties(streaming_route_journal PROPERTIES TIMEOUT 30)
 
     add_executable(test_fd_cache_epoch
         tests/test_fd_cache_epoch.cpp
@@ -483,6 +494,8 @@ if(BUILD_TESTING)
     )
     target_link_libraries(test_database_scan PRIVATE axiom_core)
     add_test(NAME database_scan COMMAND test_database_scan)
+    add_test(NAME pending_compaction_recency
+             COMMAND test_database_scan --check-pending-recency)
     add_test(NAME database_scan_feedback
              COMMAND test_database_scan --check-scan-feedback)
     set_tests_properties(database_scan_feedback PROPERTIES TIMEOUT 120)

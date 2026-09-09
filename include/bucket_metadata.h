@@ -530,6 +530,12 @@ struct BucketMetadata {
     // Readers holding a retired shared_ptr retain the prior incarnation and
     // may safely finish through its still-open, possibly unlinked inode.
     uint64_t fd_cache_incarnation = 0;
+
+    // In-memory publication authority for an unregistered compaction output.
+    // Its merged contents inherit the inputs' sequence frontier; publication
+    // time does NOT make them newer than an unrelated flush. Never persisted:
+    // after terminal commit/recovery the marker supplies the same authority.
+    std::optional<uint64_t> pending_compaction_max_seq;
     
     // Prefix length for this bucket (2, 3, or 4 bytes)
     // Determined from filename or metadata

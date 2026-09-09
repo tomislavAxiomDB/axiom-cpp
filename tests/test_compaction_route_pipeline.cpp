@@ -300,6 +300,23 @@ int main() {
         return 1;
     }
 
+    // Streaming shares four admitted buffers rather than allocating one per
+    // worker. Inner scratch and simultaneous chunk replacements still fit the
+    // very same byte gate, even when another complete outer buffer also fits.
+    for (uint64_t available : {UINT64_C(4194304), UINT64_C(5000000),
+                               UINT64_C(8388608), UINT64_C(16777216)}) {
+        const auto plan = axiom::PlanExternalRouteInnerParallel(
+            4ULL << 20, available, 65536, 420000, 1, 5459, 7, 16, 6, false);
+        if (plan.lanes > 4 || (plan.lanes & (plan.lanes - 1)) != 0 ||
+            plan.scratch_extra_bytes > available - (4ULL << 20) ||
+            plan.map_extra_bytes > available - (4ULL << 20) - plan.scratch_extra_bytes ||
+            plan.map_extra_bytes != (plan.lanes - 1) * 65536 ||
+            (available >= (8ULL << 20) && plan.lanes != 4)) {
+            std::cerr << "streaming shared batch violated its byte/worker gate\n";
+            return 1;
+        }
+    }
+
     // Occupy EVERY worker with a parent before any parent forks. A plain
     // submit-and-wait implementation deadlocks here. Also verify that one
     // failing child cannot release its parent's shared arrays early.

@@ -19,6 +19,7 @@
 #include "compaction_read_pipeline.h"
 #include "compaction_route_pipeline.h"
 #include "published_route_sort.h"
+#include "streaming_route_journal.h"
 #include "heap_accounting.h"
 #include "vma_name.h"
 #include <fcntl.h>
@@ -286,6 +287,10 @@ struct InlineRouteTransfer {
         bool active = false;
         bool blocked_by_active = false;
         std::chrono::steady_clock::time_point blocked_since;
+        // Streaming queues pending work on disk; only admitted consumers own
+        // item-scaled RAM. The journal itself has two fixed direct-I/O blocks.
+        std::unique_ptr<detail::StreamingRouteJournal> stream_journal;
+        std::unique_ptr<std::mutex> stream_append_mutex;
     };
 
     std::mutex publish_mutex;
@@ -296,6 +301,7 @@ struct InlineRouteTransfer {
     std::string output_bucket_id;
     uint16_t output_bucket_number = 0;
     uint16_t output_value = 0;
+    uint64_t output_max_seq = 0;
     std::vector<uint16_t> input_values;
     std::vector<uint8_t> routed_inputs;
     std::function<void(const BucketMetadata&)> publish;
@@ -346,12 +352,64 @@ struct InlineRouteTransfer {
     uint64_t drain_ns = 0;
     uint64_t drain_start_bytes = 0;
     uint64_t drain_start_domains = 0;
+    bool streaming = false;
+    uint64_t stream_fixed_bytes = 0;
+    uint64_t stream_active_bytes = 0; // route_mutex
+    size_t stream_capacity = 0;
+    std::vector<uint64_t> stream_frontiers;
+    uint64_t stream_watermark = 0; // minimum published relative page, route_mutex
+    uint64_t stream_bound_ns = 0;
+    uint64_t stream_bound_calls = 0;
+    uint64_t stream_scatter_wait_ns = 0;
+    uint64_t stream_scatter_ns = 0;
+    size_t stream_active = 0;
+    size_t stream_peak_active = 0;
+    uint32_t stream_destination_bpe = 0;
+    uint64_t stream_destination_chunks = 0;
+    unsigned stream_mutation_prefix_bits = 0;
+    bool stream_inner_parallel_enabled = false;
+    std::atomic<uint64_t> stream_inner_batches{0};
+    std::atomic<uint64_t> stream_inner_tasks{0};
+    std::atomic<uint64_t> stream_inner_partition_ns{0};
+    std::atomic<size_t> stream_producers_finished{0};
+    std::atomic<uint64_t> stream_overlapped_tasks{0};
+    std::exception_ptr stream_error;
+
+    void ReleaseStreamingStorage() {
+        if (stream_active_bytes != 0 || stream_active != 0) std::abort();
+        for (auto& domain : domains) domain.stream_journal.reset();
+        if (stream_fixed_bytes != 0 && route_pipeline != nullptr)
+            route_pipeline->ReleaseRouteMemory(stream_fixed_bytes, 0, 0);
+        stream_fixed_bytes = 0;
+    }
+    ~InlineRouteTransfer() {
+        // Keep arena ownership alive through all submitted consumers even if
+        // a producer or a final conservation check reports an exception.
+        if (streaming && route_pipeline != nullptr && route_batch) {
+            try { route_pipeline->Wait(route_batch); }
+            catch (...) { std::abort(); }
+        }
+        ReleaseStreamingStorage();
+    }
 };
 
 struct InlineRouteWork {
     std::vector<uint64_t> hashes;
     std::vector<uint8_t> masks;
     uint64_t owned_bytes = 0;
+    uint64_t* stream_hashes = nullptr;
+    uint8_t* stream_masks = nullptr;
+    size_t stream_count = 0;
+    void* stream_mapping = MAP_FAILED;
+    size_t stream_mapping_bytes = 0;
+    ExternalRouteInnerPlan stream_inner_plan;
+    void ReleaseStreamingBuffer() {
+        if (stream_mapping != MAP_FAILED) {
+            ::munmap(stream_mapping, stream_mapping_bytes);
+            stream_mapping = MAP_FAILED;
+        }
+    }
+    ~InlineRouteWork() { ReleaseStreamingBuffer(); }
 };
 
 static void AccountInlineRouteScratch(InlineRouteTransfer* transfer,
@@ -479,6 +537,12 @@ static void ExecuteInlineRouteWork(
     // Declared before every charged workspace so those allocations destruct
     // before the aggregate live-working counter is released.
     InlineWorkingGuard working_guard{transfer};
+    const size_t record_count = transfer->streaming
+        ? work->stream_count : work->hashes.size();
+    uint64_t* const record_hashes = transfer->streaming
+        ? work->stream_hashes : work->hashes.data();
+    uint8_t* const record_masks = transfer->streaming
+        ? work->stream_masks : work->masks.data();
 
     const auto group_begin = std::chrono::steady_clock::now();
     // Scratch depends on output cardinality and the fixed number of provenance
@@ -487,10 +551,12 @@ static void ExecuteInlineRouteWork(
     // caller-side source count scanned every mask immediately before that same
     // scan solely to check a value the primitive had just computed.
     const uint64_t scratch = TRLMap::PublishedRelocationScratchUpperBound(
-        work->hashes.size(), transfer->mask_bytes,
-        transfer->stable_reuse_possible);
+        record_count, transfer->mask_bytes,
+        transfer->stable_reuse_possible, transfer->streaming);
     if (scratch == UINT64_MAX) std::abort();
-    working_guard.Add(scratch);
+    // Streaming reserves scratch, duplicate debt, and chunk replacement
+    // overlap together BEFORE dispatch. Do not charge that workspace twice.
+    if (!transfer->streaming) working_guard.Add(scratch);
     const auto counted = std::chrono::steady_clock::now();
 
     // The task owns one high-hash domain and runs after the corresponding
@@ -506,50 +572,312 @@ static void ExecuteInlineRouteWork(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - width_freeze_begin).count()),
         std::memory_order_relaxed);
-    const auto stats = transfer->map->RelocatePublishedHashBatchWidthFrozen(
-        work->hashes.data(), work->masks.data(), work->hashes.size(),
-        transfer->mask_bytes, transfer->output_value,
-        transfer->input_values, transfer->deferred_source_level);
-
     const uint64_t count_ns = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             counted - group_begin).count());
-    transfer->group_ns.fetch_add(count_ns + stats.sort_ns,
-                                 std::memory_order_relaxed);
-    transfer->insert_ns.fetch_add(
-        stats.insert_ns, std::memory_order_relaxed);
-    transfer->fused_ns.fetch_add(
-        stats.fused_ns, std::memory_order_relaxed);
-    transfer->refresh_ns.fetch_add(
-        stats.refresh_ns, std::memory_order_relaxed);
-    transfer->remove_ns.fetch_add(
-        stats.remove_ns, std::memory_order_relaxed);
-    AccumulateInlineLockProfile(transfer->insert_locks, stats.insert_locks);
-    AccumulateInlineLockProfile(transfer->fused_locks, stats.fused_locks);
-    AccumulateInlineLockProfile(transfer->remove_locks, stats.remove_locks);
-    transfer->output_routes.fetch_add(work->hashes.size(),
-                                      std::memory_order_relaxed);
-    transfer->source_routes.fetch_add(stats.source_routes,
-                                      std::memory_order_relaxed);
-    transfer->inserted_routes.fetch_add(stats.inserted_routes,
-                                        std::memory_order_relaxed);
-    transfer->reused_routes.fetch_add(stats.reused_routes,
-                                      std::memory_order_relaxed);
-    transfer->refreshed_routes.fetch_add(stats.refreshed_routes,
-                                         std::memory_order_relaxed);
-    transfer->fused_routes.fetch_add(stats.fused_routes,
-                                     std::memory_order_relaxed);
-    transfer->removed_routes.fetch_add(stats.removed_routes,
-                                       std::memory_order_relaxed);
-    transfer->deferred_routes.fetch_add(stats.deferred_routes,
-                                        std::memory_order_relaxed);
+    transfer->group_ns.fetch_add(count_ns, std::memory_order_relaxed);
+    auto relocate_range = [&](size_t begin, size_t end) {
+        if (begin == end) return;
+        const auto stats = transfer->map->RelocatePublishedHashBatchWidthFrozen(
+            record_hashes + begin, record_masks + begin * transfer->mask_bytes,
+            end - begin, transfer->mask_bytes, transfer->output_value,
+            transfer->input_values, transfer->deferred_source_level,
+            transfer->streaming);
 
+        transfer->group_ns.fetch_add(stats.sort_ns, std::memory_order_relaxed);
+        transfer->insert_ns.fetch_add(stats.insert_ns, std::memory_order_relaxed);
+        transfer->fused_ns.fetch_add(stats.fused_ns, std::memory_order_relaxed);
+        transfer->refresh_ns.fetch_add(stats.refresh_ns, std::memory_order_relaxed);
+        transfer->remove_ns.fetch_add(stats.remove_ns, std::memory_order_relaxed);
+        AccumulateInlineLockProfile(transfer->insert_locks, stats.insert_locks);
+        AccumulateInlineLockProfile(transfer->fused_locks, stats.fused_locks);
+        AccumulateInlineLockProfile(transfer->remove_locks, stats.remove_locks);
+        transfer->output_routes.fetch_add(end - begin, std::memory_order_relaxed);
+        transfer->source_routes.fetch_add(stats.source_routes, std::memory_order_relaxed);
+        transfer->inserted_routes.fetch_add(stats.inserted_routes, std::memory_order_relaxed);
+        transfer->reused_routes.fetch_add(stats.reused_routes, std::memory_order_relaxed);
+        transfer->refreshed_routes.fetch_add(stats.refreshed_routes, std::memory_order_relaxed);
+        transfer->fused_routes.fetch_add(stats.fused_routes, std::memory_order_relaxed);
+        transfer->removed_routes.fetch_add(stats.removed_routes, std::memory_order_relaxed);
+        transfer->deferred_routes.fetch_add(stats.deferred_routes, std::memory_order_relaxed);
+    };
+    size_t lanes = work->stream_inner_plan.lanes;
+    if (lanes > 1) {
+        const unsigned prefix = std::min(
+            transfer->map->MinChunkPrefixBitsWidthFrozen({transfer->output_value}, true),
+            transfer->map->MinChunkPrefixBitsWidthFrozen(transfer->input_values, true));
+        const unsigned bits = prefix > transfer->domain_bits
+            ? std::min(8u, prefix - transfer->domain_bits) : 0u;
+        lanes = std::min(lanes, size_t{1} << bits);
+    }
+    if (lanes == 1) {
+        relocate_range(0, record_count);
+    } else {
+        unsigned child_bits = 0;
+        while ((size_t{1} << child_bits) < lanes) ++child_bits;
+        const auto partition_begin = std::chrono::steady_clock::now();
+        const auto boundaries = detail::PartitionPublishedRecordsInPlace(
+            record_hashes, record_masks, record_count, transfer->mask_bytes,
+            transfer->domain_bits, child_bits);
+        transfer->stream_inner_partition_ns.fetch_add(static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - partition_begin).count()),
+            std::memory_order_relaxed);
+        transfer->stream_inner_batches.fetch_add(1, std::memory_order_relaxed);
+        transfer->stream_inner_tasks.fetch_add(lanes, std::memory_order_relaxed);
+        // The parent retains the shared buffer, gate credit, and width freeze
+        // until every disjoint whole-chunk child has joined. Workers help run
+        // children, so a pool full of parents cannot deadlock on its own queue.
+        transfer->route_pipeline->RunCooperatively(lanes, [&](size_t ordinal) {
+            relocate_range(boundaries[ordinal], boundaries[ordinal + 1]);
+        });
+    }
+}
+
+// route_mutex must be held. A journal is already partitioned by hash. RAM is
+// allocated only for admitted consumers, never divided among all pending shards.
+static bool SubmitStreamingDomainLocked(InlineRouteTransfer& transfer,
+                                         size_t domain_index) {
+    auto& domain = transfer.domains[domain_index];
+    if (domain.active || transfer.stream_error) return false;
+    auto& journal = *domain.stream_journal;
+    const uint64_t ready = journal.readable_records();
+    if (ready == 0 || (ready < transfer.stream_capacity &&
+        !transfer.drain_domains && transfer.stream_watermark != UINT64_MAX))
+        return false;
+    const uint8_t* records = nullptr;
+    size_t block_count = 0;
+    if (!journal.Peek(transfer.stream_watermark, &records, &block_count)) return false;
+    const size_t capacity = static_cast<size_t>(
+        std::min<uint64_t>(ready, transfer.stream_capacity));
+    const uint64_t raw_bytes = (capacity * (8u + transfer.mask_bytes) + 4095u) &
+        ~uint64_t{4095};
+    uint64_t scratch = raw_bytes + TRLMap::PublishedRelocationScratchUpperBound(
+        capacity, transfer.mask_bytes, transfer.stable_reuse_possible, true);
+    const uint64_t debt = RouteDestinationDebtUpperBound(
+        capacity, transfer.stream_destination_bpe,
+        transfer.stream_destination_chunks);
+    const uint64_t available = transfer.transient_limit_bytes -
+        transfer.stream_fixed_bytes - transfer.stream_active_bytes;
+    if (scratch > UINT64_MAX - debt)
+        throw std::overflow_error("streaming route admission overflows");
+    // Inspecting every chunk in the shard is not free. A full gate can reject
+    // this task from its known workspace/debt alone, before acquiring any TRL
+    // locks. Completion is the event which can change this admission result.
+    if (scratch + debt > available && transfer.stream_active != 0) return false;
+    const auto bound_begin = std::chrono::steady_clock::now();
+    uint64_t map_bytes =
+        transfer.map->PublishedRelocationMapTransientUpperBound(
+            transfer.domain_bits, domain_index, transfer.output_value,
+            transfer.input_values);
+    transfer.stream_bound_ns += static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - bound_begin).count());
+    ++transfer.stream_bound_calls;
+    if (scratch > UINT64_MAX - debt || scratch + debt > UINT64_MAX - map_bytes)
+        throw std::overflow_error("streaming route admission overflows");
+    uint64_t extra = scratch + debt + map_bytes;
+    if (extra > available) {
+        if (transfer.stream_active != 0) return false;
+        throw std::length_error("streaming route gate cannot fund one mutation");
+    }
+    auto work = std::make_shared<InlineRouteWork>();
+    if (transfer.stream_inner_parallel_enabled) {
+        // Batch sizing targets four simultaneous shared buffers. Give each a
+        // share of the existing worker pool, not another item-scaled buffer.
+        work->stream_inner_plan = PlanExternalRouteInnerParallel(
+            extra, available, map_bytes, capacity, transfer.mask_bytes,
+            journal.block_records(), transfer.domain_bits,
+            transfer.stream_mutation_prefix_bits,
+            std::max<size_t>(1, transfer.route_pipeline->worker_count() / 4u),
+            /*preserve_whole_domain_concurrency=*/false);
+        scratch += work->stream_inner_plan.scratch_extra_bytes;
+        map_bytes += work->stream_inner_plan.map_extra_bytes;
+        extra = scratch + debt + map_bytes;
+        if (extra > available) std::abort();
+    }
+    transfer.route_pipeline->AccountRouteMemory(scratch, debt, map_bytes);
+    transfer.stream_active_bytes += extra;
+    ++transfer.stream_active;
+    transfer.stream_peak_active = std::max(transfer.stream_peak_active, transfer.stream_active);
+    UpdateInlinePeak(transfer.peak_total_route_bytes,
+        transfer.stream_fixed_bytes + transfer.stream_active_bytes);
+    try {
+        work->stream_mapping_bytes = raw_bytes;
+        work->stream_mapping = ::mmap(nullptr, raw_bytes, PROT_READ | PROT_WRITE,
+            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (work->stream_mapping == MAP_FAILED) throw std::bad_alloc();
+        work->stream_hashes = static_cast<uint64_t*>(work->stream_mapping);
+        work->stream_masks = reinterpret_cast<uint8_t*>(work->stream_hashes + capacity);
+        const uint64_t watermark = transfer.stream_watermark;
+        domain.active = true;
+        transfer.route_pipeline->Submit(transfer.route_batch,
+            [&transfer, work, domain_index, scratch, debt, map_bytes, extra,
+             capacity, watermark] {
+                std::exception_ptr error;
+                try {
+                    // The active domain owns its read buffer. Direct reads
+                    // neither hold the admission mutex nor block appending to
+                    // this or any other shard's independent write buffer.
+                    auto& input = *transfer.domains[domain_index].stream_journal;
+                    const uint8_t* source = nullptr;
+                    size_t count = 0;
+                    while (input.Peek(watermark, &source, &count) &&
+                           count <= capacity - work->stream_count) {
+                        for (size_t i = 0; i < count; ++i) {
+                            const auto* record = source + i * (8u + transfer.mask_bytes);
+                            const size_t offset = work->stream_count++;
+                            std::memcpy(work->stream_hashes + offset, record, 8);
+                            std::memcpy(work->stream_masks + offset * transfer.mask_bytes,
+                                        record + 8, transfer.mask_bytes);
+                        }
+                        input.Consume();
+                    }
+                    if (work->stream_count == 0) std::abort();
+                    if (transfer.stream_producers_finished.load(
+                            std::memory_order_acquire) < transfer.parts.size())
+                        transfer.stream_overlapped_tasks.fetch_add(1, std::memory_order_relaxed);
+                    ExecuteInlineRouteWork(&transfer, work);
+                    if (const char* crash = std::getenv("AXIOM_CRASH_AFTER_STREAM_ROUTE_BATCH")) {
+                        if (std::strcmp(crash, "1") == 0 &&
+                            transfer.stream_producers_finished.load(
+                                std::memory_order_acquire) < transfer.parts.size())
+                            ::_exit(87);
+                    }
+                } catch (...) { error = std::current_exception(); }
+                // Free the actual allocation BEFORE returning its memory credit.
+                work->ReleaseStreamingBuffer();
+                std::lock_guard<std::mutex> lock(transfer.route_mutex);
+                transfer.domains[domain_index].active = false;
+                --transfer.stream_active;
+                transfer.stream_active_bytes -= extra;
+                transfer.route_pipeline->ReleaseRouteMemory(scratch, debt, map_bytes);
+                if (error && !transfer.stream_error) transfer.stream_error = error;
+                try {
+                    // Enqueue successors before this item completes, preserving
+                    // the batch's outstanding count across domain generations.
+                    for (size_t i = 0; i < transfer.domains.size(); ++i)
+                        (void)SubmitStreamingDomainLocked(transfer, i);
+                } catch (...) {
+                    if (!transfer.stream_error)
+                        transfer.stream_error = std::current_exception();
+                }
+                transfer.journal_released.notify_all();
+            });
+    } catch (...) {
+        work->ReleaseStreamingBuffer();
+        transfer.stream_active_bytes -= extra;
+        --transfer.stream_active;
+        transfer.route_pipeline->ReleaseRouteMemory(scratch, debt, map_bytes);
+        domain.active = false;
+        throw;
+    }
+    transfer.tasks.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+static void ScatterStreamingProducerBlock(InlineRouteTransfer& transfer,
+                                           uint8_t* records, size_t count) {
+    const auto scatter_begin = std::chrono::steady_clock::now();
+    uint64_t wait_ns = 0;
+    const auto boundaries = detail::PartitionStreamingProducerRecords(
+        records, count, transfer.mask_bytes, transfer.domain_bits);
+    for (size_t index = 0; index < transfer.domains.size(); ++index) {
+        if (boundaries[index] == boundaries[index + 1]) continue;
+        const auto wait_begin = std::chrono::steady_clock::now();
+        std::unique_lock<std::mutex> append_lock(*transfer.domains[index].stream_append_mutex);
+        wait_ns += static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - wait_begin).count());
+        auto& journal = *transfer.domains[index].stream_journal;
+        const uint64_t before = journal.written_bytes();
+        for (size_t i = boundaries[index]; i < boundaries[index + 1]; ++i) {
+            const uint8_t* record = records + i * (16u + transfer.mask_bytes);
+            uint64_t hash, relative_end;
+            std::memcpy(&hash, record, 8);
+            std::memcpy(&relative_end, record + 8, 8);
+            auto* mask = journal.Append(hash, relative_end);
+            std::memcpy(mask, record + 16, transfer.mask_bytes);
+        }
+        const bool sealed = journal.written_bytes() != before;
+        // Never acquire the admission mutex while holding an append mutex.
+        append_lock.unlock();
+        if (sealed) {
+            std::lock_guard<std::mutex> lock(transfer.route_mutex);
+            (void)SubmitStreamingDomainLocked(transfer, index);
+        }
+    }
+    const uint64_t elapsed = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - scatter_begin).count());
+    std::lock_guard<std::mutex> lock(transfer.route_mutex);
+    transfer.stream_scatter_wait_ns += wait_ns;
+    transfer.stream_scatter_ns += elapsed - wait_ns;
+    if (transfer.stream_error) std::rethrow_exception(transfer.stream_error);
+}
+
+static void PublishStreamingFrontier(InlineRouteTransfer& transfer, size_t producer,
+                                      uint64_t relative_end, bool finished) {
+    std::lock_guard<std::mutex> lock(transfer.route_mutex);
+    if (transfer.stream_error) std::rethrow_exception(transfer.stream_error);
+    if (relative_end < transfer.stream_frontiers[producer]) std::abort();
+    transfer.stream_frontiers[producer] = finished ? UINT64_MAX : relative_end;
+    if (finished) transfer.stream_producers_finished.fetch_add(1, std::memory_order_release);
+    transfer.stream_watermark = *std::min_element(
+        transfer.stream_frontiers.begin(), transfer.stream_frontiers.end());
+    if (transfer.stream_watermark == UINT64_MAX)
+        for (auto& domain : transfer.domains) {
+            std::lock_guard<std::mutex> append_lock(*domain.stream_append_mutex);
+            domain.stream_journal->Seal();
+        }
+    for (size_t i = 0; i < transfer.domains.size(); ++i)
+        (void)SubmitStreamingDomainLocked(transfer, i);
+}
+
+static void InitializeStreamingStorage(InlineRouteTransfer& transfer,
+                                       size_t producers, const std::string& directory) {
+    using Journal = detail::StreamingRouteJournal;
+    using Producer = detail::StreamingRouteProducerBuffer;
+    const uint64_t domains = transfer.domains.size();
+    const uint64_t controls = (domains + producers + 1u) * 4096u;
+    transfer.stream_fixed_bytes = controls + producers * Producer::kResidentBytes +
+        domains * Journal::kResidentBytes;
+    transfer.route_pipeline->AccountRouteMemory(transfer.stream_fixed_bytes, 0, 0);
+    const uint64_t limit = transfer.transient_limit_bytes;
+    if (transfer.stream_fixed_bytes >= limit)
+        throw std::length_error("streaming gate cannot fund producer storage");
+    transfer.stream_frontiers.resize(producers, 0);
+    for (size_t i = 0; i < domains; ++i) {
+        transfer.domains[i].stream_append_mutex = std::make_unique<std::mutex>();
+        transfer.domains[i].stream_journal = std::make_unique<Journal>(
+            directory + "/" + transfer.output_bucket_id + "-bottom-epoch-stream-shard-" +
+                std::to_string(i) + ".route", transfer.mask_bytes,
+            transfer.route_pipeline, false);
+    }
+    const uint64_t stride = 8u + transfer.mask_bytes;
+    // Large admitted batches amortize packed chunk rebuilds. Four concurrent
+    // consumer reservations leave the CPU range producers independently live;
+    // the byte gate, not queued shard count, is the final concurrency authority.
+    const uint64_t records = (limit - transfer.stream_fixed_bytes) /
+        (4u * (stride + (transfer.stream_destination_bpe + 7u) / 8u));
+    const uint64_t block_records = transfer.domains.front().stream_journal->block_records();
+    transfer.stream_capacity = static_cast<size_t>(records / block_records * block_records);
+    if (transfer.stream_capacity == 0)
+        throw std::length_error("streaming gate cannot fund one consumer block");
+    UpdateInlinePeak(transfer.peak_total_route_bytes, transfer.stream_fixed_bytes);
+    std::cerr << "[tiering] streaming-route-plan out=" << transfer.output_bucket_id
+              << " producers=" << producers << " domains=" << domains
+              << " records-per-buffer=" << transfer.stream_capacity
+              << " fixed-bytes=" << transfer.stream_fixed_bytes
+              << " memory-limit=" << limit << " scratch-io=direct mode=hash-spool\n";
 }
 
 // route_mutex must be held. Moving a domain into a work item preserves its
 // accounted capacity exactly; completion releases it after the vectors free.
 static bool SubmitInlineDomainLocked(InlineRouteTransfer& transfer,
                                      size_t domain_index) {
+    if (transfer.streaming)
+        return SubmitStreamingDomainLocked(transfer, domain_index);
     auto& domain = transfer.domains[domain_index];
     if (domain.hashes.empty() ||
         (transfer.route_pipeline != nullptr && domain.active)) {
@@ -765,7 +1093,12 @@ static void FlushAndWaitInlineRoutes(InlineRouteTransfer& transfer) {
             transfer.journal_bytes.load(std::memory_order_relaxed);
         for (const auto& domain : transfer.domains) {
             transfer.drain_start_domains +=
-                domain.active || !domain.hashes.empty();
+                domain.active || !domain.hashes.empty() ||
+                (domain.stream_journal && domain.stream_journal->pending_records() != 0);
+            if (transfer.streaming)
+                transfer.drain_start_bytes +=
+                    domain.stream_journal->pending_records() *
+                    (8u + transfer.mask_bytes);
         }
         transfer.drain_domains = true;
         for (size_t domain = 0; domain < transfer.domains.size(); ++domain)
@@ -774,8 +1107,11 @@ static void FlushAndWaitInlineRoutes(InlineRouteTransfer& transfer) {
     if (transfer.route_pipeline != nullptr) {
         transfer.route_pipeline->Wait(transfer.route_batch);
         std::lock_guard<std::mutex> lock(transfer.route_mutex);
+        if (transfer.stream_error) std::rethrow_exception(transfer.stream_error);
         for (const auto& domain : transfer.domains) {
-            if (domain.active || !domain.hashes.empty()) std::abort();
+            if (domain.active || !domain.hashes.empty() ||
+                (domain.stream_journal && domain.stream_journal->pending_records() != 0))
+                std::abort();
         }
     }
     transfer.drain_ns = static_cast<uint64_t>(
@@ -795,6 +1131,7 @@ static BucketMetadata BuildInlineRouteSnapshot(InlineRouteTransfer& transfer) {
     // for the stable bottom, whose successive physical generations all share
     // one logical TRL route identity.
     metadata.bucket_number = transfer.output_bucket_number;
+    metadata.pending_compaction_max_seq = transfer.output_max_seq;
     metadata.prefix_length = 2;
 
     std::vector<size_t> live;
@@ -4323,6 +4660,7 @@ bool MergePartition(const std::string& data_directory,
     std::vector<uint64_t> inline_hash_buffer;
     std::vector<uint8_t> inline_mask_buffer;
     std::vector<InlineRouteSlice> inline_slices;
+    std::unique_ptr<detail::StreamingRouteProducerBuffer> streaming_journal;
     uint64_t inline_buffer_end_page = 0;
     if (inline_relocation) {
         if (inline_part >= inline_routes->parts.size() ||
@@ -4330,6 +4668,12 @@ bool MergePartition(const std::string& data_directory,
             std::cerr << "[tiering] FATAL: invalid in-band route transfer shape"
                       << std::endl;
             std::abort();
+        }
+        if (inline_routes->streaming) {
+            streaming_journal = std::make_unique<detail::StreamingRouteProducerBuffer>(
+                inline_mask_bytes, [inline_routes](uint8_t* records, size_t count) {
+                    ScatterStreamingProducerBlock(*inline_routes, records, count);
+                });
         }
     }
     auto reserve_inline_buffer = [&]() {
@@ -4374,6 +4718,7 @@ bool MergePartition(const std::string& data_directory,
         // Publish the complete readable union first.  No route inserted below
         // can name an output page absent from this snapshot.
         BucketMetadata snapshot;
+        uint64_t published_end_page = 0;
         {
             std::lock_guard<std::mutex> lock(inline_routes->publish_mutex);
             auto& part = inline_routes->parts[inline_part];
@@ -4404,6 +4749,7 @@ bool MergePartition(const std::string& data_directory,
                 ? std::vector<uint8_t>{}
                 : chunk_last_keys[chunk_count - 1];
             part.any = chunk_count != 0;
+            if (part.any) published_end_page = part.chunks.back().end_page_index;
             snapshot = BuildInlineRouteSnapshot(*inline_routes);
             if (!snapshot.chunks.empty()) inline_routes->publish(snapshot);
         }
@@ -4411,6 +4757,16 @@ bool MergePartition(const std::string& data_directory,
             !inline_routes->output_readable.exchange(
                 true, std::memory_order_acq_rel)) {
             trl_map->SetValueReadSuppressed(inline_routes->output_value, false);
+        }
+
+        if (streaming_journal) {
+            streaming_journal->Flush();
+            const uint64_t base = first_sstable_id * 16384ULL;
+            PublishStreamingFrontier(*inline_routes, inline_part,
+                published_end_page > base ? published_end_page - base : 0,
+                final_frontier);
+            inline_routes->frontiers.fetch_add(1, std::memory_order_relaxed);
+            return;
         }
 
         size_t eligible = 0;
@@ -5333,24 +5689,32 @@ bool MergePartition(const std::string& data_directory,
 
         if (inline_relocation && have_inline_key_hash &&
             inline_route_mutation_required) {
-            reserve_inline_buffer();
-            inline_hash_buffer.push_back(inline_key_hash);
-            const size_t mask_base = inline_mask_buffer.size();
-            inline_mask_buffer.resize(mask_base + inline_mask_bytes, 0);
+            const uint64_t current_page =
+                sstable_id * 16384ULL + total_pages_written + pages_written;
+            inline_buffer_end_page = current_page +
+                ((last_byte_pos % kPageSize) > 2 ? 1 : 0);
+            uint8_t* mask;
+            if (streaming_journal) {
+                mask = streaming_journal->Append(inline_key_hash,
+                    inline_buffer_end_page - first_sstable_id * 16384ULL);
+                ++out.keys_flipped;
+            } else {
+                reserve_inline_buffer();
+                inline_hash_buffer.push_back(inline_key_hash);
+                const size_t mask_base = inline_mask_buffer.size();
+                inline_mask_buffer.resize(mask_base + inline_mask_bytes, 0);
+                mask = inline_mask_buffer.data() + mask_base;
+            }
             for (size_t cursor_index : matched_cursors) {
                 if (cursor_index >= inline_routes->input_values.size() ||
                     cursor_index >= inline_routes->routed_inputs.size() ||
                     !inline_routes->routed_inputs[cursor_index])
                     continue;
-                inline_mask_buffer[mask_base + cursor_index / 8] |=
+                mask[cursor_index / 8] |=
                     static_cast<uint8_t>(uint8_t{1} << (cursor_index % 8));
             }
-            const uint64_t current_page =
-                sstable_id * 16384ULL + total_pages_written + pages_written;
-            inline_buffer_end_page = current_page +
-                ((last_byte_pos % kPageSize) > 2 ? 1 : 0);
         }
-        if (inline_relocation &&
+        if (inline_relocation && !streaming_journal &&
             inline_hash_buffer.size() >=
                 inline_routes->producer_slice_records) {
             seal_inline_slice(inline_buffer_end_page);
@@ -5467,7 +5831,8 @@ bool MergePartition(const std::string& data_directory,
             sstable_id * 16384ULL + total_pages_written + actual_pages;
         relocate_inline_frontier(UINT64_MAX, final_readable_end,
                                  /*final_frontier=*/true);
-        if (!inline_slices.empty() || !inline_hash_buffer.empty()) {
+        if (!inline_slices.empty() || !inline_hash_buffer.empty() ||
+            (streaming_journal && streaming_journal->pending_records() != 0)) {
             std::cerr << "[tiering] FATAL: in-band route journal did not drain"
                       << std::endl;
             std::abort();
@@ -5685,13 +6050,16 @@ ExternalRouteInnerPlan PlanExternalRouteInnerParallel(
     uint64_t whole_workspace_bytes, uint64_t available_bytes,
     uint64_t map_transient_bytes, size_t count, size_t mask_bytes,
     size_t block_records, unsigned domain_bits,
-    unsigned mutation_chunk_prefix_bits, size_t route_workers) {
+    unsigned mutation_chunk_prefix_bits, size_t route_workers,
+    bool preserve_whole_domain_concurrency) {
     ExternalRouteInnerPlan plan;
-    // Preserve natural whole-domain concurrency where two complete workspaces
-    // still fit. This path lends idle capacity to the last/coarsest domain,
-    // rather than fragmenting every small transfer into additional tasks.
+    // External epochs preserve natural whole-domain concurrency where two
+    // complete workspaces still fit. Streaming callers instead provide an
+    // explicit worker share per admitted buffer. Both charge the same fixed
+    // child scratch and simultaneous chunk-replacement overlap to the gate.
     if (whole_workspace_bytes == 0 || whole_workspace_bytes > available_bytes ||
-        available_bytes / whole_workspace_bytes >= 2 || block_records == 0 ||
+        (preserve_whole_domain_concurrency &&
+         available_bytes / whole_workspace_bytes >= 2) || block_records == 0 ||
         domain_bits >= mutation_chunk_prefix_bits || mutation_chunk_prefix_bits > 63 ||
         mask_bytes > (UINT64_MAX - detail::kPublishedRadixFixedScratchBytes) / 192u)
         return plan;
@@ -6400,12 +6768,18 @@ std::optional<BucketMetadata> CompactRuns(
         (inline_journal_limit_bytes < exact_route_record_bytes ||
          upper_source_routes >
              inline_journal_limit_bytes / exact_route_record_bytes);
-    const bool route_epoch_transfer =
+    const bool external_route_candidate =
         (upper_requires_external_epochs ||
          (bottom_route_transfer && physical_bottom_inputs <= 1)) &&
         memory_record_count == 0 && on_fragment_commit != nullptr &&
         compaction_executor != nullptr &&
         compaction_executor->route_pipeline() != nullptr;
+    const char* streaming_env = std::getenv("AXIOM_ROUTE_STREAMING");
+    const bool streaming_route_transfer = external_route_candidate &&
+        on_seal_publish != nullptr && streaming_env != nullptr &&
+        std::strcmp(streaming_env, "1") == 0;
+    const bool route_epoch_transfer =
+        external_route_candidate && !streaming_route_transfer;
     const size_t inline_producer_hint = compaction_executor != nullptr
         ? compaction_executor->partition_parallelism()
         : static_cast<size_t>(std::max(1, merge_partitions));
@@ -6415,18 +6789,18 @@ std::optional<BucketMetadata> CompactRuns(
             UINT64_MAX / exact_route_record_bytes &&
         inline_journal_limit_bytes / 2u >=
             inline_producer_hint * exact_route_record_bytes;
-    const bool inline_route_transfer =
+    const bool inline_route_transfer = streaming_route_transfer || (
         !route_epoch_transfer &&
         (upper_route_transfer ||
          (bottom_route_transfer && physical_bottom_inputs <= 1)) &&
-        on_seal_publish != nullptr && inline_can_fund_producers;
+        on_seal_publish != nullptr && inline_can_fund_producers);
     const bool whole_source_level_retirement =
-        consumed_level_idx >= 0 &&
+        consumed_level_idx >= 0 && !streaming_route_transfer &&
         (inline_route_transfer || route_epoch_transfer);
     const bool exact_route_retirement =
         (upper_route_transfer || bottom_route_transfer) &&
         !inline_route_transfer && !route_epoch_transfer;
-    const uint64_t route_epoch_memory_limit_bytes = route_epoch_transfer
+    const uint64_t route_epoch_memory_limit_bytes = external_route_candidate
         ? std::max(route_transient_budget.bytes,
                    kExternalRouteTransientMinimumBytes)
         : route_transient_budget.bytes;
@@ -6625,9 +6999,9 @@ std::optional<BucketMetadata> CompactRuns(
         ? compaction_executor->thread_count() : merge_workers;
     const ExternalRouteEpochPlan route_epoch_plan = PlanExternalRouteEpoch(
         merge_workers, aggregate_range_workers);
-    size_t desired_partitions = route_epoch_transfer
+    size_t desired_partitions = external_route_candidate
         ? route_epoch_plan.desired_partitions : merge_workers;
-    if (route_epoch_transfer && shared_memory_budget != nullptr &&
+    if (external_route_candidate && shared_memory_budget != nullptr &&
         shared_memory_budget->GetSnapshot().total_bytes >
             shared_memory_budget->GetSnapshot().memtable_limit_bytes) {
         // Partition count is also resident-memory concurrency: every active
@@ -6872,7 +7246,7 @@ std::optional<BucketMetadata> CompactRuns(
     uint64_t compaction_writer_reservation_bytes = 0;
     uint64_t compaction_route_reservation_bytes = 0;
     uint64_t compaction_workspace_reservation_bytes = 0;
-    if (shared_memory_budget != nullptr && route_epoch_transfer) {
+    if (shared_memory_budget != nullptr && external_route_candidate) {
         const uint64_t active_ranges = static_cast<uint64_t>(
             compaction_executor != nullptr
                 ? std::min<size_t>(static_cast<size_t>(P_eff),
@@ -7384,6 +7758,7 @@ std::optional<BucketMetadata> CompactRuns(
         inline_transfer.output_bucket_id = output_bucket_id;
         inline_transfer.output_bucket_number = output_bucket_uint16;
         inline_transfer.output_value = route_output_num;
+        inline_transfer.output_max_seq = max_seq;
         inline_transfer.input_values = flip_inputs;
         inline_transfer.routed_inputs = routed_inputs;
         inline_transfer.publish = on_seal_publish;
@@ -7393,11 +7768,14 @@ std::optional<BucketMetadata> CompactRuns(
             flip_inputs.begin(), flip_inputs.end(), route_output_num) !=
             flip_inputs.end();
         inline_transfer.refresh_stable_routes = refresh_resident_routes;
-        inline_transfer.deferred_source_level = consumed_level_idx;
+        inline_transfer.streaming = streaming_route_transfer;
+        inline_transfer.deferred_source_level = streaming_route_transfer
+            ? -1 : consumed_level_idx;
         inline_transfer.involved_entries =
             route_transient_budget.involved_entries;
         inline_transfer.transient_limit_bytes =
-            route_transient_budget.bytes;
+            streaming_route_transfer ? route_epoch_memory_limit_bytes
+                                     : route_transient_budget.bytes;
         inline_transfer.working_fixed_reserve_bytes =
             inline_working_fixed_reserve_bytes;
         inline_transfer.journal_limit_bytes =
@@ -7423,9 +7801,37 @@ std::optional<BucketMetadata> CompactRuns(
             std::vector<uint16_t> domain_values = flip_inputs;
             domain_values.push_back(route_output_num);
             auto width_freeze = trl_map->AcquireSweepWidthFreeze();
+            inline_transfer.stream_mutation_prefix_bits =
+                trl_map->MinChunkPrefixBitsWidthFrozen(
+                    domain_values, streaming_route_transfer);
             inline_transfer.domain_bits = std::min<unsigned>(
                 scheduler_domain_bits,
-                trl_map->MinChunkPrefixBitsWidthFrozen(domain_values));
+                inline_transfer.stream_mutation_prefix_bits);
+            if (streaming_route_transfer) {
+                inline_transfer.domain_bits = std::min(inline_transfer.domain_bits, 8u);
+                const char* inner = std::getenv("AXIOM_ROUTE_INNER_PARALLEL");
+                inline_transfer.stream_inner_parallel_enabled =
+                    inner != nullptr && std::strcmp(inner, "1") == 0;
+                const uint64_t producer_bytes = static_cast<uint64_t>(std::max(1, P_eff)) *
+                    detail::StreamingRouteProducerBuffer::kResidentBytes;
+                while (inline_transfer.domain_bits != 0 &&
+                    (uint64_t{1} << inline_transfer.domain_bits) *
+                        (detail::StreamingRouteJournal::kResidentBytes + 4096u) +
+                        producer_bytes > inline_transfer.transient_limit_bytes / 3u)
+                    --inline_transfer.domain_bits;
+                const auto layout = trl_map->GetLevelLayout();
+                for (const auto& level : layout) {
+                    if (route_output_num >= level.cfg.valueMin &&
+                        route_output_num <= level.cfg.valueMax) {
+                        inline_transfer.stream_destination_bpe = level.bitsPerEntry;
+                        inline_transfer.stream_destination_chunks =
+                            level.chunkCount >> inline_transfer.domain_bits;
+                    }
+                }
+                if (inline_transfer.stream_destination_bpe == 0 ||
+                    inline_transfer.stream_destination_chunks == 0)
+                    throw std::logic_error("streaming output geometry is absent");
+            }
         }
         const size_t domain_count = size_t{1} << inline_transfer.domain_bits;
         inline_transfer.domains.resize(domain_count);
@@ -7433,21 +7839,25 @@ std::optional<BucketMetadata> CompactRuns(
             static_cast<uint64_t>(inline_transfer.mask_bytes);
         const size_t producer_count =
             static_cast<size_t>(std::max(1, P_eff));
-        if (producer_count > UINT64_MAX / route_record_bytes ||
-            inline_transfer.journal_limit_bytes / 2u <
-                producer_count * route_record_bytes) {
-            throw std::length_error(
-                "route transient budget cannot fund producer slices");
+        if (streaming_route_transfer) {
+            InitializeStreamingStorage(inline_transfer, producer_count, data_directory);
+        } else {
+            if (producer_count > UINT64_MAX / route_record_bytes ||
+                inline_transfer.journal_limit_bytes / 2u <
+                    producer_count * route_record_bytes) {
+                throw std::length_error(
+                    "route transient budget cannot fund producer slices");
+            }
+            inline_transfer.producer_slice_records =
+                static_cast<size_t>(std::min<uint64_t>(
+                    65536u,
+                    (inline_transfer.journal_limit_bytes / 2u) /
+                        (producer_count * route_record_bytes)));
+            inline_transfer.task_target_bytes = std::max<uint64_t>(
+                route_record_bytes,
+                inline_transfer.journal_limit_bytes /
+                    (2u * domain_count));
         }
-        inline_transfer.producer_slice_records =
-            static_cast<size_t>(std::min<uint64_t>(
-                65536u,
-                (inline_transfer.journal_limit_bytes / 2u) /
-                    (producer_count * route_record_bytes)));
-        inline_transfer.task_target_bytes = std::max<uint64_t>(
-            route_record_bytes,
-            inline_transfer.journal_limit_bytes /
-                (2u * domain_count));
         inline_transfer.parts.resize(
             producer_count);
         inline_transfer_ptr = &inline_transfer;
@@ -7835,6 +8245,8 @@ std::optional<BucketMetadata> CompactRuns(
     // to the lifetime protocol.
     if (on_route_retirement_begin) on_route_retirement_begin();
 
+    PhaseTrace producer_trace(output_bucket_id);
+    producer_trace.Mark("merge.producers.begin");
     std::vector<PartitionOutput> parts;
     if (P_eff == 1) {
         // Unpartitioned: one body call over the full range, id block base 0
@@ -8007,6 +8419,7 @@ std::optional<BucketMetadata> CompactRuns(
         }
     }
 
+    producer_trace.Mark("merge.producers.complete");
     if (route_epoch_transfer) {
         try {
             WaitBottomEpochRoutes(bottom_epoch_transfer);
@@ -8367,7 +8780,14 @@ std::optional<BucketMetadata> CompactRuns(
     }
 
     if (inline_route_transfer) {
+        PhaseTrace drain_trace(output_bucket_id);
+        drain_trace.Mark("route.drain.begin");
         FlushAndWaitInlineRoutes(inline_transfer);
+        drain_trace.Mark("route.drain.complete");
+        if (streaming_route_transfer) {
+            inline_transfer.ReleaseStreamingStorage();
+            compaction_workspace_reservation.Reset();
+        }
         const uint64_t journal_live =
             inline_transfer.journal_bytes.load(std::memory_order_relaxed);
         const uint64_t working_live =
@@ -8392,6 +8812,17 @@ std::optional<BucketMetadata> CompactRuns(
         for (const PartitionOutput& part : parts)
             omitted_routes += part.route_relocations_omitted;
         std::cerr << "[tiering] in-band-route profile " << output_bucket_id
+                  << " streaming=" << (streaming_route_transfer ? 1 : 0)
+                  << " overlap-tasks="
+                  << inline_transfer.stream_overlapped_tasks.load(std::memory_order_relaxed)
+                  << " peak-admitted=" << inline_transfer.stream_peak_active
+                  << " inner-batches=" << inline_transfer.stream_inner_batches.load()
+                  << " inner-tasks=" << inline_transfer.stream_inner_tasks.load()
+                  << " inner-partition=" << inline_transfer.stream_inner_partition_ns.load() / 1e9 << "s"
+                  << " bound-calls=" << inline_transfer.stream_bound_calls
+                  << " bound=" << inline_transfer.stream_bound_ns / 1e9 << "s"
+                  << " scatter=" << inline_transfer.stream_scatter_ns / 1e9 << "s"
+                  << " scatter-wait=" << inline_transfer.stream_scatter_wait_ns / 1e9 << "s"
                   << " frontiers="
                   << inline_transfer.frontiers.load(std::memory_order_relaxed)
                   << " output-routes="
@@ -9306,6 +9737,22 @@ std::optional<BucketMetadata> CompactRuns(
                 << " destination=" << inserted_routes
                 << " reset=" << bulk_seconds << "s" << std::endl;
         }
+    } else if (streaming_route_transfer) {
+        const uint64_t source = inline_transfer.source_routes.load();
+        const uint64_t reused = inline_transfer.reused_routes.load();
+        const uint64_t removed = inline_transfer.removed_routes.load();
+        const uint64_t remaining = trl_map->GetLevelPackedEntryCount(
+            static_cast<uint32_t>(consumed_level_idx));
+        if (remaining != 0 || reused > source || removed != source - reused ||
+            inline_transfer.deferred_routes.load() != 0) {
+            std::cerr << "[tiering] FATAL: streaming source conservation failed"
+                      << " remaining=" << remaining << " source=" << source
+                      << " reused=" << reused << " removed=" << removed << '\n';
+            std::abort();
+        }
+        // Only the empty skeleton remains. Never use reset to hide a missing
+        // provenance retirement; conservation is proved before this call.
+        trl_map->ResetLevelSlot(static_cast<uint32_t>(consumed_level_idx));
     } else if (upper_route_transfer && !exact_route_retirement) {
         trl_map->ResetLevelSlot(static_cast<uint32_t>(consumed_level_idx));
     } else if (bottom_route_transfer && !exact_route_retirement) {

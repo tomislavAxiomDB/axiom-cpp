@@ -3492,6 +3492,17 @@ bool Database::Get(const uint8_t* key, size_t key_len,
         }
         absl::InlinedVector<std::pair<uint64_t, uint16_t>, 8> by_recency;
         by_recency.reserve(candidates.size());
+        auto published_recency = [&](uint16_t bucket) -> std::optional<uint64_t> {
+            {
+                std::shared_lock<std::shared_mutex> metadata_lock(bucket_metadata_mutex_);
+                const auto it = bucket_metadata_.find(bucket);
+                if (it != bucket_metadata_.end() &&
+                    it->second->pending_compaction_max_seq)
+                    return it->second->pending_compaction_max_seq;
+            }
+            const auto range = bucket_id_allocator_->GetRunSeqRange(bucket);
+            return range ? std::optional<uint64_t>(range->second) : std::nullopt;
+        };
         // L2 has one stable route identity. Resolve it from the full lookup key
         // and the published partition frontiers to exactly one physical run.
         auto bottom_it = std::find(candidates.begin(), candidates.end(),
@@ -3533,9 +3544,10 @@ bool Database::Get(const uint8_t* key, size_t key_len,
             candidates.erase(bottom_it);
             if (selected.has_value()) {
                 if (selected_new) {
-                    // A covered output interval contains the newest merged
-                    // version and must precede every still-live source route.
-                    by_recency.push_back({UINT64_MAX, *selected});
+                    // Newest among its sources, not newer than unrelated
+                    // writes which have already flushed during this fold.
+                    by_recency.push_back({published_recency(*selected).value_or(
+                        UINT64_MAX), *selected});
                 } else if (auto range = bucket_id_allocator_->GetRunSeqRange(*selected)) {
                     by_recency.push_back({range->second, *selected});
                 }
@@ -3617,21 +3629,17 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                 had_unresolved = true;
             }
         }
-        std::sort(by_recency.begin(), by_recency.end(),
-                  [](const auto& a, const auto& b) { return a.first > b.first; });
         size_t pending_input_count = 0;
         for (const auto& [out, inputs] : pending) pending_input_count += inputs.size();
         bucket_order.reserve(by_recency.size() + pending_outputs.size() +
                              pending.size() + pending_input_count);
-        // A pending output supersedes its inputs: probe it before every
-        // registered run. Candidates arrive sorted ascending, so concurrent
-        // pending outputs land shallower-tier-first (lower value bands are
-        // shallower tiers), which is newest-first among them.
+        // Pending outputs participate in the SAME sequence ordering as all
+        // other candidates. Keep output-before-input only for an equal source
+        // frontier, not as an unconditional priority over unrelated runs.
         for (uint16_t v : pending_outputs) {
-            bucket_order.push_back(v);
+            by_recency.push_back({published_recency(v).value_or(UINT64_MAX), v});
         }
         for (const auto& [out, inputs] : pending) {
-            bucket_order.push_back(out);
             absl::InlinedVector<std::pair<uint64_t, uint16_t>, 8> input_recency;
             input_recency.reserve(inputs.size());
             for (uint16_t in : inputs) {
@@ -3649,9 +3657,23 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                 auto range = bucket_id_allocator_->GetRunSeqRange(in);
                 if (range) input_recency.push_back({range->second, in});
             }
-            std::sort(input_recency.begin(), input_recency.end(),
-                      [](const auto& a, const auto& b) { return a.first > b.first; });
-            for (const auto& [seq, in] : input_recency) bucket_order.push_back(in);
+            uint64_t inherited = 0;
+            for (const auto& [seq, in] : input_recency)
+                inherited = std::max(inherited, seq);
+            by_recency.push_back({published_recency(out).value_or(inherited), out});
+            by_recency.insert(by_recency.end(), input_recency.begin(), input_recency.end());
+        }
+        // Usually one or two candidates. Stable insertion ordering keeps the
+        // equal-frontier preference without a stable_sort heap allocation on
+        // the point-read hot path.
+        for (size_t i = 1; i < by_recency.size(); ++i) {
+            const auto entry = by_recency[i];
+            size_t j = i;
+            while (j != 0 && by_recency[j - 1].first < entry.first) {
+                by_recency[j] = by_recency[j - 1];
+                --j;
+            }
+            by_recency[j] = entry;
         }
         for (const auto& [sq, v] : by_recency) {
             bucket_order.push_back(v);

@@ -168,7 +168,10 @@ size_t CountBottomEpochScratch(const std::filesystem::path& data_dir) {
 }
 
 int CrashChild(const std::filesystem::path& data_dir) {
-    ::setenv("AXIOM_CRASH_AFTER_BOTTOM_SOURCE_DOMAIN_RETIREMENTS", "1", 1);
+    const char* streaming = std::getenv("AXIOM_ROUTE_STREAMING");
+    ::setenv(streaming && std::strcmp(streaming, "1") == 0
+                 ? "AXIOM_CRASH_AFTER_STREAM_ROUTE_BATCH"
+                 : "AXIOM_CRASH_AFTER_BOTTOM_SOURCE_DOMAIN_RETIREMENTS", "1", 1);
     axiom::Database db(TestConfig(data_dir));
     if (!PutRange(db, kCrashBase, kCrashCount)) return 2;
     db.Shutdown();
@@ -185,6 +188,9 @@ int main(int argc, char** argv) {
 
     if (argc == 3 && std::string(argv[1]) == "--crash-child")
         return CrashChild(argv[2]);
+
+    const bool streaming = argc == 2 && std::string(argv[1]) == "--streaming";
+    ::setenv("AXIOM_ROUTE_STREAMING", streaming ? "1" : "0", 1);
 
     const std::filesystem::path data_dir =
         std::filesystem::temp_directory_path() /
@@ -240,7 +246,7 @@ int main(int argc, char** argv) {
     }
     int status = 0;
     if (::waitpid(child, &status, 0) != child || !WIFEXITED(status) ||
-        WEXITSTATUS(status) != 86) {
+        WEXITSTATUS(status) != (streaming ? 87 : 86)) {
         std::cerr << "crash child did not exit after source-domain retirement: "
                      "status="
                   << status << '\n';
