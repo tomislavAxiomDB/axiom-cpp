@@ -1,0 +1,18 @@
+state=RUNNING
+unit=axiom-ycsb-range-e-head-pace-inner-v2-2b-20260909T171800Z.service
+started_utc=2026-09-09T17:18:00Z
+result_dir=/mnt/nvme1/axiom-head-pace-inner-v2-2b.20260909T171800Z.5GAB1f
+service_pid=160965
+records=2000000000
+operations=2000000000
+threads=16
+phases=load
+ycsb_pid=161174
+state=EXITED
+exit=0
+finished_utc=2026-09-09T17:39:36Z
+load_seconds=1107.01
+load_ops_per_sec=1.80666e+06
+run_seconds=
+run_ops_per_sec=
+scan_summary=[axiom-scan] phase=foreground scans=0 items=0 adapter_scans=0 adapter_items=0 items_per_scan=0.00 pages_per_scan=0.00 pages_decoded_per_scan=0.00 waves_per_scan=0.00 bytes_per_scan=0.00 runs_per_scan=0.00 deferred_runs=0 resumed_runs=0 memtable_items_per_scan=0.00 disk_items_per_scan=0.00 memtable_cursors_per_scan=0.00 tail_records_per_scan=0.00 index_builds=0 scan_errors=0 db_errors=0 decode_errors=0 cache_pages_per_scan=0.00

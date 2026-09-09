@@ -102,6 +102,21 @@ ExternalRouteDomainPlan PlanExternalRouteDomains(
     size_t route_workers,
     size_t producer_partitions);
 
+struct ExternalRouteInnerPlan {
+    size_t lanes = 1;
+    uint64_t scratch_extra_bytes = 0;
+    uint64_t map_extra_bytes = 0;
+};
+
+// Spend only spare space in the existing gate after admitting a whole journal
+// domain. Children share its record arrays and destination debt; their fixed
+// scratch and simultaneous map-replacement overlap are charged separately.
+ExternalRouteInnerPlan PlanExternalRouteInnerParallel(
+    uint64_t whole_workspace_bytes, uint64_t available_bytes,
+    uint64_t map_transient_bytes, size_t count, size_t mask_bytes,
+    size_t block_records, unsigned domain_bits,
+    unsigned mutation_chunk_prefix_bits, size_t route_workers);
+
 // Conservative allocator-visible growth of packed destination entry buffers
 // when at most `output_records` routes are inserted across at most
 // `destination_chunks` chunks. This includes the TRLMap's four-entry/16-byte

@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <stdexcept>
 
 namespace axiom::detail {
 
@@ -21,6 +22,48 @@ constexpr uint64_t kPublishedRadixFixedScratchBytes =
     sizeof(PublishedRadixFrame) * kPublishedRadixMaxFrames +
     3u * 256u * sizeof(size_t);
 constexpr size_t kPublishedSortLeafRecords = 32;
+
+// Partition one complete high-hash domain into disjoint finer domains. This
+// only permutes the caller's arrays: hashes keep every provenance byte, and
+// no item-scaled scratch or second journal is created. Callers may process
+// the resulting ranges concurrently only when each boundary is a chunk
+// boundary at every physical level they mutate.
+inline std::array<size_t, 257> PartitionPublishedRecordsInPlace(
+    uint64_t* hashes, uint8_t* masks, size_t n, size_t mask_bytes,
+    unsigned domain_bits, unsigned child_bits) {
+    if (child_bits == 0 || child_bits > 8 || domain_bits > 64 - child_bits ||
+        (n != 0 && (hashes == nullptr || (mask_bytes != 0 && masks == nullptr))))
+        throw std::invalid_argument("invalid published route partition");
+    const size_t buckets = size_t{1} << child_bits;
+    const unsigned shift = 64 - domain_bits - child_bits;
+    const uint64_t bucket_mask = buckets - 1;
+    std::array<size_t, 256> counts{};
+    std::array<size_t, 256> cursors{};
+    std::array<size_t, 257> boundaries{};
+    for (size_t i = 0; i < n; ++i)
+        ++counts[(hashes[i] >> shift) & bucket_mask];
+    for (size_t bucket = 0; bucket < buckets; ++bucket) {
+        boundaries[bucket + 1] = boundaries[bucket] + counts[bucket];
+        cursors[bucket] = boundaries[bucket];
+    }
+    if (boundaries[buckets] != n) std::abort();
+    for (size_t bucket = 0; bucket < buckets; ++bucket) {
+        while (cursors[bucket] < boundaries[bucket + 1]) {
+            const size_t at = cursors[bucket];
+            const size_t target = (hashes[at] >> shift) & bucket_mask;
+            if (target == bucket) {
+                ++cursors[bucket];
+                continue;
+            }
+            if (cursors[target] >= boundaries[target + 1]) std::abort();
+            const size_t to = cursors[target]++;
+            std::swap(hashes[at], hashes[to]);
+            for (size_t byte = 0; byte < mask_bytes; ++byte)
+                std::swap(masks[at * mask_bytes + byte], masks[to * mask_bytes + byte]);
+        }
+    }
+    return boundaries;
+}
 
 // Numeric hash order is chunk order at every TRL level. Every permutation must
 // carry the complete provenance mask with its hash; duplicate hashes retain

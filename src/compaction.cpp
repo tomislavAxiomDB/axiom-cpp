@@ -18,6 +18,7 @@
 #include "compaction_executor.h"
 #include "compaction_read_pipeline.h"
 #include "compaction_route_pipeline.h"
+#include "published_route_sort.h"
 #include "heap_accounting.h"
 #include "vma_name.h"
 #include <fcntl.h>
@@ -1440,6 +1441,7 @@ struct BottomEpochRouteWork {
     uint64_t remaining = 0;
     size_t active_count = 0;
     uint64_t active_memory_bytes = 0;
+    ExternalRouteInnerPlan inner_plan;
     // Allocator-visible old/new chunk overlap and lazy-widen parent workspace
     // for this complete hash domain. It is reserved in every slice because a
     // producer-block boundary need not coincide with a migration parent.
@@ -1526,6 +1528,8 @@ struct BottomEpochRouteTransfer {
     std::vector<uint16_t> mutation_input_values;
     size_t mask_bytes = 0;
     unsigned domain_bits = 0;
+    unsigned mutation_chunk_prefix_bits = 0;
+    bool inner_parallel_enabled = false;
     size_t route_domain_count = 0;
     unsigned retirement_domain_bits = 0;
     size_t retirement_domain_count = 0;
@@ -1663,6 +1667,10 @@ struct BottomEpochRouteTransfer {
     std::atomic<uint64_t> fused_resident_entries_read{0};
     std::atomic<uint64_t> fused_result_entries_written{0};
     std::atomic<uint64_t> fused_allocated_bytes{0};
+    std::atomic<uint64_t> inner_parallel_domains{0};
+    std::atomic<uint64_t> inner_tasks{0};
+    std::atomic<uint64_t> inner_peak_lanes{1};
+    std::atomic<uint64_t> inner_partition_ns{0};
 
     // Protected by domain_mutex. Integrating active_tasks over wall time
     // distinguishes CPU work from a conveyor which repeatedly runs out of
@@ -2401,7 +2409,12 @@ static bool ExecuteBottomEpochRouteSlice(
     const uint64_t memory_bytes = BottomEpochMemoryBytes(
         count, transfer.mask_bytes, stable_reuse,
         transfer.direct_read_bytes, work->map_transient_bytes);
-    if (memory_bytes != work->active_memory_bytes) std::abort();
+    if (memory_bytes > UINT64_MAX - work->inner_plan.scratch_extra_bytes ||
+        memory_bytes + work->inner_plan.scratch_extra_bytes >
+            UINT64_MAX - work->inner_plan.map_extra_bytes ||
+        memory_bytes + work->inner_plan.scratch_extra_bytes +
+                work->inner_plan.map_extra_bytes != work->active_memory_bytes)
+        std::abort();
 
     const auto alloc_begin = std::chrono::steady_clock::now();
     MmapLargeVector<uint64_t> hashes(
@@ -2488,66 +2501,112 @@ static bool ExecuteBottomEpochRouteSlice(
         std::memory_order_relaxed);
 
     auto width_freeze = transfer.map->AcquireSweepWidthFreeze();
-    const auto stats =
-        transfer.map->RelocatePublishedHashBatchWidthFrozen(
-            hashes.data(), masks.data(), count, transfer.mask_bytes,
-            transfer.output_value, transfer.input_values,
-            transfer.deferred_source_level,
-            /*packed_sources_only=*/true);
-    transfer.batches.fetch_add(1, std::memory_order_relaxed);
-    transfer.output_routes.fetch_add(count, std::memory_order_relaxed);
-    transfer.source_routes.fetch_add(stats.source_routes,
-                                      std::memory_order_relaxed);
-    transfer.inserted_routes.fetch_add(stats.inserted_routes,
-                                        std::memory_order_relaxed);
-    transfer.reused_routes.fetch_add(stats.reused_routes,
-                                      std::memory_order_relaxed);
-    transfer.refreshed_routes.fetch_add(stats.refreshed_routes,
+    // The parent's freeze and record storage outlive every child. Children
+    // use their own RCU guards in the existing relocation kernel; none needs
+    // a recursive acquisition of this shared width-freeze lock.
+    size_t lanes = work->inner_plan.lanes;
+    if (lanes > 1) {
+        unsigned prefix_bits = transfer.map->MinChunkPrefixBitsWidthFrozen(
+            {transfer.output_value});
+        if (!transfer.mutation_input_values.empty())
+            prefix_bits = std::min(prefix_bits,
+                transfer.map->MinChunkPrefixBitsWidthFrozen(
+                    transfer.mutation_input_values));
+        const unsigned extra_bits = prefix_bits > transfer.domain_bits
+            ? std::min(8u, prefix_bits - transfer.domain_bits) : 0;
+        lanes = std::min(lanes, size_t{1} << extra_bits);
+    }
+    std::atomic<uint64_t> inserted_routes{0};
+    std::atomic<uint64_t> deferred_routes{0};
+    auto relocate_range = [&](size_t begin, size_t end) {
+        const size_t range_count = end - begin;
+        if (range_count == 0) return;
+        const auto stats =
+            transfer.map->RelocatePublishedHashBatchWidthFrozen(
+                hashes.data() + begin, masks.data() + begin * transfer.mask_bytes,
+                range_count, transfer.mask_bytes,
+                transfer.output_value, transfer.input_values,
+                transfer.deferred_source_level,
+                /*packed_sources_only=*/true);
+        transfer.batches.fetch_add(1, std::memory_order_relaxed);
+        transfer.output_routes.fetch_add(range_count, std::memory_order_relaxed);
+        transfer.source_routes.fetch_add(stats.source_routes,
+                                          std::memory_order_relaxed);
+        transfer.inserted_routes.fetch_add(stats.inserted_routes,
+                                            std::memory_order_relaxed);
+        transfer.reused_routes.fetch_add(stats.reused_routes,
+                                          std::memory_order_relaxed);
+        transfer.refreshed_routes.fetch_add(stats.refreshed_routes,
+                                             std::memory_order_relaxed);
+        transfer.fused_routes.fetch_add(stats.fused_routes,
                                          std::memory_order_relaxed);
-    transfer.fused_routes.fetch_add(stats.fused_routes,
-                                     std::memory_order_relaxed);
-    transfer.removed_routes.fetch_add(stats.removed_routes,
-                                       std::memory_order_relaxed);
-    transfer.deferred_routes.fetch_add(stats.deferred_routes,
-                                        std::memory_order_relaxed);
-    work->completed_inserted_routes = stats.inserted_routes;
-    work->completed_deferred_routes = stats.deferred_routes;
-    transfer.sort_ns.fetch_add(stats.sort_ns, std::memory_order_relaxed);
-    transfer.insert_ns.fetch_add(stats.insert_ns, std::memory_order_relaxed);
-    transfer.fused_ns.fetch_add(stats.fused_ns, std::memory_order_relaxed);
-    transfer.remove_ns.fetch_add(stats.remove_ns, std::memory_order_relaxed);
-    transfer.insert_lock_acquisitions.fetch_add(
-        stats.insert_locks.acquisitions, std::memory_order_relaxed);
-    transfer.insert_lock_contended.fetch_add(
-        stats.insert_locks.contended, std::memory_order_relaxed);
-    transfer.insert_lock_wait_ns.fetch_add(
-        stats.insert_locks.wait_ns, std::memory_order_relaxed);
-    transfer.insert_lock_hold_ns.fetch_add(
-        stats.insert_locks.hold_ns, std::memory_order_relaxed);
-    transfer.insert_resident_entries_read.fetch_add(
-        stats.insert_locks.resident_entries_read,
-        std::memory_order_relaxed);
-    transfer.insert_result_entries_written.fetch_add(
-        stats.insert_locks.result_entries_written,
-        std::memory_order_relaxed);
-    transfer.insert_allocated_bytes.fetch_add(
-        stats.insert_locks.allocated_bytes, std::memory_order_relaxed);
-    transfer.fused_lock_acquisitions.fetch_add(
-        stats.fused_locks.acquisitions, std::memory_order_relaxed);
-    transfer.fused_lock_contended.fetch_add(
-        stats.fused_locks.contended, std::memory_order_relaxed);
-    transfer.fused_lock_wait_ns.fetch_add(
-        stats.fused_locks.wait_ns, std::memory_order_relaxed);
-    transfer.fused_lock_hold_ns.fetch_add(
-        stats.fused_locks.hold_ns, std::memory_order_relaxed);
-    transfer.fused_resident_entries_read.fetch_add(
-        stats.fused_locks.resident_entries_read,
-        std::memory_order_relaxed);
-    transfer.fused_result_entries_written.fetch_add(
-        stats.fused_locks.result_entries_written,
-        std::memory_order_relaxed);
-    transfer.fused_allocated_bytes.fetch_add(
-        stats.fused_locks.allocated_bytes, std::memory_order_relaxed);
+        transfer.removed_routes.fetch_add(stats.removed_routes,
+                                           std::memory_order_relaxed);
+        transfer.deferred_routes.fetch_add(stats.deferred_routes,
+                                            std::memory_order_relaxed);
+        inserted_routes.fetch_add(stats.inserted_routes, std::memory_order_relaxed);
+        deferred_routes.fetch_add(stats.deferred_routes, std::memory_order_relaxed);
+        transfer.sort_ns.fetch_add(stats.sort_ns, std::memory_order_relaxed);
+        transfer.insert_ns.fetch_add(stats.insert_ns, std::memory_order_relaxed);
+        transfer.fused_ns.fetch_add(stats.fused_ns, std::memory_order_relaxed);
+        transfer.remove_ns.fetch_add(stats.remove_ns, std::memory_order_relaxed);
+        transfer.insert_lock_acquisitions.fetch_add(
+            stats.insert_locks.acquisitions, std::memory_order_relaxed);
+        transfer.insert_lock_contended.fetch_add(
+            stats.insert_locks.contended, std::memory_order_relaxed);
+        transfer.insert_lock_wait_ns.fetch_add(
+            stats.insert_locks.wait_ns, std::memory_order_relaxed);
+        transfer.insert_lock_hold_ns.fetch_add(
+            stats.insert_locks.hold_ns, std::memory_order_relaxed);
+        transfer.insert_resident_entries_read.fetch_add(
+            stats.insert_locks.resident_entries_read,
+            std::memory_order_relaxed);
+        transfer.insert_result_entries_written.fetch_add(
+            stats.insert_locks.result_entries_written,
+            std::memory_order_relaxed);
+        transfer.insert_allocated_bytes.fetch_add(
+            stats.insert_locks.allocated_bytes, std::memory_order_relaxed);
+        transfer.fused_lock_acquisitions.fetch_add(
+            stats.fused_locks.acquisitions, std::memory_order_relaxed);
+        transfer.fused_lock_contended.fetch_add(
+            stats.fused_locks.contended, std::memory_order_relaxed);
+        transfer.fused_lock_wait_ns.fetch_add(
+            stats.fused_locks.wait_ns, std::memory_order_relaxed);
+        transfer.fused_lock_hold_ns.fetch_add(
+            stats.fused_locks.hold_ns, std::memory_order_relaxed);
+        transfer.fused_resident_entries_read.fetch_add(
+            stats.fused_locks.resident_entries_read,
+            std::memory_order_relaxed);
+        transfer.fused_result_entries_written.fetch_add(
+            stats.fused_locks.result_entries_written,
+            std::memory_order_relaxed);
+        transfer.fused_allocated_bytes.fetch_add(
+            stats.fused_locks.allocated_bytes, std::memory_order_relaxed);
+    };
+    if (lanes == 1) {
+        relocate_range(0, count);
+    } else {
+        unsigned child_bits = 0;
+        while ((size_t{1} << child_bits) < lanes) ++child_bits;
+        const auto partition_begin = std::chrono::steady_clock::now();
+        const auto boundaries = detail::PartitionPublishedRecordsInPlace(
+            hashes.data(), masks.data(), count, transfer.mask_bytes,
+            transfer.domain_bits, child_bits);
+        transfer.inner_partition_ns.fetch_add(static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - partition_begin).count()),
+            std::memory_order_relaxed);
+        transfer.inner_parallel_domains.fetch_add(1, std::memory_order_relaxed);
+        transfer.inner_tasks.fetch_add(lanes, std::memory_order_relaxed);
+        uint64_t peak = transfer.inner_peak_lanes.load(std::memory_order_relaxed);
+        while (lanes > peak && !transfer.inner_peak_lanes.compare_exchange_weak(
+                   peak, lanes, std::memory_order_relaxed)) {}
+        transfer.pipeline->RunCooperatively(lanes, [&](size_t ordinal) {
+            relocate_range(boundaries[ordinal], boundaries[ordinal + 1]);
+        });
+    }
+    work->completed_inserted_routes = inserted_routes.load(std::memory_order_relaxed);
+    work->completed_deferred_routes = deferred_routes.load(std::memory_order_relaxed);
 
     // The extent cursor becomes visible only after the complete relocation
     // commits. A failed batch therefore leaves the journal replayable from its
@@ -2652,13 +2711,26 @@ static bool PrepareBottomEpochRouteSliceLocked(
         }
         if (bytes == 0 || bytes > transfer.memory_limit_bytes)
             std::abort();
+        if (transfer.inner_parallel_enabled && count == work->remaining) {
+            work->inner_plan = PlanExternalRouteInnerParallel(
+                bytes, byte_limit, work->map_transient_bytes, count,
+                transfer.mask_bytes, transfer.producer_block_records,
+                transfer.domain_bits, transfer.mutation_chunk_prefix_bits,
+                transfer.pipeline->worker_count());
+            bytes += work->inner_plan.scratch_extra_bytes +
+                work->inner_plan.map_extra_bytes;
+        }
+        // A caller may hold part of the free gate aside for another domain.
+        // Inner work must respect that narrower admission allowance too.
+        if (bytes > byte_limit || bytes > available) std::abort();
         transfer.memory_live_bytes += bytes;
         transfer.memory_peak_bytes = std::max(
             transfer.memory_peak_bytes, transfer.memory_live_bytes);
-        if (bytes < work->map_transient_bytes) std::abort();
+        const uint64_t map_bytes = work->map_transient_bytes +
+            work->inner_plan.map_extra_bytes;
+        if (bytes < map_bytes) std::abort();
         transfer.pipeline->AccountRouteMemory(
-            bytes - work->map_transient_bytes, 0,
-            work->map_transient_bytes);
+            bytes - map_bytes, 0, map_bytes);
     }
     if (work->memory_waiting) {
         transfer.memory_wait_ns.fetch_add(
@@ -2690,14 +2762,16 @@ static void ReleaseBottomEpochRouteMemoryLocked(
         if (transfer.memory_live_bytes < work->active_memory_bytes)
             std::abort();
         transfer.memory_live_bytes -= work->active_memory_bytes;
-        if (work->active_memory_bytes < work->map_transient_bytes)
+        const uint64_t map_bytes = work->map_transient_bytes +
+            work->inner_plan.map_extra_bytes;
+        if (work->active_memory_bytes < map_bytes)
             std::abort();
         transfer.pipeline->ReleaseRouteMemory(
-            work->active_memory_bytes - work->map_transient_bytes, 0,
-            work->map_transient_bytes);
+            work->active_memory_bytes - map_bytes, 0, map_bytes);
     }
     work->active_count = 0;
     work->active_memory_bytes = 0;
+    work->inner_plan = ExternalRouteInnerPlan{};
 }
 
 // domain_mutex is held. Destination credit is reserved before the first route
@@ -3179,7 +3253,8 @@ static void ScheduleBottomEpochRoutesLocked(
                 transfer.direct_read_bytes, work->map_transient_bytes);
             if (whole_bytes > available ||
                 !PrepareBottomEpochRouteSliceLocked(
-                    transfer, work, whole_bytes))
+                    transfer, work,
+                    transfer.inner_parallel_enabled ? available : whole_bytes))
                 continue;
             domain_queue.pending = nullptr;
             transfer.next_schedule_domain = (domain + 1) % domain_count;
@@ -3224,8 +3299,13 @@ static void ScheduleBottomEpochRoutesLocked(
                         transfer, domain, whole_bytes)) {
                     continue;
                 }
+                // Debt is already reserved. A whole domain may borrow the
+                // remaining free gate for bounded child scratch/replacement
+                // overlap; zero requests that freshly measured allowance.
+                // Passing its serial footprint would disable every child.
                 if (!PrepareBottomEpochRouteSliceLocked(
-                        transfer, work, whole_bytes)) {
+                        transfer, work,
+                        transfer.inner_parallel_enabled ? 0 : whole_bytes)) {
                     std::abort();
                 }
                 state.pending = nullptr;
@@ -5601,6 +5681,40 @@ uint64_t RouteDestinationDebtUpperBound(
         touched_chunks * handle_entry_bytes;
 }
 
+ExternalRouteInnerPlan PlanExternalRouteInnerParallel(
+    uint64_t whole_workspace_bytes, uint64_t available_bytes,
+    uint64_t map_transient_bytes, size_t count, size_t mask_bytes,
+    size_t block_records, unsigned domain_bits,
+    unsigned mutation_chunk_prefix_bits, size_t route_workers) {
+    ExternalRouteInnerPlan plan;
+    // Preserve natural whole-domain concurrency where two complete workspaces
+    // still fit. This path lends idle capacity to the last/coarsest domain,
+    // rather than fragmenting every small transfer into additional tasks.
+    if (whole_workspace_bytes == 0 || whole_workspace_bytes > available_bytes ||
+        available_bytes / whole_workspace_bytes >= 2 || block_records == 0 ||
+        domain_bits >= mutation_chunk_prefix_bits || mutation_chunk_prefix_bits > 63 ||
+        mask_bytes > (UINT64_MAX - detail::kPublishedRadixFixedScratchBytes) / 192u)
+        return plan;
+    const uint64_t fixed_per_child = detail::kPublishedRadixFixedScratchBytes +
+        static_cast<uint64_t>(mask_bytes) * 192u;
+    const unsigned extra_bits = std::min(8u, mutation_chunk_prefix_bits - domain_bits);
+    const size_t maximum_lanes = std::min({route_workers,
+        size_t{1} << extra_bits, count / block_records});
+    const uint64_t spare = available_bytes - whole_workspace_bytes;
+    for (size_t lanes = 2; lanes <= maximum_lanes; lanes *= 2) {
+        if (fixed_per_child > UINT64_MAX / (lanes - 1) ||
+            map_transient_bytes > UINT64_MAX / (lanes - 1)) break;
+        const uint64_t task_metadata = (lanes + 1u) * kRouteScratchDirectAlignment;
+        const uint64_t fixed_scratch = (lanes - 1u) * fixed_per_child;
+        if (fixed_scratch > UINT64_MAX - task_metadata) break;
+        const uint64_t scratch = fixed_scratch + task_metadata;
+        const uint64_t map = (lanes - 1u) * map_transient_bytes;
+        if (scratch > spare || map > spare - scratch) break;
+        plan = ExternalRouteInnerPlan{lanes, scratch, map};
+    }
+    return plan;
+}
+
 ExternalRouteEpochPlan PlanExternalRouteEpoch(
     size_t per_job_partitions,
     size_t aggregate_range_workers) {
@@ -6990,6 +7104,11 @@ std::optional<BucketMetadata> CompactRuns(
             }
             const unsigned mutation_chunk_prefix_bits =
                 trl_map->MinChunkPrefixBitsWidthFrozen(mutation_values);
+            bottom_epoch_transfer.mutation_chunk_prefix_bits =
+                mutation_chunk_prefix_bits;
+            if (const char* value = std::getenv("AXIOM_ROUTE_INNER_PARALLEL"))
+                bottom_epoch_transfer.inner_parallel_enabled =
+                    std::strcmp(value, "1") == 0;
             const unsigned source_chunk_prefix_bits =
                 source->cfg.bitSpacePower - kTrlSlotsPerChunkLog2;
             bottom_epoch_transfer.destination_bits_per_entry =
@@ -8117,6 +8236,14 @@ std::optional<BucketMetadata> CompactRuns(
                    << bottom_epoch_transfer.activity_zero_ns / 1e9 << "s"
                    << " below-target="
                    << bottom_epoch_transfer.activity_below_target_ns / 1e9
+                   << "s inner-parallel-domains="
+                   << bottom_epoch_transfer.inner_parallel_domains.load(std::memory_order_relaxed)
+                   << " inner-tasks="
+                   << bottom_epoch_transfer.inner_tasks.load(std::memory_order_relaxed)
+                   << " inner-peak-lanes="
+                   << bottom_epoch_transfer.inner_peak_lanes.load(std::memory_order_relaxed)
+                   << " inner-partition="
+                   << bottom_epoch_transfer.inner_partition_ns.load(std::memory_order_relaxed) / 1e9
                    << "s producer-create-ops=" << producer_create_ops
                    << " producer-create-open=" << producer_create_ns / 1e9
                    << "s"

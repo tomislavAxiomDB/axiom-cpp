@@ -79,6 +79,13 @@ public:
     BatchHandle CreateBatch() const;
     void Submit(const BatchHandle& batch, std::function<void()> task);
     void Wait(const BatchHandle& batch);
+    // Worker-only fork/join for disjoint pieces of an already admitted domain.
+    // The calling worker executes queued children itself before waiting, so
+    // even a pool full of parent tasks cannot deadlock waiting for its pool.
+    // Child callbacks must be independent; all submitted children drain before
+    // an exception escapes. The caller retains and accounts their shared data.
+    void RunCooperatively(size_t task_count,
+                          const std::function<void(size_t)>& task);
     // Account the complete lifetime of disposable direct-I/O route scratch.
     // Writes become live only after the aligned syscall completes; bytes stop
     // being live only after the backing directory entry is gone.

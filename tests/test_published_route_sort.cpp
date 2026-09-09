@@ -69,6 +69,47 @@ bool Check(size_t n, size_t width, unsigned pattern, bool small_leaves) {
     }
     return true;
 }
+
+bool CheckPartition(size_t n, size_t width, unsigned prefix, unsigned child_bits,
+                    bool skewed) {
+    constexpr uint64_t kGuard = UINT64_C(0xfeedface98765432);
+    std::vector<uint64_t> hashes(n + 2, kGuard);
+    std::vector<uint8_t> masks(n * width + 2, 0xe7);
+    std::vector<Record> before(n), after(n);
+    std::mt19937_64 rng(8134 + n + prefix);
+    for (size_t i = 0; i < n; ++i) {
+        const uint64_t hash = skewed ? UINT64_C(19) : rng() >> prefix;
+        before[i].hash = hashes[i + 1] = hash;
+        for (size_t b = 0; b < width; ++b)
+            before[i].mask[b] = masks[1 + i * width + b] = static_cast<uint8_t>(rng());
+    }
+    const auto boundaries = axiom::detail::PartitionPublishedRecordsInPlace(
+        hashes.data() + 1, width ? masks.data() + 1 : nullptr, n, width, prefix, child_bits);
+    const size_t lanes = size_t{1} << child_bits;
+    if (boundaries[0] != 0 || boundaries[lanes] != n) return false;
+    for (size_t lane = 0; lane < lanes; ++lane) {
+        if (boundaries[lane] > boundaries[lane + 1]) return false;
+        for (size_t i = boundaries[lane]; i < boundaries[lane + 1]; ++i) {
+            if (((hashes[i + 1] >> (64 - prefix - child_bits)) & (lanes - 1)) != lane)
+                return false;
+        }
+        axiom::detail::SortPublishedRecordsInPlace(
+            hashes.data() + 1 + boundaries[lane],
+            width ? masks.data() + 1 + boundaries[lane] * width : nullptr,
+            boundaries[lane + 1] - boundaries[lane], width, true);
+    }
+    if (hashes.front() != kGuard || hashes.back() != kGuard ||
+        masks.front() != 0xe7 || masks.back() != 0xe7 ||
+        !std::is_sorted(hashes.begin() + 1, hashes.end() - 1)) return false;
+    for (size_t i = 0; i < n; ++i) {
+        after[i].hash = hashes[i + 1];
+        for (size_t b = 0; b < width; ++b)
+            after[i].mask[b] = masks[1 + i * width + b];
+    }
+    std::sort(before.begin(), before.end());
+    std::sort(after.begin(), after.end());
+    return before == after;
+}
 }  // namespace
 
 int main() {
@@ -100,4 +141,26 @@ int main() {
     std::cout << "published route sort: " << cases
               << " cases passed; fixed scratch bytes="
               << axiom::detail::kPublishedRadixFixedScratchBytes << '\n';
+    size_t partition_cases = 0;
+    for (size_t n : {0u, 1u, 33u, 8192u})
+        for (size_t width : {0u, 1u, 9u})
+            for (unsigned prefix : {0u, 7u, 11u, 56u})
+                for (unsigned bits : {1u, 4u, 8u})
+                    for (bool skewed : {false, true}) {
+                        if (!CheckPartition(n, width, prefix, bits, skewed)) {
+                            std::cerr << "partition lost order/provenance: n=" << n
+                                      << " width=" << width << " prefix=" << prefix
+                                      << " bits=" << bits << " skewed=" << skewed << '\n';
+                            return 1;
+                        }
+                        ++partition_cases;
+                    }
+    bool rejected = false;
+    try {
+        axiom::detail::PartitionPublishedRecordsInPlace(nullptr, nullptr, 0, 0, 63, 2);
+    } catch (const std::invalid_argument&) {
+        rejected = true;
+    }
+    if (!rejected) return 1;
+    std::cout << "chunk-aligned route partition: " << partition_cases << " cases passed\n";
 }

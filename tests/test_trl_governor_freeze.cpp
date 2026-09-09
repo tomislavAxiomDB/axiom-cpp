@@ -498,6 +498,10 @@ int main() {
     } while (after_reclaim.migration_old_segments_detached == 0 &&
              std::chrono::steady_clock::now() < reclaim_deadline);
     reclaim_map.StopLevelLoadWorkers();
+    // Detachment precedes the RCU grace period and free-counter update.
+    // Joining the worker completes reclamation; inspect that final state,
+    // not the earlier snapshot that merely observed detachment.
+    after_reclaim = reclaim_map.GetMemoryBreakdown();
     if (!after_reclaim.migrating ||
         after_reclaim.migration_old_segments_detached != 1 ||
         after_reclaim.migration_old_segment_bytes_detached !=

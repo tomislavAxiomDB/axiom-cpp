@@ -4,6 +4,7 @@
 #include <cmath>
 #include <pthread.h>
 #include "database.h"
+#include "write_pace_sleep.h"
 #include "flush_sort_executor.h"
 #include "compaction_executor.h"
 #include "compaction_route_pipeline.h"
@@ -1739,6 +1740,10 @@ void Database::ApplyWriteBackpressure(size_t write_bytes) {
         const char* e = std::getenv("AXIOM_PACE_COMPENSATE");
         return e && e[0] == '1';
     }();
+    static const bool pace_coalesce = [] {
+        const char* e = std::getenv("AXIOM_PACE_COALESCE");
+        return e && e[0] == '1';
+    }();
     const uint64_t cost_ns = static_cast<uint64_t>(write_bytes) * 1000000000ull / pace_bps;
     // Reserve a slot on the pacing clock. If the clock lags real time (pressure just
     // began / long idle), pull it forward first so old credit cannot fund a burst.
@@ -1765,9 +1770,11 @@ void Database::ApplyWriteBackpressure(size_t write_bytes) {
         // few accurate ones. The threshold is the measured floor of what a sleep
         // can actually express here, not a tuning knob.
         if (pace_compensate) {
-            if (deficit_ns > kSleepOverheadNs) {
+            const uint64_t sleep_ns = detail::CompensatedPaceSleepNs(
+                deficit_ns, kSleepOverheadNs, pace_coalesce, kMinPaceSleepNs);
+            if (sleep_ns != 0) {
                 std::this_thread::sleep_for(
-                    std::chrono::nanoseconds(deficit_ns - kSleepOverheadNs));
+                    std::chrono::nanoseconds(sleep_ns));
             }
         } else if (deficit_ns >= kMinPaceSleepNs) {
             std::this_thread::sleep_for(std::chrono::nanoseconds(deficit_ns));

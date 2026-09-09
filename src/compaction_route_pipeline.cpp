@@ -13,6 +13,8 @@ namespace axiom {
 
 namespace {
 
+thread_local CompactionRoutePipeline* current_route_worker = nullptr;
+
 void UpdateMax(std::atomic<uint64_t>& target, uint64_t value) {
     uint64_t current = target.load(std::memory_order_relaxed);
     while (value > current &&
@@ -90,6 +92,67 @@ void CompactionRoutePipeline::Wait(const BatchHandle& batch) {
     std::unique_lock<std::mutex> lock(batch->mutex);
     batch->completed.wait(lock, [&batch] { return batch->outstanding == 0; });
     if (batch->first_error) std::rethrow_exception(batch->first_error);
+}
+
+void CompactionRoutePipeline::RunCooperatively(
+    size_t task_count, const std::function<void(size_t)>& task) {
+    if (current_route_worker != this || !task)
+        throw std::logic_error("cooperative route work needs its owning worker");
+    if (task_count == 0) return;
+    if (task_count == 1) {
+        task(0);
+        return;
+    }
+    const auto batch = CreateBatch();
+    std::exception_ptr error;
+    try {
+        for (size_t ordinal = 0; ordinal < task_count; ++ordinal)
+            Submit(batch, [&task, ordinal] { task(ordinal); });
+    } catch (...) {
+        error = std::current_exception();
+    }
+    for (;;) {
+        WorkItem item;
+        {
+            std::lock_guard<std::mutex> lock(queue_mutex_);
+            const auto selected = std::find_if(
+                queue_.begin(), queue_.end(), [&](const WorkItem& candidate) {
+                    return candidate.batch == batch;
+                });
+            if (selected == queue_.end()) break;
+            item = std::move(*selected);
+            queue_.erase(selected);
+            ++batch->active;
+            queued_.fetch_sub(1, std::memory_order_relaxed);
+        }
+        const uint64_t queue_wait_ns = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - item.submitted).count());
+        queue_wait_ns_.fetch_add(queue_wait_ns, std::memory_order_relaxed);
+        UpdateMax(max_queue_wait_ns_, queue_wait_ns);
+        std::exception_ptr child_error;
+        try {
+            item.task();
+        } catch (...) {
+            child_error = std::current_exception();
+        }
+        {
+            std::lock_guard<std::mutex> lock(queue_mutex_);
+            if (batch->active == 0) std::abort();
+            --batch->active;
+        }
+        // This is still the same physical worker: its parent accounts CPU,
+        // wall time and active-worker occupancy. Count the child completion,
+        // but never double-count a worker or its CPU time.
+        completed_.fetch_add(1, std::memory_order_relaxed);
+        Complete(batch, child_error);
+    }
+    try {
+        Wait(batch);
+    } catch (...) {
+        if (!error) error = std::current_exception();
+    }
+    if (error) std::rethrow_exception(error);
 }
 
 void CompactionRoutePipeline::AccountScratchWrite(uint64_t bytes) noexcept {
@@ -202,6 +265,7 @@ CompactionRoutePipeline::GetStats() const noexcept {
 }
 
 void CompactionRoutePipeline::WorkerMain() {
+    current_route_worker = this;
 #if defined(__linux__)
     (void)pthread_setname_np(pthread_self(), "axiom-route");
 #endif

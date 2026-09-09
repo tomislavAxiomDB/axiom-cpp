@@ -2,6 +2,7 @@
 #include "compaction.h"
 #include "trl_map.h"
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -266,5 +267,83 @@ int main() {
               << one_billion_fold.domain_count
               << " block=" << one_billion_fold.direct_block_bytes
               << " lanes=" << one_billion_fold.projected_lanes << '\n';
+
+    const auto inner = axiom::PlanExternalRouteInnerParallel(
+        4ULL << 20, 7ULL << 20, 0, 420000, 1, 5459, 7, 16, 24);
+    if (inner.lanes != 16 || inner.map_extra_bytes != 0 ||
+        (4ULL << 20) + inner.scratch_extra_bytes > (7ULL << 20)) {
+        std::cerr << "coarse domain did not lend bounded scratch to workers\n";
+        return 1;
+    }
+    for (uint64_t map_bytes : {UINT64_C(0), UINT64_C(65536), UINT64_C(2097152),
+                               UINT64_MAX}) {
+        for (uint64_t available : {UINT64_C(4194304), UINT64_C(5000000),
+                                   UINT64_C(7340032), UINT64_C(8388608)}) {
+            const auto plan = axiom::PlanExternalRouteInnerParallel(
+                4ULL << 20, available, map_bytes, 420000, 1, 5459, 7, 16, 24);
+            if ((plan.lanes & (plan.lanes - 1)) != 0 || plan.lanes > 24 ||
+                plan.scratch_extra_bytes > available - (4ULL << 20) ||
+                plan.map_extra_bytes > available - (4ULL << 20) - plan.scratch_extra_bytes ||
+                (map_bytes != UINT64_MAX && plan.map_extra_bytes !=
+                    (plan.lanes - 1) * map_bytes) ||
+                (available == (8ULL << 20) && plan.lanes != 1)) {
+                std::cerr << "inner route plan exceeded its unchanged gate\n";
+                return 1;
+            }
+        }
+    }
+    if (axiom::PlanExternalRouteInnerParallel(
+            4ULL << 20, 7ULL << 20, 0, 420000, 1, 5459, 7, 7, 24).lanes != 1 ||
+        axiom::PlanExternalRouteInnerParallel(
+            4ULL << 20, 7ULL << 20, 0, 420000, 1, 5459, 7, 8, 24).lanes != 2) {
+        std::cerr << "inner route plan split a mutation chunk\n";
+        return 1;
+    }
+
+    // Occupy EVERY worker with a parent before any parent forks. A plain
+    // submit-and-wait implementation deadlocks here. Also verify that one
+    // failing child cannot release its parent's shared arrays early.
+    for (bool fail_child : {false, true}) {
+        axiom::CompactionRoutePipeline nested(kWorkers);
+        auto parents = nested.CreateBatch();
+        std::mutex ready_mutex;
+        std::condition_variable ready_cv;
+        size_t ready = 0;
+        std::atomic<uint64_t> children{0};
+        std::atomic<uint64_t> joined{0};
+        for (size_t parent = 0; parent < kWorkers; ++parent) {
+            nested.Submit(parents, [&, parent] {
+                {
+                    std::unique_lock<std::mutex> lock(ready_mutex);
+                    if (++ready == kWorkers) ready_cv.notify_all();
+                    else ready_cv.wait(lock, [&] { return ready == kWorkers; });
+                }
+                std::atomic<uint64_t> own_children{0};
+                bool failed = false;
+                try {
+                    nested.RunCooperatively(16, [&](size_t child) {
+                        own_children.fetch_add(1, std::memory_order_relaxed);
+                        children.fetch_add(1, std::memory_order_relaxed);
+                        if (fail_child && parent == 0 && child == 3)
+                            throw std::runtime_error("injected cooperative child failure");
+                    });
+                } catch (const std::runtime_error&) {
+                    failed = true;
+                }
+                if (own_children.load() != 16 || failed != (fail_child && parent == 0))
+                    throw std::runtime_error("cooperative parent returned before children drained");
+                joined.fetch_add(1, std::memory_order_relaxed);
+            });
+        }
+        nested.Wait(parents);
+        const auto nested_stats = nested.GetStats();
+        if (children.load() != kWorkers * 16 || joined.load() != kWorkers ||
+            nested_stats.submitted != nested_stats.completed ||
+            nested_stats.active != 0 || nested_stats.peak_active > kWorkers) {
+            std::cerr << "cooperative worker accounting/drain failed\n";
+            return 1;
+        }
+    }
+    std::cout << "bounded inner parallelism and saturated-pool joins passed\n";
     return 0;
 }

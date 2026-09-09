@@ -370,6 +370,10 @@ if(BUILD_TESTING)
     )
     target_link_libraries(test_wal_serialization PRIVATE axiom_core)
     add_test(NAME wal_serialization COMMAND test_wal_serialization)
+
+    add_executable(test_write_pace_sleep tests/test_write_pace_sleep.cpp)
+    target_link_libraries(test_write_pace_sleep PRIVATE axiom_core)
+    add_test(NAME write_pace_sleep COMMAND test_write_pace_sleep)
     set_tests_properties(wal_serialization PROPERTIES TIMEOUT 10)
 
     add_executable(test_wal_async_sync
