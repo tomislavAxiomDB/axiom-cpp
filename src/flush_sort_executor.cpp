@@ -49,8 +49,10 @@ FlushSortExecutor::~FlushSortExecutor() {
 }
 
 std::vector<MemtableSnapshot> FlushSortExecutor::BuildSortedSnapshots(
-    const std::vector<Memtable*>& memtables) {
+    const std::vector<Memtable*>& memtables,
+    std::vector<size_t>* max_key_lengths) {
     std::vector<MemtableSnapshot> snapshots(memtables.size());
+    if (max_key_lengths != nullptr) max_key_lengths->assign(memtables.size(), 0);
     if (memtables.empty()) return snapshots;
 
     if (workers_.empty()) {
@@ -58,7 +60,8 @@ std::vector<MemtableSnapshot> FlushSortExecutor::BuildSortedSnapshots(
             if (memtables[i] == nullptr) {
                 throw std::invalid_argument("null memtable in flush sort batch");
             }
-            snapshots[i] = memtables[i]->SnapshotSorted();
+            snapshots[i] = memtables[i]->SnapshotSorted(
+                max_key_lengths != nullptr ? &(*max_key_lengths)[i] : nullptr);
         }
         return snapshots;
     }
@@ -77,7 +80,8 @@ std::vector<MemtableSnapshot> FlushSortExecutor::BuildSortedSnapshots(
                 if (memtables[i] == nullptr) {
                     throw std::invalid_argument("null memtable in flush sort batch");
                 }
-                queue_.push_back(Task{memtables[i], &snapshots, i, &batch});
+                queue_.push_back(Task{memtables[i], &snapshots, i, &batch,
+                                      nullptr, max_key_lengths});
                 ++batch.remaining;
             }
         } catch (...) {
@@ -97,6 +101,63 @@ std::vector<MemtableSnapshot> FlushSortExecutor::BuildSortedSnapshots(
     if (submit_error) std::rethrow_exception(submit_error);
     if (worker_error) std::rethrow_exception(worker_error);
     return snapshots;
+}
+
+void FlushSortExecutor::RunCoordinated(
+    size_t count, const std::function<void(size_t)>& task,
+    const std::function<void()>& coordinator) {
+    if (!coordinator || (count != 0 && !task)) {
+        throw std::invalid_argument("empty coordinated flush callback");
+    }
+    if (count == 0) {
+        coordinator();
+        return;
+    }
+    if (workers_.empty()) {
+        throw std::invalid_argument(
+            "coordinated flush requires at least two configured workers");
+    }
+
+    Batch batch;
+    {
+        // No worker or concurrent submitter can observe this prefix until it
+        // is complete. In particular an allocation refusal must not release a
+        // task that could wait forever for a coordinator we never entered.
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        if (stopping_) {
+            throw std::runtime_error("flush sort executor is stopping");
+        }
+        size_t appended = 0;
+        try {
+            for (size_t ordinal = 0; ordinal < count; ++ordinal) {
+                queue_.push_back(Task{nullptr, nullptr, ordinal, &batch, &task});
+                ++appended;
+            }
+        } catch (...) {
+            while (appended != 0) {
+                queue_.pop_back();
+                --appended;
+            }
+            throw;
+        }
+        batch.remaining = count;
+    }
+    work_available_.notify_all();
+
+    std::exception_ptr coordinator_error;
+    try {
+        coordinator();
+    } catch (...) {
+        coordinator_error = std::current_exception();
+    }
+    std::exception_ptr worker_error;
+    {
+        std::unique_lock<std::mutex> lock(batch.mutex);
+        batch.completed.wait(lock, [&batch] { return batch.remaining == 0; });
+        worker_error = batch.first_error;
+    }
+    if (coordinator_error) std::rethrow_exception(coordinator_error);
+    if (worker_error) std::rethrow_exception(worker_error);
 }
 
 void FlushSortExecutor::WorkerMain() {
@@ -123,7 +184,13 @@ void FlushSortExecutor::WorkerMain() {
             // time. Charge only delegated on-CPU time here so nested parallel
             // work is visible without double-counting wall time.
             CpuOnlyScope cpu(CpuAccount::kFlushWork);
-            (*task.output)[task.output_index] = task.memtable->SnapshotSorted();
+            if (task.function != nullptr)
+                (*task.function)(task.output_index);
+            else {
+                (*task.output)[task.output_index] = task.memtable->SnapshotSorted(
+                    task.max_key_lengths != nullptr
+                        ? &(*task.max_key_lengths)[task.output_index] : nullptr);
+            }
         } catch (...) {
             error = std::current_exception();
         }

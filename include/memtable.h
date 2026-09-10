@@ -455,7 +455,9 @@ public:
     // Key-sorted view for flushing. Spans point into the arena and stay valid
     // for the memtable's lifetime. Intended for rotated (locked) sets; takes
     // the shared lock so it is also safe against stray writers.
-    MemtableSnapshot SnapshotSorted() const;
+    // Optional exact maximum over the captured live records, reduced while
+    // collecting their existing snapshot pointers (no additional record pass).
+    MemtableSnapshot SnapshotSorted(size_t* max_key_length = nullptr) const;
 
     // Thread-safe size queries (read-only)
     size_t GetSize() const;

@@ -2,6 +2,7 @@
 #include "fence_restart.h"
 #include "flush.h"
 #include "flush_sort_executor.h"
+#include "parallel_flush.h"
 #include "varint.h"
 #include "trl_map.h"
 #include "trl_segment_io.h"
@@ -31,6 +32,7 @@
 #include <filesystem>
 #include <atomic>
 #include <chrono>
+#include <ctime>
 
 // Custom error category for flush operations
 class FlushErrorCategory : public std::error_category {
@@ -221,11 +223,14 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     // snapshots must stay alive for the whole merge.
     using RecordIterator = MemtableSnapshot::const_iterator;
     std::vector<MemtableSnapshot> snapshots;
+    std::vector<size_t> max_key_lengths;
     PhaseTrace flush_trace(bucket_id);
     const auto snapshot_t0 = std::chrono::steady_clock::now();
     try {
         if (sort_executor != nullptr) {
-            snapshots = sort_executor->BuildSortedSnapshots(memtables);
+            snapshots = sort_executor->BuildSortedSnapshots(memtables,
+                trl_map != nullptr && sort_executor->thread_count() >= 2
+                    ? &max_key_lengths : nullptr);
         } else {
             snapshots.reserve(memtables.size());
             for (const Memtable* memtable : memtables) {
@@ -243,6 +248,35 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     for (const MemtableSnapshot& snapshot : snapshots)
         snapshot_record_count += snapshot.size();
     profile.records_snapshotted = snapshot_record_count;
+
+    if (sort_executor != nullptr) {
+        uint64_t input_bytes = 0;
+        for (const Memtable* memtable : memtables) input_bytes += memtable->GetSize();
+        FlushProfileStats parallel;
+        bool selected = false;
+        size_t max_key_length = 0;
+        for (size_t length : max_key_lengths)
+            max_key_length = std::max(max_key_length, length);
+        auto output = FlushSortedRanges(snapshots, snapshot_record_count,
+            input_bytes, max_key_length, bucket_id, data_directory, pages_before_flush,
+            chunk_num_pages, zstd_compression_level, trl_map, *sort_executor,
+            align_small_records, flush_trace, parallel, selected, error);
+        if (selected) {
+            profile.success = parallel.successful_flushes != 0;
+            profile.records_emitted = parallel.records_emitted;
+            profile.sstables_emitted = parallel.sstables_emitted;
+            profile.chunks_emitted = parallel.chunks_emitted;
+            profile.page_acquire_ns = parallel.page_acquire_ns;
+            profile.page_drain_ns = parallel.page_drain_ns;
+            profile.route_batch_ns = parallel.route_batch_ns;
+            profile.route_witness_ns = parallel.route_witness_ns;
+            profile.fence_encode_ns = parallel.fence_encode_ns;
+            profile.sstable_fsync_ns = parallel.sstable_fsync_ns;
+            profile.metadata_fsync_ns = parallel.metadata_fsync_ns;
+            profile.trl_segment_ns = parallel.trl_segment_ns;
+            return output;
+        }
+    }
 
     struct FlushCursor {
         RecordIterator current;
@@ -479,6 +513,34 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     };
 
     flush_trace.Mark("flush.prepare");
+    // One opt-in summary per production job, not per record or write buffer.
+    // CPU belongs only to this producer thread; the existing wall timers may
+    // contain CPU too and are not additive CPU categories. Capture acquisition
+    // at this exact boundary so the initial prepare-side Acquire is excluded.
+    const bool trace_production = PhaseTrace::Enabled();
+    const auto thread_cpu_ns = [](uint64_t* result) {
+        struct timespec ts {};
+        if (::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) return false;
+        *result = static_cast<uint64_t>(ts.tv_sec) * 1000000000ull +
+                  static_cast<uint64_t>(ts.tv_nsec);
+        return true;
+    };
+    const uint64_t production_acquire_begin = profile.page_acquire_ns;
+    const uint64_t production_drain_begin = profile.page_drain_ns;
+    const uint64_t production_sst_sync_begin = profile.sstable_fsync_ns;
+    const uint64_t production_meta_sync_begin = profile.metadata_fsync_ns;
+    const uint64_t production_segment_begin = profile.trl_segment_ns;
+    const uint64_t production_witness_begin = profile.route_witness_ns;
+    uint64_t production_cpu_begin = 0;
+    const bool production_cpu_started =
+        trace_production && thread_cpu_ns(&production_cpu_begin);
+    const auto production_begin = trace_production
+        ? std::chrono::steady_clock::now()
+        : std::chrono::steady_clock::time_point{};
+    const uint64_t production_begin_unix_us = trace_production
+        ? static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+              std::chrono::system_clock::now().time_since_epoch()).count())
+        : 0;
     // K-way merge loop. Records are span views into the immutable, rotated
     // memtable arenas. Advancing an iterator cannot invalidate a record or its
     // bytes, so the winning record remains safe while its leaf is repaired.
@@ -511,15 +573,15 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         const MemSpan value = winner_record->value();
         ++profile.records_emitted;
         
-        // Accumulate once for the live-map batch and once in the bounded
-        // current-SST witness buffer.  The former is folded once per flush;
-        // the latter is taken and persisted at each SST seal.
+        // Compute once for the whole live-map batch. Per-SST attribution must
+        // wait until begin_record: alignment padding can itself seal this SST.
+        uint64_t route_hash = 0;
         if (trl_map != nullptr) {
             // The compact slot keeps only a 32-bit lookup tag. Recompute the
             // full route hash once for each emitted winner. MemSpanHash maps
             // an empty key to zero, while TRLMap::HashOfKey hashes the empty
             // byte string, so retain the old flush behavior for that edge.
-            const uint64_t route_hash =
+            route_hash =
                 key.len != 0 ? winner_record->hash()
                              : trl_map->HashOfKey(key.data, key.len);
             if (verify_flush_hashes &&
@@ -535,8 +597,6 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                 std::abort();
             }
             flush_all_hashes.push_back(route_hash);
-            segment_hashes.push_back(route_hash);
-            if (segment_hashes.size() >= 65536) flush_segment_hashes();
         }
 
         std::array<uint8_t, VARINT_MAX_BYTES> key_varint{};
@@ -557,6 +617,10 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         // Record-start metadata must be emitted AFTER optional tail padding:
         // the fence/header belongs to the next page, not the page we sealed.
         auto begin_record = [&]() -> bool {
+        if (trl_map != nullptr) {
+            segment_hashes.push_back(route_hash);
+            if (segment_hashes.size() >= 65536) flush_segment_hashes();
+        }
         if (ovp_acc[pages_written] == 0) {
             // if first key in page, write offset to page header
             size_t offset = last_byte_pos%4096;
@@ -851,6 +915,34 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         }
     }
 
+    if (trace_production) {
+        const uint64_t production_elapsed = ElapsedNs(production_begin);
+        uint64_t production_cpu_end = 0;
+        const bool cpu_valid = production_cpu_started &&
+            thread_cpu_ns(&production_cpu_end) &&
+            production_cpu_end >= production_cpu_begin;
+        std::fprintf(stderr,
+            "[axiom-flush-produce] subject=%s begin_unix_us=%llu "
+            "end_unix_us=%llu elapsed_ns=%llu primary_cpu_valid=%u "
+            "primary_cpu_ns=%llu acquire_ns=%llu drain_ns=%llu "
+            "sst_sync_ns=%llu metadata_sync_ns=%llu segment_ns=%llu "
+            "witness_ns=%llu records=%llu\n",
+            bucket_id.c_str(),
+            static_cast<unsigned long long>(production_begin_unix_us),
+            static_cast<unsigned long long>(production_begin_unix_us +
+                                            production_elapsed / 1000),
+            static_cast<unsigned long long>(production_elapsed),
+            static_cast<unsigned>(cpu_valid),
+            static_cast<unsigned long long>(cpu_valid
+                ? production_cpu_end - production_cpu_begin : 0),
+            static_cast<unsigned long long>(profile.page_acquire_ns - production_acquire_begin),
+            static_cast<unsigned long long>(profile.page_drain_ns - production_drain_begin),
+            static_cast<unsigned long long>(profile.sstable_fsync_ns - production_sst_sync_begin),
+            static_cast<unsigned long long>(profile.metadata_fsync_ns - production_meta_sync_begin),
+            static_cast<unsigned long long>(profile.trl_segment_ns - production_segment_begin),
+            static_cast<unsigned long long>(profile.route_witness_ns - production_witness_begin),
+            static_cast<unsigned long long>(profile.records_emitted));
+    }
     flush_trace.Mark("flush.produce");
     // Close the final chunk unconditionally: a chunk exists from its first valid
     // page, and zero accumulated separators is a legitimate single-page chunk.

@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <deque>
 #include <exception>
+#include <functional>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -13,8 +14,8 @@
 
 namespace axiom {
 
-// Database-wide, bounded executor for the independent per-shard sort phase of
-// a memtable flush. A shared pool is deliberate: creating threads in every
+// Database-wide, bounded executor for per-shard sorting and independent flush
+// production ranges. A shared pool is deliberate: creating threads in every
 // FlushMemtables call multiplies runnable threads by the number of concurrent
 // flushes and makes the configured flush-thread limit meaningless.
 class FlushSortExecutor {
@@ -26,9 +27,30 @@ public:
     FlushSortExecutor& operator=(const FlushSortExecutor&) = delete;
 
     // Returns one snapshot per input, in input order. The memtables must remain
-    // sealed and alive until every returned snapshot is destroyed.
+    // sealed and alive until every returned snapshot is destroyed. If requested,
+    // each worker also measures the maximum key length while collecting its
+    // existing snapshot pointers (zero for empty shards). This borrows one
+    // scalar output per input, not another record pass, array or dispatch.
     std::vector<MemtableSnapshot> BuildSortedSnapshots(
-        const std::vector<Memtable*>& memtables);
+        const std::vector<Memtable*>& memtables,
+        std::vector<size_t>* max_key_lengths = nullptr);
+
+    // Enqueue every ordinal transactionally, then invoke coordinator on this
+    // caller while workers execute task. Return/rethrow only after ALL tasks
+    // finish: the borrowed functions and their captured state must live until
+    // then. Enqueue failure removes this batch's unpublished queue suffix and
+    // never invokes coordinator. Coordinator errors take precedence over task
+    // errors after the join. Callbacks must notify/cancel their own application
+    // state before throwing if their peers depend on it; the executor cannot
+    // manufacture those application-specific wakeups.
+    //
+    // This is an external-caller API, not a nested worker dispatch. A nonempty
+    // batch requires actual workers (thread_count >= 2); the inline-only sort
+    // configuration refuses it rather than running a task before its required
+    // coordinator. An empty batch invokes coordinator exactly once.
+    void RunCoordinated(size_t count,
+                        const std::function<void(size_t)>& task,
+                        const std::function<void()>& coordinator);
 
     size_t thread_count() const noexcept { return thread_count_; }
 
@@ -45,6 +67,10 @@ private:
         std::vector<MemtableSnapshot>* output = nullptr;
         size_t output_index = 0;
         Batch* batch = nullptr;
+        // Null preserves the existing snapshot task. Generic tasks borrow one
+        // function per batch rather than allocating a function per ordinal.
+        const std::function<void(size_t)>* function = nullptr;
+        std::vector<size_t>* max_key_lengths = nullptr;
     };
 
     void WorkerMain();

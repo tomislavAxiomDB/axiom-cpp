@@ -471,9 +471,10 @@ bool Memtable::GetWithSeq(const uint8_t* key, size_t key_len,
     }
 }
 
-MemtableSnapshot Memtable::SnapshotSorted() const {
+MemtableSnapshot Memtable::SnapshotSorted(size_t* max_key_length) const {
     MemtableSnapshot records(
         MmapLargeAllocator<MemtableRecord>("axiom-memtable-aux"));
+    size_t maximum_key_length = 0;
     {
         // Shared lock still taken: this runs on rotated (sealed) sets, and it
         // excludes a concurrent Reset recycling the arena underneath us.
@@ -484,8 +485,11 @@ MemtableSnapshot Memtable::SnapshotSorted() const {
             if (id == 0) continue;
             const MemSlot* p = RecordForId(id);
             records.push_back(MemtableRecord{p});
+            if (max_key_length != nullptr && p->key_len() > maximum_key_length)
+                maximum_key_length = p->key_len();
         }
     }
+    if (max_key_length != nullptr) *max_key_length = maximum_key_length;
     // MemtableRecord is one pointer, so sort it directly. The previous index
     // and gather buffers were retained per flush thread and dominated RSS.
     const size_t nrec = records.size();

@@ -1642,7 +1642,7 @@ void Database::ApplyWriteBackpressure(size_t write_bytes) {
     // Reached only inside the SLOWDOWN band, where flushes should be retiring
     // continuously; silence here means they are gated, and a held-over rate
     // would suppress the slowdown exactly when it is needed. The period is a
-    // measured owned-flush duration, not one job's bytes / aggregate throughput.
+    // measured eligible-flush duration, not one job's bytes / aggregate throughput.
     // Halving per period of silence walks the estimate to the configured floor;
     // it remains a conservative control policy, not a progress guarantee.
     // AXIOM_PACE_DECAY=0 disables the decay, leaving the historical stale-EWMA
@@ -7169,19 +7169,26 @@ void Database::FlushMemtableSets(
     struct ImmutableSetGuard {
         Database* db;
         size_t count;
-        uint64_t service_token;
+        std::optional<uint64_t> service_token;
         uint64_t successful_retired_bytes = 0;
+        void BeginService() {
+            if (service_token.has_value()) std::abort();
+            service_token = db->BeginFlushService();
+        }
         void Release() {
             if (count == 0) return;
             const size_t old = db->immutable_memtable_sets_.fetch_sub(
                 count, std::memory_order_acq_rel);
             if (old < count) std::abort();
             count = 0;
-            db->FinishFlushService(service_token, successful_retired_bytes);
+            // Empty/shutdown paths before eligibility own immutable memory,
+            // but have never begun a flush service interval to finish.
+            if (service_token.has_value())
+                db->FinishFlushService(*service_token, successful_retired_bytes);
             db->flush_backlog_cv_.notify_all();
         }
         ~ImmutableSetGuard() { Release(); }
-    } immutable_guard{this, flush_batch.size(), BeginFlushService()};
+    } immutable_guard{this, flush_batch.size(), std::nullopt};
     // Unregister from the in-flight readable set (under flush_queue_mutex_)
     // strictly BEFORE deletion; called only after the run's metadata is
     // published (or when there is nothing to publish), so Get always finds a
@@ -7421,6 +7428,14 @@ void Database::FlushMemtableSets(
     for (Memtable* mt : memtables) set_bytes += mt->GetSize();
     std::error_code error;
     std::optional<BucketMetadata> metadata_opt;
+    // Measure capacity once this job is eligible to flush, not while it is
+    // queued behind L0 IDs or generation geometry. Those downstream constraints
+    // already apply through the L0 divisor and the unchanged physical gates.
+    // Counting their wait again as slow flush service depresses admission even
+    // after compaction releases them. Immutable ownership stays charged from
+    // queue removal above; successful service still ends only after publication,
+    // reader drainage, source destruction and reservation release below.
+    immutable_guard.BeginService();
     {
         // Charges this flush's ON-CPU time and wall time. With flu-wr's io time
         // already accounted, wall - cpu - io is the flush's blocked time, which
@@ -7439,6 +7454,16 @@ void Database::FlushMemtableSets(
     // sets allowed a newly-triggered fold to fault its complete reader/writer
     // workspace while up to the whole immutable pipeline remained resident.
     const bool published = !error && metadata_opt.has_value();
+    if (!published) {
+        // Never recycle the only readable in-memory image after a refused
+        // flush. In particular a parallel producer/metadata error must not
+        // look like successful retirement to readers or admission. Fail
+        // closed with WALs still present; recovery retains their authority.
+        std::fprintf(stderr,
+            "[flush] FATAL unpublished output bucket=%s error=%d message=%s\n",
+            bucket_id.c_str(), error.value(), error.message().c_str());
+        std::abort();
+    }
     if (published) {
         {
             std::unique_lock<std::shared_mutex> lock(bucket_metadata_mutex_);

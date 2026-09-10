@@ -1151,8 +1151,9 @@ private:
     std::atomic<uint64_t> write_pace_ns_{0};
     // Aggregate completion-backed flush service rate. One global pacing clock
     // needs the sum of concurrent service, not an EWMA of individual job rates.
-    // The estimator counts owned-flush busy time once and credits bytes only
-    // after successful publication and source retirement. Its fixed scalar
+    // The estimator counts eligible-flush busy time once, excluding preceding
+    // L0/geometry waits, and credits bytes only after successful publication
+    // and source retirement. Its fixed scalar
     // state is serialized only at flush start/end; Put never takes this mutex.
     std::mutex flush_service_mutex_;
     detail::FlushServiceRateEstimator flush_service_rate_;

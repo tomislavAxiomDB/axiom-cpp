@@ -1,0 +1,418 @@
+#include "flush_range_writer.h"
+
+#include "async_page_writer.h"
+#include "byte_key_order.h"
+#include "fence_restart.h"
+#include "sep_compress.h"
+#include "varint.h"
+
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <chrono>
+#include <cstring>
+#include <ctime>
+#include <fcntl.h>
+#include <iomanip>
+#include <limits>
+#include <new>
+#include <sstream>
+#include <stdexcept>
+#include <unistd.h>
+
+namespace axiom {
+namespace {
+
+constexpr uint64_t kPagesPerSstable = 16384;
+constexpr size_t kPageBytes = 4096;
+constexpr int kRangeWriteBuffers = 2;
+using Clock = std::chrono::steady_clock;
+
+uint64_t Elapsed(Clock::time_point start) {
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        Clock::now() - start).count());
+}
+
+bool ThreadCpuTime(uint64_t* ns) {
+    timespec ts{};
+    if (::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) return false;
+    *ns = static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + ts.tv_nsec;
+    return true;
+}
+
+[[noreturn]] void Fail(std::errc code) {
+    throw std::system_error(std::make_error_code(code));
+}
+
+[[noreturn]] void FailErrno() {
+    throw std::system_error(errno ? errno : EIO, std::system_category());
+}
+
+struct OwnedFd {
+    int value = -1;
+    ~OwnedFd() { if (value >= 0) (void)::close(value); }
+    void Close() {
+        const int closing = value;
+        value = -1;
+        if (closing >= 0 && ::close(closing) != 0) FailErrno();
+    }
+};
+
+struct Cursor {
+    MemtableSnapshot::const_iterator current;
+    MemtableSnapshot::const_iterator end;
+    uint64_t prefix = 0;
+    void Refresh() {
+        if (current == end) { prefix = 0; return; }
+        const MemSpan key = current->key();
+        prefix = detail::KeyPrefix8(key.data, key.len);
+    }
+};
+
+void WriteRange(const FlushRangeWriteOptions& o, FlushRangeWriteResult& result) {
+    if (!o.snapshots || !o.ranges || o.snapshots->size() != o.ranges->size() ||
+        o.data_directory.empty() || o.bucket_id.empty() ||
+        o.bucket_id.find('/') != std::string::npos ||
+        o.pages_before_flush == 0 || o.pages_before_flush > kPagesPerSstable ||
+        (o.pages_before_flush & (o.pages_before_flush - 1)) != 0 ||
+        o.pages_before_flush % 8 != 0 ||
+        kPagesPerSstable % o.pages_before_flush != 0 ||
+        o.chunk_num_pages == 0 ||
+        o.chunk_num_pages > std::numeric_limits<uint32_t>::max() ||
+        o.first_sstable_id >= o.sstable_id_limit ||
+        o.sstable_id_limit > std::numeric_limits<uint64_t>::max() / kPagesPerSstable)
+        Fail(std::errc::invalid_argument);
+
+    const size_t dash = o.bucket_id.find('-');
+    if (dash == std::string::npos || dash + 1 == o.bucket_id.size())
+        Fail(std::errc::invalid_argument);
+    size_t parsed = 0;
+    const uint64_t bucket_number = std::stoull(o.bucket_id.substr(dash + 1), &parsed);
+    if (parsed != o.bucket_id.size() - dash - 1 ||
+        bucket_number > std::numeric_limits<uint16_t>::max())
+        Fail(std::errc::invalid_argument);
+    result.metadata.bucket_id = o.bucket_id;
+    result.metadata.bucket_number = bucket_number;
+
+    // These are O(shards) controls, never a second O(records) snapshot. Each
+    // key's bytes and MemtableRecord remain owned by the immutable input arena.
+    std::vector<Cursor> cursors;
+    cursors.reserve(o.snapshots->size());
+    bool nonempty = false;
+    for (size_t i = 0; i < o.snapshots->size(); ++i) {
+        const auto& snapshot = (*o.snapshots)[i];
+        const auto& range = (*o.ranges)[i];
+        if (range.begin > range.end || range.end > snapshot.size())
+            Fail(std::errc::invalid_argument);
+        // Avoid even zero-offset arithmetic on an empty vector's null data.
+        if (snapshot.empty()) {
+            cursors.push_back({snapshot.end(), snapshot.end(), 0});
+        } else {
+            cursors.push_back({snapshot.begin() + range.begin,
+                               snapshot.begin() + range.end, 0});
+        }
+        cursors.back().Refresh();
+        nonempty |= range.begin != range.end;
+    }
+    if (!nonempty) return;
+    if (!o.hashes || o.hash_capacity == 0) Fail(std::errc::invalid_argument);
+
+    const size_t missing = cursors.size();
+    size_t leaf_base = 1;
+    while (leaf_base < cursors.size()) {
+        if (leaf_base > std::numeric_limits<size_t>::max() / 2)
+            Fail(std::errc::value_too_large);
+        leaf_base *= 2;
+    }
+    if (leaf_base > std::numeric_limits<size_t>::max() / 2)
+        Fail(std::errc::value_too_large);
+    std::vector<size_t> tree(leaf_base * 2, missing);
+    const auto compare_key = [](const Cursor& a, uint64_t prefix, MemSpan key) {
+        if (a.prefix != prefix) return a.prefix < prefix ? -1 : 1;
+        const MemSpan ak = a.current->key();
+        return detail::CompareKeyBytesAfterPrefix(a.prefix, ak.data, ak.len,
+                                                 prefix, key.data, key.len);
+    };
+    const auto winner = [&](size_t a, size_t b) {
+        if (a == missing) return b;
+        if (b == missing) return a;
+        if (cursors[a].prefix != cursors[b].prefix)
+            return cursors[a].prefix < cursors[b].prefix ? a : b;
+        const int order = compare_key(cursors[a], cursors[b].prefix,
+                                      cursors[b].current->key());
+        return order < 0 ? a : order > 0 ? b : std::min(a, b);
+    };
+    for (size_t i = 0; i < cursors.size(); ++i)
+        if (cursors[i].current != cursors[i].end) tree[leaf_base + i] = i;
+    for (size_t node = leaf_base; node-- > 1;)
+        tree[node] = winner(tree[node * 2], tree[node * 2 + 1]);
+    const auto advance = [&](size_t i) {
+        ++cursors[i].current;
+        cursors[i].Refresh();
+        size_t node = leaf_base + i;
+        tree[node] = cursors[i].current == cursors[i].end ? missing : i;
+        while ((node >>= 1) != 0)
+            tree[node] = winner(tree[node * 2], tree[node * 2 + 1]);
+    };
+
+    uint64_t sstable_id = o.first_sstable_id;
+    std::string segment;
+    // Declaration order is load-bearing: on every exception or early exit the
+    // writer joins/drains BEFORE this fd guard can close an outstanding fd.
+    OwnedFd sstable;
+    const auto open_sstable = [&] {
+        if (sstable_id >= o.sstable_id_limit) Fail(std::errc::value_too_large);
+        std::ostringstream name;
+        name << o.bucket_id << '-' << std::hex << std::setfill('0')
+             << std::setw(4) << sstable_id;
+        segment = name.str();
+        const std::string path = o.data_directory + '/' + segment + ".sst";
+        // Reserve before opening: tracking a created file must not allocate.
+        // O_EXCL catches an invalid overlapping lane reservation, never
+        // truncating another lane's (or an existing authoritative) file.
+        if (result.metadata.sstable_ids.size() == result.metadata.sstable_ids.capacity())
+            result.metadata.sstable_ids.reserve(result.metadata.sstable_ids.size() + 1);
+        sstable.value = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_DIRECT, 0644);
+        if (sstable.value < 0) FailErrno();
+        result.metadata.sstable_ids.push_back(sstable_id);
+    };
+    open_sstable();
+    const size_t buffer_bytes = kPageBytes * o.pages_before_flush;
+    AsyncPageWriter writer(buffer_bytes, kRangeWriteBuffers);
+    if (writer.alloc_failed()) Fail(std::errc::not_enough_memory);
+    auto& profile = result.telemetry;
+    const auto acquire = [&] {
+        const auto start = Clock::now();
+        uint8_t* buffer = writer.Acquire();
+        profile.page_acquire_ns += Elapsed(start);
+        return buffer;
+    };
+    uint8_t* output = acquire();
+    std::vector<uint8_t> valid(o.pages_before_flush, 0);
+    std::vector<uint8_t> separators;
+    uint64_t separator_count = 0;
+    uint64_t chunk_start = 0;
+    uint64_t chunk_valid_pages = 0;
+    size_t position = 2;
+    size_t pages_in_buffer = 0;
+    uint64_t pages_in_sstable = 0;
+    size_t sstable_hash_begin = 0;
+    bool have_last_key = false;
+
+    const auto local_page = [&] {
+        return (sstable_id - o.first_sstable_id) * kPagesPerSstable +
+               pages_in_sstable + pages_in_buffer;
+    };
+    const auto append_valid_pages = [&](size_t pages) {
+        const size_t rounded = (pages + 7) / 8 * 8;
+        for (size_t p = 0; p < rounded; p += 8) {
+            uint8_t byte = 0;
+            for (unsigned bit = 0; bit < 8; ++bit)
+                byte |= static_cast<uint8_t>((valid[p + bit] != 0) << bit);
+            result.metadata.valid_pages_bitmap.push_back(byte);
+        }
+    };
+    const auto close_chunk = [&](uint64_t end_page) {
+        std::vector<uint8_t> encoded;
+        const auto start = Clock::now();
+        const bool built = BuildFenceBlob(separators.data(), separators.size(),
+            static_cast<uint32_t>(separator_count), o.zstd_compression_level,
+            RestartFenceEnabled(), &encoded);
+        profile.fence_encode_ns += Elapsed(start);
+        if (!built) Fail(std::errc::invalid_argument);
+        ChunkEntry entry;
+        entry.start_page_index = chunk_start;
+        entry.end_page_index = end_page;
+        entry.num_separators = static_cast<uint32_t>(separator_count);
+        entry.compressed_data = std::move(encoded);
+        result.metadata.chunks.push_back(std::move(entry));
+        chunk_start = end_page;
+        separators.clear();
+        separator_count = 0;
+    };
+    const auto seal_sstable = [&] {
+        auto start = Clock::now();
+        const int drain_error = writer.Drain();
+        profile.page_drain_ns += Elapsed(start);
+        if (drain_error != 0)
+            throw std::system_error(drain_error, std::system_category());
+        start = Clock::now();
+        const int sync_result = ::fsync(sstable.value);
+        profile.sstable_fsync_ns += Elapsed(start);
+        if (sync_result != 0) FailErrno();
+        if (o.persist_witness) {
+            std::error_code witness_error;
+            start = Clock::now();
+            const bool persisted = o.persist_witness(segment,
+                o.hashes + sstable_hash_begin,
+                result.hash_count - sstable_hash_begin, witness_error);
+            profile.witness_ns += Elapsed(start);
+            if (!persisted || witness_error)
+                throw std::system_error(witness_error ? witness_error :
+                                       std::make_error_code(std::errc::io_error));
+        }
+        sstable_hash_begin = result.hash_count;
+        sstable.Close();
+    };
+
+    const auto produce_begin = Clock::now();
+    uint64_t cpu_begin = 0;
+    const bool cpu_started = ThreadCpuTime(&cpu_begin);
+    while (tree[1] != missing) {
+        const size_t first = tree[1];
+        const MemSpan minimum = cursors[first].current->key();
+        const uint64_t prefix = cursors[first].prefix;
+        const MemtableRecord* record = &*cursors[first].current;
+        uint64_t sequence = record->sequence_number();
+        do {
+            const size_t current = tree[1];
+            const MemtableRecord* candidate = &*cursors[current].current;
+            if (candidate->sequence_number() > sequence) {
+                record = candidate;
+                sequence = candidate->sequence_number();
+            }
+            advance(current);
+        } while (tree[1] != missing && compare_key(cursors[tree[1]], prefix, minimum) == 0);
+
+        const MemSpan key = record->key();
+        const MemSpan value = record->value();
+        std::array<uint8_t, VARINT_MAX_BYTES> key_varint{};
+        std::array<uint8_t, VARINT_MAX_BYTES> value_varint{};
+        const size_t key_varint_bytes = EncodeVarint(key_varint.data(), key_varint.size(), key.len);
+        const size_t value_varint_bytes = EncodeVarint(value_varint.data(), value_varint.size(), value.len);
+        if (key_varint_bytes == 0 || value_varint_bytes == 0)
+            Fail(std::errc::value_too_large);
+
+        const auto begin_record = [&] {
+            if (result.hash_count == o.hash_capacity) Fail(std::errc::no_buffer_space);
+            // Padding may itself seal an SST. Assign the witness only now,
+            // at the actual record start; continuation pages never reassign it.
+            o.hashes[result.hash_count++] = XXH3_64bits(key.data, key.len);
+            ++profile.records;
+            if (!have_last_key) result.first_key = key;
+            if (valid[pages_in_buffer] == 0) {
+                const size_t offset = position % kPageBytes;
+                output[position - offset] = static_cast<uint8_t>(offset >> 8);
+                output[position - offset + 1] = static_cast<uint8_t>(offset);
+                if (have_last_key) {
+                    size_t depth = 0;
+                    const size_t common = std::min(key.len, result.last_key.len);
+                    while (depth < common && key.data[depth] == result.last_key.data[depth]) ++depth;
+                    if (depth >= key.len) Fail(std::errc::invalid_argument);
+                    const size_t separator_bytes = depth + 1;
+                    if (chunk_valid_pages == o.chunk_num_pages) {
+                        close_chunk(local_page());
+                        result.metadata.chunk_separators.emplace_back(key.data, key.data + separator_bytes);
+                        chunk_valid_pages = 0;
+                    } else {
+                        const size_t length_bytes = VarintSize(separator_bytes);
+                        const size_t old_size = separators.size();
+                        if (separator_bytes > std::numeric_limits<size_t>::max() - length_bytes ||
+                            old_size > std::numeric_limits<size_t>::max() - length_bytes - separator_bytes)
+                            Fail(std::errc::value_too_large);
+                        separators.resize(old_size + length_bytes + separator_bytes);
+                        EncodeVarint(separators.data() + old_size, length_bytes, separator_bytes);
+                        std::memcpy(separators.data() + old_size + length_bytes, key.data, separator_bytes);
+                        ++separator_count;
+                    }
+                }
+                ++chunk_valid_pages;
+            }
+            valid[pages_in_buffer] = 1;
+            result.last_key = key;
+            have_last_key = true;
+        };
+
+        struct Slice { const uint8_t* bytes; size_t size; };
+        const uint64_t encoded_size = static_cast<uint64_t>(key_varint_bytes) + key.len +
+                                      value_varint_bytes + value.len;
+        const size_t offset = position % kPageBytes;
+        const size_t remaining = kPageBytes - offset;
+        const size_t padding = o.align_small_records && encoded_size <= kPageBytes - 2 &&
+            offset > 2 && remaining < encoded_size ? remaining : 0;
+        static constexpr std::array<uint8_t, kPageBytes> zeros{};
+        const std::array<Slice, 5> slices{{{zeros.data(), padding},
+            {key_varint.data(), key_varint_bytes}, {key.data, key.len},
+            {value_varint.data(), value_varint_bytes}, {value.data, value.len}}};
+        size_t slice_index = 0;
+        size_t copied = 0;
+        bool begun = false;
+        while (slice_index < slices.size()) {
+            if (slice_index == 1 && !begun) { begin_record(); begun = true; }
+            const Slice& slice = slices[slice_index];
+            if (copied == slice.size) { ++slice_index; copied = 0; continue; }
+            const size_t count = std::min(kPageBytes - position % kPageBytes, slice.size - copied);
+            std::memcpy(output + position, slice.bytes + copied, count);
+            copied += count;
+            position += count;
+            pages_in_buffer += position % kPageBytes == 0;
+            if (pages_in_buffer == o.pages_before_flush) {
+                writer.Submit(sstable.value, output, buffer_bytes);
+                profile.bytes_submitted += buffer_bytes;
+                output = acquire();
+                append_valid_pages(o.pages_before_flush);
+                std::memset(valid.data(), 0, valid.size());
+                position = 0;
+                pages_in_buffer = 0;
+                pages_in_sstable += o.pages_before_flush;
+            }
+            if (position % kPageBytes == 0) position += 2;
+            if (pages_in_sstable == kPagesPerSstable) {
+                seal_sstable();
+                ++sstable_id;
+                open_sstable();
+                pages_in_sstable = 0;
+                // last_key and the current chunk span the SST boundary.
+            }
+        }
+    }
+
+    // Preserve the existing header-only trailing page/SST at an exact boundary.
+    const size_t actual_pages = (position + kPageBytes - 1) / kPageBytes;
+    if (chunk_valid_pages != 0)
+        close_chunk((sstable_id - o.first_sstable_id) * kPagesPerSstable +
+                    pages_in_sstable + actual_pages);
+    if (actual_pages != 0) {
+        const size_t bytes = actual_pages * kPageBytes;
+        writer.Submit(sstable.value, output, bytes);
+        profile.bytes_submitted += bytes;
+        output = nullptr;
+        append_valid_pages(actual_pages);
+    }
+    seal_sstable();
+    profile.produce_ns = Elapsed(produce_begin);
+    uint64_t cpu_end = 0;
+    profile.primary_cpu_valid = cpu_started && ThreadCpuTime(&cpu_end) && cpu_end >= cpu_begin;
+    profile.primary_cpu_ns = profile.primary_cpu_valid ? cpu_end - cpu_begin : 0;
+}
+
+}  // namespace
+
+bool WriteFlushRange(const FlushRangeWriteOptions& options,
+                     FlushRangeWriteResult* result, std::error_code& error) {
+    error.clear();
+    if (!result) {
+        error = std::make_error_code(std::errc::invalid_argument);
+        return false;
+    }
+    *result = FlushRangeWriteResult{};
+    try {
+        WriteRange(options, *result);
+        return true;
+    } catch (const std::system_error& failure) {
+        error = failure.code();
+    } catch (const std::bad_alloc&) {
+        error = std::make_error_code(std::errc::not_enough_memory);
+    } catch (const std::length_error&) {
+        error = std::make_error_code(std::errc::value_too_large);
+    } catch (const std::out_of_range&) {
+        error = std::make_error_code(std::errc::value_too_large);
+    } catch (const std::invalid_argument&) {
+        error = std::make_error_code(std::errc::invalid_argument);
+    } catch (...) {
+        error = std::make_error_code(std::errc::io_error);
+    }
+    return false;
+}
+
+}  // namespace axiom

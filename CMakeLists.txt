@@ -86,6 +86,8 @@ add_library(axiom_core STATIC
     src/varint.cpp
     src/memtable.cpp
     src/flush.cpp
+    src/parallel_flush.cpp
+    src/flush_range_writer.cpp
     src/flush_sort_executor.cpp
     src/compaction_executor.cpp
     src/compaction_read_pipeline.cpp
@@ -245,6 +247,13 @@ if(BUILD_TESTING)
     add_test(NAME flush_pipeline_restart COMMAND test_flush_pipeline)
     set_tests_properties(flush_pipeline_restart PROPERTIES
         ENVIRONMENT "AXIOM_FENCE_RESTART=1")
+
+    foreach(flush_test flush_executor_coordinator flush_witness_coordinator flush_range_writer parallel_flush)
+        add_executable(test_${flush_test} tests/test_${flush_test}.cpp)
+        target_link_libraries(test_${flush_test} PRIVATE axiom_core)
+        add_test(NAME ${flush_test} COMMAND test_${flush_test})
+        set_tests_properties(${flush_test} PROPERTIES TIMEOUT 90)
+    endforeach()
 
     add_executable(test_flush_compaction_handoff
         tests/test_flush_compaction_handoff.cpp

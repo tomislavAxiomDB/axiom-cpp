@@ -9,6 +9,7 @@
 #include "varint.h"
 #include "trl_map.h"
 #include "trl_segment_io.h"
+#include "run_metadata_io.h"
 #include "async_page_writer.h"
 #include "phase_trace.h"
 #include "io_account.h"
@@ -4376,6 +4377,8 @@ bool AtomicWriteRunMetadataFile(const std::string& path,
     return true;
 }
 
+}  // namespace
+
 // Atomically persist a run's three metadata files (bmeta/vpmeta/csmeta) from
 // an assembled BucketMetadata: write-temp + fsync + rename per file, so a
 // failure or crash mid-write leaves the previous files intact and the
@@ -4489,6 +4492,8 @@ bool WriteRunMetaFilesAtomic(const std::string& data_directory,
     trace.Mark("commit-all-metadata");
     return true;
 }
+
+namespace {
 
 // The merge body of a compaction (Stage A2 extraction,
 // docs/partitioned_merges.md): K-way-merge the input runs and write the

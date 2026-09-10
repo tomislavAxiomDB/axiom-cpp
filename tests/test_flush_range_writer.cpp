@@ -1,0 +1,332 @@
+#include "flush_range_writer.h"
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <iterator>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <unistd.h>
+
+namespace {
+namespace fs = std::filesystem;
+constexpr size_t kPage = 4096;
+constexpr size_t kSstPages = 16384;
+
+void Require(bool value, const char* why) {
+    if (!value) throw std::runtime_error(why);
+}
+
+std::string Segment(uint64_t id) {
+    std::ostringstream name;
+    name << "bucket-0-" << std::hex << std::setfill('0') << std::setw(4) << id;
+    return name.str();
+}
+
+std::vector<uint8_t> ReadFile(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    Require(bool(in), "cannot reopen SST");
+    const auto size = in.tellg();
+    Require(size >= 0, "cannot size SST");
+    std::vector<uint8_t> bytes(static_cast<size_t>(size));
+    in.seekg(0);
+    if (!bytes.empty()) in.read(reinterpret_cast<char*>(bytes.data()), bytes.size());
+    Require(bool(in), "short SST read");
+    return bytes;
+}
+
+std::array<uint8_t, kPage> ReadPage(const fs::path& path, size_t page) {
+    std::ifstream in(path, std::ios::binary);
+    Require(bool(in), "cannot reopen page");
+    in.seekg(page * kPage);
+    std::array<uint8_t, kPage> bytes{};
+    in.read(reinterpret_cast<char*>(bytes.data()), bytes.size());
+    Require(bool(in), "short page read");
+    return bytes;
+}
+
+size_t ThreadCount() {
+    return static_cast<size_t>(std::distance(fs::directory_iterator("/proc/self/task"),
+                                           fs::directory_iterator{}));
+}
+
+// A native borrowed-snapshot fixture, with exactly the MemtableSlot length
+// encoding. Most records intentionally share one immutable value allocation;
+// the rollover test writes 64 MiB without requiring a second 64 MiB test arena.
+struct Input {
+    std::vector<std::array<uint8_t, 8>> keys;
+    std::vector<axiom::MemtableSlot> slots;
+    std::vector<uint8_t> default_value;
+    std::vector<axiom::MemtableSnapshot> snapshots{1};
+    std::vector<axiom::FlushSnapshotRange> ranges{1};
+    std::vector<uint64_t> hashes;
+
+    Input(size_t count, size_t value_bytes)
+        : keys(count), slots(count), default_value(value_bytes, 0x69), hashes(count, UINT64_MAX) {
+        Require(value_bytes < UINT16_MAX, "fixture default value too large");
+        snapshots[0].reserve(count);
+        for (size_t i = 0; i < count; ++i) {
+            uint64_t number = i + 1;
+            for (size_t b = 0; b < 8; ++b) {
+                keys[i][7 - b] = static_cast<uint8_t>(number);
+                number >>= 8;
+            }
+            slots[i].key = keys[i].data();
+            slots[i].key_len_code = 8;
+            slots[i].value = default_value.data();
+            slots[i].value_len_code = static_cast<uint16_t>(value_bytes);
+            slots[i].sequence_number = i + 1;
+            snapshots[0].push_back({&slots[i]});
+        }
+        ranges[0] = {0, count};
+    }
+
+    axiom::FlushRangeWriteOptions Options(const fs::path& directory, uint64_t first = 0) {
+        fs::create_directories(directory);
+        axiom::FlushRangeWriteOptions options;
+        options.snapshots = &snapshots;
+        options.ranges = &ranges;
+        options.bucket_id = "bucket-0";
+        options.data_directory = directory.string();
+        options.first_sstable_id = first;
+        options.sstable_id_limit = first + 8;
+        options.pages_before_flush = 16;
+        options.chunk_num_pages = 16;
+        options.hashes = hashes.data();
+        options.hash_capacity = hashes.size();
+        return options;
+    }
+};
+
+// Independent MSB-first varint and page-header skipper, not the production
+// writer/reader helpers. Known record counts let this decode an empty key:
+// SortedRunReader deliberately treats a zero key length as aligned padding.
+struct PayloadReader {
+    const uint8_t* data;
+    size_t size;
+    size_t position = 2;
+
+    uint8_t Byte() {
+        if (position % kPage == 0) position += 2;
+        Require(position < size, "payload overread");
+        return data[position++];
+    }
+    uint32_t Varint() {
+        uint32_t number = 0;
+        for (unsigned i = 0; i < 5; ++i) {
+            const uint8_t byte = Byte();
+            number = (number << 7) | (byte & 127u);
+            if ((byte & 128u) == 0) return number;
+        }
+        throw std::runtime_error("unterminated varint");
+    }
+    void Record(axiom::MemSpan key, axiom::MemSpan value) {
+        Require(Varint() == key.len, "decoded key length mismatch");
+        for (size_t i = 0; i < key.len; ++i)
+            Require(Byte() == key.data[i], "decoded key mismatch");
+        Require(Varint() == value.len, "decoded value length mismatch");
+        for (size_t i = 0; i < value.len; ++i)
+            Require(Byte() == value.data[i], "decoded value mismatch");
+    }
+};
+
+void CheckExactPageAndEmpty(const fs::path& directory) {
+    Input exact(1, 4083);  // 1 + 8 + 2 + 4083 == 4094, exactly one payload page.
+    auto options = exact.Options(directory / "exact");
+    axiom::FlushRangeWriteResult result;
+    std::error_code error;
+    Require(axiom::WriteFlushRange(options, &result, error) && !error, "exact page write failed");
+    const auto bytes = ReadFile(directory / "exact" / (Segment(0) + ".sst"));
+    Require(bytes.size() == 2 * kPage, "exact page must retain header-only tail page");
+    Require(bytes[0] == 0 && bytes[1] == 2, "first page header mismatch");
+    PayloadReader reader{bytes.data(), bytes.size()};
+    reader.Record(exact.snapshots[0][0].key(), exact.snapshots[0][0].value());
+    Require(reader.position == kPage, "exact payload did not end at page boundary");
+    Require(std::all_of(bytes.begin() + kPage, bytes.end(), [](uint8_t b) { return b == 0; }),
+            "header-only page must remain zero");
+    Require(result.metadata.chunks.size() == 1 &&
+            result.metadata.chunks[0].end_page_index == 2 &&
+            result.metadata.valid_pages_bitmap.size() == 1 &&
+            result.metadata.valid_pages_bitmap[0] == 1, "exact tail metadata mismatch");
+
+    Input empty_key(2, 0);
+    empty_key.slots[0].key = nullptr;
+    empty_key.slots[0].key_len_code = 0;
+    options = empty_key.Options(directory / "empty-key");
+    Require(axiom::WriteFlushRange(options, &result, error) && !error, "empty key write failed");
+    const auto empty_bytes = ReadFile(directory / "empty-key" / (Segment(0) + ".sst"));
+    PayloadReader empty_reader{empty_bytes.data(), empty_bytes.size()};
+    for (const auto& record : empty_key.snapshots[0]) empty_reader.Record(record.key(), record.value());
+    Require(result.hash_count == 2 && empty_key.hashes[0] == XXH3_64bits(nullptr, 0),
+            "empty key witness must use TRL hash, not MemSpanHash zero");
+    Require(result.first_key.len == 0 && result.last_key.len == 8, "empty key endpoint lost");
+
+    empty_key.ranges[0] = {1, 1};
+    options = empty_key.Options(directory / "empty-range");
+    options.hashes = nullptr;
+    options.hash_capacity = 0;
+    Require(axiom::WriteFlushRange(options, &result, error) && !error &&
+            result.metadata.sstable_ids.empty() && result.hash_count == 0 &&
+            fs::is_empty(directory / "empty-range"), "empty range created output");
+}
+
+void CheckAlignmentRolloverAndSpill(const fs::path& directory) {
+    constexpr size_t full_pages = kSstPages - 1;
+    constexpr size_t count = full_pages + 4;
+    Input input(count, 4083);
+    std::vector<uint8_t> partial(4067, 0x42);  // 4078 encoded bytes, 16 bytes left.
+    std::vector<uint8_t> small(30, 0x13);      // 40 encoded bytes, forces padding.
+    constexpr uint32_t large_size = 65537;
+    std::vector<uint8_t> large(large_size + sizeof(uint32_t));
+    std::memcpy(large.data(), &large_size, sizeof(large_size));
+    for (size_t i = 0; i < large_size; ++i) large[i + 4] = static_cast<uint8_t>(i * 17 + 9);
+    input.slots[full_pages].value = partial.data();
+    input.slots[full_pages].value_len_code = partial.size();
+    input.slots[full_pages + 1].value = small.data();
+    input.slots[full_pages + 1].value_len_code = small.size();
+    input.slots[full_pages + 2].value = large.data() + sizeof(uint32_t);
+    input.slots[full_pages + 2].value_len_code = axiom::MemtableSlot::kExtendedLength;
+    input.slots[full_pages + 3].value = small.data();
+    input.slots[full_pages + 3].value_len_code = small.size();
+
+    auto options = input.Options(directory, 5);
+    options.align_small_records = true;
+    options.chunk_num_pages = 1024;
+    std::vector<std::string> names;
+    std::vector<std::vector<uint64_t>> witnesses;
+    options.persist_witness = [&](const std::string& segment, const uint64_t* hashes,
+                                  size_t n, std::error_code&) {
+        // Borrowed span must already describe a completely written, reopenable SST.
+        Require(fs::file_size(directory / (segment + ".sst")) % kPage == 0,
+                "witness callback preceded complete pages");
+        names.push_back(segment);
+        witnesses.emplace_back(hashes, hashes + n);
+        return true;
+    };
+    axiom::FlushRangeWriteResult result;
+    std::error_code error;
+    Require(axiom::WriteFlushRange(options, &result, error) && !error, "rollover write failed");
+    Require(result.metadata.sstable_ids == std::vector<uint64_t>({5, 6}), "physical SST IDs changed");
+    Require(names == std::vector<std::string>({Segment(5), Segment(6)}), "witness seal order changed");
+    Require(witnesses.size() == 2 && witnesses[0].size() == kSstPages && witnesses[1].size() == 3,
+            "alignment padding assigned witness to preceding SST");
+    for (size_t i = 0; i < count; ++i) {
+        const uint64_t expected = XXH3_64bits(input.keys[i].data(), input.keys[i].size());
+        Require(input.hashes[i] == expected, "hash order/content mismatch");
+        Require((i < kSstPages ? witnesses[0][i] : witnesses[1][i - kSstPages]) == expected,
+                "per-SST witness ownership mismatch");
+    }
+    const auto first_path = directory / (Segment(5) + ".sst");
+    Require(fs::file_size(first_path) == kSstPages * kPage, "first SST not exactly 64 MiB");
+    for (size_t page_index : {size_t{0}, full_pages - 1, full_pages}) {
+        const auto page = ReadPage(first_path, page_index);
+        Require(page[0] == 0 && page[1] == 2, "aligned first-record offset changed");
+        PayloadReader reader{page.data(), page.size()};
+        reader.Record(input.snapshots[0][page_index].key(), input.snapshots[0][page_index].value());
+        Require(std::all_of(page.begin() + reader.position, page.end(),
+                            [](uint8_t b) { return b == 0; }), "alignment tail not zero");
+    }
+    const auto tail = ReadFile(directory / (Segment(6) + ".sst"));
+    Require(tail.size() > 65536, "large value did not cross a 64 KiB buffer");
+    PayloadReader reader{tail.data(), tail.size()};
+    for (size_t i = full_pages + 1; i < count; ++i)
+        reader.Record(input.snapshots[0][i].key(), input.snapshots[0][i].value());
+    Require(result.metadata.chunks.front().start_page_index == 0 &&
+            result.metadata.chunks.back().end_page_index == kSstPages + tail.size() / kPage,
+            "range coordinates accidentally use physical SST IDs");
+    for (size_t i = 0; i < kSstPages / 8; ++i)
+        Require(result.metadata.valid_pages_bitmap[i] == 255, "lost full-page validity");
+    Require(result.metadata.valid_pages_bitmap[kSstPages / 8] == 1 &&
+            result.metadata.valid_pages_bitmap[kSstPages / 8 + 1] == 0 &&
+            result.metadata.valid_pages_bitmap[kSstPages / 8 + 2] == 1,
+            "continuation page marked as a record-start page");
+    Require(result.metadata.chunk_separators.size() + 1 == result.metadata.chunks.size(),
+            "rollover chunk boundary separator count changed");
+}
+
+void CheckReturnedFailure(const fs::path& directory, bool throwing, bool capacity_failure) {
+    Input input(128, 9000);
+    auto options = input.Options(directory);
+    size_t callbacks = 0;
+    options.persist_witness = [&](const std::string&, const uint64_t*, size_t, std::error_code&) {
+        ++callbacks;
+        if (throwing) throw std::runtime_error("injected witness refusal");
+        return false;
+    };
+    if (capacity_failure) options.hash_capacity = 32;
+    const size_t threads = ThreadCount();
+    axiom::FlushRangeWriteResult result;
+    std::error_code error;
+    Require(!axiom::WriteFlushRange(options, &result, error), "injected failure returned success");
+    Require(error == std::make_error_code(capacity_failure ? std::errc::no_buffer_space : std::errc::io_error),
+            "wrong failure category");
+    Require(ThreadCount() == threads, "writer thread survived failed return");
+    Require(result.metadata.sstable_ids.size() == 1, "failure lost cleanup file identity");
+    Require(callbacks == (capacity_failure ? 0u : 1u), "unexpected witness after capacity refusal");
+    if (capacity_failure) {
+        Require(result.hash_count == 32 && input.hashes[32] == UINT64_MAX,
+                "hash capacity refusal wrote past admitted slice");
+        Require(result.telemetry.bytes_submitted >= 65536, "capacity failure lacked in-flight writes");
+    }
+    const auto path = directory / (Segment(0) + ".sst");
+    const auto before = ReadFile(path);
+    Require(!before.empty() && before.size() % kPage == 0, "failed output not complete submitted pages");
+    for (const auto& entry : fs::directory_iterator("/proc/self/fd")) {
+        std::error_code link_error;
+        const auto target = fs::read_symlink(entry.path(), link_error);
+        Require(link_error || target != path, "SST fd remained open after failure");
+    }
+    // Reusing the inode after return must be safe: no delayed writer may append
+    // into the replacement after its failed lane has relinquished ownership.
+    { std::ofstream out(path, std::ios::binary | std::ios::trunc); out << "reused"; }
+    for (size_t i = 0; i < 100; ++i) std::this_thread::yield();
+    Require(ReadFile(path) == std::vector<uint8_t>({'r','e','u','s','e','d'}),
+            "late page write after failed return");
+}
+
+void CheckExclusiveCreate(const fs::path& directory) {
+    Input input(1, 10);
+    auto options = input.Options(directory);
+    const auto path = directory / (Segment(0) + ".sst");
+    { std::ofstream out(path, std::ios::binary); out << "existing-authority"; }
+    const auto before = ReadFile(path);
+    axiom::FlushRangeWriteResult result;
+    std::error_code error;
+    Require(!axiom::WriteFlushRange(options, &result, error) &&
+            error == std::make_error_condition(std::errc::file_exists), "overlapping ID was not refused");
+    Require(ReadFile(path) == before && result.metadata.sstable_ids.empty() &&
+            input.hashes[0] == UINT64_MAX, "exclusive refusal modified existing output");
+}
+}  // namespace
+
+int main() {
+    const fs::path directory = fs::temp_directory_path() /
+        ("axiom-flush-range-writer-" + std::to_string(::getpid()));
+    struct Cleanup {
+        fs::path path;
+        ~Cleanup() { std::error_code ignored; fs::remove_all(path, ignored); }
+    } cleanup{directory};
+    try {
+        Require(fs::create_directory(directory), "temporary fixture directory already exists");
+        CheckExactPageAndEmpty(directory);
+        CheckAlignmentRolloverAndSpill(directory / "rollover");
+        CheckReturnedFailure(directory / "false", false, false);
+        CheckReturnedFailure(directory / "throw", true, false);
+        CheckReturnedFailure(directory / "capacity", false, true);
+        CheckExclusiveCreate(directory / "exclusive");
+        std::cout << "flush range writer boundary/failure tests passed\n";
+        return 0;
+    } catch (const std::exception& failure) {
+        std::cerr << failure.what() << '\n';
+        return 1;
+    }
+}
