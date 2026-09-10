@@ -188,6 +188,19 @@ ExternalRouteInnerPlan PlanStreamingRouteInnerParallel(
     unsigned mutation_chunk_prefix_bits, size_t route_workers,
     size_t* ordinary_lanes = nullptr);
 
+// An eight-lane streaming mutation may expand to sixteen when the active plus
+// fundable ready batches cannot fill the existing worker pool. Readiness is
+// only a conservative scheduling hint (including this candidate); correctness
+// still uses the normal published-frontier and byte gates. Preserve every
+// equal-sized slot fundable by PlanStreamingRouteInnerParallel, without a cap.
+ExternalRouteInnerPlan PlanElasticStreamingRouteInnerParallel(
+    uint64_t whole_workspace_bytes, uint64_t available_bytes,
+    uint64_t map_transient_bytes, size_t count, size_t mask_bytes,
+    size_t block_records, unsigned domain_bits,
+    unsigned mutation_chunk_prefix_bits, size_t route_workers,
+    size_t active_batches, size_t ready_batches,
+    size_t* ordinary_lanes = nullptr);
+
 // Conservative allocator-visible growth of packed destination entry buffers
 // when at most `output_records` routes are inserted across at most
 // `destination_chunks` chunks. This includes the TRLMap's four-entry/16-byte

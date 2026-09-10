@@ -11,6 +11,7 @@
 #include <functional>
 #include <limits>
 #include <new>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -40,6 +41,22 @@ public:
         uint64_t end_page;
     };
     static constexpr uint64_t kMagic = UINT64_C(0x4158494f4d535452);
+    struct PublishedBatchReadExtent {
+        uint64_t first_offset;
+        uint64_t first_record;
+        size_t records;
+        size_t block_count;
+        size_t block_records;
+        size_t mask_bytes;
+        uint64_t read_token;
+        const StreamingRouteJournal* owner;
+    };
+    struct PublishedBatchBlock {
+        const uint8_t* records;
+        size_t count;
+        bool ahead_of_global_minimum;
+        uint64_t physical_read_bytes;
+    };
 
     StreamingRouteJournal(std::string path, size_t mask_bytes,
                           CompactionRoutePipeline* pipeline = nullptr,
@@ -79,7 +96,8 @@ public:
             if (IoErrnoIsBug(error)) std::abort();
             IoRetryBackoff("stream-route-unlink", error, ++attempt, path_.c_str());
         }
-        if (pipeline_ != nullptr) pipeline_->AccountScratchUnlink(written_);
+        if (pipeline_ != nullptr)
+            pipeline_->AccountScratchUnlink(physical_written_.load(std::memory_order_relaxed));
         ::munmap(mapping_, kResidentBytes);
     }
 
@@ -90,7 +108,11 @@ public:
     uint64_t pending_records() const {
         return appended_ - consumed_.load(std::memory_order_acquire);
     }
+    // Logical sealed prefix: Finish may publish its terminal block from RAM.
     uint64_t written_bytes() const { return written_.load(std::memory_order_acquire); }
+    uint64_t physical_written_bytes() const {
+        return physical_written_.load(std::memory_order_acquire);
+    }
     uint64_t readable_records() const {
         // Observing consumption also observes the publication it consumed.
         const uint64_t consumed = consumed_.load(std::memory_order_acquire);
@@ -100,6 +122,7 @@ public:
     // Return the zero-initialized provenance mask for this record. The caller
     // fills contributor bits before the next Append/Seal/Peek call.
     uint8_t* Append(uint64_t hash, uint64_t end_page, size_t producer = 0) {
+        if (finished_) throw std::logic_error("append after streaming journal finish");
         if (producer >= std::max<size_t>(1, producers_))
             throw std::invalid_argument("invalid streaming producer");
         if (ordered_pages_ && end_page < last_page_)
@@ -134,6 +157,7 @@ public:
     // without first clearing provenance that the caller will overwrite.
     void AppendProducerRecords(const uint8_t* records, size_t count,
                                size_t producer) {
+        if (finished_) throw std::logic_error("append after streaming journal finish");
         if (ordered_pages_ || producers_ == 0 || producer >= producers_ ||
             (count != 0 && records == nullptr) ||
             count > SIZE_MAX / (16u + mask_bytes_))
@@ -147,11 +171,13 @@ public:
     }
 
     void Seal() {
+        if (finished_) throw std::logic_error("seal after streaming journal finish");
         if (fill_ == 0) return;
         const uint64_t offset = written_.load(std::memory_order_relaxed);
         const Header header{kMagic, offset / kBlockBytes, fill_, block_end_page_};
         std::memcpy(write_, &header, sizeof(header));
         Transfer(write_, offset, true);
+        physical_written_.fetch_add(kBlockBytes, std::memory_order_relaxed);
         sealed_records_.fetch_add(fill_, std::memory_order_release);
         if (fill_ != block_records()) partial_sealed_ = true;
         fill_ = 0;
@@ -162,6 +188,30 @@ public:
         // consumed requirements cannot re-block monotonic producer frontiers.
         if (pipeline_ != nullptr) pipeline_->AccountScratchWrite(kBlockBytes);
         written_.store(offset + kBlockBytes, std::memory_order_release);
+    }
+
+    // The caller has joined every appender and retains append ownership. The
+    // existing write block is now immutable for the rest of this journal's
+    // lifetime, so its final full or partial block needs no disk round trip.
+    // Older blocks retain their original physical offsets and FIFO ordering.
+    // Recovery never consumes these scratch journals; durable source runs stay
+    // authoritative until the ordinary output metadata commit/retirement.
+    void Finish() {
+        if (finished_) return;
+        if (fill_ != 0) {
+            const uint64_t offset = written_.load(std::memory_order_relaxed);
+            ValidateTransferOffset(offset, kBlockBytes);
+            const Header header{kMagic, offset / kBlockBytes, fill_, block_end_page_};
+            std::memcpy(write_, &header, sizeof(header));
+            // ReadBlock may concurrently be serving the disk prefix. Publish
+            // the immutable tail through an atomic marker, not a plain flag.
+            terminal_offset_.store(offset, std::memory_order_release);
+            sealed_records_.fetch_add(fill_, std::memory_order_release);
+            if (fill_ != block_records()) partial_sealed_ = true;
+            fill_ = 0;
+            written_.store(offset + kBlockBytes, std::memory_order_release);
+        }
+        finished_ = true;
     }
 
     // A whole physical block is withheld if even its last record reaches
@@ -219,6 +269,85 @@ public:
         return RequirementsPublished(frontier, nullptr);
     }
 
+    // One consumer owns the cursor. It may fan this immutable, fully published
+    // extent out to read-only helpers, but must join them before another legacy
+    // Peek/Consume/Begin operation or Commit. Appenders may continue publishing
+    // later blocks. An unsuccessful read leaves the complete cursor untouched.
+    template <class Frontier>
+    std::optional<PublishedBatchReadExtent> BeginPublishedBatch(
+        size_t records, size_t producers, Frontier&& frontier) {
+        if (records == 0 || producers_ == 0 || producers != producers_)
+            throw std::invalid_argument("invalid published batch read shape");
+        if (records > readable_records() || !BatchPublished(records, producers, frontier))
+            return std::nullopt;
+        if (batch_read_token_ == UINT64_MAX)
+            throw std::overflow_error("published batch read token overflows");
+        ++batch_read_token_;
+        batch_read_records_ = records;
+        PublishedBatchReadExtent extent{
+            read_offset_, consumed_.load(std::memory_order_acquire), records,
+            (records - 1u) / block_records() + 1u, block_records(), mask_bytes_,
+            batch_read_token_, this};
+        ValidatePublishedBatchExtent(extent);
+        // A helper can reuse read_ as scratch. Drop the cached-header claim
+        // before that happens, including on read failure with no final Commit.
+        read_valid_ = false;
+        cached_offset_ = UINT64_MAX;
+        cached_bytes_ = 0;
+        return extent;
+    }
+
+    // Existing lane-zero storage; additional lanes must supply separately
+    // reserved, disjoint 64 KiB page-aligned scratch. No helper touches cached
+    // cursor state, and this pointer stays alive until all helpers have joined.
+    uint8_t* BatchReadBuffer() noexcept { return read_; }
+
+    template <class Frontier>
+    PublishedBatchBlock ReadPublishedBatchBlock(
+        const PublishedBatchReadExtent& extent, size_t relative_block,
+        uint8_t* aligned_scratch, size_t producers, Frontier&& frontier) const {
+        ValidatePublishedBatchExtent(extent);
+        if (relative_block >= extent.block_count || aligned_scratch == nullptr ||
+            reinterpret_cast<uintptr_t>(aligned_scratch) % 4096u != 0 ||
+            producers_ == 0 || producers != producers_)
+            throw std::invalid_argument("invalid parallel streaming block read");
+        const uint64_t offset = extent.first_offset +
+            static_cast<uint64_t>(relative_block) * kBlockBytes;
+        const bool in_ram = terminal_offset_.load(std::memory_order_acquire) == offset;
+        if (in_ram) {
+            std::memcpy(aligned_scratch, write_, kBlockBytes);
+        } else {
+            Transfer(aligned_scratch, offset, false);
+            if (pipeline_ != nullptr) pipeline_->AccountScratchRead(kBlockBytes);
+        }
+        Header header;
+        std::memcpy(&header, aligned_scratch, sizeof(header));
+        const size_t expected_count = relative_block + 1u == extent.block_count
+            ? extent.records - relative_block * extent.block_records
+            : extent.block_records;
+        if (header.magic != kMagic || header.ordinal != offset / kBlockBytes ||
+            header.count != expected_count)
+            throw std::logic_error("invalid published batch block");
+        bool early = false;
+        if (!RequirementsPublishedFrom(aligned_scratch, header, frontier, &early))
+            throw std::logic_error("published batch block lost its frontier");
+        return PublishedBatchBlock{
+            aligned_scratch + header_bytes_, expected_count, early,
+            in_ram ? uint64_t{0} : kBlockBytes};
+    }
+
+    // Call only after every helper succeeded and joined. This is the sole
+    // consumer mutation for the whole extent; a stale/double commit is invalid.
+    void CommitPublishedBatch(const PublishedBatchReadExtent& extent) {
+        ValidatePublishedBatchExtent(extent);
+        consumed_.fetch_add(extent.records, std::memory_order_release);
+        read_offset_ += static_cast<uint64_t>(extent.block_count) * kBlockBytes;
+        batch_read_records_ = 0;
+        read_valid_ = false;
+        cached_offset_ = UINT64_MAX;
+        cached_bytes_ = 0;
+    }
+
     void Consume() {
         if (!read_valid_ || cached_offset_ != read_offset_ ||
             cached_bytes_ != kBlockBytes)
@@ -229,6 +358,28 @@ public:
     }
 
 private:
+    void ValidatePublishedBatchExtent(const PublishedBatchReadExtent& extent) const {
+        if (extent.owner != this || extent.first_offset != read_offset_ ||
+            extent.first_record != consumed_.load(std::memory_order_acquire) ||
+            extent.records == 0 || extent.records != batch_read_records_ ||
+            extent.read_token != batch_read_token_ ||
+            extent.block_records != block_records() ||
+            extent.mask_bytes != mask_bytes_ ||
+            extent.block_count != (extent.records - 1u) / block_records() + 1u ||
+            extent.first_offset % kBlockBytes != 0)
+            throw std::logic_error("stale or invalid published batch extent");
+        const uint64_t offset_max =
+            static_cast<uint64_t>(std::numeric_limits<off_t>::max());
+        if (extent.first_offset > offset_max ||
+            extent.block_count > (offset_max - extent.first_offset) / kBlockBytes)
+            throw std::length_error("published batch read extent overflows");
+        const uint64_t end = extent.first_offset +
+            static_cast<uint64_t>(extent.block_count) * kBlockBytes;
+        if (end > written_.load(std::memory_order_acquire) ||
+            extent.records > readable_records())
+            throw std::logic_error("published batch exceeds the sealed prefix");
+    }
+
     template <size_t FixedMaskBytes>
     void AppendProducerRecordsImpl(const uint8_t* records, size_t count,
                                    size_t producer) {
@@ -266,16 +417,23 @@ private:
     template <class Frontier>
     bool RequirementsPublished(Frontier&& frontier,
                                bool* ahead_of_global_minimum) const {
+        return RequirementsPublishedFrom(read_, read_header_, frontier,
+                                         ahead_of_global_minimum);
+    }
+    template <class Frontier>
+    bool RequirementsPublishedFrom(const uint8_t* block, const Header& header,
+                                   Frontier&& frontier,
+                                   bool* ahead_of_global_minimum) const {
         uint64_t minimum = UINT64_MAX;
         for (size_t producer = 0; producer < producers_; ++producer) {
             uint64_t required;
-            std::memcpy(&required, read_ + sizeof(Header) + producer * 8u, 8);
+            std::memcpy(&required, block + sizeof(Header) + producer * 8u, 8);
             const uint64_t published = frontier(producer);
             if (required > published) return false;
             minimum = std::min(minimum, published);
         }
         if (ahead_of_global_minimum != nullptr)
-            *ahead_of_global_minimum = read_header_.end_page > minimum;
+            *ahead_of_global_minimum = header.end_page > minimum;
         return true;
     }
 
@@ -289,8 +447,12 @@ private:
         read_valid_ = false;
         cached_offset_ = UINT64_MAX;
         cached_bytes_ = 0;
-        Transfer(read_, offset, false, bytes);
-        if (pipeline_ != nullptr) pipeline_->AccountScratchRead(bytes);
+        if (terminal_offset_.load(std::memory_order_acquire) == offset) {
+            std::memcpy(read_, write_, bytes);
+        } else {
+            Transfer(read_, offset, false, bytes);
+            if (pipeline_ != nullptr) pipeline_->AccountScratchRead(bytes);
+        }
         std::memcpy(&read_header_, read_, sizeof(read_header_));
         if (read_header_.magic != kMagic ||
             read_header_.ordinal != offset / kBlockBytes ||
@@ -304,14 +466,17 @@ private:
         *count = static_cast<size_t>(read_header_.count);
         read_valid_ = true;
     }
-    void Transfer(uint8_t* buffer, uint64_t offset, bool writing,
-                  size_t transfer_bytes = kBlockBytes) {
+    static void ValidateTransferOffset(uint64_t offset, size_t transfer_bytes) {
         if (transfer_bytes == 0 || transfer_bytes > kBlockBytes ||
             transfer_bytes % 4096u != 0)
             throw std::invalid_argument("unaligned streaming transfer size");
         if (offset > static_cast<uint64_t>(std::numeric_limits<off_t>::max()) -
                          transfer_bytes)
             throw std::length_error("streaming route offset overflow");
+    }
+    void Transfer(uint8_t* buffer, uint64_t offset, bool writing,
+                  size_t transfer_bytes = kBlockBytes) const {
+        ValidateTransferOffset(offset, transfer_bytes);
         size_t done = 0;
         for (uint64_t attempt = 0; done != transfer_bytes;) {
             const ssize_t bytes = writing
@@ -350,11 +515,16 @@ private:
     uint64_t last_page_ = 0;
     uint64_t block_end_page_ = 0;
     bool partial_sealed_ = false;  // serialized appender only
+    bool finished_ = false;        // serialized appender only
     std::atomic<bool> packed_prefix_{true};
     std::atomic<uint64_t> sealed_records_{0};
     uint64_t appended_ = 0;
     std::atomic<uint64_t> consumed_{0};
     std::atomic<uint64_t> written_{0};
+    std::atomic<uint64_t> physical_written_{0};
+    std::atomic<uint64_t> terminal_offset_{UINT64_MAX};
+    uint64_t batch_read_token_ = 0;  // consumer only, immutable while helpers run
+    size_t batch_read_records_ = 0;
     uint64_t read_offset_ = 0;
     uint64_t cached_offset_ = UINT64_MAX;
     size_t cached_bytes_ = 0;

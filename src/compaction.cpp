@@ -20,6 +20,7 @@
 #include "compaction_route_pipeline.h"
 #include "published_route_sort.h"
 #include "streaming_route_journal.h"
+#include "streaming_route_batch_reader.h"
 #include "merge_cursor_tournament.h"
 #include "byte_key_order.h"
 #include "weighted_reader_buffers.h"
@@ -461,12 +462,21 @@ struct InlineRouteTransfer {
     std::atomic<uint64_t> stream_inner_batches{0};
     std::atomic<uint64_t> stream_inner_tasks{0};
     std::atomic<uint64_t> stream_inner_expanded_batches{0};
+    std::atomic<uint64_t> stream_inner_sixteen_batches{0};
     std::atomic<uint64_t> stream_inner_max_lanes{0};
     std::atomic<uint64_t> stream_inner_partition_ns{0};
+    std::atomic<uint64_t> stream_fill_ns{0};
+    std::atomic<uint64_t> stream_fill_read_ns{0};
+    std::atomic<uint64_t> stream_fill_transpose_ns{0};
+    std::atomic<uint64_t> stream_parallel_fill_batches{0};
+    std::atomic<uint64_t> stream_fill_max_lanes{0};
+    std::atomic<uint64_t> stream_fill_scratch_peak{0};
+    std::atomic<uint64_t> stream_fill_disk_bytes{0};
     std::atomic<size_t> stream_producers_finished{0};
     std::atomic<uint64_t> stream_overlapped_tasks{0};
     std::atomic<uint64_t> stream_early_blocks{0};
     std::atomic<uint64_t> stream_early_records{0};
+    uint64_t stream_ram_tail_blocks = 0; // route_mutex, after all appenders finish
     std::exception_ptr stream_error;
 
     void ReleaseStreamingStorage() {
@@ -719,6 +729,9 @@ static void ExecuteInlineRouteWork(
     if (lanes > work->stream_ordinary_inner_lanes)
         transfer->stream_inner_expanded_batches.fetch_add(
             1, std::memory_order_relaxed);
+    if (lanes == 16)
+        transfer->stream_inner_sixteen_batches.fetch_add(
+            1, std::memory_order_relaxed);
     if (lanes == 1) {
         // Both the streaming journal and the vector-backed work item contain
         // one high-hash domain. No finer prefix is known without partitioning.
@@ -801,14 +814,32 @@ static bool SubmitStreamingDomainLocked(InlineRouteTransfer& transfer,
     }
     auto work = std::make_shared<InlineRouteWork>();
     if (transfer.stream_inner_parallel_enabled) {
-        // Preserve the current number of fundable ordinary buffers before
-        // lending spare bytes to more children of this shared record array.
-        // This affects execution width, never journal/batch readiness or size.
-        work->stream_inner_plan = PlanStreamingRouteInnerParallel(
+        const size_t workers = transfer.route_pipeline->worker_count();
+        // Count complete targets without probing another journal header. An
+        // unpublished target can overestimate runnable work and conservatively
+        // suppress expansion, never authorize an early mutation. This domain
+        // is already publication-checked above. Stop once eight-lane batches
+        // would cover the pool; larger counts have the same policy result.
+        const size_t covering_batches = workers / 8u + (workers % 8u != 0);
+        size_t ready_batches = 1;
+        for (size_t index = 0;
+             index < transfer.domains.size() && ready_batches < covering_batches;
+             ++index) {
+            const auto& pending = transfer.domains[index];
+            if (index == domain_index || pending.active) continue;
+            const uint64_t records = pending.stream_journal->readable_records();
+            if (records >= transfer.stream_capacity ||
+                (records != 0 && (transfer.drain_domains ||
+                                 transfer.stream_watermark == UINT64_MAX)))
+                ++ready_batches;
+        }
+        // Keep V23's exact fundable slots, not just its older four-lane slots.
+        // Only execution width changes: no new threads, target, or ready gate.
+        work->stream_inner_plan = PlanElasticStreamingRouteInnerParallel(
             extra, available, map_bytes, capacity, transfer.mask_bytes,
             journal.block_records(), transfer.domain_bits,
-            transfer.stream_mutation_prefix_bits,
-            transfer.route_pipeline->worker_count(),
+            transfer.stream_mutation_prefix_bits, workers,
+            transfer.stream_active, ready_batches,
             &work->stream_ordinary_inner_lanes);
         scratch += work->stream_inner_plan.scratch_extra_bytes;
         map_bytes += work->stream_inner_plan.map_extra_bytes;
@@ -831,37 +862,59 @@ static bool SubmitStreamingDomainLocked(InlineRouteTransfer& transfer,
         domain.active = true;
         transfer.route_pipeline->Submit(transfer.route_batch,
             [&transfer, work, domain_index, scratch, debt, map_bytes, extra,
-             capacity] {
+             capacity, raw_bytes] {
                 std::exception_ptr error;
                 try {
                     // The active domain owns its read buffer. Direct reads
                     // neither hold the admission mutex nor block appending to
                     // this or any other shard's independent write buffer.
                     auto& input = *transfer.domains[domain_index].stream_journal;
-                    const uint8_t* source = nullptr;
-                    size_t count = 0;
-                    bool ahead_of_global_minimum = false;
                     auto frontier = [&transfer](size_t producer) {
                         return transfer.stream_frontiers[producer].load(
                             std::memory_order_acquire);
                     };
-                    while (work->stream_count < capacity &&
-                           input.PeekPublished(transfer.stream_frontiers.size(),
-                               frontier, &source, &count, &ahead_of_global_minimum) &&
-                           count <= capacity - work->stream_count) {
-                        if (ahead_of_global_minimum) {
-                            transfer.stream_early_blocks.fetch_add(1, std::memory_order_relaxed);
-                            transfer.stream_early_records.fetch_add(count, std::memory_order_relaxed);
-                        }
-                        for (size_t i = 0; i < count; ++i) {
-                            const auto* record = source + i * (8u + transfer.mask_bytes);
-                            const size_t offset = work->stream_count++;
-                            std::memcpy(work->stream_hashes + offset, record, 8);
-                            std::memcpy(work->stream_masks + offset * transfer.mask_bytes,
-                                        record + 8, transfer.mask_bytes);
-                        }
-                        input.Consume();
-                    }
+                    const auto fill_begin = std::chrono::steady_clock::now();
+                    const auto extent = input.BeginPublishedBatch(
+                        capacity, transfer.stream_frontiers.size(), frontier);
+                    if (!extent)
+                        throw std::logic_error("admitted streaming batch lost publication");
+                    static_assert(detail::kStreamingRouteReadBlockBytes ==
+                                  detail::StreamingRouteJournal::kBlockBytes);
+                    // The raw SoA remains live. Only the scratch reserved for
+                    // the later mutation may fund these temporary readers;
+                    // never borrow destination debt or map-overlap credits.
+                    const auto filled = detail::ReadStreamingRouteBatch(
+                        capacity, input.block_records(), transfer.mask_bytes,
+                        scratch - raw_bytes, transfer.stream_inner_parallel_enabled,
+                        input.BatchReadBuffer(), work->stream_hashes, work->stream_masks,
+                        [&](size_t block, uint8_t* buffer) {
+                            const auto read = input.ReadPublishedBatchBlock(
+                                *extent, block, buffer, transfer.stream_frontiers.size(), frontier);
+                            return detail::StreamingRouteBatchBlock{
+                                read.records, read.count, read.ahead_of_global_minimum,
+                                read.physical_read_bytes};
+                        },
+                        [&](size_t lanes, const auto& child) {
+                            transfer.route_pipeline->RunCooperatively(lanes, child);
+                        }, PhaseTrace::Enabled());
+                    // Every child has joined and freed its owned read buffer.
+                    // Failure leaves the whole cursor unchanged and never
+                    // reaches mutation; success consumes exactly this extent.
+                    input.CommitPublishedBatch(*extent);
+                    work->stream_count = filled.records;
+                    transfer.stream_early_blocks.fetch_add(filled.early_blocks, std::memory_order_relaxed);
+                    transfer.stream_early_records.fetch_add(filled.early_records, std::memory_order_relaxed);
+                    transfer.stream_fill_read_ns.fetch_add(filled.read_elapsed_ns, std::memory_order_relaxed);
+                    transfer.stream_fill_transpose_ns.fetch_add(filled.transpose_elapsed_ns, std::memory_order_relaxed);
+                    transfer.stream_fill_disk_bytes.fetch_add(filled.physical_read_bytes, std::memory_order_relaxed);
+                    if (filled.lanes > 1)
+                        transfer.stream_parallel_fill_batches.fetch_add(1, std::memory_order_relaxed);
+                    UpdateInlinePeak(transfer.stream_fill_max_lanes, filled.lanes);
+                    UpdateInlinePeak(transfer.stream_fill_scratch_peak, filled.scratch_bytes);
+                    transfer.stream_fill_ns.fetch_add(static_cast<uint64_t>(
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::steady_clock::now() - fill_begin).count()),
+                        std::memory_order_relaxed);
                     // Admission proved this entire physical-block-aligned
                     // target ready. A short mutation would silently recreate
                     // the repeated-rebuild regression this gate prevents.
@@ -971,7 +1024,14 @@ static void PublishStreamingFrontier(InlineRouteTransfer& transfer, size_t produ
     if (transfer.stream_watermark == UINT64_MAX)
         for (auto& domain : transfer.domains) {
             std::lock_guard<std::mutex> append_lock(*domain.stream_append_mutex);
-            domain.stream_journal->Seal();
+            const uint64_t before = domain.stream_journal->written_bytes();
+            // Every producer has flushed and published completion. Reuse the
+            // now-immutable write block for the final handoff; earlier blocks
+            // remain on disk and admission still requires the complete batch.
+            domain.stream_journal->Finish();
+            transfer.stream_ram_tail_blocks +=
+                (domain.stream_journal->written_bytes() - before) /
+                detail::StreamingRouteJournal::kBlockBytes;
         }
     for (size_t i = 0; i < transfer.domains.size(); ++i)
         (void)SubmitStreamingDomainLocked(transfer, i);
@@ -6385,6 +6445,45 @@ ExternalRouteInnerPlan PlanStreamingRouteInnerParallel(
     return expanded.lanes >= ordinary.lanes ? expanded : ordinary;
 }
 
+ExternalRouteInnerPlan PlanElasticStreamingRouteInnerParallel(
+    uint64_t whole_workspace_bytes, uint64_t available_bytes,
+    uint64_t map_transient_bytes, size_t count, size_t mask_bytes,
+    size_t block_records, unsigned domain_bits,
+    unsigned mutation_chunk_prefix_bits, size_t route_workers,
+    size_t active_batches, size_t ready_batches, size_t* ordinary_lanes) {
+    const auto baseline = PlanStreamingRouteInnerParallel(
+        whole_workspace_bytes, available_bytes, map_transient_bytes, count,
+        mask_bytes, block_records, domain_bits, mutation_chunk_prefix_bits,
+        route_workers, ordinary_lanes);
+    if (baseline.lanes != 8 || route_workers < 16 || ready_batches == 0 ||
+        whole_workspace_bytes == 0 || whole_workspace_bytes > available_bytes)
+        return baseline;
+
+    const uint64_t spare = available_bytes - whole_workspace_bytes;
+    if (baseline.scratch_extra_bytes > spare ||
+        baseline.map_extra_bytes > spare - baseline.scratch_extra_bytes)
+        return baseline;
+    const uint64_t baseline_total = whole_workspace_bytes +
+        baseline.scratch_extra_bytes + baseline.map_extra_bytes;
+    const uint64_t slots = available_bytes / baseline_total;
+    // Include memory admission in the occupancy estimate: a long ready queue
+    // cannot fill 24 workers if only one or two eight-lane buffers fit. Active
+    // work from this transfer is included, but this is not an assertion that
+    // the shared database-wide pool has no other jobs. Its normal cooperative
+    // scheduler continues to share the same physical workers across them.
+    const size_t underfilled_batches = (route_workers - 1u) / baseline.lanes;
+    if (active_batches >= underfilled_batches ||
+        std::min<uint64_t>(ready_batches, slots) >
+            underfilled_batches - active_batches)
+        return baseline;
+
+    const auto expanded = PlanExternalRouteInnerParallel(
+        whole_workspace_bytes, available_bytes / slots, map_transient_bytes,
+        count, mask_bytes, block_records, domain_bits, mutation_chunk_prefix_bits,
+        16, false);
+    return expanded.lanes >= baseline.lanes ? expanded : baseline;
+}
+
 ExternalRouteEpochPlan PlanExternalRouteEpoch(
     size_t per_job_partitions,
     size_t aggregate_range_workers, uint64_t input_bytes) {
@@ -9465,6 +9564,12 @@ std::optional<BucketMetadata> CompactRuns(
         FlushAndWaitInlineRoutes(inline_transfer);
         drain_trace.Mark("route.drain.complete");
         if (streaming_route_transfer) {
+            // Exercise loss of the RAM-only terminal blocks after their
+            // routes have been applied, before final assembly/retirement.
+            if (inline_transfer.stream_ram_tail_blocks != 0) {
+                if (const char* crash = std::getenv("AXIOM_CRASH_AFTER_STREAM_ROUTE_FINISH"))
+                    if (std::strcmp(crash, "1") == 0) ::_exit(88);
+            }
             inline_transfer.ReleaseStreamingStorage();
             compaction_workspace_reservation.Reset();
         }
@@ -9497,12 +9602,21 @@ std::optional<BucketMetadata> CompactRuns(
                   << inline_transfer.stream_overlapped_tasks.load(std::memory_order_relaxed)
                   << " early-blocks=" << inline_transfer.stream_early_blocks.load()
                   << " early-records=" << inline_transfer.stream_early_records.load()
+                  << " ram-tail-blocks=" << inline_transfer.stream_ram_tail_blocks
                   << " peak-admitted=" << inline_transfer.stream_peak_active
                   << " inner-batches=" << inline_transfer.stream_inner_batches.load()
                   << " inner-tasks=" << inline_transfer.stream_inner_tasks.load()
                   << " inner-expanded-batches="
                   << inline_transfer.stream_inner_expanded_batches.load()
+                  << " inner-16-batches=" << inline_transfer.stream_inner_sixteen_batches.load()
                   << " inner-max-lanes=" << inline_transfer.stream_inner_max_lanes.load()
+                  << " fill=" << inline_transfer.stream_fill_ns.load() / 1e9 << "s"
+                  << " fill-read=" << inline_transfer.stream_fill_read_ns.load() / 1e9 << "s"
+                  << " fill-transpose=" << inline_transfer.stream_fill_transpose_ns.load() / 1e9 << "s"
+                  << " fill-parallel-batches=" << inline_transfer.stream_parallel_fill_batches.load()
+                  << " fill-max-lanes=" << inline_transfer.stream_fill_max_lanes.load()
+                  << " fill-scratch-peak=" << inline_transfer.stream_fill_scratch_peak.load()
+                  << " fill-disk-bytes=" << inline_transfer.stream_fill_disk_bytes.load()
                   << " inner-partition=" << inline_transfer.stream_inner_partition_ns.load() / 1e9 << "s"
                   << " bound-calls=" << inline_transfer.stream_bound_calls
                   << " bound=" << inline_transfer.stream_bound_ns / 1e9 << "s"

@@ -249,6 +249,231 @@ static void Check128ProducerBatch(const std::string& directory) {
             "128-producer journal scratch did not release");
 }
 
+static void CheckTerminalRamHandoff(const std::string& directory) {
+    using Journal = axiom::detail::StreamingRouteJournal;
+    constexpr size_t producers = 128;
+    axiom::CompactionRoutePipeline pipeline(1);
+    static_assert(Journal::kResidentBytes == 2u * Journal::kBlockBytes,
+                  "terminal handoff must retain the existing two buffers");
+    for (const size_t width : {size_t{1}, size_t{2}, size_t{9}}) {
+        const size_t capacity = (Journal::kBlockBytes - sizeof(Journal::Header) -
+                                 producers * sizeof(uint64_t)) / (8u + width);
+        for (const size_t records : {size_t{0}, size_t{1}, capacity - 1u,
+                                    capacity, capacity + 17u, 2u * capacity,
+                                    2u * capacity + 13u}) {
+            const auto before = pipeline.GetStats();
+            const std::string stem = directory + "/terminal-" +
+                std::to_string(width) + "-" + std::to_string(records);
+            {
+                Journal scalar(stem + "-disk.route", width, nullptr, false, producers);
+                Journal journal(stem + "-ram.route", width, &pipeline, false, producers);
+                std::array<uint64_t, producers> requirements{};
+                for (size_t i = 0; i < records; ++i) {
+                    const uint64_t hash = UINT64_C(0x17b4000000000000) + i;
+                    const size_t producer = i % producers;
+                    const uint64_t page = 1u + (i * 97u) % 10007u;
+                    requirements[producer] = std::max(requirements[producer], page);
+                    uint8_t* a = scalar.Append(hash, page, producer);
+                    uint8_t* b = journal.Append(hash, page, producer);
+                    for (size_t byte = 0; byte < width; ++byte)
+                        a[byte] = b[byte] = static_cast<uint8_t>(i * 31u + byte);
+                }
+                scalar.Seal();
+                journal.Finish();
+                journal.Finish();
+                const uint64_t physical = records == 0 ? 0 :
+                    ((records - 1u) / capacity) * Journal::kBlockBytes;
+                const uint64_t logical = records == 0 ? 0 :
+                    ((records + capacity - 1u) / capacity) * Journal::kBlockBytes;
+                Require(journal.written_bytes() == logical &&
+                            journal.physical_written_bytes() == physical &&
+                            journal.readable_records() == records &&
+                            journal.pending_records() == records,
+                        "terminal handoff changed logical/physical publication");
+                Require(pipeline.GetStats().scratch_write_bytes - before.scratch_write_bytes == physical &&
+                            pipeline.GetStats().scratch_live_bytes == physical,
+                        "terminal RAM block charged physical disk storage");
+                if (records != 0) {
+                    auto all = [](size_t) { return UINT64_MAX; };
+                    Require(journal.BatchPublished(records, producers, all),
+                            "terminal RAM batch was not published");
+                    for (size_t blocked = 0; blocked < producers; ++blocked) {
+                        auto frontier = [&](size_t producer) {
+                            return producer == blocked && requirements[producer] != 0
+                                ? requirements[producer] - 1u : UINT64_MAX;
+                        };
+                        Require(journal.BatchPublished(records, producers, frontier) ==
+                                    scalar.BatchPublished(records, producers, frontier),
+                                "RAM tail changed exact cumulative producer frontier");
+                    }
+                    Require(pipeline.GetStats().scratch_read_bytes == before.scratch_read_bytes,
+                            "RAM tail header probe performed physical I/O");
+                }
+                size_t seen = 0;
+                const uint8_t *a = nullptr, *b = nullptr;
+                size_t na = 0, nb = 0;
+                auto all = [](size_t) { return UINT64_MAX; };
+                while (journal.PeekPublished(producers, all, &b, &nb)) {
+                    Require(scalar.PeekPublished(producers, all, &a, &na) &&
+                                na == nb && std::memcmp(a, b, na * (8u + width)) == 0,
+                            "terminal RAM handoff changed FIFO/provenance");
+                    seen += nb;
+                    scalar.Consume();
+                    journal.Consume();
+                }
+                Require(seen == records && journal.pending_records() == 0 &&
+                            !scalar.PeekPublished(producers, all, &a, &na) &&
+                            pipeline.GetStats().scratch_read_bytes - before.scratch_read_bytes == physical,
+                        "terminal handoff lost records or charged RAM reads");
+                bool rejected = false;
+                try { (void)journal.Append(1, 1); }
+                catch (const std::logic_error&) { rejected = true; }
+                Require(rejected, "append after Finish changed immutable tail");
+                rejected = false;
+                try { journal.AppendProducerRecords(nullptr, 0, 0); }
+                catch (const std::logic_error&) { rejected = true; }
+                Require(rejected, "bulk append after Finish was allowed");
+                rejected = false;
+                try { journal.Seal(); }
+                catch (const std::logic_error&) { rejected = true; }
+                Require(rejected, "Seal after Finish was allowed");
+            }
+            Require(pipeline.GetStats().scratch_live_bytes == 0,
+                    "terminal journal unlink released logical instead of physical bytes");
+        }
+    }
+    // Existing callers can still Seal a partial block and then finish an
+    // empty tail. That already-persisted block must not be charged or published
+    // again, nor confused with the terminal RAM optimization.
+    {
+        Journal journal(directory + "/terminal-already-sealed.route", 1, nullptr, false, 1);
+        *journal.Append(7, 3) = 1;
+        journal.Seal();
+        journal.Finish();
+        Require(journal.written_bytes() == Journal::kBlockBytes &&
+                    journal.physical_written_bytes() == Journal::kBlockBytes,
+                "Finish duplicated an already sealed terminal block");
+        const uint8_t* records = nullptr;
+        size_t count = 0;
+        Require(journal.Peek(3, &records, &count) && count == 1 && records[8] == 1,
+                "legacy Seal changed under terminal Finish");
+        journal.Consume();
+    }
+}
+
+static void CheckPublishedBatchReadFailures(const std::string& directory) {
+    using Journal = axiom::detail::StreamingRouteJournal;
+    constexpr size_t producers = 128;
+    const std::string path = directory + "/batch-read-validation.route";
+    Journal journal(path, 2, nullptr, false, producers);
+    const size_t count = journal.block_records() * 2u + 7u;
+    for (size_t i = 0; i < count; ++i) {
+        auto* mask = journal.Append(i, i + 1u, i % producers);
+        mask[0] = static_cast<uint8_t>(i);
+        mask[1] = static_cast<uint8_t>(i >> 8u);
+    }
+    auto all = [](size_t) { return UINT64_MAX; };
+    Require(!journal.BeginPublishedBatch(count, producers, all),
+            "batch reader admitted an unsealed terminal record");
+    journal.Finish();
+    auto extent = journal.BeginPublishedBatch(count, producers, all);
+    Require(extent && extent->block_count == 3 && extent->records == count &&
+                extent->first_offset == 0 && extent->first_record == 0,
+            "published batch extent changed exact cursor/capacity");
+    auto reject = [&](auto&& action, const char* message) {
+        bool rejected = false;
+        try { action(); }
+        catch (const std::exception&) { rejected = true; }
+        Require(rejected && journal.pending_records() == count &&
+                    journal.readable_records() == count, message);
+    };
+    reject([&] {
+        (void)journal.ReadPublishedBatchBlock(*extent, 3, journal.BatchReadBuffer(),
+                                              producers, all);
+    }, "out-of-range batch block was accepted or advanced cursor");
+    reject([&] {
+        (void)journal.ReadPublishedBatchBlock(*extent, 0, journal.BatchReadBuffer() + 1,
+                                              producers, all);
+    }, "unaligned batch scratch was accepted or advanced cursor");
+    reject([&] {
+        (void)journal.ReadPublishedBatchBlock(*extent, 0, journal.BatchReadBuffer(),
+                                              producers, [](size_t) { return uint64_t{0}; });
+    }, "batch reader skipped its exact producer frontier checks");
+    reject([&] {
+        auto edited = *extent;
+        --edited.records; // Same block count, but not the captured extent.
+        journal.CommitPublishedBatch(edited);
+    }, "edited batch extent committed a different record count");
+
+    const int fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
+    Require(fd >= 0, "cannot open batch validation fixture");
+    Journal::Header saved;
+    Require(::pread(fd, &saved, sizeof(saved), 0) == static_cast<ssize_t>(sizeof(saved)),
+            "cannot read batch validation header");
+    for (size_t field = 0; field < 3; ++field) {
+        auto malformed = saved;
+        if (field == 0) ++malformed.magic;
+        else if (field == 1) ++malformed.ordinal;
+        else --malformed.count;
+        Require(::pwrite(fd, &malformed, sizeof(malformed), 0) ==
+                    static_cast<ssize_t>(sizeof(malformed)), "cannot corrupt fixture header");
+        reject([&] {
+            (void)journal.ReadPublishedBatchBlock(*extent, 0, journal.BatchReadBuffer(),
+                                                  producers, all);
+        }, "malformed block bypassed validation or advanced cursor");
+        Require(::pwrite(fd, &saved, sizeof(saved), 0) == static_cast<ssize_t>(sizeof(saved)),
+                "cannot restore fixture header");
+    }
+    ::close(fd);
+    // A failed helper may have overwritten the old cached-header storage.
+    // A fresh Begin invalidates the old extent and can retry the same cursor.
+    const auto old_extent = *extent;
+    extent = journal.BeginPublishedBatch(count, producers, all);
+    Require(extent.has_value(), "failed batch could not retry its unchanged cursor");
+    reject([&] { journal.CommitPublishedBatch(old_extent); },
+           "old batch generation committed after retry");
+    size_t seen = 0;
+    uint64_t physical = 0;
+    for (size_t block = 0; block < extent->block_count; ++block) {
+        const auto view = journal.ReadPublishedBatchBlock(
+            *extent, block, journal.BatchReadBuffer(), producers, all);
+        for (size_t i = 0; i < view.count; ++i) {
+            uint64_t hash;
+            std::memcpy(&hash, view.records + i * 10u, 8);
+            Require(hash == seen + i, "batch block retry changed FIFO records");
+        }
+        seen += view.count;
+        physical += view.physical_read_bytes;
+    }
+    Require(seen == count && physical == 2u * Journal::kBlockBytes,
+            "parallel block API misreported disk prefix or RAM tail");
+    journal.CommitPublishedBatch(*extent);
+    Require(journal.pending_records() == 0 && journal.readable_records() == 0,
+            "batch commit did not consume its complete extent");
+    bool rejected = false;
+    try { journal.CommitPublishedBatch(*extent); }
+    catch (const std::logic_error&) { rejected = true; }
+    Require(rejected, "published batch was committed twice");
+
+    // A valid final RAM header cannot hide a truncated earlier disk block.
+    const std::string truncated_path = directory + "/batch-read-truncated.route";
+    Journal truncated(truncated_path, 2, nullptr, false, 1);
+    const size_t truncated_count = truncated.block_records() + 1u;
+    for (size_t i = 0; i < truncated_count; ++i)
+        *truncated.Append(i, i + 1u) = 1;
+    truncated.Finish();
+    const auto truncated_extent = truncated.BeginPublishedBatch(truncated_count, 1, all);
+    Require(truncated_extent.has_value() && ::truncate(truncated_path.c_str(), 4096) == 0,
+            "cannot truncate batch validation fixture");
+    rejected = false;
+    try {
+        (void)truncated.ReadPublishedBatchBlock(
+            *truncated_extent, 0, truncated.BatchReadBuffer(), 1, all);
+    } catch (const std::logic_error&) { rejected = true; }
+    Require(rejected && truncated.pending_records() == truncated_count,
+            "truncated batch block advanced the read cursor");
+}
+
 int main() {
     using Journal = axiom::detail::StreamingRouteJournal;
     char directory[] = "/tmp/axiom-stream-journal-XXXXXX";
@@ -259,6 +484,8 @@ int main() {
     } cleanup{directory};
     CheckReadyFirstTraversal();
     CheckBulkAppend(directory);
+    CheckTerminalRamHandoff(directory);
+    CheckPublishedBatchReadFailures(directory);
     Check128ProducerBatch(directory);
     axiom::CompactionRoutePipeline pipeline(2);
     for (const size_t mask_bytes : {size_t{1}, size_t{2}, size_t{9}}) {
@@ -668,7 +895,9 @@ int main() {
             });
         }
         for (auto& writer : writers) writer.join();
-        journal.Seal();
+        // The reader is still concurrently walking older disk blocks when
+        // this publishes the immutable terminal write buffer from RAM.
+        journal.Finish();
         reader.join();
         Require(journal.pending_records() == 0, "concurrent journal did not drain");
     }

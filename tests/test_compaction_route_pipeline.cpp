@@ -584,6 +584,81 @@ int main() {
         return 1;
     }
 
+    // Elastic width uses V23's already-funded eight-lane plan as its baseline.
+    // Three such batches cover 24 workers; one/two ready or memory-fundable
+    // batches may expose sixteen children each without acquiring more threads
+    // or taking the byte credit of any equal-sized V23 peer.
+    const auto large_sixteen = axiom::PlanExternalRouteInnerParallel(
+        large_base, large_limit - large_fixed, map_overlap, large_count, 2,
+        large_block, 6, 16, 16, false);
+    const uint64_t sixteen_total = large_base + large_sixteen.scratch_extra_bytes +
+        large_sixteen.map_extra_bytes;
+    auto elastic_large = [&](uint64_t available, size_t active, size_t ready,
+                             size_t count = 3572192, unsigned prefix = 16) {
+        return axiom::PlanElasticStreamingRouteInnerParallel(
+            large_base, available, map_overlap, count, 2, large_block, 6,
+            prefix, 24, active, ready);
+    };
+    if (large_sixteen.lanes != 16 ||
+        large_sixteen.scratch_extra_bytes - expanded_large.scratch_extra_bytes != 476864 ||
+        large_sixteen.map_extra_bytes - expanded_large.map_extra_bytes != 8 * map_overlap ||
+        elastic_large(large_limit - large_fixed, 0, 1).lanes != 16 ||
+        elastic_large(large_limit - large_fixed, 0, 2).lanes != 16 ||
+        elastic_large(large_limit - large_fixed, 1, 1).lanes != 16 ||
+        elastic_large(large_limit - large_fixed, 0, 3).lanes != 8 ||
+        elastic_large(large_limit - large_fixed, 2, 1).lanes != 8 ||
+        elastic_large(large_limit - large_fixed, 1, 2).lanes != 8 ||
+        elastic_large(large_limit - large_fixed, 0, 0).lanes != 8 ||
+        elastic_large(large_limit - large_fixed, SIZE_MAX, SIZE_MAX).lanes != 8 ||
+        elastic_large(sixteen_total, 0, SIZE_MAX).lanes != 16 ||
+        elastic_large(2 * sixteen_total, 0, SIZE_MAX).lanes != 16 ||
+        elastic_large(3 * sixteen_total, 0, SIZE_MAX).lanes != 8 ||
+        elastic_large(sixteen_total - 1, 0, 1).lanes != 8 ||
+        elastic_large(sixteen_total, 0, 1, 16 * large_block - 1).lanes != 8 ||
+        elastic_large(sixteen_total, 0, 1, large_count, 9).lanes != 8 ||
+        elastic_large(sixteen_total, 0, 1, large_count, 8).lanes != 4 ||
+        elastic_large(sixteen_total, 0, 1, large_count, 7).lanes != 2 ||
+        elastic_large(sixteen_total, 0, 1, large_count, 6).lanes != 1) {
+        std::cerr << "elastic streaming width ignored ready, funded, or geometry limits\n";
+        return 1;
+    }
+    for (uint64_t slots : {UINT64_C(1), UINT64_C(2), UINT64_C(3), UINT64_C(6), UINT64_C(12)}) {
+        for (bool extra_room : {false, true}) {
+            const uint64_t available = slots * (extra_room ? sixteen_total : expanded_large_total);
+            const auto baseline = axiom::PlanStreamingRouteInnerParallel(
+                large_base, available, map_overlap, large_count, 2, large_block, 6, 16, 24);
+            const uint64_t baseline_total = large_base + baseline.scratch_extra_bytes + baseline.map_extra_bytes;
+            const uint64_t fundable = available / baseline_total;
+            for (size_t ready : {size_t{1}, size_t{2}, SIZE_MAX}) {
+                const auto plan = elastic_large(available, 0, ready);
+                const uint64_t charge = large_base + plan.scratch_extra_bytes + plan.map_extra_bytes;
+                if (plan.lanes < baseline.lanes || charge > available / fundable ||
+                    (!extra_room && plan.lanes != baseline.lanes)) {
+                    std::cerr << "elastic width spent a V23 equal-sized admission slot\n";
+                    return 1;
+                }
+            }
+        }
+    }
+    for (size_t active : {size_t{0}, size_t{1}, SIZE_MAX}) {
+        for (size_t ready : {size_t{0}, size_t{1}, SIZE_MAX}) {
+            for (uint64_t base : {UINT64_C(0), UINT64_C(1048576), UINT64_MAX}) {
+                for (uint64_t available : {UINT64_C(0), UINT64_C(1048576), UINT64_MAX}) {
+                    const auto baseline = axiom::PlanStreamingRouteInnerParallel(
+                        base, available, UINT64_MAX, SIZE_MAX, 2, 1, 6, 16, 24);
+                    const auto plan = axiom::PlanElasticStreamingRouteInnerParallel(
+                        base, available, UINT64_MAX, SIZE_MAX, 2, 1, 6, 16, 24, active, ready);
+                    if (plan.lanes != baseline.lanes ||
+                        plan.scratch_extra_bytes != baseline.scratch_extra_bytes ||
+                        plan.map_extra_bytes != baseline.map_extra_bytes) {
+                        std::cerr << "elastic streaming fallback overflowed saturated inputs\n";
+                        return 1;
+                    }
+                }
+            }
+        }
+    }
+
     // Occupy EVERY worker with a parent before any parent forks. A plain
     // submit-and-wait implementation deadlocks here. Also verify that one
     // failing child cannot release its parent's shared arrays early.
@@ -629,13 +704,17 @@ int main() {
         }
     }
 
-    // Three expanded parents expose 24 child lanes; four expose 32 runnable
-    // children but still use only the existing 24 physical workers. Rendezvous
+    // Three eight-lane parents or one/two elastic sixteen-lane parents expose
+    // disjoint work; even 32 runnable children use only the existing 24 physical
+    // workers. Rendezvous
     // enough children to cover overlapping parents, allowing one waiting
     // physical worker per parent whose children other workers already claimed.
     // Verify exact execution and that a child exception cannot release its
     // parent early, without inventing a new all-children-at-once dependency.
-    for (size_t parent_count : {size_t{3}, size_t{4}}) {
+    for (size_t child_lanes : {size_t{8}, size_t{16}}) {
+      for (size_t parent_count : {size_t{1}, size_t{2}, size_t{3}, size_t{4}}) {
+        if ((child_lanes == 8 && parent_count < 3) ||
+            (child_lanes == 16 && parent_count > 2)) continue;
         for (bool fail_child : {false, true}) {
             axiom::CompactionRoutePipeline expanded_pool(24);
             auto parents = expanded_pool.CreateBatch();
@@ -657,11 +736,12 @@ int main() {
                     }
                     bool failed = false;
                     try {
-                        expanded_pool.RunCooperatively(8, [&](size_t child) {
-                            seen[parent * 8 + child].fetch_add(1, std::memory_order_relaxed);
+                        expanded_pool.RunCooperatively(child_lanes, [&](size_t child) {
+                            seen[parent * child_lanes + child].fetch_add(1, std::memory_order_relaxed);
                             {
                                 std::unique_lock<std::mutex> lock(gate_mutex);
-                                if (++children_ready == 24 - parent_count) {
+                                if (++children_ready == std::min(
+                                        parent_count * child_lanes, 24 - parent_count)) {
                                     release_children = true;
                                     gate_cv.notify_all();
                                 } else if (!gate_cv.wait_for(lock, std::chrono::seconds(10),
@@ -679,8 +759,8 @@ int main() {
                     }
                     if (failed != (fail_child && parent == 0))
                         throw std::runtime_error("expanded parent failure mismatch");
-                    for (size_t child = 0; child < 8; ++child)
-                        if (seen[parent * 8 + child].load() != 1)
+                    for (size_t child = 0; child < child_lanes; ++child)
+                        if (seen[parent * child_lanes + child].load() != 1)
                             throw std::runtime_error("expanded parent did not join every child");
                     joined.fetch_add(1, std::memory_order_relaxed);
                 });
@@ -694,6 +774,7 @@ int main() {
                 return 1;
             }
         }
+      }
     }
     std::cout << "bounded inner parallelism and saturated-pool joins passed\n";
     return 0;

@@ -175,14 +175,14 @@ size_t CountBottomEpochScratch(const std::filesystem::path& data_dir) {
     return count;
 }
 
-int CrashChild(const std::filesystem::path& data_dir) {
+int CrashChild(const std::filesystem::path& data_dir, bool ram_finish = false) {
     const char* streaming = std::getenv("AXIOM_ROUTE_STREAMING");
     const bool stream_routes = streaming && std::strcmp(streaming, "1") == 0;
-    ::setenv(stream_routes
+    ::setenv(ram_finish ? "AXIOM_CRASH_AFTER_STREAM_ROUTE_FINISH" : stream_routes
                  ? "AXIOM_CRASH_AFTER_STREAM_ROUTE_BATCH"
                  : "AXIOM_CRASH_AFTER_BOTTOM_SOURCE_DOMAIN_RETIREMENTS", "1", 1);
     auto config = TestConfig(data_dir);
-    if (stream_routes) {
+    if (stream_routes && !ram_finish) {
         // Force queued ranges on this small fixture, without a benchmark-only
         // production knob or a multi-gigabyte test load. The64 ordinals retain
         // distinct frontier/page namespaces; the database executor still caps
@@ -194,9 +194,11 @@ int CrashChild(const std::filesystem::path& data_dir) {
     }
     axiom::Database db(config);
     if (!PutRange(db, kCrashBase,
-                  stream_routes ? kStreamingCrashCount : kCrashCount)) return 2;
+                  stream_routes && !ram_finish ? kStreamingCrashCount : kCrashCount)) return 2;
     db.Shutdown();
-    std::cerr << (stream_routes
+    std::cerr << (ram_finish
+        ? "streaming compaction did not finish a RAM-terminal route batch\n"
+        : stream_routes
         ? "streaming compaction did not finish a batch with active producers\n"
         : "bottom fold did not retire a source hash domain\n");
     return 3;
@@ -211,8 +213,12 @@ int main(int argc, char** argv) {
 
     if (argc == 3 && std::string(argv[1]) == "--crash-child")
         return CrashChild(argv[2]);
+    if (argc == 3 && std::string(argv[1]) == "--finish-crash-child")
+        return CrashChild(argv[2], true);
 
-    const bool streaming = argc == 2 && std::string(argv[1]) == "--streaming";
+    const bool ram_finish = argc == 2 && std::string(argv[1]) == "--streaming-finish";
+    const bool streaming = ram_finish ||
+        (argc == 2 && std::string(argv[1]) == "--streaming");
     ::setenv("AXIOM_ROUTE_STREAMING", streaming ? "1" : "0", 1);
 
     const std::filesystem::path data_dir =
@@ -263,13 +269,14 @@ int main(int argc, char** argv) {
         return 1;
     }
     if (child == 0) {
-        ::execl("/proc/self/exe", "/proc/self/exe", "--crash-child",
+        ::execl("/proc/self/exe", "/proc/self/exe",
+                ram_finish ? "--finish-crash-child" : "--crash-child",
                 data_dir.c_str(), static_cast<char*>(nullptr));
         _exit(127);
     }
     int status = 0;
     if (::waitpid(child, &status, 0) != child || !WIFEXITED(status) ||
-        WEXITSTATUS(status) != (streaming ? 87 : 86)) {
+        WEXITSTATUS(status) != (ram_finish ? 88 : streaming ? 87 : 86)) {
         std::cerr << "crash child did not exit after source-domain retirement: "
                      "status="
                   << status << '\n';

@@ -460,10 +460,17 @@ if(BUILD_TESTING)
     add_test(NAME streaming_route_crash_recovery
              COMMAND test_bottom_epoch_crash_recovery --streaming)
     set_tests_properties(streaming_route_crash_recovery PROPERTIES TIMEOUT 180)
+    add_test(NAME streaming_route_finish_crash_recovery
+             COMMAND test_bottom_epoch_crash_recovery --streaming-finish)
+    set_tests_properties(streaming_route_finish_crash_recovery PROPERTIES TIMEOUT 180)
 
     add_executable(test_streaming_route_journal tests/test_streaming_route_journal.cpp)
     target_link_libraries(test_streaming_route_journal PRIVATE axiom_core)
     add_test(NAME streaming_route_journal COMMAND test_streaming_route_journal)
+    add_executable(test_streaming_route_batch_reader tests/test_streaming_route_batch_reader.cpp)
+    target_link_libraries(test_streaming_route_batch_reader PRIVATE axiom_core)
+    add_test(NAME streaming_route_batch_reader COMMAND test_streaming_route_batch_reader)
+    set_tests_properties(streaming_route_batch_reader PROPERTIES TIMEOUT 30)
     add_executable(test_packed_route_bits tests/test_packed_route_bits.cpp)
     target_include_directories(test_packed_route_bits PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME packed_route_bits COMMAND test_packed_route_bits)

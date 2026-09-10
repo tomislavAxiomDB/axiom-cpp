@@ -1,5 +1,9 @@
 # V22/V23: reduced routing work and funded inner parallelism
 
+V23 was committed as `82ca236`. V24 subsequently became the verified working
+baseline; see `elastic_routing_handoff_2026-09-10.md` for its completed 2B result.
+The historical comparisons and V23 evidence below remain unchanged.
+
 ## Accepted baseline and authorization
 
 The user requested a safe commit of V21, then implementation of the measured
