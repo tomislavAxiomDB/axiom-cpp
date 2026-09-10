@@ -330,6 +330,31 @@ void WriteRange(const FlushRangeWriteOptions& o, FlushRangeWriteResult& result) 
         const size_t remaining = kPageBytes - offset;
         const size_t padding = o.align_small_records && encoded_size <= kPageBytes - 2 &&
             offset > 2 && remaining < encoded_size ? remaining : 0;
+        // Most records fit strictly inside their current page. They need no
+        // per-slice page/buffer/SST checks: emit the same four pieces directly
+        // and advance the position once. Strict inequality is load-bearing:
+        // exact page endings retain the original header/rollover path below.
+        // begin_record still owns every hash, first-record offset and fence.
+        if (padding == 0 && encoded_size < remaining) {
+            begin_record();
+            uint8_t* destination = output + position;
+            if (key_varint_bytes != 0) {
+                std::memcpy(destination, key_varint.data(), key_varint_bytes);
+                destination += key_varint_bytes;
+            }
+            if (key.len != 0) {
+                std::memcpy(destination, key.data, key.len);
+                destination += key.len;
+            }
+            if (value_varint_bytes != 0) {
+                std::memcpy(destination, value_varint.data(), value_varint_bytes);
+                destination += value_varint_bytes;
+            }
+            if (value.len != 0)
+                std::memcpy(destination, value.data, value.len);
+            position += static_cast<size_t>(encoded_size);
+            continue;
+        }
         static constexpr std::array<uint8_t, kPageBytes> zeros{};
         const std::array<Slice, 5> slices{{{zeros.data(), padding},
             {key_varint.data(), key_varint_bytes}, {key.data, key.len},

@@ -1343,6 +1343,20 @@ private:
         uint64_t bit_space_size = 0;
         MigrationState* mig = nullptr;  // non-null only while a widen is migrating
     };
+    struct FlushBatchSectionStats {
+        uint64_t dense_chunks = 0;
+        uint64_t dense_records = 0;
+        uint64_t budget_refused_records = 0;
+        uint64_t legacy_deferred_records = 0;
+        uint64_t max_replacement_bytes = 0;
+        uint64_t max_credit_bytes = 0;
+    };
+    static_assert(sizeof(FlushBatchSectionStats) == 6u * sizeof(uint64_t),
+                  "flush section diagnostics must remain fixed scalar state");
+    void PutHashBatchSectionImpl(uint64_t* hashes, size_t n, uint16_t value,
+                                bool replace, bool append_to_run,
+                                bool width_frozen, FlushBatchSectionStats* stats);
+    friend struct TRLMapFlushLazyBatchTestAccess;
     static inline bool MigrationTracks(const MigrationState* mig, uint64_t cidx) {
         return mig != nullptr && cidx >= mig->old_chunk_base &&
                cidx - mig->old_chunk_base < mig->old_num_chunks;
@@ -1468,6 +1482,9 @@ private:
     std::atomic<uint64_t> distinct_hll_observations_{0};
     void ObserveDistinctHashes(const uint64_t* hashes, size_t n);
     void ObserveDistinctHashPrefix(uint64_t hash, uint32_t known_high_bits);
+    // Register-only kernel; the caller has checked known_high_bits >= precision.
+    void UpdateDistinctHashRegister(uint64_t hash, uint32_t known_high_bits);
+    friend struct TRLMapDistinctHashTestAccess;
 
     // IN-FLIGHT WRITERS PER LEVEL. level_packed_entry_counts_ is a POST-EMIT add
     // (PutHashBatchSection:4726 adds once the whole section is written), so a level going

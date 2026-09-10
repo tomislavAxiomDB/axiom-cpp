@@ -197,15 +197,21 @@ execution rather than less total sampled I/O.
 | Remaining disjoint category below1GiB/s | Seconds |
 |---|---:|
 | Flush production | 14.591200 |
-| Flush routing | 12.773830 |
+| Flush routing | 14.463995 |
 | Compaction routing drain | 12.759218 |
-| Unclassified | 8.421783 |
+| Unclassified | 6.824218 |
 | Source retirement | 7.209048 |
 | Metadata | 3.241469 |
-| Flush sorting | 3.214802 |
+| Flush sorting | 3.175567 |
 | TRL relayout | 2.340445 |
 | Compaction production | 1.250509 |
-| Other flush phases | 0.783814 |
+| Other flush phases | 0.730449 |
+
+Post-checkpoint parser correction: complete phase records may be prefixed by
+another concurrent diagnostic. Matching complete records anywhere in the log
+recovers nine selected records and yields the category values above. The total
+66.586119 low seconds and the load/CPU/RSS/bandwidth results are unchanged;
+this is corrected attribution, not an additional performance improvement.
 
 At the user's request, checkpoint V30 before changing these remaining regions.
 The next parent objective is to reduce the residual low-bandwidth time, using

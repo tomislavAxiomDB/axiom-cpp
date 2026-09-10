@@ -717,11 +717,10 @@ uint64_t TRLMap::GetLevelPackedEntryCount(size_t level_index) const {
     return level_packed_entry_counts_[level_index].load(std::memory_order_relaxed);
 }
 
-void TRLMap::ObserveDistinctHashPrefix(uint64_t hash, uint32_t known_high_bits) {
+void TRLMap::UpdateDistinctHashRegister(uint64_t hash, uint32_t known_high_bits) {
     // Use the HIGH hash bits because .trl durability witnesses preserve a
     // high-bit prefix, not the low suffix. This makes restart reconstruction
     // possible without storing an extra full hash per route.
-    if (known_high_bits < kDistinctHllPrecision) return;
     const size_t index = static_cast<size_t>(
         hash >> (64 - kDistinctHllPrecision));
     const uint64_t remaining = hash << kDistinctHllPrecision;
@@ -743,13 +742,29 @@ void TRLMap::ObserveDistinctHashPrefix(uint64_t hash, uint32_t known_high_bits) 
            !distinct_hll_[index].compare_exchange_weak(
                old, rank, std::memory_order_relaxed,
                std::memory_order_relaxed)) {}
+}
+
+void TRLMap::ObserveDistinctHashPrefix(uint64_t hash, uint32_t known_high_bits) {
+    if (known_high_bits < kDistinctHllPrecision) return;
+    UpdateDistinctHashRegister(hash, known_high_bits);
     distinct_hll_observations_.fetch_add(1, std::memory_order_relaxed);
 }
 
 void TRLMap::ObserveDistinctHashes(const uint64_t* hashes, size_t n) {
     if (hashes == nullptr || n == 0) return;
-    for (size_t i = 0; i < n; ++i)
-        ObserveDistinctHashPrefix(hashes[i], 64);
+    // The counter is an empty-sketch check, not the cardinality estimator.
+    // Publish its first increment after the first register update exactly as
+    // the scalar path does: a concurrent geometry query must not see an empty
+    // sketch until this entire batch finishes. Every register still receives
+    // the identical rank/CAS update, in the same order and with the same
+    // relaxed atomic semantics. Only the shared counter's remaining RMWs are
+    // coalesced; its exact final observation count (including repeats) is kept.
+    ObserveDistinctHashPrefix(hashes[0], 64);
+    for (size_t i = 1; i < n; ++i)
+        UpdateDistinctHashRegister(hashes[i], 64);
+    if (n > 1)
+        distinct_hll_observations_.fetch_add(
+            static_cast<uint64_t>(n - 1), std::memory_order_relaxed);
 }
 
 uint64_t TRLMap::GetDistinctHashEstimate() const {
@@ -9251,16 +9266,41 @@ void TRLMap::PutHashBatchDirect(uint64_t* hashes, size_t n, uint16_t value,
 void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value,
                                  bool replace, bool append_to_run,
                                  bool width_frozen) {
+    FlushBatchSectionStats stats;
+    PutHashBatchSectionImpl(hashes, n, value, replace, append_to_run,
+                           width_frozen, &stats);
+    if (PhaseTrace::Enabled() &&
+        (stats.dense_records != 0 || stats.legacy_deferred_records != 0)) {
+        std::fprintf(stderr,
+            "[axiom-flush-lazy-batch] value=%u records=%zu dense_chunks=%llu "
+            "dense_records=%llu budget_refused_records=%llu legacy_deferred_records=%llu "
+            "max_replacement_bytes=%llu max_credit_bytes=%llu\n",
+            static_cast<unsigned>(value), n,
+            static_cast<unsigned long long>(stats.dense_chunks),
+            static_cast<unsigned long long>(stats.dense_records),
+            static_cast<unsigned long long>(stats.budget_refused_records),
+            static_cast<unsigned long long>(stats.legacy_deferred_records),
+            static_cast<unsigned long long>(stats.max_replacement_bytes),
+            static_cast<unsigned long long>(stats.max_credit_bytes));
+    }
+}
+
+void TRLMap::PutHashBatchSectionImpl(uint64_t* hashes, size_t n, uint16_t value,
+                                    bool replace, bool append_to_run,
+                                    bool width_frozen,
+                                    FlushBatchSectionStats* stats) {
+    if (n == 0) return;
     std::shared_lock<std::shared_mutex> freeze;
     if (!width_frozen)
         freeze = std::shared_lock<std::shared_mutex>(width_freeze_);
-    // Migration-redirected keys are NOT inserted under the section guard: a
-    // section spans up to ~half a million keys, and per-key staging inserts
+    // Unhandled migration-redirected keys are NOT inserted per-key under the
+    // section guard: a section spans up to ~half a million keys, and such inserts
     // under one RCU read section starve a concurrent migration's
     // synchronize_rcu (measured: governor widen held widen_mutex_ waiting on
     // the grace period, every flush convoyed at NotifyBucketCreated, writers
-    // stalled at the L0 id gate 190s+). They are collected here and inserted
-    // after the guard drops, in bounded re-guarded groups.
+    // stalled at the L0 id gate 190s+). Funded, authoritative lazy children now
+    // use the same dense rebuild as live chunks; the remainder is collected
+    // here and inserted after the guard drops, in bounded re-guarded groups.
     MmapLargeVector<uint64_t> deferred(
         MmapLargeAllocator<uint64_t>("axiom-trl-work"));
     {
@@ -9297,6 +9337,12 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value,
         }
         throw std::invalid_argument("TRLMap: PutHashBatch value out of routed level range");
     }
+    // One common locked rebuild for live and already-authoritative staged
+    // chunks. The caller owns routing, attachment and the exact physical lock.
+    // A nonzero budget is used only for ordinary staged prepend insertion.
+    auto rebuild_chunk = [&](const LevelState& st, uint64_t cidx,
+                             size_t g, size_t ge, uint64_t budget) {
+    const size_t m = ge - g;
     const uint8_t bitSpacePower = st.cfg.bitSpacePower;
     const uint8_t lookaheadBits = st.cfg.lookaheadBits;
     const uint8_t valueBits = st.cfg.valueBits;
@@ -9330,9 +9376,6 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value,
             (bitSpacePower == 0) ? 0 : (hashes[i] >> (64 - bitSpacePower));
         return routeBase + local;
     };
-    auto chunk_for = [&](size_t i) {
-        return TrlSlotChunkIndex(slot_for(i));
-    };
     auto bit_for = [&](size_t i) {
         return static_cast<uint32_t>(
             TrlSlotBitOffsetInChunk(slot_for(i)));
@@ -9342,47 +9385,7 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value,
                                 lookaheadConsumed_);
     };
 
-    size_t g = 0;
-    uint64_t inserted = 0;
-    while (g < n) {
-        size_t ge = g;
-        const uint64_t cidx = chunk_for(g);
-        while (ge < n && chunk_for(ge) == cidx) ++ge;
-        const size_t m = ge - g;
-
-        // Migration-redirected chunk: rare; the per-key path handles staging
-        // routing/locking. Segment bytes were already appended above.
-        bool redirected = MigrationTracks(mig, cidx) &&
-                          MigrationAuthority(mig, cidx) == 0;
-        if (!redirected) {
-            LockLayoutChunk(lay, cidx);
-            if (MigrationTracks(mig, cidx) && MigrationAuthority(mig, cidx) == 0) {
-                UnlockLayoutChunk(lay, cidx);
-                redirected = true;
-            }
-        }
-        if (redirected) {
-            // Deferred to the post-guard pass (see function top). Same-chunk
-            // order is preserved (items are slot-sorted and a chunk never
-            // spans two sections), so per-slot prepend semantics hold.
-            for (size_t i = g; i < ge; ++i) {
-                deferred.push_back(hashes[i]);
-            }
-            g = ge;
-            continue;
-        }
-
-        // ── Merge-rebuild this chunk under its (held) lock ──────────────────
-        // Released level slot: materialise it rather than aborting. The abort here encoded
-        // the old invariant that a detached slot never receives a write before a rebuild
-        // re-attaches it; with lazy segments that is exactly the case we must handle.
-        if (!LayoutChunkSegmentAttached(lay, cidx) &&
-            EnsureSegment(lay, cidx) == nullptr) {
-            std::fprintf(stderr, "[trlmap] FATAL: cannot attach segment for chunk %llu\n",
-                         static_cast<unsigned long long>(cidx));
-            std::abort();
-        }
-        Chunk& chunk = ChunkAt(lay, cidx);
+        Chunk& chunk = LevelChunkAt(st, cidx);
         // REPLACE MODE (in-place generation rebuild). Clearing the bitmap here makes every
         // `oldOccupied` test below false, so the existing two-cursor emit degenerates to
         // "empty chunk + new items" -- a full rebuild of this chunk from the merge's hashes,
@@ -9405,18 +9408,28 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value,
         const bool do_replace = replace && ClaimChunkForReplace(cidx);
         if (do_replace) chunk.bitmap.fill(0);
         const uint32_t ec = do_replace ? 0u : chunk.elementCount;
+        if (m > UINT32_MAX - ec) {
+            std::fprintf(stderr, "[trlmap] FATAL batch chunk population overflow\n");
+            std::abort();
+        }
         const uint32_t newCount = ec + static_cast<uint32_t>(m);
         const size_t newHeap = HeapAllocationSize(newCount, bitsPerEntry);
+        if (budget != 0) {
+            const uint64_t block = TrlEntriesRequestBlockSize(newHeap);
+            const uint64_t handle = TrlEntriesHandleSlotBytes();
+            if (block > budget || handle > budget - block) {
+                stats->budget_refused_records += m;
+                return false;
+            }
+            stats->max_replacement_bytes = std::max(
+                stats->max_replacement_bytes, block + handle);
+            stats->max_credit_bytes = std::max(stats->max_credit_bytes, budget);
+        }
         const uint64_t newHandle = TrlEntriesAlloc(newHeap);
         if (newHandle == 0) {
             // Keep the chunk untouched and fall back per-key (which has its own
             // loud failure handling) rather than dropping the group silently.
-            UnlockLayoutChunk(lay, cidx);
-            for (size_t i = g; i < ge; ++i) {
-                InsertFromHash(hashes[i], value, /*appendToLog=*/false);
-            }
-            g = ge;
-            continue;
+            return false;
         }
         uint8_t* dst = PinEntries(newHandle);
         // No full-buffer memset: the emit below overwrites every bit of
@@ -9786,8 +9799,98 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value,
         if (!ValidateChunkLocked(chunk, bitsPerEntry, "put-batch-post", cidx)) {
             std::abort();
         }
+        return true;
+    };
+
+    auto chunk_for = [&](size_t i) {
+        const uint64_t slot = st.cfg.bitSpacePower == 0 ? 0
+            : hashes[i] >> (64 - st.cfg.bitSpacePower);
+        return TrlSlotChunkIndex(st.baseSlot + slot);
+    };
+    size_t g = 0;
+    uint64_t inserted = 0;
+    while (g < n) {
+        size_t ge = g + 1;
+        const uint64_t cidx = chunk_for(g);
+        while (ge < n && chunk_for(ge) == cidx) ++ge;
+        bool redirected = MigrationTracks(mig, cidx) &&
+                          MigrationAuthority(mig, cidx) == 0;
+        if (!redirected) {
+            LockLayoutChunk(lay, cidx);
+            if (MigrationTracks(mig, cidx) && MigrationAuthority(mig, cidx) == 0) {
+                UnlockLayoutChunk(lay, cidx);
+                redirected = true;
+            }
+        }
+        if (redirected) {
+            size_t consumed = g;
+            // Authority is monotone 1->0. This RCU snapshot keeps the staging
+            // namespace alive; the existing section freeze pins its widths.
+            // Never migrate a parent here or mix old/staged encodings.
+            if (!replace && !append_to_run && mig->lazy_regeneration_widen &&
+                deferred.capacity() == 0 && ge - g <= UINT64_MAX / 8u) {
+                uint32_t staged_index = 0;
+                uint64_t staged_slot = 0;
+                (void)GlobalSlotForHashAndValueWithLevels(
+                    hashes[g], value, mig->staging_levels,
+                    &staged_index, &staged_slot);
+                if (staged_index == levelIdx &&
+                    staged_index < mig->staging_levels.size()) {
+                    const auto& target = mig->staging_levels[staged_index];
+                    if (value >= target.cfg.valueMin && value <= target.cfg.valueMax &&
+                        target.cfg.bitSpacePower >= st.cfg.bitSpacePower) {
+                        const uint64_t credit = static_cast<uint64_t>(ge - g) * 8u;
+                        auto child_for = [&](size_t i) {
+                            const uint64_t local = target.cfg.bitSpacePower == 0 ? 0
+                                : hashes[i] >> (64 - target.cfg.bitSpacePower);
+                            return TrlSlotChunkIndex(target.baseSlot + local);
+                        };
+                        while (consumed < ge) {
+                            const uint64_t child = child_for(consumed);
+                            size_t child_end = consumed + 1;
+                            while (child_end < ge && child_for(child_end) == child)
+                                ++child_end;
+                            LockLevelChunk(target, child);
+                            // Missing segments and an unfundable replacement
+                            // leave every remaining hash on the legacy path.
+                            // Do not add topology allocations to this credit.
+                            const bool attached = LevelChunkSegmentAttached(target, child);
+                            const bool done = attached &&
+                                rebuild_chunk(target, child, consumed, child_end, credit);
+                            UnlockLevelChunk(target, child);
+                            if (!done) break;
+                            ++stats->dense_chunks;
+                            stats->dense_records += child_end - consumed;
+                            inserted += child_end - consumed;
+                            consumed = child_end;
+                        }
+                    }
+                }
+            }
+            // The original path would retain ALL parent hashes (at least 8m
+            // bytes) until after this section's RCU guard. Dense children use
+            // at most one fully charged replacement at a time and free its
+            // old block before the next child. No deferred backing allocation
+            // may coexist: once any fallback allocates it, this section stops
+            // taking the dense staging path. No extra per-key workspace.
+            for (size_t i = consumed; i < ge; ++i) deferred.push_back(hashes[i]);
+            stats->legacy_deferred_records += ge - consumed;
+            g = ge;
+            continue;
+        }
+        if (!LayoutChunkSegmentAttached(lay, cidx) &&
+            EnsureSegment(lay, cidx) == nullptr) {
+            std::fprintf(stderr, "[trlmap] FATAL: cannot attach segment for chunk %llu\n",
+                         static_cast<unsigned long long>(cidx));
+            std::abort();
+        }
+        const bool done = rebuild_chunk(st, cidx, g, ge, 0);
         UnlockLayoutChunk(lay, cidx);
-        inserted += m;
+        if (done) inserted += ge - g;
+        else {
+            for (size_t i = g; i < ge; ++i)
+                InsertFromHash(hashes[i], value, /*appendToLog=*/false);
+        }
         g = ge;
     }
     if (inserted > 0) {
@@ -13761,12 +13864,18 @@ void TRLMap::InsertFromHash(uint64_t hash, uint16_t value, bool appendToLog,
     // continuation bits immediately BEFORE the realloc branch and immediately AFTER it: if
     // the count survives, the realloc is innocent and the loss is in the shift or the write;
     // if it collapses, the realloc lost the buffer.
-    uint32_t contBefore = 0;
-    for (uint32_t j = 0; j < *elementCount; ++j) {
-        const size_t ebo = static_cast<size_t>(j) * bitsPerEntry;
-        contBefore += static_cast<uint32_t>((base[ebo / 8] >> (ebo % 8)) & 1u);
-    }
     const bool willRealloc = (newHeapSize > physicalHeapCap);
+    uint32_t contBefore = 0;
+    // This oracle checks preservation across a real reallocation, not an
+    // in-place insert. Recounting every resident entry when capacity already
+    // suffices did unused O(chunk entries) work for each deferred hash.
+    // Keep the exact before/after oracle whenever reallocation will occur.
+    if (willRealloc) {
+        for (uint32_t j = 0; j < *elementCount; ++j) {
+            const size_t ebo = static_cast<size_t>(j) * bitsPerEntry;
+            contBefore += static_cast<uint32_t>((base[ebo / 8] >> (ebo % 8)) & 1u);
+        }
+    }
 
     if (newHeapSize > physicalHeapCap) {
         // Release the pin before realloc: Reallocate mints a new handle and

@@ -1,19 +1,210 @@
 #include "trl_map.h"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <iostream>
 #include <map>
+#include <mutex>
 #include <random>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
+
+namespace axiom {
+
+// No production diagnostics or storage: inspect the actual register kernel
+// separately from the packed-route mutation exercised below.
+struct TRLMapDistinctHashTestAccess {
+    static constexpr unsigned kPrecision = TRLMap::kDistinctHllPrecision;
+    using Registers = std::array<uint8_t, TRLMap::kDistinctHllRegisters>;
+    static void Batch(TRLMap& map, const uint64_t* hashes, size_t n) {
+        map.ObserveDistinctHashes(hashes, n);
+    }
+    static void Scalar(TRLMap& map, uint64_t hash, unsigned known_bits = 64) {
+        map.ObserveDistinctHashPrefix(hash, known_bits);
+    }
+    static uint64_t Count(const TRLMap& map) {
+        return map.distinct_hll_observations_.load(std::memory_order_relaxed);
+    }
+    static Registers Snapshot(const TRLMap& map) {
+        Registers registers{};
+        for (size_t i = 0; i < registers.size(); ++i)
+            registers[i] = map.distinct_hll_[i].load(std::memory_order_relaxed);
+        return registers;
+    }
+};
+
+}  // namespace axiom
 
 namespace {
 
 constexpr size_t kHeader = 13;
 constexpr size_t kBitmap = 128;
+using HllAccess = axiom::TRLMapDistinctHashTestAccess;
+
+struct HllOracle {
+    HllAccess::Registers registers{};
+    uint64_t observations = 0;
+
+    void Observe(uint64_t hash, unsigned known_bits = 64) {
+        if (known_bits < HllAccess::kPrecision) return;
+        // Independent bit-at-a-time censored-prefix rank, not the production
+        // clz/shift implementation or the production register-only helper.
+        const size_t index = hash >> (64 - HllAccess::kPrecision);
+        uint8_t rank = 1;
+        for (unsigned bit = HllAccess::kPrecision;
+             bit < std::min(known_bits, 64u); ++bit) {
+            if ((hash >> (63 - bit)) & 1u) break;
+            ++rank;
+        }
+        registers[index] = std::max(registers[index], rank);
+        ++observations;
+    }
+
+    void Check(const axiom::TRLMap& map) const {
+        if (HllAccess::Count(map) != observations ||
+            HllAccess::Snapshot(map) != registers)
+            throw std::runtime_error("HLL register/count oracle mismatch");
+    }
+};
+
+void CheckHllBatches() {
+    axiom::TRLMap scalar(1024, 8, 16);
+    axiom::TRLMap batched(1024, 8, 16);
+    HllOracle oracle;
+    uint64_t first = UINT64_C(0x9876543210abcdef);
+    HllAccess::Batch(batched, nullptr, 0);
+    HllAccess::Batch(batched, nullptr, 17);
+    HllAccess::Batch(batched, &first, 0);
+    oracle.Check(batched);
+    if (batched.GetDistinctHashEstimate() != 0)
+        throw std::runtime_error("empty HLL became visible");
+
+    // Size one takes the exact first-observation path shared with a larger
+    // batch, and must publish nonzero immediately after updating its register.
+    HllAccess::Batch(batched, &first, 1);
+    HllAccess::Scalar(scalar, first);
+    oracle.Observe(first);
+    oracle.Check(batched);
+    if (batched.GetDistinctHashEstimate() != 1)
+        throw std::runtime_error("first HLL observation not visible");
+
+    std::mt19937_64 random(0xf13a57u);
+    std::vector<uint64_t> hashes{0, UINT64_MAX, first, first};
+    for (size_t i = 0; i < 32768; ++i) {
+        hashes.push_back(random());
+        if (i % 7 == 0) hashes.push_back(hashes.back());
+    }
+    size_t cursor = 0;
+    for (size_t count : {size_t{1}, size_t{2}, size_t{17}, size_t{1024},
+                         hashes.size() - 1044}) {
+        HllAccess::Batch(batched, hashes.data() + cursor, count);
+        for (size_t i = cursor; i < cursor + count; ++i) {
+            HllAccess::Scalar(scalar, hashes[i]);
+            oracle.Observe(hashes[i]);
+        }
+        cursor += count;
+        oracle.Check(batched);
+        oracle.Check(scalar);
+        if (batched.GetDistinctHashEstimate() != scalar.GetDistinctHashEstimate())
+            throw std::runtime_error("batched/scalar cardinality differs");
+    }
+    if (cursor != hashes.size()) throw std::runtime_error("incomplete HLL fixture");
+
+    const uint64_t distinct = batched.GetDistinctHashEstimate();
+    for (size_t repeat = 0; repeat < 3; ++repeat) {
+        HllAccess::Batch(batched, hashes.data(), hashes.size());
+        for (uint64_t hash : hashes) oracle.Observe(hash);
+        oracle.Check(batched);
+        if (batched.GetDistinctHashEstimate() != distinct)
+            throw std::runtime_error("repeated batch changed distinct estimate");
+    }
+
+    // Recovery still uses the scalar censored-prefix observer. Too-short
+    // prefixes do not count; exhausted prefixes and zero hashes retain their
+    // original ranks. Mix them with full-hash batches rather than replacing
+    // recovery's geometry or pretending padded suffixes are known bits.
+    for (unsigned bits : {0u, 13u, 14u, 15u, 32u, 63u, 64u}) {
+        for (uint64_t hash : {uint64_t{0}, UINT64_MAX, first}) {
+            const uint64_t prefix = bits == 0 ? 0 : bits == 64 ? hash
+                : hash & (UINT64_MAX << (64 - bits));
+            HllAccess::Scalar(batched, prefix, bits);
+            oracle.Observe(prefix, bits);
+            oracle.Check(batched);
+        }
+    }
+    HllAccess::Batch(batched, hashes.data(), hashes.size());
+    for (uint64_t hash : hashes) oracle.Observe(hash);
+    oracle.Check(batched);
+}
+
+void CheckConcurrentHllBatches() {
+    constexpr size_t kThreads = 4;
+    constexpr size_t kRepeats = 8;
+    axiom::TRLMap map(1024, 8, 16);
+    HllOracle oracle;
+    std::array<std::vector<uint64_t>, kThreads> inputs;
+    for (size_t worker = 0; worker < kThreads; ++worker) {
+        std::mt19937_64 random(0xb4a7u + worker);
+        for (size_t i = 0; i < 8192; ++i)
+            inputs[worker].push_back(i % 3 == 0 ? UINT64_C(0x0123456789abcdef)
+                                               : random());
+        oracle.Observe(inputs[worker][0]);
+        for (size_t repeat = 0; repeat < kRepeats; ++repeat)
+            for (uint64_t hash : inputs[worker]) oracle.Observe(hash);
+    }
+    std::mutex mutex;
+    std::condition_variable cv;
+    size_t ready = 0;
+    bool go = false;
+    std::atomic<size_t> completed{0};
+    std::array<std::thread, kThreads> workers;
+    for (size_t worker = 0; worker < kThreads; ++worker) {
+        workers[worker] = std::thread([&, worker] {
+            HllAccess::Batch(map, inputs[worker].data(), 1);
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                ++ready;
+                cv.notify_all();
+                cv.wait(lock, [&] { return go; });
+            }
+            for (size_t repeat = 0; repeat < kRepeats; ++repeat)
+                HllAccess::Batch(map, inputs[worker].data(), inputs[worker].size());
+            completed.fetch_add(1, std::memory_order_release);
+        });
+    }
+    bool invalid = false;
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        cv.wait(lock, [&] { return ready == kThreads; });
+        invalid = HllAccess::Count(map) != kThreads ||
+                  map.GetDistinctHashEstimate() == 0;
+        go = true;
+    }
+    cv.notify_all();
+    uint64_t previous_count = kThreads;
+    do {
+        const uint64_t count = HllAccess::Count(map);
+        invalid |= count < previous_count || count > oracle.observations ||
+                   map.GetDistinctHashEstimate() == 0;
+        previous_count = count;
+        std::this_thread::yield();
+    } while (completed.load(std::memory_order_acquire) != kThreads);
+    for (auto& worker : workers) worker.join();
+    if (invalid) throw std::runtime_error("concurrent HLL publication/count failure");
+    oracle.Check(map);
+    const uint64_t distinct = map.GetDistinctHashEstimate();
+    HllAccess::Batch(map, inputs[0].data(), inputs[0].size());
+    for (uint64_t hash : inputs[0]) oracle.Observe(hash);
+    oracle.Check(map);
+    if (map.GetDistinctHashEstimate() != distinct)
+        throw std::runtime_error("concurrent repeated observations changed estimate");
+}
 
 // Independent, bit-at-a-time checkpoint codec. Neither expected bytes nor
 // resident decoding uses the production packed access/copy helpers.
@@ -150,8 +341,11 @@ void Apply(axiom::TRLMap& map, std::vector<uint64_t> hashes, uint16_t value,
         if (append) expected[slot].push_back(entry);
         else expected[slot].insert(expected[slot].begin(), entry);
     }
+    const uint64_t observations_before = HllAccess::Count(map);
     map.PutHashBatch(hashes.data(), hashes.size(), value, std::string(),
                      replaced != nullptr, append);
+    if (HllAccess::Count(map) != observations_before + hashes.size())
+        throw std::runtime_error("public PutHashBatch observation count differs");
     CheckBytes(map, expected, phase);
     for (uint64_t hash : sorted) {
         const auto candidates = map.GetByHash(hash);
@@ -208,6 +402,8 @@ void CheckGeometry(unsigned bpe) {
 
 int main() {
     try {
+        CheckHllBatches();
+        CheckConcurrentHllBatches();
         for (unsigned bpe : {4u, 7u, 8u, 9u, 15u, 16u, 17u, 31u, 32u, 33u,
                              63u, 64u, 65u})
             CheckGeometry(bpe);

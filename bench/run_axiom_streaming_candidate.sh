@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Candidate only. V28b is the verified baseline; reuse its completed 2B run,
-# documented in docs/aggregate_flush_service_2026-09-10.md, not a new control.
+# Candidate only. V32 is the verified baseline; reuse its completed 2B run,
+# documented in docs/flush_lazy_batch_2026-09-10.md, not a new control.
 set -euo pipefail
 stream_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 case ${1:-} in

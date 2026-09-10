@@ -24,6 +24,18 @@ FLUSH_PRIORITY = ("flush.produce", "flush.route", "flush.sort",
 PHASES = {"merge.producers.complete": "producer",
           "route.drain.complete": "drain", "merge-metadata": "metadata",
           "merge-retire-delete": "retirement", "trl.rela.complete": "trl.rela"}
+PHASE_RECORD = re.compile(
+    r"\[axiom-phase\]\s+begin_unix_us=(\d+)\s+end_unix_us=(\d+)"
+    r"\s+end_mono_us=(\d+)\s+elapsed_us=(\d+)\s+phase=(\S+)"
+    r"\s+subject=(\S+)\s+bytes=(\d+)")
+
+
+def read_phases(log, phase_names):
+    # Concurrent diagnostics may prefix or adjoin an otherwise complete trace
+    # record. Match the full ordered record, not its position on a log line;
+    # never reconstruct timestamps from incomplete/interrupted records.
+    return [(int(match[1])*1000, int(match[2])*1000, phase_names[match[5]])
+            for match in PHASE_RECORD.finditer(log) if match[5] in phase_names]
 
 
 def ns(seconds):
@@ -41,6 +53,14 @@ def pieces(begin, end, phases, priority=PRIORITY):
 
 
 def self_test():
+    record = ("[axiom-phase] begin_unix_us=2 end_unix_us=6 end_mono_us=8 "
+              "elapsed_us=4 phase=flush.route subject=bucket-1 bytes=12")
+    assert read_phases("other diagnostic " + record + record + "\n" +
+                       "[axiom-phase] begin_unix_us=9 end_unix_us=12",
+                       {"flush.route": "flush.route"}) == [
+                           (2000, 6000, "flush.route"),
+                           (2000, 6000, "flush.route")]
+    assert read_phases(record, PHASES) == []
     phases = [(2, 6, "drain"), (4, 8, "producer"), (8, 12, "metadata")]
     assert list(pieces(3, 10, phases)) == [
         (3, 4, "drain"), (4, 6, "producer"), (6, 8, "producer"),
@@ -132,15 +152,11 @@ def main():
     phase_names = dict(PHASES)
     if args.flush_phases:
         phase_names.update((kind, kind) for kind in FLUSH_PRIORITY)
-    phases, runtime = [], None
-    for line in (args.run / "run.log").read_text().splitlines():
+    log = (args.run / "run.log").read_text()
+    phases, runtime = read_phases(log, phase_names), None
+    for line in log.splitlines():
         if line.startswith("Load runtime(sec):"):
             runtime = line.split(":", 1)[1].strip()
-        if line.startswith("[axiom-phase]"):
-            fields = dict(re.findall(r"(\w+)=([^\s]+)", line))
-            if fields.get("phase") in phase_names:
-                phases.append((int(fields["begin_unix_us"])*1000,
-                               int(fields["end_unix_us"])*1000, phase_names[fields["phase"]]))
     with (args.run / "memory-samples.tsv").open() as stream:
         first = next(csv.DictReader(stream, delimiter="\t"))
     epoch = (int(first["unix_ms"]) - int(first["elapsed_ms"])) * 10**6

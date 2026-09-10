@@ -1,5 +1,6 @@
 #include "streaming_route_batch_reader.h"
 #include "streaming_route_journal.h"
+#include "published_route_sort.h"
 
 #include <array>
 #include <atomic>
@@ -25,15 +26,21 @@ static void Require(bool value, const char* reason) {
 static void CheckPlan() {
     using axiom::detail::PlanStreamingRouteBatchRead;
     static_assert(Journal::kBlockBytes == axiom::detail::kStreamingRouteReadBlockBytes);
-    constexpr uint64_t two = Journal::kBlockBytes + 3u * 4096u;
     constexpr uint64_t four = 3u * Journal::kBlockBytes + 5u * 4096u;
-    Require(PlanStreamingRouteBatchRead(8, two - 1u, true).lanes == 1 &&
-            PlanStreamingRouteBatchRead(8, two, true).lanes == 2 &&
-            PlanStreamingRouteBatchRead(8, four - 1u, true).lanes == 2 &&
-            PlanStreamingRouteBatchRead(8, four, true).lanes == 4,
-            "reader crossed exact reserved-scratch threshold");
-    Require(PlanStreamingRouteBatchRead(SIZE_MAX, UINT64_MAX, true).lanes == 4 &&
-            PlanStreamingRouteBatchRead(3, UINT64_MAX, true).lanes == 2 &&
+    for (size_t lanes = 2; lanes <= 8; ++lanes) {
+        const uint64_t bytes = (lanes - 1u) * Journal::kBlockBytes +
+            (lanes + 1u) * 4096u;
+        const auto below = PlanStreamingRouteBatchRead(20, bytes - 1u, true);
+        const auto exact = PlanStreamingRouteBatchRead(20, bytes, true);
+        Require(below.lanes == lanes - 1u && below.scratch_bytes < bytes &&
+                exact.lanes == lanes && exact.scratch_bytes == bytes &&
+                PlanStreamingRouteBatchRead(lanes - 1u, bytes, true).lanes == lanes - 1u,
+                "reader crossed exact reserved-scratch or block threshold");
+    }
+    Require(PlanStreamingRouteBatchRead(SIZE_MAX, UINT64_MAX, true).lanes == 8 &&
+            PlanStreamingRouteBatchRead(3, UINT64_MAX, true).lanes == 3 &&
+            PlanStreamingRouteBatchRead(5, UINT64_MAX, true).lanes == 5 &&
+            PlanStreamingRouteBatchRead(7, UINT64_MAX, true).lanes == 7 &&
             PlanStreamingRouteBatchRead(1, UINT64_MAX, true).lanes == 1 &&
             PlanStreamingRouteBatchRead(0, UINT64_MAX, true).lanes == 1 &&
             PlanStreamingRouteBatchRead(8, UINT64_MAX, false).lanes == 1,
@@ -43,10 +50,21 @@ static void CheckPlan() {
             "reader charged borrowed journal storage twice");
     // Four already-admitted mask=1 mutation lanes fund four reads, despite
     // one radix workspace alone being smaller than one extra read block.
-    constexpr uint64_t radix = 55128;
+    constexpr uint64_t radix = axiom::detail::kPublishedRadixFixedScratchBytes;
     constexpr uint64_t admitted = radix + 3u * (radix + 192u) + 5u * 4096u;
     Require(PlanStreamingRouteBatchRead(20, admitted, true).lanes == 4 &&
             admitted >= four, "existing four-lane reservation cannot fund load");
+    constexpr uint64_t seven = 6u * Journal::kBlockBytes + 8u * 4096u;
+    constexpr uint64_t eight = 7u * Journal::kBlockBytes + 9u * 4096u;
+    for (uint64_t mask_bytes : {UINT64_C(1), UINT64_C(2)}) {
+        const uint64_t admitted_eight = radix +
+            7u * (radix + mask_bytes * 192u) + 9u * 4096u;
+        const auto plan = PlanStreamingRouteBatchRead(100, admitted_eight, true);
+        Require(seven == 425984 && eight == 495616 &&
+                admitted_eight >= seven && admitted_eight < eight &&
+                plan.lanes == 7 && plan.scratch_bytes == seven,
+                "existing eight-lane mutation scratch must fund seven reads, not eight");
+    }
 }
 
 static uint64_t Hash(size_t record) {
@@ -68,13 +86,15 @@ static StreamingRouteBatchBlock View(const Journal::PublishedBatchBlock& block) 
 }
 
 static void CheckJournalRoundTrip(const std::string& directory, size_t width,
-                                  bool parallel, bool ram_tail) {
+                                  bool parallel, bool ram_tail,
+                                  uint64_t scratch = 241568, size_t funded_lanes = 4) {
     const std::string name = directory + "/round-" + std::to_string(width) +
-        (parallel ? "-parallel" : "-serial") + (ram_tail ? "-ram" : "-disk");
-    axiom::CompactionRoutePipeline pipeline(4);
+        (parallel ? "-parallel" : "-serial") + (ram_tail ? "-ram" : "-disk") +
+        "-" + std::to_string(funded_lanes);
+    axiom::CompactionRoutePipeline pipeline(funded_lanes);
     Journal journal(name, width, &pipeline, false, 3);
     const size_t full = journal.block_records();
-    const size_t records = full * 8u + 7u;
+    const size_t records = full * 13u + 7u;
     Append(journal, records, width);
     if (ram_tail) journal.Finish();
     else journal.Seal();
@@ -91,14 +111,20 @@ static void CheckJournalRoundTrip(const std::string& directory, size_t width,
     for (size_t take : {full * 3u, records - full * 3u}) {
         const auto extent = journal.BeginPublishedBatch(take, 3, frontier);
         Require(extent.has_value(), "fully published batch unavailable");
+        const size_t blocks = 1u + (take - 1u) / full;
+        std::vector<std::atomic<size_t>> visits(blocks);
+        for (auto& count : visits) count.store(0);
         StreamingRouteBatchReadStats result;
         const auto task = pipeline.CreateBatch();
         pipeline.Submit(task, [&] {
             result = ReadStreamingRouteBatch(
-                take, full, width, UINT64_C(241568), parallel,
+                take, full, width, scratch, parallel,
                 journal.BatchReadBuffer(), hashes.data() + 1u + done,
                 masks.data() + 1u + done * width,
                 [&](size_t block, uint8_t* buffer) {
+                    Require(block < visits.size(), "read lane exceeded its batch extent");
+                    Require(visits[block].fetch_add(1) == 0,
+                            "read lanes overlap their physical block spans");
                     return View(journal.ReadPublishedBatchBlock(
                         *extent, block, buffer, 3, frontier));
                 },
@@ -109,15 +135,16 @@ static void CheckJournalRoundTrip(const std::string& directory, size_t width,
             journal.CommitPublishedBatch(*extent);
         });
         pipeline.Wait(task);
-        const size_t blocks = 1u + (take - 1u) / full;
         const bool includes_tail = done + take == records;
         Require(result.records == take && result.blocks == blocks &&
                 result.early_records == take && result.early_blocks == blocks &&
                 result.physical_read_bytes ==
                     (blocks - (ram_tail && includes_tail)) * Journal::kBlockBytes &&
-                result.lanes == (parallel ? (blocks < 4 ? 2u : 4u) : 1u) &&
-                result.scratch_bytes <= 241568 && result.load_elapsed_ns > 0,
+                result.lanes == (parallel ? std::min(blocks, funded_lanes) : 1u) &&
+                result.scratch_bytes <= scratch && result.load_elapsed_ns > 0,
                 "read batch counts, funded width, or physical/RAM stats differ");
+        for (const auto& count : visits)
+            Require(count.load() == 1, "read lanes omitted a physical block");
         bool twice = false;
         try { journal.CommitPublishedBatch(*extent); }
         catch (const std::logic_error&) { twice = true; }
@@ -139,11 +166,13 @@ static void CheckJournalRoundTrip(const std::string& directory, size_t width,
             "parallel reader wrote beyond destination spans");
 }
 
-static void CheckExceptionJoinAndRetry(const std::string& directory) {
-    axiom::CompactionRoutePipeline pipeline(4);
-    Journal journal(directory + "/join-retry", 2, &pipeline, false, 3);
+static void CheckExceptionJoinAndRetry(const std::string& directory,
+                                       size_t lanes, uint64_t scratch) {
+    axiom::CompactionRoutePipeline pipeline(lanes);
+    Journal journal(directory + "/join-retry-" + std::to_string(lanes),
+                    2, &pipeline, false, 3);
     const size_t full = journal.block_records();
-    const size_t records = full * 3u + 11u;
+    const size_t records = full * (lanes - 1u) + 11u;
     Append(journal, records, 2);
     journal.Finish();
     auto frontier = [](size_t producer) { return producer == 2 ? 0u : 13u; };
@@ -161,7 +190,7 @@ static void CheckExceptionJoinAndRetry(const std::string& directory) {
     pipeline.Submit(task, [&] {
         try {
             ReadStreamingRouteBatch(
-                records, full, 2, 241568, true, journal.BatchReadBuffer(),
+                records, full, 2, scratch, true, journal.BatchReadBuffer(),
                 hashes.data(), masks.data(),
                 [&](size_t block, uint8_t* buffer) {
                     {
@@ -184,7 +213,7 @@ static void CheckExceptionJoinAndRetry(const std::string& directory) {
     {
         std::unique_lock<std::mutex> lock(mutex);
         all_entered = changed.wait_for(lock, std::chrono::seconds(5),
-                                      [&] { return entered == 4; });
+                                      [&] { return entered == lanes; });
         returned_early = returned.load();
         release = true;
         changed.notify_all();
@@ -203,7 +232,7 @@ static void CheckExceptionJoinAndRetry(const std::string& directory) {
         pipeline.Submit(attempt, [&] {
             try {
                 ReadStreamingRouteBatch(
-                    records, full, 2, 241568, true, journal.BatchReadBuffer(),
+                    records, full, 2, scratch, true, journal.BatchReadBuffer(),
                     hashes.data(), masks.data(),
                     [&](size_t block, uint8_t* buffer) {
                         auto invalid = [](size_t) { return uint64_t{0}; };
@@ -224,7 +253,7 @@ static void CheckExceptionJoinAndRetry(const std::string& directory) {
     const auto retry = pipeline.CreateBatch();
     pipeline.Submit(retry, [&] {
         const auto result = ReadStreamingRouteBatch(
-            records, full, 2, 241568, true, journal.BatchReadBuffer(),
+            records, full, 2, scratch, true, journal.BatchReadBuffer(),
             hashes.data(), masks.data(),
             [&](size_t block, uint8_t* buffer) {
                 return View(journal.ReadPublishedBatchBlock(
@@ -232,7 +261,8 @@ static void CheckExceptionJoinAndRetry(const std::string& directory) {
             }, [&](size_t lanes, const auto& child) {
                 pipeline.RunCooperatively(lanes, child);
             });
-        Require(result.records == records, "failed-read retry lost records");
+        Require(result.records == records && result.lanes == lanes &&
+                result.scratch_bytes <= scratch, "failed-read retry lost records or funding");
         journal.CommitPublishedBatch(*extent);
     });
     pipeline.Wait(retry);
@@ -253,7 +283,13 @@ int main() {
             for (bool parallel : {false, true})
                 for (bool ram_tail : {false, true})
                     CheckJournalRoundTrip(directory.string(), width, parallel, ram_tail);
-        CheckExceptionJoinAndRetry(directory.string());
+        for (size_t width : {size_t{1}, size_t{2}, size_t{9}, size_t{16}})
+            for (bool ram_tail : {false, true}) {
+                CheckJournalRoundTrip(directory.string(), width, true, ram_tail, 480576, 7);
+                CheckJournalRoundTrip(directory.string(), width, true, ram_tail, 495616, 8);
+            }
+        CheckExceptionJoinAndRetry(directory.string(), 4, 241568);
+        CheckExceptionJoinAndRetry(directory.string(), 7, 480576);
         std::filesystem::remove_all(directory);
         std::cout << "streaming route batch reader checks passed\n";
         return 0;

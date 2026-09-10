@@ -139,6 +139,71 @@ struct PayloadReader {
     }
 };
 
+void AppendOracleVarint(std::vector<uint8_t>& bytes, uint32_t value) {
+    int shift = 0;
+    for (uint32_t remaining = value; remaining >= 128; remaining >>= 7) shift += 7;
+    for (; shift >= 0; shift -= 7)
+        bytes.push_back(static_cast<uint8_t>(((value >> shift) & 127u) |
+                                            (shift != 0 ? 128u : 0u)));
+}
+
+void CheckMultiRecordPageOracle(const fs::path& directory, bool aligned) {
+    Input input(193, 300);
+    constexpr std::array<uint16_t, 8> lengths{{0, 1, 127, 128, 134, 255, 256, 300}};
+    for (size_t i = 0; i < input.slots.size(); ++i)
+        input.slots[i].value_len_code = lengths[i % lengths.size()];
+    auto options = input.Options(directory);
+    options.align_small_records = aligned;
+    options.chunk_num_pages = 2;
+
+    // Byte-at-a-time physical-page oracle, independent of both the optimized
+    // four-copy path and the generic production slice/buffer state machine.
+    std::vector<uint8_t> expected(kPage, 0);
+    size_t position = 2;
+    size_t strictly_inside = 0;
+    const auto emit = [&](uint8_t byte) {
+        expected[position++] = byte;
+        if (position % kPage == 0) {
+            position += 2;
+            expected.resize((position / kPage + 1) * kPage, 0);
+        }
+    };
+    for (const auto& record : input.snapshots[0]) {
+        const auto key = record.key();
+        const auto value = record.value();
+        std::vector<uint8_t> encoded;
+        AppendOracleVarint(encoded, key.len);
+        for (size_t i = 0; i < key.len; ++i) encoded.push_back(key.data[i]);
+        AppendOracleVarint(encoded, value.len);
+        for (size_t i = 0; i < value.len; ++i) encoded.push_back(value.data[i]);
+        const size_t remaining = kPage - position % kPage;
+        const bool pad = aligned && position % kPage > 2 && encoded.size() > remaining;
+        if (pad) {
+            for (size_t i = 0; i < remaining; ++i) emit(0);
+        } else if (encoded.size() < remaining) {
+            ++strictly_inside;
+        }
+        const size_t page_start = position / kPage * kPage;
+        if (expected[page_start] == 0 && expected[page_start + 1] == 0) {
+            expected[page_start] = static_cast<uint8_t>((position % kPage) >> 8);
+            expected[page_start + 1] = static_cast<uint8_t>(position % kPage);
+        }
+        for (uint8_t byte : encoded) emit(byte);
+    }
+    Require(strictly_inside > 160 && expected.size() > 4 * kPage,
+            "page oracle did not exercise enough same-page records and transitions");
+    axiom::FlushRangeWriteResult result;
+    std::error_code error;
+    Require(axiom::WriteFlushRange(options, &result, error) && !error,
+            "multi-record page write failed");
+    Require(ReadFile(directory / (Segment(0) + ".sst")) == expected,
+            "same-page path differs from independent complete-page oracle");
+    Require(result.hash_count == input.slots.size(), "same-page hash count mismatch");
+    for (size_t i = 0; i < input.slots.size(); ++i)
+        Require(input.hashes[i] == XXH3_64bits(input.keys[i].data(), input.keys[i].size()),
+                "same-page path changed hash order or skipped a record");
+}
+
 void CheckExactPageAndEmpty(const fs::path& directory) {
     Input exact(1, 4083);  // 1 + 8 + 2 + 4083 == 4094, exactly one payload page.
     auto options = exact.Options(directory / "exact");
@@ -317,6 +382,8 @@ int main() {
     } cleanup{directory};
     try {
         Require(fs::create_directory(directory), "temporary fixture directory already exists");
+        CheckMultiRecordPageOracle(directory / "multi-aligned", true);
+        CheckMultiRecordPageOracle(directory / "multi-spanning", false);
         CheckExactPageAndEmpty(directory);
         CheckAlignmentRolloverAndSpill(directory / "rollover");
         CheckReturnedFailure(directory / "false", false, false);

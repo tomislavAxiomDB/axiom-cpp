@@ -323,6 +323,12 @@ if(BUILD_TESTING)
     target_link_libraries(test_trl_flush_packed PRIVATE axiom_core)
     add_test(NAME trl_flush_packed COMMAND test_trl_flush_packed)
 
+    add_executable(test_trl_flush_lazy_batch
+        tests/test_trl_flush_lazy_batch.cpp
+    )
+    target_link_libraries(test_trl_flush_lazy_batch PRIVATE axiom_core)
+    add_test(NAME trl_flush_lazy_batch COMMAND test_trl_flush_lazy_batch)
+
     add_executable(test_rinne_scan_slot_reuse
         tests/test_rinne_scan_slot_reuse.cpp
     )

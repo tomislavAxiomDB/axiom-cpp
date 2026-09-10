@@ -14,7 +14,7 @@ namespace axiom::detail {
 
 inline constexpr size_t kStreamingRouteReadBlockBytes = 64u << 10;
 inline constexpr size_t kStreamingRouteReadControlBytes = 4096;
-inline constexpr size_t kStreamingRouteMaxReadLanes = 4;
+inline constexpr size_t kStreamingRouteMaxReadLanes = 8;
 
 struct StreamingRouteBatchReadPlan {
     size_t lanes = 1;
@@ -31,7 +31,11 @@ inline StreamingRouteBatchReadPlan PlanStreamingRouteBatchRead(
     bool parallel_enabled) {
     StreamingRouteBatchReadPlan result;
     if (!parallel_enabled) return result;
-    for (size_t lanes = 2; lanes <= kStreamingRouteMaxReadLanes; lanes *= 2) {
+    // Read lanes divide physical blocks, not hash-prefix bits. They need not
+    // be powers of two: the existing eight-lane mutation reservation funds
+    // seven read lanes but falls just short of eight. Use only its already
+    // admitted scratch, without shrinking batches or borrowing another credit.
+    for (size_t lanes = 2; lanes <= kStreamingRouteMaxReadLanes; ++lanes) {
         const uint64_t bytes = (lanes - 1u) * kStreamingRouteReadBlockBytes +
             (lanes + 1u) * kStreamingRouteReadControlBytes;
         if (lanes > block_count || bytes > admitted_mutation_scratch_bytes)
