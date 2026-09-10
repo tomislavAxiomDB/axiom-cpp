@@ -25,6 +25,8 @@ public:
         size_t peak_kernel_inflight = 0;
         uint64_t submitted = 0;
         uint64_t completed = 0;
+        // Diagnostic witness published after the final pending-queue check.
+        bool waiting_for_events = false;
     };
 
     explicit CompactionReadPipeline(size_t max_inflight);

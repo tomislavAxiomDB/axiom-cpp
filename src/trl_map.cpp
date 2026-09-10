@@ -3747,15 +3747,87 @@ bool TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
         }
     };
 
-    // ── Pass 2: one parent walk. Within each old slot, sorting by the
-    // promoted prefix produces successor slot order. The original entry index
-    // breaks ties, preserving the order of entries which stay in one run.
+    // ── Pass 2: one parent walk. A one-bit split whose old entries fit in
+    // uint32_t reuses the SAME four-byte/max-run workspace for packed payloads,
+    // not indices: load every resident once, then stably emit prefix 0 and 1.
+    // The temporary word's old runend is dead after run discovery and carries
+    // its promoted prefix instead. This removes both comparison sorting and
+    // the second packed LA/value decode, without another record-sized array.
+    // Wider/multi-bit layouts retain the original (prefix,index) sort below.
+    const bool packed_one_bit = promoted_bits == 1 && bpe_old <= 32;
     entry_idx = 0;
     for (uint64_t bit_off = 0;
          bit_off < kTrlSlotsPerChunk && entry_idx < ec; ++bit_off) {
         if ((ch.bitmap[bit_off / 8] & (1U << (bit_off % 8))) == 0)
             continue;
         const uint32_t run_start = entry_idx;
+        if (packed_one_bit) {
+            uint32_t prefix_counts[2] = {0, 0};
+            const uint64_t old_la_mask = (uint64_t{1} << la_field_old) - 1u;
+            while (entry_idx < ec) {
+                const uint64_t packed = detail::LoadPackedRouteWord(
+                    src, static_cast<size_t>(entry_idx) * bpe_old, bpe_old);
+                const uint64_t la = (packed >> 1u) & old_la_mask;
+                const uint64_t vl = packed >> (1u + la_field_old);
+                if (vl >= old_lv.value_widths.size()) std::abort();
+                const uint8_t width = old_lv.value_widths[static_cast<size_t>(vl)];
+                if (width < 1 || width > la_field_old) std::abort();
+                const uint32_t prefix = static_cast<uint32_t>((la >> (width - 1u)) & 1u);
+                if (entry_idx - run_start >= order.size()) std::abort();
+                order[entry_idx - run_start] =
+                    (static_cast<uint32_t>(packed) & ~uint32_t{1}) | prefix;
+                ++prefix_counts[prefix];
+                ++entry_idx;
+                if ((packed & 1u) != 0) break;
+            }
+            const uint32_t run_size = entry_idx - run_start;
+            for (uint32_t prefix = 0; prefix < 2; ++prefix) {
+                if (prefix_counts[prefix] == 0) continue;
+                const uint64_t expanded = (bit_off << 1u) | prefix;
+                const uint64_t boundary =
+                    (local_i * fanout << kTrlSlotsPerChunkLog2) + expanded;
+                if (insertion != nullptr)
+                    emit_incoming_before(boundary, !insertion->append_to_run);
+                const uint64_t child_local = expanded >> kTrlSlotsPerChunkLog2;
+                if (child_local >= fanout || child_position[child_local] == UINT16_MAX)
+                    std::abort();
+                ChildOutput& output = children[child_position[child_local]];
+                Chunk& child = StagingChunkForWrite(mig, gc0 + child_local);
+                const uint64_t slot = expanded & (kTrlSlotsPerChunk - 1u);
+                if (insertion != nullptr &&
+                    (child.bitmap[slot / 8u] & (1u << (slot % 8u))) != 0) {
+                    if (output.out == 0) std::abort();
+                    PackBits(output.dst, static_cast<size_t>(output.out - 1u) * bpe_new, 0, 1);
+                }
+                uint32_t remaining = prefix_counts[prefix];
+                for (uint32_t j = 0; j < run_size; ++j) {
+                    const uint64_t packed = order[j];
+                    if ((packed & 1u) != prefix) continue;
+                    const uint64_t vl = packed >> (1u + la_field_old);
+                    const uint8_t kept_width =
+                        old_lv.value_widths[static_cast<size_t>(vl)] - 1u;
+                    const uint64_t la_kept = (packed >> 1u) &
+                        ((uint64_t{1} << kept_width) - 1u);
+                    const size_t off = static_cast<size_t>(output.out++) * bpe_new;
+                    --remaining;
+                    if (bpe_new <= 64) {
+                        const uint64_t value_field = vb == 0 ? 0 : vl << (1u + la_field_new);
+                        detail::StorePackedRouteWord(output.dst, off,
+                            static_cast<uint64_t>(remaining == 0) |
+                                (la_kept << 1u) | value_field, bpe_new);
+                    } else {
+                        PackBits(output.dst, off, remaining == 0, 1);
+                        PackBits(output.dst, off + 1u, la_kept, la_field_new);
+                        PackBits(output.dst, off + 1u + la_field_new, vl, vb);
+                    }
+                }
+                if (remaining != 0) std::abort();
+                child.bitmap[slot / 8u] |= static_cast<uint8_t>(1u << (slot % 8u));
+                if (insertion != nullptr && insertion->append_to_run)
+                    emit_incoming_before(boundary, true);
+            }
+            continue;
+        }
         while (entry_idx < ec) {
             const uint64_t cont = UnpackBits(
                 src, static_cast<size_t>(entry_idx) * bpe_old, 1);
@@ -9229,6 +9301,7 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value,
     const uint8_t lookaheadBits = st.cfg.lookaheadBits;
     const uint8_t valueBits = st.cfg.valueBits;
     const uint32_t bitsPerEntry = st.bitsPerEntry;
+    const detail::PackedRouteRunCopyLayout run_copy_layout(bitsPerEntry);
     // Entry encoding matches the per-key insert exactly: the stored value is
     // LEVEL-LOCAL (value - valueMin, truncated to the field), and the stored
     // lookahead is this value's registry width w — the TOP w bits of the
@@ -9366,15 +9439,9 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value,
         uint32_t srcEntry = 0;   // next entry index in the old stream
         uint32_t dstEntry = 0;   // next entry index in the new stream
         size_t ni = g;
-        // ONE PackBits per entry, not three. cont/lookahead/value are ADJACENT
-        // fields of one entry totalling bitsPerEntry (1 + la + vb, <= ~27 bits),
-        // so they compose into a single word and pack in one pass. Three calls
-        // meant three lots of byte addressing and shifting per entry -- the
-        // movzbl / shr $0x3 / shl cluster perf annotate flagged inside this
-        // function's write path. Bit order is unchanged: PackBits writes the low
-        // n bits of `value` at `bo`, so a field destined for bo+k sits at bit k
-        // of the composed word, which is exactly the layout below. Fields are
-        // masked to their widths so none bleeds into the next.
+        // Adjacent fields fit one bounded word store in the usual geometry.
+        // Wide entries retain the field-wise encoder; construct the combined
+        // word only when its shifts fit, including a zero-width value field.
         const uint64_t laMask =
             (lookaheadBits == 0) ? 0ULL
                                  : ((lookaheadBits >= 64) ? ~0ULL
@@ -9383,11 +9450,12 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value,
             (valueBits >= 64) ? ~0ULL : ((1ULL << valueBits) - 1ULL);
         auto emit = [&, laMask, valMask](uint64_t cont, uint64_t laBits, uint64_t val) {
             const size_t bo = static_cast<size_t>(dstEntry) * bitsPerEntry;
-            const uint64_t packed = (cont & 1ULL)
-                                  | ((laBits & laMask) << 1)
-                                  | ((val & valMask) << (1 + lookaheadBits));
             if (bitsPerEntry <= 64) {
-                PackBits(dst, bo, packed, bitsPerEntry);
+                const uint64_t packed = (cont & 1ULL)
+                    | ((laBits & laMask) << 1)
+                    | (valueBits == 0 ? 0ULL
+                        : ((val & valMask) << (1 + lookaheadBits)));
+                detail::StorePackedRouteWord(dst, bo, packed, bitsPerEntry);
             } else {
                 PackBits(dst, bo, cont, 1);
                 PackBits(dst, bo + 1, laBits, lookaheadBits);
@@ -9415,7 +9483,97 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value,
                 bmWordIdx = w;
             }
         };
-        for (uint32_t slotBit = 0; slotBit < kTrlSlotsPerChunk; ++slotBit) {
+        if (!append_to_run) {
+            // Only newcomer slots change. Coalesce intervening resident runs
+            // into one packed interval, discovering their runends and copying
+            // with the same bounded word loads. This replaces the per-entry
+            // runend scan followed by a second copy pass. No per-key workspace
+            // or additional chunk allocation is needed; publication below is
+            // still the single original locked chunk swap.
+            uint32_t old_slot_cursor = 0;
+            auto count_old_runs_before = [&](uint32_t end_slot) {
+                uint32_t count = 0;
+                uint32_t slot = old_slot_cursor;
+                while (slot < end_slot) {
+                    const uint32_t word_idx = slot >> 6;
+                    uint64_t word = 0;
+                    std::memcpy(&word, &chunk.bitmap[word_idx * 8], sizeof(word));
+                    word &= ~uint64_t{0} << (slot & 63u);
+                    const uint32_t word_end = std::min<uint32_t>(
+                        end_slot, (word_idx + 1u) << 6);
+                    const uint32_t end_bit = word_end & 63u;
+                    if (end_bit != 0)
+                        word &= (uint64_t{1} << end_bit) - 1u;
+                    count += static_cast<uint32_t>(__builtin_popcountll(word));
+                    slot = word_end;
+                }
+                old_slot_cursor = end_slot;
+                return count;
+            };
+            auto copy_old_runs = [&](uint32_t run_count, uint32_t slot_bit) {
+                if (run_count == 0) return;
+                const uint32_t run_begin = srcEntry;
+                uint32_t completed = 0;
+                if (run_copy_layout.supported()) {
+                    const auto span = detail::CopyPackedRouteRuns(
+                        dst, static_cast<size_t>(dstEntry) * bitsPerEntry,
+                        src, static_cast<size_t>(srcEntry) * bitsPerEntry,
+                        ec - srcEntry, run_count, run_copy_layout);
+                    srcEntry += span.entries;
+                    completed = span.runends;
+                } else {
+                    while (srcEntry < ec && completed < run_count) {
+                        completed += static_cast<uint32_t>(UnpackBits(
+                            src, static_cast<size_t>(srcEntry) * bitsPerEntry, 1));
+                        ++srcEntry;
+                    }
+                }
+                if (completed != run_count) {
+                    std::fprintf(stderr,
+                        "[trlmap] FATAL batch insertion interval underrun "
+                        "chunk=%llu slot=%u wanted-runs=%u found=%u old=%u\n",
+                        static_cast<unsigned long long>(cidx), slot_bit,
+                        run_count, completed, ec);
+                    std::abort();
+                }
+                const uint32_t copied = srcEntry - run_begin;
+                if (!run_copy_layout.supported())
+                    CopyBitsAcross(dst, static_cast<size_t>(dstEntry) * bitsPerEntry,
+                                   src, static_cast<size_t>(run_begin) * bitsPerEntry,
+                                   static_cast<size_t>(copied) * bitsPerEntry);
+                dstEntry += copied;
+            };
+
+            while (ni < ge) {
+                const uint32_t slotBit = bit_for(ni);
+                copy_old_runs(count_old_runs_before(slotBit), slotBit);
+                loadWord(slotBit);
+                const bool oldOccupied = ((bmWord >> (slotBit & 63u)) & 1u) != 0;
+                size_t ne = ni;
+                while (ne < ge && bit_for(ne) == slotBit) ++ne;
+                // Later sorted newcomers go first. An existing run retains
+                // its sole runend; otherwise the earliest newcomer owns it.
+                for (size_t k = ne; k > ni; --k) {
+                    const uint64_t laStored = lookaheadBits > 0
+                        ? lookahead_for(k - 1) >> (lookaheadBits - w_ins) : 0;
+                    emit(!oldOccupied && k - 1 == ni ? 1u : 0u,
+                         laStored, localValue);
+                }
+                if (oldOccupied) {
+                    copy_old_runs(1, slotBit);
+                } else {
+                    chunk.bitmap[slotBit / 8] |=
+                        static_cast<uint8_t>(1u << (slotBit % 8));
+                    bmWord |= uint64_t{1} << (slotBit & 63u);
+                }
+                // Exclude this slot from later resident popcounts, including
+                // a bitmap bit just created by this batch or replace epoch.
+                old_slot_cursor = slotBit + 1u;
+                ni = ne;
+            }
+            copy_old_runs(count_old_runs_before(kTrlSlotsPerChunk),
+                          kTrlSlotsPerChunk);
+        } else for (uint32_t slotBit = 0; slotBit < kTrlSlotsPerChunk; ++slotBit) {
             // VISIT ONLY SLOTS THAT CAN DO WORK. The body is a no-op unless the
             // slot owns a run (bitmap bit set) or receives a batch item. At
             // target fill the level holds ~0.7 entries/slot and ~1.33 entries per

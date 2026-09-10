@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Candidate only. V24 is the verified baseline; reuse its completed 2B run,
-# documented in docs/elastic_routing_handoff_2026-09-10.md, not a new control.
+# Candidate only. V28b is the verified baseline; reuse its completed 2B run,
+# documented in docs/aggregate_flush_service_2026-09-10.md, not a new control.
 set -euo pipefail
 stream_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 case ${1:-} in

@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdint>
 #include <iostream>
+#include <map>
 #include <random>
 #include <string>
 #include <thread>
@@ -91,6 +92,126 @@ bool SamePackedChunks(axiom::TRLMap& a, axiom::TRLMap& b) {
     return true;
 }
 
+// Independent byte oracle: do not call either the production split/order
+// helper or its packed field helpers. Decode the pre-migration serialized
+// parent bit by bit, preserve resident order while grouping successor slots,
+// and independently synthesize the complete child checkpoint bytes.
+uint64_t OracleBits(const uint8_t* bytes, size_t offset, unsigned width) {
+    uint64_t value = 0;
+    for (unsigned bit = 0; bit < width; ++bit)
+        value |= uint64_t{(bytes[(offset + bit) / 8u] >> ((offset + bit) % 8u)) & 1u} << bit;
+    return value;
+}
+void OracleStore(uint8_t* bytes, size_t offset, uint64_t value, unsigned width) {
+    for (unsigned bit = 0; bit < width; ++bit) {
+        const uint8_t mask = static_cast<uint8_t>(1u << ((offset + bit) % 8u));
+        bytes[(offset + bit) / 8u] = static_cast<uint8_t>(
+            (bytes[(offset + bit) / 8u] & ~mask) |
+            (((value >> bit) & 1u) != 0 ? mask : 0));
+    }
+}
+struct SplitByteOracle {
+    axiom::TRLMap::LevelLayout old;
+    std::vector<std::vector<uint8_t>> chunks;
+    std::vector<uint8_t> widths;
+    explicit SplitByteOracle(axiom::TRLMap& map) : old(map.GetLevelLayout()[0]) {
+        for (uint32_t value = old.cfg.valueMin; value <= old.cfg.valueMax; ++value)
+            widths.push_back(map.GetValueWidth(static_cast<uint16_t>(value)));
+        for (uint64_t local = 0; local < old.chunkCount; ++local) {
+            const uint64_t chunk = old.baseChunk + local;
+            chunks.emplace_back(map.GetSerializedChunkSize(chunk));
+            if (!chunks.back().empty() && map.SerializeChunk(
+                    chunk, chunks.back().data(), chunks.back().size()) != chunks.back().size())
+                throw std::runtime_error("oracle could not capture packed parent");
+        }
+    }
+    bool Check(axiom::TRLMap& map, const std::vector<uint64_t>& incoming = {},
+               const std::vector<uint8_t>& actions = {}, uint16_t output_value = 0,
+               bool append = false) const {
+        constexpr size_t header = 13;
+        constexpr size_t bitmap_bytes = 128;
+        const auto now = map.GetLevelLayout()[0];
+        const unsigned promoted = now.cfg.bitSpacePower - old.cfg.bitSpacePower;
+        struct Entry { uint64_t la; uint64_t value; };
+        std::map<uint64_t, std::vector<Entry>> slots;
+        for (size_t local = 0; local < chunks.size(); ++local) {
+            const auto& bytes = chunks[local];
+            if (bytes.empty()) continue;
+            const uint32_t count = static_cast<uint32_t>(OracleBits(bytes.data(), 9u * 8u, 32));
+            const uint8_t* packed = bytes.data() + header + bitmap_bytes;
+            uint32_t read = 0;
+            for (uint64_t slot = 0; slot < 1024; ++slot) {
+                if (OracleBits(bytes.data() + header, slot, 1) == 0) continue;
+                bool ended = false;
+                while (!ended && read < count) {
+                    const size_t bit = static_cast<size_t>(read++) * old.bitsPerEntry;
+                    ended = OracleBits(packed, bit, 1) != 0;
+                    const uint64_t la = OracleBits(packed, bit + 1u, old.cfg.lookaheadBits);
+                    const uint64_t value = OracleBits(
+                        packed, bit + 1u + old.cfg.lookaheadBits, old.cfg.valueBits);
+                    const unsigned kept_width = widths.at(value) - promoted;
+                    const uint64_t prefix = (la >> kept_width) & ((uint64_t{1} << promoted) - 1u);
+                    const uint64_t successor = ((local * 1024u + slot) << promoted) | prefix;
+                    slots[successor].push_back({la & ((uint64_t{1} << kept_width) - 1u), value});
+                }
+                if (!ended) return false;
+            }
+            if (read != count) return false;
+        }
+        const unsigned incoming_width = incoming.empty() ? 0 :
+            std::min<unsigned>(map.GetValueWidth(output_value), now.cfg.lookaheadBits);
+        for (size_t i = 0; i < incoming.size(); ++i) {
+            if (!actions.empty() && actions[i] != 0) continue;
+            const uint64_t slot = incoming[i] >> (64u - now.cfg.bitSpacePower);
+            const uint64_t full_la = now.cfg.lookaheadBits == 0 ? 0 :
+                (incoming[i] >> (64u - now.cfg.bitSpacePower - now.cfg.lookaheadBits)) &
+                    ((uint64_t{1} << now.cfg.lookaheadBits) - 1u);
+            const Entry entry{full_la >> (now.cfg.lookaheadBits - incoming_width),
+                              static_cast<uint64_t>(output_value - now.cfg.valueMin)};
+            auto& run = slots[slot];
+            if (append) run.push_back(entry);
+            else run.insert(run.begin(), entry);
+        }
+        for (uint64_t local = 0; local < now.chunkCount; ++local) {
+            const auto first = slots.lower_bound(local * 1024u);
+            const auto last = slots.lower_bound((local + 1u) * 1024u);
+            size_t entries = 0;
+            for (auto at = first; at != last; ++at) entries += at->second.size();
+            const uint64_t chunk = now.baseChunk + local;
+            std::vector<uint8_t> actual(map.GetSerializedChunkSize(chunk));
+            if (actual.empty()) {
+                if (entries != 0) return false;
+                continue;
+            }
+            if (map.SerializeChunk(chunk, actual.data(), actual.size()) != actual.size()) return false;
+            const size_t payload_bytes = (((entries + 3u) & ~size_t{3}) * now.bitsPerEntry + 7u) / 8u;
+            std::vector<uint8_t> expected(header + bitmap_bytes + payload_bytes, 0);
+            OracleStore(expected.data(), 0, chunk, 64);
+            OracleStore(expected.data(), 64, now.bitsPerEntry, 8);
+            OracleStore(expected.data(), 72, entries, 32);
+            size_t written = 0;
+            for (auto at = first; at != last; ++at) {
+                OracleStore(expected.data() + header, at->first % 1024u, 1, 1);
+                for (size_t i = 0; i < at->second.size(); ++i) {
+                    const Entry& entry = at->second[i];
+                    const size_t bit = written++ * now.bitsPerEntry;
+                    auto* packed = expected.data() + header + bitmap_bytes;
+                    OracleStore(packed, bit, i + 1u == at->second.size(), 1);
+                    OracleStore(packed, bit + 1u, entry.la, now.cfg.lookaheadBits);
+                    OracleStore(packed, bit + 1u + now.cfg.lookaheadBits,
+                                entry.value, now.cfg.valueBits);
+                }
+            }
+            if (actual != expected) {
+                std::cerr << "independent split byte oracle differs old-bpe=" << old.bitsPerEntry
+                          << " promoted=" << promoted << " chunk=" << chunk << '\n';
+                return false;
+            }
+        }
+        return true;
+    }
+};
+
 bool CheckFusedSplitReference(bool append, bool sparse,
                              bool selected_stream, unsigned promoted_bits) {
     const auto cfg = FusedSplitConfig(append, promoted_bits);
@@ -128,6 +249,7 @@ bool CheckFusedSplitReference(bool append, bool sparse,
                 batch.data(), batch.size(), static_cast<uint16_t>(value), std::string());
         }
     }
+    const SplitByteOracle oracle(fused);
     uint64_t fused_token = 0, reference_token = 0;
     if (!PrepareSplit(fused, cfg, append, promoted_bits, &fused_token) ||
         !PrepareSplit(reference, cfg, append, promoted_bits, &reference_token))
@@ -183,7 +305,42 @@ bool CheckFusedSplitReference(bool append, bool sparse,
             resident_count + selected) return false;
     }
     return SettleSplit(fused, fused_token) && SettleSplit(reference, reference_token) &&
-        SamePackedChunks(fused, reference);
+        SamePackedChunks(fused, reference) &&
+        oracle.Check(fused, incoming, actions, output_value, append);
+}
+
+bool CheckPackedSplitWidths(unsigned bpe, bool upper_empty) {
+    axiom::TRLMap::LevelConfig cfg;
+    cfg.bitSpacePower = 10;
+    cfg.lookaheadBits = bpe - 1u;
+    cfg.valueBits = 0;
+    cfg.valueMin = cfg.valueMax = 11;
+    axiom::TRLMap map(std::vector<axiom::TRLMap::LevelConfig>{cfg});
+    map.SetInsertDeltaCap(0);
+    std::vector<uint64_t> hashes;
+    std::mt19937_64 random(UINT64_C(0x5041434b45445255) + bpe);
+    for (uint64_t slot : {0u, 1u, 3u, 17u, 511u, 512u, 700u, 1023u}) {
+        if (upper_empty && slot >= 512) continue;
+        // Include long mixed runs, singleton runs, zero-only/one-only prefix
+        // subruns, duplicate hashes and exact packed byte/word boundaries.
+        const size_t count = slot == 1 ? 1 : slot == 3 ? 4097 : 37;
+        for (size_t i = 0; i < count; ++i) {
+            const unsigned prefix = slot == 17 ? 1 : slot == 700 ? 0 : i % 2u;
+            const uint64_t hash = SplitHash(cfg, slot, prefix, random());
+            hashes.push_back(hash);
+            if (i % 11u == 0) hashes.push_back(hash);
+        }
+    }
+    map.PutHashBatch(hashes.data(), hashes.size(), 11, std::string());
+    const SplitByteOracle oracle(map);
+    if (!map.EnsureLevelCapacityForRegeneration(0, 1024, 0.785,
+                                                cfg.bitSpacePower + cfg.lookaheadBits) ||
+        map.GetLevelLayout()[0].cfg.bitSpacePower != 11 ||
+        !map.GetMemoryBreakdown().migrating || !SettleSplit(map, 0)) return false;
+    if (!oracle.Check(map)) return false;
+    for (uint64_t hash : hashes)
+        if (!HasValue(map.GetByHash(hash), 11)) return false;
+    return true;
 }
 
 bool CheckFusedSplitConcurrent() {
@@ -351,6 +508,9 @@ bool CheckSparseWiden(unsigned promoted_bits) {
 }  // namespace
 
 int main() {
+    for (unsigned bpe : {2u, 3u, 7u, 8u, 9u, 15u, 16u, 17u, 23u, 24u, 31u, 32u, 33u})
+        for (bool upper_empty : {false, true})
+            if (!CheckPackedSplitWidths(bpe, upper_empty)) return 1;
     for (bool append : {false, true}) {
         if (!CheckFusedSplitReference(append, false, false, 1) ||
             !CheckFusedSplitReference(append, true, false, 1) ||

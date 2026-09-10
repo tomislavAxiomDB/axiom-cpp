@@ -19,6 +19,7 @@
 #include "io_account.h"
 #include "memtable.h"
 #include "flush.h"
+#include "flush_service_rate.h"
 #include "wal.h"
 #include "bucket_metadata.h"
 #include "bucket_id_allocator.h"
@@ -1148,33 +1149,19 @@ private:
     // reserves its slot via fetch_add(cost) — multi-writer-correct token
     // bucket with no lock and no per-thread state.
     std::atomic<uint64_t> write_pace_ns_{0};
-    // OBSERVED flush drain rate (bytes/sec, EWMA). Write pacing exists to match
-    // admission to the rate flush can retire, so it must be DERIVED from that
-    // rate -- not frozen at a constant chosen for an assumed device. Measured:
-    // off-cpu profiling put 40% of all voluntary context switches inside
-    // Database::Put, i.e. in the pacing sleep itself, while the hardcoded
-    // delayed_write_bytes_per_sec of 32MB/s throttled a device sustaining ~300MB/s
-    // of writes. config_.delayed_write_bytes_per_sec is now a FLOOR: the measured
-    // rate can only lift it, so this cannot pace more aggressively than before.
+    // Aggregate completion-backed flush service rate. One global pacing clock
+    // needs the sum of concurrent service, not an EWMA of individual job rates.
+    // The estimator counts owned-flush busy time once and credits bytes only
+    // after successful publication and source retirement. Its fixed scalar
+    // state is serialized only at flush start/end; Put never takes this mutex.
+    std::mutex flush_service_mutex_;
+    detail::FlushServiceRateEstimator flush_service_rate_;
     std::atomic<uint64_t> observed_flush_bps_{0};
-
-    // STALENESS OF THE ABOVE. observed_flush_bps_ is written only when a flush
-    // COMPLETES, so while flushes are gated it holds a rate the pipeline is no
-    // longer achieving -- and pacing against it means not pacing at all. Writers
-    // are then admitted at the last good rate until the backlog reaches the hard
-    // STOP at pressure>=200, which is the burst-then-wall shape rather than the
-    // gentle slowdown the SLOWDOWN band exists to provide.
-    //
-    // The fix decays the estimate toward the configured floor while no flush
-    // reports. The decay PERIOD needs no tuning constant because the estimate
-    // predicts it: one flush of observed_flush_bytes_ at observed_flush_bps_
-    // should take bytes/bps seconds, so if that long passes with nothing
-    // retiring, the estimate is demonstrably at least 2x too high -- halve it,
-    // once per elapsed period. Decay only ever runs inside the SLOWDOWN band,
-    // where flushes are supposed to be continuous, so silence there is evidence
-    // of gating rather than of an idle database.
-    std::atomic<uint64_t> observed_flush_bytes_{0};   // bytes in the last measured flush
-    std::atomic<uint64_t> flush_bps_stamp_ns_{0};     // steady_clock ns of that measurement
+    // Silence still decays the estimate toward the configured floor. Use the
+    // latest successful job duration directly: bytes from ONE flush divided by
+    // an AGGREGATE rate would spuriously shorten this period by concurrency.
+    std::atomic<uint64_t> flush_bps_period_ns_{0};
+    std::atomic<uint64_t> flush_bps_stamp_ns_{0}; // last successful retirement
     
     // Background flush threads
     std::unique_ptr<FlushSortExecutor> flush_sort_executor_;
@@ -1880,6 +1867,8 @@ private:
     void FlushWorkerThread();
     void FlushMemtableSets(
         std::vector<std::pair<MemtableSet*, std::string>> flush_batch);
+    uint64_t BeginFlushService();
+    void FinishFlushService(uint64_t token, uint64_t successful_retired_bytes);
     void AccountImmutableMemtableSet();
     void WaitForImmutableMemtableSlot();
     void ObserveL0LogicalRuns();

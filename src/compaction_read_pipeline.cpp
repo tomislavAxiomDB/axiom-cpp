@@ -5,6 +5,9 @@
 
 #include <liburing.h>
 #include <pthread.h>
+#include <poll.h>
+#include <sys/eventfd.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <cerrno>
@@ -14,6 +17,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <system_error>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -39,10 +43,18 @@ struct CompactionReadPipeline::State {
             std::min<size_t>(capacity, static_cast<size_t>(UINT_MAX)));
         if (io_uring_queue_init(std::max(2u, entries), &ring, 0) != 0)
             return;
+        wake_fd = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+        if (wake_fd < 0) {
+            const int error = errno;
+            io_uring_queue_exit(&ring);
+            throw std::system_error(error, std::system_category(),
+                                    "compaction read eventfd");
+        }
         ring_ok = true;
         try {
             worker = std::thread(&State::WorkerMain, this);
         } catch (...) {
+            ::close(wake_fd);
             io_uring_queue_exit(&ring);
             ring_ok = false;
             throw;
@@ -54,11 +66,31 @@ struct CompactionReadPipeline::State {
         {
             std::lock_guard<std::mutex> lock(mutex);
             stopping = true;
+            SignalWork();
         }
-        work_available.notify_all();
         capacity_available.notify_all();
         if (worker.joinable()) worker.join();
+        ::close(wake_fd);
         io_uring_queue_exit(&ring);
+    }
+
+    void SignalWork() noexcept {
+        const uint64_t one = 1;
+        ssize_t result;
+        do { result = ::write(wake_fd, &one, sizeof(one)); }
+        while (result < 0 && errno == EINTR);
+        // A saturated eventfd is already readable: the wake is not lost.
+        if (result != sizeof(one) && !(result < 0 && errno == EAGAIN))
+            std::abort();
+    }
+
+    void DrainWorkSignal() noexcept {
+        uint64_t wakes;
+        ssize_t result;
+        do { result = ::read(wake_fd, &wakes, sizeof(wakes)); }
+        while (result < 0 && errno == EINTR);
+        if (result != sizeof(wakes) && !(result < 0 && errno == EAGAIN))
+            std::abort();
     }
 
     void WorkerMain() {
@@ -67,27 +99,45 @@ struct CompactionReadPipeline::State {
 #endif
         NameCurrentThreadStack();
         for (;;) {
+            // Release completed scheduler credits before issuing more reads.
+            // Bound harvesting so a stream of CQEs cannot starve submissions.
+            for (size_t done = 0; done < capacity && HarvestOne(); ++done) {}
             std::shared_ptr<Request> request;
-            bool wait_for_completion = false;
             {
                 std::unique_lock<std::mutex> lock(mutex);
-                work_available.wait(lock, [this] {
-                    return stopping || !pending.empty() || kernel_inflight != 0;
-                });
+                if (pending.empty() || kernel_inflight == capacity) {
+                    lock.unlock();
+                    // Drain BEFORE the final queue check. A publication before
+                    // this read is found below; one after it leaves a readable
+                    // eventfd even if it races the transition into poll().
+                    DrainWorkSignal();
+                    lock.lock();
+                }
                 if (stopping && pending.empty() && kernel_inflight == 0)
                     return;
                 if (!pending.empty() && kernel_inflight < capacity) {
                     request = std::move(pending.front());
                     pending.pop_front();
-                } else if (kernel_inflight != 0) {
-                    wait_for_completion = true;
-                }
+                } else waiting_for_events = true;
             }
             if (request) {
                 SubmitKernel(request);
-            } else if (wait_for_completion) {
-                HarvestOne();
+                continue;
             }
+            // A CQE-only wait ignores newly queued reads until an unrelated
+            // old read completes. Both sources of progress must wake this one
+            // ring owner; no additional requests, threads, or buffers exist.
+            pollfd descriptors[2]{{ring.ring_fd, POLLIN, 0},
+                                  {wake_fd, POLLIN, 0}};
+            int ready;
+            do { ready = ::poll(descriptors, 2, -1); }
+            while (ready < 0 && errno == EINTR);
+            if (ready <= 0 ||
+                ((descriptors[0].revents | descriptors[1].revents) &
+                 (POLLERR | POLLHUP | POLLNVAL)) != 0)
+                std::abort();
+            std::lock_guard<std::mutex> lock(mutex);
+            waiting_for_events = false;
         }
     }
 
@@ -113,15 +163,15 @@ struct CompactionReadPipeline::State {
             peak_kernel_inflight = std::max(peak_kernel_inflight,
                                             kernel_inflight);
         }
-        work_available.notify_one();
     }
 
-    void HarvestOne() {
+    bool HarvestOne() {
         io_uring_cqe* cqe = nullptr;
         int rc;
         do {
-            rc = io_uring_wait_cqe(&ring, &cqe);
+            rc = io_uring_peek_cqe(&ring, &cqe);
         } while (rc == -EINTR);
+        if (rc == -EAGAIN) return false;
         if (rc < 0 || cqe == nullptr) std::abort();
 
         const Token token = io_uring_cqe_get_data64(cqe);
@@ -153,18 +203,19 @@ struct CompactionReadPipeline::State {
         }
         request->completion.notify_all();
         capacity_available.notify_one();
-        work_available.notify_one();
+        return true;
     }
 
     const size_t capacity;
     io_uring ring{};
+    int wake_fd = -1;
     bool ring_ok = false;
     mutable std::mutex mutex;
-    std::condition_variable work_available;
     std::condition_variable capacity_available;
     std::deque<std::shared_ptr<Request>> pending;
     std::unordered_map<Token, std::shared_ptr<Request>> requests;
     bool stopping = false;
+    bool waiting_for_events = false;
     Token next_token = 1;
     size_t active = 0;
     size_t kernel_inflight = 0;
@@ -216,8 +267,11 @@ CompactionReadPipeline::Token CompactionReadPipeline::Submit(
             IoAccount::kCompactRead, bytes);
         {
             std::lock_guard<std::mutex> lock(state_->mutex);
+            const bool wake = state_->pending.empty();
             state_->pending.push_back(request);
             ++state_->submitted;
+            // Coalesce wake syscalls while queued work is already visible.
+            if (wake) state_->SignalWork();
         }
     } catch (...) {
         std::lock_guard<std::mutex> lock(state_->mutex);
@@ -227,7 +281,6 @@ CompactionReadPipeline::Token CompactionReadPipeline::Submit(
         state_->capacity_available.notify_one();
         throw;
     }
-    state_->work_available.notify_one();
     return request->token;
 }
 
@@ -253,6 +306,7 @@ CompactionReadPipeline::Stats CompactionReadPipeline::GetStats() const {
     stats.peak_kernel_inflight = state_->peak_kernel_inflight;
     stats.submitted = state_->submitted;
     stats.completed = state_->completed;
+    stats.waiting_for_events = state_->waiting_for_events;
     return stats;
 }
 

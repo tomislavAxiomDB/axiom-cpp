@@ -1638,13 +1638,13 @@ void Database::ApplyWriteBackpressure(size_t write_bytes) {
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count());
     uint64_t pace_bps = observed_flush_bps_.load(std::memory_order_relaxed);
-    // DECAY A STALE ESTIMATE (see observed_flush_bytes_/flush_bps_stamp_ns_).
+    // DECAY A STALE ESTIMATE (see flush_bps_period_ns_/flush_bps_stamp_ns_).
     // Reached only inside the SLOWDOWN band, where flushes should be retiring
     // continuously; silence here means they are gated, and a held-over rate
-    // would suppress the slowdown exactly when it is needed. The period is the
-    // time one flush should take at the estimate itself, so nothing is tuned:
-    // every period of silence proves the estimate at least 2x high, and halving
-    // per period walks it down to the configured floor.
+    // would suppress the slowdown exactly when it is needed. The period is a
+    // measured owned-flush duration, not one job's bytes / aggregate throughput.
+    // Halving per period of silence walks the estimate to the configured floor;
+    // it remains a conservative control policy, not a progress guarantee.
     // AXIOM_PACE_DECAY=0 disables the decay, leaving the historical stale-EWMA
     // behaviour. Present so both arms of the A/B are the SAME BINARY on the same
     // box back to back: the effect is only visible in configs where the SLOWDOWN
@@ -1656,16 +1656,13 @@ void Database::ApplyWriteBackpressure(size_t write_bytes) {
     }();
     const uint64_t stamp_ns = pace_decay
         ? flush_bps_stamp_ns_.load(std::memory_order_relaxed) : 0;
-    const uint64_t last_bytes = observed_flush_bytes_.load(std::memory_order_relaxed);
+    const uint64_t period_ns = flush_bps_period_ns_.load(std::memory_order_relaxed);
     // The triple is read without a lock, so a concurrent flush completion can
     // pair a fresh rate with a stale stamp. That mis-scales one Put's sleep and
     // self-corrects on the next; it cannot mis-order the pacing clock below.
-    if (pace_bps > 0 && stamp_ns > 0 && last_bytes > 0 && now_ns > stamp_ns) {
-        const uint64_t period_ns = last_bytes * 1000000000ull / pace_bps;
-        if (period_ns > 0) {
-            const uint64_t halvings = (now_ns - stamp_ns) / period_ns;
-            pace_bps = halvings >= 64 ? 0 : (pace_bps >> halvings);
-        }
+    if (pace_bps > 0 && stamp_ns > 0 && period_ns > 0 && now_ns > stamp_ns) {
+        const uint64_t halvings = (now_ns - stamp_ns) / period_ns;
+        pace_bps = halvings >= 64 ? 0 : (pace_bps >> halvings);
     }
     if (pace_bps < config_.delayed_write_bytes_per_sec)
         pace_bps = config_.delayed_write_bytes_per_sec;
@@ -1684,13 +1681,9 @@ void Database::ApplyWriteBackpressure(size_t write_bytes) {
         if (pace_bps < config_.delayed_write_bytes_per_sec)
             pace_bps = config_.delayed_write_bytes_per_sec;
     }
-    // NOTE on the rate, kept because it is the first thing a reader will suspect:
-    // bpsrc=[q=0 t=3198363] says every paced write is paced by the TIER term,
-    // i.e. because COMPACTION is behind, while pace_bps above is a FLUSH-stage
-    // rate -- different stages. A 3x multiplier on it was measured (+8.6% churn)
-    // and then DISCARDED: the sleep fix below gets the same win at the unmodified
-    // rate, so the rate was never the fault. pace_bps tracks 100-300 MB/s here
-    // (1-3M puts/s intended); the 32 MB/s floor almost never binds.
+    // This is measured flush service, not a promise that compaction has equal
+    // capacity. The L0 divisor above and all physical/memory stop gates remain
+    // independent constraints; no configured-worker multiplier is applied.
     // Smallest deficit worth expressing as a sleep. MEASURED on this box
     // (scratchpad/sleepgran.cpp, 2000 samples per point): sleep_for adds a
     // roughly CONSTANT ~54us regardless of the interval asked for --
@@ -7104,6 +7097,57 @@ bool Database::CompactionQuiescent() const {
     return true;
 }
 
+uint64_t Database::BeginFlushService() {
+    std::lock_guard<std::mutex> lock(flush_service_mutex_);
+    // Read time after taking the control lock so concurrent callbacks cannot
+    // arrive with reordered timestamps. No I/O or ownership wait is inside it.
+    const uint64_t now_ns = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+    return flush_service_rate_.Begin(now_ns);
+}
+
+void Database::FinishFlushService(uint64_t token,
+                                  uint64_t successful_retired_bytes) {
+    uint64_t now_ns = 0;
+    uint64_t active_jobs = 0;
+    const auto sample = [&] {
+        std::lock_guard<std::mutex> lock(flush_service_mutex_);
+        now_ns = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count());
+        const auto current = flush_service_rate_.Finish(
+            token, now_ns, successful_retired_bytes);
+        active_jobs = flush_service_rate_.active_jobs();
+        // Publish under the same control lock: a delayed older completion must
+        // not overwrite a newer estimate. Put still uses only relaxed loads.
+        observed_flush_bps_.store(current.bps, std::memory_order_relaxed);
+        flush_bps_period_ns_.store(current.decay_period_ns,
+                                   std::memory_order_relaxed);
+        flush_bps_stamp_ns_.store(current.last_success_ns,
+                                  std::memory_order_relaxed);
+        return current;
+    }();
+    static const bool trace = [] {
+        const char* value = std::getenv("AXIOM_PHASE_TRACE");
+        return value != nullptr && value[0] == '1';
+    }();
+    if (trace) {
+        // One cold completion record, outside the estimator lock. No per-Put
+        // logging or counter contention is introduced for this observation.
+        std::fprintf(stderr,
+                     "[axiom-flush-service] end_mono_ns=%llu retired_bytes=%llu "
+                     "active_jobs=%llu aggregate_bps=%llu decay_period_ns=%llu "
+                     "last_success_ns=%llu\n",
+                     static_cast<unsigned long long>(now_ns),
+                     static_cast<unsigned long long>(successful_retired_bytes),
+                     static_cast<unsigned long long>(active_jobs),
+                     static_cast<unsigned long long>(sample.bps),
+                     static_cast<unsigned long long>(sample.decay_period_ns),
+                     static_cast<unsigned long long>(sample.last_success_ns));
+    }
+}
+
 void Database::FlushMemtableSets(
     std::vector<std::pair<MemtableSet*, std::string>> flush_batch) {
     if (flush_batch.empty()) return;
@@ -7125,16 +7169,19 @@ void Database::FlushMemtableSets(
     struct ImmutableSetGuard {
         Database* db;
         size_t count;
+        uint64_t service_token;
+        uint64_t successful_retired_bytes = 0;
         void Release() {
             if (count == 0) return;
             const size_t old = db->immutable_memtable_sets_.fetch_sub(
                 count, std::memory_order_acq_rel);
             if (old < count) std::abort();
             count = 0;
+            db->FinishFlushService(service_token, successful_retired_bytes);
             db->flush_backlog_cv_.notify_all();
         }
         ~ImmutableSetGuard() { Release(); }
-    } immutable_guard{this, flush_batch.size()};
+    } immutable_guard{this, flush_batch.size(), BeginFlushService()};
     // Unregister from the in-flight readable set (under flush_queue_mutex_)
     // strictly BEFORE deletion; called only after the run's metadata is
     // published (or when there is nothing to publish), so Get always finds a
@@ -7372,8 +7419,6 @@ void Database::FlushMemtableSets(
     // Size this set so the drain rate can be measured from real work.
     uint64_t set_bytes = 0;
     for (Memtable* mt : memtables) set_bytes += mt->GetSize();
-    const auto flush_t0 = std::chrono::steady_clock::now();
-
     std::error_code error;
     std::optional<BucketMetadata> metadata_opt;
     {
@@ -7388,28 +7433,6 @@ void Database::FlushMemtableSets(
             flush_sort_executor_.get(), config_.align_small_records);
     }
 
-    // EWMA the observed drain rate. Concurrent flushes each report their own
-    // bytes/sec, so this tracks PER-FLUSH throughput; with num_flush_threads
-    // running it understates aggregate drain, which keeps the pacing conservative.
-    if (set_bytes > 0) {
-        const double secs = std::chrono::duration<double>(
-            std::chrono::steady_clock::now() - flush_t0).count();
-        if (secs > 0.001) {
-            const uint64_t bps = static_cast<uint64_t>(set_bytes / secs);
-            uint64_t prev = observed_flush_bps_.load(std::memory_order_relaxed);
-            const uint64_t next = prev == 0 ? bps : (prev * 7 + bps) / 8;
-            observed_flush_bps_.store(next, std::memory_order_relaxed);
-            // Stamp the measurement so the consumer can tell a live rate from a
-            // held-over one, and record the size it was measured over so the
-            // decay period derives from this flush rather than a constant.
-            observed_flush_bytes_.store(set_bytes, std::memory_order_relaxed);
-            flush_bps_stamp_ns_.store(static_cast<uint64_t>(
-                std::chrono::duration_cast<std::chrono::nanoseconds>(
-                    std::chrono::steady_clock::now().time_since_epoch()).count()),
-                std::memory_order_relaxed);
-        }
-    }
-    
     // Publish the durable run first, but do not make it compaction-eligible
     // yet. The source MemtableSets still own an equivalent resident image and
     // their sorted snapshots. Advertising the run before destroying those
@@ -7467,6 +7490,7 @@ void Database::FlushMemtableSets(
     // The reservation is a member of MemtableSet and was released last in its
     // destructor. Retire the logical immutable charge at the same ownership
     // boundary rather than leaving it live until this function returns.
+    immutable_guard.successful_retired_bytes = published ? set_bytes : 0;
     immutable_guard.Release();
 
     if (published) {

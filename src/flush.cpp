@@ -7,6 +7,7 @@
 #include "trl_segment_io.h"
 #include "async_page_writer.h"
 #include "byte_key_order.h"
+#include "phase_trace.h"
 #include <fstream>
 #include <algorithm>
 #include <array>
@@ -220,6 +221,7 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     // snapshots must stay alive for the whole merge.
     using RecordIterator = MemtableSnapshot::const_iterator;
     std::vector<MemtableSnapshot> snapshots;
+    PhaseTrace flush_trace(bucket_id);
     const auto snapshot_t0 = std::chrono::steady_clock::now();
     try {
         if (sort_executor != nullptr) {
@@ -236,6 +238,7 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         return std::nullopt;
     }
     profile.snapshot_sort_ns += ElapsedNs(snapshot_t0);
+    flush_trace.Mark("flush.sort");
     size_t snapshot_record_count = 0;
     for (const MemtableSnapshot& snapshot : snapshots)
         snapshot_record_count += snapshot.size();
@@ -475,6 +478,7 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         }
     };
 
+    flush_trace.Mark("flush.prepare");
     // K-way merge loop. Records are span views into the immutable, rotated
     // memtable arenas. Advancing an iterator cannot invalidate a record or its
     // bytes, so the winning record remains safe while its leaf is repaired.
@@ -847,6 +851,7 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         }
     }
 
+    flush_trace.Mark("flush.produce");
     // Close the final chunk unconditionally: a chunk exists from its first valid
     // page, and zero accumulated separators is a legitimate single-page chunk.
     // (The old guarded emit dropped a zero-separator final chunk entirely —
@@ -947,6 +952,7 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         chunks_written++;
     }
 
+    flush_trace.Mark("flush.prepare-route");
     // INDEX REBUILD BEFORE THE DRAIN, so it overlaps the writer flushing its
     // queued pages instead of running with the device idle. PutHashBatch touches
     // only memory; Drain waits on outstanding page writes; the two are
@@ -981,6 +987,7 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         }
         flush_all_hashes.clear();
     }
+    flush_trace.Mark("flush.route");
 
     // Unconditional drain before the final sync: the Drain above sits inside
     // "if (actual_pages > 0)", so when the last buffer happens to be empty
@@ -1130,6 +1137,7 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     // The initial SST is emitted even when no rollover occurs.
     ++profile.sstables_emitted;
     profile.success = true;
+    flush_trace.Mark("flush.commit");
     
     return metadata;
 }

@@ -308,6 +308,12 @@ if(BUILD_TESTING)
     target_link_libraries(test_trl_lazy_widen PRIVATE axiom_core)
     add_test(NAME trl_lazy_widen COMMAND test_trl_lazy_widen)
 
+    add_executable(test_trl_flush_packed
+        tests/test_trl_flush_packed.cpp
+    )
+    target_link_libraries(test_trl_flush_packed PRIVATE axiom_core)
+    add_test(NAME trl_flush_packed COMMAND test_trl_flush_packed)
+
     add_executable(test_rinne_scan_slot_reuse
         tests/test_rinne_scan_slot_reuse.cpp
     )
@@ -413,6 +419,10 @@ if(BUILD_TESTING)
     add_executable(test_write_pace_sleep tests/test_write_pace_sleep.cpp)
     target_link_libraries(test_write_pace_sleep PRIVATE axiom_core)
     add_test(NAME write_pace_sleep COMMAND test_write_pace_sleep)
+
+    add_executable(test_flush_service_rate tests/test_flush_service_rate.cpp)
+    target_include_directories(test_flush_service_rate PRIVATE include)
+    add_test(NAME flush_service_rate COMMAND test_flush_service_rate)
     set_tests_properties(wal_serialization PROPERTIES TIMEOUT 10)
 
     add_executable(test_wal_async_sync
