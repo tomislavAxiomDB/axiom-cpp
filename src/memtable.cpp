@@ -490,10 +490,8 @@ MemtableSnapshot Memtable::SnapshotSorted() const {
     // and gather buffers were retained per flush thread and dominated RSS.
     const size_t nrec = records.size();
     if (nrec < 2) return records;
-    std::sort(records.begin(), records.end(),
-              [](const MemtableRecord& a, const MemtableRecord& b) {
-                  return MemSpanLess(a.key(), b.key());
-              });
+    detail::SortByteKeyRecords(records.begin(), records.end(),
+                              [](const MemtableRecord& record) { return record.key(); });
     return records;
 }
 

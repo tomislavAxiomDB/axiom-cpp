@@ -477,3 +477,643 @@ without changing TRLMap representation, resident memory quality, transient
 allowance, FPR, durability or scan correctness. The 4.2M/s arithmetic estimate
 divides solo write bandwidth by measured writes/insert; it omits reads, CPU and
 dependencies and is NOT an established achievable mixed-workload ceiling.
+
+### Version 9: remove work and false producer dependencies
+
+Verified v8 was committed as `862ef70549510b43aab1c353b65b68ba6fc3c612`.
+Subsequent uncommitted v9 changes (no packed representation, value-width policy,
+transient-cap or persistence-policy changes):
+
+1. Widening sorts cache promoted prefixes in the existing uint32 ordering
+   workspace, with the original comparator fallback when prefix+index cannot
+   fit. For <=10-bit quotient jumps, whole old-slot runs go to one child, so
+   sizing reads continuation bits without decoding every LA/value. Initialize
+   only actual fanout counters, not all4096 possible children. A1M-parent
+   one-bit widen previously zeroed/fill-stored almost24GiB of metadata solely
+   for these arrays; fixed stack capacity and exact child allocation are unchanged.
+2. A journal block records its maximum required output page PER contributing
+   producer inside its existing64KiB block, adding8 bytes/producer to the header
+   but no per-record tag or new buffer. Each producer releases its frontier
+   after readable union metadata publication; consumers acquire independent
+   monotonically increasing frontiers. Unrelated slow producers cannot block
+   already-published output. Existing per-hash-domain ownership and exact
+   source provenance remain. Atomic frontier words have the same8-byte size,
+   fixed128KiB journal residency and aggregate gate remain unchanged.
+3. MergePartition selects the minimum key and collects equal-key contributors
+   in one cursor pass instead of two. Sequence/rank recency, provenance and
+   advancement are unchanged, with no new allocation. An exhaustive independent
+   model checked2,015,539 small cursor states against the old algorithm.
+
+Validation:28 focused tests passed in8.97s, including streaming crash recovery,
+scans and a real Journal-to-TRL alias regression with independently published
+producers and nine-byte provenance. CPU helpers and instrumented trl_map.cpp
+passed ASan/UBSan, including sparse1/2/10/11/12-bit widening. Frozen engine:
+`/mnt/nvme1/axiom-streaming-v9-engine.wh40aTbe/ycsb`, SHA256
+`0c32ab320f9fbe8158652151bcd8e148050decbe7d27caa8c6ce0d5a0b14b14f`.
+The directory contains the exact patch against862ef70 and focused test log.
+No later worktree edits affect this frozen binary.
+
+Gate `/mnt/nvme1/axiom-streaming-v9-gate.20260909T234246Z.CgLfaK` finished
+23:43:52UTC, exit0:100M load42.1297s/2.37362M/s;1M workloadE22.0277s/
+45,397.5ops/s;949,996 scans/47,980,904 items, zero scan/DB/decode errors.
+This is a6.68% load gain over the previous v8 gate, not yet a2B result.
+
+The candidate-only2B run started23:44:12UTC:
+`/mnt/nvme1/axiom-streaming-v9-2b.20260909T234411Z.kHkQXc`, unit
+`axiom-ycsb-range-e-streaming-v9-2b-20260909T234411Z.service`, servicePID375291,
+ycsbPID375634, light250ms profile
+`/home/ubuntu/axiom-profiles/axiom-streaming-v9-2b.EemjI2So`.
+Load started23:45:43UTC. This is the active authorized run; no stop request
+exists. Same16 clients, zero cache,608MiB memtable pipeline and WAL policy.
+Precalibration R340.8/W3331.1MiB/s, mixedR128.7/W3259.2MiB/s.
+The historical checkpoint's DB files alone were removed after exit0/inactive
+verification at23:40UTC, freeing about286GiB. Its logs and binary remain.
+
+The parent objective is still a larger representative end-to-end improvement.
+After freezing v9, separate agents began uncommitted follow-on work in this
+same tree: opt-in upper-tier full-cohort fusion (database/compaction code), and
+an UNUSED borrowed-record API in sorted_run_reader plus lifetime tests. These
+are NOT included in the v9 engine or its performance claim. They must be
+reviewed and built/tested after v9 finishes; no builds or heavy profiling may
+run concurrently with the representative benchmark. Fusion must not trade
+away ID caps, routing memory, FPR, persistence, scans, or simply replace the
+removed file pass with a reduced-parallelism bottleneck. NaiveK-1 carry fusion
+is not schedule-equivalent because existing compaction is demand-driven.
+
+Physical-I/O accounting correction: the nominal8+120B YCSB record is serialized
+by all three bindings into an8-byte key and134-byte framed field value,142B
+actual DB payload. Approximate145B SST encoding yields28 records per4KiB page,
+146.286 physical SST bytes/record; WAL encoding is153B. The diagnostic moved
+506.505 read and828.021 write bytes/insert. SST/WAL/witness/journal accounting
+explains nearly all writes; no large hidden prewrite was found. Eliminating
+only journal bytes would remove roughly4.3% of combined traffic. The stronger
+I/O opportunity is reducing intermediate SST and route materializations.
+
+### V9 completed; next candidate removes repeated work
+
+The frozen v9 2B load exited 0: 1049.94 s, 1.90487M inserts/s, cleanup
+8.46142 s. This is 0.30% slower than v8 (0.10% including cleanup), not a
+throughput win. CPU was 9964.54 user + 2868.53 system seconds, 4.13% below
+v8. Peak RSS 3793540 KiB = 3.61780 GiB. Settled routing was 2572392608 B,
+10.289570432 bits/entry; with fences 2811480016 B, 11.245920064 bits/entry.
+Exactly 2B routes, no duplicate/staging/retiring entries, no migration or live
+route reservations. Negative-probe FPR 0.064003, false candidates 0.066174.
+Longest insert 31.843156 s. The 250 ms profile found 2.25 s near idle (0.2%)
+and 78.498 s low I/O (7.5%) in 1048.5 sampled load seconds. The late large
+merge produced 438.172M records in 29.112 s and drained routes in 6.67 s,
+essentially unchanged from v8. Post-run calibration was still active when
+these engine results were recorded; no follow-on build had started.
+
+Per-producer readiness exposed another cost in smaller merges: comparable
+27M-output merges rose from about 226--254 route tasks to 326--420, with
+corresponding repeated packed-chunk rebuilds. Sealed-record admission checked
+only the first block's frontier; later blocked blocks shortened an admitted
+batch. The next candidate fixes this rather than abandoning producer-local
+readiness or increasing routing memory:
+
+- Journal headers carry cumulative per-producer requirements in the same
+  existing buffer. A cached aligned probe of the last target block proves the
+  whole batch published before dispatch. Full-batch consumption is asserted;
+  the following block is no longer read speculatively at a full buffer.
+- Borrowed contiguous records avoid input-vector and serialization-buffer
+  payload copies. Cross-refill, memory and noncanonical records retain the
+  original fallback. Prefix reclamation is deferred until the borrow ends.
+- Refill requests match an already-prefetched physical SST tail, avoiding
+  a discarded tail read followed by a synchronous duplicate read.
+- Opt-in upper-cohort fusion consumes an already-complete, unclaimed adjacent
+  upstream cohort directly into the ordinary lower merge's destination. It
+  never waits to manufacture eligibility. Strict physical bytes U <= M/K,
+  chronological source/destination guards, unchanged ID geometry, exact source
+  provenance, both-level transition ownership and retained durable sources
+  bound its effects. Lower-plus-destination routing credit is unchanged.
+  Extra readers share the existing aggregate page-aligned buffer allowance;
+  eight range workers remain available. A bounded tournament avoids replacing
+  the skipped file pass with linear high-fan-in selection work. One page per
+  range is withheld from reader payload to cover its <=2 KiB numeric nodes.
+  Extra bounded input metadata exists; identical total RSS is not assumed.
+
+These next-candidate edits remain uncommitted and unvalidated at this writing.
+They are NOT in the v9 frozen binary or its measurements. Tests include exact
+whole-batch readiness/provenance, borrowed-view lifetime across reclamation,
+physical-page/refill/seek/rollover cases, exact tail-read byte counts, and a
+tournament checked against exhaustive small states and changing 64-way ties.
+Fusion additionally requires deterministic overwrite/scan/reopen/crash tests
+before the benchmark gate. No new control run is needed or authorized.
+
+V9 tracked service completed exit 0/inactive at 00:04:53 UTC on September 10.
+Postcalibration R324.5/W3363.6 MiB/s, mixed R132.2/W3258.6. Its DB is retained.
+The older v8 250ms diagnostic DB alone was deleted after exact exit/inactive/
+PID/path checks at 00:06 UTC, releasing about 286 GiB; logs/profile/binary remain.
+
+V10 validation: production engine and all selected targets built. Thirty-one
+of 32 initial tests passed; streaming crash recovery did not reach its hook
+because its <=926K-record source merges could not fill an early per-shard
+batch (aggregate requirement about 2.2--2.45M records). Increasing ONLY the
+streaming fixture's crash-load maximum from 3M to 12M produced a real
+mid-producer route-batch crash at the original code-87 guard, then successful
+recovery, scratch reclamation, continuation and reopen, in 17.36 s. Production
+guard and 180 s timeout are unchanged. Log:
+`/tmp/axiom-v10-streaming-crash-fixture.log`. Other gate results:
+`/tmp/axiom-v10-ctest.log` (includes the explained first failure).
+
+The actual 4+8 fusion fixture passed in 0.764 s: four ranges, 348160-byte
+reader chunks, original 8 MiB route cap, exact source/output counts, concurrent
+point reads/scans, newest values, unchanged value-bit classes, source artifact
+retirement and reopening. The durable-seal crash at code 88 retained all 12
+source generations and recovered correctly. Log:
+`/tmp/axiom-upper-fusion-test.log`. Reader lifetime/format/seek tests and isolated
+ASan+UBSan with leak detection passed; sanitized binary:
+`/tmp/axiom-reader-sanitize.ena0VB3j/test_sorted_run_reader_view`.
+Five journal/alias/packed/tournament/widen tests also passed both normally and
+with `AXIOM_TRLMAP_VALIDATE=1`. No V10 throughput claim precedes its benchmark.
+
+V10 frozen engine: `/mnt/nvme1/axiom-streaming-v10-engine.WxbKcZsH/ycsb`,
+SHA256 `0623b7913593e327233c970ae22d6346ece25225a1e210ce0012743ed2ce16be`.
+The artifact directory has the binary, base commit, tracked diff plus explicit
+new-file patches, initial test log, successful streaming recovery log, and
+fusion log. The gate was launched with `AXIOM_STREAMING_FUSE_UPPER_COHORTS=1`,
+100M load + 1M workload E, 16 clients, no cache, unchanged pipeline/WAL:
+`/mnt/nvme1/axiom-streaming-v10-gate.20260910T001144Z.eYxRD5`, unit
+`axiom-ycsb-range-e-streaming-v10-gate-20260910T001144Z.service`, started
+00:11:44 UTC; service PID 417190, YCSB PID 417196. No stop request exists.
+
+V10 gate finished exit 0/inactive at 00:12:53 UTC: 100M load 43.1431 s,
+2.31787M/s; 1M workload E 24.0676 s, 41549.6 ops/s; 949909 scans,
+47965444 items, zero scan/DB/decode errors. Peak RSS 846628 KiB. No fusion
+claim occurred at this small scale. Scan rate is 2.2% below the v8 gate;
+neither the gate nor the deterministic fusion test proves a performance win.
+
+Active representative candidate: `/mnt/nvme1/axiom-streaming-v10-2b.20260910T001327Z.XVlGyi`,
+unit `axiom-ycsb-range-e-streaming-v10-2b-20260910T001327Z.service`, started
+00:13:27 UTC, service PID 418509. Frozen V10 binary above, upper fusion enabled,
+2B LOAD ONLY, 16 clients, cache zero, 608 MiB pipeline, same WAL/workers,
+light 250 ms profile. No stop request exists. Agents are restricted to
+read-only existing-log/code analysis; no builds/tests/perf recording alongside
+this representative run. Parent objective remains representative throughput
+improvement without trading away routing structure, memory class/bounds,
+quality, scans or durability; completing V9 or a small gate did not finish it.
+
+V10 engine finished exit 0: 2B load 1021.74 s / 1.95744M inserts/s; cleanup
+6.44624 s. Relative to v8: +2.4488% load throughput, +2.8321% including
+cleanup, -8.5802% CPU (9523.75 user + 2713.68 system seconds). Peak RSS
+3794272 KiB = 3.61850 GiB. Settled routing 2570901664 B / 10.283606656
+bits/entry; with fences 2810012832 B / 11.240051328. Exactly 2B physical
+routes, no live routing reservations/migrations; FPR 0.064033, false candidates
+0.066209. Longest insert 27.279753 s. The 250ms profile found 3.5 s near idle
+(0.3%) and 81.747 s low I/O (8.0%), mean 11.98 CPU cores. The gain did not
+come from eliminating all low-I/O windows. Final large merge: 434.055M output,
+route drain 7.53 s, total merge 36.23 s. Fusion activation count was ZERO.
+Post-calibration was still active at 00:33:03 UTC when these engine results
+were recorded. These are user-manager units: use `systemctl --user`, and never
+interpret a system-manager `LoadState=not-found` as successful run completion.
+
+The upper fusion recency guard was too restrictive: it required disjoint
+operation-sequence envelopes, while concurrent flushes overlap by small
+amounts. One observed boundary overlaps by 51 operations despite strictly
+ordered min-sequence and max-sequence run ranks. Next-candidate guard uses
+both rank extrema (rejecting ties/interleaving) without changing the engine's
+rank/tie semantics. Tests intentionally include overlapping envelopes.
+The next candidate also extends disk-only fusion to tier1 plus the oldest
+fully completed L0 generation. All K distinct completed IDs must cover that
+generation's entire TRL value interval, preventing another generation from
+sharing its reset level. Other L0 generations and active memtables stay live;
+no memtable is retained to manufacture eligibility. Historical fixed-run
+opportunity bounds are not throughput predictions.
+
+Additional V11 drafts, NOT built or present in the V10 measurements:
+skip only proven complete high-prefix radix bytes after actual domain/child
+partitioning; combine one-bit lazy-parent splitting and published insertion
+when exact final allocations fit the existing overlap plus newcomer-debt
+allowance. The latter targets temporary children immediately rebuilt in the
+same batch, not a representation change. Unsupported cases fall back. Same-
+class in-place insertion was rejected analytically for this uniform load:
+15--28% batch growth greatly exceeds ~1.6--3.1% allocator class spacing.
+Agents remain barred from builds/tests until the active post-calibration ends.
+
+V10 whole tracked service subsequently completed at 00:33:39 UTC, EXITED/exit=0;
+runner and benchmark PIDs are gone. Post-calibration: random read 319.5 MiB/s,
+write 3320.8 MiB/s; mixed read 131.5 + write 3258.4 MiB/s. Its mixed write
+rate matches the pre-calibration. V11 focused validation is now authorized to
+use the otherwise idle host; one shared build will follow the source freeze.
+The completed V9 database alone is being removed for capacity, after verifying
+its exact tracked EXITED/exit=0 identity and absent runner/benchmark PIDs.
+Its logs, profiles and frozen binary remain available; V10 data remains intact.
+
+V11 validation in progress at 00:42 UTC. The one-bit split-and-insert path is
+source-frozen, with a fused/unfused byte oracle, heterogeneous-width prepend
+and append epochs, sparse/selected/high-fanout fallbacks, concurrent successor
+lanes sharing a parent, and nine-byte source alias provenance. Independent
+review found no authority/count/ordering blocker. Exact new live bytes are
+24 KiB fixed counters + two 32-byte descriptors + 4*max_run ordering bytes +
+allocator-rounded final children and handles. Allocation is refused unless
+this fits the existing lazy-parent overlap plus floor(newcomers*bpe/8), a
+subset of the already-admitted destination debt. Parents are processed
+sequentially per task; no extra route-scaled workspace or reservation exists.
+Telemetry records fused parent/newcomer/resident counts and checked byte bounds.
+
+Prefix-sort ASan+UBSan/leak check passed: 1,050 original, 36,400 prefix, and
+672 actual-partition integration cases. Artifact directory:
+`/tmp/axiom-prefix-sort-sanitize.9K4jZ0fS`. All-prefix-width cases preserve the
+exact prior coupled hash/provenance ordering. Shared production/test build:
+`/tmp/axiom-v11-build.log`; end-to-end validation still pending.
+
+V11 final build and validation succeeded: 32 focused CTests (including actual
+streaming crash recovery) passed in 21.03 s, plus the upper-cohort integration
+test in 2.19 s and 21 internally validated lazy-split test runs. Frozen binary:
+`/mnt/nvme1/axiom-streaming-v11-engine.8U08Rdyl/ycsb`, SHA256
+`c0e62bbd9390064fbaa500ad268fade5eb33656dda35a4cf7f94e74fd1d21eab`.
+The artifact directory includes the exact base, full tracked/untracked source
+patch and validation logs. No additional commit has been requested.
+
+V11 gate: `/mnt/nvme1/axiom-streaming-v11-gate.20260910T004449Z.CaqgZD`,
+unit `axiom-ycsb-range-e-streaming-v11-gate-20260910T004449Z.service`.
+Finished 00:45:58 UTC, EXITED/exit=0, runner471076 and benchmark471082 gone.
+100M load 42.6577 s / 2.34424M/s; 1M workload E 23.8818 s / 41,872.9/s.
+949,921 scans, 47,959,725 items, zero scan/DB/decode errors; peak RSS847,968 KiB.
+Two real L0 cohort fusions (generations4 and9), both8ranges,348,160-byte reader
+chunks and8MiB route limit. Physical U*K/M ratios0.97765 and0.95433.
+Fused split counters also fired, e.g.16,384 parents/13.681M residents in one
+merge; exact peak26,072B below its29,909B allowed bound. The gate is not a
+representative throughput win claim.
+
+V11 representative candidate launched00:46:14 UTC:
+`/mnt/nvme1/axiom-streaming-v11-2b.20260910T004614Z.pwSaV8`, user unit
+`axiom-ycsb-range-e-streaming-v11-2b-20260910T004614Z.service`.
+Same2B load-only parameters,16clients,cache0,608MiB memtable pipeline,
+fusion enabled,250ms light profiling. No controls were launched. No tests,
+builds or heavy diagnostics are to overlap this tracked run or calibration.
+
+V11 engine completed:2B load1014.05s /1.97230M/s; cleanup8.50039s, YCSBexit0.
+Only+0.76%load and+0.55%includingcleanup againstV10. CPU9624.19user+2629.09sys
+=12253.28s,0.13%MORE thanV10 despite fewer merged records. RSSpeak3574284KiB
+(3.409GiB). Final2B exactroutes,0duplicates/staging/retiring/reservations;
+routebytes2494758464 (9.979033856bits/entry), withfences2723946757B
+(10.895787028bits/entry). FPR0.068115, falsecandidates0.070581 versusV10
+0.064033/0.066209. This is NOT an unconditional performance/quality win.
+
+26 cohort fusions (25L0,1upper) bypassed216,511,272 intermediate keys and
+31,672,995,840 physical SSTbytes. Whole-run completed mergeoutputs5.948352B
+versusV10 6.322928B (-5.92%);307 versus338 merges. Final geometry occupancy
+also differs:logicaltier3/physicalL4 has~1.073B routes versusV10~1.365B,
+andlogicaltier2/physicalL7 has~365M versus109M. Those are NOT the bottom.
+The stablebottom isphysicalL6:551,883,056 V11 outputrecords versus499,015,712
+V10. Part of the lower work is shifted compaction cadence above the bottom,
+not permanently eliminated passes. This also changes the observed routing
+memory/FPR trade. The next scheduling candidate will keep cross-level cohort
+fusion DISABLED (its existing default), retaining that feature for review but
+not treating this experiment as an accepted quality trade.
+
+Concrete next bottleneck:V11bucket50 submitted8long ranges at00:52:32.537;
+bucket65 submitted8small ranges0.325s later. No longrange worker returned for
+30.58s. Small65's eight bodies each ran~0.41--0.49s but the aggregateproducer
+phase took31.388s: nonpreemptive shared-worker starvation, not31s ofsmalljob
+work or coordinator cross-job helping. Existing least-active batch fairness
+only runs when a worker returns. Recursive helping was rejected because live
+read/write buffers and AsyncPageWriterthreads would increase while paused
+bodies retained ownership. V12 source implementation is bounded queued-range
+overdecomposition using physicalinputpage work; still<=8live bodies, all-P
+frontier/control memory charged inside the unchanged cap. No production/test
+build duringV11postcal, which was still active at01:05:48UTC.
+
+V11 fulltrackedservice finished01:06:19UTC,EXITED/exit=0,runnergone,userunit
+collected. PostcalR328.0/W3320.4MiB/s; mixedR87.3+W3231.7=3319.0MiB/s.
+Comparedwithprecalmixed3390.7MiB/s, the mixedresult is~2.1%lower, further
+reason not to overinterpret the0.55% inclusivegain. Postcal is now finished;
+V12validation can run once source and tests are frozen.
+
+V12 implementation and validation (01:15 UTC)
+-------------------------------------------
+
+The streaming planner now targets256MiB of physical input page work per
+queued lexicographic range, capped128 ordinals. The executor's active-body
+bound is unchanged (8 in the representative benchmark). Source views and
+their path copies are constructed lazily inside the executing worker;
+non-streaming/progressive retirement keeps the old conservative planning.
+Every queued ordinal's output/frontier/progress controls and actual splitter
+capacities are explicitly charged inside the original route cap. Producer
+payload and reader/writer reservations count only the maximum active bodies.
+Memory pressure reduces the range count, never enlarges the gate. All-P
+producer identities retain independent monotonic publication requirements;
+P128 uses a1056B header with the same4KiB readiness probe/64KiB journal block.
+First/last task-start delay is logged per merge as `range-queue`.
+
+32 focused CTests passed in8.56s, including actual64-range ordered merging
+on8workers, deterministic short-batch fairness, and exception-lifetime tests.
+Two recovery tests passed in5.62s: the streaming crash child explicitly uses
+64 producer ordinals under the benchmark's uncapped resident-workspace mode
+(16 actual executorworkers in that fixture), crashes at the existing hook,
+and recovers correctly. The journal's new128-producer test passed both CTest
+and isolated ASan+UBSan/leak detection. Sanitizer artifacts:
+`/tmp/axiom-journal128-sanitize.OiZ8cvMx`; no production header change for it.
+
+Frozen V12 engine:`/mnt/nvme1/axiom-streaming-v12-engine.IQz003Qj/ycsb`, SHA256
+`9c3a5fca02d3f9cac2648dc515d816ec3b6a4387ed50ee66f79c85ef98336277`.
+Exact base/fulltracked+untracked patch/testlogs are beside the binary.
+Gate:`/mnt/nvme1/axiom-streaming-v12-gate.20260910T011403Z.H1DB4X`, finished
+01:15:11UTC EXITED/exit0; runner516595/benchmark516601 gone.100M load42.3556s
+/2.36096M/s;1M workloadE23.7386s/42,125.5/s;cleanup1.75785s.950,079 scans,
+47,989,651 items,0scan/DB/decodeerrors. Actual15-range jobs retained8active
+workers/producers, first-start16us and last-start~0.74--0.77s. No full-scale
+performance conclusion follows from this correctness gate.
+
+V12 representative candidate launched01:15:47UTC:
+`/mnt/nvme1/axiom-streaming-v12-2b.20260910T011547Z.2bvQiG`; userunit
+`axiom-ycsb-range-e-streaming-v12-2b-20260910T011547Z.service`, runner518187.
+Same2B load-only settings,16clients/cache0/608MiB pipeline/250ms lightprofile.
+Cross-level cohortfusion is OFF; byte-preserving fusedsplit/prefix skip and
+smaller queued ranges are active. No new control. No builds/tests/heavyI/O
+while this run or its calibration is active. V11's completed DB alone was
+deleted after exact trackedexit/PID verification; all evidence and V10 DB
+remain preserved.
+
+V12 load/cleanup result (postcal still active01:36:03UTC):1050.67s/1.90354M
+inserts/s,cleanup8.41762s,process/profileexit0. CPU9643.03user+2783.26system
+=12426.29s; peakRSS3792060KiB (~3.62GiB). FPR0.064209,meanfalsecandidates
+0.066396, consistent withV10quality. This candidate is~2.75%slower onload
+and~3%slower includingcleanup; it does NOT replaceV10 as the verified best.
+
+The scheduling mechanism did work at representative scale: small jobs
+arriving during P128 bigmerges started within~462ms, versus the former~30s
+whole-fold wait. E.g.V12bucket50 P128 producers28.814s; overlapping small
+jobs64/63/62 started after461.8ms/7.0ms/18.1ms and completed before it.
+Large insert-admission pauses (~24.65s max seen) remained, so worker-queue
+starvation was only one dependency, not the complete throughput bottleneck.
+
+The new all-ordinal controls exposed an existing planning cliff: fixedstorage
+above1/3 of the routebudget reduced hashdomains16→8. In a~56M-key merge,
+V12 visited3,145,728 insert AND remove chunks versusV10 1,900,544 each;
+drain2.73s versus1.45s. Fewer batches did~66%MORE chunk visits. Planning
+prep was not the cause (matched~170Mmergeprep0.32s versus0.30s).
+V13 is a bounded planner-only correction under the same exact byte gate:
+enumerate legalpower-of-two hashdomains and block-aligned capacities, retain
+at least reference projected buffer/inner-lane width AND reference map-overlap
+headroom measured at the SAME referencewidth, then prefer greater prefix
+coverage(D*capacity). Exact runtime map-bound scan/admission is unchanged;
+projected concurrency is explicitly not an actual-concurrency guarantee.
+
+Arithmetic caught an important24B-handle detail before validation. ForP31,
+8MiB,bpe11,65536chunks: D8fixed1,991,524,knownbatch2,139,420,residualafter2
+=2,118,244B; D16fixed3,072,868,knownbatch1,645,213,residualafter2=2,025,314B.
+Do NOT weaken the common-width headroom guard simply becauseD16projects3
+buffers vsD8's2. Instead trimD16 by one7250-record block to108750capacity;
+this preservesreferenceheadroom with~50%more nominalprefixcoverage. CPUagent
+is implementing/testing that strict block-trimming variant; no builds/tests
+whileV12postcal remainsactive. All newer source work remainsuncommitted;
+checkpoint862ef70 and frozenV10winner remainavailable.
+
+V12 whole tracked run finished01:36:29UTC, EXITED/exit0. Postcal mixed
+3392.9MiB/s (R134.4/W3258.5), versus3386.1pre; no device-write slowdown
+explains the regression. Settled routing entries=2,000,000,000 exactly;
+zero duplicates/staging/retiring, zero remaining route or compaction workspace
+reservations. Raw routing2,389,542,752B=9.558171008BPE, withfences
+2,623,395,488B=10.493581952BPE. Final occupancy/cadence differs fromV10;
+FPR stays comparable, but lower final bytes are not a throughput victory.
+The completed V12 database alone was removed01:42UTC after fresh exact
+tracked exit, vanished runner518187/YCSB518809, finishedtime.log and userunit
+checks. Logs, profiles, frozen engines and the V10 database are retained.
+
+V13 source frozen01:42UTC. Final peer review strengthened projected inner
+lanes to EXACT reference equality, so common-buffer-width headroom preserves
+the same map-overlap multiplicity, not merely the same residual bytes with
+potentially more simultaneous children. P31D16 capacity108750 has known
+mutation1,569,086B and residual at2buffers2,177,568B >=old2,118,244B;
+projection3buffers/4lanes versus2/4. Actual map-bound admission is unchanged.
+One coordinated build completed successfully; focused tests now running.
+
+V13 validation:34 focused CTests passed9.17s; separate streaming crash recovery
+passed6.46s (35 total). Frozenbinary
+`/mnt/nvme1/axiom-streaming-v13-engine.jdXx9Kyb/ycsb`, SHA256
+`c6fd11c978d6abd5b643cba32f7fb79e91782b0aee9c6fef35e93d8b83fd9347`;
+base/fulltracked+untracked patch and all test/build logs alongside.
+Gate`/mnt/nvme1/axiom-streaming-v13-gate.20260910T014455Z.Pf2Uby` finished
+01:46:03UTC EXITED/exit0, PIDs561766/561772gone.100Mload40.6474s/2.46018M/s;
+1MworkloadE25.2302s/39,635ops/s;cleanup1.59573s.949,931scans/47,936,785items,
+zero scan/DB/decodeerrors. Scanrate is belowV12gate; different completed
+geometry/cadence and gate-scale variance mean this is a correctness result,
+not evidence of representative read or load improvement. Actual queuedP29
+selectedD16 under unchanged8MiB gate, confirming runtime planner activation.
+
+V13 representative2B candidate launched01:46:21UTC, runner563479:
+`/mnt/nvme1/axiom-streaming-v13-2b.20260910T014621Z.CUyjDp`, userunit
+`axiom-ycsb-range-e-streaming-v13-2b-20260910T014621Z.service`.
+Same16clients/cache0/608MiBpipeline/250mslightprofile/fusionOFF. Pre/postcal
+remain enabled; no builds/tests/heavyI/O during any phase. ExistingV10/V8
+controls reused, no new control. Parent throughput objective remains open.
+
+V13 live mechanism check (~56Moutput): P31/D32/cap65,250 produced56.201M,
+864route tasks/859innerbatches,1,769,472insert and same remove locks,
+producer3.168s/drain1.231s/total4.63s. V12P31/D8/cap145,000 produced55.602M,
+384tasks/383innerbatches,3,145,728locks each,producer3.379s/drain2.731s.
+V10P8/D16/cap123,607 produced56.082M,464tasks/464innerbatches,
+1,900,544locks each,producer3.375s/drain1.446s. Corrected grouping reduced
+chunk visits43.75% vsV12 despite morebatches (~7.3%fewer visits/key vsV10).
+Summed insert+remove workerwall26.27s vs41.94s/V12 and30.95s/V10, NOTCPU.
+
+Next source-only candidate drafted during frozenV13 run: single-pass packed
+untouched-run copying. Three published insertion/fused-stable/source-retire
+paths previously scanned continuation bits for every residententry then read
+the same interval again to copy/shift it. A reused16-byte geometry descriptor
+and fixed scalars now select runends and copy the already-loaded word, using
+bounded4/8-byte memcpy accesses and maskededges. No item-sized storage, map
+representation, allocator, lock, ownership or gate changes. In-place-left
+retirement loads each source word before overwriting it; identical spans
+perform no writes. Entries wider than64bits retain the previous caller path.
+New tests cover all1--64BPE/all bitoffsets, separate/overlapping buffers,
+multirunend/underrun/tail/sentinels, protected end pages and read-only identity.
+Root and independent peer reviewed; no blocker; diff check clean. Source is
+frozen but NOT BUILT/TESTED whileV13/calibration is active. No performance
+claim for this candidate yet.
+
+V13 load finished1013.59s/1.97319M/s;cleanup7.80953s,combined1021.39953s.
+VersusV10: +0.80%loadthroughput,+0.66445%inclusive; a small gain, not a
+breakthrough. CPU9471.62user+2641.05system=12112.67s (-1.02%V10),RSSHWM
+3,765,120KiB=3.590698GiB. QueryFPR0.064160/meanfalsecandidates0.066344
+over1Mnegativeprobes. Settledexact2B routes,zero duplicates/staging/retiring
+andzero remainingroute/workspace reservations. Rawrouting2,388,491,792B
+=9.553967168BPE;withfences2,622,991,198B=10.491964792BPE. These raw bytes
+are NOT the allocator-accounted physicalmap10.218938816BPE.
+Postcal remained active02:05:40UTC; no builds/tests until wholetrackedexit.
+
+Important corrected comparison: the earlyV13~449Moutput merge27.95s/drain
+1.71s is NOT comparable to V10's FINAL434Moutput merge36.23s/drain7.53s:
+their residentdestinations were~54M versus930M. Root initially compared these
+in commentary and corrected it explicitly as soon as the mismatch was found.
+The properly matched LAST V13merge has438,177,024output+938,769,136resident
+entries,total36.59s/drain7.74s; V10has434,054,544output+930,452,864resident,
+total36.23s/drain7.53s. That worst-case dependency has NOT improved. The
+independent~56Mmatched grouping comparison above remainsvalid.
+
+250ms samples explain the earlier21.2s admissionpause:500--520.225loadseconds
+(producerphase) averagedR2781/W2881MiB/s,96.4%deviceutil,12.76CPUcores;
+no sample below1GiB/scombined. Route drain520.225--521.931s averaged
+R404/W80MiB/s,8.82cores,~1.5slow-I/Oseconds;metadata0.434s anddelete0.679s.
+Do not call the entire21sstall idle, or use the random-read fiocal mix as a
+universal cap on this sequential compaction mixture.
+
+Prepared-disk-merge prototype is isolated in
+`/home/ubuntu/axiom-prepared-source.G0aN7iJR`, detached862ef70 plus exactV14
+source snapshot `/tmp/axiom-v14-source-before-preparation.patch`.
+Main candidate worktree/build remains independent. Prototype is opt-in,
+disk-only, one prepared successor of an actually draining destination. It
+must retain an existing coordinator slot,8activeproducerbound,source-only
+routeallowance/exclusivephysicallevelownership,private non-authoritative
+artifacts,and unchanged sources until normalactivation. Activation replaces
+the same token; incompatible geometry cancels preparation to avoid a drain
+deadlock. No separate destination-funded allowance or KV remerge is allowed.
+Implementation and tests are pending; no performance claim yet.
+
+V13 wholetrackedEXITED/exit0 at02:06:25UTC; runner563479/YCSB563929gone,
+userunitcollected. PostcalR318.6/W3328.7MiB/s,mixedR126.9/W3258.6=3385.5
+versus3396.1pre; devicewritecal remainsstable. The completedV13 DB alone was
+removed02:07UTC afterexactstatus/PID/unit checks to fundV14. AllV13evidence
+andfrozenbinary remain; historicalV10DB isretained. V14coordinatedbuild passed;
+isolatedpacked-run test passed ASan+UBSan+leakdetection in
+`/tmp/axiom-packedspan-sanitize.qI2VusZ0`. FullfocusedCTestgate nowrunning.
+
+V14 validated35focusedCTestsin11.34s; frozenengine
+`/mnt/nvme1/axiom-streaming-v14-engine.bh7HX1dv/ycsb`,SHA256
+`82265f2d216106a213a0bb1e3618840807a959c17304d2350ddeb8b9a4052dee`.
+Exactbase/fulltracked+untracked patch,test/build/sanitizer logs alongside.
+Gate`/mnt/nvme1/axiom-streaming-v14-gate.20260910T020851Z.JKjMvq` finished
+02:10:02UTC EXITED/exit0;runner607164/YCSB607170gone.100M42.8848s/2.33183M/s;
+1ME25.379s/39,402.7ops/s;cleanup1.63658s.949,634scans/47,941,601items,
+zero scan/DB/decodeerrors. No representativeperformanceclaimfromgate.
+
+V14 2B launched02:10:16UTC,runner608879:
+`/mnt/nvme1/axiom-streaming-v14-2b.20260910T021016Z.ngf4Um`,userunit
+`axiom-ycsb-range-e-streaming-v14-2b-20260910T021016Z.service`.
+Loadstarted02:11:47UTC,YCSB609560. Same16clients/cache0/608MiBpipeline/
+fusionOFF/250mslightprofile;precalR126.6/W3258.7mixed3385.3MiB/s.
+No builds/tests duringthisrun orpostcal. CompareexistingV13/V10controls;
+forlate~440Mfoldcomparisons ALSOmatch~930Mresidentdestination, not just
+outputsize. Preparedprototype source-only inseparatetree continues; it must
+spillcompletedrange metadata when retention would exceedsource-onlycap.
+
+### V14 completed 2B result: packed untouched-run copying
+
+The tracked V14 service finished `EXITED`, `exit=0` at **02:29:42 UTC on
+2026-09-10**, with profiler exit 0. Runner 608879 and YCSB 609560 were gone;
+the user-manager unit was subsequently collected. This was **2B LOAD ONLY**,
+not a representative scan workload. Its separate 100M-load/1M-E correctness
+gate above passed with zero scan, database, or decode errors. No fresh control
+was run, and no builds/tests overlapped the load or either calibration.
+
+The table below is verified against each run's `tracked-service.status`,
+`time.log`, `run.log`, and final `settled` row in `memory-samples.tsv`.
+The comparison runs are the existing V13 and V10 paths recorded above.
+
+| Metric | V10 | V13 | V14 |
+| --- | ---: | ---: | ---: |
+| Load seconds | 1021.740 | 1013.590 | 975.953 |
+| Load inserts/s | 1,957,440 | 1,973,190 | 2,049,280 |
+| Cleanup seconds | 6.44624 | 7.80953 | 6.50667 |
+| Load + cleanup seconds | 1028.18624 | 1021.39953 | 982.45967 |
+| User / system CPU seconds | 9523.75 / 2713.68 | 9471.62 / 2641.05 | 8975.79 / 2294.75 |
+| Total process CPU seconds | 12237.43 | 12112.67 | 11270.54 |
+| Peak RSS KiB (GiB) | 3,794,272 (3.618500) | 3,765,120 (3.590698) | 3,754,064 (3.580154) |
+| Raw routing bytes, excluding fences | 2,402,231,392 | 2,388,491,792 | 2,396,018,704 |
+| Raw routing BPE, excluding fences | 9.608925568 | 9.553967168 | 9.584074816 |
+| Raw routing + logical fence bytes | 2,636,022,940 | 2,622,991,198 | 2,630,363,682 |
+| Raw routing + logical fence BPE | 10.544091760 | 10.491964792 | 10.521454728 |
+| Negative-query FPR, 1M probes | 0.064033 | 0.064160 | 0.063982 |
+| Mean false candidates/query | 0.066209 | 0.066344 | 0.066157 |
+
+V14 improves load throughput **3.8564% over V13 / 4.6915% over V10**;
+including cleanup, **3.9635% / 4.6543%**. Total process CPU falls
+**6.9525% / 7.9011%**, respectively. Its raw routing bytes are 0.3151% above
+V13 and 0.2586% below V10: no different routing-memory class or FPR tradeoff
+is demonstrated. Maximum completed insert latency was **30.752637 seconds**,
+so improved average throughput does not mean the admission stalls disappeared.
+
+Historical-label correction: the earlier V10 paragraph's 2,570,901,664 bytes
+(10.283606656 BPE) and 2,810,012,832 bytes (11.240051328 BPE) are
+`routing_accounted_bytes` and `routing_accounted_bytes_with_fences`, i.e.
+allocator-accounted physical footprints, **not raw logical routing**. The raw
+columns above consistently use `routing_bytes` / `routing_bytes_with_fences`.
+For V14, the separate physical-accounted figures are 2,567,530,656 bytes
+(10.270122624 BPE) and 2,807,192,512 bytes (11.228770048 BPE). Do not mix
+these numerators in a historical comparison.
+
+V14's final settled row has exactly **2,000,000,000 logical entries and physical
+routes**. Duplicate, staging, retiring, and migrating counts are zero;
+route-scratch, map-debt, map-transient, and route-gate live reservations are
+zero. Memtable reserved bytes/live reservations and compaction-workspace
+reserved bytes/live reservations/pending bytes are zero. RSS and virtual-address
+classification reconciliation gaps are zero; route-memory, fence,
+bucket-metadata, and run-metadata-I/O stability flags are all 1. Its final
+logical fence component is 234,344,978 bytes. These are settled live values,
+not claims that the measured transient peaks or caches were zero.
+
+#### Retained 250ms I/O comparison
+
+Recomputed read-only using `bench/analyze_axiom_profile.py RUN --subsecond`
+on the existing `io-cpu-subsecond.tsv` files. Only valid intervals entirely
+inside the logged load window are included; calibration and cleanup are
+excluded. Samples begin about 1.8 seconds into load, so sampled seconds are
+slightly shorter than load runtime. Means are weighted by actual interval
+duration. The profiles are:
+
+- V10: `/home/ubuntu/axiom-profiles/axiom-streaming-v10-2b.fOwbe7Fc`
+- V13: `/home/ubuntu/axiom-profiles/axiom-streaming-v13-2b.Hff0ODCr`
+- V14: `/home/ubuntu/axiom-profiles/axiom-streaming-v14-2b.GfJGprft`
+
+| Load-only 250ms metric | V10 | V13 | V14 |
+| --- | ---: | ---: | ---: |
+| Valid intervals / sampled seconds | 4079 / 1019.750 | 4046 / 1011.500 | 3896 / 974.000 |
+| Mean disk read / write MiB/s | 943.36 / 1545.41 | 973.20 / 1563.12 | 1007.08 / 1619.20 |
+| Mean device utilization | 59.97% | 60.82% | 62.10% |
+| Mean queue depth | 8.63 | 9.13 | 9.69 |
+| Mean process CPU cores | 11.98 | 11.95 | 11.54 |
+| Near-idle seconds | 3.500 (0.3%) | 1.500 (0.1%) | 1.000 (0.1%) |
+| Low-I/O seconds | 81.747 (8.0%) | 73.999 (7.3%) | 61.749 (6.3%) |
+
+Screening thresholds are unchanged: near-idle means R+W <64 MiB/s, queue <1,
+and utilization <20%; low-I/O means R+W <512 MiB/s, queue <4, and utilization
+<80%. These are disk-screening categories, not proof that all selected time
+can be eliminated or that CPU is idle. In particular, V14 still has a
+**6.750-second contiguous low-I/O interval at load 933.889--940.639 seconds**,
+overlapping the final bucket-32 route drain: about R250/W8 MiB/s and
+10.0 process cores. Overall low-I/O time decreased; the worst late drain did
+not disappear. No hardware cache-counter claim is available from this light
+profile, and summed scatter/insert/remove worker-wall timers are not CPU time.
+
+#### Matched late fold: unresolved bottleneck
+
+Match both output and already-resident destination populations. The earlier
+~449M-output, ~54M-resident fold must not be substituted for this late case.
+
+| Final bucket-32 fold metric | V10 | V13 | V14 |
+| --- | ---: | ---: | ---: |
+| Output routes | 434,054,544 | 438,177,024 | 440,299,776 |
+| Already-resident destination routes | 930,452,864 | 938,769,136 | 931,685,184 |
+| Producer phase seconds | 25.973857 | 26.421087 | 26.791960 |
+| Route drain seconds | 7.526554 | 7.741054 | 8.302850 |
+| Total merge seconds | 36.23 | 36.59 | 37.81 |
+| Insert / remove worker-wall seconds | 86.62 / 24.36 | 92.30 / 22.12 | 96.77 / 21.25 |
+| Insert / remove chunk-lock acquisitions | 4,194,304 / 1,048,576 | 2,097,152 / 1,048,576 | 2,097,152 / 1,048,576 |
+
+V14 versus V13 has identical lock counts and slightly more output, but its
+late-fold wall time and drain are worse. This fold does **not** establish the
+single-pass kernel's CPU benefit locally; whole-process CPU is the independent
+measurement supporting reduced total CPU work. The end-to-end gain is real in
+this candidate run, but attributing all of it to this one kernel or claiming
+the serializing dependency solved would overstate the evidence. The prepared
+upstream-work prototype remains a separate, unfinished candidate.
+
+#### Calibration and disposition
+
+| Calibration MiB/s, pre / post | V10 | V13 | V14 |
+| --- | ---: | ---: | ---: |
+| Solo read | 334.2 / 319.5 | 306.3 / 318.6 | 340.5 / 330.1 |
+| Solo write | 3319.6 / 3320.8 | 3337.4 / 3328.7 | 3339.1 / 3302.3 |
+| Mixed read | 126.8 / 131.5 | 137.8 / 126.9 | 126.6 / 135.9 |
+| Mixed write | 3259.1 / 3258.4 | 3258.3 / 3258.6 | 3258.7 / 3258.9 |
+| Mixed combined | 3385.9 / 3389.9 | 3396.1 / 3385.5 | 3385.3 / 3394.8 |
+
+V14 solo/mixed read p99 was 334/561us before and 367/553us afterward.
+Mixed-write calibration stayed essentially unchanged; it neither explains
+the gain as a substantially faster write device nor establishes a universal
+bandwidth ceiling for sequential compaction reads. V14's logs, profile,
+frozen binary, source snapshot, and gate evidence are retained. This result
+advances representative throughput while leaving the late-fold dependency
+and the user's broader performance objective open.

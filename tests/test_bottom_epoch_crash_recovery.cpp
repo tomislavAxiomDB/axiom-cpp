@@ -21,6 +21,14 @@ constexpr uint64_t kBaselineBase = 400000000;
 constexpr uint64_t kBaselineCount = 1500000;
 constexpr uint64_t kCrashBase = 800000000;
 constexpr uint64_t kCrashCount = 3000000;
+// Streaming admission coalesces a complete batch before starting a mutation.
+// With this fixture's 8 MiB route workspace, each of 16 hash domains needs
+// roughly 150K records, so the old sub-million-key cohorts could only drain
+// after their producers finished. Reach the next 8-way (~7.4M-key) cohort:
+// full batches then become eligible well before its output body completes.
+// This is only an insertion ceiling: the child still must exit from the
+// production crash guard after a real batch while a producer remains active.
+constexpr uint64_t kStreamingCrashCount = 12000000;
 constexpr uint64_t kContinuationBase = 1200000000;
 constexpr uint64_t kContinuationCount = 250000;
 
@@ -169,13 +177,28 @@ size_t CountBottomEpochScratch(const std::filesystem::path& data_dir) {
 
 int CrashChild(const std::filesystem::path& data_dir) {
     const char* streaming = std::getenv("AXIOM_ROUTE_STREAMING");
-    ::setenv(streaming && std::strcmp(streaming, "1") == 0
+    const bool stream_routes = streaming && std::strcmp(streaming, "1") == 0;
+    ::setenv(stream_routes
                  ? "AXIOM_CRASH_AFTER_STREAM_ROUTE_BATCH"
                  : "AXIOM_CRASH_AFTER_BOTTOM_SOURCE_DOMAIN_RETIREMENTS", "1", 1);
-    axiom::Database db(TestConfig(data_dir));
-    if (!PutRange(db, kCrashBase, kCrashCount)) return 2;
+    auto config = TestConfig(data_dir);
+    if (stream_routes) {
+        // Force queued ranges on this small fixture, without a benchmark-only
+        // production knob or a multi-gigabyte test load. The64 ordinals retain
+        // distinct frontier/page namespaces; the database executor still caps
+        // live bodies (16 on the32-context test host). Use the normal uncapped
+        // resident mode so the tiny test workspace does not coarsen P back to
+        // a few ranges. Recovery/baseline creation keep the original config.
+        config.merge_partitions = 64;
+        config.resident_pipeline_budget_bytes = 0;
+    }
+    axiom::Database db(config);
+    if (!PutRange(db, kCrashBase,
+                  stream_routes ? kStreamingCrashCount : kCrashCount)) return 2;
     db.Shutdown();
-    std::cerr << "bottom fold did not retire a source hash domain\n";
+    std::cerr << (stream_routes
+        ? "streaming compaction did not finish a batch with active producers\n"
+        : "bottom fold did not retire a source hash domain\n");
     return 3;
 }
 

@@ -28,6 +28,15 @@ static void LogVarintHex(const uint8_t* p, size_t n) {
     std::cerr << std::dec;
 }
 
+bool IsCanonicalStreamVarint(const uint8_t* encoded, size_t bytes) {
+    // DecodeVarint/Next also accept redundant leading groups. Such input must
+    // keep the copying path: compaction historically re-encodes it canonically
+    // instead of preserving the original bytes in its output page layout.
+    return bytes == 1 ||
+        ((encoded[0] & 0x7f) != 0 &&
+         (bytes < VARINT_MAX_BYTES || encoded[0] <= 0x8f));
+}
+
 }  // namespace
 
 SortedRunReader::~SortedRunReader() {
@@ -37,10 +46,17 @@ SortedRunReader::~SortedRunReader() {
 bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std::string& vpmeta_path,
                            bool skip_leading_partial, uint64_t start_page,
                            bool enable_prefetch,
-                           CompactionReadPipeline* read_pipeline) {
+                           CompactionReadPipeline* read_pipeline,
+                           size_t read_chunk_bytes) {
     Close();
     if (sst_paths.empty()) {
         std::cerr << "[SortedRunReader::Open] sst_paths empty" << std::endl;
+        return false;
+    }
+    read_chunk_bytes_ = ResidentBufferBytes(false, read_chunk_bytes);
+    if (read_chunk_bytes_ == 0) {
+        std::cerr << "[SortedRunReader::Open] invalid read chunk size="
+                  << read_chunk_bytes << " (must be page-aligned)" << std::endl;
         return false;
     }
     prefetch_enabled_ = enable_prefetch;
@@ -69,19 +85,19 @@ bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std:
         sst_page_offsets_.push_back(total_pages_);
     }
 
-    void* aligned = ::mmap(nullptr, ReadChunkBytes(), PROT_READ | PROT_WRITE,
+    void* aligned = ::mmap(nullptr, read_chunk_bytes_, PROT_READ | PROT_WRITE,
                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (aligned == MAP_FAILED) {
         std::cerr << "[SortedRunReader::Open] read-buffer mmap failed" << std::endl;
         return false;
     }
-    NameAnonymousVma(aligned, ReadChunkBytes(), "axiom-reader-buffer");
+    NameAnonymousVma(aligned, read_chunk_bytes_, "axiom-reader-buffer");
     read_buffer_ = static_cast<uint8_t*>(aligned);
     if (prefetch_enabled_) {
-        void* aligned2 = ::mmap(nullptr, ReadChunkBytes(), PROT_READ | PROT_WRITE,
+        void* aligned2 = ::mmap(nullptr, read_chunk_bytes_, PROT_READ | PROT_WRITE,
                                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (aligned2 != MAP_FAILED) {
-            NameAnonymousVma(aligned2, ReadChunkBytes(),
+            NameAnonymousVma(aligned2, read_chunk_bytes_,
                              "axiom-reader-buffer");
             spare_buffer_ = static_cast<uint8_t*>(aligned2);   // prefetch target
         }
@@ -128,10 +144,10 @@ bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std:
     current_fd_ = open(sst_paths_[current_sst_index_].c_str(), kODirectFlags);
     if (current_fd_ < 0) {
         std::cerr << "[SortedRunReader::Open] sst open(O_DIRECT) failed path=" << sst_paths_[current_sst_index_] << " errno=" << errno << " " << strerror(errno) << std::endl;
-        (void)::munmap(read_buffer_, ReadChunkBytes());
+        (void)::munmap(read_buffer_, read_chunk_bytes_);
         read_buffer_ = nullptr;
         if (spare_buffer_) {
-            (void)::munmap(spare_buffer_, ReadChunkBytes());
+            (void)::munmap(spare_buffer_, read_chunk_bytes_);
             spare_buffer_ = nullptr;
         }
         return false;
@@ -151,11 +167,11 @@ void SortedRunReader::Close() {
         current_fd_ = -1;
     }
     if (read_buffer_) {
-        (void)::munmap(read_buffer_, ReadChunkBytes());
+        (void)::munmap(read_buffer_, read_chunk_bytes_);
         read_buffer_ = nullptr;
     }
     if (spare_buffer_) {
-        (void)::munmap(spare_buffer_, ReadChunkBytes());
+        (void)::munmap(spare_buffer_, read_chunk_bytes_);
         spare_buffer_ = nullptr;
     }
     pf_fd_ = -1;
@@ -167,6 +183,8 @@ void SortedRunReader::Close() {
     parse_pos_ = 0;
     discarded_prefix_bytes_ = 0;
     run_stream_offset_ = 0;
+    read_chunk_bytes_ = 0;
+    record_view_outstanding_ = false;
     pending_initial_skip_ = false;
     prefetch_enabled_ = true;
     sst_paths_.clear();
@@ -326,7 +344,7 @@ void SortedRunReader::PrimePrefetch() {
         return;
     const uint64_t file_start = sst_page_offsets_[current_sst_index_];
     const uint64_t file_end = sst_page_offsets_[current_sst_index_ + 1];
-    size_t pages = ReadChunkPages();
+    size_t pages = read_chunk_bytes_ / kPageSize;
     pages = std::min<size_t>(pages, static_cast<size_t>(total_pages_ - global_page_));
     pages = std::min<size_t>(pages, static_cast<size_t>(file_end - global_page_));
     if (pages != 0)
@@ -351,10 +369,16 @@ bool SortedRunReader::RefillBuffer() {
     uint64_t file_start_page = sst_page_offsets_[current_sst_index_];
     uint64_t offset_in_file = (global_page_ - file_start_page) * kPageSize;
 
-    size_t pages_to_read = ReadChunkPages();
+    size_t pages_to_read = read_chunk_bytes_ / kPageSize;
     if (global_page_ + pages_to_read > total_pages_) {
         pages_to_read = static_cast<size_t>(total_pages_ - global_page_);
     }
+    // Prefetch clips its request at the current file's physical EOF. Match
+    // that same extent here: asking for the remainder of the whole run made
+    // an already-prefetched short SST tail fail the exact-match check below,
+    // discard that read, and synchronously read the same bytes again.
+    pages_to_read = std::min<size_t>(pages_to_read,
+        static_cast<size_t>(sst_page_offsets_[current_sst_index_ + 1] - global_page_));
     size_t bytes_to_read = pages_to_read * kPageSize;
 
     const off_t seek_off = static_cast<off_t>(offset_in_file);
@@ -446,7 +470,7 @@ bool SortedRunReader::RefillBuffer() {
         const uint64_t next_page = global_page_ + num_pages;
         const uint64_t file_end_page = sst_page_offsets_[current_sst_index_ + 1];
         if (next_page < total_pages_ && next_page < file_end_page) {
-            size_t pf_pages = ReadChunkPages();
+            size_t pf_pages = read_chunk_bytes_ / kPageSize;
             if (next_page + pf_pages > total_pages_)
                 pf_pages = static_cast<size_t>(total_pages_ - next_page);
             if (next_page + pf_pages > file_end_page)
@@ -503,6 +527,12 @@ bool SortedRunReader::EnsurePayload(bool* refilled) {
     return true;
 }
 
+void SortedRunReader::ReleaseRecordView() noexcept {
+    if (!record_view_outstanding_) return;
+    record_view_outstanding_ = false;
+    DiscardConsumedPrefix();
+}
+
 void SortedRunReader::DiscardConsumedPrefix() noexcept {
     if (read_buffer_ == nullptr || parse_pos_ <= discarded_prefix_bytes_)
         return;
@@ -523,8 +553,8 @@ void SortedRunReader::DiscardConsumedBuffer() noexcept {
     if (read_buffer_ == nullptr) return;
     // The current chunk is exhausted. Drop even its retained tail before the
     // buffer becomes the next prefetch target or is reused by a sync read.
-    (void)::madvise(read_buffer_, ReadChunkBytes(), MADV_DONTNEED);
-    discarded_prefix_bytes_ = ReadChunkBytes();
+    (void)::madvise(read_buffer_, read_chunk_bytes_, MADV_DONTNEED);
+    discarded_prefix_bytes_ = read_chunk_bytes_;
 }
 
 bool SortedRunReader::ReadStreamByte(uint8_t* byte, bool* refilled) {
@@ -566,6 +596,9 @@ bool SortedRunReader::CopyStreamBytes(std::vector<uint8_t>* out, size_t count,
 }
 
 bool SortedRunReader::Next(std::vector<uint8_t>& key, std::vector<uint8_t>& value) {
+    // An advance ends the preceding borrow before a refill or prefix discard
+    // can reuse its bytes. Copying callers still own independent vectors.
+    ReleaseRecordView();
     key.clear();
     value.clear();
     if (!read_buffer_ || total_pages_ == 0) return false;
@@ -645,6 +678,77 @@ bool SortedRunReader::Next(std::vector<uint8_t>& key, std::vector<uint8_t>& valu
             return false;
 
         DiscardConsumedPrefix();
+        return true;
+    }
+}
+
+bool SortedRunReader::NextView(RecordView& view,
+                               std::vector<uint8_t>& fallback_key,
+                               std::vector<uint8_t>& fallback_value) {
+    view = {};
+    ReleaseRecordView();
+    if (!read_buffer_ || total_pages_ == 0) return false;
+
+    auto copy_record = [&]() {
+        // The speculative decode below never changes parse_pos_ for a real
+        // record until its entire encoding is known to be contiguous. Thus
+        // Next can handle every refill/oversized case from the original start,
+        // with its existing framing, logging, and error behavior.
+        if (!Next(fallback_key, fallback_value)) return false;
+        view.key_data = fallback_key.data();
+        view.key_size = fallback_key.size();
+        view.value_data = fallback_value.data();
+        view.value_size = fallback_value.size();
+        return true;
+    };
+    if (log_entries_) return copy_record();
+
+    while (true) {
+        last_key_spanned_pages_ = false;
+        last_value_spanned_pages_ = false;
+        if (!EnsurePayload()) return false;
+
+        const size_t record_start = parse_pos_;
+        const auto [key_size, key_varint_size] = DecodeVarint(
+            read_buffer_ + record_start, payload_bytes_ - record_start);
+        if (key_varint_size == 0) return copy_record();
+        if (key_size == 0) {
+            // Same zero-tail sentinel as Next: skip one physical page's
+            // remaining logical payload, not the rest of the whole chunk.
+            parse_pos_ += key_varint_size;
+            constexpr size_t kPayloadPerPage = kPageSize - 2;
+            const size_t in_page =
+                (run_stream_offset_ + parse_pos_) % kPayloadPerPage;
+            if (in_page != 0) parse_pos_ += kPayloadPerPage - in_page;
+            DiscardConsumedPrefix();
+            continue;
+        }
+        if (!IsCanonicalStreamVarint(read_buffer_ + record_start, key_varint_size))
+            return copy_record();
+        const size_t key_start = record_start + key_varint_size;
+        if (key_size > payload_bytes_ - key_start) return copy_record();
+        const size_t value_varint_start = key_start + key_size;
+        const auto [value_size, value_varint_size] = DecodeVarint(
+            read_buffer_ + value_varint_start,
+            payload_bytes_ - value_varint_start);
+        if (value_varint_size == 0) return copy_record();
+        if (!IsCanonicalStreamVarint(read_buffer_ + value_varint_start,
+                                      value_varint_size)) return copy_record();
+        const size_t value_start = value_varint_start + value_varint_size;
+        if (value_size > payload_bytes_ - value_start) return copy_record();
+
+        last_record_sst_index_ = SstIndexForLogicalOffset(
+            run_stream_offset_ + record_start);
+        parse_pos_ = value_start + value_size;
+        view.key_data = read_buffer_ + key_start;
+        view.key_size = key_size;
+        view.value_data = read_buffer_ + value_start;
+        view.value_size = value_size;
+        view.encoded_data = read_buffer_ + record_start;
+        view.encoded_size = parse_pos_ - record_start;
+        // Unlike Next(), do not MADV_DONTNEED the just-consumed prefix here:
+        // it contains the returned pointers, possibly across a discard quantum.
+        record_view_outstanding_ = true;
         return true;
     }
 }

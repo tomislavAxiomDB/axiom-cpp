@@ -104,6 +104,7 @@ int main() {
         std::cerr << "WAL-disabled database created WAL files: " << wal_files << '\n';
         return 1;
     }
+#if AXIOM_INSTRUMENT
     if (stalls.rot_n == 0 || stalls.immut_n < stalls.rot_n ||
         stalls.rot_lock_ns == 0 || stalls.rot_alloc_ns == 0) {
         std::cerr << "rotation diagnostics missing: rotations=" << stalls.rot_n
@@ -112,6 +113,15 @@ int main() {
                   << " rot_alloc_ns=" << stalls.rot_alloc_ns << '\n';
         return 1;
     }
+#else
+    // The benchmark build deliberately compiles these diagnostics out. Keep
+    // validating actual flushes and shard lifecycle independently below.
+    if (stalls.rot_n != 0 || stalls.immut_n != 0 ||
+        stalls.rot_lock_ns != 0 || stalls.rot_alloc_ns != 0) {
+        std::cerr << "disabled rotation diagnostics unexpectedly recorded work\n";
+        return 1;
+    }
+#endif
     if (shard_stats.current_shards != kThreads ||
         shard_stats.shrinks == 0 || shard_stats.grows != 0 ||
         shard_stats.generations < 3) {

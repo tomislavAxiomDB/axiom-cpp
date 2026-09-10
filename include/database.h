@@ -589,6 +589,18 @@ public:
     uint64_t GetFusedL0PromotionCount() const {
         return fused_l0_promotions_.load(std::memory_order_relaxed);
     }
+    uint64_t GetUpperCohortFusionCount() const {
+        return upper_cohort_fusions_.load(std::memory_order_relaxed);
+    }
+    uint64_t GetExactCohortCarryCount() const {
+        return exact_cohort_carries_.load(std::memory_order_relaxed);
+    }
+    uint64_t GetExactCarryLookaheadDecisionCount() const {
+        return exact_carry_lookahead_decisions_.load(std::memory_order_relaxed);
+    }
+    uint32_t GetExactCarryLargestCommittedSourceTier() const {
+        return exact_carry_largest_committed_source_tier_.load(std::memory_order_relaxed);
+    }
     uint64_t GetCoalescedL0FlushCount() const {
         return coalesced_l0_flushes_.load(std::memory_order_relaxed);
     }
@@ -1116,6 +1128,10 @@ private:
     // bounded queue tail for the compaction worker.
     std::atomic<bool> force_flush_active_{false};
     std::atomic<uint64_t> fused_l0_promotions_{0};
+    std::atomic<uint64_t> upper_cohort_fusions_{0};
+    std::atomic<uint64_t> exact_cohort_carries_{0};
+    std::atomic<uint64_t> exact_carry_lookahead_decisions_{0};
+    std::atomic<uint32_t> exact_carry_largest_committed_source_tier_{0};
     std::atomic<uint64_t> coalesced_l0_flushes_{0};
     std::atomic<uint64_t> coalesced_l0_input_sets_{0};
     std::atomic<uint64_t> coalesced_l0_max_batch_{0};

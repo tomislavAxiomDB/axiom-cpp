@@ -1,8 +1,12 @@
 #include "trl_map.h"
+#include "streaming_route_journal.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <string>
 #include <thread>
@@ -24,9 +28,119 @@ bool ExpectRoute(axiom::TRLMap& map, uint64_t hash, uint16_t value,
     return false;
 }
 
+bool CheckIndependentProducerAliasFrontiers() {
+    // Two physical source values contribute to each key. Their provenance
+    // crosses an eight-byte mask boundary; the keys alias at the complete
+    // source predicate but belong to independently publishing producers.
+    constexpr uint16_t source = 0;
+    constexpr uint16_t wide_source = 64;
+    constexpr uint16_t destination = 65;
+    constexpr uint64_t fast_hash = UINT64_C(0x91a2c00000001234);
+    constexpr uint64_t slow_hash = UINT64_C(0x91a2c00012345678);
+    constexpr size_t mask_bytes = 9;
+    axiom::TRLMap map(uint64_t{1} << 14, 4, 7, 1, "", false);
+    map.SetInsertDeltaCap(0);
+    for (uint16_t value : {source, wide_source, destination})
+        map.NotifyBucketCreated(value);
+    const std::array<uint64_t, 2> source_hashes{fast_hash, slow_hash};
+    for (uint16_t value : {source, wide_source}) {
+        auto hashes = source_hashes;  // PutHashBatch may sort its caller's input.
+        map.PutHashBatch(hashes.data(), hashes.size(), value, std::string());
+    }
+    std::vector<uint16_t> input_values(65);
+    for (size_t i = 0; i < input_values.size(); ++i)
+        input_values[i] = static_cast<uint16_t>(i);
+
+    char directory[] = "/tmp/axiom-producer-alias-XXXXXX";
+    if (::mkdtemp(directory) == nullptr) return false;
+    struct DirectoryGuard {
+        const char* path;
+        ~DirectoryGuard() { ::rmdir(path); }
+    } directory_guard{directory};
+    axiom::detail::StreamingRouteJournal journal(
+        std::string(directory) + "/routes", mask_bytes, nullptr, false, 2);
+    auto append = [&](uint64_t hash, uint64_t page, size_t producer) {
+        uint8_t* mask = journal.Append(hash, page, producer);
+        mask[0] = 1;
+        mask[8] = 1;
+        journal.Seal();
+    };
+    append(fast_hash, 13, 1);
+    append(slow_hash, 2, 0);
+    std::array<std::atomic<uint64_t>, 2> frontiers;
+    frontiers[0].store(0, std::memory_order_relaxed);
+    frontiers[1].store(13, std::memory_order_release);
+    auto frontier = [&](size_t producer) {
+        return frontiers[producer].load(std::memory_order_acquire);
+    };
+    auto relocate_one = [&](uint64_t expected_hash, bool expect_early) {
+        const uint8_t* records = nullptr;
+        size_t count = 0;
+        bool early = false;
+        if (!journal.PeekPublished(2, frontier, &records, &count, &early) ||
+            count != 1 || early != expect_early) {
+            std::cerr << "producer alias readiness mismatch\n";
+            return false;
+        }
+        uint64_t hash;
+        std::array<uint8_t, mask_bytes> provenance;
+        std::memcpy(&hash, records, sizeof(hash));
+        std::memcpy(provenance.data(), records + sizeof(hash), mask_bytes);
+        if (hash != expected_hash || provenance.front() != 1 ||
+            provenance.back() != 1) {
+            std::cerr << "producer alias provenance mismatch\n";
+            return false;
+        }
+        auto freeze = map.AcquireSweepWidthFreeze();
+        const auto stats = map.RelocatePublishedHashBatchWidthFrozen(
+            &hash, provenance.data(), 1, mask_bytes, destination, input_values,
+            -1, true);
+        if (stats.source_routes != 2 || stats.inserted_routes != 1 ||
+            stats.removed_routes != 2) {
+            std::cerr << "producer alias route conservation mismatch\n";
+            return false;
+        }
+        journal.Consume();
+        return true;
+    };
+
+    if (!relocate_one(fast_hash, true)) return false;
+    if (!ExpectRoute(map, fast_hash, destination, true, "fast producer") ||
+        !ExpectRoute(map, slow_hash, source, true, "unpublished slow producer") ||
+        !ExpectRoute(map, slow_hash, wide_source, true, "unpublished wide source"))
+        return false;
+    {
+        auto freeze = map.AcquireSweepWidthFreeze();
+        if (map.CountPackedEntriesForValuesWidthFrozen({source, wide_source}) != 2 ||
+            map.CountPackedEntriesForValuesWidthFrozen({destination}) != 1)
+            return false;
+    }
+    // Finishing the fast producer does not authorize the next block, whose
+    // data belongs solely to the still-unpublished slow producer.
+    frontiers[1].store(UINT64_MAX, std::memory_order_release);
+    const uint8_t* records = nullptr;
+    size_t count = 0;
+    if (journal.PeekPublished(2, frontier, &records, &count)) {
+        std::cerr << "finished producer released another producer's routes\n";
+        return false;
+    }
+    frontiers[0].store(2, std::memory_order_release);
+    if (!relocate_one(slow_hash, false)) return false;
+    {
+        auto freeze = map.AcquireSweepWidthFreeze();
+        if (map.CountPackedEntriesForValuesWidthFrozen({source, wide_source}) != 0 ||
+            map.CountPackedEntriesForValuesWidthFrozen({destination}) != 2 ||
+            journal.readable_records() != 0)
+            return false;
+    }
+    return ExpectRoute(map, fast_hash, destination, true, "both producers") &&
+           ExpectRoute(map, slow_hash, destination, true, "both producers");
+}
+
 }  // namespace
 
 int main() {
+    if (!CheckIndependentProducerAliasFrontiers()) return 1;
     // bitSpacePower=14 and lookahead=4: these hashes deliberately share the
     // complete 18-bit predicate stored by the map while differing below it.
     // They model unrelated keys in different key-range/frontier batches that

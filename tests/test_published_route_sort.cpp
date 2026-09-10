@@ -19,13 +19,18 @@ struct Record {
     }
 };
 
-bool Check(size_t n, size_t width, unsigned pattern, bool small_leaves) {
+bool Check(size_t n, size_t width, unsigned pattern, bool small_leaves,
+           unsigned known_prefix_bits = 0) {
     constexpr uint64_t kGuard = UINT64_C(0xfeedface98765432);
     constexpr uint8_t kMaskGuard = 0xe7;
     std::vector<uint64_t> hashes(n + 2, kGuard);
     std::vector<uint8_t> masks(n * width + 2, kMaskGuard);
     std::vector<Record> expected(n), actual(n);
     std::mt19937_64 random(1234567 + n * 31 + pattern);
+    const uint64_t prefix_mask = known_prefix_bits == 0 ? UINT64_C(0) :
+        (known_prefix_bits == 64 ? UINT64_MAX :
+         UINT64_MAX << (64 - known_prefix_bits));
+    constexpr uint64_t kSharedPrefix = UINT64_C(0x91a2b3c4d5e6f780);
     for (size_t i = 0; i < n; ++i) {
         uint64_t hash = random();
         switch (pattern) {
@@ -37,6 +42,7 @@ bool Check(size_t n, size_t width, unsigned pattern, bool small_leaves) {
             case 6: hash = (hash & 255) | UINT64_C(0xfedcba9876543200); break;
             default: break;
         }
+        hash = (hash & ~prefix_mask) | (kSharedPrefix & prefix_mask);
         hashes[i + 1] = hash;
         expected[i].hash = hash;
         for (size_t b = 0; b < width; ++b) {
@@ -45,13 +51,26 @@ bool Check(size_t n, size_t width, unsigned pattern, bool small_leaves) {
             expected[i].mask[b] = byte;
         }
     }
+    // The skipped passes encounter only one nonempty bucket, so their removal
+    // should preserve even the previous tie permutation (beyond the required
+    // coupled multiset invariant). Keep this reference allocation test-only.
+    auto unskipped_hashes = hashes;
+    auto unskipped_masks = masks;
+    axiom::detail::SortPublishedRecordsInPlace(
+        unskipped_hashes.data() + 1,
+        width == 0 ? nullptr : unskipped_masks.data() + 1,
+        n, width, small_leaves);
     axiom::detail::SortPublishedRecordsInPlace(
         hashes.data() + 1, width == 0 ? nullptr : masks.data() + 1,
-        n, width, small_leaves);
+        n, width, small_leaves, known_prefix_bits);
     if (hashes.front() != kGuard || hashes.back() != kGuard ||
         masks.front() != kMaskGuard || masks.back() != kMaskGuard ||
         !std::is_sorted(hashes.begin() + 1, hashes.end() - 1)) {
         std::cerr << "sort order or guard failure\n";
+        return false;
+    }
+    if (hashes != unskipped_hashes || masks != unskipped_masks) {
+        std::cerr << "prefix skip changed the unskipped coupled ordering\n";
         return false;
     }
     for (size_t i = 0; i < n; ++i) {
@@ -96,7 +115,8 @@ bool CheckPartition(size_t n, size_t width, unsigned prefix, unsigned child_bits
         axiom::detail::SortPublishedRecordsInPlace(
             hashes.data() + 1 + boundaries[lane],
             width ? masks.data() + 1 + boundaries[lane] * width : nullptr,
-            boundaries[lane + 1] - boundaries[lane], width, true);
+            boundaries[lane + 1] - boundaries[lane], width, true,
+            prefix + child_bits);
     }
     if (hashes.front() != kGuard || hashes.back() != kGuard ||
         masks.front() != 0xe7 || masks.back() != 0xe7 ||
@@ -141,12 +161,49 @@ int main() {
     std::cout << "published route sort: " << cases
               << " cases passed; fixed scratch bytes="
               << axiom::detail::kPublishedRadixFixedScratchBytes << '\n';
+    size_t prefix_cases = 0;
+    for (bool small_leaves : {false, true})
+        for (unsigned prefix = 0; prefix <= 64; ++prefix)
+            for (size_t width : {0u, 1u, 2u, 8u, 9u})
+                for (size_t n : {0u, 1u, 2u, 31u, 32u, 33u, 257u, 4096u})
+                    for (unsigned pattern = 0; pattern < 7; ++pattern) {
+                        if (!Check(n, width, pattern, small_leaves, prefix)) {
+                            std::cerr << "prefix sort: n=" << n << " width=" << width
+                                      << " pattern=" << pattern << " prefix=" << prefix
+                                      << " small_leaves=" << small_leaves << '\n';
+                            return 1;
+                        }
+                        ++prefix_cases;
+                    }
+    // Argument checks must also run on empty/singleton batches and before the
+    // all-equal shortcut. Neither rejection may touch any caller-owned bytes.
+    for (unsigned invalid_prefix : {65u, ~0u})
+        for (size_t n : {0u, 1u, 2u})
+            for (bool small_leaves : {false, true}) {
+                std::array<uint64_t, 4> hashes{11, 9, 7, 5};
+                std::array<uint8_t, 4> masks{0xe7, 0xa5, 0x5a, 0xe7};
+                const auto before_hashes = hashes;
+                const auto before_masks = masks;
+                bool rejected = false;
+                try {
+                    axiom::detail::SortPublishedRecordsInPlace(
+                        hashes.data() + 1, masks.data() + 1, n, 1,
+                        small_leaves, invalid_prefix);
+                } catch (const std::invalid_argument&) {
+                    rejected = true;
+                }
+                if (!rejected || hashes != before_hashes || masks != before_masks)
+                    return 1;
+            }
+    std::cout << "known-prefix route sort: " << prefix_cases
+              << " cases passed, including every prefix width 0..64\n";
     size_t partition_cases = 0;
     for (size_t n : {0u, 1u, 33u, 8192u})
         for (size_t width : {0u, 1u, 9u})
-            for (unsigned prefix : {0u, 7u, 11u, 56u})
+            for (unsigned prefix : {0u, 1u, 6u, 7u, 8u, 11u, 16u, 55u, 56u, 63u})
                 for (unsigned bits : {1u, 4u, 8u})
                     for (bool skewed : {false, true}) {
+                        if (prefix + bits > 64) continue;
                         if (!CheckPartition(n, width, prefix, bits, skewed)) {
                             std::cerr << "partition lost order/provenance: n=" << n
                                       << " width=" << width << " prefix=" << prefix

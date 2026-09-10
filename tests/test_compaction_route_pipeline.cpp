@@ -1,5 +1,6 @@
 #include "compaction_route_pipeline.h"
 #include "compaction.h"
+#include "streaming_route_journal.h"
 #include "trl_map.h"
 
 #include <algorithm>
@@ -33,6 +34,136 @@ int main() {
     const auto epoch_plan = axiom::PlanExternalRouteEpoch(2, 8);
     if (epoch_plan.desired_partitions != 8) {
         std::cerr << "external route epoch plan mismatch\n";
+        return 1;
+    }
+    const auto short_plan = axiom::PlanExternalRouteEpoch(2, 8, 1ULL << 30);
+    const auto long_plan = axiom::PlanExternalRouteEpoch(2, 8, 16ULL << 30);
+    const auto maximum_plan = axiom::PlanExternalRouteEpoch(2, 8, UINT64_MAX);
+    if (short_plan.desired_partitions != 8 || short_plan.active_partitions != 8 ||
+        long_plan.desired_partitions != 64 || long_plan.active_partitions != 8 ||
+        maximum_plan.desired_partitions != 128 || maximum_plan.active_partitions != 8) {
+        std::cerr << "queued work decomposition changed the live worker bound\n";
+        return 1;
+    }
+    constexpr uint64_t ordinal_extra = 8192;
+    const uint64_t original_controls = axiom::StreamingRouteFixedBytes(8, 8, 16, ordinal_extra);
+    const uint64_t queued_controls = axiom::StreamingRouteFixedBytes(128, 8, 16, ordinal_extra);
+    if (queued_controls - original_controls != 120u * (4096u + ordinal_extra) ||
+        queued_controls >= (8u << 20) ||
+        axiom::StreamingRouteFixedBytes(8, 9, 16, ordinal_extra) != UINT64_MAX ||
+        axiom::StreamingRouteFixedBytes(128, 8, 16, UINT64_MAX) != UINT64_MAX) {
+        std::cerr << "queued ordinals acquired producer buffers or escaped the fixed gate\n";
+        return 1;
+    }
+
+    // V12's queued controls pushed this measured 31-ordinal / 8 MiB epoch
+    // across the old one-third cliff: 8 domains visited 66% more packed
+    // chunks despite executing fewer route batches. Sixteen domains and
+    // 116,000-record nominal buffers fit the SAME gate. With24-byte handles,
+    // one block is trimmed to108,750 records to preserve overlap headroom at
+    // the SAME reference buffer AND inner-lane width, not at the candidate's
+    // larger buffer projection. The equality assertion below also preserves
+    // map-overlap multiplicity, rather than merely a minimum CPU lane count.
+    constexpr uint64_t streaming_limit = 8u << 20;
+    const auto streaming_reference = axiom::PlanStreamingRouteDomains(
+        streaming_limit, 31, 8, 8220, 1, false, 11, 65536, 3, 16, 16, true);
+    const auto streaming_coalesced = axiom::PlanStreamingRouteDomains(
+        streaming_limit, 31, 8, 8220, 1, false, 11, 65536, 6, 16, 16, true);
+    const uint64_t streaming_handle_bytes = axiom::TrlEntriesHandleSlotBytes();
+    const size_t expected_streaming_capacity =
+        streaming_handle_bytes == 24 ? 108750 : 116000;
+    if (streaming_reference.domain_count != 8 ||
+        streaming_reference.records_per_buffer != 145000 ||
+        streaming_reference.fixed_bytes != 1991524 ||
+        streaming_coalesced.domain_count != 16 ||
+        streaming_coalesced.records_per_buffer != expected_streaming_capacity ||
+        streaming_coalesced.fixed_bytes != 3072868 ||
+        streaming_coalesced.projected_buffers < streaming_reference.projected_buffers ||
+        streaming_coalesced.projected_buffers < 3 ||
+        streaming_coalesced.inner_lanes != streaming_reference.inner_lanes ||
+        streaming_coalesced.inner_lanes != 4 ||
+        streaming_limit - streaming_coalesced.fixed_bytes -
+            streaming_reference.projected_buffers * streaming_coalesced.known_mutation_bytes <
+                streaming_reference.map_headroom_bytes) {
+        std::cerr << "streaming queued-control domain cliff remains or spent parallel headroom\n";
+        return 1;
+    }
+    if (streaming_handle_bytes == 24 &&
+        (streaming_reference.known_mutation_bytes != 2139420 ||
+         streaming_reference.projected_buffers != 2 ||
+         streaming_reference.map_headroom_bytes != 2118244 ||
+         streaming_coalesced.known_mutation_bytes != 1569086 ||
+         streaming_coalesced.projected_buffers != 3 ||
+         streaming_limit - streaming_coalesced.fixed_bytes -
+             2u * streaming_coalesced.known_mutation_bytes != 2177568)) {
+        std::cerr << "streaming24-byte-handle/common-width rounding regression\n";
+        return 1;
+    }
+    // Independently reconstruct the exact, page-rounded known batch charge;
+    // the remaining headroom is NOT a promise that arbitrary map overlap fits.
+    auto check_streaming_projection = [](const axiom::StreamingRouteDomainPlan& plan,
+            uint64_t limit, size_t producers, size_t mask, bool stable,
+            uint32_t bpe, uint64_t chunks, unsigned mutation_bits, size_t workers) {
+        using Journal = axiom::detail::StreamingRouteJournal;
+        if (plan.domain_count == 0 || plan.projected_buffers == 0) return false;
+        const size_t block = (Journal::kBlockBytes - sizeof(Journal::Header) -
+            producers * sizeof(uint64_t)) / (8u + mask);
+        if (plan.records_per_buffer % block != 0 ||
+            plan.domain_count != (size_t{1} << plan.domain_bits) ||
+            chunks % plan.domain_count != 0 || plan.fixed_bytes >= limit)
+            return false;
+        using Wide = unsigned __int128;
+        const Wide raw = (Wide{plan.records_per_buffer} * (8u + mask) + 4095u) &
+            ~Wide{4095u};
+        const Wide whole = raw + axiom::TRLMap::PublishedRelocationScratchUpperBound(
+            plan.records_per_buffer, mask, stable, true) +
+            axiom::RouteDestinationDebtUpperBound(plan.records_per_buffer, bpe,
+                chunks / plan.domain_count);
+        if (whole > limit - plan.fixed_bytes) return false;
+        const auto inner = axiom::PlanExternalRouteInnerParallel(
+            static_cast<uint64_t>(whole), limit - plan.fixed_bytes, 0,
+            plan.records_per_buffer, mask, block, plan.domain_bits, mutation_bits,
+            std::max<size_t>(1, workers / 4u), false);
+        const Wide mutation = whole + inner.scratch_extra_bytes;
+        return mutation == plan.known_mutation_bytes &&
+            inner.lanes == plan.inner_lanes &&
+            Wide{plan.fixed_bytes} + plan.projected_buffers * mutation +
+                plan.map_headroom_bytes == limit;
+    };
+    if (!check_streaming_projection(streaming_coalesced, streaming_limit,
+            31, 1, false, 11, 65536, 16, 16)) {
+        std::cerr << "streaming plan lost exact scratch/debt/alignment charges\n";
+        return 1;
+    }
+    // Queued ordinals change the block's requirement header, not the number
+    // of live producer buffers. Cover wide provenance, stable actions, a
+    // non-round byte limit, the maximum task count, and a narrow source prefix.
+    const auto queued_streaming = axiom::PlanStreamingRouteDomains(
+        streaming_limit + 37, 128, 8, 8222, 2, true, 13, 65536, 6, 16, 16, true);
+    const auto narrow_streaming = axiom::PlanStreamingRouteDomains(
+        streaming_limit, 31, 8, 8220, 1, false, 11, 65536, 2, 2, 16, true);
+    if (!check_streaming_projection(queued_streaming, streaming_limit + 37,
+            128, 2, true, 13, 65536, 16, 16) ||
+        narrow_streaming.domain_count == 0 || narrow_streaming.domain_count > 4 ||
+        narrow_streaming.domain_bits > 2 || narrow_streaming.inner_lanes != 1) {
+        std::cerr << "streaming plan exceeded a producer, byte, or chunk-prefix boundary\n";
+        return 1;
+    }
+    // Admission refusal is explicit and arithmetic cannot wrap into a cheap
+    // plan. No partial journal or record buffer is created for these cases.
+    if (axiom::PlanStreamingRouteDomains(128u << 10, 1, 1, 0, 1,
+            false, 11, 65536, 6, 16, 16, true).domain_count != 0 ||
+        axiom::PlanStreamingRouteDomains(UINT64_MAX, 128, 8, UINT64_MAX, 1,
+            false, 11, 65536, 6, 16, 16, true).domain_count != 0 ||
+        axiom::PlanStreamingRouteDomains(UINT64_MAX, SIZE_MAX, 8, 0, 1,
+            false, 11, 65536, 6, 16, 16, true).domain_count != 0 ||
+        axiom::PlanStreamingRouteDomains(UINT64_MAX, 128, 8, 0, SIZE_MAX,
+            false, 11, 65536, 6, 16, 16, true).domain_count != 0 ||
+        axiom::PlanStreamingRouteDomains(streaming_limit, 31, 8, 8220, 1,
+            false, 11, 65535, 6, 16, 16, true).domain_count != 0 ||
+        axiom::PlanStreamingRouteDomains(streaming_limit, 31, 8, 8220, 1,
+            false, 11, 65536, 6, 5, 16, true).domain_count != 0) {
+        std::cerr << "unfunded or overflowed streaming plan was admitted\n";
         return 1;
     }
 

@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Candidate only. Compare 2b with the completed 127447c checkpoint; do not
-# launch a replacement control. All engine settings other than streaming match.
+# Candidate only. V18's verified sorting/cached-prefix implementation is the
+# baseline; reuse its completed run rather than launching a replacement control.
 set -euo pipefail
 stream_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 case ${1:-} in
   gate) stream_records=100000000; stream_ops=1000000; stream_phases='load run'; stream_workload=E; stream_free=40 ;;
-  2b) stream_records=2000000000; stream_ops=2000000000; stream_phases=load; stream_workload=A; stream_free=400 ;;
+  # V19 exhausted442GiB before completing2B. Keep that observed peak plus headroom.
+  2b) stream_records=2000000000; stream_ops=2000000000; stream_phases=load; stream_workload=A; stream_free=600 ;;
   *) printf 'usage: bash %s gate|2b\n' "$0" >&2; exit 2 ;;
 esac
 stream_fiocal=/mnt/nvme1/fio_frontier_test
@@ -15,6 +16,19 @@ stream_fiocal=/mnt/nvme1/fio_frontier_test
 if [[ $1 == gate ]]; then stream_fiocal="${stream_root}/.disabled-gate-fiocal"; fi
 stream_extra_env='AXIOM_IO_SCHED_MODE=off AXIOM_SCAN_IO_SCHED=0 AXIOM_RUNMETA_PRUNE_SYNC=0 AXIOM_SCAN_PROGRESS=1 AXIOM_SCAN_DEFER_COVERED=1 AXIOM_PUBLISHED_SORT_SMALL_LEAVES=1 AXIOM_PACE_COALESCE=1 AXIOM_ROUTE_INNER_PARALLEL=1 AXIOM_ROUTE_STREAMING=1'
 stream_extra_env+=" AXIOM_PHASE_TRACE=${AXIOM_STREAMING_PROFILE:-0}"
+case ${AXIOM_STREAMING_FUSE_UPPER_COHORTS:-0} in
+  0|1) ;;
+  *) printf 'AXIOM_STREAMING_FUSE_UPPER_COHORTS must be 0 or 1\n' >&2; exit 2 ;;
+esac
+stream_extra_env+=" AXIOM_FUSE_UPPER_COHORTS=${AXIOM_STREAMING_FUSE_UPPER_COHORTS:-0}"
+case ${AXIOM_STREAMING_EXACT_COHORT_CARRY:-0} in
+  0|1) ;;
+  *) printf 'AXIOM_STREAMING_EXACT_COHORT_CARRY must be 0 or 1\n' >&2; exit 2 ;;
+esac
+if [[ ${AXIOM_STREAMING_EXACT_COHORT_CARRY:-0} == 1 && ${AXIOM_STREAMING_FUSE_UPPER_COHORTS:-0} == 1 ]]; then
+  printf 'Select exact-K carry or full+full fusion, not both\n' >&2; exit 2
+fi
+stream_extra_env+=" AXIOM_EXACT_COHORT_CARRY=${AXIOM_STREAMING_EXACT_COHORT_CARRY:-0}"
 exec env \
   RANGE_E_REPO_ROOT="${stream_root}" \
   RANGE_E_YCSB="${AXIOM_STREAMING_YCSB:-${stream_root}/build-ycsb/ycsb}" \

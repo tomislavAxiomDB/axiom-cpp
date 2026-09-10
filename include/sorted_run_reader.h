@@ -44,10 +44,14 @@ public:
     // fence key is <= the bound, so it can only land at or before the first
     // needed record; MergePartition's existing advance-past-lower-bound loop
     // remains as the correctness backstop.
+    // read_chunk_bytes: zero retains the process default; an explicit size
+    // must be a nonzero multiple of 4096. Invalid sizes fail Open rather than
+    // rounding up beyond a caller's aggregate reader-memory reservation.
     bool Open(const std::vector<std::string>& sst_paths, const std::string& vpmeta_path,
               bool skip_leading_partial = false, uint64_t start_page = 0,
               bool enable_prefetch = true,
-              CompactionReadPipeline* read_pipeline = nullptr);
+              CompactionReadPipeline* read_pipeline = nullptr,
+              size_t read_chunk_bytes = 0);
 
     // Issue the first chunk without consuming it. Cooperative MergePartition
     // calls this on every opened cursor before asking any cursor for its first
@@ -60,7 +64,37 @@ public:
     // Returns true if a pair was read; false when the run is exhausted or on error.
     bool Next(std::vector<uint8_t>& key, std::vector<uint8_t>& value);
 
-    // After Next() returned true, report whether that key or value spanned page boundaries (refill).
+    struct RecordView {
+        const uint8_t* key_data = nullptr;
+        size_t key_size = 0;
+        const uint8_t* value_data = nullptr;
+        size_t value_size = 0;
+        // Non-null only for a record borrowed from the current read buffer.
+        // Contains canonical key/value varints and the original payload, with page
+        // headers already stripped. No second encoded-record buffer exists.
+        const uint8_t* encoded_data = nullptr;
+        size_t encoded_size = 0;
+
+        bool IsBorrowed() const { return encoded_data != nullptr; }
+    };
+
+    // Stream a record without copying when its complete encoding is in the
+    // current read buffer. A cross-refill/noncanonical record (or logging mode) uses
+    // the SAME key/value vectors supplied by a traditional Next() caller as
+    // its fallback storage; the reader adds no record-sized allocation.
+    //
+    // All returned pointers remain valid until this reader's next Next(),
+    // NextView(), Open(), Close(), or destruction. Other readers and this
+    // reader's asynchronous spare-buffer prefetch do not invalidate them.
+    // Keep fallback_key/fallback_value alive and unmodified while using the
+    // view. On the borrowed path those vectors are left completely unchanged;
+    // on fallback they have Next()'s overwrite semantics. On failure view is
+    // reset to empty. As with Next(), advances on one reader are single-owner.
+    bool NextView(RecordView& view, std::vector<uint8_t>& fallback_key,
+                  std::vector<uint8_t>& fallback_value);
+
+    // After Next()/NextView() returned true, report whether that key or value
+    // required a reader refill. Physical pages inside one chunk are contiguous.
     bool LastKeySpannedPages() const { return last_key_spanned_pages_; }
     bool LastValueSpannedPages() const { return last_value_spanned_pages_; }
 
@@ -86,9 +120,13 @@ public:
 
     // Conservative resident admission for one open cursor.  Prefetch normally
     // owns both the current and spare chunks; mmap failure may make the real
-    // footprint smaller, never larger.
-    static size_t ResidentBufferBytes(bool enable_prefetch) {
-        const size_t chunk = ReadChunkBytes();
+    // footprint smaller, never larger. Pass the same optional chunk size as
+    // Open. Zero is returned for an invalid explicit size, which Open rejects.
+    static size_t ResidentBufferBytes(bool enable_prefetch,
+                                      size_t read_chunk_bytes = 0) {
+        const size_t chunk = read_chunk_bytes == 0
+            ? ReadChunkBytes() : read_chunk_bytes;
+        if (chunk == 0 || chunk % kPageSize != 0) return 0;
         if (!enable_prefetch) return chunk;
         return chunk > static_cast<size_t>(-1) / 2
             ? static_cast<size_t>(-1) : chunk * 2;
@@ -131,6 +169,7 @@ private:
                           size_t* byte_count, bool* refilled = nullptr);
     bool CopyStreamBytes(std::vector<uint8_t>* out, size_t count,
                          bool* refilled = nullptr);
+    void ReleaseRecordView() noexcept;
     void DiscardConsumedPrefix() noexcept;
     void DiscardConsumedBuffer() noexcept;
     size_t SstIndexForLogicalOffset(size_t logical_offset) const;
@@ -181,6 +220,7 @@ private:
     size_t last_record_sst_index_ = 0;
 
     uint8_t* read_buffer_ = nullptr;       // O_DIRECT-aligned; payload compacted in place
+    size_t read_chunk_bytes_ = 0;         // exact allocation/read size for this cursor
     // KV stream inside read_buffer_ after its per-page two-byte headers have
     // been compacted away. Keeping a second chunk-sized logical vector here
     // duplicated every live reader's payload solely to make it contiguous.
@@ -188,6 +228,9 @@ private:
     size_t parse_pos_ = 0;
     size_t discarded_prefix_bytes_ = 0;
     size_t run_stream_offset_ = 0;         // logical offset represented by read_buffer_[0]
+    // NextView may expose consumed bytes. Do not discard that prefix until
+    // the next advance has ended the caller's borrow; no extra buffer is held.
+    bool record_view_outstanding_ = false;
 
     double refill_seconds_ = 0.0;           // cumulative RefillBuffer wall time
     bool last_key_spanned_pages_ = false;   // last returned KV had key that crossed pages

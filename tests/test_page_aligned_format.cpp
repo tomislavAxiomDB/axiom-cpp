@@ -1,5 +1,6 @@
 #include "bucket_id_allocator.h"
 #include "compaction.h"
+#include "compaction_executor.h"
 #include "database.h"
 #include "flush.h"
 #include "sorted_run_reader.h"
@@ -119,6 +120,65 @@ bool ValidatePhysicalPacking(const std::string& path, size_t expected_records) {
         }
     }
     return records == expected_records;
+}
+
+bool CheckQueuedRangeOutput(const std::filesystem::path& directory) {
+    std::filesystem::create_directories(directory);
+    constexpr size_t records = 8000;
+    std::error_code error;
+    for (size_t input = 0; input < 2; ++input) {
+        auto table = std::make_unique<axiom::Memtable>(4u << 20, 130);
+        for (size_t i = 0; i < records; i += input == 0 ? 1 : 2) {
+            const auto key = KeyFor(i);
+            const auto value = ValueFor(i + (input == 0 ? 0 : records));
+            if (table->Put(key.data(), key.size(), value.data(), value.size(),
+                    input * records + i + 1) != axiom::Memtable::PutResult::kInserted)
+                return false;
+        }
+        const auto metadata = axiom::FlushMemtables({table.get()},
+            "bucket-" + std::to_string(input), directory.string(),
+            16, 16, 3, nullptr, error, nullptr, input == 0);
+        if (!metadata || error) return false;
+    }
+    axiom::BucketIdAllocator allocator(directory.string(), 7);
+    if (!allocator.RegisterCompactedRun(0, 1, records, error) || error ||
+        !allocator.RegisterCompactedRun(1, records + 1, 2 * records, error) || error)
+        return false;
+    // The production planner supplies more ordinals than workers for large
+    // inputs. Request the same shape directly on a small deterministic mixed-
+    // format fixture: no benchmark-sized load or test-only production knob.
+    axiom::CompactionExecutor executor(8, 64);
+    const auto output = axiom::CompactRuns(
+        directory.string(), {"bucket-0", "bucket-1"}, &allocator,
+        16, 16, 3, true, nullptr, error,
+        -1, 0, nullptr, -1, -1, nullptr, 64, nullptr,
+        std::nullopt, std::nullopt, nullptr, nullptr, 0,
+        nullptr, nullptr, nullptr, nullptr, nullptr, &executor);
+    if (!output || error) return false;
+    const auto stats = executor.GetStats();
+    if (stats.tasks <= 8 || stats.peak_workers > 8 ||
+        stats.active_workers != 0 || stats.queued_tasks != 0) {
+        std::cerr << "queued range fixture did not retain eight live bodies\n";
+        return false;
+    }
+    std::vector<std::string> paths;
+    for (uint64_t id : output->sstable_ids)
+        paths.push_back(SstablePath(directory, output->bucket_id, id));
+    axiom::SortedRunReader reader;
+    if (!reader.Open(paths, (directory / (output->bucket_id + ".vpmeta")).string(),
+                     false, 0, false)) return false;
+    std::vector<uint8_t> key, value;
+    for (size_t i = 0; i < records; ++i) {
+        const auto expected_key = KeyFor(i);
+        const auto expected_value = ValueFor(i + (i % 2 == 0 ? records : 0));
+        if (!reader.Next(key, value) ||
+            !std::equal(key.begin(), key.end(), expected_key.begin(), expected_key.end()) ||
+            !std::equal(value.begin(), value.end(), expected_value.begin(), expected_value.end())) {
+            std::cerr << "queued range coverage/recency mismatch at " << i << '\n';
+            return false;
+        }
+    }
+    return !reader.Next(key, value);
 }
 
 }  // namespace
@@ -330,6 +390,7 @@ int main() {
         reopened.Shutdown();
     }
 
+    if (!CheckQueuedRangeOutput(data_dir / "queued-ranges")) return 1;
     std::cout << "page-aligned format test passed: records=" << kRecords
               << " records_per_page=" << kRecordsPerPage
               << " tail_bytes="

@@ -265,6 +265,15 @@ if(BUILD_TESTING)
     )
     target_link_libraries(test_sorted_run_reader_seek PRIVATE axiom_core)
     add_test(NAME sorted_run_reader_seek COMMAND test_sorted_run_reader_seek)
+
+    add_executable(test_sorted_run_reader_view
+        tests/test_sorted_run_reader_view.cpp
+    )
+    target_link_libraries(test_sorted_run_reader_view PRIVATE axiom_core)
+    set_property(TARGET test_sorted_run_reader_view APPEND_STRING PROPERTY
+        LINK_FLAGS " -Wl,--wrap=pread")
+    add_test(NAME sorted_run_reader_view COMMAND test_sorted_run_reader_view)
+    set_tests_properties(sorted_run_reader_view PROPERTIES TIMEOUT 30)
     set_tests_properties(flush_pipeline PROPERTIES TIMEOUT 60)
 
     add_executable(test_trl_wide_retirement
@@ -351,12 +360,42 @@ if(BUILD_TESTING)
     add_test(NAME geometric_deepening COMMAND test_geometric_deepening)
     set_tests_properties(geometric_deepening PROPERTIES TIMEOUT 120)
 
+    add_executable(test_upper_cohort_fusion tests/test_upper_cohort_fusion.cpp)
+    target_link_libraries(test_upper_cohort_fusion PRIVATE axiom_core)
+    add_test(NAME upper_cohort_fusion COMMAND test_upper_cohort_fusion)
+    set_tests_properties(upper_cohort_fusion PROPERTIES TIMEOUT 120)
+    add_test(NAME exact_cohort_carry COMMAND test_upper_cohort_fusion --exact-carry)
+    set_tests_properties(exact_cohort_carry PROPERTIES TIMEOUT 120)
+
+    add_executable(test_exact_carry_lookahead tests/test_exact_carry_lookahead.cpp)
+    target_link_libraries(test_exact_carry_lookahead PRIVATE axiom_core)
+    add_test(NAME exact_carry_lookahead COMMAND test_exact_carry_lookahead)
+    set_tests_properties(exact_carry_lookahead PROPERTIES TIMEOUT 120)
+
+    add_executable(test_weighted_reader_buffers tests/test_weighted_reader_buffers.cpp)
+    target_include_directories(test_weighted_reader_buffers PRIVATE include)
+    add_test(NAME weighted_reader_buffers COMMAND test_weighted_reader_buffers)
+    set_tests_properties(weighted_reader_buffers PROPERTIES TIMEOUT 30)
+
     add_executable(test_memtable_budget
         tests/test_memtable_budget.cpp
     )
     target_link_libraries(test_memtable_budget PRIVATE axiom_core)
     add_test(NAME memtable_budget COMMAND test_memtable_budget)
     set_tests_properties(memtable_budget PROPERTIES TIMEOUT 10)
+
+    add_executable(test_byte_key_order tests/test_byte_key_order.cpp)
+    target_include_directories(test_byte_key_order PRIVATE include)
+    add_test(NAME byte_key_order COMMAND test_byte_key_order)
+    set_tests_properties(byte_key_order PROPERTIES TIMEOUT 60)
+
+    add_executable(bench_byte_key_order EXCLUDE_FROM_ALL bench/bench_byte_key_order.cpp)
+    target_include_directories(bench_byte_key_order PRIVATE include)
+
+    add_executable(test_merge_key_prefix tests/test_merge_key_prefix.cpp)
+    target_link_libraries(test_merge_key_prefix PRIVATE axiom_core)
+    add_test(NAME merge_key_prefix COMMAND test_merge_key_prefix)
+    set_tests_properties(merge_key_prefix PROPERTIES TIMEOUT 120)
 
     add_executable(test_memtable_shard_leases
         tests/test_memtable_shard_leases.cpp
@@ -428,6 +467,9 @@ if(BUILD_TESTING)
     add_executable(test_packed_route_bits tests/test_packed_route_bits.cpp)
     target_include_directories(test_packed_route_bits PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME packed_route_bits COMMAND test_packed_route_bits)
+    add_executable(test_merge_cursor_tournament tests/test_merge_cursor_tournament.cpp)
+    target_include_directories(test_merge_cursor_tournament PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    add_test(NAME merge_cursor_tournament COMMAND test_merge_cursor_tournament)
     set_tests_properties(streaming_route_journal PROPERTIES TIMEOUT 30)
 
     add_executable(test_fd_cache_epoch

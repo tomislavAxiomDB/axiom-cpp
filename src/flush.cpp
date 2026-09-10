@@ -6,6 +6,7 @@
 #include "trl_map.h"
 #include "trl_segment_io.h"
 #include "async_page_writer.h"
+#include "byte_key_order.h"
 #include <fstream>
 #include <algorithm>
 #include <array>
@@ -240,11 +241,23 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         snapshot_record_count += snapshot.size();
     profile.records_snapshotted = snapshot_record_count;
 
-    std::vector<RecordIterator> iterators;
-    std::vector<RecordIterator> end_iterators;
+    struct FlushCursor {
+        RecordIterator current;
+        RecordIterator end;
+        uint64_t key_prefix = 0;
+        void RefreshPrefix() {
+            if (current == end) { key_prefix = 0; return; }
+            const MemSpan key = current->key();
+            key_prefix = detail::KeyPrefix8(key.data, key.len);
+        }
+    };
+    // Bundle the existing two iterators and one fixed prefix per shard. No
+    // per-record cached-key array or additional snapshot is introduced.
+    std::vector<FlushCursor> cursors;
+    cursors.reserve(snapshots.size());
     for (const auto& snap : snapshots) {
-        iterators.push_back(snap.begin());
-        end_iterators.push_back(snap.end());
+        cursors.push_back({snap.begin(), snap.end(), 0});
+        cursors.back().RefreshPrefix();
     }
 
     // Winner tree over the current head of every sorted snapshot. The old
@@ -255,35 +268,39 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     // record loop. Equal keys choose the lower shard first; the loop below
     // consumes the entire equal-key group and independently selects its newest
     // sequence number, preserving the previous deterministic tie behavior.
-    const size_t no_iterator = iterators.size();
+    const size_t no_iterator = cursors.size();
     size_t merge_leaf_base = 1;
-    while (merge_leaf_base < iterators.size()) merge_leaf_base <<= 1;
+    while (merge_leaf_base < cursors.size()) merge_leaf_base <<= 1;
     std::vector<size_t> merge_tree(merge_leaf_base * 2, no_iterator);
-    const auto compare_keys = [](const MemSpan& a, const MemSpan& b) {
-        const uint32_t n = a.len < b.len ? a.len : b.len;
-        const int c = n ? std::memcmp(a.data, b.data, n) : 0;
-        if (c != 0) return c;
-        return a.len < b.len ? -1 : (a.len > b.len ? 1 : 0);
+    const auto compare_key = [](const FlushCursor& cursor, uint64_t prefix, const MemSpan& key) {
+        if (cursor.key_prefix != prefix) return cursor.key_prefix < prefix ? -1 : 1;
+        const MemSpan current = cursor.current->key();
+        return detail::CompareKeyBytesAfterPrefix(cursor.key_prefix, current.data, current.len,
+                                                  prefix, key.data, key.len);
     };
     const auto choose_winner = [&](size_t a, size_t b) {
         if (a == no_iterator) return b;
         if (b == no_iterator) return a;
-        const int order = compare_keys(iterators[a]->key(), iterators[b]->key());
+        // Do not touch record headers/bytes when cached ordering is decisive.
+        if (cursors[a].key_prefix != cursors[b].key_prefix)
+            return cursors[a].key_prefix < cursors[b].key_prefix ? a : b;
+        const int order = compare_key(cursors[a], cursors[b].key_prefix, cursors[b].current->key());
         if (order < 0) return a;
         if (order > 0) return b;
         return std::min(a, b);
     };
-    for (size_t i = 0; i < iterators.size(); ++i) {
-        if (iterators[i] != end_iterators[i]) merge_tree[merge_leaf_base + i] = i;
+    for (size_t i = 0; i < cursors.size(); ++i) {
+        if (cursors[i].current != cursors[i].end) merge_tree[merge_leaf_base + i] = i;
     }
     for (size_t node = merge_leaf_base; node-- > 1;) {
         merge_tree[node] = choose_winner(merge_tree[node * 2],
                                          merge_tree[node * 2 + 1]);
     }
     const auto advance_merge_iterator = [&](size_t i) {
-        ++iterators[i];
+        ++cursors[i].current;
+        cursors[i].RefreshPrefix();
         size_t node = merge_leaf_base + i;
-        merge_tree[node] = iterators[i] == end_iterators[i] ? no_iterator : i;
+        merge_tree[node] = cursors[i].current == cursors[i].end ? no_iterator : i;
         while ((node >>= 1) != 0) {
             merge_tree[node] = choose_winner(merge_tree[node * 2],
                                              merge_tree[node * 2 + 1]);
@@ -463,8 +480,9 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     // bytes, so the winning record remains safe while its leaf is repaired.
     while (merge_tree[1] != no_iterator) {
         const size_t first_idx = merge_tree[1];
-        const MemSpan min_key = iterators[first_idx]->key();
-        const MemtableRecord* winner_record = &*iterators[first_idx];
+        const MemSpan min_key = cursors[first_idx].current->key();
+        const uint64_t min_prefix = cursors[first_idx].key_prefix;
+        const MemtableRecord* winner_record = &*cursors[first_idx].current;
         uint64_t winner_seq = winner_record->sequence_number();
 
         // Drain every shard whose current head has this key. Each memtable is
@@ -472,14 +490,14 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         // complete duplicate group.
         do {
             const size_t current_idx = merge_tree[1];
-            const MemtableRecord* current_record = &*iterators[current_idx];
+            const MemtableRecord* current_record = &*cursors[current_idx].current;
             if (current_record->sequence_number() > winner_seq) {
                 winner_record = current_record;
                 winner_seq = current_record->sequence_number();
             }
             advance_merge_iterator(current_idx);
         } while (merge_tree[1] != no_iterator &&
-                 iterators[merge_tree[1]]->key() == min_key);
+                 compare_key(cursors[merge_tree[1]], min_prefix, min_key) == 0);
 
         // The sealed arena owns these bytes until this flush returns. Keep
         // spans all the way into the page buffer: materializing key, value,

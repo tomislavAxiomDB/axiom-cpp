@@ -11,6 +11,8 @@
 #include "io_account.h"
 #include "uring_read.h"   // per-thread io_uring for foreground page reads
 #include "compaction.h"
+#include "sorted_run_reader.h"
+#include "compaction_cohort_order.h"
 #include "debug_flight_recorder.h"
 #include "varint.h"
 #include "vma_name.h"
@@ -4737,7 +4739,7 @@ bool Database::TryCompactOneTier() {
     // livelocked during the drain: tier 0 stayed at trigger, bounced off tier
     // 1's full range every pass, and tier 1 was never scanned — observed at
     // 10M scale as flush backpressure exhausting its deadline.)
-    struct Cand { double occupancy; size_t tier; uint32_t k; bool fused_ready; bool fold; };
+    struct Cand { double occupancy; size_t tier; uint32_t k; bool fused_ready; bool fold; bool exact_carry; };
     const bool fold_ok = IdleFoldEligible();
     // Idle L0 close comes first: it produces the flush that makes the open
     // generation mergeable, and the next pass sees it as an ordinary L0 merge.
@@ -4764,6 +4766,12 @@ bool Database::TryCompactOneTier() {
     uint64_t geometry_epoch =
         tier_geometry_epoch_.load(std::memory_order_acquire);
     const size_t num_tiers = bucket_id_allocator_->NumTiers();
+    const char* carry_env = std::getenv("AXIOM_EXACT_COHORT_CARRY");
+    const char* carry_stream = std::getenv("AXIOM_ROUTE_STREAMING");
+    const bool exact_carry_enabled = carry_env != nullptr && std::strcmp(carry_env, "1") == 0 &&
+        carry_stream != nullptr && std::strcmp(carry_stream, "1") == 0 &&
+        geometric_front_insertion_enabled_ && trl_map_ != nullptr &&
+        compaction_executor_ != nullptr && compaction_executor_->route_pipeline() != nullptr;
     for (size_t t = 0; t < num_tiers; ++t) {
         const uint32_t k = RunsPerMergeForTier(static_cast<uint32_t>(t));
         if (k == 0) continue;
@@ -4836,6 +4844,26 @@ bool Database::TryCompactOneTier() {
             if (p > max_runs_pct) max_runs_pct = p;
         }
         bool fold = false;
+        // Compose the last incoming run with K-1 existing lower runs, never
+        // the old full+full K+1 cohort. Downstream must already have room; a
+        // rejected carry falls through to ordinary upstream admission below.
+        // This moves that SAME nominal K-record cohort earlier, not a larger
+        // cohort or an extra value ID. All source/destination claims and
+        // immutable cohort identities are revalidated before any mutation.
+        bool exact_carry = exact_carry_enabled && t >= 1 && t + 2 < num_tiers &&
+            k >= 2 && runs == k - 1u && TierHasRoomFor(static_cast<uint32_t>(t + 1)) &&
+            (t == 1 ? L0GenerationReadyOnDisk() :
+                bucket_id_allocator_->GetCompleteRunsInTier(static_cast<uint32_t>(t - 1)).size() ==
+                    RunsPerMergeForTier(static_cast<uint32_t>(t - 1)));
+        if (exact_carry) {
+            // Avoid metadata/file snapshot work for an already-owned chain.
+            // This is only an inexpensive prefilter; the actual claim below
+            // repeats all ownership checks under the same mutex.
+            std::lock_guard<std::mutex> lock(compacting_mutex_);
+            exact_carry = merging_tiers_.count(static_cast<uint32_t>(t - 1)) == 0 &&
+                merging_tiers_.count(static_cast<uint32_t>(t)) == 0 &&
+                merging_tiers_.count(static_cast<uint32_t>(t + 1)) == 0;
+        }
         const bool below_trigger = (runs < k && !fused_ready);
         // DEMAND-DRIVEN, NOT FILL-DRIVEN. Being full is necessary but NOT sufficient: a
         // tier spills only when something upstream actually needs room in it.
@@ -4864,8 +4892,8 @@ bool Database::TryCompactOneTier() {
         // deepest is served first, freeing space from the bottom up. The recursion
         // terminates at the stable bottom; when its ownership trigger fires, one
         // new graded destination is established before the fold proceeds.
-        if (below_trigger ||
-            (!fused_ready && !TierWantsMerge(static_cast<uint32_t>(t)))) {
+        if (!exact_carry && (below_trigger ||
+            (!fused_ready && !TierWantsMerge(static_cast<uint32_t>(t))))) {
             // Not a demand-driven candidate. IDLE FOLD: tiers 1..(bottom-3) with
             // enough complete runs merge them down while the write path is
             // quiet (DatabaseConfig::fold_idle_ms). L0 keeps its generation
@@ -4880,7 +4908,7 @@ bool Database::TryCompactOneTier() {
         const auto [lo, hi] = bucket_id_allocator_->TierRange(static_cast<uint32_t>(t));
         const double range = static_cast<double>(hi - lo + 1);
         cands.push_back({static_cast<double>(physical_runs) / range,
-                         t, k, fused_ready, fold});
+                         t, k, fused_ready, fold, exact_carry});
     }
     // Publish unconditionally, then wake stop-stalled writers only when pressure FELL.
     // Shares flush_backlog_cv_ with the flush-queue term deliberately: one gate, one
@@ -4900,6 +4928,9 @@ bool Database::TryCompactOneTier() {
     }
     std::sort(cands.begin(), cands.end(),
               [](const Cand& a, const Cand& b) {
+                  // Claim a ready exact-K composition before its ordinary
+                  // upstream merge writes the very intermediate run we skip.
+                  if (a.exact_carry != b.exact_carry) return a.exact_carry;
                   if (a.occupancy != b.occupancy) return a.occupancy > b.occupancy;
                   // Deepest-ready-first frees destination capacity before an
                   // upstream producer claims its batch. The L0 generation ring
@@ -4936,7 +4967,6 @@ bool Database::TryCompactOneTier() {
         // level(s), output level, its pre-merge count, and the output tier.
         // Marked after the claim finalizes, unmarked in unclaim (every exit
         // path), ratio recorded at commit.
-        uint32_t merge_input_li = 0;
         uint64_t merge_inputs_n = 0;
         int merge_out_li = -1;
         uint64_t merge_out_prev_n = 0;
@@ -4948,7 +4978,154 @@ bool Database::TryCompactOneTier() {
         uint64_t active_incoming_bound = 0;
         uint32_t active_incoming_keff = 0;
         uint64_t active_incoming_drain_hold = 0;
+        uint64_t carry_bypassed_records_bound = 0;
         uint32_t source_routing_level = RoutingLevelForTier(static_cast<uint32_t>(t));
+        std::optional<uint32_t> fused_upstream_tier;
+        std::optional<CompactionSourceFusion> source_fusion;
+        std::vector<uint32_t> merge_source_levels;
+
+        // Snapshot optional upstream inputs OUTSIDE compacting_mutex_. Exact
+        // file sizes are metadata-only I/O, but thousands of stats must never
+        // serialize foreground admission or unrelated merge claims. Revalidate
+        // every immutable metadata identity and complete cohort under the claim.
+        std::vector<BucketIdAllocator::TierRun> fusion_lower_runs;
+        std::vector<BucketIdAllocator::TierRun> fusion_upper_runs;
+        std::vector<std::shared_ptr<const BucketMetadata>> fusion_images;
+        uint64_t fusion_lower_bytes = 0;
+        uint64_t fusion_upper_bytes = 0;
+        std::optional<uint64_t> fusion_l0_generation;
+        uint32_t fusion_upstream_level = 0;
+        auto snapshot_fusion_upstream = [&]() {
+            auto upstream = bucket_id_allocator_->GetCompleteRunsInTier(
+                static_cast<uint32_t>(t - 1));
+            if (t != 1) return upstream;
+
+            // Disk-only means the SAME final ownership boundary as normal L0
+            // promotion: NotifyL0Complete follows destruction of the source
+            // MemtableSet and release of its reservation. Never consult or pin
+            // a queued/active set to manufacture a complete generation.
+            std::vector<BucketIdAllocator::TierRun> generation_runs;
+            if (upstream.empty() || !upstream.front().generation_seq)
+                return generation_runs;
+            const uint64_t generation = *upstream.front().generation_seq;
+            const uint32_t level = L0RoutingLevel(generation);
+            const auto layout = trl_map_->GetLevelLayout();
+            const uint32_t k = config_.k_l0;
+            const uint64_t first_value = static_cast<uint64_t>(level) * k;
+            if (level >= layout.size() || k == 0 ||
+                first_value + k - 1u > UINT16_MAX ||
+                layout[level].cfg.valueMin != first_value ||
+                layout[level].cfg.valueMax != first_value + k - 1u)
+                return generation_runs;
+            std::vector<uint8_t> slots(k, 0), values(k, 0);
+            for (const auto& run : upstream) {
+                const bool same_level = run.id >= first_value && run.id < first_value + k;
+                if (!run.generation_seq || *run.generation_seq != generation) {
+                    if (same_level) return std::vector<BucketIdAllocator::TierRun>{};
+                    continue;
+                }
+                if (!same_level || !run.generation_slot ||
+                    *run.generation_slot >= k || run.generation_span != 1 ||
+                    slots[*run.generation_slot] || values[run.id - first_value])
+                    return std::vector<BucketIdAllocator::TierRun>{};
+                slots[*run.generation_slot] = 1;
+                values[run.id - first_value] = 1;
+                generation_runs.push_back(run);
+            }
+            if (generation_runs.size() != k)
+                return std::vector<BucketIdAllocator::TierRun>{};
+            // Exactly K distinct completed physical IDs cover the level's
+            // ENTIRE routable interval. The allocator cannot reserve any of
+            // those occupied IDs for an incomplete/newer generation, including
+            // a generation wrapping onto this modulo slot. Consequently there
+            // is no unclaimed physical value (and hence no foreign routed
+            // value) in the level we will freeze/reset. Other L0 generations
+            // have disjoint value intervals and remain entirely unowned.
+            return generation_runs;
+        };
+        const char* fusion_env = std::getenv("AXIOM_FUSE_UPPER_COHORTS");
+        const char* streaming_env = std::getenv("AXIOM_ROUTE_STREAMING");
+        bool fusion_candidate = (c.exact_carry || (fusion_env != nullptr &&
+            std::strcmp(fusion_env, "1") == 0)) && streaming_env != nullptr &&
+            std::strcmp(streaming_env, "1") == 0 &&
+            geometric_front_insertion_enabled_ && trl_map_ != nullptr &&
+            compaction_executor_ != nullptr && compaction_executor_->route_pipeline() != nullptr &&
+            t >= 1 && t + 2 < num_tiers && !c.fold && !c.fused_ready &&
+            TierHasRoomFor(static_cast<uint32_t>(t + 1));
+        if (fusion_candidate) {
+            fusion_lower_runs = bucket_id_allocator_->GetCompleteRunsInTier(
+                static_cast<uint32_t>(t));
+            fusion_upper_runs = snapshot_fusion_upstream();
+            const uint32_t upstream_k = RunsPerMergeForTier(static_cast<uint32_t>(t - 1));
+            fusion_candidate = fusion_lower_runs.size() == c.k - static_cast<uint32_t>(c.exact_carry) && upstream_k != 0 &&
+                               fusion_upper_runs.size() == upstream_k;
+            if (fusion_candidate) {
+                if (t == 1) {
+                    fusion_l0_generation = fusion_upper_runs.front().generation_seq;
+                    fusion_upstream_level = L0RoutingLevel(*fusion_l0_generation);
+                } else {
+                    fusion_upstream_level = RoutingLevelForTier(static_cast<uint32_t>(t - 1));
+                }
+            }
+            if (fusion_candidate) {
+                std::shared_lock<std::shared_mutex> metadata_lock(bucket_metadata_mutex_);
+                for (const auto* cohort : {&fusion_lower_runs, &fusion_upper_runs}) {
+                    for (const auto& run : *cohort) {
+                        const auto found = bucket_metadata_.find(static_cast<uint16_t>(run.id));
+                        if (found == bucket_metadata_.end() || found->second == nullptr ||
+                            found->second->sstable_ids.empty() ||
+                            found->second->leading_partial ||
+                            !found->second->published_key_ranges.empty()) {
+                            fusion_candidate = false;
+                            break;
+                        }
+                        fusion_images.push_back(found->second);
+                    }
+                    if (!fusion_candidate) break;
+                }
+            }
+            if (fusion_candidate) {
+                for (size_t i = 0; i < fusion_images.size(); ++i) {
+                    const auto& meta = *fusion_images[i];
+                    uint64_t& bytes = i < fusion_lower_runs.size()
+                        ? fusion_lower_bytes : fusion_upper_bytes;
+                    for (uint64_t sid : meta.sstable_ids) {
+                        std::ostringstream path;
+                        path << config_.data_directory << '/' << meta.bucket_id << '-'
+                             << std::hex << std::setfill('0') << std::setw(4) << sid << ".sst";
+                        std::error_code size_error;
+                        const uint64_t size = std::filesystem::file_size(path.str(), size_error);
+                        if (size_error || size == 0 || size > (64ULL << 20) ||
+                            size % 4096 != 0 || size > UINT64_MAX - bytes) {
+                            fusion_candidate = false;
+                            break;
+                        }
+                        bytes += size;
+                    }
+                    if (!fusion_candidate) break;
+                }
+                // Full+full adds an extra nominal run and must bound its
+                // size. Exact-K replaces the missing final run instead: the
+                // ordinary next merge would contain this same cohort even
+                // when regrading gives it a larger physical size. Reader and
+                // route workspace caps remain independently enforced below.
+                fusion_candidate = fusion_candidate && (c.exact_carry || UpperCompactionFusionFits(
+                    fusion_upper_bytes, fusion_lower_bytes, c.k));
+            }
+        }
+        if (c.exact_carry)
+            std::cerr << "[tiering] exact-carry-opportunity source-tier=" << t
+                      << " lower-runs=" << fusion_lower_runs.size()
+                      << " upper-runs=" << fusion_upper_runs.size()
+                      << " upper-max-seq=" << (fusion_upper_runs.empty() ? 0 : fusion_upper_runs.back().max_seq)
+                      << '\n';
+        if (c.exact_carry && !fusion_candidate) {
+            std::cerr << "[tiering] exact-carry-declined source-tier=" << t
+                      << " reason=snapshot-or-byte-bound lower-runs=" << fusion_lower_runs.size()
+                      << " upper-runs=" << fusion_upper_runs.size()
+                      << " lower-bytes=" << fusion_lower_bytes << " upper-bytes=" << fusion_upper_bytes << '\n';
+            continue;
+        }
         auto requeue_fused_sets = [&]() {
             if (fused_sets.empty()) return;
             const size_t count = fused_sets.size();
@@ -5004,7 +5181,7 @@ bool Database::TryCompactOneTier() {
             auto runs = bucket_id_allocator_->GetCompleteRunsInTier(
                 static_cast<uint32_t>(t));
             if (runs.empty() ||
-                (t != 0 && runs.size() < c.k && !c.fused_ready && !c.fold))
+                (t != 0 && runs.size() < c.k - static_cast<uint32_t>(c.exact_carry) && !c.fused_ready && !c.fold))
                 continue;
             if (t == 0 && runs.front().generation_seq) {
                 const uint64_t generation = *runs.front().generation_seq;
@@ -5074,11 +5251,11 @@ bool Database::TryCompactOneTier() {
                 for (const auto& r : runs) {
                     if (compacting_ids_.count(r.id)) continue;
                     claimed.push_back(r.id);
-                    if (claimed.size() == c.k) break;
+                    if (claimed.size() == c.k - static_cast<uint32_t>(c.exact_carry)) break;
                 }
                 logical_claimed = claimed.size();
             }
-            if (logical_claimed + fused_sets.size() != c.k &&
+            if (logical_claimed + fused_sets.size() != c.k - static_cast<uint32_t>(c.exact_carry) &&
                 !(c.fold && logical_claimed >= config_.fold_min_runs)) {
                 claimed.clear();
                 continue;
@@ -5103,6 +5280,200 @@ bool Database::TryCompactOneTier() {
                                                     std::memory_order_release);
                 return false;
             }
+            // Consume an extra cohort only when it is already complete and
+            // still has the exact incarnation measured above. Failure merely
+            // chooses the ordinary merge; it never waits for fusion to become
+            // possible or changes the existing demand/deepening policy.
+            if (fusion_candidate &&
+                merging_tiers_.count(static_cast<uint32_t>(t - 1)) == 0) {
+                const auto upstream = snapshot_fusion_upstream();
+                auto same_cohort = [](const auto& before, const auto& now) {
+                    return before.size() == now.size() &&
+                        std::equal(before.begin(), before.end(), now.begin(),
+                            [](const auto& a, const auto& b) {
+                                return a.id == b.id && a.min_seq == b.min_seq &&
+                                       a.max_seq == b.max_seq &&
+                                       a.generation_seq == b.generation_seq &&
+                                       a.generation_slot == b.generation_slot &&
+                                       a.generation_span == b.generation_span;
+                            });
+                };
+                bool same = same_cohort(fusion_lower_runs, runs) &&
+                            same_cohort(fusion_upper_runs, upstream) &&
+                            claimed.size() == fusion_lower_runs.size();
+                for (const auto& run : upstream)
+                    same = same && compacting_ids_.count(run.id) == 0;
+                // Disk records use RUN rank, not individual operation sequence
+                // numbers. Adjacent run envelopes normally overlap by a few
+                // in-flight operations. Preserve separation in BOTH actual
+                // orderings: min_seq-derived caller rank for ordinary disk
+                // merges, max_seq for point/scan reads (also disk cursor rank
+                // when memory inputs participate). Do not require the stronger
+                // and false condition of disjoint operation envelopes.
+                CompactionCohortOrder lower_order, upstream_order, destination_order;
+                for (const auto& run : runs)
+                    lower_order.Observe(run.min_seq, run.max_seq);
+                for (const auto& run : upstream)
+                    upstream_order.Observe(run.min_seq, run.max_seq);
+                for (const auto& run : bucket_id_allocator_->GetCompleteRunsInTier(
+                         static_cast<uint32_t>(t + 1)))
+                    destination_order.Observe(run.min_seq, run.max_seq);
+                same = same && CompactionFusionPreservesRecency(
+                    lower_order, upstream_order, destination_order);
+                {
+                    std::shared_lock<std::shared_mutex> metadata_lock(bucket_metadata_mutex_);
+                    for (const auto& image : fusion_images) {
+                        const auto found = bucket_metadata_.find(
+                            static_cast<uint16_t>(image->bucket_number));
+                        same = same && found != bucket_metadata_.end() &&
+                               found->second == image;
+                    }
+                }
+                const uint64_t lower_entries = trl_map_->GetLevelPackedEntryCount(source_routing_level);
+                const uint64_t destination_entries = trl_map_->GetLevelPackedEntryCount(
+                    RoutingLevelForTier(static_cast<uint32_t>(t + 1)));
+                const uint64_t upstream_entries = c.exact_carry
+                    ? trl_map_->GetLevelPackedEntryCount(fusion_upstream_level) : 0;
+                const unsigned __int128 ordinary_entries =
+                    static_cast<unsigned __int128>(lower_entries) + destination_entries +
+                    upstream_entries;
+                const unsigned __int128 ordinary_route_bytes = (ordinary_entries + 7u) / 8u;
+                // Sufficient condition for the ordinary lower merge to use
+                // the external representation too. Do not invent an 8 MiB
+                // fixed floor for a merge that would have stayed in memory.
+                // Exact-K's union budget includes its missing run while that
+                // run still resides in the exclusively claimed upper level.
+                // Retaining the lower-only record witness is conservative for
+                // extremely imbalanced cohorts, but matches runtime admission.
+                const size_t ordinary_stride = 8u + (c.k + 7u) / 8u;
+                same = same && lower_entries > ordinary_route_bytes / (2u * ordinary_stride);
+                // Keep the ordinary range concurrency. Additional cursors
+                // divide the same aggregate aligned read-buffer allowance;
+                // reject fusion if even one page per cursor cannot fit.
+                same = same && UpperCompactionFusionReadChunkBytes(
+                    c.k, claimed.size() + upstream.size(),
+                    SortedRunReader::ResidentBufferBytes(false)) != 0;
+                // A greedy small carry can consume the last free slot below
+                // it before that level ever sees a full upstream cohort. One
+                // ORDINARY promotion instead fills our missing Kth slot and
+                // enables the larger existing two-source carry on the next
+                // scheduler pass. Prefer that only when the promotion is
+                // already runnable; this decision owns/reserves/waits for
+                // nothing, and every later claim revalidates normal guards.
+                bool prefer_larger_carry = same && c.exact_carry &&
+                    t + 3 < num_tiers && fusion_upper_bytes != 0 &&
+                    fusion_lower_bytes >= fusion_upper_bytes &&
+                    TierHasRoomFor(static_cast<uint32_t>(t)) &&
+                    TierHasRoomFor(static_cast<uint32_t>(t + 2)) &&
+                    merging_tiers_.count(static_cast<uint32_t>(t + 2)) == 0 &&
+                    std::any_of(cands.begin(), cands.end(), [&](const Cand& next) {
+                        return next.tier == t - 1 && !next.exact_carry &&
+                               !next.fold && !next.fused_ready;
+                    });
+                if (prefer_larger_carry) {
+                    const uint32_t larger_tier = static_cast<uint32_t>(t + 1);
+                    const uint32_t larger_k = RunsPerMergeForTier(larger_tier);
+                    const auto larger_runs = bucket_id_allocator_->GetCompleteRunsInTier(larger_tier);
+                    const auto larger_destination = bucket_id_allocator_->GetCompleteRunsInTier(
+                        static_cast<uint32_t>(t + 2));
+                    prefer_larger_carry = larger_k >= 2 &&
+                        larger_runs.size() == larger_k - 1u &&
+                        bucket_id_allocator_->GetPhysicalRunCountInTier(larger_tier) == larger_runs.size() &&
+                        bucket_id_allocator_->GetPhysicalRunCountInTier(static_cast<uint32_t>(t)) == runs.size();
+                    CompactionCohortOrder larger_lower_order, larger_destination_order;
+                    for (const auto& run : larger_runs) {
+                        larger_lower_order.Observe(run.min_seq, run.max_seq);
+                        prefer_larger_carry = prefer_larger_carry && compacting_ids_.count(run.id) == 0;
+                    }
+                    for (const auto& run : larger_destination) {
+                        larger_destination_order.Observe(run.min_seq, run.max_seq);
+                        prefer_larger_carry = prefer_larger_carry && compacting_ids_.count(run.id) == 0;
+                    }
+                    // The ordinary promotion creates precisely this aggregate
+                    // run envelope; existing min/max rank separation was
+                    // established for its older siblings by `same` above.
+                    CompactionCohortOrder future_upper_order = lower_order;
+                    future_upper_order.Observe(upstream_order.oldest_min, upstream_order.newest_max);
+                    prefer_larger_carry = prefer_larger_carry &&
+                        CompactionFusionPreservesRecency(larger_lower_order,
+                            future_upper_order, larger_destination_order);
+                    {
+                        std::shared_lock<std::shared_mutex> metadata_lock(bucket_metadata_mutex_);
+                        // Metadata identities are inspected while all relevant
+                        // tier claims are excluded by compacting_mutex_. No
+                        // filesystem work or source mutation occurs here.
+                        for (const auto* cohort : {&larger_runs, &larger_destination}) {
+                            for (const auto& run : *cohort) {
+                                const auto found = bucket_metadata_.find(static_cast<uint16_t>(run.id));
+                                prefer_larger_carry = prefer_larger_carry &&
+                                    found != bucket_metadata_.end() && found->second != nullptr &&
+                                    !found->second->sstable_ids.empty() && !found->second->leading_partial &&
+                                    found->second->published_key_ranges.empty();
+                            }
+                        }
+                    }
+                    // Use the current upper population as a conservative
+                    // bound: ordinary promotion may deduplicate it, never add
+                    // routes. The later carry uses its actual unique-level
+                    // union and the unchanged one-bit budget, not this estimate.
+                    const uint64_t larger_destination_entries = trl_map_->GetLevelPackedEntryCount(
+                        RoutingLevelForTier(static_cast<uint32_t>(t + 2)));
+                    const unsigned __int128 future_entries =
+                        ordinary_entries + larger_destination_entries;
+                    const unsigned __int128 future_route_bytes = (future_entries + 7u) / 8u;
+                    const size_t larger_stride = 8u + (larger_k + 7u) / 8u;
+                    prefer_larger_carry = prefer_larger_carry &&
+                        destination_entries > future_route_bytes / (2u * larger_stride) &&
+                        UpperCompactionFusionReadChunkBytes(larger_k,
+                            static_cast<size_t>(larger_k - 1u) + c.k,
+                            SortedRunReader::ResidentBufferBytes(false)) != 0;
+                    if (prefer_larger_carry) {
+                        exact_carry_lookahead_decisions_.fetch_add(1, std::memory_order_relaxed);
+                        std::cerr << "[tiering] exact-carry-lookahead source-tier=" << t
+                                  << " prefer-source-tier=" << larger_tier
+                                  << " ordinary-promotion-tier=" << t - 1
+                                  << " smaller-input-sst-bytes=" << fusion_upper_bytes
+                                  << " retained-input-sst-bytes=" << fusion_lower_bytes
+                                  << " estimated-work-at-least-double=1 decision-only=1\n";
+                        continue;
+                    }
+                }
+                if (same) {
+                    fused_upstream_tier = static_cast<uint32_t>(t - 1);
+                    source_fusion = CompactionSourceFusion{
+                        fusion_upstream_level, c.k, c.exact_carry ? c.k - 1u : 0u};
+                    for (const auto& run : upstream) claimed.push_back(run.id);
+                    merging_tiers_.insert(*fused_upstream_tier);
+                    std::cerr << (c.exact_carry ? "[tiering] exact-carry-claim source-tier=" :
+                                                "[tiering] upper-fusion-claim source-tier=") << t
+                              << " upstream-tier=" << *fused_upstream_tier
+                              << " lower-runs=" << c.k - static_cast<uint32_t>(c.exact_carry)
+                              << " nominal-output-runs=" << c.k
+                              << " upstream-runs=" << upstream.size()
+                              << " lower-bytes=" << fusion_lower_bytes
+                              << " upstream-bytes=" << fusion_upper_bytes
+                              << " upstream-level=" << fusion_upstream_level
+                              << " l0-generation=";
+                    if (fusion_l0_generation) std::cerr << *fusion_l0_generation;
+                    else std::cerr << "none";
+                    std::cerr << '\n';
+                    if (c.exact_carry)
+                        carry_bypassed_records_bound = trl_map_->GetLevelPackedEntryCount(fusion_upstream_level);
+                    if (c.exact_carry)
+                        std::cerr << "[tiering] exact-carry-bypass source-tier=" << t
+                                  << " intermediate-input-records="
+                                  << carry_bypassed_records_bound
+                                  << " input-sst-bytes=" << fusion_upper_bytes
+                                  << " records-are-upper-bound-with-overwrites=1\n";
+                }
+            }
+            if (c.exact_carry && !source_fusion) {
+                std::cerr << "[tiering] exact-carry-declined source-tier=" << t
+                          << " reason=claim-recency-or-workspace-bound\n";
+                continue;
+            }
+            merge_source_levels = {source_routing_level};
+            if (source_fusion) merge_source_levels.push_back(source_fusion->upstream_source_level);
             source_physical_runs = claimed.size();
             merging_tiers_.insert(static_cast<uint32_t>(t));  // released in unclaim
             if (!combined_bottom) {
@@ -5156,8 +5527,12 @@ bool Database::TryCompactOneTier() {
                     static_cast<uint32_t>(t) + 1u);
                 const uint64_t resident_entries =
                     trl_map_->GetLevelPackedEntryCount(dst_li);
-                const uint64_t source_entries =
-                    trl_map_->GetLevelPackedEntryCount(src_li);
+                uint64_t source_entries = 0;
+                for (uint32_t source_level : merge_source_levels) {
+                    const uint64_t count = trl_map_->GetLevelPackedEntryCount(source_level);
+                    if (count > UINT64_MAX - source_entries) std::abort();
+                    source_entries += count;
+                }
                 const uint64_t incoming_entries =
                     source_entries > UINT64_MAX - fused_memory_entries
                         ? UINT64_MAX
@@ -5171,7 +5546,7 @@ bool Database::TryCompactOneTier() {
                     // uses the same global K. Physical version fanout affects
                     // mean candidates and memory, not query-hit probability.
                     uint32_t contract_keff = trl_map_->ContractKeffForLevel(
-                        dst_li, n_bound, {src_li});
+                        dst_li, n_bound, merge_source_levels);
                     const uint32_t keff = contract_keff;
                     // Size only for physical routes owned by this output.  A
                     // future fanout cohort is not resident data and must not
@@ -5198,6 +5573,8 @@ bool Database::TryCompactOneTier() {
                         // later merge through that tier while inflight==0.
                         if (output_tier_reserved)
                             merging_tiers_.erase(static_cast<uint32_t>(t + 1));
+                        if (fused_upstream_tier)
+                            merging_tiers_.erase(*fused_upstream_tier);
                         claimed.clear();
                         requeue_fused_sets();
                         continue;
@@ -5214,7 +5591,7 @@ bool Database::TryCompactOneTier() {
                             ? UINT64_MAX
                             : resident_entries + incoming_entries;
                     active_incoming_keff = trl_map_->ContractKeffForLevel(
-                        dst_li, active_incoming_bound, {src_li});
+                        dst_li, active_incoming_bound, merge_source_levels);
                     prepare_active_incoming = true;
                 }
                 // A resident-bottom fold freezes both participating levels
@@ -5291,11 +5668,15 @@ bool Database::TryCompactOneTier() {
             // actions on every in-transition level, else the governor
             // re-lifts floor births from the doubled overlap population.
             // Unmarked in unclaim on every exit path.
-            merge_input_li = source_routing_level;
             merge_out_tier = static_cast<uint32_t>(t) + 1u;
             merge_out_li = static_cast<int>(RoutingLevelForTier(merge_out_tier));
             if (trl_map_ != nullptr && merge_out_li >= 0) {
-                merge_inputs_n = trl_map_->GetLevelPackedEntryCount(merge_input_li);
+                merge_inputs_n = 0;
+                for (uint32_t source_level : merge_source_levels) {
+                    const uint64_t count = trl_map_->GetLevelPackedEntryCount(source_level);
+                    if (count > UINT64_MAX - merge_inputs_n) std::abort();
+                    merge_inputs_n += count;
+                }
                 merge_inputs_n = merge_inputs_n > UINT64_MAX - fused_memory_entries
                     ? UINT64_MAX : merge_inputs_n + fused_memory_entries;
                 if (combined_bottom) {
@@ -5307,14 +5688,17 @@ bool Database::TryCompactOneTier() {
                 }
                 merge_out_prev_n = trl_map_->GetLevelPackedEntryCount(
                     static_cast<uint32_t>(merge_out_li));
-                std::vector<uint32_t> fz = {merge_input_li,
-                                            static_cast<uint32_t>(merge_out_li)};
+                std::vector<uint32_t> fz = merge_source_levels;
+                fz.push_back(static_cast<uint32_t>(merge_out_li));
                 trl_map_->MarkMergeTransition(
                     {static_cast<uint32_t>(merge_out_li)}, fz);
                 transition_marked = true;
             }
             in_flight_compactions_.fetch_add(1, std::memory_order_relaxed);
         }
+        // The claim now protects the incarnations. Do not pin the original
+        // full metadata images through progressive suffix publication.
+        fusion_images.clear();
 
         // f3 encodes routing-level+1 so zero remains the no-level sentinel.
         RecordDatabaseEvent(DebugFlightKind::kDbMergeClaim,
@@ -5401,8 +5785,8 @@ bool Database::TryCompactOneTier() {
             {
                 std::lock_guard<std::mutex> lock(compacting_mutex_);
                 if (transition_marked && trl_map_ != nullptr && merge_out_li >= 0) {
-                    std::vector<uint32_t> fz = {merge_input_li,
-                                                static_cast<uint32_t>(merge_out_li)};
+                    std::vector<uint32_t> fz = merge_source_levels;
+                    fz.push_back(static_cast<uint32_t>(merge_out_li));
                     trl_map_->UnmarkMergeTransition(
                         {static_cast<uint32_t>(merge_out_li)}, fz);
                     transition_marked = false;
@@ -5413,6 +5797,8 @@ bool Database::TryCompactOneTier() {
                 merging_tiers_.erase(static_cast<uint32_t>(t));
                 if (output_tier_reserved)
                     merging_tiers_.erase(static_cast<uint32_t>(t + 1));
+                if (fused_upstream_tier)
+                    merging_tiers_.erase(*fused_upstream_tier);
                 if (bottom_claimed)
                     merging_tiers_.erase(static_cast<uint32_t>(num_tiers - 1));
                 in_flight_compactions_.fetch_sub(1, std::memory_order_relaxed);
@@ -5444,9 +5830,12 @@ bool Database::TryCompactOneTier() {
         // released destination widen before this level becomes a destructively
         // retired source; otherwise a fast cascade can outrun the background
         // poll and reach source-domain retirement with mixed authority.
-        if (trl_map_ != nullptr &&
-            !trl_map_->SettleReleasedMigrationForSource(
-                source_routing_level)) {
+        bool sources_settled = true;
+        if (trl_map_ != nullptr)
+            for (uint32_t source_level : merge_source_levels)
+                sources_settled = sources_settled &&
+                    trl_map_->SettleReleasedMigrationForSource(source_level);
+        if (!sources_settled) {
             unclaim();
             continue;
         }
@@ -5889,13 +6278,27 @@ bool Database::TryCompactOneTier() {
             },
             config_.resident_pipeline_budget_bytes >
                     config_.memtable_pipeline_budget_bytes
-                ? memtable_budget_.get() : nullptr);
+                ? memtable_budget_.get() : nullptr,
+            source_fusion ? &*source_fusion : nullptr);
 
         // Input metadata and redirects retire atomically inside the reader
         // epoch barrier above. Keeping a second, post-return redirect cleanup
         // created a resolve->probe gap in which an old ID lost its redirect.
 
         if (!error && metadata_opt.has_value()) {
+            if (source_fusion)
+                upper_cohort_fusions_.fetch_add(1, std::memory_order_relaxed);
+            if (c.exact_carry) {
+                exact_cohort_carries_.fetch_add(1, std::memory_order_relaxed);
+                uint32_t previous_tier = exact_carry_largest_committed_source_tier_.load(
+                    std::memory_order_relaxed);
+                while (previous_tier < t && !exact_carry_largest_committed_source_tier_.compare_exchange_weak(
+                    previous_tier, static_cast<uint32_t>(t), std::memory_order_relaxed)) {}
+                std::cerr << "[tiering] exact-carry-commit source-tier=" << t
+                          << " out=" << metadata_opt->bucket_id
+                          << " bypassed-intermediate-records-upper-bound=" << carry_bypassed_records_bound
+                          << " bypassed-input-sst-bytes=" << fusion_upper_bytes << '\n';
+            }
             {
                 std::unique_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
                 if (combined_bottom) {

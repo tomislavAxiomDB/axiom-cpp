@@ -137,6 +137,7 @@ void CompactionExecutor::Run(
             for (size_t ordinal = 0; ordinal < task_count; ++ordinal) {
                 queue_.push_back(WorkItem{batch, ordinal});
                 ++batch->remaining;
+                queued_tasks_.fetch_add(1, std::memory_order_relaxed);
             }
         } catch (...) {
             submit_error = std::current_exception();
@@ -158,6 +159,7 @@ CompactionExecutor::Stats CompactionExecutor::GetStats() const noexcept {
         batches_.load(std::memory_order_relaxed),
         tasks_.load(std::memory_order_relaxed),
         partition_parallelism_,
+        queued_tasks_.load(std::memory_order_relaxed),
     };
 }
 
@@ -189,6 +191,7 @@ void CompactionExecutor::WorkerMain() {
             if (runnable == queue_.end()) std::abort();
             item = std::move(*runnable);
             queue_.erase(runnable);
+            queued_tasks_.fetch_sub(1, std::memory_order_relaxed);
             ++item.batch->active;
         }
         Execute(item);

@@ -31,6 +31,34 @@ struct CompactionMemtableInput {
     uint64_t max_seq = 0;
 };
 
+// An optional, completely claimed disk source cohort consumed directly into
+// the ordinary lower cohort's destination. This may be one full oldest L0
+// generation, never memory inputs or multiple generations sharing a level.
+// The caller owns every run in both source levels and freezes both until
+// commit. No intermediate run/value is
+// allocated. Reader/writer and route allowances remain those of the unfused
+// lower merge, even when no database-wide workspace gate is configured.
+struct CompactionSourceFusion {
+    uint32_t upstream_source_level = 0;
+    size_t unfused_disk_input_count = 0;
+    // Zero preserves full+full fusion. Exact-K carry physically owns K-1
+    // lower runs while retaining the K-cursor allowance of the ordinary
+    // downstream merge (whose last cursor would be the upstream output).
+    size_t lower_disk_input_count = 0;
+};
+
+// Exact, overflow-safe eligibility arithmetic; byte totals come from immutable
+// source metadata/file snapshots validated again under the scheduler claim.
+bool UpperCompactionFusionFits(uint64_t upstream_bytes, uint64_t lower_bytes,
+                              uint32_t lower_fanout);
+size_t UpperCompactionFusionReadChunkBytes(size_t ordinary_inputs,
+                                         size_t fused_inputs,
+                                         size_t ordinary_chunk_bytes);
+
+// Once-per-range telemetry used to prove that the exact-K buffer policy ran.
+// No per-record instrumentation or change to the reader/route memory limits.
+uint64_t WeightedCompactionReaderRangeCount();
+
 struct CompactionFragmentCommit {
     BucketMetadata output;
     // Source metadata images after advancing a chunk-safe SST prefix. Empty
@@ -59,16 +87,44 @@ bool BottomRouteMutationRequired(
     const std::vector<size_t>& contributing_input_indexes,
     const std::vector<uint8_t>& routed_inputs);
 
-// Structural shape of a disk-backed exact-route epoch. External epochs use
-// the executor which actually owns the work; their shape is not selected from
-// a database-population threshold.
+// Structural shape of a disk-backed exact-route epoch. Optional physical
+// input work bounds queued range size; active bodies retain the executor cap.
 struct ExternalRouteEpochPlan {
     size_t desired_partitions = 1;
+    size_t active_partitions = 1;
 };
 
 ExternalRouteEpochPlan PlanExternalRouteEpoch(
     size_t per_job_partitions,
-    size_t aggregate_range_workers);
+    size_t aggregate_range_workers,
+    uint64_t input_bytes = 0);
+
+// All queued ordinals own frontiers/control records; only executing ordinals
+// own producer buffers. Overflow returns UINT64_MAX for admission refusal.
+uint64_t StreamingRouteFixedBytes(size_t producers, size_t active_producers,
+                                 size_t domains, uint64_t extra_per_producer);
+
+struct StreamingRouteDomainPlan {
+    unsigned domain_bits = 0;
+    size_t domain_count = 0;  // Zero means that no complete mutation fits.
+    size_t records_per_buffer = 0;
+    uint64_t fixed_bytes = 0;
+    uint64_t known_mutation_bytes = 0;
+    size_t projected_buffers = 0;
+    size_t inner_lanes = 1;
+    uint64_t map_headroom_bytes = 0;
+};
+
+// Maximize records coalesced per chunk-aligned prefix under the unchanged
+// streaming gate. Projection includes exact scratch/debt/fixed-child charges,
+// but NOT the data-dependent replacement overlap: dispatch still measures and
+// admits that bound. No map scan or item-sized planner workspace is required.
+StreamingRouteDomainPlan PlanStreamingRouteDomains(
+    uint64_t memory_limit_bytes, size_t producers, size_t active_producers,
+    uint64_t extra_per_producer, size_t mask_bytes, bool stable_reuse_possible,
+    uint32_t destination_bits_per_entry, uint64_t destination_chunks,
+    unsigned maximum_domain_bits, unsigned mutation_chunk_prefix_bits,
+    size_t route_workers, bool inner_parallel);
 
 // Runtime geometry for the external exact-route journal. The planner chooses
 // the smallest destination-mutation radix which can keep the currently
@@ -256,7 +312,11 @@ std::optional<BucketMetadata> CompactRuns(
     // Exact external-route folds reserve their reader, writer, and route
     // workspace here before allocating it, preventing independent bounded
     // subsystems from stacking into an unbounded process high-water mark.
-    MemtableBudgetController* shared_memory_budget = nullptr);
+    MemtableBudgetController* shared_memory_budget = nullptr,
+    // Opt-in upper-only two-cohort fusion. Both complete source generations
+    // remain durable until terminal commit; streaming provenance retires only
+    // their owned values. Unsupported legacy/nonstreaming callers reject it.
+    const CompactionSourceFusion* source_fusion = nullptr);
 
 // First key of an sstable file (partition-splitter source; empty on error).
 std::vector<uint8_t> SstableFirstKey(const std::string& sst_path);

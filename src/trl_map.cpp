@@ -67,7 +67,8 @@ constexpr size_t kMaxLazyWidenFanout =
     size_t{1} << kMaxLazyWidenBitsPerMigration;
 
 static void SortPublishedRecordsInPlace(
-    uint64_t* hashes, uint8_t* masks, size_t n, size_t mask_bytes) {
+    uint64_t* hashes, uint8_t* masks, size_t n, size_t mask_bytes,
+    unsigned known_prefix_bits = 0) {
     // The bounded small-leaf finish is the default; =0 retains the old radix.
     // Cached once per process, outside the per-record/leaf work.
     static const bool finish_small_leaves = [] {
@@ -75,7 +76,7 @@ static void SortPublishedRecordsInPlace(
         return value == nullptr || std::strcmp(value, "1") == 0;
     }();
     axiom::detail::SortPublishedRecordsInPlace(
-        hashes, masks, n, mask_bytes, finish_small_leaves);
+        hashes, masks, n, mask_bytes, finish_small_leaves, known_prefix_bits);
 }
 
 #if defined(__SANITIZE_THREAD__)
@@ -3480,8 +3481,9 @@ bool TRLMap::LevelHasPendingShift(size_t level_index) const {
 }
 
 
-void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
-                                     size_t level_index, uint64_t cidx) {
+bool TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
+                                     size_t level_index, uint64_t cidx,
+                                     const PublishedSplitInsertion* insertion) {
     const LevelState& old_lv = snap.levels[level_index];
     const LevelState& new_lv = mig.staging_levels[level_index];
     Chunk& ch = ChunkAt(snap, cidx);
@@ -3491,6 +3493,9 @@ void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
     const uint32_t bsp_new = new_lv.cfg.bitSpacePower;
     if (bsp_new <= bsp_old) std::abort();
     const uint32_t promoted_bits = bsp_new - bsp_old;
+    if (insertion != nullptr && (promoted_bits != 1 ||
+        insertion->hashes == nullptr || insertion->count == 0 || ec == 0))
+        return false;
     // Lazy quotient jumps are capped by WidenLevelBitspace so a parent has a
     // fixed maximum number of children. Keeping this assertion at the mutation
     // boundary prevents an accidental future caller from turning a single
@@ -3524,15 +3529,32 @@ void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
     // including the child-allocation throw path (widen abort handles it).
     EntriesPin parentPin(ch.entries_handle);
     uint8_t* src = parentPin.ptr;
-    if (src == nullptr) return;
+    if (src == nullptr) return insertion == nullptr;
+
+    if (insertion != nullptr) {
+        // Keep the original sparse/high-fanout descriptor and overlap bounds:
+        // this specialization only expands two already-nonempty children.
+        bool lower = false, upper = false;
+        for (size_t i = 0; i < ch.bitmap.size() / 2; ++i) lower |= ch.bitmap[i] != 0;
+        for (size_t i = ch.bitmap.size() / 2; i < ch.bitmap.size(); ++i) upper |= ch.bitmap[i] != 0;
+        if (!lower || !upper) return false;
+        if (insertion->value < new_lv.cfg.valueMin ||
+            insertion->value > new_lv.cfg.valueMax ||
+            (insertion->append_to_run && !new_lv.cfg.alt_width_active))
+            return false;
+    }
 
     // ── Pass 1: obtain exact sparse child sizes. Old slot s expands to
-    // (s << promoted_bits) | prefix. The former implementation retained two
-    // uint64_t arrays for every parent entry (16 bytes/route) solely to avoid
-    // decoding the packed prefix again in pass 2. A lazy jump has a fixed
-    // children, so fixed child counters plus a second packed-stream decode
-    // remove that item-scaled migration debt entirely.
-    std::array<uint32_t, kMaxLazyWidenFanout> child_counts{};
+    // (s << promoted_bits) | prefix. At up to ten promoted bits, every
+    // successor slot from one old run is in the SAME child: child identity
+    // depends only on s, not on any packed lookahead/value. Count run lengths
+    // from continuation bits instead of decoding every route's prefix here.
+    // Larger jumps use prefix-aware counting below. Both retain the same fixed
+    // counters and four-byte/run-entry ordering workspace, with no route-sized
+    // decoded copy. Only actual children need initialization (usually two),
+    // not all 4096 entries of the maximum-jump stack arrays for every parent.
+    std::array<uint32_t, kMaxLazyWidenFanout> child_counts;
+    std::fill_n(child_counts.begin(), static_cast<size_t>(fanout), 0);
     uint32_t max_run = 0;
     uint32_t entry_idx = 0;
     for (uint64_t bit_off = 0;
@@ -3542,32 +3564,75 @@ void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
         const uint32_t run_start = entry_idx;
         while (entry_idx < ec) {
             const size_t ebo = static_cast<size_t>(entry_idx) * bpe_old;
-            const uint64_t la = UnpackBits(src, ebo + 1, la_field_old);
-            const uint64_t vl = UnpackBits(
-                src, ebo + 1 + la_field_old, vb);
-            if (vl >= old_lv.value_widths.size()) std::abort();
-            const uint8_t w = old_lv.value_widths[static_cast<size_t>(vl)];
-            if (w < promoted_bits || w > la_field_old) std::abort();
-            const uint64_t prefix =
-                (la >> (w - promoted_bits)) & promoted_mask;
-            const uint64_t expanded = (bit_off << promoted_bits) | prefix;
-            const uint64_t child_local =
-                expanded >> kTrlSlotsPerChunkLog2;
-            if (child_local >= fanout) std::abort();
-            if (child_counts[child_local] == UINT32_MAX) std::abort();
-            ++child_counts[child_local];
-
+            if (promoted_bits > kTrlSlotsPerChunkLog2) {
+                const uint64_t la = UnpackBits(src, ebo + 1, la_field_old);
+                const uint64_t vl = UnpackBits(
+                    src, ebo + 1 + la_field_old, vb);
+                if (vl >= old_lv.value_widths.size()) std::abort();
+                const uint8_t w = old_lv.value_widths[static_cast<size_t>(vl)];
+                if (w < promoted_bits || w > la_field_old) std::abort();
+                const uint64_t prefix =
+                    (la >> (w - promoted_bits)) & promoted_mask;
+                const uint64_t expanded = (bit_off << promoted_bits) | prefix;
+                const uint64_t child_local =
+                    expanded >> kTrlSlotsPerChunkLog2;
+                if (child_local >= fanout) std::abort();
+                if (child_counts[child_local] == UINT32_MAX) std::abort();
+                ++child_counts[child_local];
+            }
             const uint64_t cont = UnpackBits(src, ebo, 1);
             ++entry_idx;
             if (cont == 1) break;
         }
-        max_run = std::max(max_run, entry_idx - run_start);
+        const uint32_t run_size = entry_idx - run_start;
+        if (promoted_bits <= kTrlSlotsPerChunkLog2) {
+            const uint64_t child_local =
+                bit_off >> (kTrlSlotsPerChunkLog2 - promoted_bits);
+            if (child_local >= fanout ||
+                run_size > UINT32_MAX - child_counts[child_local]) {
+                std::abort();
+            }
+            child_counts[child_local] += run_size;
+        }
+        max_run = std::max(max_run, run_size);
     }
     if (entry_idx != ec) {
         std::cerr << "[trlmap] FATAL widen-split parent stream mismatch: parent="
                   << cidx << " decoded=" << entry_idx << " ec=" << ec
                   << " level=" << level_index << std::endl;
         std::abort();
+    }
+
+    uint64_t fused_bytes = 0;
+    uint64_t fused_limit = 0;
+    if (insertion != nullptr) {
+        for (size_t i = 0; i < insertion->count; ++i) {
+            const uint64_t local = insertion->hashes[i] >> (64 - bsp_new);
+            const uint64_t child = local >> kTrlSlotsPerChunkLog2;
+            if (child < fanout * local_i || child >= fanout * (local_i + 1))
+                std::abort();
+            const size_t offset = static_cast<size_t>(child - fanout * local_i);
+            if (child_counts[offset] == UINT32_MAX) return false;
+            ++child_counts[offset];
+        }
+        // Same fixed counters, same two descriptors, same max-run ordering
+        // vector. No hash/decoded-entry copy is added. Charge exact allocator
+        // blocks and handles BEFORE allocating either final child. The bound
+        // is the existing lazy-parent overlap plus only the packed payload
+        // floor of this parent's newcomers, a subset of the batch's already
+        // admitted RouteDestinationDebtUpperBound (including its rounding).
+        using Wide = unsigned __int128;
+        Wide actual = kMaxLazyWidenFanout * (sizeof(uint32_t) + sizeof(uint16_t));
+        actual += 2u * 32u + Wide{max_run} * sizeof(uint32_t);
+        for (size_t i = 0; i < 2; ++i) {
+            actual += TrlEntriesRequestBlockSize(HeapAllocationSize(child_counts[i], bpe_new));
+            actual += TrlEntriesHandleSlotBytes();
+        }
+        const Wide limit = Wide{LazyWidenParentTransientUpperBound(ec, bpe_new, 2)} +
+            Wide{insertion->count} * bpe_new / 8u;
+        if (actual > limit || actual > UINT64_MAX || limit > UINT64_MAX) return false;
+        fused_bytes = static_cast<uint64_t>(actual);
+        fused_limit = static_cast<uint64_t>(limit);
     }
 
     struct ChildOutput {
@@ -3577,10 +3642,11 @@ void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
         uint8_t* dst = nullptr;
         bool locked = false;
     };
+    static_assert(sizeof(ChildOutput) <= 32, "lazy child descriptor exceeds overlap charge");
     std::vector<ChildOutput> children;
     children.reserve(static_cast<size_t>(std::min<uint64_t>(fanout, ec)));
-    std::array<uint16_t, kMaxLazyWidenFanout> child_position{};
-    child_position.fill(UINT16_MAX);
+    std::array<uint16_t, kMaxLazyWidenFanout> child_position;
+    std::fill_n(child_position.begin(), static_cast<size_t>(fanout), UINT16_MAX);
     for (uint64_t local = 0; local < fanout; ++local) {
         if (child_counts[local] == 0) continue;
         if (children.size() >= UINT16_MAX) std::abort();
@@ -3640,6 +3706,46 @@ void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
         throw;
     }
 
+    size_t incoming_pos = 0;
+    auto emit_incoming_before = [&](uint64_t boundary, bool include_equal) {
+        if (insertion == nullptr) return;
+        while (incoming_pos < insertion->count) {
+            const uint64_t local_slot = insertion->hashes[incoming_pos] >> (64 - bsp_new);
+            if (local_slot > boundary || (!include_equal && local_slot == boundary)) break;
+            const uint64_t local_child = (local_slot >> kTrlSlotsPerChunkLog2) - fanout * local_i;
+            if (local_child >= fanout || child_position[local_child] == UINT16_MAX) std::abort();
+            ChildOutput& output = children[child_position[local_child]];
+            Chunk& child = StagingChunkForWrite(mig, gc0 + local_child);
+            const uint64_t slot = local_slot & (kTrlSlotsPerChunk - 1u);
+            const size_t begin = incoming_pos;
+            do { ++incoming_pos; } while (incoming_pos < insertion->count &&
+                (insertion->hashes[incoming_pos] >> (64 - bsp_new)) == local_slot);
+            // Append may extend the resident subrun just emitted. Prepend
+            // emits newcomers first; the following resident subrun will clear
+            // their temporary runend in the same way.
+            if ((child.bitmap[slot / 8] & (1u << (slot % 8))) != 0) {
+                if (output.out == 0) std::abort();
+                PackBits(output.dst, static_cast<size_t>(output.out - 1) * bpe_new, 0, 1);
+            }
+            const uint64_t value_local = insertion->value - new_lv.cfg.valueMin;
+            const uint8_t width = std::min<uint8_t>(
+                new_lv.value_widths[static_cast<size_t>(value_local)], la_field_new);
+            for (size_t ordinal = begin; ordinal < incoming_pos; ++ordinal) {
+                const size_t index = insertion->append_to_run
+                    ? ordinal : incoming_pos - 1u - (ordinal - begin);
+                const uint64_t full_la = ExtractLookahead(insertion->hashes[index],
+                    static_cast<uint8_t>(bsp_new), la_field_new, lookaheadConsumed_);
+                const uint64_t stored_la = la_field_new == 0
+                    ? 0 : full_la >> (la_field_new - width);
+                const size_t off = static_cast<size_t>(output.out++) * bpe_new;
+                PackBits(output.dst, off, ordinal + 1u == incoming_pos ? 1u : 0u, 1);
+                PackBits(output.dst, off + 1, stored_la, la_field_new);
+                PackBits(output.dst, off + 1 + la_field_new, value_local, vb);
+            }
+            child.bitmap[slot / 8] |= static_cast<uint8_t>(1u << (slot % 8));
+        }
+    };
+
     // ── Pass 2: one parent walk. Within each old slot, sorting by the
     // promoted prefix produces successor slot order. The original entry index
     // breaks ties, preserving the order of entries which stay in one run.
@@ -3656,22 +3762,26 @@ void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
             if (cont == 1) break;
         }
         const uint32_t run_size = entry_idx - run_start;
-        for (uint32_t j = 0; j < run_size; ++j)
-            order[j] = run_start + j;
-        std::sort(order.begin(), order.begin() + run_size,
-                  [&](uint32_t a, uint32_t b) {
-                      const uint64_t prefix_a = entry_prefix(a);
-                      const uint64_t prefix_b = entry_prefix(b);
-                      if (prefix_a != prefix_b)
-                          return prefix_a < prefix_b;
-                      return a < b;
-                  });
+        const auto order_layout = detail::SortPackedRouteRunIndices(
+            order.data(), run_size, promoted_bits,
+            [&](uint32_t relative) { return entry_prefix(run_start + relative); });
+        auto ordered_prefix = [&](uint32_t j) {
+            return order_layout.encoded
+                ? static_cast<uint64_t>(order[j] >> order_layout.index_bits)
+                : entry_prefix(run_start + order_layout.Index(order[j]));
+        };
 
         for (uint32_t j = 0; j < run_size; ++j) {
-            const uint32_t i = order[j];
-            const uint64_t prefix = entry_prefix(i);
+            const uint32_t i = run_start + order_layout.Index(order[j]);
+            const uint64_t prefix = ordered_prefix(j);
             const uint64_t expanded =
                 (bit_off << promoted_bits) | prefix;
+            const bool start_subrun = insertion != nullptr &&
+                (j == 0 || ordered_prefix(j - 1) != prefix);
+            if (insertion != nullptr && start_subrun) {
+                emit_incoming_before((local_i * fanout << kTrlSlotsPerChunkLog2) + expanded,
+                                     !insertion->append_to_run);
+            }
             const uint64_t child_local =
                 expanded >> kTrlSlotsPerChunkLog2;
             if (child_local >= fanout ||
@@ -3679,6 +3789,14 @@ void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
                 std::abort();
             }
             ChildOutput& output = children[child_position[child_local]];
+            if (insertion != nullptr && start_subrun) {
+                const uint64_t slot = expanded & (kTrlSlotsPerChunk - 1u);
+                Chunk& child = StagingChunkForWrite(mig, gc0 + child_local);
+                if ((child.bitmap[slot / 8] & (1u << (slot % 8))) != 0) {
+                    if (output.out == 0) std::abort();
+                    PackBits(output.dst, static_cast<size_t>(output.out - 1) * bpe_new, 0, 1);
+                }
+            }
             const size_t ebo = static_cast<size_t>(i) * bpe_old;
             const uint64_t la = UnpackBits(src, ebo + 1, la_field_old);
             const uint64_t vl = UnpackBits(
@@ -3695,7 +3813,7 @@ void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
             ++output.out;
 
             const bool end_subrun =
-                j + 1 == run_size || entry_prefix(order[j + 1]) != prefix;
+                j + 1 == run_size || ordered_prefix(j + 1) != prefix;
             if (end_subrun) {
                 PackBits(output.dst,
                          static_cast<size_t>(output.out - 1) * bpe_new,
@@ -3706,9 +3824,14 @@ void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
                 Chunk& child = StagingChunkForWrite(mig, gc);
                 child.bitmap[child_slot / 8] |= static_cast<uint8_t>(
                     1U << (child_slot % 8));
+                if (insertion != nullptr && insertion->append_to_run) {
+                    emit_incoming_before((local_i * fanout << kTrlSlotsPerChunkLog2) + expanded,
+                                         true);
+                }
             }
         }
     }
+    emit_incoming_before(UINT64_MAX, true);
 
     uint64_t total_out = 0;
     for (ChildOutput& output : children) {
@@ -3720,19 +3843,33 @@ void TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
         if (!ValidateChunkLocked(child, bpe_new, "widen-split-child", gc))
             std::abort();
     }
-    if (total_out != ec) {
+    if (total_out != uint64_t{ec} + (insertion == nullptr ? 0u : insertion->count) ||
+        (insertion != nullptr && incoming_pos != insertion->count)) {
         std::cerr << "[trlmap] FATAL widen-split dropped entries: parent="
                   << cidx << " ec=" << ec << " output=" << total_out
                   << " promoted_bits=" << promoted_bits
                   << " level=" << level_index << std::endl;
         std::abort();
     }
+    if (insertion != nullptr && insertion->stats != nullptr) {
+        auto& stats = *insertion->stats;
+        ++stats.split_fused_parents;
+        stats.split_fused_newcomers += insertion->count;
+        stats.split_fused_resident_entries += ec;
+        stats.split_fused_peak_bytes = std::max(stats.split_fused_peak_bytes, fused_bytes);
+        stats.split_fused_limit_bytes = std::max(stats.split_fused_limit_bytes, fused_limit);
+        stats.resident_entries_read += ec;
+        stats.result_entries_written += total_out;
+        for (const auto& output : children)
+            stats.allocated_bytes += HeapAllocationSize(output.count, bpe_new);
+    }
     release_child_locks();
+    return true;
 }
 
 bool TRLMap::MigrateLazyWidenParentWidthFrozen(
     const Layout& lay, uint32_t level_idx, uint64_t old_chunk_idx,
-    bool demand) {
+    bool demand, const PublishedSplitInsertion* insertion) {
     MigrationState* mig = lay.mig;
     if (mig == nullptr || !mig->lazy_regeneration_widen ||
         mig->modified_level != level_idx ||
@@ -3752,9 +3889,16 @@ bool TRLMap::MigrateLazyWidenParentWidthFrozen(
     // wait on this parent lock and recheck after the release flip; no explicit
     // SPLITTING byte and no wait structure are necessary.
     Chunk* parent = LoadLayoutChunk(lay, old_chunk_idx);
+    if (insertion != nullptr && (parent == nullptr || parent->elementCount == 0)) {
+        UnlockLayoutChunk(lay, old_chunk_idx);
+        return false;
+    }
     if (parent != nullptr && parent->elementCount != 0) {
-        SplitRepackWidenedChunk(
-            const_cast<Layout&>(lay), *mig, level_idx, old_chunk_idx);
+        if (!SplitRepackWidenedChunk(
+                const_cast<Layout&>(lay), *mig, level_idx, old_chunk_idx, insertion)) {
+            UnlockLayoutChunk(lay, old_chunk_idx);
+            return false;
+        }
     }
     RetireMigrationChunk(mig, old_chunk_idx);
     mig->flips.fetch_add(1, std::memory_order_relaxed);
@@ -7920,7 +8064,10 @@ TRLMap::PublishedRelocationStats
 TRLMap::RelocatePublishedHashBatchWidthFrozen(
     uint64_t* hashes, uint8_t* masks, size_t n, size_t mask_bytes,
     uint16_t output_value, const std::vector<uint16_t>& input_values,
-    int32_t deferred_source_level, bool packed_sources_only) {
+    int32_t deferred_source_level, bool packed_sources_only,
+    unsigned known_prefix_bits) {
+    if (known_prefix_bits > 64)
+        throw std::invalid_argument("invalid published route relocation prefix");
     if (n == 0) return {};
     if (hashes == nullptr ||
         (mask_bytes != 0 && masks == nullptr) ||
@@ -7985,7 +8132,7 @@ TRLMap::RelocatePublishedHashBatchWidthFrozen(
     // Numeric hash order is chunk order at every TRL level, regardless of
     // that level's bsp, so one coupled in-place ordering serves destination
     // insertion and every source retirement level.
-    SortPublishedRecordsInPlace(hashes, masks, n, mask_bytes);
+    SortPublishedRecordsInPlace(hashes, masks, n, mask_bytes, known_prefix_bits);
 
     // A bottom generation changes physical files while retaining one stable
     // logical route value. For every output hash already contributed by that
@@ -9497,7 +9644,7 @@ void TRLMap::PutHashBatchSection(uint64_t* hashes, size_t n, uint16_t value,
 void TRLMap::PutPublishedHashBatchWidthFrozen(
     const uint64_t* hashes, const uint8_t* retained_actions, size_t n,
     size_t insert_count, uint16_t value, bool append_to_run,
-    PublishedChunkLockStats* lock_stats) {
+    PublishedChunkLockStats* lock_stats, bool allow_fused_lazy_split) {
     if (insert_count == 0) return;
     if (hashes == nullptr || n == 0 || insert_count > n) {
         std::fprintf(stderr,
@@ -9530,7 +9677,11 @@ void TRLMap::PutPublishedHashBatchWidthFrozen(
     const bool use_staging =
         lay.mig != nullptr && lay.mig->lazy_regeneration_widen &&
         lay.mig->modified_level == level_idx;
-    if (use_staging) {
+    const bool try_fused_split = use_staging && allow_fused_lazy_split &&
+        retained_actions == nullptr &&
+        lay.mig->staging_levels[level_idx].cfg.bitSpacePower ==
+            lay.levels[level_idx].cfg.bitSpacePower + 1u;
+    if (use_staging && !try_fused_split) {
         PrepareLazyWidenParentsForHashesWidthFrozen(
             lay, level_idx, hashes, n);
     }
@@ -9559,6 +9710,7 @@ void TRLMap::PutPublishedHashBatchWidthFrozen(
     const uint8_t insert_width = std::min<uint8_t>(
         st.value_widths[static_cast<size_t>(value - st.cfg.valueMin)],
         la_bits);
+    const detail::PackedRouteRunCopyLayout run_copy_layout(bpe);
 
     auto local_slot = [bsp](uint64_t hash) {
         return bsp == 0 ? uint64_t{0} : hash >> (64 - bsp);
@@ -9576,9 +9728,42 @@ void TRLMap::PutPublishedHashBatchWidthFrozen(
 
     size_t stream_pos = 0;
     uint64_t inserted = 0;
+    uint64_t attempted_parent = UINT64_MAX;
     while (stream_pos < n) {
         while (stream_pos < n && !is_selected(stream_pos)) ++stream_pos;
         if (stream_pos == n) break;
+
+        if (try_fused_split) {
+            // Widths are pinned and this LevelWriterGuard is already active.
+            // Discover an old-parent group from the same sorted stream before
+            // taking any child lock. A racing parent winner can only cause a
+            // clean fallback; none of this caller's newcomers are then skipped.
+            const auto& old = lay.levels[level_idx];
+            const auto parent_for = [&](uint64_t hash) {
+                return TrlSlotChunkIndex(old.baseSlot +
+                    (hash >> (64 - old.cfg.bitSpacePower)));
+            };
+            const uint64_t parent = parent_for(hashes[stream_pos]);
+            if (parent != attempted_parent) {
+                attempted_parent = parent;
+                size_t parent_end = stream_pos + 1;
+                while (parent_end < n && parent_for(hashes[parent_end]) == parent)
+                    ++parent_end;
+                const PublishedSplitInsertion insertion{
+                    hashes + stream_pos, parent_end - stream_pos,
+                    value, append_to_run, lock_stats};
+                if (MigrateLazyWidenParentWidthFrozen(
+                        lay, level_idx, parent, true, &insertion)) {
+                    inserted += parent_end - stream_pos;
+                    stream_pos = parent_end;
+                    continue;
+                }
+                // Unsupported sparse parent or another worker already owned
+                // the flip. The original split and packed insertion remain
+                // the fallback, with all newcomers still in this stream.
+                (void)MigrateLazyWidenParentWidthFrozen(lay, level_idx, parent, true);
+            }
+        }
 
         const uint64_t chunk_idx = chunk_for(hashes[stream_pos]);
         size_t group_end = stream_pos;
@@ -9730,11 +9915,20 @@ void TRLMap::PutPublishedHashBatchWidthFrozen(
                 if (run_count == 0) return;
                 const uint32_t run_begin = src_entry;
                 uint32_t completed = 0;
-                while (src_entry < old_count && completed < run_count) {
-                    const size_t bit = static_cast<size_t>(src_entry) * bpe;
-                    completed += static_cast<uint32_t>(
-                        (src[bit >> 3] >> (bit & 7u)) & 1u);
-                    ++src_entry;
+                if (run_copy_layout.supported()) {
+                    const auto span = detail::CopyPackedRouteRuns(
+                        dst, static_cast<size_t>(dst_entry) * bpe,
+                        src, static_cast<size_t>(src_entry) * bpe,
+                        old_count - src_entry, run_count, run_copy_layout);
+                    src_entry += span.entries;
+                    completed = span.runends;
+                } else {
+                    while (src_entry < old_count && completed < run_count) {
+                        const size_t bit = static_cast<size_t>(src_entry) * bpe;
+                        completed += static_cast<uint32_t>(
+                            (src[bit >> 3] >> (bit & 7u)) & 1u);
+                        ++src_entry;
+                    }
                 }
                 if (completed != run_count) {
                     std::fprintf(
@@ -9746,10 +9940,11 @@ void TRLMap::PutPublishedHashBatchWidthFrozen(
                     std::abort();
                 }
                 const uint32_t interval_count = src_entry - run_begin;
-                CopyBitsAcross(
-                    dst, static_cast<size_t>(dst_entry) * bpe,
-                    src, static_cast<size_t>(run_begin) * bpe,
-                    static_cast<size_t>(interval_count) * bpe);
+                if (!run_copy_layout.supported())
+                    CopyBitsAcross(
+                        dst, static_cast<size_t>(dst_entry) * bpe,
+                        src, static_cast<size_t>(run_begin) * bpe,
+                        static_cast<size_t>(interval_count) * bpe);
                 dst_entry += interval_count;
             };
 
@@ -11520,6 +11715,7 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
     const uint8_t value_bits = st.cfg.valueBits;
     const uint8_t old_width = st.cfg.alt_width;
     const uint32_t bpe = st.bitsPerEntry;
+    const detail::PackedRouteRunCopyLayout run_copy_layout(bpe);
     const uint64_t route_base = st.baseSlot;
     const uint64_t output_local =
         static_cast<uint64_t>(output_value - st.cfg.valueMin);
@@ -11667,11 +11863,20 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
             if (run_count == 0) return;
             const uint32_t run_begin = src_entry;
             uint32_t completed = 0;
-            while (src_entry < old_count && completed < run_count) {
-                const size_t bit = static_cast<size_t>(src_entry) * bpe;
-                completed += static_cast<uint32_t>(
-                    (src[bit >> 3] >> (bit & 7u)) & 1u);
-                ++src_entry;
+            if (run_copy_layout.supported()) {
+                const auto span = detail::CopyPackedRouteRuns(
+                    dst, static_cast<size_t>(dst_entry) * bpe,
+                    src, static_cast<size_t>(src_entry) * bpe,
+                    old_count - src_entry, run_count, run_copy_layout);
+                src_entry += span.entries;
+                completed = span.runends;
+            } else {
+                while (src_entry < old_count && completed < run_count) {
+                    const size_t bit = static_cast<size_t>(src_entry) * bpe;
+                    completed += static_cast<uint32_t>(
+                        (src[bit >> 3] >> (bit & 7u)) & 1u);
+                    ++src_entry;
+                }
             }
             if (completed != run_count) {
                 std::fprintf(
@@ -11683,10 +11888,11 @@ uint64_t TRLMap::FusePublishedStableDestinationWidthFrozen(
                 std::abort();
             }
             const uint32_t interval_count = src_entry - run_begin;
-            CopyBitsAcross(
-                dst, static_cast<size_t>(dst_entry) * bpe,
-                src, static_cast<size_t>(run_begin) * bpe,
-                static_cast<size_t>(interval_count) * bpe);
+            if (!run_copy_layout.supported())
+                CopyBitsAcross(
+                    dst, static_cast<size_t>(dst_entry) * bpe,
+                    src, static_cast<size_t>(run_begin) * bpe,
+                    static_cast<size_t>(interval_count) * bpe);
             dst_entry += interval_count;
         };
 
@@ -12128,6 +12334,7 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
         const uint8_t value_bits = st.cfg.valueBits;
         const uint32_t bpe = st.bitsPerEntry;
         const uint8_t old_width = st.cfg.alt_width;
+        const detail::PackedRouteRunCopyLayout run_copy_layout(bpe);
         if (refresh_here &&
             (!st.cfg.alt_width_active || old_width > la_bits)) {
             std::fprintf(stderr,
@@ -12242,13 +12449,22 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
                 if (runs == 0) return;
                 const uint32_t begin = src_entry;
                 uint32_t completed = 0;
-                while (src_entry < old_count && completed < runs) {
-                    const size_t bit = static_cast<size_t>(src_entry) * bpe;
-                    completed += (arr[bit >> 3u] >> (bit & 7u)) & 1u;
-                    ++src_entry;
+                if (run_copy_layout.supported()) {
+                    const auto span = detail::CopyPackedRouteRuns(
+                        arr, static_cast<size_t>(dst_entry) * bpe,
+                        arr, static_cast<size_t>(src_entry) * bpe,
+                        old_count - src_entry, runs, run_copy_layout);
+                    src_entry += span.entries;
+                    completed = span.runends;
+                } else {
+                    while (src_entry < old_count && completed < runs) {
+                        const size_t bit = static_cast<size_t>(src_entry) * bpe;
+                        completed += (arr[bit >> 3u] >> (bit & 7u)) & 1u;
+                        ++src_entry;
+                    }
                 }
                 if (completed != runs) std::abort();
-                if (dst_entry != begin)
+                if (!run_copy_layout.supported() && dst_entry != begin)
                     ShiftBitsLeft(arr, static_cast<size_t>(begin) * bpe,
                                   static_cast<size_t>(dst_entry) * bpe,
                                   static_cast<size_t>(src_entry - begin) * bpe);

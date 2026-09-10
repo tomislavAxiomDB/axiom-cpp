@@ -406,6 +406,11 @@ public:
         uint64_t resident_entries_read = 0;
         uint64_t result_entries_written = 0;
         uint64_t allocated_bytes = 0;
+        uint64_t split_fused_parents = 0;
+        uint64_t split_fused_newcomers = 0;
+        uint64_t split_fused_resident_entries = 0;
+        uint64_t split_fused_peak_bytes = 0;
+        uint64_t split_fused_limit_bytes = 0;
     };
     struct PublishedRelocationStats {
         uint64_t source_routes = 0;   // physical contributors consumed
@@ -428,7 +433,10 @@ public:
         uint64_t* hashes, uint8_t* masks, size_t n, size_t mask_bytes,
         uint16_t output_value, const std::vector<uint16_t>& input_values,
         int32_t deferred_source_level = -1,
-        bool packed_sources_only = false);
+        bool packed_sources_only = false,
+        // Caller-proven constant high-hash bits in this batch (0..64). This
+        // skips only redundant full-byte sort passes, not any route mutation.
+        unsigned known_prefix_bits = 0);
     // Complete the whole-level ownership transition opened by relocation with
     // `deferred_source_level`. The caller has already made every destination
     // route readable and joined every relocation task. Exact journal
@@ -538,12 +546,14 @@ public:
     // otherwise only action 0 is inserted. Geometry is pinned by the caller's
     // sweep freeze, so chunk/slot/lookahead are derived as the stream is
     // consumed instead of materialising PutHashBatchSection's 32-byte routing
-    // record per hash. Every touched destination chunk is still rebuilt once
-    // under its ordinary chunk lock.
+    // record per hash. A first-touch one-bit lazy parent can emit its final
+    // children directly, within the same overlap plus destination-debt gate.
+    // Passing allow_fused_lazy_split=false retains the unfused reference path.
     void PutPublishedHashBatchWidthFrozen(
         const uint64_t* hashes, const uint8_t* retained_actions, size_t n,
         size_t insert_count, uint16_t value, bool append_to_run,
-        PublishedChunkLockStats* lock_stats);
+        PublishedChunkLockStats* lock_stats,
+        bool allow_fused_lazy_split = true);
     // REMOVE batches are deliberately ONE section (never slice them): the
     // caller's replacement-coverage proof is relative to registry widths
     // pinned across the whole batch — see RemoveRoutesByHashBatch in the .cpp.
@@ -1830,10 +1840,20 @@ private:
     bool PrepareLazyWidenParentForHashWidthFrozen(const Layout& lay,
                                                   uint32_t level_idx,
                                                   uint64_t hash);
+    struct PublishedSplitInsertion {
+        const uint64_t* hashes;
+        size_t count;
+        uint16_t value;
+        bool append_to_run;
+        PublishedChunkLockStats* stats;
+    };
+    static_assert(sizeof(PublishedSplitInsertion) <= 64,
+                  "split request must remain fixed-size control metadata");
     bool MigrateLazyWidenParentWidthFrozen(const Layout& lay,
                                            uint32_t level_idx,
                                            uint64_t old_chunk_idx,
-                                           bool demand);
+                                           bool demand,
+                                           const PublishedSplitInsertion* insertion = nullptr);
     void PrepareLazyWidenParentsForHashesWidthFrozen(const Layout& lay,
                                                      uint32_t level_idx,
                                                      const uint64_t* hashes,
@@ -1969,8 +1989,12 @@ private:
     // children exactly, then one linear walk writes both child streams
     // append-only. No positional scans, no shifts. Caller holds the parent's
     // chunk lock; children are exclusive to this parent until valid[] flips.
-    void SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
-                                 size_t level_index, uint64_t cidx);
+    // Optional all-selected, sorted newcomer stream belongs to this parent.
+    // Unsupported fusion returns false before modifying any child. The
+    // ordinary no-insertion migration always uses the existing split path.
+    bool SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
+                                 size_t level_index, uint64_t cidx,
+                                 const PublishedSplitInsertion* insertion = nullptr);
     // Narrow migration primitive (mirror of split-repack): merge the two live
     // sibling chunks (old slots 2s / 2s+1 -> new slot s) of the narrowed level
     // into a single staging child. new_local_chunk is the child's index within

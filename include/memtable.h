@@ -21,6 +21,7 @@
 #include "absl/container/flat_hash_map.h"
 #include "memtable_budget.h"
 #include "mmap_large_allocator.h"
+#include "byte_key_order.h"
 
 // Define XXH_INLINE_ALL to use xxhash as header-only
 #define XXH_INLINE_ALL
@@ -42,10 +43,7 @@ struct MemSpan {
 };
 
 inline bool MemSpanLess(const MemSpan& a, const MemSpan& b) {
-    const uint32_t n = a.len < b.len ? a.len : b.len;
-    const int c = n ? std::memcmp(a.data, b.data, n) : 0;
-    if (c != 0) return c < 0;
-    return a.len < b.len;
+    return detail::CompareKeyBytes(a.data, a.len, b.data, b.len) < 0;
 }
 
 struct MemSpanHash {

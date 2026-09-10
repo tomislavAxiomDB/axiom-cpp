@@ -34,6 +34,7 @@ public:
         uint64_t batches = 0;
         uint64_t tasks = 0;
         uint64_t partition_parallelism = 0;
+        uint64_t queued_tasks = 0;
     };
 
     explicit CompactionExecutor(size_t thread_count,
@@ -110,6 +111,7 @@ private:
     std::atomic<uint64_t> peak_workers_{0};
     std::atomic<uint64_t> batches_{0};
     std::atomic<uint64_t> tasks_{0};
+    std::atomic<uint64_t> queued_tasks_{0};
 };
 
 }  // namespace axiom

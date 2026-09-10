@@ -1,6 +1,7 @@
 #include "trl_map.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -17,9 +18,349 @@ bool HasValue(const std::vector<uint16_t>& candidates, uint16_t value) {
            candidates.end();
 }
 
+axiom::TRLMap::LevelConfig FusedSplitConfig(bool append = false,
+                                           unsigned promoted_bits = 1) {
+    axiom::TRLMap::LevelConfig cfg;
+    // Derive an exact one-bit active-incoming transition, independent of the
+    // allocator's segment geometry. The append epoch uses its capacity rule.
+    cfg.bitSpacePower = append ? 14 :
+        axiom::TRLMap::MemoryOptimalBitSpacePower(4096, 24) - promoted_bits;
+    cfg.lookaheadBits = 24 - cfg.bitSpacePower;
+    cfg.valueBits = append ? 0 : 2;
+    cfg.valueMin = 0;
+    cfg.valueMax = append ? 0 : 3;
+    return cfg;
+}
+
+uint64_t SplitHash(const axiom::TRLMap::LevelConfig& cfg, uint64_t slot,
+                   unsigned prefix, uint64_t suffix) {
+    const unsigned remainder = 63 - cfg.bitSpacePower;
+    return (slot << (64 - cfg.bitSpacePower)) |
+        (uint64_t{prefix} << remainder) |
+        (suffix & ((uint64_t{1} << remainder) - 1));
+}
+
+bool PrepareSplit(axiom::TRLMap& map,
+                  const axiom::TRLMap::LevelConfig& cfg,
+                  bool append, unsigned promoted_bits, uint64_t* token) {
+    *token = 0;
+    const bool ready = append
+        ? map.EnsureLevelCapacityForRegeneration(
+              0, uint64_t{1} << (cfg.bitSpacePower + promoted_bits - 1),
+              0.785, 24)
+        : map.PrepareLevelForActiveIncoming(0, 4096, 24, token) ==
+              axiom::TRLMap::RegenerationCapacityResult::kReady;
+    if (!ready || !map.GetMemoryBreakdown().migrating ||
+        map.GetLevelLayout()[0].cfg.bitSpacePower !=
+            cfg.bitSpacePower + promoted_bits) {
+        std::cerr << "fused split fixture did not establish requested geometry\n";
+        return false;
+    }
+    return true;
+}
+
+bool SettleSplit(axiom::TRLMap& map, uint64_t token) {
+    // Do not clear an append width epoch: old witnesses intentionally retain
+    // their old width, and the byte oracle must observe that exact encoding.
+    return (token == 0 || map.ReleaseActiveIncomingMigration(0, token)) &&
+        map.SettleReleasedMigrationForSource(0) &&
+        !map.GetMemoryBreakdown().migrating;
+}
+
+bool SamePackedChunks(axiom::TRLMap& a, axiom::TRLMap& b) {
+    const auto layout = a.GetLevelLayout();
+    const auto other = b.GetLevelLayout();
+    if (layout.size() != other.size()) return false;
+    for (size_t level = 0; level < layout.size(); ++level) {
+        if (layout[level].chunkCount != other[level].chunkCount ||
+            layout[level].bitsPerEntry != other[level].bitsPerEntry)
+            return false;
+        for (uint64_t local = 0; local < layout[level].chunkCount; ++local) {
+            const uint64_t chunk = layout[level].baseChunk + local;
+            std::vector<uint8_t> left(a.GetSerializedChunkSize(chunk));
+            std::vector<uint8_t> right(b.GetSerializedChunkSize(chunk));
+            if (left.size() != right.size() ||
+                a.SerializeChunk(chunk, left.data(), left.size()) != left.size() ||
+                b.SerializeChunk(chunk, right.data(), right.size()) != right.size() ||
+                left != right) {
+                std::cerr << "fused/reference packed bytes differ chunk=" << chunk << '\n';
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool CheckFusedSplitReference(bool append, bool sparse,
+                             bool selected_stream, unsigned promoted_bits) {
+    const auto cfg = FusedSplitConfig(append, promoted_bits);
+    axiom::TRLMap fused(std::vector<axiom::TRLMap::LevelConfig>{cfg});
+    axiom::TRLMap reference(std::vector<axiom::TRLMap::LevelConfig>{cfg});
+    std::array<std::vector<uint64_t>, 2> residents;
+    std::vector<uint64_t> incoming;
+    std::mt19937_64 rng(0x465553454453504cULL);
+    // Prefix collisions, a prefix-1-only old run, and both sides of 511/512.
+    // Separate physical values use different widths in the same parent run.
+    for (uint64_t slot : {0u, 1u, 17u, 511u, 512u, 700u, 1023u}) {
+        if (sparse && slot >= 512) continue;
+        for (unsigned i = 0; i < 41; ++i) {
+            const uint64_t hash = SplitHash(cfg, slot, slot == 17 ? 1 : i % 2, rng());
+            auto& values = residents[append ? 0 : i % 2];
+            values.push_back(hash);
+            if (i % 11 == 0) values.push_back(hash);
+        }
+    }
+    for (uint64_t slot : {0u, 1u, 2u, 17u, 18u, 510u, 511u, 512u, 700u, 1023u}) {
+        for (unsigned i = 0; i < 13; ++i) {
+            const uint64_t hash = SplitHash(cfg, slot, i % 2, rng());
+            incoming.push_back(hash);
+            if (i % 5 == 0) incoming.push_back(hash);
+        }
+    }
+    std::sort(incoming.begin(), incoming.end());
+    for (axiom::TRLMap* map : {&fused, &reference}) {
+        map->SetInsertDeltaCap(0);
+        if (!append) map->NotifyBucketCreatedCapped(
+            1, cfg.bitSpacePower + std::min<unsigned>(3, cfg.lookaheadBits));
+        for (size_t value = 0; value < residents.size(); ++value) {
+            auto batch = residents[value];
+            if (!batch.empty()) map->PutHashBatch(
+                batch.data(), batch.size(), static_cast<uint16_t>(value), std::string());
+        }
+    }
+    uint64_t fused_token = 0, reference_token = 0;
+    if (!PrepareSplit(fused, cfg, append, promoted_bits, &fused_token) ||
+        !PrepareSplit(reference, cfg, append, promoted_bits, &reference_token))
+        return false;
+    std::vector<uint8_t> actions(incoming.size(), 0);
+    if (selected_stream)
+        for (size_t i = 0; i < actions.size(); ++i) actions[i] = i % 3 == 1;
+    const size_t selected = std::count(actions.begin(), actions.end(), uint8_t{0});
+    const uint16_t output_value = append ? 0 : 3;
+    axiom::TRLMap::PublishedChunkLockStats stats, reference_stats;
+    const uint64_t admitted_overlap = fused.PublishedRelocationMapTransientUpperBound(
+        0, 0, output_value, {});
+    {
+        auto freeze = fused.AcquireSweepWidthFreeze();
+        fused.PutPublishedHashBatchWidthFrozen(incoming.data(),
+            selected_stream ? actions.data() : nullptr, incoming.size(), selected,
+            output_value, append, &stats);
+    }
+    {
+        auto freeze = reference.AcquireSweepWidthFreeze();
+        reference.PutPublishedHashBatchWidthFrozen(incoming.data(),
+            selected_stream ? actions.data() : nullptr, incoming.size(), selected,
+            output_value, append, &reference_stats, false);
+    }
+    const bool expected_fused = !sparse && !selected_stream && promoted_bits == 1;
+    const uint64_t resident_count = residents[0].size() + residents[1].size();
+    if (stats.split_fused_parents != static_cast<uint64_t>(expected_fused) ||
+        reference_stats.split_fused_parents != 0 ||
+        (expected_fused &&
+            (stats.split_fused_newcomers != selected ||
+             stats.split_fused_resident_entries != resident_count ||
+             stats.split_fused_peak_bytes == 0 ||
+             stats.split_fused_peak_bytes > stats.split_fused_limit_bytes ||
+             stats.split_fused_limit_bytes > admitted_overlap +
+                 selected * fused.GetLevelLayout()[0].bitsPerEntry / 8u))) {
+        std::cerr << "fused split path/accounting/bound mismatch append=" << append
+                  << " sparse=" << sparse << " selected=" << selected_stream
+                  << " bits=" << promoted_bits << '\n';
+        return false;
+    }
+    // Both new and old witnesses must be usable before migration completion.
+    for (size_t value = 0; value < residents.size(); ++value)
+        for (uint64_t hash : residents[value])
+            if (!HasValue(fused.GetByHash(hash), value)) return false;
+    for (size_t i = 0; i < incoming.size(); ++i)
+        if (actions[i] == 0 && !HasValue(fused.GetByHash(incoming[i]), output_value))
+            return false;
+    {
+        auto freeze = fused.AcquireSweepWidthFreeze();
+        const std::vector<uint16_t> values = append
+            ? std::vector<uint16_t>{0} : std::vector<uint16_t>{0, 1, 3};
+        if (fused.CountPackedEntriesForValuesWidthFrozen(values) !=
+            resident_count + selected) return false;
+    }
+    return SettleSplit(fused, fused_token) && SettleSplit(reference, reference_token) &&
+        SamePackedChunks(fused, reference);
+}
+
+bool CheckFusedSplitConcurrent() {
+    const auto cfg = FusedSplitConfig();
+    axiom::TRLMap map(std::vector<axiom::TRLMap::LevelConfig>{cfg});
+    axiom::TRLMap reference(std::vector<axiom::TRLMap::LevelConfig>{cfg});
+    std::array<std::vector<uint64_t>, 2> incoming;
+    std::vector<uint64_t> residents;
+    std::mt19937_64 rng(0x504152454e54464cULL);
+    for (uint64_t slot = 0; slot < 1024; ++slot) {
+        residents.push_back(SplitHash(cfg, slot, slot % 2, rng()));
+        incoming[slot / 512].push_back(SplitHash(cfg, slot, (slot + 1) % 2, rng()));
+    }
+    for (auto& batch : incoming) std::sort(batch.begin(), batch.end());
+    for (auto* target : {&map, &reference}) {
+        target->SetInsertDeltaCap(0);
+        auto batch = residents;
+        target->PutHashBatch(batch.data(), batch.size(), 0, std::string());
+    }
+    uint64_t token = 0, reference_token = 0;
+    if (!PrepareSplit(map, cfg, false, 1, &token) ||
+        !PrepareSplit(reference, cfg, false, 1, &reference_token)) return false;
+    std::atomic<bool> start{false}, stop{false};
+    std::atomic<uint64_t> misses{0}, checks{0};
+    std::array<axiom::TRLMap::PublishedChunkLockStats, 2> stats;
+    std::thread reader([&] {
+        size_t i = 0;
+        while (!stop.load(std::memory_order_acquire)) {
+            if (!HasValue(map.GetByHash(residents[i++ % residents.size()]), 0))
+                misses.fetch_add(1, std::memory_order_relaxed);
+            checks.fetch_add(1, std::memory_order_relaxed);
+        }
+    });
+    std::array<std::thread, 2> workers;
+    for (size_t lane = 0; lane < workers.size(); ++lane) {
+        workers[lane] = std::thread([&, lane] {
+            while (!start.load(std::memory_order_acquire)) std::this_thread::yield();
+            auto freeze = map.AcquireSweepWidthFreeze();
+            const auto& batch = incoming[lane];
+            map.PutPublishedHashBatchWidthFrozen(batch.data(), nullptr,
+                batch.size(), batch.size(), 3, false, &stats[lane]);
+        });
+    }
+    while (checks.load(std::memory_order_relaxed) < 16) std::this_thread::yield();
+    start.store(true, std::memory_order_release);
+    for (auto& worker : workers) worker.join();
+    stop.store(true, std::memory_order_release);
+    reader.join();
+    // Each lane owns one successor child, but exactly one owns the old parent.
+    // The loser must still insert its entire batch after observing the flip.
+    if (misses.load() != 0 || stats[0].split_fused_parents +
+            stats[1].split_fused_parents != 1 ||
+        stats[0].split_fused_newcomers + stats[1].split_fused_newcomers != 512)
+        return false;
+    for (const auto& batch : incoming) {
+        auto freeze = reference.AcquireSweepWidthFreeze();
+        reference.PutPublishedHashBatchWidthFrozen(batch.data(), nullptr,
+            batch.size(), batch.size(), 3, false, nullptr, false);
+    }
+    return SettleSplit(map, token) && SettleSplit(reference, reference_token) &&
+        SamePackedChunks(map, reference);
+}
+
+bool CheckFusedSplitSourceAliases() {
+    auto cfg = FusedSplitConfig();
+    cfg.valueBits = 7;
+    cfg.valueMax = 127;
+    axiom::TRLMap map(std::vector<axiom::TRLMap::LevelConfig>{cfg});
+    map.SetInsertDeltaCap(0);
+    const uint64_t fast = SplitHash(cfg, 17, 1, 17);
+    const uint64_t slow = fast + 1;  // same complete source predicate
+    const uint64_t sibling = SplitHash(cfg, 700, 0, 91);
+    for (uint16_t value : {0, 64}) {
+        std::array<uint64_t, 2> hashes{fast, slow};
+        map.PutHashBatch(hashes.data(), hashes.size(), value, std::string());
+    }
+    uint64_t sibling_copy = sibling;
+    map.PutHashBatch(&sibling_copy, 1, 66, std::string());
+    std::vector<uint16_t> inputs(65);
+    for (size_t i = 0; i < inputs.size(); ++i) inputs[i] = i;
+    uint64_t token = 0;
+    if (!PrepareSplit(map, cfg, false, 1, &token)) return false;
+    for (uint64_t hash : {fast, slow}) {
+        std::array<uint8_t, 9> masks{};
+        masks[0] = masks[8] = 1;
+        auto freeze = map.AcquireSweepWidthFreeze();
+        const auto stats = map.RelocatePublishedHashBatchWidthFrozen(
+            &hash, masks.data(), 1, masks.size(), 65, inputs, -1, true);
+        if (stats.source_routes != 2 || stats.inserted_routes != 1 ||
+            stats.removed_routes != 2 || stats.reused_routes != 0 ||
+            stats.insert_locks.split_fused_parents != (hash == fast ? 1u : 0u))
+            return false;
+        if (map.CountPackedEntriesForValuesWidthFrozen({0, 64}) !=
+                (hash == fast ? 2u : 0u) ||
+            map.CountPackedEntriesForValuesWidthFrozen({65}) !=
+                (hash == fast ? 1u : 2u)) return false;
+        if (hash == fast && (!HasValue(map.GetByHash(slow), 0) ||
+                            !HasValue(map.GetByHash(slow), 64))) return false;
+    }
+    return HasValue(map.GetByHash(fast), 65) &&
+        HasValue(map.GetByHash(slow), 65) && HasValue(map.GetByHash(sibling), 66) &&
+        SettleSplit(map, token);
+}
+
+bool CheckSparseWiden(unsigned promoted_bits) {
+    constexpr uint16_t value = 11;
+    axiom::TRLMap::LevelConfig cfg;
+    cfg.bitSpacePower = 10;
+    cfg.lookaheadBits = 14;
+    cfg.valueBits = 0;
+    cfg.valueMin = cfg.valueMax = value;
+    axiom::TRLMap map(std::vector<axiom::TRLMap::LevelConfig>{cfg});
+    map.SetInsertDeltaCap(0);
+
+    // Sparse, nonempty children on both sides of old-slot boundaries, long
+    // same-slot runs, and repeated witnesses. For 11/12-bit jumps, prefixes
+    // from a SINGLE old slot must populate multiple successor children; for
+    // <=10 bits, child identity depends on the old slot alone.
+    std::vector<uint64_t> hashes;
+    for (uint64_t slot : {0u, 1u, 255u, 256u, 511u, 512u, 1022u, 1023u}) {
+        for (uint64_t i = 0; i < 37; ++i) {
+            const uint64_t prefix = (i * 4711u) & ((uint64_t{1} << 14) - 1u);
+            const uint64_t hash = (slot << 54) | (prefix << 40) | i;
+            hashes.push_back(hash);
+            if (i % 7 == 0) hashes.push_back(hash);
+        }
+    }
+    map.PutHashBatch(hashes.data(), hashes.size(), value, std::string());
+    const uint64_t projected = uint64_t{1} << (9u + promoted_bits);
+    if (!map.EnsureLevelCapacityForRegeneration(0, projected, 0.785, 24)) {
+        std::cerr << "sparse widen preparation failed bits=" << promoted_bits << '\n';
+        return false;
+    }
+    const auto pending = map.GetLevelLayout();
+    if (pending.size() != 1 || pending[0].cfg.bitSpacePower != 10 + promoted_bits ||
+        pending[0].cfg.lookaheadBits != 14 - promoted_bits ||
+        !map.GetMemoryBreakdown().migrating) {
+        std::cerr << "sparse widen geometry mismatch bits=" << promoted_bits << '\n';
+        return false;
+    }
+
+    // Cold-parent completion uses the split kernel without a subsequent
+    // refresh mutation that could mask a split-only order or count error.
+    map.FinishValueWidthRefresh(value);
+    if (map.GetMemoryBreakdown().migrating) {
+        std::cerr << "sparse widen did not settle bits=" << promoted_bits << '\n';
+        return false;
+    }
+    {
+        auto freeze = map.AcquireSweepWidthFreeze();
+        if (map.CountPackedEntriesForValuesWidthFrozen({value}) != hashes.size()) {
+            std::cerr << "sparse widen changed multiplicity bits=" << promoted_bits << '\n';
+            return false;
+        }
+    }
+    for (uint64_t hash : hashes) {
+        if (!HasValue(map.GetByHash(hash), value)) {
+            std::cerr << "sparse widen lost route bits=" << promoted_bits << '\n';
+            return false;
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 int main() {
+    for (bool append : {false, true}) {
+        if (!CheckFusedSplitReference(append, false, false, 1) ||
+            !CheckFusedSplitReference(append, true, false, 1) ||
+            !CheckFusedSplitReference(append, false, true, 1) ||
+            !CheckFusedSplitReference(append, false, false, 2)) return 1;
+    }
+    if (!CheckFusedSplitConcurrent() || !CheckFusedSplitSourceAliases()) return 1;
+    for (unsigned bits : {1u, 2u, 10u, 11u, 12u}) {
+        if (!CheckSparseWiden(bits)) return 1;
+    }
     constexpr uint16_t kBottom = 11;
     constexpr uint32_t kBottomLevel = 0;
     axiom::TRLMap::LevelConfig upper;

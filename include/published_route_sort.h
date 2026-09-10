@@ -70,13 +70,22 @@ inline std::array<size_t, 257> PartitionPublishedRecordsInPlace(
 // their exact multiset of masks (no stable ordering is required). The caller
 // owns both arrays exclusively. This does not touch map geometry or routes.
 // finish_small_leaves=false retains the former radix for same-binary A/B.
+// known_prefix_bits is a caller-proven shared HIGH-hash prefix, not the number
+// of bits used by the map. Only complete known bytes are skipped; a partial
+// byte must still be ordered. Domain partitioning establishes this precondition
+// without another full-array validation pass. The default proves no prefix.
 inline void SortPublishedRecordsInPlace(
     uint64_t* hashes, uint8_t* masks, size_t n, size_t mask_bytes,
-    bool finish_small_leaves) {
-    if (n < 2) return;
+    bool finish_small_leaves, unsigned known_prefix_bits = 0) {
+    if (known_prefix_bits > 64)
+        throw std::invalid_argument("invalid published route sort prefix");
+    // A complete known hash makes every record a tie. Preserve every coupled
+    // mask in place, and avoid an unsigned shift underflow below.
+    if (n < 2 || known_prefix_bits == 64) return;
     std::array<PublishedRadixFrame, kPublishedRadixMaxFrames> pending{};
     size_t pending_size = 1;
-    pending[0] = PublishedRadixFrame{0, n, 56};
+    pending[0] = PublishedRadixFrame{
+        0, n, 56u - 8u * (known_prefix_bits / 8u)};
     std::array<size_t, 256> counts{};
     std::array<size_t, 256> begins{};
     std::array<size_t, 256> cursors{};
