@@ -127,6 +127,25 @@ public:
         return record + 8;
     }
 
+    // The caller owns the append mutex and supplies a disjoint producer
+    // buffer containing [hash, end_page, provenance] records. Hash partitioning
+    // can reorder pages, so this bulk API is only for unordered producer-aware
+    // journals. Update each block's cumulative producer requirement once,
+    // without first clearing provenance that the caller will overwrite.
+    void AppendProducerRecords(const uint8_t* records, size_t count,
+                               size_t producer) {
+        if (ordered_pages_ || producers_ == 0 || producer >= producers_ ||
+            (count != 0 && records == nullptr) ||
+            count > SIZE_MAX / (16u + mask_bytes_))
+            throw std::invalid_argument("invalid streaming producer batch");
+        if (count == 0) return;
+        if (partial_sealed_)
+            packed_prefix_.store(false, std::memory_order_release);
+        if (mask_bytes_ == 1) AppendProducerRecordsImpl<1>(records, count, producer);
+        else if (mask_bytes_ == 2) AppendProducerRecordsImpl<2>(records, count, producer);
+        else AppendProducerRecordsImpl<0>(records, count, producer);
+    }
+
     void Seal() {
         if (fill_ == 0) return;
         const uint64_t offset = written_.load(std::memory_order_relaxed);
@@ -210,6 +229,40 @@ public:
     }
 
 private:
+    template <size_t FixedMaskBytes>
+    void AppendProducerRecordsImpl(const uint8_t* records, size_t count,
+                                   size_t producer) {
+        const size_t width = FixedMaskBytes == 0 ? mask_bytes_ : FixedMaskBytes;
+        const size_t input_stride = 16u + width;
+        const size_t output_stride = 8u + width;
+        const size_t capacity = block_records();
+        while (count != 0) {
+            if (fill_ == capacity) Seal();
+            const size_t take = std::min(count, capacity - fill_);
+            auto* output = write_ + header_bytes_ + fill_ * output_stride;
+            uint64_t maximum_page = 0;
+            uint64_t final_page = 0;
+            for (size_t i = 0; i < take; ++i) {
+                const auto* source = records + i * input_stride;
+                std::memcpy(output + i * output_stride, source, 8);
+                std::memcpy(&final_page, source + 8, 8);
+                std::memcpy(output + i * output_stride + 8, source + 16, width);
+                maximum_page = std::max(maximum_page, final_page);
+            }
+            auto* requirement = write_ + sizeof(Header) + producer * 8u;
+            uint64_t prior;
+            std::memcpy(&prior, requirement, 8);
+            prior = std::max(prior, maximum_page);
+            std::memcpy(requirement, &prior, 8);
+            fill_ += take;
+            appended_ += take;
+            last_page_ = final_page;
+            block_end_page_ = std::max(block_end_page_, maximum_page);
+            records += take * input_stride;
+            count -= take;
+        }
+    }
+
     template <class Frontier>
     bool RequirementsPublished(Frontier&& frontier,
                                bool* ahead_of_global_minimum) const {
@@ -308,6 +361,31 @@ private:
     Header read_header_{};
     bool read_valid_ = false;
 };
+
+// All producer records already reside in its fixed buffer. Visit independently
+// appendable domains first; only then wait for the remaining domains. Never spin
+// on try_lock or queue another buffer. The callback must report success for an
+// empty domain and must complete the operation when blocking is true.
+template <class Append>
+inline void VisitStreamingDomainsReadyFirst(size_t domains, size_t producer,
+                                            Append&& append) {
+    if (domains == 0 || domains > 256 || (domains & (domains - 1u)) != 0)
+        throw std::invalid_argument("invalid streaming domain traversal");
+    std::array<uint64_t, 4> pending{};
+    // An odd multiplier spreads simultaneous producer starts without changing
+    // ordering within any producer/domain stream.
+    const size_t start = (producer * 17u) & (domains - 1u);
+    for (size_t step = 0; step < domains; ++step) {
+        const size_t domain = (start + step) & (domains - 1u);
+        if (!append(domain, false)) pending[domain / 64u] |= uint64_t{1} << (domain % 64u);
+    }
+    for (size_t step = 0; step < domains; ++step) {
+        const size_t domain = (start + step) & (domains - 1u);
+        if ((pending[domain / 64u] & (uint64_t{1} << (domain % 64u))) != 0 &&
+            !append(domain, true))
+            throw std::logic_error("blocking streaming append did not finish");
+    }
+}
 
 // Each merge worker batches lock acquisition while feeding the shared hash
 // journals. This is fixed RAM only, not a second disk serialization pass.

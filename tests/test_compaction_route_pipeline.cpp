@@ -4,7 +4,9 @@
 #include "trl_map.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <iostream>
@@ -448,6 +450,140 @@ int main() {
         }
     }
 
+    // Runtime expansion does not touch the preceding domain/buffer planner.
+    // Reconstruct the measured 3.57M-record / 64-domain batch and include an
+    // actual map-overlap charge before lending any spare bytes to children.
+    constexpr uint64_t large_limit = 168089754;
+    constexpr uint64_t large_fixed = 10755584;
+    constexpr size_t large_count = 3572192;
+    constexpr size_t large_block = 6448;
+    constexpr uint64_t map_overlap = 32768;
+    const uint64_t large_base = ((large_count * UINT64_C(10) + 4095) & ~UINT64_C(4095)) +
+        axiom::TRLMap::PublishedRelocationScratchUpperBound(large_count, 2, false, true) +
+        axiom::RouteDestinationDebtUpperBound(large_count, 8, 32768) + map_overlap;
+    size_t ordinary_lanes = 0;
+    const auto expanded_large = axiom::PlanStreamingRouteInnerParallel(
+        large_base, large_limit - large_fixed, map_overlap, large_count, 2,
+        large_block, 6, 16, 24, &ordinary_lanes);
+    const auto ordinary_large = axiom::PlanExternalRouteInnerParallel(
+        large_base, large_limit - large_fixed, map_overlap, large_count, 2,
+        large_block, 6, 16, 6, false);
+    const uint64_t ordinary_large_total = large_base +
+        ordinary_large.scratch_extra_bytes + ordinary_large.map_extra_bytes;
+    const uint64_t expanded_large_total = large_base +
+        expanded_large.scratch_extra_bytes + expanded_large.map_extra_bytes;
+    const uint64_t large_slots = (large_limit - large_fixed) / ordinary_large_total;
+    if (ordinary_lanes != 4 || ordinary_large.lanes != 4 ||
+        expanded_large.lanes != 8 || large_slots != 3 ||
+        expanded_large.scratch_extra_bytes - ordinary_large.scratch_extra_bytes != 238432 ||
+        expanded_large.map_extra_bytes - ordinary_large.map_extra_bytes != 4 * map_overlap ||
+        expanded_large_total > (large_limit - large_fixed) / large_slots) {
+        std::cerr << "large streaming batch did not fund eight lanes in its ordinary slots\n";
+        return 1;
+    }
+
+    // Exact funding boundaries: an eighth lane never becomes a new hard
+    // admission failure. One byte below its complete charge falls back to four;
+    // still less slack falls back to two/one. Count and prefix are hard limits.
+    constexpr uint64_t small_base = 1u << 20;
+    constexpr size_t small_count = 80000;
+    const auto small_four = axiom::PlanExternalRouteInnerParallel(
+        small_base, 8u << 20, map_overlap, small_count, 2, large_block, 6, 16, 6, false);
+    const auto small_eight = axiom::PlanExternalRouteInnerParallel(
+        small_base, 8u << 20, map_overlap, small_count, 2, large_block, 6, 16, 8, false);
+    const auto small_two = axiom::PlanExternalRouteInnerParallel(
+        small_base, 8u << 20, map_overlap, small_count, 2, large_block, 6, 16, 2, false);
+    const uint64_t four_total = small_base + small_four.scratch_extra_bytes + small_four.map_extra_bytes;
+    const uint64_t eight_total = small_base + small_eight.scratch_extra_bytes + small_eight.map_extra_bytes;
+    const uint64_t two_total = small_base + small_two.scratch_extra_bytes + small_two.map_extra_bytes;
+    auto small_plan = [&](uint64_t available, size_t count = 80000,
+                          unsigned prefix = 16, size_t workers = 24) {
+        return axiom::PlanStreamingRouteInnerParallel(
+            small_base, available, map_overlap, count, 2, large_block, 6, prefix, workers);
+    };
+    if (small_four.lanes != 4 || small_eight.lanes != 8 || small_two.lanes != 2 ||
+        small_plan(eight_total).lanes != 8 ||
+        small_plan(eight_total - 1).lanes != 4 ||
+        small_plan(four_total).lanes != 4 ||
+        small_plan(four_total - 1).lanes != 2 ||
+        small_plan(two_total).lanes != 2 ||
+        small_plan(two_total - 1).lanes != 1 ||
+        small_plan(small_base).lanes != 1 ||
+        small_plan(eight_total, 8 * large_block - 1).lanes != 4 ||
+        small_plan(eight_total, 2 * large_block).lanes != 2 ||
+        small_plan(eight_total, large_block - 1).lanes != 1 ||
+        small_plan(eight_total, 0).lanes != 1 ||
+        small_plan(eight_total, small_count, 7).lanes != 2 ||
+        small_plan(eight_total, small_count, 6).lanes != 1 ||
+        small_plan(eight_total, small_count, 16, 16).lanes != 4 ||
+        small_plan(eight_total, small_count, 16, 0).lanes != 1 ||
+        small_plan(eight_total, small_count, 16, 1).lanes != 1) {
+        std::cerr << "streaming expansion exceeded an exact byte/count/prefix boundary\n";
+        return 1;
+    }
+
+    // Six or more small tail buffers already fit, even though the historical
+    // nominal projection targets four. An artificial four-slot cap would spend
+    // their credits. Repeated runtime admissions must preserve EVERY equal-cost
+    // ordinary slot, with and without enough aggregate margin for expansion.
+    for (uint64_t slots : {UINT64_C(1), UINT64_C(3), UINT64_C(4), UINT64_C(6),
+                           UINT64_C(12), UINT64_C(64)}) {
+        for (bool room_for_expansion : {false, true}) {
+            const uint64_t initial = slots * (room_for_expansion ? eight_total : four_total);
+            const uint64_t originally_fundable = initial / four_total;
+            uint64_t available = initial;
+            for (uint64_t admitted = 0; admitted < originally_fundable; ++admitted) {
+                size_t baseline = 0;
+                const auto plan = axiom::PlanStreamingRouteInnerParallel(
+                    small_base, available, map_overlap, small_count, 2,
+                    large_block, 6, 16, 24, &baseline);
+                const uint64_t charge = small_base + plan.scratch_extra_bytes + plan.map_extra_bytes;
+                if (baseline != 4 || plan.lanes < 4 || charge > available ||
+                    charge > available / (available / four_total) ||
+                    (!room_for_expansion && plan.lanes != 4)) {
+                    std::cerr << "streaming expansion stole an ordinary tail-buffer slot\n";
+                    return 1;
+                }
+                available -= charge;
+            }
+        }
+    }
+    // In particular, six exactly funded ordinary buffers must stay at four
+    // lanes although a capped-four envelope would incorrectly permit eight.
+    if (small_plan(6 * four_total).lanes != 4) {
+        std::cerr << "streaming expansion capped the ordinary slot count at four\n";
+        return 1;
+    }
+
+    // Zero/invalid bases and saturated arithmetic remain harmless, with the
+    // same single-lane fallback as the existing helper. Huge worker inputs
+    // cannot overflow power-of-two rounding or exceed the eight-bit partition.
+    for (uint64_t base : {UINT64_C(0), UINT64_C(1), UINT64_C(1048576), UINT64_MAX}) {
+        for (uint64_t available : {UINT64_C(0), UINT64_C(1048576), UINT64_MAX}) {
+            for (uint64_t map : {UINT64_C(0), UINT64_C(32768), UINT64_MAX}) {
+                const auto plan = axiom::PlanStreamingRouteInnerParallel(
+                    base, available, map, SIZE_MAX, 2, 1, 6, 16, SIZE_MAX);
+                if (plan.lanes == 0 || plan.lanes > 256 ||
+                    (plan.lanes & (plan.lanes - 1)) != 0 ||
+                    (base > available && (plan.scratch_extra_bytes != 0 || plan.map_extra_bytes != 0)) ||
+                    (base <= available && (plan.scratch_extra_bytes > available - base ||
+                        plan.map_extra_bytes > available - base - plan.scratch_extra_bytes))) {
+                    std::cerr << "streaming expansion overflowed its byte or lane bound\n";
+                    return 1;
+                }
+            }
+        }
+    }
+    if (axiom::PlanStreamingRouteInnerParallel(small_base, 8u << 20, map_overlap,
+            small_count, 2, 0, 6, 16, 24).lanes != 1 ||
+        axiom::PlanStreamingRouteInnerParallel(small_base, 8u << 20, map_overlap,
+            small_count, SIZE_MAX, large_block, 6, 16, 24).lanes != 1 ||
+        axiom::PlanStreamingRouteInnerParallel(small_base, 8u << 20, map_overlap,
+            small_count, 2, large_block, 6, 64, 24).lanes != 1) {
+        std::cerr << "streaming expansion accepted an invalid planner shape\n";
+        return 1;
+    }
+
     // Occupy EVERY worker with a parent before any parent forks. A plain
     // submit-and-wait implementation deadlocks here. Also verify that one
     // failing child cannot release its parent's shared arrays early.
@@ -490,6 +626,73 @@ int main() {
             nested_stats.active != 0 || nested_stats.peak_active > kWorkers) {
             std::cerr << "cooperative worker accounting/drain failed\n";
             return 1;
+        }
+    }
+
+    // Three expanded parents expose 24 child lanes; four expose 32 runnable
+    // children but still use only the existing 24 physical workers. Rendezvous
+    // enough children to cover overlapping parents, allowing one waiting
+    // physical worker per parent whose children other workers already claimed.
+    // Verify exact execution and that a child exception cannot release its
+    // parent early, without inventing a new all-children-at-once dependency.
+    for (size_t parent_count : {size_t{3}, size_t{4}}) {
+        for (bool fail_child : {false, true}) {
+            axiom::CompactionRoutePipeline expanded_pool(24);
+            auto parents = expanded_pool.CreateBatch();
+            std::mutex gate_mutex;
+            std::condition_variable gate_cv;
+            size_t parents_ready = 0;
+            size_t children_ready = 0;
+            bool release_children = false;
+            std::array<std::atomic<unsigned>, 32> seen{};
+            std::atomic<size_t> joined{0};
+            for (size_t parent = 0; parent < parent_count; ++parent) {
+                expanded_pool.Submit(parents, [&, parent] {
+                    {
+                        std::unique_lock<std::mutex> lock(gate_mutex);
+                        if (++parents_ready == parent_count) gate_cv.notify_all();
+                        else if (!gate_cv.wait_for(lock, std::chrono::seconds(10),
+                                     [&] { return parents_ready == parent_count; }))
+                            throw std::runtime_error("expanded parents failed to start");
+                    }
+                    bool failed = false;
+                    try {
+                        expanded_pool.RunCooperatively(8, [&](size_t child) {
+                            seen[parent * 8 + child].fetch_add(1, std::memory_order_relaxed);
+                            {
+                                std::unique_lock<std::mutex> lock(gate_mutex);
+                                if (++children_ready == 24 - parent_count) {
+                                    release_children = true;
+                                    gate_cv.notify_all();
+                                } else if (!gate_cv.wait_for(lock, std::chrono::seconds(10),
+                                               [&] { return release_children; })) {
+                                    release_children = true;
+                                    gate_cv.notify_all();
+                                    throw std::runtime_error("expanded child occupancy timed out");
+                                }
+                            }
+                            if (fail_child && parent == 0 && child == 3)
+                                throw std::runtime_error("injected eight-lane child failure");
+                        });
+                    } catch (const std::runtime_error&) {
+                        failed = true;
+                    }
+                    if (failed != (fail_child && parent == 0))
+                        throw std::runtime_error("expanded parent failure mismatch");
+                    for (size_t child = 0; child < 8; ++child)
+                        if (seen[parent * 8 + child].load() != 1)
+                            throw std::runtime_error("expanded parent did not join every child");
+                    joined.fetch_add(1, std::memory_order_relaxed);
+                });
+            }
+            expanded_pool.Wait(parents);
+            const auto stats = expanded_pool.GetStats();
+            if (joined.load() != parent_count || stats.workers != 24 ||
+                stats.peak_active > 24 || stats.active != 0 ||
+                stats.submitted != stats.completed) {
+                std::cerr << "expanded routing changed the physical worker or lifetime bound\n";
+                return 1;
+            }
         }
     }
     std::cout << "bounded inner parallelism and saturated-pool joins passed\n";

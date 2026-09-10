@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Candidate only. V18's verified sorting/cached-prefix implementation is the
-# baseline; reuse its completed run rather than launching a replacement control.
+# Candidate only. V21 (e45c02b), including exact-K lookahead and weighted readers,
+# is the verified baseline; reuse its completed 2B run, not a replacement control.
 set -euo pipefail
 stream_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 case ${1:-} in

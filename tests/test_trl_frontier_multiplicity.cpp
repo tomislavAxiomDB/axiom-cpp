@@ -1,4 +1,5 @@
 #include "trl_map.h"
+#include "published_route_provenance.h"
 #include "streaming_route_journal.h"
 
 #include <algorithm>
@@ -26,6 +27,112 @@ bool ExpectRoute(axiom::TRLMap& map, uint64_t hash, uint16_t value,
               << (expected ? " missing" : " unexpectedly present")
               << " for hash " << hash << '\n';
     return false;
+}
+
+bool CheckCompactProvenanceCounts() {
+    using axiom::detail::CountPublishedSourceRoutes;
+    if (CountPublishedSourceRoutes(nullptr, 0, 65) != 0 ||
+        CountPublishedSourceRoutes(nullptr, 19, 0) != 0)
+        return false;
+    // Exhaust every two-byte mask, including the unused sixteenth bit for
+    // fifteen inputs. It must not change the general classifier's count.
+    std::vector<uint8_t> exhaustive(2u * 65536u + 1u);
+    for (unsigned bits = 0; bits < 65536u; ++bits) {
+        exhaustive[1u + 2u * bits] = static_cast<uint8_t>(bits);
+        exhaustive[2u + 2u * bits] = static_cast<uint8_t>(bits >> 8u);
+    }
+    if (CountPublishedSourceRoutes(exhaustive.data() + 1, 65536, 15) !=
+            15u * 32768u ||
+        CountPublishedSourceRoutes(exhaustive.data() + 1, 65536, 16) !=
+            16u * 32768u)
+        return false;
+
+    uint64_t random = UINT64_C(0xa50ff653cc21b991);
+    for (size_t inputs : {1u, 7u, 8u, 9u, 15u, 16u, 17u, 31u, 32u,
+                          63u, 64u, 65u, 127u, 128u, 129u}) {
+        const size_t bytes = (inputs + 7u) / 8u;
+        for (size_t records : {1u, 17u, 8193u}) {
+            for (size_t offset : {0u, 1u, 3u, 7u}) {
+                std::vector<uint8_t> storage(offset + records * bytes);
+                for (auto& byte : storage) {
+                    random ^= random << 13u;
+                    random ^= random >> 7u;
+                    random ^= random << 17u;
+                    byte = static_cast<uint8_t>(random);
+                }
+                const auto before = storage;
+                uint64_t expected = 0;
+                for (size_t i = 0; i < records; ++i)
+                    for (size_t vi = 0; vi < inputs; ++vi)
+                        expected += (storage[offset + i * bytes + vi / 8u] >>
+                                     (vi % 8u)) & 1u;
+                if (CountPublishedSourceRoutes(storage.data() + offset,
+                                               records, inputs) != expected ||
+                    storage != before) {
+                    std::cerr << "compact provenance count mismatch inputs="
+                              << inputs << " records=" << records << '\n';
+                    return false;
+                }
+            }
+        }
+    }
+    const uint8_t byte = 0;
+    bool length_rejected = false;
+    try {
+        (void)CountPublishedSourceRoutes(&byte, SIZE_MAX, 9);
+    } catch (const std::length_error&) { length_rejected = true; }
+    return length_rejected;
+}
+
+bool CheckOrdinaryFifteenInputProvenance() {
+    constexpr uint16_t destination = 15;
+    constexpr size_t records = 1024;
+    axiom::TRLMap map(uint64_t{1} << 14, 4, 5, 1, "", false);
+    map.SetInsertDeltaCap(0);
+    for (uint16_t value = 0; value <= destination; ++value)
+        map.NotifyBucketCreated(value);
+    std::vector<uint16_t> inputs(15);
+    for (size_t i = 0; i < inputs.size(); ++i)
+        inputs[i] = static_cast<uint16_t>(i);
+    // Two input fragments use the same logical source value. Both physical
+    // contributors must be counted and removed when both mask bits are set.
+    inputs.back() = 0;
+    std::array<std::vector<uint64_t>, 15> sources;
+    std::vector<uint64_t> hashes(records);
+    std::vector<uint8_t> masks(records * 2u + 1u);
+    uint64_t source_count = 0;
+    for (size_t i = 0; i < records; ++i) {
+        const uint64_t hash = UINT64_C(0x9e3779b97f4a7c15) * (i + 1u);
+        hashes[i] = hash;
+        const unsigned bits = static_cast<unsigned>((i * 37u) & 0x7fffu) | 1u;
+        masks[1u + 2u * i] = static_cast<uint8_t>(bits);
+        masks[2u + 2u * i] = static_cast<uint8_t>(bits >> 8u);
+        for (size_t vi = 0; vi < inputs.size(); ++vi) {
+            if ((bits & (1u << vi)) == 0) continue;
+            sources[inputs[vi]].push_back(hash);
+            ++source_count;
+        }
+    }
+    for (size_t value = 0; value < sources.size(); ++value)
+        map.PutHashBatch(sources[value].data(), sources[value].size(),
+                         static_cast<uint16_t>(value), std::string());
+    {
+        auto freeze = map.AcquireSweepWidthFreeze();
+        const auto stats = map.RelocatePublishedHashBatchWidthFrozen(
+            hashes.data(), masks.data() + 1, records, 2, destination,
+            inputs, -1, true);
+        if (stats.source_routes != source_count ||
+            stats.removed_routes != source_count ||
+            stats.inserted_routes != records || stats.reused_routes != 0 ||
+            stats.deferred_routes != 0 ||
+            map.CountPackedEntriesForValuesWidthFrozen(inputs) != 0 ||
+            map.CountPackedEntriesForValuesWidthFrozen({destination}) != records)
+            return false;
+    }
+    for (uint64_t hash : hashes)
+        if (!ExpectRoute(map, hash, destination, true,
+                         "ordinary fifteen-input provenance")) return false;
+    return true;
 }
 
 bool CheckIndependentProducerAliasFrontiers() {
@@ -140,6 +247,8 @@ bool CheckIndependentProducerAliasFrontiers() {
 }  // namespace
 
 int main() {
+    if (!CheckCompactProvenanceCounts() ||
+        !CheckOrdinaryFifteenInputProvenance()) return 1;
     if (!CheckIndependentProducerAliasFrontiers()) return 1;
     // bitSpacePower=14 and lookahead=4: these hashes deliberately share the
     // complete 18-bit predicate stored by the map while differing below it.

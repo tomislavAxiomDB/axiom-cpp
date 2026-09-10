@@ -176,6 +176,18 @@ ExternalRouteInnerPlan PlanExternalRouteInnerParallel(
     unsigned mutation_chunk_prefix_bits, size_t route_workers,
     bool preserve_whole_domain_concurrency = true);
 
+// Runtime-only streaming expansion; domain and record-buffer planning remain
+// unchanged. Preserve every currently fundable equal-sized ordinary mutation,
+// then round its worker share upward if that per-slot byte envelope pays for
+// all additional child scratch and map replacement overlap. The optional
+// ordinary-lane witness lets execution report expansion after prefix clamping.
+ExternalRouteInnerPlan PlanStreamingRouteInnerParallel(
+    uint64_t whole_workspace_bytes, uint64_t available_bytes,
+    uint64_t map_transient_bytes, size_t count, size_t mask_bytes,
+    size_t block_records, unsigned domain_bits,
+    unsigned mutation_chunk_prefix_bits, size_t route_workers,
+    size_t* ordinary_lanes = nullptr);
+
 // Conservative allocator-visible growth of packed destination entry buffers
 // when at most `output_records` routes are inserted across at most
 // `destination_chunks` chunks. This includes the TRLMap's four-entry/16-byte

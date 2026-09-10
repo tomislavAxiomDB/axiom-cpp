@@ -76,6 +76,10 @@ the representative performance and final quality results follow.
 
 ## Completed representative run — promoted primary baseline
 
+Historical promotion: V23 subsequently became the verified working foundation;
+see `routing_work_reduction_2026-09-10.md`. The V21 figures below remain the
+unchanged comparison and the source checkpoint is commit `e45c02b`.
+
 V21 is the promoted primary baseline; V18 remains the historical comparison
 reference. The requested roughly 5% representative improvement is met without
 changing the TRLMap structure or its memory class. This is a measured 2B load

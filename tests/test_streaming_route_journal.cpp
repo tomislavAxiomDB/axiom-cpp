@@ -13,6 +13,130 @@ static void Require(bool condition, const char* what) {
     if (!condition) throw std::runtime_error(what);
 }
 
+static void CheckReadyFirstTraversal() {
+    for (const size_t domains : {size_t{1}, size_t{2}, size_t{64}, size_t{256}}) {
+        for (size_t producer : {size_t{0}, size_t{1}, size_t{127}}) {
+            std::array<unsigned, 256> attempts{}, completed{};
+            size_t ready_completed = 0;
+            const size_t blocked = (producer * 17u) & (domains - 1u);
+            axiom::detail::VisitStreamingDomainsReadyFirst(domains, producer,
+                [&](size_t domain, bool blocking) {
+                    Require(domain < domains, "traversal exceeded domain count");
+                    ++attempts[domain];
+                    if (!blocking && domain == blocked) return false;
+                    if (blocking) {
+                        Require(domain == blocked && ready_completed == domains - 1u,
+                                "busy domain blocked unrelated ready work");
+                    } else {
+                        ++ready_completed;
+                    }
+                    ++completed[domain];
+                    return true;
+                });
+            for (size_t domain = 0; domain < domains; ++domain) {
+                Require(completed[domain] == 1 &&
+                            attempts[domain] == (domain == blocked ? 2u : 1u),
+                        "ready-first traversal repeated or lost an append");
+            }
+            size_t tries = 0, waits = 0;
+            axiom::detail::VisitStreamingDomainsReadyFirst(domains, producer,
+                [&](size_t, bool blocking) {
+                    if (!blocking) { ++tries; return false; }
+                    Require(tries == domains, "all-busy path skipped ready search");
+                    ++waits;
+                    return true;
+                });
+            Require(tries == domains && waits == domains,
+                    "all-busy traversal spun or failed to complete");
+        }
+    }
+}
+
+static void CheckBulkAppend(const std::string& directory) {
+    using Journal = axiom::detail::StreamingRouteJournal;
+    constexpr size_t producers = 128;
+    for (size_t width : {size_t{1}, size_t{2}, size_t{9}, size_t{16}}) {
+        Journal scalar(directory + "/scalar-" + std::to_string(width) + ".route",
+                       width, nullptr, false, producers);
+        Journal bulk(directory + "/bulk-" + std::to_string(width) + ".route",
+                     width, nullptr, false, producers);
+        const size_t full = scalar.block_records();
+        size_t total = 0;
+        // Cross physical block boundaries inside a bulk call and switch
+        // contributors between calls. Pages intentionally arrive unordered.
+        const std::array<size_t, 5> batches{0, full - 3u, full + 19u, 1u, full / 2u};
+        for (size_t batch = 0; batch < batches.size(); ++batch) {
+            const size_t producer = (batch * 43u) % producers;
+            const size_t count = batches[batch];
+            std::vector<uint8_t> records(count * (16u + width));
+            for (size_t i = 0; i < count; ++i) {
+                const uint64_t hash = UINT64_C(0xb017000000000000) + total + i;
+                const uint64_t page = 1u + ((i * 97u + batch * 997u) % 10000u);
+                auto* record = records.data() + i * (16u + width);
+                std::memcpy(record, &hash, 8);
+                std::memcpy(record + 8, &page, 8);
+                auto* mask = scalar.Append(hash, page, producer);
+                for (size_t byte = 0; byte < width; ++byte)
+                    mask[byte] = record[16u + byte] =
+                        static_cast<uint8_t>((total + i) * 31u + byte * 13u);
+            }
+            bulk.AppendProducerRecords(records.data(), count, producer);
+            total += count;
+            Require(scalar.written_bytes() == bulk.written_bytes() &&
+                        scalar.readable_records() == bulk.readable_records() &&
+                        scalar.pending_records() == bulk.pending_records(),
+                    "bulk append changed block publication/accounting");
+        }
+        scalar.Seal();
+        bulk.Seal();
+        size_t seen = 0;
+        while (seen < total) {
+            const uint8_t *a = nullptr, *b = nullptr;
+            size_t na = 0, nb = 0;
+            // Each contributor must impose exactly the scalar implementation's
+            // requirement, including requirements inherited from older blocks.
+            for (size_t stopped = 0; stopped < producers; ++stopped) {
+                for (uint64_t page : {uint64_t{0}, uint64_t{5000}, uint64_t{9999},
+                                      uint64_t{10000}}) {
+                    auto frontier = [&](size_t producer) {
+                        return producer == stopped ? page : UINT64_MAX;
+                    };
+                    Require(scalar.PeekPublished(producers, frontier, &a, &na) ==
+                                bulk.PeekPublished(producers, frontier, &b, &nb),
+                            "bulk append changed cumulative producer requirements");
+                }
+            }
+            auto all = [](size_t) { return UINT64_MAX; };
+            Require(scalar.PeekPublished(producers, all, &a, &na) &&
+                        bulk.PeekPublished(producers, all, &b, &nb) && na == nb &&
+                        std::memcmp(a, b, na * (8u + width)) == 0,
+                    "bulk append changed records/provenance or block boundaries");
+            seen += na;
+            scalar.Consume();
+            bulk.Consume();
+        }
+        Require(seen == total && bulk.pending_records() == 0,
+                "bulk append lost or duplicated records");
+        bool rejected = false;
+        try { bulk.AppendProducerRecords(nullptr, 1, 0); }
+        catch (const std::invalid_argument&) { rejected = true; }
+        Require(rejected, "bulk append accepted missing source records");
+        rejected = false;
+        try { bulk.AppendProducerRecords(nullptr, 0, producers); }
+        catch (const std::invalid_argument&) { rejected = true; }
+        Require(rejected, "bulk append accepted invalid producer");
+        // A bulk append following a manually sealed partial block must not
+        // re-enable indexed full-batch reads of a non-packed journal.
+        std::vector<uint8_t> one(16u + width, 0);
+        bulk.AppendProducerRecords(one.data(), 1, 0);
+        bulk.Seal();
+        rejected = false;
+        try { (void)bulk.BatchPublished(1, producers, [](size_t) { return UINT64_MAX; }); }
+        catch (const std::logic_error&) { rejected = true; }
+        Require(rejected, "bulk append forgot manually sealed partial prefix");
+    }
+}
+
 static void Check128ProducerBatch(const std::string& directory) {
     using Journal = axiom::detail::StreamingRouteJournal;
     constexpr size_t producers = 128;
@@ -133,6 +257,8 @@ int main() {
         std::filesystem::path path;
         ~Cleanup() { std::filesystem::remove_all(path); }
     } cleanup{directory};
+    CheckReadyFirstTraversal();
+    CheckBulkAppend(directory);
     Check128ProducerBatch(directory);
     axiom::CompactionRoutePipeline pipeline(2);
     for (const size_t mask_bytes : {size_t{1}, size_t{2}, size_t{9}}) {
@@ -519,14 +645,25 @@ int main() {
             writers.emplace_back([&, writer] {
                 for (size_t first = 0; first < per_writer; first += 64) {
                     std::lock_guard<std::mutex> lock(append_mutex);
-                    for (size_t i = first; i < std::min(first + 64, per_writer); ++i) {
+                    const size_t end = std::min(first + 64, per_writer);
+                    std::array<uint8_t, 64u * 18u> packed{};
+                    for (size_t i = first; i < end; ++i) {
                         const uint64_t id = writer * per_writer + i;
-                        auto* mask = journal.Append(id, i + 1, writer);
+                        const uint64_t page = i + 1;
+                        uint8_t* mask;
+                        if ((writer & 1u) == 0) mask = journal.Append(id, page, writer);
+                        else {
+                            auto* record = packed.data() + (i - first) * 18u;
+                            std::memcpy(record, &id, 8);
+                            std::memcpy(record + 8, &page, 8);
+                            mask = record + 16;
+                        }
                         mask[0] = static_cast<uint8_t>(id);
                         mask[1] = static_cast<uint8_t>(id >> 8u);
                     }
-                    frontiers[writer].store(std::min(first + 64, per_writer),
-                                             std::memory_order_release);
+                    if ((writer & 1u) != 0)
+                        journal.AppendProducerRecords(packed.data(), end - first, writer);
+                    frontiers[writer].store(end, std::memory_order_release);
                 }
             });
         }

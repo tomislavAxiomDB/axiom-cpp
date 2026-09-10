@@ -460,6 +460,8 @@ struct InlineRouteTransfer {
     bool stream_inner_parallel_enabled = false;
     std::atomic<uint64_t> stream_inner_batches{0};
     std::atomic<uint64_t> stream_inner_tasks{0};
+    std::atomic<uint64_t> stream_inner_expanded_batches{0};
+    std::atomic<uint64_t> stream_inner_max_lanes{0};
     std::atomic<uint64_t> stream_inner_partition_ns{0};
     std::atomic<size_t> stream_producers_finished{0};
     std::atomic<uint64_t> stream_overlapped_tasks{0};
@@ -495,6 +497,7 @@ struct InlineRouteWork {
     void* stream_mapping = MAP_FAILED;
     size_t stream_mapping_bytes = 0;
     ExternalRouteInnerPlan stream_inner_plan;
+    size_t stream_ordinary_inner_lanes = 1;
     void ReleaseStreamingBuffer() {
         if (stream_mapping != MAP_FAILED) {
             ::munmap(stream_mapping, stream_mapping_bytes);
@@ -712,6 +715,10 @@ static void ExecuteInlineRouteWork(
             ? std::min(8u, prefix - transfer->domain_bits) : 0u;
         lanes = std::min(lanes, size_t{1} << bits);
     }
+    UpdateInlinePeak(transfer->stream_inner_max_lanes, lanes);
+    if (lanes > work->stream_ordinary_inner_lanes)
+        transfer->stream_inner_expanded_batches.fetch_add(
+            1, std::memory_order_relaxed);
     if (lanes == 1) {
         // Both the streaming journal and the vector-backed work item contain
         // one high-hash domain. No finer prefix is known without partitioning.
@@ -794,14 +801,15 @@ static bool SubmitStreamingDomainLocked(InlineRouteTransfer& transfer,
     }
     auto work = std::make_shared<InlineRouteWork>();
     if (transfer.stream_inner_parallel_enabled) {
-        // Batch sizing targets four simultaneous shared buffers. Give each a
-        // share of the existing worker pool, not another item-scaled buffer.
-        work->stream_inner_plan = PlanExternalRouteInnerParallel(
+        // Preserve the current number of fundable ordinary buffers before
+        // lending spare bytes to more children of this shared record array.
+        // This affects execution width, never journal/batch readiness or size.
+        work->stream_inner_plan = PlanStreamingRouteInnerParallel(
             extra, available, map_bytes, capacity, transfer.mask_bytes,
             journal.block_records(), transfer.domain_bits,
             transfer.stream_mutation_prefix_bits,
-            std::max<size_t>(1, transfer.route_pipeline->worker_count() / 4u),
-            /*preserve_whole_domain_concurrency=*/false);
+            transfer.route_pipeline->worker_count(),
+            &work->stream_ordinary_inner_lanes);
         scratch += work->stream_inner_plan.scratch_extra_bytes;
         map_bytes += work->stream_inner_plan.map_extra_bytes;
         extra = scratch + debt + map_bytes;
@@ -912,23 +920,22 @@ static void ScatterStreamingProducerBlock(InlineRouteTransfer& transfer,
     uint64_t wait_ns = 0;
     const auto boundaries = detail::PartitionStreamingProducerRecords(
         records, count, transfer.mask_bytes, transfer.domain_bits);
-    for (size_t index = 0; index < transfer.domains.size(); ++index) {
-        if (boundaries[index] == boundaries[index + 1]) continue;
+    detail::VisitStreamingDomainsReadyFirst(transfer.domains.size(), producer,
+        [&](size_t index, bool blocking) {
+        if (boundaries[index] == boundaries[index + 1]) return true;
         const auto wait_begin = std::chrono::steady_clock::now();
-        std::unique_lock<std::mutex> append_lock(*transfer.domains[index].stream_append_mutex);
+        std::unique_lock<std::mutex> append_lock(
+            *transfer.domains[index].stream_append_mutex, std::defer_lock);
+        if (blocking) append_lock.lock();
+        else if (!append_lock.try_lock()) return false;
         wait_ns += static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - wait_begin).count());
         auto& journal = *transfer.domains[index].stream_journal;
         const uint64_t before = journal.written_bytes();
-        for (size_t i = boundaries[index]; i < boundaries[index + 1]; ++i) {
-            const uint8_t* record = records + i * (16u + transfer.mask_bytes);
-            uint64_t hash, relative_end;
-            std::memcpy(&hash, record, 8);
-            std::memcpy(&relative_end, record + 8, 8);
-            auto* mask = journal.Append(hash, relative_end, producer);
-            std::memcpy(mask, record + 16, transfer.mask_bytes);
-        }
+        journal.AppendProducerRecords(
+            records + boundaries[index] * (16u + transfer.mask_bytes),
+            boundaries[index + 1] - boundaries[index], producer);
         const bool sealed = journal.written_bytes() != before;
         // Never acquire the admission mutex while holding an append mutex.
         append_lock.unlock();
@@ -936,7 +943,8 @@ static void ScatterStreamingProducerBlock(InlineRouteTransfer& transfer,
             std::lock_guard<std::mutex> lock(transfer.route_mutex);
             (void)SubmitStreamingDomainLocked(transfer, index);
         }
-    }
+        return true;
+    });
     const uint64_t elapsed = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now() - scatter_begin).count());
@@ -6332,6 +6340,51 @@ ExternalRouteInnerPlan PlanExternalRouteInnerParallel(
     return plan;
 }
 
+ExternalRouteInnerPlan PlanStreamingRouteInnerParallel(
+    uint64_t whole_workspace_bytes, uint64_t available_bytes,
+    uint64_t map_transient_bytes, size_t count, size_t mask_bytes,
+    size_t block_records, unsigned domain_bits,
+    unsigned mutation_chunk_prefix_bits, size_t route_workers,
+    size_t* ordinary_lanes) {
+    const size_t ordinary_share = std::max<size_t>(1, route_workers / 4u);
+    const auto ordinary = PlanExternalRouteInnerParallel(
+        whole_workspace_bytes, available_bytes, map_transient_bytes, count,
+        mask_bytes, block_records, domain_bits, mutation_chunk_prefix_bits,
+        ordinary_share, false);
+    if (ordinary_lanes != nullptr) *ordinary_lanes = ordinary.lanes;
+    if (whole_workspace_bytes == 0 || whole_workspace_bytes > available_bytes ||
+        route_workers == 0)
+        return ordinary;
+
+    // Existing child partitioning supports at most eight extra prefix bits.
+    // Bound before rounding, including SIZE_MAX worker-count inputs.
+    size_t expanded_share = 1;
+    while (expanded_share < ordinary_share && expanded_share < 256u)
+        expanded_share *= 2u;
+    expanded_share = std::min(expanded_share, route_workers);
+    if (expanded_share <= ordinary.lanes) return ordinary;
+
+    // The ordinary helper proves these additions fit. Keep subtraction-first
+    // checks here so degenerate inputs cannot turn overflow into a cheap slot.
+    const uint64_t spare = available_bytes - whole_workspace_bytes;
+    if (ordinary.scratch_extra_bytes > spare ||
+        ordinary.map_extra_bytes > spare - ordinary.scratch_extra_bytes)
+        return ordinary;
+    const uint64_t ordinary_total = whole_workspace_bytes +
+        ordinary.scratch_extra_bytes + ordinary.map_extra_bytes;
+    const uint64_t slots = available_bytes / ordinary_total;
+    // Deliberately no four-slot cap: small tail batches can already admit six
+    // or many more buffers. Charging <= available/slots preserves room for
+    // (slots-1) equal-sized ordinary peers; repeated admissions preserve all
+    // slots by induction. Heterogeneous peers retain their exact normal gate.
+    const uint64_t slot_bytes = available_bytes / slots;
+    const auto expanded = PlanExternalRouteInnerParallel(
+        whole_workspace_bytes, slot_bytes, map_transient_bytes, count,
+        mask_bytes, block_records, domain_bits, mutation_chunk_prefix_bits,
+        expanded_share, false);
+    return expanded.lanes >= ordinary.lanes ? expanded : ordinary;
+}
+
 ExternalRouteEpochPlan PlanExternalRouteEpoch(
     size_t per_job_partitions,
     size_t aggregate_range_workers, uint64_t input_bytes) {
@@ -9447,6 +9500,9 @@ std::optional<BucketMetadata> CompactRuns(
                   << " peak-admitted=" << inline_transfer.stream_peak_active
                   << " inner-batches=" << inline_transfer.stream_inner_batches.load()
                   << " inner-tasks=" << inline_transfer.stream_inner_tasks.load()
+                  << " inner-expanded-batches="
+                  << inline_transfer.stream_inner_expanded_batches.load()
+                  << " inner-max-lanes=" << inline_transfer.stream_inner_max_lanes.load()
                   << " inner-partition=" << inline_transfer.stream_inner_partition_ns.load() / 1e9 << "s"
                   << " bound-calls=" << inline_transfer.stream_bound_calls
                   << " bound=" << inline_transfer.stream_bound_ns / 1e9 << "s"

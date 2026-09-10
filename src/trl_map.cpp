@@ -2,6 +2,7 @@
 #include "bucket_metadata.h"
 #include "compaction_route_pipeline.h"
 #include "published_route_sort.h"
+#include "published_route_provenance.h"
 #include "packed_route_bits.h"
 #include "phase_trace.h"
 #include "debug_flight_recorder.h"
@@ -8150,31 +8151,40 @@ TRLMap::RelocatePublishedHashBatchWidthFrozen(
     uint64_t deferred_routes = 0;
     std::vector<uint8_t> retained_actions;
     if (has_stable_input) retained_actions.resize(n, 0);
-    for (size_t hi = 0; hi < n; ++hi) {
-        size_t retained = input_values.size();
-        for (size_t vi = 0; vi < input_values.size(); ++vi) {
-            const uint8_t bit = static_cast<uint8_t>(1u << (vi % 8u));
-            if ((masks[hi * mask_bytes + vi / 8u] & bit) == 0) continue;
-            if (source_routes == UINT64_MAX) std::abort();
-            ++source_routes;
-            if (deferred_inputs[vi] != 0) {
-                if (deferred_routes == UINT64_MAX) std::abort();
-                ++deferred_routes;
-                masks[hi * mask_bytes + vi / 8u] &=
-                    static_cast<uint8_t>(~bit);
+    if (!has_stable_input && deferred_source_level < 0) {
+        // Every output needs a new destination witness. There is no stable
+        // source action to classify or deferred bit to erase: count the compact
+        // masks directly instead of testing every input position for every key.
+        source_routes = detail::CountPublishedSourceRoutes(
+            masks, n, input_values.size());
+        insert_count = n;
+    } else {
+        for (size_t hi = 0; hi < n; ++hi) {
+            size_t retained = input_values.size();
+            for (size_t vi = 0; vi < input_values.size(); ++vi) {
+                const uint8_t bit = static_cast<uint8_t>(1u << (vi % 8u));
+                if ((masks[hi * mask_bytes + vi / 8u] & bit) == 0) continue;
+                if (source_routes == UINT64_MAX) std::abort();
+                ++source_routes;
+                if (deferred_inputs[vi] != 0) {
+                    if (deferred_routes == UINT64_MAX) std::abort();
+                    ++deferred_routes;
+                    masks[hi * mask_bytes + vi / 8u] &=
+                        static_cast<uint8_t>(~bit);
+                }
+                if (retained == input_values.size() &&
+                    input_values[vi] == output_value) {
+                    retained = vi;
+                }
             }
-            if (retained == input_values.size() &&
-                input_values[vi] == output_value) {
-                retained = vi;
+            if (retained == input_values.size()) {
+                ++insert_count;
+            } else {
+                ++reuse_count;
+                retained_actions[hi] = 1;
+                masks[hi * mask_bytes + retained / 8u] &=
+                    static_cast<uint8_t>(~(1u << (retained % 8u)));
             }
-        }
-        if (retained == input_values.size()) {
-            ++insert_count;
-        } else {
-            ++reuse_count;
-            retained_actions[hi] = 1;
-            masks[hi * mask_bytes + retained / 8u] &=
-                static_cast<uint8_t>(~(1u << (retained % 8u)));
         }
     }
 
