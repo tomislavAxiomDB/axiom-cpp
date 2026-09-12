@@ -22,6 +22,8 @@
 // one release store per Put (Memtable::published_records_).
 
 #include "database.h"
+#include "compaction_executor.h"
+#include "compaction_route_pipeline.h"
 #include "uring_read.h"
 
 #include <algorithm>
@@ -30,6 +32,7 @@
 #include <iostream>
 #include <memory>
 #include <queue>
+#include <thread>
 #include <vector>
 
 #include <stdlib.h>
@@ -109,6 +112,9 @@ struct RunCursor {
     MemSpan deferred_through{};
     bool deferred = false;
     bool initial_read_done = false;
+    // Borrowed from the immutable metadata lease. Sequential page advances
+    // inside one chunk need no additional binary search.
+    const ChunkEntry* entry_chunk = nullptr;
 
     // Two slabs: active (holds the page being decoded) and standby (prefetch).
     uint8_t* slab[2] = {nullptr, nullptr};
@@ -124,6 +130,7 @@ struct RunCursor {
     uint32_t page_records = 0;   // records decoded on the current entry page
     bool exhausted = false;
     bool failed = false;
+    bool entry_page_published = false;
     const char* failure = nullptr;
     MemSpan key{};
     MemSpan value{};
@@ -200,23 +207,29 @@ bool EnsurePage(RunCursor& c, Reader& read, size_t p) {
     return c.Select(p);
 }
 
-template <class Reader>
-bool LoadEntryPage(RunCursor& c, Reader& read, ScanWorkspace& ws) {
+// Sealed bytes can include an open fence chunk that is deliberately absent
+// from this immutable publication. Its bitmap still marks record starts, so
+// bitmap validity alone does not authorize a scan to walk that unpublished
+// tail. Continuation reads have a separate, wider readable extent below.
+bool SeekEntryPage(RunCursor& c) {
     const BucketMetadata& md = *c.metadata;
     for (;;) {
         if (c.next_page >= c.fence_limit) {
             c.exhausted = true;
             return false;
         }
-        if (md.is_page_valid(c.next_page)) break;
-        // A page where no record begins: a continuation/padding page inside a
-        // chunk, or an inter-partition gap between chunks. Skip within a chunk
-        // page by page; jump over a gap by chunk so a partitioned output's id
-        // block gap costs one binary search rather than thousands of steps.
-        if (md.chunk_for_page(c.next_page) != nullptr) {
+        if (!md.chunks.empty() &&
+            (c.entry_chunk == nullptr ||
+             c.next_page < c.entry_chunk->start_page_index ||
+             c.next_page >= c.entry_chunk->end_page_index))
+            c.entry_chunk = md.chunk_for_page(c.next_page);
+        // Preserve legacy, unchunked metadata's bitmap-based entry extent.
+        if (md.chunks.empty() || c.entry_chunk != nullptr) {
+            if (md.is_page_valid(c.next_page)) return true;
             ++c.next_page;
             continue;
         }
+        // Jump over unpublished/gap pages even when their bitmap bits are set.
         auto it = std::upper_bound(
             md.chunks.begin(), md.chunks.end(), c.next_page,
             [](size_t page, const ChunkEntry& chunk) {
@@ -227,7 +240,13 @@ bool LoadEntryPage(RunCursor& c, Reader& read, ScanWorkspace& ws) {
             return false;
         }
         c.next_page = static_cast<size_t>(it->start_page_index);
+        c.entry_chunk = &*it;
     }
+}
+
+template <class Reader>
+bool LoadEntryPage(RunCursor& c, Reader& read, ScanWorkspace& ws) {
+    if (!SeekEntryPage(c)) return false;
     ws.ObservePage(c.page_records);
     c.page_records = 0;
     if (!EnsurePage(c, read, c.next_page)) {
@@ -243,6 +262,7 @@ bool LoadEntryPage(RunCursor& c, Reader& read, ScanWorkspace& ws) {
         return false;
     }
     c.offset = start;
+    c.entry_page_published = true;
     return true;
 }
 
@@ -260,6 +280,11 @@ bool LoadContinuationPage(RunCursor& c, Reader& read) {
     ++c.pages_decoded;
     ++c.next_page;
     c.offset = 2;
+    // Finishing an already-published record is allowed beyond its entry chunk.
+    // That does not grant permission to start the NEXT record on that page.
+    const BucketMetadata& md = *c.metadata;
+    c.entry_page_published = c.cur_page < c.fence_limit &&
+        (md.chunks.empty() || md.chunk_for_page(c.cur_page) != nullptr);
     return true;
 }
 
@@ -333,6 +358,7 @@ bool AdvanceRun(RunCursor& c, Reader& read, ScanWorkspace& ws) {
         c.key = c.Resolve(c.key_ref);
         c.value = c.Resolve(c.value_ref);
         ++c.page_records;
+        if (!c.entry_page_published) c.offset = kPageBytes;
         return true;
     }
 }
@@ -400,6 +426,17 @@ Database::ScanStats Database::GetScanStats() const {
     s.pages_decoded = scan_stat_pages_decoded_.load(std::memory_order_relaxed);
     s.errors = scan_stat_errors_.load(std::memory_order_relaxed);
     s.cache_pages = scan_stat_cache_pages_.load(std::memory_order_relaxed);
+    if (compaction_executor_ && compaction_executor_->route_pipeline()) {
+        const auto& admission = compaction_executor_->route_pipeline()->scan_admission();
+        if (admission.enabled()) {
+            const auto a = admission.GetStats();
+            s.admission_rate = a.rate_requests_per_sec;
+            s.admission_requests = a.limited_requests;
+            s.admission_wait_ns = a.reserved_wait_ns;
+            s.admission_up = a.rate_increases;
+            s.admission_down = a.rate_decreases;
+        }
+    }
     return s;
 }
 
@@ -478,6 +515,23 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n) {
         wave_bytes += reqs[i].len;
     }
     if (!issue.empty()) {
+        // Reserve one virtual-time slot for this actual cache-miss wave.
+        // Snapshot locks are already released; no mutex is held while waiting.
+        // Only scans consult this gate, and it bypasses when no merge is active.
+        if (compaction_executor_ && compaction_executor_->route_pipeline()) {
+            auto& admission = compaction_executor_->route_pipeline()->scan_admission();
+            if (admission.enabled()) {
+                const uint64_t now_ns = static_cast<uint64_t>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch()).count());
+                const uint64_t delay = admission.ReserveReadDelayNs(
+                    static_cast<uint32_t>(issue.size()),
+                    in_flight_compactions_.load(std::memory_order_relaxed) != 0,
+                    now_ns);
+                if (delay != 0)
+                    std::this_thread::sleep_for(std::chrono::nanoseconds(delay));
+            }
+        }
         // SCAN WAVES BYPASS SCHEDULER ADMISSION BY DEFAULT; AXIOM_SCAN_IO_SCHED=1
         // restores it for an A/B on one binary. Per-class accounting is kept
         // either way. MEASURED (10M Workload E, 96 threads, 16 malloc arenas,
@@ -652,6 +706,7 @@ bool Database::Scan(const uint8_t* start_key, size_t start_len, size_t limit,
             // Keep the covering output active. Chained transitions take the
             // ordinary read path instead of depending on another deferred run.
             if (bucket_route_range_redirects_.contains(output) ||
+                bucket_scan_range_redirects_.contains(output) ||
                 (bottom_transition_.active &&
                  bottom_transition_.old_bucket == output)) return result;
             for (const auto& range : ranges) {
@@ -688,6 +743,14 @@ bool Database::Scan(const uint8_t* start_key, size_t start_len, size_t limit,
                 if (redirect != bucket_route_range_redirects_.end()) {
                     c.deferred_through = covered_through(
                         bucket, redirect->second.output, redirect->second.ranges);
+                } else if (const auto scan_redirect =
+                               bucket_scan_range_redirects_.find(bucket);
+                           scan_redirect != bucket_scan_range_redirects_.end()) {
+                    const auto target = bucket_metadata_.find(scan_redirect->second);
+                    if (target != bucket_metadata_.end())
+                        c.deferred_through = covered_through(
+                            bucket, scan_redirect->second,
+                            target->second->published_key_ranges);
                 } else if (bottom_transition_.active &&
                            bottom_transition_.old_bucket == bucket) {
                     c.deferred_through = covered_through(
@@ -961,11 +1024,8 @@ bool Database::Scan(const uint8_t* start_key, size_t start_len, size_t limit,
             c.initial_read_done = true;
             // Start at the first page that can begin a record at or after the
             // candidate, so the wave reads useful pages.
-            const BucketMetadata& md = *c.metadata;
-            size_t p = c.next_page;
-            while (p < c.fence_limit && !md.is_page_valid(p)) ++p;
-            if (p >= c.fence_limit) { c.exhausted = true; continue; }
-            c.next_page = p;
+            if (!SeekEntryPage(c)) continue;
+            const size_t p = c.next_page;
             ScanPageRead r;
             r.metadata = c.metadata.get();
             r.first_page = p;

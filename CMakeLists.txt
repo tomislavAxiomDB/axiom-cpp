@@ -388,6 +388,16 @@ if(BUILD_TESTING)
     add_test(NAME exact_cohort_carry COMMAND test_upper_cohort_fusion --exact-carry)
     set_tests_properties(exact_cohort_carry PROPERTIES TIMEOUT 120)
 
+    add_executable(test_preterminal_fold_policy tests/test_preterminal_fold_policy.cpp)
+    target_include_directories(test_preterminal_fold_policy PRIVATE include)
+    add_test(NAME preterminal_fold_policy COMMAND test_preterminal_fold_policy)
+    set_tests_properties(preterminal_fold_policy PROPERTIES TIMEOUT 30)
+
+    add_executable(test_preterminal_fold tests/test_preterminal_fold.cpp)
+    target_link_libraries(test_preterminal_fold PRIVATE axiom_core)
+    add_test(NAME preterminal_fold COMMAND test_preterminal_fold)
+    set_tests_properties(preterminal_fold PROPERTIES TIMEOUT 180)
+
     add_executable(test_exact_carry_lookahead tests/test_exact_carry_lookahead.cpp)
     target_link_libraries(test_exact_carry_lookahead PRIVATE axiom_core)
     add_test(NAME exact_carry_lookahead COMMAND test_exact_carry_lookahead)
@@ -579,7 +589,20 @@ if(BUILD_TESTING)
     add_test(NAME database_scan_coverage
              COMMAND test_database_scan --check-scan-coverage)
     set_tests_properties(database_scan_coverage PROPERTIES TIMEOUT 120)
+    add_test(NAME database_seal_scan_coverage
+             COMMAND test_database_scan --check-seal-scan-coverage)
+    set_tests_properties(database_seal_scan_coverage PROPERTIES TIMEOUT 120)
+    add_test(NAME database_scan_unpublished_gap
+             COMMAND test_database_scan --check-scan-unpublished-gap)
+    set_tests_properties(database_scan_unpublished_gap PROPERTIES TIMEOUT 120)
+    add_test(NAME database_scan_gap_continuation
+             COMMAND test_database_scan --check-scan-gap-continuation)
+    set_tests_properties(database_scan_gap_continuation PROPERTIES TIMEOUT 120)
     add_executable(test_idle_fold tests/test_idle_fold.cpp)
+    add_executable(test_scan_merge_admission tests/test_scan_merge_admission.cpp)
+    target_link_libraries(test_scan_merge_admission PRIVATE axiom_core)
+    add_test(NAME scan_merge_admission COMMAND test_scan_merge_admission)
+    set_tests_properties(scan_merge_admission PROPERTIES TIMEOUT 30)
     target_link_libraries(test_idle_fold PRIVATE axiom_core)
     add_test(NAME idle_fold COMMAND test_idle_fold)
     add_executable(test_uring_eintr tests/test_uring_eintr.cpp)

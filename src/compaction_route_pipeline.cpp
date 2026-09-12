@@ -15,6 +15,11 @@ namespace {
 
 thread_local CompactionRoutePipeline* current_route_worker = nullptr;
 
+bool ScanMergeAdmissionEnabled() {
+    const char* enabled = std::getenv("AXIOM_SCAN_MERGE_ADMISSION");
+    return enabled != nullptr && enabled[0] == '1' && enabled[1] == '\0';
+}
+
 void UpdateMax(std::atomic<uint64_t>& target, uint64_t value) {
     uint64_t current = target.load(std::memory_order_relaxed);
     while (value > current &&
@@ -31,7 +36,8 @@ uint64_t ThreadCpuNs() {
 
 }  // namespace
 
-CompactionRoutePipeline::CompactionRoutePipeline(size_t worker_count) {
+CompactionRoutePipeline::CompactionRoutePipeline(size_t worker_count)
+    : scan_admission_(ScanMergeAdmissionEnabled()) {
     if (worker_count == 0)
         throw std::invalid_argument("compaction route pipeline needs a worker");
     workers_.reserve(worker_count);

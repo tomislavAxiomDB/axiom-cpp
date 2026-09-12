@@ -14,6 +14,8 @@
 #include <thread>
 #include <vector>
 
+#include "scan_merge_admission.h"
+
 namespace axiom {
 
 // A fixed database-owned CPU pool for route relocation. Merge range workers
@@ -101,6 +103,12 @@ public:
     RouteMemoryStats GetRouteMemoryStats() const noexcept;
     size_t worker_count() const noexcept { return workers_.size(); }
     Stats GetStats() const noexcept;
+    // Fixed database-wide scan/write feedback, independent of the transient
+    // route-memory gate. Journals and foreground scans share this lifetime.
+    ScanMergeAdmission& scan_admission() noexcept { return scan_admission_; }
+    const ScanMergeAdmission& scan_admission() const noexcept {
+        return scan_admission_;
+    }
 
 private:
     struct WorkItem {
@@ -112,6 +120,7 @@ private:
     void WorkerMain();
     static void Complete(const BatchHandle& batch, std::exception_ptr error);
 
+    ScanMergeAdmission scan_admission_;
     std::mutex queue_mutex_;
     std::condition_variable available_;
     std::deque<WorkItem> queue_;

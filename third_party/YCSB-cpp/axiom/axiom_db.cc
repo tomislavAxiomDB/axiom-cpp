@@ -869,7 +869,9 @@ void StartRoutingSampler(axiom::Database* db, uint64_t record_count,
                "\tscan_io_bytes\tcmp_read_ops\tcmp_read_ns\tcmp_read_bytes"
                "\tcmp_write_ops\tcmp_write_ns\tcmp_write_bytes\tbg_limit"
                "\tbg_inflight\tscan_grants\tscan_queue_ns\tfg_lat_us\tfg_base_us"
-               "\tthrottles\ttiers\tdeferred_runs\tresumed_runs\n";
+               "\tthrottles\ttiers\tdeferred_runs\tresumed_runs"
+               "\tadmission_rate\tadmission_requests\tadmission_wait_ns"
+               "\tadmission_up\tadmission_down\n";
     }
     while (!routing_sampler_stop.load(std::memory_order_acquire)) {
       const auto process_memory = CaptureRoutingMemory(db);
@@ -896,7 +898,10 @@ void StartRoutingSampler(axiom::Database* db, uint64_t record_count,
               << '\t' << sched.throttles << '\t';
         const auto tiers = db->RunsPerTier();
         for (size_t i = 0; i < tiers.size(); ++i) scans << (i ? "," : "") << tiers[i];
-        scans << '\t' << s.runs_deferred << '\t' << s.runs_resumed << '\n';
+        scans << '\t' << s.runs_deferred << '\t' << s.runs_resumed
+              << '\t' << s.admission_rate << '\t' << s.admission_requests
+              << '\t' << s.admission_wait_ns << '\t' << s.admission_up
+              << '\t' << s.admission_down << '\n';
         scans.flush();
       }
       const uint64_t slices = std::max<uint64_t>(1, sample_ms / 10);
@@ -1277,6 +1282,11 @@ void PrintScanStats(const axiom::Database* db, const char* phase,
             << " scan_errors=" << scan_errors
             << " db_errors=" << s.errors
             << " decode_errors=" << decode_errors
+            << " admission_rate=" << s.admission_rate
+            << " admission_requests=" << s.admission_requests
+            << " admission_wait_ns=" << s.admission_wait_ns
+            << " admission_up=" << s.admission_up
+            << " admission_down=" << s.admission_down
             << " cache_pages_per_scan=" << static_cast<double>(s.cache_pages) * per << '\n';
   {
     const auto tiers = db->RunsPerTier();

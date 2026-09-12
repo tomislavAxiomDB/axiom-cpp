@@ -94,3 +94,12 @@ preferences as hypotheses; preserve measured facts and project invariants.
   process termination or database cleanup. Do not infer the target from the
   phrase "current run" in a summary.
 - A side question never ends monitoring of an active requested benchmark.
+
+## User communication
+
+- Never queue follow-up questions or invoke structured question/prompt-box tools.
+  Ask any necessary question directly in ordinary chat.
+- While monitoring an active requested benchmark, give concise load/workload
+  progress updates every 40–50 seconds; do not leave more than 60 seconds between
+  updates. Include phase, completed operations, and cumulative/recent rates when
+  available, and distinguish provisional measurements from final results.

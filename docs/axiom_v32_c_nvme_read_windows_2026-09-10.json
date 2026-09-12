@@ -1,0 +1,101 @@
+{
+  "workload": "C",
+  "run_dir": "/mnt/nvme1/axiom-v32-abcdef-2b-t96-C.20260910T195950Z.oWp2vT",
+  "device": "/dev/nvme1n1",
+  "source_command": "sudo -n nvme amzn stats /dev/nvme1n1 -o json",
+  "first_snapshot_utc": "2026-09-10 20:32:43 UTC",
+  "method": "Consecutive counter deltas. Mean read latency = delta(total_read_time) / delta(total_read_ops), microseconds. IOPS uses wall-clock timestamps rounded to seconds. Queue is point-in-time. nvme-cli 2.16 retains EBS names for instance-store performance-limit fields. Histogram deltas are not used for these mean-latency findings.",
+  "windows": [
+    {
+      "time": "2026-09-10 20:33:21 UTC",
+      "queue": 66,
+      "seconds": 38,
+      "read_iops": 477167.1842105263,
+      "device_mean_read_us": 156.21349722234064,
+      "exceeded_deltas": {
+        "ebs_volume_performance_exceeded_iops": 0,
+        "ebs_volume_performance_exceeded_tp": 0,
+        "ec2_instance_ebs_performance_exceeded_iops": 0,
+        "ec2_instance_ebs_performance_exceeded_tp": 0
+      }
+    },
+    {
+      "time": "2026-09-10 20:34:45 UTC",
+      "queue": 97,
+      "seconds": 84,
+      "read_iops": 471170,
+      "device_mean_read_us": 155.9882742233782,
+      "exceeded_deltas": {
+        "ebs_volume_performance_exceeded_iops": 0,
+        "ebs_volume_performance_exceeded_tp": 0,
+        "ec2_instance_ebs_performance_exceeded_iops": 0,
+        "ec2_instance_ebs_performance_exceeded_tp": 0
+      }
+    },
+    {
+      "time": "2026-09-10 20:35:39 UTC",
+      "queue": 63,
+      "seconds": 54,
+      "read_iops": 459508,
+      "device_mean_read_us": 162.8089602034898,
+      "exceeded_deltas": {
+        "ebs_volume_performance_exceeded_iops": 0,
+        "ebs_volume_performance_exceeded_tp": 0,
+        "ec2_instance_ebs_performance_exceeded_iops": 0,
+        "ec2_instance_ebs_performance_exceeded_tp": 0
+      }
+    },
+    {
+      "time": "2026-09-10 20:36:31 UTC",
+      "queue": 83,
+      "seconds": 52,
+      "read_iops": 452857,
+      "device_mean_read_us": 167.16601061084216,
+      "exceeded_deltas": {
+        "ebs_volume_performance_exceeded_iops": 0,
+        "ebs_volume_performance_exceeded_tp": 0,
+        "ec2_instance_ebs_performance_exceeded_iops": 0,
+        "ec2_instance_ebs_performance_exceeded_tp": 0
+      }
+    },
+    {
+      "time": "2026-09-10 20:37:13 UTC",
+      "queue": 94,
+      "seconds": 42,
+      "read_iops": 446463,
+      "device_mean_read_us": 172.49480245001035,
+      "exceeded_deltas": {
+        "ebs_volume_performance_exceeded_iops": 0,
+        "ebs_volume_performance_exceeded_tp": 0,
+        "ec2_instance_ebs_performance_exceeded_iops": 0,
+        "ec2_instance_ebs_performance_exceeded_tp": 0
+      }
+    },
+    {
+      "time": "2026-09-10 20:37:51 UTC",
+      "queue": 78,
+      "seconds": 38,
+      "read_iops": 394753,
+      "device_mean_read_us": 198.10980082417947,
+      "exceeded_deltas": {
+        "ebs_volume_performance_exceeded_iops": 0,
+        "ebs_volume_performance_exceeded_tp": 0,
+        "ec2_instance_ebs_performance_exceeded_iops": 0,
+        "ec2_instance_ebs_performance_exceeded_tp": 0
+      }
+    },
+    {
+      "time": "2026-09-10 20:38:45 UTC",
+      "queue": 84,
+      "seconds": 54,
+      "read_iops": 341038,
+      "device_mean_read_us": 241.04953309160192,
+      "exceeded_deltas": {
+        "ebs_volume_performance_exceeded_iops": 0,
+        "ebs_volume_performance_exceeded_tp": 0,
+        "ec2_instance_ebs_performance_exceeded_iops": 0,
+        "ec2_instance_ebs_performance_exceeded_tp": 0
+      }
+    }
+  ]
+}

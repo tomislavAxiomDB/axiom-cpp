@@ -7024,7 +7024,8 @@ std::optional<BucketMetadata> CompactRuns(
     const std::function<std::shared_ptr<const BucketMetadata>(
         const std::string&)>& input_metadata_lookup,
     MemtableBudgetController* shared_memory_budget,
-    const CompactionSourceFusion* source_fusion) {
+    const CompactionSourceFusion* source_fusion,
+    const CompactionDestinationFold* destination_fold) {
     const auto t_f0 = std::chrono::steady_clock::now();
     error.clear();
     if (input_bucket_ids.empty() &&
@@ -7042,6 +7043,74 @@ std::optional<BucketMetadata> CompactRuns(
     std::vector<uint32_t> consumed_source_levels;
     if (consumed_level_idx >= 0)
         consumed_source_levels.push_back(static_cast<uint32_t>(consumed_level_idx));
+    if (destination_fold != nullptr) {
+        auto reject = [&](const char* reason) -> std::optional<BucketMetadata> {
+            std::cerr << "[tiering] destination-fold rejected: " << reason << '\n';
+            error = std::make_error_code(std::errc::invalid_argument);
+            return std::nullopt;
+        };
+        const char* streaming = std::getenv("AXIOM_ROUTE_STREAMING");
+        if (trl_map == nullptr || consumed_level_idx < 0 || consumed_level_idx2 >= 0 ||
+            source_fusion != nullptr || output_route_value.has_value() ||
+            resident_input_value.has_value() || bottom_regeneration_keff != 0 ||
+            (memory_inputs != nullptr && !memory_inputs->empty()) ||
+            streaming == nullptr || std::strcmp(streaming, "1") != 0 ||
+            on_seal_publish == nullptr || on_fragment_commit == nullptr ||
+            compaction_executor == nullptr || compaction_executor->route_pipeline() == nullptr ||
+            output_tier < 0 ||
+            static_cast<size_t>(output_tier) >= bucket_id_allocator->NumTiers() ||
+            output_tier_window != 2 ||
+            destination_fold->upstream_disk_input_count == 0 ||
+            destination_fold->upstream_disk_input_count != input_bucket_ids.size() - 1u) {
+            return reject("requires an ordinary disk-only streaming merge and two-slot output");
+        }
+        const auto levels = trl_map->GetLevelLayout();
+        if (static_cast<size_t>(consumed_level_idx) >= levels.size())
+            return reject("upstream routing level is absent");
+        const auto [destination_lo, destination_hi] =
+            bucket_id_allocator->TierRange(static_cast<uint32_t>(output_tier));
+        const auto destination = std::find_if(levels.begin(), levels.end(),
+            [&](const TRLMap::LevelLayout& level) {
+                return level.cfg.valueMin == destination_lo &&
+                    static_cast<uint64_t>(level.cfg.valueMax) ==
+                        static_cast<uint64_t>(destination_lo) + 1u;
+            });
+        if (destination_hi <= destination_lo || destination == levels.end() ||
+            destination->levelIdx == static_cast<uint32_t>(consumed_level_idx) ||
+            destination_fold->resident_value < destination_lo ||
+            static_cast<uint64_t>(destination_fold->resident_value) >
+                static_cast<uint64_t>(destination_lo) + 1u) {
+            return reject("resident/output must share a distinct existing two-value level");
+        }
+        const auto residents = bucket_id_allocator->GetCompleteRunsInTier(
+            static_cast<uint32_t>(output_tier));
+        if (residents.size() != 1 ||
+            residents.front().id != destination_fold->resident_value ||
+            bucket_id_allocator->GetPhysicalRunCountInTier(
+                static_cast<uint32_t>(output_tier)) != 1) {
+            return reject("destination must have exactly one complete physical resident");
+        }
+        const auto& upstream = levels[static_cast<size_t>(consumed_level_idx)].cfg;
+        size_t resident_inputs = 0, upstream_inputs = 0;
+        std::vector<uint32_t> input_values;
+        input_values.reserve(input_bucket_ids.size());
+        for (const auto& id : input_bucket_ids) {
+            const uint32_t value = bucket_id_allocator->ParseBucketId(id);
+            if (std::find(input_values.begin(), input_values.end(), value) != input_values.end())
+                return reject("input values must be distinct");
+            input_values.push_back(value);
+            if (value == destination_fold->resident_value) ++resident_inputs;
+            else if (value >= upstream.valueMin && value <= upstream.valueMax) ++upstream_inputs;
+            else return reject("input is outside the resident and upstream cohort");
+        }
+        if (resident_inputs != 1 ||
+            upstream_inputs != destination_fold->upstream_disk_input_count)
+            return reject("resident/upstream input counts disagree");
+        if (UpperCompactionFusionReadChunkBytes(
+                destination_fold->upstream_disk_input_count, input_bucket_ids.size(),
+                SortedRunReader::ResidentBufferBytes(false)) == 0)
+            return reject("ordinary reader allowance cannot fund the resident cursor");
+    }
     if (source_fusion != nullptr) {
         const char* streaming = std::getenv("AXIOM_ROUTE_STREAMING");
         if (trl_map == nullptr || consumed_level_idx < 0 || consumed_level_idx2 >= 0 ||
@@ -7391,7 +7460,7 @@ std::optional<BucketMetadata> CompactRuns(
          upper_source_routes >
              inline_journal_limit_bytes / exact_route_record_bytes);
     const bool external_route_candidate =
-        (upper_requires_external_epochs ||
+        (destination_fold != nullptr || upper_requires_external_epochs ||
          (bottom_route_transfer && physical_bottom_inputs <= 1)) &&
         memory_record_count == 0 && on_fragment_commit != nullptr &&
         compaction_executor != nullptr &&
@@ -7402,6 +7471,13 @@ std::optional<BucketMetadata> CompactRuns(
         std::strcmp(streaming_env, "1") == 0;
     if (source_fusion != nullptr && !streaming_route_transfer)
         throw std::logic_error("upper fusion requires bounded streaming retirement");
+    // A fresh-value destination fold rewrites resident-only keys too. Such
+    // output has no deferred upstream contributor, so it must never enter the
+    // deferred-source protocol (which requires inserted <= deferred routes).
+    // Streaming replaces every exact contributor in the same bounded domain,
+    // including the old resident value, and resets only the empty upstream.
+    if (destination_fold != nullptr && !streaming_route_transfer)
+        throw std::logic_error("destination fold requires bounded streaming retirement");
     const bool route_epoch_transfer =
         external_route_candidate && !streaming_route_transfer;
     const size_t inline_producer_hint = compaction_executor != nullptr
@@ -7659,14 +7735,19 @@ std::optional<BucketMetadata> CompactRuns(
     uint64_t stream_ordinal_extra_bytes =
         (static_cast<uint64_t>(ordinal_controls) + 4095u) & ~uint64_t{4095u};
     size_t reader_chunk_bytes = 0;
-    if (source_fusion != nullptr) {
+    if (source_fusion != nullptr || destination_fold != nullptr) {
+        const size_t ordinary_inputs = source_fusion != nullptr
+            ? source_fusion->unfused_disk_input_count
+            : destination_fold->upstream_disk_input_count;
         reader_chunk_bytes = UpperCompactionFusionReadChunkBytes(
-            source_fusion->unfused_disk_input_count, disk_input_count,
+            ordinary_inputs, disk_input_count,
             SortedRunReader::ResidentBufferBytes(false));
         if (reader_chunk_bytes == 0)
             throw std::length_error("unfused workspace cannot fund aligned fused readers");
-        std::cerr << "[tiering] upper-fusion-memory out=" << output_bucket_id
-                  << " ordinary-inputs=" << source_fusion->unfused_disk_input_count
+        std::cerr << (destination_fold != nullptr
+                          ? "[tiering] destination-fold-memory out="
+                          : "[tiering] upper-fusion-memory out=") << output_bucket_id
+                  << " ordinary-inputs=" << ordinary_inputs
                   << " fused-inputs=" << disk_input_count
                   << " ranges=" << desired_partitions
                   << " reader-chunk-bytes=" << reader_chunk_bytes
@@ -9803,6 +9884,8 @@ std::optional<BucketMetadata> CompactRuns(
             for (ChunkEntry& c : part.chunk_objects) {
                 c.start_page_index -= delta_pages;
                 c.end_page_index -= delta_pages;
+                if (c.readable_end_page_index != 0)
+                    c.readable_end_page_index -= delta_pages;
                 all_chunks.push_back(std::move(c));
             }
             if (prev_last != nullptr) {
@@ -9913,6 +9996,14 @@ std::optional<BucketMetadata> CompactRuns(
     // generations must still be independently recoverable at this boundary.
     if (source_fusion != nullptr) {
         const char* crash = std::getenv("AXIOM_CRASH_AFTER_UPPER_FUSION_SEAL");
+        if (crash != nullptr && std::strcmp(crash, "1") == 0) ::_exit(88);
+    }
+    // The fresh destination generation is durable and published; no input
+    // marker or witness has retired. Reopen must preserve newer overwrite
+    // values even though both physical generations of this level survive.
+    if (destination_fold != nullptr) {
+        const char* crash = std::getenv(
+            "AXIOM_PRETERMINAL_FOLD_CRASH_AFTER_OUTPUT_REGISTRATION");
         if (crash != nullptr && std::strcmp(crash, "1") == 0) ::_exit(88);
     }
 
@@ -10580,6 +10671,24 @@ std::optional<BucketMetadata> CompactRuns(
                       << " remaining=" << remaining << " source=" << source
                       << " reused=" << reused << " removed=" << removed << '\n';
             std::abort();
+        }
+        if (destination_fold != nullptr) {
+            auto width_freeze = trl_map->AcquireSweepWidthFreeze();
+            const uint64_t resident_remaining =
+                trl_map->CountPackedEntriesForValuesWidthFrozen(
+                    {destination_fold->resident_value});
+            if (resident_remaining != 0) {
+                std::cerr << "[tiering] FATAL: destination-fold resident retirement incomplete"
+                          << " resident=" << destination_fold->resident_value
+                          << " output=" << route_output_num
+                          << " remaining=" << resident_remaining << '\n';
+                std::abort();
+            }
+            std::cerr << "[tiering] destination-fold route conservation out="
+                      << output_bucket_id
+                      << " resident=" << destination_fold->resident_value
+                      << " source=" << source << " removed=" << removed
+                      << " resident-remaining=0 destination-level-preserved=1\n";
         }
         // Only the empty skeleton remains. Never use reset to hide a missing
         // provenance retirement; conservation is proved before this call.

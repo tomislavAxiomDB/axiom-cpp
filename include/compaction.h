@@ -47,6 +47,17 @@ struct CompactionSourceFusion {
     size_t lower_disk_input_count = 0;
 };
 
+// Fold an upstream cohort into the destination's sole resident run before
+// both destination slots fill. The other EXISTING destination value names
+// the fresh output; the resident value is retired, never reused in place.
+// The caller owns both tiers and their complete immutable input generations.
+// Streaming exact provenance replaces the resident value without resetting
+// the destination level or borrowing another routing value/reader allowance.
+struct CompactionDestinationFold {
+    uint16_t resident_value = 0;
+    size_t upstream_disk_input_count = 0;
+};
+
 // Exact, overflow-safe eligibility arithmetic; byte totals come from immutable
 // source metadata/file snapshots validated again under the scheduler claim.
 bool UpperCompactionFusionFits(uint64_t upstream_bytes, uint64_t lower_bytes,
@@ -341,7 +352,10 @@ std::optional<BucketMetadata> CompactRuns(
     // Opt-in upper-only two-cohort fusion. Both complete source generations
     // remain durable until terminal commit; streaming provenance retires only
     // their owned values. Unsupported legacy/nonstreaming callers reject it.
-    const CompactionSourceFusion* source_fusion = nullptr);
+    const CompactionSourceFusion* source_fusion = nullptr,
+    // Fresh-value consolidation into a two-slot destination. Mutually
+    // exclusive with source fusion, memory inputs, and stable-bottom identity.
+    const CompactionDestinationFold* destination_fold = nullptr);
 
 // First key of an sstable file (partition-splitter source; empty on error).
 std::vector<uint8_t> SstableFirstKey(const std::string& sst_path);

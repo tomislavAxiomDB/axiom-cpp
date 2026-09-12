@@ -561,6 +561,11 @@ public:
         uint64_t waves = 0;   // batched I/O submissions (first wave + refills)
         uint64_t errors = 0;
         uint64_t cache_pages = 0;   // scan pages served from the page cache
+        uint64_t admission_rate = 0;  // requests/s, zero when disabled
+        uint64_t admission_requests = 0;
+        uint64_t admission_wait_ns = 0;  // aggregate reserved delay, not wall time
+        uint64_t admission_up = 0;
+        uint64_t admission_down = 0;
     };
     ScanStats GetScanStats() const;
     // Complete runs per tier, index 0 = L0 (physical runs), last = bottom.
@@ -1581,6 +1586,12 @@ private:
     // while source SST prefixes retire physically; TRLMap itself is unchanged.
     absl::flat_hash_map<uint16_t, BucketRangeRedirect>
         bucket_route_range_redirects_;
+    // Streaming seals retain their input files until terminal retirement.
+    // Scans may skip covered input ranges immediately, but point resolution
+    // must not acquire the fragment-retirement redirect's range-walk cost.
+    // One numeric binding per active merge input; ranges belong to the leased
+    // immutable output image, not to copies or per-key routing state here.
+    absl::flat_hash_map<uint16_t, uint16_t> bucket_scan_range_redirects_;
     // Sum of num_pages() over every published run, maintained incrementally so
     // AdaptiveSetBytes() needs neither the lock below nor an O(runs) scan.
     // MEASURED 2026-07-26: computing it by scanning under a shared_lock put
@@ -1859,6 +1870,10 @@ private:
     void PublishBucketMetadataLocked(uint16_t bucket_num, BucketMetadata md);
     void PublishBucketMetadataLocked(
         uint16_t bucket_num, std::shared_ptr<BucketMetadata> md);
+    void PublishCompactionSealLocked(
+        const BucketMetadata& seal_meta,
+        const std::vector<uint16_t>& input_buckets, bool combined_bottom);
+    void ClearCompactionScanCoverageLocked(uint16_t output_bucket);
     void RetireBucketMetadataLocked(const std::string& bucket_id);
     void RetireBucketMetadataLocked(uint16_t bucket_num);
     void EnsureActiveMemtableSet();

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -176,7 +177,25 @@ public:
         const uint64_t offset = written_.load(std::memory_order_relaxed);
         const Header header{kMagic, offset / kBlockBytes, fill_, block_end_page_};
         std::memcpy(write_, &header, sizeof(header));
+        // Observe the actual blocking scratch write only when explicitly
+        // enabled. No per-record state, new journal storage or extra lock is
+        // needed; successful I/O still precedes every prefix publication.
+        const bool observe_write = pipeline_ != nullptr &&
+            pipeline_->scan_admission().enabled();
+        const auto write_begin = observe_write
+            ? std::chrono::steady_clock::now()
+            : std::chrono::steady_clock::time_point{};
         Transfer(write_, offset, true);
+        if (observe_write) {
+            const auto write_end = std::chrono::steady_clock::now();
+            const uint64_t elapsed_ns = static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    write_end - write_begin).count());
+            const uint64_t now_ns = static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    write_end.time_since_epoch()).count());
+            pipeline_->scan_admission().ObserveWrite(elapsed_ns, now_ns);
+        }
         physical_written_.fetch_add(kBlockBytes, std::memory_order_relaxed);
         sealed_records_.fetch_add(fill_, std::memory_order_release);
         if (fill_ != block_records()) partial_sealed_ = true;
