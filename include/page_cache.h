@@ -19,14 +19,17 @@
 // incarnation, so a hit can never serve another file's bytes. Pages of a
 // retired bucket are dropped eagerly by incarnation and could not alias anyway.
 //
-// MEMORY. slots = budget / page_bytes, allocated once per shard (page-aligned,
-// touched lazily so RSS grows only as the cache fills) plus ~48 B of map entry
-// per slot. Nothing here scales with item count; the bound is the config.
+// MEMORY. Up to budget / page_bytes slots, allocated once per shard (page-aligned,
+// touched lazily so RSS grows only as the cache fills), plus slot/map/shard
+// bookkeeping. Budgets smaller than one page stay disabled. Smaller caches use
+// fewer shards; at 64+ pages the established 64-shard capacity rounding remains
+// unchanged. Nothing here scales with item count; the bound is the config.
 //
-// CONCURRENCY. Copy in, copy out under a per-shard mutex (64 shards). A 4 KiB
+// CONCURRENCY. Copy in, copy out under a per-shard mutex (up to 64 shards). A 4 KiB
 // memcpy under the lock is ~300 ns; at 600K pages/s that is <0.3 core. Copying
 // keeps cursor buffers (O_DIRECT slabs) independent of eviction, so no pins,
-// no hazard pointers, no lifetime coupling with readers.
+// no hazard pointers, no lifetime coupling with readers. The shard count and
+// backing allocations are immutable after construction; no shared resize lock.
 //
 // EVICTION. CLOCK with one reference bit per slot: hits set it, the hand clears
 // it on the first pass and evicts on the second. Insert of a key already
@@ -79,10 +82,14 @@ public:
 
     PageCache(size_t budget_bytes, size_t page_bytes = 4096)
         : page_bytes_(page_bytes), budget_bytes_(budget_bytes) {
+        if (page_bytes == 0) return;
         const size_t total_slots = budget_bytes / page_bytes;
-        const size_t per_shard = total_slots / kShards;
-        if (per_shard == 0) return;   // too small to be useful: stays disabled
-        for (auto& s : shards_) {
+        shard_count_ = std::min(total_slots, kShards);
+        if (shard_count_ == 0) return;
+        shards_ = std::make_unique<Shard[]>(shard_count_);
+        const size_t per_shard = total_slots / shard_count_;
+        for (size_t i = 0; i < shard_count_; ++i) {
+            auto& s = shards_[i];
             void* p = nullptr;
             if (::posix_memalign(&p, page_bytes_, per_shard * page_bytes_) != 0) {
                 // Leave earlier shards allocated; mark this one empty. The cache
@@ -96,9 +103,7 @@ public:
         }
         enabled_ = slots_ > 0;
     }
-    ~PageCache() {
-        for (auto& s : shards_) std::free(s.base);
-    }
+    ~PageCache() = default;
     PageCache(const PageCache&) = delete;
     PageCache& operator=(const PageCache&) = delete;
 
@@ -161,7 +166,8 @@ public:
     void DropIncarnation(uint64_t incarnation) {
         if (!enabled_) return;
         uint64_t dropped = 0;
-        for (auto& s : shards_) {
+        for (size_t i = 0; i < shard_count_; ++i) {
+            auto& s = shards_[i];
             std::lock_guard<std::mutex> lk(s.mu);
             for (auto it = s.map.begin(); it != s.map.end();) {
                 if (it->first.incarnation == incarnation) {
@@ -185,7 +191,8 @@ public:
         Stats st;
         st.budget_bytes = budget_bytes_;
         st.slots = slots_;
-        for (const auto& s : shards_) {
+        for (size_t i = 0; i < shard_count_; ++i) {
+            const auto& s = shards_[i];
             std::lock_guard<std::mutex> lk(s.mu);
             st.resident += s.map.size();
         }
@@ -210,14 +217,22 @@ private:
         uint8_t* base = nullptr;
         size_t filled = 0;     // slots handed out before the first eviction
         uint32_t hand = 0;
+        // Own the slab even if a later allocation throws during construction.
+        ~Shard() { std::free(base); }
     };
-    static size_t ShardOf(const Key& k) { return KeyHash{}(k) % kShards; }
+    size_t ShardOf(const Key& k) const {
+        const size_t hash = KeyHash{}(k);
+        // Retain both the mapping and constant-modulus fast path for existing
+        // cache sizes. Tiny caches address only their allocated shards.
+        return shard_count_ == kShards ? hash % kShards : hash % shard_count_;
+    }
 
     const size_t page_bytes_;
     const size_t budget_bytes_;
     size_t slots_ = 0;
     bool enabled_ = false;
-    Shard shards_[kShards];
+    size_t shard_count_ = 0;
+    std::unique_ptr<Shard[]> shards_;
     std::atomic<uint64_t> hits_{0}, misses_{0}, inserts_{0}, evictions_{0}, drops_{0};
 };
 

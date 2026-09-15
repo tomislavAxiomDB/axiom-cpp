@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include "storage_io.h"
 #include <cstring>
 #include <cstdlib>
 #include <cerrno>
@@ -46,12 +47,18 @@ namespace axiom {
 // no page can still be in flight when the run is declared durable.
 class AsyncPageWriter {
 public:
+    enum class RecyclePolicy {
+        kDiscardAfterWrite,
+        kReuseUntilDrain,
+    };
+
     // io_class attributes this instance's device writes: compaction output and
     // flush output share this class but are different workloads with different
     // latency consequences, and lumping them made the operating point unreadable.
     AsyncPageWriter(size_t buf_size, int nbuf,
-                    IoAccount::Class io_class = IoAccount::kFlushWrite)
-        : buf_size_(buf_size), io_class_(io_class) {
+                    IoAccount::Class io_class = IoAccount::kFlushWrite,
+                    RecyclePolicy recycle = RecyclePolicy::kDiscardAfterWrite)
+        : buf_size_(buf_size), io_class_(io_class), recycle_(recycle) {
         for (int i = 0; i < nbuf; ++i) {
             void* p = MAP_FAILED;
             // ENOMEM is environmental: block and retry (memory frees as
@@ -101,6 +108,10 @@ public:
         return p;
     }
     // Hand a filled buffer over. nbytes must be a multiple of 4096 (O_DIRECT).
+    // With kReuseUntilDrain, the producer may modify only [buf, buf+nbytes).
+    // Fresh mappings are zero; restoring that prefix after each completed
+    // write therefore keeps the WHOLE buffer zero without touching its unused
+    // suffix. This includes continuation-page headers and final-page padding.
     void Submit(int fd, uint8_t* buf, size_t nbytes) {
         {
             std::lock_guard<std::mutex> l(m_);
@@ -113,6 +124,14 @@ public:
     int Drain() {
         std::unique_lock<std::mutex> l(m_);
         cv_done_.wait(l, [this] { return inflight_ == 0; });
+        if (recycle_ == RecyclePolicy::kReuseUntilDrain) {
+            // At an SST seal, retire all currently idle pages. An already
+            // acquired buffer may contain the next SST's continuation; it is
+            // absent from free_ and MUST survive this boundary. The mutex
+            // prevents an Acquire from racing with the discard.
+            for (uint8_t* p : free_)
+                (void)::madvise(p, buf_size_, MADV_DONTNEED);
+        }
         return err_;
     }
 
@@ -147,7 +166,7 @@ private:
                         IoRetryBackoff("async-pwrite", EIO, ++attempt);
                         continue;
                     }
-                    ssize_t w = write(it.fd, it.buf + off, it.n - off);
+                    ssize_t w = axiom::storage::write(it.fd, it.buf + off, it.n - off);
                     if (w < 0) {
                         const int err = errno ? errno : EIO;
                         if (IoErrnoIsBug(err)) {
@@ -164,12 +183,16 @@ private:
                 }
                 io.Settle(static_cast<ssize_t>(off));
             }
-            // The submitted bytes are durable and no producer owns this
-            // buffer. Discard the whole mapping before returning it to the
-            // pool: MADV_DONTNEED both restores the zero-fill contract and
-            // retires completed write pages from RSS immediately. A producer
-            // faults back only the pages it actually fills next.
-            (void)::madvise(it.buf, buf_size_, MADV_DONTNEED);
+            // I/O has completed and no producer owns this buffer. Reuse keeps
+            // only already-written pages resident until Drain/destruction;
+            // zeroing the submitted prefix never faults an untouched suffix.
+            // This can raise observed RSS between seals, but stays inside the
+            // caller's existing nbuf*buf_size allowance, with no new buffers.
+            // Other users retain immediate discard and demand-zero refill.
+            if (recycle_ == RecyclePolicy::kReuseUntilDrain)
+                std::memset(it.buf, 0, it.n);
+            else
+                (void)::madvise(it.buf, buf_size_, MADV_DONTNEED);
             {
                 std::lock_guard<std::mutex> l(m_);
                 if (e && !err_) err_ = e;
@@ -183,6 +206,7 @@ private:
 
     size_t buf_size_;
     IoAccount::Class io_class_;
+    const RecyclePolicy recycle_;
     std::vector<uint8_t*> owned_;
     std::vector<uint8_t*> free_;
     std::deque<Item> queue_;

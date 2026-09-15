@@ -61,13 +61,14 @@ bool Check(bool value, const char* message) {
     return value;
 }
 
+template <size_t Lanes>
 bool TestOverlappingProducers() {
-    Coordinator coordinator;
-    std::array<std::array<uint64_t, 4>, 2> storage{};
-    std::array<std::atomic<size_t>, 2> acknowledged{};
+    Coordinator coordinator(Lanes);
+    std::array<std::array<uint64_t, 4>, Lanes> storage{};
+    std::array<std::atomic<size_t>, Lanes> acknowledged{};
     std::atomic<bool> valid{true};
     Event callback_entered, release_callback;
-    std::array<std::thread, 2> producers;
+    std::array<std::thread, Lanes> producers;
     for (size_t lane = 0; lane < producers.size(); ++lane) {
         producers[lane] = std::thread([&, lane] {
             for (size_t round = 0; round < 3; ++round) {
@@ -83,10 +84,10 @@ bool TestOverlappingProducers() {
             coordinator.ProducerFinished(lane);
         });
     }
-    bool ok = Check(Peer::WaitFor(coordinator, 2, 0, 0),
-                    "two producers did not publish independent slots");
+    bool ok = Check(Peer::WaitFor(coordinator, Lanes, 0, 0),
+                    "producers did not publish independent slots");
     size_t callbacks = 0;
-    std::array<size_t, 2> next_round{};
+    std::array<size_t, Lanes> next_round{};
     bool consumer_result = false;
     std::thread consumer([&] {
         consumer_result = coordinator.Run([&](const std::string& id,
@@ -108,24 +109,27 @@ bool TestOverlappingProducers() {
         });
     });
     ok &= Check(callback_entered.Wait(), "witness callback did not start");
-    ok &= Check(Peer::WaitFor(coordinator, 2, 1, 0),
-                "callback did not exclusively own one of two queued spans");
-    ok &= Check(acknowledged[0] == 0 && acknowledged[1] == 0,
-                "producer reclaimed data before witness acknowledgment");
+    ok &= Check(Peer::WaitFor(coordinator, Lanes, 1, 0),
+                "callback did not exclusively own one of the queued spans");
+    for (const auto& count : acknowledged)
+        ok &= Check(count == 0,
+                    "producer reclaimed data before witness acknowledgment");
     release_callback.Signal();
     if (!ok) coordinator.Abort();
     for (auto& producer : producers) producer.join();
     consumer.join();
-    return Check(ok && valid && consumer_result && callbacks == 6 &&
-                 acknowledged[0] == 3 && acknowledged[1] == 3,
+    for (const auto& count : acknowledged) ok &= count == 3;
+    return Check(ok && valid && consumer_result && callbacks == 3 * Lanes,
                  "overlapping witness production lost, duplicated, or reordered data");
 }
 
+template <size_t Lanes>
 bool TestCallbackFailure(bool throws) {
-    Coordinator coordinator;
-    const std::array<uint64_t, 2> hashes{17, 29};
-    std::array<bool, 2> submitted{true, true};
-    std::array<std::thread, 2> producers;
+    Coordinator coordinator(Lanes);
+    std::array<uint64_t, Lanes> hashes{};
+    std::array<bool, Lanes> submitted;
+    submitted.fill(true);
+    std::array<std::thread, Lanes> producers;
     for (size_t lane = 0; lane < producers.size(); ++lane) {
         producers[lane] = std::thread([&, lane] {
             submitted[lane] = coordinator.SubmitAndWait(
@@ -133,8 +137,8 @@ bool TestCallbackFailure(bool throws) {
             coordinator.ProducerFinished(lane);
         });
     }
-    bool ok = Check(Peer::WaitFor(coordinator, 2, 0, 0),
-                    "failure fixture did not queue both producers");
+    bool ok = Check(Peer::WaitFor(coordinator, Lanes, 0, 0),
+                    "failure fixture did not queue all producers");
     size_t calls = 0;
     bool result = true, caught = false;
     try {
@@ -148,18 +152,21 @@ bool TestCallbackFailure(bool throws) {
     }
     coordinator.Abort();
     for (auto& producer : producers) producer.join();
-    return Check(ok && calls == 1 && !submitted[0] && !submitted[1] &&
+    for (const bool success : submitted) ok &= !success;
+    return Check(ok && calls == 1 &&
                  (throws ? caught : !caught && !result),
                  "failed callback did not cancel and release both producers");
 }
 
+template <size_t Lanes>
 bool TestAbortPreservesBorrowedSpan() {
-    Coordinator coordinator;
-    std::array<uint64_t, 2> hashes{71, 93};
-    std::array<std::atomic<bool>, 2> returned{};
+    Coordinator coordinator(Lanes);
+    std::array<uint64_t, Lanes> hashes{};
+    hashes.fill(71);
+    std::array<std::atomic<bool>, Lanes> returned{};
     std::atomic<bool> valid{true};
     Event entered, release;
-    std::array<std::thread, 2> producers;
+    std::array<std::thread, Lanes> producers;
     for (size_t lane = 0; lane < producers.size(); ++lane) {
         producers[lane] = std::thread([&, lane] {
             if (coordinator.SubmitAndWait(lane, "segment-" + std::to_string(lane),
@@ -169,8 +176,8 @@ bool TestAbortPreservesBorrowedSpan() {
             coordinator.ProducerFinished(lane);
         });
     }
-    bool ok = Check(Peer::WaitFor(coordinator, 2, 0, 0),
-                    "abort fixture did not queue both spans");
+    bool ok = Check(Peer::WaitFor(coordinator, Lanes, 0, 0),
+                    "abort fixture did not queue all spans");
     bool result = true;
     std::thread consumer([&] {
         result = coordinator.Run([&](const std::string& id,
@@ -184,14 +191,17 @@ bool TestAbortPreservesBorrowedSpan() {
     });
     ok &= Check(entered.Wait(), "abort fixture callback did not start");
     coordinator.Abort();
-    ok &= Check(Peer::WaitFor(coordinator, 1, 1, 1),
+    ok &= Check(Peer::WaitFor(coordinator, 1, 1, Lanes - 1),
                 "abort did not release the queued producer independently");
-    ok &= Check(!returned[0] && returned[1],
+    bool queued_returned = true;
+    for (size_t lane = 1; lane < Lanes; ++lane) queued_returned &= returned[lane];
+    ok &= Check(!returned[0] && queued_returned,
                 "abort released the active callback's borrowed span too soon");
     release.Signal();
     for (auto& producer : producers) producer.join();
     consumer.join();
-    return Check(ok && valid && !result && returned[0] && returned[1],
+    for (const auto& done : returned) ok &= done;
+    return Check(ok && valid && !result,
                  "abort lifetime or callback result was incorrect");
 }
 
@@ -227,8 +237,10 @@ bool TestFinishedAndEmptyProducers() {
 }  // namespace
 
 int main() {
-    if (!TestOverlappingProducers() || !TestCallbackFailure(false) ||
-        !TestCallbackFailure(true) || !TestAbortPreservesBorrowedSpan() ||
+    if (!TestOverlappingProducers<2>() || !TestOverlappingProducers<4>() ||
+        !TestCallbackFailure<2>(false) || !TestCallbackFailure<4>(false) ||
+        !TestCallbackFailure<2>(true) || !TestCallbackFailure<4>(true) ||
+        !TestAbortPreservesBorrowedSpan<2>() || !TestAbortPreservesBorrowedSpan<4>() ||
         !TestFinishedAndEmptyProducers()) return 1;
     std::cout << "bounded flush witness coordinator tests passed\n";
     return 0;

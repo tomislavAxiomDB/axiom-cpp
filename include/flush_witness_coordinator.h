@@ -11,7 +11,7 @@
 
 namespace axiom::detail {
 
-// Two native flush producers borrow disjoint ranges of their caller's single
+// Up to four native flush producers borrow disjoint ranges of their caller's single
 // hash array. Only Run's caller persists witnesses, so parallel page production
 // never creates a second accumulated/compressed SST witness. A slot owns only
 // its segment name and a span, not a hash copy or a growing descriptor queue.
@@ -26,7 +26,7 @@ public:
 
     explicit FlushWitnessCoordinator(size_t lanes = 2) : lanes_(lanes) {
         if (lanes == 0 || lanes > slots_.size())
-            throw std::invalid_argument("flush witness lane count must be one or two");
+            throw std::invalid_argument("flush witness lane count must be between one and four");
     }
 
     bool SubmitAndWait(size_t lane, const std::string& segment_id,
@@ -147,7 +147,7 @@ private:
     }
 
     const size_t lanes_;
-    std::array<Slot, 2> slots_;
+    std::array<Slot, 4> slots_;
     std::mutex mutex_;
     std::condition_variable changed_;
     size_t next_lane_ = 0;

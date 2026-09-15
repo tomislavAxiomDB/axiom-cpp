@@ -250,8 +250,8 @@ std::string Header() {
   out << "sequence\tunix_ms\telapsed_ms\tcapture_ms\tlabel"
       << "\tvmrss_before_kib\tvmrss_after_kib\tvmhwm_kib\tvmsize_kib"
       << "\trssanon_kib\trssfile_kib\trssshmem_kib\tthreads"
-      << "\tsmaps_rss_kib\tsmaps_pss_kib\tsmaps_anonymous_kib"
-      << "\tsmaps_private_dirty_kib\tvmrss_smaps_gap_kib"
+      << "\tphysical_rss_kib\tphysical_pss_kib\tphysical_anonymous_kib"
+      << "\tphysical_private_dirty_kib\tvmrss_physical_gap_kib"
       << "\tclassified_rss_kib\tclassified_va_kib"
       << "\tphysical_rss_reconciliation_gap_kib"
       << "\tphysical_va_reconciliation_gap_kib";
@@ -417,7 +417,8 @@ std::string Header() {
       << "\tmalloc_inuse_residual_after_attributed_chunks"
       << "\tmalloc_arena\tmalloc_mmap\tmalloc_mmap_count"
       << "\tmalloc_inuse\tmalloc_free\tmalloc_arena_vma_gap_bytes"
-      << "\tmalloc_arena_vma_exact";
+      << "\tmalloc_arena_vma_exact\tmemory_source\tfull_details_valid"
+      << "\tresident_scan_calls\tresident_scan_max_ns";
   return out.str();
 }
 
@@ -461,9 +462,11 @@ std::string Row(const LedgerSnapshot& s) {
       << s.proc_after.vm_hwm_kib << '\t' << s.proc_after.vm_size_kib << '\t'
       << s.proc_after.rss_anon_kib << '\t' << s.proc_after.rss_file_kib << '\t'
       << s.proc_after.rss_shmem_kib << '\t' << s.proc_after.threads << '\t'
-      << s.process.total.rss_kib << '\t' << s.process.total.pss_kib << '\t'
+      << s.process.total.rss_kib << '\t'
+      << (s.process.full_details_valid ? std::to_string(s.process.total.pss_kib) : "NA") << '\t'
       << s.process.total.anonymous_kib << '\t'
-      << s.process.total.private_dirty_kib << '\t' << rss_gap << '\t'
+      << (s.process.full_details_valid ? std::to_string(s.process.total.private_dirty_kib) : "NA")
+      << '\t' << rss_gap << '\t'
       << classified.rss_kib << '\t' << classified.virtual_kib << '\t'
       << classified_rss_gap << '\t' << classified_va_gap;
   AppendUsage(out, rinne_physical);
@@ -636,7 +639,10 @@ std::string Row(const LedgerSnapshot& s) {
       << '\t' << s.malloc_arena << '\t' << s.malloc_mmap << '\t'
       << s.malloc_mmap_count << '\t' << s.malloc_inuse << '\t'
       << s.malloc_free << '\t' << s.malloc_arena_vma_gap << '\t'
-      << (s.malloc_arena_vma_exact ? 1 : 0);
+      << (s.malloc_arena_vma_exact ? 1 : 0) << '\t'
+      << axiom::ProcessMemorySourceName(s.process.source) << '\t'
+      << (s.process.full_details_valid ? 1 : 0) << '\t'
+      << s.process.resident_scan_calls << '\t' << s.process.resident_scan_max_ns;
   return out.str();
 }
 
@@ -661,8 +667,10 @@ void PrintSnapshot(const char* prefix, const LedgerSnapshot& s) {
             << " capture_ms=" << s.capture_ms
             << " vmrss_kib=" << s.proc_after.vm_rss_kib
             << " vmhwm_kib=" << s.proc_after.vm_hwm_kib
-            << " smaps_rss_kib=" << s.process.total.rss_kib
-            << " vmrss_smaps_gap_kib=" << gap
+            << " memory_source=" << axiom::ProcessMemorySourceName(s.process.source)
+            << " full_details_valid=" << (s.process.full_details_valid ? 1 : 0)
+            << " physical_rss_kib=" << s.process.total.rss_kib
+            << " vmrss_physical_gap_kib=" << gap
             << " classified_rss_kib=" << classified.rss_kib
             << " physical_rss_reconciliation_gap_kib="
             << static_cast<int64_t>(s.process.total.rss_kib) -
@@ -812,7 +820,7 @@ void PrintSnapshot(const char* prefix, const LedgerSnapshot& s) {
             << bits_per_route(s.fences.total)
             << " trlmap_bpe_with_fences="
             << bits_per_route(s.routing.accounted_bytes_with_fences)
-            << " trlmap_bpe_numerator=rinne-smaps-rss+topology-physical-footprint+route-scratch-reserved"
+            << " trlmap_bpe_numerator=rinne-resident-rss+topology-physical-footprint+route-scratch-reserved"
             << " trlmap_allin_bpe_numerator=route-numerator+bucket-metadata-malloc-chunk-footprint+run-metadata-io-malloc-chunk-footprint"
             << " trlmap_map_reservations_in_numerator=0"
             << " logical_memtable_bytes="
@@ -858,6 +866,7 @@ void PrintSnapshot(const char* prefix, const LedgerSnapshot& s) {
 
 struct AxiomMemoryLedger::Impl {
   bool enabled = false;
+  bool resident_only = true;
   uint64_t interval_ms = 0;
   uint64_t bpe_entry_floor = 1;
   uint64_t sequence = 0;
@@ -959,7 +968,9 @@ struct AxiomMemoryLedger::Impl {
         sample.routing.bytes + sample.fences.total;
     rinne_get_memory_stats(&sample.rinne);
     sample.process = supplied_process_memory != nullptr
-        ? *supplied_process_memory : axiom::ReadProcessMemorySnapshot();
+        ? *supplied_process_memory
+        : (resident_only ? axiom::ReadProcessMemoryResidentSnapshot()
+                         : axiom::ReadProcessMemorySnapshot());
 #if defined(__GLIBC__)
     // Pair the process-wide glibc counters with every allocation-side counter
     // across one mutation-free interval. This makes the subtraction an
@@ -1106,9 +1117,10 @@ AxiomMemoryLedger::AxiomMemoryLedger() : impl_(std::make_unique<Impl>()) {}
 AxiomMemoryLedger::~AxiomMemoryLedger() = default;
 
 void AxiomMemoryLedger::Start(const std::string& path, uint64_t interval_ms,
-                              uint64_t record_count) {
+                              uint64_t record_count, bool resident_only) {
   impl_ = std::make_unique<Impl>();
   impl_->enabled = interval_ms != 0;
+  impl_->resident_only = resident_only;
   impl_->interval_ms = interval_ms;
   // Match the routing SEG extrema: preserve the complete sparse prefix in the
   // sample stream, but do not let seed geometry define the named BPE worst.
@@ -1129,8 +1141,9 @@ void AxiomMemoryLedger::Start(const std::string& path, uint64_t interval_ms,
   }
   std::cerr << "[axiom-memory-ledger] state=started interval_ms="
             << interval_ms << " path=" << (path.empty() ? "log-only" : path)
-            << " physical_source=smaps logical_overlap=reported-not-summed"
-            << " trlmap_bpe_numerator=rinne-smaps-rss+topology-physical-footprint+route-scratch-reserved"
+            << " physical_source=" << (resident_only ? "pagemap-scan" : "smaps")
+            << " format=tsv-v2-residency-source logical_overlap=reported-not-summed"
+            << " trlmap_bpe_numerator=rinne-resident-rss+topology-physical-footprint+route-scratch-reserved"
             << " trlmap_allin_bpe_numerator=route-numerator+bucket-metadata-malloc-chunk-footprint+run-metadata-io-malloc-chunk-footprint"
             << " map_reservations=diagnostic-already-in-rinne-rss"
             << " trlmap_bpe_floor_routes=" << impl_->bpe_entry_floor << '\n';

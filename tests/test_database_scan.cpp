@@ -100,6 +100,32 @@ struct ScanCoverageTestPeer {
                db.bucket_route_range_redirects_.empty();
     }
 
+    static bool CheckMovedBottomSeal(Database& db, uint16_t output,
+                                    const BucketMetadataRanges& ranges) {
+        std::unique_lock<std::shared_mutex> lifetime(db.routed_resolver_lifetime_mutex_);
+        std::unique_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
+        BucketMetadata snapshot = *db.bucket_metadata_.at(output);
+        snapshot.published_key_ranges = ranges;
+        auto prior_transition = std::move(db.bottom_transition_);
+        const auto* chunks = snapshot.chunks.data();
+        const auto* bitmap = snapshot.valid_pages_bitmap.data();
+        const auto* sstables = snapshot.sstable_ids.data();
+        // The transition must retain the sealed intervals after publication
+        // takes ownership of the snapshot's metadata arrays.
+        db.PublishCompactionSealLocked(std::move(snapshot), {}, true);
+        const auto& published = *db.bucket_metadata_.at(output);
+        const bool retained = db.bottom_transition_.active &&
+            db.bottom_transition_.new_bucket == output &&
+            db.bottom_transition_.ranges == ranges &&
+            published.published_key_ranges == ranges &&
+            (published.chunks.empty() || published.chunks.data() == chunks) &&
+            (published.valid_pages_bitmap.empty() ||
+             published.valid_pages_bitmap.data() == bitmap) &&
+            (published.sstable_ids.empty() || published.sstable_ids.data() == sstables);
+        db.bottom_transition_ = std::move(prior_transition);
+        return retained;
+    }
+
     static bool ScanRedirectsEmpty(Database& db) {
         std::shared_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
         return db.bucket_scan_range_redirects_.empty();
@@ -452,6 +478,11 @@ bool CheckCoveredSources(bool streaming_seal = false) {
         };
         if (!counted(2, 3, 3, 1, "coverage control")) return false;
         publish(ranges, true);
+        if (streaming_seal &&
+            !axiom::ScanCoverageTestPeer::CheckMovedBottomSeal(db, output, ranges)) {
+            std::cerr << "moved bottom seal lost published coverage\n";
+            return false;
+        }
         if (streaming_seal && !axiom::ScanCoverageTestPeer::PointRedirectsEmpty(db)) {
             std::cerr << "streaming scan publication changed point redirects\n";
             return false;
@@ -849,10 +880,30 @@ bool RunCase(bool aligned, size_t value_len, uint64_t key_space,
             return false;
         }
         if (page_cache_bytes > 0) {
-            // The reopened database re-reads every run from disk once and then
-            // serves repeats from the cache; zero hits would mean the cache is
-            // not consulted on this path at all.
+            // Include immediate point repeats: a one-page cache can correctly
+            // get zero hits from this fixture's long/random scans, which evict
+            // their own starting pages. Check real Get copies and visibility
+            // as well as the exact scan model above, without requiring a tiny
+            // cache to retain a multi-page scan working set.
+            size_t checked = 0;
+            for (const auto& [key, expected] : model) {
+                for (int repeat = 0; repeat < 2; ++repeat) {
+                    std::vector<uint8_t> got;
+                    std::error_code error;
+                    if (!db.Get(key.data(), key.size(), got, error) || error ||
+                        got != expected) {
+                        std::cerr << label << ": cached point repeat mismatch\n";
+                        return false;
+                    }
+                }
+                if (++checked == 64) break;
+            }
             const auto pc = db.GetPageCacheStats();
+            if (pc.budget_bytes != page_cache_bytes || pc.slots == 0 ||
+                pc.slots * 4096 > page_cache_bytes || pc.resident > pc.slots) {
+                std::cerr << label << ": page cache budget/slot bound violated\n";
+                return false;
+            }
             if (pc.hits == 0 || pc.inserts == 0) {
                 std::cerr << label << ": page cache never hit (hits=" << pc.hits
                           << " inserts=" << pc.inserts << ")\n";
@@ -874,6 +925,15 @@ int main(int argc, char** argv) {
     ::setenv("AXIOM_WAL_DIRECT", "0", 1);
     ::setenv("AXIOM_WAL_SFR", "0", 1);
     ::setenv("AXIOM_TRLMAP_LAZY_SEGS", "1", 1);
+    if (argc == 2 && std::string(argv[1]) == "--check-small-cache") {
+        // Exercise real cache-backed reads through flush/merge/reopen with
+        // tiny budgets, including values spanning multiple physical pages.
+        if (!RunCase(true, 120, 6000, "cache-64k-aligned", 64u << 10)) return 1;
+        if (!RunCase(false, 700, 3000, "cache-64k-unaligned", 64u << 10)) return 1;
+        if (!RunCase(false, 9000, 400, "cache-64k-spanning", 64u << 10)) return 1;
+        if (!RunCase(true, 120, 6000, "cache-4k-aligned", 4u << 10)) return 1;
+        return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--check-pending-recency")
         return CheckPendingRecency() ? 0 : 1;
     if (argc == 2 && std::string(argv[1]) == "--check-scan-coverage") {

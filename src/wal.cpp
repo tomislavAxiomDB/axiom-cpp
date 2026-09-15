@@ -2,6 +2,8 @@
 #define _GNU_SOURCE   // O_DIRECT, sync_file_range
 #endif
 #include "wal.h"
+#include "wal_write_pipeline.h"
+#include "storage_io.h"
 #include "io_account.h"
 #include "varint.h"
 #include <unistd.h>
@@ -39,13 +41,21 @@ WAL::WAL(const WALConfig& config)
 }
 
 WAL::~WAL() {
-    // Flush any remaining buffered writes
-    Flush();
-    // Write footer with last sequence number before closing
-    if (header_written_ && last_sequence_number_ > 0) {
-        WriteFooter();
+    if (const auto error = Close())
+        std::fprintf(stderr, "[wal] close failed: %s\n", error.message().c_str());
+}
+
+std::error_code WAL::Close() {
+    if (closed_) return close_error_;
+    close_error_ = Flush();
+    // Never publish a success-looking range over a failed asynchronous write.
+    if (!close_error_ && header_written_ && last_sequence_number_ > 0) {
+        close_error_ = WriteFooter();
+        if (!close_error_) close_error_ = SyncFile();
     }
-    CloseWALFile();
+    CloseWALFile(); // joins every worker even on the error path
+    closed_ = true;
+    return close_error_;
 }
 
 std::error_code WAL::Append(const uint8_t* key, size_t key_len,
@@ -89,11 +99,27 @@ std::error_code WAL::FlushRaw(bool fsync_now) {
 
 int WAL::DuplicateFileDescriptor() const {
     std::lock_guard<std::mutex> lock(buffer_.lock);
+    if (pipeline_open_error_) { errno = pipeline_open_error_.value(); return -1; }
     if (wal_fd_ < 0) {
         errno = EBADF;
         return -1;
     }
-    return ::dup(wal_fd_);
+    if (write_pipeline_) {
+        if (const auto error = write_pipeline_->Error()) {
+            (void)write_pipeline_->Drain(); errno = error.value(); return -1;
+        }
+        // The async barrier caller explicitly flushes the serialization buffer
+        // first. Reject misuse instead of handing out an fd that omits it.
+        if (!buffer_.flat.empty()) { errno = EBUSY; return -1; }
+        if (const auto error = write_pipeline_->Flush()) { errno = error.value(); return -1; }
+    } else if (!dio_enabled_ && storage::IsPoolFd(wal_fd_) && !buffer_.flat.empty()) {
+        errno = EBUSY; return -1;
+    }
+    return axiom::storage::dup(wal_fd_);
+}
+
+WAL::WritePipelineTotals WAL::GetWritePipelineTotals() {
+    return WalWritePipeline::Totals();
 }
 
 std::error_code WAL::Flush() {
@@ -108,16 +134,22 @@ size_t WAL::GetBufferedEntries() const {
 
 size_t WAL::GetBufferedBytes() const {
     std::lock_guard<std::mutex> lock(buffer_.lock);
-    return buffer_.total_bytes;
+    return buffer_.total_bytes + (write_pipeline_ ? write_pipeline_->BufferedBytes() : 0);
 }
 
 std::error_code WAL::AppendLocked(const uint8_t* key, size_t key_len,
                                   const uint8_t* value, size_t value_len,
                                   uint64_t sequence_number, bool fsync_on_flush) {
+    if (closed_) return std::error_code(EBADF, std::system_category());
+    if (pipeline_open_error_) return pipeline_open_error_;
+    if (write_pipeline_) {
+        if (const auto error = write_pipeline_->Error()) return error;
+    }
     // Header carries the first sequence number; write it lazily on first entry.
     if (!header_written_) {
         std::error_code error = WriteHeader(sequence_number);
         if (error) {
+            if (!dio_enabled_ && storage::IsPoolFd(wal_fd_)) pipeline_open_error_ = error;
             return error;
         }
         first_sequence_number_ = sequence_number;
@@ -176,7 +208,7 @@ std::error_code WAL::AppendLocked(const uint8_t* key, size_t key_len,
 
     if (buffer_.total_bytes >= config_.max_bytes_threshold ||
         buffer_.num_entries >= config_.max_entries_threshold) {
-        return FlushFlatLocked(fsync_on_flush);
+        return FlushFlatLocked(fsync_on_flush, /*defer_pool_drain=*/!fsync_on_flush);
     }
     return std::error_code();
 }
@@ -211,7 +243,7 @@ std::error_code WAL::DioAppend(const uint8_t* data, size_t len) {
         ssize_t w;
         {
             IoScope io(IoAccount::kWalWrite, need - off);
-            w = pwrite(wal_fd_, dio_buf_ + off, need - off,
+            w = axiom::storage::pwrite(wal_fd_, dio_buf_ + off, need - off,
                        dio_pos_ + static_cast<off_t>(off));
             io.Settle(w);
         }
@@ -227,19 +259,59 @@ std::error_code WAL::DioAppend(const uint8_t* data, size_t len) {
 }
 
 std::error_code WAL::SyncFile() {
+    if (pipeline_open_error_) return pipeline_open_error_;
+    if (write_pipeline_) {
+        if (const auto error = write_pipeline_->Flush()) return error;
+    }
     int rc;
     int sync_errno = 0;
     {
         IoScope io(IoAccount::kWalFsync, 0);
-        rc = fsync(wal_fd_);
+        rc = axiom::storage::fsync(wal_fd_);
         if (rc != 0) sync_errno = errno;
         io.Settle(0);
     }
+    if (rc != 0 && write_pipeline_) return write_pipeline_->Remember(sync_errno);
     return rc == 0 ? std::error_code()
                    : std::error_code(sync_errno, std::system_category());
 }
 
-std::error_code WAL::FlushFlatLocked(bool fsync_now) {
+std::error_code WAL::EnsureWritePipelineLocked() {
+    if (pipeline_open_error_) return pipeline_open_error_;
+    if (write_pipeline_) return write_pipeline_->Error();
+    try { write_pipeline_ = std::make_unique<WalWritePipeline>(wal_fd_); }
+    catch (const std::system_error& e) { pipeline_open_error_ = e.code(); }
+    catch (const std::bad_alloc&) { pipeline_open_error_ = std::error_code(ENOMEM, std::system_category()); }
+    return pipeline_open_error_;
+}
+
+std::error_code WAL::FlushFlatLocked(bool fsync_now, bool defer_pool_drain) {
+    if (pipeline_open_error_) return pipeline_open_error_;
+    if (write_pipeline_ && write_pipeline_->Error()) {
+        return defer_pool_drain && !fsync_now ? write_pipeline_->Error() : write_pipeline_->Drain();
+    }
+    if (!dio_enabled_ && storage::IsPoolFd(wal_fd_) &&
+        (write_pipeline_ || !buffer_.flat.empty())) {
+        if (const auto error = EnsureWritePipelineLocked()) {
+            if (write_pipeline_ && (!defer_pool_drain || fsync_now)) write_pipeline_->Drain();
+            return error;
+        }
+        if (!buffer_.flat.empty()) {
+            if (const auto error = write_pipeline_->Append(buffer_.flat.data(), buffer_.flat.size())) {
+                // An asynchronous failure can race the entry check above.
+                // Explicit boundaries still wait for all previously owned jobs.
+                if (!defer_pool_drain || fsync_now) write_pipeline_->Drain();
+                return error;
+            }
+            // Ownership has moved to bounded stage/job buffers. Do not retain
+            // a retry copy that could append these bytes a second time.
+            buffer_.flat.clear(); buffer_.total_bytes = 0; buffer_.num_entries = 0;
+        }
+        if (!defer_pool_drain || fsync_now) {
+            if (const auto error = write_pipeline_->Flush()) return error;
+        }
+        return fsync_now ? SyncFile() : write_pipeline_->Error();
+    }
     if (buffer_.flat.empty()) {
         if (fsync_now && wal_fd_ >= 0) return SyncFile();
         return std::error_code();
@@ -260,7 +332,7 @@ std::error_code WAL::FlushFlatLocked(bool fsync_now) {
         ssize_t written;
         {
             IoScope io(IoAccount::kWalWrite, buffer_.flat.size() - off);
-            written = write(wal_fd_, buffer_.flat.data() + off, buffer_.flat.size() - off);
+            written = axiom::storage::write(wal_fd_, buffer_.flat.data() + off, buffer_.flat.size() - off);
             io.Settle(written);
         }
         if (written < 0) {
@@ -300,9 +372,9 @@ std::error_code WAL::FlushFlatLocked(bool fsync_now) {
         return e && e[0] == '1';
     }();
     if (sfr && !dio_enabled_ && !buffer_.flat.empty()) {
-        const off_t end = lseek(wal_fd_, 0, SEEK_CUR);
+        const off_t end = axiom::storage::lseek(wal_fd_, 0, SEEK_CUR);
         if (end >= static_cast<off_t>(buffer_.flat.size())) {
-            sync_file_range(wal_fd_, end - static_cast<off_t>(buffer_.flat.size()),
+            axiom::storage::sync_file_range(wal_fd_, end - static_cast<off_t>(buffer_.flat.size()),
                             static_cast<off_t>(buffer_.flat.size()),
                             SYNC_FILE_RANGE_WRITE);
         }
@@ -334,13 +406,13 @@ std::error_code WAL::WriteHeader(uint64_t first_sequence_number) {
         // reserve ALL of block 0 for the header so the data stream that follows starts
         // at kDioBlock and every bulk write is aligned in offset and length.
         if (meta_fd_ < 0) return std::error_code(EBADF, std::system_category());
-        if (pwrite(meta_fd_, seq_buf, 8, 0) != 8) {
+        if (axiom::storage::pwrite(meta_fd_, seq_buf, 8, 0) != 8) {
             return std::error_code(errno, std::system_category());
         }
         // Materialise the rest of block 0 as zeros so the file has no hole and the
         // first O_DIRECT write at kDioBlock does not extend past a sparse gap.
         static const uint8_t zeros[kDioBlock] = {0};
-        if (pwrite(meta_fd_, zeros, kDioBlock - 8, 8) !=
+        if (axiom::storage::pwrite(meta_fd_, zeros, kDioBlock - 8, 8) !=
             static_cast<ssize_t>(kDioBlock - 8)) {
             return std::error_code(errno, std::system_category());
         }
@@ -348,7 +420,7 @@ std::error_code WAL::WriteHeader(uint64_t first_sequence_number) {
         dio_tail_.clear();
         return std::error_code();
     }
-    ssize_t written = write(wal_fd_, seq_buf, 8);
+    ssize_t written = axiom::storage::write(wal_fd_, seq_buf, 8);
     if (written != 8) {
         return std::error_code(errno, std::system_category());
     }
@@ -374,29 +446,29 @@ std::error_code WAL::OpenWALFile() {
     // NOTE: no O_APPEND in O_DIRECT mode -- DioAppend pwrites at explicit aligned
     // offsets, and O_APPEND would force every write to the end and defeat the
     // partial-tail rewrite.
-    wal_fd_ = open(config_.wal_file_path.c_str(),
+    wal_fd_ = axiom::storage::open(config_.wal_file_path.c_str(),
                    O_WRONLY | O_CREAT | O_EXCL | dio_flag, 0644);
     if (wal_fd_ >= 0 && dio_enabled_) {
         // Plain fd for the 8-byte header ops, which cannot meet O_DIRECT alignment.
-        meta_fd_ = open(config_.wal_file_path.c_str(), O_WRONLY, 0644);
+        meta_fd_ = axiom::storage::open(config_.wal_file_path.c_str(), O_WRONLY, 0644);
         if (meta_fd_ < 0) return std::error_code(errno, std::system_category());
     }
     if (wal_fd_ < 0) {
         if (errno == EEXIST) {
             // File exists, open in append mode and read header
-            wal_fd_ = open(config_.wal_file_path.c_str(),
+            wal_fd_ = axiom::storage::open(config_.wal_file_path.c_str(),
                            O_RDWR | (dio_enabled_ ? 0 : O_APPEND) | dio_flag, 0644);
             if (wal_fd_ < 0) {
                 return std::error_code(errno, std::system_category());
             }
             if (dio_enabled_ && meta_fd_ < 0) {
-                meta_fd_ = open(config_.wal_file_path.c_str(), O_RDWR, 0644);
+                meta_fd_ = axiom::storage::open(config_.wal_file_path.c_str(), O_RDWR, 0644);
                 if (meta_fd_ < 0) return std::error_code(errno, std::system_category());
             }
             // Read existing header to get first_sequence_number.
             // Via meta_fd_ under O_DIRECT: an 8-byte pread on the direct fd is EINVAL.
             uint8_t seq_buf[8];
-            ssize_t read_bytes = pread(dio_enabled_ ? meta_fd_ : wal_fd_, seq_buf, 8, 0);
+            ssize_t read_bytes = axiom::storage::pread(dio_enabled_ ? meta_fd_ : wal_fd_, seq_buf, 8, 0);
             if (read_bytes == 8) {
                 first_sequence_number_ = static_cast<uint64_t>(seq_buf[0]) |
                                         (static_cast<uint64_t>(seq_buf[1]) << 8) |
@@ -414,6 +486,23 @@ std::error_code WAL::OpenWALFile() {
         }
     }
     // If new file, header will be written on first Append
+    if (!dio_enabled_ && storage::IsPoolFd(wal_fd_)) {
+        // Only virtual pool descriptors change flags. Explicit-offset jobs
+        // cannot use O_APPEND, and a reopened partial page needs pread access.
+        const int old = wal_fd_;
+        const int reopened = storage::open(config_.wal_file_path.c_str(), O_RDWR | O_CLOEXEC);
+        if (reopened < 0) {
+            const int error = errno; storage::close(old); wal_fd_ = -1;
+            pipeline_open_error_ = std::error_code(error, std::system_category());
+            return pipeline_open_error_;
+        }
+        wal_fd_ = reopened;
+        if (storage::close(old) != 0 || storage::lseek(wal_fd_, 0, SEEK_END) < 0) {
+            const int error = errno; storage::close(wal_fd_); wal_fd_ = -1;
+            pipeline_open_error_ = std::error_code(error, std::system_category());
+            return pipeline_open_error_;
+        }
+    }
     
     return std::error_code();
 }
@@ -423,6 +512,11 @@ std::pair<uint64_t, uint64_t> WAL::GetSequenceNumberRange() const {
 }
 
 std::error_code WAL::WriteFooter() {
+    std::lock_guard<std::mutex> lock(buffer_.lock);
+    if (pipeline_open_error_) return pipeline_open_error_;
+    if (write_pipeline_) {
+        if (write_pipeline_->Error()) return write_pipeline_->Drain();
+    }
     if (wal_fd_ < 0) {
         return std::error_code(EINVAL, std::system_category());
     }
@@ -451,7 +545,13 @@ std::error_code WAL::WriteFooter() {
     footer_buf[14] = static_cast<uint8_t>((last_sequence_number_ >> 48) & 0xFF);
     footer_buf[15] = static_cast<uint8_t>((last_sequence_number_ >> 56) & 0xFF);
     
-    ssize_t written = write(wal_fd_, footer_buf, 16);
+    if (!dio_enabled_ && storage::IsPoolFd(wal_fd_)) {
+        if (const auto error = FlushFlatLocked(/*fsync_now=*/false)) return error;
+        if (const auto error = EnsureWritePipelineLocked()) return error;
+        if (const auto error = write_pipeline_->Append(footer_buf, 16)) return error;
+        return write_pipeline_->Flush();
+    }
+    ssize_t written = axiom::storage::write(wal_fd_, footer_buf, 16);
     if (written != 16) {
         return std::error_code(errno, std::system_category());
     }
@@ -460,19 +560,19 @@ std::error_code WAL::WriteFooter() {
 }
 
 std::pair<uint64_t, uint64_t> WAL::ReadSequenceNumberRange(const std::string& wal_file_path) {
-    int fd = open(wal_file_path.c_str(), O_RDONLY);
+    int fd = axiom::storage::open(wal_file_path.c_str(), O_RDONLY);
     if (fd < 0) {
         return {0, 0};
     }
     
     // Check file size first
-    off_t file_size = lseek(fd, 0, SEEK_END);
+    off_t file_size = axiom::storage::lseek(fd, 0, SEEK_END);
     if (file_size < 16) {  // Need at least footer (16 bytes)
         // Try to read header only if file is at least 8 bytes
         if (file_size >= 8) {
             uint8_t header_buf[8];
-            ssize_t read_bytes = pread(fd, header_buf, 8, 0);
-            close(fd);
+            ssize_t read_bytes = axiom::storage::pread(fd, header_buf, 8, 0);
+            axiom::storage::close(fd);
             if (read_bytes == 8) {
                 uint64_t first_seq = static_cast<uint64_t>(header_buf[0]) |
                                     (static_cast<uint64_t>(header_buf[1]) << 8) |
@@ -485,19 +585,19 @@ std::pair<uint64_t, uint64_t> WAL::ReadSequenceNumberRange(const std::string& wa
                 return {first_seq, 0};  // No footer yet
             }
         }
-        close(fd);
+        axiom::storage::close(fd);
         return {0, 0};
     }
     
     // Read footer (last 16 bytes) which contains both first and last sequence numbers
     uint8_t footer_buf[16];
-    ssize_t read_bytes = pread(fd, footer_buf, 16, file_size - 16);
+    ssize_t read_bytes = axiom::storage::pread(fd, footer_buf, 16, file_size - 16);
     
     if (read_bytes != 16) {
         // Fall back to reading header if footer read failed
         uint8_t header_buf[8];
-        read_bytes = pread(fd, header_buf, 8, 0);
-        close(fd);
+        read_bytes = axiom::storage::pread(fd, header_buf, 8, 0);
+        axiom::storage::close(fd);
         if (read_bytes == 8) {
             uint64_t first_seq = static_cast<uint64_t>(header_buf[0]) |
                                 (static_cast<uint64_t>(header_buf[1]) << 8) |
@@ -512,7 +612,7 @@ std::pair<uint64_t, uint64_t> WAL::ReadSequenceNumberRange(const std::string& wa
         return {0, 0};
     }
     
-    close(fd);
+    axiom::storage::close(fd);
     
     // Parse footer: first 8 bytes = first_seq, last 8 bytes = last_seq
     uint64_t first_seq = static_cast<uint64_t>(footer_buf[0]) |
@@ -537,8 +637,11 @@ std::pair<uint64_t, uint64_t> WAL::ReadSequenceNumberRange(const std::string& wa
 }
 
 void WAL::CloseWALFile() {
+    // No worker may retain a buffer or descriptor after this point. Stop drains
+    // every submitted job even when a sticky error suppressed the footer.
+    write_pipeline_.reset();
     if (wal_fd_ >= 0) {
-        close(wal_fd_);
+        axiom::storage::close(wal_fd_);
         wal_fd_ = -1;
     }
     // O_DIRECT mode allocates a second fd and an aligned bounce buffer. A NEW WAL
@@ -546,7 +649,7 @@ void WAL::CloseWALFile() {
     // release these here would leak one fd and one buffer PER ROTATION -- ~28 rotations
     // in a single 20M/60M churn run, and unbounded over a long-lived process.
     if (meta_fd_ >= 0) {
-        close(meta_fd_);
+        axiom::storage::close(meta_fd_);
         meta_fd_ = -1;
     }
     if (dio_buf_ != nullptr) {

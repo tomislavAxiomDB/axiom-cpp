@@ -1,4 +1,5 @@
 #include <sys/statvfs.h>
+#include "storage_io.h"
 #include <sys/resource.h>
 #include <malloc.h>   // malloc_trim (periodic allocator trim; see DatabaseConfig)
 #include <cmath>
@@ -45,6 +46,17 @@ namespace {
 
 DebugFlightRecorder g_database_flight(192);
 
+// A failed asynchronous WAL data write cannot be turned into a successful
+// rotation, sync, or shutdown. Background callers have no error-return channel;
+// stop at the failed boundary instead of freeing ring entries and continuing
+// to publish a database whose logging has failed.
+void RequireWalSuccess(const std::error_code& error, const char* operation) {
+    if (!error) return;
+    std::fprintf(stderr, "[wal] FATAL: %s failed: %s\n",
+                 operation, error.message().c_str());
+    std::abort();
+}
+
 void RecordDatabaseEvent(DebugFlightKind kind,
                          std::initializer_list<uint64_t> fields = {}) {
     static const bool enabled = [] {
@@ -87,7 +99,7 @@ bool LiveSstsHaveTrlCoverage(const std::string& data_directory,
             std::filesystem::path trl = sst;
             trl.replace_extension(".trl");
             std::error_code ec;
-            if (!std::filesystem::is_regular_file(trl, ec) || ec) {
+            if (!axiom::storage::fs::is_regular_file(trl, ec) || ec) {
                 complete = false;
                 std::cerr << "[trl-replay] committed SST lacks durable witness: "
                           << sst.string() << std::endl;
@@ -101,6 +113,7 @@ bool LiveSstsHaveTrlCoverage(const std::string& data_directory,
 
 Database::Database(const DatabaseConfig& config)
     : config_(config),
+      storage_mount_(config.data_directory, config.storage),
       active_memtable_set_(nullptr),
       shutdown_flag_(false),
       in_flight_flushes_(0),
@@ -108,7 +121,17 @@ Database::Database(const DatabaseConfig& config)
       next_wal_id_(0) {
     // Create data directory if it doesn't exist
     std::error_code ec;
-    std::filesystem::create_directories(config_.data_directory, ec);
+    axiom::storage::fs::create_directories(config_.data_directory, ec);
+    if (ec) throw std::system_error(ec, "create database logical directory");
+    if (config_.storage.backend != storage::Backend::Directory) {
+        const auto pool = storage_mount_.stats();
+        std::cerr << "[storage] backend="
+                  << (config_.storage.backend == storage::Backend::RawDevice ? "raw" : "file")
+                  << " path=" << config_.storage.path
+                  << " direct=1 capacity=" << pool.capacity_bytes
+                  << " usable=" << pool.usable_bytes
+                  << " allocated=" << pool.allocated_bytes << '\n';
+    }
 
     // Descriptor budget. Every live SST is a file the fd cache may hold open
     // and every scanning thread pins one file per visible run; at 1B records
@@ -296,7 +319,7 @@ Database::Database(const DatabaseConfig& config)
         std::error_code layout_ec;
         const std::string tiered_layout = config_.data_directory + "/layout.meta";
         const bool tiered_layout_exists =
-            std::filesystem::is_regular_file(tiered_layout, layout_ec);
+            axiom::storage::fs::is_regular_file(tiered_layout, layout_ec);
         if (layout_ec) {
             std::cerr << "[layout] FATAL: cannot inspect " << tiered_layout
                       << ": " << layout_ec.message() << std::endl;
@@ -363,7 +386,7 @@ Database::Database(const DatabaseConfig& config)
         bool any = false;
         {
             std::error_code fec;
-            for (const auto& entry : std::filesystem::directory_iterator(config_.data_directory, fec)) {
+            for (const auto& entry : axiom::storage::fs::directory_iterator(config_.data_directory, fec)) {
                 if (fec) break;
                 std::string name = entry.path().filename().string();
                 if (name.rfind("bucket-", 0) != 0 || name.size() < 8) continue;
@@ -378,8 +401,8 @@ Database::Database(const DatabaseConfig& config)
                 " levels=4 l0gens=" + std::to_string(config_.l0_max_generations) +
                 " l1runs=4 l2runs=2 bottom_vb=0\n";
             std::string prev;
-            if (std::filesystem::is_regular_file(layout_path, fec) && !fec) {
-                std::ifstream lin(layout_path);
+            if (axiom::storage::fs::is_regular_file(layout_path, fec) && !fec) {
+                axiom::storage::ifstream lin(layout_path);
                 prev.assign(std::istreambuf_iterator<char>(lin),
                             std::istreambuf_iterator<char>());
             }
@@ -2773,12 +2796,12 @@ std::string Database::DebugProbeKey(const uint8_t* key, size_t key_len) {
            << " valid=" << m.is_page_valid(cp);
         const std::string path = m.get_sstable_path(cp, config_.data_directory);
         os << " f=" << path.substr(path.find_last_of('/') + 1);
-        int fd = ::open(path.c_str(), O_RDONLY);
+        int fd = axiom::storage::open(path.c_str(), O_RDONLY);
         if (fd < 0) { os << " OPEN-FAIL:" << errno; continue; }
         std::vector<uint8_t> buf(4096);
-        const ssize_t r = ::pread(fd, buf.data(), 4096,
+        const ssize_t r = axiom::storage::pread(fd, buf.data(), 4096,
                                   (off_t)m.get_page_offset_in_sstable(cp) * 4096);
-        ::close(fd);
+        axiom::storage::close(fd);
         if (r <= 0) { os << " PREAD-FAIL:" << r; continue; }
         // Page header: big-endian start position of the first whole key.
         const uint16_t sp = (uint16_t)(buf[0] << 8 | buf[1]);
@@ -2867,7 +2890,7 @@ std::string Database::DebugProbeKey(const uint8_t* key, size_t key_len) {
                     : m.sstable_ids[std::min(pos2, m.sstable_ids.size() - 1)];
             const FdCache::Key fdk{m.fd_cache_incarnation, fd_sst_id};
             struct stat stp{};
-            const bool have_path = (::stat(path.c_str(), &stp) == 0);
+            const bool have_path = (axiom::storage::stat(path.c_str(), &stp) == 0);
             os << " path_ino=" << (have_path ? (long long)stp.st_ino : -1)
                << " path_sz=" << (have_path ? (long long)stp.st_size : -1);
             FdCache::Shard& sh = fd_cache_.shards[FdCache::ShardOf(fdk)];
@@ -2877,7 +2900,7 @@ std::string Database::DebugProbeKey(const uint8_t* key, size_t key_len) {
                 os << " fdcache=ABSENT";
             } else {
                 struct stat stf{};
-                if (::fstat(fit->second->fd, &stf) == 0)
+                if (axiom::storage::fstat(fit->second->fd, &stf) == 0)
                     os << " fd_ino=" << (long long)stf.st_ino
                        << " fd_sz=" << (long long)stf.st_size
                        << (have_path && stf.st_ino != stp.st_ino
@@ -3155,7 +3178,7 @@ bool Database::ReadBucketPage(
         bytes_read = UringRead::Enabled()
             ? UringRead::Pread(ent->fd, aligned_buffer, 4096,
                                static_cast<off_t>(page_offset_in_sstable * 4096))
-            : pread(ent->fd, aligned_buffer, 4096,
+            : axiom::storage::pread(ent->fd, aligned_buffer, 4096,
                     static_cast<off_t>(page_offset_in_sstable * 4096));
         io.Settle(bytes_read);
     }
@@ -4212,9 +4235,11 @@ void Database::ForceFlush() {
     // for a fused promotion; a forced boundary must drain whatever exists.
     flush_backlog_cv_.notify_all();
 
-    // Flush WAL first to ensure all writes are in memtables
-    if (wal_) {
-        wal_->Flush();
+    // Serialize with rotation and drain any queued WAL writes before this
+    // explicit boundary. The ring retains its existing ordered drain protocol.
+    {
+        std::lock_guard<std::mutex> wal_lock(wal_mutex_);
+        if (wal_) RequireWalSuccess(wal_->Flush(), "force-flush");
     }
     
     // Lock active set and move to flush queue if it exists and has data
@@ -4244,8 +4269,8 @@ void Database::ForceFlush() {
                     // Also check if WAL file exists and has content (even if buffer is empty)
                     if (!wal_has_data && !wal_file_path.empty()) {
                         std::error_code ec;
-                        if (std::filesystem::exists(wal_file_path, ec)) {
-                            auto file_size = std::filesystem::file_size(wal_file_path, ec);
+                        if (axiom::storage::fs::exists(wal_file_path, ec)) {
+                            auto file_size = axiom::storage::fs::file_size(wal_file_path, ec);
                             // WAL file has header (8 bytes) + potentially footer (16 bytes)
                             // If larger than just header, it has data
                             if (!ec && file_size > 8) {
@@ -4287,7 +4312,7 @@ void Database::ForceFlush() {
             } else if (!wal_file_path.empty()) {
                 // WAL file exists but is empty (only header), delete it
                 std::error_code ec;
-                std::filesystem::remove(wal_file_path, ec);
+                axiom::storage::fs::remove(wal_file_path, ec);
             }
         }
     }
@@ -4366,7 +4391,7 @@ void Database::Shutdown() {
     // Flush WAL
     {
         std::lock_guard<std::mutex> wal_lock(wal_mutex_);
-        if (wal_) wal_->Flush();
+        if (wal_) RequireWalSuccess(wal_->Close(), "shutdown WAL close");
     }
 
     // Wait for all flush threads to complete
@@ -4428,6 +4453,9 @@ void Database::Shutdown() {
             delete empty;
         }
     }
+    // Directory mode is a no-op. Pool mode must report catalog/barrier errors
+    // at this explicit durability boundary, not only from Mount's destructor.
+    storage_mount_.sync();
 }
 
 void Database::EnsureActiveMemtableSet() {
@@ -5103,7 +5131,7 @@ bool Database::TryCompactOneTier() {
                         path << config_.data_directory << '/' << meta.bucket_id << '-'
                              << std::hex << std::setfill('0') << std::setw(4) << sid << ".sst";
                         std::error_code size_error;
-                        const uint64_t size = std::filesystem::file_size(path.str(), size_error);
+                        const uint64_t size = axiom::storage::fs::file_size(path.str(), size_error);
                         if (size_error || size == 0 || size > (64ULL << 20) ||
                             size % 4096 != 0 || size > UINT64_MAX - bytes) {
                             fusion_candidate = false;
@@ -5180,7 +5208,7 @@ bool Database::TryCompactOneTier() {
                              << '-' << std::hex << std::setfill('0') << std::setw(4)
                              << sid << ".sst";
                         std::error_code size_error;
-                        const uint64_t bytes = std::filesystem::file_size(path.str(), size_error);
+                        const uint64_t bytes = axiom::storage::fs::file_size(path.str(), size_error);
                         if (size_error || bytes == 0 || bytes > (64ULL << 20) ||
                             bytes % 4096 != 0 || bytes / 4096 > UINT64_MAX - pages) {
                             fold_snapshot_ready = false;
@@ -6074,7 +6102,7 @@ bool Database::TryCompactOneTier() {
             // publish mechanism as on_output_registered above; the commit-time
             // registration later replaces the last snapshot with the final,
             // complete metadata through the identical path.
-            [this, combined_bottom, &scan_source_buckets](const BucketMetadata& seal_meta) {
+            [this, combined_bottom, &scan_source_buckets](BucketMetadata seal_meta) {
                 // SEAL-SNAPSHOT AUTOPSY LINE + structural check: every published
                 // snapshot's shape, so a traced miss can be matched to the exact
                 // snapshot the reader saw. Chunks must tile contiguously except
@@ -6119,7 +6147,7 @@ bool Database::TryCompactOneTier() {
                 }
                 std::unique_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
                 PublishCompactionSealLocked(
-                    seal_meta, scan_source_buckets, combined_bottom);
+                    std::move(seal_meta), scan_source_buckets, combined_bottom);
             },
             combined_bottom ? std::optional<uint16_t>(bottom_route_value_)
                             : std::nullopt,
@@ -6482,7 +6510,7 @@ bool Database::TryCompactOneTier() {
                     delete item.first;
                     if (!item.second.empty()) {
                         std::error_code wal_ec;
-                        std::filesystem::remove(item.second, wal_ec);
+                        axiom::storage::fs::remove(item.second, wal_ec);
                     }
                     const size_t old_immutable =
                         immutable_memtable_sets_.fetch_sub(
@@ -6588,7 +6616,7 @@ bool Database::TryCompactOneTier() {
             // the host: f_bavail=391.62 GiB at a refused write, 2026-07-23).
             struct statvfs vfs {};
             double bavail_gib = -1.0;
-            if (statvfs(config_.data_directory.c_str(), &vfs) == 0) {
+            if (axiom::storage::statvfs(config_.data_directory.c_str(), &vfs) == 0) {
                 const double gib = static_cast<double>(vfs.f_frsize) / (1ull << 30);
                 bavail_gib = static_cast<double>(vfs.f_bavail) * gib;
                 std::cerr << "ENOSPC-forensics: statvfs at failure: f_bavail="
@@ -6656,28 +6684,28 @@ bool Database::PersistTierLayout(uint32_t active_graded_tiers) const {
                    std::to_string(front_leaf_capacity_entries_)
              : std::string()) +
         "\n";
-    const int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC,
+    const int fd = axiom::storage::open(temp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC,
                           0644);
     if (fd < 0) return false;
     size_t done = 0;
     while (done < record.size()) {
-        const ssize_t n = ::write(fd, record.data() + done, record.size() - done);
+        const ssize_t n = axiom::storage::write(fd, record.data() + done, record.size() - done);
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) {
-            ::close(fd);
+            axiom::storage::close(fd);
             return false;
         }
         done += static_cast<size_t>(n);
     }
-    const bool file_ok = ::fsync(fd) == 0;
-    const bool close_ok = ::close(fd) == 0;
-    if (!file_ok || !close_ok || ::rename(temp.c_str(), path.c_str()) != 0)
+    const bool file_ok = axiom::storage::fsync(fd) == 0;
+    const bool close_ok = axiom::storage::close(fd) == 0;
+    if (!file_ok || !close_ok || axiom::storage::rename(temp.c_str(), path.c_str()) != 0)
         return false;
-    const int dir_fd = ::open(config_.data_directory.c_str(),
+    const int dir_fd = axiom::storage::open(config_.data_directory.c_str(),
                               O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (dir_fd < 0) return false;
-    const bool dir_ok = ::fsync(dir_fd) == 0;
-    ::close(dir_fd);
+    const bool dir_ok = axiom::storage::fsync(dir_fd) == 0;
+    axiom::storage::close(dir_fd);
     return dir_ok;
 }
 
@@ -6950,7 +6978,7 @@ void Database::PublishBucketMetadataLocked(
 }
 
 void Database::PublishCompactionSealLocked(
-    const BucketMetadata& seal_meta,
+    BucketMetadata seal_meta,
     const std::vector<uint16_t>& input_buckets, bool combined_bottom) {
     // The caller holds bucket_metadata_mutex_ exclusively. CompactRuns has
     // drained/fsynced the represented SST bytes before reaching this callback;
@@ -6958,11 +6986,14 @@ void Database::PublishCompactionSealLocked(
     // Publish coverage and its immutable destination in the same scan snapshot.
     // No input is unlinked, no lease is drained and no point route is changed.
     const uint16_t output = static_cast<uint16_t>(seal_meta.bucket_number);
-    PublishBucketMetadataLocked(output, seal_meta);
+    // The seal callback transfers its completed image: copying it here kept
+    // another full set of metadata arrays alive under both publication locks.
+    PublishBucketMetadataLocked(output, std::move(seal_meta));
     if (combined_bottom) {
         bottom_transition_.active = true;
         bottom_transition_.new_bucket = output;
-        bottom_transition_.ranges = seal_meta.published_key_ranges;
+        bottom_transition_.ranges =
+            bucket_metadata_.at(output)->published_key_ranges;
     }
     for (uint16_t source : input_buckets) {
         const bool physical_bottom = combined_bottom &&
@@ -7138,7 +7169,7 @@ std::string Database::CompactionStateString() const {
     // sickness (thin-pool exhaustion measured 2026-07-23 — ENOSPC while df
     // showed 393G free) must be visible in-band, not discovered post-mortem.
     std::error_code se;
-    const auto space = std::filesystem::space(config_.data_directory, se);
+    const auto space = axiom::storage::fs::space(config_.data_directory, se);
     if (!se) {
         os << "diskFreeGB=" << std::fixed << std::setprecision(1)
            << static_cast<double>(space.available) / (1u << 30) << " ";
@@ -7671,7 +7702,7 @@ void Database::FlushMemtableSets(
         for (const auto& item : flush_batch) {
             if (!item.second.empty()) {
                 std::error_code ec;
-                std::filesystem::remove(item.second, ec);
+                axiom::storage::fs::remove(item.second, ec);
                 // Ignore errors - file might already be deleted or not exist.
             }
         }
@@ -7815,6 +7846,7 @@ bool Database::TryScheduleWalSync() {
         wal_sync_busy_.store(false, std::memory_order_release);
         std::fprintf(stderr, "[wal-sync] schedule failed: %s\n",
                      std::strerror(error_value));
+        RequireWalSuccess(flush_error, "publish bytes before periodic sync");
         return false;
     }
 
@@ -7850,11 +7882,11 @@ void Database::WalSyncThreadMain() {
         int sync_errno = 0;
         {
             IoScope io(IoAccount::kWalFsync, 0);
-            rc = ::fsync(sync_fd);
+            rc = axiom::storage::fsync(sync_fd);
             if (rc != 0) sync_errno = errno;
             io.Settle(0);
         }
-        if (::close(sync_fd) != 0 && rc == 0) {
+        if (axiom::storage::close(sync_fd) != 0 && rc == 0) {
             rc = -1;
             sync_errno = errno;
         }
@@ -7862,6 +7894,8 @@ void Database::WalSyncThreadMain() {
             wal_sync_errors_.fetch_add(1, std::memory_order_relaxed);
             std::fprintf(stderr, "[wal-sync] fsync failed: %s\n",
                          std::strerror(sync_errno));
+            RequireWalSuccess(std::error_code(sync_errno, std::system_category()),
+                              "asynchronous durability barrier");
         }
         wal_sync_completions_.fetch_add(1, std::memory_order_relaxed);
         wal_sync_busy_.store(false, std::memory_order_release);
@@ -7923,7 +7957,8 @@ void Database::WalDrainThreadMain() {
             // rare and ring reclamation is already complete, so it remains on
             // this thread and cannot strand live producers.
             std::lock_guard<std::mutex> lock(wal_mutex_);
-            if (wal_) wal_->FlushRaw(/*fsync_now=*/true);
+            if (wal_) RequireWalSuccess(wal_->FlushRaw(/*fsync_now=*/true),
+                                       "drainer final flush");
             last_fsync = now;
             dirty_since_fsync = false;
         } else if (TryScheduleWalSync()) {
@@ -7951,7 +7986,7 @@ void Database::WalDrainThreadMain() {
             std::string path(reinterpret_cast<const char*>(c.payload), c.key_len);
             std::lock_guard<std::mutex> lock(wal_mutex_);
             if (wal_) {
-                wal_->Flush();
+                RequireWalSuccess(wal_->Close(), "ordered WAL rotation");
                 wal_.reset();
             }
             WALConfig wal_config;
@@ -7995,8 +8030,11 @@ void Database::WalDrainThreadMain() {
                     wal_ring_deq_.position + 1) break;
                 if (cc.kind != 0) break;  // rotation: next outer pass handles it
                 if (wal_) {
-                    wal_->AppendRawBatched(cc.payload, cc.key_len, cc.payload + cc.key_len,
-                                           cc.value_len, cc.op_seq);
+                    RequireWalSuccess(
+                        wal_->AppendRawBatched(cc.payload, cc.key_len,
+                                              cc.payload + cc.key_len,
+                                              cc.value_len, cc.op_seq),
+                        "drain append");
                     dirty_since_fsync = true;
                 }
                 // Free the cell (writers may reuse it immediately).
@@ -8055,13 +8093,13 @@ void Database::CreateNewWAL() {
     
     // Flush and close the old WAL if it exists
     if (wal_) {
-        wal_->Flush();
+        RequireWalSuccess(wal_->Close(), "new WAL rotation");
         wal_.reset();
     }
     
     // Check if we should reuse an existing empty WAL file
     const std::string existing_path = current_wal_file_path_;
-    if (!existing_path.empty() && std::filesystem::exists(existing_path)) {
+    if (!existing_path.empty() && axiom::storage::fs::exists(existing_path)) {
         auto range = WAL::ReadSequenceNumberRange(existing_path);
         if (range.first == 0 && range.second == 0) {
             // Reuse the empty WAL file
@@ -8099,7 +8137,7 @@ void Database::LoadWALMetadata() {
     
     // Scan data directory for .wal files
     try {
-        for (const auto& entry : std::filesystem::directory_iterator(config_.data_directory)) {
+        for (const auto& entry : axiom::storage::fs::directory_iterator(config_.data_directory)) {
             if (entry.is_regular_file() && entry.path().extension() == ".wal") {
                 std::string wal_file_path = entry.path().string();
                 std::string filename = entry.path().filename().string();

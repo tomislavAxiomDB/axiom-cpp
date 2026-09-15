@@ -288,6 +288,10 @@ int main() {
 
     constexpr size_t kWorkers = 4;
     axiom::CompactionRoutePipeline pipeline(kWorkers);
+    if (pipeline.pending_tasks() != 0) {
+        std::cerr << "empty pipeline reported pending route tasks\n";
+        return 1;
+    }
 
     // The database-wide route-memory ledger separates non-Rinne scratch from
     // allocator-visible map reservations. Concurrent transfers aggregate in
@@ -332,6 +336,7 @@ int main() {
         pipeline.Submit(parallel_batch, [&] {
             std::unique_lock<std::mutex> lock(barrier_mutex);
             if (++arrived == kWorkers) {
+                if (pipeline.pending_tasks() != kWorkers) std::abort();
                 release = true;
                 barrier_cv.notify_all();
             } else {
@@ -375,6 +380,10 @@ int main() {
         });
     });
     pipeline.Wait(chained_batch);
+    if (pipeline.pending_tasks() != 0) {
+        std::cerr << "completed chained work retained scheduling debt\n";
+        return 1;
+    }
     if (chain_steps.load(std::memory_order_relaxed) != 2) {
         std::cerr << "route batch did not wait for chained successor\n";
         return 1;

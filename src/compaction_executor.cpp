@@ -42,8 +42,8 @@ CompactionExecutor::CompactionExecutor(size_t thread_count,
         std::max<size_t>(1, std::thread::hardware_concurrency());
     const size_t route_workers = hardware_threads > thread_count
         ? hardware_threads - thread_count : 1;
-    route_pipeline_ =
-        std::make_unique<CompactionRoutePipeline>(route_workers);
+    route_pipeline_ = std::make_unique<CompactionRoutePipeline>(
+        route_workers, [this]() noexcept { WakeIdleWorkers(); });
 
     // The coordinator is the worker in the serial case. This avoids a pure
     // handoff with no possible parallelism and keeps tiny embedders cheap.
@@ -88,6 +88,9 @@ CompactionExecutor::~CompactionExecutor() {
                   << " completed=" << stats.completed
                   << " active=" << stats.active
                   << " peak-active=" << stats.peak_active
+                  << " helper-tasks=" << stats.helper_tasks
+                  << " helper-active=" << stats.helper_active
+                  << " helper-peak-active=" << stats.helper_peak_active
                   << " peak-queued=" << stats.peak_queued
                   << " queue-wait=" << stats.queue_wait_ns / 1e9 << "s"
                   << " max-queue-wait=" << stats.max_queue_wait_ns / 1e6
@@ -163,6 +166,15 @@ CompactionExecutor::Stats CompactionExecutor::GetStats() const noexcept {
     };
 }
 
+void CompactionExecutor::WakeIdleWorkers() noexcept {
+    // SC registration precedes the sleeper's queued predicate. If publication
+    // wins first, that predicate sees it; otherwise we see the registration.
+    // The executor mutex closes the predicate-to-wait notification window.
+    if (idle_helpers_.load(std::memory_order_seq_cst) == 0) return;
+    std::lock_guard<std::mutex> lock(queue_mutex_);
+    work_available_.notify_all();
+}
+
 void CompactionExecutor::WorkerMain() {
 #if defined(__linux__)
     (void)pthread_setname_np(pthread_self(), "axiom-part");
@@ -172,11 +184,20 @@ void CompactionExecutor::WorkerMain() {
         WorkItem item;
         {
             std::unique_lock<std::mutex> lock(queue_mutex_);
+            idle_helpers_.fetch_add(1, std::memory_order_seq_cst);
             work_available_.wait(lock, [this] {
-                return stopping_ || !queue_.empty();
+                return stopping_ || !queue_.empty() ||
+                       route_pipeline_->HasHelperWork();
             });
+            idle_helpers_.fetch_sub(1, std::memory_order_seq_cst);
             if (queue_.empty()) {
                 if (stopping_) return;
+                // The eligible child queue may already have drained. Never
+                // acquire it under this mutex, nor help from inside Execute.
+                // Whole route parents stay on their dedicated pool; return to
+                // range selection after one independently runnable child.
+                lock.unlock();
+                route_pipeline_->TryExecuteOne();
                 continue;
             }
             // Select from the batch with the fewest workers already active.

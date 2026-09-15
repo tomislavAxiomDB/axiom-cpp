@@ -96,6 +96,10 @@ struct RoutingPeak {
   double bpe = 0.0;
   double bpe_with_fences = 0.0;
   bool physical_accounting_valid = false;
+  axiom::ProcessMemorySource memory_source = axiom::ProcessMemorySource::kUnavailable;
+  uint64_t memory_capture_us = 0;
+  uint64_t resident_scan_calls = 0;
+  uint64_t resident_scan_max_ns = 0;
   bool migrating = false;
 };
 
@@ -126,6 +130,7 @@ std::vector<RoutingSample> routing_samples;
 std::string routing_samples_path;
 std::ofstream routing_samples_out;
 ycsbc::AxiomMemoryLedger memory_ledger;
+bool resident_memory_sampling = true;
 
 constexpr const char* kRoutingSamplesHeader =
     "sequence\tunix_ms\telapsed_ms\texact\tmigration_flips_during_walk\t"
@@ -177,7 +182,8 @@ constexpr const char* kRoutingSamplesHeader =
     "fence_bpe_physical\tbpe_with_fences\t"
     "logical_capacity_bits_per_route\t"
     "logical_fence_bits_per_route\t"
-    "logical_capacity_with_fences_bits_per_route\tmigrating";
+    "logical_capacity_with_fences_bits_per_route\tmigrating\tmemory_source\t"
+    "memory_capture_us\tresident_scan_calls\tresident_scan_max_ns";
 
 struct MemoryPeak {
   uint64_t rss_kib = 0;
@@ -567,14 +573,18 @@ std::string RoutingSampleRow(const RoutingSample& record) {
       << s.logical_capacity_bits_per_route << '\t'
       << s.logical_fence_bits_per_route << '\t'
       << s.logical_capacity_with_fences_bits_per_route << '\t'
-      << (s.migrating ? 1 : 0);
+      << (s.migrating ? 1 : 0) << '\t'
+      << axiom::ProcessMemorySourceName(s.memory_source) << '\t'
+      << s.memory_capture_us << '\t' << s.resident_scan_calls << '\t'
+      << s.resident_scan_max_ns;
   return row.str();
 }
 
-axiom::ProcessMemorySnapshot CaptureRoutingMemory(axiom::Database* db) {
+axiom::ProcessMemorySnapshot CaptureRoutingMemory(axiom::Database* db,
+                                                 bool full_details = false) {
   auto* trl = db->GetTRLMap();
   if (!trl) return {};
-  // Bracket the comparatively expensive chunk walk and smaps read with both
+  // Bracket the chunk walk and physical-residency sample with both
   // mutable external numerators. Only a stable pair may become an extrema:
   // this prevents combining a pre-transition route population with a
   // post-transition scratch reservation (or vice versa).
@@ -584,7 +594,17 @@ axiom::ProcessMemorySnapshot CaptureRoutingMemory(axiom::Database* db) {
       axiom::GetBucketMetadataHeapStats();
   const auto tracked_heap_before = axiom::GetTrackedHeapSnapshot();
   const auto mb = trl->GetMemoryBreakdown();
-  const auto process_memory = axiom::ReadProcessMemorySnapshot();
+  // Whole-VMA smaps walks can hold mmap_lock for tens of milliseconds and
+  // serialize every flush/compaction workspace allocation. The periodic
+  // path bounds each page-table query; full smaps remains an explicit
+  // diagnostic mode and the final, settled cross-check. Never substitute
+  // logical allocator commitments for physical residency.
+  const auto memory_capture_begin = std::chrono::steady_clock::now();
+  const auto process_memory = resident_memory_sampling && !full_details
+      ? axiom::ReadProcessMemoryResidentSnapshot()
+      : axiom::ReadProcessMemorySnapshot();
+  const auto memory_capture_us = std::chrono::duration_cast<std::chrono::microseconds>(
+      std::chrono::steady_clock::now() - memory_capture_begin).count();
   const auto fences_after = db->GetFenceMemory();
   const auto bucket_metadata_after =
       axiom::GetBucketMetadataHeapStats();
@@ -655,6 +675,10 @@ axiom::ProcessMemorySnapshot CaptureRoutingMemory(axiom::Database* db) {
       : 8.0 * static_cast<double>(bytes_with_fences) /
             accounting_entries;
   RoutingPeak sample;
+  sample.memory_source = process_memory.source;
+  sample.memory_capture_us = memory_capture_us;
+  sample.resident_scan_calls = process_memory.resident_scan_calls;
+  sample.resident_scan_max_ns = process_memory.resident_scan_max_ns;
   sample.bytes = bytes;
   sample.rinne_rss_bytes = rinne_rss_bytes;
   sample.topology_allocation_bytes = mb.topology_allocation_bytes;
@@ -850,7 +874,8 @@ void StartRoutingSampler(axiom::Database* db, uint64_t record_count,
             << " byte_peak_floor_entries=1"
             << " bpe_worst_floor_entries="
             << routing_sample_entry_floor
-            << " bpe_numerator=rinne-smaps-rss+topology-physical-footprint+route-scratch-reserved"
+            << " memory_source=" << (resident_memory_sampling ? "pagemap-scan" : "smaps")
+            << " bpe_numerator=rinne-resident-rss+topology-physical-footprint+route-scratch-reserved"
             << " allin_bpe_numerator=route-numerator+bucket-metadata-malloc-chunk-footprint+run-metadata-io-malloc-chunk-footprint"
             << " map_reservations=diagnostic-already-in-rinne-rss"
             << " fences_included=paired-with-and-without\n";
@@ -935,7 +960,7 @@ void PrintRoutingSamples() {
             << " path=" << (routing_samples_path.empty()
                                 ? std::string("log-only")
                                 : routing_samples_path)
-            << " format=tsv-v6-exact-metadata-physical-bpe"
+            << " format=tsv-v7-physical-residency-source"
             << " write_mode=" << (streamed_live ? "live-flush" : "cleanup")
             << '\n';
 }
@@ -958,7 +983,8 @@ void PrintRoutingPeak(const char* label, const RoutingPeak& peak) {
             << " MB=" << peak.bytes / 1000000.0
             << " physical_accounting_valid="
             << (peak.physical_accounting_valid ? 1 : 0)
-            << " numerator=rinne-smaps-rss+topology-physical-footprint+route-scratch-reserved"
+            << " memory_source=" << axiom::ProcessMemorySourceName(peak.memory_source)
+            << " numerator=rinne-resident-rss+topology-physical-footprint+route-scratch-reserved"
             << " allin_numerator=route-numerator+bucket-metadata-malloc-chunk-footprint+run-metadata-io-malloc-chunk-footprint"
             << " rinne_rss_bytes=" << peak.rinne_rss_bytes
             << " topology_allocation_bytes="
@@ -1325,6 +1351,13 @@ void AxiomDB::Init() {
   scan_decode_error_count_.store(0, std::memory_order_relaxed);
   axiom::DatabaseConfig c;
   c.data_directory = props_->GetProperty("axiom.dbpath", "./axiom-ycsb-data");
+  const std::string storage_backend = props_->GetProperty("axiom.storage_backend", "directory");
+  if (storage_backend == "file") c.storage.backend = axiom::storage::Backend::PrewrittenFile;
+  else if (storage_backend == "raw") c.storage.backend = axiom::storage::Backend::RawDevice;
+  else if (storage_backend != "directory") throw std::invalid_argument("axiom.storage_backend must be directory, file, or raw");
+  c.storage.path = props_->GetProperty("axiom.storage_path", "");
+  if (c.storage.backend != axiom::storage::Backend::Directory && c.storage.path.empty())
+    throw std::invalid_argument("axiom.storage_path is required for a pool backend");
   c.size_tiered = Bool(*props_, "axiom.size_tiered", true);
   c.fused_l0_promotion = Bool(
       *props_, "axiom.fused_l0_promotion", c.fused_l0_promotion);
@@ -1409,18 +1442,30 @@ void AxiomDB::Init() {
       *props_, "axiom.trlmap_governor_fpr", c.trlmap_governor_fpr);
   c.trlmap_widen_poll_ms = U64(
       *props_, "axiom.trlmap_governor_poll_ms", c.trlmap_widen_poll_ms);
-  std::filesystem::create_directories(c.data_directory);
+  // Database establishes its logical namespace before opening any files.
   const char* lazy_env = std::getenv("AXIOM_TRLMAP_LAZY_SEGS");
   const bool lazy_segments = lazy_env == nullptr || lazy_env[0] != '0';
   const char* arena_env = std::getenv("MALLOC_ARENA_MAX");
   const uint64_t memory_sample_ms =
       U64(*props_, "axiom.memory_sample_ms", 0);
+  const auto memory_sampler = props_->GetProperty("axiom.memory_sampler", "pagemap");
+  if (memory_sampler != "pagemap" && memory_sampler != "smaps")
+    throw std::invalid_argument("axiom.memory_sampler must be pagemap or smaps");
+  resident_memory_sampling = memory_sampler == "pagemap";
+  if (resident_memory_sampling &&
+      !axiom::ReadProcessMemoryResidentSnapshot().valid)
+    throw std::runtime_error(
+        "bounded physical-memory sampling unavailable; use a kernel supporting "
+        "PAGEMAP_SCAN or explicitly select axiom.memory_sampler=smaps "
+        "(intrusive diagnostic mode)");
   // The status thread writes progress concurrently. Build this record first
   // and emit it with one stream insertion so progress cannot splice digits
   // into a value and make the load gate reject a healthy run.
   std::ostringstream config_line;
   config_line << "AXIOM_CONFIG wal="
             << (c.disable_wal ? "disabled" : "enabled")
+            << " storage_backend=" << storage_backend
+            << " storage_path=" << (c.storage.path.empty() ? "none" : c.storage.path)
             << " align_small_records=" << (c.align_small_records ? 1 : 0)
             << " wal_max_bytes=" << c.wal_max_bytes_threshold
             << " wal_max_entries=" << c.wal_max_entries_threshold
@@ -1460,14 +1505,15 @@ void AxiomDB::Init() {
             << " trl_governor_poll_ms=" << c.trlmap_widen_poll_ms
             << " malloc_arena_max=" << (arena_env ? arena_env : "unset")
             << " lazy_segments=" << (lazy_segments ? 1 : 0)
-            << " memory_sample_ms=" << memory_sample_ms << '\n';
+            << " memory_sample_ms=" << memory_sample_ms
+            << " memory_sampler=" << memory_sampler << '\n';
   std::cerr << config_line.str();
   db_ = std::make_unique<axiom::Database>(c);
   routing_samples_path = props_->GetProperty(
       "axiom.routing_samples_path", "");
   memory_ledger.Start(
       props_->GetProperty("axiom.memory_samples_path", ""),
-      memory_sample_ms, U64(*props_, "recordcount", 0));
+      memory_sample_ms, U64(*props_, "recordcount", 0), resident_memory_sampling);
   StartRoutingSampler(db_.get(), U64(*props_, "recordcount", 0),
                       U64(*props_, "axiom.routing_sample_ms", 1000));
 }
@@ -1596,6 +1642,32 @@ void AxiomDB::Cleanup() {
     // is valid only after replay, so final in-memory route metrics are
     // deliberately suppressed below rather than mislabeled as durable state.
     db_->Shutdown();
+    const auto wal_pipeline = axiom::WAL::GetWritePipelineTotals();
+    if (wal_pipeline.submitted_blocks || wal_pipeline.errors) {
+      std::cerr << "[axiom-wal-write-pipeline] submitted_blocks=" << wal_pipeline.submitted_blocks
+                << " completed_blocks=" << wal_pipeline.completed_blocks
+                << " peak_active_writers=" << wal_pipeline.peak_active_writers
+                << " live_buffer_bytes=" << wal_pipeline.live_buffer_bytes
+                << " peak_buffer_bytes=" << wal_pipeline.peak_buffer_bytes
+                << " errors=" << wal_pipeline.errors << '\n';
+    }
+    const auto storage_stats = db_->GetStorageStats();
+    if (storage_stats.capacity_bytes) {
+      std::cerr << "[axiom-storage] phase=settled capacity_bytes=" << storage_stats.capacity_bytes
+                << " usable_bytes=" << storage_stats.usable_bytes
+                << " allocated_bytes=" << storage_stats.allocated_bytes
+                << " peak_allocated_bytes=" << storage_stats.peak_allocated_bytes
+                << " reserved_bytes=" << storage_stats.reserved_bytes
+                << " peak_occupied_bytes=" << storage_stats.peak_occupied_bytes
+                << " peak_scope=mount_lifetime"
+                << " logical_bytes=" << storage_stats.logical_bytes
+                << " retired_pinned_bytes=" << storage_stats.retired_pinned_bytes
+                << " files=" << storage_stats.files
+                << " extent_map_bytes=" << storage_stats.allocator_bytes
+                << " write_tail_bytes=" << storage_stats.write_tail_bytes
+                << " catalog_commits=" << storage_stats.catalog_commits
+                << " catalog_checkpoints=" << storage_stats.catalog_checkpoints << '\n';
+    }
     const auto compaction_settled = db_->GetCompactionConcurrencyStats();
     std::cerr << "[axiom-compaction-concurrency] phase=settled"
               << " active=" << compaction_settled.active
@@ -1705,7 +1777,7 @@ void AxiomDB::Cleanup() {
               << " routing_requires_reopen=" << (routing_requires_reopen ? 1 : 0)
               << '\n';
     const auto settled_process_memory = !routing_requires_reopen
-        ? CaptureRoutingMemory(db_.get())
+        ? CaptureRoutingMemory(db_.get(), true)
         : axiom::ReadProcessMemorySnapshot();
     memory_ledger.Capture(db_.get(), "settled", &settled_process_memory);
     PrintRoutingSamples();

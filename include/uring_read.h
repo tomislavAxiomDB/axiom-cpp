@@ -46,11 +46,15 @@
 // no SQE is available, or submit fails, this returns a plain pread on the same
 // fd/buffer/offset. A missing ring must never turn into a missing key.
 #include <liburing.h>
+#include "storage_io.h"
 
 #include <cerrno>
+#include <array>
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <unistd.h>
 
@@ -91,11 +95,56 @@ public:
         return on;
     }
     static void PreadBatch(Request* reqs, size_t n) {
+        bool pooled = false;
+        for (size_t i = 0; i < n; ++i) pooled |= storage::IsPoolFd(reqs[i].fd);
+        if (!pooled) { PreadBatchNative(reqs, n); return; }
+        // Keep the same bounded ring depth and batch concurrency. Logical
+        // requests crossing fragmented extents continue in subsequent waves;
+        // never pass virtual fds or logical offsets to the kernel.
+        for (size_t base = 0; base < n; base += kRingDepth) {
+            const size_t count = std::min<size_t>(kRingDepth, n - base);
+            std::array<size_t, kRingDepth> done{}, owners{};
+            std::array<bool, kRingDepth> finished{};
+            std::array<Request, kRingDepth> pieces{};
+            for (;;) {
+                size_t active = 0;
+                for (size_t i = 0; i < count; ++i) {
+                    if (finished[i]) continue;
+                    auto& q = reqs[base + i];
+                    storage::ReadExtent extent;
+                    for (;;) {
+                        if (!storage::MapRead(q.fd, q.off + done[i], q.len - done[i], extent)) {
+                            q.result = -1; finished[i] = true; break;
+                        }
+                        if (!extent.bytes || !extent.zero) break;
+                        std::memset(static_cast<char*>(q.buf) + done[i], 0, extent.bytes);
+                        done[i] += extent.bytes;
+                    }
+                    if (finished[i]) continue;
+                    if (!extent.bytes) { q.result = done[i]; finished[i] = true; continue; }
+                    owners[active] = i;
+                    pieces[active++] = {extent.fd, static_cast<char*>(q.buf) + done[i], extent.bytes, extent.offset, -1};
+                }
+                if (!active) break;
+                PreadBatchNative(pieces.data(), active);
+                for (size_t piece = 0; piece < active; ++piece) {
+                    const size_t i = owners[piece]; auto& q = reqs[base + i];
+                    const auto result = pieces[piece].result;
+                    if (result < 0) { q.result = -1; finished[i] = true; continue; }
+                    done[i] += static_cast<size_t>(result);
+                    if (done[i] == q.len || size_t(result) < pieces[piece].len) {
+                        q.result = done[i]; finished[i] = true;
+                    }
+                }
+            }
+        }
+    }
+    static void PreadBatchNative(Request* reqs, size_t n) {
         if (n == 0) return;
         Ring& r = Tl();
         if (!BatchEnabled() || !r.ok) {
             for (size_t i = 0; i < n; ++i)
-                reqs[i].result = ::pread(reqs[i].fd, reqs[i].buf, reqs[i].len, reqs[i].off);
+                reqs[i].result = axiom::storage::pread(reqs[i].fd, reqs[i].buf, reqs[i].len, reqs[i].off);
             return;
         }
         size_t issued = 0;
@@ -115,7 +164,7 @@ public:
             if (group == 0) {
                 // Ring full or unavailable: finish this one synchronously.
                 Request& q = reqs[issued];
-                q.result = ::pread(q.fd, q.buf, q.len, q.off);
+                q.result = axiom::storage::pread(q.fd, q.buf, q.len, q.off);
                 ++issued;
                 continue;
             }
@@ -126,12 +175,12 @@ public:
                 ResetRing(r);
                 for (size_t i = 0; i < group; ++i) {
                     Request& q = reqs[issued + i];
-                    q.result = ::pread(q.fd, q.buf, q.len, q.off);
+                    q.result = axiom::storage::pread(q.fd, q.buf, q.len, q.off);
                 }
                 issued += group;
                 if (!r.ok) {
                     for (size_t i = issued; i < n; ++i)
-                        reqs[i].result = ::pread(reqs[i].fd, reqs[i].buf, reqs[i].len, reqs[i].off);
+                        reqs[i].result = axiom::storage::pread(reqs[i].fd, reqs[i].buf, reqs[i].len, reqs[i].off);
                     return;
                 }
                 continue;
@@ -166,18 +215,36 @@ public:
 
     // pread(2)-identical contract.
     static ssize_t Pread(int fd, void* buf, size_t len, off_t off) {
+        if (!storage::IsPoolFd(fd)) return PreadNative(fd, buf, len, off);
+        size_t done = 0;
+        while (done < len) {
+            storage::ReadExtent extent;
+            if (!storage::MapRead(fd, off + done, len - done, extent)) return -1;
+            if (!extent.bytes) break;
+            if (extent.zero) {
+                std::memset(static_cast<char*>(buf) + done, 0, extent.bytes);
+                done += extent.bytes; continue;
+            }
+            const auto result = PreadNative(extent.fd, static_cast<char*>(buf) + done, extent.bytes, extent.offset);
+            if (result < 0) return -1;
+            done += static_cast<size_t>(result);
+            if (size_t(result) < extent.bytes) break;
+        }
+        return static_cast<ssize_t>(done);
+    }
+    static ssize_t PreadNative(int fd, void* buf, size_t len, off_t off) {
         Ring& r = Tl();
-        if (!r.ok) return ::pread(fd, buf, len, off);
+        if (!r.ok) return axiom::storage::pread(fd, buf, len, off);
 
         io_uring_sqe* sqe = io_uring_get_sqe(&r.ring);
-        if (sqe == nullptr) return ::pread(fd, buf, len, off);
+        if (sqe == nullptr) return axiom::storage::pread(fd, buf, len, off);
         const uint64_t seq = ++r.batch_seq;
         io_uring_prep_read(sqe, fd, buf, static_cast<unsigned>(len), off);
         io_uring_sqe_set_data64(sqe, Tag(seq, 0));
 
         if (!SubmitAll(r, 1)) {
             ResetRing(r);
-            return ::pread(fd, buf, len, off);
+            return axiom::storage::pread(fd, buf, len, off);
         }
 
         // The completion is ours and MUST be consumed before returning: the

@@ -120,7 +120,11 @@ public:
 
     // Conservative resident admission for one open cursor.  Prefetch normally
     // owns both the current and spare chunks; mmap failure may make the real
-    // footprint smaller, never larger. Pass the same optional chunk size as
+    // footprint smaller, never larger. Cooperative readers populate these
+    // same chunks once and reuse their pages until Close(), rather than
+    // discarding consumed pages and refaulting them on the shared I/O thread.
+    // This is an admission ceiling, not a claim of identical sampled RSS to
+    // progressive-discard readers. Pass the same optional chunk size as
     // Open. Zero is returned for an invalid explicit size, which Open rejects.
     static size_t ResidentBufferBytes(bool enable_prefetch,
                                       size_t read_chunk_bytes = 0) {

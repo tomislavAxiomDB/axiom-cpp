@@ -1,4 +1,5 @@
 #include "trl_map.h"
+#include "storage_io.h"
 #include "bucket_metadata.h"
 #include "compaction_route_pipeline.h"
 #include "published_route_sort.h"
@@ -1081,10 +1082,10 @@ TRLMap::~TRLMap() {
     }
     try {
         if (current_l0_log_fd_ >= 0) {
-            ::close(current_l0_log_fd_);
+            axiom::storage::close(current_l0_log_fd_);
         }
         if (current_chk_fd_ >= 0) {
-            ::close(current_chk_fd_);
+            axiom::storage::close(current_chk_fd_);
         }
     } catch (const std::exception& e) {
         std::cerr << "EXCEPTION closing fds: " << e.what() << std::endl;
@@ -1143,7 +1144,7 @@ namespace {
 bool LoadLevelsFromJsonPathForEstimate(const std::string& path,
                                        std::vector<TRLMap::LevelConfig>* out_levels,
                                        std::vector<uint32_t>* out_weights) {
-    std::ifstream f(path);
+    axiom::storage::ifstream f(path);
     if (!f.is_open()) return false;
     nlohmann::json j;
     try {
@@ -1772,9 +1773,9 @@ void TRLMap::FreeMigrationState(MigrationState* mig) noexcept {
 bool TRLMap::LoadLayoutFromLogIfPresent(std::vector<LevelConfig>* out_levels) {
     if (trlmap_dir_.empty() || trlmap_dir_.size() > 4096) return false;
     std::error_code ec;
-    std::filesystem::create_directories(trlmap_dir_, ec);
+    axiom::storage::fs::create_directories(trlmap_dir_, ec);
     const std::string path = trlmap_dir_ + "/trlmap_layout.log";
-    std::ifstream in(path, std::ios::binary);
+    axiom::storage::ifstream in(path, std::ios::binary);
     if (!in.is_open()) return false;
 
     bool found = false;
@@ -1854,7 +1855,7 @@ bool TRLMap::LoadLayoutFromLogIfPresent(std::vector<LevelConfig>* out_levels) {
 bool TRLMap::AppendLayoutLogRecord() {
     if (trlmap_dir_.empty() || trlmap_dir_.size() > 4096) return false;
     std::error_code ec;
-    std::filesystem::create_directories(trlmap_dir_, ec);
+    axiom::storage::fs::create_directories(trlmap_dir_, ec);
     const std::string path = trlmap_dir_ + "/trlmap_layout.log";
 
     const uint64_t epoch = layout_epoch_ + 1;
@@ -1894,7 +1895,7 @@ bool TRLMap::AppendLayoutLogRecord() {
     if (!payload.empty()) std::memcpy(chk_buf.data() + sizeof(hdr), payload.data(), payload.size());
     const uint32_t chk = Fnv1a32(chk_buf.data(), chk_buf.size());
 
-    std::ofstream out(path, std::ios::binary | std::ios::app);
+    axiom::storage::ofstream out(path, std::ios::binary | std::ios::app);
     if (!out.is_open()) return false;
     out.write(reinterpret_cast<const char*>(hdr), sizeof(hdr));
     if (!payload.empty()) out.write(reinterpret_cast<const char*>(payload.data()), static_cast<std::streamsize>(payload.size()));
@@ -1904,16 +1905,16 @@ bool TRLMap::AppendLayoutLogRecord() {
     out.flush();
     if (!out.good()) return false;
     out.close();
-    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    const int fd = axiom::storage::open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return false;
-    const bool durable = ::fsync(fd) == 0;
-    ::close(fd);
+    const bool durable = axiom::storage::fsync(fd) == 0;
+    axiom::storage::close(fd);
     if (!durable) return false;
-    const int dir_fd = ::open(trlmap_dir_.c_str(),
+    const int dir_fd = axiom::storage::open(trlmap_dir_.c_str(),
                               O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (dir_fd < 0) return false;
-    const bool dir_durable = ::fsync(dir_fd) == 0;
-    ::close(dir_fd);
+    const bool dir_durable = axiom::storage::fsync(dir_fd) == 0;
+    axiom::storage::close(dir_fd);
     if (!dir_durable) return false;
 
     layout_epoch_ = epoch;
@@ -2044,7 +2045,7 @@ bool TRLMap::FlushL0LogBuffer(int fd, bool acquireSlot) {
     const uint8_t* p = buf.data();
     size_t remaining = buf.size();
     while (remaining > 0) {
-        ssize_t n = ::write(fd, p, remaining);
+        ssize_t n = axiom::storage::write(fd, p, remaining);
         if (n <= 0) {
             ok = false;
             break;
@@ -2053,7 +2054,7 @@ bool TRLMap::FlushL0LogBuffer(int fd, bool acquireSlot) {
         remaining -= static_cast<size_t>(n);
     }
     if (ok && !buf.empty()) {
-        ok = (::fsync(fd) == 0);
+        ok = (axiom::storage::fsync(fd) == 0);
     }
     if (acquireSlot) {
         ReleaseWriterSlot();
@@ -2075,7 +2076,7 @@ int TRLMap::EnsureL0LogFile() {
         int plen = std::snprintf(path_buf, sizeof(path_buf), "%s/%s.log",
                                  trlmap_dir_.c_str(), hex);
         if (plen < 0 || static_cast<size_t>(plen) >= sizeof(path_buf)) return -1;
-        int fd = ::open(path_buf, O_WRONLY | O_CREAT | O_APPEND | O_DSYNC | O_NOATIME, 0644);
+        int fd = axiom::storage::open(path_buf, O_WRONLY | O_CREAT | O_APPEND | O_DSYNC | O_NOATIME, 0644);
         if (fd < 0) return -1;
         current_l0_log_fd_ = fd;
         try {
@@ -2085,7 +2086,7 @@ int TRLMap::EnsureL0LogFile() {
                 active_files_.push_back(current_l0_log_path_);
             }
         } catch (const std::length_error&) {
-            ::close(fd);
+            axiom::storage::close(fd);
             current_l0_log_fd_ = -1;
             return -1;
         }
@@ -2095,7 +2096,7 @@ int TRLMap::EnsureL0LogFile() {
 
 void TRLMap::CloseL0LogFile() {
     if (current_l0_log_fd_ >= 0) {
-        ::close(current_l0_log_fd_);
+        axiom::storage::close(current_l0_log_fd_);
         current_l0_log_fd_ = -1;
         current_l0_log_path_.clear();
     }
@@ -2112,15 +2113,15 @@ int TRLMap::CreateCheckpointFile() {
                              trlmap_dir_.c_str(), hex);
     if (plen < 0 || static_cast<size_t>(plen) >= sizeof(path_buf)) return -1;
     std::string path(path_buf, static_cast<size_t>(plen));
-    int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOATIME | O_DSYNC, 0644);
+    int fd = axiom::storage::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOATIME | O_DSYNC, 0644);
     if (fd < 0) return -1;
     uint8_t header[CHECKPOINT_HEADER_SIZE];
     WriteUint16LE(header, CHECKPOINT_VERSION);
     WriteUint64LE(header + 2, seq);
     WriteUint64LE(header + 10, seq);
     if (multi_level_enabled_) {
-        ::close(fd);
-        ::unlink(path.c_str());
+        axiom::storage::close(fd);
+        axiom::storage::unlink(path.c_str());
         return -1;
     }
     {
@@ -2130,10 +2131,10 @@ int TRLMap::CreateCheckpointFile() {
         header[19] = static_cast<uint8_t>(lay->levels.empty() ? 0 : lay->levels[0].cfg.lookaheadBits);
         header[20] = static_cast<uint8_t>(lay->levels.empty() ? 0 : lay->levels[0].cfg.valueBits);
     }
-    ssize_t n = ::write(fd, header, CHECKPOINT_HEADER_SIZE);
+    ssize_t n = axiom::storage::write(fd, header, CHECKPOINT_HEADER_SIZE);
     if (n != static_cast<ssize_t>(CHECKPOINT_HEADER_SIZE)) {
-        ::close(fd);
-        ::unlink(path.c_str());
+        axiom::storage::close(fd);
+        axiom::storage::unlink(path.c_str());
         return -1;
     }
     current_chk_fd_ = fd;
@@ -2147,7 +2148,7 @@ int TRLMap::CreateCheckpointFile() {
 
 void TRLMap::CloseCheckpointFile() {
     if (current_chk_fd_ >= 0) {
-        ::close(current_chk_fd_);
+        axiom::storage::close(current_chk_fd_);
         current_chk_fd_ = -1;
         current_chk_path_.clear();
     }
@@ -2215,7 +2216,7 @@ void TRLMap::RunCheckpoint(uint32_t chunks_per_batch) {
         const uint8_t* wp = batch.data();
         size_t remaining = offset;
         while (remaining > 0) {
-            ssize_t n = ::write(current_chk_fd_, wp, remaining);
+            ssize_t n = axiom::storage::write(current_chk_fd_, wp, remaining);
             if (n <= 0) break;
             wp += static_cast<size_t>(n);
             remaining -= static_cast<size_t>(n);
@@ -2224,13 +2225,13 @@ void TRLMap::RunCheckpoint(uint32_t chunks_per_batch) {
         // Update last_checkpoint_id in header (offset 10, 8 bytes).
         uint8_t seq_buf[8];
         WriteUint64LE(seq_buf, batch_seq);
-        ssize_t pw = ::pwrite(current_chk_fd_, seq_buf, 8, CHECKPOINT_LAST_ID_OFFSET);
+        ssize_t pw = axiom::storage::pwrite(current_chk_fd_, seq_buf, 8, CHECKPOINT_LAST_ID_OFFSET);
         (void)pw;
 
         checkpoint_next_chunk_ += k;
     }
 
-    ::fsync(current_chk_fd_);
+    axiom::storage::fsync(current_chk_fd_);
     uint64_t chk_seq = ParseTrlmapFileNumber(current_chk_path_);
     CloseCheckpointFile();
     bool checkpoint_complete = (checkpoint_next_chunk_ >= total_chunks);
@@ -2243,7 +2244,7 @@ void TRLMap::RunCheckpoint(uint32_t chunks_per_batch) {
         std::lock_guard<std::mutex> lock(active_files_mutex_);
         while (!active_files_.empty() && ParseTrlmapFileNumber(active_files_.front()) < chk_seq) {
             std::error_code ec;
-            std::filesystem::remove(active_files_.front(), ec);
+            axiom::storage::fs::remove(active_files_.front(), ec);
             active_files_.erase(active_files_.begin());
         }
     }
@@ -2308,7 +2309,7 @@ bool TRLMap::ReplayLegacyCheckpointLog(
     auto read_exact = [&](int fd, void* dst, size_t bytes) {
         uint8_t* p = static_cast<uint8_t*>(dst);
         while (bytes != 0) {
-            const ssize_t n = ::read(fd, p, bytes);
+            const ssize_t n = axiom::storage::read(fd, p, bytes);
             if (n > 0) {
                 p += static_cast<size_t>(n);
                 bytes -= static_cast<size_t>(n);
@@ -2333,7 +2334,7 @@ bool TRLMap::ReplayLegacyCheckpointLog(
         uint8_t prefix[CHECKPOINT_BATCH_PREFIX_SIZE];
         ssize_t first;
         do {
-            first = ::read(chk_fd, prefix, sizeof(prefix));
+            first = axiom::storage::read(chk_fd, prefix, sizeof(prefix));
         } while (first < 0 && errno == EINTR);
         if (first == 0) {
             chk_batch_seq = UINT64_MAX;
@@ -2378,7 +2379,7 @@ bool TRLMap::ReplayLegacyCheckpointLog(
     };
 
     if (!chk_paths.empty()) {
-        chk_fd = ::open(chk_paths.back().c_str(), O_RDONLY | O_CLOEXEC);
+        chk_fd = axiom::storage::open(chk_paths.back().c_str(), O_RDONLY | O_CLOEXEC);
         uint8_t header[CHECKPOINT_HEADER_SIZE];
         if (chk_fd < 0 || !read_exact(chk_fd, header, sizeof(header)) ||
             ReadUint16LE(header) != CHECKPOINT_VERSION) {
@@ -2410,7 +2411,7 @@ bool TRLMap::ReplayLegacyCheckpointLog(
         }
         const std::string& path = log_paths[log_index++];
         log_seq = ParseTrlmapFileNumber(path);
-        std::ifstream in(path, std::ios::binary);
+        axiom::storage::ifstream in(path, std::ios::binary);
         if (!in) {
             ok = false;
             log_seq = UINT64_MAX;
@@ -2486,7 +2487,7 @@ bool TRLMap::ReplayLegacyCheckpointLog(
             log_load_next();
         }
     }
-    if (chk_fd >= 0) ::close(chk_fd);
+    if (chk_fd >= 0) axiom::storage::close(chk_fd);
 
     uint64_t total_chunks = 0;
     {
@@ -2494,7 +2495,7 @@ bool TRLMap::ReplayLegacyCheckpointLog(
         total_chunks = rcu_dereference(layout_)->num_chunks;
     }
     if (ok && !chk_paths.empty() && chk_last_chunk_idx < total_chunks) {
-        current_chk_fd_ = ::open(chk_paths.back().c_str(),
+        current_chk_fd_ = axiom::storage::open(chk_paths.back().c_str(),
                                  O_WRONLY | O_APPEND | O_NOATIME);
         if (current_chk_fd_ >= 0) {
             current_chk_path_ = chk_paths.back();
@@ -2530,13 +2531,13 @@ bool TRLMap::Replay() {
     std::vector<std::string> legacy_log_paths;
     {
         std::error_code ec;
-        std::filesystem::create_directories(trlmap_dir_, ec);
+        axiom::storage::fs::create_directories(trlmap_dir_, ec);
         if (ec) {
             std::cerr << "[trl-replay] cannot access " << trlmap_dir_ << ": "
                       << ec.message() << std::endl;
             return false;
         }
-        for (const auto& entry : std::filesystem::directory_iterator(trlmap_dir_, ec)) {
+        for (const auto& entry : axiom::storage::fs::directory_iterator(trlmap_dir_, ec)) {
             if (ec) {
                 std::cerr << "[trl-replay] directory iteration failed: "
                           << ec.message() << std::endl;
@@ -2586,7 +2587,7 @@ bool TRLMap::Replay() {
                     std::error_code size_ec;
                     const uint64_t bytes = entry.file_size(size_ec);
                     std::error_code remove_ec;
-                    const bool removed = std::filesystem::remove(
+                    const bool removed = axiom::storage::fs::remove(
                         entry.path(), remove_ec);
                     if (remove_ec) {
                         std::cerr << "[trl-replay] cannot reclaim scratch "
@@ -2645,7 +2646,7 @@ bool TRLMap::Replay() {
                         ("bucket-" + std::to_string(bucket) + ".rmanifest");
                     std::error_code vp_ec;
                     const bool have_vpmeta =
-                        std::filesystem::is_regular_file(vpmeta, vp_ec);
+                        axiom::storage::fs::is_regular_file(vpmeta, vp_ec);
                     if (vp_ec == std::errc::no_such_file_or_directory)
                         vp_ec.clear();
                     if (vp_ec) {
@@ -2657,7 +2658,7 @@ bool TRLMap::Replay() {
                         live_bucket_max_seq[bucket] = max_seq;
                     } else {
                         const bool have_runmeta =
-                            std::filesystem::is_regular_file(runmeta, vp_ec);
+                            axiom::storage::fs::is_regular_file(runmeta, vp_ec);
                         if (vp_ec == std::errc::no_such_file_or_directory)
                             vp_ec.clear();
                         if (vp_ec) {
@@ -2669,7 +2670,7 @@ bool TRLMap::Replay() {
                             live_bucket_max_seq[bucket] = max_seq;
                         } else {
                             const bool have_manifest =
-                                std::filesystem::is_regular_file(
+                                axiom::storage::fs::is_regular_file(
                                     manifest, vp_ec);
                             if (vp_ec == std::errc::no_such_file_or_directory)
                                 vp_ec.clear();
@@ -2761,12 +2762,12 @@ bool TRLMap::Replay() {
     };
     auto reclaim_orphan = [&](const std::filesystem::path& path) {
         std::error_code exists_ec;
-        if (!std::filesystem::is_regular_file(path, exists_ec) || exists_ec)
+        if (!axiom::storage::fs::is_regular_file(path, exists_ec) || exists_ec)
             return;
         std::error_code size_ec;
-        const uint64_t bytes = std::filesystem::file_size(path, size_ec);
+        const uint64_t bytes = axiom::storage::fs::file_size(path, size_ec);
         std::error_code remove_ec;
-        if (std::filesystem::remove(path, remove_ec) && !remove_ec) {
+        if (axiom::storage::fs::remove(path, remove_ec) && !remove_ec) {
             ++reclaimed_orphan_files;
             if (!size_ec) reclaimed_orphan_bytes += bytes;
         }
@@ -2875,7 +2876,7 @@ bool TRLMap::Replay() {
         std::filesystem::path sst_path(path);
         sst_path.replace_extension(".sst");
         std::error_code sst_ec;
-        if (!std::filesystem::is_regular_file(sst_path, sst_ec)) {
+        if (!axiom::storage::fs::is_regular_file(sst_path, sst_ec)) {
             // Orphan sidecar from an output that never reached publication.
             // A filesystem error is not an orphan proof, so fail closed.
             if (sst_ec) ok = false;
@@ -2899,7 +2900,7 @@ bool TRLMap::Replay() {
             continue;
         }
         std::error_code ec;
-        const auto file_sz = std::filesystem::file_size(path, ec);
+        const auto file_sz = axiom::storage::fs::file_size(path, ec);
         if (ec || file_sz == 0 || file_sz > kMaxTrlFileSize) {
             std::cerr << "[trl-replay] invalid sidecar size: " << path << std::endl;
             ok = false;
@@ -2911,7 +2912,7 @@ bool TRLMap::Replay() {
 
     auto decompress_file = [&](const ReplayFile& file,
                                std::vector<uint8_t>* decoded) {
-        std::ifstream f(file.path, std::ios::binary);
+        axiom::storage::ifstream f(file.path, std::ios::binary);
         if (!f) {
             std::cerr << "[trl-replay] cannot open sidecar: " << file.path
                       << std::endl;
@@ -9828,7 +9829,7 @@ void TRLMap::PutHashBatchSectionImpl(uint64_t* hashes, size_t n, uint16_t value,
             // namespace alive; the existing section freeze pins its widths.
             // Never migrate a parent here or mix old/staged encodings.
             if (!replace && !append_to_run && mig->lazy_regeneration_widen &&
-                deferred.capacity() == 0 && ge - g <= UINT64_MAX / 8u) {
+                deferred.capacity() == 0 && n <= UINT64_MAX / sizeof(uint64_t)) {
                 uint32_t staged_index = 0;
                 uint64_t staged_slot = 0;
                 (void)GlobalSlotForHashAndValueWithLevels(
@@ -9839,7 +9840,14 @@ void TRLMap::PutHashBatchSectionImpl(uint64_t* hashes, size_t n, uint16_t value,
                     const auto& target = mig->staging_levels[staged_index];
                     if (value >= target.cfg.valueMin && value <= target.cfg.valueMax &&
                         target.cfg.bitSpacePower >= st.cfg.bitSpacePower) {
-                        const uint64_t credit = static_cast<uint64_t>(ge - g) * 8u;
+                        // Lend this section's existing deferred-hash allowance,
+                        // not just one parent's newcomer bytes. A sparse first
+                        // parent must not force every later group to go scalar
+                        // when its replacement fits the same 8n bound. Sorted
+                        // parallel sections own disjoint spans; their credits
+                        // sum to at most the original batch's 8N allowance.
+                        const uint64_t credit =
+                            static_cast<uint64_t>(n) * sizeof(uint64_t);
                         auto child_for = [&](size_t i) {
                             const uint64_t local = target.cfg.bitSpacePower == 0 ? 0
                                 : hashes[i] >> (64 - target.cfg.bitSpacePower);
@@ -9867,12 +9875,15 @@ void TRLMap::PutHashBatchSectionImpl(uint64_t* hashes, size_t n, uint16_t value,
                     }
                 }
             }
-            // The original path would retain ALL parent hashes (at least 8m
-            // bytes) until after this section's RCU guard. Dense children use
-            // at most one fully charged replacement at a time and free its
-            // old block before the next child. No deferred backing allocation
-            // may coexist: once any fallback allocates it, this section stops
-            // taking the dense staging path. No extra per-key workspace.
+            // This section already permits a deferred hash array for its n
+            // inputs (at least 8n bytes when all redirect). Dense processing
+            // substitutes at most one charged replacement: rebuild_chunk
+            // releases both pins and frees the old entries handle before it
+            // returns. RCU retains the shared table namespace, not an old
+            // entries-handle image. Only then may fallback allocate deferred;
+            // once it does, dense staging stays disabled for this section.
+            // No deferred backing and staged replacement overlap, new hash copy,
+            // topology allocation, or change to the migration drain budget.
             for (size_t i = consumed; i < ge; ++i) deferred.push_back(hashes[i]);
             stats->legacy_deferred_records += ge - consumed;
             g = ge;

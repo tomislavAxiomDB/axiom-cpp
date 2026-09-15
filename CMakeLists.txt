@@ -81,6 +81,7 @@ add_subdirectory(lib/rinne)
 # Core library: benchmark adapters and other embedders must exercise the exact
 # same implementation as the CLI, rather than maintaining copied source lists.
 add_library(axiom_core STATIC
+    src/storage_io.cpp
     src/trl_map.cpp
     src/trl_segment_io.cpp
     src/varint.cpp
@@ -160,6 +161,9 @@ target_link_libraries(axiom_core PUBLIC absl::btree absl::flat_hash_map absl::ba
 target_link_libraries(axiom_core PUBLIC rinne_rt ${URCU_MEMB_LIBRARY} ${URING_LIBRARY})
 target_link_libraries(axiom-cpp PRIVATE axiom_core)
 
+add_executable(axiom-storage tools/storage_admin.cpp)
+target_link_libraries(axiom-storage PRIVATE axiom_core)
+
 # Explicit raw-device diagnostic for the adaptive admission curve. Excluded
 # from normal builds; invoke the target when validating scheduler changes.
 add_executable(bench_io_scheduler_direct_probe EXCLUDE_FROM_ALL
@@ -183,6 +187,16 @@ target_link_libraries(audit_fence_formats PRIVATE axiom_core)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(test_storage_pool tests/test_storage_pool.cpp)
+    target_link_libraries(test_storage_pool PRIVATE axiom_core)
+    target_link_options(test_storage_pool PRIVATE "-Wl,--wrap=pwrite" "-Wl,--wrap=pread")
+    add_test(NAME storage_pool COMMAND test_storage_pool)
+    add_executable(test_database_pool tests/test_database_pool.cpp)
+    target_link_libraries(test_database_pool PRIVATE axiom_core)
+    add_test(NAME database_pool COMMAND test_database_pool)
+    set_tests_properties(database_pool PROPERTIES TIMEOUT 180)
+    add_test(NAME database_pool_small_cache COMMAND test_database_pool --small-cache)
+    set_tests_properties(database_pool_small_cache PROPERTIES TIMEOUT 180)
     add_executable(test_l0_admission_curve
         tests/test_l0_admission_curve.cpp
     )
@@ -223,6 +237,12 @@ if(BUILD_TESTING)
     target_link_libraries(test_runmeta_streaming PRIVATE axiom_core)
     add_test(NAME runmeta_streaming COMMAND test_runmeta_streaming)
 
+    add_executable(test_runmeta_compat_buffer tests/test_runmeta_compat_buffer.cpp)
+    target_link_libraries(test_runmeta_compat_buffer PRIVATE axiom_core)
+    target_link_options(test_runmeta_compat_buffer PRIVATE
+        "-Wl,--wrap=write" "-Wl,--wrap=fsync" "-Wl,--wrap=close" "-Wl,--wrap=rename")
+    add_test(NAME runmeta_compat_buffer COMMAND test_runmeta_compat_buffer)
+
     add_executable(test_runmeta_fragments
         tests/test_runmeta_fragments.cpp
     )
@@ -248,7 +268,7 @@ if(BUILD_TESTING)
     set_tests_properties(flush_pipeline_restart PROPERTIES
         ENVIRONMENT "AXIOM_FENCE_RESTART=1")
 
-    foreach(flush_test flush_executor_coordinator flush_witness_coordinator flush_range_writer parallel_flush)
+    foreach(flush_test async_page_writer flush_executor_coordinator flush_witness_coordinator flush_range_writer parallel_flush)
         add_executable(test_${flush_test} tests/test_${flush_test}.cpp)
         target_link_libraries(test_${flush_test} PRIVATE axiom_core)
         add_test(NAME ${flush_test} COMMAND test_${flush_test})
@@ -280,7 +300,7 @@ if(BUILD_TESTING)
     )
     target_link_libraries(test_sorted_run_reader_view PRIVATE axiom_core)
     set_property(TARGET test_sorted_run_reader_view APPEND_STRING PROPERTY
-        LINK_FLAGS " -Wl,--wrap=pread")
+        LINK_FLAGS " -Wl,--wrap=pread -Wl,--wrap=mmap -Wl,--wrap=munmap -Wl,--wrap=madvise")
     add_test(NAME sorted_run_reader_view COMMAND test_sorted_run_reader_view)
     set_tests_properties(sorted_run_reader_view PROPERTIES TIMEOUT 30)
     set_tests_properties(flush_pipeline PROPERTIES TIMEOUT 60)
@@ -440,6 +460,14 @@ if(BUILD_TESTING)
     )
     target_link_libraries(test_wal_serialization PRIVATE axiom_core)
     add_test(NAME wal_serialization COMMAND test_wal_serialization)
+    add_test(NAME wal_serialization_pool COMMAND test_wal_serialization --pool)
+
+    add_executable(test_wal_write_pipeline tests/test_wal_write_pipeline.cpp)
+    target_link_libraries(test_wal_write_pipeline PRIVATE axiom_core)
+    target_link_options(test_wal_write_pipeline PRIVATE
+        "-Wl,--wrap=pwrite" "-Wl,--wrap=fdatasync")
+    add_test(NAME wal_write_pipeline COMMAND test_wal_write_pipeline)
+    set_tests_properties(wal_write_pipeline PROPERTIES TIMEOUT 120)
 
     add_executable(test_write_pace_sleep tests/test_write_pace_sleep.cpp)
     target_link_libraries(test_write_pace_sleep PRIVATE axiom_core)
@@ -455,6 +483,7 @@ if(BUILD_TESTING)
     )
     target_link_libraries(test_wal_async_sync PRIVATE axiom_core)
     add_test(NAME wal_async_sync COMMAND test_wal_async_sync)
+    add_test(NAME wal_async_sync_pool COMMAND test_wal_async_sync --pool)
     set_tests_properties(wal_async_sync PROPERTIES TIMEOUT 30)
 
     add_executable(test_fused_l0_promotion
@@ -502,6 +531,15 @@ if(BUILD_TESTING)
     add_executable(test_streaming_route_journal tests/test_streaming_route_journal.cpp)
     target_link_libraries(test_streaming_route_journal PRIVATE axiom_core)
     add_test(NAME streaming_route_journal COMMAND test_streaming_route_journal)
+    add_executable(test_streaming_route_admission tests/test_streaming_route_admission.cpp)
+    target_include_directories(test_streaming_route_admission PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    add_test(NAME streaming_route_admission COMMAND test_streaming_route_admission)
+
+    add_executable(test_coalesced_publication tests/test_coalesced_publication.cpp)
+    target_include_directories(test_coalesced_publication PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(test_coalesced_publication PRIVATE pthread)
+    add_test(NAME coalesced_publication COMMAND test_coalesced_publication)
+    set_tests_properties(coalesced_publication PROPERTIES TIMEOUT 30)
     add_executable(test_streaming_route_batch_reader tests/test_streaming_route_batch_reader.cpp)
     target_link_libraries(test_streaming_route_batch_reader PRIVATE axiom_core)
     add_test(NAME streaming_route_batch_reader COMMAND test_streaming_route_batch_reader)
@@ -513,6 +551,12 @@ if(BUILD_TESTING)
     target_include_directories(test_merge_cursor_tournament PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME merge_cursor_tournament COMMAND test_merge_cursor_tournament)
     set_tests_properties(streaming_route_journal PROPERTIES TIMEOUT 30)
+
+    add_executable(test_page_cache tests/test_page_cache.cpp)
+    target_include_directories(test_page_cache PRIVATE include)
+    target_link_libraries(test_page_cache PRIVATE pthread)
+    add_test(NAME page_cache COMMAND test_page_cache)
+    set_tests_properties(page_cache PROPERTIES TIMEOUT 60)
 
     add_executable(test_fd_cache_epoch
         tests/test_fd_cache_epoch.cpp
@@ -578,6 +622,8 @@ if(BUILD_TESTING)
     )
     target_link_libraries(test_database_scan PRIVATE axiom_core)
     add_test(NAME database_scan COMMAND test_database_scan)
+    add_test(NAME database_scan_small_cache COMMAND test_database_scan --check-small-cache)
+    set_tests_properties(database_scan_small_cache PROPERTIES TIMEOUT 180)
     add_test(NAME pending_compaction_recency
              COMMAND test_database_scan --check-pending-recency)
     add_test(NAME database_scan_feedback

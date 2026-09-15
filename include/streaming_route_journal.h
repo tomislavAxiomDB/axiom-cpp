@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cerrno>
+#include "storage_io.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -75,7 +76,7 @@ public:
         write_ = static_cast<uint8_t*>(mapping_);
         read_ = write_ + kBlockBytes;
         for (uint64_t attempt = 0;;) {
-            fd_ = ::open(path_.c_str(), O_RDWR | O_CREAT | O_EXCL | O_DIRECT |
+            fd_ = axiom::storage::open(path_.c_str(), O_RDWR | O_CREAT | O_EXCL | O_DIRECT |
                                        O_CLOEXEC, 0644);
             if (fd_ >= 0) break;
             const int error = errno;
@@ -90,9 +91,9 @@ public:
     StreamingRouteJournal(const StreamingRouteJournal&) = delete;
     StreamingRouteJournal& operator=(const StreamingRouteJournal&) = delete;
     ~StreamingRouteJournal() {
-        if (fd_ >= 0) ::close(fd_);
+        if (fd_ >= 0) axiom::storage::close(fd_);
         for (uint64_t attempt = 0;;) {
-            if (::unlink(path_.c_str()) == 0 || errno == ENOENT) break;
+            if (axiom::storage::unlink(path_.c_str()) == 0 || errno == ENOENT) break;
             const int error = errno;
             if (IoErrnoIsBug(error)) std::abort();
             IoRetryBackoff("stream-route-unlink", error, ++attempt, path_.c_str());
@@ -499,9 +500,9 @@ private:
         size_t done = 0;
         for (uint64_t attempt = 0; done != transfer_bytes;) {
             const ssize_t bytes = writing
-                ? ::pwrite(fd_, buffer + done, transfer_bytes - done,
+                ? axiom::storage::pwrite(fd_, buffer + done, transfer_bytes - done,
                            static_cast<off_t>(offset + done))
-                : ::pread(fd_, buffer + done, transfer_bytes - done,
+                : axiom::storage::pread(fd_, buffer + done, transfer_bytes - done,
                           static_cast<off_t>(offset + done));
             if (bytes > 0) {
                 done += static_cast<size_t>(bytes);

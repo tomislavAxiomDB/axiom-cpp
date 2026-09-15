@@ -21,12 +21,23 @@ struct VmaMemoryUsage {
     VmaMemoryUsage& operator+=(const VmaMemoryUsage& other);
 };
 
-// Physical process-memory ledger built from one /proc/self/smaps pass. Every
+enum class ProcessMemorySource { kUnavailable, kSmaps, kPagemapScan };
+[[nodiscard]] const char* ProcessMemorySourceName(ProcessMemorySource source) noexcept;
+
+// Physical process-memory ledger built from the selected kernel interface. Every
 // VMA is assigned to exactly one leaf category; Classified() must therefore
 // equal total. Logical Axiom/Rinne ownership is reported separately by their
 // native counters and must not be added to this physical total again.
 struct ProcessMemorySnapshot {
     bool valid = false;
+    ProcessMemorySource source = ProcessMemorySource::kUnavailable;
+    // Resident-only snapshots do not supply PSS or private/shared clean/dirty
+    // splits. Those fields are zero placeholders, NOT measured zero values.
+    bool full_details_valid = false;
+    // Local observation cost; retained even if a later scan fails. Zero for
+    // smaps snapshots. Maximum includes ioctl scheduling/wait/service time.
+    uint64_t resident_scan_calls = 0;
+    uint64_t resident_scan_max_ns = 0;
     VmaMemoryUsage total;
 
     VmaMemoryUsage rinne_megaslab;
@@ -100,6 +111,17 @@ struct ProcessMemorySnapshot {
 };
 
 [[nodiscard]] ProcessMemorySnapshot ReadProcessMemorySnapshot();
+// Read-only maps + PAGEMAP_SCAN, with at most 256 MiB per ioctl and fixed
+// page-region scratch. Counts present pages excluding shared zero pages; no
+// page is touched, pinned, write-protected or retained by sampling. Returns
+// invalid on unsupported kernels or incomplete scans, without a smaps fallback.
+// As with smaps, concurrent VMA/page changes make this a bounded observation,
+// not an atomic process snapshot. Full-detail fields require the API above.
+// Kernel non-present migration/device-private entries may be reported as
+// swapped: transient such entries can differ from smaps's resident accounting.
+// Explicit hugetlb mappings (not used by Axiom/Rinne) are present here but have
+// separate hugetlb accounting in smaps; ordinary anonymous THP is RSS in both.
+[[nodiscard]] ProcessMemorySnapshot ReadProcessMemoryResidentSnapshot();
 [[nodiscard]] ProcessMemorySnapshot ReadProcessMemorySnapshotFile(
     const std::string& smaps_path);
 

@@ -1,4 +1,5 @@
 #include "bucket_metadata.h"
+#include "storage_io.h"
 #include "heap_accounting.h"
 #include "phase_trace.h"
 
@@ -180,7 +181,7 @@ void AppendScalar(std::vector<uint8_t>* out, T value) {
 
 bool WriteAll(int fd, const uint8_t* p, size_t n) {
     while (n != 0) {
-        const ssize_t wrote = ::write(fd, p, n);
+        const ssize_t wrote = axiom::storage::write(fd, p, n);
         if (wrote > 0) {
             p += static_cast<size_t>(wrote);
             n -= static_cast<size_t>(wrote);
@@ -211,15 +212,15 @@ std::string RunMetaFragmentPath(const std::string& data_directory,
 
 std::error_code SyncDirectory(const std::string& data_directory) {
     PhaseTrace trace(data_directory);
-    const int fd = ::open(data_directory.c_str(),
+    const int fd = axiom::storage::open(data_directory.c_str(),
                           O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) return std::error_code(errno, std::system_category());
-    if (::fsync(fd) != 0) {
+    if (axiom::storage::fsync(fd) != 0) {
         const int e = errno;
-        ::close(fd);
+        axiom::storage::close(fd);
         return std::error_code(e, std::system_category());
     }
-    if (::close(fd) != 0)
+    if (axiom::storage::close(fd) != 0)
         return std::error_code(errno, std::system_category());
     trace.Mark("metadata-directory-sync");
     return {};
@@ -231,18 +232,16 @@ std::error_code RemoveRunMetaFragments(
     bool sync_removals) {
     bool removed_any = false;
     std::error_code ec;
-    const bool removed_manifest = std::filesystem::remove(
+    const bool removed_manifest = axiom::storage::fs::remove(
         RunMetaManifestPath(data_directory, bucket_id), ec);
     if (ec) return ec;
     removed_any = removed_manifest;
     const std::string fragment_prefix = bucket_id + ".rfrag-";
     for (const auto& entry :
-         std::filesystem::directory_iterator(data_directory, ec)) {
+         axiom::storage::fs::directory_iterator(data_directory, fragment_prefix, ec)) {
         if (ec) return ec;
         if (!entry.is_regular_file()) continue;
-        const std::string name = entry.path().filename().string();
-        if (name.rfind(fragment_prefix, 0) != 0) continue;
-        if (std::filesystem::remove(entry.path(), ec)) removed_any = true;
+        if (axiom::storage::fs::remove(entry.path(), ec)) removed_any = true;
         if (ec) return ec;
     }
     if (ec) return ec;
@@ -255,27 +254,27 @@ std::error_code AtomicReplaceBytes(const std::string& data_directory,
                                    const uint8_t* data,
                                    size_t size) {
     const std::string tmp = path + ".tmp";
-    const int fd = ::open(tmp.c_str(),
+    const int fd = axiom::storage::open(tmp.c_str(),
                           O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     if (fd < 0) return std::error_code(errno, std::system_category());
-    if (!WriteAll(fd, data, size) || ::fsync(fd) != 0) {
+    if (!WriteAll(fd, data, size) || axiom::storage::fsync(fd) != 0) {
         const int e = errno ? errno : EIO;
-        ::close(fd);
+        axiom::storage::close(fd);
         std::error_code ignored;
-        std::filesystem::remove(tmp, ignored);
+        axiom::storage::fs::remove(tmp, ignored);
         return std::error_code(e, std::system_category());
     }
-    if (::close(fd) != 0) {
+    if (axiom::storage::close(fd) != 0) {
         const int e = errno;
         std::error_code ignored;
-        std::filesystem::remove(tmp, ignored);
+        axiom::storage::fs::remove(tmp, ignored);
         return std::error_code(e, std::system_category());
     }
     std::error_code ec;
-    std::filesystem::rename(tmp, path, ec);
+    axiom::storage::fs::rename(tmp, path, ec);
     if (ec) {
         std::error_code ignored;
-        std::filesystem::remove(tmp, ignored);
+        axiom::storage::fs::remove(tmp, ignored);
         return ec;
     }
     return SyncDirectory(data_directory);
@@ -418,7 +417,7 @@ std::error_code SaveRunMetaImageAtomic(
         return std::make_error_code(std::errc::file_too_large);
 
     const std::string tmp = path + ".tmp";
-    const int fd = ::open(tmp.c_str(),
+    const int fd = axiom::storage::open(tmp.c_str(),
                           O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     if (fd < 0) return std::error_code(errno, std::system_category());
     trace.Mark("rmeta-validate-open");
@@ -473,27 +472,27 @@ std::error_code SaveRunMetaImageAtomic(
         metadata.valid_pages_bitmap.size());
     wrote = wrote && writer.Finish(*encoded_bytes);
     trace.Mark("rmeta-stream", *encoded_bytes);
-    const bool synced = wrote && ::fsync(fd) == 0;
+    const bool synced = wrote && axiom::storage::fsync(fd) == 0;
     trace.Mark("rmeta-fsync");
     if (!synced) {
         const int e = errno ? errno : EIO;
-        ::close(fd);
+        axiom::storage::close(fd);
         std::error_code ignored;
-        std::filesystem::remove(tmp, ignored);
+        axiom::storage::fs::remove(tmp, ignored);
         return std::error_code(e, std::system_category());
     }
-    if (::close(fd) != 0) {
+    if (axiom::storage::close(fd) != 0) {
         const int e = errno;
         std::error_code ignored;
-        std::filesystem::remove(tmp, ignored);
+        axiom::storage::fs::remove(tmp, ignored);
         return std::error_code(e, std::system_category());
     }
     std::error_code ec;
-    std::filesystem::rename(tmp, path, ec);
+    axiom::storage::fs::rename(tmp, path, ec);
     trace.Mark("rmeta-close-rename");
     if (ec) {
         std::error_code ignored;
-        std::filesystem::remove(tmp, ignored);
+        axiom::storage::fs::remove(tmp, ignored);
         return ec;
     }
     return SyncDirectory(data_directory);
@@ -503,28 +502,28 @@ std::error_code LoadRunMetaImage(const std::string& data_directory,
                                  const std::string& bucket_id,
                                  const std::string& path,
                                  BucketMetadata* out) {
-    int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    int fd = axiom::storage::open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return std::error_code(errno, std::system_category());
     struct stat st {};
-    if (::fstat(fd, &st) != 0 || st.st_size < 0 ||
+    if (axiom::storage::fstat(fd, &st) != 0 || st.st_size < 0 ||
         static_cast<uint64_t>(st.st_size) > kMaxRunMetaBytes) {
         const int e = errno ? errno : EIO;
-        ::close(fd);
+        axiom::storage::close(fd);
         return std::error_code(e, std::system_category());
     }
     std::vector<uint8_t> buf(static_cast<size_t>(st.st_size));
     size_t got = 0;
     while (got < buf.size()) {
-        const ssize_t n = ::read(fd, buf.data() + got, buf.size() - got);
+        const ssize_t n = axiom::storage::read(fd, buf.data() + got, buf.size() - got);
         if (n > 0) {
             got += static_cast<size_t>(n);
             continue;
         }
         if (n < 0 && errno == EINTR) continue;
-        ::close(fd);
+        axiom::storage::close(fd);
         return std::make_error_code(std::errc::io_error);
     }
-    ::close(fd);
+    axiom::storage::close(fd);
     constexpr size_t kFixedV1 = sizeof(kRunMetaMagic) + sizeof(uint32_t) * 2 + 8 +
                                 sizeof(uint64_t) * 4;
     if (buf.size() < kFixedV1 + sizeof(uint64_t) ||
@@ -649,7 +648,7 @@ std::error_code LoadRunMetaImage(const std::string& data_directory,
         name << data_directory << "/" << bucket_id << "-" << std::hex
              << std::setfill('0') << std::setw(4) << sid << ".sst";
         std::error_code ec;
-        if (!std::filesystem::is_regular_file(name.str(), ec))
+        if (!axiom::storage::fs::is_regular_file(name.str(), ec))
             return ec ? ec : std::make_error_code(std::errc::no_such_file_or_directory);
     }
     *out = std::move(parsed);
@@ -659,28 +658,28 @@ std::error_code LoadRunMetaImage(const std::string& data_directory,
 std::error_code ReadBoundedFile(const std::string& path,
                                 uint64_t max_bytes,
                                 std::vector<uint8_t>* out) {
-    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    const int fd = axiom::storage::open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return std::error_code(errno, std::system_category());
     struct stat st {};
-    if (::fstat(fd, &st) != 0 || st.st_size < 0 ||
+    if (axiom::storage::fstat(fd, &st) != 0 || st.st_size < 0 ||
         static_cast<uint64_t>(st.st_size) > max_bytes) {
         const int e = errno ? errno : EFBIG;
-        ::close(fd);
+        axiom::storage::close(fd);
         return std::error_code(e, std::system_category());
     }
     out->resize(static_cast<size_t>(st.st_size));
     size_t got = 0;
     while (got < out->size()) {
-        const ssize_t n = ::read(fd, out->data() + got, out->size() - got);
+        const ssize_t n = axiom::storage::read(fd, out->data() + got, out->size() - got);
         if (n > 0) {
             got += static_cast<size_t>(n);
             continue;
         }
         if (n < 0 && errno == EINTR) continue;
-        ::close(fd);
+        axiom::storage::close(fd);
         return std::make_error_code(std::errc::io_error);
     }
-    if (::close(fd) != 0)
+    if (axiom::storage::close(fd) != 0)
         return std::error_code(errno, std::system_category());
     return {};
 }
@@ -1166,7 +1165,7 @@ std::error_code BucketMetadata::load_from_disk(
     const std::string runmeta_path =
         RunMetaPath(data_directory, bucket_id_param);
     std::error_code runmeta_ec;
-    const bool have_runmeta = std::filesystem::is_regular_file(
+    const bool have_runmeta = axiom::storage::fs::is_regular_file(
         runmeta_path, runmeta_ec);
     if (runmeta_ec == std::errc::no_such_file_or_directory)
         runmeta_ec.clear();
@@ -1179,7 +1178,7 @@ std::error_code BucketMetadata::load_from_disk(
     const std::string manifest_path =
         RunMetaManifestPath(data_directory, bucket_id_param);
     std::error_code manifest_ec;
-    const bool have_manifest = std::filesystem::is_regular_file(
+    const bool have_manifest = axiom::storage::fs::is_regular_file(
         manifest_path, manifest_ec);
     if (manifest_ec == std::errc::no_such_file_or_directory)
         manifest_ec.clear();
@@ -1204,7 +1203,7 @@ std::error_code BucketMetadata::load_from_disk(
     // Load chunk entries from .bmeta file
     // Format: [start_page (64-bit)][end_page (64-bit)][num_separators (32-bit)][compressed_length_varint][compressed_chunk_data]
     std::string bmeta_path = data_directory + "/" + bucket_id_param + ".bmeta";
-    std::ifstream bmeta_file(bmeta_path, std::ios::binary);
+    axiom::storage::ifstream bmeta_file(bmeta_path, std::ios::binary);
     if (!bmeta_file.is_open()) {
         return std::make_error_code(std::errc::no_such_file_or_directory);
     }
@@ -1283,7 +1282,7 @@ std::error_code BucketMetadata::load_from_disk(
     // Load inter-chunk separators from .csmeta file
     // Format: [varint(length)][sep_bytes] for each separator, packed together
     std::string csmeta_path = data_directory + "/" + bucket_id_param + ".csmeta";
-    std::ifstream csmeta_file(csmeta_path, std::ios::binary);
+    axiom::storage::ifstream csmeta_file(csmeta_path, std::ios::binary);
     if (!csmeta_file.is_open()) {
         // If csmeta doesn't exist but we have chunks, that's an error
         // Otherwise, it's okay (backward compatibility with old format)
@@ -1340,7 +1339,7 @@ std::error_code BucketMetadata::load_from_disk(
     
     // Load valid pages bitmap from .vpmeta file
     std::string vpmeta_path = data_directory + "/" + bucket_id_param + ".vpmeta";
-    std::ifstream vpmeta_file(vpmeta_path, std::ios::binary);
+    axiom::storage::ifstream vpmeta_file(vpmeta_path, std::ios::binary);
     if (!vpmeta_file.is_open()) {
         return std::make_error_code(std::errc::no_such_file_or_directory);
     }
@@ -1361,7 +1360,7 @@ std::error_code BucketMetadata::load_from_disk(
     std::filesystem::path data_dir_path(data_directory);
     sstable_ids.clear();
     
-    for (const auto& entry : std::filesystem::directory_iterator(data_dir_path)) {
+    for (const auto& entry : axiom::storage::fs::directory_iterator(data_dir_path)) {
         if (!entry.is_regular_file()) continue;
         
         std::string filename = entry.path().filename().string();

@@ -25,6 +25,7 @@
 // those instead of retrying; see IoErrnoIsBug.
 
 #include <atomic>
+#include "storage_io.h"
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -128,7 +129,7 @@ inline void IoRetryBackoff(const char* site, int err, uint64_t attempt,
                      static_cast<unsigned long long>(attempt));
         if (err == ENOSPC && statvfs_path != nullptr) {
             struct statvfs v {};
-            if (statvfs(statvfs_path, &v) == 0) {
+            if (axiom::storage::statvfs(statvfs_path, &v) == 0) {
                 const double gib = static_cast<double>(v.f_frsize) / (1ull << 30);
                 std::fprintf(stderr,
                              "[io-retry] ENOSPC forensics: f_bavail=%.2f GiB f_bfree=%.2f GiB "

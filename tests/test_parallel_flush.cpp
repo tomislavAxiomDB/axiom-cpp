@@ -44,7 +44,8 @@ std::vector<uint8_t> KeyFor(size_t index) {
 }
 
 std::vector<uint8_t> ValueFor(size_t index, unsigned version, bool rollover) {
-    size_t bytes = rollover ? 1400 : 120;
+    // Even four lanes must each cross a 64 MiB SST boundary.
+    size_t bytes = rollover ? 3000 : 120;
     if (!rollover) {
         if (index % 4093 == 0) bytes = 70000;
         else if (index % 509 == 0) bytes = 9000;
@@ -254,8 +255,8 @@ void TestCase(const std::filesystem::path& directory, bool aligned, bool rollove
     std::vector<std::unique_ptr<axiom::Memtable>> owned;
     std::vector<axiom::Memtable*> tables;
     for (size_t shard = 0; shard < kShards; ++shard) {
-        owned.push_back(std::make_unique<axiom::Memtable>(64u << 20,
-                                                        rollover ? 1500 : 192));
+        owned.push_back(std::make_unique<axiom::Memtable>(128u << 20,
+                                                        rollover ? 3100 : 192));
         tables.push_back(owned.back().get());
     }
     // Descending insertion requires a real sort. Duplicates cross shard and
@@ -271,8 +272,10 @@ void TestCase(const std::filesystem::path& directory, bool aligned, bool rollove
         }
     }
 
-    for (bool parallel : {false, true}) {
-        const auto output = directory / (parallel ? "parallel" : "serial");
+    for (size_t workers : {1u, 2u, 4u}) {
+        const bool parallel = workers != 1;
+        const auto output = directory / (parallel
+            ? "parallel-" + std::to_string(workers) : "serial");
         std::filesystem::create_directories(output);
         // Persist a real empty database's layout before injecting the direct
         // FlushMemtables output. Recovery correctly rejects run markers with
@@ -281,24 +284,24 @@ void TestCase(const std::filesystem::path& directory, bool aligned, bool rollove
             axiom::Database empty(RecoveryConfig(output));
             empty.Shutdown();
         }
-        axiom::FlushSortExecutor executor(parallel ? 4 : 1);
+        axiom::FlushSortExecutor executor(workers);
         axiom::BucketMetadata metadata;
         {
             axiom::TRLMap routes(1u << 17, 16, 8);
             std::error_code error;
             auto result = axiom::FlushMemtables(tables, "bucket-0", output.string(),
-                16, rollover ? 1024 : 16, 3, &routes, error, &executor, aligned);
+                16, rollover ? 256 : 16, 3, &routes, error, &executor, aligned);
             Require(result.has_value() && !error, "FlushMemtables failed: " + error.message());
             metadata = std::move(*result);
             if (!rollover)
-                Require(parallel ? metadata.sstable_ids.size() >= 2
+                Require(parallel ? metadata.sstable_ids.size() == workers
                                  : metadata.sstable_ids.size() == 1,
                         "fixture did not exercise native parallel and serial paths");
             else {
                 size_t full_ssts = 0;
                 for (const auto& path : SstPaths(output, metadata))
                     full_ssts += std::filesystem::file_size(path) == kSstBytes;
-                Require(full_ssts >= (parallel ? 2u : 1u),
+                Require(full_ssts >= workers,
                         "fixture did not cross 64MiB within the producer lanes");
             }
             CheckScanAndWitnesses(output, metadata, routes, rollover);

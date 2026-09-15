@@ -1,4 +1,5 @@
 #include <iostream>
+#include "storage_io.h"
 #include <random>
 #include <chrono>
 #include <vector>
@@ -52,21 +53,21 @@ extern "C" void rinne_dump_pool_stats(void);
 // Only active when /tmp/perf_ctl FIFO exists (i.e., perf was started with --control).
 static void PerfControl(const char* cmd) {
     struct stat st;
-    if (stat("/tmp/perf_ctl", &st) != 0) return;
-    int fd = open("/tmp/perf_ctl", O_WRONLY);
+    if (axiom::storage::stat("/tmp/perf_ctl", &st) != 0) return;
+    int fd = axiom::storage::open("/tmp/perf_ctl", O_WRONLY);
     if (fd < 0) return;
     size_t len = strlen(cmd);
-    ssize_t wr = write(fd, cmd, len);
+    ssize_t wr = axiom::storage::write(fd, cmd, len);
     (void)wr;
-    close(fd);
+    axiom::storage::close(fd);
     // Wait for ack if available
-    if (stat("/tmp/perf_ack", &st) == 0) {
-        int afd = open("/tmp/perf_ack", O_RDONLY);
+    if (axiom::storage::stat("/tmp/perf_ack", &st) == 0) {
+        int afd = axiom::storage::open("/tmp/perf_ack", O_RDONLY);
         if (afd >= 0) {
             char buf[8];
-            ssize_t rd = read(afd, buf, sizeof(buf));
+            ssize_t rd = axiom::storage::read(afd, buf, sizeof(buf));
             (void)rd;
-            close(afd);
+            axiom::storage::close(afd);
         }
     }
 }
@@ -106,7 +107,7 @@ bool ParseLevelCsv(const std::string& s, axiom::TRLMap::LevelConfig* cfg, uint32
 bool LoadLevelsFromJsonFile(const std::string& path,
                             std::vector<axiom::TRLMap::LevelConfig>* out_levels,
                             std::vector<uint32_t>* out_weights) {
-    std::ifstream f(path);
+    axiom::storage::ifstream f(path);
     if (!f.is_open()) return false;
     nlohmann::json j;
     try {
@@ -145,7 +146,7 @@ bool LoadLevelsFromJsonFile(const std::string& path,
 
 // Linux: resident set size from /proc/self/status (whole process; use paired snapshots for deltas).
 bool ReadLinuxVmRssKb(long long* out_kb) {
-    std::ifstream in("/proc/self/status");
+    axiom::storage::ifstream in("/proc/self/status");
     if (!in) return false;
     std::string line;
     while (std::getline(in, line)) {
@@ -2176,19 +2177,19 @@ void DumpKeys(const std::string& bucket_id, size_t num_to_dump, const std::strin
         std::string sstable_path = metadata.get_sstable_path(page_idx, data_directory);
         size_t page_offset_in_sstable = metadata.get_page_offset_in_sstable(page_idx);
         
-        int fd = open(sstable_path.c_str(), O_RDONLY | O_DIRECT);
+        int fd = axiom::storage::open(sstable_path.c_str(), O_RDONLY | O_DIRECT);
         if (fd < 0) {
             return false;
         }
         
         off_t seek_offset = static_cast<off_t>(page_offset_in_sstable * 4096);
-        if (lseek(fd, seek_offset, SEEK_SET) < 0) {
-            close(fd);
+        if (axiom::storage::lseek(fd, seek_offset, SEEK_SET) < 0) {
+            axiom::storage::close(fd);
             return false;
         }
         
-        ssize_t bytes_read = read(fd, page_buffer, 4096);
-        close(fd);
+        ssize_t bytes_read = axiom::storage::read(fd, page_buffer, 4096);
+        axiom::storage::close(fd);
         
         if (bytes_read < 0) {
             return false;
@@ -3288,13 +3289,13 @@ int main(int argc, char* argv[]) {
         }
         if (clear_data) {
             std::error_code ec;
-            if (std::filesystem::exists(data_dir, ec)) {
+            if (axiom::storage::fs::exists(data_dir, ec)) {
                 std::filesystem::remove_all(data_dir, ec);
                 if (ec) {
                     std::cerr << "Warning: could not clear data directory: " << ec.message() << std::endl;
                 }
             }
-            std::filesystem::create_directories(data_dir, ec);
+            axiom::storage::fs::create_directories(data_dir, ec);
             if (ec) {
                 std::cerr << "Error: could not create data directory: " << ec.message() << std::endl;
                 return 1;
@@ -3784,13 +3785,13 @@ int main(int argc, char* argv[]) {
         if (min_value_len > max_value_len) { std::cerr << "Error: min-value-len must be <= max-value-len" << std::endl; return 1; }
         if (clear_data) {
             std::error_code ec;
-            if (std::filesystem::exists(data_dir, ec)) {
+            if (axiom::storage::fs::exists(data_dir, ec)) {
                 std::filesystem::remove_all(data_dir, ec);
                 if (ec) {
                     std::cerr << "Warning: could not clear data directory: " << ec.message() << std::endl;
                 }
             }
-            std::filesystem::create_directories(data_dir, ec);
+            axiom::storage::fs::create_directories(data_dir, ec);
             if (ec) {
                 std::cerr << "Error: could not create data directory: " << ec.message() << std::endl;
                 return 1;
@@ -3856,7 +3857,7 @@ int main(int argc, char* argv[]) {
         // Discover bucket runs: *.sst grouped by bucket, each bucket has bucket_id-XXXX.sst
         std::map<std::string, std::vector<std::pair<uint64_t, std::string>>> bucket_ssts;
         std::error_code ec;
-        for (const auto& entry : std::filesystem::directory_iterator(data_dir, ec)) {
+        for (const auto& entry : axiom::storage::fs::directory_iterator(data_dir, ec)) {
             if (!entry.is_regular_file()) continue;
             std::string name = entry.path().filename().string();
             if (name.size() > 4 && name.compare(name.size() - 4, 4, ".sst") == 0) {
@@ -3892,7 +3893,7 @@ int main(int argc, char* argv[]) {
         std::vector<RunCursor> cursors;
         for (const auto& [bucket_id, sst_list] : bucket_ssts) {
             std::string vpmeta_path = data_dir + "/" + bucket_id + ".vpmeta";
-            if (!std::filesystem::exists(vpmeta_path, ec)) continue;
+            if (!axiom::storage::fs::exists(vpmeta_path, ec)) continue;
             std::vector<std::string> sst_paths;
             for (const auto& p : sst_list) sst_paths.push_back(p.second);
 
@@ -4078,7 +4079,7 @@ int main(int argc, char* argv[]) {
                       << "': " << ec.message() << std::endl;
             return 1;
         }
-        std::filesystem::create_directories(data_dir, ec);
+        axiom::storage::fs::create_directories(data_dir, ec);
         if (ec) {
             std::cerr << "cannot create churn data directory '" << data_dir
                       << "': " << ec.message() << std::endl;
@@ -4287,7 +4288,7 @@ int main(int argc, char* argv[]) {
 
         // /proc/self/status VmRSS reader (kB), used for the whole-DB RSS delta.
         auto proc_kb = [](const char* field) -> uint64_t {
-            std::ifstream st("/proc/self/status");
+            axiom::storage::ifstream st("/proc/self/status");
             std::string line;
             const std::string field_key = std::string(field) + ":";
             while (std::getline(st, line)) {
@@ -4304,7 +4305,7 @@ int main(int argc, char* argv[]) {
         // the kernel reclaims under pressure). This separates real footprint from
         // filesystem-style cache. Both fields are in kB.
         auto proc_smaps = [](uint64_t& rss_kb, uint64_t& anon_kb) {
-            std::ifstream st("/proc/self/smaps_rollup");
+            axiom::storage::ifstream st("/proc/self/smaps_rollup");
             std::string line; rss_kb = 0; anon_kb = 0;
             while (std::getline(st, line)) {
                 if (line.rfind("Rss:", 0) == 0) { uint64_t v=0; for (char c:line) if (c>='0'&&c<='9') v=v*10+(c-'0'); rss_kb=v; }
@@ -4490,7 +4491,7 @@ int main(int argc, char* argv[]) {
                     // Visible progress, not just state: SST count + on-disk MB
                     // change every merge wave, so the wait is never a static line.
                     uint64_t ssts = 0, mb = 0;
-                    for (const auto& e : std::filesystem::directory_iterator(data_dir)) {
+                    for (const auto& e : axiom::storage::fs::directory_iterator(data_dir)) {
                         std::error_code ec2;
                         if (!e.is_regular_file(ec2)) continue;
                         mb += e.file_size(ec2) >> 20;
@@ -5657,7 +5658,7 @@ int main(int argc, char* argv[]) {
         {
             uint64_t sst_b = 0, trl_b = 0, wal_b = 0, other_b = 0;
             uint64_t sst_n = 0, trl_n = 0, wal_n = 0;
-            for (const auto& e : std::filesystem::directory_iterator(data_dir)) {
+            for (const auto& e : axiom::storage::fs::directory_iterator(data_dir)) {
                 std::error_code ec2;
                 if (!e.is_regular_file(ec2)) continue;
                 const uint64_t sz = e.file_size(ec2);
@@ -5697,7 +5698,7 @@ int main(int argc, char* argv[]) {
                 waited++;
                 if (waited % 100 == 0) {
                     uint64_t ssts = 0, mb = 0;
-                    for (const auto& e : std::filesystem::directory_iterator(data_dir)) {
+                    for (const auto& e : axiom::storage::fs::directory_iterator(data_dir)) {
                         std::error_code ec2;
                         if (!e.is_regular_file(ec2)) continue;
                         mb += e.file_size(ec2) >> 20;
@@ -5837,7 +5838,7 @@ int main(int argc, char* argv[]) {
             // table is a 1TB NORESERVE mmap, megaslabs are large fixed
             // regions, [heap] is glibc, thread stacks are ~8MB each.
             {
-                std::ifstream sm("/proc/self/smaps");
+                axiom::storage::ifstream sm("/proc/self/smaps");
                 std::string line;
                 struct Reg { uint64_t va_kb=0, rss_kb=0; std::string name; };
                 std::vector<Reg> regs;
@@ -6268,7 +6269,7 @@ int main(int argc, char* argv[]) {
             // per-entry; multiply by entries/live_keys for per-key.
             const double trlmap_bpe = buffers_bpk + tables_bpk;
             uint64_t disk_bytes = 0;
-            for (const auto& ent : std::filesystem::directory_iterator(data_dir)) {
+            for (const auto& ent : axiom::storage::fs::directory_iterator(data_dir)) {
                 std::error_code ec2;
                 if (ent.is_regular_file(ec2)) disk_bytes += ent.file_size(ec2);
             }
@@ -6386,7 +6387,7 @@ int main(int argc, char* argv[]) {
     if (mode == "--test-memtable-order") {
         const std::string data_dir = "build/mtorder-data";
         std::filesystem::remove_all(data_dir);
-        std::filesystem::create_directories(data_dir);
+        axiom::storage::fs::create_directories(data_dir);
         axiom::DatabaseConfig config;
         config.data_directory = data_dir;
         config.num_memtables = 8;              // repeated writer pairs exercise every shard
@@ -6536,8 +6537,8 @@ int main(int argc, char* argv[]) {
         }
         if (clear_data) {
             std::error_code ec;
-            if (std::filesystem::exists(data_dir, ec)) std::filesystem::remove_all(data_dir, ec);
-            std::filesystem::create_directories(data_dir, ec);
+            if (axiom::storage::fs::exists(data_dir, ec)) std::filesystem::remove_all(data_dir, ec);
+            axiom::storage::fs::create_directories(data_dir, ec);
             if (ec) {
                 std::cerr << "Error: could not create data directory" << std::endl;
                 return 1;
@@ -6911,7 +6912,7 @@ int main(int argc, char* argv[]) {
             std::cout << "  trlmap chunk tables (exact): " << chunk_count << " chunks x ("
                       << sizeof(axiom::Chunk) << "+1) B = " << chunk_table_bytes << " B ("
                       << (8.0 * chunk_table_bytes / keys) << " bits/ENTRY)" << std::endl;
-            std::ifstream status("/proc/self/status");
+            axiom::storage::ifstream status("/proc/self/status");
             std::string line;
             while (std::getline(status, line)) {
                 if (line.rfind("VmRSS", 0) == 0) {
@@ -7051,10 +7052,10 @@ int main(int argc, char* argv[]) {
         if (min_value_len > max_value_len) { std::cerr << "Error: min-value-len must be <= max-value-len" << std::endl; return 1; }
         if (clear_data) {
             std::error_code ec;
-            if (std::filesystem::exists(data_dir, ec)) {
+            if (axiom::storage::fs::exists(data_dir, ec)) {
                 std::filesystem::remove_all(data_dir, ec);
             }
-            std::filesystem::create_directories(data_dir, ec);
+            axiom::storage::fs::create_directories(data_dir, ec);
             if (ec) {
                 std::cerr << "Error: could not create data directory" << std::endl;
                 return 1;
@@ -7174,7 +7175,7 @@ int main(int argc, char* argv[]) {
         std::error_code ec;
         std::string data_dir_abs = std::filesystem::absolute(data_dir).string();
         std::cerr << "[compaction-test] listing directory " << data_dir_abs << " (output_bucket_id=" << output_bucket_id << ")" << std::endl;
-        for (const auto& entry : std::filesystem::directory_iterator(data_dir_abs, ec)) {
+        for (const auto& entry : axiom::storage::fs::directory_iterator(data_dir_abs, ec)) {
             if (ec) {
                 std::cerr << "[compaction-test] directory_iterator error: " << ec.message() << std::endl;
                 break;
@@ -7204,8 +7205,8 @@ int main(int argc, char* argv[]) {
         std::cerr << "[compaction-test] data_dir_abs=" << data_dir_abs << ", sst_paths.size()=" << sst_paths.size() << ", vpmeta_path=" << vpmeta_path << std::endl;
         for (size_t i = 0; i < sst_paths.size(); i++)
             std::cerr << "[compaction-test] sst_paths[" << i << "]=" << sst_paths[i]
-                      << " exists=" << std::filesystem::exists(sst_paths[i]) << std::endl;
-        std::cerr << "[compaction-test] vpmeta exists=" << std::filesystem::exists(vpmeta_path) << std::endl;
+                      << " exists=" << axiom::storage::fs::exists(sst_paths[i]) << std::endl;
+        std::cerr << "[compaction-test] vpmeta exists=" << axiom::storage::fs::exists(vpmeta_path) << std::endl;
         axiom::SortedRunReader reader;
         if (!reader.Open(sst_paths, vpmeta_path)) {
             std::cerr << "Compaction test FAILED: could not open compacted run" << std::endl;

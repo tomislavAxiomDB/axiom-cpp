@@ -284,7 +284,7 @@ std::optional<BucketMetadata> CompactRuns(
     // batches' OLD-generation routes (seal -> publish -> remove; see
     // docs/eager_supersede_design.md). The callback must publish the snapshot
     // so reads resolve the new routes before the old ones disappear.
-    const std::function<void(const BucketMetadata&)>& on_seal_publish = nullptr,
+    const std::function<void(BucketMetadata)>& on_seal_publish = nullptr,
     // A value-less bottom level has one stable routing identity even though
     // replacement SST generations use alternating physical bucket ids.
     std::optional<uint16_t> output_route_value = std::nullopt,

@@ -1,4 +1,5 @@
 #include "trl_segment_io.h"
+#include "storage_io.h"
 
 #include "io_retry.h"
 #include "trl_map.h"
@@ -53,14 +54,14 @@ bool WriteSstableTrlSegment(TRLMap* trl_map,
                 saved_errno = EIO;
                 break;
             }
-            const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            const int fd = axiom::storage::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
             if (fd < 0) {
                 saved_errno = errno ? errno : EIO;
                 break;
             }
             size_t off = 0;
             while (off < compressed.size()) {
-                const ssize_t nw = write(fd, compressed.data() + off,
+                const ssize_t nw = axiom::storage::write(fd, compressed.data() + off,
                                          compressed.size() - off);
                 if (nw < 0) {
                     if (errno == EINTR) continue;
@@ -74,15 +75,15 @@ bool WriteSstableTrlSegment(TRLMap* trl_map,
                 off += static_cast<size_t>(nw);
             }
             if (saved_errno != 0) {
-                close(fd);
+                axiom::storage::close(fd);
                 break;
             }
-            if (fsync(fd) < 0) {
+            if (axiom::storage::fsync(fd) < 0) {
                 saved_errno = errno ? errno : EIO;
-                close(fd);
+                axiom::storage::close(fd);
                 break;
             }
-            close(fd);
+            axiom::storage::close(fd);
         } while (false);
 
         if (saved_errno == 0) return true;

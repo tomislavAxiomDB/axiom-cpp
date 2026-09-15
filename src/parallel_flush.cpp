@@ -53,7 +53,7 @@ std::optional<BucketMetadata> FlushSortedRanges(
     if (!trl_map || executor.thread_count() < 2 || record_count < 65536)
         return std::nullopt;
 
-    // Fund the extra lane's raw separators, restart codec growth/copy peak,
+    // Fund extra lanes' raw separators, restart codec growth/copy peaks,
     // cursors/tree and fixed controls from the deleted 512 KiB hash staging.
     // All arithmetic below is bounded by these conservative early refusals.
     // Max key length was collected in parallel with the original snapshots.
@@ -73,28 +73,12 @@ std::optional<BucketMetadata> FlushSortedRanges(
         96 * snapshots.size() + 32 * leaves + pages_before_flush + 2048 + l;
     if (extra_workspace > 512 * 1024) return std::nullopt;
 
-    // O(shards * log(records/shard)), no extra whole-record pass. A median of
-    // the largest snapshot is cheap for hash-sharded memtables; refuse skewed
-    // splits rather than funding a second producer with almost no work.
+    // O(lanes * shards * log(records/shard)), no extra whole-record pass. The
+    // largest snapshot supplies median/quartile keys; lower_bound puts EVERY
+    // copy of an equal key in one lane, retaining global duplicate resolution.
     const auto largest = std::max_element(snapshots.begin(), snapshots.end(),
         [](const auto& a, const auto& b) { return a.size() < b.size(); });
     if (largest == snapshots.end() || largest->empty()) return std::nullopt;
-    const MemSpan split = (*largest)[largest->size() / 2].key();
-    std::array<std::vector<FlushSnapshotRange>, 2> ranges;
-    std::array<size_t, 2> counts{};
-    for (auto& range : ranges) range.reserve(snapshots.size());
-    for (const auto& snapshot : snapshots) {
-        const auto middle = std::lower_bound(snapshot.begin(), snapshot.end(), split,
-            [](const MemtableRecord& record, const MemSpan& key) {
-                return MemSpanLess(record.key(), key);
-            });
-        const size_t prefix = static_cast<size_t>(middle - snapshot.begin());
-        ranges[0].push_back({0, prefix});
-        ranges[1].push_back({prefix, snapshot.size()});
-        counts[0] += prefix;
-        counts[1] += snapshot.size() - prefix;
-    }
-    if (std::min(counts[0], counts[1]) < record_count / 4) return std::nullopt;
 
     // Each alignment pad is strictly shorter than the following encoded
     // record. Payload plus padding is therefore <=2*GetSize; streaming mode
@@ -102,19 +86,75 @@ std::optional<BucketMetadata> FlushSortedRanges(
     // IDs name files only; metadata addresses actual output slots.
     const uint64_t multiplier = align_small_records ? 2 : 1;
     if (input_bytes > (UINT64_MAX - 4093) / multiplier) return std::nullopt;
-    const uint64_t max_pages = (input_bytes * multiplier + 4093) / 4094 + 2;
-    const uint64_t id_block = max_pages / 16384 + 2;
-    if (id_block > UINT64_MAX / 2) return std::nullopt;
-    // Assembly happens AFTER both producer workspaces disappear. Bound its
-    // old/new vector backing overlap separately under the same removed
-    // staging allowance; compressed fence payloads are moved/shared, not copied.
-    // Deliberately refuse huge tiny-chunk configurations before creating files.
-    if (max_pages > (512 * 1024) * 8) return std::nullopt;
-    const uint64_t max_chunks = max_pages / chunk_num_pages + 2;
-    const uint64_t assembly_workspace = 65536 +
-        3 * max_chunks * (sizeof(ChunkEntry) + sizeof(BucketMetadataBytes) + l) +
-        3 * ((max_pages + 7) / 8 + 4096) + 6 * id_block * sizeof(uint64_t);
-    if (assembly_workspace > 512 * 1024) return std::nullopt;
+    std::array<std::vector<FlushSnapshotRange>, 4> ranges;
+    std::array<size_t, 4> counts{};
+    size_t lanes = 0;
+    size_t pages_per_lane = pages_before_flush;
+    uint64_t id_block = 0;
+    for (size_t candidate : {size_t{4}, size_t{2}}) {
+        if (executor.thread_count() < candidate ||
+            (candidate == 4 && pages_before_flush < 16) ||
+            (candidate - 1) * extra_workspace > 512 * 1024)
+            continue;
+        // Four lanes use HALF-sized buffers, not additional write-buffer
+        // capacity: 4*2*(P/2) == 2*2*P pages. The existing validation ensures
+        // P/2 remains an eight-page multiple and divides an SST exactly.
+        const size_t candidate_pages = candidate == 4
+            ? pages_before_flush / 2 : pages_before_flush;
+        const uint64_t max_pages =
+            (input_bytes * multiplier + 4093) / 4094 + candidate;
+        const uint64_t candidate_id_block = max_pages / 16384 + 2;
+        // Assembly follows destruction of ALL producer workspaces. Its
+        // reallocating control vectors fit the same removed staging budget;
+        // encoded fence payloads move/share. Each lane can add one tail chunk
+        // and an SST-slot bitmap padding of at most 16384/8 bytes.
+        if (max_pages > (512 * 1024) * 8) continue;
+        const uint64_t max_chunks = max_pages / chunk_num_pages + candidate;
+        const uint64_t assembly_workspace = 65536 +
+            3 * max_chunks * (sizeof(ChunkEntry) + sizeof(BucketMetadataBytes) + l) +
+            3 * ((max_pages + 7) / 8 + candidate * 2048) +
+            3 * candidate * candidate_id_block * sizeof(uint64_t);
+        if (assembly_workspace > 512 * 1024) continue;
+
+        std::array<MemSpan, 3> split{};
+        for (size_t cut = 1; cut < candidate; ++cut) {
+            const size_t index = largest->size() / candidate * cut +
+                (largest->size() % candidate) * cut / candidate;
+            split[cut - 1] = (*largest)[index].key();
+        }
+        counts.fill(0);
+        for (size_t lane = 0; lane < candidate; ++lane)
+            ranges[lane].reserve(snapshots.size());
+        for (const auto& snapshot : snapshots) {
+            auto first = snapshot.begin();
+            size_t begin = 0;
+            for (size_t lane = 0; lane < candidate; ++lane) {
+                const auto last = snapshot.empty() || lane + 1 == candidate ? snapshot.end() :
+                    std::lower_bound(first, snapshot.end(), split[lane],
+                        [](const MemtableRecord& record, const MemSpan& key) {
+                            return MemSpanLess(record.key(), key);
+                        });
+                const size_t end = snapshot.empty() ? 0 :
+                    static_cast<size_t>(last - snapshot.begin());
+                ranges[lane].push_back({begin, end});
+                counts[lane] += end - begin;
+                first = last;
+                begin = end;
+            }
+        }
+        const bool balanced = *std::min_element(counts.begin(),
+            counts.begin() + candidate) >= record_count / (2 * candidate);
+        if (balanced) {
+            lanes = candidate;
+            pages_per_lane = candidate_pages;
+            id_block = candidate_id_block;
+            break;
+        }
+        // No files or hashes exist yet. Release rejected four-lane controls
+        // before trying the old two-lane budget, rather than retaining both.
+        for (auto& range : ranges) decltype(ranges)::value_type{}.swap(range);
+    }
+    if (lanes == 0) return std::nullopt;
 
     uint16_t bucket_number = 0;
     const size_t dash = bucket_id.find('-');
@@ -133,12 +173,14 @@ std::optional<BucketMetadata> FlushSortedRanges(
 
     selected = true;
         FlushHashStorage hashes(record_count);
-        detail::FlushWitnessCoordinator witnesses;
-        std::array<FlushRangeWriteResult, 2> results;
-        std::array<std::error_code, 2> errors;
-        std::array<bool, 2> succeeded{};
-        std::array<FlushRangeWriteOptions, 2> options;
-        for (size_t lane = 0; lane < 2; ++lane) {
+        detail::FlushWitnessCoordinator witnesses(lanes);
+        std::array<FlushRangeWriteResult, 4> results;
+        std::array<std::error_code, 4> errors;
+        std::array<bool, 4> succeeded{};
+        std::array<FlushRangeWriteOptions, 4> options;
+        std::array<size_t, 4> hash_offsets{};
+        for (size_t lane = 0; lane < lanes; ++lane) {
+            if (lane != 0) hash_offsets[lane] = hash_offsets[lane - 1] + counts[lane - 1];
             auto& opt = options[lane];
             opt.snapshots = &snapshots;
             opt.ranges = &ranges[lane];
@@ -146,11 +188,11 @@ std::optional<BucketMetadata> FlushSortedRanges(
             opt.data_directory = data_directory;
             opt.first_sstable_id = lane * id_block;
             opt.sstable_id_limit = (lane + 1) * id_block;
-            opt.pages_before_flush = pages_before_flush;
+            opt.pages_before_flush = pages_per_lane;
             opt.chunk_num_pages = chunk_num_pages;
             opt.zstd_compression_level = zstd_compression_level;
             opt.align_small_records = align_small_records;
-            opt.hashes = hashes.data + (lane == 0 ? 0 : counts[0]);
+            opt.hashes = hashes.data + hash_offsets[lane];
             opt.hash_capacity = counts[lane];
             opt.persist_witness = [&, lane](const std::string& segment,
                 const uint64_t* span, size_t count, std::error_code& ec) {
@@ -165,7 +207,7 @@ std::optional<BucketMetadata> FlushSortedRanges(
             std::chrono::microseconds>(std::chrono::system_clock::now()
                 .time_since_epoch()).count();
         bool witnesses_ok = false;
-        executor.RunCoordinated(2,
+        executor.RunCoordinated(lanes,
             [&](size_t lane) {
                 try {
                     succeeded[lane] = WriteFlushRange(options[lane],
@@ -203,8 +245,11 @@ std::optional<BucketMetadata> FlushSortedRanges(
             });
         for (auto& range : ranges) decltype(ranges)::value_type{}.swap(range);
         uint64_t producer_cpu_ns = 0;
+        uint64_t witness_wait_ns = 0;
         bool producer_cpu_valid = true;
-        for (const auto& result : results) {
+        bool all_succeeded = witnesses_ok;
+        for (size_t lane = 0; lane < lanes; ++lane) {
+            const auto& result = results[lane];
             const auto& t = result.telemetry;
             profile.records_emitted += t.records;
             profile.sstables_emitted += result.metadata.sstable_ids.size();
@@ -214,10 +259,12 @@ std::optional<BucketMetadata> FlushSortedRanges(
             profile.fence_encode_ns += t.fence_encode_ns;
             profile.sstable_fsync_ns += t.sstable_fsync_ns;
             producer_cpu_ns += t.primary_cpu_ns;
+            witness_wait_ns += t.witness_ns;
             producer_cpu_valid &= t.primary_cpu_valid;
+            all_succeeded &= succeeded[lane];
+            if (!error && errors[lane]) error = errors[lane];
         }
-        if (!witnesses_ok || !succeeded[0] || !succeeded[1]) {
-            if (!error) error = errors[0] ? errors[0] : errors[1];
+        if (!all_succeeded) {
             if (!error) error = std::make_error_code(std::errc::io_error);
             return std::nullopt;
         }
@@ -226,16 +273,17 @@ std::optional<BucketMetadata> FlushSortedRanges(
             std::fprintf(stderr,
                 "[axiom-flush-ranges] subject=%s begin_unix_us=%llu end_unix_us=%llu "
                 "elapsed_ns=%llu producer_cpu_valid=%u producer_cpu_ns=%llu "
-                "acquire_ns=%llu drain_ns=%llu witness_wait_ns=%llu records=%llu lanes=2\n",
+                "acquire_ns=%llu drain_ns=%llu witness_wait_ns=%llu records=%llu "
+                "lanes=%zu pages_per_lane=%zu\n",
                 bucket_id.c_str(), static_cast<unsigned long long>(produce_unix_us),
                 static_cast<unsigned long long>(produce_unix_us + elapsed / 1000),
                 static_cast<unsigned long long>(elapsed), producer_cpu_valid ? 1u : 0u,
                 static_cast<unsigned long long>(producer_cpu_ns),
                 static_cast<unsigned long long>(profile.page_acquire_ns),
                 static_cast<unsigned long long>(profile.page_drain_ns),
-                static_cast<unsigned long long>(results[0].telemetry.witness_ns +
-                    results[1].telemetry.witness_ns),
-                static_cast<unsigned long long>(profile.records_emitted));
+                static_cast<unsigned long long>(witness_wait_ns),
+                static_cast<unsigned long long>(profile.records_emitted),
+                lanes, pages_per_lane);
         }
         trace.Mark("flush.produce");
 
@@ -245,48 +293,58 @@ std::optional<BucketMetadata> FlushSortedRanges(
         // bitmap bits, not disk padding. The reader already handles this for
         // independently produced compaction partitions.
         BucketMetadata metadata = std::move(results[0].metadata);
-        auto& next = results[1].metadata;
         metadata.bucket_id = bucket_id;
         metadata.bucket_number = bucket_number;
-        const uint64_t page_base = metadata.sstable_ids.size() * 16384;
-        metadata.valid_pages_bitmap.reserve(page_base / 8 + next.valid_pages_bitmap.size());
-        metadata.valid_pages_bitmap.resize(page_base / 8, 0);
-        metadata.valid_pages_bitmap.insert(metadata.valid_pages_bitmap.end(),
-            next.valid_pages_bitmap.begin(), next.valid_pages_bitmap.end());
-        decltype(next.valid_pages_bitmap){}.swap(next.valid_pages_bitmap);
-        metadata.sstable_ids.reserve(metadata.sstable_ids.size() + next.sstable_ids.size());
-        metadata.sstable_ids.insert(metadata.sstable_ids.end(),
-            next.sstable_ids.begin(), next.sstable_ids.end());
-        decltype(next.sstable_ids){}.swap(next.sstable_ids);
-        const MemSpan left = results[0].last_key;
-        const MemSpan right = results[1].first_key;
-        size_t common = 0;
-        while (common < std::min(left.len, right.len) &&
-               left.data[common] == right.data[common]) ++common;
-        if (common >= right.len || !MemSpanLess(left, right)) {
-            error = std::make_error_code(std::errc::invalid_argument);
-            return std::nullopt;
+        for (size_t lane = 1; lane < lanes; ++lane) {
+            auto& next = results[lane].metadata;
+            const uint64_t page_base = metadata.sstable_ids.size() * 16384;
+            metadata.valid_pages_bitmap.reserve(page_base / 8 + next.valid_pages_bitmap.size());
+            metadata.valid_pages_bitmap.resize(page_base / 8, 0);
+            metadata.valid_pages_bitmap.insert(metadata.valid_pages_bitmap.end(),
+                next.valid_pages_bitmap.begin(), next.valid_pages_bitmap.end());
+            decltype(next.valid_pages_bitmap){}.swap(next.valid_pages_bitmap);
+            metadata.sstable_ids.reserve(metadata.sstable_ids.size() + next.sstable_ids.size());
+            metadata.sstable_ids.insert(metadata.sstable_ids.end(),
+                next.sstable_ids.begin(), next.sstable_ids.end());
+            decltype(next.sstable_ids){}.swap(next.sstable_ids);
+            const MemSpan left = results[lane - 1].last_key;
+            const MemSpan right = results[lane].first_key;
+            size_t common = 0;
+            while (common < std::min(left.len, right.len) &&
+                   left.data[common] == right.data[common]) ++common;
+            if (common >= right.len || !MemSpanLess(left, right)) {
+                error = std::make_error_code(std::errc::invalid_argument);
+                return std::nullopt;
+            }
+            metadata.chunk_separators.reserve(metadata.chunk_separators.size() +
+                1 + next.chunk_separators.size());
+            metadata.chunk_separators.emplace_back(right.data, right.data + common + 1);
+            for (auto& separator : next.chunk_separators)
+                metadata.chunk_separators.push_back(std::move(separator));
+            decltype(next.chunk_separators){}.swap(next.chunk_separators);
+            metadata.chunks.reserve(metadata.chunks.size() + next.chunks.size());
+            for (auto& chunk : next.chunks) {
+                chunk.start_page_index += page_base;
+                chunk.end_page_index += page_base;
+                if (chunk.readable_end_page_index != 0)
+                    chunk.readable_end_page_index += page_base;
+                metadata.chunks.push_back(std::move(chunk));
+            }
+            decltype(next.chunks){}.swap(next.chunks);
         }
-        metadata.chunk_separators.reserve(metadata.chunk_separators.size() +
-            1 + next.chunk_separators.size());
-        metadata.chunk_separators.emplace_back(right.data, right.data + common + 1);
-        for (auto& separator : next.chunk_separators)
-            metadata.chunk_separators.push_back(std::move(separator));
-        decltype(next.chunk_separators){}.swap(next.chunk_separators);
-        metadata.chunks.reserve(metadata.chunks.size() + next.chunks.size());
-        for (auto& chunk : next.chunks) {
-            chunk.start_page_index += page_base;
-            chunk.end_page_index += page_base;
-            metadata.chunks.push_back(std::move(chunk));
-        }
-        decltype(next.chunks){}.swap(next.chunks);
 
-        const size_t emitted = results[0].hash_count + results[1].hash_count;
+        size_t emitted = 0;
         // Only duplicates leave a gap. All witness borrowers have returned;
-        // compact once, then retain the existing ONE in-place routing batch.
-        if (results[0].hash_count != counts[0])
-            std::memmove(hashes.data + results[0].hash_count,
-                hashes.data + counts[0], results[1].hash_count * sizeof(uint64_t));
+        // compact each occupied span once, then retain ONE in-place routing
+        // batch. Forward lane order is safe: each destination ends no later
+        // than its original span, and cannot overwrite a later lane's input.
+        for (size_t lane = 0; lane < lanes; ++lane) {
+            if (emitted != hash_offsets[lane])
+                std::memmove(hashes.data + emitted,
+                    hashes.data + hash_offsets[lane],
+                    results[lane].hash_count * sizeof(uint64_t));
+            emitted += results[lane].hash_count;
+        }
         trace.Mark("flush.prepare-route");
         if (trl_map && emitted != 0) {
             const auto route_begin = std::chrono::steady_clock::now();
@@ -302,7 +360,7 @@ std::optional<BucketMetadata> FlushSortedRanges(
             }
         }
         trace.Mark("flush.route");
-        // The shared authoritative writer has a 1 MiB streaming buffer. Both
+        // The shared authoritative writer has a 1 MiB streaming buffer. All
         // range writers/workspaces are gone; release 8N hashes as well BEFORE
         // acquiring it. At the minimum N, this and the removed 512 KiB staging
         // alone fund that buffer, without retaining a second run-sized image.

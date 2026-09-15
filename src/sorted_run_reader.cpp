@@ -1,4 +1,5 @@
 #include "sorted_run_reader.h"
+#include "storage_io.h"
 #include "compaction_read_pipeline.h"
 #include "io_account.h"
 #include "io_retry.h"
@@ -72,7 +73,7 @@ bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std:
     for (size_t i = 0; i < sst_paths.size(); i++) {
         const std::string& path = sst_paths[i];
         struct stat st;
-        if (stat(path.c_str(), &st) != 0) {
+        if (axiom::storage::stat(path.c_str(), &st) != 0) {
             std::cerr << "[SortedRunReader::Open] stat failed path=" << path << " errno=" << errno << " " << strerror(errno) << std::endl;
             return false;
         }
@@ -100,6 +101,22 @@ bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std:
             NameAnonymousVma(aligned2, read_chunk_bytes_,
                              "axiom-reader-buffer");
             spare_buffer_ = static_cast<uint8_t*>(aligned2);   // prefetch target
+        }
+    }
+
+    if (read_pipeline_ != nullptr) {
+        // These EXACT two chunks are already charged by ResidentBufferBytes.
+        // Fault each page once on its owning range worker, before publishing
+        // any read. Discarding and refaulting them on every reuse put page
+        // allocation / mmap_lock waits on the sole ring submission AND CQE
+        // harvesting thread, starving otherwise independent merge streams.
+        // No extra buffer, registration, pin, or retained pool is introduced.
+        // Close() still drains the outstanding read before unmapping both.
+        for (uint8_t* buffer : {read_buffer_, spare_buffer_}) {
+            if (buffer == nullptr) continue;
+            volatile uint8_t* const pages = buffer;
+            for (size_t offset = 0; offset < read_chunk_bytes_; offset += kPageSize)
+                pages[offset] = 0;
         }
     }
 
@@ -141,7 +158,7 @@ bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std:
     // record, which is exactly what the leading-partial skip consumes.
     if (start_page > 0) pending_initial_skip_ = true;
 
-    current_fd_ = open(sst_paths_[current_sst_index_].c_str(), kODirectFlags);
+    current_fd_ = axiom::storage::open(sst_paths_[current_sst_index_].c_str(), kODirectFlags);
     if (current_fd_ < 0) {
         std::cerr << "[SortedRunReader::Open] sst open(O_DIRECT) failed path=" << sst_paths_[current_sst_index_] << " errno=" << errno << " " << strerror(errno) << std::endl;
         (void)::munmap(read_buffer_, read_chunk_bytes_);
@@ -163,7 +180,7 @@ void SortedRunReader::Close() {
     if (read_pipeline_ != nullptr && pf_valid_) (void)CollectPrefetch();
     StopPrefetchWorker();
     if (current_fd_ >= 0) {
-        close(current_fd_);
+        axiom::storage::close(current_fd_);
         current_fd_ = -1;
     }
     if (read_buffer_) {
@@ -268,7 +285,7 @@ void SortedRunReader::StartPrefetchWorker() {
             ssize_t n = -1;
             if (fd >= 0 && bytes > 0 && dst != nullptr) {
                 IoScope io(IoAccount::kCompactRead, bytes);
-                n = pread(fd, dst, bytes, off);
+                n = axiom::storage::pread(fd, dst, bytes, off);
                 io.Settle(n);
             }
             lk.lock();
@@ -408,7 +425,7 @@ bool SortedRunReader::RefillBuffer() {
                 e_ = EIO;
             } else {
                 IoScope io(IoAccount::kCompactRead, bytes_to_read);
-                n = pread(current_fd_, read_buffer_, bytes_to_read, seek_off);
+                n = axiom::storage::pread(current_fd_, read_buffer_, bytes_to_read, seek_off);
                 io.Settle(n);
                 if (n >= 0) break;
                 e_ = errno ? errno : EIO;
@@ -423,7 +440,7 @@ bool SortedRunReader::RefillBuffer() {
     }
     if (n <= 0) {
         if (n == 0 && current_sst_index_ + 1 < sst_paths_.size()) {
-            close(current_fd_);
+            axiom::storage::close(current_fd_);
             current_fd_ = -1;
             current_sst_index_++;
             global_page_ = sst_page_offsets_[current_sst_index_];
@@ -434,7 +451,7 @@ bool SortedRunReader::RefillBuffer() {
             // the inputs still get deleted at commit. Fail loudly instead;
             // genuine environmental refusals block and retry.
             for (uint64_t attempt = 0;; ) {
-                current_fd_ = open(sst_paths_[current_sst_index_].c_str(), kODirectFlags);
+                current_fd_ = axiom::storage::open(sst_paths_[current_sst_index_].c_str(), kODirectFlags);
                 if (current_fd_ >= 0) break;
                 const int e_ = errno ? errno : EIO;
                 if (e_ == ENOENT || IoErrnoIsBug(e_)) {
@@ -534,6 +551,11 @@ void SortedRunReader::ReleaseRecordView() noexcept {
 }
 
 void SortedRunReader::DiscardConsumedPrefix() noexcept {
+    // Cooperative readers recycle these admitted pages for direct I/O. Keep
+    // them writable/resident so reuse does not force the shared ring owner
+    // back into the faulting GUP slow path. Legacy streaming readers retain
+    // their progressive RSS release behavior.
+    if (read_pipeline_ != nullptr) return;
     if (read_buffer_ == nullptr || parse_pos_ <= discarded_prefix_bytes_)
         return;
     // Retire in 256 KiB batches: four madvise calls per full 1 MiB chunk,
@@ -550,6 +572,7 @@ void SortedRunReader::DiscardConsumedPrefix() noexcept {
 }
 
 void SortedRunReader::DiscardConsumedBuffer() noexcept {
+    if (read_pipeline_ != nullptr) return;
     if (read_buffer_ == nullptr) return;
     // The current chunk is exhausted. Drop even its retained tail before the
     // buffer becomes the next prefetch target or is reused by a sync read.

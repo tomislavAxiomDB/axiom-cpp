@@ -73,6 +73,42 @@ drainer closes the old file and opens the pre-generated one when it
 consumes the marker. Ring order guarantees every pre-rotation entry lands
 in its set's file.
 
+## Pool-backed WAL write pipeline
+
+For a prewritten-file or raw-device pool, the serializer feeds four write
+workers through four 64 KiB slots, counting queued and in-flight jobs together.
+One additional 64 KiB packing stage makes **320 KiB (327,680 bytes) of fixed
+payload per active WAL**. This is additional to the existing ring and flat
+serialization buffer; thread stacks and executor metadata are not included in
+that payload figure. Directory-backed WALs retain their normal filesystem
+write path and do not construct this executor. This does not enable the
+separate `AXIOM_WAL_DIRECT` format-changing mode.
+
+Full stages transfer ownership to a free slot by swapping buffer pointers.
+Workers issue explicit-offset, page-aligned 64 KiB writes without holding the
+queue mutex or serializer's buffer lock. Up to four disjoint writes can execute
+concurrently. When all four slots and the packing stage are occupied, the
+serializer waits for a slot; pressure propagates into the fixed ring rather
+than allocating more buffers. This removes the single physical-write consumer,
+not serialization of the WAL byte stream or bounded backpressure.
+
+Size-triggered raw appends may return with full jobs outstanding and a partial
+stage retained. Explicit `FlushRaw(false)` first drains every full job, then
+writes the exact partial suffix. Only the last partial 4 KiB page is carried
+forward, avoiding rewrites of already-completed whole pages. Header, entry,
+footer bytes and logical length remain unchanged. Reopen reconstructs that
+partial prefix from the existing end of file.
+
+Write **completion is not durability**: out-of-order jobs must all complete
+before an explicit publication boundary, and `FlushRaw(false)` adds no storage
+barrier. `Flush`, synchronous raw flush, and the asynchronous sync worker's
+barrier provide durability after the required writes complete. Descriptor
+duplication drains the pipeline and requires the caller to have already flushed
+the flat serialization buffer. Rotation/shutdown close drains and joins the
+workers; successful close writes the footer and synchronizes it. A write or
+barrier failure stays sticky and cannot produce a successful later flush or a
+success-looking footer after failed data writes.
+
 ## What the old Append actually cost (correcting an earlier draft claim)
 
 The original path was NOT merely buffered: per entry it heap-allocated two
@@ -96,16 +132,18 @@ seen (range semantics), not the positionally-last.
 ## Documented semantics
 
 1. Durability: group fsync. Put returns when the entry is in the ring.
-   Size-triggered flushes write() without fsync; every 5 ms, when bytes are
-   pending and no earlier barrier remains active, the drainer publishes its
+   Size-triggered flushes write or queue bytes without fsync; every 5 ms, when
+   bytes are pending and no earlier barrier remains active, the drainer publishes its
    staging bytes and schedules one barrier on the sync worker. A duplicate fd
    keeps the selected inode valid across WAL rotation. Rotation, shutdown, and
    explicit Flush remain synchronous durability boundaries, and shutdown joins
-   the sync worker before returning. The normal power-failure exposure is the
-   5 ms grouping interval plus the device's barrier service time; slow barriers
-   do not accumulate in a queue. The OLD behavior was one fsync per 64KB batch,
-   i.e. a loss window of up to 64KB of acknowledged writes — comparable in
-   magnitude, now controlled by time and device completion instead of bytes.
+   the sync worker before returning. The 5 ms interval is a scheduling target,
+   not an upper bound on power-failure exposure: acknowledged entries may also
+   wait in the ring, for write-pipeline capacity/completion, for CPU scheduling,
+   or for an earlier barrier and the next barrier's service time. Slow barriers
+   do not accumulate in an unbounded queue. The OLD behavior was one fsync per
+   64KB batch; the current policy is interval-driven and completion-dependent,
+   not a fixed acknowledged-byte loss bound.
 2. Sequence order within a file: may interleave slightly (see wire format
    v2). Order-independence is a format property now — asserted here so
    nobody "fixes" it into a serialization point later.

@@ -25,7 +25,9 @@ std::array<uint8_t, 8> Encode(uint64_t value) {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    const bool pool = argc == 2 && std::string(argv[1]) == "--pool";
+    if (argc != 1 && !pool) return 2;
     // Zero makes every eligible drain batch request a barrier. This exercises
     // single-flight rejection as well as the worker without adding sleeps.
     ::setenv("AXIOM_WAL_FSYNC_MS", "0", 1);
@@ -47,6 +49,13 @@ int main() {
 
     axiom::DatabaseConfig config;
     config.data_directory = data_dir.string();
+    if (pool) {
+        std::filesystem::create_directories(data_dir);
+        const auto backing = (data_dir / "pool.bin").string();
+        axiom::storage::CreatePrewrittenFile(backing, 128ull << 20);
+        config.data_directory = (data_dir / "logical").string();
+        config.storage = {axiom::storage::Backend::PrewrittenFile, backing};
+    }
     config.size_tiered = true;
     config.k_l0 = 128;
     config.num_memtables = 4;

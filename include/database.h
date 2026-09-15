@@ -2,6 +2,7 @@
 #define DATABASE_H
 
 #include <cstdint>
+#include "storage_io.h"
 #include <fcntl.h>
 #include <unistd.h>
 #include <cstddef>
@@ -243,6 +244,9 @@ struct DatabaseConfig {
     
     // Base directory for storing data files
     std::string data_directory = "./data";
+    // Directory is the unchanged default. Pool backends require an explicitly
+    // prepared volume; Database never formats or truncates the backing target.
+    storage::Options storage;
     
     // Number of background flush threads
     size_t num_flush_threads = 1;
@@ -491,6 +495,7 @@ public:
     
     // Destructor: ensures all flushes complete
     ~Database();
+    storage::PoolStats GetStorageStats() const { return storage_mount_.stats(); }
     
     // Put a key-value pair into the database
     // Returns error code on failure
@@ -994,6 +999,9 @@ private:
 
     // Configuration
     DatabaseConfig config_;
+    // Declared before every owner of a logical fd: destroyed after WAL, TRL,
+    // compaction pipelines, and the descriptor cache have drained and closed.
+    storage::Mount storage_mount_;
     std::unique_ptr<MemtableBudgetController> memtable_budget_;
     std::unique_ptr<MemtableShardPolicy> memtable_shard_policy_;
     size_t memtable_shard_limit_ = 1;
@@ -1392,7 +1400,7 @@ private:
             std::lock_guard<std::mutex> lk(s.mu);
             auto it = s.map.find(key);
             if (it != s.map.end()) { it->second->refs++; return it->second; }
-            int fd = ::open(path, O_RDONLY | O_DIRECT);
+            int fd = axiom::storage::open(path, O_RDONLY | O_DIRECT);
             if (fd < 0) return nullptr;
             if (s.map.size() >= kPerShardCap) {
                 // Evict exactly one entry, and ALWAYS erase what we doom: a
@@ -1403,7 +1411,7 @@ private:
                 auto e = s.map.begin();
                 if (e != s.map.end()) {
                     if (e->second->refs == 0) {
-                        ::close(e->second->fd);
+                        axiom::storage::close(e->second->fd);
                         delete e->second;
                     } else {
                         e->second->doomed = true;
@@ -1418,7 +1426,7 @@ private:
         void Release(const Key& key, Ent* ent) {
             Shard& s = shards[ShardOf(key)];
             std::lock_guard<std::mutex> lk(s.mu);
-            if (--ent->refs == 0 && ent->doomed) { ::close(ent->fd); delete ent; }
+            if (--ent->refs == 0 && ent->doomed) { axiom::storage::close(ent->fd); delete ent; }
         }
         // Doom (or close, if unpinned) every entry of `bucket`; called when a
         // run's metadata is retired. Also used with doom-only semantics for a
@@ -1428,7 +1436,7 @@ private:
                 std::lock_guard<std::mutex> lk(s.mu);
                 for (auto it = s.map.begin(); it != s.map.end();) {
                     if (it->second->bucket_number == bucket_number) {
-                        if (it->second->refs == 0) { ::close(it->second->fd); delete it->second; }
+                        if (it->second->refs == 0) { axiom::storage::close(it->second->fd); delete it->second; }
                         else it->second->doomed = true;
                         it = s.map.erase(it);
                     } else ++it;
@@ -1437,7 +1445,7 @@ private:
         }
         ~FdCache() {
             for (auto& s : shards)
-                for (auto& kv : s.map) { ::close(kv.second->fd); delete kv.second; }
+                for (auto& kv : s.map) { axiom::storage::close(kv.second->fd); delete kv.second; }
         }
     };
     mutable FdCache fd_cache_;
@@ -1871,7 +1879,7 @@ private:
     void PublishBucketMetadataLocked(
         uint16_t bucket_num, std::shared_ptr<BucketMetadata> md);
     void PublishCompactionSealLocked(
-        const BucketMetadata& seal_meta,
+        BucketMetadata seal_meta,
         const std::vector<uint16_t>& input_buckets, bool combined_bottom);
     void ClearCompactionScanCoverageLocked(uint16_t output_bucket);
     void RetireBucketMetadataLocked(const std::string& bucket_id);

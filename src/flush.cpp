@@ -1,4 +1,5 @@
 #include "sep_compress.h"   // separator-stream codec knob (read-path Huffman table cost)
+#include "storage_io.h"
 #include "fence_restart.h"
 #include "flush.h"
 #include "flush_sort_executor.h"
@@ -356,26 +357,26 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     sstable_name << data_directory << "/" << bucket_id << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id << ".sst";
     std::string sstable_file_path = sstable_name.str();
 
-    int sstable_fd = open(sstable_file_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_DIRECT, 0644);
+    int sstable_fd = axiom::storage::open(sstable_file_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_DIRECT, 0644);
     if (sstable_fd < 0) {
         error = std::error_code(errno, std::system_category()); // Failed to open SSTable file
         return std::nullopt;
     }
 
     // Open bmeta file for fence entries (append mode)
-    int bmeta_fd = open(bmeta_file_path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+    int bmeta_fd = axiom::storage::open(bmeta_file_path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (bmeta_fd < 0) {
         error = std::error_code(errno, std::system_category()); // Failed to open bmeta file
-        close(sstable_fd);
+        axiom::storage::close(sstable_fd);
         return std::nullopt;
     }
 
     // Open csmeta file for inter-chunk separators (append mode)
-    int csmeta_fd = open(csmeta_file_path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+    int csmeta_fd = axiom::storage::open(csmeta_file_path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (csmeta_fd < 0) {
         error = std::error_code(errno, std::system_category()); // Failed to open csmeta file
-        close(sstable_fd);
-        close(bmeta_fd);
+        axiom::storage::close(sstable_fd);
+        axiom::storage::close(bmeta_fd);
         return std::nullopt;
     }
 
@@ -387,9 +388,9 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     const size_t buffer_size = 4096 * pages_before_flush;
     AsyncPageWriter page_writer(buffer_size, kAsyncWriteBuffers);
     if (page_writer.alloc_failed()) {
-        close(sstable_fd);
-        close(bmeta_fd);
-        close(csmeta_fd);
+        axiom::storage::close(sstable_fd);
+        axiom::storage::close(bmeta_fd);
+        axiom::storage::close(csmeta_fd);
         error = std::error_code(ENOMEM, std::system_category()); // Memory allocation failed
         return std::nullopt;
     }
@@ -470,16 +471,16 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
             bucket_id_uint16 = static_cast<uint16_t>(std::stoull(bucket_id.substr(dash_pos + 1)));
         } catch (...) {
             error = std::make_error_code(std::errc::invalid_argument);
-            close(sstable_fd);
-            close(bmeta_fd);
-            close(csmeta_fd);
+            axiom::storage::close(sstable_fd);
+            axiom::storage::close(bmeta_fd);
+            axiom::storage::close(csmeta_fd);
             return std::nullopt;
         }
     } else {
         error = std::make_error_code(std::errc::invalid_argument);
-        close(sstable_fd);
-        close(bmeta_fd);
-        close(csmeta_fd);
+        axiom::storage::close(sstable_fd);
+        axiom::storage::close(bmeta_fd);
+        axiom::storage::close(csmeta_fd);
         return std::nullopt;
     }
 
@@ -608,9 +609,9 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         if (key_varint_size == 0 || value_varint_size == 0) {
             error = std::make_error_code(std::errc::value_too_large);
             (void)page_writer.Drain();
-            close(sstable_fd);
-            close(bmeta_fd);
-            close(csmeta_fd);
+            axiom::storage::close(sstable_fd);
+            axiom::storage::close(bmeta_fd);
+            axiom::storage::close(csmeta_fd);
             return std::nullopt;
         }
 
@@ -730,9 +731,9 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
             if (slice_index == 1 && !record_begun) {
                 if (!begin_record()) {
                     (void)page_writer.Drain();
-                    close(sstable_fd);
-                    close(bmeta_fd);
-                    close(csmeta_fd);
+                    axiom::storage::close(sstable_fd);
+                    axiom::storage::close(bmeta_fd);
+                    axiom::storage::close(csmeta_fd);
                     return std::nullopt;
                 }
                 record_begun = true;
@@ -831,17 +832,17 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                     std::memcpy(chunk_entry.data() + offset, chunk.compressed_data.data(), compressed_size);
                     
                     // Write to bmeta file
-                    ssize_t bytes_written_out = write(bmeta_fd, chunk_entry.data(), chunk_entry.size());
+                    ssize_t bytes_written_out = axiom::storage::write(bmeta_fd, chunk_entry.data(), chunk_entry.size());
                     if (bytes_written_out < 0) {
                         error = std::error_code(errno, std::system_category()); // Write to bmeta failed
-                        close(sstable_fd);
-                        close(bmeta_fd);
+                        axiom::storage::close(sstable_fd);
+                        axiom::storage::close(bmeta_fd);
                         return std::nullopt;
                     }
                     if (static_cast<size_t>(bytes_written_out) != chunk_entry.size()) {
                         error = std::make_error_code(std::errc::io_error); // Incomplete write to bmeta
-                        close(sstable_fd);
-                        close(bmeta_fd);
+                        axiom::storage::close(sstable_fd);
+                        axiom::storage::close(bmeta_fd);
                         return std::nullopt;
                     }
                     
@@ -854,30 +855,30 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                 profile.page_drain_ns += ElapsedNs(drain_t0);
                 if (int de = drain_error; de != 0) {
                     error = std::error_code(de, std::system_category());
-                    close(sstable_fd);
-                    close(bmeta_fd);
-                    close(csmeta_fd);
+                    axiom::storage::close(sstable_fd);
+                    axiom::storage::close(bmeta_fd);
+                    axiom::storage::close(csmeta_fd);
                     return std::nullopt;
                 }
                 // sync and close the existing sstable file
                 const auto sstable_fsync_t0 = std::chrono::steady_clock::now();
-                const int sstable_fsync_result = fsync(sstable_fd);
+                const int sstable_fsync_result = axiom::storage::fsync(sstable_fd);
                 profile.sstable_fsync_ns += ElapsedNs(sstable_fsync_t0);
                 if (sstable_fsync_result < 0) {
                     error = std::error_code(errno, std::system_category()); // Sync failed
-                    close(sstable_fd);
-                    close(bmeta_fd);
-                    close(csmeta_fd);
+                    axiom::storage::close(sstable_fd);
+                    axiom::storage::close(bmeta_fd);
+                    axiom::storage::close(csmeta_fd);
                     return std::nullopt;
                 }
                 const auto bmeta_fsync_t0 = std::chrono::steady_clock::now();
-                const int bmeta_fsync_result = fsync(bmeta_fd);
+                const int bmeta_fsync_result = axiom::storage::fsync(bmeta_fd);
                 profile.metadata_fsync_ns += ElapsedNs(bmeta_fsync_t0);
                 if (bmeta_fsync_result < 0) {
                     error = std::error_code(errno, std::system_category()); // Sync bmeta failed
-                    close(sstable_fd);
-                    close(bmeta_fd);
-                    close(csmeta_fd);
+                    axiom::storage::close(sstable_fd);
+                    axiom::storage::close(bmeta_fd);
+                    axiom::storage::close(csmeta_fd);
                     return std::nullopt;
                 }
                 flush_segment_hashes();
@@ -887,12 +888,12 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                         zstd_compression_level, error);
                 profile.trl_segment_ns += ElapsedNs(trl_segment_t0);
                 if (!trl_segment_ok) {
-                    close(sstable_fd);
-                    close(bmeta_fd);
-                    close(csmeta_fd);
+                    axiom::storage::close(sstable_fd);
+                    axiom::storage::close(bmeta_fd);
+                    axiom::storage::close(csmeta_fd);
                     return std::nullopt;
                 }
-                close(sstable_fd);
+                axiom::storage::close(sstable_fd);
                 // open a new sstable file
                 sstable_id++;
                 current_sstable_segment_id = segment_id_for(sstable_id);
@@ -901,10 +902,10 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                 std::ostringstream new_sstable_name;
                 new_sstable_name << data_directory << "/" << bucket_id << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id << ".sst";
                 sstable_file_path = new_sstable_name.str();
-                sstable_fd = open(sstable_file_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_DIRECT, 0644);
+                sstable_fd = axiom::storage::open(sstable_file_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_DIRECT, 0644);
                 if (sstable_fd < 0) {
                     error = std::error_code(errno, std::system_category()); // Failed to open new SSTable file
-                    close(bmeta_fd);
+                    axiom::storage::close(bmeta_fd);
                     return std::nullopt;
                 }
                 // Reset state for new SSTable
@@ -952,8 +953,8 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     if (chunk_valid_pages > 0) {
         if (!close_current_chunk(sstable_id * 16384 + total_pages_written + actual_pages)) {
             error = std::make_error_code(std::errc::invalid_argument);
-            close(sstable_fd);
-            close(bmeta_fd);
+            axiom::storage::close(sstable_fd);
+            axiom::storage::close(bmeta_fd);
             return std::nullopt;
         }
     }
@@ -966,9 +967,9 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         profile.page_drain_ns += ElapsedNs(drain_t0);
         if (int de = drain_error; de != 0) {
             error = std::error_code(de, std::system_category());
-            close(sstable_fd);
-            close(bmeta_fd);
-            close(csmeta_fd);
+            axiom::storage::close(sstable_fd);
+            axiom::storage::close(bmeta_fd);
+            axiom::storage::close(csmeta_fd);
             return std::nullopt;
         }
         
@@ -1027,17 +1028,17 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         std::memcpy(chunk_entry.data() + offset, chunk.compressed_data.data(), compressed_size);
         
         // Write to bmeta file
-        ssize_t bytes_written_out = write(bmeta_fd, chunk_entry.data(), chunk_entry.size());
+        ssize_t bytes_written_out = axiom::storage::write(bmeta_fd, chunk_entry.data(), chunk_entry.size());
         if (bytes_written_out < 0) {
             error = std::error_code(errno, std::system_category()); // Write to bmeta failed
-            close(sstable_fd);
-            close(bmeta_fd);
+            axiom::storage::close(sstable_fd);
+            axiom::storage::close(bmeta_fd);
             return std::nullopt;
         }
         if (static_cast<size_t>(bytes_written_out) != chunk_entry.size()) {
             error = std::make_error_code(std::errc::io_error); // Incomplete write to bmeta
-            close(sstable_fd);
-            close(bmeta_fd);
+            axiom::storage::close(sstable_fd);
+            axiom::storage::close(bmeta_fd);
             return std::nullopt;
         }
         
@@ -1090,30 +1091,30 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     profile.page_drain_ns += ElapsedNs(final_drain_t0);
     if (int de = final_drain_error; de != 0) {
         error = std::error_code(de, std::system_category());
-        close(sstable_fd);
-        close(bmeta_fd);
-        close(csmeta_fd);
+        axiom::storage::close(sstable_fd);
+        axiom::storage::close(bmeta_fd);
+        axiom::storage::close(csmeta_fd);
         return std::nullopt;
     }
 
     const auto final_sstable_fsync_t0 = std::chrono::steady_clock::now();
-    const int final_sstable_fsync_result = fsync(sstable_fd);
+    const int final_sstable_fsync_result = axiom::storage::fsync(sstable_fd);
     profile.sstable_fsync_ns += ElapsedNs(final_sstable_fsync_t0);
     if (final_sstable_fsync_result < 0) {
         error = std::error_code(errno, std::system_category()); // Final sync failed
-        close(sstable_fd);
-        close(bmeta_fd);
-        close(csmeta_fd);
+        axiom::storage::close(sstable_fd);
+        axiom::storage::close(bmeta_fd);
+        axiom::storage::close(csmeta_fd);
         return std::nullopt;
     }
     const auto final_bmeta_fsync_t0 = std::chrono::steady_clock::now();
-    const int final_bmeta_fsync_result = fsync(bmeta_fd);
+    const int final_bmeta_fsync_result = axiom::storage::fsync(bmeta_fd);
     profile.metadata_fsync_ns += ElapsedNs(final_bmeta_fsync_t0);
     if (final_bmeta_fsync_result < 0) {
         error = std::error_code(errno, std::system_category()); // Final sync bmeta failed
-        close(sstable_fd);
-        close(bmeta_fd);
-        close(csmeta_fd);
+        axiom::storage::close(sstable_fd);
+        axiom::storage::close(bmeta_fd);
+        axiom::storage::close(csmeta_fd);
         return std::nullopt;
     }
     flush_segment_hashes();
@@ -1123,16 +1124,16 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         zstd_compression_level, error);
     profile.trl_segment_ns += ElapsedNs(final_trl_segment_t0);
     if (!final_trl_segment_ok) {
-        close(sstable_fd);
-        close(bmeta_fd);
-        close(csmeta_fd);
+        axiom::storage::close(sstable_fd);
+        axiom::storage::close(bmeta_fd);
+        axiom::storage::close(csmeta_fd);
         return std::nullopt;
     }
-    close(sstable_fd);
-    close(bmeta_fd);
+    axiom::storage::close(sstable_fd);
+    axiom::storage::close(bmeta_fd);
 
     // Write out metadata files - vpmeta and plmeta
-    int vpmeta_fd = open(vpmeta_file_path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+    int vpmeta_fd = axiom::storage::open(vpmeta_file_path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (vpmeta_fd < 0) {
         error = std::error_code(errno, std::system_category()); // Failed to open vpmeta file
         return std::nullopt;
@@ -1140,30 +1141,30 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
 
     // Write valid pages bitmap
     if (!output_valid_pages.empty()) {
-        ssize_t bytes_written_out = write(vpmeta_fd, output_valid_pages.data(), output_valid_pages.size());
+        ssize_t bytes_written_out = axiom::storage::write(vpmeta_fd, output_valid_pages.data(), output_valid_pages.size());
         if (bytes_written_out < 0) {
             error = std::error_code(errno, std::system_category()); // Write to vpmeta failed
-            close(vpmeta_fd);
+            axiom::storage::close(vpmeta_fd);
             return std::nullopt;
         }
         if (static_cast<size_t>(bytes_written_out) != output_valid_pages.size()) {
             error = std::make_error_code(std::errc::io_error); // Incomplete write to vpmeta
-            close(vpmeta_fd);
+            axiom::storage::close(vpmeta_fd);
             return std::nullopt;
         }
     }
 
     // Sync both files
     const auto vpmeta_fsync_t0 = std::chrono::steady_clock::now();
-    const int vpmeta_fsync_result = fsync(vpmeta_fd);
+    const int vpmeta_fsync_result = axiom::storage::fsync(vpmeta_fd);
     profile.metadata_fsync_ns += ElapsedNs(vpmeta_fsync_t0);
     if (vpmeta_fsync_result < 0) {
         error = std::error_code(errno, std::system_category()); // Sync vpmeta failed
-        close(vpmeta_fd);
+        axiom::storage::close(vpmeta_fd);
         return std::nullopt;
     }
 
-    close(vpmeta_fd);
+    axiom::storage::close(vpmeta_fd);
     
     // Write inter-chunk separators to csmeta file
     if (!chunk_seps.empty()) {
@@ -1188,30 +1189,30 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         }
         
         // Write to csmeta file
-        ssize_t bytes_written_out = write(csmeta_fd, csmeta_buffer.data(), csmeta_buffer.size());
+        ssize_t bytes_written_out = axiom::storage::write(csmeta_fd, csmeta_buffer.data(), csmeta_buffer.size());
         if (bytes_written_out < 0) {
             error = std::error_code(errno, std::system_category()); // Write to csmeta failed
-            close(csmeta_fd);
+            axiom::storage::close(csmeta_fd);
             return std::nullopt;
         }
         if (static_cast<size_t>(bytes_written_out) != csmeta_buffer.size()) {
             error = std::make_error_code(std::errc::io_error); // Incomplete write to csmeta
-            close(csmeta_fd);
+            axiom::storage::close(csmeta_fd);
             return std::nullopt;
         }
     }
     
     // Sync csmeta file
     const auto csmeta_fsync_t0 = std::chrono::steady_clock::now();
-    const int csmeta_fsync_result = fsync(csmeta_fd);
+    const int csmeta_fsync_result = axiom::storage::fsync(csmeta_fd);
     profile.metadata_fsync_ns += ElapsedNs(csmeta_fsync_t0);
     if (csmeta_fsync_result < 0) {
         error = std::error_code(errno, std::system_category()); // Sync csmeta failed
-        close(csmeta_fd);
+        axiom::storage::close(csmeta_fd);
         return std::nullopt;
     }
     
-    close(csmeta_fd);
+    axiom::storage::close(csmeta_fd);
     
     // Construct BucketMetadata object from accumulated data
     BucketMetadata metadata;

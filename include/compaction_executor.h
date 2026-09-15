@@ -87,6 +87,7 @@ private:
     };
 
     void WorkerMain();
+    void WakeIdleWorkers() noexcept;
     void Execute(const WorkItem& item);
     static void Complete(const std::shared_ptr<Batch>& batch,
                          std::exception_ptr error);
@@ -105,6 +106,10 @@ private:
     std::unique_ptr<CompactionReadPipeline> read_pipeline_;
     // Fixed shared route-work pool for the database. TRLMap's per-chunk locks,
     // rather than executor lanes, serialize colliding mutations.
+    // Announced under queue_mutex_ before a worker tests the route predicate.
+    // This callback dependency MUST precede route_pipeline_: member teardown
+    // and constructor unwinding destroy the pipeline before this counter.
+    std::atomic<uint64_t> idle_helpers_{0};
     std::unique_ptr<CompactionRoutePipeline> route_pipeline_;
 
     std::atomic<uint64_t> active_workers_{0};

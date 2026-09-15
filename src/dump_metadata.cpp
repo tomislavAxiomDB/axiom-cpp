@@ -1,4 +1,5 @@
 #include "dump_metadata.h"
+#include "storage_io.h"
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -8,7 +9,7 @@
 namespace axiom {
 
 void DumpBMeta(const std::string& file_path) {
-    std::ifstream file(file_path, std::ios::binary);
+    axiom::storage::ifstream file(file_path, std::ios::binary);
     if (!file.is_open()) {
         std::cerr << "Error: Could not open file: " << file_path << std::endl;
         return;
@@ -70,7 +71,7 @@ void DumpBMeta(const std::string& file_path) {
 }
 
 void DumpVPMeta(const std::string& file_path) {
-    std::ifstream file(file_path, std::ios::binary);
+    axiom::storage::ifstream file(file_path, std::ios::binary);
     if (!file.is_open()) {
         std::cerr << "Error: Could not open file: " << file_path << std::endl;
         return;
@@ -142,7 +143,7 @@ void DumpVPMeta(const std::string& file_path) {
 }
 
 void DumpPLMeta(const std::string& file_path) {
-    std::ifstream file(file_path, std::ios::binary);
+    axiom::storage::ifstream file(file_path, std::ios::binary);
     if (!file.is_open()) {
         std::cerr << "Error: Could not open file: " << file_path << std::endl;
         return;
@@ -222,4 +223,3 @@ void DumpPLMeta(const std::string& file_path) {
 }
 
 } // namespace axiom
-

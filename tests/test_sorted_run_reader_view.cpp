@@ -1,9 +1,11 @@
 #include "sorted_run_reader.h"
+#include "compaction_read_pipeline.h"
 #include "varint.h"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -13,12 +15,32 @@
 #include <vector>
 
 #include <fcntl.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 namespace {
 std::atomic<bool> count_preads{false};
 std::atomic<uint64_t> pread_bytes{0};
 std::atomic<uint64_t> nonempty_preads{0};
+
+// Fixed test-only bookkeeping: capture just the reader owner's Open() calls,
+// not the ring's mappings or allocations on its independent worker thread.
+struct BufferMappings {
+    struct Mapping {
+        void* address = nullptr;
+        size_t bytes = 0;
+        bool live = true;
+    };
+    std::array<Mapping, 2> maps{};
+    size_t count = 0;
+    size_t attempts = 0;
+    size_t discards = 0;
+    bool capture = false;
+    bool fail_spare = false;
+    bool error = false;
+    axiom::CompactionReadPipeline* pipeline = nullptr;
+};
+thread_local BufferMappings* tracked_mappings = nullptr;
 }  // namespace
 
 // Link wrapping is confined to this test binary; production reader code gets
@@ -30,6 +52,79 @@ extern "C" ssize_t __wrap_pread(int fd, void* buffer, size_t bytes, off_t offset
         pread_bytes.fetch_add(static_cast<uint64_t>(result), std::memory_order_relaxed);
         nonempty_preads.fetch_add(1, std::memory_order_relaxed);
     }
+    return result;
+}
+
+extern "C" void* __real_mmap(void*, size_t, int, int, int, off_t);
+extern "C" void* __wrap_mmap(void* address, size_t bytes, int prot, int flags,
+                              int fd, off_t offset) {
+    auto* const tracked = tracked_mappings;
+    const bool capture = tracked != nullptr && tracked->capture &&
+                         (flags & MAP_ANONYMOUS) != 0;
+    if (capture && ++tracked->attempts == 2 && tracked->fail_spare) {
+        errno = ENOMEM;
+        return MAP_FAILED;
+    }
+    void* const result = __real_mmap(address, bytes, prot, flags, fd, offset);
+    if (capture && result != MAP_FAILED) {
+        if (tracked->count == tracked->maps.size()) {
+            tracked->error = true;
+        } else {
+            tracked->maps[tracked->count++] = {result, bytes, true};
+        }
+    }
+    return result;
+}
+
+extern "C" int __real_madvise(void*, size_t, int);
+extern "C" int __wrap_madvise(void* address, size_t bytes, int advice) {
+    if (tracked_mappings != nullptr && advice == MADV_DONTNEED) {
+        const auto begin = reinterpret_cast<uintptr_t>(address);
+        for (const auto& map : tracked_mappings->maps) {
+            const auto mapped = reinterpret_cast<uintptr_t>(map.address);
+            if (map.address != nullptr && begin < mapped + map.bytes &&
+                mapped < begin + bytes) {
+                ++tracked_mappings->discards;
+                if (!map.live || begin < mapped || bytes > map.bytes ||
+                    begin - mapped > map.bytes - bytes)
+                    tracked_mappings->error = true;
+            }
+        }
+    }
+    return __real_madvise(address, bytes, advice);
+}
+
+extern "C" int __real_munmap(void*, size_t);
+extern "C" int __wrap_munmap(void* address, size_t bytes) {
+    BufferMappings::Mapping* tracked = nullptr;
+    if (tracked_mappings != nullptr) {
+        for (auto& map : tracked_mappings->maps) {
+            if (map.address == address) {
+                tracked = &map;
+                if (!map.live || bytes != map.bytes ||
+                    (tracked_mappings->pipeline != nullptr &&
+                     tracked_mappings->pipeline->GetStats().active != 0))
+                    tracked_mappings->error = true;
+                break;
+            }
+        }
+    }
+    const int result = __real_munmap(address, bytes);
+    const int saved_errno = errno;
+    if (tracked != nullptr) {
+        tracked->live = result != 0;
+        // Check immediately, before a later allocation can reuse the address.
+        // One-page probes prove EVERY page is gone, not just one hole in a
+        // larger mincore range. This never dereferences an unmapped pointer.
+        for (size_t offset = 0; offset < bytes; offset += 4096) {
+            unsigned char resident = 0;
+            void* const page = reinterpret_cast<void*>(
+                reinterpret_cast<uintptr_t>(address) + offset);
+            if (::mincore(page, 4096, &resident) == 0 || errno != ENOMEM)
+                tracked_mappings->error = true;
+        }
+    }
+    errno = saved_errno;
     return result;
 }
 
@@ -123,11 +218,12 @@ bool Matches(const axiom::SortedRunReader::RecordView& view, const Record& recor
 bool CheckFixture(const Fixture& fixture, const std::vector<std::string>& paths,
                   const std::vector<bool>& expected_borrowed, bool prefetch,
                   size_t first_record = 0, bool skip_partial = false,
-                  uint64_t start_page = 0, size_t read_chunk_bytes = 0) {
+                  uint64_t start_page = 0, size_t read_chunk_bytes = 0,
+                  axiom::CompactionReadPipeline* pipeline = nullptr) {
     axiom::SortedRunReader reader;
     axiom::SortedRunReader copying_reader;
     if (!reader.Open(paths, "unused.vpmeta", skip_partial, start_page, prefetch,
-                     nullptr, read_chunk_bytes) ||
+                     pipeline, read_chunk_bytes) ||
         !copying_reader.Open(paths, "unused.vpmeta", skip_partial, start_page,
                              false, nullptr, read_chunk_bytes))
         return false;
@@ -191,6 +287,117 @@ bool CheckFixture(const Fixture& fixture, const std::vector<std::string>& paths,
     }
     reader.Close();
     return !reader.NextView(view, fallback_key, fallback_value);
+}
+
+bool CheckResidency(const BufferMappings& tracked, bool expected) {
+    std::array<unsigned char, kReadChunkPages> resident{};
+    for (size_t i = 0; i < tracked.count; ++i) {
+        const auto& map = tracked.maps[i];
+        if (!map.live || map.bytes / kPageSize > resident.size() ||
+            ::mincore(map.address, map.bytes, resident.data()) != 0)
+            return false;
+        for (size_t page = 0; page < map.bytes / kPageSize; ++page) {
+            if (((resident[page] & 1) != 0) != expected) {
+                std::cerr << "reader residency mismatch: buffer=" << i
+                          << " page=" << page << " expected=" << expected << '\n';
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool CheckBufferLifetime(const Fixture& fixture,
+                         const std::vector<std::string>& paths,
+                         axiom::CompactionReadPipeline* pipeline,
+                         bool prefetch, size_t chunk_bytes,
+                         bool early_close = false, bool fail_spare = false,
+                         uint64_t expected_async_reads = 0) {
+    BufferMappings tracked;
+    tracked.pipeline = pipeline;
+    tracked.fail_spare = fail_spare;
+    tracked_mappings = &tracked;
+    struct ResetTracker {
+        ~ResetTracker() { tracked_mappings = nullptr; }
+    } reset_tracker;
+    // Reader destruction precedes tracker destruction on every failure path.
+    axiom::SortedRunReader reader;
+    tracked.capture = true;
+    const bool opened = reader.Open(paths, "unused", false, 0, prefetch,
+                                    pipeline, chunk_bytes);
+    tracked.capture = false;
+    const size_t buffers = prefetch && !fail_spare ? 2 : 1;
+    if (!opened || tracked.error || tracked.count != buffers ||
+        tracked.attempts != (prefetch ? 2u : 1u)) {
+        std::cerr << "reader mapping count/open mismatch\n";
+        return false;
+    }
+    size_t mapped_bytes = 0;
+    for (size_t i = 0; i < tracked.count; ++i) {
+        if (tracked.maps[i].bytes != chunk_bytes) return false;
+        mapped_bytes += tracked.maps[i].bytes;
+    }
+    if (mapped_bytes != buffers * chunk_bytes ||
+        mapped_bytes > axiom::SortedRunReader::ResidentBufferBytes(
+                           prefetch, chunk_bytes) ||
+        !CheckResidency(tracked, pipeline != nullptr))
+        return false;
+
+    const auto before = pipeline == nullptr
+        ? axiom::CompactionReadPipeline::Stats{} : pipeline->GetStats();
+    reader.PrimePrefetch();
+    if (!early_close) {
+        std::vector<uint8_t> key, value;
+        axiom::SortedRunReader::RecordView view;
+        for (size_t i = 0; i < fixture.records.size(); ++i) {
+            if (!reader.NextView(view, key, value) ||
+                !Matches(view, fixture.records[i])) return false;
+            if (view.IsBorrowed()) {
+                const auto begin = reinterpret_cast<uintptr_t>(view.encoded_data);
+                bool inside_live_buffer = false;
+                for (size_t m = 0; m < tracked.count; ++m) {
+                    const auto& map = tracked.maps[m];
+                    const auto mapped = reinterpret_cast<uintptr_t>(map.address);
+                    if (map.live && begin >= mapped && view.encoded_size <= map.bytes &&
+                        begin - mapped <= map.bytes - view.encoded_size)
+                        inside_live_buffer = true;
+                }
+                if (!inside_live_buffer) return false;
+            }
+            reader.PrimePrefetch();
+            if (!Matches(view, fixture.records[i])) return false;
+            if (pipeline != nullptr && i % 256 == 0 &&
+                !CheckResidency(tracked, true)) return false;
+        }
+        if (reader.NextView(view, key, value)) return false;
+    }
+    if (pipeline != nullptr &&
+        (tracked.discards != 0 || !CheckResidency(tracked, true))) {
+        std::cerr << "cooperative reader discarded an admitted buffer\n";
+        return false;
+    }
+    if (pipeline == nullptr && !early_close && tracked.discards == 0) {
+        std::cerr << "legacy reader lost progressive buffer discard\n";
+        return false;
+    }
+    reader.Close();
+    if (reader.IsOpen() || tracked.error) return false;
+    for (size_t i = 0; i < tracked.count; ++i)
+        if (tracked.maps[i].live) return false;
+    if (pipeline != nullptr) {
+        const auto after = pipeline->GetStats();
+        if (after.active != 0 || after.kernel_inflight != 0 ||
+            after.submitted - before.submitted != after.completed - before.completed ||
+            (expected_async_reads != 0 &&
+             after.submitted - before.submitted != expected_async_reads) ||
+            ((!prefetch || fail_spare) && after.submitted != before.submitted)) {
+            std::cerr << "reader Close did not settle exact async ownership: submitted="
+                      << after.submitted - before.submitted << " completed="
+                      << after.completed - before.completed << '\n';
+            return false;
+        }
+    }
+    return true;
 }
 
 }  // namespace
@@ -393,6 +600,64 @@ int main() {
         std::cerr << "prefetched SST tail reread: bytes=" << pread_bytes.load()
                   << " nonempty-reads=" << nonempty_preads.load() << '\n';
         return 1;
+    }
+
+    // The legacy path still starts with lazy mappings and discards consumed
+    // prefixes/full chunks. The cooperative path instead prefaults only its
+    // EXISTING exact allocation and retains both buffers through every swap.
+    for (bool prefetch : {false, true}) {
+        if (!CheckBufferLifetime(aligned, {aligned_path.string()}, nullptr,
+                                 prefetch, kReadChunkPages * kPageSize))
+            return 1;
+    }
+    axiom::CompactionReadPipeline pipeline(/*max_inflight=*/2);
+    if (!pipeline.available()) {
+        std::cerr << "SKIP cooperative-only reader cases: io_uring unavailable; "
+                     "legacy borrowed-view cases passed\n";
+    } else {
+        for (size_t chunk_pages : {size_t{1}, size_t{3}, size_t{85}, size_t{256}}) {
+            if (!CheckBufferLifetime(aligned, {aligned_path.string()}, &pipeline,
+                                     true, chunk_pages * kPageSize)) return 1;
+        }
+        // A caller that cannot fund prefetch, and a tolerated spare mmap
+        // failure, must retain exactly ONE buffer and perform no async read.
+        if (!CheckBufferLifetime(aligned, {aligned_path.string()}, &pipeline,
+                                 false, 3 * kPageSize) ||
+            !CheckBufferLifetime(aligned, {aligned_path.string()}, &pipeline,
+                                 true, 3 * kPageSize, false, true) ||
+            // Close without consuming a submitted token must collect before
+            // either buffer is unmapped; the wrapper checks at EACH unmap.
+            !CheckBufferLifetime(aligned, {aligned_path.string()}, &pipeline,
+                                 true, 85 * kPageSize, true, false, 1)) return 1;
+
+        // The same borrowed-view/copy oracle covers physical page spanning,
+        // cross-refill fallback, short-SST rollover, and fixed-slot seeking
+        // while the actual cooperative pipeline owns the spare buffer.
+        if (!CheckFixture(pages, {pages_path.string()}, {true, true, true}, true,
+                          0, false, 0, 0, &pipeline) ||
+            !CheckFixture(pages, {pages_path.string()}, {true, false, true}, true,
+                          0, false, 0, kPageSize, &pipeline) ||
+            !CheckFixture(split, split_paths, {false, true}, true,
+                          0, false, 0, kPageSize, &pipeline) ||
+            !CheckFixture(split, split_paths, {false, true}, true,
+                          1, false, 16384, kPageSize, &pipeline)) return 1;
+
+        // Exactly two ring reads (3+1 pages) and the existing two-page sync
+        // first read after SST rollover prove the clipped final prefetch was
+        // consumed, not reread. A zero-byte EOF probe is not a payload read.
+        pread_bytes.store(0, std::memory_order_relaxed);
+        nonempty_preads.store(0, std::memory_order_relaxed);
+        count_preads.store(true, std::memory_order_relaxed);
+        const bool async_tail_ok = CheckBufferLifetime(
+            tail, {tail_first.string(), tail_second.string()}, &pipeline,
+            true, 3 * kPageSize, false, false, 2);
+        count_preads.store(false, std::memory_order_relaxed);
+        if (!async_tail_ok || pread_bytes.load(std::memory_order_relaxed) != 2 * kPageSize ||
+            nonempty_preads.load(std::memory_order_relaxed) != 1) {
+            std::cerr << "cooperative short-SST tail reread or ownership mismatch\n";
+            return 1;
+        }
+        std::cout << "cooperative prefault/reuse, exact buffers, and Close lifetime passed\n";
     }
 
     std::cout << "sorted-run borrowed-view test passed\n";

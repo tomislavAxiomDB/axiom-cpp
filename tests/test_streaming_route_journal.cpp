@@ -1,4 +1,5 @@
 #include "streaming_route_journal.h"
+#include "streaming_route_admission.h"
 
 #include <filesystem>
 #include <iostream>
@@ -474,6 +475,131 @@ static void CheckPublishedBatchReadFailures(const std::string& directory) {
             "truncated batch block advanced the read cursor");
 }
 
+static void CheckPartialBatchBeforeFinish(const std::string& directory) {
+    using Journal = axiom::detail::StreamingRouteJournal;
+    using axiom::detail::PlanStreamingRouteBatchRecords;
+    constexpr size_t producers = 3;
+    constexpr size_t width = 9;
+    axiom::CompactionRoutePipeline pipeline(1);
+    {
+        Journal journal(directory + "/partial-before-finish.route",
+                        width, &pipeline, false, producers);
+        const size_t full = journal.block_records();
+        const size_t target = 4u * full;
+        const size_t half = 2u * full;
+        size_t appended = 0;
+        auto append_until = [&](size_t end) {
+            for (; appended < end; ++appended) {
+                const size_t producer = appended % 2u;
+                const uint64_t page = appended < half
+                    ? (producer == 0 ? 100u : 7u)
+                    : (producer == 0 ? 200u : 11u);
+                auto* mask = journal.Append(UINT64_C(0xbef0000000000000) + appended,
+                                             page, producer);
+                for (size_t byte = 0; byte < width; ++byte)
+                    mask[byte] = static_cast<uint8_t>(
+                        appended * 31u + byte * 73u + (appended >> 8u));
+            }
+        };
+        append_until(half + 17u);
+        Require(journal.readable_records() == half &&
+                    journal.pending_records() == half + 17u &&
+                    journal.written_bytes() == 2u * Journal::kBlockBytes,
+                "partial admission fixture exposed its mutable writer tail");
+        Require(PlanStreamingRouteBatchRecords(journal.readable_records(), target,
+                                               full, false, false) == 0,
+                "ordinary admission should still wait for the full target");
+        const size_t first_take = PlanStreamingRouteBatchRecords(
+            journal.readable_records(), target, full, false, true);
+        Require(first_take == half && first_take < target,
+                "half-capacity sealed prefix was withheld before producer EOF");
+        std::array<uint64_t, producers> pages{100, 6, 0};
+        auto frontier = [&](size_t producer) { return pages[producer]; };
+        Require(!journal.BeginPublishedBatch(first_take, producers, frontier) &&
+                    journal.pending_records() == half + 17u,
+                "partial target bypassed its contributing producer frontier");
+        pages[1] = 7;
+        const auto first = journal.BeginPublishedBatch(first_take, producers, frontier);
+        Require(first && first->first_record == 0 && first->first_offset == 0 &&
+                    first->records == half && first->block_count == 2,
+                "published partial target did not capture its exact extent");
+        size_t seen = 0;
+        uint64_t physical_read = 0;
+        auto read_block = [&](const Journal::PublishedBatchReadExtent& extent,
+                              size_t block) {
+            const auto view = journal.ReadPublishedBatchBlock(
+                extent, block, journal.BatchReadBuffer(), producers, frontier);
+            Require(view.ahead_of_global_minimum,
+                    "unrelated unpublished producer blocked the admitted prefix");
+            for (size_t i = 0; i < view.count; ++i, ++seen) {
+                const auto* record = view.records + i * (8u + width);
+                uint64_t hash;
+                std::memcpy(&hash, record, sizeof(hash));
+                Require(hash == UINT64_C(0xbef0000000000000) + seen,
+                        "partial admission lost, repeated or reordered a route");
+                for (size_t byte = 0; byte < width; ++byte)
+                    Require(record[8u + byte] == static_cast<uint8_t>(
+                                seen * 31u + byte * 73u + (seen >> 8u)),
+                            "partial admission detached exact wide provenance");
+            }
+            physical_read += view.physical_read_bytes;
+        };
+        read_block(*first, 0);
+        // Appender ownership can progress while a consumer extent is live.
+        // Its mutable tail must neither change that extent nor require Finish.
+        append_until(target + 31u);
+        read_block(*first, 1);
+        journal.CommitPublishedBatch(*first);
+        Require(seen == half && journal.readable_records() == half &&
+                    journal.pending_records() == half + 31u,
+                "partial commit consumed a later append or the mutable tail");
+
+        // A new generation of appends also remains legal after partial commit.
+        const size_t total = 5u * full + 13u;
+        append_until(total);
+        const size_t second_take = PlanStreamingRouteBatchRecords(
+            journal.readable_records(), target, full, false, true);
+        Require(second_take == 3u * full &&
+                    !journal.BeginPublishedBatch(second_take, producers, frontier),
+                "later partial target ignored its own producer requirements");
+        pages = {200, 11, 0};
+        const auto second = journal.BeginPublishedBatch(second_take, producers, frontier);
+        Require(second && second->first_record == half &&
+                    second->first_offset == 2u * Journal::kBlockBytes &&
+                    second->block_count == 3,
+                "later partial target did not retain the advanced journal cursor");
+        for (size_t block = 0; block < second->block_count; ++block)
+            read_block(*second, block);
+        journal.CommitPublishedBatch(*second);
+        Require(journal.readable_records() == 0 && journal.pending_records() == 13 &&
+                    !journal.BeginPublishedBatch(13, producers, frontier) &&
+                    journal.physical_written_bytes() == 5u * Journal::kBlockBytes &&
+                    journal.written_bytes() == 5u * Journal::kBlockBytes,
+                "pre-EOF consumption sealed or exposed the mutable writer tail");
+        journal.Finish();
+        const size_t tail_take = PlanStreamingRouteBatchRecords(
+            journal.readable_records(), target, full, true, false);
+        Require(tail_take == 13, "final drain withheld the small terminal block");
+        const auto tail = journal.BeginPublishedBatch(tail_take, producers, frontier);
+        Require(tail && tail->first_record == 5u * full && tail->block_count == 1,
+                "final RAM tail did not follow both partial consumer extents");
+        read_block(*tail, 0);
+        journal.CommitPublishedBatch(*tail);
+        Require(seen == total && journal.pending_records() == 0 &&
+                    journal.readable_records() == 0 &&
+                    physical_read == 5u * Journal::kBlockBytes &&
+                    journal.physical_written_bytes() == physical_read &&
+                    journal.written_bytes() == 6u * Journal::kBlockBytes,
+                "partial/final drain lost routes or added a terminal disk round trip");
+        Require(pipeline.GetStats().scratch_write_bytes == physical_read &&
+                    pipeline.GetStats().scratch_read_bytes == physical_read + 8192u &&
+                    pipeline.GetStats().scratch_live_bytes == physical_read,
+                "partial admission changed aligned probe/data memory accounting");
+    }
+    Require(pipeline.GetStats().scratch_live_bytes == 0,
+            "partial-admission journal did not release physical scratch");
+}
+
 int main() {
     using Journal = axiom::detail::StreamingRouteJournal;
     char directory[] = "/tmp/axiom-stream-journal-XXXXXX";
@@ -487,6 +613,7 @@ int main() {
     CheckTerminalRamHandoff(directory);
     CheckPublishedBatchReadFailures(directory);
     Check128ProducerBatch(directory);
+    CheckPartialBatchBeforeFinish(directory);
     axiom::CompactionRoutePipeline pipeline(2);
     for (const size_t mask_bytes : {size_t{1}, size_t{2}, size_t{9}}) {
         const std::string path = std::string(directory) + "/test-bottom-epoch-stream.route";

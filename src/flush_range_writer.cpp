@@ -1,4 +1,5 @@
 #include "flush_range_writer.h"
+#include "storage_io.h"
 
 #include "async_page_writer.h"
 #include "byte_key_order.h"
@@ -50,11 +51,11 @@ bool ThreadCpuTime(uint64_t* ns) {
 
 struct OwnedFd {
     int value = -1;
-    ~OwnedFd() { if (value >= 0) (void)::close(value); }
+    ~OwnedFd() { if (value >= 0) (void)axiom::storage::close(value); }
     void Close() {
         const int closing = value;
         value = -1;
-        if (closing >= 0 && ::close(closing) != 0) FailErrno();
+        if (closing >= 0 && axiom::storage::close(closing) != 0) FailErrno();
     }
 };
 
@@ -172,13 +173,17 @@ void WriteRange(const FlushRangeWriteOptions& o, FlushRangeWriteResult& result) 
         // truncating another lane's (or an existing authoritative) file.
         if (result.metadata.sstable_ids.size() == result.metadata.sstable_ids.capacity())
             result.metadata.sstable_ids.reserve(result.metadata.sstable_ids.size() + 1);
-        sstable.value = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_DIRECT, 0644);
+        sstable.value = axiom::storage::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_DIRECT, 0644);
         if (sstable.value < 0) FailErrno();
         result.metadata.sstable_ids.push_back(sstable_id);
     };
     open_sstable();
     const size_t buffer_bytes = kPageBytes * o.pages_before_flush;
-    AsyncPageWriter writer(buffer_bytes, kRangeWriteBuffers);
+    // Two existing buffers per lane (four per logical flush) remain the full
+    // allowance. Only the submitted prefix is modified below; reuse restores
+    // its zeros after completion and releases idle pages at every SST Drain.
+    AsyncPageWriter writer(buffer_bytes, kRangeWriteBuffers,
+        IoAccount::kFlushWrite, AsyncPageWriter::RecyclePolicy::kReuseUntilDrain);
     if (writer.alloc_failed()) Fail(std::errc::not_enough_memory);
     auto& profile = result.telemetry;
     const auto acquire = [&] {
@@ -237,7 +242,7 @@ void WriteRange(const FlushRangeWriteOptions& o, FlushRangeWriteResult& result) 
         if (drain_error != 0)
             throw std::system_error(drain_error, std::system_category());
         start = Clock::now();
-        const int sync_result = ::fsync(sstable.value);
+        const int sync_result = axiom::storage::fsync(sstable.value);
         profile.sstable_fsync_ns += Elapsed(start);
         if (sync_result != 0) FailErrno();
         if (o.persist_witness) {

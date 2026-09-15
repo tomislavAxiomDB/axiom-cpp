@@ -3,11 +3,160 @@
 
 #include <cstdint>
 #include <atomic>
+#include <array>
+#include <cerrno>
+#include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <fcntl.h>
 #include <iostream>
 #include <thread>
+#include <linux/fs.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <unistd.h>
+
+namespace {
+
+struct Mapping {
+    explicit Mapping(size_t size, int fd = -1)
+        : bytes(size), data(::mmap(nullptr, size, PROT_READ | PROT_WRITE,
+              MAP_PRIVATE | (fd < 0 ? MAP_ANONYMOUS : 0), fd, 0)) {}
+    ~Mapping() { if (data != MAP_FAILED) (void)::munmap(data, bytes); }
+    Mapping(const Mapping&) = delete;
+    Mapping& operator=(const Mapping&) = delete;
+    size_t bytes;
+    void* data;
+};
+
+bool ResidentLedger(const axiom::ProcessMemorySnapshot& snapshot) {
+    return snapshot.valid && !snapshot.full_details_valid &&
+        snapshot.resident_scan_calls != 0 &&
+        snapshot.source == axiom::ProcessMemorySource::kPagemapScan &&
+        std::strcmp(axiom::ProcessMemorySourceName(snapshot.source),
+                    "pagemap-scan") == 0 &&
+        snapshot.total.pss_kib == 0 && snapshot.total.private_clean_kib == 0 &&
+        snapshot.total.private_dirty_kib == 0 && snapshot.total.shared_clean_kib == 0 &&
+        snapshot.total.shared_dirty_kib == 0 &&
+        snapshot.Classified().virtual_kib == snapshot.total.virtual_kib &&
+        snapshot.Classified().rss_kib == snapshot.total.rss_kib &&
+        snapshot.Classified().anonymous_kib == snapshot.total.anonymous_kib &&
+        snapshot.Classified().swap_kib == snapshot.total.swap_kib;
+}
+
+bool CheckResidentSnapshots() {
+#if defined(PAGEMAP_SCAN) && defined(PAGE_IS_PFNZERO)
+    constexpr size_t page = 4096;
+    // A >256 MiB VA span exercises bounded walks. More than 256 separated
+    // populated runs exercise fixed-output-vector exhaustion and walk_end.
+    constexpr size_t sparse_bytes = 512u << 20;
+    Mapping sparse(sparse_bytes);
+    Mapping zero(2u << 20);
+    Mapping huge(4u << 20);
+    if (sparse.data == MAP_FAILED || zero.data == MAP_FAILED ||
+        huge.data == MAP_FAILED) return false;
+    page_region region{};
+    pm_scan_arg supported{};
+    supported.size = sizeof(supported);
+    supported.start = reinterpret_cast<uintptr_t>(sparse.data);
+    supported.end = supported.start + page;
+    supported.vec = reinterpret_cast<uintptr_t>(&region);
+    supported.vec_len = 1;
+    supported.category_mask = PAGE_IS_PRESENT;
+    supported.return_mask = PAGE_IS_PRESENT;
+    const int pmfd = ::open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
+    if (pmfd < 0) return false;
+    const int available = ::ioctl(pmfd, PAGEMAP_SCAN, &supported);
+    const int saved_errno = errno;
+    ::close(pmfd);
+    if (available < 0 && (saved_errno == ENOTTY || saved_errno == EINVAL)) {
+        std::cout << "SKIP resident-only ledger: kernel lacks PAGEMAP_SCAN\n";
+        return true;
+    }
+    if (available < 0) return false;
+
+    NameAnonymousVma(sparse.data, sparse.bytes, "rinne-megaslab");
+    NameAnonymousVma(zero.data, zero.bytes, "rinne-slab-meta");
+    NameAnonymousVma(huge.data, huge.bytes, "rinne-large-region");
+    if (::madvise(sparse.data, sparse.bytes, MADV_NOHUGEPAGE) != 0)
+        return false;
+    auto* sparse_pages = static_cast<volatile uint8_t*>(sparse.data);
+    for (size_t i = 0; i < 1024; i += 2) sparse_pages[i * page] = 1;
+    sparse_pages[sparse.bytes - page] = 1;
+    // Reading anonymous zeros creates present shared-zero PTEs but NO RSS.
+    // Disable THP for this oracle so its exact 4 KiB residency is deterministic.
+    if (::madvise(zero.data, zero.bytes, MADV_NOHUGEPAGE) != 0) return false;
+    const auto* zero_pages = static_cast<volatile uint8_t*>(zero.data);
+    uint8_t zeros = 0;
+    for (size_t offset = 0; offset < zero.bytes; offset += page)
+        zeros = static_cast<uint8_t>(zeros | zero_pages[offset]);
+    if (zeros != 0) return false;
+
+    constexpr uintptr_t huge_bytes = 2u << 20;
+    const uintptr_t huge_start = (reinterpret_cast<uintptr_t>(huge.data) +
+                                  huge_bytes - 1) & ~(huge_bytes - 1);
+    void* const huge_span = reinterpret_cast<void*>(huge_start);
+    if (::madvise(huge_span, huge_bytes, MADV_HUGEPAGE) != 0) return false;
+    auto* huge_pages = static_cast<volatile uint8_t*>(huge_span);
+    for (size_t offset = 0; offset < huge_bytes; offset += page)
+        huge_pages[offset] = 1;
+#ifdef MADV_COLLAPSE
+    // Promotion is best effort: constrained/THP-disabled hosts still exercise
+    // the same resident-byte oracle with ordinary PTEs rather than skipping it.
+    (void)::madvise(huge_span, huge_bytes, MADV_COLLAPSE);
+#endif
+
+    const auto full = axiom::ReadProcessMemorySnapshot();
+    const auto resident = axiom::ReadProcessMemoryResidentSnapshot();
+    if (!full.valid || !full.full_details_valid || !ResidentLedger(resident) ||
+        resident.rinne_megaslab.rss_kib != 513 * 4 ||
+        resident.rinne_megaslab.rss_kib != full.rinne_megaslab.rss_kib ||
+        resident.rinne_slab_meta.rss_kib != 0 || full.rinne_slab_meta.rss_kib != 0 ||
+        resident.rinne_large_regions.rss_kib != 2048 ||
+        resident.rinne_large_regions.rss_kib != full.rinne_large_regions.rss_kib ||
+        resident.RinneTotal().rss_kib != full.RinneTotal().rss_kib) {
+        std::cerr << "resident sparse/zero/THP oracle failed: valid=" << resident.valid
+                  << " sparse=" << resident.rinne_megaslab.rss_kib
+                  << " zero=" << resident.rinne_slab_meta.rss_kib
+                  << " huge=" << resident.rinne_large_regions.rss_kib << '\n';
+        return false;
+    }
+    if (::madvise(sparse.data, sparse.bytes, MADV_DONTNEED) != 0) return false;
+    const auto discarded = axiom::ReadProcessMemoryResidentSnapshot();
+    if (!ResidentLedger(discarded) || discarded.rinne_megaslab.rss_kib != 0)
+        return false;
+
+    // Private file COW must contribute anonymous RSS even though the VMA is
+    // still classified file_backed by pathname. Compare only this stable
+    // category, not process-wide RSS changed by the sampler's own stack/heap.
+    std::FILE* file = std::tmpfile();
+    if (file == nullptr) return false;
+    struct CloseFile { std::FILE* file; ~CloseFile() { std::fclose(file); } } close{file};
+    std::array<uint8_t, page * 2> file_bytes{};
+    file_bytes.fill(0x5a);
+    if (::pwrite(::fileno(file), file_bytes.data(), file_bytes.size(), 0) !=
+        static_cast<ssize_t>(file_bytes.size())) return false;
+    Mapping cow(file_bytes.size(), ::fileno(file));
+    if (cow.data == MAP_FAILED) return false;
+    auto* cow_pages = static_cast<volatile uint8_t*>(cow.data);
+    if (cow_pages[0] != 0x5a) return false;
+    cow_pages[page] = 0x7b;
+    const auto cow_full = axiom::ReadProcessMemorySnapshot();
+    const auto cow_resident = axiom::ReadProcessMemoryResidentSnapshot();
+    if (!ResidentLedger(cow_resident) || !cow_full.valid ||
+        cow_resident.file_backed.anonymous_kib != cow_full.file_backed.anonymous_kib ||
+        cow_resident.file_backed.anonymous_kib < 4 ||
+        cow_resident.file_backed.rss_kib < 8)
+        return false;
+    return true;
+#else
+    std::cout << "SKIP resident-only ledger: build headers lack PAGEMAP_SCAN\n";
+    return true;
+#endif
+}
+
+}  // namespace
 
 int main() {
     const std::filesystem::path synthetic_path =
@@ -37,7 +186,9 @@ int main() {
         axiom::ReadProcessMemorySnapshotFile(synthetic_path.string());
     std::error_code remove_error;
     std::filesystem::remove(synthetic_path, remove_error);
-    if (!synthetic.valid ||
+    if (!synthetic.valid || !synthetic.full_details_valid ||
+        synthetic.resident_scan_calls != 0 || synthetic.resident_scan_max_ns != 0 ||
+        synthetic.source != axiom::ProcessMemorySource::kSmaps ||
         synthetic.glibc_nonmain_arenas.virtual_kib != 212992 ||
         synthetic.glibc_nonmain_arenas.rss_kib != 3072 ||
         synthetic.glibc_nonmain_arena_reservations.virtual_kib != 49152 ||
@@ -188,6 +339,10 @@ int main() {
             with_topology.total.virtual_kib) {
         std::cerr << "TRL topology VMA was not attributed: growth_kib="
                   << topology_growth << '\n';
+        return 1;
+    }
+    if (!CheckResidentSnapshots()) {
+        std::cerr << "resident-only process ledger test failed\n";
         return 1;
     }
     std::cout << "Process memory ledger test passed\n";

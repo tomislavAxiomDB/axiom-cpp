@@ -1,0 +1,54 @@
+// Run with bpftrace -c /home/ubuntu/axiom-cpp/build-storage/read_buffer_reuse_probe.
+// Fixed binary path is intentional: this is a bounded local mechanism probe,
+// not instrumentation installed in a production benchmark. Modes: 1 discard,
+// 2 prefault + reuse. Counters include only the probe's shared read service.
+uprobe:/home/ubuntu/axiom-cpp/build-storage/read_buffer_reuse_probe:ReadBufferProbePhase
+/pid == cpid/
+{
+    @phase = arg0 + 1;
+}
+
+kprobe:pin_user_pages_fast
+/pid == cpid && comm == "axiom-cmp-io" && @phase/
+{
+    @pin_start[tid] = nsecs;
+    @pin_calls[@phase] = count();
+}
+
+kprobe:__gup_longterm_locked
+/@pin_start[tid]/
+{
+    @slow_gup_calls[@phase] = count();
+}
+
+tracepoint:mmap_lock:mmap_lock_start_locking
+/@pin_start[tid] && !args.write/
+{
+    @lock_start[tid] = nsecs;
+}
+
+tracepoint:mmap_lock:mmap_lock_acquire_returned
+/@lock_start[tid]/
+{
+    $ns = nsecs - @lock_start[tid];
+    @mmap_read_acquire_calls[@phase] = count();
+    @mmap_read_acquire_ns[@phase] = sum($ns);
+    @mmap_read_acquire_us[@phase] = hist($ns / 1000);
+    delete(@lock_start[tid]);
+}
+
+kretprobe:pin_user_pages_fast
+/@pin_start[tid]/
+{
+    $ns = nsecs - @pin_start[tid];
+    @pin_ns[@phase] = sum($ns);
+    @pin_us[@phase] = hist($ns / 1000);
+    delete(@pin_start[tid]);
+}
+
+END
+{
+    clear(@phase);
+    clear(@pin_start);
+    clear(@lock_start);
+}

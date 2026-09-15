@@ -1,4 +1,5 @@
 #include "compaction_read_pipeline.h"
+#include "storage_io.h"
 
 #include "io_account.h"
 #include "vma_name.h"
@@ -14,6 +15,7 @@
 #include <climits>
 #include <condition_variable>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -31,6 +33,8 @@ struct CompactionReadPipeline::State {
         void* buffer = nullptr;
         size_t bytes = 0;
         off_t offset = 0;
+        size_t done_bytes = 0;
+        size_t submitted_bytes = 0;
         std::unique_ptr<IoScope> accounting;
         ssize_t result = -1;
         bool complete = false;
@@ -142,15 +146,31 @@ struct CompactionReadPipeline::State {
     }
 
     void SubmitKernel(const std::shared_ptr<Request>& request) {
+        storage::ReadExtent extent;
+        for (;;) {
+            if (!storage::MapRead(request->fd, request->offset + request->done_bytes,
+                                  request->bytes - request->done_bytes, extent)) {
+                Finish(request, -errno);
+                return;
+            }
+            if (!extent.bytes || !extent.zero) break;
+            std::memset(static_cast<char*>(request->buffer) + request->done_bytes, 0, extent.bytes);
+            request->done_bytes += extent.bytes;
+        }
+        if (!extent.bytes) {
+            Finish(request, static_cast<ssize_t>(request->done_bytes));
+            return;
+        }
+        request->submitted_bytes = extent.bytes;
         io_uring_sqe* sqe = io_uring_get_sqe(&ring);
         if (sqe == nullptr) {
             // Every earlier SQE is submitted immediately and accepted depth
             // never exceeds the ring size. This is an internal shape violation.
             std::abort();
         }
-        io_uring_prep_read(sqe, request->fd, request->buffer,
-                           static_cast<unsigned>(request->bytes),
-                           request->offset);
+        io_uring_prep_read(sqe, extent.fd,
+                           static_cast<char*>(request->buffer) + request->done_bytes,
+                           static_cast<unsigned>(extent.bytes), extent.offset);
         io_uring_sqe_set_data64(sqe, request->token);
         int submit_result;
         do {
@@ -184,7 +204,22 @@ struct CompactionReadPipeline::State {
             const auto it = requests.find(token);
             if (it == requests.end() || kernel_inflight == 0) std::abort();
             request = it->second;
+            --kernel_inflight;
         }
+
+        if (result > 0) request->done_bytes += static_cast<size_t>(result);
+        if (result > 0 && size_t(result) == request->submitted_bytes &&
+            request->done_bytes < request->bytes) {
+            // Continue on the SAME token/accounting credit. No worker waits
+            // here and other cursors retain their existing ring concurrency.
+            SubmitKernel(request);
+            return true;
+        }
+        Finish(request, result < 0 ? result : static_cast<ssize_t>(request->done_bytes));
+        return true;
+    }
+
+    void Finish(const std::shared_ptr<Request>& request, ssize_t result) {
 
         // A scheduler slot describes a kernel operation, not the time until a
         // cursor next asks for its data. Settle at CQE harvest before making
@@ -196,14 +231,12 @@ struct CompactionReadPipeline::State {
             std::lock_guard<std::mutex> lock(mutex);
             request->result = result;
             request->complete = true;
-            --kernel_inflight;
             if (active == 0) std::abort();
             --active;
             ++completed;
         }
         request->completion.notify_all();
         capacity_available.notify_one();
-        return true;
     }
 
     const size_t capacity;

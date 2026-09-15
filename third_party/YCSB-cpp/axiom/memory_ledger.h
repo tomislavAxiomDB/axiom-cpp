@@ -19,7 +19,7 @@ class AxiomMemoryLedger {
   AxiomMemoryLedger& operator=(const AxiomMemoryLedger&) = delete;
 
   void Start(const std::string& path, uint64_t interval_ms,
-             uint64_t record_count);
+             uint64_t record_count, bool resident_only = true);
   void MaybeCapture(
       axiom::Database* db,
       const axiom::ProcessMemorySnapshot* process_memory = nullptr);

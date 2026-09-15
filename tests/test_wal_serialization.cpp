@@ -1,5 +1,6 @@
 #include "varint.h"
 #include "wal.h"
+#include "storage_io.h"
 
 #include <array>
 #include <cstdint>
@@ -39,7 +40,9 @@ void AppendRecord(std::vector<uint8_t>& out, uint64_t sequence,
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    const bool pool = argc == 2 && std::string(argv[1]) == "--pool";
+    if (argc != 1 && !pool) return 2;
     // Keep this wire-format test independent of optional I/O experiments.
     ::setenv("AXIOM_WAL_DIRECT", "0", 1);
     ::setenv("AXIOM_WAL_SFR", "0", 1);
@@ -63,7 +66,18 @@ int main() {
         return 1;
     }
 
-    const std::filesystem::path wal_path = test_dir / "wire.wal";
+    // Run the identical wire-format assertions through a direct-I/O pool too.
+    // Mount is destroyed before the host-directory cleanup above.
+    std::unique_ptr<axiom::storage::Mount> mount;
+    const auto logical_root = pool ? test_dir / "logical" : test_dir;
+    if (pool) {
+        const auto backing = (test_dir / "pool.bin").string();
+        axiom::storage::CreatePrewrittenFile(backing, 64ull << 20);
+        mount = std::make_unique<axiom::storage::Mount>(
+            logical_root.string(), axiom::storage::Options{
+                axiom::storage::Backend::PrewrittenFile, backing});
+    }
+    const std::filesystem::path wal_path = logical_root / "wire.wal";
     const std::vector<uint8_t> key_a{};
     const std::vector<uint8_t> value_a(127, 0xa1);
     const std::vector<uint8_t> key_b(128, 0xb2);
@@ -111,7 +125,7 @@ int main() {
         }
     }
 
-    std::ifstream input(wal_path, std::ios::binary);
+    axiom::storage::ifstream input(wal_path, std::ios::binary);
     const std::vector<uint8_t> actual{
         std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
     if (actual != expected) {

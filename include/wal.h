@@ -7,10 +7,13 @@
 #include <vector>
 #include <mutex>
 #include <atomic>
+#include <memory>
 #include <system_error>
 #include "mmap_large_allocator.h"
 
 namespace axiom {
+
+class WalWritePipeline;
 
 // Configuration for WAL behavior
 struct WALConfig {
@@ -136,12 +139,30 @@ public:
     // Return a duplicate descriptor for an asynchronous durability barrier.
     // The duplicate keeps the current WAL inode alive across rotation/close;
     // fsync on it has the same durability effect as fsync on wal_fd_.
-    // Returns -1 with errno set when no live descriptor can be duplicated.
+    // Pool mode drains its write pipeline, but requires FlushRaw(false) first
+    // if the serialization buffer is nonempty (EBUSY otherwise).
+    // Returns -1 with errno set on publication failure or no live descriptor.
     int DuplicateFileDescriptor() const;
+
+    struct WritePipelineTotals {
+        uint64_t submitted_blocks = 0;
+        uint64_t completed_blocks = 0;
+        uint64_t peak_active_writers = 0;
+        uint64_t live_buffer_bytes = 0;
+        uint64_t peak_buffer_bytes = 0;
+        uint64_t errors = 0;
+    };
+    // Process totals for pool-WAL payload/workers only; no per-entry updates.
+    static WritePipelineTotals GetWritePipelineTotals();
 
     // Force flush any buffered writes
     // Useful for shutdown or explicit durability
     std::error_code Flush();
+
+    // Final lifecycle boundary; caller excludes concurrent appends, as for
+    // destruction. Drains writes, persists the footer, and joins workers before
+    // closing descriptors. Idempotent and returns any finalization failure.
+    std::error_code Close();
     
     // Get current configuration
     const WALConfig& GetConfig() const { return config_; }
@@ -173,6 +194,14 @@ private:
     
     // File descriptor for WAL file
     int wal_fd_;
+
+    // Pool mode only: four concurrent 64KiB jobs and one 64KiB packing stage.
+    // Explicit publication boundaries drain jobs and publish the exact partial
+    // suffix. Directory mode keeps its existing write()/durability behavior.
+    std::unique_ptr<WalWritePipeline> write_pipeline_;
+    std::error_code pipeline_open_error_;
+    bool closed_ = false;
+    std::error_code close_error_;
     
     // ---- O_DIRECT WAL (AXIOM_WAL_DIRECT=1, default OFF) --------------------
     // WHY. This WAL is the only BUFFERED writer in the system (flush.cpp:120 and
@@ -221,7 +250,8 @@ private:
     std::error_code AppendLocked(const uint8_t* key, size_t key_len,
                                  const uint8_t* value, size_t value_len,
                                  uint64_t sequence_number, bool fsync_on_flush);
-    std::error_code FlushFlatLocked(bool fsync_now);
+    std::error_code FlushFlatLocked(bool fsync_now, bool defer_pool_drain = false);
+    std::error_code EnsureWritePipelineLocked();
     std::error_code SyncFile();
     std::error_code WriteHeader(uint64_t first_sequence_number);
     std::error_code OpenWALFile();

@@ -72,6 +72,43 @@ struct TRLMapFlushLazyBatchTestAccess {
         return map.value_entries_[value].load(std::memory_order_relaxed);
     }
 
+    struct ReplacementGeometry {
+        uint32_t resident_count;
+        uint32_t bits_per_entry;
+        size_t heap_bytes;
+        size_t block_bytes;
+        size_t handle_bytes;
+        size_t charged_bytes() const { return block_bytes + handle_bytes; }
+    };
+
+    static ReplacementGeometry StagedSingleReplacement(
+        TRLMap& map, uint64_t hash, uint16_t value) {
+        auto freeze = map.AcquireSweepWidthFreeze();
+        std::lock_guard<std::mutex> writer(map.widen_mutex_);
+        const auto* migration = map.layout_->mig;
+        if (migration == nullptr || !migration->lazy_regeneration_widen)
+            throw std::runtime_error("replacement fixture has no staged namespace");
+        uint32_t level_index = 0;
+        const uint64_t slot = map.GlobalSlotForHashAndValueWithLevels(
+            hash, value, migration->staging_levels, &level_index, nullptr);
+        const auto& level = migration->staging_levels[level_index];
+        const uint64_t index = TrlSlotChunkIndex(slot);
+        TRLMap::LockLevelChunk(level, index);
+        const Chunk* chunk = TRLMap::LoadLevelChunk(level, index);
+        const uint32_t count = chunk == nullptr ? 0 : chunk->elementCount;
+        TRLMap::UnlockLevelChunk(level, index);
+        if (count == 0)
+            throw std::runtime_error("replacement fixture has no resident child");
+        // Match HeapAllocationSize(newCount, bpe): entry capacity rounded to
+        // four, packed bytes rounded to 16, then the actual allocator class
+        // and handle charge. Read the migrated BPE; old geometry is not valid.
+        const size_t capacity = (size_t{count} + 1u + 3u) & ~size_t{3};
+        const size_t packed = (capacity * level.bitsPerEntry + 7u) / 8u;
+        const size_t heap = (packed + 15u) & ~size_t{15};
+        return {count, level.bitsPerEntry, heap,
+                TrlEntriesRequestBlockSize(heap), TrlEntriesHandleSlotBytes()};
+    }
+
     using PhysicalImage = std::vector<std::vector<uint8_t>>;
     static PhysicalImage Snapshot(TRLMap& map) {
         auto freeze = map.AcquireSweepWidthFreeze();
@@ -286,12 +323,21 @@ void CheckMixed(unsigned promoted, bool entirely_redirected) {
             "ordinary dense redirect changed routing allocation structure");
 }
 
-void CheckBudgetFallback(bool refused_first) {
+void CheckSectionCredit(bool sparse_first, bool fund_sparse_parent) {
     constexpr unsigned promoted = 2;
     const auto config = Config(promoted);
     Map candidate(std::vector<Map::LevelConfig>{config});
     Map reference(std::vector<Map::LevelConfig>{config});
-    const auto residents = Batch(config, {0, 2}, promoted, 37, 0x4255444745545245);
+    const size_t funded_parent = sparse_first ? 2 : 0;
+    const size_t sparse_parent = sparse_first ? 0 : 2;
+    auto residents = Batch(config, {funded_parent}, promoted, 37, 0x4255444745545245);
+    // At the actual staged 5 BPE, 1024 repetitions need only a 7064-byte
+    // replacement, which fits the 7688-byte section credit. Doubling leaves
+    // 22122 residents in the selected child: even its unrounded 13828 packed
+    // bytes exceed the credit. Assert the allocator-rounded geometry below.
+    const auto sparse_residents = Batch(config, {sparse_parent}, promoted,
+        fund_sparse_parent ? 37 : 2048, 0x5350415253455245);
+    residents.insert(residents.end(), sparse_residents.begin(), sparse_residents.end());
     for (auto* map : {&candidate, &reference}) {
         map->SetInsertDeltaCap(0);
         auto copy = residents;
@@ -303,22 +349,61 @@ void CheckBudgetFallback(bool refused_first) {
         Require(Access::MigrateParent(*map, 0) && Access::MigrateParent(*map, 2),
                 "fallback fixture did not migrate both parents");
     const auto authority = Access::Authority(candidate);
-    const size_t funded_parent = refused_first ? 2 : 0;
-    const size_t refused_parent = refused_first ? 0 : 2;
     auto incoming = Batch(config, {funded_parent}, promoted, 53, 0x46554e444544494e);
     const size_t funded_count = incoming.size();
-    incoming.push_back(Hash(config, refused_parent, 17, 0, promoted, 0x74696e79));
+    const uint64_t sparse_hash =
+        Hash(config, sparse_parent, 17, 0, promoted, 0x74696e79);
+    incoming.push_back(sparse_hash);
+    const auto replacement = Access::StagedSingleReplacement(
+        candidate, sparse_hash, kIncoming);
+    const size_t section_credit = incoming.size() * sizeof(uint64_t);
     const auto stats = Access::Section(candidate, incoming, kIncoming);
     Access::Scalar(reference, incoming, kIncoming);
-    // One incoming hash provides only eight bytes of credit, less than the
-    // resident child's replacement. If refusal is first, the retained
-    // deferred allocation forbids dense work in the later, otherwise funded
-    // parent; if last, the already-completed dense prefix must not be replayed.
-    Require(stats.budget_refused_records == 1 &&
-                stats.dense_records == (refused_first ? 0 : funded_count) &&
-                stats.legacy_deferred_records == (refused_first ? incoming.size() : 1) &&
-                stats.max_replacement_bytes <= stats.max_credit_bytes,
-            "ordinary redirect violated its funding/fallback boundary");
+    // A single newcomer cannot fund its resident child's replacement alone.
+    // The shared section allowance can: verify sparse-first no longer poisons
+    // the later dense groups, and sparse-last also uses that same credit.
+    // With a much heavier resident child even the whole section cannot pay;
+    // retain both genuine refusal cases, including the no-replay dense prefix
+    // and the rule that deferred backing precludes every later replacement.
+    const size_t dense_expected = fund_sparse_parent ? incoming.size()
+        : sparse_first ? 0 : funded_count;
+    const size_t deferred_expected = fund_sparse_parent ? 0
+        : sparse_first ? incoming.size() : 1;
+    const bool geometry_matches = replacement.charged_bytes() > sizeof(uint64_t) &&
+        (fund_sparse_parent ? replacement.charged_bytes() <= section_credit
+                            : replacement.charged_bytes() > section_credit);
+    const bool stats_match =
+        stats.budget_refused_records == (fund_sparse_parent ? 0u : 1u) &&
+                stats.dense_records == dense_expected &&
+                stats.legacy_deferred_records == deferred_expected &&
+                stats.max_replacement_bytes <= stats.max_credit_bytes &&
+                stats.max_credit_bytes <= incoming.size() * sizeof(uint64_t) &&
+                (dense_expected == 0 || stats.max_credit_bytes ==
+                    incoming.size() * sizeof(uint64_t));
+    if (!geometry_matches || !stats_match) {
+        std::cerr << "section-credit fixture sparse_first=" << sparse_first
+                  << " fund_sparse=" << fund_sparse_parent
+                  << " old_bsp=" << unsigned(config.bitSpacePower)
+                  << " staged_bpe=" << replacement.bits_per_entry
+                  << " child_residents=" << replacement.resident_count
+                  << " heap_bytes=" << replacement.heap_bytes
+                  << " block_bytes=" << replacement.block_bytes
+                  << " handle_bytes=" << replacement.handle_bytes
+                  << " replacement_bytes=" << replacement.charged_bytes()
+                  << " incoming=" << incoming.size()
+                  << " section_credit=" << section_credit
+                  << " dense_chunks=" << stats.dense_chunks
+                  << " dense_records=" << stats.dense_records
+                  << " expected_dense=" << dense_expected
+                  << " refused_records=" << stats.budget_refused_records
+                  << " deferred_records=" << stats.legacy_deferred_records
+                  << " expected_deferred=" << deferred_expected
+                  << " max_replacement=" << stats.max_replacement_bytes
+                  << " max_credit=" << stats.max_credit_bytes << '\n';
+    }
+    Require(geometry_matches, "section-credit fixture does not straddle the actual allocation boundary");
+    Require(stats_match,
+            "ordinary redirect violated its section funding/fallback boundary");
     Require(Access::Authority(candidate) == authority,
             "budget fallback migrated an untouched parent");
     const size_t total = residents.size() + incoming.size();
@@ -415,8 +500,9 @@ int main() {
     try {
         for (unsigned promoted : {1u, 2u})
             for (bool redirected : {false, true}) CheckMixed(promoted, redirected);
-        CheckBudgetFallback(false);
-        CheckBudgetFallback(true);
+        for (bool sparse_first : {false, true})
+            for (bool fund_sparse : {false, true})
+                CheckSectionCredit(sparse_first, fund_sparse);
         CheckConcurrentFlip();
         std::cout << "ordinary lazy flush batch checks passed\n";
         return 0;

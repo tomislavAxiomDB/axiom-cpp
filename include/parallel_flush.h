@@ -5,7 +5,11 @@
 namespace axiom {
 class PhaseTrace;
 
-// Try two borrowed lexicographic ranges after the existing snapshot sort.
+// Try four, then two borrowed lexicographic ranges after the existing snapshot
+// sort. Four uses half-sized per-lane buffers: total write-buffer capacity is
+// unchanged from two. Extra lane controls/fence workspaces and assembly must
+// each fit the existing removed 512 KiB staging allowance; otherwise fall back.
+// Both choices share exactly one 8N hash array and one SST witness workspace.
 // A false selected flag means no output/state changed and the caller should
 // use its serial path. Once selected, failure must not retry over partial SSTs.
 std::optional<BucketMetadata> FlushSortedRanges(

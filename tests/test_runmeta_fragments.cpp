@@ -1,5 +1,6 @@
 #include "bucket_metadata.h"
 #include "fence_restart.h"
+#include "storage_io.h"
 
 #include <cstdint>
 #include <cerrno>
@@ -8,7 +9,9 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <sstream>
+#include <stdexcept>
 #include <vector>
 
 #include <unistd.h>
@@ -79,7 +82,7 @@ axiom::BucketMetadata MakeFragment(
 }
 
 std::vector<uint8_t> ReadFile(const std::filesystem::path& path) {
-    std::ifstream input(path, std::ios::binary | std::ios::ate);
+    axiom::storage::ifstream input(path, std::ios::binary | std::ios::ate);
     if (!input) return {};
     const std::streamsize size = input.tellg();
     if (size < 0) return {};
@@ -92,10 +95,11 @@ std::vector<uint8_t> ReadFile(const std::filesystem::path& path) {
 
 bool WriteFile(const std::filesystem::path& path,
                const std::vector<uint8_t>& bytes) {
-    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    axiom::storage::ofstream output(path, std::ios::binary | std::ios::trunc);
     if (!output) return false;
     output.write(reinterpret_cast<const char*>(bytes.data()),
                  static_cast<std::streamsize>(bytes.size()));
+    output.flush();
     return static_cast<bool>(output);
 }
 
@@ -113,6 +117,144 @@ bool ExpectSinglePart(const axiom::BucketMetadata& metadata,
                std::vector<uint8_t>{first_key} &&
            metadata.published_key_ranges.front().second ==
                std::vector<uint8_t>{last_key};
+}
+
+void CheckFragmentPrefixIsolation(const std::filesystem::path& temporary,
+                                  const std::vector<uint8_t>& fence) {
+    namespace io = axiom::storage;
+    auto require = [](bool good, const char* reason) {
+        if (!good) throw std::runtime_error(reason);
+    };
+    for (const bool pooled : {false, true}) {
+        const auto root = temporary / (pooled ? "prefix-pool" : "prefix-native");
+        io::Options options;
+        if (pooled) {
+            options = {io::Backend::PrewrittenFile,
+                       (temporary / "prefix-pool.data").string()};
+            io::CreatePrewrittenFile(options.path, 64u << 20);
+        }
+        auto mount = std::make_unique<io::Mount>(root.string(), options);
+        io::fs::create_directories(root);
+        require(io::fs::is_directory(root), "cannot create prefix fixture root");
+        require(io::fs::create_directories(root / "nested") &&
+                    io::fs::create_directories(root / "bucket-9.rfrag-directory"),
+                "cannot create prefix fixture subdirectories");
+        for (const auto* name : {"bucket-9-0000.sst", "bucket-9-0040.sst",
+                                 "bucket-90-0000.sst", "bucket-9.rfrag",
+                                 "bucket-9.rfragment-0", "bucket-9x.rfrag-0",
+                                 "bucket-9.rmanifest.tmp", "nested/bucket-9.rfrag-0",
+                                 "bucket-9.rfrag-directory/child"})
+            require(WriteFile(root / name, {0x51, 0xa7}),
+                    "cannot write prefix-isolation survivor");
+
+        auto first = MakeFragment(0, 2, 0x03, 0x10, 0x2f, fence);
+        auto second = MakeFragment(64, 3, 0x07, 0x80, 0xaf, fence);
+        auto neighbor = MakeFragment(0, 1, 0x01, 0xc0, 0xdf, fence);
+        neighbor.bucket_id = "bucket-90";
+        neighbor.bucket_number = 90;
+        require(!neighbor.save_runmeta_fragment_atomic(root.string(), 0) &&
+                    !axiom::BucketMetadata::save_runmeta_manifest_atomic(
+                        root.string(), neighbor.bucket_id, {0}),
+                "cannot publish neighboring run metadata");
+        // Include a recoverable neighboring run, near-prefix regular files,
+        // a matching directory, and matching names below direct children.
+        std::vector<std::pair<std::filesystem::path, std::vector<uint8_t>>> survivors;
+        for (const auto* name : {"bucket-9-0000.sst", "bucket-9-0040.sst",
+                                 "bucket-90-0000.sst", "bucket-90.rmanifest",
+                                 "bucket-90.rfrag-0", "bucket-9.rfrag",
+                                 "bucket-9.rfragment-0", "bucket-9x.rfrag-0",
+                                 "bucket-9.rmanifest.tmp", "nested/bucket-9.rfrag-0",
+                                 "bucket-9.rfrag-directory/child"}) {
+            auto bytes = ReadFile(root / name);
+            require(!bytes.empty(), "cannot capture prefix-isolation survivor");
+            survivors.emplace_back(root / name, std::move(bytes));
+        }
+        auto check_survivors = [&] {
+            for (const auto& survivor : survivors)
+                if (ReadFile(survivor.first) != survivor.second)
+                    throw std::runtime_error(
+                        "fragment prefix cleanup changed an unrelated file: " +
+                        survivor.first.string());
+            require(io::fs::is_directory(root / "bucket-9.rfrag-directory"),
+                    "fragment cleanup removed a matching directory");
+            axiom::BucketMetadata loaded_neighbor;
+            require(!loaded_neighbor.load_from_disk(root.string(), "bucket-90") &&
+                        ExpectSinglePart(loaded_neighbor, 0, 1, 0xc0, 0xdf),
+                    "fragment cleanup broke neighboring run recovery");
+        };
+        auto check_removed = [&] {
+            // Generic cleanup has always included unlisted fragments and
+            // interrupted fragment temporaries sharing the exact prefix.
+            for (const auto* name : {"bucket-9.rmanifest", "bucket-9.rfrag-0",
+                                     "bucket-9.rfrag-12", "bucket-9.rfrag-99",
+                                     "bucket-9.rfrag-12.tmp", "bucket-9.rfrag-"})
+                require(!io::fs::exists(root / name),
+                        "fragment cleanup missed a selected direct-child file");
+        };
+        auto check_terminal = [&] {
+            axiom::BucketMetadata loaded;
+            require(!loaded.load_from_disk(root.string(), "bucket-9") &&
+                        loaded.sstable_ids == std::vector<uint64_t>({0, 64}) &&
+                        loaded.published_key_ranges.empty() &&
+                        loaded.chunks.size() == 2 &&
+                        loaded.chunks[0].end_page_index == 2 &&
+                        loaded.chunks[1].start_page_index == 16384 &&
+                        loaded.chunks[1].end_page_index == 16387 &&
+                        loaded.valid_pages_bitmap.size() == 2049 &&
+                        loaded.valid_pages_bitmap.back() == 0x07,
+                    "prefix cleanup changed authoritative terminal metadata");
+        };
+        for (const bool finalize : {false, true}) {
+            require(!first.save_runmeta_fragment_atomic(root.string(), 0) &&
+                        !second.save_runmeta_fragment_atomic(root.string(), 12) &&
+                        !first.save_runmeta_fragment_atomic(root.string(), 99) &&
+                        !axiom::BucketMetadata::save_runmeta_manifest_atomic(
+                            root.string(), "bucket-9", {0, 12}) &&
+                        // Manifest publication consumes its own .tmp name.
+                        // Re-create this near-prefix survivor afterwards so
+                        // the assertion measures cleanup, not publication.
+                        WriteFile(root / "bucket-9.rmanifest.tmp", {0x51, 0xa7}) &&
+                        WriteFile(root / "bucket-9.rfrag-12.tmp", {0xff}) &&
+                        WriteFile(root / "bucket-9.rfrag-", {0xff}),
+                    "cannot publish selected fragment fixture");
+            check_survivors();
+            axiom::BucketMetadata terminal;
+            require(!terminal.load_from_disk(root.string(), "bucket-9") &&
+                        terminal.sstable_ids == std::vector<uint64_t>({0, 64}) &&
+                        terminal.published_key_ranges.size() == 2,
+                    "fragment recovery included an unlisted prefix match");
+            terminal.published_key_ranges.clear();
+            if (finalize) {
+                require(!terminal.finalize_runmeta_atomic(root.string()),
+                        "terminal publication with prefix cleanup failed");
+            } else {
+                require(!terminal.save_runmeta_atomic(root.string()),
+                        "cannot publish terminal image before generic cleanup");
+                const auto before = ReadFile(root / "bucket-9.rmeta");
+                require(!before.empty() &&
+                            !axiom::BucketMetadata::remove_runmeta_fragments(
+                                root.string(), "bucket-9") &&
+                            ReadFile(root / "bucket-9.rmeta") == before,
+                        "generic prefix cleanup changed the terminal image");
+            }
+            check_removed();
+            check_survivors();
+            check_terminal();
+            require(!axiom::BucketMetadata::remove_runmeta_fragments(
+                        root.string(), "bucket-9"),
+                    "repeated prefix cleanup failed with only survivors left");
+            if (!finalize)
+                require(io::fs::remove(root / "bucket-9.rmeta"),
+                        "cannot reset terminal fixture before finalization");
+        }
+        // A pool remount reconstructs its ordered names from the durable
+        // catalog. Prefix isolation and terminal recovery must survive it.
+        mount.reset();
+        mount = std::make_unique<io::Mount>(root.string(), options);
+        check_removed();
+        check_survivors();
+        check_terminal();
+    }
 }
 
 }  // namespace
@@ -383,7 +525,15 @@ int main() {
         return 1;
     }
 
-    std::cout << "finalization: file_syncs=1 directory_syncs=1 stale_states=8\n"
+    try {
+        CheckFragmentPrefixIsolation(data_dir, fence);
+    } catch (const std::exception& error) {
+        std::cerr << "fragment prefix isolation: " << error.what() << '\n';
+        return 1;
+    }
+
+    std::cout << "fragment prefix isolation: native/pool cleanup, finalization and reopen\n"
+              << "finalization: file_syncs=1 directory_syncs=1 stale_states=8\n"
               << "legacy comparison: file_syncs=1 directory_syncs=2\n"
               << "fragmented run metadata recovery test passed\n";
     return 0;

@@ -1,13 +1,20 @@
 #include "process_memory.h"
 
 #include <algorithm>
+#include <array>
+#include <cerrno>
+#include <chrono>
 #include <cctype>
 #include <cstdio>
+#include <fcntl.h>
 #include <fstream>
 #include <limits>
+#include <linux/fs.h>
 #include <malloc.h>
 #include <sstream>
 #include <string>
+#include <sys/ioctl.h>
+#include <unistd.h>
 #include <vector>
 
 namespace axiom {
@@ -35,6 +42,9 @@ struct VmaRecord {
     std::string path;
     VmaMemoryUsage usage;
 };
+
+void ClassifyRecords(const std::vector<VmaRecord>& records,
+                     ProcessMemorySnapshot& result);
 
 uint64_t KibValue(const std::string& line) {
     const char* p = line.c_str();
@@ -186,7 +196,95 @@ VmaMemoryUsage Sum(std::initializer_list<VmaMemoryUsage> values) {
     return out;
 }
 
+void CaptureGlibcCounters(ProcessMemorySnapshot& result) {
+#if defined(__GLIBC__)
+    const auto malloc = mallinfo2();
+    result.glibc_counters_valid = true;
+    result.glibc_arena_bytes = malloc.arena;
+    result.glibc_mmap_bytes = malloc.hblkhd;
+    result.glibc_mmap_count = malloc.hblks;
+    result.glibc_inuse_bytes = malloc.uordblks;
+    result.glibc_free_bytes = malloc.fordblks;
+    const uint64_t arena_vma_bytes = result.GlibcArenaTotal().virtual_kib * 1024;
+    result.glibc_arena_vma_gap_bytes =
+        SignedDifference(arena_vma_bytes, result.glibc_arena_bytes);
+    result.glibc_arena_vma_exact = result.glibc_arena_vma_gap_bytes == 0;
+#else
+    (void)result;
+#endif
+}
+
+#if defined(PAGEMAP_SCAN) && defined(PAGE_IS_PFNZERO)
+bool ReadVmaResidency(int fd, VmaRecord& record, uint64_t page_bytes,
+                      ProcessMemorySnapshot& sample) {
+    // The x86 gate page lies outside the process's user address range and is
+    // reported with zero RSS by smaps. PAGEMAP_SCAN correctly rejects that
+    // address, so preserve its virtual-only ledger entry without an ioctl.
+    if (record.path == "[vsyscall]") return true;
+    constexpr uint64_t kWalkBytes = 256ULL << 20;
+    // Fixed scratch, not one byte/word per virtual or resident page. The kernel
+    // coalesces adjacent equal categories; fragmented results resume at walk_end.
+    std::array<page_region, 256> regions{};
+    for (uint64_t start = record.start; start < record.end;) {
+        const uint64_t end = start + std::min(kWalkBytes, record.end - start);
+        pm_scan_arg arg{};
+        arg.size = sizeof(arg);
+        arg.start = start;
+        arg.end = end;
+        arg.vec = reinterpret_cast<uintptr_t>(regions.data());
+        arg.vec_len = regions.size();
+        arg.category_anyof_mask = PAGE_IS_PRESENT | PAGE_IS_SWAPPED;
+        arg.return_mask = PAGE_IS_PRESENT | PAGE_IS_SWAPPED |
+                          PAGE_IS_PFNZERO | PAGE_IS_FILE;
+        // flags remains ZERO: this never installs write protection, faults,
+        // pins or otherwise changes the observed mappings.
+        const auto scan_begin = std::chrono::steady_clock::now();
+        const int count = ::ioctl(fd, PAGEMAP_SCAN, &arg);
+        const uint64_t scan_ns = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - scan_begin).count());
+        ++sample.resident_scan_calls;
+        sample.resident_scan_max_ns = std::max(sample.resident_scan_max_ns, scan_ns);
+        if (count < 0 || static_cast<size_t>(count) > regions.size() ||
+            arg.walk_end <= start || arg.walk_end > end ||
+            arg.walk_end % page_bytes != 0)
+            return false;
+        uint64_t previous_end = start;
+        for (int i = 0; i < count; ++i) {
+            const auto& region = regions[static_cast<size_t>(i)];
+            if (region.start < previous_end || region.end <= region.start ||
+                region.end > arg.walk_end || region.start % page_bytes != 0 ||
+                region.end % page_bytes != 0)
+                return false;
+            previous_end = region.end;
+            const uint64_t kib = (region.end - region.start) / 1024;
+            if ((region.categories & PAGE_IS_PRESENT) != 0 &&
+                (region.categories & PAGE_IS_PFNZERO) == 0) {
+                record.usage.rss_kib += kib;
+                // COW pages of a private file VMA are anonymous too; using
+                // the VMA pathname here would silently misclassify them.
+                if ((region.categories & PAGE_IS_FILE) == 0)
+                    record.usage.anonymous_kib += kib;
+            }
+            if ((region.categories & PAGE_IS_SWAPPED) != 0)
+                record.usage.swap_kib += kib;
+        }
+        start = arg.walk_end;
+    }
+    return true;
+}
+#endif
+
 }  // namespace
+
+const char* ProcessMemorySourceName(ProcessMemorySource source) noexcept {
+    switch (source) {
+        case ProcessMemorySource::kSmaps: return "smaps";
+        case ProcessMemorySource::kPagemapScan: return "pagemap-scan";
+        case ProcessMemorySource::kUnavailable: return "unavailable";
+    }
+    return "unavailable";
+}
 
 VmaMemoryUsage ProcessMemorySnapshot::RinneTotal() const {
     return Sum({rinne_megaslab, rinne_slab_meta, rinne_handle_table,
@@ -232,20 +330,41 @@ VmaMemoryUsage ProcessMemorySnapshot::Classified() const {
 ProcessMemorySnapshot ReadProcessMemorySnapshot() {
     ProcessMemorySnapshot result =
         ReadProcessMemorySnapshotFile("/proc/self/smaps");
-#if defined(__GLIBC__)
-    const auto malloc = mallinfo2();
-    result.glibc_counters_valid = true;
-    result.glibc_arena_bytes = malloc.arena;
-    result.glibc_mmap_bytes = malloc.hblkhd;
-    result.glibc_mmap_count = malloc.hblks;
-    result.glibc_inuse_bytes = malloc.uordblks;
-    result.glibc_free_bytes = malloc.fordblks;
-    const uint64_t arena_vma_bytes =
-        result.GlibcArenaTotal().virtual_kib * 1024;
-    result.glibc_arena_vma_gap_bytes =
-        SignedDifference(arena_vma_bytes, result.glibc_arena_bytes);
-    result.glibc_arena_vma_exact =
-        result.glibc_arena_vma_gap_bytes == 0;
+    CaptureGlibcCounters(result);
+    return result;
+}
+
+ProcessMemorySnapshot ReadProcessMemoryResidentSnapshot() {
+    ProcessMemorySnapshot result;
+    result.source = ProcessMemorySource::kPagemapScan;
+#if defined(PAGEMAP_SCAN) && defined(PAGE_IS_PFNZERO)
+    const long page_value = ::sysconf(_SC_PAGESIZE);
+    if (page_value <= 0 || page_value % 1024 != 0) return result;
+    const uint64_t page_bytes = static_cast<uint64_t>(page_value);
+    std::ifstream maps("/proc/self/maps");
+    if (!maps) return result;
+    std::vector<VmaRecord> records;
+    std::string line;
+    while (std::getline(maps, line)) {
+        VmaRecord record;
+        if (!ParseHeader(line, record) || record.start % page_bytes != 0 ||
+            record.end % page_bytes != 0 ||
+            (!records.empty() && record.start < records.back().end))
+            return result;
+        records.push_back(std::move(record));
+    }
+    if (maps.bad() || records.empty()) return result;
+    maps.close();
+    struct PagemapFd {
+        int value = ::open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
+        ~PagemapFd() { if (value >= 0) ::close(value); }
+    } pagemap;
+    if (pagemap.value < 0) return result;
+    for (auto& record : records)
+        if (!ReadVmaResidency(pagemap.value, record, page_bytes, result)) return result;
+    ClassifyRecords(records, result);
+    CaptureGlibcCounters(result);
+    result.valid = true;
 #endif
     return result;
 }
@@ -289,7 +408,18 @@ ProcessMemorySnapshot ReadProcessMemorySnapshotFile(
             current.usage.swap_kib = KibValue(line);
     }
     if (have_current) records.push_back(std::move(current));
-    if (records.empty()) return result;
+    if (input.bad() || records.empty()) return result;
+    ClassifyRecords(records, result);
+    result.source = ProcessMemorySource::kSmaps;
+    result.full_details_valid = true;
+    result.valid = true;
+    return result;
+}
+
+namespace {
+
+void ClassifyRecords(const std::vector<VmaRecord>& records,
+                     ProcessMemorySnapshot& result) {
 
     std::vector<bool> glibc_arena;
     std::vector<bool> glibc_arena_reservation;
@@ -381,8 +511,8 @@ ProcessMemorySnapshot ReadProcessMemorySnapshotFile(
 
         *category += vma.usage;
     }
-    result.valid = true;
-    return result;
 }
+
+}  // namespace
 
 }  // namespace axiom

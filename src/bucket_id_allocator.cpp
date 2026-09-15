@@ -1,4 +1,5 @@
 #include "bucket_id_allocator.h"
+#include "storage_io.h"
 #include <filesystem>
 #include <fstream>
 #include <algorithm>
@@ -160,7 +161,7 @@ bool BucketIdAllocator::Load(std::error_code& ec) {
 
   std::set<uint32_t> used_ids;
   std::error_code fec;
-  if (!std::filesystem::exists(data_directory_, fec)) {
+  if (!axiom::storage::fs::exists(data_directory_, fec)) {
     if (fec) ec = fec;
     for (uint32_t i = 0;; ++i) {
       free_set_.push_back(i);
@@ -168,7 +169,7 @@ bool BucketIdAllocator::Load(std::error_code& ec) {
     }
     return true;  // empty dir is ok
   }
-  for (const auto& entry : std::filesystem::directory_iterator(data_directory_, fec)) {
+  for (const auto& entry : axiom::storage::fs::directory_iterator(data_directory_, fec)) {
     if (fec) { ec = fec; return false; }
     if (!entry.is_regular_file()) continue;
     std::string name = entry.path().filename().string();
@@ -182,7 +183,7 @@ bool BucketIdAllocator::Load(std::error_code& ec) {
     info.max_seq = max_seq;
     info.marker_path = entry.path().string();
     if (tierOfLocked(id) == 0) {
-      std::ifstream gen(l0GenerationPath(id));
+      axiom::storage::ifstream gen(l0GenerationPath(id));
       uint64_t generation_seq;
       uint32_t generation_slot;
       if (gen >> generation_seq >> generation_slot) {
@@ -218,17 +219,17 @@ bool BucketIdAllocator::removeOrphanMarkers(std::error_code& ec) {
     std::string manifest_path =
         vpmeta_prefix + BucketIdToString(r.id) + ".rmanifest";
     std::error_code fec;
-    const bool have_vpmeta = std::filesystem::exists(vpmeta_path, fec);
+    const bool have_vpmeta = axiom::storage::fs::exists(vpmeta_path, fec);
     if (fec) {
       ec = fec;
       return false;
     }
-    const bool have_runmeta = std::filesystem::exists(runmeta_path, fec);
+    const bool have_runmeta = axiom::storage::fs::exists(runmeta_path, fec);
     if (fec) {
       ec = fec;
       return false;
     }
-    const bool have_manifest = std::filesystem::exists(manifest_path, fec);
+    const bool have_manifest = axiom::storage::fs::exists(manifest_path, fec);
     if (fec) {
       ec = fec;
       return false;
@@ -245,7 +246,7 @@ bool BucketIdAllocator::removeOrphanMarkers(std::error_code& ec) {
       const std::string bucket_prefix = BucketIdToString(r.id);
       std::vector<std::filesystem::path> artifacts;
       for (const auto& entry :
-           std::filesystem::directory_iterator(data_directory_, fec)) {
+           axiom::storage::fs::directory_iterator(data_directory_, fec)) {
         if (fec) {
           ec = fec;
           return false;
@@ -264,7 +265,7 @@ bool BucketIdAllocator::removeOrphanMarkers(std::error_code& ec) {
         return false;
       }
       for (const auto& path : artifacts) {
-        std::filesystem::remove(path, fec);
+        axiom::storage::fs::remove(path, fec);
         if (fec) {
           ec = fec;
           return false;
@@ -322,18 +323,18 @@ std::string BucketIdAllocator::AllocateForL0(
     return "";
   uint32_t id = ParseBucketNumberRaw(id_str);
   std::string path = markerPath(id, min_op_seq, max_op_seq);
-  std::ofstream of(path);
+  axiom::storage::ofstream of(path);
   if (!of) {
     free_set_.push_back(id);
     ec = std::make_error_code(std::errc::io_error);
     return "";
   }
-  std::ofstream gen(l0GenerationPath(id), std::ios::trunc);
+  axiom::storage::ofstream gen(l0GenerationPath(id), std::ios::trunc);
   if (!gen || !(gen << generation_seq << ' ' << generation_slot << ' '
                     << generation_span << '\n')) {
     of.close();
     std::error_code ignored;
-    std::filesystem::remove(path, ignored);
+    axiom::storage::fs::remove(path, ignored);
     free_set_.push_back(id);
     ec = std::make_error_code(std::errc::io_error);
     return "";
@@ -490,40 +491,40 @@ bool BucketIdAllocator::RegisterCompactedRun(uint32_t bucket_id, uint64_t min_se
   }
   std::string path = markerPath(bucket_id, min_seq, max_seq);
   const std::string tmp = path + ".tmp";
-  int marker_fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+  int marker_fd = axiom::storage::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
   bool marker_ok = marker_fd >= 0;
   int marker_errno = marker_ok ? 0 : errno;
-  if (marker_ok && ::fsync(marker_fd) != 0) {
+  if (marker_ok && axiom::storage::fsync(marker_fd) != 0) {
     marker_ok = false;
     marker_errno = errno;
   }
-  if (marker_fd >= 0 && ::close(marker_fd) != 0 && marker_ok) {
+  if (marker_fd >= 0 && axiom::storage::close(marker_fd) != 0 && marker_ok) {
     marker_ok = false;
     marker_errno = errno;
   }
   std::error_code marker_ec;
-  if (marker_ok) std::filesystem::rename(tmp, path, marker_ec);
+  if (marker_ok) axiom::storage::fs::rename(tmp, path, marker_ec);
   if (marker_ec) {
     marker_ok = false;
     marker_errno = marker_ec.value();
   }
   if (marker_ok) {
-    int dfd = ::open(data_directory_.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dfd < 0 || ::fsync(dfd) != 0) {
+    int dfd = axiom::storage::open(data_directory_.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dfd < 0 || axiom::storage::fsync(dfd) != 0) {
       marker_ok = false;
       marker_errno = errno ? errno : EIO;
     }
-    if (dfd >= 0) ::close(dfd);
+    if (dfd >= 0) axiom::storage::close(dfd);
   }
   if (!marker_ok) {
     std::error_code ignored;
-    std::filesystem::remove(tmp, ignored);
+    axiom::storage::fs::remove(tmp, ignored);
     // If rename succeeded but the directory fsync failed, retain the marker:
     // the caller will retry and Load can recover either durable outcome. The
     // in-memory allocator must still regard the reserved ID as pending until
     // a retry observes/reconciles it.
-    if (std::filesystem::exists(path, ignored))
-      std::filesystem::remove(path, ignored);
+    if (axiom::storage::fs::exists(path, ignored))
+      axiom::storage::fs::remove(path, ignored);
     // Environmental refusal: the caller blocks and retries. The id goes back
     // to PENDING, not the free set — a freed id is allocatable, and a
     // concurrent flush could steal it between retry attempts, after which
@@ -588,13 +589,13 @@ bool BucketIdAllocator::RemoveRun(uint32_t bucket_id, std::error_code& ec) {
   // pathname reuse and the caller treats the failure as fatal/recoverable.
   std::string path = it->marker_path;
   std::error_code fec;
-  std::filesystem::remove(path, fec);
+  axiom::storage::fs::remove(path, fec);
   if (fec) {
     ec = fec;
     return false;
   }
   std::error_code gen_ec;
-  std::filesystem::remove(l0GenerationPath(bucket_id), gen_ec);
+  axiom::storage::fs::remove(l0GenerationPath(bucket_id), gen_ec);
   if (gen_ec) {
     ec = gen_ec;
     return false;

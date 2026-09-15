@@ -1,7 +1,10 @@
 #include "compaction_executor.h"
 #include "compaction_read_pipeline.h"
+#include "compaction_route_pipeline.h"
 
 #include <algorithm>
+#include <array>
+#include <memory>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -190,6 +193,307 @@ bool CheckOverdecomposedExceptionLifetime() {
     return true;
 }
 
+bool CheckIdleRouteHelping() {
+    // All dedicated workers stay occupied by one parent and ordinary blockers.
+    // Only one newly idle range worker can execute the parent's queued children.
+    axiom::CompactionExecutor executor(2);
+    auto& route = *executor.route_pipeline();
+    const size_t dedicated = route.worker_count();
+    const size_t hardware = std::max<size_t>(
+        1, std::thread::hardware_concurrency());
+    if (dedicated != (hardware > 2 ? hardware - 2 : 1)) return false;
+    const auto blockers = route.CreateBatch();
+    const auto chain = route.CreateBatch();
+    std::mutex mutex;
+    std::condition_variable changed;
+    size_t ranges_entered = 0, routes_entered = 0;
+    bool release_one = false, release_all = false, release_successor = false;
+    bool successor_entered = false;
+    std::array<bool, 3> child_entered{}, release_child{};
+    std::thread::id expected_helper;
+    std::atomic<bool> failed{false}, short_ran{false}, waiter_returned{false};
+    std::atomic<bool> waiter_caught{false}, range_returned{false};
+    std::atomic<unsigned> children{0}, nested_children{0}, successors{0};
+
+    auto wait_for = [&](const auto& predicate) {
+        std::unique_lock<std::mutex> lock(mutex);
+        return changed.wait_for(lock, std::chrono::seconds(5), predicate);
+    };
+    std::thread ranges([&] {
+        try {
+            executor.Run(2, [&](size_t ordinal) {
+                std::unique_lock<std::mutex> lock(mutex);
+                if (ordinal == 0) expected_helper = std::this_thread::get_id();
+                ++ranges_entered;
+                changed.notify_all();
+                changed.wait(lock, [&] {
+                    return release_all || (ordinal == 0 && release_one);
+                });
+            });
+        } catch (...) { failed.store(true); }
+        range_returned.store(true);
+    });
+    bool established = wait_for([&] { return ranges_entered == 2; });
+    for (size_t i = 1; i < dedicated; ++i) {
+        route.Submit(blockers, [&] {
+            std::unique_lock<std::mutex> lock(mutex);
+            ++routes_entered;
+            changed.notify_all();
+            changed.wait(lock, [&] { return release_all; });
+        });
+    }
+    established = wait_for([&] { return routes_entered + 1 == dedicated; }) &&
+                  established;
+    route.AccountRouteMemory(100, 20, 3);
+    route.Submit(chain, [&] {
+        std::exception_ptr child_error;
+        try {
+            route.RunCooperatively(3, [&](size_t ordinal) {
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    const bool borrowed = std::this_thread::get_id() == expected_helper;
+                    if (borrowed != (ordinal != 0)) failed.store(true);
+                }
+                if (ordinal == 1) {
+                    bool caught = false;
+                    try {
+                        route.RunCooperatively(3, [&](size_t nested) {
+                            nested_children.fetch_add(1);
+                            if (nested == 1)
+                                throw std::runtime_error("nested helper failure");
+                        });
+                    } catch (const std::runtime_error&) { caught = true; }
+                    if (!caught || nested_children.load() != 3) failed.store(true);
+                }
+                if (ordinal == 2 && !short_ran.load()) failed.store(true);
+                {
+                    std::unique_lock<std::mutex> lock(mutex);
+                    child_entered[ordinal] = true;
+                    changed.notify_all();
+                    changed.wait(lock, [&] {
+                        return release_child[ordinal] || release_all;
+                    });
+                }
+                children.fetch_add(1);
+                if (ordinal == 1)
+                    throw std::runtime_error("helper child failure");
+            });
+        } catch (...) { child_error = std::current_exception(); }
+        if (!child_error || children.load() != 3) failed.store(true);
+        // Public successors remain on dedicated workers. Their outstanding
+        // count is established before the parent propagates its child error.
+        route.Submit(chain, [&] {
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                if (std::this_thread::get_id() == expected_helper) failed.store(true);
+                successor_entered = true;
+                changed.notify_all();
+                changed.wait(lock, [&] {
+                    return release_successor || release_all;
+                });
+            }
+            successors.fetch_add(1);
+            route.ReleaseRouteMemory(100, 20, 3);
+        });
+        if (child_error) std::rethrow_exception(child_error);
+    });
+    std::thread waiter([&] {
+        try { route.Wait(chain); }
+        catch (const std::runtime_error&) { waiter_caught.store(true); }
+        catch (...) { failed.store(true); }
+        waiter_returned.store(true);
+        changed.notify_all();
+    });
+    // The dedicated parent self-helps child zero before either range can help.
+    established = wait_for([&] { return child_entered[0]; }) && established;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        release_one = true;
+    }
+    changed.notify_all();
+    established = wait_for([&] { return child_entered[1]; }) && established;
+    const auto during_route = route.GetStats();
+    const auto during_range = executor.GetStats();
+    const bool one_physical_helper = established &&
+        during_route.workers == dedicated &&
+        during_route.active == dedicated + 1 &&
+        during_route.helper_active == 1 &&
+        during_range.active_workers == 1 && !range_returned.load();
+
+    std::thread short_job([&] {
+        try { executor.Run(1, [&](size_t) { short_ran.store(true); }); }
+        catch (...) { failed.store(true); }
+    });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (established && executor.GetStats().queued_tasks != 1 &&
+           std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+    const bool short_queued = established && executor.GetStats().queued_tasks == 1;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        release_child[1] = true;
+    }
+    changed.notify_all();
+    const bool next_child_started = wait_for([&] { return child_entered[2]; });
+    const bool range_preempted_parent = next_child_started && short_ran.load() &&
+        !waiter_returned.load() && children.load() == 1;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        release_child[0] = release_child[2] = true;
+    }
+    changed.notify_all();
+    const bool successor_started = wait_for([&] { return successor_entered; });
+    const bool lifetime_held = successor_started && !waiter_returned.load() &&
+        route.GetRouteMemoryStats().gate_reserved_live_bytes == 123;
+    {
+        // Failure cleanup too: a staged timeout cannot leave any gate closed.
+        std::lock_guard<std::mutex> lock(mutex);
+        release_successor = release_all = true;
+    }
+    changed.notify_all();
+    short_job.join();
+    ranges.join();
+    waiter.join();
+    route.Wait(blockers);
+    const auto route_stats = route.GetStats();
+    const auto range_stats = executor.GetStats();
+    if (!one_physical_helper || !short_queued || !range_preempted_parent ||
+        !lifetime_held || failed.load() || !waiter_caught.load() ||
+        children.load() != 3 || nested_children.load() != 3 || successors.load() != 1 ||
+        route_stats.submitted != dedicated + 4 ||
+        route_stats.completed != route_stats.submitted ||
+        route_stats.helper_tasks != 2 || route_stats.helper_peak_active != 1 ||
+        route_stats.helper_active != 0 || route_stats.active != 0 ||
+        route_stats.peak_active != dedicated + 1 ||
+        range_stats.tasks != 3 || range_stats.active_workers != 0 ||
+        range_stats.queued_tasks != 0 || range_stats.peak_workers != 2 ||
+        route.GetRouteMemoryStats().gate_reserved_live_bytes != 0) {
+        std::cerr << "idle child helper violated priority, join, error, or accounting\n";
+        return false;
+    }
+    return true;
+}
+
+bool CheckRouteHelperTeardown() {
+    auto executor = std::make_unique<axiom::CompactionExecutor>(2);
+    auto* route = executor->route_pipeline();
+    const size_t dedicated = route->worker_count();
+    const auto batch = route->CreateBatch();
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::array<std::thread::id, 2> range_ids;
+    size_t identified = 0, blockers_entered = 0, children_entered = 0;
+    size_t helpers_submitted = 0;
+    bool release_helpers = false, release_dedicated = false;
+    std::atomic<bool> failed{false}, destroy_started{false}, destroy_finished{false};
+    std::atomic<unsigned> parents_done{0}, children_done{0}, successors_done{0};
+    executor->Run(2, [&](size_t ordinal) {
+        std::unique_lock<std::mutex> lock(mutex);
+        range_ids[ordinal] = std::this_thread::get_id();
+        ++identified;
+        changed.notify_all();
+        if (!changed.wait_for(lock, std::chrono::seconds(5), [&] {
+                return identified == 2;
+            }))
+            throw std::runtime_error("range-thread identification timed out");
+    });
+    for (size_t i = 1; i < dedicated; ++i) {
+        route->Submit(batch, [&] {
+            std::unique_lock<std::mutex> lock(mutex);
+            ++blockers_entered;
+            changed.notify_all();
+            changed.wait(lock, [&] { return release_dedicated; });
+            parents_done.fetch_add(1);
+        });
+    }
+    bool established = false;
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        established = changed.wait_for(lock, std::chrono::seconds(5), [&] {
+            return blockers_entered + 1 == dedicated;
+        });
+    }
+    route->Submit(batch, [&] {
+        route->RunCooperatively(3, [&](size_t) {
+            const auto id = std::this_thread::get_id();
+            const bool helper = id == range_ids[0] || id == range_ids[1];
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                ++children_entered;
+                changed.notify_all();
+                changed.wait(lock, [&] {
+                    return helper ? release_helpers : release_dedicated;
+                });
+            }
+            // Executor joins helpers before route member destruction. These
+            // ordinary successors therefore remain valid through that join.
+            if (helper) {
+                try {
+                    route->Submit(batch, [&] { successors_done.fetch_add(1); });
+                } catch (...) { failed.store(true); }
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    ++helpers_submitted;
+                }
+                changed.notify_all();
+            }
+            children_done.fetch_add(1);
+        });
+        parents_done.fetch_add(1);
+    });
+    bool saturated = false;
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        saturated = changed.wait_for(lock, std::chrono::seconds(5), [&] {
+            return children_entered == 3;
+        }) && established;
+    }
+    if (!saturated) {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            release_helpers = release_dedicated = true;
+        }
+        changed.notify_all();
+        route->Wait(batch);
+        std::cerr << "idle workers failed to join the independent child wave\n";
+        return false;
+    }
+    const auto stats = route->GetStats();
+    const bool physical_bound = stats.workers == dedicated &&
+        stats.active == dedicated + 2 && stats.helper_active == 2 &&
+        executor->GetStats().active_workers == 0;
+    std::thread destroyer([&, owned = std::move(executor)]() mutable {
+        destroy_started.store(true);
+        changed.notify_all();
+        owned.reset();
+        destroy_finished.store(true);
+        changed.notify_all();
+    });
+    bool held = false, submitted = false;
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        held = changed.wait_for(lock, std::chrono::seconds(5), [&] {
+            return destroy_started.load();
+        }) && !destroy_finished.load();
+        release_helpers = true;
+        changed.notify_all();
+        submitted = changed.wait_for(lock, std::chrono::seconds(5), [&] {
+            return helpers_submitted == 2;
+        }) && !destroy_finished.load();
+        release_dedicated = true;
+    }
+    changed.notify_all();
+    destroyer.join();
+    // No pipeline/executor access after ownership moved to the destroyer.
+    if (!physical_bound || !held || !submitted || failed.load() ||
+        !destroy_finished.load() || parents_done.load() != dedicated ||
+        children_done.load() != 3 || successors_done.load() != 2) {
+        std::cerr << "route child helper or wakeup outlived its executor\n";
+        return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 int main() {
@@ -263,7 +567,8 @@ int main() {
         return 1;
     }
 
-    if (!CheckOverdecomposedFairness() || !CheckOverdecomposedExceptionLifetime())
+    if (!CheckOverdecomposedFairness() || !CheckOverdecomposedExceptionLifetime() ||
+        !CheckIdleRouteHelping() || !CheckRouteHelperTeardown())
         return 1;
 
     std::cout << "compaction executor test passed\n";
