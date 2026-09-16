@@ -33,6 +33,7 @@
 #include <functional>
 #include <iostream>
 #include <condition_variable>
+#include <exception>
 #include "absl/container/btree_map.h"
 #include "absl/container/flat_hash_map.h"
 #include "page_cache.h"
@@ -770,9 +771,11 @@ public:
     struct MemtableMemoryStats {
         Memtable::MemoryUsage active;
         Memtable::MemoryUsage immutable;
+        Memtable::MemoryUsage prepared;
         MemtablePool::MemoryStats pooled;
         size_t active_sets = 0;
         size_t immutable_sets = 0;
+        size_t prepared_sets = 0;
         size_t recycled_slab_bytes = 0;
     };
     MemtableMemoryStats GetMemtableMemoryStats() const;
@@ -1019,6 +1022,23 @@ private:
     // active_set_mutex_ and may use relaxed ordering, being already serialised by
     // it. Atomic so a Put can read it without taking any lock.
     std::atomic<MemtableSet*> active_memtable_set_{nullptr};
+    // Construct the next generation while the current one is still accepting
+    // writes. MemtableSet construction initializes the fixed lookup geometry;
+    // doing that under active_set_mutex_ made every loader queue behind the
+    // rotating writer for about 10 ms. The prepared set owns an ordinary hard
+    // budget reservation and receives its logical L0 ordinal only when it is
+    // activated, so neither the memory ceiling nor generation order changes.
+    std::thread memtable_prepare_thread_;
+    mutable std::mutex memtable_prepare_mutex_;
+    std::condition_variable memtable_prepare_cv_;
+    std::unique_ptr<MemtableSet> prepared_memtable_set_;
+    size_t prepared_memtable_set_bytes_ = 0;
+    size_t prepared_memtable_shards_ = 0;
+    size_t requested_memtable_set_bytes_ = 0;
+    size_t requested_memtable_shards_ = 0;
+    bool memtable_prepare_requested_ = false;
+    bool memtable_prepare_stop_ = false;
+    std::exception_ptr memtable_prepare_error_;
     // Assigned at MemtableSet creation, before parallel flush completion can
     // reorder runs. Physical IDs are recyclable and are never an age source.
     std::atomic<uint64_t> next_l0_set_ordinal_{0};
@@ -1171,6 +1191,8 @@ private:
     std::mutex flush_service_mutex_;
     detail::FlushServiceRateEstimator flush_service_rate_;
     std::atomic<uint64_t> observed_flush_bps_{0};
+    // Per-job flush service rate (see FlushServiceRateEstimator::Sample::job_bps).
+    std::atomic<uint64_t> observed_flush_job_bps_{0};
     // Silence still decays the estimate toward the configured floor. Use the
     // latest successful job duration directly: bytes from ONE flush divided by
     // an AGGREGATE rate would spuriously shorten this period by concurrency.
@@ -1515,6 +1537,24 @@ private:
     // The drainer writes buffered bytes, duplicates the current descriptor, and
     // hands that stable inode reference to this single-flight sync worker.
     std::thread wal_sync_thread_;
+    // Asynchronous WAL retirement: the drainer swaps in a new WAL and hands
+    // the previous one here for footer + fsync + close, so the ring is never
+    // parked behind two device flushes and a pipeline teardown per rotation.
+    std::thread wal_retire_thread_;
+    std::mutex wal_retire_mutex_;
+    std::condition_variable wal_retire_cv_;
+    std::deque<std::unique_ptr<WAL>> wal_retire_queue_;
+    std::unordered_set<std::string> wal_retiring_paths_;
+    bool wal_retire_stop_ = false;
+    std::atomic<uint64_t> wal_rotations_{0}, wal_rotate_ns_{0}, wal_barrier_publish_ns_{0},
+        wal_retire_ns_{0}, wal_retire_max_depth_{0}, wal_retired_{0};
+    // Pipeline completion mark the pending barrier must await before fsync.
+    uint64_t wal_sync_mark_ = 0;
+    WalWritePipeline* wal_sync_pipeline_ = nullptr;
+    void WalRetireThreadMain();
+    void EnqueueWalRetire(std::unique_ptr<WAL> wal);
+    void WaitWalRetired(const std::string& path);
+    void StopWalRetireThread();
     std::mutex wal_sync_mutex_;
     std::condition_variable wal_sync_cv_;
     int wal_sync_fd_ = -1;
@@ -1709,6 +1749,14 @@ public:
                  rot_walrot_ns = 0;
     };
 
+    struct WalDrainTotals {
+        uint64_t rotations = 0, retired = 0, rotate_ns = 0, barrier_publish_ns = 0,
+                 retire_ns = 0, retire_max_depth = 0;
+    };
+    WalDrainTotals GetWalDrainTotals() const {
+        return {wal_rotations_.load(), wal_retired_.load(), wal_rotate_ns_.load(),
+                wal_barrier_publish_ns_.load(), wal_retire_ns_.load(), wal_retire_max_depth_.load()};
+    }
     struct WalSyncTotals {
         uint64_t requests = 0;
         uint64_t completions = 0;
@@ -1885,7 +1933,14 @@ private:
     void RetireBucketMetadataLocked(const std::string& bucket_id);
     void RetireBucketMetadataLocked(uint16_t bucket_num);
     void EnsureActiveMemtableSet();
+    MemtableSet* AllocateMemtableSet(size_t set_bytes, size_t shard_count);
+    void ActivateMemtableSet(MemtableSet* set);
     MemtableSet* NewMemtableSet(size_t set_bytes, size_t shard_count);
+    MemtableSet* AcquirePreparedMemtableSet(size_t set_bytes,
+                                            size_t shard_count);
+    void MemtablePrepareThreadMain();
+    void StartMemtablePrepareThread();
+    void StopMemtablePrepareThread();
     size_t SuccessorMemtableShardCount(const MemtableSet* completed_set);
     void TriggerFlushIfNeeded();
     void FlushWorkerThread();

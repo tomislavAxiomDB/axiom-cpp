@@ -387,15 +387,19 @@ void CheckSealedCrashRecovery(const std::filesystem::path& directory) {
 struct L0Fixture {
     std::vector<std::filesystem::path> sources;
     std::vector<std::filesystem::path> other_generation;
+    uint64_t other_min_sequence = 0;
+    uint64_t other_max_sequence = 0;
 };
 
-L0Fixture PrepareL0(const std::filesystem::path& directory, bool coalesced = false) {
+L0Fixture PrepareL0(const std::filesystem::path& directory, bool coalesced = false,
+                    bool recovered_partial = false) {
     Require(std::filesystem::create_directory(directory), "cannot create L0 fixture");
     {
         axiom::Database empty(Config(directory));
         empty.Shutdown();
     }
     uint32_t other_id = UINT32_MAX;
+    L0Fixture fixture;
     {
         axiom::TRLMap map(Levels(), 1, directory.string(), false, 0.05, 0.785);
         map.SetInsertDeltaCap(0);
@@ -439,23 +443,30 @@ L0Fixture PrepareL0(const std::filesystem::path& directory, bool coalesced = fal
             write(generation, kLowerKeys, -1, 0);
         // Consume generation 1 (physical level 1), not the default L0 level
         // zero. The newer generation 2 wraps onto level zero and must survive.
-        if (coalesced) {
+        if (recovered_partial) {
+            // Recovery has no pre-crash MemtableSet that can ever publish the
+            // missing slot zero. Keep its original durable suffix identity;
+            // startup must close scheduling coverage without changing its age.
+            write(12, kUpstreamKeys, 1, 1);
+        } else if (coalesced) {
             write(12, kUpstreamKeys, 1, 0, 2);
         } else {
             write(11, kUpstreamKeys, 1, 0);
             write(12, kUpstreamKeys, 1, 1);
         }
-        // A distinct generation has one completed physical run, but is not
-        // itself full. It must stay live through fusion and override the older
-        // selected generation. Its second slot is available for the active
-        // memtable tested below; fusion must never pin or flush that fallback.
+        // A distinct generation has one completed physical run. Recovery
+        // closes its missing scheduling slot, so it promotes independently
+        // after the older selected generation and must retain its newer rank.
+        // The active memtable remains separate: neither merge may flush it.
+        fixture.other_min_sequence = sequence > 64 ? sequence - 64 : sequence;
+        fixture.other_max_sequence = sequence + kOtherL0Keys - 1;
         other_id = write(13, kOtherL0Keys, 2, 0);
-        Require(map.GetLevelPackedEntryCount(1) == (coalesced ? 1 : 2) * kUpstreamKeys &&
+        Require(map.GetLevelPackedEntryCount(1) ==
+                    ((coalesced || recovered_partial) ? 1 : 2) * kUpstreamKeys &&
                 map.GetLevelPackedEntryCount(0) == kOtherL0Keys &&
                 map.GetLevelPackedEntryCount(2) == LowerRunCount() * kLowerKeys,
                 "L0 fixture did not preserve both generation witnesses");
     }
-    L0Fixture fixture;
     for (const auto& item : std::filesystem::directory_iterator(directory)) {
         const std::string name = item.path().filename().string();
         for (uint32_t id : {2u, 3u, 4u, 5u, 6u, 7u, other_id}) {
@@ -469,10 +480,70 @@ L0Fixture PrepareL0(const std::filesystem::path& directory, bool coalesced = fal
             }
         }
     }
-    Require(fixture.sources.size() >= (LowerRunCount() + (coalesced ? 1 : 2)) * 4 &&
+    Require(fixture.sources.size() >=
+                (LowerRunCount() + ((coalesced || recovered_partial) ? 1 : 2)) * 4 &&
             fixture.other_generation.size() >= 4,
             "L0 fixture source artifacts missing");
     return fixture;
+}
+
+uint32_t CheckRecoveredYoungerPromotion(axiom::Database& database,
+                                        const L0Fixture& fixture) {
+    const auto runs = database.GetBucketIdAllocator()->GetCompleteRunsInTier(1);
+    const auto promoted = std::find_if(runs.begin(), runs.end(), [&](const auto& run) {
+        return run.min_seq == fixture.other_min_sequence &&
+               run.max_seq == fixture.other_max_sequence;
+    });
+    Require(promoted != runs.end(),
+            "closed younger L0 cohort lost its independently published recency");
+    for (const auto& source : fixture.other_generation)
+        Require(!std::filesystem::exists(source),
+                "independently promoted younger L0 source was not retired");
+    return promoted->id;
+}
+
+void CheckRecoveredPartialL0(const std::filesystem::path& directory) {
+    (void)PrepareL0(directory, false, true);
+    {
+        axiom::Database database(Config(directory));
+        auto oldest_live = [&] {
+            const auto runs = database.GetBucketIdAllocator()->GetCompleteRunsInTier(0);
+            return std::any_of(runs.begin(), runs.end(), [](const auto& run) {
+                return run.generation_seq == 1;
+            });
+        };
+        const auto deadline = std::chrono::steady_clock::now() + 30s;
+        // The older suffix contains the same keys as the newer generation.
+        // Checking both sides of that overlap catches a falsely newer merge
+        // rank and a whole-level reset that accidentally retires other values.
+        do {
+            CheckPoint(database, 0, true);
+            CheckPoint(database, kOtherL0Keys, true);
+            CheckPoint(database, kUpstreamKeys, true);
+            CheckScan(database, kOtherL0Keys - 16, 32, true);
+            if (!oldest_live() && database.CompactionQuiescent()) break;
+            std::this_thread::sleep_for(1ms);
+        } while (std::chrono::steady_clock::now() < deadline);
+        Require(!oldest_live() && database.CompactionQuiescent(),
+                "recovered partial oldest L0 cohort never became retireable");
+        Require(database.GetTRLMap()->GetLevelPackedEntryCount(1) == 0,
+                "recovered oldest L0 routes survived retirement");
+        CheckScan(database, 0, kLowerKeys, true);
+        // Continue writing only after retirement. Startup closes the old
+        // cohort; it must not depend on a new memtable filling its missing slot.
+        const auto key = Key(kActiveKey);
+        const auto value = Value(kActiveKey, 14);
+        Require(!database.Put(key.data(), key.size(), value.data(), value.size()),
+                "cannot write after recovered partial cohort retirement");
+        CheckPoint(database, kActiveKey, true, true);
+        CheckScan(database, 0, kLowerKeys, true, true);
+        database.Shutdown();
+    }
+    axiom::Database reopened(Config(directory));
+    CheckPoint(reopened, kActiveKey, true, true);
+    CheckPoint(reopened, kOtherL0Keys, true, true);
+    CheckScan(reopened, 0, kLowerKeys, true, true);
+    reopened.Shutdown();
 }
 
 void CheckDiskOnlyL0Fusion(const std::filesystem::path& directory) {
@@ -531,19 +602,28 @@ void CheckDiskOnlyL0Fusion(const std::filesystem::path& directory) {
                 "L0 fusion exceeded the ordinary transient route ceiling");
         const auto* map = database.GetTRLMap();
         Require(map->GetLevelPackedEntryCount(1) == 0 &&
-                map->GetLevelPackedEntryCount(0) == kOtherL0Keys &&
-                map->GetLevelPackedEntryCount(2) == 0 &&
+                map->GetLevelPackedEntryCount(0) == 0 &&
+                map->GetLevelPackedEntryCount(2) == kOtherL0Keys &&
                 map->GetLevelPackedEntryCount(3) == kLowerKeys,
-                "L0 fusion reset another generation or left owned source routes");
+                "L0 fusion or separate younger promotion lost route conservation");
+        const uint32_t promoted = CheckRecoveredYoungerPromotion(database, fixture);
         const auto layout = map->GetLevelLayout();
         Require(layout.size() == 5 && layout[0].cfg.valueBits == 1 &&
                 layout[1].cfg.valueBits == 1 && layout[2].cfg.valueBits == 2 &&
                 layout[3].cfg.valueBits == 1 && layout[4].cfg.valueBits == 0,
                 "disk-only fusion changed physical TRL geometry");
-        for (const auto& source : fixture.sources)
+        const std::string reused_prefix = "bucket-" + std::to_string(promoted);
+        for (const auto& source : fixture.sources) {
+            const std::string name = source.filename().string();
+            // The separately registered younger output may reuse a retired
+            // lower ID and its payload filenames, but never its old marker.
+            if (source.extension() != ".marker" &&
+                name.compare(0, reused_prefix.size(), reused_prefix) == 0 &&
+                name.size() > reused_prefix.size() &&
+                (name[reused_prefix.size()] == '.' ||
+                 name[reused_prefix.size()] == '-')) continue;
             Require(!std::filesystem::exists(source), "selected L0 source was not retired");
-        for (const auto& source : fixture.other_generation)
-            Require(std::filesystem::exists(source), "unclaimed L0 witness was retired");
+        }
         CheckScan(database, 0, kLowerKeys, true, true);
         database.Shutdown();
     }
@@ -579,7 +659,7 @@ void CheckL0SealedCrashRecovery(const std::filesystem::path& directory) {
 }
 
 void CheckCoalescedL0Declined(const std::filesystem::path& directory) {
-    (void)PrepareL0(directory, true);
+    const L0Fixture fixture = PrepareL0(directory, true);
     axiom::Database database(Config(directory));
     const auto deadline = std::chrono::steady_clock::now() + 30s;
     while (!database.CompactionQuiescent() && std::chrono::steady_clock::now() < deadline)
@@ -587,10 +667,12 @@ void CheckCoalescedL0Declined(const std::filesystem::path& directory) {
     Require(database.CompactionQuiescent() && database.GetUpperCohortFusionCount() == 0,
             "coalesced L0 input was accepted by disk-only full-ID fusion");
     Require(database.GetTRLMap()->GetLevelPackedEntryCount(1) == 0 &&
-            database.GetTRLMap()->GetLevelPackedEntryCount(0) == kOtherL0Keys &&
+            database.GetTRLMap()->GetLevelPackedEntryCount(0) == 0 &&
             database.GetTRLMap()->GetLevelPackedEntryCount(2) ==
-                kUpstreamKeys + (exact_carry_test ? LowerRunCount() * kLowerKeys : 0),
-            "coalesced input did not follow the unchanged ordinary promotion path");
+                kOtherL0Keys + (exact_carry_test ? 0 : kUpstreamKeys) &&
+            database.GetTRLMap()->GetLevelPackedEntryCount(3) == kLowerKeys,
+            "coalesced input or younger promotion violated route conservation");
+    (void)CheckRecoveredYoungerPromotion(database, fixture);
     CheckScan(database, 0, kLowerKeys, true, false);
     database.Shutdown();
 }
@@ -636,6 +718,7 @@ int main(int argc, char** argv) {
         CheckDiskOnlyL0Fusion(directory / "l0-complete");
         CheckL0SealedCrashRecovery(directory / "l0-crash");
         CheckCoalescedL0Declined(directory / "l0-coalesced-declined");
+        CheckRecoveredPartialL0(directory / "l0-recovered-partial");
         if (exact_carry_test) CheckFullCohortNotCarried(directory / "full-cohort-declined");
     } catch (const std::exception& error) {
         std::cerr << "upper-cohort fusion: " << error.what() << '\n';

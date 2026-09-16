@@ -143,6 +143,31 @@ public:
     // if the serialization buffer is nonempty (EBUSY otherwise).
     // Returns -1 with errno set on publication failure or no live descriptor.
     int DuplicateFileDescriptor() const;
+    // ---- Rotation without a drainer stall (see Database::WalDrainThreadMain) ----
+    // Hand this file's write pipeline (buffers + worker threads) to the next
+    // WAL without waiting for device I/O: the footer is appended and the
+    // unwritten stage bytes are submitted as a final short block, so this
+    // file's whole byte stream completes in pipeline order (before any later
+    // barrier mark, hence durably before the successor's entries: a pool
+    // fsync syncs the whole volume). Close() (on the retire helper) then only
+    // waits for this file's blocks, fsyncs and closes, WITHOUT a pipeline and
+    // off the drainer thread. This WAL keeps a shared reference to the
+    // pipeline until it is closed.
+    std::shared_ptr<WalWritePipeline> ReleasePipeline(std::error_code* error);
+    // A pipeline released by the previous WAL; adopted (pointed at this file)
+    // at the first flush instead of allocating a new one.
+    void SetSparePipeline(std::shared_ptr<WalWritePipeline> pipeline);
+    // Group-sync barrier preparation on the drainer: push the serialization
+    // buffer into the pipeline; returns the completion mark the barrier thread
+    // must wait for (WalWritePipeline::WaitCompleted) before it fsyncs. The
+    // staged partial block is written synchronously ONLY when no block is in
+    // flight (an idle device, nothing for the drainer to fall behind); while
+    // blocks are in flight the stage fills to a full block within microseconds
+    // and rides the next submission, so the drainer never issues device I/O
+    // behind a loaded pipeline.
+    std::error_code PublishForBarrier(uint64_t* mark);
+    int DuplicateFileDescriptorNoDrain() const;
+    WalWritePipeline* Pipeline() const { return write_pipeline_.get(); }
 
     struct WritePipelineTotals {
         uint64_t submitted_blocks = 0;
@@ -198,7 +223,15 @@ private:
     // Pool mode only: four concurrent 64KiB jobs and one 64KiB packing stage.
     // Explicit publication boundaries drain jobs and publish the exact partial
     // suffix. Directory mode keeps its existing write()/durability behavior.
-    std::unique_ptr<WalWritePipeline> write_pipeline_;
+    std::shared_ptr<WalWritePipeline> write_pipeline_;
+    std::shared_ptr<WalWritePipeline> spare_pipeline_;
+    bool pipeline_detached_ = false;   // released: footer/fsync go direct
+    off_t retired_end_offset_ = 0;      // footer position after release
+    bool footer_in_stream_ = false;     // footer already submitted through the pipeline
+    std::shared_ptr<WalWritePipeline> retire_pipeline_; // blocks still in flight on wal_fd_
+    // Detached only: wait until the pipeline has no block in flight on this file.
+    std::error_code WaitRetiredBlocksLocked();
+    void EncodeFooter(uint8_t* footer_buf) const;
     std::error_code pipeline_open_error_;
     bool closed_ = false;
     std::error_code close_error_;

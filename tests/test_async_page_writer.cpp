@@ -10,6 +10,9 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <thread>
+#include <atomic>
+#include <algorithm>
 
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -214,6 +217,108 @@ void CheckDefaultDiscard(const fs::path& path) {
     CheckFile(path, std::vector<uint8_t>(kBuffer, 0x75));
 }
 
+void CheckPositionalPooled(const fs::path& path) {
+    // Positional mode: buffers are submitted with explicit page offsets and
+    // may complete in any order. Bytes must land exactly; Drain must cover
+    // every outstanding write; the adaptive depth must stay within the
+    // buffers owned; held buffers must survive Drain as in sequential mode.
+    File file(path);
+    constexpr int kBuffers = 9;
+    Writer writer(kBuffer, kBuffers, axiom::IoAccount::kFlushWrite,
+                  Writer::RecyclePolicy::kReuseUntilDrain,
+                  Writer::WriteMode::kDisjointOffsets);
+    Require(writer.mode() == Writer::WriteMode::kDisjointOffsets &&
+                writer.depth_cap() == kBuffers - 1 && writer.depth_limit() >= 1 &&
+                writer.depth_limit() <= writer.depth_cap(),
+            "positional writer depth bounds");
+    bool threw = false;
+    try { writer.Submit(file.fd, nullptr, kPage); } catch (const std::logic_error&) { threw = true; }
+    Require(threw, "Submit must be refused in positional mode");
+    threw = false;
+    uint8_t* probe = writer.Acquire();
+    try { writer.SubmitAt(file.fd, probe, kPage, 100); } catch (const std::invalid_argument&) { threw = true; }
+    Require(threw, "unaligned positional offset must be refused");
+    threw = false;
+    try { writer.SubmitAt(file.fd, probe, kPage + 1, 0); } catch (const std::invalid_argument&) { threw = true; }
+    Require(threw, "unaligned positional length must be refused");
+    // 96 writes of alternating sizes; the last one is issued first in file
+    // order terms to prove completion/offset independence.
+    constexpr size_t kWrites = 96;
+    std::vector<uint8_t> expected;
+    std::vector<std::pair<off_t, size_t>> plan;
+    off_t off = 0;
+    for (size_t i = 0; i < kWrites; ++i) {
+        const size_t n = (i % 3 == 0) ? kBuffer : (i % 3 == 1) ? kPage : 2 * kPage;
+        plan.push_back({off, n});
+        off += static_cast<off_t>(n);
+    }
+    expected.assign(static_cast<size_t>(off), 0);
+    std::vector<size_t> order(kWrites);
+    for (size_t i = 0; i < kWrites; ++i) order[i] = (i * 37 + 11) % kWrites;  // a permutation
+    uint8_t* buffer = probe;
+    for (size_t k = 0; k < kWrites; ++k) {
+        const auto [o, n] = plan[order[k]];
+        Require(std::all_of(buffer, buffer + kBuffer, [](uint8_t b) { return b == 0; }),
+                "reacquired positional buffer was not zero");
+        for (size_t b = 0; b < n; ++b) {
+            const uint8_t v = static_cast<uint8_t>((o / kPage + b) * 131 + 7);
+            buffer[b] = v;
+            expected[static_cast<size_t>(o) + b] = v;
+        }
+        writer.SubmitAt(file.fd, buffer, n, o);
+        buffer = writer.Acquire();
+    }
+    // Held buffer across Drain: fill it before Drain, submit after, as a
+    // rollover does.
+    for (size_t b = 0; b < kPage; ++b) buffer[b] = static_cast<uint8_t>(b ^ 0x5a);
+    Require(writer.Drain() == 0, "positional drain failed");
+    CheckFile(path, expected);
+    const off_t tail = static_cast<off_t>(expected.size());
+    expected.resize(expected.size() + kPage);
+    for (size_t b = 0; b < kPage; ++b) expected[static_cast<size_t>(tail) + b] = static_cast<uint8_t>(b ^ 0x5a);
+    writer.SubmitAt(file.fd, buffer, kPage, tail);
+    Require(writer.Drain() == 0, "positional held-buffer drain failed");
+    CheckFile(path, expected);
+    Require(writer.max_depth_seen() >= 1 && writer.max_depth_seen() <= writer.depth_cap(),
+            "adaptive depth left its bounds");
+}
+
+void CheckPositionalConcurrentLanes(const fs::path& directory) {
+    // Four lanes on four files at once through the shared pool, each with a
+    // rollover, mirroring a four-lane flush. Every file must be exact.
+    std::vector<std::thread> lanes;
+    std::atomic<bool> ok{true};
+    for (int lane = 0; lane < 4; ++lane) {
+        lanes.emplace_back([&, lane] {
+            try {
+                const fs::path path = directory / ("lane-" + std::to_string(lane));
+                File file(path);
+                Writer writer(kBuffer, 17, axiom::IoAccount::kFlushWrite,
+                              Writer::RecyclePolicy::kReuseUntilDrain,
+                              Writer::WriteMode::kDisjointOffsets);
+                std::vector<uint8_t> expected(kBuffer * 64, 0);
+                for (size_t i = 0; i < 64; ++i) {
+                    uint8_t* buffer = writer.Acquire();
+                    for (size_t b = 0; b < kBuffer; ++b) {
+                        const uint8_t v = static_cast<uint8_t>(lane * 31 + i * 7 + (b >> 8));
+                        buffer[b] = v;
+                        expected[i * kBuffer + b] = v;
+                    }
+                    writer.SubmitAt(file.fd, buffer, kBuffer, static_cast<off_t>(i * kBuffer));
+                    if (i == 31) Require(writer.Drain() == 0, "lane mid drain failed");
+                }
+                Require(writer.Drain() == 0, "lane drain failed");
+                CheckFile(path, expected);
+            } catch (const std::exception& e) {
+                std::cerr << "lane failure: " << e.what() << '\n';
+                ok.store(false);
+            }
+        });
+    }
+    for (auto& t : lanes) t.join();
+    Require(ok.load(), "concurrent positional lanes failed");
+}
+
 }  // namespace
 
 int main() {
@@ -239,6 +344,8 @@ int main() {
         CheckRepeatedRollovers(directory);
         CheckExceptionJoin(directory / "exception");
         CheckDefaultDiscard(directory / "default");
+        CheckPositionalPooled(directory / "positional");
+        CheckPositionalConcurrentLanes(directory);
         std::cout << "async page writer reuse, zero tails, drain ownership and retry passed\n";
         return 0;
     } catch (const std::exception& error) {

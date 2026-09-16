@@ -2,6 +2,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
@@ -62,6 +63,33 @@ int main() {
     axiom::Database::MemtableShardStats shard_stats;
     {
         axiom::Database db(config);
+        // The successor is a real resident owner, but it is not a logical L0
+        // generation until rotation publishes it. Wait for background
+        // construction and check both sides of that contract explicitly.
+        const auto prepare_deadline = std::chrono::steady_clock::now() +
+                                      std::chrono::seconds(2);
+        while (db.GetMemtableMemoryStats().prepared_sets != 1 &&
+               std::chrono::steady_clock::now() < prepare_deadline) {
+            std::this_thread::yield();
+        }
+        const auto initial_memory = db.GetMemtableMemoryStats();
+        const auto initial_pipeline = db.GetMemtablePipelineStats();
+        const auto initial_shards = db.GetMemtableShardStats();
+        if (initial_memory.active_sets != 1 ||
+            initial_memory.prepared_sets != 1 ||
+            initial_pipeline.live_reservations != 2 ||
+            initial_pipeline.current_reserved_bytes >
+                initial_pipeline.pipeline_budget_bytes ||
+            initial_shards.generations != 1) {
+            std::cerr << "prepared successor accounting/order wrong: active="
+                      << initial_memory.active_sets << " prepared="
+                      << initial_memory.prepared_sets << " reservations="
+                      << initial_pipeline.live_reservations << " reserved="
+                      << initial_pipeline.current_reserved_bytes << " budget="
+                      << initial_pipeline.pipeline_budget_bytes << " generations="
+                      << initial_shards.generations << '\n';
+            return 1;
+        }
         std::vector<std::thread> writers;
         writers.reserve(kThreads);
         for (size_t thread = 0; thread < kThreads; ++thread) {

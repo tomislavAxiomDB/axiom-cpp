@@ -636,7 +636,26 @@ private:
     // stays dead in the arena until Reset, which matches the existing
     // "updates replace" accounting (the arena is bulk-freed).
     using MemSlot = MemtableSlot;
-    MmapLargeVector<std::atomic<SlotId>> slots_;  // pre-sized, power of two
+    // Each shard still owns a disjoint, fixed power-of-two lookup array. A
+    // hard-budget set can supply these arrays from one allocation, whose
+    // lifetime encloses every shard, instead of serial mmap/prctl pairs in
+    // the global writer-rotation critical section. Standalone/recycled
+    // memtables retain their independent storage.
+    friend class MemtableSet;
+    friend struct MemtableSlotStorageTestPeer;
+    Memtable(size_t max_size, size_t expected_entry_bytes,
+             size_t max_resident_bytes, std::atomic<SlotId>* set_slots);
+    struct SlotView {
+        std::atomic<SlotId>* pointer = nullptr;
+        size_t count = 0;
+        std::atomic<SlotId>* begin() const { return pointer; }
+        std::atomic<SlotId>* end() const { return pointer + count; }
+        size_t size() const { return count; }
+        size_t capacity() const { return count; }
+        std::atomic<SlotId>& operator[](size_t i) const { return pointer[i]; }
+    };
+    MmapLargeVector<std::atomic<SlotId>> owned_slots_;
+    SlotView slots_;
     size_t slot_mask_ = 0;
     size_t entries_ = 0;            // occupancy; guarded by rw_lock_ like the table was
 
@@ -1173,6 +1192,9 @@ private:
     // remain charged until every shard below has released generation-owned
     // arena, record and lookup memory.
     MemtableBudgetController::Reservation resident_reservation_;
+    // Destroyed after the shards, before releasing their resident reservation.
+    // Bytes are charged exactly once through each shard's disjoint slot view.
+    MmapLargeVector<std::atomic<Memtable::SlotId>> set_slots_;
     std::vector<Memtable*> memtables_;
     std::unique_ptr<std::atomic<uint64_t>[]> shard_owners_;
     const uint64_t lease_epoch_;

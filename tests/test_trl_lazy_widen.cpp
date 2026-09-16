@@ -505,9 +505,181 @@ bool CheckSparseWiden(unsigned promoted_bits) {
     return true;
 }
 
+// Reproduce the scheduler/worker interleaving from the 5B load: the bottom
+// preflight establishes its full-hash epoch, background workers finish the
+// physical split, and a disjoint upper merge acquires the migration namespace
+// before CompactRuns validates the already-prepared bottom a second time.
+bool CheckPreparedBottomDuringUnrelatedMigration(bool recovered_debt,
+                                                bool finish_before_foreign) {
+    using Result = axiom::TRLMap::RegenerationCapacityResult;
+    constexpr uint16_t bottom_value = 0;
+    constexpr uint32_t target_k = 24;
+    axiom::TRLMap::LevelConfig bottom;
+    bottom.bitSpacePower = 14;
+    bottom.lookaheadBits = recovered_debt ? 10 : 5;
+    bottom.valueBits = 0;
+    bottom.valueMin = bottom_value;
+    bottom.valueMax = bottom_value;
+    auto upper = FusedSplitConfig();
+    upper.valueMin = 1;
+    upper.valueMax = 4;
+    axiom::TRLMap map(std::vector<axiom::TRLMap::LevelConfig>{bottom});
+    if (!map.AddLevel(upper)) return false;
+    map.SetInsertDeltaCap(0);
+    if (recovered_debt) {
+        // Replay derives the full global field K but restores the narrower
+        // known-width ledger BEFORE inserting persisted witnesses. There is
+        // no mixed-width epoch until this value is regenerated from full hashes.
+        map.NotifyBucketCreatedCapped(bottom_value, 19, false);
+    }
+    std::mt19937_64 rng(0x505245464c494748ULL);
+    std::vector<uint64_t> resident(1000), upper_hashes(100);
+    for (auto& hash : resident) hash = rng();
+    for (auto& hash : upper_hashes) hash = rng();
+    map.PutHashBatch(resident.data(), resident.size(), bottom_value, "");
+    map.PutHashBatch(upper_hashes.data(), upper_hashes.size(), upper.valueMin, "");
+    uint32_t established = 0;
+    if (map.PrepareLevelCapacityForRegeneration(
+            0, resident.size(), 0.785, target_k, &established) != Result::kReady ||
+        established != target_k) {
+        std::cerr << "bottom preflight did not establish capacity/contract\n";
+        return false;
+    }
+    if (recovered_debt) {
+        if (map.GetMemoryBreakdown().migrating ||
+            map.ValueWidthRefreshActive(bottom_value) ||
+            map.MinLiveKnownBits(0) != 19) {
+            std::cerr << "recovered bottom did not retain genuine inactive debt\n";
+            return false;
+        }
+    } else if (!map.GetMemoryBreakdown().migrating ||
+               !map.SettleReleasedMigrationForSource(0) ||
+               map.GetMemoryBreakdown().migrating ||
+               !map.ValueWidthRefreshActive(bottom_value)) {
+        std::cerr << "bottom preflight did not retain its prepared refresh epoch\n";
+        return false;
+    }
+    map.MarkMergeTransition({0}, {0});
+    uint64_t token = 0;
+    if (map.PrepareLevelForActiveIncoming(1, 4096, target_k, &token) !=
+            Result::kReady || token == 0 ||
+        !map.GetMemoryBreakdown().migrating) {
+        std::cerr << "unrelated active-incoming migration was not held\n";
+        return false;
+    }
+    const auto before = map.GetLevelLayout();
+    established = 0;
+    if (map.PrepareLevelCapacityForRegeneration(
+            0, resident.size(), 0.785, target_k, &established) != Result::kReady ||
+        established != target_k) {
+        std::cerr << "already-prepared bottom falsely deferred behind unrelated migration\n";
+        return false;
+    }
+    // Readiness must not waive real capacity or contract debt, or manufacture
+    // a second migration. These refusals must leave the held owner intact.
+    established = 123;
+    if (map.PrepareLevelCapacityForRegeneration(
+            0, uint64_t{1} << before[0].cfg.bitSpacePower, 0.785,
+            target_k, &established) != Result::kDeferred || established != 0) {
+        std::cerr << "insufficient bottom capacity was incorrectly accepted\n";
+        return false;
+    }
+    established = 123;
+    if (map.PrepareLevelCapacityForRegeneration(
+            0, resident.size(), 0.785, target_k + 1, &established) !=
+            Result::kDeferred || established != 0 ||
+        map.PrepareLevelCapacityForRegeneration(
+            1, 1, 0.785, target_k, nullptr) != Result::kDeferred) {
+        std::cerr << "unavailable contract/migration was incorrectly accepted\n";
+        return false;
+    }
+    map.SetLevelEffectiveK(0, target_k);  // Already-established geometry: no repack.
+    if (recovered_debt && !map.BeginValueWidthRefresh(bottom_value)) {
+        std::cerr << "recovered bottom refresh falsely refused unrelated migration\n";
+        return false;
+    }
+    if (!map.ValueWidthRefreshActive(bottom_value)) return false;
+    const auto during = map.GetLevelLayout();
+    if (during[0].cfg.bitSpacePower != before[0].cfg.bitSpacePower ||
+        during[0].cfg.lookaheadBits != before[0].cfg.lookaheadBits ||
+        during[0].cfg.alt_width != (recovered_debt ? 5 : 4) ||
+        map.GetValueWidth(bottom_value) != during[0].cfg.lookaheadBits ||
+        during[1].cfg.bitSpacePower != before[1].cfg.bitSpacePower ||
+        during[1].cfg.lookaheadBits != before[1].cfg.lookaheadBits ||
+        !map.GetMemoryBreakdown().migrating ||
+        map.SettleReleasedMigrationForSource(1)) {
+        std::cerr << "bottom refresh changed geometry or foreign migration ownership\n";
+        return false;
+    }
+    std::sort(resident.begin(), resident.end());
+    const size_t split = resident.size() / 2;
+    // The public legacy point refresher and inline fused kernel operate on
+    // disjoint halves of the SAME epoch while the foreign migration is held.
+    if (!map.RefreshRoutesByHashBatch(resident.data(), split, bottom_value)) {
+        std::cerr << "legacy bottom refresh falsely refused unrelated migration\n";
+        return false;
+    }
+    {
+        const size_t remaining = resident.size() - split;
+        std::vector<uint8_t> provenance(remaining, 1);
+        auto freeze = map.AcquireSweepWidthFreeze();
+        const auto stats = map.RelocatePublishedHashBatchWidthFrozen(
+            resident.data() + split, provenance.data(), remaining, 1,
+            bottom_value, std::vector<uint16_t>{bottom_value});
+        if (stats.source_routes != remaining ||
+            stats.reused_routes != remaining ||
+            stats.refreshed_routes != remaining ||
+            stats.inserted_routes != 0 || stats.removed_routes != 0 ||
+            map.CountPackedEntriesForValuesWidthFrozen({bottom_value}) !=
+                resident.size() ||
+            map.CountPackedEntriesForValuesWidthFrozen({upper.valueMin}) !=
+                upper_hashes.size()) {
+            std::cerr << "bottom regeneration changed route multiplicity\n";
+            return false;
+        }
+    }
+    if (finish_before_foreign) {
+        map.FinishValueWidthRefresh(bottom_value);
+        if (map.ValueWidthRefreshActive(bottom_value)) return false;
+    }
+    if (!map.GetMemoryBreakdown().migrating ||
+        map.SettleReleasedMigrationForSource(1) ||
+        !map.ReleaseActiveIncomingMigration(1, token) ||
+        !map.SettleReleasedMigrationForSource(1) ||
+        map.GetMemoryBreakdown().migrating) {
+        std::cerr << "independent bottom completion disturbed migration ownership\n";
+        return false;
+    }
+    if (!finish_before_foreign) {
+        // Foreign promotion must retain the still-live bottom refresh epoch;
+        // clearing it afterward must not depend on its now-retired owner.
+        if (!map.ValueWidthRefreshActive(bottom_value)) return false;
+        map.FinishValueWidthRefresh(bottom_value);
+    }
+    map.UnmarkMergeTransition({0}, {0});
+    const auto after = map.GetLevelLayout();
+    if (after[0].cfg.bitSpacePower != before[0].cfg.bitSpacePower ||
+        after[0].cfg.lookaheadBits != before[0].cfg.lookaheadBits ||
+        after[0].cfg.alt_width_active || map.MinLiveKnownBits(0) != target_k) {
+        std::cerr << "unrelated migration completion reverted bottom contract\n";
+        return false;
+    }
+    for (auto hash : resident)
+        if (!HasValue(map.GetByHash(hash), bottom_value)) return false;
+    for (auto hash : upper_hashes)
+        if (!HasValue(map.GetByHash(hash), upper.valueMin)) return false;
+    return true;
+}
+
 }  // namespace
 
 int main() {
+    bool independent_ok = true;
+    for (bool recovered_debt : {false, true})
+        for (bool finish_before_foreign : {false, true})
+            independent_ok = CheckPreparedBottomDuringUnrelatedMigration(
+                recovered_debt, finish_before_foreign) && independent_ok;
+    if (!independent_ok) return 1;
     for (unsigned bpe : {2u, 3u, 7u, 8u, 9u, 15u, 16u, 17u, 23u, 24u, 31u, 32u, 33u})
         for (bool upper_empty : {false, true})
             if (!CheckPackedSplitWidths(bpe, upper_empty)) return 1;

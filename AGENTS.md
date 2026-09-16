@@ -14,6 +14,57 @@ preferences as hypotheses; preserve measured facts and project invariants.
   and I/O actually go. Do not optimize a suspicious-looking construct without
   evidence that it matters.
 
+## Performance investigations: dependency first
+
+- Start with a compact decision record for the affected path, not a repository-
+  wide audit: observed stall, dependency chain, competing explanations, next
+  discriminating check, proposed change, and acceptance criteria. Keep it short
+  and reuse it through handoffs instead of repeatedly reconstructing the audit.
+- Trace production -> enqueue -> actual I/O issue -> completion -> buffer/credit
+  release -> publication. Identify the worker and held locks at each boundary.
+  Queue capacity, buffer count, thread count, and an "async" name are NOT proof
+  of concurrent device requests. Establish actual in-flight concurrency.
+- Attribute a wait to the work or owner that must finish to release it. A wait
+  stack, low-bandwidth interval, or high CPU symbol alone is not a root cause.
+  Distinguish on-CPU work, runnable-but-unscheduled time, I/O service, admission,
+  and dependency waits; distinguish elapsed critical-path time from summed
+  thread time and steady operation from client-exit tails.
+- For each consequential serial edge, identify the exact ordering, visibility,
+  durability, lifetime, or memory invariant that requires it. If no invariant
+  requires the edge, pursue its removal within the authorized scope. Never
+  preserve serialization merely because the current implementation uses it.
+- An implementation invariant is not automatically an algorithmic requirement.
+  If it forces a dependency that cannot overlap useful independent work, examine
+  why the invariant exists: distinguish the user-visible contract from an
+  artifact of the representation, ownership model, or scheduling design. Redesign
+  the latter when authorized; preserve the actual correctness/durability and
+  steady/transient memory contracts. Do not use existing design as its own proof
+  that serialization is necessary. Maximize useful pipelining within those real
+  contracts, without replacing one serial gate with another.
+- Before collecting another profile, state the question and the action each
+  possible result would select. Reuse existing evidence. Validate that the
+  chosen capture provides usable stacks/timing for the relevant workers and
+  interval, and report losses or coverage gaps. Do not treat missing stacks as
+  an explanation, repeat an uninformative capture, or infer an absent owner.
+- Once evidence supports a safe implementation, implement it. Additional audits,
+  microbenchmarks, tuning sweeps, and control runs cannot substitute for delivery.
+  If evidence is insufficient, collect the specific missing observation; do not
+  churn through unrelated candidates.
+- Review the replacement dependency chain BEFORE launching a large benchmark.
+  Show where independent work can now overlap and verify that a shared offset,
+  lock, queue consumer, worker reservation, or completion barrier does not
+  recreate the removed restriction elsewhere.
+- Add a deterministic concurrency regression test where feasible: deliberately
+  hold one operation and prove independent work still reaches its execution
+  boundary, while publication/reclamation waits for all required completions.
+  Retain byte correctness, retry, drain, recovery, and memory-bound checks.
+- A passing concurrency test establishes the dependency property, not a speedup.
+  Accept performance changes only from representative end-to-end measurements
+  against an existing valid baseline, including cleanup and resource bounds.
+  Keep known restrictions, measured contributions, and predicted gains distinct.
+- Do not alter the shared YCSB harness to improve Axiom's comparison. Benchmark
+  fairness and the TRLMap's steady/transient memory bounds remain hard constraints.
+
 ## Completion and failed experiments
 
 - Keep the user's requested outcome separate from the current optimization

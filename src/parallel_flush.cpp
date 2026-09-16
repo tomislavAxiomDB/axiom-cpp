@@ -246,6 +246,8 @@ std::optional<BucketMetadata> FlushSortedRanges(
         for (auto& range : ranges) decltype(ranges)::value_type{}.swap(range);
         uint64_t producer_cpu_ns = 0;
         uint64_t witness_wait_ns = 0;
+        uint64_t writer_depth_max = 0;
+        uint64_t writer_depth_final_min = UINT64_MAX;
         bool producer_cpu_valid = true;
         bool all_succeeded = witnesses_ok;
         for (size_t lane = 0; lane < lanes; ++lane) {
@@ -260,6 +262,8 @@ std::optional<BucketMetadata> FlushSortedRanges(
             profile.sstable_fsync_ns += t.sstable_fsync_ns;
             producer_cpu_ns += t.primary_cpu_ns;
             witness_wait_ns += t.witness_ns;
+            writer_depth_max = std::max(writer_depth_max, t.writer_depth_max);
+            writer_depth_final_min = std::min(writer_depth_final_min, t.writer_depth_final);
             producer_cpu_valid &= t.primary_cpu_valid;
             all_succeeded &= succeeded[lane];
             if (!error && errors[lane]) error = errors[lane];
@@ -274,7 +278,7 @@ std::optional<BucketMetadata> FlushSortedRanges(
                 "[axiom-flush-ranges] subject=%s begin_unix_us=%llu end_unix_us=%llu "
                 "elapsed_ns=%llu producer_cpu_valid=%u producer_cpu_ns=%llu "
                 "acquire_ns=%llu drain_ns=%llu witness_wait_ns=%llu records=%llu "
-                "lanes=%zu pages_per_lane=%zu\n",
+                "lanes=%zu pages_per_lane=%zu writer_depth_max=%llu writer_depth_final_min=%llu\n",
                 bucket_id.c_str(), static_cast<unsigned long long>(produce_unix_us),
                 static_cast<unsigned long long>(produce_unix_us + elapsed / 1000),
                 static_cast<unsigned long long>(elapsed), producer_cpu_valid ? 1u : 0u,
@@ -283,7 +287,10 @@ std::optional<BucketMetadata> FlushSortedRanges(
                 static_cast<unsigned long long>(profile.page_drain_ns),
                 static_cast<unsigned long long>(witness_wait_ns),
                 static_cast<unsigned long long>(profile.records_emitted),
-                lanes, pages_per_lane);
+                lanes, pages_per_lane,
+                static_cast<unsigned long long>(writer_depth_max),
+                static_cast<unsigned long long>(
+                    writer_depth_final_min == UINT64_MAX ? 0 : writer_depth_final_min));
         }
         trace.Mark("flush.produce");
 

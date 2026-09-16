@@ -281,6 +281,55 @@ void ClockAndOwnershipErrors() {
 
 }  // namespace
 
+
+// Per-job service rate versus the aggregate: under-supplied service (one job
+// at a time, back to back) makes the aggregate equal the arrival rate while
+// the per-job rate reports what one slot retires; the pacer multiplies the
+// latter by the slots the memory bound grants. Saturation (four overlapping
+// jobs, each twice as slow) must lower the per-job rate accordingly, and a
+// failed job must not move it.
+void JobRateUnderSupply() {
+    Estimator estimator;
+    constexpr uint64_t kMiB = 1u << 20;
+    constexpr uint64_t kMs = 1000000;
+    uint64_t now = 1'000'000'000;
+    Estimator::Sample sample{};
+    // Serial stream: 130 MiB per job, 185 ms each, no idle time.
+    for (int i = 0; i < 24; ++i) {
+        const uint64_t token = estimator.Begin(now);
+        now += 185 * kMs;
+        sample = estimator.Finish(token, now, 130 * kMiB);
+    }
+    const double serial_job = 130.0 * kMiB * 1e9 / (185.0 * kMs);
+    Require(sample.job_bps > serial_job * 0.94 && sample.job_bps < serial_job * 1.06,
+            "serial per-job rate must equal one job's bytes/duration");
+    Require(sample.bps > serial_job * 0.90 && sample.bps < serial_job * 1.10,
+            "serial aggregate must equal the arrival (= per-job) rate");
+    Require(sample.job_bps * 4 > sample.bps * 3,
+            "capacity with four slots must exceed the serial aggregate");
+    // Failed job (zero bytes) leaves the per-job rate untouched.
+    {
+        const uint64_t token = estimator.Begin(now);
+        now += 40 * kMs;
+        const auto failed = estimator.Finish(token, now, 0);
+        Require(failed.job_bps == sample.job_bps, "failed job must not move per-job rate");
+    }
+    // Saturated: four overlapping jobs, each taking twice as long.
+    for (int round = 0; round < 12; ++round) {
+        std::array<uint64_t, 4> tokens{};
+        for (auto& t : tokens) t = estimator.Begin(now);
+        now += 370 * kMs;
+        for (auto t : tokens) sample = estimator.Finish(t, now, 130 * kMiB);
+    }
+    const double saturated_job = 130.0 * kMiB * 1e9 / (370.0 * kMs);
+    Require(sample.job_bps > saturated_job * 0.90 && sample.job_bps < saturated_job * 1.12,
+            "saturated per-job rate must halve");
+    Require(sample.bps > saturated_job * 4 * 0.85 && sample.bps < saturated_job * 4 * 1.15,
+            "saturated aggregate must be four jobs' worth");
+    Require(sample.job_bps * 4 < sample.bps * 1.2,
+            "capacity target must not exceed the saturated aggregate materially");
+}
+
 int main() {
     try {
         SerialAndIdle();
@@ -289,6 +338,7 @@ int main() {
         StallsAndFailures();
         QuantumAndExtremeValues();
         ClockAndOwnershipErrors();
+        JobRateUnderSupply();
     } catch (const std::exception& error) {
         std::cerr << "flush service rate test failed: " << error.what() << '\n';
         return 1;

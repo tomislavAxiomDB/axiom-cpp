@@ -7,6 +7,7 @@
 #include "io_account.h"
 #include "varint.h"
 #include <unistd.h>
+#include <sys/stat.h>
 #include <fcntl.h>
 #include <cstring>
 #include <cstdlib>   // posix_memalign, free
@@ -120,6 +121,93 @@ int WAL::DuplicateFileDescriptor() const {
 
 WAL::WritePipelineTotals WAL::GetWritePipelineTotals() {
     return WalWritePipeline::Totals();
+}
+
+std::shared_ptr<WalWritePipeline> WAL::ReleasePipeline(std::error_code* error) {
+    std::lock_guard<std::mutex> lock(buffer_.lock);
+    std::error_code ec;
+    if (pipeline_open_error_) ec = pipeline_open_error_;
+    if (!ec && (dio_enabled_ || !storage::IsPoolFd(wal_fd_))) {
+        // Non-pipelined backends keep their synchronous Close(); nothing to hand over.
+        if (error) *error = ec;
+        return nullptr;
+    }
+    if (!ec && !buffer_.flat.empty()) {
+        // Serialized entries not yet handed to the pipeline: push them now.
+        ec = FlushFlatLocked(/*fsync_now=*/false, /*defer_pool_drain=*/true);
+    }
+    std::shared_ptr<WalWritePipeline> released;
+    if (!ec && write_pipeline_) {
+        // No device wait here (measured 2026-09-16: Flush() on this path
+        // parked all writers behind the ring for every rotation). The footer
+        // joins the stream and the unwritten stage bytes go out as a final
+        // short block; this file's blocks complete on their own descriptor in
+        // pipeline order. Close() only waits for them, fsyncs and closes. The
+        // successor adopts the same buffers and threads.
+        if (header_written_ && last_sequence_number_ > 0) {
+            uint8_t footer_buf[16];
+            EncodeFooter(footer_buf);
+            ec = write_pipeline_->Append(footer_buf, sizeof footer_buf);
+            if (!ec) footer_in_stream_ = true;
+        }
+        retired_end_offset_ = write_pipeline_->EndOffset();
+        if (!ec) ec = write_pipeline_->Detach();
+        retire_pipeline_ = write_pipeline_;
+        released = std::move(write_pipeline_);
+    } else if (!ec) {
+        struct stat info{};
+        if (storage::fstat(wal_fd_, &info) != 0) ec = std::error_code(errno, std::system_category());
+        else retired_end_offset_ = info.st_size;
+        released = std::move(spare_pipeline_);
+    }
+    if (!ec) pipeline_detached_ = true;
+    if (error) *error = ec;
+    return released;
+}
+
+void WAL::SetSparePipeline(std::shared_ptr<WalWritePipeline> pipeline) {
+    std::lock_guard<std::mutex> lock(buffer_.lock);
+    spare_pipeline_ = std::move(pipeline);
+}
+
+std::error_code WAL::WaitRetiredBlocksLocked() {
+    if (!retire_pipeline_) return std::error_code();
+    if (const auto error = retire_pipeline_->WaitFdIdle(wal_fd_)) return error;
+    retire_pipeline_.reset();
+    return std::error_code();
+}
+
+std::error_code WAL::PublishForBarrier(uint64_t* mark) {
+    std::lock_guard<std::mutex> lock(buffer_.lock);
+    if (mark) *mark = 0;
+    if (pipeline_open_error_) return pipeline_open_error_;
+    if (!dio_enabled_ && storage::IsPoolFd(wal_fd_) && !pipeline_detached_) {
+        if (!buffer_.flat.empty()) {
+            if (const auto error = FlushFlatLocked(/*fsync_now=*/false, /*defer_pool_drain=*/true))
+                return error;
+        }
+        if (write_pipeline_) {
+            if (write_pipeline_->Outstanding() == 0) {
+                if (const auto error = write_pipeline_->PublishStaged()) return error;
+            }
+            if (mark) *mark = write_pipeline_->Mark();
+        }
+        return std::error_code();
+    }
+    return FlushFlatLocked(/*fsync_now=*/false);
+}
+
+int WAL::DuplicateFileDescriptorNoDrain() const {
+    std::lock_guard<std::mutex> lock(buffer_.lock);
+    if (pipeline_open_error_) { errno = pipeline_open_error_.value(); return -1; }
+    if (wal_fd_ < 0) { errno = EBADF; return -1; }
+    if (write_pipeline_) {
+        if (const auto error = write_pipeline_->Error()) { errno = error.value(); return -1; }
+        if (!buffer_.flat.empty()) { errno = EBUSY; return -1; }
+    } else if (!dio_enabled_ && storage::IsPoolFd(wal_fd_) && !buffer_.flat.empty()) {
+        errno = EBUSY; return -1;
+    }
+    return axiom::storage::dup(wal_fd_);
 }
 
 std::error_code WAL::Flush() {
@@ -279,7 +367,19 @@ std::error_code WAL::SyncFile() {
 std::error_code WAL::EnsureWritePipelineLocked() {
     if (pipeline_open_error_) return pipeline_open_error_;
     if (write_pipeline_) return write_pipeline_->Error();
-    try { write_pipeline_ = std::make_unique<WalWritePipeline>(wal_fd_); }
+    if (pipeline_detached_) return std::error_code(EBADF, std::system_category());
+    if (spare_pipeline_) {
+        // Reuse the previous file's buffers and workers: one pipeline exists
+        // per drainer, never one per file. Its previous file's blocks may
+        // still be in flight; they complete on their own descriptor.
+        if (const auto error = spare_pipeline_->AdoptFile(wal_fd_)) {
+            pipeline_open_error_ = error;
+            return error;
+        }
+        write_pipeline_ = std::move(spare_pipeline_);
+        return write_pipeline_->Error();
+    }
+    try { write_pipeline_ = std::make_shared<WalWritePipeline>(wal_fd_); }
     catch (const std::system_error& e) { pipeline_open_error_ = e.code(); }
     catch (const std::bad_alloc&) { pipeline_open_error_ = std::error_code(ENOMEM, std::system_category()); }
     return pipeline_open_error_;
@@ -289,6 +389,11 @@ std::error_code WAL::FlushFlatLocked(bool fsync_now, bool defer_pool_drain) {
     if (pipeline_open_error_) return pipeline_open_error_;
     if (write_pipeline_ && write_pipeline_->Error()) {
         return defer_pool_drain && !fsync_now ? write_pipeline_->Error() : write_pipeline_->Drain();
+    }
+    if (!dio_enabled_ && storage::IsPoolFd(wal_fd_) && pipeline_detached_) {
+        if (!buffer_.flat.empty()) return std::error_code(EBUSY, std::system_category());
+        if (const auto error = WaitRetiredBlocksLocked()) return error;
+        return fsync_now && wal_fd_ >= 0 ? SyncFile() : std::error_code();
     }
     if (!dio_enabled_ && storage::IsPoolFd(wal_fd_) &&
         (write_pipeline_ || !buffer_.flat.empty())) {
@@ -521,30 +626,27 @@ std::error_code WAL::WriteFooter() {
         return std::error_code(EINVAL, std::system_category());
     }
     
-    // Write both first and last sequence numbers as fixed 16-byte little-endian footer
-    // Format: [first_seq (8 bytes)] [last_seq (8 bytes)]
+    // Fixed 16-byte little-endian footer: [first_seq (8)] [last_seq (8)]
     uint8_t footer_buf[16];
-    
-    // Write first_sequence_number (bytes 0-7)
-    footer_buf[0] = static_cast<uint8_t>(first_sequence_number_ & 0xFF);
-    footer_buf[1] = static_cast<uint8_t>((first_sequence_number_ >> 8) & 0xFF);
-    footer_buf[2] = static_cast<uint8_t>((first_sequence_number_ >> 16) & 0xFF);
-    footer_buf[3] = static_cast<uint8_t>((first_sequence_number_ >> 24) & 0xFF);
-    footer_buf[4] = static_cast<uint8_t>((first_sequence_number_ >> 32) & 0xFF);
-    footer_buf[5] = static_cast<uint8_t>((first_sequence_number_ >> 40) & 0xFF);
-    footer_buf[6] = static_cast<uint8_t>((first_sequence_number_ >> 48) & 0xFF);
-    footer_buf[7] = static_cast<uint8_t>((first_sequence_number_ >> 56) & 0xFF);
-    
-    // Write last_sequence_number (bytes 8-15)
-    footer_buf[8] = static_cast<uint8_t>(last_sequence_number_ & 0xFF);
-    footer_buf[9] = static_cast<uint8_t>((last_sequence_number_ >> 8) & 0xFF);
-    footer_buf[10] = static_cast<uint8_t>((last_sequence_number_ >> 16) & 0xFF);
-    footer_buf[11] = static_cast<uint8_t>((last_sequence_number_ >> 24) & 0xFF);
-    footer_buf[12] = static_cast<uint8_t>((last_sequence_number_ >> 32) & 0xFF);
-    footer_buf[13] = static_cast<uint8_t>((last_sequence_number_ >> 40) & 0xFF);
-    footer_buf[14] = static_cast<uint8_t>((last_sequence_number_ >> 48) & 0xFF);
-    footer_buf[15] = static_cast<uint8_t>((last_sequence_number_ >> 56) & 0xFF);
-    
+    EncodeFooter(footer_buf);
+
+    if (!dio_enabled_ && storage::IsPoolFd(wal_fd_) && pipeline_detached_) {
+        // Pipeline handed to the successor file. Normally the footer already
+        // travelled in the stream (ReleasePipeline); otherwise the data ended
+        // at retired_end_offset_ and the footer goes there directly.
+        if (!buffer_.flat.empty()) return std::error_code(EBUSY, std::system_category());
+        if (const auto error = WaitRetiredBlocksLocked()) return error;
+        if (footer_in_stream_) return std::error_code();
+        size_t done = 0;
+        while (done < 16) {
+            const ssize_t written = axiom::storage::pwrite(
+                wal_fd_, footer_buf + done, 16 - done, retired_end_offset_ + static_cast<off_t>(done));
+            if (written < 0 && errno == EINTR) continue;
+            if (written <= 0) return std::error_code(written < 0 ? errno : EIO, std::system_category());
+            done += static_cast<size_t>(written);
+        }
+        return std::error_code();
+    }
     if (!dio_enabled_ && storage::IsPoolFd(wal_fd_)) {
         if (const auto error = FlushFlatLocked(/*fsync_now=*/false)) return error;
         if (const auto error = EnsureWritePipelineLocked()) return error;
@@ -557,6 +659,13 @@ std::error_code WAL::WriteFooter() {
     }
     
     return std::error_code();
+}
+
+void WAL::EncodeFooter(uint8_t* footer_buf) const {
+    for (size_t i = 0; i < 8; ++i) {
+        footer_buf[i] = static_cast<uint8_t>((first_sequence_number_ >> (8 * i)) & 0xFF);
+        footer_buf[8 + i] = static_cast<uint8_t>((last_sequence_number_ >> (8 * i)) & 0xFF);
+    }
 }
 
 std::pair<uint64_t, uint64_t> WAL::ReadSequenceNumberRange(const std::string& wal_file_path) {
@@ -638,8 +747,12 @@ std::pair<uint64_t, uint64_t> WAL::ReadSequenceNumberRange(const std::string& wa
 
 void WAL::CloseWALFile() {
     // No worker may retain a buffer or descriptor after this point. Stop drains
-    // every submitted job even when a sticky error suppressed the footer.
+    // every submitted job even when a sticky error suppressed the footer; a
+    // shared (handed-off) pipeline must have finished this file's blocks.
     write_pipeline_.reset();
+    if (retire_pipeline_ && wal_fd_ >= 0) (void)retire_pipeline_->WaitFdIdle(wal_fd_);
+    retire_pipeline_.reset();
+    spare_pipeline_.reset();
     if (wal_fd_ >= 0) {
         axiom::storage::close(wal_fd_);
         wal_fd_ = -1;

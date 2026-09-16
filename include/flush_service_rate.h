@@ -21,9 +21,16 @@ namespace axiom::detail {
 class FlushServiceRateEstimator {
 public:
     struct Sample {
-        uint64_t bps = 0;
+        uint64_t bps = 0;             // aggregate: retired bytes / busy time
         uint64_t decay_period_ns = 0;
         uint64_t last_success_ns = 0;
+        // Per-job service rate: one job's retired bytes over its own service
+        // duration, EWMA over successful jobs. Under-supplied service makes the
+        // aggregate rate above equal the ARRIVAL rate (busy time is wall time
+        // with one job active), so a pacer fed by it pins writers to whatever
+        // they were already doing. job_bps times the parallel slots the memory
+        // bound grants is the pipeline's actual retire capacity.
+        uint64_t job_bps = 0;
     };
 
     uint64_t Begin(uint64_t now_ns) {
@@ -79,6 +86,9 @@ public:
                                interval_weight;
             next_quantum_ns_ = std::max(duration_ns, kMinimumQuantumNs);
             last_success_ns_ = now_ns;
+            const double this_job = static_cast<double>(successful_retired_bytes) *
+                                    1e9 / static_cast<double>(duration_ns);
+            job_bps_ = job_bps_ > 0 ? job_bps_ + (this_job - job_bps_) * 0.25 : this_job;
         }
         --active_jobs_;
         // A failed or zero-duration job contributes no bytes and does not
@@ -149,7 +159,11 @@ private:
         // Never derive one-job silence tolerance from aggregate bps: that
         // would shorten it with concurrency. Unlike tau, this advisory timeout
         // can follow current service duration without reweighting history.
-        return {bps, next_quantum_ns_, last_success_ns_};
+        const uint64_t job = !std::isfinite(job_bps_) || job_bps_ < 0 ? 0
+            : job_bps_ >= static_cast<double>(std::numeric_limits<uint64_t>::max())
+                ? std::numeric_limits<uint64_t>::max()
+                : static_cast<uint64_t>(job_bps_);
+        return {bps, next_quantum_ns_, last_success_ns_, job};
     }
 
     uint64_t last_wall_ns_ = 0;
@@ -159,6 +173,7 @@ private:
     uint64_t quantum_ns_ = 0;
     uint64_t next_quantum_ns_ = kMinimumQuantumNs;
     uint64_t last_success_ns_ = 0;
+    double job_bps_ = 0;
     double weighted_bytes_ = 0;
     double weighted_busy_ns_ = 0;
     double tau_ns_ = 0;

@@ -52,6 +52,8 @@ struct FlushRangeWriteTelemetry {
     uint64_t primary_cpu_ns = 0;
     bool primary_cpu_valid = false;
     uint64_t page_acquire_ns = 0;
+    uint64_t writer_depth_max = 0;    // largest adaptive outstanding-write limit
+    uint64_t writer_depth_final = 0;  // limit at the end of the lane
     uint64_t page_drain_ns = 0;
     uint64_t fence_encode_ns = 0;
     uint64_t sstable_fsync_ns = 0;

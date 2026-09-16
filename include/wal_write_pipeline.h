@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <vector>
 #include <atomic>
 #include <cerrno>
 #include <condition_variable>
@@ -35,22 +36,9 @@ public:
         memory_.reset(static_cast<uint8_t*>(allocated));
         for (size_t i = 0; i < kSlots; ++i) slots_[i].data = memory_.get() + i * kBlock;
         stage_ = memory_.get() + kSlots * kBlock;
-        struct stat info{};
-        if (storage::fstat(fd_, &info) != 0)
-            throw std::system_error(errno, std::system_category(), "WAL pipeline stat");
-        if (info.st_size < 0) throw std::system_error(EINVAL, std::system_category(), "WAL pipeline size");
-        stage_offset_ = info.st_size - info.st_size % kPage;
-        staged_ = static_cast<size_t>(info.st_size % kPage);
-        published_ = staged_;
         // Reopening preserves exactly the existing byte stream, including any
         // existing footer. Only the last partial page can ever be rewritten.
-        size_t read = 0;
-        while (read < staged_) {
-            const auto got = storage::pread(fd_, stage_ + read, staged_ - read, stage_offset_ + read);
-            if (got < 0 && errno == EINTR) continue;
-            if (got <= 0) throw std::system_error(got < 0 ? errno : EIO, std::system_category(), "WAL pipeline prefix");
-            read += static_cast<size_t>(got);
-        }
+        if (const auto error = LoadTail()) throw std::system_error(error, "WAL pipeline tail");
         try {
             for (auto& worker : workers_) worker = std::thread([this] { Worker(); });
         } catch (...) {
@@ -92,6 +80,15 @@ public:
     std::error_code Flush() {
         if (auto error = Drain()) return error;
         // A publication boundary never leaves holes from out-of-order jobs.
+        return PublishStaged();
+    }
+    // Write the staged partial block WITHOUT waiting for the outstanding full
+    // blocks. The group-sync barrier used to Flush() here, draining the whole
+    // pipeline on the drainer thread every 5 ms, so the pipeline never stayed
+    // full and the ring filled behind it. Now the drainer publishes only the
+    // tail (one small write) and hands the barrier thread a completion mark.
+    std::error_code PublishStaged() {
+        if (auto error = Error()) return error;
         // Publish only NEW bytes; storage handles the normal partial-page RMW.
         if (staged_ > published_) {
             if (auto error = WriteAll(stage_ + published_, staged_ - published_, stage_offset_ + published_))
@@ -107,6 +104,71 @@ public:
         stage_offset_ += complete; staged_ = tail; published_ = tail;
         return Error();
     }
+    // Blocks with submit index below this mark are the barrier's to await.
+    uint64_t Mark() const {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        return submit_seq_;
+    }
+    // Wait until every block submitted before `mark` has completed (or failed).
+    std::error_code WaitCompleted(uint64_t mark) {
+        std::unique_lock<std::mutex> lock(queue_mutex_);
+        available_.wait(lock, [this, mark] {
+            if (error_.load(std::memory_order_relaxed)) return true;
+            for (const auto& slot : slots_)
+                if (!slot.free && slot.index < mark) return false;
+            return true;
+        });
+        return Error();
+    }
+    // Rotation hand-off WITHOUT waiting for the previous file's outstanding
+    // blocks: each submitted block carries its own descriptor and completes
+    // on it. Detach() submits the previous file's unwritten stage bytes as
+    // one short block (so they complete in submission order, before any later
+    // barrier mark, exactly like full blocks) and empties the stage;
+    // AdoptFile() then points the pipeline at the successor. Neither waits
+    // for device I/O on the caller's (drainer's) thread beyond the pipeline's
+    // ordinary depth bound; buffers and worker threads survive the rotation.
+    std::error_code Detach() {
+        if (auto error = Error()) return error;
+        if (staged_ > published_) {
+            // Restart at a page boundary so the write needs no read-back of
+            // the page prefix already in the stage.
+            const size_t from = published_ / kPage * kPage;
+            if (auto error = Submit(from, staged_ - from)) return error;
+        }
+        staged_ = published_ = 0; stage_offset_ = 0;
+        detached_ = true;
+        return Error();
+    }
+    std::error_code AdoptFile(int fd) {
+        if (auto error = Error()) return error;
+        {
+            std::lock_guard<std::mutex> lock(queue_mutex_);
+            if (!detached_ && (staged_ || outstanding_)) return Remember(EBUSY); // previous file not detached
+            fd_ = fd;
+        }
+        detached_ = false;
+        return LoadTail();
+    }
+    bool detached() const { return detached_; }
+    // Wait until no outstanding block targets `fd` (or the pipeline failed).
+    std::error_code WaitFdIdle(int fd) {
+        std::unique_lock<std::mutex> lock(queue_mutex_);
+        available_.wait(lock, [this, fd] {
+            if (error_.load(std::memory_order_relaxed)) return true;
+            for (const auto& slot : slots_)
+                if (!slot.free && slot.fd == fd) return false;
+            return true;
+        });
+        return Error();
+    }
+    size_t Outstanding() const {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        return outstanding_;
+    }
+    // End of the bytes written or staged so far: the footer position of a
+    // file whose pipeline has been released.
+    off_t EndOffset() const { return stage_offset_ + static_cast<off_t>(staged_); }
     std::error_code Error() const { return std::error_code(error_.load(std::memory_order_acquire), std::system_category()); }
     std::error_code Remember(int error) {
         int expected = 0;
@@ -129,7 +191,10 @@ public:
 
 private:
     struct Free { void operator()(uint8_t* data) const { std::free(data); } };
-    struct Slot { uint8_t* data = nullptr; off_t offset = 0; bool free = true; };
+    struct Slot {
+        uint8_t* data = nullptr; off_t offset = 0; bool free = true; uint64_t index = 0; int fd = -1;
+        size_t from = 0, length = kBlock;   // a detached tail is a short final block
+    };
     struct Counters {
         std::atomic<uint64_t> submitted{0}, completed{0}, active{0}, peak_active{0};
         std::atomic<uint64_t> live_bytes{0}, peak_bytes{0}, errors{0};
@@ -139,14 +204,15 @@ private:
         auto old = maximum.load(std::memory_order_relaxed);
         while (old < value && !maximum.compare_exchange_weak(old, value, std::memory_order_relaxed)) {}
     }
-    std::error_code Submit() {
+    std::error_code Submit(size_t from = 0, size_t length = kBlock) {
         std::unique_lock<std::mutex> lock(queue_mutex_);
         available_.wait(lock, [this] { return outstanding_ < kSlots || error_.load(std::memory_order_relaxed); });
         if (auto error = Error()) return error;
         size_t index = 0;
         while (!slots_[index].free) ++index;
         auto& slot = slots_[index];
-        slot.free = false; slot.offset = stage_offset_;
+        slot.free = false; slot.offset = stage_offset_; slot.index = submit_seq_++; slot.fd = fd_;
+        slot.from = from; slot.length = length;
         std::swap(slot.data, stage_); // transfer ownership, no second 64KiB copy
         staged_ = 0; published_ = 0; stage_offset_ += kBlock;
         ready_[(head_ + ready_count_) % kSlots] = index;
@@ -156,13 +222,16 @@ private:
         return {};
     }
     std::error_code WriteAll(const uint8_t* data, size_t bytes, off_t offset) {
+        return WriteAllTo(fd_, data, bytes, offset);
+    }
+    std::error_code WriteAllTo(int fd, const uint8_t* data, size_t bytes, off_t offset) {
         size_t done = 0;
         while (done < bytes) {
             ssize_t written;
             int write_errno = 0;
             {
                 IoScope io(IoAccount::kWalWrite, bytes - done);
-                written = storage::pwrite(fd_, data + done, bytes - done, offset + done);
+                written = storage::pwrite(fd, data + done, bytes - done, offset + done);
                 if (written < 0) write_errno = errno;
                 io.Settle(written);
             }
@@ -187,7 +256,11 @@ private:
             if (!Error()) {
                 const auto active = totals_.active.fetch_add(1, std::memory_order_relaxed) + 1;
                 Maximum(totals_.peak_active, active);
-                try { success = !WriteAll(slots_[index].data, kBlock, slots_[index].offset); }
+                try {
+                    const auto& slot = slots_[index];
+                    success = !WriteAllTo(slot.fd, slot.data + slot.from, slot.length,
+                                          slot.offset + static_cast<off_t>(slot.from));
+                }
                 catch (const std::system_error& e) { Remember(e.code().value()); }
                 catch (const std::bad_alloc&) { Remember(ENOMEM); }
                 catch (...) { Remember(EIO); }
@@ -200,6 +273,22 @@ private:
             }
             available_.notify_all();
         }
+    }
+    std::error_code LoadTail() {
+        struct stat info{};
+        if (storage::fstat(fd_, &info) != 0) return Remember(errno ? errno : EIO);
+        if (info.st_size < 0) return Remember(EINVAL);
+        stage_offset_ = info.st_size - info.st_size % kPage;
+        staged_ = static_cast<size_t>(info.st_size % kPage);
+        published_ = staged_;
+        size_t read = 0;
+        while (read < staged_) {
+            const auto got = storage::pread(fd_, stage_ + read, staged_ - read, stage_offset_ + read);
+            if (got < 0 && errno == EINTR) continue;
+            if (got <= 0) return Remember(got < 0 ? errno : EIO);
+            read += static_cast<size_t>(got);
+        }
+        return {};
     }
     void Stop() {
         { std::lock_guard<std::mutex> lock(queue_mutex_); stopping_ = true; }
@@ -217,6 +306,8 @@ private:
     std::condition_variable ready_cv_, available_;
     std::array<size_t, kSlots> ready_{};
     size_t head_ = 0, ready_count_ = 0, outstanding_ = 0;
+    uint64_t submit_seq_ = 0;
+    bool detached_ = false;
     bool stopping_ = false, counted_ = false;
     std::atomic<int> error_{0};
 };

@@ -785,6 +785,7 @@ PoolAllocator::Handle PoolAllocator::Reallocate(Handle h, std::size_t new_bytes)
     // ── cross-slab — scan bitmap for donor, pull ─────────────────
     {
         int tid = -1;
+        unsigned transient_retries = 0;
 
 #ifdef RINNE_NO_DONOR
         gapBaseSlabEntry(sc, freed_slab, freed_stripe, h, 0);
@@ -896,8 +897,17 @@ PoolAllocator::Handle PoolAllocator::Reallocate(Handle h, std::size_t new_bytes)
         // Scan exhausted.
         releaseScanSlot(tid);
         if (had_transient_skip && !had_pin_skip) {
-            __builtin_ia32_pause();
-            goto realloc_acquire_base;
+            // Transient skips are other threads' momentary donor/handle locks.
+            // Retrying forever assumes one of them always wins; with many
+            // concurrent movers over a nearly drained base slab none did
+            // (2026-09-16 5B load: 12 route/partition workers at 100% CPU here
+            // for minutes, no progress, foreground stopped). Bounded retry,
+            // then leave the hole: the gap path below is the same legitimate
+            // outcome as "nothing to pull" and a later mover fills it.
+            if (++transient_retries < kDonorTransientRetryLimit) {
+                donorRetryBackoff(transient_retries);
+                goto realloc_acquire_base;
+            }
         }
         // Pinned donors — ghost the slab, retry with new base
         if (had_pin_skip) {
@@ -1336,6 +1346,7 @@ void PoolAllocator::Deallocate(Handle h) {
     // ── cross-slab — scan bitmap for donor, pull ─────────────────
     {
         int tid = -1;
+        unsigned transient_retries = 0;
 
 #ifdef RINNE_NO_DONOR
         // Diagnostic: no gap-fill relocation — just mark the gap.
@@ -1448,9 +1459,12 @@ void PoolAllocator::Deallocate(Handle h) {
         // Scan exhausted.
         releaseScanSlot(tid);
         if (had_transient_skip && !had_pin_skip) {
-            // All skips were transient (LOCK_BIT, donor_lock). Retry.
-            __builtin_ia32_pause();
-            goto dealloc_acquire_base;
+            // All skips were transient (LOCK_BIT, donor_lock). Retry, but
+            // bounded: see Reallocate for the measured livelock this closes.
+            if (++transient_retries < kDonorTransientRetryLimit) {
+                donorRetryBackoff(transient_retries);
+                goto dealloc_acquire_base;
+            }
         }
         // Only pinned objects remain in base slab. Ghost it: advance
         // slab_base_index so the donor cursor moves to the next slab.
@@ -1818,6 +1832,7 @@ PoolAllocator::Allocation PoolAllocator::ReallocatePacked(
     // ── cross-slab — scan bitmap for donor, pull ─────────────────
     {
         int tid = -1;
+        unsigned transient_retries = 0;
 
 #ifdef RINNE_NO_DONOR
         gapBaseSlabEntry(sc, freed_slab, freed_stripe, h, 0);
@@ -1929,8 +1944,17 @@ PoolAllocator::Allocation PoolAllocator::ReallocatePacked(
         // Scan exhausted.
         releaseScanSlot(tid);
         if (had_transient_skip && !had_pin_skip) {
-            __builtin_ia32_pause();
-            goto realloc_acquire_base;
+            // Transient skips are other threads' momentary donor/handle locks.
+            // Retrying forever assumes one of them always wins; with many
+            // concurrent movers over a nearly drained base slab none did
+            // (2026-09-16 5B load: 12 route/partition workers at 100% CPU here
+            // for minutes, no progress, foreground stopped). Bounded retry,
+            // then leave the hole: the gap path below is the same legitimate
+            // outcome as "nothing to pull" and a later mover fills it.
+            if (++transient_retries < kDonorTransientRetryLimit) {
+                donorRetryBackoff(transient_retries);
+                goto realloc_acquire_base;
+            }
         }
         // Pinned donors — ghost the slab, retry with new base
         if (had_pin_skip) {

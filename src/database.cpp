@@ -5,6 +5,8 @@
 #include <cmath>
 #include <pthread.h>
 #include "database.h"
+#include "phase_trace.h"
+#include "wal_write_pipeline.h"
 #include "write_pace_sleep.h"
 #include "flush_sort_executor.h"
 #include "compaction_executor.h"
@@ -834,6 +836,17 @@ Database::Database(const DatabaseConfig& config)
     if (!bucket_id_allocator_->Load(ec)) {
       // Non-fatal: proceed with empty allocator (no existing markers)
     }
+    // A crash can leave only a suffix of a progressively retired L0 cohort.
+    // Close its surviving scheduling slots before any new generation is
+    // admitted; otherwise the oldest cohort can never become mergeable and
+    // modulo reuse can mix newer routes into its whole-level retirement.
+    // This changes no durable run identity or payload. Already-mixed ages are
+    // rejected explicitly instead of risking stale-version resurrection.
+    if (config_.size_tiered &&
+        !bucket_id_allocator_->CloseRecoveredL0Cohorts(
+            config_.k_l0, config_.l0_max_generations, ec)) {
+        throw std::system_error(ec, "close recovered L0 cohorts");
+    }
     if (geometric_front_insertion_enabled_ && front_layout_recovered_ahead_) {
         const uint32_t source_tier = static_cast<uint32_t>(
             bucket_id_allocator_->NumTiers() - 2u);
@@ -1026,6 +1039,7 @@ Database::Database(const DatabaseConfig& config)
             wal_ring_[i].seq.store(i, std::memory_order_relaxed);
         }
         wal_sync_thread_ = std::thread(&Database::WalSyncThreadMain, this);
+        wal_retire_thread_ = std::thread(&Database::WalRetireThreadMain, this);
         wal_drain_thread_ = std::thread(&Database::WalDrainThreadMain, this);
     }
 
@@ -1051,6 +1065,11 @@ Database::Database(const DatabaseConfig& config)
             compaction_threads_.emplace_back(&Database::CompactionWorkerThread, this);
         }
     }
+
+    // No Put can race construction, so seed the one-generation lookahead at
+    // the last constructor boundary. It is enabled only with the hard resident
+    // budget that accounts the extra live object and bounds it exactly.
+    StartMemtablePrepareThread();
 }
 
 Database::~Database() {
@@ -1121,6 +1140,13 @@ Database::MemtableMemoryStats Database::GetMemtableMemoryStats() const {
                 out.immutable += set->GetMemoryUsage();
                 ++out.immutable_sets;
             }
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(memtable_prepare_mutex_);
+        if (prepared_memtable_set_) {
+            out.prepared = prepared_memtable_set_->GetMemoryUsage();
+            out.prepared_sets = 1;
         }
     }
     out.pooled = MemtablePool::Instance().GetMemoryStats();
@@ -1290,7 +1316,8 @@ bool Database::TryCloseL0GenerationIdle() {
     uint64_t cur = next_l0_set_ordinal_.load(std::memory_order_relaxed);
     while (cur < want &&
            !next_l0_set_ordinal_.compare_exchange_weak(cur, want, std::memory_order_relaxed)) {}
-    active_memtable_set_ = NewMemtableSet(AdaptiveSetBytes(), successor_shards);
+    active_memtable_set_ = AcquirePreparedMemtableSet(
+        AdaptiveSetBytes(), successor_shards);
     RotateWALAsync();
     compaction_cv_.notify_all();
     flush_backlog_cv_.notify_all();
@@ -1662,6 +1689,7 @@ void Database::ApplyWriteBackpressure(size_t write_bytes) {
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count());
     uint64_t pace_bps = observed_flush_bps_.load(std::memory_order_relaxed);
+    uint64_t job_bps = observed_flush_job_bps_.load(std::memory_order_relaxed);
     // DECAY A STALE ESTIMATE (see flush_bps_period_ns_/flush_bps_stamp_ns_).
     // Reached only inside the SLOWDOWN band, where flushes should be retiring
     // continuously; silence here means they are gated, and a held-over rate
@@ -1687,6 +1715,30 @@ void Database::ApplyWriteBackpressure(size_t write_bytes) {
     if (pace_bps > 0 && stamp_ns > 0 && period_ns > 0 && now_ns > stamp_ns) {
         const uint64_t halvings = (now_ns - stamp_ns) / period_ns;
         pace_bps = halvings >= 64 ? 0 : (pace_bps >> halvings);
+        job_bps = halvings >= 64 ? 0 : (job_bps >> halvings);
+    }
+    // PACE TO CAPACITY, NOT TO THE ECHO OF THE ARRIVAL RATE. Measured
+    // 2026-09-15 (5B raw-NVMe load, deep-writer run): in every no-merge window
+    // the device sat at queue depth ~1.5 and 42% idle, half a flush job was in
+    // flight, 13 cores were idle, and the 16 load threads spent 42% of their
+    // time in this pacer's nanosleep. The aggregate estimate above divides
+    // retired bytes by time-with-a-job-active; when flush is under-supplied
+    // that time is wall time and the estimate is the arrival rate, so pacing
+    // to it holds writers exactly where they already are. The pipeline's
+    // retire capacity is one job's service rate times the parallel slots the
+    // memory bound already grants (immutable slots, never more than flush
+    // threads). When a merge saturates the device, jobs slow and this target
+    // tightens by itself; when device and flush are idle it releases writers,
+    // and the stop gate at flush_backlog_stop_sets plus the pipeline
+    // reservation cap remain the hard memory bounds. The L0 admission divisor
+    // below still applies on top, so compaction debt is paced as before.
+    {
+        const uint64_t slots = std::max<uint64_t>(1, std::min<uint64_t>(
+            config_.num_flush_threads,
+            std::max<size_t>(1, config_.max_immutable_memtable_sets)));
+        const uint64_t capacity = job_bps > UINT64_MAX / slots
+            ? UINT64_MAX : job_bps * slots;
+        if (capacity > pace_bps) pace_bps = capacity;
     }
     if (pace_bps < config_.delayed_write_bytes_per_sec)
         pace_bps = config_.delayed_write_bytes_per_sec;
@@ -1938,7 +1990,7 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
         // pointer. The RELEASE store is what publishes it to the lock-free fast
         // path, so it is used wherever the pointer changes.
         if (!active_memtable_set_.load(std::memory_order_relaxed)) {
-            active_memtable_set_.store(NewMemtableSet(
+            active_memtable_set_.store(AcquirePreparedMemtableSet(
                                            AdaptiveSetBytes(),
                                            config_.num_memtables),
                                        std::memory_order_release);
@@ -2020,8 +2072,8 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
             if (config_.memtable_pipeline_budget_bytes == 0)
                 SlabPool::Instance().SetRetentionCap(set_bytes);
             step(kRotSlab);
-            active_memtable_set_.store(NewMemtableSet(set_bytes,
-                                                      successor_shards),
+            active_memtable_set_.store(AcquirePreparedMemtableSet(
+                                           set_bytes, successor_shards),
                                        std::memory_order_release);
             step(kRotAlloc);
             // Rotate the WAL asynchronously: the marker rides the ring so all
@@ -4305,7 +4357,7 @@ void Database::ForceFlush() {
                 compaction_cv_.notify_all();
 
                 // Create new active MemtableSet
-                active_memtable_set_ = NewMemtableSet(
+                active_memtable_set_ = AcquirePreparedMemtableSet(
                     AdaptiveSetBytes(), successor_shards);
                 // Rotate asynchronously (marker rides the ring).
                 RotateWALAsync();
@@ -4383,6 +4435,9 @@ void Database::Shutdown() {
     // The drainer can no longer enqueue a barrier. Finish any barrier holding
     // a duplicate of an older WAL before the final synchronous boundary below.
     StopWalSyncThread();
+    // Every rotated-out WAL must be footered, synced and closed before the
+    // final synchronous boundary and before any WAL path can be reused.
+    StopWalRetireThread();
     // Trim worker exits on shutdown_flag_ (already set by the caller).
     if (malloc_trim_thread_.joinable()) {
         malloc_trim_thread_.join();
@@ -4437,6 +4492,11 @@ void Database::Shutdown() {
             }
         }
     }
+
+    // No compaction worker can request another successor and every remaining
+    // immutable owner has now retired. A preparer blocked at the hard byte cap
+    // can finish, observe the stop, and release its accounted ready object.
+    StopMemtablePrepareThread();
 
     // ForceFlush creates a fresh empty active set for continued operation. At
     // terminal shutdown it has no owner after this Database dies, so retire it
@@ -4505,7 +4565,7 @@ void Database::TriggerFlushIfNeeded() {
     compaction_cv_.notify_all();
 
     // Create new active MemtableSet
-    active_memtable_set_ = NewMemtableSet(
+    active_memtable_set_ = AcquirePreparedMemtableSet(
         AdaptiveSetBytes(), successor_shards);
     // Rotate asynchronously (marker rides the ring).
     RotateWALAsync();
@@ -6509,6 +6569,7 @@ bool Database::TryCompactOneTier() {
                     item.first->WaitForReaders();
                     delete item.first;
                     if (!item.second.empty()) {
+                        WaitWalRetired(item.second);
                         std::error_code wal_ec;
                         axiom::storage::fs::remove(item.second, wal_ec);
                     }
@@ -7107,8 +7168,8 @@ size_t Database::SuccessorMemtableShardCount(
     return decision.shards;
 }
 
-MemtableSet* Database::NewMemtableSet(size_t set_bytes,
-                                      size_t shard_count) {
+MemtableSet* Database::AllocateMemtableSet(size_t set_bytes,
+                                           size_t shard_count) {
     if (shard_count == 0 || shard_count > memtable_shard_limit_)
         throw std::invalid_argument("invalid adaptive memtable shard count");
     size_t resident_bytes_per_shard = 0;
@@ -7126,11 +7187,16 @@ MemtableSet* Database::NewMemtableSet(size_t set_bytes,
     }
     if (config_.memtable_pipeline_budget_bytes == 0)
         MemtablePool::Instance().SetCapCount(shard_count);
-    auto* set = new MemtableSet(shard_count,
-                                logical_set_bytes / shard_count,
-                                config_.memtable_expected_entry_bytes,
-                                resident_bytes_per_shard,
-                                std::move(reservation));
+    return new MemtableSet(shard_count,
+                           logical_set_bytes / shard_count,
+                           config_.memtable_expected_entry_bytes,
+                           resident_bytes_per_shard,
+                           std::move(reservation));
+}
+
+void Database::ActivateMemtableSet(MemtableSet* set) {
+    if (set == nullptr) throw std::invalid_argument("null memtable set activation");
+    const size_t shard_count = set->GetCount();
     current_memtable_shards_.store(shard_count, std::memory_order_relaxed);
     memtable_shard_generations_.fetch_add(1, std::memory_order_relaxed);
     size_t peak = peak_memtable_shards_.load(std::memory_order_relaxed);
@@ -7142,7 +7208,117 @@ MemtableSet* Database::NewMemtableSet(size_t set_bytes,
     const uint32_t runs = std::max<uint32_t>(1, config_.k_l0);
     set->AssignL0Position(ordinal / runs,
                           static_cast<uint32_t>(ordinal % runs));
-    return set;
+}
+
+MemtableSet* Database::NewMemtableSet(size_t set_bytes,
+                                      size_t shard_count) {
+    std::unique_ptr<MemtableSet> set(
+        AllocateMemtableSet(set_bytes, shard_count));
+    ActivateMemtableSet(set.get());
+    return set.release();
+}
+
+MemtableSet* Database::AcquirePreparedMemtableSet(size_t set_bytes,
+                                                  size_t shard_count) {
+    if (config_.memtable_pipeline_budget_bytes == 0 ||
+        !memtable_prepare_thread_.joinable()) {
+        return NewMemtableSet(set_bytes, shard_count);
+    }
+
+    std::unique_ptr<MemtableSet> set;
+    {
+        std::unique_lock<std::mutex> lock(memtable_prepare_mutex_);
+        requested_memtable_set_bytes_ = set_bytes;
+        requested_memtable_shards_ = shard_count;
+        memtable_prepare_requested_ = true;
+        memtable_prepare_error_ = nullptr;
+        memtable_prepare_cv_.notify_all();
+        memtable_prepare_cv_.wait(lock, [&] {
+            return memtable_prepare_error_ ||
+                   (prepared_memtable_set_ &&
+                    prepared_memtable_set_bytes_ == set_bytes &&
+                    prepared_memtable_shards_ == shard_count);
+        });
+        if (memtable_prepare_error_)
+            std::rethrow_exception(memtable_prepare_error_);
+        set = std::move(prepared_memtable_set_);
+        prepared_memtable_set_bytes_ = 0;
+        prepared_memtable_shards_ = 0;
+        // The request that produced this object may already have been
+        // consumed (geometry-change miss). Re-arm it before releasing the
+        // mutex so every activated set has a successor in flight.
+        memtable_prepare_requested_ = true;
+        memtable_prepare_cv_.notify_all();
+    }
+    ActivateMemtableSet(set.get());
+    return set.release();
+}
+
+void Database::MemtablePrepareThreadMain() {
+    pthread_setname_np(pthread_self(), "axiom-mtprep");
+    NameCurrentThreadStack();
+    std::unique_lock<std::mutex> lock(memtable_prepare_mutex_);
+    for (;;) {
+        memtable_prepare_cv_.wait(lock, [&] {
+            return memtable_prepare_stop_ || memtable_prepare_requested_;
+        });
+        if (memtable_prepare_stop_) return;
+
+        const size_t set_bytes = requested_memtable_set_bytes_;
+        const size_t shard_count = requested_memtable_shards_;
+        memtable_prepare_requested_ = false;
+        if (prepared_memtable_set_ &&
+            prepared_memtable_set_bytes_ == set_bytes &&
+            prepared_memtable_shards_ == shard_count) {
+            memtable_prepare_cv_.notify_all();
+            continue;
+        }
+
+        // Keep this mutex while replacing the object. Memory samplers either
+        // see the complete old owner or the complete new owner, never omit the
+        // resident construction interval from MemtableMemoryStats.
+        prepared_memtable_set_.reset();
+        prepared_memtable_set_bytes_ = 0;
+        prepared_memtable_shards_ = 0;
+        try {
+            prepared_memtable_set_.reset(
+                AllocateMemtableSet(set_bytes, shard_count));
+            prepared_memtable_set_bytes_ = set_bytes;
+            prepared_memtable_shards_ = shard_count;
+        } catch (...) {
+            memtable_prepare_error_ = std::current_exception();
+        }
+        memtable_prepare_cv_.notify_all();
+    }
+}
+
+void Database::StartMemtablePrepareThread() {
+    if (config_.memtable_pipeline_budget_bytes == 0) return;
+    MemtableSet* active = active_memtable_set_.load(std::memory_order_acquire);
+    if (active == nullptr) throw std::logic_error("missing initial memtable set");
+    {
+        std::lock_guard<std::mutex> lock(memtable_prepare_mutex_);
+        requested_memtable_set_bytes_ = AdaptiveSetBytes();
+        requested_memtable_shards_ = active->GetCount();
+        memtable_prepare_requested_ = true;
+    }
+    memtable_prepare_thread_ = std::thread(
+        &Database::MemtablePrepareThreadMain, this);
+    memtable_prepare_cv_.notify_all();
+}
+
+void Database::StopMemtablePrepareThread() {
+    if (!memtable_prepare_thread_.joinable()) return;
+    {
+        std::lock_guard<std::mutex> lock(memtable_prepare_mutex_);
+        memtable_prepare_stop_ = true;
+        memtable_prepare_cv_.notify_all();
+    }
+    memtable_prepare_thread_.join();
+    std::lock_guard<std::mutex> lock(memtable_prepare_mutex_);
+    prepared_memtable_set_.reset();
+    prepared_memtable_set_bytes_ = 0;
+    prepared_memtable_shards_ = 0;
 }
 
 void Database::ObserveL0LogicalRuns() {
@@ -7340,6 +7516,7 @@ void Database::FinishFlushService(uint64_t token,
         // Publish under the same control lock: a delayed older completion must
         // not overwrite a newer estimate. Put still uses only relaxed loads.
         observed_flush_bps_.store(current.bps, std::memory_order_relaxed);
+        observed_flush_job_bps_.store(current.job_bps, std::memory_order_relaxed);
         flush_bps_period_ns_.store(current.decay_period_ns,
                                    std::memory_order_relaxed);
         flush_bps_stamp_ns_.store(current.last_success_ns,
@@ -7613,13 +7790,57 @@ void Database::FlushMemtableSets(
             const uint8_t la0 = static_cast<uint8_t>(std::clamp<uint32_t>(
                 keff > bsp0 ? keff - bsp0 : 1u, 1u, 56u));
             // A try-lock refusal is not permission to write with stale spare
-            // geometry. Wait until either we establish this birth contract or
-            // an earlier flush worker has populated the already-contracted
-            // generation (ResizeEmptyLevel then returns true without changing
-            // a nonempty level). This is outside the write path proper and is
-            // bounded by the active width-freeze operation.
-            while (!trl_map_->ResizeEmptyLevel(l0_li, bsp0, la0))
+            // geometry: either this birth contract is established, or an
+            // earlier flush worker has populated the already-contracted
+            // generation. Measured 2026-09-15 (773 ms reservation episode and
+            // four 40 s low-band captures): the old ResizeEmptyLevel retry
+            // loop parked here for the whole duration of an unrelated merge,
+            // because route sweeps hold the map-wide width freeze shared and
+            // the merge's destination lazy-widen forbids moving its slot base.
+            // Every other flush coordinator then queued on
+            // trl_generation_birth_mutex_ and the foreground stalled at set
+            // reservation. BirthEmptyLevel answers those two refusals with an
+            // encoding-only birth (slot count kept, K preserved); only a
+            // genuinely undersized recycled slot still needs the exclusive
+            // resize, and only that case retries. Outcome and retries go to
+            // the saved-log phase trace for exact attribution.
+            PhaseTrace birth_trace(bucket_id);
+            const auto birth_t0 = std::chrono::steady_clock::now();
+            uint64_t birth_retries = 0;
+            TRLMap::EmptyLevelBirth birth =
+                trl_map_->BirthEmptyLevel(l0_li, bsp0, la0);
+            while (!TRLMap::EmptyLevelBirthSettled(birth)) {
+                ++birth_retries;
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                birth = trl_map_->BirthEmptyLevel(l0_li, bsp0, la0);
+            }
+            {
+                std::string phase = "flush.birth.";
+                phase += TRLMap::EmptyLevelBirthName(birth);
+                birth_trace.Mark(phase.c_str(), birth_retries);
+            }
+            const auto birth_wait = std::chrono::steady_clock::now() - birth_t0;
+            if (birth_wait >= std::chrono::milliseconds(100)) {
+                static std::atomic<int64_t> next_gripe_ns{0};
+                const int64_t now_ns = std::chrono::duration_cast<
+                    std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count();
+                int64_t expected = next_gripe_ns.load(std::memory_order_relaxed);
+                if (now_ns >= expected &&
+                    next_gripe_ns.compare_exchange_strong(
+                        expected, now_ns + 10'000'000'000LL,
+                        std::memory_order_relaxed)) {
+                    std::cerr << "[flush] generation birth of " << bucket_id
+                              << " level " << l0_li << " waited "
+                              << std::chrono::duration_cast<
+                                     std::chrono::milliseconds>(birth_wait).count()
+                              << "ms retries=" << birth_retries << " outcome="
+                              << TRLMap::EmptyLevelBirthName(birth)
+                              << " bsp0=" << static_cast<unsigned>(bsp0)
+                              << " la0=" << static_cast<unsigned>(la0)
+                              << std::endl;
+                }
+            }
         }
     }
     // Fresh bucket: replenish its TRLMap lookahead width before the flush
@@ -7701,6 +7922,7 @@ void Database::FlushMemtableSets(
         // retire all contributing WALs only after publication.
         for (const auto& item : flush_batch) {
             if (!item.second.empty()) {
+                WaitWalRetired(item.second);
                 std::error_code ec;
                 axiom::storage::fs::remove(item.second, ec);
                 // Ignore errors - file might already be deleted or not exist.
@@ -7830,14 +8052,25 @@ bool Database::TryScheduleWalSync() {
 
     int sync_fd = -1;
     std::error_code flush_error;
+    uint64_t mark = 0;
+    WalWritePipeline* pipeline = nullptr;
     {
+        const auto publish_t0 = std::chrono::steady_clock::now();
         std::lock_guard<std::mutex> wal_lock(wal_mutex_);
         if (wal_) {
             // Publish every serialized byte before handing the inode to the
-            // barrier worker. Future appends can proceed on the original fd.
-            flush_error = wal_->FlushRaw(/*fsync_now=*/false);
-            if (!flush_error) sync_fd = wal_->DuplicateFileDescriptor();
+            // barrier worker, but do NOT drain the pipeline here: the barrier
+            // thread waits for the completion mark itself. Future appends
+            // proceed on the original fd meanwhile.
+            flush_error = wal_->PublishForBarrier(&mark);
+            if (!flush_error) {
+                pipeline = wal_->Pipeline();
+                sync_fd = wal_->DuplicateFileDescriptorNoDrain();
+            }
         }
+        wal_barrier_publish_ns_.fetch_add(static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - publish_t0).count()), std::memory_order_relaxed);
     }
 
     if (flush_error || sync_fd < 0) {
@@ -7855,6 +8088,8 @@ bool Database::TryScheduleWalSync() {
         // Single-flight admission above makes an occupied slot impossible.
         if (wal_sync_pending_ || wal_sync_fd_ >= 0) std::abort();
         wal_sync_fd_ = sync_fd;
+        wal_sync_mark_ = mark;
+        wal_sync_pipeline_ = pipeline;
         wal_sync_pending_ = true;
     }
     wal_sync_requests_.fetch_add(1, std::memory_order_relaxed);
@@ -7881,6 +8116,15 @@ void Database::WalSyncThreadMain() {
         int rc;
         int sync_errno = 0;
         {
+            // Blocks submitted before the mark belong to this barrier: wait for
+            // them here, off the drainer. The pipeline object outlives every
+            // rotation (it is handed from WAL to WAL) and this thread is
+            // stopped before the final WAL is closed.
+            if (wal_sync_pipeline_ != nullptr && wal_sync_mark_ != 0) {
+                if (const auto error = wal_sync_pipeline_->WaitCompleted(wal_sync_mark_)) {
+                    RequireWalSuccess(error, "barrier wait for pipelined WAL blocks");
+                }
+            }
             IoScope io(IoAccount::kWalFsync, 0);
             rc = axiom::storage::fsync(sync_fd);
             if (rc != 0) sync_errno = errno;
@@ -7984,18 +8228,41 @@ void Database::WalDrainThreadMain() {
             // pre-generated path. Ring order guarantees all prior entries
             // already went to the old file.
             std::string path(reinterpret_cast<const char*>(c.payload), c.key_len);
-            std::lock_guard<std::mutex> lock(wal_mutex_);
-            if (wal_) {
-                RequireWalSuccess(wal_->Close(), "ordered WAL rotation");
-                wal_.reset();
+            const auto rotate_t0 = std::chrono::steady_clock::now();
+            std::unique_ptr<WAL> retiring;
+            {
+                std::lock_guard<std::mutex> lock(wal_mutex_);
+                std::shared_ptr<WalWritePipeline> spare;
+                if (wal_) {
+                    // Measured 2026-09-16: the old synchronous Close() here did
+                    // two device flushes, a footer write and a four-thread
+                    // teardown, then the new WAL created four more threads,
+                    // all on this one drainer thread while the 8 MiB ring
+                    // holds ~6.6 ms of inserts at 5M/s. Every rotation parked
+                    // all 16 writers. Now: append the footer, submit the stage
+                    // tail as a short block, and hand the pipeline to the
+                    // successor with this file's blocks still in flight; the
+                    // retire helper waits for them, fsyncs and closes off the
+                    // drain path.
+                    std::error_code release_error;
+                    spare = wal_->ReleasePipeline(&release_error);
+                    RequireWalSuccess(release_error, "release WAL pipeline for rotation");
+                    retiring = std::move(wal_);
+                }
+                WALConfig wal_config;
+                wal_config.max_bytes_threshold = config_.wal_max_bytes_threshold;
+                wal_config.max_entries_threshold = config_.wal_max_entries_threshold;
+                wal_config.num_memtables = config_.num_memtables;
+                wal_config.wal_file_path = path;
+                wal_ = std::make_unique<WAL>(wal_config);
+                if (spare) wal_->SetSparePipeline(std::move(spare));
             }
-            WALConfig wal_config;
-            wal_config.max_bytes_threshold = config_.wal_max_bytes_threshold;
-            wal_config.max_entries_threshold = config_.wal_max_entries_threshold;
-            wal_config.num_memtables = config_.num_memtables;
-            wal_config.wal_file_path = path;
-            wal_ = std::make_unique<WAL>(wal_config);
-            dirty_since_fsync = false;  // old file flushed+closed; new file empty
+            if (retiring) EnqueueWalRetire(std::move(retiring));
+            wal_rotations_.fetch_add(1, std::memory_order_relaxed);
+            wal_rotate_ns_.fetch_add(static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - rotate_t0).count()), std::memory_order_relaxed);
+            dirty_since_fsync = false;  // old file handed to the retire helper; new file empty
             // Free the rotation cell and advance. (The data-cell path below does
             // this inside its batch loop; the rotation cell is consumed alone,
             // so it must be released here — omitting it deadlocks the drainer on
@@ -8046,6 +8313,74 @@ void Database::WalDrainThreadMain() {
         }
         maybe_fsync(/*force=*/false);
     }
+}
+
+void Database::EnqueueWalRetire(std::unique_ptr<WAL> wal) {
+    std::lock_guard<std::mutex> lock(wal_retire_mutex_);
+    wal_retiring_paths_.insert(wal->GetConfig().wal_file_path);
+    wal_retire_queue_.push_back(std::move(wal));
+    const uint64_t depth = wal_retire_queue_.size();
+    uint64_t old = wal_retire_max_depth_.load(std::memory_order_relaxed);
+    while (old < depth && !wal_retire_max_depth_.compare_exchange_weak(old, depth, std::memory_order_relaxed)) {}
+    wal_retire_cv_.notify_all();
+}
+
+void Database::WaitWalRetired(const std::string& path) {
+    std::unique_lock<std::mutex> lock(wal_retire_mutex_);
+    wal_retire_cv_.wait(lock, [this, &path] {
+        return wal_retiring_paths_.find(path) == wal_retiring_paths_.end();
+    });
+}
+
+void Database::WalRetireThreadMain() {
+    pthread_setname_np(pthread_self(), "axiom-walret");
+    NameCurrentThreadStack();
+    for (;;) {
+        std::unique_ptr<WAL> wal;
+        {
+            std::unique_lock<std::mutex> lock(wal_retire_mutex_);
+            wal_retire_cv_.wait(lock, [this] {
+                return !wal_retire_queue_.empty() || wal_retire_stop_;
+            });
+            if (wal_retire_queue_.empty()) return;
+            wal = std::move(wal_retire_queue_.front());
+            wal_retire_queue_.pop_front();
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        const std::string path = wal->GetConfig().wal_file_path;
+        // Footer at the recorded end offset, fsync, close: the same durable
+        // shape the synchronous rotation produced, one file behind it.
+        RequireWalSuccess(wal->Close(), "retire rotated WAL");
+        wal.reset();
+        wal_retire_ns_.fetch_add(static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - t0).count()), std::memory_order_relaxed);
+        wal_retired_.fetch_add(1, std::memory_order_relaxed);
+        {
+            std::lock_guard<std::mutex> lock(wal_retire_mutex_);
+            wal_retiring_paths_.erase(path);
+        }
+        wal_retire_cv_.notify_all();
+    }
+}
+
+void Database::StopWalRetireThread() {
+    if (!wal_retire_thread_.joinable()) return;
+    {
+        std::lock_guard<std::mutex> lock(wal_retire_mutex_);
+        wal_retire_stop_ = true;
+    }
+    wal_retire_cv_.notify_all();
+    wal_retire_thread_.join();
+    std::fprintf(stderr,
+        "[axiom-wal-drain] rotations=%llu retired=%llu rotate_ns=%llu barrier_publish_ns=%llu "
+        "retire_ns=%llu retire_max_depth=%llu\n",
+        static_cast<unsigned long long>(wal_rotations_.load()),
+        static_cast<unsigned long long>(wal_retired_.load()),
+        static_cast<unsigned long long>(wal_rotate_ns_.load()),
+        static_cast<unsigned long long>(wal_barrier_publish_ns_.load()),
+        static_cast<unsigned long long>(wal_retire_ns_.load()),
+        static_cast<unsigned long long>(wal_retire_max_depth_.load()));
 }
 
 void Database::RotateWALAsync() {

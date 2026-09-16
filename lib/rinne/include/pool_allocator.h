@@ -6,6 +6,7 @@
 
 #include <array>
 #include <atomic>
+#include <sched.h>
 #include <cstddef>
 #include <cstdint>
 
@@ -329,6 +330,14 @@ private:
 
     void releaseScanSlot(int id) const {
         scan_flags_[id].active.store(0, std::memory_order_seq_cst);
+    }
+    // Donor-scan retry bound for transient-only skips (see Reallocate).
+    // Legitimate contention clears in microseconds; this is orders of
+    // magnitude above it and only converts a livelock into a left hole.
+    static constexpr unsigned kDonorTransientRetryLimit = 256;
+    static void donorRetryBackoff(unsigned attempt) {
+        if (attempt < 32) { __builtin_ia32_pause(); return; }
+        sched_yield();
     }
 
     struct alignas(256) SizeClass {

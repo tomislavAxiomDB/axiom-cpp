@@ -11,6 +11,7 @@
 #include <array>
 #include <cerrno>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <fcntl.h>
@@ -26,7 +27,20 @@ namespace {
 
 constexpr uint64_t kPagesPerSstable = 16384;
 constexpr size_t kPageBytes = 4096;
-constexpr int kRangeWriteBuffers = 2;
+// Buffers per lane = outstanding-write cap + one for the producer. Measured
+// 2026-09-15: two buffers with one blocking writer left the device at queue
+// depth ~2 and 42% idle in every no-merge window of the 5B load. The depth
+// actually used adapts inside AsyncPageWriter; this only bounds its memory:
+// 17 x 32 KiB = 544 KiB per lane, ~2.1 MiB per four-lane job. Same-binary
+// A/B: AXIOM_FLUSH_WRITE_BUFFERS (2 reproduces the old one-outstanding shape).
+int RangeWriteBuffers() {
+    static const int buffers = [] {
+        const char* e = std::getenv("AXIOM_FLUSH_WRITE_BUFFERS");
+        const long v = e ? std::strtol(e, nullptr, 10) : 0;
+        return static_cast<int>(v >= 2 && v <= 65 ? v : 17);
+    }();
+    return buffers;
+}
 using Clock = std::chrono::steady_clock;
 
 uint64_t Elapsed(Clock::time_point start) {
@@ -182,8 +196,9 @@ void WriteRange(const FlushRangeWriteOptions& o, FlushRangeWriteResult& result) 
     // Two existing buffers per lane (four per logical flush) remain the full
     // allowance. Only the submitted prefix is modified below; reuse restores
     // its zeros after completion and releases idle pages at every SST Drain.
-    AsyncPageWriter writer(buffer_bytes, kRangeWriteBuffers,
-        IoAccount::kFlushWrite, AsyncPageWriter::RecyclePolicy::kReuseUntilDrain);
+    AsyncPageWriter writer(buffer_bytes, RangeWriteBuffers(),
+        IoAccount::kFlushWrite, AsyncPageWriter::RecyclePolicy::kReuseUntilDrain,
+        AsyncPageWriter::WriteMode::kDisjointOffsets);
     if (writer.alloc_failed()) Fail(std::errc::not_enough_memory);
     auto& profile = result.telemetry;
     const auto acquire = [&] {
@@ -377,7 +392,8 @@ void WriteRange(const FlushRangeWriteOptions& o, FlushRangeWriteResult& result) 
             position += count;
             pages_in_buffer += position % kPageBytes == 0;
             if (pages_in_buffer == o.pages_before_flush) {
-                writer.Submit(sstable.value, output, buffer_bytes);
+                writer.SubmitAt(sstable.value, output, buffer_bytes,
+                    static_cast<off_t>(pages_in_sstable * kPageBytes));
                 profile.bytes_submitted += buffer_bytes;
                 output = acquire();
                 append_valid_pages(o.pages_before_flush);
@@ -404,12 +420,15 @@ void WriteRange(const FlushRangeWriteOptions& o, FlushRangeWriteResult& result) 
                     pages_in_sstable + actual_pages);
     if (actual_pages != 0) {
         const size_t bytes = actual_pages * kPageBytes;
-        writer.Submit(sstable.value, output, bytes);
+        writer.SubmitAt(sstable.value, output, bytes,
+            static_cast<off_t>(pages_in_sstable * kPageBytes));
         profile.bytes_submitted += bytes;
         output = nullptr;
         append_valid_pages(actual_pages);
     }
     seal_sstable();
+    profile.writer_depth_max = writer.max_depth_seen();
+    profile.writer_depth_final = writer.depth_limit();
     profile.produce_ns = Elapsed(produce_begin);
     uint64_t cpu_end = 0;
     profile.primary_cpu_valid = cpu_started && ThreadCpuTime(&cpu_end) && cpu_end >= cpu_begin;

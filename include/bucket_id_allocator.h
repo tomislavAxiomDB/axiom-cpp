@@ -47,6 +47,16 @@ public:
   // Returns false on error (ec set).
   bool Load(std::error_code& ec);
 
+  // Startup-only scheduling normalization, after Load and before producers.
+  // Close holes in recovered L0 generations without rewriting durable slots,
+  // marker sequence ranges, IDs, data, or routes. A physical routing range
+  // containing multiple generations is rejected without mutation: combining
+  // those ages would make whole-run recency and whole-level retirement unsafe.
+  // The next ordinal then starts beyond all recovered closed generations.
+  bool CloseRecoveredL0Cohorts(uint32_t runs_per_generation,
+                               uint32_t max_generations,
+                               std::error_code& ec);
+
   // Allocate a bucket ID and seq for a new L0 run (from tier 0's range). Creates marker
   // bucket-<id>-<seq>-<seq>.marker.
   // Does NOT increment next_seq; caller must call NotifyL0Complete(id) when the L0 run finishes.

@@ -208,7 +208,10 @@ public:
         uint8_t alt_width = 0;
         bool alt_width_active = false;
         bool read_suppressed = false;  // write-only spare during bottom birth
-        uint64_t read_suppressed_values = 0;  // local-value mask for ordinary merges
+        // Initial per-value policy, and the derived mask in GetLevelLayout().
+        // Live values below kTrlMaxValueId use the fixed atomic lifetime bitmap,
+        // not a potentially stale copy of this mask in an RCU layout.
+        uint64_t read_suppressed_values = 0;
     };
 
     // Continuation-bit stats for one chunk.
@@ -721,6 +724,10 @@ public:
     // another resident-sized level.  Used by in-place bottom birth after the
     // output becomes readable.
     void SetLevelReadSuppressed(uint32_t level_idx, bool suppressed);
+    // For values <4096 this is an allocation-free atomic visibility gate, NOT
+    // a reader-retirement barrier. Publish output metadata before enabling and
+    // enable before source-route removal. Physical retirement must separately
+    // exclude unresolved readers and drain their acquired run leases.
     void SetValueReadSuppressed(uint16_t value, bool suppressed);
 
     // Would RelabelLevelValue succeed right now? The merge must know BEFORE its body runs,
@@ -766,6 +773,9 @@ public:
     // established_keff reports that intent's immutable K even if the global
     // target grew meanwhile; this fold executes the prepared transition and
     // the next bottom fold prepares the next K epoch.
+    // An unrelated lazy migration does not defer a stable-value level whose
+    // live capacity and requested contract are already ready. If either
+    // needs a geometry change, the single staging namespace still defers it.
     RegenerationCapacityResult PrepareLevelCapacityForRegeneration(
         uint32_t level_idx, uint64_t n_projected,
         double fill_target = 0.785, uint32_t desired_keff = 0,
@@ -815,6 +825,48 @@ public:
     // No-op unless the slot is empty. Returns false if the freeze is busy
     // (caller retries next pass).
     bool ResizeEmptyLevel(uint32_t level_idx, uint8_t bsp, uint8_t la);
+
+    // Generation-birth variant of ResizeEmptyLevel for a structurally empty
+    // level that is recycled for a new run generation. It establishes the same
+    // K contract (bsp + la) under the same empty-level invariants, but never
+    // parks the caller behind unrelated route work:
+    //   1. Nonempty / already-at-geometry are answered from the RCU snapshot
+    //      with no freeze at all (nothing is mutated).
+    //   2. The exclusive-freeze resize is TRIED once, exactly as
+    //      ResizeEmptyLevel does.
+    //   3. If that is refused because route sweeps hold the map-wide width
+    //      freeze shared, or because shrinking/growing this level's slot count
+    //      would move the slot base of a level whose lazy migration is in
+    //      flight, and the recycled slot is NOT undersized (current bsp >=
+    //      requested bsp), the birth is published encoding-only: the current
+    //      bit-space power is kept and the lookahead is set so that
+    //      bsp + la == requested K. No base moves, no storage is replaced and
+    //      the level has no routes, so this publishes under the SHARED freeze
+    //      and widen_mutex_ with the same safety profile as AddLevel.
+    //   4. An undersized recycled slot still needs the exclusive resize; the
+    //      caller keeps its documented retry loop for that case.
+    // The encoding-only outcome is precisely the geometry the governor's own
+    // lazy widen produces for this level once it fills; only the memory-
+    // optimal split for the FIRST set is deferred to the governor.
+    enum class EmptyLevelBirth : uint8_t {
+        kNotEmpty = 0,       // level already carries routes; nothing to do
+        kAlreadyThere = 1,   // geometry already matches
+        kResized = 2,        // exclusive resize published (base may move)
+        kEncodingOnly = 3,   // shared-freeze publish, slot count kept
+        kFreezeBusy = 4,     // refused: exclusive freeze unavailable
+        kMigrationBase = 5,  // refused: would move an in-flight migration
+        kWritersInFlight = 6,// refused: a writer is registered on the level
+        kRetirementRefs = 7, // refused: published source retirement pending
+        kInvalid = 8,        // bad level index / geometry
+    };
+    static constexpr bool EmptyLevelBirthSettled(EmptyLevelBirth r) {
+        return r == EmptyLevelBirth::kNotEmpty ||
+               r == EmptyLevelBirth::kAlreadyThere ||
+               r == EmptyLevelBirth::kResized ||
+               r == EmptyLevelBirth::kEncodingOnly;
+    }
+    static const char* EmptyLevelBirthName(EmptyLevelBirth r);
+    EmptyLevelBirth BirthEmptyLevel(uint32_t level_idx, uint8_t bsp, uint8_t la);
 
     // Return the single nonzero integral K target shared by the map. Query FPR
     // is sized from the distinct-hash sketch, not physical version routes.
@@ -1357,6 +1409,7 @@ private:
                                 bool replace, bool append_to_run,
                                 bool width_frozen, FlushBatchSectionStats* stats);
     friend struct TRLMapFlushLazyBatchTestAccess;
+    friend struct TRLMapValueVisibilityTestAccess;
     static inline bool MigrationTracks(const MigrationState* mig, uint64_t cidx) {
         return mig != nullptr && cidx >= mig->old_chunk_base &&
                cidx - mig->old_chunk_base < mig->old_num_chunks;
@@ -1447,6 +1500,8 @@ private:
     std::unique_ptr<std::atomic<uint64_t>[]> replace_claim_;
     size_t replace_claim_words_ = 0;
     void PublishLevelMutation(const std::function<void(std::vector<LevelState>&)>& fn);
+    void SeedValueReadSuppression(const LevelConfig& config);
+    uint64_t ValueReadSuppressionMask(const LevelConfig& config) const;
     static size_t level_index_cast(uint32_t v);
     static Chunk* AttachSegmentIn(Chunk** segs, uint64_t cidx, std::mutex& guard);
     Chunk* EnsureSegment(const Layout& lay, uint64_t cidx);
@@ -1645,9 +1700,10 @@ private:
     // field-width fc describes only the post-regeneration bound.
     static constexpr size_t kTrlMaxValueId = 4096;
     mutable std::array<std::atomic<uint64_t>, kTrlMaxValueId> value_entries_{};
-    // Exact value-lifetime fence applied to both packed levels and the insert
-    // delta. Layout-local suppression alone cannot hide a retired value still
-    // present in the delta.
+    // Sole per-value lookup authority for this fixed range, applied AFTER all
+    // packed/delta scans. Keeping a second layout-local gate would let an old
+    // RCU snapshot hide an enabled output after its source routes disappear.
+    // Structural layout/storage retirement still uses its existing RCU graces.
     mutable std::array<std::atomic<uint64_t>, kTrlMaxValueId / 64>
         read_suppressed_value_words_{};
     std::atomic<int64_t> transient_duplicate_entries_{0};
@@ -1853,7 +1909,8 @@ private:
     // adopts this independently published state from the live snapshot.
     // Caller holds width_freeze_ exclusively and widen_mutex_.
     bool PublishIndependentEmptyLevelMutationLocked(
-        const std::vector<LevelConfig>& new_cfgs, size_t level_index);
+        const std::vector<LevelConfig>& new_cfgs, size_t level_index,
+        EmptyLevelBirth* why = nullptr);
     bool PrepareLazyWidenParentForHashWidthFrozen(const Layout& lay,
                                                   uint32_t level_idx,
                                                   uint64_t hash);

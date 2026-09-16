@@ -324,6 +324,10 @@ if(BUILD_TESTING)
     target_include_directories(test_published_route_sort PRIVATE include)
     add_test(NAME published_route_sort COMMAND test_published_route_sort)
 
+    add_executable(test_flush_hash_sort tests/test_flush_hash_sort.cpp)
+    target_include_directories(test_flush_hash_sort PRIVATE include)
+    add_test(NAME flush_hash_sort COMMAND test_flush_hash_sort)
+
     add_executable(test_trl_widen_batch_routes
         tests/test_trl_widen_batch_routes.cpp
     )
@@ -337,6 +341,21 @@ if(BUILD_TESTING)
     target_link_libraries(test_trl_lazy_widen PRIVATE axiom_core)
     add_test(NAME trl_lazy_widen COMMAND test_trl_lazy_widen)
 
+    add_executable(test_trl_empty_level_birth
+        tests/test_trl_empty_level_birth.cpp
+    )
+    target_link_libraries(test_trl_empty_level_birth PRIVATE axiom_core)
+    add_test(NAME trl_empty_level_birth COMMAND test_trl_empty_level_birth)
+
+    add_executable(test_trl_value_visibility
+        tests/test_trl_value_visibility.cpp
+    )
+    target_link_libraries(test_trl_value_visibility PRIVATE axiom_core)
+    set_property(TARGET test_trl_value_visibility APPEND_STRING PROPERTY
+        LINK_FLAGS " -Wl,--wrap=sched_yield")
+    add_test(NAME trl_value_visibility COMMAND test_trl_value_visibility)
+    set_tests_properties(trl_value_visibility PROPERTIES TIMEOUT 30)
+
     add_executable(test_trl_flush_packed
         tests/test_trl_flush_packed.cpp
     )
@@ -348,6 +367,11 @@ if(BUILD_TESTING)
     )
     target_link_libraries(test_trl_flush_lazy_batch PRIVATE axiom_core)
     add_test(NAME trl_flush_lazy_batch COMMAND test_trl_flush_lazy_batch)
+
+    add_executable(test_rinne_donor_convoy tests/test_rinne_donor_convoy.cpp)
+    target_link_libraries(test_rinne_donor_convoy PRIVATE rinne_rt)
+    add_test(NAME rinne_donor_convoy COMMAND test_rinne_donor_convoy)
+    set_tests_properties(rinne_donor_convoy PROPERTIES TIMEOUT 120)
 
     add_executable(test_rinne_scan_slot_reuse
         tests/test_rinne_scan_slot_reuse.cpp
@@ -380,6 +404,14 @@ if(BUILD_TESTING)
     )
     target_link_libraries(test_trl_memory_accounting PRIVATE axiom_core)
     add_test(NAME trl_memory_accounting COMMAND test_trl_memory_accounting)
+
+    add_executable(test_trl_min_known_bits tests/test_trl_min_known_bits.cpp)
+    target_link_libraries(test_trl_min_known_bits PRIVATE axiom_core)
+    add_test(NAME trl_min_known_bits COMMAND test_trl_min_known_bits)
+
+    add_executable(test_trl_route_projection tests/test_trl_route_projection.cpp)
+    target_link_libraries(test_trl_route_projection PRIVATE axiom_core)
+    add_test(NAME trl_route_projection COMMAND test_trl_route_projection)
 
     add_executable(test_trl_governor_freeze
         tests/test_trl_governor_freeze.cpp
@@ -435,6 +467,12 @@ if(BUILD_TESTING)
     add_test(NAME memtable_budget COMMAND test_memtable_budget)
     set_tests_properties(memtable_budget PROPERTIES TIMEOUT 10)
 
+    add_executable(test_memtable_slot_storage tests/test_memtable_slot_storage.cpp)
+    target_link_libraries(test_memtable_slot_storage PRIVATE axiom_core)
+    target_link_options(test_memtable_slot_storage PRIVATE -Wl,--wrap=mmap -Wl,--wrap=munmap)
+    add_test(NAME memtable_slot_storage COMMAND test_memtable_slot_storage)
+    set_tests_properties(memtable_slot_storage PROPERTIES TIMEOUT 30)
+
     add_executable(test_byte_key_order tests/test_byte_key_order.cpp)
     target_include_directories(test_byte_key_order PRIVATE include)
     add_test(NAME byte_key_order COMMAND test_byte_key_order)
@@ -484,6 +522,11 @@ if(BUILD_TESTING)
     target_link_libraries(test_wal_async_sync PRIVATE axiom_core)
     add_test(NAME wal_async_sync COMMAND test_wal_async_sync)
     add_test(NAME wal_async_sync_pool COMMAND test_wal_async_sync --pool)
+
+    add_executable(test_wal_pipeline_handoff tests/test_wal_pipeline_handoff.cpp)
+    target_link_libraries(test_wal_pipeline_handoff PRIVATE axiom_core)
+    add_test(NAME wal_pipeline_handoff COMMAND test_wal_pipeline_handoff)
+    set_tests_properties(wal_pipeline_handoff PROPERTIES TIMEOUT 300)
     set_tests_properties(wal_async_sync PROPERTIES TIMEOUT 30)
 
     add_executable(test_fused_l0_promotion
@@ -498,6 +541,11 @@ if(BUILD_TESTING)
     )
     target_link_libraries(test_coalesced_l0_flush PRIVATE axiom_core)
     add_test(NAME coalesced_l0_flush COMMAND test_coalesced_l0_flush)
+
+    add_executable(test_recovered_l0_cohorts tests/test_recovered_l0_cohorts.cpp)
+    target_link_libraries(test_recovered_l0_cohorts PRIVATE axiom_core)
+    add_test(NAME recovered_l0_cohorts COMMAND test_recovered_l0_cohorts)
+    set_tests_properties(recovered_l0_cohorts PROPERTIES TIMEOUT 30)
 
     add_executable(test_compaction_reader_lifetime
         tests/test_compaction_reader_lifetime.cpp

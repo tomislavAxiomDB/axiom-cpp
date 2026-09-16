@@ -91,6 +91,10 @@ MemtableShardPolicy::Decision MemtableShardPolicy::Next(
 
 Memtable::Memtable(size_t max_size, size_t expected_entry_bytes,
                    size_t max_resident_bytes)
+    : Memtable(max_size, expected_entry_bytes, max_resident_bytes, nullptr) {}
+
+Memtable::Memtable(size_t max_size, size_t expected_entry_bytes,
+                   size_t max_resident_bytes, std::atomic<SlotId>* set_slots)
     : arena_(1u << 20, max_resident_bytes == 0 ? 0 : max_size),
       max_memtable_size_(max_size),
       max_resident_bytes_(max_resident_bytes) {
@@ -106,8 +110,12 @@ Memtable::Memtable(size_t max_size, size_t expected_entry_bytes,
     // IsFull() also trips on slot occupancy, so exceeding capacity is
     // impossible rather than merely unlikely; an early rotation is harmless.
     const size_t cap = SlotCapacity(max_size, expected_entry_bytes);
-    slots_ = MmapLargeVector<std::atomic<SlotId>>(
-        cap, MmapLargeAllocator<std::atomic<SlotId>>("axiom-memtable-aux"));
+    if (set_slots == nullptr) {
+        owned_slots_ = MmapLargeVector<std::atomic<SlotId>>(
+            cap, MmapLargeAllocator<std::atomic<SlotId>>("axiom-memtable-aux"));
+        set_slots = owned_slots_.data();
+    }
+    slots_ = {set_slots, cap};
     for (auto& sl : slots_) sl.store(0, std::memory_order_relaxed);
     slot_mask_ = cap - 1;
     entries_ = 0;
@@ -199,20 +207,24 @@ size_t Memtable::ArenaAllocationBytesForEntry(size_t key_bytes,
 void Memtable::Reset(size_t max_size, size_t expected_entry_bytes,
                      size_t max_resident_bytes) {
     std::unique_lock<std::shared_mutex> lock(rw_lock_);
+    const size_t required_slots = SlotCapacity(max_size, expected_entry_bytes);
+    if (owned_slots_.empty() && required_slots != slots_.size()) {
+        throw std::invalid_argument("cannot resize a live set-owned slot array");
+    }
     // Clearing slots is O(capacity) but capacity is a config constant, and it
     // must happen before the arena is released: a stale slot would point at
     // freed slab memory and a lock-free reader has no way to know.
     if (!prepared_for_pool_) {
         for (auto& sl : slots_) sl.store(0, std::memory_order_relaxed);
     }
-    const size_t required_slots = SlotCapacity(max_size, expected_entry_bytes);
     // The recycler is process-global, so a later Database may use a different
     // hint. Resize in either direction while the object is dead; otherwise an
     // old conservative table silently defeats right-sizing for that instance.
     if (required_slots != slots_.size()) {
-        slots_ = MmapLargeVector<std::atomic<SlotId>>(
+        owned_slots_ = MmapLargeVector<std::atomic<SlotId>>(
             required_slots,
             MmapLargeAllocator<std::atomic<SlotId>>("axiom-memtable-aux"));
+        slots_ = {owned_slots_.data(), required_slots};
         for (auto& sl : slots_) sl.store(0, std::memory_order_relaxed);
         slot_mask_ = required_slots - 1;
     }
@@ -746,15 +758,32 @@ MemtableSet::MemtableSet(size_t num_memtables, size_t max_size,
     for (size_t i = 0; i < num_memtables; ++i)
         shard_owners_[i].store(0, std::memory_order_relaxed);
     memtables_.reserve(num_memtables);
-    for (size_t i = 0; i < num_memtables; ++i) {
-        Memtable* m = MemtablePool::Instance().Get();
-        if (m != nullptr) {
-            m->Reset(max_size, expected_entry_bytes, max_resident_bytes);
-        } else {
-            m = new Memtable(max_size, expected_entry_bytes,
-                             max_resident_bytes);
+    const size_t slots_per_shard = SlotCapacity(max_size, expected_entry_bytes);
+    if (resident_reservation_ && max_resident_bytes != 0 && num_memtables > 1) {
+        if (num_memtables > std::numeric_limits<size_t>::max() / slots_per_shard)
+            throw std::bad_array_new_length();
+        set_slots_ = MmapLargeVector<std::atomic<Memtable::SlotId>>(
+            num_memtables * slots_per_shard,
+            MmapLargeAllocator<std::atomic<Memtable::SlotId>>("axiom-memtable-aux"));
+    }
+    try {
+        for (size_t i = 0; i < num_memtables; ++i) {
+            std::unique_ptr<Memtable> m;
+            if (!set_slots_.empty()) {
+                m.reset(new Memtable(max_size, expected_entry_bytes,
+                    max_resident_bytes, set_slots_.data() + i * slots_per_shard));
+            } else {
+                m.reset(MemtablePool::Instance().Get());
+                if (m) m->Reset(max_size, expected_entry_bytes, max_resident_bytes);
+                else m.reset(new Memtable(max_size, expected_entry_bytes,
+                                          max_resident_bytes));
+            }
+            memtables_.push_back(m.get());
+            m.release();
         }
-        memtables_.push_back(m);
+    } catch (...) {
+        for (Memtable* m : memtables_) delete m;
+        throw;
     }
 }
 
@@ -776,6 +805,13 @@ MemtableSet::~MemtableSet() {
     // structures. Sets die only after their run's metadata publishes, so there
     // are no concurrent users here.
     for (Memtable* memtable : memtables_) {
+        if (!set_slots_.empty()) {
+            // Borrowed views must never escape into the process-global pool.
+            // Reader/writer grace has already completed. There is no reason
+            // to clear lookup arrays that are about to be destroyed together.
+            delete memtable;
+            continue;
+        }
         memtable->PrepareForPool();
         if (!MemtablePool::Instance().Put(memtable)) {
             delete memtable;

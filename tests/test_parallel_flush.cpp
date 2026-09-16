@@ -230,8 +230,23 @@ axiom::DatabaseConfig RecoveryConfig(const std::filesystem::path& directory) {
 void CheckDatabaseRecovery(const std::filesystem::path& directory, bool rollover) {
     std::error_code error;
     axiom::BucketIdAllocator allocator(directory.string(), 255);
-    Require(allocator.RegisterCompactedRun(0, 1, 2 * kRecords, error) && !error,
-            "cannot register recovery fixture's durable run");
+    // This direct-flush fixture occupies L0, not a compacted output tier.
+    // Persist the same generation identity as normal flush admission; a
+    // compacted-run marker alone deliberately has no .l0gen record.
+    const auto config = RecoveryConfig(directory);
+    // The allocator takes the highest free ID in a range. Reserve the other
+    // IDs briefly so the injected bucket-0 payload receives the matching ID.
+    std::vector<uint32_t> reserved;
+    for (size_t i = 1; i < config.k_l0; ++i) {
+        const auto id = allocator.AllocateBucketInTier(0, error, config.k_l0);
+        Require(!id.empty() && !error, "cannot reserve fixture's unused L0 IDs");
+        reserved.push_back(allocator.ParseBucketId(id));
+    }
+    Require(allocator.AllocateForL0(1, 2 * kRecords, 0, 0, 1,
+                config.k_l0, config.l0_max_generations, error) == "bucket-0" &&
+                !error, "cannot register recovery fixture's L0 run");
+    allocator.NotifyL0Complete(0);
+    for (uint32_t id : reserved) allocator.ReleaseBucket(id);
     axiom::Database reopened(RecoveryConfig(directory));
     Require(reopened.GetTRLMap()->ReplaySucceeded(),
             "routing replay failed; recency fallback must not hide missing witnesses");
@@ -242,8 +257,10 @@ void CheckDatabaseRecovery(const std::filesystem::path& directory, bool rollover
         const auto key = KeyFor(index);
         std::vector<uint8_t> value;
         const auto candidates = reopened.GetTRLMap()->Get(key.data(), key.size());
-        Require(std::find(candidates.begin(), candidates.end(), 0) != candidates.end(),
-                "replayed witness did not recover the live bucket route");
+        // Recovery closes this L0 cohort, so a background promotion may have
+        // already replaced bucket-0. Require a route AND the correct value
+        // below, not a physical ID that normal compaction is allowed to retire.
+        Require(!candidates.empty(), "replayed key has no live route");
         Require(reopened.Get(key.data(), key.size(), value, error) && !error &&
                     value == ValueFor(index, WinningVersion(index), rollover),
                 "witness-backed recovery point read failed at " + std::to_string(index));

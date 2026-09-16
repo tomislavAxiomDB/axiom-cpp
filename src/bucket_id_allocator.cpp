@@ -207,6 +207,96 @@ bool BucketIdAllocator::Load(std::error_code& ec) {
   return removeOrphanMarkers(ec);
 }
 
+bool BucketIdAllocator::CloseRecoveredL0Cohorts(
+    uint32_t runs_per_generation, uint32_t max_generations,
+    std::error_code& ec) {
+  ec.clear();
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (runs_per_generation == 0 || max_generations == 0 ||
+      tier_ranges_.empty() || !pending_ids_.empty()) {
+    ec = std::make_error_code(std::errc::invalid_argument);
+    return false;
+  }
+  const auto [lo, hi] = tier_ranges_[0];
+  const uint64_t slots = runs_per_generation;
+  const uint64_t range = slots * max_generations;
+  if (range > static_cast<uint64_t>(hi) - lo + 1u) {
+    ec = std::make_error_code(std::errc::invalid_argument);
+    return false;
+  }
+
+  // Startup only, before any producer or scheduler can observe these fields.
+  // Keep the original durable identities untouched. This bounded pointer list
+  // describes at most the existing L0 ID range, never a per-record population.
+  std::vector<RunInfo*> recovered;
+  for (RunInfo& run : runs_) {
+    if (run.id < lo || run.id > hi) continue;
+    if (!run.complete || !run.generation_seq || !run.generation_slot ||
+        static_cast<uint64_t>(run.id) - lo >= range ||
+        *run.generation_slot >= slots || run.generation_span == 0 ||
+        run.generation_span > slots - *run.generation_slot ||
+        *run.generation_seq > UINT64_MAX / slots - 1u ||
+        *run.generation_seq % max_generations !=
+            (static_cast<uint64_t>(run.id) - lo) / slots) {
+      ec = std::make_error_code(std::errc::state_not_recoverable);
+      return false;
+    }
+    recovered.push_back(&run);
+  }
+  std::sort(recovered.begin(), recovered.end(), [&](const RunInfo* a,
+                                                   const RunInfo* b) {
+    const uint64_t ap = (static_cast<uint64_t>(a->id) - lo) / slots;
+    const uint64_t bp = (static_cast<uint64_t>(b->id) - lo) / slots;
+    if (ap != bp) return ap < bp;
+    return *a->generation_slot < *b->generation_slot;
+  });
+
+  // Validate every group before changing any scheduling identity. Never merge
+  // two ages merely because their IDs share a routing level: intermediate
+  // runs may contain newer versions, and disk records carry no per-key seq.
+  for (size_t begin = 0; begin < recovered.size();) {
+    const uint64_t physical =
+        (static_cast<uint64_t>(recovered[begin]->id) - lo) / slots;
+    const uint64_t generation = *recovered[begin]->generation_seq;
+    uint64_t previous_end = 0;
+    size_t end = begin;
+    while (end < recovered.size() &&
+           (static_cast<uint64_t>(recovered[end]->id) - lo) / slots ==
+               physical) {
+      const RunInfo& run = *recovered[end];
+      if (*run.generation_seq != generation ||
+          *run.generation_slot < previous_end) {
+        ec = std::make_error_code(std::errc::state_not_recoverable);
+        return false;
+      }
+      previous_end = *run.generation_slot + run.generation_span;
+      ++end;
+    }
+    begin = end;
+  }
+
+  // No pre-crash MemtableSet can append another slot. Treat all surviving
+  // inputs of each generation as a closed cohort: assign missing logical
+  // positions to its existing neighbors, without adding a physical run,
+  // changing recency, or claiming another generation's routing values.
+  // .l0gen and marker files are deliberately NOT rewritten. Another crash
+  // repeats this derivation from the authoritative surviving run identities.
+  for (size_t begin = 0; begin < recovered.size();) {
+    const uint64_t generation = *recovered[begin]->generation_seq;
+    size_t end = begin + 1;
+    while (end < recovered.size() &&
+           *recovered[end]->generation_seq == generation) ++end;
+    recovered[begin]->generation_slot = 0;
+    for (size_t i = begin; i < end; ++i) {
+      const uint32_t next = i + 1 < end
+          ? *recovered[i + 1]->generation_slot : runs_per_generation;
+      recovered[i]->generation_span = next - *recovered[i]->generation_slot;
+    }
+    begin = end;
+  }
+  return true;
+}
+
 bool BucketIdAllocator::removeOrphanMarkers(std::error_code& ec) {
   ec.clear();
   std::string vpmeta_prefix = data_directory_;
@@ -318,6 +408,18 @@ std::string BucketIdAllocator::AllocateForL0(
       static_cast<uint32_t>(generation_seq % generations);
   const uint32_t lo = tier_lo + physical_generation * runs;
   const uint32_t hi = lo + runs - 1;
+  // A routing level belongs to one logical generation until ALL its old
+  // physical runs retire, including incomplete/pending L0 publications.
+  // A free individual ID is not permission to mix a newer cohort into a
+  // partially retired one; its eventual whole-level route reset owns the
+  // complete range. Same-generation flushes retain their existing parallelism.
+  for (const RunInfo& live : runs_) {
+    if (live.id >= lo && live.id <= hi &&
+        (!live.generation_seq || *live.generation_seq != generation_seq)) {
+      ec = std::make_error_code(std::errc::resource_unavailable_try_again);
+      return "";
+    }
+  }
   std::string id_str = allocateFromRangeLocked(lo, hi, ec);
   if (id_str.empty())
     return "";

@@ -3142,12 +3142,14 @@ static bool ExecuteBottomEpochRouteSlice(
     // a recursive acquisition of this shared width-freeze lock.
     size_t lanes = work->inner_plan.lanes;
     if (lanes > 1) {
+        // A lazy successor's children still share their authoritative old
+        // parent. Match admission's whole-parent ownership when subdividing.
         unsigned prefix_bits = transfer.map->MinChunkPrefixBitsWidthFrozen(
-            {transfer.output_value});
+            {transfer.output_value}, true);
         if (!transfer.mutation_input_values.empty())
             prefix_bits = std::min(prefix_bits,
                 transfer.map->MinChunkPrefixBitsWidthFrozen(
-                    transfer.mutation_input_values));
+                    transfer.mutation_input_values, true));
         const unsigned extra_bits = prefix_bits > transfer.domain_bits
             ? std::min(8u, prefix_bits - transfer.domain_bits) : 0;
         lanes = std::min(lanes, size_t{1} << extra_bits);
@@ -8427,8 +8429,11 @@ std::optional<BucketMetadata> CompactRuns(
                     mutation_values.push_back(value);
                 }
             }
+            // GetLevelLayout describes the lazy successor, but memory
+            // admission also charges the still-authoritative old parents.
+            // Do not split a parent between independently admitted domains.
             const unsigned mutation_chunk_prefix_bits =
-                trl_map->MinChunkPrefixBitsWidthFrozen(mutation_values);
+                trl_map->MinChunkPrefixBitsWidthFrozen(mutation_values, true);
             bottom_epoch_transfer.mutation_chunk_prefix_bits =
                 mutation_chunk_prefix_bits;
             if (const char* value = std::getenv("AXIOM_ROUTE_INNER_PARALLEL"))
