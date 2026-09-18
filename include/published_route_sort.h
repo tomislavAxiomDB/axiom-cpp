@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <stdexcept>
 
 namespace axiom::detail {
@@ -74,7 +75,7 @@ inline std::array<size_t, 257> PartitionPublishedRecordsInPlace(
 // of bits used by the map. Only complete known bytes are skipped; a partial
 // byte must still be ordered. Domain partitioning establishes this precondition
 // without another full-array validation pass. The default proves no prefix.
-inline void SortPublishedRecordsInPlace(
+inline void SortPublishedRecordsInPlaceFallback(
     uint64_t* hashes, uint8_t* masks, size_t n, size_t mask_bytes,
     bool finish_small_leaves, unsigned known_prefix_bits = 0) {
     if (known_prefix_bits > 64)
@@ -153,6 +154,148 @@ inline void SortPublishedRecordsInPlace(
                 begins[bucket], begins[bucket] + counts[bucket], next_shift};
         }
     }
+}
+
+// Test-only instantiations count writes to the caller's coupled arrays. The
+// production specialization has no counter loads, branches, or increments.
+// Local leaf sorting also moves records, but only inside its fixed L1-sized
+// workspace; array_record_writes deliberately does not count those moves.
+struct PublishedSortWork {
+    uint64_t array_record_writes = 0;
+    uint64_t leaf_comparisons = 0;
+    uint64_t permutation_cycles = 0;
+};
+
+template <size_t MaskBytes, bool CountWork = false>
+inline void SortPublishedRecordsByCycles(
+    uint64_t* hashes, uint8_t* masks, size_t n, unsigned known_prefix_bits,
+    PublishedSortWork* work = nullptr) {
+    static_assert(MaskBytes <= 8);
+    struct Record {
+        uint64_t hash;
+        std::array<uint8_t, MaskBytes> mask;
+    };
+    // Only seven depths can enqueue children: the last (shift zero) never
+    // does. Thus 1 + 7*255 frames suffice even when every radix bucket is live.
+    // Use the former spare eighth depth to fund bounded local leaf storage;
+    // the advertised admission allowance remains exactly unchanged.
+    constexpr size_t kFrames = 1u + 7u * 255u;
+    static_assert(kFrames * sizeof(PublishedRadixFrame) +
+                      3u * 256u * sizeof(size_t) +
+                      kPublishedSortLeafRecords * sizeof(Record) +
+                      sizeof(Record) + 4096u <=
+                  kPublishedRadixFixedScratchBytes,
+                  "cycle/leaf workspace must fit the original scratch bound");
+    if (known_prefix_bits > 64)
+        throw std::invalid_argument("invalid published route sort prefix");
+    if (n < 2 || known_prefix_bits == 64) return;
+    std::array<PublishedRadixFrame, kFrames> pending{};
+    size_t pending_size = 1;
+    pending[0] = {0, n, 56u - 8u * (known_prefix_bits / 8u)};
+    std::array<size_t, 256> counts{};
+    std::array<size_t, 256> begins{};
+    std::array<size_t, 256> cursors{};
+    std::array<Record, kPublishedSortLeafRecords> leaf;
+
+    auto load = [&](size_t at) {
+        Record record;
+        record.hash = hashes[at];
+        if constexpr (MaskBytes != 0)
+            std::memcpy(record.mask.data(), masks + at * MaskBytes, MaskBytes);
+        return record;
+    };
+    auto store = [&](size_t at, const Record& record) {
+        hashes[at] = record.hash;
+        if constexpr (MaskBytes != 0)
+            std::memcpy(masks + at * MaskBytes, record.mask.data(), MaskBytes);
+        if constexpr (CountWork) ++work->array_record_writes;
+    };
+    while (pending_size != 0) {
+        const auto frame = pending[--pending_size];
+        const size_t count = frame.end - frame.begin;
+        if (count < 2) continue;
+        if (count <= kPublishedSortLeafRecords) {
+            // Avoid copying already-ordered or equal leaves. Random leaves
+            // usually fail this check after the first few comparisons.
+            if (std::is_sorted(hashes + frame.begin, hashes + frame.end))
+                continue;
+            for (size_t i = 0; i < count; ++i) leaf[i] = load(frame.begin + i);
+            // O(m log m) comparisons in at most 32 local records, rather than
+            // O(m^2) adjacent swaps across the caller's separate arrays. Equal
+            // hashes retain their complete mask multiset, not a promised order.
+            std::sort(leaf.begin(), leaf.begin() + count,
+                [&](const Record& a, const Record& b) {
+                    if constexpr (CountWork) ++work->leaf_comparisons;
+                    return a.hash < b.hash;
+                });
+            for (size_t i = 0; i < count; ++i) store(frame.begin + i, leaf[i]);
+            continue;
+        }
+        counts.fill(0);
+        for (size_t i = frame.begin; i < frame.end; ++i)
+            ++counts[(hashes[i] >> frame.shift) & 0xffu];
+        size_t sum = frame.begin;
+        for (size_t bucket = 0; bucket < counts.size(); ++bucket) {
+            begins[bucket] = cursors[bucket] = sum;
+            sum += counts[bucket];
+        }
+        if (sum != frame.end) std::abort();
+
+        for (size_t bucket = 0; bucket < counts.size(); ++bucket) {
+            const size_t end = begins[bucket] + counts[bucket];
+            while (cursors[bucket] < end) {
+                const size_t at = cursors[bucket];
+                if (((hashes[at] >> frame.shift) & 0xffu) == bucket) {
+                    ++cursors[bucket];
+                    continue;
+                }
+                // Leave the cycle's first hole untouched until its matching
+                // record is found. Every other destination is written once,
+                // without rewriting the hole after each two-record swap.
+                Record carried = load(at);
+                if constexpr (CountWork) ++work->permutation_cycles;
+                for (;;) {
+                    const size_t target = (carried.hash >> frame.shift) & 0xffu;
+                    if (target == bucket) break;
+                    if (cursors[target] >= begins[target] + counts[target])
+                        std::abort();
+                    const size_t to = cursors[target]++;
+                    const Record displaced = load(to);
+                    store(to, carried);
+                    carried = displaced;
+                }
+                store(at, carried);
+                ++cursors[bucket];
+            }
+        }
+        if (frame.shift == 0) continue;
+        for (size_t bucket = counts.size(); bucket-- > 0;) {
+            if (counts[bucket] < 2) continue;
+            if (pending_size == pending.size()) std::abort();
+            pending[pending_size++] = {
+                begins[bucket], begins[bucket] + counts[bucket], frame.shift - 8u};
+        }
+    }
+}
+
+// Common packed provenance widths use the bounded cycle/leaf path. Unusual
+// widths and the existing explicit no-small-leaf diagnostic retain the former
+// implementation. Neither path allocates item-scaled or shared scratch.
+inline void SortPublishedRecordsInPlace(
+    uint64_t* hashes, uint8_t* masks, size_t n, size_t mask_bytes,
+    bool finish_small_leaves, unsigned known_prefix_bits = 0) {
+    if (finish_small_leaves) {
+        switch (mask_bytes) {
+            case 0: return SortPublishedRecordsByCycles<0>(hashes, masks, n, known_prefix_bits);
+            case 1: return SortPublishedRecordsByCycles<1>(hashes, masks, n, known_prefix_bits);
+            case 2: return SortPublishedRecordsByCycles<2>(hashes, masks, n, known_prefix_bits);
+            case 4: return SortPublishedRecordsByCycles<4>(hashes, masks, n, known_prefix_bits);
+            case 8: return SortPublishedRecordsByCycles<8>(hashes, masks, n, known_prefix_bits);
+            default: break;
+        }
+    }
+    SortPublishedRecordsInPlaceFallback(
+        hashes, masks, n, mask_bytes, finish_small_leaves, known_prefix_bits);
 }
 
 }  // namespace axiom::detail

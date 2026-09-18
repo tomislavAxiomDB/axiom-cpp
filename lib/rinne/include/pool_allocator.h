@@ -214,6 +214,9 @@ public:
     [[nodiscard]] ReadResult Write(Handle h, std::uint64_t cached_packed,
                                    std::size_t offset, std::size_t count, const void* in);
 
+    // Translation alone does not protect the address from donor relocation.
+    // Hold a pin/handle lock for the entire raw access, or use Read/Write to
+    // copy while the allocator holds that lock internally.
     [[nodiscard]] const std::uint8_t* LoadRead(Handle h) const;
     [[nodiscard]] std::uint8_t* LoadWrite(Handle h);
     [[nodiscard]] std::size_t GetBlockSize(Handle h) const;

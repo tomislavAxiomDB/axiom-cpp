@@ -348,6 +348,13 @@ struct InlineRouteTransfer {
         std::atomic<uint64_t> contended{0};
         std::atomic<uint64_t> wait_ns{0};
         std::atomic<uint64_t> hold_ns{0};
+        std::atomic<uint64_t> resident_entries_read{0};
+        std::atomic<uint64_t> result_entries_written{0};
+        std::atomic<uint64_t> allocated_bytes{0};
+        std::atomic<uint64_t> inplace_chunks{0};
+        std::atomic<uint64_t> inplace_newcomers{0};
+        std::atomic<uint64_t> inplace_allocation_bytes_avoided{0};
+        std::atomic<uint64_t> stream_chunks{0};
         // Fixed per-transfer controls, not per-record routing memory. These
         // counters establish that lazy splitting actually consumed newcomers
         // and stayed inside its already-admitted overlap/debt allowance.
@@ -596,6 +603,14 @@ static void AccumulateInlineLockProfile(
     aggregate.contended.fetch_add(sample.contended, std::memory_order_relaxed);
     aggregate.wait_ns.fetch_add(sample.wait_ns, std::memory_order_relaxed);
     aggregate.hold_ns.fetch_add(sample.hold_ns, std::memory_order_relaxed);
+    aggregate.resident_entries_read.fetch_add(sample.resident_entries_read, std::memory_order_relaxed);
+    aggregate.result_entries_written.fetch_add(sample.result_entries_written, std::memory_order_relaxed);
+    aggregate.allocated_bytes.fetch_add(sample.allocated_bytes, std::memory_order_relaxed);
+    aggregate.inplace_chunks.fetch_add(sample.inplace_chunks, std::memory_order_relaxed);
+    aggregate.inplace_newcomers.fetch_add(sample.inplace_newcomers, std::memory_order_relaxed);
+    aggregate.inplace_allocation_bytes_avoided.fetch_add(
+        sample.inplace_allocation_bytes_avoided, std::memory_order_relaxed);
+    aggregate.stream_chunks.fetch_add(sample.stream_chunks, std::memory_order_relaxed);
     aggregate.split_fused_parents.fetch_add(
         sample.split_fused_parents, std::memory_order_relaxed);
     aggregate.split_fused_newcomers.fetch_add(
@@ -2296,6 +2311,10 @@ struct BottomEpochRouteTransfer {
     std::atomic<uint64_t> insert_resident_entries_read{0};
     std::atomic<uint64_t> insert_result_entries_written{0};
     std::atomic<uint64_t> insert_allocated_bytes{0};
+    std::atomic<uint64_t> insert_inplace_chunks{0};
+    std::atomic<uint64_t> insert_inplace_newcomers{0};
+    std::atomic<uint64_t> insert_inplace_allocation_bytes_avoided{0};
+    std::atomic<uint64_t> insert_stream_chunks{0};
     std::atomic<uint64_t> fused_lock_acquisitions{0};
     std::atomic<uint64_t> fused_lock_contended{0};
     std::atomic<uint64_t> fused_lock_wait_ns{0};
@@ -3204,6 +3223,14 @@ static bool ExecuteBottomEpochRouteSlice(
             std::memory_order_relaxed);
         transfer.insert_allocated_bytes.fetch_add(
             stats.insert_locks.allocated_bytes, std::memory_order_relaxed);
+        transfer.insert_inplace_chunks.fetch_add(
+            stats.insert_locks.inplace_chunks, std::memory_order_relaxed);
+        transfer.insert_inplace_newcomers.fetch_add(
+            stats.insert_locks.inplace_newcomers, std::memory_order_relaxed);
+        transfer.insert_inplace_allocation_bytes_avoided.fetch_add(
+            stats.insert_locks.inplace_allocation_bytes_avoided, std::memory_order_relaxed);
+        transfer.insert_stream_chunks.fetch_add(
+            stats.insert_locks.stream_chunks, std::memory_order_relaxed);
         transfer.fused_lock_acquisitions.fetch_add(
             stats.fused_locks.acquisitions, std::memory_order_relaxed);
         transfer.fused_lock_contended.fetch_add(
@@ -9781,6 +9808,14 @@ std::optional<BucketMetadata> CompactRuns(
                    << " insert-allocated-bytes="
                    << bottom_epoch_transfer.insert_allocated_bytes.load(
                           std::memory_order_relaxed)
+                   << " insert-inplace-chunks="
+                   << bottom_epoch_transfer.insert_inplace_chunks.load(std::memory_order_relaxed)
+                   << " insert-inplace-newcomers="
+                   << bottom_epoch_transfer.insert_inplace_newcomers.load(std::memory_order_relaxed)
+                   << " insert-inplace-bytes-avoided="
+                   << bottom_epoch_transfer.insert_inplace_allocation_bytes_avoided.load(std::memory_order_relaxed)
+                   << " insert-stream-chunks="
+                   << bottom_epoch_transfer.insert_stream_chunks.load(std::memory_order_relaxed)
                    << " fused-chunk-rebuilds="
                    << bottom_epoch_transfer.fused_lock_acquisitions.load(
                           std::memory_order_relaxed)
@@ -9969,7 +10004,21 @@ std::optional<BucketMetadata> CompactRuns(
                   << "s insert-lock-hold="
                   << inline_transfer.insert_locks.hold_ns.load(
                          std::memory_order_relaxed) / 1e9
-                  << "s split-fused-parents="
+                  << "s insert-resident-read="
+                  << inline_transfer.insert_locks.resident_entries_read.load(std::memory_order_relaxed)
+                  << " insert-result-written="
+                  << inline_transfer.insert_locks.result_entries_written.load(std::memory_order_relaxed)
+                  << " insert-allocated-bytes="
+                  << inline_transfer.insert_locks.allocated_bytes.load(std::memory_order_relaxed)
+                  << " insert-inplace-chunks="
+                  << inline_transfer.insert_locks.inplace_chunks.load(std::memory_order_relaxed)
+                  << " insert-inplace-newcomers="
+                  << inline_transfer.insert_locks.inplace_newcomers.load(std::memory_order_relaxed)
+                  << " insert-inplace-bytes-avoided="
+                  << inline_transfer.insert_locks.inplace_allocation_bytes_avoided.load(std::memory_order_relaxed)
+                  << " insert-stream-chunks="
+                  << inline_transfer.insert_locks.stream_chunks.load(std::memory_order_relaxed)
+                  << " split-fused-parents="
                   << inline_transfer.insert_locks.split_fused_parents.load(
                          std::memory_order_relaxed)
                   << " split-fused-newcomers="
@@ -10018,6 +10067,18 @@ std::optional<BucketMetadata> CompactRuns(
                   << inline_transfer.remove_locks.hold_ns.load(
                          std::memory_order_relaxed) / 1e9
                   << "s"
+                  << " remove-resident-read="
+                  << inline_transfer.remove_locks.resident_entries_read.load(std::memory_order_relaxed)
+                  << " remove-result-written="
+                  << inline_transfer.remove_locks.result_entries_written.load(std::memory_order_relaxed)
+                  << " remove-allocated-bytes="
+                  << inline_transfer.remove_locks.allocated_bytes.load(std::memory_order_relaxed)
+                  << " remove-inplace-chunks="
+                  << inline_transfer.remove_locks.inplace_chunks.load(std::memory_order_relaxed)
+                  << " remove-inplace-bytes-avoided="
+                  << inline_transfer.remove_locks.inplace_allocation_bytes_avoided.load(std::memory_order_relaxed)
+                  << " remove-stream-chunks="
+                  << inline_transfer.remove_locks.stream_chunks.load(std::memory_order_relaxed)
                   << std::endl;
     }
 

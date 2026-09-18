@@ -402,13 +402,16 @@ public:
         uint64_t contended = 0;
         uint64_t wait_ns = 0;
         uint64_t hold_ns = 0;
-        // Destination rebuild work, accumulated by the packed insertion
-        // kernel. These counts expose repeated chunk reconstruction directly:
+        // Packed insertion/removal work. These counts expose repeated chunk reconstruction directly:
         // one acquisition can reread and rewrite a much larger resident run
         // than the frontier which triggered it.
         uint64_t resident_entries_read = 0;
         uint64_t result_entries_written = 0;
         uint64_t allocated_bytes = 0;
+        uint64_t inplace_chunks = 0;
+        uint64_t inplace_newcomers = 0;
+        uint64_t inplace_allocation_bytes_avoided = 0;
+        uint64_t stream_chunks = 0;
         uint64_t split_fused_parents = 0;
         uint64_t split_fused_newcomers = 0;
         uint64_t split_fused_resident_entries = 0;
@@ -1409,6 +1412,8 @@ private:
                                 bool replace, bool append_to_run,
                                 bool width_frozen, FlushBatchSectionStats* stats);
     friend struct TRLMapFlushLazyBatchTestAccess;
+    friend struct TRLMapInPlaceInsertTestAccess;
+    friend struct TRLMapPackedRetireTestAccess;
     friend struct TRLMapValueVisibilityTestAccess;
     static inline bool MigrationTracks(const MigrationState* mig, uint64_t cidx) {
         return mig != nullptr && cidx >= mig->old_chunk_base &&

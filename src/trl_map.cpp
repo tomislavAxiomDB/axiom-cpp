@@ -6,6 +6,8 @@
 #include "flush_hash_sort.h"
 #include "published_route_provenance.h"
 #include "packed_route_bits.h"
+#include "packed_route_insert.h"
+#include "packed_route_stream.h"
 #include "phase_trace.h"
 #include "debug_flight_recorder.h"
 #include "vma_name.h"
@@ -409,15 +411,19 @@ static uint64_t LazyWidenParentTransientUpperBound(
 // (hysteresis) so boundary oscillation never churns. Rinne frees the old block
 // inline; frontier-tail decommit then returns the pages — this is the
 // allocator's reclamation path doing its job on the read-optimized side.
-static void MaybeShrinkChunkEntries(axiom::Chunk& chunk, uint32_t bitsPerEntry,
-                                    bool exact = false) {
+static bool TrlShrinkEntriesDisabled() {
     // Diagnostic gate: AXIOM_NO_SHRINK=1 disables removal-path shrinking to
     // isolate allocator interactions (churn SIGSEGV bisection).
     static const bool disabled = [] {
         const char* v = std::getenv("AXIOM_NO_SHRINK");
         return v != nullptr && v[0] == '1';
     }();
-    if (disabled) return;
+    return disabled;
+}
+
+static void MaybeShrinkChunkEntries(axiom::Chunk& chunk, uint32_t bitsPerEntry,
+                                    bool exact = false) {
+    if (TrlShrinkEntriesDisabled()) return;
     if (chunk.entries_handle == 0) return;
     // Zero entries own no payload. Keeping the allocator's four-entry minimum
     // here creates one tiny allocation per emptied chunk and violates the
@@ -10280,6 +10286,62 @@ void TRLMap::PutPublishedHashBatchWidthFrozen(
         const uint32_t new_count =
             old_count + static_cast<uint32_t>(group_inserts);
         const size_t new_heap = HeapAllocationSize(new_count, bpe);
+        // The reader loads/pins this payload only AFTER taking this same
+        // physical chunk lock. A reverse merge can therefore retain its
+        // existing handle when the exact replacement class is unchanged.
+        // Equality matters: accepting excess capacity would silently weaken
+        // the replacement path's steady-memory bound after prior removals.
+        if (!append_to_run && run_copy_layout.supported() &&
+            chunk.entries_handle != 0 &&
+            TrlEntriesRequestBlockSize(new_heap) == TrlChunkEntriesCapacity(chunk)) {
+            uint8_t* data = PinEntries(chunk.entries_handle);
+            const auto merged = detail::PrependPackedRoutesInPlace(
+                data, chunk.bitmap.data(), kTrlSlotsPerChunk,
+                old_count, new_count, stream_pos, group_end, run_copy_layout,
+                [&](size_t i) { return slot_for(hashes[i]); },
+                [&](size_t i) {
+                    const uint64_t full = ExtractLookahead(
+                        hashes[i], bsp, la_bits, lookaheadConsumed_);
+                    const uint64_t stored = la_bits == 0
+                        ? 0 : full >> (la_bits - insert_width);
+                    return (stored << 1u) | (value_bits == 0 ? UINT64_C(0)
+                        : local_value << (1u + la_bits));
+                }, is_selected);
+            if (!merged.complete || merged.inserted != group_inserts) {
+                std::fprintf(stderr,
+                    "[trlmap] FATAL in-place published insertion conservation "
+                    "chunk=%llu old=%u add=%zu inserted=%u\n",
+                    static_cast<unsigned long long>(chunk_idx), old_count,
+                    group_inserts, merged.inserted);
+                std::abort();
+            }
+            // Exactly the original read extent, including rounded-four
+            // entry slack; no payload memset or larger retained allocation.
+            const size_t used_bits = size_t{new_count} * bpe;
+            const size_t used_bytes = (used_bits + 7u) / 8u;
+            const size_t read_bytes = CalculateAllocationSize(new_count, bpe);
+            if ((used_bits & 7u) != 0)
+                data[used_bits >> 3u] &= static_cast<uint8_t>(
+                    (1u << (used_bits & 7u)) - 1u);
+            if (read_bytes > used_bytes)
+                std::memset(data + used_bytes, 0, read_bytes - used_bytes);
+            ReleaseEntries(chunk.entries_handle);
+            chunk.elementCount = new_count;
+            if (!ValidateChunkLocked(chunk, bpe, "published-inplace-post", chunk_idx))
+                std::abort();
+            if (lock_stats != nullptr) {
+                lock_stats->resident_entries_read += merged.resident_entries_examined;
+                lock_stats->result_entries_written +=
+                    merged.resident_entries_moved + group_inserts;
+                ++lock_stats->inplace_chunks;
+                lock_stats->inplace_newcomers += group_inserts;
+                lock_stats->inplace_allocation_bytes_avoided += new_heap;
+            }
+            unlock_chunk();
+            inserted += group_inserts;
+            stream_pos = group_end;
+            continue;
+        }
         if (lock_stats != nullptr) {
             lock_stats->resident_entries_read += old_count;
             lock_stats->result_entries_written += new_count;
@@ -10300,6 +10362,12 @@ void TRLMap::PutPublishedHashBatchWidthFrozen(
         uint8_t* dst = PinEntries(new_handle);
         const uint8_t* src = chunk.entries_handle == 0
             ? nullptr : PinEntries(chunk.entries_handle);
+        // Ordinary prepend is a forward-only transform of disjoint storage.
+        // Accumulate partial words in registers instead of repeatedly reading
+        // and rewriting boundary bytes in the new Rinne-backed payload. Append
+        // epochs still patch old runends and retain their existing encoder.
+        const bool stream_output = !append_to_run && run_copy_layout.supported();
+        detail::PackedRouteStreamWriter<> output(dst);
 
         uint32_t src_entry = 0;
         uint32_t dst_entry = 0;
@@ -10316,12 +10384,14 @@ void TRLMap::PutPublishedHashBatchWidthFrozen(
         auto emit = [&](uint64_t continuation, uint64_t lookahead,
                         uint64_t entry_value) {
             const size_t bit = static_cast<size_t>(dst_entry) * bpe;
-            const uint64_t packed =
-                (continuation & 1ULL) |
-                ((lookahead & la_mask) << 1) |
-                ((entry_value & value_mask) << (1 + la_bits));
             if (bpe <= 64) {
-                PackBits(dst, bit, packed, bpe);
+                const uint64_t packed =
+                    (continuation & 1ULL) |
+                    ((lookahead & la_mask) << 1u) |
+                    (value_bits == 0 ? UINT64_C(0) :
+                        (entry_value & value_mask) << (1u + la_bits));
+                if (stream_output) output.Append(packed, bpe);
+                else PackBits(dst, bit, packed, bpe);
             } else {
                 PackBits(dst, bit, continuation, 1);
                 PackBits(dst, bit + 1, lookahead, la_bits);
@@ -10384,8 +10454,8 @@ void TRLMap::PutPublishedHashBatchWidthFrozen(
                 const uint32_t run_begin = src_entry;
                 uint32_t completed = 0;
                 if (run_copy_layout.supported()) {
-                    const auto span = detail::CopyPackedRouteRuns(
-                        dst, static_cast<size_t>(dst_entry) * bpe,
+                    const auto span = detail::CopyPackedRouteRunsToStream(
+                        output,
                         src, static_cast<size_t>(src_entry) * bpe,
                         old_count - src_entry, run_count, run_copy_layout);
                     src_entry += span.entries;
@@ -10476,10 +10546,15 @@ void TRLMap::PutPublishedHashBatchWidthFrozen(
             // its resident runends still match the untouched bitmap suffix.
             if (src_entry < old_count) {
                 const uint32_t tail_count = old_count - src_entry;
-                CopyBitsAcross(
-                    dst, static_cast<size_t>(dst_entry) * bpe,
-                    src, static_cast<size_t>(src_entry) * bpe,
-                    static_cast<size_t>(tail_count) * bpe);
+                if (stream_output)
+                    detail::AppendPackedRouteBits(
+                        output, src, static_cast<size_t>(src_entry) * bpe,
+                        static_cast<size_t>(tail_count) * bpe);
+                else
+                    CopyBitsAcross(
+                        dst, static_cast<size_t>(dst_entry) * bpe,
+                        src, static_cast<size_t>(src_entry) * bpe,
+                        static_cast<size_t>(tail_count) * bpe);
                 src_entry = old_count;
                 dst_entry += tail_count;
             }
@@ -10632,12 +10707,16 @@ void TRLMap::PutPublishedHashBatchWidthFrozen(
             }
         }
 
+        if (stream_output) {
+            output.Finish();
+            if (lock_stats != nullptr) ++lock_stats->stream_chunks;
+        }
         {
             const size_t used_bits = static_cast<size_t>(dst_entry) * bpe;
             const size_t read_bytes =
                 CalculateAllocationSize(dst_entry, bpe);
             const size_t used_bytes = (used_bits + 7) / 8;
-            if ((used_bits & 7) != 0) {
+            if (!stream_output && (used_bits & 7) != 0) {
                 dst[used_bits >> 3] &= static_cast<uint8_t>(
                     (1u << (used_bits & 7)) - 1u);
             }
@@ -12884,24 +12963,29 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
             uint64_t group_chunk = 0;
             uint32_t ignored_slot = 0;
             route(hashes[group_begin], &group_chunk, &ignored_slot, nullptr);
-            size_t group_end = group_begin + 1;
+            size_t group_end = group_begin;
+            size_t group_sources = 0;
+            bool group_has_refresh = false;
             while (group_end < n) {
                 uint64_t next_chunk = 0;
                 route(hashes[group_end], &next_chunk, &ignored_slot, nullptr);
                 if (next_chunk != group_chunk) break;
+                // Count exact contributors during boundary discovery, not
+                // by decoding the resident payload a second time. Duplicate
+                // logical values remain separate physical source positions.
+                if (mask_bytes == 1) {
+                    group_sources += static_cast<unsigned>(__builtin_popcount(
+                        static_cast<unsigned>(masks[group_end] & byte_level_inputs)));
+                } else {
+                    for (size_t vi : level_inputs)
+                        group_sources += contributes(group_end, vi);
+                }
+                group_has_refresh = group_has_refresh ||
+                    (refresh_here && retained_actions[group_end] == 1);
                 ++group_end;
             }
 
-            bool group_has_work = false;
-            for (size_t hi = group_begin; hi < group_end && !group_has_work;
-                 ++hi) {
-                if (refresh_here && retained_actions[hi] == 1) {
-                    group_has_work = true;
-                    break;
-                }
-                group_has_work = hash_contributes_to_level(hi);
-            }
-            if (!group_has_work) {
+            if (group_sources == 0 && !group_has_refresh) {
                 group_begin = group_end;
                 continue;
             }
@@ -12934,8 +13018,65 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
                 std::abort();
             }
 
-            uint8_t* arr = PinEntries(chunk.entries_handle);
             const uint32_t old_count = chunk.elementCount;
+            // Exact provenance fixes the result count before scanning. Keep
+            // the same final class, but avoid compact-then-realloc's second
+            // survivor copy. The replacement overlap is <= the old payload,
+            // already charged by PublishedRelocationMapTransientUpperBound.
+            // Delta/refresh/wide layouts retain the original mutation path.
+            const bool exact_size_known = all_sources_in_main && !refresh_here &&
+                run_copy_layout.supported() && !TrlShrinkEntriesDisabled();
+            uint32_t expected_count = old_count;
+            size_t result_heap = 0;
+            bool stream_shrink = false;
+            bool same_class = false;
+            TrlEntriesHandle replacement_handle = 0;
+            uint8_t* replacement = nullptr;
+            if (exact_size_known) {
+                if (group_sources > old_count) {
+                    std::fprintf(stderr,
+                        "[trlmap] FATAL source chunk provenance exceeds population "
+                        "chunk=%llu old=%u sources=%zu\n",
+                        static_cast<unsigned long long>(group_chunk),
+                        old_count, group_sources);
+                    std::abort();
+                }
+                expected_count = old_count - static_cast<uint32_t>(group_sources);
+                if (expected_count == 0) {
+                    // Still consume and verify every old witness below.
+                    stream_shrink = true;
+                } else {
+                    result_heap = HeapAllocationSize(expected_count, bpe);
+                    const size_t result_class = TrlEntriesRequestBlockSize(result_heap);
+                    const size_t old_capacity = TrlChunkEntriesCapacity(chunk);
+                    same_class = result_class == old_capacity;
+                    if (same_class && lock_stats != nullptr) {
+                        ++lock_stats->inplace_chunks;
+                        // MaybeShrink only calls realloc for needed < capacity.
+                        // Rinne's non-packed Reallocate does not itself skip
+                        // allocation/copy when both requests map to one class.
+                        if (result_heap < old_capacity)
+                            lock_stats->inplace_allocation_bytes_avoided += result_heap;
+                    } else if (result_class < old_capacity) {
+                        replacement_handle = TrlEntriesAlloc(result_heap);
+                        if (replacement_handle != 0) {
+                            replacement = PinEntries(replacement_handle);
+                            stream_shrink = true;
+                            if (lock_stats != nullptr) {
+                                lock_stats->allocated_bytes += result_heap;
+                                ++lock_stats->stream_chunks;
+                            }
+                        }
+                        // Allocation failure retains the original in-place
+                        // mutation and best-effort shrink, including its
+                        // valid old-buffer fallback.
+                    }
+                }
+            }
+            const TrlEntriesHandle old_handle = chunk.entries_handle;
+            uint8_t* arr = PinEntries(old_handle);
+            detail::PackedRouteStreamWriter<> output(replacement);
+            uint64_t written_entries = 0;
             uint32_t src_entry = 0;
             uint32_t dst_entry = 0;
             uint64_t drops = 0;
@@ -12944,7 +13085,8 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
             // Untouched source intervals are bit-identical. Count their runs
             // from bitmap words, advance over runends, and shift each entire
             // interval once. The cursor never revisits a bitmap bit modified
-            // by an earlier requested slot. This uses no new packed storage.
+            // by an earlier requested slot. Same-class/fallback paths shift
+            // left in place; a real shrink streams directly to its final class.
             uint32_t old_slot_cursor = 0;
             auto old_runs_before = [&](uint32_t end_slot) {
                 uint32_t runs = 0;
@@ -12967,7 +13109,17 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
                 if (runs == 0) return;
                 const uint32_t begin = src_entry;
                 uint32_t completed = 0;
-                if (run_copy_layout.supported()) {
+                if (stream_shrink) {
+                    // Bound output before any store, including malformed
+                    // provenance that later fails the conservation check.
+                    if (dst_entry > expected_count) std::abort();
+                    const auto span = detail::CopyPackedRouteRunsToStream(
+                        output, arr, static_cast<size_t>(src_entry) * bpe,
+                        std::min(old_count - src_entry, expected_count - dst_entry),
+                        runs, run_copy_layout);
+                    src_entry += span.entries;
+                    completed = span.runends;
+                } else if (run_copy_layout.supported()) {
                     const auto span = detail::CopyPackedRouteRuns(
                         arr, static_cast<size_t>(dst_entry) * bpe,
                         arr, static_cast<size_t>(src_entry) * bpe,
@@ -12986,6 +13138,8 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
                     ShiftBitsLeft(arr, static_cast<size_t>(begin) * bpe,
                                   static_cast<size_t>(dst_entry) * bpe,
                                   static_cast<size_t>(src_entry - begin) * bpe);
+                if (stream_shrink || dst_entry != begin)
+                    written_entries += src_entry - begin;
                 dst_entry += src_entry - begin;
             };
 
@@ -13034,6 +13188,7 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
 
                 uint32_t kept_in_run = 0;
                 size_t last_kept_bit = 0;
+                uint64_t pending_kept = 0;
                 bool run_done = false;
                 while (!run_done) {
                     if (src_entry >= old_count) {
@@ -13049,7 +13204,9 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
                     // Decode the packed entry once, not bit-by-bit once per
                     // field. Wider layouts retain separate bounded fields.
                     const uint64_t packed = bpe <= 64
-                        ? detail::LoadPackedRouteBits(arr, src_bit, bpe) : 0;
+                        ? (stream_shrink
+                            ? detail::LoadPackedRouteWord(arr, src_bit, bpe)
+                            : detail::LoadPackedRouteBits(arr, src_bit, bpe)) : 0;
                     run_done = bpe <= 64 ? (packed & 1u) != 0
                         : detail::LoadPackedRouteBits(arr, src_bit, 1) != 0;
                     const uint64_t entry_la = bpe <= 64
@@ -13150,7 +13307,14 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
 
                     const size_t dst_bit =
                         static_cast<size_t>(dst_entry) * bpe;
-                    if (bpe <= 64) {
+                    if (stream_shrink) {
+                        if (dst_entry >= expected_count) std::abort();
+                        // Keep one entry in a register until its successor is
+                        // known. The final continuation is emitted once, not
+                        // patched in the destination after the run is copied.
+                        if (kept_in_run != 0) output.Append(pending_kept, bpe);
+                        pending_kept = packed & ~UINT64_C(1);
+                    } else if (bpe <= 64) {
                         detail::StorePackedRouteBits(arr, dst_bit, packed & ~UINT64_C(1), bpe);
                     } else {
                         detail::StorePackedRouteBits(arr, dst_bit, 0, 1);
@@ -13161,6 +13325,7 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
                     last_kept_bit = dst_bit;
                     ++dst_entry;
                     ++kept_in_run;
+                    ++written_entries;
                 }
 
                 if (refresh_here) {
@@ -13183,13 +13348,15 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
                         last_kept_bit = dst_bit;
                         ++dst_entry;
                         ++kept_in_run;
+                        ++written_entries;
                         retained_actions[hi] = 3;
                     }
                 }
 
                 if (kept_in_run != 0) {
-                    arr[last_kept_bit / 8] |=
-                        static_cast<uint8_t>(1u << (last_kept_bit % 8));
+                    if (stream_shrink) output.Append(pending_kept | UINT64_C(1), bpe);
+                    else arr[last_kept_bit / 8] |=
+                            static_cast<uint8_t>(1u << (last_kept_bit % 8));
                 } else {
                     chunk.bitmap[slot_bit / 8] &=
                         static_cast<uint8_t>(~(1u << (slot_bit % 8)));
@@ -13197,7 +13364,8 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
             }
 
             copy_old_runs(old_runs_before(kTrlSlotsPerChunk));
-            if (src_entry != old_count || dst_entry + drops != old_count) {
+            if (src_entry != old_count || dst_entry + drops != old_count ||
+                (exact_size_known && drops != group_sources)) {
                 std::fprintf(stderr,
                              "[trlmap] FATAL direct route conservation failure "
                              "chunk=%llu old=%u read=%u kept=%u drops=%llu\n",
@@ -13206,14 +13374,43 @@ uint64_t TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(
                              static_cast<unsigned long long>(drops));
                 std::abort();
             }
+            if (stream_shrink) {
+                // The original in-place compactor changes only occupied bits;
+                // its rounded-four checkpoint/read padding keeps the original
+                // bytes at the final end position. Preserve those exact bits
+                // from the still-immutable source, without a destination RMW.
+                const size_t used_bits = static_cast<size_t>(dst_entry) * bpe;
+                const size_t read_bits = CalculateAllocationSize(dst_entry, bpe) * 8u;
+                detail::AppendPackedRouteBits(output, arr, used_bits, read_bits - used_bits);
+                output.Finish();
+                ReleaseEntries(replacement_handle);
+                chunk.entries_handle = replacement_handle;
+                TrlChunkSetEntriesCapacity(chunk, result_heap);
+            }
             chunk.elementCount = dst_entry;
             if (drops != 0 && level_packed_entry_counts_ &&
                 li < level_packed_entry_counts_len_) {
                 level_packed_entry_counts_[li].fetch_sub(
                     drops, std::memory_order_relaxed);
             }
-            ReleaseEntries(chunk.entries_handle);
-            if (drops != 0) MaybeShrinkChunkEntries(chunk, bpe, true);
+            ReleaseEntries(old_handle);
+            if (stream_shrink) {
+                TrlEntriesFree(old_handle);
+            } else if (drops != 0 && !same_class) {
+                MaybeShrinkChunkEntries(chunk, bpe, true);
+                if (chunk.entries_handle != 0 && chunk.entries_handle != old_handle) {
+                    // Fallback realloc copies the compacted result once more.
+                    written_entries += dst_entry;
+                    if (lock_stats != nullptr) {
+                        lock_stats->resident_entries_read += dst_entry;
+                        lock_stats->allocated_bytes += HeapAllocationSize(dst_entry, bpe);
+                    }
+                }
+            }
+            if (lock_stats != nullptr) {
+                lock_stats->resident_entries_read += old_count;
+                lock_stats->result_entries_written += written_entries;
+            }
             if (!ValidateChunkLocked(chunk, bpe, "published-direct-post",
                                      group_chunk)) {
                 std::abort();
