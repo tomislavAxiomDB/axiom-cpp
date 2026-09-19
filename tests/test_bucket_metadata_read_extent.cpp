@@ -4,6 +4,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
+#include <thread>
 #include <vector>
 
 #include <unistd.h>
@@ -69,18 +71,51 @@ int main() {
         return 1;
     }
 
-    // Publication caches the derived physical extent. Progressive snapshots
-    // copy and extend metadata, so republishing must recompute rather than
-    // retaining the copied value.
+    // Publication caches both extents with NO per-chunk/payload allocation.
+    // A held immutable reader keeps the old limits while a copy is extended,
+    // published and queried on another thread.
+    const auto before_cache = axiom::GetBucketMetadataHeapStats();
     metadata.CacheNumPagesForPublication();
-    metadata.chunks.front().readable_end_page_index = 3;
+    const auto after_cache = axiom::GetBucketMetadataHeapStats();
+    if (before_cache.current_requested_bytes != after_cache.current_requested_bytes ||
+        before_cache.current_allocations != after_cache.current_allocations ||
+        before_cache.current_fence_images != after_cache.current_fence_images) {
+        std::cerr << "caching page limits allocated fence storage\n";
+        return 1;
+    }
+    const auto old_reader = std::make_shared<const axiom::BucketMetadata>(metadata);
+    metadata.chunks.front().end_page_index = 3;
+    metadata.chunks.front().readable_end_page_index = 4;
+    // On a mutable copy the published scalar values remain unchanged until
+    // explicitly refreshed. This also catches accidentally reinstating the
+    // per-query chunk walk. Production never publishes the unrefreshed copy.
+    if (metadata.fence_pages() != 1 || metadata.num_pages() != 2) {
+        std::cerr << "published extent queries traversed mutable chunk data\n";
+        return 1;
+    }
     metadata.CacheNumPagesForPublication();
-    if (metadata.num_pages() != 3) {
+    if (metadata.fence_pages() != 3 || metadata.num_pages() != 4) {
         std::cerr << "republished page extent retained a stale cached value\n";
         return 1;
     }
+    bool old_reader_ok = false;
+    std::thread reader([&] {
+        old_reader_ok = old_reader->fence_pages() == 1 &&
+                        old_reader->num_pages() == 2;
+    });
+    reader.join();
+    if (!old_reader_ok) {
+        std::cerr << "replacement changed an older reader's page limits\n";
+        return 1;
+    }
+    // Shrinking a previously cached copy must refresh both limits as well.
+    metadata.chunks.front().end_page_index = 1;
     metadata.chunks.front().readable_end_page_index = 2;
     metadata.CacheNumPagesForPublication();
+    if (metadata.fence_pages() != 1 || metadata.num_pages() != 2) {
+        std::cerr << "shrinking page extent retained stale limits\n";
+        return 1;
+    }
     if (ec = metadata.save_runmeta_atomic(data_dir.string()); ec) {
         std::cerr << "save_runmeta_atomic failed: " << ec.message() << '\n';
         return 1;
@@ -98,7 +133,30 @@ int main() {
         std::cerr << "durable fence/read extent round trip changed semantics\n";
         return 1;
     }
+    loaded.CacheNumPagesForPublication();
+    if (loaded.fence_pages() != 1 || loaded.num_pages() != 2) {
+        std::cerr << "recovery publication changed fence/readable limits\n";
+        return 1;
+    }
 
-    std::cout << "bucket metadata continuation extent test passed\n";
+    // Unpublished, legacy, empty, and no-fence continuation images retain the
+    // exact semantics. Zero cannot accidentally validate stale copied limits.
+    axiom::BucketMetadata legacy;
+    legacy.fence_pointers_raw.resize(3 * legacy.entry_size());
+    legacy.CacheNumPagesForPublication();
+    if (legacy.fence_pages() != 3 || legacy.num_pages() != 3) return 1;
+    legacy.fence_pointers_raw.clear();
+    legacy.CacheNumPagesForPublication();
+    if (legacy.fence_pages() != 0 || legacy.num_pages() != 0) return 1;
+    axiom::BucketMetadata continuation;
+    continuation.chunks.push_back(EmptyChunk(0, 0));
+    continuation.chunks.front().readable_end_page_index = 2;
+    continuation.CacheNumPagesForPublication();
+    if (continuation.fence_pages() != 0 || continuation.num_pages() != 2)
+        return 1;
+
+    std::cout << "bucket metadata continuation extent test passed; metadata_bytes="
+              << sizeof(axiom::BucketMetadata) << " chunk_bytes="
+              << sizeof(axiom::ChunkEntry) << '\n';
     return 0;
 }

@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Read-only gates for the frozen 5B A--F campaign; never touches a database."""
+import argparse
+import collections
+import json
+import math
+import pathlib
+import re
+import sys
+import unittest
+
+ROCKS_CONFIG = "ROCKS_CONFIG preset=meta_direct_microcache direct_reads=1 direct_flush_compaction=1 data_block_cache=lru metadata=index_filter_preloaded_in_table_readers foreground_fill_cache=1 block_size=4096 block_align=1 bloom_bits=10 write_buffer_bytes=134217728 max_write_buffers=8 min_write_buffers_to_merge=1 bg_jobs=16 max_subcompactions=4 target_file_size_bytes=134217728 max_bytes_for_level_base=1073741824 l0=4/20/30 pipelined_write=1 write_thread_max_yield_usec=500 write_thread_slow_yield_usec=3 wal_bytes_per_sync=0 max_open_files=-1 levels=8 level_multiplier=8"
+ROCKS_CACHE = "ROCKS_MICROCACHE capacity_bytes=65536 num_shard_bits=0 shards=1 strict_capacity_limit=0 cache_entry_metadata_charge=full table_reader_metadata_charge=disabled file_metadata_charge=disabled temporary_pinned_overage=allowed"
+MIX = {"A": {"READ": .5, "UPDATE": .5}, "B": {"READ": .95, "UPDATE": .05},
+       "C": {"READ": 1.}, "D": {"READ": .95, "INSERT": .05},
+       "E": {"SCAN": .95, "INSERT": .05}, "F": {"READ": 1., "UPDATE": .5}}
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+def fields(line):
+    return dict(re.findall(r"([A-Za-z0-9_.]+)=([^\s\]]+)", line))
+
+def check_log(lines, engine, letter, records, operations):
+    scalars = collections.defaultdict(list)
+    tagged = collections.defaultdict(list)
+    final = {}
+    running = False
+    for line in lines:
+        line = line.rstrip("\n")
+        require(not re.search(r"FATAL:|terminate called|Assertion .*failed|Segmentation fault|AddressSanitizer|runtime error:", line), "fatal diagnostic")
+        if line.startswith("Run threads:"):
+            running = True
+        m = re.match(r"((?:Load|Run) (?:threads|runtime\(sec\)|operations\(ops\)|throughput\(ops/sec\)|cleanup\(sec\))): ([^ ]+)\s*$", line)
+        if m:
+            scalars[m[1]].append(m[2])
+        blocks = re.findall(r"\[([A-Z_-]+): Count=([0-9]+)([^\]]*)\]", line)
+        for op, count, _ in blocks:
+            require(not op.endswith(("_FAILED", "-FAILED")) or int(count) == 0, "failed " + op)
+        beat = re.search(r"([0-9]+) operations;", line)
+        if beat:
+            counts = {op: int(n) for op, n, _ in blocks}
+            require(len(counts) == len(blocks), "duplicate histogram")
+            require(sum(counts.values()) == int(beat[1]), "heartbeat/histogram mismatch")
+            final["run" if running else "load"] = (int(beat[1]), counts, line)
+        for prefix in ("AXIOM_CONFIG ", "[config] page_cache_bytes=", "[axiom-cache] phase=foreground ",
+                       "[axiom-ycsb-read-failures]", "[axiom-wal-sync]", "[axiom-wal-write-pipeline]",
+                       "[axiom-storage] phase=settled ", "[axiom-scan] phase=foreground ",
+                       "ROCKS_CONFIG ", "ROCKS_MICROCACHE ", "ROCKS_MEMORY ", "ROCKS_STATE ",
+                       "[rocksdb] WaitForCompact(flush=true,close_db=true)"):
+            if line.startswith(prefix):
+                tagged[prefix].append(line)
+    metrics = {}
+    for phase, count, threads in (("Load", records, 16), ("Run", operations, 96)):
+        for key in ("threads", "operations(ops)", "runtime(sec)", "throughput(ops/sec)"):
+            name = phase + " " + key
+            require(len(scalars[name]) == 1, "missing/duplicate " + name)
+            value = float(scalars[name][0])
+            require(math.isfinite(value) and value > 0, "invalid " + name)
+            metrics[name] = value
+        require(metrics[phase + " threads"] == threads, phase + " client count")
+        require(metrics[phase + " operations(ops)"] == count, phase + " operation count")
+        ratio = metrics[phase + " throughput(ops/sec)"] * metrics[phase + " runtime(sec)"] / count
+        require(abs(ratio - 1) < .0001, phase + " throughput arithmetic")
+    require(len(scalars["Run cleanup(sec)"]) == 1, "missing/duplicate cleanup")
+    cleanup = float(scalars["Run cleanup(sec)"][0])
+    require(math.isfinite(cleanup) and cleanup >= 0, "invalid cleanup")
+    metrics["Run cleanup(sec)"] = cleanup
+    require("load" in final and "run" in final, "missing final heartbeat")
+    load_total, load_counts, _ = final["load"]
+    require(load_total == records and load_counts.get("INSERT") == records, "load insert count")
+    require(all(n == 0 for op, n in load_counts.items() if op != "INSERT"), "unexpected load operations")
+    total, counts, heartbeat = final["run"]
+    active = {op: n for op, n in counts.items() if n != 0}
+    require(set(active) == set(MIX[letter]), "unexpected workload operation types")
+    # F is N transactions but N reads plus ~N/2 updates. Never report 1.5N txns.
+    expected_total = operations + counts.get("UPDATE", 0) if letter == "F" else operations
+    require(total == expected_total, "workload total (transaction vs call accounting)")
+    for op, proportion in MIX[letter].items():
+        n = counts.get(op, 0)
+        if proportion == 1:
+            require(n == operations, "exact " + op + " count")
+        else:
+            require(abs(n - proportion * operations) <= .01 * operations, "wrong " + op + " mix")
+
+    def one(prefix):
+        require(len(tagged[prefix]) == 1, "missing/duplicate " + prefix)
+        return fields(tagged[prefix][0])
+
+    def all_zero(prefix, keys):
+        require(tagged[prefix], "missing " + prefix)
+        for line in tagged[prefix]:
+            f = fields(line)
+            require(all(f.get(k) == "0" for k in keys), "error/missing counter in " + prefix)
+
+    if engine == "axiom":
+        cfg = one("AXIOM_CONFIG ")
+        for key, value in {"storage_backend": "raw", "storage_path": "/dev/nvme2n1",
+                           "memtable_pipeline_budget_bytes": "637534208", "trl_governor_fpr": "0.05", "wal": "enabled"}.items():
+            require(cfg.get(key) == value, "Axiom config " + key)
+        pc = one("[config] page_cache_bytes=")
+        require(all(pc.get(k) == v for k, v in {"page_cache_bytes": "65536", "slots": "16", "enabled": "1"}.items()), "page cache construction")
+        cache = one("[axiom-cache] phase=foreground ")
+        require(cache.get("budget_mb") == "0" and cache.get("slots") == "16", "cache capacity")
+        require(cache.get("resident", "").isdigit() and 0 <= int(cache["resident"]) <= 16, "cache residents")
+        # Scan paths need not access the point-read cache. Zero E hits is valid.
+        require(cache.get("hits", "").isdigit(), "cache hit counter")
+        all_zero("[axiom-ycsb-read-failures]", ("not_found", "get_error", "decode_error"))
+        all_zero("[axiom-wal-sync]", ("errors",))
+        pipe = one("[axiom-wal-write-pipeline]")
+        require(pipe.get("errors") == "0" and int(pipe["submitted_blocks"]) > 0 and pipe["submitted_blocks"] == pipe.get("completed_blocks"), "WAL drain/errors")
+        require(2 <= int(pipe["peak_active_writers"]) <= 4 and pipe.get("peak_buffer_bytes") == "327680" and int(pipe["live_buffer_bytes"]) <= 327680, "WAL concurrency/buffer bound")
+        pool = one("[axiom-storage] phase=settled ")
+        require(pool.get("capacity_bytes") == "2199023255552", "raw pool capacity")
+        scan = one("[axiom-scan] phase=foreground ")
+        require(all(scan.get(k) == "0" for k in ("scan_errors", "db_errors", "decode_errors")), "scan errors")
+        require(int(scan["adapter_scans"]) == counts.get("SCAN", 0), "scan count")
+    else:
+        require(tagged["ROCKS_CONFIG "] == [ROCKS_CONFIG], "qualified Rocks configuration")
+        require(tagged["ROCKS_MICROCACHE "] == [ROCKS_CACHE], "qualified Rocks cache")
+        memory = [fields(line) for line in tagged["ROCKS_MEMORY "]]
+        require(collections.Counter(f.get("phase") for f in memory) == {"open": 1, "cleanup_begin": 1}, "Rocks memory phases")
+        for f in memory:
+            require(f.get("block_cache_capacity_bytes") == "65536", "Rocks cache capacity")
+            require(all(f.get(k, "").isdigit() for k in ("block_cache_bytes", "block_cache_pinned_bytes", "table_readers_bytes", "memtables_bytes")), "Rocks memory counters")
+            require(int(f["block_cache_pinned_bytes"]) <= int(f["block_cache_bytes"]), "Rocks pinned accounting")
+        all_zero("ROCKS_STATE ", ("background_errors",))
+        waited = tagged["[rocksdb] WaitForCompact(flush=true,close_db=true)"]
+        require(len(waited) == 1 and waited[0].endswith("status=OK"), "Rocks cleanup did not drain")
+    return {"engine": engine, "workload": letter, "records": records, "transactions": operations,
+            "cache_capacity_bytes": 65536, "metrics": metrics, "workload_calls": counts,
+            "final_workload_histogram": heartbeat, "validation": "PASS"}
+
+def check_telemetry(result):
+    status = dict(line.rstrip("\n").split("=", 1) for line in (result / "tracked-service.status").read_text().splitlines() if "=" in line)
+    require((result / "cpu-io-sampler.log").stat().st_size == 0, "CPU/I/O sampler error")
+    with (result / "cpu-io-samples.tsv").open() as stream:
+        rows = (line.rstrip("\n").split("\t") for line in stream if not line.startswith("#"))
+        header = next(rows)
+        require(len(header) == 31, "CPU/I/O schema")
+        first = last = None
+        n = 0
+        for row in rows:
+            require(len(row) == len(header), "ragged telemetry")
+            stamp = int(row[1])
+            require(row[4] == status["ycsb_pid"] and row[5] == status["ycsb_start_ticks"], "telemetry PID identity")
+            require(last is None or stamp > last, "nonmonotonic telemetry")
+            first = stamp if first is None else first
+            last = stamp
+            n += 1
+        require(n > 2, "empty telemetry")
+        require(abs(first - int(status["cpu_io_begin_us"])) < 5000000 and abs(int(status["cpu_io_end_us"]) - last) < 5000000, "telemetry boundary gap")
+    time_log = (result / "time.log").read_text()
+    require(re.findall(r"^\s*Exit status: (\d+)$", time_log, re.M) == ["0"], "process exit status")
+    resources = {}
+    for label in ("User time (seconds)", "System time (seconds)", "Maximum resident set size (kbytes)", "Minor (reclaiming a frame) page faults", "Major (requiring I/O) page faults"):
+        m = re.search(r"^\s*" + re.escape(label) + r": ([0-9.]+)$", time_log, re.M)
+        require(m is not None, "missing time metric " + label)
+        resources[label] = float(m[1])
+    return resources
+
+class Gates(unittest.TestCase):
+    def fixture(self, engine, letter):
+        records, ops = 5000000000, 1000000000
+        counts = MIX[letter]
+        blocks = " ".join(f"[{op}: Count={int(p*ops)} Avg=1 99=2]" for op, p in counts.items())
+        total = sum(int(p*ops) for p in counts.values())
+        lines = ["Load threads: 16", f"1 sec: {records} operations; [INSERT: Count={records} Avg=1]", "Load runtime(sec): 1000", f"Load operations(ops): {records}", "Load throughput(ops/sec): 5000000", "Run threads: 96", f"1 sec: {total} operations; {blocks}", "Run runtime(sec): 1000", f"Run operations(ops): {ops}", "Run throughput(ops/sec): 1000000", "Run cleanup(sec): 1"]
+        if engine == "axiom":
+            lines += ["AXIOM_CONFIG storage_backend=raw storage_path=/dev/nvme2n1 memtable_pipeline_budget_bytes=637534208 trl_governor_fpr=0.05 wal=enabled", "[config] page_cache_bytes=65536 slots=16 enabled=1", "[axiom-cache] phase=foreground budget_mb=0 slots=16 resident=16 hits=0", "[axiom-ycsb-read-failures] not_found=0 get_error=0 decode_error=0", "[axiom-wal-sync] errors=0", "[axiom-wal-write-pipeline] errors=0 submitted_blocks=100 completed_blocks=100 peak_active_writers=4 peak_buffer_bytes=327680 live_buffer_bytes=327680", "[axiom-storage] phase=settled capacity_bytes=2199023255552", f"[axiom-scan] phase=foreground scan_errors=0 db_errors=0 decode_errors=0 adapter_scans={int(counts.get('SCAN', 0)*ops)}"]
+        else:
+            lines += [ROCKS_CONFIG, ROCKS_CACHE, "ROCKS_STATE background_errors=0", "[rocksdb] WaitForCompact(flush=true,close_db=true) status=OK"]
+            lines += [f"ROCKS_MEMORY phase={p} block_cache_capacity_bytes=65536 block_cache_bytes=100000 block_cache_pinned_bytes=50000 table_readers_bytes=400000000 memtables_bytes=100000" for p in ("open", "cleanup_begin")]
+        return "\n".join(lines)
+
+    def test_all_arms_and_failure_mutations(self):
+        for engine in ("axiom", "rocks"):
+            for letter in MIX:
+                text = self.fixture(engine, letter)
+                check_log(text.splitlines(), engine, letter, 5000000000, 1000000000)
+                for old, new in (("Run operations(ops): 1000000000", "Run operations(ops): 999999999"), ("Load threads: 16", "Load threads: 96"), ("Run threads: 96", "Run threads: 16"), ("Run cleanup(sec): 1", "Run cleanup(sec): nan"), ("[INSERT: Count=5000000000", "[INSERT: Count=4999999999"), ("Run runtime(sec): 1000", "Run runtime(sec): 1200")):
+                    with self.assertRaises(ValueError):
+                        check_log(text.replace(old, new).splitlines(), engine, letter, 5000000000, 1000000000)
+                for op in ("READ", "UPDATE", "INSERT", "SCAN"):
+                    with self.assertRaises(ValueError):
+                        check_log((text + f"\n[{op}_FAILED: Count=1 Avg=0]").splitlines(), engine, letter, 5000000000, 1000000000)
+                for old, new in (("slots=16", "slots=0"), ("not_found=0", "not_found=1"), ("scan_errors=0", "scan_errors=1"), ("completed_blocks=100", "completed_blocks=99")) if engine == "axiom" else (("capacity_bytes=65536", "capacity_bytes=0"), ("background_errors=0", "background_errors=1"), ("status=OK", "status=IOError")):
+                    with self.assertRaises(ValueError):
+                        check_log(text.replace(old, new).splitlines(), engine, letter, 5000000000, 1000000000)
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--self-test"]:
+        unittest.main(argv=[sys.argv[0]])
+    else:
+        parser = argparse.ArgumentParser()
+        parser.add_argument("engine", choices=("axiom", "rocks"))
+        parser.add_argument("letter", choices=tuple(MIX))
+        parser.add_argument("operations", type=int)
+        parser.add_argument("log", type=pathlib.Path)
+        parser.add_argument("--records", type=int, default=5000000000)
+        parser.add_argument("--telemetry", action="store_true")
+        args = parser.parse_args()
+        try:
+            with args.log.open() as stream:
+                report = check_log(stream, args.engine, args.letter, args.records, args.operations)
+            if args.telemetry:
+                report["whole_process_resources"] = check_telemetry(args.log.parent)
+            print(json.dumps(report, indent=2))
+        except (ValueError, KeyError, OSError, StopIteration) as exc:
+            print("FAIL: " + str(exc), file=sys.stderr)
+            sys.exit(1)

@@ -158,6 +158,7 @@ int main() {
             metadata.chunks[1].compressed_data.storage_identity();
         const void* third_fence =
             metadata.chunks[2].compressed_data.storage_identity();
+        metadata.CacheNumPagesForPublication();
         const auto before_first = axiom::GetBucketMetadataHeapStats();
         auto first = metadata.trim_sstable_prefix(1);
         if (!first.has_value() || first->sstable_ids.size() != 2 ||
@@ -168,6 +169,8 @@ int main() {
             first->chunks[0].compressed_data.storage_identity() != second_fence ||
             first->chunks[1].compressed_data.storage_identity() != third_fence ||
             first->num_pages() !=
+                2 * axiom::BucketMetadata::PAGES_PER_SSTABLE ||
+            first->fence_pages() !=
                 2 * axiom::BucketMetadata::PAGES_PER_SSTABLE) {
             std::cerr << "first progressive metadata trim is not a rebased suffix\n";
             return 1;
@@ -188,6 +191,8 @@ int main() {
             second->chunks[0].start_page_index != 0 ||
             second->chunks[0].compressed_data.storage_identity() != third_fence ||
             second->num_pages() !=
+                axiom::BucketMetadata::PAGES_PER_SSTABLE ||
+            second->fence_pages() !=
                 axiom::BucketMetadata::PAGES_PER_SSTABLE) {
             std::cerr << "second progressive metadata trim is not relative\n";
             return 1;

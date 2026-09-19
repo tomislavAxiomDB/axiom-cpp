@@ -1350,12 +1350,18 @@ private:
     // syscall overhead was a real fraction of read latency). Cached fds +
     // pread make it ONE syscall per page.
     //
+    // Keep every acquired live file cached. There is no capacity limit or
+    // capacity-based eviction: descriptor metadata scales with physical files,
+    // not records, and the data-page cache has its own independent budget.
+    // A fixed 8,192-entry limit thrashed at 5B records and turned raw-pool
+    // descriptor reclamation into a read-side lock convoy.
+    //
     // The design is dictated by two hazards:
-    //  - FD-NUMBER REUSE: if eviction close()s an fd another reader is about
+    //  - FD-NUMBER REUSE: if retirement close()s an fd another reader is about
     //    to pread, the kernel can hand that number to an unrelated open() and
     //    the pread silently reads the WRONG FILE. Entries are therefore
     //    REFCOUNTED: Acquire pins under the shard lock, pread happens
-    //    unpinned-of-locks, Release unpins; eviction/retire only marks the
+    //    unpinned-of-locks, Release unpins; retirement only marks the
     //    entry doomed and the LAST unpinner closes. A pinned fd is never
     //    closed, so a live pread can never alias a recycled number.
     //  - UNLINKED-FILE RETENTION: a cached fd keeps a deleted run's blocks
@@ -1402,14 +1408,6 @@ private:
             std::unordered_map<Key, Ent*, KeyHash> map;
         };
         static constexpr size_t kShards = 16;
-        // Sized for live physical files, not a small constant: a 1B database
-        // holds ~2,350 SSTs and 96 scanning threads pin ~13 runs' files each,
-        // so a 384-entry cache thrashed and, together with pinned dooms,
-        // pushed open descriptors past a 1,024 soft limit (every scan failed
-        // with EMFILE on 2026-09-04). 8,192 cached descriptors is a per-file
-        // bound, never a per-item one; the constructor raises RLIMIT_NOFILE
-        // to cover it.
-        static constexpr size_t kPerShardCap = 512;   // <= 8192 cached fds total
         std::array<Shard, kShards> shards;
 
         static size_t ShardOf(const Key& key) {
@@ -1424,23 +1422,6 @@ private:
             if (it != s.map.end()) { it->second->refs++; return it->second; }
             int fd = axiom::storage::open(path, O_RDONLY | O_DIRECT);
             if (fd < 0) return nullptr;
-            if (s.map.size() >= kPerShardCap) {
-                // Evict exactly one entry, and ALWAYS erase what we doom: a
-                // doomed entry left in the map could be re-Acquired and then
-                // deleted by its last Release while the map still points at
-                // it. Unpinned -> close now; pinned -> doom + erase, the last
-                // Release closes and frees it.
-                auto e = s.map.begin();
-                if (e != s.map.end()) {
-                    if (e->second->refs == 0) {
-                        axiom::storage::close(e->second->fd);
-                        delete e->second;
-                    } else {
-                        e->second->doomed = true;
-                    }
-                    s.map.erase(e);
-                }
-            }
             Ent* ent = new Ent{fd, 1, false, bucket_number};
             s.map.emplace(key, ent);
             return ent;

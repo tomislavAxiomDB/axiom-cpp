@@ -577,11 +577,13 @@ struct BucketMetadata {
 
 private:
     // Derived once at the metadata publication boundary, immediately before
-    // the object becomes immutable.  This is process-local and deliberately
-    // absent from .rmeta: recovery derives it from the checksummed chunk image.
-    // Zero means "not published/cached" and keeps stack-built test and writer
-    // metadata correct through the scan fallback in num_pages().
+    // the object becomes immutable. These are process-local and deliberately
+    // absent from .rmeta: recovery derives them from the durable chunk image.
+    // A nonzero readable extent also validates the separate fence extent,
+    // which may be smaller because a final record continues onto another page.
+    // Zero retains the exact fallback for unpublished builders and empty runs.
     uint64_t cached_num_pages_ = 0;
+    uint64_t cached_fence_pages_ = 0;
 
 public:
 
@@ -1321,6 +1323,15 @@ public:
     // published fence chunks. Continuation reads may extend beyond this limit;
     // see ChunkEntry::readable_end_page_index and num_pages().
     size_t fence_pages() const {
+        if (cached_num_pages_ != 0)
+            return static_cast<size_t>(cached_fence_pages_);
+        return scan_fence_pages();
+    }
+
+private:
+    // Only mutable builders and the publication boundary walk the chunks.
+    // Never consult a copied cache while deriving a replacement image.
+    size_t scan_fence_pages() const {
         // In the new chunk-based format, calculate from chunks.
         if (chunks.empty()) {
             // Fallback to old format if no chunks
@@ -1338,6 +1349,7 @@ public:
         return max_page;
     }
 
+public:
     const ChunkEntry* chunk_for_page(size_t page_index) const {
         if (chunks.empty()) return nullptr;
         auto it = std::upper_bound(
@@ -1368,7 +1380,7 @@ public:
 
 private:
     size_t scan_num_pages() const {
-        size_t max_page = fence_pages();
+        size_t max_page = scan_fence_pages();
         for (const ChunkEntry& chunk : chunks) {
             max_page = std::max<size_t>(
                 max_page, static_cast<size_t>(chunk.readable_end_page_index));
@@ -1377,11 +1389,16 @@ private:
     }
 
 public:
-    // Recompute even when a copied metadata image already carries a cached
-    // value: progressive seals and prefix trimming mutate chunks before
-    // republishing the copy.
+    // Recompute BOTH limits even when a copied metadata image already carries
+    // cached values: progressive seals and prefix trimming mutate chunks before
+    // republishing the copy. Readers must not walk the whole run for a maximum
+    // on each short scan, nor treat continuation-only pages as entry pages.
     void CacheNumPagesForPublication() {
-        cached_num_pages_ = static_cast<uint64_t>(scan_num_pages());
+        cached_fence_pages_ = static_cast<uint64_t>(scan_fence_pages());
+        uint64_t readable = cached_fence_pages_;
+        for (const ChunkEntry& chunk : chunks)
+            readable = std::max(readable, chunk.readable_end_page_index);
+        cached_num_pages_ = readable;
     }
 
     // Exclusive physical page limit readable by an entry that began before

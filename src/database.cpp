@@ -154,7 +154,7 @@ Database::Database(const DatabaseConfig& config)
             std::cerr << "[config] nofile soft=" << before
                       << " -> " << nofile.rlim_cur
                       << " hard=" << nofile.rlim_max
-                      << " fd_cache_capacity=" << (FdCache::kShards * FdCache::kPerShardCap)
+                      << " fd_cache_capacity=unbounded"
                       << '\n';
         }
     }
@@ -3172,7 +3172,7 @@ bool Database::ReadBucketPage(
 
     // FD cache + pread: one syscall per page instead of four (arch v2 phase 3
     // tranche 2). The entry is PINNED for the duration of the pread, so
-    // eviction can never close-and-recycle the fd under us; a failed open is
+    // retirement can never close-and-recycle the fd under us; a failed open is
     // the stale-run signal exactly as the per-read open() was.
     const size_t sst_index = page_index / BucketMetadata::PAGES_PER_SSTABLE;
     // Key the fd cache by the FILE'S IDENTITY (the sstable id), never by the
