@@ -69,7 +69,9 @@ def revalidate(directory, unit):
                  corrected_checker_sha256=sha(HERE/'verify_fold_policy.py'),
                  original_completed_manifest_sha256=sha(directory/'completed-results.sha256'),
                  original_status_sha256=sha(directory/'tracked-service.status'))
-    return status, summary, proof
+    # Regex group tuples become JSON arrays in the frozen attestation. Compare
+    # canonical JSON-shaped values when this proof is recomputed before launch.
+    return status, summary, json.loads(json.dumps(proof))
 
 
 def verify_proof(directory, unit):
