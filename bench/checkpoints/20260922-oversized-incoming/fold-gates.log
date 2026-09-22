@@ -1,0 +1,178 @@
+Test project /mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build
+    Start 52: rolling_resident_fold
+1/1 Test #52: rolling_resident_fold ............***Failed    0.33 sec
+[config] nofile soft=1024 -> 524288 hard=524288 fd_cache_capacity=unbounded
+[memtable-shards] mode=fixed initial=1 maximum=1 shrink_confirmations=2
+[memtable-budget] mode=dynamic-reservations configured_bytes=8388608 usable_bytes=8388608 resident_pipeline_budget_bytes=100663296 compaction_workspace_budget_bytes=92274688 minimum_set_bytes=4194304 preferred_set_bytes=65536 shard_alignment_bytes=4096
+[flush-sort] threads=1
+[config] rolling_oversized_fold=1 incoming_to_resident_min=4 size_metric=data_pages
+[trl-replay] files=0 hashes=0 skipped-uncommitted=0 skipped-retired=0 reclaimed-scratch-files=0 reclaimed-scratch-bytes=0 reclaimed-orphan-files=0 reclaimed-orphan-bytes=0 status=complete
+[compaction-executor] coordinators=2 range-workers=8 per-job-partitions=4 scheduling=least-active
+No buckets found in data directory.
+[compaction-read-pipeline] capacity=64 peak-kernel-inflight=0 submitted=0 completed=0 active=0
+[compaction-route-pipeline] workers=24 submitted=0 completed=0 active=0 peak-active=0 helper-tasks=0 helper-active=0 helper-peak-active=0 peak-queued=0 queue-wait=0s max-queue-wait=0ms worker-wall=0s worker-cpu=0s scratch-live-bytes=0 scratch-peak-bytes=0 scratch-write-bytes=0 scratch-read-bytes=0
+[trl-replay] files=0 hashes=0 skipped-uncommitted=0 skipped-retired=0 reclaimed-scratch-files=0 reclaimed-scratch-bytes=0 reclaimed-orphan-files=0 reclaimed-orphan-bytes=0 status=complete
+[trl-validate] structural validation disabled (set AXIOM_TRLMAP_VALIDATE=1)
+[config] nofile soft=524288 -> 524288 hard=524288 fd_cache_capacity=unbounded
+[memtable-shards] mode=fixed initial=1 maximum=1 shrink_confirmations=2
+[memtable-budget] mode=dynamic-reservations configured_bytes=8388608 usable_bytes=8388608 resident_pipeline_budget_bytes=100663296 compaction_workspace_budget_bytes=92274688 minimum_set_bytes=4194304 preferred_set_bytes=65536 shard_alignment_bytes=4096
+[flush-sort] threads=1
+[config] rolling_oversized_fold=1 incoming_to_resident_min=4 size_metric=data_pages
+[trl-replay] files=5 hashes=19456 skipped-uncommitted=0 skipped-retired=0 reclaimed-scratch-files=0 reclaimed-scratch-bytes=0 reclaimed-orphan-files=0 reclaimed-orphan-bytes=0 status=complete
+[compaction-executor] coordinators=2 range-workers=8 per-job-partitions=4 scheduling=least-active
+
+=== Bucket Metadata Summary ===
+Total buckets: 5
+
+Bucket: 6
+  Bucket number: 6
+  Prefix length: 2 bytes
+  Total pages: 109
+  Valid pages: 107 / 109
+  SSTables: 1
+    SSTable IDs: 0
+  Chunks: 7
+    Total separators (across all chunks): 100
+    Inter-chunk separators: 6
+    Compressed chunk data: 305 bytes (0.297852 KB)
+  Memory usage:
+    Fence pointers: 0 bytes (0 KB)
+    Valid pages bitmap: 14 bytes (0.0136719 KB)
+    Chunks: 585 bytes (0.571289 KB)
+    Chunk separators: 48 bytes (0.046875 KB)
+    SSTable IDs: 8 bytes (0.0078125 KB)
+    Total: 655 bytes (0.639648 KB, 0.000624657 MB)
+
+Bucket: 7
+  Bucket number: 7
+  Prefix length: 2 bytes
+  Total pages: 109
+  Valid pages: 107 / 109
+  SSTables: 1
+    SSTable IDs: 0
+  Chunks: 7
+    Total separators (across all chunks): 100
+    Inter-chunk separators: 6
+    Compressed chunk data: 305 bytes (0.297852 KB)
+  Memory usage:
+    Fence pointers: 0 bytes (0 KB)
+    Valid pages bitmap: 14 bytes (0.0136719 KB)
+    Chunks: 585 bytes (0.571289 KB)
+    Chunk separators: 48 bytes (0.046875 KB)
+    SSTable IDs: 8 bytes (0.0078125 KB)
+    Total: 655 bytes (0.639648 KB, 0.000624657 MB)
+
+Bucket: 5
+  Bucket number: 5
+  Prefix length: 2 bytes
+  Total pages: 109
+  Valid pages: 107 / 109
+  SSTables: 1
+    SSTable IDs: 0
+  Chunks: 7
+    Total separators (across all chunks): 100
+    Inter-chunk separators: 6
+    Compressed chunk data: 305 bytes (0.297852 KB)
+  Memory usage:
+    Fence pointers: 0 bytes (0 KB)
+    Valid pages bitmap: 14 bytes (0.0136719 KB)
+    Chunks: 585 bytes (0.571289 KB)
+    Chunk separators: 48 bytes (0.046875 KB)
+    SSTable IDs: 8 bytes (0.0078125 KB)
+    Total: 655 bytes (0.639648 KB, 0.000624657 MB)
+
+Bucket: 4
+  Bucket number: 4
+  Prefix length: 2 bytes
+  Total pages: 109
+  Valid pages: 107 / 109
+  SSTables: 1
+    SSTable IDs: 0
+  Chunks: 7
+    Total separators (across all chunks): 100
+    Inter-chunk separators: 6
+    Compressed chunk data: 305 bytes (0.297852 KB)
+  Memory usage:
+    Fence pointers: 0 bytes (0 KB)
+    Valid pages bitmap: 14 bytes (0.0136719 KB)
+    Chunks: 585 bytes (0.571289 KB)
+    Chunk separators: 48 bytes (0.046875 KB)
+    SSTable IDs: 8 bytes (0.0078125 KB)
+    Total: 655 bytes (0.639648 KB, 0.000624657 MB)
+
+Bucket: 13
+  Bucket number: 13
+  Prefix length: 2 bytes
+  Total pages: 52
+  Valid pages: 51 / 52
+  SSTables: 1
+    SSTable IDs: 0
+  Chunks: 4
+    Total separators (across all chunks): 47
+    Inter-chunk separators: 3
+    Compressed chunk data: 163 bytes (0.15918 KB)
+  Memory usage:
+    Fence pointers: 0 bytes (0 KB)
+    Valid pages bitmap: 7 bytes (0.00683594 KB)
+    Chunks: 323 bytes (0.31543 KB)
+    Chunk separators: 24 bytes (0.0234375 KB)
+    SSTable IDs: 8 bytes (0.0078125 KB)
+    Total: 362 bytes (0.353516 KB, 0.00034523 MB)
+
+[tiering] rolling-oversized-fold-claim source-tier=1 destination-tier=2 resident=13 incoming-runs=4 resident-pages=52 incoming-pages=436 exact-carry=0 existing-id-window=2 incoming-intermediate=0
+[trl-lazy-widen-begin] level=3 parents=1024 from=20/12 to=22/10
+[trl-active-incoming] level=3 bound=19456 k=32 target-bsp=22 owner=1 fresh-value=12
+[tiering] alloc-out bucket-12
+[tiering] destination-fold-memory out=bucket-12 ordinary-inputs=4 fused-inputs=5 ranges=8 reader-chunk-bytes=835584 route-limit=8388608
+[tiering] compaction-memory-plan out=bucket-12 requested-ranges=8 admitted-ranges=5 reader-prefetch=1 reader-bytes-per-range=8355840 writer-bytes-per-range=8388608 route-bytes=8388608 workspace-capacity=92274688
+[tiering] compaction-memory-admission out=bucket-12 requested=92110848 mode=dedicated-workspace reader=41779200 writer=41943040 route=8388608 memtable-reserved-before=8388608 memtable-reserved-after=8388608 workspace-reserved-after=92110848 waited=6.11e-07s
+[tiering] cooperative-plan out=bucket-12 tasks=5 workers=8 weighted-boundaries=4 active-ranges=5 input-work-bytes=1998848 reader-prefetch=uring-shared async-depth=64
+[tiering] streaming-route-plan out=bucket-12 producers=5 domains=32 active-producers=5 extra-control-per-producer=8218 records-per-buffer=80003 fixed-bytes=4718722 projected-buffers=4 projected-inner-lanes=1 projected-map-headroom=32054 memory-limit=8388608 scratch-io=direct mode=hash-spool frontier=per-producer
+[tiering] partition bucket-12 base=0: open=0.00s loop=0.01s keys=4365 ssts=1 | waits flip=0.00 (flipw=0.00) acq=0.00 drain=0.00 fsync=0.00 trlseg=0.01 refill=0.00 routeio=0.00 sum=0.01 (100% of loop)
+[tiering] partition bucket-12 base=13: open=0.00s loop=0.01s keys=3176 ssts=1 | waits flip=0.00 (flipw=0.00) acq=0.00 drain=0.00 fsync=0.00 trlseg=0.00 refill=0.00 routeio=0.00 sum=0.00 (9% of loop)
+[tiering] partition bucket-12 base=26: open=0.00s loop=0.01s keys=3269 ssts=1 | waits flip=0.00 (flipw=0.00) acq=0.00 drain=0.00 fsync=0.00 trlseg=0.00 refill=0.00 routeio=0.00 sum=0.00 (10% of loop)
+[tiering] partition bucket-12 base=52: open=0.00s loop=0.01s keys=3524 ssts=1 | waits flip=0.00 (flipw=0.00) acq=0.00 drain=0.00 fsync=0.00 trlseg=0.00 refill=0.00 routeio=0.00 sum=0.00 (8% of loop)
+[tiering] partition bucket-12 base=39: open=0.00s loop=0.02s keys=4098 ssts=1 | waits flip=0.00 (flipw=0.00) acq=0.00 drain=0.00 fsync=0.00 trlseg=0.00 refill=0.00 routeio=0.00 sum=0.00 (7% of loop)
+[tiering] range-queue out=bucket-12 tasks=5 active-cap=5 first-start-us=11 last-start-us=159
+[tiering] in-band-route profile bucket-12 streaming=1 publish-wait=0s publish-hold=0s publish-enable=0s publish-requests=5 publish-cohorts=5 publish-max-cohort=1 overlap-tasks=0 early-blocks=0 early-records=0 ram-tail-blocks=32 opportunistic-tasks=0 opportunistic-records=0 peak-admitted=32 inner-batches=0 inner-tasks=0 inner-expanded-batches=0 inner-16-batches=0 inner-max-lanes=1 fill=0.00380113s fill-read=0s fill-transpose=0s fill-parallel-batches=0 fill-max-lanes=1 fill-scratch-peak=0 fill-disk-bytes=0 inner-partition=0s bound-calls=32 bound=7.9408e-05s scatter=0.000310749s scatter-wait=1.5724e-05s frontiers=5 output-routes=18432 source-routes=19456 inserted-routes=18432 reused-routes=0 refreshed-routes=0 fused-routes=0 removed-routes=19456 deferred-routes=0 omitted-routes=0 journal-peak-bytes=0 working-peak-bytes=0 total-route-peak-bytes=7761519 involved-entries=19456 transient-bits-per-entry=1 transient-limit-bytes=8388608 working-fixed-reserve-bytes=1327680 tasks=32 domain-bits=5 task-target-bytes=0 journal-limit-bytes=0 producer-slice-records=0 backpressure=0s width-freeze-wait=7.013e-06s domain-predecessor-waits=0 domain-predecessor-wait=0s drain-start-bytes=0 drain-start-domains=12 drain=0.000592657s group=0.000966951s insert=0.013307s insert-locks=4052 insert-contended=0 insert-lock-wait=0s insert-lock-hold=0.00465464s insert-resident-read=2292 insert-result-written=20480 insert-allocated-bytes=49248 insert-inplace-chunks=1317 insert-inplace-newcomers=6037 insert-inplace-bytes-avoided=21072 insert-stream-chunks=2735 split-fused-parents=0 split-fused-newcomers=0 split-fused-resident=0 split-fused-peak-bytes=0 split-fused-limit-bytes=0 fused=0s fused-locks=0 fused-contended=0 fused-lock-wait=0s fused-lock-hold=0s refresh=0s remove=0.00273341s remove-locks=2641 remove-contended=0 remove-lock-wait=0s remove-lock-hold=0.00231743s remove-resident-read=28018 remove-result-written=5994 remove-allocated-bytes=2944 remove-inplace-chunks=1433 remove-inplace-bytes-avoided=0 remove-stream-chunks=184
+[tiering] destination-fold route conservation out=bucket-12 resident=13 source=19456 removed=19456 resident-remaining=0 stable-value=0 destination-level-preserved=1
+[tiering] route-flip sweep: bucket-12 keys=18432 remove-values=[ 13 7 6 5 4 ] inputs=5 insert=0.00s total=0.00s (inline)
+[tiering] free-inputs bucket-13 bucket-7 bucket-6 bucket-5 bucket-4 (out=bucket-12)
+[tiering] merge bucket-12 phases: prep=0.00 body=0.02 endw=0.00 reg=0.00 transfer=0.00 quiesce=0.00 delete=0.00 sweep+del=0.00 total=0.03 P=5
+[tiering] rolling-oversized-fold-commit source-tier=1 out=bucket-12 retired-resident=13 bottom-untouched=0
+[gb-ratio] tier=2 gained=18432 inputs=19456 r=0.95
+[trl-lazy-widen-complete] level=3 parents=1024 demand=1024 tail=0 demand_s=0.01 tail_s=0.00
+[trl-lazy-widen-drain] level=3 worker_parents=0 workers=24 tasks=24 transient-limit=8388608 transient-peak=0 transient-max-parent=0 transient-deferrals=0 worker_s=0.00 worker_sum_s=0.01 completion_tail=0 completion_tail_s=0.00
+[tiering] alloc-out bucket-4
+[tiering] compaction-memory-plan out=bucket-4 requested-ranges=8 admitted-ranges=6 reader-prefetch=1 reader-bytes-per-range=4194304 writer-bytes-per-range=8388608 route-bytes=8388608 workspace-capacity=92274688
+[tiering] compaction-memory-admission out=bucket-4 requested=83886080 mode=dedicated-workspace reader=25165824 writer=50331648 route=8388608 memtable-reserved-before=8388608 memtable-reserved-after=8388608 workspace-reserved-after=83886080 waited=0.00s
+[tiering] cooperative-plan out=bucket-4 tasks=6 workers=8 weighted-boundaries=5 active-ranges=6 input-work-bytes=32768 reader-prefetch=uring-shared async-depth=64
+[tiering] streaming-route-plan out=bucket-4 producers=6 domains=32 active-producers=6 extra-control-per-producer=8231 records-per-buffer=65448 fixed-bytes=4796650 projected-buffers=4 projected-inner-lanes=1 projected-map-headroom=351138 memory-limit=8388608 scratch-io=direct mode=hash-spool frontier=per-producer
+[tiering] partition bucket-4 base=50: open=0.00s loop=0.00s keys=42 ssts=1 | waits flip=0.00 (flipw=0.00) acq=0.00 drain=0.00 fsync=0.00 trlseg=0.00 refill=0.00 routeio=0.00 sum=0.00 (67% of loop)
+[tiering] partition bucket-4 base=30: open=0.00s loop=0.00s keys=44 ssts=1 | waits flip=0.00 (flipw=0.00) acq=0.00 drain=0.00 fsync=0.00 trlseg=0.00 refill=0.00 routeio=0.00 sum=0.00 (93% of loop)
+[tiering] partition bucket-4 base=10: open=0.00s loop=0.00s keys=42 ssts=1 | waits flip=0.00 (flipw=0.00) acq=0.00 drain=0.00 fsync=0.00 trlseg=0.00 refill=0.00 routeio=0.00 sum=0.00 (64% of loop)
+[tiering] partition bucket-4 base=40: open=0.00s loop=0.00s keys=43 ssts=1 | waits flip=0.00 (flipw=0.00) acq=0.00 drain=0.00 fsync=0.00 trlseg=0.00 refill=0.00 routeio=0.00 sum=0.00 (93% of loop)
+[tiering] partition bucket-4 base=20: open=0.00s loop=0.00s keys=42 ssts=1 | waits flip=0.00 (flipw=0.00) acq=0.00 drain=0.00 fsync=0.00 trlseg=0.00 refill=0.00 routeio=0.00 sum=0.00 (89% of loop)
+[tiering] partition bucket-4 base=0: open=0.00s loop=0.01s keys=43 ssts=1 | waits flip=0.00 (flipw=0.00) acq=0.00 drain=0.00 fsync=0.00 trlseg=0.00 refill=0.00 routeio=0.00 sum=0.00 (37% of loop)
+[tiering] range-queue out=bucket-4 tasks=6 active-cap=6 first-start-us=147 last-start-us=159
+[tiering] in-band-route profile bucket-4 streaming=1 publish-wait=0.00s publish-hold=0.00s publish-enable=0.00s publish-requests=6 publish-cohorts=6 publish-max-cohort=1 overlap-tasks=0 early-blocks=0 early-records=0 ram-tail-blocks=32 opportunistic-tasks=0 opportunistic-records=0 peak-admitted=32 inner-batches=0 inner-tasks=0 inner-expanded-batches=0 inner-16-batches=0 inner-max-lanes=1 fill=0.00s fill-read=0.00s fill-transpose=0.00s fill-parallel-batches=0 fill-max-lanes=1 fill-scratch-peak=0 fill-disk-bytes=0 inner-partition=0.00s bound-calls=32 bound=0.00s scatter=0.00s scatter-wait=0.00s frontiers=6 output-routes=256 source-routes=256 inserted-routes=256 reused-routes=0 refreshed-routes=0 fused-routes=0 removed-routes=256 deferred-routes=0 omitted-routes=0 journal-peak-bytes=0 working-peak-bytes=0 total-route-peak-bytes=6696702 involved-entries=256 transient-bits-per-entry=1 transient-limit-bytes=8388608 working-fixed-reserve-bytes=1327680 tasks=32 domain-bits=5 task-target-bytes=0 journal-limit-bytes=0 producer-slice-records=0 backpressure=0.00s width-freeze-wait=0.00s domain-predecessor-waits=0 domain-predecessor-wait=0.00s drain-start-bytes=0 drain-start-domains=4 drain=0.00s group=0.00s insert=0.00s insert-locks=62 insert-contended=0 insert-lock-wait=0.00s insert-lock-hold=0.00s insert-resident-read=0 insert-result-written=256 insert-allocated-bytes=1328 insert-inplace-chunks=0 insert-inplace-newcomers=0 insert-inplace-bytes-avoided=0 insert-stream-chunks=62 split-fused-parents=0 split-fused-newcomers=0 split-fused-resident=0 split-fused-peak-bytes=0 split-fused-limit-bytes=0 fused=0.00s fused-locks=0 fused-contended=0 fused-lock-wait=0.00s fused-lock-hold=0.00s refresh=0.00s remove=0.00s remove-locks=32 remove-contended=0 remove-lock-wait=0.00s remove-lock-hold=0.00s remove-resident-read=256 remove-result-written=0 remove-allocated-bytes=0 remove-inplace-chunks=0 remove-inplace-bytes-avoided=0 remove-stream-chunks=0
+[tiering] route-flip sweep: bucket-4 keys=256 remove-values=[ 1 0 ] inputs=2 insert=0.00s total=0.00s (inline)
+[tiering] free-inputs bucket-1 bucket-0 (out=bucket-4)
+[tiering] merge bucket-4 phases: prep=0.00 body=0.01 endw=0.00 reg=0.00 transfer=0.00 quiesce=0.00 delete=0.00 sweep+del=0.00 total=0.01 P=6
+[gb-ratio] tier=1 gained=256 inputs=256 r=1.00
+[compaction-read-pipeline] capacity=64 peak-kernel-inflight=16 submitted=37 completed=37 active=0
+[compaction-route-pipeline] workers=24 submitted=88 completed=88 active=0 peak-active=24 helper-tasks=0 helper-active=0 helper-peak-active=0 peak-queued=24 queue-wait=0.02s max-queue-wait=0.73ms worker-wall=0.09s worker-cpu=0.03s scratch-live-bytes=0 scratch-peak-bytes=0 scratch-write-bytes=0 scratch-read-bytes=0
+oversized rolling fold: missing old/output generations at publication
+[SlabStats] class | block_sz | base | frontier | gap
+[SlabStats]    1  |     16   |    9 |        9 |   0
+[SlabStats]    2  |     32   |    3 |        3 |   0
+[SlabStats]    3  |     48   |    1 |        1 |   0
+
+
+0% tests passed, 1 tests failed out of 1
+
+Total Test time (real) =   0.34 sec
+
+The following tests FAILED:
+	 52 - rolling_resident_fold (Failed)
+Errors while running CTest

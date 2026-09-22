@@ -1,0 +1,49 @@
+Test project /mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build
+      Start  52: rolling_resident_fold
+      Start   2: database_pool
+ 1/22 Test   #2: database_pool ...........................   Passed    2.18 sec
+      Start   3: database_pool_small_cache
+ 2/22 Test  #52: rolling_resident_fold ...................   Passed    4.02 sec
+      Start   4: rolling_bottom_pool
+ 3/22 Test   #3: database_pool_small_cache ...............   Passed    2.15 sec
+      Start  22: parallel_flush
+ 4/22 Test   #4: rolling_bottom_pool .....................   Passed    1.97 sec
+      Start  33: trl_lazy_widen
+ 5/22 Test  #33: trl_lazy_widen ..........................   Passed    1.45 sec
+      Start  34: trl_fresh_incoming
+ 6/22 Test  #34: trl_fresh_incoming ......................   Passed    0.05 sec
+      Start  47: trl_governor_freeze
+ 7/22 Test  #47: trl_governor_freeze .....................   Passed    0.16 sec
+      Start  48: trl_memory_geometry
+ 8/22 Test  #48: trl_memory_geometry .....................   Passed    0.00 sec
+      Start  50: rolling_bottom
+ 9/22 Test  #22: parallel_flush ..........................   Passed    4.09 sec
+      Start  51: rolling_bottom_no_carry
+10/22 Test  #50: rolling_bottom ..........................   Passed    4.88 sec
+      Start  53: upper_cohort_fusion
+11/22 Test  #51: rolling_bottom_no_carry .................   Passed    5.12 sec
+      Start  54: exact_cohort_carry
+12/22 Test  #53: upper_cohort_fusion .....................   Passed    2.54 sec
+      Start  59: young_run_fold
+13/22 Test  #54: exact_cohort_carry ......................   Passed    2.56 sec
+      Start  61: exact_carry_lookahead
+14/22 Test  #61: exact_carry_lookahead ...................   Passed    1.40 sec
+      Start  63: memtable_budget
+15/22 Test  #63: memtable_budget .........................   Passed    0.11 sec
+      Start  81: bottom_epoch_crash_recovery
+16/22 Test  #81: bottom_epoch_crash_recovery .............   Passed    2.49 sec
+      Start  82: streaming_route_crash_recovery
+17/22 Test  #82: streaming_route_crash_recovery ..........   Passed    3.92 sec
+      Start  83: streaming_route_finish_crash_recovery
+18/22 Test  #83: streaming_route_finish_crash_recovery ...   Passed    2.05 sec
+      Start  84: rolling_streaming_crash_recovery
+19/22 Test  #84: rolling_streaming_crash_recovery ........   Passed    3.91 sec
+      Start  85: rolling_finish_crash_recovery
+20/22 Test  #85: rolling_finish_crash_recovery ...........   Passed    1.95 sec
+      Start 101: compaction_route_pipeline
+21/22 Test #101: compaction_route_pipeline ...............   Passed    0.01 sec
+22/22 Test  #59: young_run_fold ..........................   Passed   19.43 sec
+
+100% tests passed, 0 tests failed out of 22
+
+Total Test time (real) =  34.49 sec

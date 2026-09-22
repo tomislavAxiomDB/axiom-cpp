@@ -1,5 +1,7 @@
 #include "database.h"
 #include "bucket_id_allocator.h"
+#include "compaction_cohort_order.h"
+#include "rolling_fold_policy.h"
 #include "storage_io.h"
 #include "trl_map.h"
 
@@ -134,6 +136,46 @@ void Database::InitializeRollingTierLayout() {
     }
     bucket_id_allocator_ = std::make_unique<BucketIdAllocator>(
         config_.data_directory, max_id, std::move(ranges));
+}
+
+std::optional<Database::RollingResidentFold> Database::SelectOversizedRollingResident(
+    uint32_t source_tier, const std::vector<uint32_t>& incoming) const {
+    const size_t tiers = bucket_id_allocator_->NumTiers();
+    if (!config_.rolling_oversized_fold || !config_.rolling_bottom || incoming.empty() ||
+        static_cast<size_t>(source_tier) + 2u != tiers ||
+        TierAddressableWindow(source_tier + 1u) != 2)
+        return std::nullopt;
+    const auto residents = bucket_id_allocator_->GetCompleteRunsInTier(source_tier + 1u);
+    if (residents.size() != 1 ||
+        bucket_id_allocator_->GetPhysicalRunCountInTier(source_tier + 1u) != 1 ||
+        compacting_ids_.count(residents.front().id) != 0)
+        return std::nullopt;
+    CompactionCohortOrder older, newer;
+    older.Observe(residents.front().min_seq, residents.front().max_seq);
+    for (uint32_t id : incoming) {
+        const auto sequence = bucket_id_allocator_->GetRunSeqRange(id);
+        if (id == residents.front().id || !sequence) return std::nullopt;
+        newer.Observe(sequence->first, sequence->second);
+    }
+    if (!older.StrictlyBefore(newer)) return std::nullopt;
+    std::shared_lock<std::shared_mutex> metadata_lock(bucket_metadata_mutex_);
+    auto pages = [&](uint32_t id) -> uint64_t {
+        const auto found = bucket_metadata_.find(static_cast<uint16_t>(id));
+        if (found == bucket_metadata_.end() || !found->second ||
+            found->second->sstable_ids.empty() || found->second->leading_partial ||
+            !found->second->published_key_ranges.empty()) return 0;
+        return found->second->data_pages();
+    };
+    uint64_t incoming_pages = 0;
+    for (uint32_t id : incoming) {
+        const uint64_t count = pages(id);
+        if (count == 0 || count > UINT64_MAX - incoming_pages) return std::nullopt;
+        incoming_pages += count;
+    }
+    const uint64_t resident_pages = pages(residents.front().id);
+    if (!ShouldFoldOversizedIncoming(incoming_pages, resident_pages)) return std::nullopt;
+    return RollingResidentFold{static_cast<uint16_t>(residents.front().id),
+                               resident_pages, incoming_pages};
 }
 
 bool Database::AppendRollingBottom(uint64_t expected_geometry_epoch) {

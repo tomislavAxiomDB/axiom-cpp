@@ -310,6 +310,14 @@ Database::Database(const DatabaseConfig& config)
     MemtablePool::Instance().SetCapCount(
         hard_memtable_budget ? 0 : config_.num_memtables);
 
+    if (const char* enabled = std::getenv("AXIOM_ROLLING_OVERSIZED_FOLD"))
+        config_.rolling_oversized_fold = std::strcmp(enabled, "1") == 0;
+    if (config_.rolling_oversized_fold) {
+        const char* streaming = std::getenv("AXIOM_ROUTE_STREAMING");
+        if (!config_.rolling_bottom || streaming == nullptr || std::strcmp(streaming, "1") != 0)
+            throw std::invalid_argument("rolling oversized fold requires rolling bottom and streaming routes");
+        std::cerr << "[config] rolling_oversized_fold=1 incoming_to_resident_min=4 size_metric=data_pages\n";
+    }
     if (config_.rolling_bottom && !config_.size_tiered)
         throw std::invalid_argument("rolling_bottom requires size_tiered=true");
     if (!config_.size_tiered) {
@@ -5399,6 +5407,7 @@ bool Database::TryCompactOneTier() {
         std::optional<uint32_t> fused_upstream_tier;
         std::optional<CompactionSourceFusion> source_fusion;
         std::optional<CompactionDestinationFold> destination_fold;
+        bool oversized_bottom_fold = false;
         uint64_t destination_fold_resident_pages = 0;
         uint64_t destination_fold_incoming_pages = 0;
         uint64_t destination_fold_bottom_pages = 0;
@@ -6109,6 +6118,31 @@ bool Database::TryCompactOneTier() {
                           << " reason=claim-recency-or-workspace-bound\n";
                 continue;
             }
+            // Correct an undersized legacy bottom directly in the already
+            // admitted incoming merge, including an exact carry. Do not first
+            // write a sibling, add a third value, or change rollover grading.
+            if (!c.fold && !combined_bottom && !destination_fold && fused_sets.empty() &&
+                (!source_fusion || c.exact_carry)) {
+                const auto selected = SelectOversizedRollingResident(
+                    static_cast<uint32_t>(t), claimed);
+                const size_t ordinary_inputs = source_fusion
+                    ? source_fusion->unfused_disk_input_count : claimed.size();
+                if (selected && UpperCompactionFusionReadChunkBytes(
+                        ordinary_inputs, claimed.size() + 1u,
+                        SortedRunReader::ResidentBufferBytes(false)) != 0) {
+                    destination_fold = CompactionDestinationFold{
+                        selected->resident, claimed.size(), std::nullopt};
+                    claimed.push_back(selected->resident);
+                    oversized_bottom_fold = true;
+                    std::cerr << "[tiering] rolling-oversized-fold-claim source-tier=" << t
+                              << " destination-tier=" << t + 1 << " resident=" << selected->resident
+                              << " incoming-runs=" << destination_fold->upstream_disk_input_count
+                              << " resident-pages=" << selected->resident_pages
+                              << " incoming-pages=" << selected->incoming_pages
+                              << " exact-carry=" << c.exact_carry
+                              << " existing-id-window=2 incoming-intermediate=0\n";
+                }
+            }
             merge_source_levels = {source_routing_level};
             if (source_fusion) merge_source_levels.push_back(source_fusion->upstream_source_level);
             source_physical_runs = claimed.size();
@@ -6370,7 +6404,9 @@ bool Database::TryCompactOneTier() {
                         trl_map_->PrepareLevelForActiveIncoming(
                             static_cast<uint32_t>(merge_out_li),
                             active_incoming_bound, active_incoming_keff,
-                            &active_incoming_drain_hold);
+                            &active_incoming_drain_hold,
+                            stable_young_value ? std::nullopt
+                                               : std::optional<uint16_t>(out_num));
                     if (prepared ==
                         TRLMap::RegenerationCapacityResult::kImpossible) {
                         std::cerr
@@ -6960,10 +6996,12 @@ bool Database::TryCompactOneTier() {
                 scan_optional_l0_generation_.compare_exchange_strong(
                     optional_l0_generation, 0, std::memory_order_relaxed);
             if (destination_fold) {
-                std::cerr << "[tiering] preterminal-fold-commit source-tier=" << t
+                std::cerr << (oversized_bottom_fold
+                              ? "[tiering] rolling-oversized-fold-commit source-tier="
+                              : "[tiering] preterminal-fold-commit source-tier=") << t
                           << " out=" << metadata_opt->bucket_id
                           << " retired-resident=" << destination_fold->resident_value
-                          << " bottom-untouched=1\n";
+                          << " bottom-untouched=" << !oversized_bottom_fold << '\n';
             }
             if (source_fusion)
                 upper_cohort_fusions_.fetch_add(1, std::memory_order_relaxed);

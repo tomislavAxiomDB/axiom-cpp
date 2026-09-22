@@ -798,9 +798,15 @@ public:
     // parents they touch and immediately write into the successors, allowing
     // the migration to run inside the producing compaction instead of as a
     // serialized post-merge copy.
+    // fresh_output_value, when supplied, is exclusively owned by this claim
+    // and has no resident routes. Its full-hash stream starts at the current
+    // contract width in the successor snapshot; old residents keep their
+    // known bits. A K-only increase uses the same parent-local migration with
+    // one successor per parent, not a serial whole-level repack.
     RegenerationCapacityResult PrepareLevelForActiveIncoming(
         uint32_t level_idx, uint64_t active_population_bound,
-        uint32_t desired_keff, uint64_t* drain_hold_token);
+        uint32_t desired_keff, uint64_t* drain_hold_token,
+        std::optional<uint16_t> fresh_output_value = std::nullopt);
     // Release only the exact compaction-owned migration returned above. The
     // epoch token prevents stale cleanup from releasing a later migration on
     // the same reusable physical level.
@@ -1609,7 +1615,8 @@ private:
                             uint32_t regeneration_keff_target = 0,
                             bool full_hash_regeneration = false,
                             uint32_t quotient_bsp_target = 0,
-                            bool hold_background_drain = false);
+                            bool hold_background_drain = false,
+                            std::optional<uint16_t> fresh_output_value = std::nullopt);
 
     // Narrow trigger: fill (avg entries/slot) below this fraction of a full slot
     // triggers a halving of bitspace. Held strictly below the widen fill ratio
@@ -1907,7 +1914,8 @@ private:
                                  int relad_level = -1, int resized_empty_level = -1,
                                  bool lazy_regeneration_widen = false,
                                  bool full_hash_regeneration = false,
-                                 bool hold_background_drain = false);
+                                 bool hold_background_drain = false,
+                                 std::optional<uint16_t> fresh_output_value = std::nullopt);
     // Publish a geometry/encoding change for a structurally empty level
     // without entering the map-wide migration namespace. If another level is
     // lazily migrating, its old-parent base must remain unchanged; completion

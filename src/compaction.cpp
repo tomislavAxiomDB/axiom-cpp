@@ -7261,7 +7261,8 @@ std::optional<BucketMetadata> CompactRuns(
         };
         const char* streaming = std::getenv("AXIOM_ROUTE_STREAMING");
         if (trl_map == nullptr || consumed_level_idx < 0 || consumed_level_idx2 >= 0 ||
-            source_fusion != nullptr || output_route_value.has_value() ||
+            (source_fusion != nullptr && (stable_destination_fold ||
+                source_fusion->lower_disk_input_count == 0)) || output_route_value.has_value() ||
             resident_input_value.has_value() || bottom_regeneration_keff != 0 ||
             (memory_inputs != nullptr && !memory_inputs->empty()) ||
             streaming == nullptr || std::strcmp(streaming, "1") != 0 ||
@@ -7277,6 +7278,10 @@ std::optional<BucketMetadata> CompactRuns(
         const auto levels = trl_map->GetLevelLayout();
         if (static_cast<size_t>(consumed_level_idx) >= levels.size())
             return reject("upstream routing level is absent");
+        if (source_fusion != nullptr &&
+            (source_fusion->upstream_source_level >= levels.size() ||
+             source_fusion->upstream_source_level == static_cast<uint32_t>(consumed_level_idx)))
+            return reject("exact-carry upstream routing level is invalid");
         const auto [destination_lo, destination_hi] =
             bucket_id_allocator->TierRange(static_cast<uint32_t>(output_tier));
         const auto destination = std::find_if(levels.begin(), levels.end(),
@@ -7287,6 +7292,7 @@ std::optional<BucketMetadata> CompactRuns(
             });
         if (destination_hi <= destination_lo || destination == levels.end() ||
             destination->levelIdx == static_cast<uint32_t>(consumed_level_idx) ||
+            (source_fusion != nullptr && destination->levelIdx == source_fusion->upstream_source_level) ||
             bucket_id_allocator->RouteValue(destination_fold->resident_value) < destination_lo ||
             static_cast<uint64_t>(bucket_id_allocator->RouteValue(destination_fold->resident_value)) >
                 static_cast<uint64_t>(destination_lo) + 1u) {
@@ -7315,13 +7321,18 @@ std::optional<BucketMetadata> CompactRuns(
             if (value == destination_fold->resident_value) ++resident_inputs;
             else if (bucket_id_allocator->RouteValue(value) >= upstream.valueMin &&
                      bucket_id_allocator->RouteValue(value) <= upstream.valueMax) ++upstream_inputs;
+            else if (source_fusion != nullptr &&
+                     bucket_id_allocator->RouteValue(value) >= levels[source_fusion->upstream_source_level].cfg.valueMin &&
+                     bucket_id_allocator->RouteValue(value) <= levels[source_fusion->upstream_source_level].cfg.valueMax)
+                ++upstream_inputs;
             else return reject("input is outside the resident and upstream cohort");
         }
         if (resident_inputs != 1 ||
             upstream_inputs != destination_fold->upstream_disk_input_count)
             return reject("resident/upstream input counts disagree");
         if (UpperCompactionFusionReadChunkBytes(
-                destination_fold->upstream_disk_input_count, input_bucket_ids.size(),
+                source_fusion ? source_fusion->unfused_disk_input_count :
+                    destination_fold->upstream_disk_input_count, input_bucket_ids.size(),
                 SortedRunReader::ResidentBufferBytes(false)) == 0)
             return reject("ordinary reader allowance cannot fund the resident cursor");
     }
@@ -7350,6 +7361,9 @@ std::optional<BucketMetadata> CompactRuns(
         const auto& upstream = levels[source_fusion->upstream_source_level].cfg;
         size_t lower_inputs = 0, upstream_inputs = 0;
         for (const auto& id : input_bucket_ids) {
+            if (destination_fold != nullptr &&
+                bucket_id_allocator->ParseBucketId(id) == destination_fold->resident_value)
+                continue; // Already validated as the sole complete destination resident.
             const uint32_t value = bucket_id_allocator->RouteValue(bucket_id_allocator->ParseBucketId(id));
             if (value >= lower.valueMin && value <= lower.valueMax) ++lower_inputs;
             else if (value >= upstream.valueMin && value <= upstream.valueMax) ++upstream_inputs;
@@ -10244,7 +10258,13 @@ std::optional<BucketMetadata> CompactRuns(
     const auto t_f3 = std::chrono::steady_clock::now();  // assembly+end-writes
     commit_trace.Mark("merge-metadata");
 
-    if (stable_destination_fold) {
+    if (destination_fold != nullptr) {
+        // A fresh-value absorption also needs exact durable supersession.
+        // With an exact carry, all original files survive until final commit.
+        // Reopening with both output and its resident source would leave
+        // equal min_seq envelopes that a later ordinary merge cannot rank.
+        // Reuse the existing complete-generation recovery record, binding a
+        // fresh output to itself rather than introducing a stable route ID.
         RunGeneration generation;
         generation.physical = output_bucket_uint16;
         generation.route_value = route_output_num;

@@ -1,0 +1,1680 @@
+[  0%] Building C object HdrHistogram_c/src/CMakeFiles/hdr_histogram_static.dir/hdr_encoding.c.o
+[  0%] Building CXX object axiom-build/lib/rinne/CMakeFiles/rinne_rt.dir/src/pool_allocator.cpp.o
+[  0%] Building C object HdrHistogram_c/src/CMakeFiles/hdr_histogram_static.dir/hdr_histogram.c.o
+[  0%] Building CXX object _deps/abseil-build/absl/base/CMakeFiles/absl_log_severity.dir/log_severity.cc.o
+[  0%] Building CXX object axiom-build/lib/rinne/CMakeFiles/rinne_rt.dir/src/rinne_rt.cpp.o
+[  0%] Building C object HdrHistogram_c/src/CMakeFiles/hdr_histogram_static.dir/hdr_histogram_log.c.o
+[  0%] Building C object HdrHistogram_c/src/CMakeFiles/hdr_histogram_static.dir/hdr_interval_recorder.c.o
+[  0%] Building CXX object _deps/abseil-build/absl/base/CMakeFiles/absl_spinlock_wait.dir/internal/spinlock_wait.cc.o
+[  0%] Building C object HdrHistogram_c/src/CMakeFiles/hdr_histogram_static.dir/hdr_thread.c.o
+[  0%] Building C object HdrHistogram_c/src/CMakeFiles/hdr_histogram_static.dir/hdr_time.c.o
+[  3%] Building C object HdrHistogram_c/src/CMakeFiles/hdr_histogram_static.dir/hdr_writer_reader_phaser.c.o
+[  6%] Building CXX object _deps/abseil-build/absl/time/CMakeFiles/absl_time_zone.dir/internal/cctz/src/time_zone_fixed.cc.o
+[  6%] Building CXX object _deps/abseil-build/absl/numeric/CMakeFiles/absl_int128.dir/int128.cc.o
+[  6%] Building CXX object _deps/abseil-build/absl/profiling/CMakeFiles/absl_exponential_biased.dir/internal/exponential_biased.cc.o
+[  6%] Building CXX object _deps/abseil-build/absl/time/CMakeFiles/absl_civil_time.dir/internal/cctz/src/civil_time_detail.cc.o
+[  6%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/common/debug.c.o
+[  9%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/common/entropy_common.c.o
+[  9%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/common/error_private.c.o
+[  9%] Building CXX object _deps/abseil-build/absl/time/CMakeFiles/absl_time_zone.dir/internal/cctz/src/time_zone_format.cc.o
+[  9%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/common/fse_decompress.c.o
+[  9%] Building CXX object _deps/abseil-build/absl/time/CMakeFiles/absl_time_zone.dir/internal/cctz/src/time_zone_if.cc.o
+[  9%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/common/pool.c.o
+[  9%] Linking CXX static library libabsl_spinlock_wait.a
+[  9%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/common/threading.c.o
+[  9%] Built target absl_spinlock_wait
+[  9%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/common/xxhash.c.o
+[  9%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/common/zstd_common.c.o
+[ 12%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/compress/fse_compress.c.o
+[ 12%] Linking CXX static library libabsl_exponential_biased.a
+In file included from /home/ubuntu/axiom-rolling-oversized/lib/rinne/include/pool_allocator.h:4,
+                 from /home/ubuntu/axiom-rolling-oversized/lib/rinne/src/rinne_rt.cpp:2:
+/home/ubuntu/axiom-rolling-oversized/lib/rinne/include/handle_table.h: In member function ‘uint64_t HandleTable::insert(uint64_t, uint8_t*)’:
+/home/ubuntu/axiom-rolling-oversized/lib/rinne/include/handle_table.h:82:43: warning: dereferencing type-punned pointer might break strict-aliasing rules [-Wstrict-aliasing]
+   82 |         *reinterpret_cast<std::uint64_t*>(&arena_[idx].addr_rc) =
+      |                                           ^~~~~~~~~~~~~~~~~~~~
+/home/ubuntu/axiom-rolling-oversized/lib/rinne/include/handle_table.h:84:43: warning: dereferencing type-punned pointer might break strict-aliasing rules [-Wstrict-aliasing]
+   84 |         *reinterpret_cast<std::uint64_t*>(&arena_[idx].local_pins) =
+      |                                           ^~~~~~~~~~~~~~~~~~~~~~~
+/home/ubuntu/axiom-rolling-oversized/lib/rinne/include/handle_table.h:86:43: warning: dereferencing type-punned pointer might break strict-aliasing rules [-Wstrict-aliasing]
+   86 |         *reinterpret_cast<std::uint64_t*>(&arena_[idx].packed) = value;
+      |                                           ^~~~~~~~~~~~~~~~~~~
+In file included from /home/ubuntu/axiom-rolling-oversized/lib/rinne/include/pool_allocator.h:4,
+                 from /home/ubuntu/axiom-rolling-oversized/lib/rinne/src/pool_allocator.cpp:2:
+/home/ubuntu/axiom-rolling-oversized/lib/rinne/include/handle_table.h: In member function ‘uint64_t HandleTable::insert(uint64_t, uint8_t*)’:
+/home/ubuntu/axiom-rolling-oversized/lib/rinne/include/handle_table.h:82:43: warning: dereferencing type-punned pointer might break strict-aliasing rules [-Wstrict-aliasing]
+   82 |         *reinterpret_cast<std::uint64_t*>(&arena_[idx].addr_rc) =
+      |                                           ^~~~~~~~~~~~~~~~~~~~
+/home/ubuntu/axiom-rolling-oversized/lib/rinne/include/handle_table.h:84:43: warning: dereferencing type-punned pointer might break strict-aliasing rules [-Wstrict-aliasing]
+   84 |         *reinterpret_cast<std::uint64_t*>(&arena_[idx].local_pins) =
+      |                                           ^~~~~~~~~~~~~~~~~~~~~~~
+/home/ubuntu/axiom-rolling-oversized/lib/rinne/include/handle_table.h:86:43: warning: dereferencing type-punned pointer might break strict-aliasing rules [-Wstrict-aliasing]
+   86 |         *reinterpret_cast<std::uint64_t*>(&arena_[idx].packed) = value;
+      |                                           ^~~~~~~~~~~~~~~~~~~
+[ 12%] Built target absl_exponential_biased
+[ 12%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/compress/hist.c.o
+[ 12%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/compress/huf_compress.c.o
+[ 12%] Linking CXX static library libabsl_log_severity.a
+[ 12%] Built target absl_log_severity
+/home/ubuntu/axiom-rolling-oversized/lib/rinne/src/rinne_rt.cpp: In function ‘void rinne_hfree(uint64_t)’:
+/home/ubuntu/axiom-rolling-oversized/lib/rinne/src/rinne_rt.cpp:77:29: warning: ignoring return value of ‘ssize_t write(int, const void*, size_t)’ declared with attribute ‘warn_unused_result’ [-Wunused-result]
+   77 |         if (fd >= 0) ::write(fd, buf, n);
+      |                      ~~~~~~~^~~~~~~~~~~~
+/home/ubuntu/axiom-rolling-oversized/lib/rinne/src/rinne_rt.cpp:80:33: warning: ignoring return value of ‘ssize_t write(int, const void*, size_t)’ declared with attribute ‘warn_unused_result’ [-Wunused-result]
+   80 |             if (fd >= 0) ::write(fd, msg, sizeof(msg)-1);
+      |                          ~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~
+/home/ubuntu/axiom-rolling-oversized/lib/rinne/src/rinne_rt.cpp: In function ‘size_t rinne_block_size(uint64_t)’:
+/home/ubuntu/axiom-rolling-oversized/lib/rinne/src/rinne_rt.cpp:105:33: warning: ignoring return value of ‘ssize_t write(int, const void*, size_t)’ declared with attribute ‘warn_unused_result’ [-Wunused-result]
+  105 |             if (fd >= 0) ::write(fd, buf, n);
+      |                          ~~~~~~~^~~~~~~~~~~~
+[ 12%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/compress/zstd_compress.c.o
+[ 12%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/compress/zstd_compress_literals.c.o
+/home/ubuntu/axiom-rolling-oversized/lib/rinne/src/pool_allocator.cpp: In lambda function:
+/home/ubuntu/axiom-rolling-oversized/lib/rinne/src/pool_allocator.cpp:246:26: warning: declaration of ‘expected’ shadows a previous local [-Wshadow]
+  246 |             std::uint8_t expected = 0;
+      |                          ^~~~~~~~
+/home/ubuntu/axiom-rolling-oversized/lib/rinne/src/pool_allocator.cpp:233:19: note: shadowed declaration is here
+  233 |     std::uint8_t* expected = nullptr;
+      |                   ^~~~~~~~
+[ 12%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/compress/zstd_compress_sequences.c.o
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/time/internal/cctz/src/time_zone_format.cc: In function ‘void absl::lts_20240116::time_internal::cctz::detail::{anonymous}::FormatTM(std::string*, const std::string&, const tm&)’:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/time/internal/cctz/src/time_zone_format.cc:224:35: warning: format not a string literal, format string not checked [-Wformat-nonliteral]
+  224 |     if (std::size_t len = strftime(&buf[0], buf_size, fmt.c_str(), &tm)) {
+      |                           ~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+[ 12%] Building CXX object _deps/abseil-build/absl/time/CMakeFiles/absl_time_zone.dir/internal/cctz/src/time_zone_impl.cc.o
+[ 12%] Linking C static library libhdr_histogram_static.a
+[ 12%] Built target hdr_histogram_static
+[ 12%] Building CXX object _deps/abseil-build/absl/base/CMakeFiles/absl_raw_logging_internal.dir/internal/raw_logging.cc.o
+[ 12%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/compress/zstd_compress_superblock.c.o
+[ 16%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/compress/zstd_double_fast.c.o
+[ 16%] Linking CXX static library libabsl_civil_time.a
+[ 16%] Building CXX object _deps/abseil-build/absl/time/CMakeFiles/absl_time_zone.dir/internal/cctz/src/time_zone_info.cc.o
+[ 16%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/compress/zstd_fast.c.o
+[ 16%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/compress/zstd_lazy.c.o
+[ 16%] Built target absl_civil_time
+[ 16%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/compress/zstd_ldm.c.o
+[ 16%] Linking CXX static library libabsl_int128.a
+[ 16%] Built target absl_int128
+[ 16%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/compress/zstd_opt.c.o
+[ 16%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/compress/zstdmt_compress.c.o
+[ 19%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/decompress/huf_decompress.c.o
+[ 22%] Linking CXX static library libabsl_raw_logging_internal.a
+[ 22%] Built target absl_raw_logging_internal
+[ 22%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/decompress/huf_decompress_amd64.S.o
+[ 22%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/decompress/zstd_ddict.c.o
+[ 22%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/decompress/zstd_decompress.c.o
+[ 22%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/decompress/zstd_decompress_block.c.o
+[ 22%] Building CXX object _deps/abseil-build/absl/time/CMakeFiles/absl_time_zone.dir/internal/cctz/src/time_zone_libc.cc.o
+[ 22%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/dictBuilder/cover.c.o
+[ 22%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/dictBuilder/divsufsort.c.o
+[ 25%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/dictBuilder/fastcover.c.o
+[ 25%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/dictBuilder/zdict.c.o
+[ 25%] Building CXX object _deps/abseil-build/absl/time/CMakeFiles/absl_time_zone.dir/internal/cctz/src/time_zone_lookup.cc.o
+[ 25%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/legacy/zstd_v01.c.o
+[ 29%] Building CXX object _deps/abseil-build/absl/time/CMakeFiles/absl_time_zone.dir/internal/cctz/src/time_zone_posix.cc.o
+[ 29%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/legacy/zstd_v02.c.o
+[ 29%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/legacy/zstd_v03.c.o
+[ 29%] Building CXX object _deps/abseil-build/absl/time/CMakeFiles/absl_time_zone.dir/internal/cctz/src/zone_info_source.cc.o
+[ 32%] Building CXX object _deps/abseil-build/absl/base/CMakeFiles/absl_base.dir/internal/cycleclock.cc.o
+[ 32%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/legacy/zstd_v04.c.o
+[ 32%] Linking CXX static library librinne_rt.a
+[ 32%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/legacy/zstd_v05.c.o
+[ 32%] Built target rinne_rt
+[ 32%] Building CXX object _deps/abseil-build/absl/base/CMakeFiles/absl_base.dir/internal/spinlock.cc.o
+[ 32%] Building CXX object _deps/abseil-build/absl/base/CMakeFiles/absl_throw_delegate.dir/internal/throw_delegate.cc.o
+[ 35%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/legacy/zstd_v06.c.o
+[ 35%] Building C object _deps/zstd-build/lib/CMakeFiles/libzstd_static.dir/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/legacy/zstd_v07.c.o
+[ 35%] Building CXX object _deps/abseil-build/absl/debugging/CMakeFiles/absl_debugging_internal.dir/internal/address_is_readable.cc.o
+/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/legacy/zstd_v01.c: In function ‘ZSTD_decompressSequences’:
+/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/legacy/zstd_v01.c:1849:35: warning: ‘dumpsLength’ may be used uninitialized [-Wmaybe-uninitialized]
+ 1849 |         seqState.dumpsEnd = dumps + dumpsLength;
+      |                             ~~~~~~^~~~~~~~~~~~~
+/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/legacy/zstd_v01.c:1825:23: note: ‘dumpsLength’ was declared here
+ 1825 |     size_t errorCode, dumpsLength;
+      |                       ^~~~~~~~~~~
+/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/legacy/zstd_v01.c:1849:35: warning: ‘dumps’ may be used uninitialized [-Wmaybe-uninitialized]
+ 1849 |         seqState.dumpsEnd = dumps + dumpsLength;
+      |                             ~~~~~~^~~~~~~~~~~~~
+/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/legacy/zstd_v01.c:1829:17: note: ‘dumps’ was declared here
+ 1829 |     const BYTE* dumps;
+      |                 ^~~~~
+/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/legacy/zstd_v01.c:1857:83: warning: ‘nbSeq’ may be used uninitialized [-Wmaybe-uninitialized]
+ 1857 |         for ( ; (FSE_reloadDStream(&(seqState.DStream)) <= FSE_DStream_completed) && (nbSeq>0) ; )
+      |                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~
+/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/legacy/zstd_v01.c:1828:9: note: ‘nbSeq’ was declared here
+ 1828 |     int nbSeq;
+      |         ^~~~~
+[ 35%] Building CXX object _deps/abseil-build/absl/debugging/CMakeFiles/absl_debugging_internal.dir/internal/elf_mem_image.cc.o
+In function ‘ZSTDv01_decodeLiteralsBlock’,
+    inlined from ‘ZSTD_decompressBlock’ at /home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/legacy/zstd_v01.c:1898:17:
+/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/legacy/zstd_v01.c:1504:20: warning: ‘litbp.origSize’ may be used uninitialized [-Wmaybe-uninitialized]
+ 1504 |             size_t rleSize = litbp.origSize;
+      |                    ^~~~~~~
+/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/legacy/zstd_v01.c: In function ‘ZSTD_decompressBlock’:
+/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/legacy/zstd_v01.c:1488:23: note: ‘litbp.origSize’ was declared here
+ 1488 |     blockProperties_t litbp;
+      |                       ^~~~~
+In function ‘ZSTDv01_decodeLiteralsBlock’,
+    inlined from ‘ZSTD_decompressBlock’ at /home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/legacy/zstd_v01.c:1898:17:
+/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/legacy/zstd_v01.c:1495:5: warning: ‘*(unsigned int *)((char *)&litbp + offsetof(blockProperties_t, blockType))’ may be used uninitialized [-Wmaybe-uninitialized]
+ 1495 |     switch(litbp.blockType)
+      |     ^~~~~~
+/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/legacy/zstd_v01.c: In function ‘ZSTD_decompressBlock’:
+/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/legacy/zstd_v01.c:1488:23: note: ‘*(unsigned int *)((char *)&litbp + offsetof(blockProperties_t, blockType))’ was declared here
+ 1488 |     blockProperties_t litbp;
+      |                       ^~~~~
+/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/legacy/zstd_v01.c: In function ‘ZSTDv01_decompressDCtx’:
+/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/legacy/zstd_v01.c:1935:9: warning: ‘*(unsigned int *)((char *)&blockProperties + offsetof(blockProperties_t, blockType))’ may be used uninitialized [-Wmaybe-uninitialized]
+ 1935 |         switch(blockProperties.blockType)
+      |         ^~~~~~
+/home/ubuntu/axiom-cpp/build/_deps/zstd-src/lib/legacy/zstd_v01.c:1917:23: note: ‘*(unsigned int *)((char *)&blockProperties + offsetof(blockProperties_t, blockType))’ was declared here
+ 1917 |     blockProperties_t blockProperties;
+      |                       ^~~~~~~~~~~~~~~
+[ 35%] Building CXX object _deps/abseil-build/absl/debugging/CMakeFiles/absl_debugging_internal.dir/internal/vdso_support.cc.o
+[ 38%] Linking CXX static library libabsl_throw_delegate.a
+[ 38%] Linking CXX static library libabsl_time_zone.a
+[ 38%] Built target absl_throw_delegate
+[ 38%] Building CXX object _deps/abseil-build/absl/types/CMakeFiles/absl_bad_variant_access.dir/bad_variant_access.cc.o
+[ 38%] Building CXX object _deps/abseil-build/absl/types/CMakeFiles/absl_bad_optional_access.dir/bad_optional_access.cc.o
+[ 38%] Built target absl_time_zone
+[ 38%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_cordz_functions.dir/internal/cordz_functions.cc.o
+[ 38%] Building CXX object _deps/abseil-build/absl/base/CMakeFiles/absl_base.dir/internal/sysinfo.cc.o
+[ 38%] Linking CXX static library libabsl_bad_optional_access.a
+[ 38%] Linking CXX static library libabsl_bad_variant_access.a
+[ 38%] Built target absl_bad_optional_access
+[ 38%] Built target absl_bad_variant_access
+[ 38%] Building CXX object _deps/abseil-build/absl/base/CMakeFiles/absl_base.dir/internal/thread_identity.cc.o
+[ 38%] Building CXX object _deps/abseil-build/absl/base/CMakeFiles/absl_base.dir/internal/unscaledcycleclock.cc.o
+[ 38%] Linking CXX static library libabsl_debugging_internal.a
+[ 38%] Built target absl_debugging_internal
+[ 38%] Building CXX object _deps/abseil-build/absl/debugging/CMakeFiles/absl_stacktrace.dir/stacktrace.cc.o
+[ 38%] Linking CXX static library libabsl_cordz_functions.a
+[ 38%] Built target absl_cordz_functions
+[ 41%] Linking CXX static library libabsl_stacktrace.a
+[ 41%] Built target absl_stacktrace
+[ 41%] Linking CXX static library libabsl_base.a
+[ 41%] Built target absl_base
+[ 41%] Building CXX object _deps/abseil-build/absl/base/CMakeFiles/absl_malloc_internal.dir/internal/low_level_alloc.cc.o
+[ 41%] Building CXX object _deps/abseil-build/absl/debugging/CMakeFiles/absl_demangle_internal.dir/internal/demangle.cc.o
+[ 41%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_strings_internal.dir/internal/utf8.cc.o
+[ 45%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_strings_internal.dir/internal/ostringstream.cc.o
+[ 45%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_string_view.dir/string_view.cc.o
+[ 45%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_strings_internal.dir/internal/escaping.cc.o
+[ 45%] Building CXX object _deps/abseil-build/absl/hash/CMakeFiles/absl_low_level_hash.dir/internal/low_level_hash.cc.o
+[ 45%] Building CXX object _deps/abseil-build/absl/hash/CMakeFiles/absl_city.dir/internal/city.cc.o
+[ 45%] Building CXX object _deps/abseil-build/absl/crc/CMakeFiles/absl_crc_cpu_detect.dir/internal/cpu_detect.cc.o
+[ 45%] Linking CXX static library libabsl_crc_cpu_detect.a
+[ 45%] Built target absl_crc_cpu_detect
+[ 45%] Building CXX object _deps/abseil-build/absl/crc/CMakeFiles/absl_crc_internal.dir/internal/crc.cc.o
+[ 45%] Building CXX object _deps/abseil-build/absl/crc/CMakeFiles/absl_crc_internal.dir/internal/crc_x86_arm_combined.cc.o
+[ 45%] Linking CXX static library libabsl_string_view.a
+[ 48%] Linking CXX static library libabsl_city.a
+[ 48%] Built target absl_string_view
+[ 48%] Built target absl_city
+[ 48%] Linking CXX static library libabsl_strings_internal.a
+[ 48%] Built target absl_strings_internal
+[ 48%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_strings.dir/ascii.cc.o
+[ 48%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_strings.dir/charconv.cc.o
+[ 51%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_strings.dir/escaping.cc.o
+[ 51%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_strings.dir/internal/damerau_levenshtein_distance.cc.o
+[ 51%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_strings.dir/internal/memutil.cc.o
+[ 51%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_strings.dir/internal/charconv_bigint.cc.o
+[ 51%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_strings.dir/internal/charconv_parse.cc.o
+[ 51%] Linking CXX static library libabsl_low_level_hash.a
+[ 51%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_strings.dir/internal/stringify_sink.cc.o
+[ 51%] Built target absl_low_level_hash
+[ 51%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_strings.dir/match.cc.o
+[ 54%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_strings.dir/numbers.cc.o
+[ 54%] Linking CXX static library libabsl_malloc_internal.a
+[ 54%] Built target absl_malloc_internal
+[ 54%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_strings.dir/str_cat.cc.o
+[ 54%] Building CXX object _deps/abseil-build/absl/synchronization/CMakeFiles/absl_graphcycles_internal.dir/internal/graphcycles.cc.o
+[ 54%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_strings.dir/str_replace.cc.o
+[ 54%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_strings.dir/str_split.cc.o
+[ 54%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_strings.dir/substitute.cc.o
+[ 54%] Linking CXX static library libabsl_demangle_internal.a
+[ 54%] Built target absl_demangle_internal
+[ 54%] Linking CXX static library libabsl_graphcycles_internal.a
+[ 54%] Built target absl_graphcycles_internal
+[ 54%] Linking CXX static library libabsl_strings.a
+[ 54%] Built target absl_strings
+[ 54%] Building CXX object _deps/abseil-build/absl/debugging/CMakeFiles/absl_symbolize.dir/symbolize.cc.o
+[ 54%] Building CXX object _deps/abseil-build/absl/time/CMakeFiles/absl_time.dir/civil_time.cc.o
+[ 58%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_str_format_internal.dir/internal/str_format/arg.cc.o
+[ 58%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_str_format_internal.dir/internal/str_format/bind.cc.o
+[ 58%] Building CXX object _deps/abseil-build/absl/time/CMakeFiles/absl_time.dir/clock.cc.o
+[ 58%] Building CXX object _deps/abseil-build/absl/hash/CMakeFiles/absl_hash.dir/internal/hash.cc.o
+[ 58%] Building CXX object _deps/abseil-build/absl/time/CMakeFiles/absl_time.dir/duration.cc.o
+[ 58%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_str_format_internal.dir/internal/str_format/float_conversion.cc.o
+[ 58%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_str_format_internal.dir/internal/str_format/extension.cc.o
+[ 58%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_str_format_internal.dir/internal/str_format/output.cc.o
+[ 58%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_str_format_internal.dir/internal/str_format/parser.cc.o
+[ 58%] Building CXX object _deps/abseil-build/absl/time/CMakeFiles/absl_time.dir/time.cc.o
+[ 58%] Building CXX object _deps/abseil-build/absl/time/CMakeFiles/absl_time.dir/format.cc.o
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/strings/internal/str_format/float_conversion.cc: In instantiation of ‘bool absl::lts_20240116::str_format_internal::{anonymous}::FallbackToSnprintf(Float, const absl::lts_20240116::str_format_internal::FormatConversionSpecImpl&, absl::lts_20240116::str_format_internal::FormatSinkImpl*) [with Float = long double]’:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/strings/internal/str_format/float_conversion.cc:1439:30:   required from here
+ 1439 |     return FallbackToSnprintf(v, conv, sink);
+      |            ~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/strings/internal/str_format/float_conversion.cc:982:47: warning: format not a string literal, argument types not checked [-Wformat-nonliteral]
+  982 |     int n = snprintf(&space[0], space.size(), fmt, w, p, v);
+      |                                               ^~~
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/strings/internal/str_format/float_conversion.cc: In instantiation of ‘bool absl::lts_20240116::str_format_internal::{anonymous}::FallbackToSnprintf(Float, const absl::lts_20240116::str_format_internal::FormatConversionSpecImpl&, absl::lts_20240116::str_format_internal::FormatSinkImpl*) [with Float = double]’:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/strings/internal/str_format/float_conversion.cc:1375:32:   required from ‘bool absl::lts_20240116::str_format_internal::{anonymous}::FloatToSink(Float, const absl::lts_20240116::str_format_internal::FormatConversionSpecImpl&, absl::lts_20240116::str_format_internal::FormatSinkImpl*) [with Float = double]’
+ 1375 |       return FallbackToSnprintf(v, conv, sink);
+      |              ~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/strings/internal/str_format/float_conversion.cc:1447:21:   required from here
+ 1447 |   return FloatToSink(static_cast<double>(v), conv, sink);
+      |          ~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/strings/internal/str_format/float_conversion.cc:982:47: warning: format not a string literal, argument types not checked [-Wformat-nonliteral]
+  982 |     int n = snprintf(&space[0], space.size(), fmt, w, p, v);
+      |                                               ^~~
+[ 61%] Linking CXX static library libabsl_hash.a
+[ 61%] Built target absl_hash
+[ 61%] Linking CXX static library libabsl_symbolize.a
+[ 61%] Built target absl_symbolize
+[ 61%] Linking CXX static library libabsl_time.a
+[ 61%] Built target absl_time
+[ 64%] Building CXX object _deps/abseil-build/absl/synchronization/CMakeFiles/absl_kernel_timeout_internal.dir/internal/kernel_timeout.cc.o
+[ 64%] Linking CXX static library libabsl_str_format_internal.a
+[ 64%] Built target absl_str_format_internal
+[ 67%] Linking CXX static library libabsl_crc_internal.a
+[ 67%] Built target absl_crc_internal
+[ 67%] Linking CXX static library libabsl_kernel_timeout_internal.a
+[ 67%] Building CXX object _deps/abseil-build/absl/crc/CMakeFiles/absl_crc32c.dir/crc32c.cc.o
+[ 67%] Building CXX object _deps/abseil-build/absl/crc/CMakeFiles/absl_crc32c.dir/internal/crc_memcpy_fallback.cc.o
+[ 67%] Building CXX object _deps/abseil-build/absl/crc/CMakeFiles/absl_crc32c.dir/internal/crc_memcpy_x86_arm_combined.cc.o
+[ 67%] Building CXX object _deps/abseil-build/absl/crc/CMakeFiles/absl_crc32c.dir/internal/crc_non_temporal_memcpy.cc.o
+[ 67%] Built target absl_kernel_timeout_internal
+[ 67%] Building CXX object _deps/abseil-build/absl/synchronization/CMakeFiles/absl_synchronization.dir/barrier.cc.o
+[ 70%] Building CXX object _deps/abseil-build/absl/synchronization/CMakeFiles/absl_synchronization.dir/blocking_counter.cc.o
+[ 70%] Building CXX object _deps/abseil-build/absl/synchronization/CMakeFiles/absl_synchronization.dir/internal/create_thread_identity.cc.o
+[ 70%] Building CXX object _deps/abseil-build/absl/synchronization/CMakeFiles/absl_synchronization.dir/internal/futex_waiter.cc.o
+[ 70%] Building CXX object _deps/abseil-build/absl/synchronization/CMakeFiles/absl_synchronization.dir/internal/per_thread_sem.cc.o
+[ 70%] Building CXX object _deps/abseil-build/absl/synchronization/CMakeFiles/absl_synchronization.dir/internal/pthread_waiter.cc.o
+[ 70%] Building CXX object _deps/abseil-build/absl/synchronization/CMakeFiles/absl_synchronization.dir/internal/sem_waiter.cc.o
+[ 70%] Building CXX object _deps/abseil-build/absl/synchronization/CMakeFiles/absl_synchronization.dir/internal/win32_waiter.cc.o
+[ 70%] Building CXX object _deps/abseil-build/absl/synchronization/CMakeFiles/absl_synchronization.dir/notification.cc.o
+[ 70%] Building CXX object _deps/abseil-build/absl/synchronization/CMakeFiles/absl_synchronization.dir/internal/stdcpp_waiter.cc.o
+[ 74%] Building CXX object _deps/abseil-build/absl/synchronization/CMakeFiles/absl_synchronization.dir/internal/waiter_base.cc.o
+[ 74%] Building CXX object _deps/abseil-build/absl/synchronization/CMakeFiles/absl_synchronization.dir/mutex.cc.o
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/crc/internal/crc_memcpy_x86_arm_combined.cc: In function ‘void absl::lts_20240116::crc_internal::{anonymous}::LargeTailCopy(absl::lts_20240116::crc32c_t*, char**, const char**, size_t, size_t)’:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/crc/internal/crc_memcpy_x86_arm_combined.cc:94:31: warning: ignoring attributes on template argument ‘absl::lts_20240116::crc_internal::V128’ {aka ‘__m128i’} [-Wignored-attributes]
+   94 |   std::array<V128, vec_regions> data;
+      |                               ^
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/crc/internal/crc_memcpy_x86_arm_combined.cc: In member function ‘absl::lts_20240116::crc32c_t absl::lts_20240116::crc_internal::AcceleratedCrcMemcpyEngine<vec_regions, int_regions>::Compute(void*, const void*, std::size_t, absl::lts_20240116::crc32c_t) const’:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/crc/internal/crc_memcpy_x86_arm_combined.cc:241:31: warning: ignoring attributes on template argument ‘absl::lts_20240116::crc_internal::V128’ {aka ‘__m128i’} [-Wignored-attributes]
+  241 |   std::array<V128, vec_regions> vec_data;
+      |                               ^
+[ 74%] Linking CXX static library libabsl_synchronization.a
+[ 74%] Built target absl_synchronization
+[ 74%] Building CXX object _deps/abseil-build/absl/container/CMakeFiles/absl_hashtablez_sampler.dir/internal/hashtablez_sampler.cc.o
+[ 74%] Building CXX object _deps/abseil-build/absl/container/CMakeFiles/absl_hashtablez_sampler.dir/internal/hashtablez_sampler_force_weak_definition.cc.o
+[ 74%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_cordz_handle.dir/internal/cordz_handle.cc.o
+[ 77%] Linking CXX static library libabsl_crc32c.a
+[ 77%] Built target absl_crc32c
+[ 77%] Building CXX object _deps/abseil-build/absl/crc/CMakeFiles/absl_crc_cord_state.dir/internal/crc_cord_state.cc.o
+[ 77%] Linking CXX static library libabsl_hashtablez_sampler.a
+[ 77%] Built target absl_hashtablez_sampler
+[ 77%] Linking CXX static library libabsl_cordz_handle.a
+[ 77%] Building CXX object _deps/abseil-build/absl/container/CMakeFiles/absl_raw_hash_set.dir/internal/raw_hash_set.cc.o
+[ 77%] Built target absl_cordz_handle
+[ 77%] Linking CXX static library libabsl_raw_hash_set.a
+[ 77%] Built target absl_raw_hash_set
+[ 77%] Linking CXX static library libabsl_crc_cord_state.a
+[ 77%] Built target absl_crc_cord_state
+[ 77%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_cord_internal.dir/internal/cord_internal.cc.o
+[ 77%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_cord_internal.dir/internal/cord_rep_btree.cc.o
+[ 77%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_cord_internal.dir/internal/cord_rep_btree_navigator.cc.o
+[ 77%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_cord_internal.dir/internal/cord_rep_btree_reader.cc.o
+[ 77%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_cord_internal.dir/internal/cord_rep_crc.cc.o
+[ 77%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_cord_internal.dir/internal/cord_rep_consume.cc.o
+[ 77%] Linking C static library libzstd.a
+[ 77%] Built target libzstd_static
+[ 80%] Linking CXX static library libabsl_cord_internal.a
+[ 80%] Built target absl_cord_internal
+[ 80%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_cordz_info.dir/internal/cordz_info.cc.o
+[ 80%] Linking CXX static library libabsl_cordz_info.a
+[ 80%] Built target absl_cordz_info
+[ 80%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_cord.dir/cord.cc.o
+[ 80%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_cord.dir/cord_analysis.cc.o
+[ 80%] Building CXX object _deps/abseil-build/absl/strings/CMakeFiles/absl_cord.dir/cord_buffer.cc.o
+[ 83%] Linking CXX static library libabsl_cord.a
+[ 83%] Built target absl_cord
+[ 83%] Building CXX object axiom-build/CMakeFiles/axiom_core.dir/src/storage_io.cpp.o
+[ 83%] Building CXX object axiom-build/CMakeFiles/axiom_core.dir/src/trl_segment_io.cpp.o
+[ 87%] Building CXX object axiom-build/CMakeFiles/axiom_core.dir/src/trl_map.cpp.o
+[ 87%] Building CXX object axiom-build/CMakeFiles/axiom_core.dir/src/varint.cpp.o
+[ 87%] Building CXX object axiom-build/CMakeFiles/axiom_core.dir/src/memtable.cpp.o
+[ 87%] Building CXX object axiom-build/CMakeFiles/axiom_core.dir/src/flush.cpp.o
+[ 87%] Building CXX object axiom-build/CMakeFiles/axiom_core.dir/src/parallel_flush.cpp.o
+[ 87%] Building CXX object axiom-build/CMakeFiles/axiom_core.dir/src/flush_range_writer.cpp.o
+[ 87%] Building CXX object axiom-build/CMakeFiles/axiom_core.dir/src/compaction_executor.cpp.o
+[ 90%] Building CXX object axiom-build/CMakeFiles/axiom_core.dir/src/flush_sort_executor.cpp.o
+[ 90%] Building CXX object axiom-build/CMakeFiles/axiom_core.dir/src/compaction_read_pipeline.cpp.o
+[ 90%] Building CXX object axiom-build/CMakeFiles/axiom_core.dir/src/sorted_run_reader.cpp.o
+[ 90%] Building CXX object axiom-build/CMakeFiles/axiom_core.dir/src/compaction_route_pipeline.cpp.o
+[ 90%] Building CXX object axiom-build/CMakeFiles/axiom_core.dir/src/database.cpp.o
+[ 90%] Building CXX object axiom-build/CMakeFiles/axiom_core.dir/src/rolling_tiers.cpp.o
+[ 93%] Building CXX object axiom-build/CMakeFiles/axiom_core.dir/src/database_scan.cpp.o
+[ 93%] Building CXX object axiom-build/CMakeFiles/axiom_core.dir/src/wal.cpp.o
+/home/ubuntu/axiom-rolling-oversized/src/storage_io.cpp: In member function ‘bool axiom::storage::{anonymous}::Volume::ReadFrame(uint64_t, uint64_t, Frame&)’:
+/home/ubuntu/axiom-rolling-oversized/src/storage_io.cpp:273:44: warning: declaration of ‘position’ shadows a member of ‘axiom::storage::{anonymous}::Volume’ [-Wshadow]
+  273 |     bool ReadFrame(uint64_t bank, uint64_t position, Frame& frame) {
+      |                                   ~~~~~~~~~^~~~~~~~
+/home/ubuntu/axiom-rolling-oversized/src/storage_io.cpp:460:42: note: shadowed declaration is here
+  460 |     uint64_t epoch = 0, active_bank = 1, position = 0, sequence = 0;
+      |                                          ^~~~~~~~
+[ 93%] Building CXX object axiom-build/CMakeFiles/axiom_core.dir/src/dump_metadata.cpp.o
+[ 93%] Building CXX object axiom-build/CMakeFiles/axiom_core.dir/src/bucket_metadata.cpp.o
+[ 93%] Building CXX object axiom-build/CMakeFiles/axiom_core.dir/src/run_generation.cpp.o
+In file included from /home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/btree_map.h:57,
+                 from /home/ubuntu/axiom-rolling-oversized/include/database.h:39,
+                 from /home/ubuntu/axiom-rolling-oversized/src/rolling_tiers.cpp:1:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h: In constructor ‘absl::lts_20240116::container_internal::key_compare_adapter<Compare, Key>::checked_compare::checked_compare(Compare)’:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h:227:29: warning: declaration of ‘comp’ shadows a member of ‘absl::lts_20240116::container_internal::key_compare_adapter<Compare, Key>::checked_compare’ [-Wshadow]
+  227 |     checked_compare(Compare comp) : Base(std::move(comp)) {}  // NOLINT
+      |                     ~~~~~~~~^~~~
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h:209:17: note: shadowed declaration is here
+  209 |     using Base::comp;
+      |                 ^~~~
+In file included from /home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/btree_map.h:57,
+                 from /home/ubuntu/axiom-rolling-oversized/include/database.h:39,
+                 from /home/ubuntu/axiom-rolling-oversized/src/database_scan.cpp:24:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h: In constructor ‘absl::lts_20240116::container_internal::key_compare_adapter<Compare, Key>::checked_compare::checked_compare(Compare)’:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h:227:29: warning: declaration of ‘comp’ shadows a member of ‘absl::lts_20240116::container_internal::key_compare_adapter<Compare, Key>::checked_compare’ [-Wshadow]
+  227 |     checked_compare(Compare comp) : Base(std::move(comp)) {}  // NOLINT
+      |                     ~~~~~~~~^~~~
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h:209:17: note: shadowed declaration is here
+  209 |     using Base::comp;
+      |                 ^~~~
+In file included from /home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/btree_map.h:57,
+                 from /home/ubuntu/axiom-rolling-oversized/include/database.h:39,
+                 from /home/ubuntu/axiom-rolling-oversized/src/database.cpp:8:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h: In constructor ‘absl::lts_20240116::container_internal::key_compare_adapter<Compare, Key>::checked_compare::checked_compare(Compare)’:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h:227:29: warning: declaration of ‘comp’ shadows a member of ‘absl::lts_20240116::container_internal::key_compare_adapter<Compare, Key>::checked_compare’ [-Wshadow]
+  227 |     checked_compare(Compare comp) : Base(std::move(comp)) {}  // NOLINT
+      |                     ~~~~~~~~^~~~
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h:209:17: note: shadowed declaration is here
+  209 |     using Base::comp;
+      |                 ^~~~
+/home/ubuntu/axiom-rolling-oversized/src/trl_map.cpp: In member function ‘bool axiom::TRLMap::WidenLevelBitspace(size_t, bool, bool, uint32_t, bool, uint32_t, bool, std::optional<short unsigned int>)’:
+/home/ubuntu/axiom-rolling-oversized/src/trl_map.cpp:5464:24: warning: declaration of ‘bsp_new’ shadows a previous local [-Wshadow]
+ 5464 |         const uint32_t bsp_new = new_cfgs[level_index].bitSpacePower;
+      |                        ^~~~~~~
+/home/ubuntu/axiom-rolling-oversized/src/trl_map.cpp:5405:14: note: shadowed declaration is here
+ 5405 |     uint32_t bsp_new = bsp_old + 1u;
+      |              ^~~~~~~
+/home/ubuntu/axiom-rolling-oversized/src/trl_map.cpp: In lambda function:
+/home/ubuntu/axiom-rolling-oversized/src/trl_map.cpp:9608:48: warning: declaration of ‘st’ shadows a previous local [-Wshadow]
+ 9608 |     auto rebuild_chunk = [&](const LevelState& st, uint64_t cidx,
+      |                              ~~~~~~~~~~~~~~~~~~^~
+/home/ubuntu/axiom-rolling-oversized/src/trl_map.cpp:9581:23: note: shadowed declaration is here
+ 9581 |     const LevelState& st = lay.levels[levelIdx];
+      |                       ^~
+/home/ubuntu/axiom-rolling-oversized/src/rolling_tiers.cpp: In member function ‘std::optional<axiom::Database::RollingResidentFold> axiom::Database::SelectOversizedRollingResident(uint32_t, const std::vector<unsigned int>&) const’:
+/home/ubuntu/axiom-rolling-oversized/src/rolling_tiers.cpp:153:5: error: ‘CompactionCohortOrder’ was not declared in this scope
+  153 |     CompactionCohortOrder older, newer;
+      |     ^~~~~~~~~~~~~~~~~~~~~
+/home/ubuntu/axiom-rolling-oversized/src/rolling_tiers.cpp:154:5: error: ‘older’ was not declared in this scope; did you mean ‘tolower’?
+  154 |     older.Observe(residents.front().min_seq, residents.front().max_seq);
+      |     ^~~~~
+      |     tolower
+[ 93%] Building CXX object axiom-build/CMakeFiles/axiom_core.dir/src/heap_accounting.cpp.o
+/home/ubuntu/axiom-rolling-oversized/src/rolling_tiers.cpp:158:9: error: ‘newer’ was not declared in this scope
+  158 |         newer.Observe(sequence->first, sequence->second);
+      |         ^~~~~
+/home/ubuntu/axiom-rolling-oversized/src/rolling_tiers.cpp:160:31: error: ‘newer’ was not declared in this scope
+  160 |     if (!older.StrictlyBefore(newer)) return std::nullopt;
+      |                               ^~~~~
+/home/ubuntu/axiom-rolling-oversized/src/trl_map.cpp: In member function ‘uint64_t axiom::TRLMap::MutatePublishedRoutesBySortedProvenanceWidthFrozen(const uint64_t*, uint8_t*, size_t, size_t, const std::vector<short unsigned int>&, uint16_t, uint8_t*, bool, bool, PublishedChunkLockStats*)’:
+/home/ubuntu/axiom-rolling-oversized/src/trl_map.cpp:13233:30: warning: declaration of ‘request_chunk’ shadows a previous local [-Wshadow]
+13233 |                     uint64_t request_chunk = 0;
+      |                              ^~~~~~~~~~~~~
+/home/ubuntu/axiom-rolling-oversized/src/trl_map.cpp:13226:26: note: shadowed declaration is here
+13226 |                 uint64_t request_chunk = 0;
+      |                          ^~~~~~~~~~~~~
+/home/ubuntu/axiom-rolling-oversized/src/trl_map.cpp:13298:38: warning: declaration of ‘request_chunk’ shadows a previous local [-Wshadow]
+13298 |                             uint64_t request_chunk = 0;
+      |                                      ^~~~~~~~~~~~~
+/home/ubuntu/axiom-rolling-oversized/src/trl_map.cpp:13226:26: note: shadowed declaration is here
+13226 |                 uint64_t request_chunk = 0;
+      |                          ^~~~~~~~~~~~~
+/home/ubuntu/axiom-rolling-oversized/src/trl_map.cpp:13327:38: warning: declaration of ‘request_chunk’ shadows a previous local [-Wshadow]
+13327 |                             uint64_t request_chunk = 0;
+      |                                      ^~~~~~~~~~~~~
+/home/ubuntu/axiom-rolling-oversized/src/trl_map.cpp:13226:26: note: shadowed declaration is here
+13226 |                 uint64_t request_chunk = 0;
+      |                          ^~~~~~~~~~~~~
+/home/ubuntu/axiom-rolling-oversized/src/trl_map.cpp:13408:34: warning: declaration of ‘request_chunk’ shadows a previous local [-Wshadow]
+13408 |                         uint64_t request_chunk = 0;
+      |                                  ^~~~~~~~~~~~~
+/home/ubuntu/axiom-rolling-oversized/src/trl_map.cpp:13226:26: note: shadowed declaration is here
+13226 |                 uint64_t request_chunk = 0;
+      |                          ^~~~~~~~~~~~~
+[ 96%] Building CXX object axiom-build/CMakeFiles/axiom_core.dir/src/compaction.cpp.o
+[ 96%] Building CXX object axiom-build/CMakeFiles/axiom_core.dir/src/bucket_id_allocator.cpp.o
+[ 96%] Building CXX object axiom-build/CMakeFiles/axiom_core.dir/src/process_memory.cpp.o
+gmake[3]: *** [axiom-build/CMakeFiles/axiom_core.dir/build.make:275: axiom-build/CMakeFiles/axiom_core.dir/src/rolling_tiers.cpp.o] Error 1
+gmake[3]: *** Waiting for unfinished jobs....
+/home/ubuntu/axiom-rolling-oversized/src/compaction.cpp: In member function ‘void axiom::{anonymous}::RunCursor::RefreshKeyPrefix(bool)’:
+/home/ubuntu/axiom-rolling-oversized/src/compaction.cpp:270:27: warning: declaration of ‘key’ shadows a member of ‘axiom::{anonymous}::RunCursor’ [-Wshadow]
+  270 |             const MemSpan key = Key();
+      |                           ^~~
+/home/ubuntu/axiom-rolling-oversized/src/compaction.cpp:230:26: note: shadowed declaration is here
+  230 |     std::vector<uint8_t> key;
+      |                          ^~~
+/home/ubuntu/axiom-rolling-oversized/src/compaction.cpp: At global scope:
+/home/ubuntu/axiom-rolling-oversized/src/compaction.cpp:182:6: warning: ‘bool axiom::{anonymous}::DiscoverRunPaths(const std::string&, const std::string&, std::vector<std::__cxx11::basic_string<char> >&, std::string&, std::error_code&)’ defined but not used [-Wunused-function]
+  182 | bool DiscoverRunPaths(const std::string& data_directory,
+      |      ^~~~~~~~~~~~~~~~
+gmake[2]: *** [CMakeFiles/Makefile2:1608: axiom-build/CMakeFiles/axiom_core.dir/all] Error 2
+gmake[1]: *** [CMakeFiles/Makefile2:1544: CMakeFiles/ycsb.dir/rule] Error 2
+gmake: *** [Makefile:189: ycsb] Error 2
+[  0%] Built target absl_spinlock_wait
+[  0%] Built target absl_log_severity
+[  0%] Built target rinne_rt
+[  3%] Built target absl_exponential_biased
+[  3%] Built target hdr_histogram_static
+[  3%] Built target absl_int128
+[  3%] Built target absl_civil_time
+[  9%] Built target absl_time_zone
+[ 12%] Built target absl_raw_logging_internal
+[ 32%] Built target libzstd_static
+[ 32%] Built target absl_bad_optional_access
+[ 32%] Built target absl_bad_variant_access
+[ 32%] Built target absl_cordz_functions
+[ 35%] Built target absl_base
+[ 35%] Built target absl_debugging_internal
+[ 38%] Built target absl_throw_delegate
+[ 38%] Built target absl_demangle_internal
+[ 41%] Built target absl_city
+[ 41%] Built target absl_crc_cpu_detect
+[ 45%] Built target absl_malloc_internal
+[ 45%] Built target absl_stacktrace
+[ 48%] Built target absl_low_level_hash
+[ 48%] Built target absl_strings_internal
+[ 48%] Built target absl_string_view
+[ 48%] Built target absl_graphcycles_internal
+[ 51%] Built target absl_crc_internal
+[ 58%] Built target absl_strings
+[ 58%] Built target absl_symbolize
+[ 61%] Built target absl_hash
+[ 61%] Built target absl_time
+[ 64%] Built target absl_str_format_internal
+[ 67%] Built target absl_kernel_timeout_internal
+[ 70%] Built target absl_crc32c
+[ 70%] Built target absl_crc_cord_state
+[ 77%] Built target absl_synchronization
+[ 77%] Built target absl_cordz_handle
+[ 77%] Built target absl_hashtablez_sampler
+[ 80%] Built target absl_cord_internal
+[ 80%] Built target absl_raw_hash_set
+[ 80%] Built target absl_cordz_info
+[ 83%] Built target absl_cord
+[ 83%] Building CXX object axiom-build/CMakeFiles/axiom_core.dir/src/rolling_tiers.cpp.o
+In file included from /home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/btree_map.h:57,
+                 from /home/ubuntu/axiom-rolling-oversized/include/database.h:39,
+                 from /home/ubuntu/axiom-rolling-oversized/src/rolling_tiers.cpp:1:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h: In constructor ‘absl::lts_20240116::container_internal::key_compare_adapter<Compare, Key>::checked_compare::checked_compare(Compare)’:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h:227:29: warning: declaration of ‘comp’ shadows a member of ‘absl::lts_20240116::container_internal::key_compare_adapter<Compare, Key>::checked_compare’ [-Wshadow]
+  227 |     checked_compare(Compare comp) : Base(std::move(comp)) {}  // NOLINT
+      |                     ~~~~~~~~^~~~
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h:209:17: note: shadowed declaration is here
+  209 |     using Base::comp;
+      |                 ^~~~
+[ 83%] Linking CXX static library libaxiom_core.a
+[ 96%] Built target axiom_core
+[ 96%] Building CXX object CMakeFiles/ycsb.dir/core/acknowledged_counter_generator.cc.o
+[ 96%] Building CXX object CMakeFiles/ycsb.dir/core/basic_db.cc.o
+[ 96%] Building CXX object CMakeFiles/ycsb.dir/core/core_workload.cc.o
+[ 96%] Building CXX object CMakeFiles/ycsb.dir/core/db_factory.cc.o
+[ 96%] Building CXX object CMakeFiles/ycsb.dir/core/measurements.cc.o
+[100%] Building CXX object CMakeFiles/ycsb.dir/core/ycsbc.cc.o
+[100%] Building CXX object CMakeFiles/ycsb.dir/axiom/axiom_db.cc.o
+[100%] Building CXX object CMakeFiles/ycsb.dir/axiom/memory_ledger.cc.o
+[100%] Linking CXX executable ycsb
+[100%] Built target ycsb
+[  0%] Built target absl_log_severity
+[  0%] Built target absl_spinlock_wait
+[  0%] Built target rinne_rt
+[  0%] Built target absl_exponential_biased
+[  0%] Built target absl_int128
+[  0%] Built target absl_civil_time
+[  6%] Built target absl_time_zone
+[ 26%] Built target libzstd_static
+[ 30%] Built target absl_raw_logging_internal
+[ 33%] Built target absl_throw_delegate
+[ 33%] Built target absl_bad_variant_access
+[ 33%] Built target absl_bad_optional_access
+[ 33%] Built target absl_debugging_internal
+[ 36%] Built target absl_base
+[ 36%] Built target absl_cordz_functions
+[ 40%] Built target absl_stacktrace
+[ 40%] Built target absl_demangle_internal
+[ 40%] Built target absl_malloc_internal
+[ 43%] Built target absl_city
+[ 43%] Built target absl_crc_cpu_detect
+[ 43%] Built target absl_string_view
+[ 46%] Built target absl_strings_internal
+[ 46%] Built target absl_low_level_hash
+[ 46%] Built target absl_graphcycles_internal
+[ 50%] Built target absl_crc_internal
+[ 56%] Built target absl_strings
+[ 56%] Built target absl_symbolize
+[ 60%] Built target absl_hash
+[ 60%] Built target absl_time
+[ 63%] Built target absl_str_format_internal
+[ 66%] Built target absl_kernel_timeout_internal
+[ 70%] Built target absl_crc32c
+[ 70%] Built target absl_crc_cord_state
+[ 76%] Built target absl_synchronization
+[ 76%] Built target absl_hashtablez_sampler
+[ 76%] Built target absl_cordz_handle
+[ 80%] Built target absl_cord_internal
+[ 80%] Built target absl_raw_hash_set
+[ 80%] Built target absl_cordz_info
+[ 83%] Built target absl_cord
+[ 96%] Built target axiom_core
+[ 96%] Building CXX object axiom-build/CMakeFiles/test_rolling_resident_fold.dir/tests/test_rolling_resident_fold.cpp.o
+In file included from /home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/btree_map.h:57,
+                 from /home/ubuntu/axiom-rolling-oversized/include/database.h:39,
+                 from /home/ubuntu/axiom-rolling-oversized/tests/test_rolling_resident_fold.cpp:3:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h: In constructor ‘absl::lts_20240116::container_internal::key_compare_adapter<Compare, Key>::checked_compare::checked_compare(Compare)’:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h:227:29: warning: declaration of ‘comp’ shadows a member of ‘absl::lts_20240116::container_internal::key_compare_adapter<Compare, Key>::checked_compare’ [-Wshadow]
+  227 |     checked_compare(Compare comp) : Base(std::move(comp)) {}  // NOLINT
+      |                     ~~~~~~~~^~~~
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h:209:17: note: shadowed declaration is here
+  209 |     using Base::comp;
+      |                 ^~~~
+[100%] Linking CXX executable test_rolling_resident_fold
+[100%] Built target test_rolling_resident_fold
+[  0%] Built target rinne_rt
+[  0%] Built target absl_log_severity
+[  0%] Built target absl_spinlock_wait
+[  0%] Built target absl_int128
+[  0%] Built target absl_civil_time
+[  0%] Built target absl_exponential_biased
+[  6%] Built target absl_time_zone
+[ 26%] Built target libzstd_static
+[ 30%] Built target absl_raw_logging_internal
+[ 33%] Built target absl_throw_delegate
+[ 33%] Built target absl_bad_optional_access
+[ 33%] Built target absl_debugging_internal
+[ 36%] Built target absl_base
+[ 36%] Built target absl_bad_variant_access
+[ 36%] Built target absl_cordz_functions
+[ 40%] Built target absl_stacktrace
+[ 40%] Built target absl_malloc_internal
+[ 40%] Built target absl_demangle_internal
+[ 43%] Built target absl_strings_internal
+[ 43%] Built target absl_string_view
+[ 46%] Built target absl_low_level_hash
+[ 46%] Built target absl_city
+[ 46%] Built target absl_crc_cpu_detect
+[ 46%] Built target absl_graphcycles_internal
+[ 50%] Built target absl_crc_internal
+[ 56%] Built target absl_strings
+[ 56%] Built target absl_symbolize
+[ 60%] Built target absl_hash
+[ 60%] Built target absl_time
+[ 63%] Built target absl_str_format_internal
+[ 66%] Built target absl_kernel_timeout_internal
+[ 70%] Built target absl_crc32c
+[ 70%] Built target absl_crc_cord_state
+[ 76%] Built target absl_synchronization
+[ 80%] Built target absl_cord_internal
+[ 80%] Built target absl_hashtablez_sampler
+[ 80%] Built target absl_cordz_handle
+[ 80%] Built target absl_raw_hash_set
+[ 80%] Built target absl_cordz_info
+[ 83%] Built target absl_cord
+[ 96%] Built target axiom_core
+[100%] Building CXX object axiom-build/CMakeFiles/test_trl_fresh_incoming.dir/tests/test_trl_fresh_incoming.cpp.o
+[100%] Linking CXX executable test_trl_fresh_incoming
+[100%] Built target test_trl_fresh_incoming
+[  0%] Built target rinne_rt
+[  0%] Built target absl_log_severity
+[  0%] Built target absl_spinlock_wait
+[  0%] Built target absl_int128
+[  0%] Built target absl_exponential_biased
+[  0%] Built target absl_civil_time
+[  6%] Built target absl_time_zone
+[ 27%] Built target libzstd_static
+[ 31%] Built target absl_raw_logging_internal
+[ 34%] Built target absl_throw_delegate
+[ 34%] Built target absl_bad_variant_access
+[ 37%] Built target absl_base
+[ 37%] Built target absl_bad_optional_access
+[ 37%] Built target absl_debugging_internal
+[ 37%] Built target absl_cordz_functions
+[ 37%] Built target absl_demangle_internal
+[ 41%] Built target absl_strings_internal
+[ 41%] Built target absl_malloc_internal
+[ 44%] Built target absl_city
+[ 44%] Built target absl_low_level_hash
+[ 44%] Built target absl_crc_cpu_detect
+[ 44%] Built target absl_string_view
+[ 48%] Built target absl_stacktrace
+[ 48%] Built target absl_graphcycles_internal
+[ 51%] Built target absl_crc_internal
+[ 58%] Built target absl_strings
+[ 58%] Built target absl_symbolize
+[ 62%] Built target absl_hash
+[ 62%] Built target absl_time
+[ 65%] Built target absl_str_format_internal
+[ 68%] Built target absl_kernel_timeout_internal
+[ 72%] Built target absl_crc32c
+[ 72%] Built target absl_crc_cord_state
+[ 79%] Built target absl_synchronization
+[ 79%] Built target absl_hashtablez_sampler
+[ 79%] Built target absl_cordz_handle
+[ 82%] Built target absl_cord_internal
+[ 82%] Built target absl_raw_hash_set
+[ 82%] Built target absl_cordz_info
+[ 86%] Built target absl_cord
+[100%] Built target axiom_core
+[100%] Building CXX object axiom-build/CMakeFiles/test_rolling_bottom.dir/tests/test_rolling_bottom.cpp.o
+In file included from /home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/btree_map.h:57,
+                 from /home/ubuntu/axiom-rolling-oversized/include/database.h:39,
+                 from /home/ubuntu/axiom-rolling-oversized/tests/test_rolling_bottom.cpp:2:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h: In constructor ‘absl::lts_20240116::container_internal::key_compare_adapter<Compare, Key>::checked_compare::checked_compare(Compare)’:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h:227:29: warning: declaration of ‘comp’ shadows a member of ‘absl::lts_20240116::container_internal::key_compare_adapter<Compare, Key>::checked_compare’ [-Wshadow]
+  227 |     checked_compare(Compare comp) : Base(std::move(comp)) {}  // NOLINT
+      |                     ~~~~~~~~^~~~
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h:209:17: note: shadowed declaration is here
+  209 |     using Base::comp;
+      |                 ^~~~
+[100%] Linking CXX executable test_rolling_bottom
+[100%] Built target test_rolling_bottom
+[  0%] Built target rinne_rt
+[  0%] Built target absl_log_severity
+[  0%] Built target absl_spinlock_wait
+[  0%] Built target absl_int128
+[  0%] Built target absl_exponential_biased
+[  0%] Built target absl_civil_time
+[  6%] Built target absl_time_zone
+[ 26%] Built target libzstd_static
+[ 30%] Built target absl_raw_logging_internal
+[ 33%] Built target absl_throw_delegate
+[ 33%] Built target absl_bad_variant_access
+[ 33%] Built target absl_debugging_internal
+[ 33%] Built target absl_cordz_functions
+[ 36%] Built target absl_base
+[ 36%] Built target absl_bad_optional_access
+[ 40%] Built target absl_stacktrace
+[ 40%] Built target absl_malloc_internal
+[ 40%] Built target absl_demangle_internal
+[ 43%] Built target absl_strings_internal
+[ 46%] Built target absl_city
+[ 46%] Built target absl_string_view
+[ 46%] Built target absl_crc_cpu_detect
+[ 46%] Built target absl_low_level_hash
+[ 46%] Built target absl_graphcycles_internal
+[ 50%] Built target absl_crc_internal
+[ 56%] Built target absl_strings
+[ 56%] Built target absl_symbolize
+[ 60%] Built target absl_hash
+[ 60%] Built target absl_time
+[ 63%] Built target absl_str_format_internal
+[ 66%] Built target absl_kernel_timeout_internal
+[ 70%] Built target absl_crc32c
+[ 70%] Built target absl_crc_cord_state
+[ 76%] Built target absl_synchronization
+[ 76%] Built target absl_hashtablez_sampler
+[ 76%] Built target absl_cordz_handle
+[ 80%] Built target absl_cord_internal
+[ 80%] Built target absl_raw_hash_set
+[ 80%] Built target absl_cordz_info
+[ 83%] Built target absl_cord
+[ 96%] Built target axiom_core
+[ 96%] Building CXX object axiom-build/CMakeFiles/test_upper_cohort_fusion.dir/tests/test_upper_cohort_fusion.cpp.o
+In file included from /home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/btree_map.h:57,
+                 from /home/ubuntu/axiom-rolling-oversized/include/database.h:39,
+                 from /home/ubuntu/axiom-rolling-oversized/tests/test_upper_cohort_fusion.cpp:4:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h: In constructor ‘absl::lts_20240116::container_internal::key_compare_adapter<Compare, Key>::checked_compare::checked_compare(Compare)’:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h:227:29: warning: declaration of ‘comp’ shadows a member of ‘absl::lts_20240116::container_internal::key_compare_adapter<Compare, Key>::checked_compare’ [-Wshadow]
+  227 |     checked_compare(Compare comp) : Base(std::move(comp)) {}  // NOLINT
+      |                     ~~~~~~~~^~~~
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h:209:17: note: shadowed declaration is here
+  209 |     using Base::comp;
+      |                 ^~~~
+[100%] Linking CXX executable test_upper_cohort_fusion
+[100%] Built target test_upper_cohort_fusion
+[  0%] Built target absl_log_severity
+[  0%] Built target absl_spinlock_wait
+[  0%] Built target rinne_rt
+[  0%] Built target absl_int128
+[  0%] Built target absl_exponential_biased
+[  0%] Built target absl_civil_time
+[  6%] Built target absl_time_zone
+[ 27%] Built target libzstd_static
+[ 31%] Built target absl_raw_logging_internal
+[ 34%] Built target absl_throw_delegate
+[ 34%] Built target absl_debugging_internal
+[ 34%] Built target absl_bad_variant_access
+[ 37%] Built target absl_bad_optional_access
+[ 37%] Built target absl_base
+[ 37%] Built target absl_cordz_functions
+[ 41%] Built target absl_stacktrace
+[ 41%] Built target absl_malloc_internal
+[ 41%] Built target absl_string_view
+[ 41%] Built target absl_demangle_internal
+[ 48%] Built target absl_strings_internal
+[ 48%] Built target absl_city
+[ 48%] Built target absl_crc_cpu_detect
+[ 48%] Built target absl_low_level_hash
+[ 48%] Built target absl_graphcycles_internal
+[ 51%] Built target absl_crc_internal
+[ 58%] Built target absl_strings
+[ 58%] Built target absl_symbolize
+[ 62%] Built target absl_hash
+[ 62%] Built target absl_time
+[ 65%] Built target absl_str_format_internal
+[ 68%] Built target absl_kernel_timeout_internal
+[ 72%] Built target absl_crc32c
+[ 79%] Built target absl_synchronization
+[ 79%] Built target absl_crc_cord_state
+[ 79%] Built target absl_cordz_handle
+[ 79%] Built target absl_hashtablez_sampler
+[ 82%] Built target absl_cord_internal
+[ 82%] Built target absl_raw_hash_set
+[ 82%] Built target absl_cordz_info
+[ 86%] Built target absl_cord
+[100%] Built target axiom_core
+[100%] Building CXX object axiom-build/CMakeFiles/test_young_run_fold.dir/tests/test_young_run_fold.cpp.o
+In file included from /home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/btree_map.h:57,
+                 from /home/ubuntu/axiom-rolling-oversized/include/database.h:39,
+                 from /home/ubuntu/axiom-rolling-oversized/tests/test_young_run_fold.cpp:7:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h: In constructor ‘absl::lts_20240116::container_internal::key_compare_adapter<Compare, Key>::checked_compare::checked_compare(Compare)’:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h:227:29: warning: declaration of ‘comp’ shadows a member of ‘absl::lts_20240116::container_internal::key_compare_adapter<Compare, Key>::checked_compare’ [-Wshadow]
+  227 |     checked_compare(Compare comp) : Base(std::move(comp)) {}  // NOLINT
+      |                     ~~~~~~~~^~~~
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h:209:17: note: shadowed declaration is here
+  209 |     using Base::comp;
+      |                 ^~~~
+/home/ubuntu/axiom-rolling-oversized/tests/test_young_run_fold.cpp: In lambda function:
+/home/ubuntu/axiom-rolling-oversized/tests/test_young_run_fold.cpp:430:25: warning: declaration of ‘map’ shadows a previous local [-Wshadow]
+  430 |             const auto* map = database.GetTRLMap();
+      |                         ^~~
+/home/ubuntu/axiom-rolling-oversized/tests/test_young_run_fold.cpp:364:15: note: shadowed declaration is here
+  364 |         auto* map = database.GetTRLMap();
+      |               ^~~
+[100%] Linking CXX executable test_young_run_fold
+[100%] Built target test_young_run_fold
+[  0%] Built target absl_spinlock_wait
+[  0%] Built target rinne_rt
+[  0%] Built target absl_log_severity
+[  0%] Built target absl_exponential_biased
+[  0%] Built target absl_int128
+[  0%] Built target absl_civil_time
+[  6%] Built target absl_time_zone
+[ 27%] Built target libzstd_static
+[ 31%] Built target absl_raw_logging_internal
+[ 34%] Built target absl_throw_delegate
+[ 34%] Built target absl_bad_variant_access
+[ 34%] Built target absl_bad_optional_access
+[ 34%] Built target absl_cordz_functions
+[ 37%] Built target absl_base
+[ 37%] Built target absl_debugging_internal
+[ 37%] Built target absl_malloc_internal
+[ 37%] Built target absl_demangle_internal
+[ 41%] Built target absl_strings_internal
+[ 41%] Built target absl_crc_cpu_detect
+[ 44%] Built target absl_string_view
+[ 44%] Built target absl_city
+[ 44%] Built target absl_low_level_hash
+[ 48%] Built target absl_stacktrace
+[ 48%] Built target absl_graphcycles_internal
+[ 51%] Built target absl_crc_internal
+[ 58%] Built target absl_strings
+[ 58%] Built target absl_symbolize
+[ 62%] Built target absl_hash
+[ 62%] Built target absl_time
+[ 65%] Built target absl_str_format_internal
+[ 68%] Built target absl_kernel_timeout_internal
+[ 72%] Built target absl_crc32c
+[ 79%] Built target absl_synchronization
+[ 79%] Built target absl_crc_cord_state
+[ 79%] Built target absl_hashtablez_sampler
+[ 79%] Built target absl_cordz_handle
+[ 82%] Built target absl_cord_internal
+[ 82%] Built target absl_raw_hash_set
+[ 82%] Built target absl_cordz_info
+[ 86%] Built target absl_cord
+[100%] Built target axiom_core
+[100%] Building CXX object axiom-build/CMakeFiles/test_bottom_epoch_crash_recovery.dir/tests/test_bottom_epoch_crash_recovery.cpp.o
+In file included from /home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/btree_map.h:57,
+                 from /home/ubuntu/axiom-rolling-oversized/include/database.h:39,
+                 from /home/ubuntu/axiom-rolling-oversized/tests/test_bottom_epoch_crash_recovery.cpp:1:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h: In constructor ‘absl::lts_20240116::container_internal::key_compare_adapter<Compare, Key>::checked_compare::checked_compare(Compare)’:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h:227:29: warning: declaration of ‘comp’ shadows a member of ‘absl::lts_20240116::container_internal::key_compare_adapter<Compare, Key>::checked_compare’ [-Wshadow]
+  227 |     checked_compare(Compare comp) : Base(std::move(comp)) {}  // NOLINT
+      |                     ~~~~~~~~^~~~
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h:209:17: note: shadowed declaration is here
+  209 |     using Base::comp;
+      |                 ^~~~
+[100%] Linking CXX executable test_bottom_epoch_crash_recovery
+[100%] Built target test_bottom_epoch_crash_recovery
+[  0%] Built target rinne_rt
+[  0%] Built target absl_spinlock_wait
+[  0%] Built target absl_log_severity
+[  0%] Built target absl_int128
+[  0%] Built target absl_exponential_biased
+[  0%] Built target absl_civil_time
+[  6%] Built target absl_time_zone
+[ 26%] Built target libzstd_static
+[ 30%] Built target absl_raw_logging_internal
+[ 33%] Built target absl_throw_delegate
+[ 33%] Built target absl_bad_variant_access
+[ 33%] Built target absl_bad_optional_access
+[ 33%] Built target absl_cordz_functions
+[ 33%] Built target absl_debugging_internal
+[ 36%] Built target absl_base
+[ 40%] Built target absl_stacktrace
+[ 40%] Built target absl_malloc_internal
+[ 40%] Built target absl_demangle_internal
+[ 40%] Built target absl_string_view
+[ 43%] Built target absl_strings_internal
+[ 43%] Built target absl_low_level_hash
+[ 46%] Built target absl_city
+[ 46%] Built target absl_crc_cpu_detect
+[ 46%] Built target absl_graphcycles_internal
+[ 50%] Built target absl_crc_internal
+[ 56%] Built target absl_strings
+[ 56%] Built target absl_symbolize
+[ 60%] Built target absl_hash
+[ 63%] Built target absl_time
+[ 63%] Built target absl_str_format_internal
+[ 66%] Built target absl_kernel_timeout_internal
+[ 70%] Built target absl_crc32c
+[ 70%] Built target absl_crc_cord_state
+[ 76%] Built target absl_synchronization
+[ 76%] Built target absl_hashtablez_sampler
+[ 76%] Built target absl_cordz_handle
+[ 80%] Built target absl_cord_internal
+[ 80%] Built target absl_raw_hash_set
+[ 80%] Built target absl_cordz_info
+[ 83%] Built target absl_cord
+[ 96%] Built target axiom_core
+[ 96%] Building CXX object axiom-build/CMakeFiles/test_rolling_resident_fold.dir/tests/test_rolling_resident_fold.cpp.o
+In file included from /home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/btree_map.h:57,
+                 from /home/ubuntu/axiom-rolling-oversized/include/database.h:39,
+                 from /home/ubuntu/axiom-rolling-oversized/tests/test_rolling_resident_fold.cpp:3:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h: In constructor ‘absl::lts_20240116::container_internal::key_compare_adapter<Compare, Key>::checked_compare::checked_compare(Compare)’:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h:227:29: warning: declaration of ‘comp’ shadows a member of ‘absl::lts_20240116::container_internal::key_compare_adapter<Compare, Key>::checked_compare’ [-Wshadow]
+  227 |     checked_compare(Compare comp) : Base(std::move(comp)) {}  // NOLINT
+      |                     ~~~~~~~~^~~~
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h:209:17: note: shadowed declaration is here
+  209 |     using Base::comp;
+      |                 ^~~~
+[100%] Linking CXX executable test_rolling_resident_fold
+[100%] Built target test_rolling_resident_fold
+[  0%] Built target rinne_rt
+[  0%] Built target absl_spinlock_wait
+[  0%] Built target absl_log_severity
+[  0%] Built target absl_exponential_biased
+[  0%] Built target absl_int128
+[  0%] Built target absl_civil_time
+[  6%] Built target absl_time_zone
+[ 26%] Built target libzstd_static
+[ 30%] Built target absl_raw_logging_internal
+[ 33%] Built target absl_throw_delegate
+[ 33%] Built target absl_bad_variant_access
+[ 36%] Built target absl_base
+[ 36%] Built target absl_debugging_internal
+[ 36%] Built target absl_bad_optional_access
+[ 36%] Built target absl_cordz_functions
+[ 36%] Built target absl_demangle_internal
+[ 40%] Built target absl_stacktrace
+[ 43%] Built target absl_strings_internal
+[ 46%] Built target absl_city
+[ 46%] Built target absl_crc_cpu_detect
+[ 46%] Built target absl_string_view
+[ 46%] Built target absl_low_level_hash
+[ 46%] Built target absl_malloc_internal
+[ 50%] Built target absl_crc_internal
+[ 50%] Built target absl_graphcycles_internal
+[ 56%] Built target absl_strings
+[ 56%] Built target absl_symbolize
+[ 60%] Built target absl_hash
+[ 60%] Built target absl_time
+[ 63%] Built target absl_str_format_internal
+[ 66%] Built target absl_kernel_timeout_internal
+[ 70%] Built target absl_crc32c
+[ 70%] Built target absl_crc_cord_state
+[ 76%] Built target absl_synchronization
+[ 76%] Built target absl_cordz_handle
+[ 76%] Built target absl_hashtablez_sampler
+[ 80%] Built target absl_cord_internal
+[ 80%] Built target absl_raw_hash_set
+[ 80%] Built target absl_cordz_info
+[ 83%] Built target absl_cord
+[ 96%] Built target axiom_core
+[ 96%] Building CXX object axiom-build/CMakeFiles/test_rolling_resident_fold.dir/tests/test_rolling_resident_fold.cpp.o
+In file included from /home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/btree_map.h:57,
+                 from /home/ubuntu/axiom-rolling-oversized/include/database.h:39,
+                 from /home/ubuntu/axiom-rolling-oversized/tests/test_rolling_resident_fold.cpp:3:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h: In constructor ‘absl::lts_20240116::container_internal::key_compare_adapter<Compare, Key>::checked_compare::checked_compare(Compare)’:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h:227:29: warning: declaration of ‘comp’ shadows a member of ‘absl::lts_20240116::container_internal::key_compare_adapter<Compare, Key>::checked_compare’ [-Wshadow]
+  227 |     checked_compare(Compare comp) : Base(std::move(comp)) {}  // NOLINT
+      |                     ~~~~~~~~^~~~
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h:209:17: note: shadowed declaration is here
+  209 |     using Base::comp;
+      |                 ^~~~
+[100%] Linking CXX executable test_rolling_resident_fold
+[100%] Built target test_rolling_resident_fold
+[  3%] Built target hdr_histogram_static
+[  3%] Built target rinne_rt
+[  3%] Built target absl_spinlock_wait
+[  3%] Built target absl_log_severity
+[  3%] Built target absl_exponential_biased
+[  3%] Built target absl_int128
+[  3%] Built target absl_civil_time
+[  9%] Built target absl_time_zone
+[ 29%] Built target libzstd_static
+[ 32%] Built target absl_raw_logging_internal
+[ 35%] Built target absl_throw_delegate
+[ 35%] Built target absl_bad_variant_access
+[ 38%] Built target absl_base
+[ 38%] Built target absl_debugging_internal
+[ 38%] Built target absl_bad_optional_access
+[ 38%] Built target absl_cordz_functions
+[ 41%] Built target absl_stacktrace
+[ 41%] Built target absl_demangle_internal
+[ 45%] Built target absl_strings_internal
+[ 45%] Built target absl_malloc_internal
+[ 48%] Built target absl_string_view
+[ 48%] Built target absl_city
+[ 48%] Built target absl_low_level_hash
+[ 48%] Built target absl_crc_cpu_detect
+[ 48%] Built target absl_graphcycles_internal
+[ 51%] Built target absl_crc_internal
+[ 58%] Built target absl_strings
+[ 58%] Built target absl_symbolize
+[ 61%] Built target absl_hash
+[ 61%] Built target absl_time
+[ 64%] Built target absl_str_format_internal
+[ 67%] Built target absl_kernel_timeout_internal
+[ 70%] Built target absl_crc32c
+[ 77%] Built target absl_synchronization
+[ 77%] Built target absl_crc_cord_state
+[ 77%] Built target absl_cordz_handle
+[ 77%] Built target absl_hashtablez_sampler
+[ 80%] Built target absl_cord_internal
+[ 80%] Built target absl_raw_hash_set
+[ 80%] Built target absl_cordz_info
+[ 83%] Built target absl_cord
+[ 87%] Building CXX object axiom-build/CMakeFiles/axiom_core.dir/src/compaction.cpp.o
+/home/ubuntu/axiom-rolling-oversized/src/compaction.cpp: In member function ‘void axiom::{anonymous}::RunCursor::RefreshKeyPrefix(bool)’:
+/home/ubuntu/axiom-rolling-oversized/src/compaction.cpp:270:27: warning: declaration of ‘key’ shadows a member of ‘axiom::{anonymous}::RunCursor’ [-Wshadow]
+  270 |             const MemSpan key = Key();
+      |                           ^~~
+/home/ubuntu/axiom-rolling-oversized/src/compaction.cpp:230:26: note: shadowed declaration is here
+  230 |     std::vector<uint8_t> key;
+      |                          ^~~
+/home/ubuntu/axiom-rolling-oversized/src/compaction.cpp: At global scope:
+/home/ubuntu/axiom-rolling-oversized/src/compaction.cpp:182:6: warning: ‘bool axiom::{anonymous}::DiscoverRunPaths(const std::string&, const std::string&, std::vector<std::__cxx11::basic_string<char> >&, std::string&, std::error_code&)’ defined but not used [-Wunused-function]
+  182 | bool DiscoverRunPaths(const std::string& data_directory,
+      |      ^~~~~~~~~~~~~~~~
+[ 87%] Linking CXX static library libaxiom_core.a
+[ 96%] Built target axiom_core
+[ 96%] Linking CXX executable ycsb
+[100%] Built target ycsb
+[  0%] Built target rinne_rt
+[  0%] Built target absl_log_severity
+[  0%] Built target absl_spinlock_wait
+[  0%] Built target absl_exponential_biased
+[  0%] Built target absl_civil_time
+[  0%] Built target absl_int128
+[  6%] Built target absl_time_zone
+[ 26%] Built target libzstd_static
+[ 30%] Built target absl_raw_logging_internal
+[ 33%] Built target absl_throw_delegate
+[ 33%] Built target absl_bad_optional_access
+[ 33%] Built target absl_bad_variant_access
+[ 36%] Built target absl_base
+[ 36%] Built target absl_debugging_internal
+[ 36%] Built target absl_cordz_functions
+[ 40%] Built target absl_stacktrace
+[ 40%] Built target absl_malloc_internal
+[ 40%] Built target absl_demangle_internal
+[ 43%] Built target absl_strings_internal
+[ 43%] Built target absl_string_view
+[ 43%] Built target absl_crc_cpu_detect
+[ 46%] Built target absl_city
+[ 46%] Built target absl_low_level_hash
+[ 46%] Built target absl_graphcycles_internal
+[ 50%] Built target absl_crc_internal
+[ 56%] Built target absl_strings
+[ 56%] Built target absl_symbolize
+[ 60%] Built target absl_hash
+[ 60%] Built target absl_time
+[ 63%] Built target absl_str_format_internal
+[ 66%] Built target absl_kernel_timeout_internal
+[ 70%] Built target absl_crc32c
+[ 70%] Built target absl_crc_cord_state
+[ 76%] Built target absl_synchronization
+[ 76%] Built target absl_hashtablez_sampler
+[ 76%] Built target absl_cordz_handle
+[ 80%] Built target absl_cord_internal
+[ 80%] Built target absl_raw_hash_set
+[ 80%] Built target absl_cordz_info
+[ 83%] Built target absl_cord
+[ 96%] Built target axiom_core
+[100%] Linking CXX executable test_rolling_resident_fold
+[100%] Built target test_rolling_resident_fold
+[  0%] Built target absl_log_severity
+[  0%] Built target rinne_rt
+[  0%] Built target absl_spinlock_wait
+[  0%] Built target absl_exponential_biased
+[  0%] Built target absl_int128
+[  0%] Built target absl_civil_time
+[  6%] Built target absl_time_zone
+[ 27%] Built target libzstd_static
+[ 31%] Built target absl_raw_logging_internal
+[ 31%] Built target absl_bad_variant_access
+[ 31%] Built target absl_debugging_internal
+[ 31%] Built target absl_bad_optional_access
+[ 34%] Built target absl_throw_delegate
+[ 37%] Built target absl_base
+[ 37%] Built target absl_cordz_functions
+[ 41%] Built target absl_stacktrace
+[ 41%] Built target absl_malloc_internal
+[ 41%] Built target absl_string_view
+[ 41%] Built target absl_demangle_internal
+[ 44%] Built target absl_strings_internal
+[ 48%] Built target absl_city
+[ 48%] Built target absl_low_level_hash
+[ 48%] Built target absl_crc_cpu_detect
+[ 48%] Built target absl_graphcycles_internal
+[ 51%] Built target absl_crc_internal
+[ 58%] Built target absl_strings
+[ 58%] Built target absl_symbolize
+[ 62%] Built target absl_hash
+[ 62%] Built target absl_time
+[ 65%] Built target absl_str_format_internal
+[ 68%] Built target absl_kernel_timeout_internal
+[ 72%] Built target absl_crc32c
+[ 72%] Built target absl_crc_cord_state
+[ 79%] Built target absl_synchronization
+[ 79%] Built target absl_hashtablez_sampler
+[ 82%] Built target absl_cord_internal
+[ 82%] Built target absl_cordz_handle
+[ 82%] Built target absl_raw_hash_set
+[ 82%] Built target absl_cordz_info
+[ 86%] Built target absl_cord
+[100%] Built target axiom_core
+[100%] Linking CXX executable test_rolling_bottom
+[100%] Built target test_rolling_bottom
+[  0%] Built target rinne_rt
+[  0%] Built target absl_log_severity
+[  0%] Built target absl_spinlock_wait
+[  0%] Built target absl_exponential_biased
+[  0%] Built target absl_int128
+[  0%] Built target absl_civil_time
+[  6%] Built target absl_time_zone
+[ 26%] Built target libzstd_static
+[ 30%] Built target absl_raw_logging_internal
+[ 30%] Built target absl_bad_variant_access
+[ 30%] Built target absl_bad_optional_access
+[ 33%] Built target absl_throw_delegate
+[ 33%] Built target absl_debugging_internal
+[ 33%] Built target absl_cordz_functions
+[ 36%] Built target absl_base
+[ 40%] Built target absl_stacktrace
+[ 40%] Built target absl_demangle_internal
+[ 40%] Built target absl_malloc_internal
+[ 43%] Built target absl_strings_internal
+[ 43%] Built target absl_string_view
+[ 46%] Built target absl_city
+[ 46%] Built target absl_low_level_hash
+[ 46%] Built target absl_crc_cpu_detect
+[ 46%] Built target absl_graphcycles_internal
+[ 50%] Built target absl_crc_internal
+[ 56%] Built target absl_strings
+[ 56%] Built target absl_symbolize
+[ 60%] Built target absl_hash
+[ 60%] Built target absl_time
+[ 63%] Built target absl_str_format_internal
+[ 66%] Built target absl_kernel_timeout_internal
+[ 70%] Built target absl_crc32c
+[ 70%] Built target absl_crc_cord_state
+[ 76%] Built target absl_synchronization
+[ 76%] Built target absl_cordz_handle
+[ 76%] Built target absl_hashtablez_sampler
+[ 80%] Built target absl_cord_internal
+[ 80%] Built target absl_raw_hash_set
+[ 80%] Built target absl_cordz_info
+[ 83%] Built target absl_cord
+[ 96%] Built target axiom_core
+[100%] Linking CXX executable test_upper_cohort_fusion
+[100%] Built target test_upper_cohort_fusion
+[  0%] Built target rinne_rt
+[  0%] Built target absl_log_severity
+[  0%] Built target absl_spinlock_wait
+[  0%] Built target absl_exponential_biased
+[  0%] Built target absl_int128
+[  0%] Built target absl_civil_time
+[  6%] Built target absl_time_zone
+[ 27%] Built target libzstd_static
+[ 31%] Built target absl_raw_logging_internal
+[ 34%] Built target absl_throw_delegate
+[ 34%] Built target absl_bad_variant_access
+[ 34%] Built target absl_bad_optional_access
+[ 37%] Built target absl_base
+[ 37%] Built target absl_debugging_internal
+[ 37%] Built target absl_cordz_functions
+[ 37%] Built target absl_malloc_internal
+[ 37%] Built target absl_demangle_internal
+[ 41%] Built target absl_city
+[ 41%] Built target absl_string_view
+[ 44%] Built target absl_low_level_hash
+[ 44%] Built target absl_strings_internal
+[ 48%] Built target absl_stacktrace
+[ 48%] Built target absl_crc_cpu_detect
+[ 48%] Built target absl_graphcycles_internal
+[ 51%] Built target absl_crc_internal
+[ 58%] Built target absl_strings
+[ 58%] Built target absl_symbolize
+[ 62%] Built target absl_hash
+[ 62%] Built target absl_time
+[ 65%] Built target absl_str_format_internal
+[ 68%] Built target absl_kernel_timeout_internal
+[ 72%] Built target absl_crc32c
+[ 79%] Built target absl_synchronization
+[ 79%] Built target absl_crc_cord_state
+[ 79%] Built target absl_hashtablez_sampler
+[ 79%] Built target absl_cordz_handle
+[ 82%] Built target absl_cord_internal
+[ 82%] Built target absl_raw_hash_set
+[ 82%] Built target absl_cordz_info
+[ 86%] Built target absl_cord
+[100%] Built target axiom_core
+[100%] Linking CXX executable test_young_run_fold
+[100%] Built target test_young_run_fold
+[  0%] Built target absl_log_severity
+[  0%] Built target rinne_rt
+[  0%] Built target absl_spinlock_wait
+[  0%] Built target absl_int128
+[  0%] Built target absl_exponential_biased
+[  0%] Built target absl_civil_time
+[  6%] Built target absl_time_zone
+[ 27%] Built target libzstd_static
+[ 31%] Built target absl_raw_logging_internal
+[ 34%] Built target absl_throw_delegate
+[ 34%] Built target absl_bad_variant_access
+[ 34%] Built target absl_debugging_internal
+[ 37%] Built target absl_base
+[ 37%] Built target absl_bad_optional_access
+[ 37%] Built target absl_cordz_functions
+[ 41%] Built target absl_stacktrace
+[ 41%] Built target absl_demangle_internal
+[ 41%] Built target absl_malloc_internal
+[ 41%] Built target absl_string_view
+[ 44%] Built target absl_strings_internal
+[ 48%] Built target absl_city
+[ 48%] Built target absl_low_level_hash
+[ 48%] Built target absl_crc_cpu_detect
+[ 48%] Built target absl_graphcycles_internal
+[ 51%] Built target absl_crc_internal
+[ 58%] Built target absl_strings
+[ 58%] Built target absl_symbolize
+[ 62%] Built target absl_hash
+[ 62%] Built target absl_time
+[ 65%] Built target absl_str_format_internal
+[ 68%] Built target absl_kernel_timeout_internal
+[ 72%] Built target absl_crc32c
+[ 72%] Built target absl_crc_cord_state
+[ 79%] Built target absl_synchronization
+[ 79%] Built target absl_cordz_handle
+[ 79%] Built target absl_hashtablez_sampler
+[ 82%] Built target absl_cord_internal
+[ 82%] Built target absl_raw_hash_set
+[ 82%] Built target absl_cordz_info
+[ 86%] Built target absl_cord
+[100%] Built target axiom_core
+[100%] Linking CXX executable test_bottom_epoch_crash_recovery
+[100%] Built target test_bottom_epoch_crash_recovery
+[  0%] Built target rinne_rt
+[  0%] Built target absl_spinlock_wait
+[  0%] Built target absl_log_severity
+[  0%] Built target absl_int128
+[  0%] Built target absl_exponential_biased
+[  0%] Built target absl_civil_time
+[  6%] Built target absl_time_zone
+[ 27%] Built target libzstd_static
+[ 31%] Built target absl_raw_logging_internal
+[ 34%] Built target absl_throw_delegate
+[ 34%] Built target absl_bad_optional_access
+[ 34%] Built target absl_bad_variant_access
+[ 34%] Built target absl_debugging_internal
+[ 37%] Built target absl_base
+[ 37%] Built target absl_cordz_functions
+[ 41%] Built target absl_stacktrace
+[ 41%] Built target absl_demangle_internal
+[ 41%] Built target absl_malloc_internal
+[ 44%] Built target absl_strings_internal
+[ 48%] Built target absl_city
+[ 48%] Built target absl_crc_cpu_detect
+[ 48%] Built target absl_string_view
+[ 48%] Built target absl_low_level_hash
+[ 48%] Built target absl_graphcycles_internal
+[ 51%] Built target absl_crc_internal
+[ 58%] Built target absl_strings
+[ 58%] Built target absl_symbolize
+[ 62%] Built target absl_hash
+[ 62%] Built target absl_time
+[ 65%] Built target absl_str_format_internal
+[ 68%] Built target absl_kernel_timeout_internal
+[ 72%] Built target absl_crc32c
+[ 72%] Built target absl_crc_cord_state
+[ 79%] Built target absl_synchronization
+[ 79%] Built target absl_cordz_handle
+[ 79%] Built target absl_hashtablez_sampler
+[ 82%] Built target absl_cord_internal
+[ 82%] Built target absl_raw_hash_set
+[ 82%] Built target absl_cordz_info
+[ 86%] Built target absl_cord
+[100%] Built target axiom_core
+[100%] Building CXX object axiom-build/CMakeFiles/test_database_pool.dir/tests/test_database_pool.cpp.o
+In file included from /home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/btree_map.h:57,
+                 from /home/ubuntu/axiom-rolling-oversized/include/database.h:39,
+                 from /home/ubuntu/axiom-rolling-oversized/tests/test_database_pool.cpp:1:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h: In constructor ‘absl::lts_20240116::container_internal::key_compare_adapter<Compare, Key>::checked_compare::checked_compare(Compare)’:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h:227:29: warning: declaration of ‘comp’ shadows a member of ‘absl::lts_20240116::container_internal::key_compare_adapter<Compare, Key>::checked_compare’ [-Wshadow]
+  227 |     checked_compare(Compare comp) : Base(std::move(comp)) {}  // NOLINT
+      |                     ~~~~~~~~^~~~
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h:209:17: note: shadowed declaration is here
+  209 |     using Base::comp;
+      |                 ^~~~
+[100%] Linking CXX executable test_database_pool
+[100%] Built target test_database_pool
+[  0%] Built target absl_log_severity
+[  0%] Built target absl_spinlock_wait
+[  0%] Built target rinne_rt
+[  0%] Built target absl_exponential_biased
+[  0%] Built target absl_civil_time
+[  0%] Built target absl_int128
+[  6%] Built target absl_time_zone
+[ 27%] Built target libzstd_static
+[ 31%] Built target absl_raw_logging_internal
+[ 31%] Built target absl_bad_variant_access
+[ 34%] Built target absl_throw_delegate
+[ 34%] Built target absl_bad_optional_access
+[ 34%] Built target absl_cordz_functions
+[ 37%] Built target absl_base
+[ 37%] Built target absl_debugging_internal
+[ 41%] Built target absl_malloc_internal
+[ 41%] Built target absl_stacktrace
+[ 41%] Built target absl_string_view
+[ 41%] Built target absl_demangle_internal
+[ 44%] Built target absl_strings_internal
+[ 48%] Built target absl_city
+[ 48%] Built target absl_low_level_hash
+[ 48%] Built target absl_crc_cpu_detect
+[ 48%] Built target absl_graphcycles_internal
+[ 51%] Built target absl_crc_internal
+[ 58%] Built target absl_strings
+[ 58%] Built target absl_symbolize
+[ 62%] Built target absl_hash
+[ 62%] Built target absl_time
+[ 65%] Built target absl_str_format_internal
+[ 68%] Built target absl_kernel_timeout_internal
+[ 72%] Built target absl_crc32c
+[ 72%] Built target absl_crc_cord_state
+[ 79%] Built target absl_synchronization
+[ 79%] Built target absl_cordz_handle
+[ 79%] Built target absl_hashtablez_sampler
+[ 82%] Built target absl_cord_internal
+[ 82%] Built target absl_raw_hash_set
+[ 82%] Built target absl_cordz_info
+[ 86%] Built target absl_cord
+[100%] Built target axiom_core
+[100%] Building CXX object axiom-build/CMakeFiles/test_parallel_flush.dir/tests/test_parallel_flush.cpp.o
+In file included from /home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/btree_map.h:57,
+                 from /home/ubuntu/axiom-rolling-oversized/include/database.h:39,
+                 from /home/ubuntu/axiom-rolling-oversized/tests/test_parallel_flush.cpp:2:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h: In constructor ‘absl::lts_20240116::container_internal::key_compare_adapter<Compare, Key>::checked_compare::checked_compare(Compare)’:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h:227:29: warning: declaration of ‘comp’ shadows a member of ‘absl::lts_20240116::container_internal::key_compare_adapter<Compare, Key>::checked_compare’ [-Wshadow]
+  227 |     checked_compare(Compare comp) : Base(std::move(comp)) {}  // NOLINT
+      |                     ~~~~~~~~^~~~
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h:209:17: note: shadowed declaration is here
+  209 |     using Base::comp;
+      |                 ^~~~
+[100%] Linking CXX executable test_parallel_flush
+[100%] Built target test_parallel_flush
+[  0%] Built target absl_spinlock_wait
+[  0%] Built target rinne_rt
+[  0%] Built target absl_log_severity
+[  0%] Built target absl_exponential_biased
+[  0%] Built target absl_int128
+[  0%] Built target absl_civil_time
+[  6%] Built target absl_time_zone
+[ 27%] Built target libzstd_static
+[ 31%] Built target absl_raw_logging_internal
+[ 34%] Built target absl_throw_delegate
+[ 34%] Built target absl_bad_variant_access
+[ 34%] Built target absl_bad_optional_access
+[ 34%] Built target absl_debugging_internal
+[ 37%] Built target absl_base
+[ 37%] Built target absl_cordz_functions
+[ 37%] Built target absl_malloc_internal
+[ 41%] Built target absl_stacktrace
+[ 41%] Built target absl_demangle_internal
+[ 41%] Built target absl_string_view
+[ 44%] Built target absl_strings_internal
+[ 48%] Built target absl_city
+[ 48%] Built target absl_low_level_hash
+[ 48%] Built target absl_crc_cpu_detect
+[ 48%] Built target absl_graphcycles_internal
+[ 51%] Built target absl_crc_internal
+[ 58%] Built target absl_strings
+[ 58%] Built target absl_symbolize
+[ 62%] Built target absl_hash
+[ 62%] Built target absl_time
+[ 65%] Built target absl_str_format_internal
+[ 68%] Built target absl_kernel_timeout_internal
+[ 72%] Built target absl_crc32c
+[ 72%] Built target absl_crc_cord_state
+[ 79%] Built target absl_synchronization
+[ 79%] Built target absl_hashtablez_sampler
+[ 79%] Built target absl_cordz_handle
+[ 82%] Built target absl_cord_internal
+[ 82%] Built target absl_raw_hash_set
+[ 82%] Built target absl_cordz_info
+[ 86%] Built target absl_cord
+[100%] Built target axiom_core
+[100%] Building CXX object axiom-build/CMakeFiles/test_exact_carry_lookahead.dir/tests/test_exact_carry_lookahead.cpp.o
+In file included from /home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/btree_map.h:57,
+                 from /home/ubuntu/axiom-rolling-oversized/include/database.h:39,
+                 from /home/ubuntu/axiom-rolling-oversized/tests/test_exact_carry_lookahead.cpp:2:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h: In constructor ‘absl::lts_20240116::container_internal::key_compare_adapter<Compare, Key>::checked_compare::checked_compare(Compare)’:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h:227:29: warning: declaration of ‘comp’ shadows a member of ‘absl::lts_20240116::container_internal::key_compare_adapter<Compare, Key>::checked_compare’ [-Wshadow]
+  227 |     checked_compare(Compare comp) : Base(std::move(comp)) {}  // NOLINT
+      |                     ~~~~~~~~^~~~
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h:209:17: note: shadowed declaration is here
+  209 |     using Base::comp;
+      |                 ^~~~
+[100%] Linking CXX executable test_exact_carry_lookahead
+[100%] Built target test_exact_carry_lookahead
+[  0%] Built target rinne_rt
+[  0%] Built target absl_log_severity
+[  0%] Built target absl_spinlock_wait
+[  0%] Built target absl_int128
+[  0%] Built target absl_civil_time
+[  0%] Built target absl_exponential_biased
+[  6%] Built target absl_time_zone
+[ 27%] Built target libzstd_static
+[ 31%] Built target absl_raw_logging_internal
+[ 34%] Built target absl_throw_delegate
+[ 37%] Built target absl_base
+[ 37%] Built target absl_bad_variant_access
+[ 37%] Built target absl_bad_optional_access
+[ 37%] Built target absl_cordz_functions
+[ 37%] Built target absl_debugging_internal
+[ 37%] Built target absl_demangle_internal
+[ 37%] Built target absl_malloc_internal
+[ 37%] Built target absl_string_view
+[ 41%] Built target absl_city
+[ 44%] Built target absl_strings_internal
+[ 44%] Built target absl_crc_cpu_detect
+[ 44%] Built target absl_low_level_hash
+[ 48%] Built target absl_stacktrace
+[ 48%] Built target absl_graphcycles_internal
+[ 51%] Built target absl_crc_internal
+[ 58%] Built target absl_strings
+[ 58%] Built target absl_symbolize
+[ 62%] Built target absl_hash
+[ 62%] Built target absl_time
+[ 65%] Built target absl_str_format_internal
+[ 68%] Built target absl_kernel_timeout_internal
+[ 72%] Built target absl_crc32c
+[ 72%] Built target absl_crc_cord_state
+[ 79%] Built target absl_synchronization
+[ 79%] Built target absl_cordz_handle
+[ 79%] Built target absl_hashtablez_sampler
+[ 82%] Built target absl_cord_internal
+[ 82%] Built target absl_raw_hash_set
+[ 82%] Built target absl_cordz_info
+[ 86%] Built target absl_cord
+[100%] Built target axiom_core
+[100%] Building CXX object axiom-build/CMakeFiles/test_memtable_budget.dir/tests/test_memtable_budget.cpp.o
+[100%] Linking CXX executable test_memtable_budget
+[100%] Built target test_memtable_budget
+[  0%] Built target rinne_rt
+[  0%] Built target absl_spinlock_wait
+[  0%] Built target absl_log_severity
+[  0%] Built target absl_int128
+[  0%] Built target absl_exponential_biased
+[  0%] Built target absl_civil_time
+[  6%] Built target absl_time_zone
+[ 26%] Built target libzstd_static
+[ 30%] Built target absl_raw_logging_internal
+[ 33%] Built target absl_throw_delegate
+[ 33%] Built target absl_bad_variant_access
+[ 33%] Built target absl_bad_optional_access
+[ 36%] Built target absl_base
+[ 36%] Built target absl_debugging_internal
+[ 36%] Built target absl_cordz_functions
+[ 36%] Built target absl_demangle_internal
+[ 40%] Built target absl_strings_internal
+[ 43%] Built target absl_malloc_internal
+[ 43%] Built target absl_string_view
+[ 43%] Built target absl_city
+[ 43%] Built target absl_low_level_hash
+[ 46%] Built target absl_stacktrace
+[ 46%] Built target absl_crc_cpu_detect
+[ 46%] Built target absl_graphcycles_internal
+[ 50%] Built target absl_crc_internal
+[ 56%] Built target absl_strings
+[ 56%] Built target absl_symbolize
+[ 60%] Built target absl_hash
+[ 60%] Built target absl_time
+[ 63%] Built target absl_str_format_internal
+[ 66%] Built target absl_kernel_timeout_internal
+[ 70%] Built target absl_crc32c
+[ 76%] Built target absl_synchronization
+[ 76%] Built target absl_crc_cord_state
+[ 76%] Built target absl_cordz_handle
+[ 76%] Built target absl_hashtablez_sampler
+[ 80%] Built target absl_cord_internal
+[ 80%] Built target absl_raw_hash_set
+[ 80%] Built target absl_cordz_info
+[ 83%] Built target absl_cord
+[ 96%] Built target axiom_core
+[100%] Building CXX object axiom-build/CMakeFiles/test_compaction_route_pipeline.dir/tests/test_compaction_route_pipeline.cpp.o
+/home/ubuntu/axiom-rolling-oversized/tests/test_compaction_route_pipeline.cpp: In function ‘int main()’:
+/home/ubuntu/axiom-rolling-oversized/tests/test_compaction_route_pipeline.cpp:778:24: warning: declaration of ‘stats’ shadows a previous local [-Wshadow]
+  778 |             const auto stats = expanded_pool.GetStats();
+      |                        ^~~~~
+/home/ubuntu/axiom-rolling-oversized/tests/test_compaction_route_pipeline.cpp:392:10: note: shadowed declaration is here
+  392 |     auto stats = pipeline.GetStats();
+      |          ^~~~~
+[100%] Linking CXX executable test_compaction_route_pipeline
+[100%] Built target test_compaction_route_pipeline
+[  0%] Built target rinne_rt
+[  0%] Built target absl_log_severity
+[  0%] Built target absl_spinlock_wait
+[  0%] Built target absl_int128
+[  0%] Built target absl_exponential_biased
+[  0%] Built target absl_civil_time
+[  6%] Built target absl_time_zone
+[ 27%] Built target libzstd_static
+[ 31%] Built target absl_raw_logging_internal
+[ 34%] Built target absl_throw_delegate
+[ 34%] Built target absl_bad_variant_access
+[ 34%] Built target absl_bad_optional_access
+[ 34%] Built target absl_debugging_internal
+[ 34%] Built target absl_cordz_functions
+[ 37%] Built target absl_base
+[ 41%] Built target absl_stacktrace
+[ 41%] Built target absl_demangle_internal
+[ 41%] Built target absl_malloc_internal
+[ 44%] Built target absl_strings_internal
+[ 48%] Built target absl_city
+[ 48%] Built target absl_string_view
+[ 48%] Built target absl_low_level_hash
+[ 48%] Built target absl_crc_cpu_detect
+[ 48%] Built target absl_graphcycles_internal
+[ 51%] Built target absl_crc_internal
+[ 58%] Built target absl_strings
+[ 58%] Built target absl_symbolize
+[ 62%] Built target absl_hash
+[ 62%] Built target absl_time
+[ 65%] Built target absl_str_format_internal
+[ 68%] Built target absl_kernel_timeout_internal
+[ 72%] Built target absl_crc32c
+[ 79%] Built target absl_synchronization
+[ 79%] Built target absl_crc_cord_state
+[ 79%] Built target absl_cordz_handle
+[ 79%] Built target absl_hashtablez_sampler
+[ 82%] Built target absl_cord_internal
+[ 82%] Built target absl_raw_hash_set
+[ 82%] Built target absl_cordz_info
+[ 86%] Built target absl_cord
+[100%] Built target axiom_core
+[100%] Building CXX object axiom-build/CMakeFiles/test_trl_lazy_widen.dir/tests/test_trl_lazy_widen.cpp.o
+[100%] Linking CXX executable test_trl_lazy_widen
+[100%] Built target test_trl_lazy_widen
+[  0%] Built target rinne_rt
+[  0%] Built target absl_spinlock_wait
+[  0%] Built target absl_log_severity
+[  0%] Built target absl_int128
+[  0%] Built target absl_exponential_biased
+[  0%] Built target absl_civil_time
+[  6%] Built target absl_time_zone
+[ 27%] Built target libzstd_static
+[ 31%] Built target absl_raw_logging_internal
+[ 34%] Built target absl_throw_delegate
+[ 34%] Built target absl_bad_variant_access
+[ 37%] Built target absl_base
+[ 37%] Built target absl_debugging_internal
+[ 37%] Built target absl_bad_optional_access
+[ 37%] Built target absl_cordz_functions
+[ 37%] Built target absl_malloc_internal
+[ 37%] Built target absl_demangle_internal
+[ 41%] Built target absl_strings_internal
+[ 41%] Built target absl_string_view
+[ 44%] Built target absl_city
+[ 48%] Built target absl_crc_cpu_detect
+[ 48%] Built target absl_stacktrace
+[ 48%] Built target absl_low_level_hash
+[ 48%] Built target absl_graphcycles_internal
+[ 51%] Built target absl_crc_internal
+[ 58%] Built target absl_strings
+[ 58%] Built target absl_symbolize
+[ 62%] Built target absl_hash
+[ 62%] Built target absl_time
+[ 65%] Built target absl_str_format_internal
+[ 68%] Built target absl_kernel_timeout_internal
+[ 72%] Built target absl_crc32c
+[ 79%] Built target absl_synchronization
+[ 79%] Built target absl_crc_cord_state
+[ 79%] Built target absl_cordz_handle
+[ 79%] Built target absl_hashtablez_sampler
+[ 82%] Built target absl_cord_internal
+[ 82%] Built target absl_raw_hash_set
+[ 82%] Built target absl_cordz_info
+[ 86%] Built target absl_cord
+[100%] Built target axiom_core
+[100%] Building CXX object axiom-build/CMakeFiles/test_trl_governor_freeze.dir/tests/test_trl_governor_freeze.cpp.o
+[100%] Linking CXX executable test_trl_governor_freeze
+[100%] Built target test_trl_governor_freeze
+[  0%] Built target rinne_rt
+[  0%] Built target absl_log_severity
+[  0%] Built target absl_spinlock_wait
+[  0%] Built target absl_exponential_biased
+[  0%] Built target absl_int128
+[  0%] Built target absl_civil_time
+[  6%] Built target absl_time_zone
+[ 27%] Built target libzstd_static
+[ 31%] Built target absl_raw_logging_internal
+[ 34%] Built target absl_throw_delegate
+[ 34%] Built target absl_bad_variant_access
+[ 34%] Built target absl_bad_optional_access
+[ 37%] Built target absl_base
+[ 37%] Built target absl_debugging_internal
+[ 37%] Built target absl_cordz_functions
+[ 37%] Built target absl_malloc_internal
+[ 41%] Built target absl_stacktrace
+[ 41%] Built target absl_demangle_internal
+[ 44%] Built target absl_city
+[ 44%] Built target absl_string_view
+[ 48%] Built target absl_strings_internal
+[ 48%] Built target absl_crc_cpu_detect
+[ 48%] Built target absl_low_level_hash
+[ 48%] Built target absl_graphcycles_internal
+[ 51%] Built target absl_crc_internal
+[ 58%] Built target absl_strings
+[ 58%] Built target absl_symbolize
+[ 62%] Built target absl_hash
+[ 62%] Built target absl_time
+[ 65%] Built target absl_str_format_internal
+[ 68%] Built target absl_kernel_timeout_internal
+[ 72%] Built target absl_crc32c
+[ 79%] Built target absl_synchronization
+[ 79%] Built target absl_crc_cord_state
+[ 79%] Built target absl_hashtablez_sampler
+[ 79%] Built target absl_cordz_handle
+[ 82%] Built target absl_cord_internal
+[ 82%] Built target absl_raw_hash_set
+[ 82%] Built target absl_cordz_info
+[ 86%] Built target absl_cord
+[100%] Built target axiom_core
+[100%] Building CXX object axiom-build/CMakeFiles/test_trl_memory_geometry.dir/tests/test_trl_memory_geometry.cpp.o
+[100%] Linking CXX executable test_trl_memory_geometry
+[100%] Built target test_trl_memory_geometry
+[  0%] Built target rinne_rt
+[  0%] Built target absl_log_severity
+[  0%] Built target absl_spinlock_wait
+[  0%] Built target absl_exponential_biased
+[  0%] Built target absl_int128
+[  0%] Built target absl_civil_time
+[  6%] Built target absl_time_zone
+[ 26%] Built target libzstd_static
+[ 30%] Built target absl_raw_logging_internal
+[ 30%] Built target absl_bad_variant_access
+[ 33%] Built target absl_throw_delegate
+[ 33%] Built target absl_cordz_functions
+[ 36%] Built target absl_base
+[ 36%] Built target absl_bad_optional_access
+[ 36%] Built target absl_debugging_internal
+[ 36%] Built target absl_demangle_internal
+[ 36%] Built target absl_string_view
+[ 36%] Built target absl_malloc_internal
+[ 46%] Built target absl_city
+[ 46%] Built target absl_crc_cpu_detect
+[ 46%] Built target absl_stacktrace
+[ 46%] Built target absl_strings_internal
+[ 46%] Built target absl_low_level_hash
+[ 46%] Built target absl_graphcycles_internal
+[ 50%] Built target absl_crc_internal
+[ 56%] Built target absl_strings
+[ 56%] Built target absl_symbolize
+[ 60%] Built target absl_hash
+[ 60%] Built target absl_time
+[ 63%] Built target absl_str_format_internal
+[ 66%] Built target absl_kernel_timeout_internal
+[ 70%] Built target absl_crc32c
+[ 76%] Built target absl_synchronization
+[ 76%] Built target absl_crc_cord_state
+[ 76%] Built target absl_cordz_handle
+[ 76%] Built target absl_hashtablez_sampler
+[ 80%] Built target absl_cord_internal
+[ 80%] Built target absl_raw_hash_set
+[ 80%] Built target absl_cordz_info
+[ 83%] Built target absl_cord
+[ 96%] Built target axiom_core
+[ 96%] Building CXX object axiom-build/CMakeFiles/test_rolling_resident_fold.dir/tests/test_rolling_resident_fold.cpp.o
+In file included from /home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/btree_map.h:57,
+                 from /home/ubuntu/axiom-rolling-oversized/include/database.h:39,
+                 from /home/ubuntu/axiom-rolling-oversized/tests/test_rolling_resident_fold.cpp:3:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h: In constructor ‘absl::lts_20240116::container_internal::key_compare_adapter<Compare, Key>::checked_compare::checked_compare(Compare)’:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h:227:29: warning: declaration of ‘comp’ shadows a member of ‘absl::lts_20240116::container_internal::key_compare_adapter<Compare, Key>::checked_compare’ [-Wshadow]
+  227 |     checked_compare(Compare comp) : Base(std::move(comp)) {}  // NOLINT
+      |                     ~~~~~~~~^~~~
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h:209:17: note: shadowed declaration is here
+  209 |     using Base::comp;
+      |                 ^~~~
+[100%] Linking CXX executable test_rolling_resident_fold
+[100%] Built target test_rolling_resident_fold

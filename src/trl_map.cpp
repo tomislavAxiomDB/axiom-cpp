@@ -3530,7 +3530,9 @@ bool TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
     const uint64_t local_i = cidx - old_lv.baseChunk;
     const uint32_t bsp_old = old_lv.cfg.bitSpacePower;
     const uint32_t bsp_new = new_lv.cfg.bitSpacePower;
-    if (bsp_new <= bsp_old) std::abort();
+    // A K-only increase has one successor with identical slots. It uses the
+    // same parent authority/locking and bounded packed-copy path.
+    if (bsp_new < bsp_old) std::abort();
     const uint32_t promoted_bits = bsp_new - bsp_old;
     if (insertion != nullptr && (promoted_bits != 1 ||
         insertion->hashes == nullptr || insertion->count == 0 || ec == 0))
@@ -3539,8 +3541,7 @@ bool TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
     // fixed maximum number of children. Keeping this assertion at the mutation
     // boundary prevents an accidental future caller from turning a single
     // parent copy into topology-sized temporary metadata.
-    if (promoted_bits == 0 ||
-        promoted_bits > kMaxLazyWidenBitsPerMigration) {
+    if (promoted_bits > kMaxLazyWidenBitsPerMigration) {
         std::abort();
     }
     const uint64_t fanout = uint64_t{1} << promoted_bits;
@@ -3873,10 +3874,17 @@ bool TRLMap::SplitRepackWidenedChunk(Layout& snap, MigrationState& mig,
             if (cont == 1) break;
         }
         const uint32_t run_size = entry_idx - run_start;
-        const auto order_layout = detail::SortPackedRouteRunIndices(
-            order.data(), run_size, promoted_bits,
-            [&](uint32_t relative) { return entry_prefix(run_start + relative); });
+        const auto order_layout = promoted_bits == 0
+            ? detail::PackedRouteRunOrder{0, 0, false}
+            : detail::SortPackedRouteRunIndices(
+                  order.data(), run_size, promoted_bits,
+                  [&](uint32_t relative) { return entry_prefix(run_start + relative); });
+        // Field-only growth does not reorder slots or entries. Avoid sorting
+        // equal prefixes or repeatedly decoding resident fields just to copy.
+        if (promoted_bits == 0)
+            std::iota(order.begin(), order.begin() + run_size, uint32_t{0});
         auto ordered_prefix = [&](uint32_t j) {
+            if (promoted_bits == 0) return uint64_t{0};
             return order_layout.encoded
                 ? static_cast<uint64_t>(order[j] >> order_layout.index_bits)
                 : entry_prefix(run_start + order_layout.Index(order[j]));
@@ -4243,8 +4251,7 @@ bool TRLMap::DrainLazyWidenMigrationUnlocked() {
             const LevelState& new_level = mig->staging_levels[level_idx];
             const uint32_t promoted_bits =
                 new_level.cfg.bitSpacePower - old_level.cfg.bitSpacePower;
-            if (promoted_bits == 0 ||
-                promoted_bits > kMaxLazyWidenBitsPerMigration) {
+            if (promoted_bits > kMaxLazyWidenBitsPerMigration) {
                 std::abort();
             }
             fanout = uint64_t{1} << promoted_bits;
@@ -5208,7 +5215,8 @@ bool TRLMap::EnsureLevelCapacityForRegeneration(
 TRLMap::RegenerationCapacityResult
 TRLMap::PrepareLevelForActiveIncoming(
     uint32_t level_idx, uint64_t active_population_bound,
-    uint32_t desired_keff, uint64_t* drain_hold_token) {
+    uint32_t desired_keff, uint64_t* drain_hold_token,
+    std::optional<uint16_t> fresh_output_value) {
     if (drain_hold_token == nullptr)
         return RegenerationCapacityResult::kImpossible;
     *drain_hold_token = 0;
@@ -5233,10 +5241,19 @@ TRLMap::PrepareLevelForActiveIncoming(
         const LevelState& level = lay.levels[level_idx];
         if (level.cfg.valueBits == 0 || level.cfg.valueMin == level.cfg.valueMax)
             return RegenerationCapacityResult::kImpossible;
-        if (level.cfg.bitSpacePower >= target_bsp)
+        if (fresh_output_value &&
+            (*fresh_output_value < level.cfg.valueMin ||
+             *fresh_output_value > level.cfg.valueMax ||
+             *fresh_output_value >= kTrlMaxValueId ||
+             value_entries_[*fresh_output_value].load(std::memory_order_relaxed) != 0))
+            return RegenerationCapacityResult::kImpossible;
+        const uint32_t field_k = level.cfg.bitSpacePower + level.cfg.lookaheadBits;
+        if (level.cfg.bitSpacePower >= target_bsp &&
+            (!fresh_output_value || field_k >= desired_keff))
             return RegenerationCapacityResult::kReady;
 
-        const uint32_t promoted = target_bsp - level.cfg.bitSpacePower;
+        const uint32_t promoted = target_bsp > level.cfg.bitSpacePower
+            ? target_bsp - level.cfg.bitSpacePower : 0u;
         if (promoted > kMaxLazyWidenBitsPerMigration)
             return RegenerationCapacityResult::kImpossible;
         for (size_t vi = 0; vi < level.value_widths.size(); ++vi) {
@@ -5264,7 +5281,8 @@ TRLMap::PrepareLevelForActiveIncoming(
                            desired_keff,
                            /*full_hash_regeneration=*/false,
                            target_bsp,
-                           /*hold_background_drain=*/true)) {
+                           /*hold_background_drain=*/true,
+                           fresh_output_value)) {
         {
             RcuReadGuard rcu;
             const Layout& lay = *rcu_dereference(layout_);
@@ -5281,7 +5299,10 @@ TRLMap::PrepareLevelForActiveIncoming(
                   << " bound=" << active_population_bound
                   << " k=" << desired_keff
                   << " target-bsp=" << target_bsp
-                  << " owner=" << *drain_hold_token << std::endl;
+                  << " owner=" << *drain_hold_token
+                  << " fresh-value="
+                  << (fresh_output_value ? int(*fresh_output_value) : -1)
+                  << std::endl;
         return RegenerationCapacityResult::kReady;
     }
     return observe();
@@ -5331,7 +5352,8 @@ bool TRLMap::WidenLevelBitspace(size_t level_index, bool blocking,
                                 uint32_t regeneration_keff_target,
                                 bool full_hash_regeneration,
                                 uint32_t quotient_bsp_target,
-                                bool hold_background_drain) {
+                                bool hold_background_drain,
+                                std::optional<uint16_t> fresh_output_value) {
     // TRY, do not BLOCK. The route-flip sweep holds width_freeze_ SHARED for its
     // entire insert-then-remove span (load-bearing for read safety -- shortening
     // it caused measured route loss), and sweeps run 1.7-6.1s. Blocking here for
@@ -5367,6 +5389,18 @@ bool TRLMap::WidenLevelBitspace(size_t level_index, bool blocking,
         const LevelConfig& cfg = cur->levels[level_index].cfg;
         if (cfg.valueBits != 0 || cfg.valueMin != cfg.valueMax) return false;
     }
+    if (fresh_output_value) {
+        const LevelState& level = cur->levels[level_index];
+        // Caller owns the unused run ID through the complete output stream.
+        // Recheck under the layout-writer lock; never refresh a live resident
+        // by simply changing its width metadata.
+        if (!lazy_regeneration_widen || full_hash_regeneration ||
+            *fresh_output_value < level.cfg.valueMin ||
+            *fresh_output_value > level.cfg.valueMax ||
+            *fresh_output_value >= kTrlMaxValueId ||
+            value_entries_[*fresh_output_value].load(std::memory_order_relaxed) != 0)
+            return false;
+    }
     const uint32_t bsp_old = cur->levels[level_index].cfg.bitSpacePower;
     uint32_t bsp_new = bsp_old + 1u;
     if (lazy_regeneration_widen && quotient_bsp_target > bsp_new) {
@@ -5377,7 +5411,10 @@ bool TRLMap::WidenLevelBitspace(size_t level_index, bool blocking,
             std::min<uint32_t>(quotient_bsp_target, 60u),
             bsp_old + kMaxLazyWidenBitsPerMigration);
     }
-    if (bsp_new <= bsp_old || bsp_new > 60u) return false;
+    if (fresh_output_value && quotient_bsp_target <= bsp_old)
+        bsp_new = bsp_old;  // Field-only K increase: no speculative quotient growth.
+    if (bsp_new < bsp_old || bsp_new > 60u ||
+        (bsp_new == bsp_old && !fresh_output_value)) return false;
     const uint32_t promoted_bits = bsp_new - bsp_old;
 
     // Regeneration-debt gate: widening promotes each entry's top VALID
@@ -5429,6 +5466,8 @@ bool TRLMap::WidenLevelBitspace(size_t level_index, bool blocking,
         la_new = std::max(1u, std::min({la_new, 64u - bsp_new, 56u}));
         new_cfgs[level_index].lookaheadBits = static_cast<uint8_t>(la_new);
     }
+    if (bsp_new == bsp_old && new_cfgs[level_index].lookaheadBits <=
+            cur->levels[level_index].cfg.lookaheadBits) return false;
     // The stolen slot bit is tracked by decrementing the widened level's
     // value_widths in the successor snapshot.
 
@@ -5437,7 +5476,7 @@ bool TRLMap::WidenLevelBitspace(size_t level_index, bool blocking,
                             /*resized_empty_level=*/-1,
                             lazy_regeneration_widen,
                             full_hash_regeneration,
-                            hold_background_drain);
+                            hold_background_drain, fresh_output_value);
     return true;
 }
 
@@ -6444,7 +6483,8 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                                      int resized_empty_level,
                                      bool lazy_regeneration_widen,
                                      bool full_hash_regeneration,
-                                     bool hold_background_drain) {
+                                     bool hold_background_drain,
+                                     std::optional<uint16_t> fresh_output_value) {
     g_layout_rebuilds.fetch_add(1, std::memory_order_relaxed);
     if (const char* trace = std::getenv("AXIOM_LAYOUT_TRACE");
         trace != nullptr && trace[0] == '1') {
@@ -6565,7 +6605,9 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
             const uint32_t old_width = cur->levels[wi].cfg.bitSpacePower;
             const uint32_t new_width =
                 mig->staging_levels[wi].cfg.bitSpacePower;
-            if (new_width <= old_width) {
+            if (new_width < old_width ||
+                (new_width == old_width &&
+                 (!lazy_regeneration_widen || !fresh_output_value))) {
                 throw std::invalid_argument(
                     "TRLMap: widened level did not grow quotient width");
             }
@@ -6614,6 +6656,15 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                 widened.cfg.alt_width = widened.value_widths.front();
                 widened.cfg.alt_width_active = true;
                 widened.value_widths.front() = widened.cfg.lookaheadBits;
+            }
+            if (fresh_output_value) {
+                // Only this explicitly fresh value will be produced from
+                // full hashes. Preserve every resident's old K, but do not
+                // make a brand-new run inherit their regeneration debt.
+                // This occurs before ANY staging snapshot is RCU-visible.
+                auto& widened = mig->staging_levels[wi];
+                const size_t vi = *fresh_output_value - widened.cfg.valueMin;
+                widened.value_widths.at(vi) = widened.cfg.lookaheadBits;
             }
         } else if (narrowed_level >= 0) {
             // Every entry gains the demoted slot-parity bit as a new valid bit
@@ -8341,8 +8392,7 @@ uint64_t TRLMap::PublishedRelocationMapTransientUpperBound(
                 const uint32_t promoted =
                     successor->cfg.bitSpacePower -
                     level.cfg.bitSpacePower;
-                if (promoted == 0 ||
-                    promoted > kMaxLazyWidenBitsPerMigration) {
+                if (promoted > kMaxLazyWidenBitsPerMigration) {
                     std::abort();
                 }
                 widen_overlap = std::max(

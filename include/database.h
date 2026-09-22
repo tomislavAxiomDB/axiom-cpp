@@ -357,6 +357,10 @@ struct DatabaseConfig {
     // tier; only emptied predecessors widen their reserved routing windows.
     // Must match the creation mode on reopen. Does not change fingerprint K.
     bool rolling_bottom = false;
+    // Opt-in local correction in the original graded-bottom-v1 layout: a
+    // >=4x incoming disk cohort absorbs the sole small bottom resident using
+    // the free second value. No logical level rotation or value-bit growth.
+    bool rolling_oversized_fold = false;
     uint32_t k_l0 = 8;        // logical L0 generation: ids == merge trigger
     uint32_t k_general = 8;   // CAP on deeper K_t; graded tiers never exceed it
 
@@ -979,6 +983,15 @@ public:
     uint32_t TierHardCap(uint32_t tier) const;
     uint32_t L0RoutingLevel(uint64_t generation_seq) const;
     uint32_t RoutingLevelForTier(uint32_t tier) const;
+    struct RollingResidentFold {
+        uint16_t resident;
+        uint64_t resident_pages;
+        uint64_t incoming_pages;
+    };
+    // Called under compacting_mutex_ after incoming identities are validated.
+    // Metadata-only and non-mutating; claims/publication remain with caller.
+    std::optional<RollingResidentFold> SelectOversizedRollingResident(
+        uint32_t source_tier, const std::vector<uint32_t>& incoming) const;
     // Structural deepening predicate. Evaluated only at a deepest-tier fold
     // boundary and only over settled durable route entries. Three quarters is
     // the geometric ownership target: at least 75% of durable records retain
@@ -1029,6 +1042,7 @@ private:
     friend struct FlushOwnershipTestPeer;
     friend struct ScanCoverageTestPeer;
     friend struct YoungRunFoldTestPeer;
+    friend struct RollingResidentFoldTestPeer;
     friend struct ScanFoldPolicyTestPeer;
 
     // Configuration

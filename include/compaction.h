@@ -53,6 +53,9 @@ struct CompactionSourceFusion {
 // The caller owns both tiers and their complete immutable input generations.
 // Streaming exact provenance replaces the resident value without resetting
 // the destination level or borrowing another routing value/reader allowance.
+// A fresh-value fold may include an exact-K source carry. In that case
+// upstream_disk_input_count includes both claimed source levels; their
+// ordinary K-cursor allowance is shared with the additional resident cursor.
 struct CompactionDestinationFold {
     uint16_t resident_value = 0;
     size_t upstream_disk_input_count = 0;

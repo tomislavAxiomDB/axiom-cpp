@@ -370,6 +370,10 @@ if(BUILD_TESTING)
     target_link_libraries(test_trl_lazy_widen PRIVATE axiom_core)
     add_test(NAME trl_lazy_widen COMMAND test_trl_lazy_widen)
 
+    add_executable(test_trl_fresh_incoming tests/test_trl_fresh_incoming.cpp)
+    target_link_libraries(test_trl_fresh_incoming PRIVATE axiom_core)
+    add_test(NAME trl_fresh_incoming COMMAND test_trl_fresh_incoming)
+
     add_executable(test_trl_empty_level_birth
         tests/test_trl_empty_level_birth.cpp
     )
@@ -468,6 +472,11 @@ if(BUILD_TESTING)
     set_tests_properties(rolling_bottom PROPERTIES TIMEOUT 180)
     add_test(NAME rolling_bottom_no_carry COMMAND test_rolling_bottom --no-carry)
     set_tests_properties(rolling_bottom_no_carry PROPERTIES TIMEOUT 180)
+
+    add_executable(test_rolling_resident_fold tests/test_rolling_resident_fold.cpp)
+    target_link_libraries(test_rolling_resident_fold PRIVATE axiom_core)
+    add_test(NAME rolling_resident_fold COMMAND test_rolling_resident_fold)
+    set_tests_properties(rolling_resident_fold PROPERTIES TIMEOUT 120)
 
     add_executable(test_upper_cohort_fusion tests/test_upper_cohort_fusion.cpp)
     target_link_libraries(test_upper_cohort_fusion PRIVATE axiom_core)
