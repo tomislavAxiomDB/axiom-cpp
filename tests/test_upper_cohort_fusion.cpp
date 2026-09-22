@@ -555,7 +555,23 @@ void CheckDiskOnlyL0Fusion(const std::filesystem::path& directory) {
         Require(!database.Put(active_key.data(), active_key.size(),
                               active_value.data(), active_value.size()),
                 "cannot install live memtable fallback");
+        // Startup prepares one spare independently of the disk-only merge.
+        // Taking the baseline before that owner exists races a legitimate
+        // 1 -> 2 reservation transition and calls it compaction growth. Wait
+        // for the named owner, not a sleep or a looser memory ceiling; retain
+        // exact equality and high-water checks throughout the actual fixture.
+        const auto prepare_deadline = std::chrono::steady_clock::now() + 5s;
+        while (database.GetMemtableMemoryStats().prepared_sets == 0 &&
+               std::chrono::steady_clock::now() < prepare_deadline)
+            std::this_thread::sleep_for(1ms);
+        const auto owners = database.GetMemtableMemoryStats();
+        Require(owners.active_sets == 1 && owners.prepared_sets == 1 &&
+                owners.immutable_sets == 0, "startup memtable owners did not settle");
         const auto before = database.GetMemtablePipelineStats();
+        Require(before.live_reservations == 2 && before.peak_live_reservations == 2 &&
+                before.current_reserved_bytes == 2 * before.minimum_set_reservation_bytes &&
+                before.peak_reserved_bytes == before.current_reserved_bytes,
+                "disk-only fixture acquired an unexpected startup memtable owner");
         std::atomic<bool> done{false}, readers_ok{true};
         std::atomic<size_t> observations{0};
         std::thread reader([&] {
@@ -566,6 +582,16 @@ void CheckDiskOnlyL0Fusion(const std::filesystem::path& directory) {
                     CheckPoint(database, kUpstreamKeys, true, true);
                     CheckScan(database, kOtherL0Keys - 16, 32, true, true);
                     const auto memory = database.GetMemtablePipelineStats();
+                    if (memory.immutable_sets != 0 || memory.queued_sets != 0 ||
+                        memory.live_reservations != before.live_reservations ||
+                        memory.current_reserved_bytes != before.current_reserved_bytes)
+                        std::cerr << "[fusion-memory] immutable=" << memory.immutable_sets
+                                  << " queued=" << memory.queued_sets
+                                  << " reservations=" << before.live_reservations
+                                  << "->" << memory.live_reservations
+                                  << " bytes=" << before.current_reserved_bytes
+                                  << "->" << memory.current_reserved_bytes
+                                  << " prepared=" << database.GetMemtableMemoryStats().prepared_sets << '\n';
                     Require(memory.immutable_sets == 0 && memory.queued_sets == 0 &&
                             memory.live_reservations == before.live_reservations &&
                             memory.current_reserved_bytes == before.current_reserved_bytes,

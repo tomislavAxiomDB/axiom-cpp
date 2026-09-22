@@ -1,5 +1,6 @@
 #include "bucket_id_allocator.h"
 #include "storage_io.h"
+#include "run_generation.h"
 #include <filesystem>
 #include <fstream>
 #include <algorithm>
@@ -151,6 +152,7 @@ std::string BucketIdAllocator::allocateFromRangeLocked(uint32_t lo, uint32_t hi,
 
 bool BucketIdAllocator::Load(std::error_code& ec) {
   ec.clear();
+  if ((ec = RecoverRunGenerations(data_directory_))) return false;
   std::lock_guard<std::mutex> lock(mutex_);
   runs_.clear();
   // The free set is rebuilt exactly once, from the marker scan below (every ID
@@ -182,6 +184,19 @@ bool BucketIdAllocator::Load(std::error_code& ec) {
     info.min_seq = min_seq;
     info.max_seq = max_seq;
     info.marker_path = entry.path().string();
+    info.route_value = id;
+    if (id <= UINT16_MAX) {
+      std::optional<RunGeneration> generation;
+      if ((ec = LoadRunGeneration(data_directory_, static_cast<uint16_t>(id), generation))) return false;
+      if (generation) {
+        if (generation->min_seq != min_seq || generation->max_seq != max_seq ||
+            tierOfLocked(generation->route_value) != tierOfLocked(id)) {
+          ec = std::make_error_code(std::errc::state_not_recoverable);
+          return false;
+        }
+        info.route_value = generation->route_value;
+      }
+    }
     if (tierOfLocked(id) == 0) {
       axiom::storage::ifstream gen(l0GenerationPath(id));
       uint64_t generation_seq;
@@ -488,10 +503,55 @@ std::string BucketIdAllocator::AllocateBucketInTier(uint32_t tier, std::error_co
   // upper tier), so ids allocated under a narrow window stay encodable afterwards.
   if (window > 0 && static_cast<uint64_t>(lo) + window - 1 < hi)
     hi = lo + window - 1;
-  std::string id_str = allocateFromRangeLocked(lo, hi, ec);
+  // A canonical pathname may be free while its LOGICAL value is occupied by
+  // another physical generation. Ordinary promotion must not allocate it.
+  std::string id_str;
+  for (size_t i = free_set_.size(); i-- > 0;) {
+    const uint32_t id = free_set_[i];
+    if (id < lo || id > hi || std::any_of(runs_.begin(), runs_.end(),
+        [id](const RunInfo& run) { return run.route_value == id; })) continue;
+    free_set_.erase(free_set_.begin() + static_cast<ptrdiff_t>(i));
+    id_str = BucketIdToString(id);
+    break;
+  }
+  if (id_str.empty()) ec = std::make_error_code(std::errc::resource_unavailable_try_again);
   if (!id_str.empty())
     pending_ids_.insert(ParseBucketNumberRaw(id_str));
   return id_str;
+}
+
+std::string BucketIdAllocator::AllocateRunGeneration(uint32_t tier,
+    uint16_t route_value, std::error_code& ec) {
+  ec.clear();
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (tier >= tier_ranges_.size() || tierOfLocked(route_value) != static_cast<int>(tier) ||
+      std::none_of(runs_.begin(), runs_.end(), [route_value](const RunInfo& run) {
+          return (run.route_value == UINT32_MAX ? run.id : run.route_value) == route_value;
+      })) {
+    ec = std::make_error_code(std::errc::invalid_argument);
+    return {};
+  }
+  const auto [lo, hi] = tier_ranges_[tier];
+  std::string id;
+  for (size_t i = free_set_.size(); i-- > 0;) {
+    const uint32_t physical = free_set_[i];
+    if (physical < lo || physical > hi ||
+        (physical != route_value && std::any_of(runs_.begin(), runs_.end(),
+            [physical](const RunInfo& run) { return run.route_value == physical; }))) continue;
+    free_set_.erase(free_set_.begin() + static_cast<ptrdiff_t>(i));
+    id = BucketIdToString(physical);
+    break;
+  }
+  if (id.empty()) ec = std::make_error_code(std::errc::resource_unavailable_try_again);
+  if (!id.empty()) pending_ids_.insert(ParseBucketNumberRaw(id));
+  return id;
+}
+
+uint32_t BucketIdAllocator::RouteValue(uint32_t physical) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto found = std::find_if(runs_.begin(), runs_.end(),
+      [physical](const RunInfo& run) { return run.id == physical; });
+  return found == runs_.end() || found->route_value == UINT32_MAX ? physical : found->route_value;
 }
 
 std::vector<BucketIdAllocator::TierRun> BucketIdAllocator::GetCompleteRunsInTier(uint32_t tier) const {
@@ -504,7 +564,8 @@ std::vector<BucketIdAllocator::TierRun> BucketIdAllocator::GetCompleteRunsInTier
     if (r.complete && r.id >= lo && r.id <= hi)
       out.push_back(TierRun{r.id, r.min_seq, r.max_seq,
                             r.generation_seq, r.generation_slot,
-                            r.generation_span});
+                            r.generation_span,
+                            r.route_value == UINT32_MAX ? r.id : r.route_value});
   }
   std::sort(out.begin(), out.end(), [tier](const TierRun& a, const TierRun& b) {
     if (tier == 0 && a.generation_seq && b.generation_seq) {
@@ -568,13 +629,28 @@ void BucketIdAllocator::ReleaseBucket(uint32_t bucket_id) {
 
 bool BucketIdAllocator::RegisterCompactedRun(uint32_t bucket_id, uint64_t min_seq,
                                              uint64_t max_seq, std::error_code& ec,
-                                             bool complete) {
+                                             bool complete, std::optional<uint16_t> route_value) {
   ec.clear();
   if (bucket_id > max_bucket_id_) {
     ec = std::make_error_code(std::errc::invalid_argument);
     return false;
   }
   std::lock_guard<std::mutex> lock(mutex_);
+  if (route_value) {
+    std::optional<RunGeneration> generation;
+    if (bucket_id > UINT16_MAX || tierOfLocked(bucket_id) < 0 ||
+        tierOfLocked(bucket_id) != tierOfLocked(*route_value)) {
+      ec = std::make_error_code(std::errc::invalid_argument);
+      return false;
+    }
+    if ((ec = LoadRunGeneration(data_directory_, static_cast<uint16_t>(bucket_id), generation)))
+      return false;
+    if (!generation || generation->route_value != *route_value ||
+        generation->min_seq != min_seq || generation->max_seq != max_seq) {
+      ec = std::make_error_code(std::errc::state_not_recoverable);
+      return false;
+    }
+  }
   bool already_in_runs = std::find_if(runs_.begin(), runs_.end(), [bucket_id](const RunInfo& r) { return r.id == bucket_id; }) != runs_.end();
   if (already_in_runs) {
     ec = std::make_error_code(std::errc::invalid_argument);
@@ -642,6 +718,7 @@ bool BucketIdAllocator::RegisterCompactedRun(uint32_t bucket_id, uint64_t min_se
   info.max_seq = max_seq;
   info.marker_path = path;
   info.complete = complete;
+  info.route_value = route_value ? static_cast<uint32_t>(*route_value) : bucket_id;
   runs_.push_back(info);
   return true;
 }
@@ -702,6 +779,8 @@ bool BucketIdAllocator::RemoveRun(uint32_t bucket_id, std::error_code& ec) {
     ec = gen_ec;
     return false;
   }
+  axiom::storage::fs::remove(data_directory_ + "/" + BucketIdToString(bucket_id) + ".rbind", gen_ec);
+  if (gen_ec) { ec = gen_ec; return false; }
   runs_.erase(it);
   free_set_.push_back(bucket_id);
   return true;

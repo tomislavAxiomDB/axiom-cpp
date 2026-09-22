@@ -134,7 +134,7 @@ int main() {
         return 1;
     }
     loaded.CacheNumPagesForPublication();
-    if (loaded.fence_pages() != 1 || loaded.num_pages() != 2) {
+    if (loaded.fence_pages() != 1 || loaded.num_pages() != 2 || loaded.data_pages() != 2) {
         std::cerr << "recovery publication changed fence/readable limits\n";
         return 1;
     }
@@ -144,16 +144,30 @@ int main() {
     axiom::BucketMetadata legacy;
     legacy.fence_pointers_raw.resize(3 * legacy.entry_size());
     legacy.CacheNumPagesForPublication();
-    if (legacy.fence_pages() != 3 || legacy.num_pages() != 3) return 1;
+    if (legacy.fence_pages() != 3 || legacy.num_pages() != 3 || legacy.data_pages() != 3) return 1;
     legacy.fence_pointers_raw.clear();
     legacy.CacheNumPagesForPublication();
-    if (legacy.fence_pages() != 0 || legacy.num_pages() != 0) return 1;
+    if (legacy.fence_pages() != 0 || legacy.num_pages() != 0 || legacy.data_pages() != 0) return 1;
     axiom::BucketMetadata continuation;
     continuation.chunks.push_back(EmptyChunk(0, 0));
     continuation.chunks.front().readable_end_page_index = 2;
     continuation.CacheNumPagesForPublication();
-    if (continuation.fence_pages() != 0 || continuation.num_pages() != 2)
+    if (continuation.fence_pages() != 0 || continuation.num_pages() != 2 || continuation.data_pages() != 2)
         return 1;
+
+    // Overlapping continuation extents count once; sparse ordinal SST slots
+    // count only their populated payload, never virtual holes.
+    axiom::BucketMetadata sparse;
+    sparse.chunks.push_back(EmptyChunk(0, 2));
+    sparse.chunks.back().readable_end_page_index = 4;
+    sparse.chunks.push_back(EmptyChunk(2, 6));
+    sparse.chunks.push_back(EmptyChunk(32768, 32771));
+    sparse.chunks.back().readable_end_page_index = 32773;
+    sparse.CacheNumPagesForPublication();
+    if (sparse.num_pages() != 32773 || sparse.data_pages() != 11) return 1;
+    sparse.chunks.erase(sparse.chunks.begin());
+    sparse.CacheNumPagesForPublication();
+    if (sparse.data_pages() != 9 || old_reader->data_pages() != 2) return 1;
 
     std::cout << "bucket metadata continuation extent test passed; metadata_bytes="
               << sizeof(axiom::BucketMetadata) << " chunk_bytes="

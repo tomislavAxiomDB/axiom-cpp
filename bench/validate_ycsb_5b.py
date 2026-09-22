@@ -22,7 +22,8 @@ def require(condition, message):
 def fields(line):
     return dict(re.findall(r"([A-Za-z0-9_.]+)=([^\s\]]+)", line))
 
-def check_log(lines, engine, letter, records, operations):
+def check_log(lines, engine, letter, records, operations, *, wal_enabled=True):
+    require(type(wal_enabled) is bool, "WAL policy must be explicit boolean")
     scalars = collections.defaultdict(list)
     tagged = collections.defaultdict(list)
     final = {}
@@ -47,7 +48,7 @@ def check_log(lines, engine, letter, records, operations):
         for prefix in ("AXIOM_CONFIG ", "[config] page_cache_bytes=", "[axiom-cache] phase=foreground ",
                        "[axiom-ycsb-read-failures]", "[axiom-wal-sync]", "[axiom-wal-write-pipeline]",
                        "[axiom-storage] phase=settled ", "[axiom-scan] phase=foreground ",
-                       "ROCKS_CONFIG ", "ROCKS_MICROCACHE ", "ROCKS_MEMORY ", "ROCKS_STATE ",
+                       "ROCKS_CONFIG ", "ROCKS_MICROCACHE ", "ROCKS_MEMORY ", "ROCKS_STATE ", "ROCKS_WAL ",
                        "[rocksdb] WaitForCompact(flush=true,close_db=true)"):
             if line.startswith(prefix):
                 tagged[prefix].append(line)
@@ -97,7 +98,8 @@ def check_log(lines, engine, letter, records, operations):
     if engine == "axiom":
         cfg = one("AXIOM_CONFIG ")
         for key, value in {"storage_backend": "raw", "storage_path": "/dev/nvme2n1",
-                           "memtable_pipeline_budget_bytes": "637534208", "trl_governor_fpr": "0.05", "wal": "enabled"}.items():
+                           "memtable_pipeline_budget_bytes": "637534208", "trl_governor_fpr": "0.05",
+                           "wal": "enabled" if wal_enabled else "disabled"}.items():
             require(cfg.get(key) == value, "Axiom config " + key)
         pc = one("[config] page_cache_bytes=")
         require(all(pc.get(k) == v for k, v in {"page_cache_bytes": "65536", "slots": "16", "enabled": "1"}.items()), "page cache construction")
@@ -108,15 +110,24 @@ def check_log(lines, engine, letter, records, operations):
         require(cache.get("hits", "").isdigit(), "cache hit counter")
         all_zero("[axiom-ycsb-read-failures]", ("not_found", "get_error", "decode_error"))
         all_zero("[axiom-wal-sync]", ("errors",))
-        pipe = one("[axiom-wal-write-pipeline]")
-        require(pipe.get("errors") == "0" and int(pipe["submitted_blocks"]) > 0 and pipe["submitted_blocks"] == pipe.get("completed_blocks"), "WAL drain/errors")
-        require(2 <= int(pipe["peak_active_writers"]) <= 4 and pipe.get("peak_buffer_bytes") == "327680" and int(pipe["live_buffer_bytes"]) <= 327680, "WAL concurrency/buffer bound")
+        if wal_enabled:
+            pipe = one("[axiom-wal-write-pipeline]")
+            require(pipe.get("errors") == "0" and int(pipe["submitted_blocks"]) > 0 and pipe["submitted_blocks"] == pipe.get("completed_blocks"), "WAL drain/errors")
+            require(2 <= int(pipe["peak_active_writers"]) <= 4 and pipe.get("peak_buffer_bytes") == "327680" and int(pipe["live_buffer_bytes"]) <= 327680, "WAL concurrency/buffer bound")
+        else:
+            # The binding emits pipeline totals only for submitted WAL blocks
+            # or errors. Off must have neither, including during cleanup.
+            require(not tagged["[axiom-wal-write-pipeline]"], "WAL activity in WAL-off run")
+            all_zero("[axiom-wal-sync]", ("requests", "completions", "busy_skips", "errors", "busy"))
         pool = one("[axiom-storage] phase=settled ")
         require(pool.get("capacity_bytes") == "2199023255552", "raw pool capacity")
         scan = one("[axiom-scan] phase=foreground ")
         require(all(scan.get(k) == "0" for k in ("scan_errors", "db_errors", "decode_errors")), "scan errors")
         require(int(scan["adapter_scans"]) == counts.get("SCAN", 0), "scan count")
     else:
+        if not wal_enabled or tagged["ROCKS_WAL "]:
+            require(tagged["ROCKS_WAL "] ==
+                    [f"ROCKS_WAL enabled={int(wal_enabled)} sync=0"], "effective native Rocks WAL policy")
         require(tagged["ROCKS_CONFIG "] == [ROCKS_CONFIG], "qualified Rocks configuration")
         require(tagged["ROCKS_MICROCACHE "] == [ROCKS_CACHE], "qualified Rocks cache")
         memory = [fields(line) for line in tagged["ROCKS_MEMORY "]]
@@ -129,7 +140,8 @@ def check_log(lines, engine, letter, records, operations):
         waited = tagged["[rocksdb] WaitForCompact(flush=true,close_db=true)"]
         require(len(waited) == 1 and waited[0].endswith("status=OK"), "Rocks cleanup did not drain")
     return {"engine": engine, "workload": letter, "records": records, "transactions": operations,
-            "cache_capacity_bytes": 65536, "metrics": metrics, "workload_calls": counts,
+            "cache_capacity_bytes": 65536, "wal_enabled": wal_enabled,
+            "metrics": metrics, "workload_calls": counts,
             "final_workload_histogram": heartbeat, "validation": "PASS"}
 
 def check_telemetry(result):
@@ -189,6 +201,31 @@ class Gates(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         check_log(text.replace(old, new).splitlines(), engine, letter, 5000000000, 1000000000)
 
+    def test_wal_off_is_separate_and_verified(self):
+        for engine in ("axiom", "rocks"):
+            text = self.fixture(engine, "A")
+            if engine == "axiom":
+                text = '\n'.join(line for line in text.splitlines()
+                                 if not line.startswith('[axiom-wal-write-pipeline]'))
+                text = text.replace('wal=enabled', 'wal=disabled').replace(
+                    '[axiom-wal-sync] errors=0',
+                    '[axiom-wal-sync] requests=0 completions=0 busy_skips=0 errors=0 busy=0')
+            else:
+                text += '\nROCKS_WAL enabled=0 sync=0'
+            report = check_log(text.splitlines(), engine, 'A', 5000000000, 1000000000,
+                               wal_enabled=False)
+            self.assertFalse(report['wal_enabled'])
+            with self.assertRaises(ValueError):
+                check_log(text.splitlines(), engine, 'A', 5000000000, 1000000000)
+            with self.assertRaises(ValueError):
+                check_log(self.fixture(engine, 'A').splitlines(), engine, 'A',
+                          5000000000, 1000000000, wal_enabled=False)
+            bad = text + ('\n[axiom-wal-write-pipeline] submitted_blocks=1 errors=0'
+                          if engine == 'axiom' else '\nROCKS_WAL enabled=1 sync=0')
+            with self.assertRaises(ValueError):
+                check_log(bad.splitlines(), engine, 'A', 5000000000, 1000000000,
+                          wal_enabled=False)
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["--self-test"]:
         unittest.main(argv=[sys.argv[0]])
@@ -200,10 +237,12 @@ if __name__ == "__main__":
         parser.add_argument("log", type=pathlib.Path)
         parser.add_argument("--records", type=int, default=5000000000)
         parser.add_argument("--telemetry", action="store_true")
+        parser.add_argument("--wal-disabled", action="store_true")
         args = parser.parse_args()
         try:
             with args.log.open() as stream:
-                report = check_log(stream, args.engine, args.letter, args.records, args.operations)
+                report = check_log(stream, args.engine, args.letter, args.records, args.operations,
+                                   wal_enabled=not args.wal_disabled)
             if args.telemetry:
                 report["whole_process_resources"] = check_telemetry(args.log.parent)
             print(json.dumps(report, indent=2))

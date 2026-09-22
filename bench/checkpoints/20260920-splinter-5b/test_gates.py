@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""No-device regression tests for tight Splinter campaign acceptance gates."""
+import copy
+import unittest
+
+import controller
+import validate
+
+
+class Gates(unittest.TestCase):
+    def plan(self):
+        return {"order": ["A"], "operations": {"A": 1_000_000_000},
+                "records": validate.RECORDS, "cache_mib": 6144, "arena_gib": 1128, "run_clients": 96,
+                "binary_sha256": controller.BINARY_SHA, "library_sha256": controller.LIBRARY_SHA,
+                "tag": "abcdefgh", "unit": "axiom-ycsb-splinter-96-tight-rerun-5b-20260920-abcdefgh.service",
+                "baselines": {"A": {}}, "initial_predecessor": str(controller.LEGACY / "runs/B"),
+                "initial_predecessor_unit": "axiom-ycsb-postload-splinter-tight-b-5b-20260920-TQYD0qNS.service",
+                "initial_predecessor_identity": {"service_pid": "3891389", "service_start_ticks": "33299793",
+                    "ycsb_pid": "3891532", "ycsb_start_ticks": "33306301", "wrapper_pid": "3891529"},
+                "initial_predecessor_started_utc": "2026-09-20T16:43:16Z",
+                "legacy_controller_unit": "axiom-ycsb-splinter-tight-sweep-5b-20260920-TQYD0qNS.service",
+                "legacy_controller_pid": "3874818", "initial_predecessor_outcome": "user_cancelled",
+                "stop_request_utc": controller.STOP_REQUEST_UTC}
+
+    def fixture(self, letter):
+        records, ops = validate.RECORDS, validate.OPERATIONS[letter]
+        clients, bg = validate.profile(letter)
+        counts = {k: int(v * ops) for k, v in validate.MIX[letter].items()}
+        blocks = " ".join(f"[{k}: Count={v} Avg=1 99=2]" for k, v in counts.items())
+        fixed = ("thread_capacity=128 cache_bytes=6442450944 memtable_bytes=201326592 "
+                 "checkpoint_bytes=4563402752 disk_bytes=1211180777472 page_bytes=4096 "
+                 "extent_bytes=131072 io_flags=16450 io_qd=256 fanout=8 filter_hash_bits=26 "
+                 "use_log=1 queue_scale=100 prefetch_bytes=0 disable_scan_prefetch=1 "
+                 "memtable_bg=2 path=/dev/nvme2n1")
+        return "\n".join([
+            "Load threads: 20", "SplinterDB phase: phase=load clients=20 normal_bg=32 " + fixed,
+            f"1000 sec: {records} operations; [INSERT: Count={records} Avg=1]",
+            "Load runtime(sec): 1000", f"Load operations(ops): {records}",
+            "Load throughput(ops/sec): 5000000", "SplinterDB transition: reopen=true",
+            "SplinterDB close(sec): 1", "SplinterDB open(sec): 2",
+            f"SplinterDB phase: phase=run clients={clients} normal_bg={bg} " + fixed,
+            "Load-to-run transition(sec): 3", f"Run threads: {clients}",
+            f"1000 sec: {sum(counts.values())} operations; {blocks}",
+            "Run runtime(sec): 1000", f"Run operations(ops): {ops}",
+            f"Run throughput(ops/sec): {ops / 1000}", "Run cleanup(sec): 1"])
+
+    def test_all_workloads(self):
+        for letter in validate.ORDER:
+            with self.subTest(letter=letter):
+                report = validate.check_log(self.fixture(letter).splitlines(), letter)
+                self.assertEqual(report["validation"], "PASS")
+                self.assertEqual(report["metrics"]["End-to-end phases(sec)"], 2004)
+                self.assertEqual(report["metrics"]["Run threads"], 96)
+                self.assertLessEqual(sum(validate.profile(letter)) + 2 + 2, 128)
+                self.assertIsNone(report["data_microcache_bytes"])
+
+    def test_settings_errors_and_phase_fail_closed(self):
+        for letter in validate.ORDER:
+            good = self.fixture(letter)
+            for old, new in (("cache_bytes=6442450944", "cache_bytes=65536"),
+                             ("disk_bytes=1211180777472", "disk_bytes=2199023255552"),
+                             ("use_log=1", "use_log=0"), ("io_flags=16450", "io_flags=66"),
+                             ("Load threads: 20", "Load threads: 16"),
+                             ("Run threads: 96", "Run threads: 40"),
+                             ("phase=run clients=96", "phase=run clients=40"),
+                             ("Run cleanup(sec): 1", "Run cleanup(sec): nan"),
+                             ("Load-to-run transition(sec): 3", "Load-to-run transition(sec): 2"),
+                             ("reopen=true", "reopen=false"),
+                             ("Load operations(ops): 5000000000", "Load operations(ops): 500000000"),
+                             ("Load runtime(sec): 1000", "Load runtime(sec): 1001")):
+                with self.subTest(letter=letter, mutation=old), self.assertRaises(ValueError):
+                    validate.check_log(good.replace(old, new).splitlines(), letter)
+            for suffix in ("[READ_FAILED: Count=1 Avg=1]", "[SCAN_FAILED: Count=1 Avg=1]",
+                           "[UPDATE_FAILED: Count=1 Avg=1]", "[INSERT_FAILED: Count=1 Avg=1]",
+                           "Failed to close SplinterDB instance cleanly", "Out of Space"):
+                with self.assertRaises(ValueError):
+                    validate.check_log((good + "\n" + suffix).splitlines(), letter)
+
+    def test_f_transactions_not_calls(self):
+        text = self.fixture("F")
+        report = validate.check_log(text.splitlines(), "F")
+        self.assertEqual(report["transactions"], 1_000_000_000)
+        self.assertEqual(sum(report["workload_calls"].values()), 1_500_000_000)
+        with self.assertRaises(ValueError):
+            validate.check_log(text.replace("1500000000 operations;", "1000000000 operations;").splitlines(), "F")
+
+    def test_terminal_identity(self):
+        status = {"unit": "test.service", "state": "EXITED", "exit": "0", "validation": "PASS",
+                  "permission_restore": "PASS", "service_pid": "1", "service_start_ticks": "2",
+                  "ycsb_pid": "3", "ycsb_start_ticks": "4", "wrapper_pid": "5"}
+        controller.terminal_fields(status, "test.service")
+        for key in status:
+            bad = dict(status)
+            del bad[key]
+            with self.assertRaises(RuntimeError):
+                controller.terminal_fields(bad, "test.service")
+        for key, value in (("state", "RUNNING"), ("exit", "143"), ("validation", "FAIL"),
+                           ("permission_restore", "FAIL"), ("ycsb_pid", "0")):
+            with self.assertRaises(RuntimeError):
+                controller.terminal_fields(dict(status, **{key: value}), "test.service")
+
+    def test_frozen_plan(self):
+        plan = self.plan()
+        controller.validate_plan(plan)
+        for key, value in (("records", 500_000_000), ("cache_mib", 10880), ("arena_gib", 2048),
+                           ("run_clients", 40), ("initial_predecessor_outcome", "completed"),
+                           ("binary_sha256", "0" * 64), ("order", list("ABCDEF")), ("tag", "../bad")):
+            with self.assertRaises(RuntimeError):
+                controller.validate_plan(dict(plan, **{key: value}))
+        bad = copy.deepcopy(plan)
+        bad["operations"]["A"] = 20_000_000
+        with self.assertRaises(RuntimeError):
+            controller.validate_plan(bad)
+
+    def test_explicit_cancelled_predecessor(self):
+        config = self.plan()
+        status = dict(config["initial_predecessor_identity"], unit=config["initial_predecessor_unit"],
+                      result_dir=config["initial_predecessor"], state="FAILED", exit="143",
+                      permission_restore="PASS", started_utc=config["initial_predecessor_started_utc"],
+                      finished_utc="2026-09-20T16:51:28Z")
+        request = {"stop_request_utc": controller.STOP_REQUEST_UTC,
+                   "tracked_status": config["initial_predecessor"] + "/tracked-service.status",
+                   "expected_unit": status["unit"], "expected_main_pid": status["service_pid"],
+                   "expected_service_start_ticks": status["service_start_ticks"],
+                   "expected_ycsb_pid": status["ycsb_pid"],
+                   "expected_ycsb_start_ticks": status["ycsb_start_ticks"]}
+        controller.cancelled_fields(status, request, config)
+        for key, value in (("service_pid", "999"), ("state", "RUNNING"), ("exit", "0"),
+                           ("permission_restore", "FAIL"), ("validation", "PASS"),
+                           ("finished_utc", "2026-09-20T16:50:00Z")):
+            with self.subTest(key=key), self.assertRaises(RuntimeError):
+                controller.cancelled_fields(dict(status, **{key: value}), request, config)
+        for key in request:
+            bad = dict(request)
+            del bad[key]
+            with self.subTest(missing=key), self.assertRaises(RuntimeError):
+                controller.cancelled_fields(status, bad, config)
+        replacement = copy.deepcopy(config)
+        replacement["initial_predecessor_started_utc"] = "2026-09-20T16:52:00Z"
+        with self.assertRaises(RuntimeError):
+            controller.cancelled_fields(dict(status, started_utc="2026-09-20T16:52:00Z"), request, replacement)
+
+
+if __name__ == "__main__":
+    unittest.main()

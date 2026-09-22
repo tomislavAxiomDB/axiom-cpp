@@ -56,6 +56,9 @@ struct CompactionSourceFusion {
 struct CompactionDestinationFold {
     uint16_t resident_value = 0;
     size_t upstream_disk_input_count = 0;
+    // Engaged: resident_value is a physical run, replaced by a fresh physical
+    // generation of this SAME logical value. Other destination values survive.
+    std::optional<uint16_t> stable_route_value;
 };
 
 // Exact, overflow-safe eligibility arithmetic; byte totals come from immutable

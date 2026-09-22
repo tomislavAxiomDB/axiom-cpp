@@ -1,0 +1,128 @@
+diff --git a/src/common/utils.cc b/src/common/utils.cc
+--- a/src/common/utils.cc
++++ b/src/common/utils.cc
+@@ -51,15 +51,15 @@ void UringPoll(struct io_uring *ring, u32 submit_cnt) {
+     struct io_uring_cqe *cqes[submit_cnt];
+     auto count = io_uring_peek_batch_cqe(ring, cqes, submit_cnt);
+-#ifdef DEBUG
+-    for (auto idx = 0UL; idx < count; idx++) { assert(cqes[idx]->res >= 0); }
+-#endif
++    for (auto idx = 0UL; idx < count; idx++) {
++      Ensure(cqes[idx]->res >= 0 && static_cast<u64>(cqes[idx]->res) == cqes[idx]->user_data);
++    }
+     if (count == 0) {
+       // enter kernel for polling
+       [[maybe_unused]] int submitted = io_uring_submit(ring);
+-      assert(submitted == 0);
++      Ensure(submitted == 0);
+     } else {
+       io_uring_cq_advance(ring, count);
+       submit_cnt -= count;
+@@ -76,7 +76,7 @@ void UringSubmit(struct io_uring *ring, u32 submit_cnt, const std::function<void()> &fn) {
+   if (submit_cnt > 0) {
+     [[maybe_unused]] auto ret = io_uring_submit(ring);
+-    assert(ret == static_cast<int>(submit_cnt));
++    Ensure(ret == static_cast<int>(submit_cnt));
+     if (fn) { fn(); }; /* Whether the caller wants to trigger anything during log flush */
+     UringPoll(ring, submit_cnt);
+@@ -170,7 +170,23 @@ auto StorageCapacity(const char *path) -> u64 {
+-  int fd = open(path, 0, 0666);
+-  size_t storage_size;
+-  int rc = ioctl(fd, BLKGETSIZE64, &storage_size);
+-  Ensure(rc == 0);
++  const int fd = open(path, O_RDONLY | O_CLOEXEC);
++  Ensure(fd >= 0);
++  struct stat info {};
++  if (fstat(fd, &info) != 0) {
++    close(fd);
++    throw ex::EnsureFailed("StorageCapacity: fstat failed");
++  }
++  u64 storage_size = 0;
++  bool valid = false;
++  if (S_ISBLK(info.st_mode)) {
++    valid = ioctl(fd, BLKGETSIZE64, &storage_size) == 0;
++  } else if (S_ISREG(info.st_mode) && info.st_size > 0) {
++    storage_size = static_cast<u64>(info.st_size);
++    valid = true;
++  }
++  const int closed = close(fd);
++  Ensure(valid && closed == 0);
+   return storage_size;
+ }
+diff --git a/src/storage/aio.cc b/src/storage/aio.cc
+--- a/src/storage/aio.cc
++++ b/src/storage/aio.cc
+@@ -33,6 +33,7 @@ void LibaioInterface::WritePages(std::vector<pageid_t> &pages) {
+     submit_cnt++;
+     io_uring_prep_write(sqe, blockfd_, &virtual_mem_[pid], PAGE_SIZE, PAGE_SIZE * pid);
++    io_uring_sqe_set_data64(sqe, PAGE_SIZE);
+   }
+   UringSubmit(&ring_, submit_cnt);
+@@ -54,6 +55,7 @@ void LibaioInterface::ReadLargePages(const LargePageList &large_pages) {
+     io_uring_prep_read(sqe, blockfd_, &virtual_mem_[large_pg.start_pid], PAGE_SIZE * large_pg.page_cnt,
+                        PAGE_SIZE * large_pg.start_pid);
++    io_uring_sqe_set_data64(sqe, PAGE_SIZE * large_pg.page_cnt);
+   }
+   UringSubmit(&ring_, submit_cnt);
+diff --git a/src/recovery/log_backend.cc b/src/recovery/log_backend.cc
+--- a/src/recovery/log_backend.cc
++++ b/src/recovery/log_backend.cc
+@@ -26,8 +26,9 @@ void LogBackend::SyncAppend(u8 *buffer, u64 size, const std::function<void()> &async_fn) {
+   auto offset = LogFlushOffset(size);
+   auto sqe    = io_uring_get_sqe(&ring_);
+-  assert(sqe != nullptr);
++  Ensure(sqe != nullptr);
+   io_uring_prep_write(sqe, manager_->wal_fd_, buffer, size, offset - size);
++  io_uring_sqe_set_data64(sqe, size);
+   UringSubmit(&ring_, 1, async_fn);
+@@ -40,6 +41,8 @@ auto LogBackend::LogFlushOffset(u64 chunk_size) -> u64 {
+   if (log_block_.end_offset - log_block_.start_offset < chunk_size) {
+     log_block_.end_offset   = manager_->w_offset_.fetch_sub(manager_->wal_block_size_, std::memory_order_release);
++    Ensure(log_block_.end_offset >= manager_->wal_block_size_ &&
++           log_block_.end_offset - manager_->wal_block_size_ >= FLAGS_bm_virtual_gb * GB);
+     log_block_.start_offset = log_block_.end_offset - manager_->wal_block_size_;
+   }
+diff --git a/src/recovery/group_commit.cc b/src/recovery/group_commit.cc
+--- a/src/recovery/group_commit.cc
++++ b/src/recovery/group_commit.cc
+@@ -220,6 +220,6 @@
+ // -------------------------------------------------------------------------------------
+ 
+-void GroupCommitExecutor::Fsync() { fdatasync(log_manager_->wal_fd_); }
++void GroupCommitExecutor::Fsync() { Ensure(fdatasync(log_manager_->wal_fd_) == 0); }
+ 
+ void GroupCommitExecutor::CollectConsistentState(wid_t w_i) {
+@@ -253,4 +253,5 @@ void GroupCommitExecutor::PrepareWrite(u8 *src, size_t size, size_t offset) {
+   submitted_io_cnt_++;
+   io_uring_prep_write(sqe, log_manager_->wal_fd_, src, size, offset);
++  io_uring_sqe_set_data64(sqe, size);
+ }
+diff --git a/src/buffer/buffer_manager.cc b/src/buffer/buffer_manager.cc
+--- a/src/buffer/buffer_manager.cc
++++ b/src/buffer/buffer_manager.cc
+@@ -287,6 +287,6 @@ void BufferManager::ReadPage(pageid_t page_id) {
+   int ret = pread(blockfd_, ToPtr(page_id), PAGE_SIZE, page_id * PAGE_SIZE);
+-  assert(ret == PAGE_SIZE);
++  Ensure(ret == PAGE_SIZE);
+   statistics::buffer::read_cnt++;
+ }
+diff --git a/src/recovery/log_manager.cc b/src/recovery/log_manager.cc
+--- a/src/recovery/log_manager.cc
++++ b/src/recovery/log_manager.cc
+@@ -100,5 +100,5 @@ void LogManager::WriteMasterRecord() {
+   [[maybe_unused]] auto cnt = pwrite(wal_fd_, buffer.get(), BLK_BLOCK_SIZE, w_offset_.load() - BLK_BLOCK_SIZE);
+-  assert(cnt == BLK_BLOCK_SIZE);
+-  if (FLAGS_wal_fsync) { fdatasync(wal_fd_); }
++  Ensure(cnt == BLK_BLOCK_SIZE);
++  if (FLAGS_wal_fsync) { Ensure(fdatasync(wal_fd_) == 0); }
+   w_offset_ -= BLK_BLOCK_SIZE;
+diff --git a/src/include/recovery/log_worker.h b/src/include/recovery/log_worker.h
+--- a/src/include/recovery/log_worker.h
++++ b/src/include/recovery/log_worker.h
+@@ -12,6 +12,7 @@
+ #include "liburing.h"
+ 
+ #include <atomic>
+ #include <functional>
++#include <map>
+ #include <mutex>

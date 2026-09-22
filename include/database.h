@@ -21,6 +21,8 @@
 #include "memtable.h"
 #include "flush.h"
 #include "flush_service_rate.h"
+#include "scan_fold_policy.h"
+#include "scan_fold_planner.h"
 #include "wal.h"
 #include "bucket_metadata.h"
 #include "bucket_id_allocator.h"
@@ -421,10 +423,11 @@ struct DatabaseConfig {
     // fold_idle_ms (no flush published, no merge committed, flush queue empty,
     // nothing in flight, no L0 generation ready), a tier >= 1 that is not the
     // penultimate/bottom pair and holds >= fold_min_runs complete runs merges
-    // ALL of them into the next tier as one output, partial cohort included.
-    // This changes when a merge fires, not what a merge does, and only lowers
-    // run counts; the runs <= K invariant is untouched. Costs write
-    // amplification only where there is no ingest to slow. 0 = off (default).
+    // a partial cohort into the next tier, but ONLY when recent completed
+    // scans fund its estimated read+write cost and CPU/I/O headroom remains.
+    // Point-only traffic earns no optional work. Quiet time alone is not a
+    // benefit signal. Required capacity progress is independent of this policy.
+    // 0 = off (default).
     size_t fold_idle_ms = 0;
     size_t fold_min_runs = 2;
     // Idle L0 close: with the fold active and the write path quiet, an OPEN L0
@@ -833,7 +836,9 @@ public:
 
     // Read-path counters (relaxed atomics, negligible cost): decompose Gets
     // into bucket probes, wasted probes (scan found nothing — false-positive
-    // candidates or stale ordering), and physical page reads.
+    // candidates or stale ordering), and page reads. The historical aggregate
+    // includes scan pages (including cached scan prefixes); policy accounting
+    // keeps those separate from physical point-read pages.
     struct ReadStats {
         uint64_t gets;
         uint64_t bucket_probes;
@@ -855,7 +860,8 @@ public:
         ReadStats rs{stat_gets_.load(std::memory_order_relaxed),
                      stat_bucket_probes_.load(std::memory_order_relaxed),
                      stat_probe_misses_.load(std::memory_order_relaxed),
-                     stat_page_reads_.load(std::memory_order_relaxed),
+                     stat_get_page_reads_.load(std::memory_order_relaxed) +
+                         stat_scan_page_reads_.load(std::memory_order_relaxed),
                      stat_fallback_passes_.load(std::memory_order_relaxed),
                      stat_probe_fp_.load(std::memory_order_relaxed),
                      stat_probe_stale_.load(std::memory_order_relaxed),
@@ -908,16 +914,34 @@ public:
     // demand-driven merge condition. Shared by the scheduler and CompactionQuiescent so
     // "work remains" cannot mean two different things in the two places.
     bool TierWantsMerge(uint32_t tier) const;
-    // True when the write path has been idle long enough for idle folds
-    // (see DatabaseConfig::fold_idle_ms).
+    // Quiet write pipeline AND dominant, serviceable avoidable scan pressure.
+    // All legal topology choices are compared together before any claim.
     bool IdleFoldEligible() const;
+    void ObserveScanFoldPolicy(uint64_t now_ns) const;
+    bool UpstreamNeedsRoom(uint32_t tier) const;
+    bool CanGrowYoungPreterminal(uint32_t feeder_tier) const;
     // Completes an open L0 generation while idle (see fold_l0_min_runs).
     // Returns true when a set was sealed for that purpose.
-    bool TryCloseL0GenerationIdle();
+    struct IdleL0ClosePlan {
+        uint64_t generation = 0;
+        uint32_t next_slot = 0;
+        uint32_t filled = 0;
+        ScanFoldPolicy::Target target;
+        uint64_t geometry_epoch = 0;
+    };
+    // Caller holds active_set_mutex_ (shared for planning, exclusive for claim).
+    bool PlanIdleL0CloseLocked(IdleL0ClosePlan* plan) const;
+    bool TryCloseL0GenerationIdle(const IdleL0ClosePlan& planned);
+    std::vector<ScanFoldPlan> SnapshotScanFoldTopology(size_t num_tiers) const;
     void NoteWriteActivity();
     std::atomic<uint64_t> stat_l0_closes_{0};
     std::atomic<uint64_t> last_write_activity_ns_{0};
     std::atomic<uint64_t> stat_idle_folds_{0};
+    mutable std::mutex scan_fold_mutex_;
+    mutable ScanFoldPolicy scan_fold_policy_;
+    // generation+1; an early L0 close selects its flush/promotion. Do not let
+    // downstream fusion expand it beyond the selected topology target.
+    std::atomic<uint64_t> scan_optional_l0_generation_{0};
     // True when the oldest L0 generation has every slot represented by either
     // a complete disk run or a sealed set still in the flush queue.  This is
     // the single demand predicate for fused L0: both L0 scheduling and the
@@ -999,6 +1023,8 @@ private:
     friend struct FdCacheEpochTestPeer;
     friend struct FlushOwnershipTestPeer;
     friend struct ScanCoverageTestPeer;
+    friend struct YoungRunFoldTestPeer;
+    friend struct ScanFoldPolicyTestPeer;
 
     // Configuration
     DatabaseConfig config_;
@@ -1657,7 +1683,12 @@ private:
     mutable std::atomic<uint64_t> stat_gets_{0};
     mutable std::atomic<uint64_t> stat_bucket_probes_{0};
     mutable std::atomic<uint64_t> stat_probe_misses_{0};
-    mutable std::atomic<uint64_t> stat_page_reads_{0};
+    // Disjoint owners: ReadBucketPage charges point misses; ReadScanPages
+    // charges scan results. Reuse each path's existing atomic update rather
+    // than adding another hot-path counter. In particular, a scan must never
+    // count as competing point-read demand in the optional-fold policy.
+    mutable std::atomic<uint64_t> stat_get_page_reads_{0};
+    mutable std::atomic<uint64_t> stat_scan_page_reads_{0};
     mutable std::atomic<uint64_t> stat_fallback_passes_{0};
     // Wasted-probe attribution (see the accounting in Get). Three causes, three fixes:
     //   fp      -- fingerprint false positive; the run exists and lacks the key. This is
@@ -1692,6 +1723,8 @@ private:
     mutable std::atomic<uint64_t> scan_stat_cache_pages_{0};
     mutable std::atomic<uint64_t> scan_stat_pages_decoded_{0};
     mutable std::atomic<uint64_t> scan_stat_scans_{0};
+    mutable std::atomic<uint64_t> scan_stat_completed_{0};
+    mutable std::atomic<uint64_t> scan_stat_completed_runs_{0};
     mutable std::atomic<uint64_t> scan_stat_items_{0};
     mutable std::atomic<uint64_t> scan_stat_memtable_items_{0};
     mutable std::atomic<uint64_t> scan_stat_disk_items_{0};
@@ -1954,6 +1987,10 @@ private:
         uint16_t new_bucket = 0;
         BucketMetadataRanges ranges;
     } bottom_transition_;
+    BottomTransition young_transition_;
+    // Logical value -> complete physical generation, guarded by metadata
+    // mutex. Run-sized only; scans continue to lease physical metadata images.
+    absl::flat_hash_map<uint16_t, uint16_t> run_generation_bindings_;
     uint16_t bottom_route_value_ = 0;
     std::optional<uint16_t> bottom_resident_bucket_;
 

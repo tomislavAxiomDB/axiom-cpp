@@ -22,14 +22,48 @@
 #define WT_PREFIX "wiredtiger"
 #define STR(x) #x
 
-#define error_check(x) { \
-  if((x) != 0){ \
-    throw utils::Exception(std::string("[" WT_PREFIX "] " __FILE__ ":")+std::to_string(__LINE__));  \
+#define error_check(x) do { \
+  const int wt_status = (x); \
+  if (wt_status != 0) { \
+    throw ycsbc::utils::Exception(std::string("[" WT_PREFIX "] ") + #x + \
+                           " failed: " + std::to_string(wt_status)); \
   } \
-}
+} while (false)
 
 
 namespace {
+  // Keep one cursor per client, but never retain a page/snapshot between calls.
+  // Native insert already discards its position and does not need this guard.
+  class CursorPosition {
+   public:
+    explicit CursorPosition(WT_CURSOR* cursor) : cursor_(cursor) {}
+    ~CursorPosition() { if (cursor_) cursor_->reset(cursor_); }
+    void Finish() {
+      WT_CURSOR* cursor = cursor_;
+      cursor_ = nullptr;
+      error_check(cursor->reset(cursor));
+    }
+   private:
+    WT_CURSOR* cursor_;
+  };
+
+  std::string ReadRowPart(const char*& data, size_t& remaining) {
+    if (remaining < sizeof(uint32_t)) {
+      throw ycsbc::utils::Exception(WT_PREFIX " truncated field length");
+    }
+    uint32_t length;
+    std::memcpy(&length, data, sizeof(length));  // Field framing is not aligned.
+    data += sizeof(length);
+    remaining -= sizeof(length);
+    if (length > remaining) {
+      throw ycsbc::utils::Exception(WT_PREFIX " truncated field data");
+    }
+    std::string part(data, length);
+    data += length;
+    remaining -= length;
+    return part;
+  }
+
   const std::string PROP_HOME = WT_PREFIX ".home";
   const std::string PROP_HOME_DEFAULT = "";
 
@@ -44,6 +78,10 @@ namespace {
 
   const std::string PROP_IN_MEMORY = WT_PREFIX ".in_memory";
   const std::string PROP_IN_MEMORY_DEFAULT = "false";
+
+  // Native options needed for explicit logging, sessions and eviction settings.
+  // Appended to the generated configuration and printed in full for provenance.
+  const std::string PROP_CONNECTION_CONFIG = WT_PREFIX ".connection_config";
 
   const std::string PROP_LSM_MGR_MERGE = WT_PREFIX ".lsm_mgr.merge";
   const std::string PROP_LSM_MGR_MERGE_DEFAULT = "true";
@@ -90,6 +128,9 @@ std::mutex WTDB::mu_;
 
 void WTDB::Init(){
   const std::lock_guard<std::mutex> lock(mu_);
+  if (session_ || cursor_) {
+    throw utils::Exception(WT_PREFIX " handle already initialized");
+  }
 
   const utils::Properties &props = *props_;
   const std::string &format = props.GetProperty(PROP_FORMAT, PROP_FORMAT_DEFAULT);
@@ -106,13 +147,21 @@ void WTDB::Init(){
     throw utils::Exception("single ONLY");
   }
 
-  ref_cnt_++;
   if(conn_){
     error_check(conn_->open_session(conn_, NULL, NULL, &session_));
-    error_check(session_->open_cursor(session_, "table:ycsbc", NULL, "overwrite=true", &cursor_));
+    try {
+      error_check(session_->open_cursor(session_, "table:ycsbc", NULL, "overwrite=true", &cursor_));
+    } catch (...) {
+      session_->close(session_, NULL);
+      session_ = nullptr;
+      cursor_ = nullptr;
+      throw;
+    }
+    ++ref_cnt_;
     return;
   }
 
+  try {
   // Open connection (once, per process)
   {
     // 1. Setup wiredtiger home directory
@@ -144,7 +193,8 @@ void WTDB::Init(){
       
       if(!lsm_config.empty()) db_config += "lsm_manager=(" + lsm_config + ")";
     }
-    // db_config += ",block_cache=(enabled=true,hashsize=10K,size=300MB,system_ram=300MB,type=DRAM)";
+    const std::string extra_config = props.GetProperty(PROP_CONNECTION_CONFIG, "");
+    if (!extra_config.empty()) db_config += "," + extra_config;
     std::cout<<"db config: "<<db_config<<std::endl;
     error_check(wiredtiger_open(home.c_str(), NULL, db_config.c_str(), &conn_));
   }
@@ -159,7 +209,7 @@ void WTDB::Init(){
       const std::string &alloc_size = props.GetProperty(PROP_BLK_MGR_ALLOCATION_SIZE, PROP_BLK_MGR_ALLOCATION_SIZE_DEFAULT);
       const std::string &compressor = props.GetProperty(PROP_BLK_MGR_COMPRESSOR, PROP_BLK_MGR_COMPRESSOR_DEFAULT);
       if(!alloc_size.empty()) table_config += "allocation_size=" + alloc_size + ",";
-      if(!compressor.empty() && !std::set<std::string>{"snappy", "lz4", "zlib", "zstd"}.count(compressor)){
+      if(!compressor.empty() && !std::set<std::string>{"none", "snappy", "lz4", "zlib", "zstd"}.count(compressor)){
         throw utils::Exception("unknown compressor name");
       } else table_config += "block_compressor=" + compressor + ",";
     }
@@ -192,27 +242,46 @@ void WTDB::Init(){
 
   // Open cursor (per thread)
   error_check(session_->open_cursor(session_, "table:ycsbc", NULL, "overwrite=true", &cursor_));
+  ++ref_cnt_;
+  } catch (...) {
+    if (cursor_) cursor_->close(cursor_);
+    if (session_) session_->close(session_, NULL);
+    if (conn_) conn_->close(conn_, NULL);
+    cursor_ = nullptr;
+    session_ = nullptr;
+    conn_ = nullptr;
+    throw;
+  }
 }
 
 void WTDB::Cleanup(){
   const std::lock_guard<std::mutex> lock(mu_);
-  cursor_->close(cursor_);
-  error_check(session_->close(session_, NULL));
-  if (--ref_cnt_) {
-    return;
+  if (!session_) return;  // Also safe for handles the harness never initialized.
+  const int cursor_status = cursor_ ? cursor_->close(cursor_) : 0;
+  cursor_ = nullptr;
+  const int session_status = session_->close(session_, NULL);
+  session_ = nullptr;
+  int connection_status = 0;
+  if (--ref_cnt_ == 0) {
+    connection_status = conn_->close(conn_, NULL);
+    conn_ = nullptr;  // A later Init must open a new connection, never reuse it.
   }
-  error_check(conn_->close(conn_, NULL));
+  error_check(cursor_status);
+  error_check(session_status);
+  error_check(connection_status);
 }
 
 DB::Status WTDB::ReadSingleEntry(const std::string &table, const std::string &key,
                                       const std::vector<std::string> *fields,
                                       std::vector<Field> &result) {
+  CursorPosition position(cursor_);
   WT_ITEM k = {key.data(), key.size()};
   WT_ITEM v;
   int ret;
   cursor_->set_key(cursor_, &k);
   ret = cursor_->search(cursor_);
   if(ret==WT_NOTFOUND){
+    position.Finish();
     return kNotFound;
   } else if(ret != 0) {
     throw utils::Exception(WT_PREFIX " search error");
@@ -223,12 +292,15 @@ DB::Status WTDB::ReadSingleEntry(const std::string &table, const std::string &ke
   } else {
     DeserializeRow(&result, (const char*)v.data, v.size);
   }
+  position.Finish();
   return kOK;
 }
 
 DB::Status WTDB::ScanSingleEntry(const std::string &table, const std::string &key, int len,
                                       const std::vector<std::string> *fields,
                                       std::vector<std::vector<Field>> &result) {
+  if (len <= 0) return kOK;
+  CursorPosition position(cursor_);
   WT_ITEM k = {key.data(), key.size()};
   WT_ITEM v;
   int ret = 0, exact;
@@ -236,12 +308,14 @@ DB::Status WTDB::ScanSingleEntry(const std::string &table, const std::string &ke
   cursor_->set_key(cursor_, &k);
   ret = cursor_->search_near(cursor_, &exact);
   if (ret == WT_NOTFOUND) {
+    position.Finish();
     return kOK;
   }
   error_check(ret);
   if (exact < 0) {
     ret = cursor_->next(cursor_);
     if (ret == WT_NOTFOUND) {
+      position.Finish();
       return kOK;
     }
     error_check(ret);
@@ -254,16 +328,28 @@ DB::Status WTDB::ScanSingleEntry(const std::string &table, const std::string &ke
     } else {
       DeserializeRow(&result.back(), (const char*)v.data, v.size);
     }
+    // Do not visit another leaf just to step past the requested final row.
+    if (i + 1 == len) break;
     ret = cursor_->next(cursor_);
     if (ret != 0 && ret != WT_NOTFOUND) {
       error_check(ret);
     }
   }
+  position.Finish();
   return kOK;
 }
 
 DB::Status WTDB::UpdateSingleEntry(const std::string &table, const std::string &key,
                            std::vector<Field> &values){
+  // Complete rows need the same full-value replacement as the RocksDB and
+  // Splinter bindings. The cursor is opened with overwrite=true, so one native
+  // insert replaces the row without an adapter-level search/get/decode first.
+  // The engine still performs any B-tree traversal required by that write.
+  if (values.size() == static_cast<size_t>(fieldcount_)) {
+    return InsertSingleEntry(table, key, values);
+  }
+
+  CursorPosition position(cursor_);
   std::vector<Field> current_values;
   WT_ITEM k = {key.data(), key.size()};
   WT_ITEM v;
@@ -272,6 +358,7 @@ DB::Status WTDB::UpdateSingleEntry(const std::string &table, const std::string &
   cursor_->set_key(cursor_, &k);
   ret = cursor_->search(cursor_);
   if(ret==WT_NOTFOUND){
+    position.Finish();
     return kNotFound;
   } else if(ret != 0) {
     throw utils::Exception(WT_PREFIX " search error");
@@ -297,10 +384,12 @@ DB::Status WTDB::UpdateSingleEntry(const std::string &table, const std::string &
   cursor_->set_value(cursor_, &v);
   ret = cursor_->update(cursor_);
   if(ret==WT_NOTFOUND){
+    position.Finish();
     return kNotFound;
   } else if(ret != 0) {
     throw utils::Exception(WT_PREFIX " update error");
   }
+  position.Finish();
   return kOK;
 }
 
@@ -315,7 +404,7 @@ DB::Status WTDB::InsertSingleEntry(const std::string &table, const std::string &
   v.size = data.size();
   cursor_->set_value(cursor_, &v);
   error_check(cursor_->insert(cursor_));
-  // TODO: cursor reset?
+  // Native insert is unpositioned on return, including overwrite=true updates.
   return kOK;
 }
 DB::Status WTDB::DeleteSingleEntry(const std::string &table, const std::string &key){
@@ -338,43 +427,33 @@ void WTDB::SerializeRow(const std::vector<Field> &values, std::string *data) {
 
 void WTDB::DeserializeRow(std::vector<Field> *values, const char *data_ptr, size_t data_len) {
   const char *p = data_ptr;
-  const char *lim = p + data_len;
-  while (p != lim) {
-    assert(p < lim);
-    uint32_t len = *reinterpret_cast<const uint32_t *>(p);
-    p += sizeof(uint32_t);
-    std::string field(p, static_cast<const size_t>(len));
-    p += len;
-    len = *reinterpret_cast<const uint32_t *>(p);
-    p += sizeof(uint32_t);
-    std::string value(p, static_cast<const size_t>(len));
-    p += len;
-    values->push_back({field, value});
+  const size_t before = values->size();
+  while (data_len) {
+    std::string field = ReadRowPart(p, data_len);
+    std::string value = ReadRowPart(p, data_len);
+    values->push_back({std::move(field), std::move(value)});
   }
-  assert(values->size() == fieldcount_);
+  if (values->size() - before != fieldcount_) {
+    throw utils::Exception(WT_PREFIX " unexpected field count");
+  }
 }
 
 void WTDB::DeserializeRowFilter(std::vector<Field> *values, const char *data_ptr, size_t data_len,
                                   const std::vector<std::string> &fields) {
   const char *p = data_ptr;
-  const char *lim = p + data_len;
+  const size_t before = values->size();
   std::vector<std::string>::const_iterator filter_iter = fields.begin();
-  while (p != lim && filter_iter != fields.end()) {
-    assert(p < lim);
-    uint32_t len = *reinterpret_cast<const uint32_t *>(p);
-    p += sizeof(uint32_t);
-    std::string field(p, static_cast<const size_t>(len));
-    p += len;
-    len = *reinterpret_cast<const uint32_t *>(p);
-    p += sizeof(uint32_t);
-    std::string value(p, static_cast<const size_t>(len));
-    p += len;
+  while (data_len && filter_iter != fields.end()) {
+    std::string field = ReadRowPart(p, data_len);
+    std::string value = ReadRowPart(p, data_len);
     if (*filter_iter == field) {
-      values->push_back({field, value});
+      values->push_back({std::move(field), std::move(value)});
       filter_iter++;
     }
   }
-  assert(values->size() == fields.size());
+  if (values->size() - before != fields.size()) {
+    throw utils::Exception(WT_PREFIX " requested field missing");
+  }
 }
 
 DB *NewWTDB() {

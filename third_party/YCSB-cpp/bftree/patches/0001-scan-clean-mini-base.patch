@@ -1,0 +1,15 @@
+diff --git a/src/range_scan.rs b/src/range_scan.rs
+--- a/src/range_scan.rs
++++ b/src/range_scan.rs
+@@ -429,6 +429,11 @@ fn promote_or_merge_mini_page<'a>(
+ 
+             match merge_result {
+                 MergeResult::NoSplit => {
++                    // A clean, read-cached mini-page needs no merge; in that
++                    // case try_merge_mini_page has not loaded the base page.
++                    // Both scan paths below require it while we hold the leaf
++                    // lock. This is a no-op when a dirty merge loaded it.
++                    leaf.load_base_page(mini_page.next_level.as_offset());
+                     // if no split, we face two choices:
+                     // (1) keep using the merged base page
+                     // (2) upgrade this page to full page, so that future scans don't need to load base page.

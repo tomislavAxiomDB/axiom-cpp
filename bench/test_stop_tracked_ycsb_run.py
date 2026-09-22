@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Offline stop-guard tests. All service/sudo calls use private mocks."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+
+SCRIPT = Path(__file__).with_name("stop_tracked_ycsb_run.sh")
+MOCK = '''#!/bin/bash
+printf '%s\\n' "$*" >> "$STOP_TEST_LOG"
+if [[ $1 == --user ]]; then shift; fi
+case $1 in
+  show)
+    if [[ $4 == ActiveState ]]; then
+      if [[ -e $STOP_TEST_MARK ]]; then echo inactive; else echo active; fi
+    elif [[ $4 == MainPID ]]; then echo 12345;
+    else exit 90; fi ;;
+  stop) touch "$STOP_TEST_MARK" ;;
+  *) exit 91 ;;
+esac
+'''
+
+
+class StopGuard(unittest.TestCase):
+    def run_guard(self, scope="user", unit="axiom-ycsb-postload-synthetic.service",
+                  started="2026-09-21T05:00:00Z", state="RUNNING", expected_pid="12345"):
+        with tempfile.TemporaryDirectory(prefix="axiom-stop-guard-test.") as directory:
+            root = Path(directory)
+            for name, contents in (("systemctl", MOCK),
+                                   ("sudo", '#!/bin/bash\n[[ $1 == -n ]] || exit 92\nshift\nexec "$@"\n')):
+                path = root / name
+                path.write_text(contents)
+                path.chmod(0o700)
+            status = root / "status"
+            status.write_text(f"state=RUNNING\nunit={unit}\nservice_pid=12345\n"
+                              f"service_scope={scope}\nstarted_utc={started}\n"
+                              f"result_dir={root}\nstate={state}\n")
+            environment = dict(os.environ, PATH=str(root) + ":/usr/bin:/bin",
+                               STOP_TEST_LOG=str(root / "calls"), STOP_TEST_MARK=str(root / "stopped"))
+            result = subprocess.run(["bash", str(SCRIPT), str(status), unit, expected_pid,
+                                     "2026-09-21T05:10:00Z"], env=environment,
+                                    capture_output=True, text=True)
+            calls = (root / "calls").read_text() if (root / "calls").exists() else ""
+            return result.returncode, calls, (root / "stopped").exists()
+
+    def test_existing_user_service(self):
+        code, calls, stopped = self.run_guard()
+        self.assertEqual(code, 0)
+        self.assertTrue(stopped)
+        self.assertIn("--user stop ", calls)
+
+    def test_explicit_native_system_service(self):
+        code, calls, stopped = self.run_guard(
+            scope="system", unit="axiom-ycsb-native-calibration-synthetic.service")
+        self.assertEqual(code, 0)
+        self.assertTrue(stopped)
+        self.assertNotIn("--user", calls)
+
+    def test_replacements_mismatches_and_terminal_state_are_rejected(self):
+        for changes in ({"started": "2026-09-21T05:11:00Z"},
+                        {"expected_pid": "54321"}, {"state": "STOPPED"},
+                        {"scope": "system"}, {"scope": "invalid"},
+                        {"unit": "unrelated.service"}):
+            with self.subTest(changes=changes):
+                code, calls, stopped = self.run_guard(**changes)
+                self.assertNotEqual(code, 0)
+                self.assertFalse(stopped)
+                self.assertNotIn("stop ", calls)
+
+
+if __name__ == "__main__":
+    unittest.main()

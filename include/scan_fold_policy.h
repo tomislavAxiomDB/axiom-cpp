@@ -1,0 +1,188 @@
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstddef>
+
+namespace axiom {
+
+// Control-plane only; Database serializes sampling/claims. No foreground lock,
+// timer, queue or per-key state. This admits OPTIONAL work, never required
+// promotion/flush progress. A started job drains even if scan demand disappears.
+// Admission follows avoidable scan pressure versus point-read pressure, not a
+// token balance, demand-age timer or fixed job-size horizon. All legal targets
+// are compared against the same current pressure snapshot.
+class ScanFoldPolicy {
+public:
+    static constexpr uint64_t kSampleNs = 200000000;
+    struct Sample {
+        uint64_t now_ns = 0, scans = 0, gets = 0, runs = 0, pages = 0, get_pages = 0;
+        uint64_t scan_io_pages = 0, scan_io_ns = 0, get_io_pages = 0, get_io_ns = 0;
+        uint64_t scan_io_ops = 0, get_io_ops = 0;
+        uint64_t process_cpu_ns = 0;
+        uint32_t cpu_count = 1;
+        uint64_t geometry_epoch = 0;
+        bool merge_active = false;
+    };
+    struct Target {
+        uint64_t work_pages = 0; // complete read+write cost, including a resident
+        uint32_t removed_runs = 0;
+    };
+
+    bool NeedsSample(uint64_t now_ns) const {
+        return previous_.now_ns == 0 || now_ns < previous_.now_ns ||
+            now_ns - previous_.now_ns >= kSampleNs;
+    }
+
+    void Observe(const Sample& sample) {
+        if (!NeedsSample(sample.now_ns)) return;
+        if (previous_.now_ns == 0 || sample.now_ns <= previous_.now_ns ||
+            sample.scans < previous_.scans || sample.gets < previous_.gets ||
+            sample.runs < previous_.runs || sample.pages < previous_.pages ||
+            sample.get_pages < previous_.get_pages || sample.scan_io_ns < previous_.scan_io_ns ||
+            sample.get_io_ns < previous_.get_io_ns || sample.scan_io_pages < previous_.scan_io_pages ||
+            sample.get_io_pages < previous_.get_io_pages || sample.scan_io_ops < previous_.scan_io_ops ||
+            sample.get_io_ops < previous_.get_io_ops || sample.process_cpu_ns < previous_.process_cpu_ns) {
+            *this = ScanFoldPolicy{};
+            previous_ = sample;
+            return;
+        }
+        // Pressure is global, not attached to a tier number. Geometry changes
+        // only rerank current targets; they must not erase foreground evidence.
+        const double seconds = static_cast<double>(sample.now_ns - previous_.now_ns) / 1e9;
+        const double scans = static_cast<double>(sample.scans - previous_.scans);
+        const double pages = static_cast<double>(sample.pages - previous_.pages);
+        const double runs = static_cast<double>(sample.runs - previous_.runs);
+        const double point_pages = static_cast<double>(sample.get_pages - previous_.get_pages);
+        // A consulted run contributes startup and, on longer scans, continuation
+        // work. Bound the estimate by completed scan pages, including cache hits
+        // conservatively through the observed I/O-page share below.
+        const double excess_runs = std::max(0.0, runs - scans);
+        const double pages_per_run = runs > 0 ? pages / runs : 0;
+        const double avoidable_pages = std::min(pages, excess_runs * pages_per_run);
+        const double io_pages = static_cast<double>(sample.scan_io_pages - previous_.scan_io_pages);
+        const double io_fraction = pages > 0 ? std::min(1.0, io_pages / pages) : 0;
+        const double alpha = 1.0 - std::exp(-seconds / 1.0);
+        scan_rate_ += alpha * (scans / seconds - scan_rate_);
+        avoidable_rate_ += alpha * (avoidable_pages * io_fraction / seconds - avoidable_rate_);
+        pages_per_run_ += alpha * (pages_per_run * io_fraction - pages_per_run_);
+
+        // Summed I/O service / wall time is the foreground population waiting
+        // for I/O, not device utilization. Weight scans by their avoidable
+        // fan-out: one necessary run does not justify coalescing. A scan wave
+        // may issue many pages, so operation-count ratios are not pressure.
+        // Without timing instrumentation, disjoint physical page demand is the
+        // fallback. Never mix service-time units with page units in one ratio.
+        const uint64_t scan_ns = sample.scan_io_ns - previous_.scan_io_ns;
+        const uint64_t point_ns = sample.get_io_ns - previous_.get_io_ns;
+        const double avoidable_fraction = pages > 0 ? avoidable_pages / pages : 0;
+        const bool timed = scan_ns != 0 || point_ns != 0;
+        const double scan_pressure = timed
+            ? static_cast<double>(scan_ns) / 1e9 / seconds * avoidable_fraction
+            : avoidable_pages * io_fraction / seconds;
+        const double point_pressure = timed
+            ? static_cast<double>(point_ns) / 1e9 / seconds : point_pages / seconds;
+        // Ratios, not raw pressure magnitudes, survive an instrumentation-mode
+        // transition. React immediately to rising point pressure; smooth only
+        // its release. This cannot bank old scan demand across a point-heavy
+        // workload switch.
+        const double share = scan_pressure + point_pressure > 0
+            ? scan_pressure / (scan_pressure + point_pressure) : 0;
+        scan_pressure_share_ = share < scan_pressure_share_ ? share
+            : scan_pressure_share_ + alpha * (share - scan_pressure_share_);
+        scan_pressure_ = scan_pressure;
+        point_pressure_ = point_pressure;
+
+        const double cpu_cores = static_cast<double>(sample.process_cpu_ns - previous_.process_cpu_ns) /
+            static_cast<double>(sample.now_ns - previous_.now_ns);
+        cpu_utilization_ = cpu_cores / std::max<uint32_t>(1, sample.cpu_count);
+        const bool cpu_headroom = cpu_utilization_ < 0.85;
+        auto service_ok = [&](uint64_t ops_now, uint64_t ops_before,
+                              uint64_t ns_now, uint64_t ns_before, double& floor, double& ratio) {
+            if (ops_now == ops_before) { ratio = 0; return true; }
+            const double latency = static_cast<double>(ns_now - ns_before) /
+                static_cast<double>(ops_now - ops_before);
+            // Latency per completed wave/request, not per page: reading more
+            // pages together must not manufacture an unrealistically low floor.
+            // Learn only without a merge: its interference must never become
+            // the new "healthy" baseline. Adapt to a stable workload change
+            // (e.g. hot point-only -> mixed scans/gets) in seconds, not to the
+            // all-time minimum. Otherwise normal foreground contention or a
+            // different request mix can prohibit profitable folds forever.
+            if (!sample.merge_active)
+                floor = floor == 0 ? latency :
+                    floor + (1.0 - std::exp(-seconds / 5.0)) * (latency - floor);
+            ratio = floor == 0 ? 0 : latency / floor;
+            return ratio <= 1.5;
+        };
+        const bool scan_headroom = service_ok(sample.scan_io_ops, previous_.scan_io_ops,
+            sample.scan_io_ns, previous_.scan_io_ns, scan_service_floor_, scan_service_ratio_);
+        const bool get_headroom = service_ok(sample.get_io_ops, previous_.get_io_ops,
+            sample.get_io_ns, previous_.get_io_ns, get_service_floor_, get_service_ratio_);
+        const bool service_headroom = scan_headroom && get_headroom;
+        recent_scans_ = scans > 0 && avoidable_pages > 0 && io_pages > 0;
+        healthy_windows_ = recent_scans_ && cpu_headroom && service_headroom &&
+            scan_pressure_share_ > 0.5
+            ? std::min(healthy_windows_ + 1u, 2u) : 0u;
+        if (!recent_scans_) {
+            scan_pressure_share_ = 0;
+            // No stale benefit rate may justify a job immediately after a
+            // demand switch. This is a current-pressure estimate, not history
+            // that jobs spend or that a completed upper fold can erase.
+            scan_rate_ = avoidable_rate_ = pages_per_run_ = 0;
+        }
+        previous_ = sample;
+    }
+
+    bool Eligible() const {
+        // Coalesce while avoidable scan pressure dominates competing point
+        // reads. As fan-out falls (or point pressure rises), this naturally
+        // stops admitting optional jobs. Required writes never consult it.
+        return recent_scans_ && healthy_windows_ >= 2 && scan_pressure_share_ > 0.5;
+    }
+    double ReliefPerWorkPage(const Target& target) const {
+        const double benefit = std::min(avoidable_rate_,
+            scan_rate_ * target.removed_runs * pages_per_run_);
+        return target.work_pages != 0 && target.removed_runs != 0
+            ? benefit / static_cast<double>(target.work_pages) : 0;
+    }
+    bool CanStart(const Target& target) const {
+        return Eligible() && ReliefPerWorkPage(target) > 0;
+    }
+    bool Prefer(const Target& a, const Target& b) const {
+        const double gain_a = ReliefPerWorkPage(a), gain_b = ReliefPerWorkPage(b);
+        if (gain_a != gain_b) return gain_a > gain_b;
+        return a.work_pages < b.work_pages;
+    }
+    // Return count when no legal target relieves the current dominant pressure.
+    // The caller supplies one snapshot of ALL legal topology choices, including
+    // L0 close and young-resident replacement, and revalidates before claiming.
+    size_t Select(const Target* targets, size_t count) const {
+        size_t best = count;
+        for (size_t i = 0; i < count; ++i) {
+            if (!CanStart(targets[i])) continue;
+            if (best == count || Prefer(targets[i], targets[best])) best = i;
+        }
+        return best;
+    }
+    double ScanRate() const { return scan_rate_; }
+    double ScanPressureShare() const { return scan_pressure_share_; }
+    double ScanPressure() const { return scan_pressure_; }
+    double PointPressure() const { return point_pressure_; }
+    double CpuUtilization() const { return cpu_utilization_; }
+    double ScanServiceRatio() const { return scan_service_ratio_; }
+    double GetServiceRatio() const { return get_service_ratio_; }
+
+private:
+    friend struct ScanFoldPolicyTestPeer;
+    Sample previous_;
+    double scan_pressure_share_ = 0, scan_pressure_ = 0, point_pressure_ = 0;
+    double scan_rate_ = 0, avoidable_rate_ = 0, pages_per_run_ = 0;
+    double scan_service_floor_ = 0, get_service_floor_ = 0;
+    double cpu_utilization_ = 0, scan_service_ratio_ = 0, get_service_ratio_ = 0;
+    uint32_t healthy_windows_ = 0;
+    bool recent_scans_ = false;
+};
+
+}  // namespace axiom

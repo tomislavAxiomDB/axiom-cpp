@@ -1,0 +1,14 @@
+[package]
+name = "ycsb-bftree-ffi"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+bf-tree = { git = "https://github.com/microsoft/bf-tree", rev = "ca6130715eeba872682747852b5da2cde32838aa", default-features = false }
+
+[profile.release]
+debug = 1
+panic = "abort"

@@ -32,6 +32,7 @@ public:
     // Number of consecutive logical MemtableSet slots represented by this
     // physical L0 run.  Ordinary flushes use one; coalesced flushes use more.
     uint32_t generation_span = 1;
+    uint32_t route_value = UINT32_MAX;
   };
 
   // data_directory: where marker files live (e.g. same as DB data dir).
@@ -82,6 +83,12 @@ public:
   // Callers use it to keep ids inside what the TRLMap level's current valueBits can name.
   std::string AllocateBucketInTier(uint32_t tier, std::error_code& ec, uint32_t window = 0);
 
+  // A spare PHYSICAL generation of an existing value. It does not enlarge the
+  // routing window. The caller exclusively owns replacement of that value.
+  std::string AllocateRunGeneration(uint32_t tier, uint16_t route_value,
+                                    std::error_code& ec);
+  uint32_t RouteValue(uint32_t physical) const;
+
   // Tier index owning this bucket ID, or -1 if the ID is out of every tier's range.
   int TierOfBucket(uint32_t bucket_id) const;
 
@@ -127,7 +134,8 @@ public:
   // bucket_id must be free or reserved via AllocateBucket().
   // Returns false on error (ec set).
   bool RegisterCompactedRun(uint32_t bucket_id, uint64_t min_seq, uint64_t max_seq,
-                            std::error_code& ec, bool complete = true);
+                            std::error_code& ec, bool complete = true,
+                            std::optional<uint16_t> route_value = std::nullopt);
 
   // Make an incrementally published output eligible for normal tier
   // selection after its final seal. A crash forgets only this scheduling bit;
@@ -167,6 +175,7 @@ private:
     std::optional<uint64_t> generation_seq;
     std::optional<uint32_t> generation_slot;
     uint32_t generation_span = 1;
+    uint32_t route_value = UINT32_MAX;
     bool complete = true;  // false only for an L0 run between AllocateForL0 and NotifyL0Complete
   };
 

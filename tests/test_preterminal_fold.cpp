@@ -407,8 +407,10 @@ void CheckRegisteredCrashRecovery(const std::filesystem::path& directory) {
         ::setenv("AXIOM_PRETERMINAL_FOLD_CRASH_AFTER_OUTPUT_REGISTRATION", "1", 1);
         axiom::Database database(Config(directory));
         const auto deadline = std::chrono::steady_clock::now() + 30s;
-        while (std::chrono::steady_clock::now() < deadline)
+        while (std::chrono::steady_clock::now() < deadline) {
+            CheckScan(database, model, 0, 32);
             std::this_thread::sleep_for(1ms);
+        }
         ::_exit(89);
     }
     int status = 0;

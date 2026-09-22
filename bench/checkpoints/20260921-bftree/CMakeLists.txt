@@ -1,0 +1,20 @@
+cmake_minimum_required(VERSION 3.16)
+project(bftree_ycsb LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(YCSB_SOURCE_ROOT "" CACHE PATH "Unchanged frozen comparison harness")
+set(BFTREE_ADAPTER_ROOT "" CACHE PATH "Frozen Bf-Tree C++ adapter")
+set(BFTREE_FFI_LIBRARY "" CACHE FILEPATH "Pinned Rust static library")
+if(NOT EXISTS "${YCSB_SOURCE_ROOT}/core/ycsbc.cc" OR NOT EXISTS "${BFTREE_FFI_LIBRARY}")
+  message(FATAL_ERROR "Provide frozen harness and completed Rust static library")
+endif()
+add_subdirectory("${YCSB_SOURCE_ROOT}" frozen-harness)
+target_sources(ycsb PRIVATE "${BFTREE_ADAPTER_ROOT}/bftree_db.cc")
+target_include_directories(ycsb PRIVATE "${BFTREE_ADAPTER_ROOT}")
+target_link_libraries(ycsb PRIVATE "${BFTREE_FFI_LIBRARY}" pthread dl m)
+add_executable(test_bftree_runtime test_bftree_runtime.cc
+  "${BFTREE_ADAPTER_ROOT}/bftree_db.cc"
+  "${YCSB_SOURCE_ROOT}/core/db_factory.cc")
+target_include_directories(test_bftree_runtime PRIVATE "${BFTREE_ADAPTER_ROOT}"
+  "${YCSB_SOURCE_ROOT}" "${YCSB_SOURCE_ROOT}/HdrHistogram_c/include")
+target_link_libraries(test_bftree_runtime PRIVATE "${BFTREE_FFI_LIBRARY}" pthread dl m)

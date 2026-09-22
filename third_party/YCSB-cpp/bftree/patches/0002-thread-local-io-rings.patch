@@ -1,0 +1,130 @@
+diff --git a/src/fs/io_uring_vfs.rs b/src/fs/io_uring_vfs.rs
+index 57acf61..af384b2 100644
+--- a/src/fs/io_uring_vfs.rs
++++ b/src/fs/io_uring_vfs.rs
+@@ -13,53 +13,46 @@ use std::{
+     path::{Path, PathBuf},
+ };
+ 
+-use crate::{counter, utils};
++use crate::counter;
+ use io_uring::{opcode, IoUring};
++use thread_local::ThreadLocal;
+ 
+ use super::{OffsetAlloc, VfsImpl};
+ 
+ /// The purpose of this struct is to create a group of rings that share the same kernel poll thread.
+ /// Checkout this test case to learn how to setup this: https://github.com/axboe/liburing/blob/7ad5e52d4d2f91203615cd738e56aba10ad8b8f6/test/sq-poll-share.c
+ struct IoUringInstance {
+-    ring: Vec<RefCell<IoUring>>,
++    // A hashed ThreadId modulo a fixed count is not exclusive ownership:
++    // simultaneously live threads may alias the same RefCell/submission queue.
++    // ThreadLocal reuses a slot only after its previous thread has exited.
++    ring: ThreadLocal<RefCell<IoUring>>,
++    poll: bool,
++    // Keep the shared polling work queue alive until every worker ring drops.
++    polling_anchor: Option<IoUring>,
+ }
+ 
+ impl IoUringInstance {
+     fn new(poll: bool) -> Self {
+-        let parallelism: usize = std::thread::available_parallelism().unwrap().into();
+-        let thread_cnt = 32.max(parallelism * 4);
+-        let mut ring = Vec::with_capacity(thread_cnt);
+-
+-        for i in 0..thread_cnt {
+-            let mut r = IoUring::builder();
+-
+-            if poll {
+-                r.setup_sqpoll(50000);
+-                r.setup_iopoll();
++        Self {
++            ring: ThreadLocal::new(),
++            poll,
++            polling_anchor: poll.then(|| Self::make_ring(true, None)),
++        }
++    }
+ 
+-                if i >= 1 {
+-                    let pre_r: &RefCell<IoUring> = &ring[i - 1];
+-                    r.setup_attach_wq(pre_r.borrow().as_raw_fd());
+-                }
++    fn make_ring(poll: bool, anchor: Option<&IoUring>) -> IoUring {
++        let mut builder = IoUring::builder();
++        if poll {
++            builder.setup_sqpoll(50000).setup_iopoll();
++            if let Some(anchor) = anchor {
++                builder.setup_attach_wq(anchor.as_raw_fd());
+             }
+-
+-            let r = r.build(8).expect("Failed to create io_uring");
+-            ring.push(RefCell::new(r));
+         }
+-
+-        Self { ring }
++        builder.build(8).expect("Failed to create io_uring")
+     }
+ 
+     fn get_current_ring(&self) -> &RefCell<IoUring> {
+-        // TODO: this is unstable feature, we rely on a implementation detail
+-        let v = utils::thread_id_to_u64(std::thread::current().id());
+-        let idx = v % self.ring.len() as u64;
+-        let ring = self.get_ring(idx);
+-        ring
+-    }
+-
+-    fn get_ring(&self, thread_id: u64) -> &RefCell<IoUring> {
+-        &self.ring[thread_id as usize]
++        self.ring.get_or(|| RefCell::new(Self::make_ring(self.poll, self.polling_anchor.as_ref())))
+     }
+ }
+ 
+@@ -71,9 +64,6 @@ pub(crate) struct IoUringVfs {
+     polling: bool,
+ }
+ 
+-unsafe impl Send for IoUringVfs {}
+-unsafe impl Sync for IoUringVfs {}
+-
+ impl IoUringVfs {
+     pub(crate) fn new_blocking(path: impl AsRef<Path>) -> Self {
+         Self::new_inner(path, false)
+@@ -233,6 +223,37 @@ impl VfsImpl for IoUringVfs {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn concurrent_threads_have_distinct_io_rings() {
++        use std::collections::HashSet;
++        use std::sync::{mpsc, Barrier};
++
++        let directory = tempfile::tempdir().unwrap();
++        let vfs = IoUringVfs::new_blocking(directory.path().join("rings.db"));
++        let old_capacity = 32.max(std::thread::available_parallelism().unwrap().get() * 4);
++        let workers = old_capacity + 1;
++        let barrier = Barrier::new(workers);
++        let (sender, receiver) = mpsc::channel();
++        std::thread::scope(|scope| {
++            for _ in 0..workers {
++                let sender = sender.clone();
++                let vfs = &vfs;
++                let barrier = &barrier;
++                scope.spawn(move || {
++                    let ring = vfs.rings.get_current_ring();
++                    sender.send(ring as *const _ as usize).unwrap();
++                    // Keep every thread alive to exclude safe thread-ID reuse.
++                    // Only inspect addresses: the old aliasing implementation
++                    // is rejected without racing its unsafe RefCell contents.
++                    barrier.wait();
++                });
++            }
++        });
++        drop(sender);
++        let rings: HashSet<_> = receiver.into_iter().collect();
++        assert_eq!(rings.len(), workers, "concurrent threads share an I/O ring");
++    }
++
+     #[test]
+     fn test_ioring_vfs_open() {
+         let file_path = PathBuf::from_str("target")
+

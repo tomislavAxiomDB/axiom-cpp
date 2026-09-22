@@ -1,0 +1,48 @@
+{
+  "validation": "PASS_SMALL_CANDIDATE_ONLY",
+  "candidate": "/home/ubuntu/axiom-bftree-screen.20260921.2l7o3knw",
+  "control_partial_load": "/home/ubuntu/axiom-bftree-5b.20260921.mgp3eryx/runs/A",
+  "record_bytes": 142,
+  "buffer_bytes": 4294967296,
+  "clients": 96,
+  "wal_enabled": false,
+  "preallocate_bytes": 68719476736,
+  "preallocate_seconds_included_in_load": 0.000113009,
+  "load_records": 200000000,
+  "load_seconds": 145.171,
+  "load_ops_s": 1377680,
+  "A_transactions": 20000000,
+  "A_seconds": 28.2129,
+  "A_ops_s": 708896,
+  "cleanup_seconds": 30.4411,
+  "hwm_kib": 4444880,
+  "load_speedup_vs_interpolated_control_200M": 4.472381083238837,
+  "matched_100M_to_200M": {
+    "candidate_ops_s": 1008103.8439601221,
+    "control_ops_s": 239656.73394998783,
+    "speedup": 4.206449062977282,
+    "candidate_cpu_us_per_insert": 10.8972,
+    "control_cpu_us_per_insert": 10.7582,
+    "candidate_device_read_bytes_per_insert": 1227.49620224,
+    "control_device_read_bytes_per_insert": 1199.40845568,
+    "candidate_device_write_bytes_per_insert": 1375.13969152,
+    "control_device_write_bytes_per_insert": 1375.78243584
+  },
+  "candidate_five_second_lock_capture": {
+    "shared_read_acquisitions": 299368,
+    "shared_write_acquisitions": 302803,
+    "exclusive_acquisitions": 0,
+    "summed_read_acquisition_seconds": 1.495395,
+    "summed_write_acquisition_seconds": 3.238946
+  },
+  "caveats": [
+    "This is an explicitly adapted startup-preallocated configuration, not an upstream documented default.",
+    "Not a 5B result; follow-on full-scale validation remains required.",
+    "Control is the completed prefix of an intentionally stopped 5B load, not a completed A result.",
+    "Milestones are interpolated from 10-second heartbeats; CPU and device byte counts use nearby samples.",
+    "The two five-second lock captures have different loaded counts and I/O rates, and perturb timing; no lost-event report was emitted.",
+    "Timing/queue-depth fields from sampled device millisecond counters are excluded: some counters regressed or gave inconsistent interval magnitudes. CPU time, operation counts and sector-byte counters are separate measurements.",
+    "Reserved disk capacity is not written-data footprint or RAM consumption.",
+    "No matched WAL-off A control was completed; do not claim an A speedup from the load control."
+  ]
+}

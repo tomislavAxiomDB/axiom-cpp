@@ -1,5 +1,5 @@
-// Idle fold (DatabaseConfig::fold_idle_ms): with the write path quiet, tiers
-// resting at 2..K runs must merge down without waiting for upstream demand,
+// Scan-funded fold: with the write path quiet and sustained useful scans, tiers
+// resting at 2..K runs may merge down without waiting for upstream demand,
 // the number of live runs must fall, and every key must still be served with
 // its newest version through range scans (model-checked) afterwards.
 #include "database.h"
@@ -163,14 +163,15 @@ int main() {
         const size_t runs_before = LiveRuns(dir);
         const uint64_t folds_before = db.IdleFolds();
 
-        // Leave the write path idle and let the scheduler fold. Stop when the
+        // Leave writes idle, but keep useful scans arriving to fund coalescing.
+        // Stop when the
         // fold count has been stable for a while (folds cascade: T1 -> T2 may
         // fill T2 and trigger another fold), with a hard cap.
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
         uint64_t last = db.IdleFolds();
         auto last_change = std::chrono::steady_clock::now();
         while (std::chrono::steady_clock::now() < deadline) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            if (!CheckScan(db, model, EncodeKey(rng() % key_space), 100, "funding-fold")) return 1;
             const uint64_t now = db.IdleFolds();
             if (now != last) { last = now; last_change = std::chrono::steady_clock::now(); }
             else if (now > folds_before &&
@@ -226,7 +227,7 @@ int main() {
             const auto deadline2 = std::chrono::steady_clock::now() + std::chrono::seconds(60);
             bool drained = false;
             while (std::chrono::steady_clock::now() < deadline2) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                if (!CheckScan(db, model, EncodeKey(rng() % key_space), 100, "funding-close")) return 1;
                 const auto t = db.RunsPerTier();
                 if (!t.empty() && t[0] == 0 && db.IdleL0Closes() > 0) { drained = true; break; }
             }

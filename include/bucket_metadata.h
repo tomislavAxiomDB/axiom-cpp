@@ -584,6 +584,7 @@ private:
     // Zero retains the exact fallback for unpublished builders and empty runs.
     uint64_t cached_num_pages_ = 0;
     uint64_t cached_fence_pages_ = 0;
+    uint64_t cached_data_pages_ = 0;
 
 public:
 
@@ -1396,10 +1397,23 @@ public:
     void CacheNumPagesForPublication() {
         cached_fence_pages_ = static_cast<uint64_t>(scan_fence_pages());
         uint64_t readable = cached_fence_pages_;
-        for (const ChunkEntry& chunk : chunks)
+        cached_data_pages_ = chunks.empty() ? readable : 0;
+        uint64_t covered_end = 0;
+        for (const ChunkEntry& chunk : chunks) {
             readable = std::max(readable, chunk.readable_end_page_index);
+            const uint64_t end = std::max(chunk.end_page_index, chunk.readable_end_page_index);
+            const uint64_t begin = std::max(covered_end, chunk.start_page_index);
+            if (end > begin) cached_data_pages_ += end - begin;
+            covered_end = std::max(covered_end, end);
+        }
         cached_num_pages_ = readable;
     }
+
+    // Published payload page estimate, excluding ordinal holes between short
+    // SSTs and counting overlapping continuation extents once. A scheduler
+    // reads this scalar; it must not rewalk every fence or stat every SST on
+    // each poll. This estimates payload I/O, not metadata/padding writes.
+    uint64_t data_pages() const { return cached_data_pages_; }
 
     // Exclusive physical page limit readable by an entry that began before
     // fence_pages(). Complete/legacy images have no separate continuation

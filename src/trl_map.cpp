@@ -1,6 +1,7 @@
 #include "trl_map.h"
 #include "storage_io.h"
 #include "bucket_metadata.h"
+#include "run_generation.h"
 #include "compaction_route_pipeline.h"
 #include "published_route_sort.h"
 #include "flush_hash_sort.h"
@@ -2513,6 +2514,11 @@ bool TRLMap::ReplayLegacyCheckpointLog(
 
 bool TRLMap::Replay() {
     if (trlmap_dir_.empty()) return false;
+    // Complete a committed selected-value replacement before discovering any
+    // witnesses. Replaying both generations as independent owners is invalid.
+    if (const auto error = RecoverRunGenerations(trlmap_dir_)) {
+        throw std::system_error(error, "recover run generations before route replay");
+    }
 
     bool ok = true;
     size_t replayed_files = 0;
@@ -2723,6 +2729,7 @@ bool TRLMap::Replay() {
     // following unlink can leave obsolete SST/.trl names in the directory;
     // replaying those witnesses would resurrect intentionally retired routes.
     std::unordered_map<uint16_t, std::unordered_set<uint64_t>> live_sstables;
+    std::unordered_map<uint16_t, uint16_t> physical_route_values;
     for (uint16_t bucket : live_buckets) {
         BucketMetadata md;
         const std::string id = "bucket-" + std::to_string(bucket);
@@ -2734,6 +2741,10 @@ bool TRLMap::Replay() {
             continue;
         }
         live_sstables[bucket].insert(md.sstable_ids.begin(), md.sstable_ids.end());
+        std::optional<RunGeneration> generation;
+        if (const auto error = LoadRunGeneration(trlmap_dir_, bucket, generation))
+            throw std::system_error(error, "load run routing identity");
+        if (generation) physical_route_values.emplace(bucket, generation->route_value);
     }
 
     // A progressive fragment commit publishes one atomic fragment image while
@@ -2819,6 +2830,17 @@ bool TRLMap::Replay() {
 
     auto route_value_for_physical_bucket = [&](uint16_t bucket,
                                                 uint16_t* route_value) {
+        const auto binding = physical_route_values.find(bucket);
+        if (binding != physical_route_values.end()) {
+            for (const LevelConfig& cfg : level_cfgs) {
+                if (binding->second >= cfg.valueMin && binding->second <= cfg.valueMax &&
+                    cfg.valueBits != 0) {
+                    *route_value = binding->second;
+                    return true;
+                }
+            }
+            return false;
+        }
         for (const LevelConfig& cfg : level_cfgs) {
             if (bucket >= cfg.valueMin && bucket <= cfg.valueMax) {
                 *route_value = bucket;

@@ -1,0 +1,265 @@
+diff --git a/src/circular_buffer/mod.rs b/src/circular_buffer/mod.rs
+index f887bbb..f115216 100644
+--- a/src/circular_buffer/mod.rs
++++ b/src/circular_buffer/mod.rs
+@@ -364,6 +364,8 @@ impl States {
+ pub struct CircularBuffer {
+     states: UnsafeCell<States>,
+     capacity: usize,
++    // Zero selects modulo; power-of-two capacities retain mask-based wrapping.
++    capacity_mask: usize,
+     data_ptr: *mut u8,
+     lock: Mutex<()>,
+ 
+@@ -390,10 +392,9 @@ impl Drop for CircularBuffer {
+ }
+ 
+ impl CircularBuffer {
+-    /// Create a new circular buffer with the given capacity, the capacity has to be a power of two and large enough to hold at least one leaf page.
+-    ///
+-    /// TODO: I don't like the fact that we require users to set cache capacity to be power of two just because it is easy to do modulo.
+-    /// We should actually investigate how much performance is actually gained by requiring power of two.
++    /// Create a circular buffer with an allocation-metadata-aligned capacity,
++    /// large enough to hold at least one leaf page and its allocation metadata.
++    /// Power-of-two capacities use a mask; other capacities wrap with modulo.
+     ///
+     /// TODO: I don't think we should ever expose the `copy_on_access_percent` to user, it is an internal implementation detail.
+     ///
+@@ -413,7 +414,7 @@ impl CircularBuffer {
+         pre_alloc_ptr: Option<*mut u8>,
+         cache_only: bool,
+     ) -> Self {
+-        assert!(capacity.is_power_of_two());
++        assert!(Self::is_valid_capacity(capacity));
+         // It needs to accomodate at least one full page
+         assert!(capacity >= leaf_page_size + std::mem::size_of::<AllocMeta>());
+ 
+@@ -425,12 +426,16 @@ impl CircularBuffer {
+             }
+             None => unsafe { std::alloc::alloc(layout) },
+         };
++        if ptr.is_null() {
++            std::alloc::handle_alloc_error(layout);
++        }
+ 
+         let copy_on_access_threshold = (capacity as f64 * (1.0 - copy_on_access_percent)) as usize;
+ 
+         Self {
+             states: UnsafeCell::new(States::new()),
+             capacity,
++            capacity_mask: if capacity.is_power_of_two() { capacity - 1 } else { 0 },
+             free_list: FreeList::new(
+                 min_record_size,
+                 max_record_size,
+@@ -445,6 +450,23 @@ impl CircularBuffer {
+         }
+     }
+ 
++    pub(crate) fn is_valid_capacity(capacity: usize) -> bool {
++        // Every wrap must leave both metadata and data aligned. Padding at the
++        // end of the ring is either empty or large enough for a tombstone header.
++        capacity != 0
++            && capacity.is_multiple_of(CB_ALLOC_META_SIZE)
++            && std::alloc::Layout::from_size_align(capacity, BUFFER_ALIGNMENT).is_ok()
++    }
++
++    #[inline]
++    fn physical_offset(&self, addr: usize) -> usize {
++        if self.capacity_mask != 0 {
++            addr & self.capacity_mask
++        } else {
++            addr % self.capacity
++        }
++    }
++
+     /// Returns the metrics of CircularBuffer.
+     /// Note that this is a very slow, exclusive operation,
+     /// it essentially stops all other operations,
+@@ -568,7 +590,7 @@ impl CircularBuffer {
+         }
+ 
+         let logical_remaining = self.capacity - (states.tail_addr() - states.head_addr()); // Total amount of un-used memory
+-        let physical_remaining = self.capacity - (states.tail_addr & (self.capacity - 1)); // Total amount of contiguous memory starting from the tail
++        let physical_remaining = self.capacity - self.physical_offset(states.tail_addr); // Total amount of contiguous memory starting from the tail
+ 
+         let aligned_size = align_up(size, CB_ALLOC_META_SIZE);
+         let required = aligned_size + std::mem::size_of::<AllocMeta>();
+@@ -604,7 +626,7 @@ impl CircularBuffer {
+     }
+ 
+     fn logical_to_physical(&self, addr: usize) -> *mut u8 {
+-        let offset = addr & (self.capacity - 1);
++        let offset = self.physical_offset(addr);
+         unsafe { self.data_ptr.add(offset) }
+     }
+ 
+@@ -1006,6 +1028,85 @@ mod tests {
+     use crate::{BfTree, Config};
+     use rstest::rstest;
+ 
++    #[rstest]
++    #[case(8192)]
++    #[case(12288)]
++    #[case(20480)]
++    #[case(32768 + CB_ALLOC_META_SIZE)]
++    fn aligned_capacity_wrap_and_eviction(#[case] capacity: usize) {
++        use std::collections::HashMap;
++
++        let buffer = CircularBuffer::new(capacity, 0.1, 64, 1952, 4096, 32, None, false);
++        assert_eq!(buffer.capacity, capacity); // Never round the memory budget up.
++        assert_eq!(buffer.capacity_mask != 0, capacity.is_power_of_two());
++        for cycle in 0..100 {
++            for offset in [0, CB_ALLOC_META_SIZE, capacity - CB_ALLOC_META_SIZE] {
++                let logical = cycle * capacity + offset;
++                assert_eq!(buffer.physical_offset(logical), offset);
++                assert_eq!(buffer.logical_to_physical(logical), unsafe { buffer.data_ptr.add(offset) });
++            }
++        }
++
++        let mut live = HashMap::<usize, (usize, usize)>::new();
++        let sizes = &buffer.free_list.size_classes;
++        let verify = |handle: TombstoneHandle, live: &mut HashMap<usize, (usize, usize)>| {
++            let (sequence, size) = live.remove(&(handle.as_ptr() as usize)).unwrap();
++            let bytes = unsafe { std::slice::from_raw_parts(handle.as_ptr(), size) };
++            for (offset, byte) in bytes.iter().enumerate() {
++                assert_eq!(*byte, (sequence.wrapping_mul(17) ^ offset) as u8);
++            }
++            Ok(handle)
++        };
++        for sequence in 0..4000usize {
++            let size = sizes[sequence % sizes.len()];
++            let allocation = loop {
++                match buffer.alloc(size) {
++                    Ok(p) => break p,
++                    Err(CircularBufferError::Full) => {
++                        assert!(buffer.evict_one(&mut |h| verify(h, &mut live)).is_some());
++                    }
++                    Err(e) => panic!("unexpected allocation error: {e}"),
++                }
++            };
++            let pointer = allocation.as_ptr();
++            let offset = pointer as usize - buffer.data_ptr as usize;
++            assert_eq!(offset % CB_ALLOC_META_SIZE, 0);
++            assert!(offset >= CB_ALLOC_META_SIZE && offset + size <= capacity);
++            assert!(live.insert(pointer as usize, (sequence, size)).is_none());
++            let bytes = unsafe { std::slice::from_raw_parts_mut(pointer, size) };
++            for (offset, byte) in bytes.iter_mut().enumerate() {
++                *byte = (sequence.wrapping_mul(17) ^ offset) as u8;
++            }
++            drop(allocation);
++            let (_lock, states) = buffer.lock_states();
++            assert!(states.tail_addr() - states.head_addr() <= capacity);
++        }
++        while buffer.evict_one(&mut |h| verify(h, &mut live)).is_some() {}
++        assert!(live.is_empty());
++        let (_lock, states) = buffer.lock_states();
++        assert_eq!(states.head_addr(), states.tail_addr());
++        assert!(states.tail_addr() > 100 * capacity);
++    }
++
++    #[rstest]
++    #[case(8192)]
++    #[case(12288)]
++    fn aligned_capacity_free_list_reuse(#[case] capacity: usize) {
++        let buffer = CircularBuffer::new(capacity, 0.1, 64, 1952, 4096, 32, None, false);
++        let size = *buffer.free_list.size_classes.last().unwrap();
++        for _ in 0..200 {
++            let pointer = buffer.alloc(size).unwrap().as_ptr();
++            assert!(!buffer.ptr_is_copy_on_access(pointer));
++            let handle = unsafe { buffer.acquire_exclusive_dealloc_handle(pointer).unwrap() };
++            buffer.dealloc(handle);
++            let reused = buffer.alloc(size).unwrap();
++            assert_eq!(reused.as_ptr(), pointer);
++            drop(reused);
++            buffer.evict_one(&mut |h| Ok(h)).unwrap();
++        }
++        while buffer.evict_one(&mut |h| Ok(h)).is_some() {}
++    }
++
+     #[rstest]
+     #[case(64, 1952, 4096)] // 1 leaf page = 1 disk page
+     #[case(3072, 3072, 8192)] // 1 leaf page = 1 disk page, uniform record size
+diff --git a/src/config.rs b/src/config.rs
+index 0e823e2..a13568b 100644
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -9,6 +9,7 @@ use std::{
+ };
+ 
+ use crate::{
++    circular_buffer::CircularBuffer,
+     error::ConfigError,
+     nodes::{
+         leaf_node::LeafKVMeta, LeafNode, CACHE_LINE_SIZE, DISK_PAGE_SIZE, MAX_KEY_LEN,
+@@ -446,9 +447,9 @@ impl Config {
+             )));
+         }
+ 
+-        if !self.cb_size_byte.is_power_of_two() {
++        if !CircularBuffer::is_valid_capacity(self.cb_size_byte) {
+             return Err(ConfigError::CircularBufferSize(
+-                "cb_size_byte should be a power of two".to_string(),
++                "cb_size_byte must be nonzero, allocation-metadata aligned, and fit an allocation layout".to_string(),
+             ));
+         }
+ 
+@@ -586,6 +587,22 @@ impl WalConfig {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn test_aligned_buffer_capacities() {
++        // Validation must neither allocate nor silently round large budgets up.
++        for capacity in [8192usize, 12288, 20480, 238236467200, 222 * 1024 * 1024 * 1024] {
++            let mut config = Config::default();
++            config.cb_size_byte(capacity);
++            assert!(config.validate().is_ok(), "capacity {capacity}");
++            assert_eq!(config.cb_size_byte, capacity);
++        }
++        for capacity in [0usize, 4096, 8193, 20481, usize::MAX] {
++            let mut config = Config::default();
++            config.cb_size_byte(capacity);
++            assert!(matches!(config.validate(), Err(ConfigError::CircularBufferSize(_))));
++        }
++    }
++
+     const SAMPLE_CONFIG_FILE: &str = "src/sample_config.toml";
+     #[test]
+     fn test_new_with_config_file() {
+diff --git a/src/tests/concurrent.rs b/src/tests/concurrent.rs
+index 8c0dc77..29c942e 100644
+--- a/src/tests/concurrent.rs
++++ b/src/tests/concurrent.rs
+@@ -51,10 +51,13 @@ fn sanity_check_value(value: &[u8], expected_len: usize) {
+         assert_eq!(v, first_v);
+     }
+ }
+-#[test]
+-fn concurrent_ops() {
++#[rstest::rstest]
++#[case(8192)]
++#[case(12288)]
++#[case(20480)]
++fn concurrent_ops(#[case] capacity: usize) {
+     let mut bf_tree_config = Config::default();
+-    bf_tree_config.cb_size_byte(4096 * 2);
++    bf_tree_config.cb_size_byte(capacity);
+     bf_tree_config.cb_max_key_len(400);
+     bf_tree_config.cb_max_record_size(800);
+ 
+diff --git a/src/tree.rs b/src/tree.rs
+index 6455a7a..13dc4ca 100644
+--- a/src/tree.rs
++++ b/src/tree.rs
+@@ -1754,9 +1754,9 @@ mod tests {
+             panic!("Expected error but got Ok");
+         }
+ 
+-        // Circular buffer size not power of two
++        // Circular buffer size not allocation-metadata aligned
+         config = crate::Config::default();
+-        config.cb_size_byte(20 * 1024);
++        config.cb_size_byte(20 * 1024 + 1);
+         if let Err(e) = BfTree::with_config(config.clone(), None) {
+             match e {
+                 ConfigError::CircularBufferSize(_) => {}

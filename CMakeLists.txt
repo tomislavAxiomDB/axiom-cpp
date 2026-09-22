@@ -99,6 +99,7 @@ add_library(axiom_core STATIC
     src/wal.cpp
     src/dump_metadata.cpp
     src/bucket_metadata.cpp
+    src/run_generation.cpp
     src/heap_accounting.cpp
     src/compaction.cpp
     src/bucket_id_allocator.cpp
@@ -267,6 +268,17 @@ if(BUILD_TESTING)
     add_test(NAME flush_pipeline_restart COMMAND test_flush_pipeline)
     set_tests_properties(flush_pipeline_restart PROPERTIES
         ENVIRONMENT "AXIOM_FENCE_RESTART=1")
+
+    add_executable(test_flush_metadata_commit tests/test_flush_metadata_commit.cpp)
+    target_link_libraries(test_flush_metadata_commit PRIVATE axiom_core)
+    # Crash at actual filesystem boundaries, with no production fault hook.
+    target_link_options(test_flush_metadata_commit PRIVATE
+        "-Wl,--wrap=write" "-Wl,--wrap=rename")
+    add_test(NAME flush_metadata_commit COMMAND test_flush_metadata_commit)
+    add_test(NAME parallel_flush_metadata_commit
+        COMMAND test_flush_metadata_commit --parallel)
+    set_tests_properties(flush_metadata_commit parallel_flush_metadata_commit
+        PROPERTIES TIMEOUT 30)
 
     foreach(flush_test async_page_writer flush_executor_coordinator flush_witness_coordinator flush_range_writer parallel_flush)
         add_executable(test_${flush_test} tests/test_${flush_test}.cpp)
@@ -459,10 +471,30 @@ if(BUILD_TESTING)
     add_test(NAME preterminal_fold_policy COMMAND test_preterminal_fold_policy)
     set_tests_properties(preterminal_fold_policy PROPERTIES TIMEOUT 30)
 
+    add_executable(test_scan_fold_policy tests/test_scan_fold_policy.cpp)
+    target_include_directories(test_scan_fold_policy PRIVATE include)
+    add_test(NAME scan_fold_policy COMMAND test_scan_fold_policy)
+    set_tests_properties(scan_fold_policy PROPERTIES TIMEOUT 30)
+
+    add_executable(test_scan_fold_accounting tests/test_scan_fold_accounting.cpp)
+    target_link_libraries(test_scan_fold_accounting PRIVATE axiom_core)
+    add_test(NAME scan_fold_accounting COMMAND test_scan_fold_accounting)
+    set_tests_properties(scan_fold_accounting PROPERTIES TIMEOUT 60)
+
     add_executable(test_preterminal_fold tests/test_preterminal_fold.cpp)
     target_link_libraries(test_preterminal_fold PRIVATE axiom_core)
     add_test(NAME preterminal_fold COMMAND test_preterminal_fold)
     set_tests_properties(preterminal_fold PROPERTIES TIMEOUT 180)
+
+    add_executable(test_young_run_fold tests/test_young_run_fold.cpp)
+    target_link_libraries(test_young_run_fold PRIVATE axiom_core)
+    add_test(NAME young_run_fold COMMAND test_young_run_fold)
+    set_tests_properties(young_run_fold PROPERTIES TIMEOUT 180)
+
+    add_executable(test_run_generation tests/test_run_generation.cpp)
+    target_link_libraries(test_run_generation PRIVATE axiom_core)
+    add_test(NAME run_generation COMMAND test_run_generation)
+    set_tests_properties(run_generation PROPERTIES TIMEOUT 30)
 
     add_executable(test_exact_carry_lookahead tests/test_exact_carry_lookahead.cpp)
     target_link_libraries(test_exact_carry_lookahead PRIVATE axiom_core)

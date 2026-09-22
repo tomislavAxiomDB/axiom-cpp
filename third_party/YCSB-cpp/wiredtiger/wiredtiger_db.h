@@ -48,6 +48,8 @@ class WTDB : public DB {
 
  private:
 
+  friend struct WTDBTestAccess;
+
   Status ReadSingleEntry(const std::string &table, const std::string &key,
                          const std::vector<std::string> *fields, std::vector<Field> &result);
   Status ScanSingleEntry(const std::string &table, const std::string &key, int len,

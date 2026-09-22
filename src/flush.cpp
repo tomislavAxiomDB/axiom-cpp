@@ -94,6 +94,56 @@ uint64_t ElapsedNs(std::chrono::steady_clock::time_point begin) {
             std::chrono::steady_clock::now() - begin).count());
 }
 
+// L0 reserves its recency marker before writing the run. Recovery therefore
+// treats the presence of .vpmeta as the split-format commit, not merely as
+// another file. Publish it only after SSTs, witnesses and BOTH fence images
+// are durable. A partial bitmap must never appear under the committed name.
+std::error_code PublishFlushBitmap(const std::string& directory,
+                                  const std::string& path,
+                                  const BucketMetadataBytes& bitmap) {
+    const std::string temporary = path + ".tmp";
+    int fd = axiom::storage::open(temporary.c_str(),
+        O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    int directory_fd = -1;
+    const auto fail = [&](int error) {
+        if (fd >= 0) axiom::storage::close(fd);
+        if (directory_fd >= 0) axiom::storage::close(directory_fd);
+        std::error_code ignored;
+        axiom::storage::fs::remove(temporary, ignored);
+        return std::error_code(error ? error : EIO, std::system_category());
+    };
+    if (fd < 0) return fail(errno);
+    size_t written = 0;
+    while (written < bitmap.size()) {
+        const ssize_t n = axiom::storage::write(
+            fd, bitmap.data() + written, bitmap.size() - written);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return fail(n < 0 ? errno : EIO);
+        written += static_cast<size_t>(n);
+    }
+    const auto sync = [](int descriptor) {
+        int result;
+        do { result = axiom::storage::fsync(descriptor); }
+        while (result != 0 && errno == EINTR);
+        return result;
+    };
+    if (sync(fd) != 0) return fail(errno);
+    const int closed = axiom::storage::close(fd);
+    fd = -1;
+    if (closed != 0) return fail(errno);
+    directory_fd = axiom::storage::open(directory.c_str(),
+        O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (directory_fd < 0 || sync(directory_fd) != 0) return fail(errno);
+    // The first directory barrier persists every prerequisite name. The
+    // second persists the commit itself before the caller retires its WAL.
+    if (axiom::storage::rename(temporary.c_str(), path.c_str()) != 0 ||
+        sync(directory_fd) != 0) return fail(errno);
+    const int directory_closed = axiom::storage::close(directory_fd);
+    directory_fd = -1;
+    if (directory_closed != 0) return fail(errno);
+    return {};
+}
+
 struct FlushProfileScope {
     std::chrono::steady_clock::time_point started =
         std::chrono::steady_clock::now();
@@ -1132,40 +1182,6 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     axiom::storage::close(sstable_fd);
     axiom::storage::close(bmeta_fd);
 
-    // Write out metadata files - vpmeta and plmeta
-    int vpmeta_fd = axiom::storage::open(vpmeta_file_path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
-    if (vpmeta_fd < 0) {
-        error = std::error_code(errno, std::system_category()); // Failed to open vpmeta file
-        return std::nullopt;
-    }
-
-    // Write valid pages bitmap
-    if (!output_valid_pages.empty()) {
-        ssize_t bytes_written_out = axiom::storage::write(vpmeta_fd, output_valid_pages.data(), output_valid_pages.size());
-        if (bytes_written_out < 0) {
-            error = std::error_code(errno, std::system_category()); // Write to vpmeta failed
-            axiom::storage::close(vpmeta_fd);
-            return std::nullopt;
-        }
-        if (static_cast<size_t>(bytes_written_out) != output_valid_pages.size()) {
-            error = std::make_error_code(std::errc::io_error); // Incomplete write to vpmeta
-            axiom::storage::close(vpmeta_fd);
-            return std::nullopt;
-        }
-    }
-
-    // Sync both files
-    const auto vpmeta_fsync_t0 = std::chrono::steady_clock::now();
-    const int vpmeta_fsync_result = axiom::storage::fsync(vpmeta_fd);
-    profile.metadata_fsync_ns += ElapsedNs(vpmeta_fsync_t0);
-    if (vpmeta_fsync_result < 0) {
-        error = std::error_code(errno, std::system_category()); // Sync vpmeta failed
-        axiom::storage::close(vpmeta_fd);
-        return std::nullopt;
-    }
-
-    axiom::storage::close(vpmeta_fd);
-    
     // Write inter-chunk separators to csmeta file
     if (!chunk_seps.empty()) {
         // Calculate total size needed for all separators
@@ -1213,6 +1229,11 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     }
     
     axiom::storage::close(csmeta_fd);
+
+    const auto bitmap_commit_t0 = std::chrono::steady_clock::now();
+    error = PublishFlushBitmap(data_directory, vpmeta_file_path, output_valid_pages);
+    profile.metadata_fsync_ns += ElapsedNs(bitmap_commit_t0);
+    if (error) return std::nullopt;
     
     // Construct BucketMetadata object from accumulated data
     BucketMetadata metadata;

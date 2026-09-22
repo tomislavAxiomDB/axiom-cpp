@@ -517,7 +517,12 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n) {
     if (!issue.empty()) {
         // Reserve one virtual-time slot for this actual cache-miss wave.
         // Snapshot locks are already released; no mutex is held while waiting.
-        // Only scans consult this gate, and it bypasses when no merge is active.
+        // Admission selected useful coalescing from the whole topology; its
+        // execution still needs read/write balance. Unrestricted scan waves
+        // can starve real device writes for seconds, leaving an admitted fold
+        // unable to remove the fan-out that is causing the scan pressure.
+        // Reuse the existing adaptive write-service feedback for BOTH required
+        // and selected optional work. Point reads never enter this gate.
         if (compaction_executor_ && compaction_executor_->route_pipeline()) {
             auto& admission = compaction_executor_->route_pipeline()->scan_admission();
             if (admission.enabled()) {
@@ -618,7 +623,7 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n) {
             }
         }
         if (r.result > 0) {
-            stat_page_reads_.fetch_add(
+            stat_scan_page_reads_.fetch_add(
                 static_cast<uint64_t>(r.result) / kPageBytes,
                 std::memory_order_relaxed);
         }
@@ -1193,6 +1198,10 @@ bool Database::Scan(const uint8_t* start_key, size_t start_len, size_t limit,
         error = std::make_error_code(std::errc::io_error);
         return false;
     }
+    uint64_t consulted = 0;
+    for (const RunCursor& c : runs) consulted += c.pages_read != 0;
+    scan_stat_completed_runs_.fetch_add(consulted, std::memory_order_relaxed);
+    scan_stat_completed_.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
 
