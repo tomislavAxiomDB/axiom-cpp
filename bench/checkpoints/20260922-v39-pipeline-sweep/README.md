@@ -51,7 +51,8 @@ The corrected checker groups only identical claims with no intervening output
 allocation. It still rejects changed payloads, post-allocation retries, missing
 allocations, missing commits, duplicate commits and illegal ratios/tiers. The
 full fold ledger additionally joins actual input populations to the output.
-Ten tool tests cover these checks and preservation of the runner guards.
+Eleven tool tests cover these checks, proof serialization, native-failure
+rejection, and preservation of the runner guards.
 
 The live frozen packet is not edited. It will retain the original postprocessor
 failure even if the native benchmark and ordinary validator both succeed.

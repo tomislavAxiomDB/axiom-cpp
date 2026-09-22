@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 import copy
+import json
 import pathlib
 import subprocess
+import tempfile
 import unittest
+from unittest import mock
 
 import controller
 from arm import BINARY_SHA, MEMTABLE, PIPELINE, transform_runner
 from verify_fold_policy import analyze
-from continue_sweep import runner_with_revalidation
+from continue_sweep import revalidate, runner_with_revalidation
 
 BASE = pathlib.Path('/home/ubuntu/axiom-oversized-incoming-A-5b.20260922.qg94hep9')
 CONFIG = '[config] rolling_oversized_fold=1 incoming_to_resident_min=4 size_metric=data_pages\n'
@@ -96,6 +99,41 @@ class SweepChecks(unittest.TestCase):
             self.assertEqual(original[:original.index('case ${predecessor_terminal_kind')],
                              changed[:changed.index('case ${predecessor_terminal_kind')])
             with self.assertRaises(RuntimeError): runner_with_revalidation(changed,pathlib.Path('/tmp/x'))
+
+    def test_revalidation_keeps_native_failure_distinct_and_proof_roundtrips(self):
+        with tempfile.TemporaryDirectory(prefix='v39-checker-test.') as temp:
+            root=pathlib.Path(temp).resolve()
+            state=dict(unit='fixture.service',result_dir=str(root),state='EXITED',exit='1',
+                       validation='FAIL',permission_restore='PASS',service_pid='2147483645',
+                       ycsb_pid='2147483646',wrapper_pid='2147483647',
+                       service_start_ticks='1',ycsb_start_ticks='2')
+            (root/'tracked-service.status').write_text(''.join(f'{k}={v}\n' for k,v in state.items()))
+            (root/'time.log').write_text('Exit status: 0\n')
+            (root/'summary.json').write_text(json.dumps(dict(validation='PASS',records=5_000_000_000,
+                transactions=1_000_000_000,workload='A',cache_capacity_bytes=65536,wal_enabled=False)))
+            (root/'run.log').write_text(CONFIG+CLAIM*2+ALLOC+COMMIT)
+            (root/'service.log').write_text('Traceback (most recent call last):\n'
+                'ValueError: uncommitted or unclaimed fold\n')
+            (root/'verify_fold_policy.py').write_text("raise ValueError('uncommitted or unclaimed fold')\n")
+            names=sorted(p.name for p in root.iterdir())
+            hashes=subprocess.check_output(['sha256sum',*names],cwd=root,text=True)
+            for name in ('input.sha256','manifest.sha256','completed-results.sha256'):
+                (root/name).write_text(hashes)
+            with mock.patch.object(controller,'live',return_value={'MainPID':'0','ActiveState':'inactive'}):
+                _,_,proof=revalidate(root,'fixture.service')
+                self.assertEqual(proof,json.loads(json.dumps(proof)))
+                self.assertEqual(proof['native_exit'],0)
+                self.assertEqual(proof['original_service_exit'],1)
+                self.assertEqual(proof['corrected_policy']['preallocation_retries'],1)
+                # A changed native result first fails the original hash gate.
+                (root/'time.log').write_text('Exit status: 1\n')
+                with self.assertRaises(RuntimeError): revalidate(root,'fixture.service')
+                # Even internally consistent manifests cannot bless native failure.
+                hashes=subprocess.check_output(['sha256sum',*names],cwd=root,text=True)
+                for name in ('input.sha256','manifest.sha256','completed-results.sha256'):
+                    (root/name).write_text(hashes)
+                with self.assertRaisesRegex(RuntimeError,'native process did not succeed'):
+                    revalidate(root,'fixture.service')
 
     def test_predecessor_terminal_identity(self):
         good=dict(unit='test.service',state='EXITED',exit='0',validation='PASS',permission_restore='PASS',

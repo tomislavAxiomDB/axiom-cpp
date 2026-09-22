@@ -8,8 +8,9 @@ test_predecessor_terminal_identity (__main__.SweepChecks.test_predecessor_termin
 test_reject_bad_claims (__main__.SweepChecks.test_reject_bad_claims) ... ok
 test_reject_extra_arm_and_changed_template (__main__.SweepChecks.test_reject_extra_arm_and_changed_template) ... ok
 test_retries_cannot_hide_started_or_changed_work (__main__.SweepChecks.test_retries_cannot_hide_started_or_changed_work) ... ok
+test_revalidation_keeps_native_failure_distinct_and_proof_roundtrips (__main__.SweepChecks.test_revalidation_keeps_native_failure_distinct_and_proof_roundtrips) ... ok
 
 ----------------------------------------------------------------------
-Ran 10 tests in 0.019s
+Ran 11 tests in 0.140s
 
 OK
