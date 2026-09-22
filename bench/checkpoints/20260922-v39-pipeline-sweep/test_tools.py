@@ -7,6 +7,7 @@ import unittest
 import controller
 from arm import BINARY_SHA, MEMTABLE, PIPELINE, transform_runner
 from verify_fold_policy import analyze
+from continue_sweep import runner_with_revalidation
 
 BASE = pathlib.Path('/home/ubuntu/axiom-oversized-incoming-A-5b.20260922.qg94hep9')
 CONFIG = '[config] rolling_oversized_fold=1 incoming_to_resident_min=4 size_metric=data_pages\n'
@@ -14,6 +15,7 @@ CLAIM = ('[tiering] rolling-oversized-fold-claim source-tier=3 destination-tier=
          'resident=57 incoming-runs=4 resident-pages=100 incoming-pages=400 exact-carry=0 '
          'existing-id-window=2 incoming-intermediate=0\n')
 COMMIT = '[tiering] rolling-oversized-fold-commit source-tier=3 out=bucket-56 retired-resident=57 bottom-untouched=0\n'
+ALLOC = '[tiering] alloc-out bucket-56\n'
 
 
 def plan():
@@ -57,16 +59,43 @@ class SweepChecks(unittest.TestCase):
 
     def test_legal_claims(self):
         for carry in ('0','1'):
-            result=analyze(CONFIG+CLAIM.replace('exact-carry=0','exact-carry='+carry)+COMMIT)
+            result=analyze(CONFIG+CLAIM.replace('exact-carry=0','exact-carry='+carry)+ALLOC+COMMIT)
             self.assertEqual(result['committed'],1)
 
-    def test_reject_bad_claims(self):
-        for text in (CONFIG+CLAIM, CONFIG+COMMIT, CONFIG+CLAIM+COMMIT+COMMIT,
-                     CONFIG+CLAIM.replace('incoming-pages=400','incoming-pages=399')+COMMIT,
-                     CONFIG+CLAIM.replace('destination-tier=4','destination-tier=5')+COMMIT,
-                     CONFIG+CLAIM.replace('resident-pages=100','resident-pages=0')+COMMIT,
-                     CONFIG+CLAIM.replace('existing-id-window=2','existing-id-window=3')+COMMIT):
+    def test_preallocation_retries(self):
+        result=analyze(CONFIG+CLAIM*9+ALLOC+COMMIT)
+        self.assertEqual(result['claimed'],9)
+        self.assertEqual(result['committed'],1)
+        self.assertEqual(result['preallocation_retries'],8)
+        self.assertEqual(analyze(CONFIG+(CLAIM+ALLOC+COMMIT)*2)['committed'],2)
+
+    def test_retries_cannot_hide_started_or_changed_work(self):
+        for text in (CONFIG+CLAIM+ALLOC+CLAIM+COMMIT,
+                     CONFIG+CLAIM+CLAIM.replace('incoming-pages=400','incoming-pages=401')+ALLOC+COMMIT,
+                     CONFIG+CLAIM+COMMIT,
+                     CONFIG+CLAIM+ALLOC+ALLOC+COMMIT,
+                     CONFIG+CLAIM+ALLOC.replace('56','55')+COMMIT):
             with self.assertRaises(ValueError): analyze(text)
+
+    def test_reject_bad_claims(self):
+        for text in (CONFIG+CLAIM, CONFIG+COMMIT, CONFIG+CLAIM+ALLOC+COMMIT+COMMIT,
+                     CONFIG+CLAIM.replace('incoming-pages=400','incoming-pages=399')+ALLOC+COMMIT,
+                     CONFIG+CLAIM.replace('destination-tier=4','destination-tier=5')+ALLOC+COMMIT,
+                     CONFIG+CLAIM.replace('resident-pages=100','resident-pages=0')+ALLOC+COMMIT,
+                     CONFIG+CLAIM.replace('existing-id-window=2','existing-id-window=3')+ALLOC+COMMIT):
+            with self.assertRaises(ValueError): analyze(text)
+
+    def test_continuation_retains_guards_and_exact_configuration(self):
+        for arm in ('4x','8x'):
+            original=transform_runner((BASE/'runner.sh').read_text(),arm)
+            changed=runner_with_revalidation(original,pathlib.Path('/tmp/frozen/continue_sweep.py'))
+            subprocess.run(['bash','-n'],input=changed,text=True,check=True)
+            self.assertIn('--verify-predecessor "$predecessor" "$prior_unit"',changed)
+            self.assertEqual(original[original.index('(cd "$study"'):],
+                             changed[changed.index('(cd "$study"'):])
+            self.assertEqual(original[:original.index('case ${predecessor_terminal_kind')],
+                             changed[:changed.index('case ${predecessor_terminal_kind')])
+            with self.assertRaises(RuntimeError): runner_with_revalidation(changed,pathlib.Path('/tmp/x'))
 
     def test_predecessor_terminal_identity(self):
         good=dict(unit='test.service',state='EXITED',exit='0',validation='PASS',permission_restore='PASS',

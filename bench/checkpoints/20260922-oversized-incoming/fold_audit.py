@@ -6,10 +6,15 @@ The ledger identifies recycled bucket IDs by allocation offset. Page counts
 are admission payload counts, not measured total device bytes or CPU work.
 """
 import argparse
-import collections
 import json
+import importlib.util
 import pathlib
 import re
+
+_spec = importlib.util.spec_from_file_location('v39_fold_policy',
+    pathlib.Path(__file__).resolve().parent.parent / '20260922-v39-pipeline-sweep/verify_fold_policy.py')
+_policy = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_policy)
 
 CLAIM = re.compile(
     r'\[tiering\] rolling-oversized-fold-claim source-tier=(\d+) '
@@ -68,27 +73,21 @@ def analyze(root, ledger):
             'incomplete/interleaved claim line')
     require(len(commits) == text.count('[tiering] rolling-oversized-fold-commit '),
             'incomplete/interleaved commit line')
-    pending = collections.defaultdict(collections.deque)
-    events = sorted([(m.start(), 'claim', m) for m in claims] +
-                    [(m.start(), 'commit', m) for m in commits])
     completed = []
-    for offset, kind, match in events:
-        if kind == 'claim':
-            keys = ('source_tier', 'destination_tier', 'resident', 'incoming_runs',
-                    'resident_pages', 'incoming_pages', 'exact_carry')
-            claim = dict(zip(keys, map(int, match.groups())), claim_offset=offset)
-            pending[(claim['source_tier'], claim['resident'])].append(claim)
-            continue
-        source, output, resident = map(int, match.groups())
-        require(bool(pending[(source, resident)]), 'commit has no preceding claim')
-        claim = pending[(source, resident)].popleft()
+    policy = _policy.analyze(text)
+    for event in policy['completed_folds']:
+        keys = ('source_tier', 'destination_tier', 'resident', 'incoming_runs',
+                'resident_pages', 'incoming_pages', 'exact_carry')
+        claim = dict(zip(keys, event['claim']), claim_offset=event['attempt_offsets'][-1],
+                     claim_attempts=len(event['attempt_offsets']))
+        offset = event['commit_offset']
+        source, output, resident = event['commit']
         jobs = [job for job in ledger['jobs'] if job['id'] == output and
                 claim['claim_offset'] < job['allocation_offset'] < offset]
         require(len(jobs) == 1, 'ambiguous output incarnation')
         completed.append(join_fold(dict(claim, commit_offset=offset), jobs[0]))
-    uncommitted = [row for queue in pending.values() for row in queue]
-    require(not uncommitted, 'uncommitted oversized fold')
     return dict(root=str(root), claimed=len(claims), committed=len(completed),
+        preallocation_retries=policy['preallocation_retries'],
         folds=completed, caveats=[
             'Admission compares readable data pages; record ratios can differ with variable values.',
             'Resident payload cost <=25% of incoming payload per admitted fold, not a global write-amplification bound.',

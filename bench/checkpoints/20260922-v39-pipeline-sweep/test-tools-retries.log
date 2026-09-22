@@ -1,0 +1,15 @@
+test_continuation_retains_guards_and_exact_configuration (__main__.SweepChecks.test_continuation_retains_guards_and_exact_configuration) ... ok
+test_exact_requested_settings_and_shell_syntax (__main__.SweepChecks.test_exact_requested_settings_and_shell_syntax) ... ok
+test_legal_claims (__main__.SweepChecks.test_legal_claims) ... ok
+test_no_eligible_fold_is_valid (__main__.SweepChecks.test_no_eligible_fold_is_valid) ... ok
+test_plan (__main__.SweepChecks.test_plan) ... ok
+test_preallocation_retries (__main__.SweepChecks.test_preallocation_retries) ... ok
+test_predecessor_terminal_identity (__main__.SweepChecks.test_predecessor_terminal_identity) ... ok
+test_reject_bad_claims (__main__.SweepChecks.test_reject_bad_claims) ... ok
+test_reject_extra_arm_and_changed_template (__main__.SweepChecks.test_reject_extra_arm_and_changed_template) ... ok
+test_retries_cannot_hide_started_or_changed_work (__main__.SweepChecks.test_retries_cannot_hide_started_or_changed_work) ... ok
+
+----------------------------------------------------------------------
+Ran 10 tests in 0.019s
+
+OK
