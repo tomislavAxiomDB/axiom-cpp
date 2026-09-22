@@ -76,6 +76,7 @@ axiom::DatabaseConfig TestConfig(const std::filesystem::path& data_dir) {
     axiom::DatabaseConfig config;
     config.data_directory = data_dir.string();
     config.size_tiered = true;
+    config.rolling_bottom = std::getenv("AXIOM_TEST_ROLLING_BOTTOM") != nullptr;
     config.disable_wal = true;
     config.fused_l0_promotion = false;
     config.coalesced_l0_flush = false;
@@ -216,9 +217,15 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--finish-crash-child")
         return CrashChild(argv[2], true);
 
-    const bool ram_finish = argc == 2 && std::string(argv[1]) == "--streaming-finish";
+    const bool rolling = argc == 2 &&
+        (std::string(argv[1]) == "--rolling-streaming" ||
+         std::string(argv[1]) == "--rolling-finish");
+    if (rolling) ::setenv("AXIOM_TEST_ROLLING_BOTTOM", "1", 1);
+    const bool ram_finish = argc == 2 &&
+        (std::string(argv[1]) == "--streaming-finish" ||
+         std::string(argv[1]) == "--rolling-finish");
     const bool streaming = ram_finish ||
-        (argc == 2 && std::string(argv[1]) == "--streaming");
+        rolling || (argc == 2 && std::string(argv[1]) == "--streaming");
     ::setenv("AXIOM_ROUTE_STREAMING", streaming ? "1" : "0", 1);
 
     const std::filesystem::path data_dir =

@@ -22,6 +22,13 @@ def main():
     from validate import check_log
     subprocess.run(['sha256sum', '-c', 'input.sha256'], cwd=ROOT,
                    check=True, stdout=subprocess.DEVNULL)
+    plan = json.loads((ROOT / 'launch.json').read_text())
+    expected = {}
+    for name, default in (('cache', 6144), ('memtable', 192), ('checkpoint', 4352)):
+        value = plan.get(name + '_bytes', default * 2**20)
+        require(type(value) is int and value > 0 and value % 2**20 == 0,
+                'invalid planned ' + name + ' size')
+        expected[name + '_mib'] = value // 2**20
     result = ROOT / 'qualification'
     result.mkdir()  # Never retry into a partially used fixture.
     scratch = pathlib.Path(tempfile.mkdtemp(prefix='splinter-wal-off-A-gate.', dir='/mnt/nvme1'))
@@ -39,7 +46,9 @@ def main():
     argv[argv.index('-P') + 1] = str(ROOT / 'workload.properties')
     changes = {'recordcount': '1000000', 'operationcount': '100000',
                'status.interval': '1', 'splinterdb.dbpath': str(database),
-               'splinterdb.use_log': 'false'}
+               'splinterdb.use_log': 'false',
+               **{'splinterdb.' + name + '_mb': str(expected[name + '_mib'])
+                  for name in ('cache', 'memtable', 'checkpoint')}}
     observed = set()
     for index, value in enumerate(argv):
         if index and argv[index - 1] == '-p':
@@ -55,7 +64,8 @@ def main():
                        env=environment, stdout=stream, stderr=subprocess.STDOUT,
                        check=True, timeout=180)
     with (result / 'run.log').open() as stream:
-        report = check_log(stream, 'A', 1000000, 100000, str(database), wal_enabled=False)
+        report = check_log(stream, 'A', 1000000, 100000, str(database),
+                           wal_enabled=False, **expected)
     report.update(qualification_only=True, scratch=str(scratch))
     (result / 'fresh-result.json').write_text(json.dumps(report, indent=2) + '\n')
     lines = []

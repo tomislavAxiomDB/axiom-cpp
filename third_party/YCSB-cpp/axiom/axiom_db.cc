@@ -1359,6 +1359,7 @@ void AxiomDB::Init() {
   if (c.storage.backend != axiom::storage::Backend::Directory && c.storage.path.empty())
     throw std::invalid_argument("axiom.storage_path is required for a pool backend");
   c.size_tiered = Bool(*props_, "axiom.size_tiered", true);
+  c.rolling_bottom = Bool(*props_, "axiom.rolling_bottom", false);
   c.fused_l0_promotion = Bool(
       *props_, "axiom.fused_l0_promotion", c.fused_l0_promotion);
   c.coalesced_l0_flush = Bool(
@@ -1496,6 +1497,7 @@ void AxiomDB::Init() {
             << " lsm_k=" << c.k_l0
             << " lsm_k_l0=" << c.k_l0
             << " lsm_k_general=" << c.k_general
+            << " rolling_bottom=" << (c.rolling_bottom ? 1 : 0)
             << " fused_l0_promotion=" << (c.fused_l0_promotion ? 1 : 0)
             << " coalesced_l0_flush=" << (c.coalesced_l0_flush ? 1 : 0)
             << " trl_initial_bsp=" << c.trlmap_bit_space_power

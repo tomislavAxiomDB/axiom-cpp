@@ -1,10 +1,11 @@
 # Bf-Tree paper-ratio memory request, 2026-09-22
 
-User asks for another Bf-Tree run at the paper's approximately 30% memory/data
-ratio after all WAL-off Axiom/Rocks/Splinter runs completed. No run is active.
+User asked for another Bf-Tree run at the paper's approximately 30% memory/data
+ratio after all WAL-off Axiom/Rocks/Splinter runs completed.
 User approved the narrowly scoped capacity change and database-payload
 retirement on 2026-09-22. Implementation and focused validation are complete;
-the fresh222GiB candidate has been prepared and launched (identity below).
+the fresh222GiB candidate completed foreground5B load and1BA, then was explicitly
+stopped during cleanup on2026-09-22. See the final stop status below.
 
 ## Ratio and units correction
 
@@ -64,14 +65,19 @@ Reuse completed64GiB result as baseline; no fresh control authorized. Normal
 cleanup, error/count checks and whole-process HWM remain acceptance criteria.
 No old stop request applies; create a new frozen tracked run identity.
 
-## Active candidate, 2026-09-22
+## Stopped candidate, 2026-09-22
 
 Root: `/home/ubuntu/axiom-bftree-5b.20260921.q0otjcbk`
 Controller: `axiom-ycsb-native-calibration-bftree-sweep-q0otjcbk.service`
 Arm: `runs/A`, system unit `axiom-ycsb-postload-native-bftree-a-5b-q0otjcbk.service`
 Read each tracked-service.status for current timestamp/PID/start-ticks before
-any lifecycle action. No stop is requested. Continue monitoring through normal
-cleanup and final validation; don't treat workload completion alone as complete.
+any lifecycle action. User requested kill cleanup at04:33:46Z. The identity-bound
+guard succeeded; original arm/controller and native processes are gone.
+Foreground load1927460/s and A1578200/s completed, but cleanup did not. Observed
+native HWM237393548KiB. This is NOT a fully validated/normal-exit result.
+Results, native logs, STOP-REQUEST.json and STOPPED-RESULTS.json are retained.
+The next active requested experiment is Axiom8x memtables/pipeline; see
+`../20260922-memtable8x/README.md`. Never reuse this stop for its replacement.
 
 Native binary SHA256:
 `a002639a42a4d386d73a19933fe4139f613111d613159c9e1c3e30ded8c5edf3`

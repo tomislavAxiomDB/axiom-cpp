@@ -45,7 +45,8 @@ inline bool ScanBottomFoldAmortized(uint64_t bottom_pages, uint64_t incoming_pag
 }
 
 inline std::vector<ScanFoldPlan> PlanScanFolds(
-    const std::vector<ScanFoldLevel>& levels, uint32_t minimum_runs) {
+    const std::vector<ScanFoldLevel>& levels, uint32_t minimum_runs,
+    bool singleton_bottom = true) {
     std::vector<ScanFoldPlan> plans;
     plans.reserve(levels.size());
     // L0's active-set close is added by Database. Include a legal amortized
@@ -59,7 +60,7 @@ inline std::vector<ScanFoldPlan> PlanScanFolds(
         uint32_t removed = source.runs - 1;
         bool grow = false;
         const auto& destination = levels[t + 1];
-        if (t + 2 == levels.size()) {
+        if (singleton_bottom && t + 2 == levels.size()) {
             if (!source.bottom_fold_legal || source.runs != 2 ||
                 !destination.complete || destination.runs != 1 ||
                 !ScanBottomFoldAmortized(destination.pages, source.pages) ||
@@ -69,7 +70,7 @@ inline std::vector<ScanFoldPlan> PlanScanFolds(
             plans.push_back({static_cast<uint32_t>(t), {2 * inputs, source.runs}, false});
             continue;
         }
-        if (t + 3 == levels.size() && source.resident_growth_legal &&
+        if (singleton_bottom && t + 3 == levels.size() && source.resident_growth_legal &&
             destination.complete && levels.back().complete &&
             (destination.runs == 1 || destination.runs == 2) &&
             levels.back().runs == 1 &&

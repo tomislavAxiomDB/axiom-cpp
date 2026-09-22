@@ -310,6 +310,8 @@ Database::Database(const DatabaseConfig& config)
     MemtablePool::Instance().SetCapCount(
         hard_memtable_budget ? 0 : config_.num_memtables);
 
+    if (config_.rolling_bottom && !config_.size_tiered)
+        throw std::invalid_argument("rolling_bottom requires size_tiered=true");
     if (!config_.size_tiered) {
         // layout.meta is written only by the tiered database layout.  The
         // TRLMap's own layout log is intentionally loadable by either
@@ -345,6 +347,8 @@ Database::Database(const DatabaseConfig& config)
         uint32_t max_bucket_id =
             (1u << static_cast<unsigned>(std::clamp(config_.trlmap_value_bits, 1, 16))) - 1;
         bucket_id_allocator_ = std::make_unique<BucketIdAllocator>(config_.data_directory, max_bucket_id);
+    } else if (config_.rolling_bottom) {
+        InitializeRollingTierLayout();
     } else {
         // Size-tiered base layout: independently live L0-generation routing
         // levels, two graded levels, and a stable singleton bottom. Future
@@ -924,7 +928,7 @@ Database::Database(const DatabaseConfig& config)
         [this]() {
             return GetFlushQueueSize() == 0 && CompactionQuiescent();
         });
-    if (config_.size_tiered) {
+    if (config_.size_tiered && !config_.rolling_bottom) {
         // Marker state must be loaded before resolving the stable value-less
         // bottom route to its currently live physical generation.  Doing this
         // before Load always observed an empty allocator, so startup replay
@@ -1480,7 +1484,7 @@ std::vector<ScanFoldPlan> Database::SnapshotScanFoldTopology(size_t num_tiers) c
         }
         levels[t].resident_growth_legal = legal;
     }
-    if (num_tiers >= 3) {
+    if (!config_.rolling_bottom && num_tiers >= 3) {
         const size_t t = num_tiers - 2;
         bool legal = runs[t].size() == 2 && runs.back().size() == 1 &&
             levels[t].complete && levels.back().complete &&
@@ -1494,7 +1498,7 @@ std::vector<ScanFoldPlan> Database::SnapshotScanFoldTopology(size_t num_tiers) c
         }
         levels[t].bottom_fold_legal = legal;
     }
-    return PlanScanFolds(levels, config_.fold_min_runs);
+    return PlanScanFolds(levels, config_.fold_min_runs, !config_.rolling_bottom);
 }
 
 bool Database::UpstreamNeedsRoom(uint32_t tier) const {
@@ -1558,7 +1562,7 @@ bool Database::TierWantsMerge(uint32_t tier) const {
     const size_t upstream_runs =
         bucket_id_allocator_->GetCompleteRunsInTier(tier - 1).size();
     const size_t num_tiers = bucket_id_allocator_->NumTiers();
-    if (static_cast<size_t>(tier) + 2u == num_tiers) {
+    if (!config_.rolling_bottom && static_cast<size_t>(tier) + 2u == num_tiers) {
         // A lone feeder is not authority to rewrite the whole bottom. Preserve
         // one incoming-run slot of runway once its own upstream needs room,
         // and prefer growing the young value whenever that work is amortized.
@@ -1571,7 +1575,8 @@ bool Database::TierWantsMerge(uint32_t tier) const {
 }
 
 uint32_t Database::RunsPerMergeForTier(uint32_t tier) const {
-    // The last LOGICAL tier is the stable bottom and never self-triggers.
+    // A singleton-format last LOGICAL tier never self-triggers. In rolling
+    // mode it is an ordinary K=2 tier, and a full/demanded cohort can promote.
     // Existing graded tiers adopt a deeper tree's wider K only after their
     // next whole-tier merge empties them. The TRL routable span is therefore
     // the authoritative current fanout during a regrading cascade; computing
@@ -1579,7 +1584,8 @@ uint32_t Database::RunsPerMergeForTier(uint32_t tier) const {
     // still resident and strand it below the new trigger.
     if (bucket_id_allocator_) {
         const size_t n = bucket_id_allocator_->NumTiers();
-        if (n >= 2 && static_cast<size_t>(tier) + 1 == n) return 0;
+        if (!config_.rolling_bottom && n >= 2 &&
+            static_cast<size_t>(tier) + 1 == n) return 0;
         if (tier == 0) return config_.k_l0;
         return TierAddressableWindow(tier);
     }
@@ -1677,6 +1683,7 @@ uint32_t Database::L0RoutingLevel(uint64_t generation_seq) const {
 
 uint32_t Database::RoutingLevelForTier(uint32_t tier) const {
     if (tier == 0) return 0;  // callers handling L0 must select its generation
+    if (config_.rolling_bottom) return config_.l0_max_generations + tier - 1u;
     const size_t num_tiers = bucket_id_allocator_
         ? bucket_id_allocator_->NumTiers() : 4u;
     if (static_cast<size_t>(tier) + 1 == num_tiers)
@@ -1705,6 +1712,7 @@ uint32_t Database::RoutingLevelForTier(uint32_t tier) const {
 }
 
 bool Database::BottomShouldDeepen() const {
+    if (config_.rolling_bottom) return false;
     if (!geometric_deepening_enabled_ || !bucket_id_allocator_ || !trl_map_)
         return false;
     const size_t num_tiers = bucket_id_allocator_->NumTiers();
@@ -3022,7 +3030,7 @@ std::string Database::DebugProbeKey(const uint8_t* key, size_t key_len) {
                     }
                 }
             }
-            if (physical == bottom_route_value_) {
+            if (!config_.rolling_bottom && physical == bottom_route_value_) {
                 bool covered = false;
                 if (bottom_transition_.active) {
                     covered = bottom_transition_.output_complete;
@@ -3842,7 +3850,7 @@ bool Database::Get(const uint8_t* key, size_t key_len,
         // and the published partition frontiers to exactly one physical run.
         auto bottom_it = std::find(candidates.begin(), candidates.end(),
                                    bottom_route_value_);
-        if (bottom_it != candidates.end()) {
+        if (!config_.rolling_bottom && bottom_it != candidates.end()) {
             std::optional<uint16_t> selected;
             bool selected_new = false;
             {
@@ -5133,7 +5141,7 @@ bool Database::TryCompactOneTier() {
     const char* carry_stream = std::getenv("AXIOM_ROUTE_STREAMING");
     const bool exact_carry_enabled = carry_env != nullptr && std::strcmp(carry_env, "1") == 0 &&
         carry_stream != nullptr && std::strcmp(carry_stream, "1") == 0 &&
-        geometric_front_insertion_enabled_ && trl_map_ != nullptr &&
+        (geometric_front_insertion_enabled_ || config_.rolling_bottom) && trl_map_ != nullptr &&
         compaction_executor_ != nullptr && compaction_executor_->route_pipeline() != nullptr;
     const char* preterminal_env = std::getenv("AXIOM_PRETERMINAL_FOLD");
     const bool preterminal_fold_enabled =
@@ -5219,7 +5227,8 @@ bool Database::TryCompactOneTier() {
         // This moves that SAME nominal K-record cohort earlier, not a larger
         // cohort or an extra value ID. All source/destination claims and
         // immutable cohort identities are revalidated before any mutation.
-        bool exact_carry = exact_carry_enabled && t >= 1 && t + 2 < num_tiers &&
+        bool exact_carry = exact_carry_enabled && t >= 1 &&
+            t + (config_.rolling_bottom ? 1u : 2u) < num_tiers &&
             k >= 2 && runs == k - 1u && TierHasRoomFor(static_cast<uint32_t>(t + 1)) &&
             (t == 1 ? L0GenerationReadyOnDisk() :
                 bucket_id_allocator_->GetCompleteRunsInTier(static_cast<uint32_t>(t - 1)).size() ==
@@ -5341,11 +5350,18 @@ bool Database::TryCompactOneTier() {
         }
         uint64_t optional_l0_generation = 0;
         const size_t t = c.tier;
+        if (config_.rolling_bottom && t + 1u == num_tiers) {
+            // No run/route mutation before its destination exists. Appending
+            // changes no existing tier index, and excludes only old-bottom
+            // claims; non-adjacent merge bodies continue through publication.
+            if (AppendRollingBottom(geometry_epoch)) return true;
+            continue;
+        }
         // Ordinarily the deepest graded tier folds into the stable bottom.
         // Once that bottom owns 3/4 of durable routes, the SAME structural
         // boundary instead inserts a new graded tier and promotes into it.
         // No data or stable-bottom route moves merely to change geometry.
-        const bool combined_bottom = (t + 2 == num_tiers);
+        const bool combined_bottom = !config_.rolling_bottom && (t + 2 == num_tiers);
 
         // A merge consumes the tier's FULL capacity K_t and writes one run into t+1 --
         // standard size-tiered behaviour. Note the consequence, which is real and measured:
@@ -5465,9 +5481,9 @@ bool Database::TryCompactOneTier() {
         bool fusion_candidate = (c.exact_carry || (fusion_env != nullptr &&
             std::strcmp(fusion_env, "1") == 0)) && streaming_env != nullptr &&
             std::strcmp(streaming_env, "1") == 0 &&
-            geometric_front_insertion_enabled_ && trl_map_ != nullptr &&
+            (geometric_front_insertion_enabled_ || config_.rolling_bottom) && trl_map_ != nullptr &&
             compaction_executor_ != nullptr && compaction_executor_->route_pipeline() != nullptr &&
-            t >= 1 && t + 2 < num_tiers && !c.fold && !c.fused_ready &&
+            t >= 1 && t + (config_.rolling_bottom ? 1u : 2u) < num_tiers && !c.fold && !c.fused_ready &&
             TierHasRoomFor(static_cast<uint32_t>(t + 1));
         if (fusion_candidate) {
             fusion_lower_runs = bucket_id_allocator_->GetCompleteRunsInTier(
@@ -7062,6 +7078,8 @@ bool Database::TryCompactOneTier() {
             // never changes an occupied tier's identity or value width.
             if (!geometric_front_insertion_enabled_)
                 RegradeEmptiedTier(static_cast<uint32_t>(t));
+            if (config_.rolling_bottom && fused_upstream_tier)
+                RegradeEmptiedTier(*fused_upstream_tier);
             unclaim();
             // Event-driven joints: this commit freed the input tier's ids
             // (unblocks the flush gate / L0 id waiters when t == 0) and may
@@ -7161,7 +7179,12 @@ bool Database::EnsureTierExists(uint32_t tier) {
 bool Database::PersistTierLayout(uint32_t active_graded_tiers) const {
     const std::string path = config_.data_directory + "/layout.meta";
     const std::string temp = path + ".tmp";
-    const std::string record =
+    const std::string record = config_.rolling_bottom
+        ? "format=graded-bottom-v1 k_l0=" + std::to_string(config_.k_l0) +
+              " k_general=" + std::to_string(config_.k_general) +
+              " l0gens=" + std::to_string(config_.l0_max_generations) +
+              " active_tiers=" + std::to_string(active_graded_tiers) + "\n"
+        :
         std::string(geometric_front_insertion_enabled_
                         ? "format=geometric-front-v2 k_l0="
                         : "format=geometric-v1 k_l0=") +
@@ -7394,7 +7417,7 @@ void Database::RegradeEmptiedTier(uint32_t tier) {
     if (!geometric_deepening_enabled_ || tier == 0) return;
     std::lock_guard<std::mutex> grow(tier_grow_mutex_);
     const uint32_t active_graded = static_cast<uint32_t>(
-        bucket_id_allocator_->NumTiers() - 1);
+        bucket_id_allocator_->NumTiers() - (config_.rolling_bottom ? 0u : 1u));
     if (tier >= active_graded) return;
     const uint32_t current = TierAddressableWindow(tier);
     const uint32_t desired = RunsPerMergeForTierOf(tier, active_graded);
@@ -7850,7 +7873,8 @@ std::string Database::EffectiveKDiagString() const {
         for (const auto& [bid, md] : bucket_metadata_) {
             const uint32_t id = bid;   // map is keyed by bucket number
             uint16_t value = static_cast<uint16_t>(bucket_id_allocator_->RouteValue(id));
-            if (id >= bottom_route_value_ && id <= static_cast<uint32_t>(bottom_route_value_) + 2u)
+            if (!config_.rolling_bottom && id >= bottom_route_value_ &&
+                id <= static_cast<uint32_t>(bottom_route_value_) + 2u)
                 value = bottom_route_value_;
             if (young_transition_.active && young_transition_.new_bucket == id)
                 value = young_transition_.route_value;

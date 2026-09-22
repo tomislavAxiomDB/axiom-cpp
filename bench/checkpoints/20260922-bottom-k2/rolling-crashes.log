@@ -1,0 +1,9 @@
+Test project /mnt/nvme1/axiom-bottom-k2-build.EAIeZ5/axiom-build
+    Start 81: rolling_streaming_crash_recovery
+1/2 Test #81: rolling_streaming_crash_recovery ...   Passed    6.62 sec
+    Start 82: rolling_finish_crash_recovery
+2/2 Test #82: rolling_finish_crash_recovery ......   Passed    4.44 sec
+
+100% tests passed, 0 tests failed out of 2
+
+Total Test time (real) =  11.07 sec

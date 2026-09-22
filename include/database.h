@@ -352,6 +352,11 @@ struct DatabaseConfig {
     // Every tier's TRLMap level starts at the same bit_space_power/lookahead_bits;
     // load-driven widening sizes each level at runtime.
     bool size_tiered = false;
+    // Opt-in on-disk format: ordinary graded ...8,4,2 tiers, with no stable
+    // singleton bottom. Full ultimate cohorts promote to a newly appended
+    // tier; only emptied predecessors widen their reserved routing windows.
+    // Must match the creation mode on reopen. Does not change fingerprint K.
+    bool rolling_bottom = false;
     uint32_t k_l0 = 8;        // logical L0 generation: ids == merge trigger
     uint32_t k_general = 8;   // CAP on deeper K_t; graded tiers never exceed it
 
@@ -961,9 +966,9 @@ public:
     // TRLMap-wide hash output width (bsp + lookahead), whereas this quantity
     // controls how many physical runs a tier accumulates before merging.
     uint32_t RunsPerMergeForTier(uint32_t tier) const;
-    // Legacy geometric-v1 fanout by distance from the bottom. Kept for exact
-    // reopen compatibility with databases created by the tail-insertion
-    // implementation; geometric-front-v2 never regrades an existing tier.
+    // Fanout by distance from the last graded tier: rolling-bottom and legacy
+    // geometric-v1 share this empty-source regrading rule. Singleton callers
+    // exclude the terminal tier; geometric-front-v2 never regrades a tier.
     uint32_t RunsPerMergeForTierOf(uint32_t tier, size_t num_tiers) const;
     // Hard run limit for `tier`, derived from its bucket-id range minus the ids that
     // in-flight allocations may hold. Structural, not a policy knob.
@@ -1971,6 +1976,8 @@ private:
     // Verify that the structural boundary already established the requested
     // output tier before a merge is allowed to allocate into it.
     bool EnsureTierExists(uint32_t tier);
+    void InitializeRollingTierLayout();
+    bool AppendRollingBottom(uint64_t expected_geometry_epoch);
     bool DeepenBeforeBottom(uint64_t expected_geometry_epoch);
     void RegradeEmptiedTier(uint32_t tier);
     bool PersistTierLayout(uint32_t active_graded_tiers) const;

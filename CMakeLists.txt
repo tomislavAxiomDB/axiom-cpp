@@ -95,6 +95,7 @@ add_library(axiom_core STATIC
     src/compaction_route_pipeline.cpp
     src/sorted_run_reader.cpp
     src/database.cpp
+    src/rolling_tiers.cpp
     src/database_scan.cpp
     src/wal.cpp
     src/dump_metadata.cpp
@@ -198,6 +199,8 @@ if(BUILD_TESTING)
     set_tests_properties(database_pool PROPERTIES TIMEOUT 180)
     add_test(NAME database_pool_small_cache COMMAND test_database_pool --small-cache)
     set_tests_properties(database_pool_small_cache PROPERTIES TIMEOUT 180)
+    add_test(NAME rolling_bottom_pool COMMAND test_database_pool --rolling-bottom)
+    set_tests_properties(rolling_bottom_pool PROPERTIES TIMEOUT 180)
     add_executable(test_l0_admission_curve
         tests/test_l0_admission_curve.cpp
     )
@@ -459,6 +462,13 @@ if(BUILD_TESTING)
     add_test(NAME geometric_deepening COMMAND test_geometric_deepening)
     set_tests_properties(geometric_deepening PROPERTIES TIMEOUT 120)
 
+    add_executable(test_rolling_bottom tests/test_rolling_bottom.cpp)
+    target_link_libraries(test_rolling_bottom PRIVATE axiom_core)
+    add_test(NAME rolling_bottom COMMAND test_rolling_bottom)
+    set_tests_properties(rolling_bottom PROPERTIES TIMEOUT 180)
+    add_test(NAME rolling_bottom_no_carry COMMAND test_rolling_bottom --no-carry)
+    set_tests_properties(rolling_bottom_no_carry PROPERTIES TIMEOUT 180)
+
     add_executable(test_upper_cohort_fusion tests/test_upper_cohort_fusion.cpp)
     target_link_libraries(test_upper_cohort_fusion PRIVATE axiom_core)
     add_test(NAME upper_cohort_fusion COMMAND test_upper_cohort_fusion)
@@ -621,6 +631,12 @@ if(BUILD_TESTING)
     add_test(NAME streaming_route_finish_crash_recovery
              COMMAND test_bottom_epoch_crash_recovery --streaming-finish)
     set_tests_properties(streaming_route_finish_crash_recovery PROPERTIES TIMEOUT 180)
+    add_test(NAME rolling_streaming_crash_recovery
+             COMMAND test_bottom_epoch_crash_recovery --rolling-streaming)
+    add_test(NAME rolling_finish_crash_recovery
+             COMMAND test_bottom_epoch_crash_recovery --rolling-finish)
+    set_tests_properties(rolling_streaming_crash_recovery rolling_finish_crash_recovery
+                         PROPERTIES TIMEOUT 180)
 
     add_executable(test_streaming_route_journal tests/test_streaming_route_journal.cpp)
     target_link_libraries(test_streaming_route_journal PRIVATE axiom_core)

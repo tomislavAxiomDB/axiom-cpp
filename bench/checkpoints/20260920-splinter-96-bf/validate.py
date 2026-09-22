@@ -28,8 +28,12 @@ def profile(letter):
 
 
 def check_log(lines, letter, records=RECORDS, operations=None,
-              database="/dev/nvme2n1", *, wal_enabled=True):
+              database="/dev/nvme2n1", *, wal_enabled=True,
+              cache_mib=CACHE_MIB, memtable_mib=192, checkpoint_mib=4352):
     require(type(wal_enabled) is bool, "WAL policy must be explicit boolean")
+    for name, value in (("cache", cache_mib), ("memtable", memtable_mib),
+                        ("checkpoint", checkpoint_mib)):
+        require(type(value) is int and value > 0, "invalid expected " + name + " MiB")
     operations = OPERATIONS[letter] if operations is None else operations
     clients, normal = profile(letter)
     scalars = collections.defaultdict(list)
@@ -115,8 +119,8 @@ def check_log(lines, letter, records=RECORDS, operations=None,
                 abs(count - fraction * operations) <= .01 * operations,
                 "operation mix " + op)
     require(len(phases) == 2, "missing/duplicate engine profiles")
-    fixed = {"thread_capacity": "128", "cache_bytes": str(CACHE_MIB * 2**20),
-             "memtable_bytes": str(192 * 2**20), "checkpoint_bytes": str(4352 * 2**20),
+    fixed = {"thread_capacity": "128", "cache_bytes": str(cache_mib * 2**20),
+             "memtable_bytes": str(memtable_mib * 2**20), "checkpoint_bytes": str(checkpoint_mib * 2**20),
              "disk_bytes": str(ARENA_GIB * 2**30), "page_bytes": "4096",
              "extent_bytes": "131072", "io_flags": "16450", "io_qd": "256",
              "fanout": "8", "filter_hash_bits": "26", "use_log": str(int(wal_enabled)),
@@ -128,7 +132,9 @@ def check_log(lines, letter, records=RECORDS, operations=None,
     return {"validation": "PASS", "engine": "splinter", "workload": letter,
             "records": records, "transactions": operations, "metrics": metrics,
             "cache_kind": "unified_data_metadata_and_working_pages", "wal_enabled": wal_enabled,
-            "cache_capacity_bytes": CACHE_MIB * 2**20, "data_microcache_bytes": None,
+            "cache_capacity_bytes": cache_mib * 2**20, "data_microcache_bytes": None,
+            "memtable_capacity_bytes": memtable_mib * 2**20,
+            "checkpoint_distance_bytes": checkpoint_mib * 2**20,
             "arena_bytes": ARENA_GIB * 2**30, "engine_profiles": phases,
             "workload_calls": counts, "final_workload_histogram": heartbeat}
 
@@ -139,6 +145,9 @@ if __name__ == "__main__":
     parser.add_argument("log", type=pathlib.Path)
     parser.add_argument("--telemetry", action="store_true")
     parser.add_argument("--wal-disabled", action="store_true")
+    parser.add_argument("--expected-cache-mib", type=int, default=CACHE_MIB)
+    parser.add_argument("--expected-memtable-mib", type=int, default=192)
+    parser.add_argument("--expected-checkpoint-mib", type=int, default=4352)
     parser.add_argument("--qualification-records", type=int)
     parser.add_argument("--qualification-operations", type=int)
     parser.add_argument("--qualification-database")
@@ -155,7 +164,10 @@ if __name__ == "__main__":
                                args.qualification_records or RECORDS,
                                args.qualification_operations,
                                args.qualification_database or "/dev/nvme2n1",
-                               wal_enabled=not args.wal_disabled)
+                               wal_enabled=not args.wal_disabled,
+                               cache_mib=args.expected_cache_mib,
+                               memtable_mib=args.expected_memtable_mib,
+                               checkpoint_mib=args.expected_checkpoint_mib)
         if args.telemetry:
             report["whole_process_resources"] = check_telemetry(args.log.parent)
         report["qualification_only"] = qualification[0] is not None

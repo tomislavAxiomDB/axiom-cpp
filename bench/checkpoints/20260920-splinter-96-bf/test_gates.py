@@ -111,6 +111,28 @@ class Gates(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 controller.terminal_fields(dict(status, **{key: value}), "test.service")
 
+    def test_matched_memory_requires_exact_profiles_in_both_phases(self):
+        baseline = self.fixture('A').replace('use_log=1', 'use_log=0')
+        candidate = baseline.replace('cache_bytes=6442450944', 'cache_bytes=9932111872').replace(
+            'memtable_bytes=201326592', 'memtable_bytes=536870912')
+        expected = dict(wal_enabled=False, cache_mib=9472, memtable_mib=512)
+        report = validate.check_log(candidate.splitlines(), 'A', **expected)
+        self.assertEqual(report['cache_capacity_bytes'], 9472 * 2**20)
+        self.assertEqual(report['memtable_capacity_bytes'], 512 * 2**20)
+        with self.assertRaises(ValueError):
+            validate.check_log(candidate.splitlines(), 'A', wal_enabled=False)
+        with self.assertRaises(ValueError):
+            validate.check_log(baseline.splitlines(), 'A', **expected)
+        for old, new in (('cache_bytes=9932111872', 'cache_bytes=6442450944'),
+                         ('memtable_bytes=536870912', 'memtable_bytes=201326592'),
+                         ('checkpoint_bytes=4563402752', 'checkpoint_bytes=1')):
+            with self.subTest(setting=old), self.assertRaises(ValueError):
+                validate.check_log(candidate.replace(old, new, 1).splitlines(), 'A', **expected)
+        for key in ('cache_mib', 'memtable_mib', 'checkpoint_mib'):
+            for invalid in (0, -1, True, 1.5):
+                with self.subTest(key=key, invalid=invalid), self.assertRaises(ValueError):
+                    validate.check_log(candidate.splitlines(), 'A', **dict(expected, **{key: invalid}))
+
     def test_frozen_plan(self):
         plan = self.plan()
         controller.validate_plan(plan)

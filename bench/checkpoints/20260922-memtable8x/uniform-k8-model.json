@@ -1,0 +1,296 @@
+[
+  {
+    "root": "/home/ubuntu/axiom-wal-off-A-5b.20260921.iqbcm8b3",
+    "model": "unique-load-only-not-a-performance-result",
+    "observed_flushed_records": 4997815785,
+    "synthesized_residue_records": 2184215,
+    "leaf_runs": 7458,
+    "scenarios": [
+      {
+        "trigger": "pressure",
+        "ideal_fused_carry": false,
+        "geometry": "graded-bottom-k2",
+        "inserted_records": 5000000000,
+        "written_record_equivalents": 23923719529,
+        "logical_record_write_amplification": 4.7847439058,
+        "merge_jobs": 1069,
+        "final_K": [
+          8,
+          8,
+          8,
+          8,
+          4,
+          2
+        ],
+        "final_level_records": [
+          877207,
+          53501657,
+          128171744,
+          2055294736,
+          1362783104,
+          1399371552
+        ]
+      },
+      {
+        "trigger": "full",
+        "ideal_fused_carry": false,
+        "geometry": "graded-bottom-k2",
+        "inserted_records": 5000000000,
+        "written_record_equivalents": 25557247009,
+        "logical_record_write_amplification": 5.1114494018,
+        "merge_jobs": 1068,
+        "final_K": [
+          8,
+          8,
+          8,
+          8,
+          4,
+          2
+        ],
+        "final_level_records": [
+          877207,
+          27333729,
+          303431864,
+          342663008,
+          2733410432,
+          1592283760
+        ]
+      },
+      {
+        "trigger": "full",
+        "ideal_fused_carry": true,
+        "geometry": "graded-bottom-k2",
+        "inserted_records": 5000000000,
+        "written_record_equivalents": 22067822337,
+        "logical_record_write_amplification": 4.4135644674,
+        "merge_jobs": 1068,
+        "final_K": [
+          8,
+          8,
+          8,
+          8,
+          4,
+          2
+        ],
+        "final_level_records": [
+          877207,
+          27333729,
+          303431864,
+          342663008,
+          2733410432,
+          1592283760
+        ]
+      },
+      {
+        "trigger": "pressure",
+        "ideal_fused_carry": false,
+        "geometry": "uniform-k8",
+        "inserted_records": 5000000000,
+        "written_record_equivalents": 22507357249,
+        "logical_record_write_amplification": 4.5014714498,
+        "merge_jobs": 1063,
+        "final_K": [
+          8,
+          8,
+          8,
+          8,
+          8
+        ],
+        "final_level_records": [
+          877207,
+          27333729,
+          175918312,
+          2055296112,
+          2740574640
+        ]
+      },
+      {
+        "trigger": "full",
+        "ideal_fused_carry": false,
+        "geometry": "uniform-k8",
+        "inserted_records": 5000000000,
+        "written_record_equivalents": 22507357249,
+        "logical_record_write_amplification": 4.5014714498,
+        "merge_jobs": 1063,
+        "final_K": [
+          8,
+          8,
+          8,
+          8,
+          8
+        ],
+        "final_level_records": [
+          877207,
+          27333729,
+          175918312,
+          2055296112,
+          2740574640
+        ]
+      },
+      {
+        "trigger": "full",
+        "ideal_fused_carry": true,
+        "geometry": "uniform-k8",
+        "inserted_records": 5000000000,
+        "written_record_equivalents": 20956885201,
+        "logical_record_write_amplification": 4.1913770402,
+        "merge_jobs": 1063,
+        "final_K": [
+          8,
+          8,
+          8,
+          8,
+          8
+        ],
+        "final_level_records": [
+          877207,
+          27333729,
+          175918312,
+          2055296112,
+          2740574640
+        ]
+      }
+    ]
+  },
+  {
+    "root": "/home/ubuntu/axiom-memtable8x-A-5b.20260922.iefgpbbm",
+    "model": "unique-load-only-not-a-performance-result",
+    "observed_flushed_records": 4977543056,
+    "synthesized_residue_records": 22456944,
+    "leaf_runs": 914,
+    "scenarios": [
+      {
+        "trigger": "pressure",
+        "ideal_fused_carry": false,
+        "geometry": "graded-bottom-k2",
+        "inserted_records": 5000000000,
+        "written_record_equivalents": 19388348416,
+        "logical_record_write_amplification": 3.8776696832,
+        "merge_jobs": 133,
+        "final_K": [
+          8,
+          8,
+          8,
+          4,
+          2
+        ],
+        "final_level_records": [
+          6756000,
+          261697616,
+          1716736704,
+          1366061328,
+          1648748352
+        ]
+      },
+      {
+        "trigger": "full",
+        "ideal_fused_carry": false,
+        "geometry": "graded-bottom-k2",
+        "inserted_records": 5000000000,
+        "written_record_equivalents": 21256867712,
+        "logical_record_write_amplification": 4.2513735424,
+        "merge_jobs": 133,
+        "final_K": [
+          8,
+          8,
+          8,
+          4,
+          2
+        ],
+        "final_level_records": [
+          6756000,
+          94210800,
+          350676416,
+          2732123056,
+          1816233728
+        ]
+      },
+      {
+        "trigger": "full",
+        "ideal_fused_carry": true,
+        "geometry": "graded-bottom-k2",
+        "inserted_records": 5000000000,
+        "written_record_equivalents": 18304867312,
+        "logical_record_write_amplification": 3.6609734624,
+        "merge_jobs": 133,
+        "final_K": [
+          8,
+          8,
+          8,
+          4,
+          2
+        ],
+        "final_level_records": [
+          6756000,
+          94210800,
+          350676416,
+          2732123056,
+          1816233728
+        ]
+      },
+      {
+        "trigger": "pressure",
+        "ideal_fused_carry": false,
+        "geometry": "uniform-k8",
+        "inserted_records": 5000000000,
+        "written_record_equivalents": 17734366416,
+        "logical_record_write_amplification": 3.5468732832,
+        "merge_jobs": 129,
+        "final_K": [
+          8,
+          8,
+          8,
+          8
+        ],
+        "final_level_records": [
+          6756000,
+          94210800,
+          2056943984,
+          2842089216
+        ]
+      },
+      {
+        "trigger": "full",
+        "ideal_fused_carry": false,
+        "geometry": "uniform-k8",
+        "inserted_records": 5000000000,
+        "written_record_equivalents": 17734366416,
+        "logical_record_write_amplification": 3.5468732832,
+        "merge_jobs": 129,
+        "final_K": [
+          8,
+          8,
+          8,
+          8
+        ],
+        "final_level_records": [
+          6756000,
+          94210800,
+          2056943984,
+          2842089216
+        ]
+      },
+      {
+        "trigger": "full",
+        "ideal_fused_carry": true,
+        "geometry": "uniform-k8",
+        "inserted_records": 5000000000,
+        "written_record_equivalents": 16776568960,
+        "logical_record_write_amplification": 3.355313792,
+        "merge_jobs": 129,
+        "final_K": [
+          8,
+          8,
+          8,
+          8
+        ],
+        "final_level_records": [
+          6756000,
+          94210800,
+          2056943984,
+          2842089216
+        ]
+      }
+    ]
+  }
+]

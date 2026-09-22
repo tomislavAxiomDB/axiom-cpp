@@ -271,6 +271,22 @@ void BottomCompetesWithFullCost() {
                 axiom::ScanBottomFoldAmortized(UINT64_MAX, UINT64_MAX / 2 + 1),
             "bottom mass bound overflowed or rounded down");
 }
+void RollingBottomDoesNotRewriteResidents() {
+    std::vector<axiom::ScanFoldLevel> levels(4);
+    levels[1] = {100, 50, 2, true, true, true};
+    levels[2] = {200, 100, 2, true, true, false, true};
+    levels[3] = {10000, 10000, 1, true, false, false};
+    auto plans = axiom::PlanScanFolds(levels, 2, false);
+    Require(plans.size() == 2 && !plans[0].grow_resident && !plans[1].grow_resident &&
+                plans[0].target.work_pages == 200 && plans[1].target.work_pages == 400 &&
+                plans[1].target.removed_runs == 1,
+            "rolling tier priced or selected a resident rewrite");
+    levels[3].runs = 2;
+    levels[2].output_has_room = false;
+    plans = axiom::PlanScanFolds(levels, 2, false);
+    Require(plans.size() == 1 && plans[0].source_tier == 1,
+            "optional scan work bypassed rolling bottom's capacity");
+}
 } // namespace
 
 int main() {
@@ -282,6 +298,7 @@ int main() {
     WholeTopologyAndResidentCost();
     L0CompetesAndInvalidTopology();
     BottomCompetesWithFullCost();
+    RollingBottomDoesNotRewriteResidents();
     std::cout << "whole-topology selection preserves pressure, total rewrite cost, "
                  "destination capacity, headroom and counter epochs without credits/timers\n";
 }

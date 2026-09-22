@@ -1,0 +1,7 @@
+Test project /mnt/nvme1/axiom-bottom-k2-build.EAIeZ5/axiom-build
+    Start 50: rolling_bottom_no_carry
+1/1 Test #50: rolling_bottom_no_carry ..........   Passed   12.51 sec
+
+100% tests passed, 0 tests failed out of 1
+
+Total Test time (real) =  12.52 sec

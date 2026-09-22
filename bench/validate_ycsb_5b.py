@@ -22,8 +22,17 @@ def require(condition, message):
 def fields(line):
     return dict(re.findall(r"([A-Za-z0-9_.]+)=([^\s\]]+)", line))
 
-def check_log(lines, engine, letter, records, operations, *, wal_enabled=True):
+def check_log(lines, engine, letter, records, operations, *, wal_enabled=True,
+              memtable_pipeline_budget_bytes=637534208, memtable_bytes_per_shard=None,
+              rolling_bottom=False):
     require(type(wal_enabled) is bool, "WAL policy must be explicit boolean")
+    require(type(rolling_bottom) is bool and (not rolling_bottom or engine == "axiom"),
+            "rolling-bottom mode requires an explicit Axiom boolean")
+    require(type(memtable_pipeline_budget_bytes) is int and memtable_pipeline_budget_bytes > 0,
+            "positive explicit memtable pipeline budget")
+    require(memtable_bytes_per_shard is None or
+            (type(memtable_bytes_per_shard) is int and memtable_bytes_per_shard > 0),
+            "positive explicit memtable shard size")
     scalars = collections.defaultdict(list)
     tagged = collections.defaultdict(list)
     final = {}
@@ -97,10 +106,17 @@ def check_log(lines, engine, letter, records, operations, *, wal_enabled=True):
 
     if engine == "axiom":
         cfg = one("AXIOM_CONFIG ")
+        # Archived controls predate this field; missing means the original
+        # singleton format only. An opt-in candidate must positively prove it.
+        require(cfg.get("rolling_bottom", "0") == str(int(rolling_bottom)),
+                "Axiom rolling-bottom mode")
         for key, value in {"storage_backend": "raw", "storage_path": "/dev/nvme2n1",
-                           "memtable_pipeline_budget_bytes": "637534208", "trl_governor_fpr": "0.05",
+                           "memtable_pipeline_budget_bytes": str(memtable_pipeline_budget_bytes), "trl_governor_fpr": "0.05",
                            "wal": "enabled" if wal_enabled else "disabled"}.items():
             require(cfg.get(key) == value, "Axiom config " + key)
+        if memtable_bytes_per_shard is not None:
+            require(cfg.get("memtable_bytes_per_shard") == str(memtable_bytes_per_shard),
+                    "Axiom config memtable_bytes_per_shard")
         pc = one("[config] page_cache_bytes=")
         require(all(pc.get(k) == v for k, v in {"page_cache_bytes": "65536", "slots": "16", "enabled": "1"}.items()), "page cache construction")
         cache = one("[axiom-cache] phase=foreground ")
@@ -141,6 +157,7 @@ def check_log(lines, engine, letter, records, operations, *, wal_enabled=True):
         require(len(waited) == 1 and waited[0].endswith("status=OK"), "Rocks cleanup did not drain")
     return {"engine": engine, "workload": letter, "records": records, "transactions": operations,
             "cache_capacity_bytes": 65536, "wal_enabled": wal_enabled,
+            "axiom_rolling_bottom": rolling_bottom if engine == "axiom" else None,
             "metrics": metrics, "workload_calls": counts,
             "final_workload_histogram": heartbeat, "validation": "PASS"}
 
@@ -226,6 +243,35 @@ class Gates(unittest.TestCase):
                 check_log(bad.splitlines(), engine, 'A', 5000000000, 1000000000,
                           wal_enabled=False)
 
+    def test_rolling_bottom_requires_explicit_expectation(self):
+        original = self.fixture('axiom', 'A')
+        candidate = original.replace('AXIOM_CONFIG ', 'AXIOM_CONFIG rolling_bottom=1 ')
+        check_log(candidate.splitlines(), 'axiom', 'A', 5000000000, 1000000000,
+                  rolling_bottom=True)
+        with self.assertRaises(ValueError):
+            check_log(candidate.splitlines(), 'axiom', 'A', 5000000000, 1000000000)
+        for text in (original, candidate.replace('rolling_bottom=1', 'rolling_bottom=0'),
+                     candidate.replace('rolling_bottom=1', 'rolling_bottom=true')):
+            with self.assertRaises(ValueError):
+                check_log(text.splitlines(), 'axiom', 'A', 5000000000, 1000000000,
+                          rolling_bottom=True)
+
+    def test_memtable_candidate_requires_exact_explicit_expectations(self):
+        text = self.fixture('axiom', 'A').replace(
+            'memtable_pipeline_budget_bytes=637534208',
+            'memtable_pipeline_budget_bytes=5100273664 memtable_bytes_per_shard=95682560')
+        expected = dict(memtable_pipeline_budget_bytes=5100273664,
+                        memtable_bytes_per_shard=95682560)
+        check_log(text.splitlines(), 'axiom', 'A', 5000000000, 1000000000, **expected)
+        with self.assertRaises(ValueError):
+            check_log(text.splitlines(), 'axiom', 'A', 5000000000, 1000000000)
+        for old, new in (('5100273664', '637534208'), ('95682560', '11960320'),
+                         ('memtable_bytes_per_shard=95682560', ''),
+                         ('slots=16', 'slots=32'), ('not_found=0', 'not_found=1')):
+            with self.assertRaises(ValueError):
+                check_log(text.replace(old, new).splitlines(), 'axiom', 'A',
+                          5000000000, 1000000000, **expected)
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["--self-test"]:
         unittest.main(argv=[sys.argv[0]])
@@ -238,11 +284,18 @@ if __name__ == "__main__":
         parser.add_argument("--records", type=int, default=5000000000)
         parser.add_argument("--telemetry", action="store_true")
         parser.add_argument("--wal-disabled", action="store_true")
+        parser.add_argument("--axiom-memtable-bytes", type=int)
+        parser.add_argument("--axiom-rolling-bottom", action="store_true")
+        parser.add_argument("--axiom-memtable-pipeline-budget-bytes", type=int,
+                            default=637534208)
         args = parser.parse_args()
         try:
             with args.log.open() as stream:
                 report = check_log(stream, args.engine, args.letter, args.records, args.operations,
-                                   wal_enabled=not args.wal_disabled)
+                                   wal_enabled=not args.wal_disabled,
+                                   memtable_pipeline_budget_bytes=args.axiom_memtable_pipeline_budget_bytes,
+                                   memtable_bytes_per_shard=args.axiom_memtable_bytes,
+                                   rolling_bottom=args.axiom_rolling_bottom)
             if args.telemetry:
                 report["whole_process_resources"] = check_telemetry(args.log.parent)
             print(json.dumps(report, indent=2))

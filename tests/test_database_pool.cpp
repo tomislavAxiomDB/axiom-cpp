@@ -61,14 +61,16 @@ void Verify(axiom::Database& db, unsigned version) {
 }
 int main(int argc, char** argv) {
     try {
-        char pattern[] = "/tmp/axiom-database-pool.XXXXXX";
-        char* made = ::mkdtemp(pattern); CHECK(made);
+        std::string pattern = (std::filesystem::temp_directory_path() /
+                               "axiom-database-pool.XXXXXX").string();
+        char* made = ::mkdtemp(pattern.data()); CHECK(made);
         const std::string temp = made, root = temp + "/logical", backing = temp + "/pool";
         axiom::DatabaseConfig config;
         config.data_directory = root;
         config.storage = {io::Backend::PrewrittenFile, backing};
         const bool parity = argc == 3 && std::string(argv[1]) == "--routing-fixture";
         const bool small_cache = argc == 2 && std::string(argv[1]) == "--small-cache";
+        const bool rolling = argc == 2 && std::string(argv[1]) == "--rolling-bottom";
         if (small_cache) config.page_cache_bytes = 64u << 10;
         const bool directory = parity && std::string(argv[2]) == "directory";
         if (parity && !directory && std::string(argv[2]) != "file")
@@ -76,8 +78,9 @@ int main(int argc, char** argv) {
         if (directory) config.storage = {};
         else if (argc == 3 && std::string(argv[1]) == "--formatted-raw")
             config.storage = {io::Backend::RawDevice, argv[2]};
-        else { CHECK(argc == 1 || parity || small_cache); io::CreatePrewrittenFile(backing, 1024ull << 20); }
+        else { CHECK(argc == 1 || parity || small_cache || rolling); io::CreatePrewrittenFile(backing, 1024ull << 20); }
         config.size_tiered = true;
+        config.rolling_bottom = rolling;
         config.num_memtables = 4; config.adaptive_memtable_shards = false;
         config.max_memtable_size = 256u << 10;
         config.max_adaptive_memtable_size = config.max_memtable_size;
