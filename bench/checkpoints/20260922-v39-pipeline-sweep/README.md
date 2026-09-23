@@ -1,5 +1,9 @@
 # Authorized V39 1x / 4x / 8x memory sweep
 
+Completed: see [RESULTS.md](RESULTS.md), machine-readable [comparison.json](comparison.json),
+and the completed lifecycle record in [ACTIVE-RUN.md](ACTIVE-RUN.md). Do not
+relaunch the historical preparation/continuation commands.
+
 User requested these fresh measurements and a commit on 2026-09-22. Interpret
 the multipliers as BOTH per-shard memtable and total pipeline budgets, matching
 the previous all-around sweep. Each arm loads 5B records and runs 1B workload A,

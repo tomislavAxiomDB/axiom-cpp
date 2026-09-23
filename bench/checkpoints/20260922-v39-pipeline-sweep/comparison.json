@@ -1,0 +1,1901 @@
+{
+  "implementation_version": "V39",
+  "engine_commit": "e27b36054ff116625be8439878b0e88d2f77d7bb",
+  "binary_sha256": "3d1b151679abe9ce436c44e9112275d87b868891b82e231d8287280d4148fc74",
+  "records": 5000000000,
+  "workload": "A",
+  "operations": 1000000000,
+  "load_clients": 16,
+  "workload_clients": 96,
+  "wal": false,
+  "microcache_bytes": 65536,
+  "arms": {
+    "1x": {
+      "result_directory": "/home/ubuntu/axiom-v39-pipeline-sweep.20260922.i_0w_yek/runs/1x",
+      "memtable_bytes_per_shard": 11960320,
+      "pipeline_bytes": 637534208,
+      "measurements": {
+        "directory": "/home/ubuntu/axiom-v39-pipeline-sweep.20260922.i_0w_yek/runs/1x",
+        "workload": "A",
+        "validation": "PASS",
+        "metrics": {
+          "Load threads": 16.0,
+          "Load operations(ops)": 5000000000.0,
+          "Load runtime(sec)": 1436.85,
+          "Load throughput(ops/sec)": 3479830.0,
+          "Run threads": 96.0,
+          "Run operations(ops)": 1000000000.0,
+          "Run runtime(sec)": 628.633,
+          "Run throughput(ops/sec)": 1590750.0,
+          "Run cleanup(sec)": 7.50786
+        },
+        "workload_calls": {
+          "READ": 500005406,
+          "UPDATE": 499994594
+        },
+        "latency_microseconds": {
+          "READ": {
+            "Count": 500005406,
+            "Max": 177209.34,
+            "Min": 0.26,
+            "Avg": 117.65,
+            "90": 216.32,
+            "99": 406.27,
+            "99.9": 1534.97,
+            "99.99": 3403.78
+          },
+          "UPDATE": {
+            "Count": 499994594,
+            "Max": 92733.44,
+            "Min": 0.14,
+            "Avg": 1.56,
+            "90": 1.32,
+            "99": 10.89,
+            "99.9": 70.72,
+            "99.99": 754.69
+          }
+        },
+        "peak_process_RSS_GiB": 7.891380310058594,
+        "whole_process_resources_including_load_cleanup": {
+          "User time (seconds)": 31232.92,
+          "System time (seconds)": 5459.18,
+          "Maximum resident set size (kbytes)": 8274712.0,
+          "Minor (reclaiming a frame) page faults": 1471401607.0,
+          "Major (requiring I/O) page faults": 0.0
+        },
+        "load_resources": {
+          "sample_seconds": 1436.167959,
+          "samples": 5649,
+          "cpu_user_seconds": 22598.77,
+          "cpu_system_seconds": 3989.89,
+          "cpu_cores": 18.51361453469106,
+          "read_GiB": 3142.7296295166016,
+          "write_GiB": 3874.508026123047,
+          "read_GiB_s": 2.188274435327798,
+          "write_GiB_s": 2.6978098222027294,
+          "reads": 29624629,
+          "writes": 50845053,
+          "sampled_inflight_max": 352,
+          "requested_seconds": 1436.85,
+          "coverage_fraction": 0.9995253220586702,
+          "cpu_total_seconds": 26588.66
+        },
+        "workload_resources": {
+          "sample_seconds": 628.383883,
+          "samples": 2477,
+          "cpu_user_seconds": 8623.57,
+          "cpu_system_seconds": 1467.45,
+          "cpu_cores": 16.0586868520942,
+          "read_GiB": 1183.9605522155762,
+          "write_GiB": 139.63719177246094,
+          "read_GiB_s": 1.8841357715337461,
+          "write_GiB_s": 0.2222163800666112,
+          "reads": 280949009,
+          "writes": 2197720,
+          "sampled_inflight_max": 361,
+          "requested_seconds": 628.633,
+          "coverage_fraction": 0.9996037163177879,
+          "cpu_total_seconds": 10091.02
+        },
+        "whole_process_sampled_resources_including_load_cleanup": {
+          "sample_seconds": 2072.904299,
+          "samples": 8158,
+          "cpu_user_seconds": 31232.84,
+          "cpu_system_seconds": 5459.03,
+          "cpu_cores": 17.700706210943125,
+          "read_GiB": 4327.155090332031,
+          "write_GiB": 4014.2022285461426,
+          "read_GiB_s": 2.0874842569526804,
+          "write_GiB_s": 1.936511121368533,
+          "reads": 310695511,
+          "writes": 53044630,
+          "sampled_inflight_max": 361,
+          "requested_seconds": 2072.904299020767,
+          "coverage_fraction": 0.9999999999899815,
+          "cpu_total_seconds": 36691.87
+        },
+        "workload_cpu_us_per_operation": 10.09102,
+        "whole_process_cpu_seconds": 36692.1,
+        "throughput_including_cleanup_ops_s": 1571978.8853053707,
+        "load_run_cleanup_seconds": 2072.9908600000003,
+        "final_scan": {
+          "phase": "foreground",
+          "scans": 0,
+          "items": 0,
+          "adapter_scans": 0,
+          "adapter_items": 0,
+          "items_per_scan": 0.0,
+          "pages_per_scan": 0.0,
+          "pages_decoded_per_scan": 0.0,
+          "waves_per_scan": 0.0,
+          "bytes_per_scan": 0.0,
+          "runs_per_scan": 0.0,
+          "deferred_runs": 0,
+          "resumed_runs": 0,
+          "memtable_items_per_scan": 0.0,
+          "disk_items_per_scan": 0.0,
+          "memtable_cursors_per_scan": 0.0,
+          "tail_records_per_scan": 0.0,
+          "index_builds": 0,
+          "scan_errors": 0,
+          "db_errors": 0,
+          "decode_errors": 0,
+          "admission_rate": 100000,
+          "admission_requests": 0,
+          "admission_wait_ns": 0,
+          "admission_up": 0,
+          "admission_down": 0,
+          "cache_pages_per_scan": 0.0
+        },
+        "routing": {
+          "bytes_without_fences": 7199828656,
+          "bytes_with_fences": 7769116448,
+          "physical_routes": 5174400612,
+          "bpe_without_fences": 11.131459191,
+          "fence_bpe_physical": 0.880160366,
+          "bpe_with_fences": 12.011619556,
+          "logical_route_allocation_bytes": 6545520992,
+          "logical_fence_bytes": 555610644,
+          "fence_chunks": 180848,
+          "fence_buckets": 14,
+          "fence_chunk_struct_bytes": 7233920,
+          "bucket_metadata_allocation_bytes": 569287792,
+          "duplicate_entries": 0,
+          "route_scratch_reserved_bytes": 0,
+          "route_scratch_reserved_peak_bytes": 286207344
+        },
+        "fpr": {
+          "negative_probes": 1000000,
+          "queries_with_candidate": 35683,
+          "false_candidates": 37535,
+          "query_fpr": 0.035683,
+          "mean_false_candidates": 0.037535
+        },
+        "fence_lookup": {
+          "calls": 280124235,
+          "restart_calls": 280124235,
+          "restart_decode_failures": 0,
+          "legacy_cache_hits": 0,
+          "legacy_cache_misses": 0,
+          "separators_compared": 6287701857
+        },
+        "cache": {
+          "phase": "foreground",
+          "budget_mb": 0,
+          "slots": 16,
+          "resident": 16,
+          "hits": 5063,
+          "misses": 279947429,
+          "hit_rate": 0.0,
+          "inserts": 279944369,
+          "evictions": 279944353,
+          "drops": 0
+        },
+        "memory_bounds": {
+          "immutable_sets_peak": 4,
+          "immutable_sets_now": 0,
+          "queued_sets_now": 0,
+          "set_capacity_bytes": 382730240,
+          "pipeline_budget_bytes": 637534208,
+          "resident_pipeline_budget_bytes": 637534208,
+          "compaction_workspace_budget_bytes": 0,
+          "min_set_reservation_bytes": 127401984,
+          "reserved_bytes_now": 0,
+          "reserved_bytes_peak": 637534208,
+          "live_reservations_now": 0,
+          "live_reservations_peak": 5,
+          "last_set_reservation_bytes": 127401984,
+          "minimum_grant_bytes": 127401984,
+          "maximum_grant_bytes": 382730240,
+          "grant_count": 8044,
+          "shrunk_grant_count": 8041,
+          "reservation_wait_count": 370,
+          "reservation_wait_ns": 25221186990,
+          "compaction_workspace_reserved_bytes": 0,
+          "compaction_workspace_peak_reserved_bytes": 0,
+          "compaction_workspace_live_reservations": 0,
+          "compaction_workspace_peak_live_reservations": 0,
+          "compaction_workspace_pending_bytes": 0,
+          "compaction_workspace_grant_count": 0,
+          "compaction_workspace_wait_count": 0,
+          "compaction_workspace_wait_ns": 0,
+          "compaction_workspace_cancel_count": 0
+        },
+        "emitted_transient_profile_checks": {
+          "complete_profile_checks": 1027,
+          "incomplete_profile_lines": 6,
+          "violations": [],
+          "caveat": "Checks cover parseable emitted profiles, not unobserved peaks."
+        },
+        "fold_claims_by_phase": {
+          "load": {},
+          "run": {},
+          "cleanup": {}
+        },
+        "workload_overlapping_merge_count": 72,
+        "workload_overlapping_merges_with_plan_bytes": 72,
+        "largest_merges_overlapping_workload": [
+          {
+            "subject": "bucket-49",
+            "begin": 1790116520.576095,
+            "whole_job_planned_input_bytes": 41420746752,
+            "producer_end": 1790116536.602436,
+            "retire_end": 1790116537.628967,
+            "overlap_seconds": 17.05287194252014
+          },
+          {
+            "subject": "bucket-44",
+            "begin": 1790116311.608752,
+            "whole_job_planned_input_bytes": 4782047232,
+            "producer_end": 1790116313.537477,
+            "retire_end": 1790116313.699638,
+            "overlap_seconds": 2.090885877609253
+          },
+          {
+            "subject": "bucket-44",
+            "begin": 1790116738.362213,
+            "whole_job_planned_input_bytes": 4061380608,
+            "producer_end": 1790116739.962389,
+            "retire_end": 1790116740.515628,
+            "overlap_seconds": 2.1534152030944824
+          },
+          {
+            "subject": "bucket-46",
+            "begin": 1790116598.947557,
+            "whole_job_planned_input_bytes": 4020846592,
+            "producer_end": 1790116600.638019,
+            "retire_end": 1790116601.155916,
+            "overlap_seconds": 2.2083590030670166
+          },
+          {
+            "subject": "bucket-45",
+            "begin": 1790116380.762799,
+            "whole_job_planned_input_bytes": 4020674560,
+            "producer_end": 1790116382.198358,
+            "retire_end": 1790116382.587363,
+            "overlap_seconds": 1.824563980102539
+          },
+          {
+            "subject": "bucket-40",
+            "begin": 1790116807.474014,
+            "whole_job_planned_input_bytes": 4018692096,
+            "producer_end": 1790116808.941666,
+            "retire_end": 1790116809.766375,
+            "overlap_seconds": 2.29236102104187
+          },
+          {
+            "subject": "bucket-46",
+            "begin": 1790116449.832163,
+            "whole_job_planned_input_bytes": 4012351488,
+            "producer_end": 1790116451.152518,
+            "retire_end": 1790116451.504804,
+            "overlap_seconds": 1.6726408004760742
+          },
+          {
+            "subject": "bucket-45",
+            "begin": 1790116668.327135,
+            "whole_job_planned_input_bytes": 4011200512,
+            "producer_end": 1790116669.989793,
+            "retire_end": 1790116670.280771,
+            "overlap_seconds": 1.9536359310150146
+          },
+          {
+            "subject": "bucket-41",
+            "begin": 1790116876.775648,
+            "whole_job_planned_input_bytes": 4009594880,
+            "producer_end": 1790116878.212434,
+            "retire_end": 1790116878.483321,
+            "overlap_seconds": 1.7076728343963623
+          },
+          {
+            "subject": "bucket-35",
+            "begin": 1790116260.431369,
+            "whole_job_planned_input_bytes": 822607872,
+            "producer_end": 1790116260.774,
+            "retire_end": 1790116260.963141,
+            "overlap_seconds": 0.5317718982696533
+          }
+        ],
+        "long_merges_overlapping_workload": []
+      },
+      "effective_fingerprint_k": {
+        "root": "/home/ubuntu/axiom-v39-pipeline-sweep.20260922.i_0w_yek/runs/1x",
+        "global_k": 37,
+        "non_l0_levels": [
+          {
+            "tier": 2,
+            "routing_level": 5,
+            "current_global_k": 37,
+            "field_contract_k": 37,
+            "registry_k_min_including_empty_ids": 37,
+            "registry_k_max_including_empty_ids": 37,
+            "live_weighted_k": 37.0,
+            "live_predicted_candidates": 0.001,
+            "consistent_assignments": 1,
+            "runs": [
+              {
+                "id": 46,
+                "records": 21563133,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              },
+              {
+                "id": 45,
+                "records": 21557331,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              },
+              {
+                "id": 44,
+                "records": 21785696,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              },
+              {
+                "id": 40,
+                "records": 21565152,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              },
+              {
+                "id": 41,
+                "records": 21561207,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              }
+            ]
+          },
+          {
+            "tier": 3,
+            "routing_level": 6,
+            "current_global_k": 37,
+            "field_contract_k": 37,
+            "registry_k_min_including_empty_ids": 37,
+            "registry_k_max_including_empty_ids": 37,
+            "live_weighted_k": 37.0,
+            "live_predicted_candidates": 0.007,
+            "consistent_assignments": 1,
+            "runs": [
+              {
+                "id": 50,
+                "records": 353132256,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              },
+              {
+                "id": 51,
+                "records": 344620816,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              },
+              {
+                "id": 49,
+                "records": 258824097,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              }
+            ]
+          },
+          {
+            "tier": 4,
+            "routing_level": 7,
+            "current_global_k": 37,
+            "field_contract_k": 37,
+            "registry_k_min_including_empty_ids": 37,
+            "registry_k_max_including_empty_ids": 37,
+            "live_weighted_k": 37.0,
+            "live_predicted_candidates": 0.01,
+            "consistent_assignments": 1,
+            "runs": [
+              {
+                "id": 57,
+                "records": 1361467264,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              }
+            ]
+          },
+          {
+            "tier": 5,
+            "routing_level": 8,
+            "current_global_k": 37,
+            "field_contract_k": 37,
+            "registry_k_min_including_empty_ids": 37,
+            "registry_k_max_including_empty_ids": 37,
+            "live_weighted_k": 37.0,
+            "live_predicted_candidates": 0.02,
+            "consistent_assignments": 1,
+            "runs": [
+              {
+                "id": 65,
+                "records": 2746432832,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              }
+            ]
+          }
+        ],
+        "caveats": [
+          "Effective K is reconstructed, not a new direct per-value dump.",
+          "Uniform registry widths are exact for all values. Mixed widths are constrained by live run populations and the runtime per-value weighted diagnostic.",
+          "Empty IDs have no population and cannot create live-run debt in this report.",
+          "Any ambiguity is retained as possible_k; only unique assignments receive effective_k.",
+          "fcN is a width-based expectation, not the independently measured negative-query FPR.",
+          "This report covers non-L0 disk runs; final L0 width bounds remain in the native telemetry."
+        ]
+      }
+    },
+    "2x": {
+      "result_directory": "/home/ubuntu/axiom-oversized-incoming-A-5b.20260922.qg94hep9",
+      "memtable_bytes_per_shard": 23920640,
+      "pipeline_bytes": 1275068416,
+      "measurements": {
+        "directory": "/home/ubuntu/axiom-oversized-incoming-A-5b.20260922.qg94hep9",
+        "workload": "A",
+        "validation": "PASS",
+        "metrics": {
+          "Load threads": 16.0,
+          "Load operations(ops)": 5000000000.0,
+          "Load runtime(sec)": 1217.36,
+          "Load throughput(ops/sec)": 4107240.0,
+          "Run threads": 96.0,
+          "Run operations(ops)": 1000000000.0,
+          "Run runtime(sec)": 606.085,
+          "Run throughput(ops/sec)": 1649930.0,
+          "Run cleanup(sec)": 8.60617
+        },
+        "workload_calls": {
+          "READ": 500010882,
+          "UPDATE": 499989118
+        },
+        "latency_microseconds": {
+          "READ": {
+            "Count": 500010882,
+            "Max": 119406.59,
+            "Min": 0.24,
+            "Avg": 111.82,
+            "90": 214.53,
+            "99": 413.44,
+            "99.9": 1441.79,
+            "99.99": 3514.37
+          },
+          "UPDATE": {
+            "Count": 499989118,
+            "Max": 38666.24,
+            "Min": 0.14,
+            "Avg": 2.95,
+            "90": 1.46,
+            "99": 23.77,
+            "99.9": 336.13,
+            "99.99": 989.7
+          }
+        },
+        "peak_process_RSS_GiB": 8.266674041748047,
+        "whole_process_resources_including_load_cleanup": {
+          "User time (seconds)": 30477.47,
+          "System time (seconds)": 4864.78,
+          "Maximum resident set size (kbytes)": 8668236.0,
+          "Minor (reclaiming a frame) page faults": 1277856052.0,
+          "Major (requiring I/O) page faults": 0.0
+        },
+        "load_resources": {
+          "sample_seconds": 1216.931415,
+          "samples": 4778,
+          "cpu_user_seconds": 21808.88,
+          "cpu_system_seconds": 3464.2,
+          "cpu_cores": 20.76787540241124,
+          "read_GiB": 2551.128803253174,
+          "write_GiB": 3308.693660736084,
+          "read_GiB_s": 2.0963620232066846,
+          "write_GiB_s": 2.7188826091206497,
+          "reads": 24325822,
+          "writes": 45674594,
+          "sampled_inflight_max": 331,
+          "requested_seconds": 1217.36,
+          "coverage_fraction": 0.9996479389827168,
+          "cpu_total_seconds": 25273.08
+        },
+        "workload_resources": {
+          "sample_seconds": 605.666387,
+          "samples": 2387,
+          "cpu_user_seconds": 8658.78,
+          "cpu_system_seconds": 1398.77,
+          "cpu_cores": 16.60575890601636,
+          "read_GiB": 1142.1213035583496,
+          "write_GiB": 157.70520782470703,
+          "read_GiB_s": 1.8857267434231078,
+          "write_GiB_s": 0.2603829619897778,
+          "reads": 266303996,
+          "writes": 2287006,
+          "sampled_inflight_max": 336,
+          "requested_seconds": 606.085,
+          "coverage_fraction": 0.9993093163500169,
+          "cpu_total_seconds": 10057.550000000001
+        },
+        "whole_process_sampled_resources_including_load_cleanup": {
+          "sample_seconds": 1831.973235,
+          "samples": 7201,
+          "cpu_user_seconds": 30477.4,
+          "cpu_system_seconds": 4864.63,
+          "cpu_cores": 19.291782939175963,
+          "read_GiB": 3693.4575004577637,
+          "write_GiB": 3466.5015716552734,
+          "read_GiB_s": 2.0161088764256774,
+          "write_GiB_s": 1.8922228258729301,
+          "reads": 290684185,
+          "writes": 47964893,
+          "sampled_inflight_max": 336,
+          "requested_seconds": 1831.9732348918915,
+          "coverage_fraction": 1.0000000000590121,
+          "cpu_total_seconds": 35342.03
+        },
+        "workload_cpu_us_per_operation": 10.057550000000003,
+        "whole_process_cpu_seconds": 35342.25,
+        "throughput_including_cleanup_ops_s": 1626833.1949521902,
+        "load_run_cleanup_seconds": 1832.05117,
+        "final_scan": {
+          "phase": "foreground",
+          "scans": 0,
+          "items": 0,
+          "adapter_scans": 0,
+          "adapter_items": 0,
+          "items_per_scan": 0.0,
+          "pages_per_scan": 0.0,
+          "pages_decoded_per_scan": 0.0,
+          "waves_per_scan": 0.0,
+          "bytes_per_scan": 0.0,
+          "runs_per_scan": 0.0,
+          "deferred_runs": 0,
+          "resumed_runs": 0,
+          "memtable_items_per_scan": 0.0,
+          "disk_items_per_scan": 0.0,
+          "memtable_cursors_per_scan": 0.0,
+          "tail_records_per_scan": 0.0,
+          "index_builds": 0,
+          "scan_errors": 0,
+          "db_errors": 0,
+          "decode_errors": 0,
+          "admission_rate": 100000,
+          "admission_requests": 0,
+          "admission_wait_ns": 0,
+          "admission_up": 0,
+          "admission_down": 0,
+          "cache_pages_per_scan": 0.0
+        },
+        "routing": {
+          "bytes_without_fences": 6838727552,
+          "bytes_with_fences": 7412499920,
+          "physical_routes": 5187497287,
+          "bpe_without_fences": 10.546476921,
+          "fence_bpe_physical": 0.884854235,
+          "bpe_with_fences": 11.431331156,
+          "logical_route_allocation_bytes": 6220043456,
+          "logical_fence_bytes": 560080301,
+          "fence_chunks": 181253,
+          "fence_buckets": 18,
+          "fence_chunk_struct_bytes": 7250120,
+          "bucket_metadata_allocation_bytes": 573772368,
+          "duplicate_entries": 0,
+          "route_scratch_reserved_bytes": 0,
+          "route_scratch_reserved_peak_bytes": 308862592
+        },
+        "fpr": {
+          "negative_probes": 1000000,
+          "queries_with_candidate": 35683,
+          "false_candidates": 37645,
+          "query_fpr": 0.035683,
+          "mean_false_candidates": 0.037645
+        },
+        "fence_lookup": {
+          "calls": 265192167,
+          "restart_calls": 265192167,
+          "restart_decode_failures": 0,
+          "legacy_cache_hits": 0,
+          "legacy_cache_misses": 0,
+          "separators_compared": 5954891507
+        },
+        "cache": {
+          "phase": "foreground",
+          "budget_mb": 0,
+          "slots": 16,
+          "resident": 16,
+          "hits": 3647,
+          "misses": 265077539,
+          "hit_rate": 0.0,
+          "inserts": 265075958,
+          "evictions": 265075942,
+          "drops": 0
+        },
+        "memory_bounds": {
+          "immutable_sets_peak": 4,
+          "immutable_sets_now": 0,
+          "queued_sets_now": 0,
+          "set_capacity_bytes": 765460480,
+          "pipeline_budget_bytes": 1275068416,
+          "resident_pipeline_budget_bytes": 1275068416,
+          "compaction_workspace_budget_bytes": 0,
+          "min_set_reservation_bytes": 254935040,
+          "reserved_bytes_now": 0,
+          "reserved_bytes_peak": 1275068416,
+          "live_reservations_now": 0,
+          "live_reservations_peak": 5,
+          "last_set_reservation_bytes": 510263296,
+          "minimum_grant_bytes": 254935040,
+          "maximum_grant_bytes": 765460480,
+          "grant_count": 3925,
+          "shrunk_grant_count": 3924,
+          "reservation_wait_count": 413,
+          "reservation_wait_ns": 65619267945,
+          "compaction_workspace_reserved_bytes": 0,
+          "compaction_workspace_peak_reserved_bytes": 0,
+          "compaction_workspace_live_reservations": 0,
+          "compaction_workspace_peak_live_reservations": 0,
+          "compaction_workspace_pending_bytes": 0,
+          "compaction_workspace_grant_count": 0,
+          "compaction_workspace_wait_count": 0,
+          "compaction_workspace_wait_ns": 0,
+          "compaction_workspace_cancel_count": 0
+        },
+        "emitted_transient_profile_checks": {
+          "complete_profile_checks": 510,
+          "incomplete_profile_lines": 0,
+          "violations": [],
+          "caveat": "Checks cover parseable emitted profiles, not unobserved peaks."
+        },
+        "fold_claims_by_phase": {
+          "load": {},
+          "run": {},
+          "cleanup": {}
+        },
+        "workload_overlapping_merge_count": 38,
+        "workload_overlapping_merges_with_plan_bytes": 38,
+        "largest_merges_overlapping_workload": [
+          {
+            "subject": "bucket-49",
+            "begin": 1790111528.413886,
+            "whole_job_planned_input_bytes": 100107337728,
+            "producer_end": 1790111566.716438,
+            "retire_end": 1790111568.025214,
+            "overlap_seconds": 24.025213956832886
+          },
+          {
+            "subject": "bucket-44",
+            "begin": 1790111654.662079,
+            "whole_job_planned_input_bytes": 10857627648,
+            "producer_end": 1790111659.689439,
+            "retire_end": 1790111660.033587,
+            "overlap_seconds": 5.371507883071899
+          },
+          {
+            "subject": "bucket-41",
+            "begin": 1790111923.565333,
+            "whole_job_planned_input_bytes": 7724965888,
+            "producer_end": 1790111926.292383,
+            "retire_end": 1790111926.823373,
+            "overlap_seconds": 3.258040189743042
+          },
+          {
+            "subject": "bucket-43",
+            "begin": 1790112056.169188,
+            "whole_job_planned_input_bytes": 7643451392,
+            "producer_end": 1790112059.085324,
+            "retire_end": 1790112059.527924,
+            "overlap_seconds": 3.358736038208008
+          },
+          {
+            "subject": "bucket-40",
+            "begin": 1790111789.120485,
+            "whole_job_planned_input_bytes": 7627567104,
+            "producer_end": 1790111791.896536,
+            "retire_end": 1790111792.194809,
+            "overlap_seconds": 3.074323892593384
+          },
+          {
+            "subject": "bucket-39",
+            "begin": 1790111569.042877,
+            "whole_job_planned_input_bytes": 2283667456,
+            "producer_end": 1790111570.324798,
+            "retire_end": 1790111570.461012,
+            "overlap_seconds": 1.4181349277496338
+          },
+          {
+            "subject": "bucket-34",
+            "begin": 1790111572.723213,
+            "whole_job_planned_input_bytes": 1922805760,
+            "producer_end": 1790111573.522461,
+            "retire_end": 1790111573.847863,
+            "overlap_seconds": 1.124650001525879
+          },
+          {
+            "subject": "bucket-38",
+            "begin": 1790111568.047777,
+            "whole_job_planned_input_bytes": 1914150912,
+            "producer_end": 1790111568.905469,
+            "retire_end": 1790111569.028693,
+            "overlap_seconds": 0.9809160232543945
+          },
+          {
+            "subject": "bucket-39",
+            "begin": 1790111756.636298,
+            "whole_job_planned_input_bytes": 1147092992,
+            "producer_end": 1790111757.086107,
+            "retire_end": 1790111757.513285,
+            "overlap_seconds": 0.8769869804382324
+          },
+          {
+            "subject": "bucket-32",
+            "begin": 1790111707.570415,
+            "whole_job_planned_input_bytes": 1147023360,
+            "producer_end": 1790111708.021535,
+            "retire_end": 1790111708.157361,
+            "overlap_seconds": 0.5869460105895996
+          }
+        ],
+        "long_merges_overlapping_workload": []
+      },
+      "effective_fingerprint_k": {
+        "root": "/home/ubuntu/axiom-oversized-incoming-A-5b.20260922.qg94hep9",
+        "global_k": 37,
+        "non_l0_levels": [
+          {
+            "tier": 1,
+            "routing_level": 4,
+            "current_global_k": 37,
+            "field_contract_k": 37,
+            "registry_k_min_including_empty_ids": 37,
+            "registry_k_max_including_empty_ids": 37,
+            "live_weighted_k": 37.0,
+            "live_predicted_candidates": 0.0,
+            "consistent_assignments": 1,
+            "runs": [
+              {
+                "id": 38,
+                "records": 6584740,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              },
+              {
+                "id": 39,
+                "records": 6024457,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              },
+              {
+                "id": 34,
+                "records": 6583675,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              },
+              {
+                "id": 33,
+                "records": 6583660,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              },
+              {
+                "id": 32,
+                "records": 6027153,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              }
+            ]
+          },
+          {
+            "tier": 2,
+            "routing_level": 5,
+            "current_global_k": 37,
+            "field_contract_k": 37,
+            "registry_k_min_including_empty_ids": 37,
+            "registry_k_max_including_empty_ids": 37,
+            "live_weighted_k": 37.0,
+            "live_predicted_candidates": 0.001,
+            "consistent_assignments": 1,
+            "runs": [
+              {
+                "id": 44,
+                "records": 66631784,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              },
+              {
+                "id": 40,
+                "records": 40338105,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              },
+              {
+                "id": 41,
+                "records": 40746947,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              },
+              {
+                "id": 43,
+                "records": 40331807,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              }
+            ]
+          },
+          {
+            "tier": 3,
+            "routing_level": 6,
+            "current_global_k": 37,
+            "field_contract_k": 37,
+            "registry_k_min_including_empty_ids": 37,
+            "registry_k_max_including_empty_ids": 37,
+            "live_weighted_k": 37.0,
+            "live_predicted_candidates": 0.015,
+            "consistent_assignments": 1,
+            "runs": [
+              {
+                "id": 50,
+                "records": 680389008,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              },
+              {
+                "id": 51,
+                "records": 681692320,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              },
+              {
+                "id": 49,
+                "records": 684322144,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              }
+            ]
+          },
+          {
+            "tier": 4,
+            "routing_level": 7,
+            "current_global_k": 37,
+            "field_contract_k": 37,
+            "registry_k_min_including_empty_ids": 35,
+            "registry_k_max_including_empty_ids": 37,
+            "live_weighted_k": 37.0,
+            "live_predicted_candidates": 0.021,
+            "consistent_assignments": 1,
+            "runs": [
+              {
+                "id": 56,
+                "records": 2916272528,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              }
+            ]
+          }
+        ],
+        "caveats": [
+          "Effective K is reconstructed, not a new direct per-value dump.",
+          "Uniform registry widths are exact for all values. Mixed widths are constrained by live run populations and the runtime per-value weighted diagnostic.",
+          "Empty IDs have no population and cannot create live-run debt in this report.",
+          "Any ambiguity is retained as possible_k; only unique assignments receive effective_k.",
+          "fcN is a width-based expectation, not the independently measured negative-query FPR.",
+          "This report covers non-L0 disk runs; final L0 width bounds remain in the native telemetry."
+        ]
+      }
+    },
+    "4x": {
+      "result_directory": "/home/ubuntu/axiom-v39-sweep-continuation.xx2oxkev/runs/4x",
+      "memtable_bytes_per_shard": 47841280,
+      "pipeline_bytes": 2550136832,
+      "measurements": {
+        "directory": "/home/ubuntu/axiom-v39-sweep-continuation.xx2oxkev/runs/4x",
+        "workload": "A",
+        "validation": "PASS",
+        "metrics": {
+          "Load threads": 16.0,
+          "Load operations(ops)": 5000000000.0,
+          "Load runtime(sec)": 1084.64,
+          "Load throughput(ops/sec)": 4609810.0,
+          "Run threads": 96.0,
+          "Run operations(ops)": 1000000000.0,
+          "Run runtime(sec)": 561.547,
+          "Run throughput(ops/sec)": 1780800.0,
+          "Run cleanup(sec)": 8.0646
+        },
+        "workload_calls": {
+          "READ": 499994004,
+          "UPDATE": 500005996
+        },
+        "latency_microseconds": {
+          "READ": {
+            "Count": 499994004,
+            "Max": 134873.09,
+            "Min": 0.26,
+            "Avg": 104.02,
+            "90": 212.22,
+            "99": 368.64,
+            "99.9": 1287.17,
+            "99.99": 3485.7
+          },
+          "UPDATE": {
+            "Count": 500005996,
+            "Max": 35946.5,
+            "Min": 0.14,
+            "Avg": 2.26,
+            "90": 1.44,
+            "99": 17.98,
+            "99.9": 132.61,
+            "99.99": 3383.3
+          }
+        },
+        "peak_process_RSS_GiB": 9.416229248046875,
+        "whole_process_resources_including_load_cleanup": {
+          "User time (seconds)": 29515.75,
+          "System time (seconds)": 4408.88,
+          "Maximum resident set size (kbytes)": 9873632.0,
+          "Minor (reclaiming a frame) page faults": 1116958337.0,
+          "Major (requiring I/O) page faults": 0.0
+        },
+        "load_resources": {
+          "sample_seconds": 1083.741423,
+          "samples": 4248,
+          "cpu_user_seconds": 20989.62,
+          "cpu_system_seconds": 3103.73,
+          "cpu_cores": 22.23164076658164,
+          "read_GiB": 2183.5171432495117,
+          "write_GiB": 2927.3151626586914,
+          "read_GiB_s": 2.0147953164004067,
+          "write_GiB_s": 2.701119566469401,
+          "reads": 20733542,
+          "writes": 42305735,
+          "sampled_inflight_max": 357,
+          "requested_seconds": 1084.64,
+          "coverage_fraction": 0.9991715435536214,
+          "cpu_total_seconds": 24093.35
+        },
+        "workload_resources": {
+          "sample_seconds": 561.174892,
+          "samples": 2211,
+          "cpu_user_seconds": 8513.08,
+          "cpu_system_seconds": 1302.98,
+          "cpu_cores": 17.491980022513193,
+          "read_GiB": 1027.1256256103516,
+          "write_GiB": 95.5848617553711,
+          "read_GiB_s": 1.8303128672591282,
+          "write_GiB_s": 0.1703298973600036,
+          "reads": 251350101,
+          "writes": 1689979,
+          "sampled_inflight_max": 377,
+          "requested_seconds": 561.547,
+          "coverage_fraction": 0.9993373519936888,
+          "cpu_total_seconds": 9816.06
+        },
+        "whole_process_sampled_resources_including_load_cleanup": {
+          "sample_seconds": 1654.277028,
+          "samples": 6495,
+          "cpu_user_seconds": 29515.75,
+          "cpu_system_seconds": 4408.8,
+          "cpu_cores": 20.507175899682508,
+          "read_GiB": 3210.885717391968,
+          "write_GiB": 3023.714069366455,
+          "read_GiB_s": 1.9409601070709952,
+          "write_GiB_s": 1.8278160297142536,
+          "reads": 272147088,
+          "writes": 44021820,
+          "sampled_inflight_max": 377,
+          "requested_seconds": 1654.2770278453827,
+          "coverage_fraction": 1.0000000000934652,
+          "cpu_total_seconds": 33924.55
+        },
+        "workload_cpu_us_per_operation": 9.81606,
+        "whole_process_cpu_seconds": 33924.63,
+        "throughput_including_cleanup_ops_s": 1755582.224800197,
+        "load_run_cleanup_seconds": 1654.2516,
+        "final_scan": {
+          "phase": "foreground",
+          "scans": 0,
+          "items": 0,
+          "adapter_scans": 0,
+          "adapter_items": 0,
+          "items_per_scan": 0.0,
+          "pages_per_scan": 0.0,
+          "pages_decoded_per_scan": 0.0,
+          "waves_per_scan": 0.0,
+          "bytes_per_scan": 0.0,
+          "runs_per_scan": 0.0,
+          "deferred_runs": 0,
+          "resumed_runs": 0,
+          "memtable_items_per_scan": 0.0,
+          "disk_items_per_scan": 0.0,
+          "memtable_cursors_per_scan": 0.0,
+          "tail_records_per_scan": 0.0,
+          "index_builds": 0,
+          "scan_errors": 0,
+          "db_errors": 0,
+          "decode_errors": 0,
+          "admission_rate": 100000,
+          "admission_requests": 0,
+          "admission_wait_ns": 0,
+          "admission_up": 0,
+          "admission_down": 0,
+          "cache_pages_per_scan": 0.0
+        },
+        "routing": {
+          "bytes_without_fences": 6950125040,
+          "bytes_with_fences": 7513247056,
+          "physical_routes": 5170996534,
+          "bpe_without_fences": 10.752472943,
+          "fence_bpe_physical": 0.871200763,
+          "bpe_with_fences": 11.623673706,
+          "logical_route_allocation_bytes": 6434912208,
+          "logical_fence_bytes": 549443951,
+          "fence_chunks": 180699,
+          "fence_buckets": 14,
+          "fence_chunk_struct_bytes": 7227960,
+          "bucket_metadata_allocation_bytes": 563122016,
+          "duplicate_entries": 0,
+          "route_scratch_reserved_bytes": 0,
+          "route_scratch_reserved_peak_bytes": 389207360
+        },
+        "fpr": {
+          "negative_probes": 1000000,
+          "queries_with_candidate": 58357,
+          "false_candidates": 61311,
+          "query_fpr": 0.058357,
+          "mean_false_candidates": 0.061311
+        },
+        "fence_lookup": {
+          "calls": 250839223,
+          "restart_calls": 250839223,
+          "restart_decode_failures": 0,
+          "legacy_cache_hits": 0,
+          "legacy_cache_misses": 0,
+          "separators_compared": 5633929775
+        },
+        "cache": {
+          "phase": "foreground",
+          "budget_mb": 0,
+          "slots": 16,
+          "resident": 16,
+          "hits": 1427,
+          "misses": 250740528,
+          "hit_rate": 0.0,
+          "inserts": 250739703,
+          "evictions": 250739687,
+          "drops": 3
+        },
+        "memory_bounds": {
+          "immutable_sets_peak": 4,
+          "immutable_sets_now": 0,
+          "queued_sets_now": 0,
+          "set_capacity_bytes": 1530920960,
+          "pipeline_budget_bytes": 2550136832,
+          "resident_pipeline_budget_bytes": 2550136832,
+          "compaction_workspace_budget_bytes": 0,
+          "min_set_reservation_bytes": 510001152,
+          "reserved_bytes_now": 0,
+          "reserved_bytes_peak": 2550136832,
+          "live_reservations_now": 0,
+          "live_reservations_peak": 5,
+          "last_set_reservation_bytes": 510132224,
+          "minimum_grant_bytes": 510001152,
+          "maximum_grant_bytes": 1530920960,
+          "grant_count": 1858,
+          "shrunk_grant_count": 1857,
+          "reservation_wait_count": 531,
+          "reservation_wait_ns": 181073337837,
+          "compaction_workspace_reserved_bytes": 0,
+          "compaction_workspace_peak_reserved_bytes": 0,
+          "compaction_workspace_live_reservations": 0,
+          "compaction_workspace_peak_live_reservations": 0,
+          "compaction_workspace_pending_bytes": 0,
+          "compaction_workspace_grant_count": 0,
+          "compaction_workspace_wait_count": 0,
+          "compaction_workspace_wait_ns": 0,
+          "compaction_workspace_cancel_count": 0
+        },
+        "emitted_transient_profile_checks": {
+          "complete_profile_checks": 242,
+          "incomplete_profile_lines": 0,
+          "violations": [],
+          "caveat": "Checks cover parseable emitted profiles, not unobserved peaks."
+        },
+        "fold_claims_by_phase": {
+          "load": {},
+          "run": {},
+          "cleanup": {}
+        },
+        "workload_overlapping_merge_count": 18,
+        "workload_overlapping_merges_with_plan_bytes": 18,
+        "largest_merges_overlapping_workload": [
+          {
+            "subject": "bucket-43",
+            "begin": 1790118312.137283,
+            "whole_job_planned_input_bytes": 18400960512,
+            "producer_end": 1790118318.873592,
+            "retire_end": 1790118319.441457,
+            "overlap_seconds": 7.304173946380615
+          },
+          {
+            "subject": "bucket-42",
+            "begin": 1790118571.056698,
+            "whole_job_planned_input_bytes": 14657110016,
+            "producer_end": 1790118575.917552,
+            "retire_end": 1790118576.599914,
+            "overlap_seconds": 5.543215990066528
+          },
+          {
+            "subject": "bucket-39",
+            "begin": 1790118123.866911,
+            "whole_job_planned_input_bytes": 3978391552,
+            "producer_end": 1790118125.646487,
+            "retire_end": 1790118125.837801,
+            "overlap_seconds": 1.9708900451660156
+          },
+          {
+            "subject": "bucket-34",
+            "begin": 1790118668.637495,
+            "whole_job_planned_input_bytes": 2201939968,
+            "producer_end": 1790118669.781441,
+            "retire_end": 1790118669.833118,
+            "overlap_seconds": 1.1956229209899902
+          },
+          {
+            "subject": "bucket-39",
+            "begin": 1790118635.840699,
+            "whole_job_planned_input_bytes": 2201915392,
+            "producer_end": 1790118636.998281,
+            "retire_end": 1790118637.045978,
+            "overlap_seconds": 1.2052791118621826
+          },
+          {
+            "subject": "bucket-34",
+            "begin": 1790118155.160854,
+            "whole_job_planned_input_bytes": 2201870336,
+            "producer_end": 1790118156.328439,
+            "retire_end": 1790118156.392941,
+            "overlap_seconds": 1.2320868968963623
+          },
+          {
+            "subject": "bucket-34",
+            "begin": 1790118476.143349,
+            "whole_job_planned_input_bytes": 2201837568,
+            "producer_end": 1790118477.298608,
+            "retire_end": 1790118477.365772,
+            "overlap_seconds": 1.2224230766296387
+          },
+          {
+            "subject": "bucket-36",
+            "begin": 1790118282.671779,
+            "whole_job_planned_input_bytes": 2201825280,
+            "producer_end": 1790118283.754148,
+            "retire_end": 1790118283.814615,
+            "overlap_seconds": 1.142836093902588
+          },
+          {
+            "subject": "bucket-33",
+            "begin": 1790118443.289578,
+            "whole_job_planned_input_bytes": 2201452544,
+            "producer_end": 1790118444.337394,
+            "retire_end": 1790118444.403234,
+            "overlap_seconds": 1.1136560440063477
+          },
+          {
+            "subject": "bucket-35",
+            "begin": 1790118381.487017,
+            "whole_job_planned_input_bytes": 2201436160,
+            "producer_end": 1790118382.545198,
+            "retire_end": 1790118382.693433,
+            "overlap_seconds": 1.206416130065918
+          }
+        ],
+        "long_merges_overlapping_workload": []
+      },
+      "effective_fingerprint_k": {
+        "root": "/home/ubuntu/axiom-v39-sweep-continuation.xx2oxkev/runs/4x",
+        "global_k": 37,
+        "non_l0_levels": [
+          {
+            "tier": 1,
+            "routing_level": 4,
+            "current_global_k": 37,
+            "field_contract_k": 37,
+            "registry_k_min_including_empty_ids": 37,
+            "registry_k_max_including_empty_ids": 37,
+            "live_weighted_k": 37.0,
+            "live_predicted_candidates": 0.0,
+            "consistent_assignments": 1,
+            "runs": [
+              {
+                "id": 38,
+                "records": 11429248,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              },
+              {
+                "id": 39,
+                "records": 12459113,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              },
+              {
+                "id": 34,
+                "records": 12459603,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              }
+            ]
+          },
+          {
+            "tier": 2,
+            "routing_level": 5,
+            "current_global_k": 37,
+            "field_contract_k": 37,
+            "registry_k_min_including_empty_ids": 37,
+            "registry_k_max_including_empty_ids": 37,
+            "live_weighted_k": 37.0,
+            "live_predicted_candidates": 0.004,
+            "consistent_assignments": 1,
+            "runs": [
+              {
+                "id": 40,
+                "records": 170102608,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              },
+              {
+                "id": 41,
+                "records": 170104576,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              },
+              {
+                "id": 43,
+                "records": 106531500,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              },
+              {
+                "id": 42,
+                "records": 73206108,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              }
+            ]
+          },
+          {
+            "tier": 3,
+            "routing_level": 6,
+            "current_global_k": 37,
+            "field_contract_k": 37,
+            "registry_k_min_including_empty_ids": 36,
+            "registry_k_max_including_empty_ids": 37,
+            "live_weighted_k": 36.3,
+            "live_predicted_candidates": 0.044,
+            "consistent_assignments": 1,
+            "runs": [
+              {
+                "id": 48,
+                "records": 806015136,
+                "effective_k": 36,
+                "possible_k": [
+                  36
+                ],
+                "lag_bits": 1
+              },
+              {
+                "id": 49,
+                "records": 1530909600,
+                "effective_k": 36,
+                "possible_k": [
+                  36
+                ],
+                "lag_bits": 1
+              },
+              {
+                "id": 51,
+                "records": 1360822784,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              }
+            ]
+          },
+          {
+            "tier": 4,
+            "routing_level": 7,
+            "current_global_k": 37,
+            "field_contract_k": 37,
+            "registry_k_min_including_empty_ids": 36,
+            "registry_k_max_including_empty_ids": 36,
+            "live_weighted_k": 36.0,
+            "live_predicted_candidates": 0.013,
+            "consistent_assignments": 1,
+            "runs": [
+              {
+                "id": 57,
+                "records": 913128880,
+                "effective_k": 36,
+                "possible_k": [
+                  36
+                ],
+                "lag_bits": 1
+              }
+            ]
+          }
+        ],
+        "caveats": [
+          "Effective K is reconstructed, not a new direct per-value dump.",
+          "Uniform registry widths are exact for all values. Mixed widths are constrained by live run populations and the runtime per-value weighted diagnostic.",
+          "Empty IDs have no population and cannot create live-run debt in this report.",
+          "Any ambiguity is retained as possible_k; only unique assignments receive effective_k.",
+          "fcN is a width-based expectation, not the independently measured negative-query FPR.",
+          "This report covers non-L0 disk runs; final L0 width bounds remain in the native telemetry."
+        ]
+      }
+    },
+    "8x": {
+      "result_directory": "/home/ubuntu/axiom-v39-sweep-continuation.xx2oxkev/runs/8x",
+      "memtable_bytes_per_shard": 95682560,
+      "pipeline_bytes": 5100273664,
+      "measurements": {
+        "directory": "/home/ubuntu/axiom-v39-sweep-continuation.xx2oxkev/runs/8x",
+        "workload": "A",
+        "validation": "PASS",
+        "metrics": {
+          "Load threads": 16.0,
+          "Load operations(ops)": 5000000000.0,
+          "Load runtime(sec)": 1086.16,
+          "Load throughput(ops/sec)": 4603370.0,
+          "Run threads": 96.0,
+          "Run operations(ops)": 1000000000.0,
+          "Run runtime(sec)": 543.759,
+          "Run throughput(ops/sec)": 1839050.0,
+          "Run cleanup(sec)": 8.04063
+        },
+        "workload_calls": {
+          "READ": 500002040,
+          "UPDATE": 499997960
+        },
+        "latency_microseconds": {
+          "READ": {
+            "Count": 500002040,
+            "Max": 141557.76,
+            "Min": 0.29,
+            "Avg": 99.33,
+            "90": 210.69,
+            "99": 378.88,
+            "99.9": 1436.67,
+            "99.99": 3753.98
+          },
+          "UPDATE": {
+            "Count": 499997960,
+            "Max": 82771.97,
+            "Min": 0.14,
+            "Avg": 3.46,
+            "90": 1.61,
+            "99": 28.89,
+            "99.9": 238.34,
+            "99.99": 4075.52
+          }
+        },
+        "peak_process_RSS_GiB": 12.213825225830078,
+        "whole_process_resources_including_load_cleanup": {
+          "User time (seconds)": 30334.43,
+          "System time (seconds)": 4262.42,
+          "Maximum resident set size (kbytes)": 12807124.0,
+          "Minor (reclaiming a frame) page faults": 1081755808.0,
+          "Major (requiring I/O) page faults": 0.0
+        },
+        "load_resources": {
+          "sample_seconds": 1085.21313,
+          "samples": 4253,
+          "cpu_user_seconds": 21268.46,
+          "cpu_system_seconds": 2939.37,
+          "cpu_cores": 22.306982223851268,
+          "read_GiB": 2106.8604888916016,
+          "write_GiB": 2860.764087677002,
+          "read_GiB_s": 1.9414255418118664,
+          "write_GiB_s": 2.636131105119417,
+          "reads": 19577592,
+          "writes": 39654656,
+          "sampled_inflight_max": 385,
+          "requested_seconds": 1086.16,
+          "coverage_fraction": 0.9991282407748399,
+          "cpu_total_seconds": 24207.829999999998
+        },
+        "workload_resources": {
+          "sample_seconds": 543.366136,
+          "samples": 2139,
+          "cpu_user_seconds": 9047.42,
+          "cpu_system_seconds": 1319.64,
+          "cpu_cores": 19.07932665130239,
+          "read_GiB": 992.929012298584,
+          "write_GiB": 120.04556655883789,
+          "read_GiB_s": 1.8273663861499532,
+          "write_GiB_s": 0.22092942236436666,
+          "reads": 235133286,
+          "writes": 1843758,
+          "sampled_inflight_max": 336,
+          "requested_seconds": 543.759,
+          "coverage_fraction": 0.9992775034528164,
+          "cpu_total_seconds": 10367.06
+        },
+        "whole_process_sampled_resources_including_load_cleanup": {
+          "sample_seconds": 1637.940622,
+          "samples": 6428,
+          "cpu_user_seconds": 30334.43,
+          "cpu_system_seconds": 4262.28,
+          "cpu_cores": 21.122078258096952,
+          "read_GiB": 3101.5996627807617,
+          "write_GiB": 2981.994026184082,
+          "read_GiB_s": 1.8935971311301671,
+          "write_GiB_s": 1.8205751699001955,
+          "reads": 255000827,
+          "writes": 41517430,
+          "sampled_inflight_max": 385,
+          "requested_seconds": 1637.9406220912933,
+          "coverage_fraction": 0.9999999999442634,
+          "cpu_total_seconds": 34596.71
+        },
+        "workload_cpu_us_per_operation": 10.36706,
+        "whole_process_cpu_seconds": 34596.85,
+        "throughput_including_cleanup_ops_s": 1812252.0306872986,
+        "load_run_cleanup_seconds": 1637.95963,
+        "final_scan": {
+          "phase": "foreground",
+          "scans": 0,
+          "items": 0,
+          "adapter_scans": 0,
+          "adapter_items": 0,
+          "items_per_scan": 0.0,
+          "pages_per_scan": 0.0,
+          "pages_decoded_per_scan": 0.0,
+          "waves_per_scan": 0.0,
+          "bytes_per_scan": 0.0,
+          "runs_per_scan": 0.0,
+          "deferred_runs": 0,
+          "resumed_runs": 0,
+          "memtable_items_per_scan": 0.0,
+          "disk_items_per_scan": 0.0,
+          "memtable_cursors_per_scan": 0.0,
+          "tail_records_per_scan": 0.0,
+          "index_builds": 0,
+          "scan_errors": 0,
+          "db_errors": 0,
+          "decode_errors": 0,
+          "admission_rate": 100000,
+          "admission_requests": 0,
+          "admission_wait_ns": 0,
+          "admission_up": 0,
+          "admission_down": 0,
+          "cache_pages_per_scan": 0.0
+        },
+        "routing": {
+          "bytes_without_fences": 7222096400,
+          "bytes_with_fences": 7798714144,
+          "physical_routes": 5141934357,
+          "bpe_without_fences": 11.236388329,
+          "fence_bpe_physical": 0.897121906,
+          "bpe_with_fences": 12.133510236,
+          "logical_route_allocation_bytes": 6758170224,
+          "logical_fence_bytes": 563024352,
+          "fence_chunks": 179757,
+          "fence_buckets": 10,
+          "fence_chunk_struct_bytes": 7190280,
+          "bucket_metadata_allocation_bytes": 576617744,
+          "duplicate_entries": 0,
+          "route_scratch_reserved_bytes": 0,
+          "route_scratch_reserved_peak_bytes": 188800512
+        },
+        "fpr": {
+          "negative_probes": 1000000,
+          "queries_with_candidate": 35683,
+          "false_candidates": 37315,
+          "query_fpr": 0.035683,
+          "mean_false_candidates": 0.037315
+        },
+        "fence_lookup": {
+          "calls": 234516175,
+          "restart_calls": 234516175,
+          "restart_decode_failures": 0,
+          "legacy_cache_hits": 0,
+          "legacy_cache_misses": 0,
+          "separators_compared": 5268037779
+        },
+        "cache": {
+          "phase": "foreground",
+          "budget_mb": 0,
+          "slots": 16,
+          "resident": 16,
+          "hits": 883,
+          "misses": 234445260,
+          "hit_rate": 0.0,
+          "inserts": 234444823,
+          "evictions": 234444807,
+          "drops": 4
+        },
+        "memory_bounds": {
+          "immutable_sets_peak": 4,
+          "immutable_sets_now": 0,
+          "queued_sets_now": 0,
+          "set_capacity_bytes": 3061841920,
+          "pipeline_budget_bytes": 5100273664,
+          "resident_pipeline_budget_bytes": 5100273664,
+          "compaction_workspace_budget_bytes": 0,
+          "min_set_reservation_bytes": 1020002304,
+          "reserved_bytes_now": 0,
+          "reserved_bytes_peak": 5100273664,
+          "live_reservations_now": 0,
+          "live_reservations_peak": 5,
+          "last_set_reservation_bytes": 1020002304,
+          "minimum_grant_bytes": 1020002304,
+          "maximum_grant_bytes": 3061841920,
+          "grant_count": 943,
+          "shrunk_grant_count": 942,
+          "reservation_wait_count": 299,
+          "reservation_wait_ns": 219874777050,
+          "compaction_workspace_reserved_bytes": 0,
+          "compaction_workspace_peak_reserved_bytes": 0,
+          "compaction_workspace_live_reservations": 0,
+          "compaction_workspace_peak_live_reservations": 0,
+          "compaction_workspace_pending_bytes": 0,
+          "compaction_workspace_grant_count": 0,
+          "compaction_workspace_wait_count": 0,
+          "compaction_workspace_wait_ns": 0,
+          "compaction_workspace_cancel_count": 0
+        },
+        "emitted_transient_profile_checks": {
+          "complete_profile_checks": 124,
+          "incomplete_profile_lines": 0,
+          "violations": [],
+          "caveat": "Checks cover parseable emitted profiles, not unobserved peaks."
+        },
+        "fold_claims_by_phase": {
+          "load": {},
+          "run": {},
+          "cleanup": {}
+        },
+        "workload_overlapping_merge_count": 10,
+        "workload_overlapping_merges_with_plan_bytes": 10,
+        "largest_merges_overlapping_workload": [
+          {
+            "subject": "bucket-47",
+            "begin": 1790119847.04871,
+            "whole_job_planned_input_bytes": 51299409920,
+            "producer_end": 1790119868.097737,
+            "retire_end": 1790119870.377994,
+            "overlap_seconds": 17.377994060516357
+          },
+          {
+            "subject": "bucket-46",
+            "begin": 1790120323.63169,
+            "whole_job_planned_input_bytes": 28829896704,
+            "producer_end": 1790120332.956584,
+            "retire_end": 1790120335.637701,
+            "overlap_seconds": 12.006011009216309
+          },
+          {
+            "subject": "bucket-37",
+            "begin": 1790119906.826461,
+            "whole_job_planned_input_bytes": 5830909952,
+            "producer_end": 1790119909.331883,
+            "retire_end": 1790119909.55791,
+            "overlap_seconds": 2.7314488887786865
+          },
+          {
+            "subject": "bucket-33",
+            "begin": 1790120087.378021,
+            "whole_job_planned_input_bytes": 4167245824,
+            "producer_end": 1790120088.896002,
+            "retire_end": 1790120089.21678,
+            "overlap_seconds": 1.838758945465088
+          },
+          {
+            "subject": "bucket-39",
+            "begin": 1790120267.844437,
+            "whole_job_planned_input_bytes": 4167024640,
+            "producer_end": 1790120269.453272,
+            "retire_end": 1790120269.726607,
+            "overlap_seconds": 1.8821702003479004
+          },
+          {
+            "subject": "bucket-39",
+            "begin": 1790120391.376389,
+            "whole_job_planned_input_bytes": 4166860800,
+            "producer_end": 1790120393.001281,
+            "retire_end": 1790120393.215991,
+            "overlap_seconds": 1.839601993560791
+          },
+          {
+            "subject": "bucket-35",
+            "begin": 1790120205.389614,
+            "whole_job_planned_input_bytes": 4166832128,
+            "producer_end": 1790120206.916669,
+            "retire_end": 1790120207.647501,
+            "overlap_seconds": 2.2578868865966797
+          },
+          {
+            "subject": "bucket-32",
+            "begin": 1790120025.125259,
+            "whole_job_planned_input_bytes": 4165849088,
+            "producer_end": 1790120026.728999,
+            "retire_end": 1790120027.044035,
+            "overlap_seconds": 1.918776035308838
+          },
+          {
+            "subject": "bucket-36",
+            "begin": 1790119962.959601,
+            "whole_job_planned_input_bytes": 3818995712,
+            "producer_end": 1790119964.426009,
+            "retire_end": 1790119964.900003,
+            "overlap_seconds": 1.9404020309448242
+          },
+          {
+            "subject": "bucket-34",
+            "begin": 1790120143.258697,
+            "whole_job_planned_input_bytes": 3818651648,
+            "producer_end": 1790120144.810546,
+            "retire_end": 1790120144.927676,
+            "overlap_seconds": 1.6689789295196533
+          }
+        ],
+        "long_merges_overlapping_workload": []
+      },
+      "effective_fingerprint_k": {
+        "root": "/home/ubuntu/axiom-v39-sweep-continuation.xx2oxkev/runs/8x",
+        "global_k": 37,
+        "non_l0_levels": [
+          {
+            "tier": 1,
+            "routing_level": 4,
+            "current_global_k": 37,
+            "field_contract_k": 37,
+            "registry_k_min_including_empty_ids": 37,
+            "registry_k_max_including_empty_ids": 37,
+            "live_weighted_k": 37.0,
+            "live_predicted_candidates": 0.0,
+            "consistent_assignments": 1,
+            "runs": [
+              {
+                "id": 39,
+                "records": 22903686,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              }
+            ]
+          },
+          {
+            "tier": 2,
+            "routing_level": 5,
+            "current_global_k": 37,
+            "field_contract_k": 37,
+            "registry_k_min_including_empty_ids": 37,
+            "registry_k_max_including_empty_ids": 37,
+            "live_weighted_k": 37.0,
+            "live_predicted_candidates": 0.014,
+            "consistent_assignments": 1,
+            "runs": [
+              {
+                "id": 40,
+                "records": 340207280,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              },
+              {
+                "id": 41,
+                "records": 350676416,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              },
+              {
+                "id": 43,
+                "records": 340206240,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              },
+              {
+                "id": 42,
+                "records": 340206240,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              },
+              {
+                "id": 47,
+                "records": 350677000,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              },
+              {
+                "id": 46,
+                "records": 139078495,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              }
+            ]
+          },
+          {
+            "tier": 3,
+            "routing_level": 6,
+            "current_global_k": 37,
+            "field_contract_k": 37,
+            "registry_k_min_including_empty_ids": 37,
+            "registry_k_max_including_empty_ids": 37,
+            "live_weighted_k": 37.0,
+            "live_predicted_candidates": 0.011,
+            "consistent_assignments": 1,
+            "runs": [
+              {
+                "id": 48,
+                "records": 1481293632,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              }
+            ]
+          },
+          {
+            "tier": 4,
+            "routing_level": 7,
+            "current_global_k": 37,
+            "field_contract_k": 37,
+            "registry_k_min_including_empty_ids": 37,
+            "registry_k_max_including_empty_ids": 37,
+            "live_weighted_k": 37.0,
+            "live_predicted_candidates": 0.013,
+            "consistent_assignments": 1,
+            "runs": [
+              {
+                "id": 57,
+                "records": 1774090512,
+                "effective_k": 37,
+                "possible_k": [
+                  37
+                ],
+                "lag_bits": 0
+              }
+            ]
+          }
+        ],
+        "caveats": [
+          "Effective K is reconstructed, not a new direct per-value dump.",
+          "Uniform registry widths are exact for all values. Mixed widths are constrained by live run populations and the runtime per-value weighted diagnostic.",
+          "Empty IDs have no population and cannot create live-run debt in this report.",
+          "Any ambiguity is retained as possible_k; only unique assignments receive effective_k.",
+          "fcN is a width-based expectation, not the independently measured negative-query FPR.",
+          "This report covers non-L0 disk runs; final L0 width bounds remain in the native telemetry."
+        ]
+      }
+    }
+  }
+}
