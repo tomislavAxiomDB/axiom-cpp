@@ -1,0 +1,81 @@
+Test project /mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build
+      Start  21: flush_range_writer
+      Start  32: flush_hash_sort
+ 1/38 Test  #21: flush_range_writer ......................   Passed    0.04 sec
+      Start  69: wal_serialization
+ 2/38 Test  #69: wal_serialization .......................   Passed    0.00 sec
+      Start  70: wal_serialization_pool
+ 3/38 Test  #70: wal_serialization_pool ..................   Passed    0.02 sec
+      Start  71: wal_write_pipeline
+ 4/38 Test  #71: wal_write_pipeline ......................   Passed    0.46 sec
+      Start  73: flush_service_rate
+ 5/38 Test  #73: flush_service_rate ......................   Passed    0.00 sec
+      Start  74: wal_async_sync
+ 6/38 Test  #74: wal_async_sync ..........................   Passed    0.21 sec
+      Start  75: wal_async_sync_pool
+ 7/38 Test  #32: flush_hash_sort .........................   Passed    0.86 sec
+      Start  76: wal_pipeline_handoff
+ 8/38 Test  #75: wal_async_sync_pool .....................   Passed    0.25 sec
+      Start  77: fused_l0_promotion
+ 9/38 Test  #76: wal_pipeline_handoff ....................   Passed    0.48 sec
+      Start 103: shared_pipeline_cache_fused
+10/38 Test  #77: fused_l0_promotion ......................   Passed    0.62 sec
+      Start 102: shared_pipeline_cache_coflush
+11/38 Test #103: shared_pipeline_cache_fused .............   Passed   10.37 sec
+      Start 101: shared_pipeline_cache_wal
+12/38 Test #102: shared_pipeline_cache_coflush ...........   Passed   10.36 sec
+      Start 100: shared_pipeline_cache
+13/38 Test #101: shared_pipeline_cache_wal ...............   Passed   10.36 sec
+      Start  22: parallel_flush
+14/38 Test #100: shared_pipeline_cache ...................   Passed   10.36 sec
+      Start  85: rolling_streaming_crash_recovery
+15/38 Test  #85: rolling_streaming_crash_recovery ........   Passed    4.19 sec
+      Start  83: streaming_route_crash_recovery
+16/38 Test  #22: parallel_flush ..........................   Passed    5.32 sec
+      Start  53: rolling_resident_fold
+17/38 Test  #83: streaming_route_crash_recovery ..........   Passed    4.10 sec
+      Start  82: bottom_epoch_crash_recovery
+18/38 Test  #53: rolling_resident_fold ...................   Passed    3.82 sec
+      Start  84: streaming_route_finish_crash_recovery
+19/38 Test  #82: bottom_epoch_crash_recovery .............   Passed    2.45 sec
+      Start  86: rolling_finish_crash_recovery
+20/38 Test  #84: streaming_route_finish_crash_recovery ...   Passed    2.25 sec
+      Start  78: coalesced_l0_flush
+21/38 Test  #78: coalesced_l0_flush ......................   Passed    0.54 sec
+      Start  24: flush_compaction_handoff
+22/38 Test  #24: flush_compaction_handoff ................   Passed    0.21 sec
+      Start  17: parallel_flush_metadata_commit
+23/38 Test  #17: parallel_flush_metadata_commit ..........   Passed    0.18 sec
+      Start  13: database_nowal_rotation
+24/38 Test  #13: database_nowal_rotation .................   Passed    0.11 sec
+      Start  64: memtable_budget
+25/38 Test  #64: memtable_budget .........................   Passed    0.11 sec
+      Start  98: page_cache
+26/38 Test  #98: page_cache ..............................   Passed    0.09 sec
+      Start  99: shared_page_cache
+27/38 Test  #99: shared_page_cache .......................   Passed    0.05 sec
+      Start  15: flush_pipeline_restart
+28/38 Test  #15: flush_pipeline_restart ..................   Passed    0.05 sec
+      Start  14: flush_pipeline
+29/38 Test  #14: flush_pipeline ..........................   Passed    0.04 sec
+      Start  16: flush_metadata_commit
+30/38 Test  #16: flush_metadata_commit ...................   Passed    0.02 sec
+      Start 106: fd_cache_epoch
+31/38 Test #106: fd_cache_epoch ..........................   Passed    0.01 sec
+      Start  19: flush_executor_coordinator
+32/38 Test  #19: flush_executor_coordinator ..............   Passed    0.00 sec
+      Start  20: flush_witness_coordinator
+33/38 Test  #20: flush_witness_coordinator ...............   Passed    0.00 sec
+      Start  23: flush_workspace
+34/38 Test  #23: flush_workspace .........................   Passed    0.00 sec
+      Start  79: recovered_l0_cohorts
+35/38 Test  #79: recovered_l0_cohorts ....................   Passed    0.00 sec
+      Start 104: shared_pipeline_cache_idle_crash
+36/38 Test  #86: rolling_finish_crash_recovery ...........   Passed    2.13 sec
+      Start 105: shared_pipeline_cache_idle_crash_wal
+37/38 Test #104: shared_pipeline_cache_idle_crash ........   Passed    4.39 sec
+38/38 Test #105: shared_pipeline_cache_idle_crash_wal ....   Passed    4.39 sec
+
+100% tests passed, 0 tests failed out of 38
+
+Total Test time (real) =  39.61 sec

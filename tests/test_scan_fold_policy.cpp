@@ -127,7 +127,7 @@ void FullScalePressureAndNoSizeCeiling() {
     Fixture scans, competing_points;
     for (int i = 0; i < 2; ++i) {
         scans.Step(33250, 0, 17, 1000000, 6);
-        competing_points.Step(33250, 33250 * 17, 17, 1000000, 6);
+        competing_points.Step(33250, 33250 * 34, 17, 1000000, 6);
     }
     const Target jobs[] = {{3500000, 7}, {24000000, 6}};
     Require(scans.policy.CanStart(jobs[0]) && scans.policy.CanStart(jobs[1]),
@@ -138,24 +138,59 @@ void FullScalePressureAndNoSizeCeiling() {
             "competing point pressure did not defer the same choices");
 }
 
-void ServicePressureNotOperationRatio() {
+void ForegroundTrafficNotWaitTime() {
     Fixture scan_waits, point_waits, untimed;
     for (int i = 0; i < 10; ++i) {
-        // Identical counts, fan-out and bytes; opposite service pressure.
+        // Identical foreground traffic, opposite waiting-time distributions.
+        // Stable service baselines: only the old demand formula differed.
         scan_waits.Step(1000, 1000, 4, 1000000, 1, false, false, 2, 100000);
         point_waits.Step(1000, 1000, 4, 100000, 1, false, false, 2, 1000000);
         untimed.Step(1000, 1000, 4, 100000, 1, false, false, 2, 100000, false);
     }
-    Require(scan_waits.policy.ScanPressureShare() > 0.8 &&
-                point_waits.policy.ScanPressureShare() < 0.1,
-            "policy used operation ratio instead of competing service pressure");
-    Require(scan_waits.policy.CanStart({5000, 1}) && !point_waits.policy.CanStart({5000, 1}),
-            "pressure inversion did not change admission");
-    Require(untimed.policy.CanStart({5000, 1}), "untimed page-pressure fallback disabled useful folds");
+    Require(scan_waits.policy.ScanPressureShare() > 0.7 &&
+                scan_waits.policy.ScanPressureShare() == point_waits.policy.ScanPressureShare() &&
+                scan_waits.policy.ScanPressureShare() == untimed.policy.ScanPressureShare(),
+            "identical traffic changed demand when I/O wait times changed");
+    Require(scan_waits.policy.CanStart({5000, 1}) && point_waits.policy.CanStart({5000, 1}) &&
+                untimed.policy.CanStart({5000, 1}), "wait time vetoed byte-funded relief");
+    Require(scan_waits.policy.ScanPressure() == 8000.0 * 4096 &&
+                scan_waits.policy.PointPressure() == 1000.0 * 4096 &&
+                scan_waits.policy.GetRate() == 1000,
+            "foreground pressure is not measured in actual bytes/second");
     scan_waits.Step(1000, 1000000, 4, 1000000, 1, false, false, 2, 100000);
     Require(!scan_waits.policy.CanStart({5000, 1}), "rising point pressure was not recognized immediately");
     scan_waits.Step(0, 1000000);
     Require(!scan_waits.policy.Eligible(), "point-only switch retained scan pressure");
+}
+
+void MixedTrafficAndNecessaryScanPayload() {
+    Fixture mixed, long_scan, short_scan;
+    for (int i = 0; i < 10; ++i) {
+        // Six Gets per scan; waves batch17runs. Long Get waits must not hide
+        // the16 removable startup pages per scan (the observed5B failure).
+        mixed.Step(35000, 210000, 17, 400000, 1, false, false, 1, 350000);
+        short_scan.Step(1000, 4000, 4, 100000, 1, false, false, 1);
+        long_scan.Step(1000, 4000, 4, 100000, 1, false, false, 64);
+    }
+    Require(mixed.policy.CanStart({3500000, 7}) && mixed.policy.CanStart({24000000, 6}),
+            "mixed foreground byte traffic still failed to engage coalescing");
+    Require(long_scan.policy.ReliefPerWorkPage({5000, 2}) ==
+                    short_scan.policy.ReliefPerWorkPage({5000, 2}) &&
+                long_scan.policy.ScanReadBytesPerSecond() ==
+                    64 * short_scan.policy.ScanReadBytesPerSecond(),
+            "necessary continuation payload was credited as removable fan-out");
+    Require(!short_scan.policy.Eligible() && long_scan.policy.Eligible(),
+            "actual foreground byte mix did not affect admission independently of benefit");
+    // More bytes per point operation must change pressure even at fixed counts.
+    mixed.sample.now_ns += 1000000000ull;
+    mixed.sample.scans += 35000;
+    mixed.sample.gets += 210000;
+    mixed.sample.runs += 35000 * 17;
+    mixed.sample.pages += 35000 * 17;
+    mixed.sample.scan_io_pages += 35000 * 17;
+    mixed.sample.get_io_pages += 210000 * 8;
+    mixed.policy.Observe(mixed.sample);
+    Require(!mixed.policy.Eligible(), "point byte-size increase was ignored at fixed operation ratio");
 }
 
 size_t BestTier(const axiom::ScanFoldPolicy& policy, const std::vector<axiom::ScanFoldPlan>& plans) {
@@ -294,7 +329,8 @@ int main() {
     HysteresisWithoutCreditsOrDemandAge();
     HeadroomAndCounterReset();
     FullScalePressureAndNoSizeCeiling();
-    ServicePressureNotOperationRatio();
+    ForegroundTrafficNotWaitTime();
+    MixedTrafficAndNecessaryScanPayload();
     WholeTopologyAndResidentCost();
     L0CompetesAndInvalidTopology();
     BottomCompetesWithFullCost();

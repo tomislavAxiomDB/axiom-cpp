@@ -3,6 +3,7 @@
 // remains their sum. A scan (including cache hits) must not count against its
 // own optional-fold allowance as if it were competing point-read work.
 #include "database.h"
+#include "io_account.h"
 
 #include <array>
 #include <cstdlib>
@@ -134,6 +135,21 @@ void Check(size_t cache_bytes, const std::filesystem::path& dir) {
                     full_scan.pages > short_scan.pages &&
                     full_scan.scan_io_pages > short_scan.scan_io_pages,
                 "multi-page scan attribution mismatch");
+#if AXIOM_INSTRUMENT
+        // Background traffic and unrelated instances' process-global I/O must
+        // never become this database's foreground byte demand. No I/O is
+        // issued by these diagnostic-counter injections.
+        auto& io = axiom::IoAccount::Instance();
+        for (const auto cls : {axiom::IoAccount::kCompactRead, axiom::IoAccount::kCompactWrite,
+                              axiom::IoAccount::kFlushWrite, axiom::IoAccount::kWalWrite,
+                              axiom::IoAccount::kScanRead, axiom::IoAccount::kGetRead})
+            io[cls].bytes.fetch_add(1ull << 30, std::memory_order_relaxed);
+        const auto unrelated = observe();
+        Require(unrelated.scan_io_pages == full_scan.scan_io_pages &&
+                    unrelated.get_io_pages == full_scan.get_io_pages &&
+                    unrelated.scans == full_scan.scans && unrelated.gets == full_scan.gets,
+                "unrelated/background device traffic contaminated foreground demand");
+#endif
         const auto memory_key = Key(128);
         Require(!db.Put(memory_key.data(), memory_key.size(), value.data(), value.size()),
                 "memtable fixture Put failed");
@@ -141,6 +157,9 @@ void Check(size_t cache_bytes, const std::filesystem::path& dir) {
         const auto memory = observe();
         Require(memory.get_pages == full_scan.get_pages && memory.gets == full_scan.gets + 1,
                 "memtable hit charged physical point-read work");
+        Require(memory.scan_io_pages == full_scan.scan_io_pages &&
+                    memory.get_io_pages == full_scan.get_io_pages,
+                "memory hit generated foreground device bytes");
         db.Shutdown();
     }
 }

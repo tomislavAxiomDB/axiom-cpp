@@ -19,9 +19,9 @@ namespace axiom {
 // generation, not its current allocation.  Reserving the cap up front makes
 // the aggregate invariant independent of allocation timing:
 //
-//     sum(live_set.resident_limit) <= memtable_limit_bytes
+//     sum(live_set.resident_limit) + elastic_cache <= memtable_limit_bytes
 //     compaction_workspace <= total_bytes - memtable_limit_bytes
-//     sum(live_set.resident_limit) + compaction_workspace <= total_bytes
+//     sum(live_set.resident_limit) + elastic_cache + compaction_workspace <= total_bytes
 //
 // The two sub-budgets are deliberately non-borrowing. A fold is part of the
 // dependency chain that lets immutable memtables flush and retire; making fold
@@ -34,6 +34,15 @@ namespace axiom {
 // teardown safe if an exceptional construction path lets a reservation outlive
 // the controller facade.
 class MemtableBudgetController {
+public:
+    // Called without the admission mutex. Implementations must release physical
+    // cache storage BEFORE returning its charge, and must not depend on flush,
+    // I/O completion, memtable retirement, or another admission to do so.
+    struct ReclaimableCache {
+        virtual ~ReclaimableCache() = default;
+        virtual void Reclaim(size_t bytes) = 0;
+    };
+
 private:
     struct State {
         State(size_t total, size_t memtable_limit, size_t minimum,
@@ -72,6 +81,12 @@ private:
         uint64_t workspace_wait_count = 0;
         uint64_t workspace_wait_ns = 0;
         uint64_t workspace_cancel_count = 0;
+        std::weak_ptr<ReclaimableCache> cache;
+        size_t cache_reserved_bytes = 0;
+        size_t cache_peak_reserved_bytes = 0;
+        size_t pending_memtables = 0;
+        uint64_t cache_reclaims = 0;
+        uint64_t cache_reclaim_ns = 0;
     };
 
 public:
@@ -99,7 +114,75 @@ public:
         uint64_t workspace_wait_count = 0;
         uint64_t workspace_wait_ns = 0;
         uint64_t workspace_cancel_count = 0;
+        size_t cache_reserved_bytes = 0;
+        size_t cache_peak_reserved_bytes = 0;
+        size_t pending_memtables = 0;
+        uint64_t cache_reclaims = 0;
+        uint64_t cache_reclaim_ns = 0;
     };
+
+    // One elastic cache per controller. Its owner serializes changes to this
+    // token. The shared state survives the facade; State holds only a weak
+    // reclaimer reference, so there is no ownership cycle.
+    class CacheReservation {
+    public:
+        CacheReservation() = default;
+        CacheReservation(const CacheReservation&) = delete;
+        CacheReservation& operator=(const CacheReservation&) = delete;
+        CacheReservation(CacheReservation&& other) noexcept
+            : state_(std::move(other.state_)), bytes_(other.bytes_) {
+            other.bytes_ = 0;
+        }
+        CacheReservation& operator=(CacheReservation&& other) noexcept {
+            if (this != &other) {
+                Release(bytes_);
+                state_ = std::move(other.state_);
+                bytes_ = other.bytes_;
+                other.bytes_ = 0;
+            }
+            return *this;
+        }
+        ~CacheReservation() { Release(bytes_); }
+        size_t bytes() const { return bytes_; }
+        bool TryGrow(size_t bytes, size_t write_headroom) {
+            if (!state_ || !bytes) return false;
+            std::lock_guard<std::mutex> lock(state_->mutex);
+            const size_t free = state_->memtable_limit_bytes -
+                state_->reserved_bytes - state_->cache_reserved_bytes;
+            if (state_->pending_memtables || bytes > free ||
+                write_headroom > free - bytes) return false;
+            state_->cache_reserved_bytes += bytes;
+            bytes_ += bytes;
+            state_->cache_peak_reserved_bytes = std::max(
+                state_->cache_peak_reserved_bytes, state_->cache_reserved_bytes);
+            return true;
+        }
+        void Release(size_t bytes) noexcept {
+            if (!bytes) return;
+            if (!state_ || bytes > bytes_) std::terminate();
+            {
+                std::lock_guard<std::mutex> lock(state_->mutex);
+                if (bytes > state_->cache_reserved_bytes) std::terminate();
+                state_->cache_reserved_bytes -= bytes;
+                bytes_ -= bytes;
+            }
+            state_->available.notify_all();
+        }
+    private:
+        friend class MemtableBudgetController;
+        explicit CacheReservation(std::shared_ptr<State> state)
+            : state_(std::move(state)) {}
+        std::shared_ptr<State> state_;
+        size_t bytes_ = 0;
+    };
+
+    CacheReservation AttachCache(const std::shared_ptr<ReclaimableCache>& cache) {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        if (!cache || !state_->cache.expired() || state_->cache_reserved_bytes)
+            throw std::logic_error("memtable budget already has an elastic cache");
+        state_->cache = cache;
+        return CacheReservation(state_);
+    }
 
     class Reservation {
     public:
@@ -226,6 +309,13 @@ public:
                       state_->alignment_bytes));
         const auto wait_start = std::chrono::steady_clock::now();
         std::unique_lock<std::mutex> lock(state_->mutex);
+        ++state_->pending_memtables;
+        // Declared after lock: exception unwinding clears priority while the
+        // state mutex is held. Cache reclamation restores the lock on failure.
+        struct Pending {
+            State& state;
+            ~Pending() { --state.pending_memtables; }
+        } pending{*state_};
         bool waited = false;
         auto can_reserve = [this] {
             return state_->reserved_bytes <=
@@ -233,37 +323,53 @@ public:
                    state_->memtable_limit_bytes - state_->reserved_bytes >=
                        state_->minimum_set_bytes;
         };
-        while (!can_reserve()) {
-            waited = true;
-            state_->available.wait(lock);
+        size_t grant = 0;
+        for (;;) {
+            while (!can_reserve()) {
+                waited = true;
+                state_->available.wait(lock);
+            }
+            const size_t remaining =
+                state_->memtable_limit_bytes - state_->reserved_bytes;
+            size_t grantable = remaining;
+            if (remaining - state_->minimum_set_bytes >= state_->minimum_set_bytes)
+                grantable -= state_->minimum_set_bytes;
+            grant = AlignDown(std::min(preferred, grantable), state_->alignment_bytes);
+            if (grant < state_->minimum_set_bytes)
+                grant = AlignDown(std::min(preferred, remaining), state_->alignment_bytes);
+            if (grant < state_->minimum_set_bytes || grant > remaining || grant == 0)
+                throw std::logic_error("invalid memtable byte reservation");
+
+            // Compute precisely the same grant as without caching. Cache loans
+            // may never shrink a generation or make it wait for a flush.
+            if (state_->cache_reserved_bytes <= remaining - grant) break;
+            const size_t reclaim = state_->cache_reserved_bytes - (remaining - grant);
+            auto cache = state_->cache.lock();
+            if (!cache) {
+                // The last owner is destroying/unmapping its cache. Its token
+                // notifies after actual release. Priority prevents regrowth.
+                state_->available.wait(lock);
+                continue;
+            }
+            lock.unlock();
+            const auto reclaim_start = std::chrono::steady_clock::now();
+            try { cache->Reclaim(reclaim); }
+            catch (...) { cache.reset(); lock.lock(); throw; }
+            const auto reclaim_end = std::chrono::steady_clock::now();
+            // Never destroy the last cache owner under the budget mutex: its
+            // destructor returns the remaining loan through that same mutex.
+            cache.reset();
+            lock.lock();
+            ++state_->cache_reclaims;
+            state_->cache_reclaim_ns += static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    reclaim_end - reclaim_start).count());
         }
         if (waited) {
             ++state_->wait_count;
             state_->wait_ns += static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now() - wait_start).count());
-        }
-
-        const size_t remaining =
-            state_->memtable_limit_bytes - state_->reserved_bytes;
-        size_t grantable = remaining;
-        if (remaining >= state_->minimum_set_bytes &&
-            remaining - state_->minimum_set_bytes >=
-                state_->minimum_set_bytes) {
-            grantable -= state_->minimum_set_bytes;
-        }
-        size_t grant = AlignDown(std::min(preferred, grantable),
-                                 state_->alignment_bytes);
-        if (grant < state_->minimum_set_bytes) {
-            // remaining itself is at least the minimum (the wait predicate),
-            // so this is only possible if preserving successor headroom made
-            // the preferred grant too small. Consume the final viable share.
-            grant = AlignDown(std::min(preferred, remaining),
-                              state_->alignment_bytes);
-        }
-        if (grant < state_->minimum_set_bytes ||
-            grant > remaining || grant == 0) {
-            throw std::logic_error("invalid memtable byte reservation");
         }
 
         state_->reserved_bytes += grant;
@@ -373,7 +479,12 @@ public:
                 state_->workspace_grant_count,
                 state_->workspace_wait_count,
                 state_->workspace_wait_ns,
-                state_->workspace_cancel_count};
+                state_->workspace_cancel_count,
+                state_->cache_reserved_bytes,
+                state_->cache_peak_reserved_bytes,
+                state_->pending_memtables,
+                state_->cache_reclaims,
+                state_->cache_reclaim_ns};
     }
 
 private:

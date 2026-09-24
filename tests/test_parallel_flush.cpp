@@ -2,6 +2,7 @@
 #include "database.h"
 #include "flush.h"
 #include "flush_sort_executor.h"
+#include "flush_workspace.h"
 #include "sorted_run_reader.h"
 #include "trl_map.h"
 
@@ -268,10 +269,23 @@ void CheckDatabaseRecovery(const std::filesystem::path& directory, bool rollover
     reopened.Shutdown();
 }
 
-void TestCase(const std::filesystem::path& directory, bool aligned, bool rollover) {
+void TestCase(const std::filesystem::path& directory, bool aligned, bool rollover,
+              bool funded_workspace = false) {
     std::vector<std::unique_ptr<axiom::Memtable>> owned;
     std::vector<axiom::Memtable*> tables;
-    for (size_t shard = 0; shard < kShards; ++shard) {
+    // A small-I/O fixture with many chunks crosses the same assembly cap as
+    // a multi-GB production batch. Fund it through a genuine live set token.
+    axiom::MemtableBudgetController budget(2ull << 30, 2ull << 30, 4096);
+    std::unique_ptr<axiom::MemtableSet> funded_set;
+    if (funded_workspace) {
+        auto token = budget.Reserve(2ull << 30);
+        const size_t extra = axiom::AdditionalFlushWorkspaceBytes(token.bytes());
+        const size_t resident = (token.bytes() - extra) / kShards;
+        funded_set = std::make_unique<axiom::MemtableSet>(kShards, 128u << 20,
+            192, resident, std::move(token), extra);
+        tables = funded_set->GetMemtables();
+    }
+    for (size_t shard = 0; !funded_workspace && shard < kShards; ++shard) {
         owned.push_back(std::make_unique<axiom::Memtable>(128u << 20,
                                                         rollover ? 3100 : 192));
         tables.push_back(owned.back().get());
@@ -287,6 +301,21 @@ void TestCase(const std::filesystem::path& directory, bool aligned, bool rollove
                         index * 2 + version) == axiom::Memtable::PutResult::kInserted,
                     "fixture memtable unexpectedly filled");
         }
+    }
+
+    const size_t chunk_pages = funded_workspace ? 2 : (rollover ? 256 : 16);
+    const size_t reserved = funded_set ? funded_set->FlushWorkspaceBytes() : 0;
+    if (funded_workspace) {
+        uint64_t bytes = 0;
+        for (auto* table : tables) bytes += table->GetSize();
+        const auto estimate = axiom::EstimateFlushWorkspace(kShards, 23, 16,
+            chunk_pages, bytes, aligned, 4);
+        Require(estimate && estimate->required_bytes >
+                    axiom::kLegacyFlushWorkspaceBytes,
+                "funded integration fixture did not cross the old allowance");
+        Require(estimate->required_bytes <=
+                    axiom::kLegacyFlushWorkspaceBytes + reserved,
+                "funded integration fixture exceeds its charged allowance");
     }
 
     for (size_t workers : {1u, 2u, 4u}) {
@@ -307,7 +336,7 @@ void TestCase(const std::filesystem::path& directory, bool aligned, bool rollove
             axiom::TRLMap routes(1u << 17, 16, 8);
             std::error_code error;
             auto result = axiom::FlushMemtables(tables, "bucket-0", output.string(),
-                16, rollover ? 256 : 16, 3, &routes, error, &executor, aligned);
+                16, chunk_pages, 3, &routes, error, &executor, aligned, reserved);
             Require(result.has_value() && !error, "FlushMemtables failed: " + error.message());
             metadata = std::move(*result);
             if (!rollover)
@@ -363,6 +392,7 @@ int main() {
         TestCase(directory / "aligned", true, false);
         TestCase(directory / "streamed", false, false);
         TestCase(directory / "rollover", true, true);
+        TestCase(directory / "funded-workspace", true, false, true);
     } catch (const std::exception& error) {
         std::cerr << "parallel flush test failed: " << error.what() << '\n';
         return 1;

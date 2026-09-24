@@ -4,11 +4,31 @@ import pathlib
 import tempfile
 import unittest
 
-from compare_fold_policy import FINAL_PREFIXES, fields, operation_count, read_log
+from compare_fold_policy import FINAL_PREFIXES, cache_contract, fields, operation_count, read_log
 
 
 class ComparisonParsing(unittest.TestCase):
+    def test_elastic_cache_is_explicit_and_bounded(self):
+        fixed = {"cache_capacity_bytes": 65536}
+        self.assertEqual(cache_contract(fixed)["mode"], "fixed")
+        summary = dict(cache_capacity_bytes=1126400, cache_obligatory_floor_bytes=65536,
+                       cache_share_pipeline=True)
+        shared = dict(validation="PASS", obligatory_floor_bytes=65536,
+                      terminal_cache_bytes=0, charged_peak_loan_bytes=1060864,
+                      pipeline_limit_bytes=637534208, foreground={"elastic_bytes": "1060864"})
+        with self.assertRaisesRegex(ValueError, "explicit comparison opt-in"):
+            cache_contract(summary, shared)
+        self.assertEqual(cache_contract(summary, shared, allow_elastic=True)["mode"],
+                         "pipeline-sharing")
+        for bad in (dict(shared, validation="FAIL"), dict(shared, terminal_cache_bytes=1060864),
+                    dict(shared, pipeline_limit_bytes=1), dict(shared, charged_peak_loan_bytes=0)):
+            with self.assertRaises(ValueError):
+                cache_contract(summary, bad, allow_elastic=True)
+        with self.assertRaises(ValueError):
+            cache_contract(dict(summary, cache_capacity_bytes=65536), shared, allow_elastic=True)
+
     def test_authorized_transaction_counts(self):
+        self.assertEqual(operation_count("M1"), 1_000_000_000)
         self.assertEqual({key: operation_count(key) for key in "ABCDEF"},
                          dict(A=1_000_000_000, B=1_000_000_000,
                               C=500_000_000, D=1_000_000_000,

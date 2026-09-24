@@ -97,6 +97,7 @@ add_library(axiom_core STATIC
     src/database.cpp
     src/rolling_tiers.cpp
     src/database_scan.cpp
+    src/database_cache.cpp
     src/wal.cpp
     src/dump_metadata.cpp
     src/bucket_metadata.cpp
@@ -283,7 +284,7 @@ if(BUILD_TESTING)
     set_tests_properties(flush_metadata_commit parallel_flush_metadata_commit
         PROPERTIES TIMEOUT 30)
 
-    foreach(flush_test async_page_writer flush_executor_coordinator flush_witness_coordinator flush_range_writer parallel_flush)
+    foreach(flush_test async_page_writer flush_executor_coordinator flush_witness_coordinator flush_range_writer parallel_flush flush_workspace)
         add_executable(test_${flush_test} tests/test_${flush_test}.cpp)
         target_link_libraries(test_${flush_test} PRIVATE axiom_core)
         add_test(NAME ${flush_test} COMMAND test_${flush_test})
@@ -692,6 +693,25 @@ if(BUILD_TESTING)
     target_link_libraries(test_page_cache PRIVATE pthread)
     add_test(NAME page_cache COMMAND test_page_cache)
     set_tests_properties(page_cache PROPERTIES TIMEOUT 60)
+
+    add_executable(test_shared_page_cache tests/test_shared_page_cache.cpp)
+    target_include_directories(test_shared_page_cache PRIVATE include)
+    target_link_libraries(test_shared_page_cache PRIVATE pthread)
+    target_link_options(test_shared_page_cache PRIVATE "-Wl,--wrap=madvise")
+    add_test(NAME shared_page_cache COMMAND test_shared_page_cache)
+    set_tests_properties(shared_page_cache PROPERTIES TIMEOUT 60)
+
+    add_executable(test_shared_pipeline_cache tests/test_shared_pipeline_cache.cpp)
+    target_link_libraries(test_shared_pipeline_cache PRIVATE axiom_core)
+    add_test(NAME shared_pipeline_cache COMMAND test_shared_pipeline_cache)
+    add_test(NAME shared_pipeline_cache_wal COMMAND test_shared_pipeline_cache --wal)
+    add_test(NAME shared_pipeline_cache_coflush COMMAND test_shared_pipeline_cache --coflush)
+    add_test(NAME shared_pipeline_cache_fused COMMAND test_shared_pipeline_cache --fused --wal)
+    add_test(NAME shared_pipeline_cache_idle_crash COMMAND test_shared_pipeline_cache --crash-idle)
+    add_test(NAME shared_pipeline_cache_idle_crash_wal COMMAND test_shared_pipeline_cache --crash-idle --wal)
+    set_tests_properties(shared_pipeline_cache shared_pipeline_cache_wal
+        shared_pipeline_cache_coflush shared_pipeline_cache_fused
+        shared_pipeline_cache_idle_crash shared_pipeline_cache_idle_crash_wal PROPERTIES TIMEOUT 120)
 
     add_executable(test_fd_cache_epoch
         tests/test_fd_cache_epoch.cpp

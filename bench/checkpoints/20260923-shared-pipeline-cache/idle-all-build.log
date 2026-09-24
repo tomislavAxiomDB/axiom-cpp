@@ -1,0 +1,92 @@
+[  0%] Built target absl_spinlock_wait
+[  2%] Built target hdr_histogram_static
+[  5%] Built target rinne_rt
+[  5%] Built target absl_log_severity
+[  5%] Built target absl_exponential_biased
+[  5%] Built target absl_civil_time
+[  5%] Building C object HdrHistogram_c/src/CMakeFiles/hdr_histogram.dir/hdr_encoding.c.o
+[  5%] Building C object HdrHistogram_c/src/CMakeFiles/hdr_histogram.dir/hdr_histogram.c.o
+[  5%] Built target absl_int128
+[  8%] Building C object HdrHistogram_c/src/CMakeFiles/hdr_histogram.dir/hdr_histogram_log.c.o
+[ 14%] Built target absl_time_zone
+[ 14%] Building C object HdrHistogram_c/src/CMakeFiles/hdr_histogram.dir/hdr_interval_recorder.c.o
+[ 14%] Building C object HdrHistogram_c/src/CMakeFiles/hdr_histogram.dir/hdr_thread.c.o
+[ 14%] Building C object HdrHistogram_c/src/CMakeFiles/hdr_histogram.dir/hdr_time.c.o
+[ 28%] Built target libzstd_static
+[ 31%] Building C object HdrHistogram_c/test/CMakeFiles/hdr_histogram_test.dir/hdr_histogram_test.c.o
+[ 31%] Building C object HdrHistogram_c/test/CMakeFiles/hdr_histogram_atomic_test.dir/hdr_histogram_atomic_test.c.o
+[ 31%] Building C object HdrHistogram_c/test/CMakeFiles/hdr_histogram_log_test.dir/hdr_histogram_log_test.c.o
+[ 34%] Building C object HdrHistogram_c/test/CMakeFiles/hdr_atomic_test.dir/hdr_atomic_test.c.o
+[ 37%] Building C object HdrHistogram_c/test/CMakeFiles/hdr_histogram_atomic_concurrency_test.dir/hdr_histogram_atomic_concurrency_test.c.o
+[ 37%] Building C object HdrHistogram_c/test/CMakeFiles/hdr_histogram_perf.dir/hdr_histogram_perf.c.o
+[ 37%] Building C object HdrHistogram_c/src/CMakeFiles/hdr_histogram.dir/hdr_writer_reader_phaser.c.o
+[ 37%] Building C object HdrHistogram_c/test/CMakeFiles/hdr_histogram_test.dir/minunit.c.o
+/home/ubuntu/axiom-rolling-oversized/third_party/YCSB-cpp/HdrHistogram_c/test/hdr_histogram_log_test.c: In function ‘assert_base64_encode’:
+/home/ubuntu/axiom-rolling-oversized/third_party/YCSB-cpp/HdrHistogram_c/test/hdr_histogram_log_test.c:381:34: warning: ‘calloc’ sizes specified with ‘sizeof’ in the earlier argument and not in the later argument [-Wcalloc-transposed-args]
+  381 |     char* output = calloc(sizeof(char), output_len);
+      |                                  ^~~~
+/home/ubuntu/axiom-rolling-oversized/third_party/YCSB-cpp/HdrHistogram_c/test/hdr_histogram_log_test.c:381:34: note: earlier argument should specify number of elements, later size of each element
+/home/ubuntu/axiom-rolling-oversized/third_party/YCSB-cpp/HdrHistogram_c/test/hdr_histogram_log_test.c: In function ‘assert_base64_decode’:
+/home/ubuntu/axiom-rolling-oversized/third_party/YCSB-cpp/HdrHistogram_c/test/hdr_histogram_log_test.c:452:37: warning: ‘calloc’ sizes specified with ‘sizeof’ in the earlier argument and not in the later argument [-Wcalloc-transposed-args]
+  452 |     uint8_t* output = calloc(sizeof(uint8_t), output_len);
+      |                                     ^~~~~~~
+/home/ubuntu/axiom-rolling-oversized/third_party/YCSB-cpp/HdrHistogram_c/test/hdr_histogram_log_test.c:452:37: note: earlier argument should specify number of elements, later size of each element
+[ 37%] Building C object HdrHistogram_c/test/CMakeFiles/hdr_atomic_test.dir/minunit.c.o
+[ 40%] Building C object HdrHistogram_c/test/CMakeFiles/hdr_histogram_log_test.dir/minunit.c.o
+[ 40%] Building C object HdrHistogram_c/test/CMakeFiles/hdr_histogram_perf.dir/minunit.c.o
+[ 40%] Building C object HdrHistogram_c/test/CMakeFiles/hdr_histogram_atomic_test.dir/minunit.c.o
+[ 40%] Building C object HdrHistogram_c/test/CMakeFiles/hdr_histogram_atomic_concurrency_test.dir/minunit.c.o
+[ 40%] Built target absl_raw_logging_internal
+[ 40%] Linking C executable hdr_atomic_test
+[ 40%] Linking C executable hdr_histogram_perf
+[ 40%] Built target absl_throw_delegate
+[ 42%] Built target absl_base
+[ 42%] Built target absl_debugging_internal
+[ 42%] Built target absl_bad_variant_access
+[ 42%] Linking C executable hdr_histogram_atomic_concurrency_test
+[ 42%] Built target hdr_atomic_test
+[ 42%] Built target absl_bad_optional_access
+[ 42%] Built target absl_crc_cpu_detect
+[ 42%] Built target absl_cordz_functions
+[ 42%] Built target absl_stacktrace
+[ 42%] Linking C executable hdr_histogram_atomic_test
+[ 42%] Built target absl_malloc_internal
+[ 42%] Built target hdr_histogram_perf
+[ 45%] Built target absl_strings_internal
+[ 45%] Built target absl_demangle_internal
+[ 45%] Built target absl_string_view
+[ 45%] Linking C executable hdr_histogram_test
+[ 48%] Built target absl_city
+[ 51%] Built target absl_low_level_hash
+[ 51%] Built target absl_graphcycles_internal
+[ 54%] Built target absl_crc_internal
+[ 54%] Built target hdr_histogram_atomic_concurrency_test
+[ 60%] Built target absl_strings
+[ 60%] Built target hdr_histogram_atomic_test
+[ 60%] Built target absl_symbolize
+[ 60%] Built target hdr_histogram_test
+[ 60%] Built target absl_hash
+[ 62%] Built target absl_time
+[ 65%] Built target absl_str_format_internal
+[ 68%] Built target absl_kernel_timeout_internal
+[ 68%] Built target absl_crc32c
+[ 68%] Linking C executable hdr_histogram_log_test
+[ 74%] Built target absl_synchronization
+[ 77%] Built target absl_crc_cord_state
+[ 77%] Built target absl_cordz_handle
+[ 80%] Built target absl_hashtablez_sampler
+[ 85%] Built target absl_cord_internal
+[ 85%] Built target absl_raw_hash_set
+[ 85%] Linking C shared library libhdr_histogram.so
+[ 85%] Built target hdr_histogram_log_test
+[ 85%] Built target absl_cordz_info
+[ 85%] Built target absl_cord
+[ 85%] Built target hdr_histogram
+[ 97%] Built target axiom_core
+[ 97%] Building C object HdrHistogram_c/examples/CMakeFiles/hdr_decoder.dir/hdr_decoder.c.o
+[ 97%] Building C object HdrHistogram_c/examples/CMakeFiles/hiccup.dir/hiccup.c.o
+[100%] Built target ycsb
+[100%] Linking C executable hdr_decoder
+[100%] Linking C executable hiccup
+[100%] Built target hdr_decoder
+[100%] Built target hiccup

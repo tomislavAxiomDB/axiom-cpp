@@ -377,13 +377,15 @@ public:
         size_t negative_filter = 0;
         size_t order_index = 0;
         size_t flush_snapshot_reservation = 0;
+        size_t flush_workspace_reservation = 0;
         size_t entries = 0;
         size_t TotalAllocated() const {
             return arena_allocated + slot_array + record_blocks +
                    record_directory + negative_filter + order_index;
         }
         size_t BudgetedBytes() const {
-            return TotalAllocated() + flush_snapshot_reservation;
+            return TotalAllocated() + flush_snapshot_reservation +
+                   flush_workspace_reservation;
         }
         MemoryUsage& operator+=(const MemoryUsage& o) {
             arena_used += o.arena_used;
@@ -394,6 +396,7 @@ public:
             negative_filter += o.negative_filter;
             order_index += o.order_index;
             flush_snapshot_reservation += o.flush_snapshot_reservation;
+            flush_workspace_reservation += o.flush_workspace_reservation;
             entries += o.entries;
             return *this;
         }
@@ -1009,7 +1012,8 @@ public:
     MemtableSet(size_t num_memtables, size_t max_size = 64 * 1024 * 1024,
                 size_t expected_entry_bytes = 32,
                 size_t max_resident_bytes = 0,
-                MemtableBudgetController::Reservation reservation = {});
+                MemtableBudgetController::Reservation reservation = {},
+                size_t flush_workspace_bytes = 0);
 
     ~MemtableSet();
 
@@ -1130,6 +1134,7 @@ public:
         return lease_misses_.load(std::memory_order_relaxed);
     }
     size_t ResidentBudgetBytes() const { return resident_reservation_.bytes(); }
+    size_t FlushWorkspaceBytes() const { return flush_workspace_bytes_; }
 
     // Logical placement is assigned when the set is created. Flush workers may
     // finish out of order, so neither bucket ID nor flush completion order is a
@@ -1192,6 +1197,9 @@ private:
     // remain charged until every shard below has released generation-owned
     // arena, record and lookup memory.
     MemtableBudgetController::Reservation resident_reservation_;
+    // A slice of that SAME reservation, unavailable to shard allocations.
+    // The flush borrows it; it cannot outlive source publication/reader drain.
+    const size_t flush_workspace_bytes_;
     // Destroyed after the shards, before releasing their resident reservation.
     // Bytes are charged exactly once through each shard's disjoint slot view.
     MmapLargeVector<std::atomic<Memtable::SlotId>> set_slots_;

@@ -10,6 +10,7 @@
 #include "wal_write_pipeline.h"
 #include "write_pace_sleep.h"
 #include "flush_sort_executor.h"
+#include "flush_workspace.h"
 #include "compaction_executor.h"
 #include "compaction_route_pipeline.h"
 #include "io_account.h"
@@ -162,14 +163,17 @@ Database::Database(const DatabaseConfig& config)
     NoteWriteActivity();
     if (config_.fold_idle_ms > 0) {
         std::cerr << "[config] fold_idle_ms=" << config_.fold_idle_ms
-                  << " fold_min_runs=" << config_.fold_min_runs << '\n';
+                  << " fold_min_runs=" << config_.fold_min_runs
+                  << " scan_fold_demand=foreground_bytes idle_delay_scope=l0_close" << '\n';
     }
-    if (config_.page_cache_bytes > 0) {
-        page_cache_ = std::make_unique<PageCache>(config_.page_cache_bytes, 4096);
+    if (config_.page_cache_share_pipeline && !config_.memtable_pipeline_budget_bytes)
+        throw std::invalid_argument("page_cache_share_pipeline requires a memtable pipeline budget");
+    if (config_.page_cache_bytes > 0 || config_.page_cache_share_pipeline) {
+        page_cache_ = std::make_unique<SharedPageCache>(config_.page_cache_bytes);
         std::cerr << "[config] page_cache_bytes=" << config_.page_cache_bytes
                   << " slots=" << page_cache_->GetStats().slots
                   << " enabled=" << (page_cache_->enabled() ? 1 : 0) << '\n';
-        if (!page_cache_->enabled()) page_cache_.reset();
+        if (!page_cache_->enabled() && !config_.page_cache_share_pipeline) page_cache_.reset();
     }
 
     // Resolve num_memtables == 0 (AUTO) FIRST: it is the memtable shard count, and every
@@ -221,10 +225,12 @@ Database::Database(const DatabaseConfig& config)
             set_alignment, resident_pipeline_budget_bytes);
         const auto budget = memtable_budget_->GetSnapshot();
         memtable_min_resident_bytes_per_shard_ =
-            budget.minimum_set_bytes / memtable_shard_limit_;
+            (budget.minimum_set_bytes -
+             AdditionalFlushWorkspaceBytes(budget.minimum_set_bytes)) /
+            memtable_shard_limit_;
         const size_t minimum_logical_bytes_per_shard = std::min(
             config_.max_memtable_size,
-            memtable_min_resident_bytes_per_shard_);
+            budget.minimum_set_bytes / memtable_shard_limit_);
         std::cerr << "[memtable-budget] mode=dynamic-reservations"
                   << " configured_bytes="
                   << config_.memtable_pipeline_budget_bytes
@@ -237,6 +243,11 @@ Database::Database(const DatabaseConfig& config)
                   << " preferred_set_bytes="
                   << config_.num_memtables * config_.max_memtable_size
                   << " shard_alignment_bytes=" << set_alignment << std::endl;
+        std::cerr << "[flush-workspace] source=set-reservation fraction=1/1024"
+                     " legacy_bytes=" << kLegacyFlushWorkspaceBytes
+                  << " minimum_set_reserved_bytes="
+                  << AdditionalFlushWorkspaceBytes(budget.minimum_set_bytes)
+                  << std::endl;
         memtable_empty_entry_fixed_bytes_ =
             Memtable::MinimumResidentBytesForEntry(
                 minimum_logical_bytes_per_shard,
@@ -257,6 +268,15 @@ Database::Database(const DatabaseConfig& config)
             standard_arena <= memtable_min_resident_bytes_per_shard_ &&
             memtable_empty_entry_fixed_bytes_ <=
                 memtable_min_resident_bytes_per_shard_ - standard_arena;
+    }
+
+    if (config_.page_cache_share_pipeline) {
+        page_cache_->EnableBorrowing(*memtable_budget_);
+        std::cerr << "[config] page_cache_share_pipeline=1 floor_bytes="
+                  << config_.page_cache_bytes
+                  << " elastic_slab_bytes=" << ElasticPageCache::kSlabBytes
+                  << " elastic_control_bytes=" << sizeof(ElasticPageCache)
+                  << " sample_ms=250 growth_confirmations=4" << std::endl;
     }
 
     // CLAMP FLUSH PARALLELISM TO TIER 0'S ID SPACE. Tier 0 owns exactly k_l0 bucket ids
@@ -1088,6 +1108,8 @@ Database::Database(const DatabaseConfig& config)
     // the last constructor boundary. It is enabled only with the hard resident
     // budget that accounts the extra live object and bounds it exactly.
     StartMemtablePrepareThread();
+    if (config_.page_cache_share_pipeline)
+        page_cache_thread_ = std::thread(&Database::PageCacheThreadMain, this);
 }
 
 Database::~Database() {
@@ -1185,7 +1207,8 @@ size_t Database::TierBacklogLocked(uint32_t tier) const {
 
 bool Database::FusedL0GenerationReady() const {
     if (!config_.size_tiered || !config_.fused_l0_promotion ||
-        force_flush_active_.load(std::memory_order_acquire))
+        force_flush_active_.load(std::memory_order_acquire) ||
+        cache_idle_write_drain_.load(std::memory_order_acquire))
         return false;
 
     const auto runs = bucket_id_allocator_->GetCompleteRunsInTier(0);
@@ -1273,21 +1296,17 @@ void Database::ObserveScanFoldPolicy(uint64_t now_ns) const {
     sample.runs = scan_stat_completed_runs_.load(std::memory_order_relaxed);
     sample.pages = scan_stat_pages_.load(std::memory_order_relaxed);
     sample.get_pages = stat_get_page_reads_.load(std::memory_order_relaxed);
+    // Per-database foreground traffic, independent of optional instrumentation
+    // and of the process-global counters of any other database instance.
+    sample.scan_io_pages = scan_stat_device_bytes_.load(std::memory_order_relaxed) / 4096;
+    sample.get_io_pages = sample.get_pages;
     sample.geometry_epoch = tier_geometry_epoch_.load(std::memory_order_acquire);
 #if AXIOM_INSTRUMENT
     const auto io = IoAccount::Instance().Snapshot();
-    sample.scan_io_pages = io.bytes[IoAccount::kScanRead] / 4096;
     sample.scan_io_ns = io.busy_ns[IoAccount::kScanRead];
     sample.scan_io_ops = io.ops[IoAccount::kScanRead];
-    sample.get_io_pages = io.bytes[IoAccount::kGetRead] / 4096;
     sample.get_io_ns = io.busy_ns[IoAccount::kGetRead];
     sample.get_io_ops = io.ops[IoAccount::kGetRead];
-#else
-    // Disabling diagnostics must not disable scan-driven policy. The always-on
-    // page counters still bound useful I/O; service-time headroom is unavailable.
-    sample.scan_io_pages = sample.pages - std::min(sample.pages,
-        scan_stat_cache_pages_.load(std::memory_order_relaxed));
-    sample.get_io_pages = sample.get_pages;
 #endif
     timespec cpu{};
     if (::clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &cpu) != 0) return;
@@ -1310,14 +1329,20 @@ bool Database::IdleFoldEligible() const {
     if (in_flight_flushes_.load(std::memory_order_relaxed) != 0) return false;
     if (in_flight_compactions_.load(std::memory_order_relaxed) != 0) return false;
     if (L0GenerationReadyOnDisk()) return false;   // the normal path owns that
-    const uint64_t last = last_write_activity_ns_.load(std::memory_order_relaxed);
-    if (now < last || now - last < static_cast<uint64_t>(config_.fold_idle_ms) * 1000000ull)
-        return false;
     std::lock_guard<std::mutex> lock(scan_fold_mutex_);
     return scan_fold_policy_.Eligible();
 }
 bool Database::PlanIdleL0CloseLocked(IdleL0ClosePlan* plan) const {
     if (config_.fold_idle_ms == 0 || config_.fold_l0_min_runs == 0) return false;
+    // Closing an ACTIVE generation deliberately creates a short flush, unlike
+    // coalescing already-complete disk runs. Keep its anti-trickle quiet guard
+    // local: a recent publication must not veto every other topology target.
+    const uint64_t now = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+    const uint64_t last = last_write_activity_ns_.load(std::memory_order_relaxed);
+    if (now < last || now - last < static_cast<uint64_t>(config_.fold_idle_ms) * 1000000ull)
+        return false;
     // A voluntary close must not manufacture a capacity cascade merely to
     // obtain its own output slot. The global planner can first free tier 1.
     if (bucket_id_allocator_->NumTiers() < 2 || !TierHasRoomFor(1)) return false;
@@ -1398,8 +1423,11 @@ bool Database::TryCloseL0GenerationIdle(const IdleL0ClosePlan& planned) {
         scan_optional_l0_generation_.store(actual.generation + 1, std::memory_order_relaxed);
         std::cerr << "[scan-fold-policy] source-tier=0 close-l0=1 estimated-work-pages="
                   << actual.target.work_pages << " removed-runs=" << actual.target.removed_runs
-                  << " scan-pressure=" << scan_fold_policy_.ScanPressure()
-                  << " point-pressure=" << scan_fold_policy_.PointPressure()
+                  << " scan-rate=" << scan_fold_policy_.ScanRate()
+                  << " get-rate=" << scan_fold_policy_.GetRate()
+                  << " scan-read-bytes-per-sec=" << scan_fold_policy_.ScanReadBytesPerSecond()
+                  << " avoidable-scan-bytes-per-sec=" << scan_fold_policy_.AvoidableScanBytesPerSecond()
+                  << " point-read-bytes-per-sec=" << scan_fold_policy_.PointPressure()
                   << " relief-per-work-page=" << scan_fold_policy_.ReliefPerWorkPage(actual.target) << '\n';
     }
     const uint64_t gen = actual.generation;
@@ -2142,12 +2170,10 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
     }
     
     // Phase 2: Memtable Insertion.
-    // (No per-Put EnsureActiveMemtableSet(): the constructor creates the initial
-    // set + WAL, and every rotation replaces the pointer under active_set_mutex_
-    // in the same critical section that nulls it — so a Put holding that mutex
-    // below never observes null. Dropping the call removes one global-mutex
-    // lock/unlock from every Put; it was a top pthread_mutex_lock caller at f20.
-    // The null-create in the select block remains as a belt-and-suspenders net.)
+    // No per-Put EnsureActiveMemtableSet(): normal rotations replace the set
+    // under the slow-path mutex. Pipeline sharing may leave it null after an
+    // idle drain; the existing slow path then reserves/reclaims before building
+    // a new set, without another lock or counter on the ordinary Put hot path.
 
     for (;;) {
     // Select memtable atomically, swapping set if needed
@@ -2212,7 +2238,7 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
         if (!active_memtable_set_.load(std::memory_order_relaxed)) {
             active_memtable_set_.store(AcquirePreparedMemtableSet(
                                            AdaptiveSetBytes(),
-                                           config_.num_memtables),
+                                           current_memtable_shards_.load(std::memory_order_relaxed)),
                                        std::memory_order_release);
         }
 
@@ -3495,6 +3521,10 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                    std::vector<uint8_t>& value_out,
                    std::error_code& error) {
     error = std::error_code{};
+#if !AXIOM_INSTRUMENT
+    // Policy operation traffic remains available without timing diagnostics.
+    get_segs_[kGetTotal].count.fetch_add(1, std::memory_order_relaxed);
+#endif
     // True start of the call. t_res0 below starts AFTER the memtable probes, so it
     // cannot see the prefix; this makes kGetMem and a whole-call kGetTotal possible.
     const auto t_all0 = std::chrono::steady_clock::now();
@@ -4687,6 +4717,7 @@ void Database::Shutdown() {
     // flushed; a load-only process could lose its entire final set on reopen
     // (41,588/1,000,000 uniform reads failed after a 100M YCSB load).
     if (shutdown_flag_.load(std::memory_order_acquire)) return;
+    StopPageCacheThread();
     ForceFlush();
 
     // ForceFlush can publish the run that makes the next tier mergeable.  Do
@@ -4895,7 +4926,8 @@ void Database::FlushWorkerThread() {
             if (!flush_queue_.empty()) {
                 bool hold_for_fused_l0 = false;
                 if (config_.size_tiered && config_.fused_l0_promotion &&
-                    !force_flush_active_.load(std::memory_order_acquire)) {
+                    !force_flush_active_.load(std::memory_order_acquire) &&
+                    !cache_idle_write_drain_.load(std::memory_order_acquire)) {
                     const auto runs = bucket_id_allocator_->GetCompleteRunsInTier(0);
                     if (!runs.empty() && runs.front().generation_seq.has_value()) {
                         const uint64_t generation = *runs.front().generation_seq;
@@ -4969,7 +5001,8 @@ void Database::FlushWorkerThread() {
                             // same physical run. ForceFlush is the explicit end
                             // boundary and drains a last singleton.
                             const bool force = force_flush_active_.load(
-                                std::memory_order_acquire);
+                                std::memory_order_acquire) ||
+                                cache_idle_write_drain_.load(std::memory_order_acquire);
                             const bool pipeline_can_form_pair =
                                 config_.max_immutable_memtable_sets >= 2;
                             // A generation boundary is also an explicit
@@ -5007,7 +5040,8 @@ void Database::FlushWorkerThread() {
                 }
             } else if (config_.coalesced_l0_flush &&
                        !config_.fused_l0_promotion &&
-                       force_flush_active_.load(std::memory_order_acquire) &&
+                       (force_flush_active_.load(std::memory_order_acquire) ||
+                        cache_idle_write_drain_.load(std::memory_order_acquire)) &&
                        !coflush_pending_.empty()) {
                 // ForceFlush may set the boundary after the queue was already
                 // drained into the rendezvous. Consume the oldest generation
@@ -5061,7 +5095,8 @@ void Database::FlushWorkerThread() {
             std::unique_lock<std::mutex> lk(flush_queue_mutex_);
             flush_backlog_cv_.wait_for(lk, std::chrono::milliseconds(10), [&] {
                 return !flush_queue_.empty() ||
-                       (force_flush_active_.load(std::memory_order_acquire) &&
+                       ((force_flush_active_.load(std::memory_order_acquire) ||
+                         cache_idle_write_drain_.load(std::memory_order_acquire)) &&
                         !coflush_pending_.empty()) ||
                        shutdown_flag_.load(std::memory_order_acquire);
             });
@@ -5890,9 +5925,11 @@ bool Database::TryCompactOneTier() {
                               << " removed-runs=" << removed_runs
                               << " bottom-fold=" << combined_bottom
                               << " scan-rate=" << scan_fold_policy_.ScanRate()
-                              << " scan-pressure=" << scan_fold_policy_.ScanPressure()
-                              << " point-pressure=" << scan_fold_policy_.PointPressure()
-                              << " scan-pressure-share=" << scan_fold_policy_.ScanPressureShare()
+                              << " get-rate=" << scan_fold_policy_.GetRate()
+                              << " scan-read-bytes-per-sec=" << scan_fold_policy_.ScanReadBytesPerSecond()
+                              << " avoidable-scan-bytes-per-sec=" << scan_fold_policy_.AvoidableScanBytesPerSecond()
+                              << " point-read-bytes-per-sec=" << scan_fold_policy_.PointPressure()
+                              << " foreground-scan-byte-share=" << scan_fold_policy_.ScanPressureShare()
                               << " relief-per-work-page=" << scan_fold_policy_.ReliefPerWorkPage(actual)
                               << " topology-targets=" << fold_plans.size() + close_plan.has_value() << '\n';
                 }
@@ -7677,6 +7714,7 @@ MemtableSet* Database::AllocateMemtableSet(size_t set_bytes,
         throw std::invalid_argument("invalid adaptive memtable shard count");
     size_t resident_bytes_per_shard = 0;
     size_t logical_set_bytes = set_bytes;
+    size_t flush_workspace_bytes = 0;
     MemtableBudgetController::Reservation reservation;
     if (config_.memtable_pipeline_budget_bytes != 0) {
         reservation = memtable_budget_->Reserve(set_bytes);
@@ -7685,8 +7723,9 @@ MemtableSet* Database::AllocateMemtableSet(size_t set_bytes,
         // set retains the preferred set's slot and record directories and
         // defeats the RSS reduction before accepting its first row.
         logical_set_bytes = std::min(logical_set_bytes, reservation.bytes());
+        flush_workspace_bytes = AdditionalFlushWorkspaceBytes(reservation.bytes());
         resident_bytes_per_shard =
-            reservation.bytes() / shard_count;
+            (reservation.bytes() - flush_workspace_bytes) / shard_count;
     }
     if (config_.memtable_pipeline_budget_bytes == 0)
         MemtablePool::Instance().SetCapCount(shard_count);
@@ -7694,11 +7733,12 @@ MemtableSet* Database::AllocateMemtableSet(size_t set_bytes,
                            logical_set_bytes / shard_count,
                            config_.memtable_expected_entry_bytes,
                            resident_bytes_per_shard,
-                           std::move(reservation));
+                           std::move(reservation), flush_workspace_bytes);
 }
 
 void Database::ActivateMemtableSet(MemtableSet* set) {
     if (set == nullptr) throw std::invalid_argument("null memtable set activation");
+    cache_idle_write_drain_.store(false, std::memory_order_release);
     const size_t shard_count = set->GetCount();
     current_memtable_shards_.store(shard_count, std::memory_order_relaxed);
     memtable_shard_generations_.fetch_add(1, std::memory_order_relaxed);
@@ -8105,6 +8145,9 @@ void Database::FlushMemtableSets(
         {
             std::lock_guard<std::mutex> lock(flush_queue_mutex_);
             for (const auto& item : flush_batch) {
+                if (config_.page_cache_share_pipeline) {
+                    cache_retired_memtable_bytes_ += CacheMemtableBytes(item.first);
+                }
                 flushing_sets_.erase(
                     std::remove(flushing_sets_.begin(), flushing_sets_.end(),
                                 item.first),
@@ -8124,9 +8167,16 @@ void Database::FlushMemtableSets(
     // One serializer merge over every shard in every claimed set. Sequence
     // numbers, not input order, choose the winner for duplicate keys.
     std::vector<Memtable*> memtables;
+    size_t flush_workspace_bytes = 0;
     for (const auto& item : flush_batch) {
         const auto& set_memtables = item.first->GetMemtables();
         memtables.insert(memtables.end(), set_memtables.begin(), set_memtables.end());
+        // Every contributing set still owns its reservation. Coalescing may
+        // borrow their sum, never the capacity of another concurrent flush.
+        if (item.first->FlushWorkspaceBytes() >
+            std::numeric_limits<size_t>::max() - flush_workspace_bytes)
+            std::abort();
+        flush_workspace_bytes += item.first->FlushWorkspaceBytes();
     }
 
     if (memtables.empty()) {
@@ -8395,7 +8445,8 @@ void Database::FlushMemtableSets(
             memtables, bucket_id, config_.data_directory,
             config_.pages_before_flush, config_.chunk_num_pages,
             config_.zstd_compression_level, trl_map_.get(), error,
-            flush_sort_executor_.get(), config_.align_small_records);
+            flush_sort_executor_.get(), config_.align_small_records,
+            flush_workspace_bytes);
     }
 
     // Publish the durable run first, but do not make it compaction-eligible

@@ -1,0 +1,53 @@
+Test project /mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build
+      Start  22: parallel_flush
+      Start  83: streaming_route_crash_recovery
+ 1/24 Test  #83: streaming_route_crash_recovery ..........   Passed    4.41 sec
+      Start  85: rolling_streaming_crash_recovery
+ 2/24 Test  #22: parallel_flush ..........................   Passed    5.42 sec
+      Start  53: rolling_resident_fold
+ 3/24 Test  #85: rolling_streaming_crash_recovery ........   Passed    4.30 sec
+      Start 101: shared_pipeline_cache_wal
+ 4/24 Test  #53: rolling_resident_fold ...................   Passed    4.03 sec
+      Start 100: shared_pipeline_cache
+ 5/24 Test #101: shared_pipeline_cache_wal ...............   Passed    3.35 sec
+      Start  82: bottom_epoch_crash_recovery
+ 6/24 Test #100: shared_pipeline_cache ...................   Passed    3.35 sec
+      Start  84: streaming_route_finish_crash_recovery
+ 7/24 Test  #82: bottom_epoch_crash_recovery .............   Passed    2.51 sec
+      Start  86: rolling_finish_crash_recovery
+ 8/24 Test  #84: streaming_route_finish_crash_recovery ...   Passed    2.09 sec
+      Start  78: coalesced_l0_flush
+ 9/24 Test  #78: coalesced_l0_flush ......................   Passed    0.53 sec
+      Start  24: flush_compaction_handoff
+10/24 Test  #24: flush_compaction_handoff ................   Passed    0.21 sec
+      Start  17: parallel_flush_metadata_commit
+11/24 Test  #17: parallel_flush_metadata_commit ..........   Passed    0.17 sec
+      Start  13: database_nowal_rotation
+12/24 Test  #13: database_nowal_rotation .................   Passed    0.11 sec
+      Start  64: memtable_budget
+13/24 Test  #64: memtable_budget .........................   Passed    0.11 sec
+      Start  98: page_cache
+14/24 Test  #98: page_cache ..............................   Passed    0.09 sec
+      Start  99: shared_page_cache
+15/24 Test  #99: shared_page_cache .......................   Passed    0.05 sec
+      Start  15: flush_pipeline_restart
+16/24 Test  #15: flush_pipeline_restart ..................   Passed    0.04 sec
+      Start  14: flush_pipeline
+17/24 Test  #14: flush_pipeline ..........................   Passed    0.04 sec
+      Start  16: flush_metadata_commit
+18/24 Test  #16: flush_metadata_commit ...................   Passed    0.02 sec
+      Start 102: fd_cache_epoch
+19/24 Test #102: fd_cache_epoch ..........................   Passed    0.00 sec
+      Start  19: flush_executor_coordinator
+20/24 Test  #19: flush_executor_coordinator ..............   Passed    0.00 sec
+      Start  23: flush_workspace
+21/24 Test  #23: flush_workspace .........................   Passed    0.00 sec
+      Start  20: flush_witness_coordinator
+22/24 Test  #20: flush_witness_coordinator ...............   Passed    0.00 sec
+      Start  79: recovered_l0_cohorts
+23/24 Test  #79: recovered_l0_cohorts ....................   Passed    0.00 sec
+24/24 Test  #86: rolling_finish_crash_recovery ...........   Passed    1.92 sec
+
+100% tests passed, 0 tests failed out of 24
+
+Total Test time (real) =  16.49 sec

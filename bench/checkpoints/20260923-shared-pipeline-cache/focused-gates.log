@@ -1,0 +1,19 @@
+Test project /mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build
+    Start  13: database_nowal_rotation
+    Start  64: memtable_budget
+1/7 Test  #64: memtable_budget ..................   Passed    0.11 sec
+    Start  98: page_cache
+2/7 Test  #98: page_cache .......................   Passed    0.09 sec
+    Start  99: shared_page_cache
+3/7 Test  #13: database_nowal_rotation ..........   Passed    0.21 sec
+    Start 100: shared_pipeline_cache
+4/7 Test  #99: shared_page_cache ................   Passed    0.06 sec
+    Start 101: shared_pipeline_cache_wal
+5/7 Test #100: shared_pipeline_cache ............   Passed    3.35 sec
+    Start 102: fd_cache_epoch
+6/7 Test #102: fd_cache_epoch ...................   Passed    0.01 sec
+7/7 Test #101: shared_pipeline_cache_wal ........   Passed    3.35 sec
+
+100% tests passed, 0 tests failed out of 7
+
+Total Test time (real) =   3.61 sec

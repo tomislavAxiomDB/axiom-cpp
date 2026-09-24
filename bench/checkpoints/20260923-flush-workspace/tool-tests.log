@@ -1,0 +1,7 @@
+test_same_workload_and_guards (__main__.Checks.test_same_workload_and_guards) ... ok
+test_workspace_validator (__main__.Checks.test_workspace_validator) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.004s
+
+OK

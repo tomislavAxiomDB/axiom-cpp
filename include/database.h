@@ -38,7 +38,8 @@
 #include <exception>
 #include "absl/container/btree_map.h"
 #include "absl/container/flat_hash_map.h"
-#include "page_cache.h"
+#include "shared_page_cache.h"
+#include "pipeline_cache_policy.h"
 
 namespace axiom {
 
@@ -238,6 +239,13 @@ struct DatabaseConfig {
     // report it in every result that uses it. Bound is this config value;
     // nothing about it scales with item count.
     size_t page_cache_bytes = 0;
+
+    // Optional elastic cache funded ONLY by unreserved memtable pipeline
+    // capacity. page_cache_bytes remains the separately funded, obligatory
+    // floor. Requires a nonzero memtable_pipeline_budget_bytes; fold workspace
+    // and existing live-set promises are never borrowed. Off preserves legacy
+    // fixed-cache behavior and creates no cache-management thread.
+    bool page_cache_share_pipeline = false;
     
     // Number of valid pages per chunk for fence pointer indexing (default: 1024)
     size_t chunk_num_pages = 1024;
@@ -428,12 +436,13 @@ struct DatabaseConfig {
     // any run count up to K until an upstream arrival forces it; a read-heavy
     // phase after a load therefore runs at whatever shape the load stopped in
     // (measured at 1B: 24 live runs vs 10-15 for an adjacent load, 2.4x in
-    // Workload E throughput). When the write path has been idle for
-    // fold_idle_ms (no flush published, no merge committed, flush queue empty,
-    // nothing in flight, no L0 generation ready), a tier >= 1 that is not the
-    // penultimate/bottom pair and holds >= fold_min_runs complete runs merges
-    // a partial cohort into the next tier, but ONLY when recent completed
-    // scans fund its estimated read+write cost and CPU/I/O headroom remains.
+    // Workload E throughput). With no queued/in-flight write maintenance or
+    // ready L0 generation, complete disk cohorts can coalesce when
+    // foreground scan bytes dominate point-read bytes and CPU/I/O headroom
+    // remains. All legal tiers compete by relief/full read+write cost. A recent
+    // flush/merge publication is not itself outstanding write pressure.
+    // The fold_idle_ms delay now applies ONLY to early closing an active L0
+    // generation (which creates a short flush), not to existing disk cohorts.
     // Point-only traffic earns no optional work. Quiet time alone is not a
     // benefit signal. Required capacity progress is independent of this policy.
     // 0 = off (default).
@@ -730,6 +739,10 @@ public:
         uint64_t compaction_workspace_wait_count = 0;
         uint64_t compaction_workspace_wait_ns = 0;
         uint64_t compaction_workspace_cancel_count = 0;
+        size_t cache_reserved_bytes = 0;
+        size_t cache_peak_reserved_bytes = 0;
+        uint64_t cache_reclaims = 0;
+        uint64_t cache_reclaim_ns = 0;
     };
     MemtablePipelineStats GetMemtablePipelineStats() const {
         MemtableBudgetController::Snapshot budget;
@@ -760,7 +773,11 @@ public:
                 budget.workspace_grant_count,
                 budget.workspace_wait_count,
                 budget.workspace_wait_ns,
-                budget.workspace_cancel_count};
+                budget.workspace_cancel_count,
+                budget.cache_reserved_bytes,
+                budget.cache_peak_reserved_bytes,
+                budget.cache_reclaims,
+                budget.cache_reclaim_ns};
     }
     struct MemtableShardStats {
         size_t initial_shards = 0;
@@ -923,7 +940,7 @@ public:
     // demand-driven merge condition. Shared by the scheduler and CompactionQuiescent so
     // "work remains" cannot mean two different things in the two places.
     bool TierWantsMerge(uint32_t tier) const;
-    // Quiet write pipeline AND dominant, serviceable avoidable scan pressure.
+    // No outstanding write maintenance AND serviceable foreground byte demand.
     // All legal topology choices are compared together before any claim.
     bool IdleFoldEligible() const;
     void ObserveScanFoldPolicy(uint64_t now_ns) const;
@@ -1044,6 +1061,7 @@ private:
     friend struct YoungRunFoldTestPeer;
     friend struct RollingResidentFoldTestPeer;
     friend struct ScanFoldPolicyTestPeer;
+    friend struct SharedPipelineCacheTestPeer;
 
     // Configuration
     DatabaseConfig config_;
@@ -1084,6 +1102,9 @@ private:
     bool memtable_prepare_requested_ = false;
     bool memtable_prepare_stop_ = false;
     std::exception_ptr memtable_prepare_error_;
+    // Read-only transition drains partial flush cohorts without preallocating
+    // another writer generation. Cleared by actual writer activity/activation.
+    std::atomic<bool> cache_idle_write_drain_{false};
     // Assigned at MemtableSet creation, before parallel flush completion can
     // reorder runs. Physical IDs are recyclable and are never an age source.
     std::atomic<uint64_t> next_l0_set_ordinal_{0};
@@ -1499,7 +1520,21 @@ private:
     mutable FdCache fd_cache_;
     // Optional page cache (DatabaseConfig::page_cache_bytes). Keyed by the
     // FdCache's file identity plus page offset; see include/page_cache.h.
-    std::unique_ptr<PageCache> page_cache_;
+    std::unique_ptr<SharedPageCache> page_cache_;
+    // Started last, stopped before shutdown's flush/drain boundary. No sampler
+    // holds a database mutex while changing cache capacity or taking admission.
+    std::thread page_cache_thread_;
+    std::mutex page_cache_thread_mutex_;
+    std::condition_variable page_cache_thread_cv_;
+    bool page_cache_thread_stop_ = false;
+    uint64_t cache_retired_memtable_bytes_ = 0;  // flush_queue_mutex_
+    std::atomic<uint64_t> cache_fill_bps_{0}, cache_drain_bps_{0};
+    std::atomic<size_t> cache_target_bytes_{0}, cache_write_headroom_bytes_{0};
+    void PageCacheThreadMain();
+    void StopPageCacheThread();
+    bool SamplePipelineCache(PipelineCachePolicy::Sample& sample) const;
+    bool TryReleaseIdleWritePipeline(uint64_t observed_write_sequence);
+    static uint64_t CacheMemtableBytes(const MemtableSet* set);
     // Serialized by bucket_metadata_mutex_. Zero is reserved for metadata that
     // has not yet crossed the publication boundary.
     uint64_t next_fd_cache_incarnation_ = 1;
@@ -1752,6 +1787,7 @@ private:
     mutable std::atomic<uint64_t> scan_stat_runs_resumed_{0};
     mutable std::atomic<uint64_t> scan_stat_pages_{0};
     mutable std::atomic<uint64_t> scan_stat_page_bytes_{0};
+    mutable std::atomic<uint64_t> scan_stat_device_bytes_{0};
     mutable std::atomic<uint64_t> scan_stat_memtable_cursors_{0};
     mutable std::atomic<uint64_t> scan_stat_tail_records_{0};
     mutable std::atomic<uint64_t> scan_stat_index_builds_{0};

@@ -348,7 +348,12 @@ void RunRound(const std::filesystem::path& directory, size_t round,
     const size_t resident_keys = kInitialResidentKeys + (round + 1) * kFeederKeys;
     uint16_t old_physical = 0;
     {
-        axiom::Database database(Config(directory));
+        auto config = Config(directory);
+        // Ordinary disk coalescing must finish within the30s test deadline
+        // despite a60s L0-close quiet guard. A constructor/flush publication
+        // is not backlog; the former global quiet timer fails this regression.
+        config.fold_idle_ms = 60000;
+        axiom::Database database(config);
         axiom::YoungRunFoldTestPeer::CheckTopologyPlan(database);
         const uint16_t pinned = axiom::YoungRunFoldTestPeer::Pin(database);
         old_physical = pinned;

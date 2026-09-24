@@ -1,0 +1,400 @@
+Test project /mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build
+      Start 103: shared_pipeline_cache_fused
+      Start 102: shared_pipeline_cache_coflush
+ 1/36 Test #102: shared_pipeline_cache_coflush ...........   Passed   10.36 sec
+      Start 101: shared_pipeline_cache_wal
+ 2/36 Test #103: shared_pipeline_cache_fused .............   Passed   10.36 sec
+      Start 100: shared_pipeline_cache
+ 3/36 Test #101: shared_pipeline_cache_wal ...............   Passed   10.36 sec
+      Start  22: parallel_flush
+ 4/36 Test #100: shared_pipeline_cache ...................   Passed   10.36 sec
+      Start  85: rolling_streaming_crash_recovery
+ 5/36 Test  #85: rolling_streaming_crash_recovery ........   Passed    3.89 sec
+      Start  83: streaming_route_crash_recovery
+ 6/36 Test  #22: parallel_flush ..........................   Passed    5.15 sec
+      Start  53: rolling_resident_fold
+ 7/36 Test  #83: streaming_route_crash_recovery ..........   Passed    3.84 sec
+      Start  82: bottom_epoch_crash_recovery
+ 8/36 Test  #53: rolling_resident_fold ...................   Passed    3.87 sec
+      Start  84: streaming_route_finish_crash_recovery
+ 9/36 Test  #82: bottom_epoch_crash_recovery .............   Passed    2.36 sec
+      Start  86: rolling_finish_crash_recovery
+10/36 Test  #84: streaming_route_finish_crash_recovery ...   Passed    2.10 sec
+      Start  78: coalesced_l0_flush
+11/36 Test  #78: coalesced_l0_flush ......................   Passed    0.53 sec
+      Start  24: flush_compaction_handoff
+12/36 Test  #24: flush_compaction_handoff ................   Passed    0.21 sec
+      Start  17: parallel_flush_metadata_commit
+13/36 Test  #17: parallel_flush_metadata_commit ..........   Passed    0.16 sec
+      Start  13: database_nowal_rotation
+14/36 Test  #86: rolling_finish_crash_recovery ...........   Passed    2.03 sec
+      Start  64: memtable_budget
+15/36 Test  #13: database_nowal_rotation .................   Passed    0.11 sec
+      Start  98: page_cache
+16/36 Test  #64: memtable_budget .........................   Passed    0.11 sec
+      Start  99: shared_page_cache
+17/36 Test  #98: page_cache ..............................   Passed    0.09 sec
+      Start  15: flush_pipeline_restart
+18/36 Test  #15: flush_pipeline_restart ..................   Passed    0.04 sec
+      Start  14: flush_pipeline
+19/36 Test  #99: shared_page_cache .......................   Passed    0.05 sec
+      Start  16: flush_metadata_commit
+20/36 Test  #16: flush_metadata_commit ...................   Passed    0.02 sec
+      Start 104: fd_cache_epoch
+21/36 Test  #14: flush_pipeline ..........................   Passed    0.04 sec
+      Start  19: flush_executor_coordinator
+22/36 Test #104: fd_cache_epoch ..........................   Passed    0.00 sec
+      Start  23: flush_workspace
+23/36 Test  #19: flush_executor_coordinator ..............   Passed    0.00 sec
+      Start  20: flush_witness_coordinator
+24/36 Test  #23: flush_workspace .........................   Passed    0.00 sec
+      Start  79: recovered_l0_cohorts
+25/36 Test  #20: flush_witness_coordinator ...............   Passed    0.00 sec
+      Start  21: flush_range_writer
+Could not find executable /mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_flush_range_writer
+Looked in the following places:
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_flush_range_writer
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_flush_range_writer
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_flush_range_writer
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_flush_range_writer
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_flush_range_writer
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_flush_range_writer
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_flush_range_writer
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_flush_range_writer
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_flush_range_writer
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_flush_range_writer
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_flush_range_writer
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_flush_range_writer
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_flush_range_writer
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_flush_range_writer
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_flush_range_writer
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_flush_range_writer
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_flush_range_writer
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_flush_range_writer
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_flush_range_writer
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_flush_range_writer
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_flush_range_writer
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_flush_range_writer
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_flush_range_writer
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_flush_range_writer
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_flush_range_writer
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_flush_range_writer
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_flush_range_writer
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_flush_range_writer
+Unable to find executable: /mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_flush_range_writer
+26/36 Test  #21: flush_range_writer ......................***Not Run   0.00 sec
+27/36 Test  #79: recovered_l0_cohorts ....................   Passed    0.00 sec
+      Start  32: flush_hash_sort
+Could not find executable /mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_flush_hash_sort
+Looked in the following places:
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_flush_hash_sort
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_flush_hash_sort
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_flush_hash_sort
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_flush_hash_sort
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_flush_hash_sort
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_flush_hash_sort
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_flush_hash_sort
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_flush_hash_sort
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_flush_hash_sort
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_flush_hash_sort
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_flush_hash_sort
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_flush_hash_sort
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_flush_hash_sort
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_flush_hash_sort
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_flush_hash_sort
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_flush_hash_sort
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_flush_hash_sort
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_flush_hash_sort
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_flush_hash_sort
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_flush_hash_sort
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_flush_hash_sort
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_flush_hash_sort
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_flush_hash_sort
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_flush_hash_sort
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_flush_hash_sort
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_flush_hash_sort
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_flush_hash_sort
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_flush_hash_sort
+Unable to find executable: /mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_flush_hash_sort
+28/36 Test  #32: flush_hash_sort .........................***Not Run   0.00 sec
+      Start  69: wal_serialization
+Could not find executable /mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_serialization
+Looked in the following places:
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_serialization
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_serialization
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_wal_serialization
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_wal_serialization
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_wal_serialization
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_wal_serialization
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_wal_serialization
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_wal_serialization
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_wal_serialization
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_wal_serialization
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_wal_serialization
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_wal_serialization
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_wal_serialization
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_wal_serialization
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_serialization
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_serialization
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_wal_serialization
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_wal_serialization
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_wal_serialization
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_wal_serialization
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_wal_serialization
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_wal_serialization
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_wal_serialization
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_wal_serialization
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_wal_serialization
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_wal_serialization
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_wal_serialization
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_wal_serialization
+Unable to find executable: /mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_serialization
+29/36 Test  #69: wal_serialization .......................***Not Run   0.00 sec
+      Start  70: wal_serialization_pool
+Could not find executable /mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_serialization
+Looked in the following places:
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_serialization
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_serialization
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_wal_serialization
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_wal_serialization
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_wal_serialization
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_wal_serialization
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_wal_serialization
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_wal_serialization
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_wal_serialization
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_wal_serialization
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_wal_serialization
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_wal_serialization
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_wal_serialization
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_wal_serialization
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_serialization
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_serialization
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_wal_serialization
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_wal_serialization
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_wal_serialization
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_wal_serialization
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_wal_serialization
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_wal_serialization
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_wal_serialization
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_wal_serialization
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_wal_serialization
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_wal_serialization
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_wal_serialization
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_wal_serialization
+Unable to find executable: /mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_serialization
+30/36 Test  #70: wal_serialization_pool ..................***Not Run   0.00 sec
+      Start  71: wal_write_pipeline
+Could not find executable /mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_write_pipeline
+Looked in the following places:
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_write_pipeline
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_write_pipeline
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_wal_write_pipeline
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_wal_write_pipeline
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_wal_write_pipeline
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_wal_write_pipeline
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_wal_write_pipeline
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_wal_write_pipeline
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_wal_write_pipeline
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_wal_write_pipeline
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_wal_write_pipeline
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_wal_write_pipeline
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_wal_write_pipeline
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_wal_write_pipeline
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_write_pipeline
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_write_pipeline
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_wal_write_pipeline
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_wal_write_pipeline
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_wal_write_pipeline
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_wal_write_pipeline
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_wal_write_pipeline
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_wal_write_pipeline
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_wal_write_pipeline
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_wal_write_pipeline
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_wal_write_pipeline
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_wal_write_pipeline
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_wal_write_pipeline
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_wal_write_pipeline
+Unable to find executable: /mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_write_pipeline
+31/36 Test  #71: wal_write_pipeline ......................***Not Run   0.00 sec
+      Start  73: flush_service_rate
+Could not find executable /mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_flush_service_rate
+Looked in the following places:
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_flush_service_rate
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_flush_service_rate
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_flush_service_rate
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_flush_service_rate
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_flush_service_rate
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_flush_service_rate
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_flush_service_rate
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_flush_service_rate
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_flush_service_rate
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_flush_service_rate
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_flush_service_rate
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_flush_service_rate
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_flush_service_rate
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_flush_service_rate
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_flush_service_rate
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_flush_service_rate
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_flush_service_rate
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_flush_service_rate
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_flush_service_rate
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_flush_service_rate
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_flush_service_rate
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_flush_service_rate
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_flush_service_rate
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_flush_service_rate
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_flush_service_rate
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_flush_service_rate
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_flush_service_rate
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_flush_service_rate
+Unable to find executable: /mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_flush_service_rate
+32/36 Test  #73: flush_service_rate ......................***Not Run   0.00 sec
+      Start  74: wal_async_sync
+Could not find executable /mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_async_sync
+Looked in the following places:
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_async_sync
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_async_sync
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_wal_async_sync
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_wal_async_sync
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_wal_async_sync
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_wal_async_sync
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_wal_async_sync
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_wal_async_sync
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_wal_async_sync
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_wal_async_sync
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_wal_async_sync
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_wal_async_sync
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_wal_async_sync
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_wal_async_sync
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_async_sync
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_async_sync
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_wal_async_sync
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_wal_async_sync
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_wal_async_sync
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_wal_async_sync
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_wal_async_sync
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_wal_async_sync
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_wal_async_sync
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_wal_async_sync
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_wal_async_sync
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_wal_async_sync
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_wal_async_sync
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_wal_async_sync
+Unable to find executable: /mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_async_sync
+33/36 Test  #74: wal_async_sync ..........................***Not Run   0.00 sec
+      Start  75: wal_async_sync_pool
+Could not find executable /mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_async_sync
+Looked in the following places:
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_async_sync
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_async_sync
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_wal_async_sync
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_wal_async_sync
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_wal_async_sync
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_wal_async_sync
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_wal_async_sync
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_wal_async_sync
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_wal_async_sync
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_wal_async_sync
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_wal_async_sync
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_wal_async_sync
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_wal_async_sync
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_wal_async_sync
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_async_sync
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_async_sync
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_wal_async_sync
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_wal_async_sync
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_wal_async_sync
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_wal_async_sync
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_wal_async_sync
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_wal_async_sync
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_wal_async_sync
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_wal_async_sync
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_wal_async_sync
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_wal_async_sync
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_wal_async_sync
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_wal_async_sync
+Unable to find executable: /mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_async_sync
+34/36 Test  #75: wal_async_sync_pool .....................***Not Run   0.00 sec
+      Start  76: wal_pipeline_handoff
+Could not find executable /mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_pipeline_handoff
+Looked in the following places:
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_pipeline_handoff
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_pipeline_handoff
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_wal_pipeline_handoff
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_wal_pipeline_handoff
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_wal_pipeline_handoff
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_wal_pipeline_handoff
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_wal_pipeline_handoff
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_wal_pipeline_handoff
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_wal_pipeline_handoff
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_wal_pipeline_handoff
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_wal_pipeline_handoff
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_wal_pipeline_handoff
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_wal_pipeline_handoff
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_wal_pipeline_handoff
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_pipeline_handoff
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_pipeline_handoff
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_wal_pipeline_handoff
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_wal_pipeline_handoff
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_wal_pipeline_handoff
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_wal_pipeline_handoff
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_wal_pipeline_handoff
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_wal_pipeline_handoff
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_wal_pipeline_handoff
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_wal_pipeline_handoff
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_wal_pipeline_handoff
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_wal_pipeline_handoff
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_wal_pipeline_handoff
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_wal_pipeline_handoff
+Unable to find executable: /mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_wal_pipeline_handoff
+35/36 Test  #76: wal_pipeline_handoff ....................***Not Run   0.00 sec
+      Start  77: fused_l0_promotion
+Could not find executable /mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_fused_l0_promotion
+Looked in the following places:
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_fused_l0_promotion
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_fused_l0_promotion
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_fused_l0_promotion
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_fused_l0_promotion
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_fused_l0_promotion
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_fused_l0_promotion
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_fused_l0_promotion
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_fused_l0_promotion
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_fused_l0_promotion
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_fused_l0_promotion
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_fused_l0_promotion
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_fused_l0_promotion
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_fused_l0_promotion
+/mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_fused_l0_promotion
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_fused_l0_promotion
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_fused_l0_promotion
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_fused_l0_promotion
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Release/test_fused_l0_promotion
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_fused_l0_promotion
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Debug/test_fused_l0_promotion
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_fused_l0_promotion
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/MinSizeRel/test_fused_l0_promotion
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_fused_l0_promotion
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/RelWithDebInfo/test_fused_l0_promotion
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_fused_l0_promotion
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Deployment/test_fused_l0_promotion
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_fused_l0_promotion
+mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/Development/test_fused_l0_promotion
+Unable to find executable: /mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build/test_fused_l0_promotion
+36/36 Test  #77: fused_l0_promotion ......................***Not Run   0.00 sec
+
+72% tests passed, 10 tests failed out of 36
+
+Total Test time (real) =  33.03 sec
+
+The following tests FAILED:
+	 21 - flush_range_writer (Not Run)
+	 32 - flush_hash_sort (Not Run)
+	 69 - wal_serialization (Not Run)
+	 70 - wal_serialization_pool (Not Run)
+	 71 - wal_write_pipeline (Not Run)
+	 73 - flush_service_rate (Not Run)
+	 74 - wal_async_sync (Not Run)
+	 75 - wal_async_sync_pool (Not Run)
+	 76 - wal_pipeline_handoff (Not Run)
+	 77 - fused_l0_promotion (Not Run)
+Errors while running CTest

@@ -3,6 +3,7 @@
 #include "flush_range_writer.h"
 #include "flush_sort_executor.h"
 #include "flush_witness_coordinator.h"
+#include "flush_workspace.h"
 #include "phase_trace.h"
 #include "run_metadata_io.h"
 #include "trl_map.h"
@@ -47,31 +48,21 @@ std::optional<BucketMetadata> FlushSortedRanges(
     const std::string& data_directory, size_t pages_before_flush,
     size_t chunk_num_pages, int zstd_compression_level, TRLMap* trl_map,
     FlushSortExecutor& executor, bool align_small_records, PhaseTrace& trace,
-    FlushProfileStats& profile, bool& selected, std::error_code& error) {
+    FlushProfileStats& profile, bool& selected, std::error_code& error,
+    size_t reserved_workspace_bytes) {
     selected = false;
     try {
     if (!trl_map || executor.thread_count() < 2 || record_count < 65536)
         return std::nullopt;
 
-    // Fund extra lanes' raw separators, restart codec growth/copy peaks,
-    // cursors/tree and fixed controls from the deleted 512 KiB hash staging.
-    // All arithmetic below is bounded by these conservative early refusals.
-    // Max key length was collected in parallel with the original snapshots.
-    if (snapshots.size() > 4096 || max_key_length > 65536 ||
-        chunk_num_pages == 0 || chunk_num_pages > 65536) return std::nullopt;
-    uint64_t leaves = 1;
-    while (leaves < snapshots.size()) leaves *= 2;
-    const uint64_t c = chunk_num_pages - 1, l = max_key_length;
-    const uint64_t restarts = (c + 31) / 32;
-    const uint64_t stream = c * (l + 5), payload = c * (l + 11);
-    const uint64_t encoded = 20 + 4 * restarts + payload;
-    const uint64_t fence_peak = std::max({3 * stream,
-        2 * stream + 8 * c + 4 * restarts + 3 * payload,
-        2 * stream + 8 * c + 4 * restarts + 2 * payload + encoded,
-        2 * stream + 2 * encoded + 24});
-    const uint64_t extra_workspace = fence_peak + 65536 +
-        96 * snapshots.size() + 32 * leaves + pages_before_flush + 2048 + l;
-    if (extra_workspace > 512 * 1024) return std::nullopt;
+    // The source sets reserved their allowance BEFORE admitting records.
+    // There is no flush-time budget acquisition or new wait/dependency edge.
+    // Standalone callers retain the old staging-only allowance by default.
+    if (reserved_workspace_bytes >
+        std::numeric_limits<size_t>::max() - kLegacyFlushWorkspaceBytes)
+        return std::nullopt;
+    const size_t workspace_limit =
+        kLegacyFlushWorkspaceBytes + reserved_workspace_bytes;
 
     // O(lanes * shards * log(records/shard)), no extra whole-record pass. The
     // largest snapshot supplies median/quartile keys; lower_bound puts EVERY
@@ -80,41 +71,27 @@ std::optional<BucketMetadata> FlushSortedRanges(
         [](const auto& a, const auto& b) { return a.size() < b.size(); });
     if (largest == snapshots.end() || largest->empty()) return std::nullopt;
 
-    // Each alignment pad is strictly shorter than the following encoded
-    // record. Payload plus padding is therefore <=2*GetSize; streaming mode
-    // needs no such factor. Add each range's possible header-only tail page.
-    // IDs name files only; metadata addresses actual output slots.
-    const uint64_t multiplier = align_small_records ? 2 : 1;
-    if (input_bytes > (UINT64_MAX - 4093) / multiplier) return std::nullopt;
     std::array<std::vector<FlushSnapshotRange>, 4> ranges;
     std::array<size_t, 4> counts{};
     size_t lanes = 0;
     size_t pages_per_lane = pages_before_flush;
     uint64_t id_block = 0;
+    uint64_t workspace_required = 0;
     for (size_t candidate : {size_t{4}, size_t{2}}) {
         if (executor.thread_count() < candidate ||
-            (candidate == 4 && pages_before_flush < 16) ||
-            (candidate - 1) * extra_workspace > 512 * 1024)
+            (candidate == 4 && pages_before_flush < 16))
             continue;
+        const auto workspace = EstimateFlushWorkspace(snapshots.size(),
+            max_key_length, pages_before_flush, chunk_num_pages, input_bytes,
+            align_small_records, candidate);
+        if (!workspace) continue;
+        workspace_required = workspace->required_bytes;
+        if (workspace_required > workspace_limit) continue;
         // Four lanes use HALF-sized buffers, not additional write-buffer
         // capacity: 4*2*(P/2) == 2*2*P pages. The existing validation ensures
         // P/2 remains an eight-page multiple and divides an SST exactly.
         const size_t candidate_pages = candidate == 4
             ? pages_before_flush / 2 : pages_before_flush;
-        const uint64_t max_pages =
-            (input_bytes * multiplier + 4093) / 4094 + candidate;
-        const uint64_t candidate_id_block = max_pages / 16384 + 2;
-        // Assembly follows destruction of ALL producer workspaces. Its
-        // reallocating control vectors fit the same removed staging budget;
-        // encoded fence payloads move/share. Each lane can add one tail chunk
-        // and an SST-slot bitmap padding of at most 16384/8 bytes.
-        if (max_pages > (512 * 1024) * 8) continue;
-        const uint64_t max_chunks = max_pages / chunk_num_pages + candidate;
-        const uint64_t assembly_workspace = 65536 +
-            3 * max_chunks * (sizeof(ChunkEntry) + sizeof(BucketMetadataBytes) + l) +
-            3 * ((max_pages + 7) / 8 + candidate * 2048) +
-            3 * candidate * candidate_id_block * sizeof(uint64_t);
-        if (assembly_workspace > 512 * 1024) continue;
 
         std::array<MemSpan, 3> split{};
         for (size_t cut = 1; cut < candidate; ++cut) {
@@ -147,12 +124,20 @@ std::optional<BucketMetadata> FlushSortedRanges(
         if (balanced) {
             lanes = candidate;
             pages_per_lane = candidate_pages;
-            id_block = candidate_id_block;
+            id_block = workspace->id_block;
             break;
         }
         // No files or hashes exist yet. Release rejected four-lane controls
         // before trying the old two-lane budget, rather than retaining both.
         for (auto& range : ranges) decltype(ranges)::value_type{}.swap(range);
+    }
+    if (PhaseTrace::Enabled()) {
+        std::fprintf(stderr,
+            "[axiom-flush-workspace] subject=%s lanes=%zu reserved_bytes=%zu "
+            "limit_bytes=%zu required_bytes=%llu input_bytes=%llu\n",
+            bucket_id.c_str(), lanes, reserved_workspace_bytes, workspace_limit,
+            static_cast<unsigned long long>(workspace_required),
+            static_cast<unsigned long long>(input_bytes));
     }
     if (lanes == 0) return std::nullopt;
 

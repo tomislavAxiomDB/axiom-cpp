@@ -418,7 +418,10 @@ std::string Header() {
       << "\tmalloc_arena\tmalloc_mmap\tmalloc_mmap_count"
       << "\tmalloc_inuse\tmalloc_free\tmalloc_arena_vma_gap_bytes"
       << "\tmalloc_arena_vma_exact\tmemory_source\tfull_details_valid"
-      << "\tresident_scan_calls\tresident_scan_max_ns";
+      << "\tresident_scan_calls\tresident_scan_max_ns"
+      << "\tcache_pipeline_reserved_now\tcache_pipeline_reserved_peak"
+      << "\tcache_pipeline_reclaims\tcache_pipeline_reclaim_ns"
+      << "\tprepared_memtable_sets\tprepared_memtable_total";
   return out.str();
 }
 
@@ -642,7 +645,10 @@ std::string Row(const LedgerSnapshot& s) {
       << (s.malloc_arena_vma_exact ? 1 : 0) << '\t'
       << axiom::ProcessMemorySourceName(s.process.source) << '\t'
       << (s.process.full_details_valid ? 1 : 0) << '\t'
-      << s.process.resident_scan_calls << '\t' << s.process.resident_scan_max_ns;
+      << s.process.resident_scan_calls << '\t' << s.process.resident_scan_max_ns
+      << '\t' << p.cache_reserved_bytes << '\t' << p.cache_peak_reserved_bytes
+      << '\t' << p.cache_reclaims << '\t' << p.cache_reclaim_ns
+      << '\t' << m.prepared_sets << '\t' << m.prepared.TotalAllocated();
   return out.str();
 }
 

@@ -1,5 +1,14 @@
 # Axiom C++ Engineering Rules
 
+## Active evaluation objective
+
+The user authorized writing and executing the comprehensive evaluation on
+2026-09-23. Read `docs/evaluation_plan_2026-09-23.md` and
+`bench/checkpoints/20260923-comprehensive-evaluation/ACTIVE.md` before continuing
+evaluation work. They track the parent objective, unfinished matrix, exact run
+identities, rejected comparisons and next executable action. A completed arm does
+not complete that objective. Update the checkpoint as work advances.
+
 These rules apply to every change in this repository. Treat examples and
 preferences as hypotheses; preserve measured facts and project invariants.
 

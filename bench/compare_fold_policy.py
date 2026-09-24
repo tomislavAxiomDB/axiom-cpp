@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare completed fresh 5B A--F candidates using archived telemetry only.
+"""Compare completed fresh 5B A--F/M1 candidates using archived telemetry only.
 
 Does not open a database or launch a workload. Whole-job input sizes describe
 merge plans, not physical bytes executed inside a phase; the latter come from
@@ -147,11 +147,34 @@ def whole_process_span(directory):
 
 
 def operation_count(workload):
-    require(workload in tuple("ABCDEF"), "unsupported workload")
+    require(workload in tuple("ABCDEF") + ("M1",), "unsupported workload")
     return {"C": 500_000_000, "E": 200_000_000}.get(workload, 1_000_000_000)
 
 
-def analyze(directory):
+def cache_contract(summary, shared=None, *, allow_elastic=False):
+    """Do not silently describe borrowed cache capacity as micro-cache-only."""
+    if not summary.get("cache_share_pipeline", False):
+        require(summary["cache_capacity_bytes"] == 65536, "wrong cache size")
+        return {"mode": "fixed", "floor_bytes": 65536, "peak_loan_bytes": 0}
+    require(allow_elastic, "elastic cache requires explicit comparison opt-in")
+    require(summary.get("cache_obligatory_floor_bytes") == 65536,
+            "wrong obligatory cache floor")
+    require(shared is not None and shared.get("validation") == "PASS",
+            "missing shared-cache bound validation")
+    require(shared["obligatory_floor_bytes"] == 65536 and
+            shared["terminal_cache_bytes"] == 0, "cache floor/drain validation")
+    loan = int(shared["foreground"]["elastic_bytes"])
+    peak = shared["charged_peak_loan_bytes"]
+    require(0 <= loan <= peak <= shared["pipeline_limit_bytes"] and
+            summary["cache_capacity_bytes"] == 65536 + loan,
+            "shared cache capacity/charge mismatch")
+    return {"mode": "pipeline-sharing", "floor_bytes": 65536,
+            "foreground_loan_bytes": loan, "peak_loan_bytes": peak,
+            "pipeline_limit_bytes": shared["pipeline_limit_bytes"],
+            "caveat": "Loans include payload and slab metadata; fixed control is separately reported. Not a 64KiB-only cache."}
+
+
+def analyze(directory, *, allow_elastic=False):
     directory = directory.resolve()
     summary = json.loads((directory / "summary.json").read_text())
     require(summary["validation"] == "PASS", "run did not validate")
@@ -159,7 +182,9 @@ def analyze(directory):
     expected = operation_count(summary["workload"])
     require(summary["records"] == 5_000_000_000, "not a fresh 5B arm")
     require(summary["transactions"] == expected, "wrong transaction count")
-    require(summary["cache_capacity_bytes"] == 65536, "wrong cache size")
+    shared = (json.loads((directory / "shared-cache.json").read_text())
+              if summary.get("cache_share_pipeline", False) else None)
+    cache_mode = cache_contract(summary, shared, allow_elastic=allow_elastic)
     metrics = summary["metrics"]
     require(metrics["Load threads"] == 16 and metrics["Run threads"] == 96,
             "wrong client counts")
@@ -188,7 +213,9 @@ def analyze(directory):
     return {
         "directory": str(directory), "workload": summary["workload"],
         "validation": summary["validation"], "metrics": metrics,
+        "cache_contract": cache_mode,
         "workload_calls": summary["workload_calls"], "latency_microseconds": latencies,
+        "mixed_logical_counts": summary.get("mixed_logical_counts"),
         "peak_process_RSS_GiB": resources["Maximum resident set size (kbytes)"] / 2**20,
         "whole_process_resources_including_load_cleanup": resources,
         "load_resources": load_resources, "workload_resources": run_resources,
@@ -219,7 +246,7 @@ def compare(old, new):
     require(old["workload"] == new["workload"], "different workloads")
     ratio = lambda key: new[key] / old[key]
     return {
-        "method": "Existing completed control vs fresh candidate; 5B records, 16/96 clients, 64KiB micro-cache. No new control or workload execution by this tool.",
+        "method": "Existing completed control vs fresh candidate; 5B records, 16/96 clients, 64KiB protected cache floor. Cache mode and any pipeline loans are explicit in each cache_contract. No new control or workload execution by this tool.",
         "boundary_caveat": "Resources use wholly enclosed samples between second-resolution zero heartbeats and reported phase runtimes. No extrapolation; CPU includes background and telemetry threads.",
         "io_caveat": "Device-wide bytes/counts on the exclusively locked benchmark device; millisecond-derived queue and latency metrics excluded.",
         "merge_caveat": "Whole-job planned input sizes are not exact phase I/O. Log interleaving can omit a plan; coverage is reported. Large jobs can cross phase boundaries.",
@@ -241,9 +268,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=pathlib.Path)
     parser.add_argument("candidate", type=pathlib.Path)
+    parser.add_argument("--allow-elastic-cache", action="store_true",
+                        help="Explicitly compare a validated pipeline-sharing cache candidate")
     parser.add_argument("--output", type=pathlib.Path, help="Optional new report; refuses to overwrite")
     args = parser.parse_args()
-    result = compare(analyze(args.baseline), analyze(args.candidate))
+    result = compare(analyze(args.baseline, allow_elastic=args.allow_elastic_cache),
+                     analyze(args.candidate, allow_elastic=args.allow_elastic_cache))
     encoded = json.dumps(result, indent=2, allow_nan=False) + "\n"
     if args.output:
         with args.output.open("x") as stream:

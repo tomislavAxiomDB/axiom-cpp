@@ -228,7 +228,8 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     TRLMap* trl_map,
     std::error_code& error,
     FlushSortExecutor* sort_executor,
-    bool align_small_records) {
+    bool align_small_records,
+    size_t reserved_workspace_bytes) {
 
     FlushProfileScope profile;
 
@@ -311,7 +312,8 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         auto output = FlushSortedRanges(snapshots, snapshot_record_count,
             input_bytes, max_key_length, bucket_id, data_directory, pages_before_flush,
             chunk_num_pages, zstd_compression_level, trl_map, *sort_executor,
-            align_small_records, flush_trace, parallel, selected, error);
+            align_small_records, flush_trace, parallel, selected, error,
+            reserved_workspace_bytes);
         if (selected) {
             profile.success = parallel.successful_flushes != 0;
             profile.records_emitted = parallel.records_emitted;

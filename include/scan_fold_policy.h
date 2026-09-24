@@ -10,7 +10,7 @@ namespace axiom {
 // Control-plane only; Database serializes sampling/claims. No foreground lock,
 // timer, queue or per-key state. This admits OPTIONAL work, never required
 // promotion/flush progress. A started job drains even if scan demand disappears.
-// Admission follows avoidable scan pressure versus point-read pressure, not a
+// Admission follows foreground scan BYTES versus point-read BYTES, not a
 // token balance, demand-age timer or fixed job-size horizon. All legal targets
 // are compared against the same current pressure snapshot.
 class ScanFoldPolicy {
@@ -54,39 +54,37 @@ public:
         const double scans = static_cast<double>(sample.scans - previous_.scans);
         const double pages = static_cast<double>(sample.pages - previous_.pages);
         const double runs = static_cast<double>(sample.runs - previous_.runs);
-        const double point_pages = static_cast<double>(sample.get_pages - previous_.get_pages);
-        // A consulted run contributes startup and, on longer scans, continuation
-        // work. Bound the estimate by completed scan pages, including cache hits
-        // conservatively through the observed I/O-page share below.
+        const double point_pages = static_cast<double>(sample.get_io_pages - previous_.get_io_pages);
+        const double gets = static_cast<double>(sample.gets - previous_.gets);
+        // Coalescing removes a cursor's startup page, not the useful payload
+        // that a long scan still has to return. Do not credit all continuation
+        // pages merely because they came from several runs. Cache hits reduce
+        // estimated device relief through the observed physical-page fraction.
         const double excess_runs = std::max(0.0, runs - scans);
-        const double pages_per_run = runs > 0 ? pages / runs : 0;
+        const double pages_per_run = runs > 0 ? std::min(1.0, pages / runs) : 0;
         const double avoidable_pages = std::min(pages, excess_runs * pages_per_run);
         const double io_pages = static_cast<double>(sample.scan_io_pages - previous_.scan_io_pages);
         const double io_fraction = pages > 0 ? std::min(1.0, io_pages / pages) : 0;
         const double alpha = 1.0 - std::exp(-seconds / 1.0);
         scan_rate_ += alpha * (scans / seconds - scan_rate_);
+        get_rate_ = gets / seconds;
         avoidable_rate_ += alpha * (avoidable_pages * io_fraction / seconds - avoidable_rate_);
         pages_per_run_ += alpha * (pages_per_run * io_fraction - pages_per_run_);
 
-        // Summed I/O service / wall time is the foreground population waiting
-        // for I/O, not device utilization. Weight scans by their avoidable
-        // fan-out: one necessary run does not justify coalescing. A scan wave
-        // may issue many pages, so operation-count ratios are not pressure.
-        // Without timing instrumentation, disjoint physical page demand is the
-        // fallback. Never mix service-time units with page units in one ratio.
-        const uint64_t scan_ns = sample.scan_io_ns - previous_.scan_io_ns;
-        const uint64_t point_ns = sample.get_io_ns - previous_.get_io_ns;
-        const double avoidable_fraction = pages > 0 ? avoidable_pages / pages : 0;
-        const bool timed = scan_ns != 0 || point_ns != 0;
-        const double scan_pressure = timed
-            ? static_cast<double>(scan_ns) / 1e9 / seconds * avoidable_fraction
-            : avoidable_pages * io_fraction / seconds;
-        const double point_pressure = timed
-            ? static_cast<double>(point_ns) / 1e9 / seconds : point_pages / seconds;
-        // Ratios, not raw pressure magnitudes, survive an instrumentation-mode
-        // transition. React immediately to rising point pressure; smooth only
-        // its release. This cannot bank old scan demand across a point-heavy
-        // workload switch.
+        // Both sides are foreground device BYTES/SECOND. Timing a multi-page
+        // scan wave once but each Get separately previously inverted this
+        // ratio: the mixed workload read ~2 GiB/s for scans and ~0.45 GiB/s for
+        // Gets, yet its summed-wait share was only31%. Wait/service time belongs
+        // in the independent interference guard below, never in demand.
+        // Neither compaction, flush nor WAL bytes enter this comparison.
+        // Traffic mix and target benefit are different: the full scan byte
+        // stream determines pressure; only removable startup pages determine
+        // ReliefPerWorkPage. Discounting both suppressed valid mixed folds.
+        const double scan_pressure = io_pages * 4096.0 / seconds;
+        const double point_pressure = point_pages * 4096.0 / seconds;
+        scan_read_bytes_per_sec_ = io_pages * 4096.0 / seconds;
+        // React immediately to rising point traffic; smooth only its release.
+        // This cannot bank old scan demand across a point-heavy workload switch.
         const double share = scan_pressure + point_pressure > 0
             ? scan_pressure / (scan_pressure + point_pressure) : 0;
         scan_pressure_share_ = share < scan_pressure_share_ ? share
@@ -136,8 +134,8 @@ public:
     }
 
     bool Eligible() const {
-        // Coalesce while avoidable scan pressure dominates competing point
-        // reads. As fan-out falls (or point pressure rises), this naturally
+        // Coalesce while scan byte traffic dominates competing point reads
+        // AND a candidate removes physical startup work. As fan-out falls (or point pressure rises), this naturally
         // stops admitting optional jobs. Required writes never consult it.
         return recent_scans_ && healthy_windows_ >= 2 && scan_pressure_share_ > 0.5;
     }
@@ -167,6 +165,10 @@ public:
         return best;
     }
     double ScanRate() const { return scan_rate_; }
+    double GetRate() const { return get_rate_; }
+    double ScanReadBytesPerSecond() const { return scan_read_bytes_per_sec_; }
+    double AvoidableScanBytesPerSecond() const { return avoidable_rate_ * 4096.0; }
+    // Pressure getters are BYTES/SECOND, not summed thread time or device load.
     double ScanPressureShare() const { return scan_pressure_share_; }
     double ScanPressure() const { return scan_pressure_; }
     double PointPressure() const { return point_pressure_; }
@@ -178,7 +180,8 @@ private:
     friend struct ScanFoldPolicyTestPeer;
     Sample previous_;
     double scan_pressure_share_ = 0, scan_pressure_ = 0, point_pressure_ = 0;
-    double scan_rate_ = 0, avoidable_rate_ = 0, pages_per_run_ = 0;
+    double scan_rate_ = 0, get_rate_ = 0, avoidable_rate_ = 0, pages_per_run_ = 0;
+    double scan_read_bytes_per_sec_ = 0;
     double scan_service_floor_ = 0, get_service_floor_ = 0;
     double cpu_utilization_ = 0, scan_service_ratio_ = 0, get_service_ratio_ = 0;
     uint32_t healthy_windows_ = 0;

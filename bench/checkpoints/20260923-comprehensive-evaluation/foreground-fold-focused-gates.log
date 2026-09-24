@@ -1,0 +1,272 @@
+Test project /mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build
+    Start  60: young_run_fold
+    Start  57: scan_fold_policy
+1/6 Test  #57: scan_fold_policy .................   Passed    0.00 sec
+    Start  58: scan_fold_accounting
+2/6 Test  #58: scan_fold_accounting .............   Passed    0.41 sec
+    Start  59: preterminal_fold
+3/6 Test  #59: preterminal_fold .................***Failed   30.24 sec
+[config] nofile soft=1024 -> 524288 hard=524288 fd_cache_capacity=unbounded
+[config] fold_idle_ms=50 fold_min_runs=2 scan_fold_demand=foreground_bytes idle_delay_scope=l0_close
+[memtable-shards] mode=fixed initial=1 maximum=1 shrink_confirmations=2
+[memtable-budget] mode=dynamic-reservations configured_bytes=8388608 usable_bytes=8388608 resident_pipeline_budget_bytes=100663296 compaction_workspace_budget_bytes=92274688 minimum_set_bytes=4194304 preferred_set_bytes=65536 shard_alignment_bytes=4096
+[flush-workspace] source=set-reservation fraction=1/1024 legacy_bytes=524288 minimum_set_reserved_bytes=4096
+[flush-sort] threads=1
+[trl-replay] files=0 hashes=0 skipped-uncommitted=0 skipped-retired=0 reclaimed-scratch-files=0 reclaimed-scratch-bytes=0 reclaimed-orphan-files=0 reclaimed-orphan-bytes=0 status=complete
+[compaction-executor] coordinators=1 range-workers=4 per-job-partitions=4 scheduling=least-active
+No buckets found in data directory.
+[compaction-read-pipeline] capacity=32 peak-kernel-inflight=0 submitted=0 completed=0 active=0
+[compaction-route-pipeline] workers=28 submitted=0 completed=0 active=0 peak-active=0 helper-tasks=0 helper-active=0 helper-peak-active=0 peak-queued=0 queue-wait=0s max-queue-wait=0ms worker-wall=0s worker-cpu=0s scratch-live-bytes=0 scratch-peak-bytes=0 scratch-write-bytes=0 scratch-read-bytes=0
+[trl-replay] files=0 hashes=0 skipped-uncommitted=0 skipped-retired=0 reclaimed-scratch-files=0 reclaimed-scratch-bytes=0 reclaimed-orphan-files=0 reclaimed-orphan-bytes=0 status=complete
+[trl-validate] structural validation disabled (set AXIOM_TRLMAP_VALIDATE=1)
+[trl-replay] derived-layout distinct=131928 query-pop-upper=135886 unified-k=22 levels=[20+2 20+2 20+2 10+12 17+5]
+[trl-replay] files=2 hashes=132096 skipped-uncommitted=0 skipped-retired=0 reclaimed-scratch-files=0 reclaimed-scratch-bytes=0 reclaimed-orphan-files=0 reclaimed-orphan-bytes=0 status=complete
+[config] nofile soft=524288 -> 524288 hard=524288 fd_cache_capacity=unbounded
+[config] fold_idle_ms=50 fold_min_runs=2 scan_fold_demand=foreground_bytes idle_delay_scope=l0_close
+[memtable-shards] mode=fixed initial=1 maximum=1 shrink_confirmations=2
+[memtable-budget] mode=dynamic-reservations configured_bytes=8388608 usable_bytes=8388608 resident_pipeline_budget_bytes=100663296 compaction_workspace_budget_bytes=92274688 minimum_set_bytes=4194304 preferred_set_bytes=65536 shard_alignment_bytes=4096
+[flush-workspace] source=set-reservation fraction=1/1024 legacy_bytes=524288 minimum_set_reserved_bytes=4096
+[flush-sort] threads=1
+[trl-replay] files=4 hashes=133120 skipped-uncommitted=0 skipped-retired=0 reclaimed-scratch-files=0 reclaimed-scratch-bytes=0 reclaimed-orphan-files=0 reclaimed-orphan-bytes=0 status=complete
+[compaction-executor] coordinators=1 range-workers=4 per-job-partitions=4 scheduling=least-active
+
+=== Bucket Metadata Summary ===
+Total buckets: 4
+
+Bucket: 13
+  Bucket number: 13
+  Prefix length: 2 bytes
+  Total pages: 24
+  Valid pages: 23 / 24
+  SSTables: 1
+    SSTable IDs: 0
+  Chunks: 2
+    Total separators (across all chunks): 21
+    Inter-chunk separators: 1
+    Compressed chunk data: 79 bytes (0.0771484 KB)
+  Memory usage:
+    Fence pointers: 0 bytes (0 KB)
+    Valid pages bitmap: 3 bytes (0.00292969 KB)
+    Chunks: 159 bytes (0.155273 KB)
+    Chunk separators: 8 bytes (0.0078125 KB)
+    SSTable IDs: 8 bytes (0.0078125 KB)
+    Total: 178 bytes (0.173828 KB, 0.000169754 MB)
+
+Bucket: 20
+  Bucket number: 20
+  Prefix length: 2 bytes
+  Total pages: 2710
+  Valid pages: 2691 / 2710
+  SSTables: 1
+    SSTable IDs: 0
+  Chunks: 169
+    Total separators (across all chunks): 2522
+    Inter-chunk separators: 168
+    Compressed chunk data: 7573 bytes (7.39551 KB)
+  Memory usage:
+    Fence pointers: 0 bytes (0 KB)
+    Valid pages bitmap: 339 bytes (0.331055 KB)
+    Chunks: 14333 bytes (13.9971 KB)
+    Chunk separators: 1343 bytes (1.31152 KB)
+    SSTable IDs: 8 bytes (0.0078125 KB)
+    Total: 16023 bytes (15.6475 KB, 0.0152807 MB)
+
+Bucket: 7
+  Bucket number: 7
+  Prefix length: 2 bytes
+  Total pages: 15
+  Valid pages: 13 / 15
+  SSTables: 1
+    SSTable IDs: 0
+  Chunks: 1
+    Total separators (across all chunks): 12
+    Inter-chunk separators: 0
+    Compressed chunk data: 43 bytes (0.0419922 KB)
+  Memory usage:
+    Fence pointers: 0 bytes (0 KB)
+    Valid pages bitmap: 2 bytes (0.00195312 KB)
+    Chunks: 83 bytes (0.0810547 KB)
+    Chunk separators: 0 bytes (0 KB)
+    SSTable IDs: 8 bytes (0.0078125 KB)
+    Total: 93 bytes (0.0908203 KB, 8.86917e-05 MB)
+
+Bucket: 6
+  Bucket number: 6
+  Prefix length: 2 bytes
+  Total pages: 11
+  Valid pages: 11 / 11
+  SSTables: 1
+    SSTable IDs: 0
+  Chunks: 1
+    Total separators (across all chunks): 10
+    Inter-chunk separators: 0
+    Compressed chunk data: 41 bytes (0.0400391 KB)
+  Memory usage:
+    Fence pointers: 0 bytes (0 KB)
+    Valid pages bitmap: 2 bytes (0.00195312 KB)
+    Chunks: 81 bytes (0.0791016 KB)
+    Chunk separators: 0 bytes (0 KB)
+    SSTable IDs: 8 bytes (0.0078125 KB)
+    Total: 91 bytes (0.0888672 KB, 8.67844e-05 MB)
+
+[compaction-read-pipeline] capacity=32 peak-kernel-inflight=0 submitted=0 completed=0 active=0
+[compaction-route-pipeline] workers=28 submitted=0 completed=0 active=0 peak-active=0 helper-tasks=0 helper-active=0 helper-peak-active=0 peak-queued=0 queue-wait=0s max-queue-wait=0ms worker-wall=0s worker-cpu=0s scratch-live-bytes=0 scratch-peak-bytes=0 scratch-write-bytes=0 scratch-read-bytes=0
+preterminal fold: tiny cohort was not absorbed into one resident preterminal run
+[SlabStats] class | block_sz | base | frontier | gap
+[SlabStats]    1  |     16   |    2 |        2 |   0
+[SlabStats]   13  |    208   |    2 |        2 |   0
+[SlabStats]   14  |    224   |    1 |        1 |   0
+[SlabStats]   15  |    240   |    1 |        1 |   0
+
+    Start 124: scan_merge_admission
+4/6 Test #124: scan_merge_admission .............   Passed    0.00 sec
+    Start 125: idle_fold
+5/6 Test  #60: young_run_fold ...................***Failed   30.96 sec
+[config] nofile soft=1024 -> 524288 hard=524288 fd_cache_capacity=unbounded
+[config] fold_idle_ms=50 fold_min_runs=2 scan_fold_demand=foreground_bytes idle_delay_scope=l0_close
+[memtable-shards] mode=fixed initial=1 maximum=1 shrink_confirmations=2
+[memtable-budget] mode=dynamic-reservations configured_bytes=8388608 usable_bytes=8388608 resident_pipeline_budget_bytes=100663296 compaction_workspace_budget_bytes=92274688 minimum_set_bytes=4194304 preferred_set_bytes=65536 shard_alignment_bytes=4096
+[flush-workspace] source=set-reservation fraction=1/1024 legacy_bytes=524288 minimum_set_reserved_bytes=4096
+[flush-sort] threads=1
+[trl-replay] files=0 hashes=0 skipped-uncommitted=0 skipped-retired=0 reclaimed-scratch-files=0 reclaimed-scratch-bytes=0 reclaimed-orphan-files=0 reclaimed-orphan-bytes=0 status=complete
+[compaction-executor] coordinators=1 range-workers=4 per-job-partitions=4 scheduling=least-active
+No buckets found in data directory.
+[compaction-read-pipeline] capacity=32 peak-kernel-inflight=0 submitted=0 completed=0 active=0
+[compaction-route-pipeline] workers=28 submitted=0 completed=0 active=0 peak-active=0 helper-tasks=0 helper-active=0 helper-peak-active=0 peak-queued=0 queue-wait=0s max-queue-wait=0ms worker-wall=0s worker-cpu=0s scratch-live-bytes=0 scratch-peak-bytes=0 scratch-write-bytes=0 scratch-read-bytes=0
+[trl-replay] files=0 hashes=0 skipped-uncommitted=0 skipped-retired=0 reclaimed-scratch-files=0 reclaimed-scratch-bytes=0 reclaimed-orphan-files=0 reclaimed-orphan-bytes=0 status=complete
+[trl-validate] structural validation disabled (set AXIOM_TRLMAP_VALIDATE=1)
+[trl-replay] derived-layout distinct=131928 query-pop-upper=135886 unified-k=22 levels=[20+2 20+2 20+2 15+7 17+5]
+[trl-replay] files=3 hashes=164864 skipped-uncommitted=0 skipped-retired=0 reclaimed-scratch-files=0 reclaimed-scratch-bytes=0 reclaimed-orphan-files=0 reclaimed-orphan-bytes=0 status=complete
+[config] nofile soft=524288 -> 524288 hard=524288 fd_cache_capacity=unbounded
+[config] fold_idle_ms=60000 fold_min_runs=2 scan_fold_demand=foreground_bytes idle_delay_scope=l0_close
+[memtable-shards] mode=fixed initial=1 maximum=1 shrink_confirmations=2
+[memtable-budget] mode=dynamic-reservations configured_bytes=8388608 usable_bytes=8388608 resident_pipeline_budget_bytes=100663296 compaction_workspace_budget_bytes=92274688 minimum_set_bytes=4194304 preferred_set_bytes=65536 shard_alignment_bytes=4096
+[flush-workspace] source=set-reservation fraction=1/1024 legacy_bytes=524288 minimum_set_reserved_bytes=4096
+[flush-sort] threads=1
+[trl-replay] files=5 hashes=165888 skipped-uncommitted=0 skipped-retired=0 reclaimed-scratch-files=0 reclaimed-scratch-bytes=0 reclaimed-orphan-files=0 reclaimed-orphan-bytes=0 status=complete
+[compaction-executor] coordinators=1 range-workers=4 per-job-partitions=4 scheduling=least-active
+
+=== Bucket Metadata Summary ===
+Total buckets: 5
+
+Bucket: 12
+  Bucket number: 12
+  Prefix length: 2 bytes
+  Total pages: 24
+  Valid pages: 23 / 24
+  SSTables: 1
+    SSTable IDs: 0
+  Chunks: 2
+    Total separators (across all chunks): 21
+    Inter-chunk separators: 1
+    Compressed chunk data: 79 bytes (0.0771484 KB)
+  Memory usage:
+    Fence pointers: 0 bytes (0 KB)
+    Valid pages bitmap: 3 bytes (0.00292969 KB)
+    Chunks: 159 bytes (0.155273 KB)
+    Chunk separators: 8 bytes (0.0078125 KB)
+    SSTable IDs: 8 bytes (0.0078125 KB)
+    Total: 178 bytes (0.173828 KB, 0.000169754 MB)
+
+Bucket: 20
+  Bucket number: 20
+  Prefix length: 2 bytes
+  Total pages: 2710
+  Valid pages: 2691 / 2710
+  SSTables: 1
+    SSTable IDs: 0
+  Chunks: 169
+    Total separators (across all chunks): 2522
+    Inter-chunk separators: 168
+    Compressed chunk data: 7573 bytes (7.39551 KB)
+  Memory usage:
+    Fence pointers: 0 bytes (0 KB)
+    Valid pages bitmap: 339 bytes (0.331055 KB)
+    Chunks: 14333 bytes (13.9971 KB)
+    Chunk separators: 1343 bytes (1.31152 KB)
+    SSTable IDs: 8 bytes (0.0078125 KB)
+    Total: 16023 bytes (15.6475 KB, 0.0152807 MB)
+
+Bucket: 7
+  Bucket number: 7
+  Prefix length: 2 bytes
+  Total pages: 15
+  Valid pages: 13 / 15
+  SSTables: 1
+    SSTable IDs: 0
+  Chunks: 1
+    Total separators (across all chunks): 12
+    Inter-chunk separators: 0
+    Compressed chunk data: 43 bytes (0.0419922 KB)
+  Memory usage:
+    Fence pointers: 0 bytes (0 KB)
+    Valid pages bitmap: 2 bytes (0.00195312 KB)
+    Chunks: 83 bytes (0.0810547 KB)
+    Chunk separators: 0 bytes (0 KB)
+    SSTable IDs: 8 bytes (0.0078125 KB)
+    Total: 93 bytes (0.0908203 KB, 8.86917e-05 MB)
+
+Bucket: 6
+  Bucket number: 6
+  Prefix length: 2 bytes
+  Total pages: 11
+  Valid pages: 11 / 11
+  SSTables: 1
+    SSTable IDs: 0
+  Chunks: 1
+    Total separators (across all chunks): 10
+    Inter-chunk separators: 0
+    Compressed chunk data: 41 bytes (0.0400391 KB)
+  Memory usage:
+    Fence pointers: 0 bytes (0 KB)
+    Valid pages bitmap: 2 bytes (0.00195312 KB)
+    Chunks: 81 bytes (0.0791016 KB)
+    Chunk separators: 0 bytes (0 KB)
+    SSTable IDs: 8 bytes (0.0078125 KB)
+    Total: 91 bytes (0.0888672 KB, 8.67844e-05 MB)
+
+Bucket: 13
+  Bucket number: 13
+  Prefix length: 2 bytes
+  Total pages: 678
+  Valid pages: 674 / 678
+  SSTables: 1
+    SSTable IDs: 0
+  Chunks: 43
+    Total separators (across all chunks): 631
+    Inter-chunk separators: 42
+    Compressed chunk data: 1928 bytes (1.88281 KB)
+  Memory usage:
+    Fence pointers: 0 bytes (0 KB)
+    Valid pages bitmap: 85 bytes (0.0830078 KB)
+    Chunks: 3648 bytes (3.5625 KB)
+    Chunk separators: 336 bytes (0.328125 KB)
+    SSTable IDs: 8 bytes (0.0078125 KB)
+    Total: 4077 bytes (3.98145 KB, 0.00388813 MB)
+
+[test-policy] eligible=0 scan-pressure-share=0.417709 rate=4666.94 cpu=0.0297397 scan-service=0.972408 get-service=1.19299
+[test-policy] eligible=0 scan-pressure-share=0.420908 rate=4696.9 cpu=0.029657 scan-service=0.997754 get-service=1.0551
+[test-policy] eligible=0 scan-pressure-share=0.420612 rate=4726.89 cpu=0.0295756 scan-service=1.0141 get-service=1.0119
+[test-policy] eligible=0 scan-pressure-share=0.420835 rate=4721.22 cpu=0.0298308 scan-service=0.986863 get-service=1.00939
+[test-policy] eligible=0 scan-pressure-share=0.42063 rate=4722.21 cpu=0.0296083 scan-service=1.01883 get-service=0.994115
+[compaction-read-pipeline] capacity=32 peak-kernel-inflight=0 submitted=0 completed=0 active=0
+[compaction-route-pipeline] workers=28 submitted=0 completed=0 active=0 peak-active=0 helper-tasks=0 helper-active=0 helper-peak-active=0 peak-queued=0 queue-wait=0s max-queue-wait=0ms worker-wall=0s worker-cpu=0s scratch-live-bytes=0 scratch-peak-bytes=0 scratch-write-bytes=0 scratch-read-bytes=0
+preterminal fold: old reader blocked independent replacement construction/publication
+[SlabStats] class | block_sz | base | frontier | gap
+[SlabStats]    1  |     16   |    1 |        1 |   0
+[SlabStats]    4  |     64   |    2 |        2 |   0
+[SlabStats]    5  |     80   |    1 |        1 |   0
+[SlabStats]   13  |    208   |    2 |        2 |   0
+[SlabStats]   14  |    224   |    1 |        1 |   0
+[SlabStats]   15  |    240   |    1 |        1 |   0
+
+6/6 Test #125: idle_fold ........................   Passed    5.74 sec
+
+67% tests passed, 2 tests failed out of 6
+
+Total Test time (real) =  36.41 sec
+
+The following tests FAILED:
+	 59 - preterminal_fold (Failed)
+	 60 - young_run_fold (Failed)
+Errors while running CTest

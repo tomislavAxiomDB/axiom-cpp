@@ -405,7 +405,12 @@ struct HeapLater {
 
 PageCache::Stats Database::GetPageCacheStats() const {
     if (!page_cache_) return PageCache::Stats{};
-    return page_cache_->GetStats();
+    auto stats = page_cache_->GetStats();
+    stats.target_bytes = cache_target_bytes_.load(std::memory_order_relaxed);
+    stats.write_headroom_bytes = cache_write_headroom_bytes_.load(std::memory_order_relaxed);
+    stats.fill_bytes_per_sec = cache_fill_bps_.load(std::memory_order_relaxed);
+    stats.drain_bytes_per_sec = cache_drain_bps_.load(std::memory_order_relaxed);
+    return stats;
 }
 
 Database::ScanStats Database::GetScanStats() const {
@@ -593,6 +598,12 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n) {
             k.busy_ns.fetch_add(ns, std::memory_order_relaxed);
 #endif
         }
+        // One update per issued wave, excluding cache bytes and independent
+        // of diagnostic builds. Never subtract counters updated at different
+        // operation boundaries to manufacture physical read traffic.
+        if (moved > 0)
+            scan_stat_device_bytes_.fetch_add(static_cast<uint64_t>(moved),
+                                             std::memory_order_relaxed);
     }
     scan_stat_waves_.fetch_add(1, std::memory_order_relaxed);
     for (size_t i = 0; i < n; ++i) {

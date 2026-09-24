@@ -1325,6 +1325,16 @@ void PrintScanStats(const axiom::Database* db, const char* phase,
   const uint64_t lookups = pc.hits + pc.misses;
   std::cerr << "[axiom-cache] phase=" << phase
             << " budget_mb=" << (pc.budget_bytes >> 20)
+            << " floor_bytes=" << pc.floor_bytes
+            << " elastic_bytes=" << pc.elastic_bytes
+            << " elastic_peak_bytes=" << pc.elastic_peak_bytes
+            << " elastic_control_bytes=" << pc.elastic_control_bytes
+            << " elastic_grows=" << pc.elastic_grows
+            << " elastic_shrinks=" << pc.elastic_shrinks
+            << " target_bytes=" << pc.target_bytes
+            << " write_headroom_bytes=" << pc.write_headroom_bytes
+            << " fill_bps=" << pc.fill_bytes_per_sec
+            << " drain_bps=" << pc.drain_bytes_per_sec
             << " slots=" << pc.slots
             << " resident=" << pc.resident
             << " hits=" << pc.hits
@@ -1368,6 +1378,7 @@ void AxiomDB::Init() {
   c.align_small_records = Bool(
       *props_, "axiom.align_small_records", c.align_small_records);
   c.page_cache_bytes = U64(*props_, "axiom.page_cache_bytes", c.page_cache_bytes);
+  c.page_cache_share_pipeline = Bool(*props_, "axiom.page_cache_share_pipeline", false);
   c.fold_idle_ms = U64(*props_, "axiom.fold_idle_ms", c.fold_idle_ms);
   c.fold_min_runs = U64(*props_, "axiom.fold_min_runs", c.fold_min_runs);
   c.fold_l0_min_runs = U64(*props_, "axiom.fold_l0_min_runs", c.fold_l0_min_runs);
@@ -1809,6 +1820,10 @@ void AxiomDB::Cleanup() {
               << ms.minimum_set_reservation_bytes
               << " reserved_bytes_now=" << ms.current_reserved_bytes
               << " reserved_bytes_peak=" << ms.peak_reserved_bytes
+              << " cache_reserved_bytes=" << ms.cache_reserved_bytes
+              << " cache_peak_reserved_bytes=" << ms.cache_peak_reserved_bytes
+              << " cache_reclaims=" << ms.cache_reclaims
+              << " cache_reclaim_ns=" << ms.cache_reclaim_ns
               << " live_reservations_now=" << ms.live_reservations
               << " live_reservations_peak=" << ms.peak_live_reservations
               << " last_set_reservation_bytes="

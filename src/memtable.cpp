@@ -748,12 +748,23 @@ bool Memtable::IsFull() const {
 MemtableSet::MemtableSet(size_t num_memtables, size_t max_size,
                          size_t expected_entry_bytes,
                          size_t max_resident_bytes,
-                         MemtableBudgetController::Reservation reservation)
+                         MemtableBudgetController::Reservation reservation,
+                         size_t flush_workspace_bytes)
     : resident_reservation_(std::move(reservation)),
+      flush_workspace_bytes_(flush_workspace_bytes),
       shard_owners_(new std::atomic<uint64_t>[num_memtables]),
       lease_epoch_(NextMemtableSetEpoch()),
       is_locked_(false),
       num_memtables_(num_memtables) {
+
+    if (flush_workspace_bytes_ != 0 &&
+        (!resident_reservation_ || num_memtables == 0 ||
+         flush_workspace_bytes_ >= resident_reservation_.bytes() ||
+         max_resident_bytes == 0 || max_resident_bytes >
+             (resident_reservation_.bytes() - flush_workspace_bytes_) /
+                 num_memtables)) {
+        throw std::invalid_argument("flush workspace is not funded by the set reservation");
+    }
 
     for (size_t i = 0; i < num_memtables; ++i)
         shard_owners_[i].store(0, std::memory_order_relaxed);
@@ -993,6 +1004,7 @@ bool MemtableSet::AreAllFull() const {
 Memtable::MemoryUsage MemtableSet::GetMemoryUsage() const {
     Memtable::MemoryUsage total;
     for (const Memtable* m : memtables_) total += m->GetMemoryUsage();
+    total.flush_workspace_reservation = flush_workspace_bytes_;
     return total;
 }
 

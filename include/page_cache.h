@@ -78,6 +78,16 @@ public:
         uint64_t inserts = 0;
         uint64_t evictions = 0;
         uint64_t drops = 0;       // pages removed by DropIncarnation
+        uint64_t floor_bytes = 0;
+        uint64_t elastic_bytes = 0;
+        uint64_t elastic_peak_bytes = 0;
+        uint64_t elastic_control_bytes = 0;
+        uint64_t elastic_grows = 0;
+        uint64_t elastic_shrinks = 0;
+        uint64_t target_bytes = 0;
+        uint64_t write_headroom_bytes = 0;
+        uint64_t fill_bytes_per_sec = 0;
+        uint64_t drain_bytes_per_sec = 0;
     };
 
     PageCache(size_t budget_bytes, size_t page_bytes = 4096)

@@ -58,6 +58,20 @@ class StopGuard(unittest.TestCase):
         self.assertTrue(stopped)
         self.assertNotIn("--user", calls)
 
+    def test_static_evaluation_service_keeps_exact_stop_guards(self):
+        unit = "axiom-ycsb-eval-static-synthetic-m1-on.service"
+        code, calls, stopped = self.run_guard(unit=unit)
+        self.assertEqual(code, 0)
+        self.assertTrue(stopped)
+        self.assertIn("--user stop " + unit, calls)
+        for changes in ({"expected_pid": "54321"}, {"started": "2026-09-21T05:11:00Z"},
+                        {"scope": "system"}, {"state": "FAILED"}):
+            with self.subTest(changes=changes):
+                code, calls, stopped = self.run_guard(unit=unit, **changes)
+                self.assertNotEqual(code, 0)
+                self.assertFalse(stopped)
+                self.assertNotIn("stop ", calls)
+
     def test_replacements_mismatches_and_terminal_state_are_rejected(self):
         for changes in ({"started": "2026-09-21T05:11:00Z"},
                         {"expected_pid": "54321"}, {"state": "STOPPED"},
@@ -68,6 +82,21 @@ class StopGuard(unittest.TestCase):
                 self.assertNotEqual(code, 0)
                 self.assertFalse(stopped)
                 self.assertNotIn("stop ", calls)
+
+    def test_competitor_evaluation_services_keep_exact_stop_guards(self):
+        for engine in ('splinter', 'rocks'):
+            unit = f'axiom-ycsb-eval-{engine}-mixed-synthetic.service'
+            code, calls, stopped = self.run_guard(unit=unit)
+            self.assertEqual(code, 0)
+            self.assertTrue(stopped)
+            self.assertIn('--user stop ' + unit, calls)
+            for changes in ({'expected_pid': '54321'}, {'started': '2026-09-21T05:11:00Z'},
+                            {'scope': 'system'}, {'state': 'FAILED'}):
+                with self.subTest(unit=unit, changes=changes):
+                    code, calls, stopped = self.run_guard(unit=unit, **changes)
+                    self.assertNotEqual(code, 0)
+                    self.assertFalse(stopped)
+                    self.assertNotIn('stop ', calls)
 
 
 if __name__ == "__main__":

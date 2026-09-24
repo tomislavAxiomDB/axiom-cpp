@@ -57,7 +57,8 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                                                TRLMap* trl_map,
                                                std::error_code& error,
                                                FlushSortExecutor* sort_executor = nullptr,
-                                               bool align_small_records = false);
+                                               bool align_small_records = false,
+                                               size_t reserved_workspace_bytes = 0);
 
 // Write accumulated pages to disk
 // pages_already_written: Number of pages already written to the file (for seeking to append position)

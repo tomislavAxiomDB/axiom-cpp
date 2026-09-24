@@ -1,0 +1,15 @@
+Test project /mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build
+    Start 101: shared_pipeline_cache_wal
+    Start 100: shared_pipeline_cache
+1/5 Test #100: shared_pipeline_cache ............   Passed   10.36 sec
+    Start  99: shared_page_cache
+2/5 Test #101: shared_pipeline_cache_wal ........   Passed   10.36 sec
+    Start 102: shared_pipeline_cache_coflush
+3/5 Test  #99: shared_page_cache ................   Passed    0.05 sec
+    Start 103: shared_pipeline_cache_fused
+4/5 Test #102: shared_pipeline_cache_coflush ....   Passed   10.36 sec
+5/5 Test #103: shared_pipeline_cache_fused ......   Passed   10.37 sec
+
+100% tests passed, 0 tests failed out of 5
+
+Total Test time (real) =  20.78 sec
