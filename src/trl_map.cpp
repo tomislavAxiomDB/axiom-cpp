@@ -5222,10 +5222,11 @@ TRLMap::PrepareLevelForActiveIncoming(
     *drain_hold_token = 0;
     active_population_bound = std::max<uint64_t>(1, active_population_bound);
     desired_keff = std::max<uint32_t>(1, desired_keff);
-    const uint32_t target_bsp = MemoryOptimalBitSpacePower(
-        active_population_bound, desired_keff);
+    if (desired_keff > 64u) return RegenerationCapacityResult::kImpossible;
+    uint32_t target_bsp = 0;
 
     auto observe = [&]() -> RegenerationCapacityResult {
+        target_bsp = 0;
         RcuReadGuard rcu;
         const Layout& lay = *rcu_dereference(layout_);
         if (level_idx >= lay.levels.size())
@@ -5247,30 +5248,36 @@ TRLMap::PrepareLevelForActiveIncoming(
              *fresh_output_value >= kTrlMaxValueId ||
              value_entries_[*fresh_output_value].load(std::memory_order_relaxed) != 0))
             return RegenerationCapacityResult::kImpossible;
-        const uint32_t field_k = level.cfg.bitSpacePower + level.cfg.lookaheadBits;
-        if (level.cfg.bitSpacePower >= target_bsp &&
-            (!fresh_output_value || field_k >= desired_keff))
-            return RegenerationCapacityResult::kReady;
-
-        const uint32_t promoted = target_bsp > level.cfg.bitSpacePower
-            ? target_bsp - level.cfg.bitSpacePower : 0u;
-        if (promoted > kMaxLazyWidenBitsPerMigration)
-            return RegenerationCapacityResult::kImpossible;
+        // The current global K describes new full-hash output, not the bits
+        // retained by older runs. The unconstrained byte optimum may consume
+        // a quotient bit that a live resident never stored. Restrict the cost
+        // search rather than aborting or pretending zero padding is evidence.
+        uint32_t promoted_budget = kMaxLazyWidenBitsPerMigration;
         for (size_t vi = 0; vi < level.value_widths.size(); ++vi) {
-            if (level.value_widths[vi] >= promoted) continue;
             const uint32_t value =
                 static_cast<uint32_t>(level.cfg.valueMin) + vi;
             if (value < kTrlMaxValueId &&
                 value_entries_[value].load(std::memory_order_relaxed) == 0) {
                 continue;
             }
-            return RegenerationCapacityResult::kImpossible;
+            promoted_budget = std::min<uint32_t>(
+                promoted_budget, level.value_widths[vi]);
         }
+        if (level.cfg.alt_width_active)
+            promoted_budget = std::min<uint32_t>(
+                promoted_budget, level.cfg.alt_width);
+        target_bsp = std::max<uint32_t>(level.cfg.bitSpacePower,
+            MemoryOptimalBitSpacePower(active_population_bound, desired_keff,
+                level.cfg.bitSpacePower + promoted_budget));
+        const uint32_t field_k = level.cfg.bitSpacePower + level.cfg.lookaheadBits;
+        if (level.cfg.bitSpacePower >= target_bsp && field_k >= desired_keff)
+            return RegenerationCapacityResult::kReady;
         return RegenerationCapacityResult::kDeferred;
     };
 
     const RegenerationCapacityResult before = observe();
-    if (before != RegenerationCapacityResult::kDeferred) return before;
+    if (before != RegenerationCapacityResult::kDeferred || target_bsp == 0)
+        return before;
 
     // Compaction owns this preparation, but it must not queue an exclusive
     // width writer behind another route sweep: the scheduler drops the claim
@@ -5411,10 +5418,12 @@ bool TRLMap::WidenLevelBitspace(size_t level_index, bool blocking,
             std::min<uint32_t>(quotient_bsp_target, 60u),
             bsp_old + kMaxLazyWidenBitsPerMigration);
     }
-    if (fresh_output_value && quotient_bsp_target <= bsp_old)
+    if (lazy_regeneration_widen && !full_hash_regeneration &&
+        quotient_bsp_target != 0 && quotient_bsp_target <= bsp_old)
         bsp_new = bsp_old;  // Field-only K increase: no speculative quotient growth.
     if (bsp_new < bsp_old || bsp_new > 60u ||
-        (bsp_new == bsp_old && !fresh_output_value)) return false;
+        (bsp_new == bsp_old &&
+         (!lazy_regeneration_widen || full_hash_regeneration))) return false;
     const uint32_t promoted_bits = bsp_new - bsp_old;
 
     // Regeneration-debt gate: widening promotes each entry's top VALID
@@ -5423,6 +5432,8 @@ bool TRLMap::WidenLevelBitspace(size_t level_index, bool blocking,
     // (NotifyBucketCreated) is what re-enables widening once debt accumulates.
     {
         const LevelState& level = cur->levels[level_index];
+        if (level.cfg.alt_width_active && level.cfg.alt_width < promoted_bits)
+            return false;
         for (size_t vi = 0; vi < level.value_widths.size(); ++vi) {
             if (level.value_widths[vi] >= promoted_bits) continue;
             const uint32_t value =
@@ -6607,9 +6618,11 @@ void TRLMap::RebuildLayoutForConfigs(const std::vector<LevelConfig>& new_cfgs,
                 mig->staging_levels[wi].cfg.bitSpacePower;
             if (new_width < old_width ||
                 (new_width == old_width &&
-                 (!lazy_regeneration_widen || !fresh_output_value))) {
+                 (!lazy_regeneration_widen || full_hash_regeneration ||
+                  mig->staging_levels[wi].cfg.lookaheadBits <=
+                      cur->levels[wi].cfg.lookaheadBits))) {
                 throw std::invalid_argument(
-                    "TRLMap: widened level did not grow quotient width");
+                    "TRLMap: widened level grew neither quotient nor remainder field");
             }
             const uint32_t promoted_bits = new_width - old_width;
             // Every entry loses its promoted valid prefix to the slot index.
@@ -7086,6 +7099,12 @@ static int ComputeGlobalContractK(uint64_t distinct_hashes, double query_p) {
 
 uint8_t TRLMap::MemoryOptimalBitSpacePower(uint64_t physical_entries,
                                             uint32_t contract_keff) {
+    return MemoryOptimalBitSpacePower(physical_entries, contract_keff, 60u);
+}
+
+uint8_t TRLMap::MemoryOptimalBitSpacePower(uint64_t physical_entries,
+                                            uint32_t contract_keff,
+                                            uint32_t max_quotient_bits) {
     // A legal layout has at least one 2^10-slot chunk and at least one
     // lookahead bit.  For tiny contracts the structural floor necessarily
     // carries more than the requested K; this matches the existing layout
@@ -7096,7 +7115,8 @@ uint8_t TRLMap::MemoryOptimalBitSpacePower(uint64_t physical_entries,
 
     const uint32_t min_bsp = std::max<uint32_t>(
         kMinBsp, contract_keff > 56u ? contract_keff - 56u : kMinBsp);
-    const uint32_t max_bsp = std::min<uint32_t>(60u, contract_keff - 1u);
+    const uint32_t max_bsp = std::min({60u, contract_keff - 1u,
+                                      std::max(kMinBsp, max_quotient_bits)});
     if (min_bsp > max_bsp) return static_cast<uint8_t>(kMinBsp);
 
     using Cost = unsigned __int128;

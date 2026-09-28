@@ -23,9 +23,19 @@ namespace ycsbc {
 
 class Measurements {
  public:
+  virtual ~Measurements() = default;
   virtual void Report(Operation op, uint64_t latency) = 0;
   virtual std::string GetStatusMsg() = 0;
   virtual void Reset() = 0;
+};
+
+// Optional cross-cast interface. Keep Measurements' definition/vtable intact
+// for qualified native adapter objects. DBWrapper resolves this once at setup,
+// never with a per-operation dynamic_cast.
+class ReadOutcomeMeasurements {
+ public:
+  virtual ~ReadOutcomeMeasurements() = default;
+  virtual void ReportReadResult(uint64_t latency, DB::Status status) = 0;
 };
 
 // Diagnostic-only sink used to measure YCSB's shared measurement overhead.

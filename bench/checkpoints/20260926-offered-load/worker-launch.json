@@ -1,0 +1,37 @@
+{
+  "root": "/home/ubuntu/axiom-offered-workers.20260926.qkfq2w78",
+  "unit": "axiom-ycsb-offered-workers-qkfq2w78.service",
+  "workers": [
+    16,
+    32,
+    64
+  ],
+  "grids": {
+    "C": [
+      100000,
+      200000,
+      350000,
+      500000,
+      650000,
+      800000
+    ],
+    "M1": [
+      100000,
+      200000,
+      300000,
+      400000,
+      500000,
+      650000
+    ]
+  },
+  "order": [
+    "axiom-on",
+    "rocks",
+    "splinter"
+  ],
+  "predecessor": "/home/ubuntu/axiom-offered-curves.20260926.hh85prv6/m1.m1-hh85prv6/runs/splinter-m1-hh85prv6",
+  "reused_96": "/home/ubuntu/axiom-offered-resume.20260926.nvzgpgtk",
+  "no_stop_request": true,
+  "authorization": "2026-09-23 comprehensive evaluation Stage3",
+  "parent_evaluation_complete": false
+}

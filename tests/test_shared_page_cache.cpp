@@ -243,6 +243,28 @@ void Policy() {
     Check(light.target_bytes > 0, "light writes barred borrowing despite ample headroom");
 }
 
+void IdleTailPolicy() {
+    using Policy = axiom::PipelineCachePolicy;
+    using Mode = Policy::IdleTailPolicy;
+    auto retain = [](Mode mode, size_t pipeline, size_t minimum, size_t tail,
+                     bool records = true, bool full = false, bool forced = false) {
+        return Policy::RetainIdleTail(mode, pipeline, minimum, tail, records, full, forced);
+    };
+    Check(retain(Mode::kRetainBounded, 608, 120, 360), "bounded tail was discarded");
+    Check(!retain(Mode::kDrain, 608, 120, 360), "legacy drain policy retained a tail");
+    Check(retain(Mode::kRetainBounded, 608, 120, 488), "exact successor headroom rejected");
+    Check(!retain(Mode::kRetainBounded, 608, 120, 489), "tail stranded successor capacity");
+    Check(!retain(Mode::kRetainBounded, 608, 120, 608), "full pipeline was pinned");
+    Check(!retain(Mode::kRetainBounded, 120, 120, 120), "single-generation pipeline pinned");
+    Check(!retain(Mode::kRetainBounded, 608, 120, 360, false), "empty tail retained");
+    Check(!retain(Mode::kRetainBounded, 608, 120, 360, true, true), "full tail retained");
+    Check(!retain(Mode::kRetainBounded, 608, 120, 360, true, false, true),
+          "explicit flush boundary overridden");
+    Check(!retain(Mode::kRetainBounded, 0, 120, 360) &&
+          !retain(Mode::kRetainBounded, 608, 0, 360) &&
+          !retain(Mode::kRetainBounded, 608, 120, 0), "invalid budget geometry retained");
+}
+
 void FacadeLifetime() {
     std::shared_ptr<Elastic> survivor;
     {
@@ -281,7 +303,7 @@ void FailedDiscardKeepsChargeAndInvalidatesPages() {
 int main() {
     try {
         AccountingAndFloor(); OptionalZeroFloor(); CopyLifetimeAndIndependentProgress();
-        CopiesDuringResize(); Policy(); FacadeLifetime();
+        CopiesDuringResize(); Policy(); IdleTailPolicy(); FacadeLifetime();
         FailedDiscardKeepsChargeAndInvalidatesPages();
         std::cout << "shared cache: floor, byte bounds, physical reclaim, independent progress, "
                      "concurrent copies, pressure policy and lifetimes passed\n";

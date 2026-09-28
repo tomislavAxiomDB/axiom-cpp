@@ -246,6 +246,13 @@ struct DatabaseConfig {
     // and existing live-set promises are never borrowed. Off preserves legacy
     // fixed-cache behavior and creates no cache-management thread.
     bool page_cache_share_pipeline = false;
+
+    // Opt-in alternative to the legacy idle-tail flush. Retain only a partial
+    // active set whose full reservation leaves one viable successor available.
+    // Already sealed work always drains; normal rotation/ForceFlush/Shutdown
+    // retain their existing authority. This does not change cache granularity.
+    PipelineCachePolicy::IdleTailPolicy page_cache_idle_tail_policy =
+        PipelineCachePolicy::IdleTailPolicy::kDrain;
     
     // Number of valid pages per chunk for fence pointer indexing (default: 1024)
     size_t chunk_num_pages = 1024;
@@ -447,6 +454,8 @@ struct DatabaseConfig {
     // benefit signal. Required capacity progress is independent of this policy.
     // 0 = off (default).
     size_t fold_idle_ms = 0;
+    // Actual merge inputs, including an absorbed destination resident. One
+    // source plus one resident reduces fan-in; a single-source promotion does not.
     size_t fold_min_runs = 2;
     // Idle L0 close: with the fold active and the write path quiet, an OPEN L0
     // generation holding >= fold_l0_min_runs logical slots is completed by
@@ -697,7 +706,12 @@ public:
     // Useful for testing and ensuring data is persisted to disk
     void ForceFlush();
     
-    // Shutdown database gracefully (wait for all flushes to complete)
+    // Once foreground clients have stopped, prevent new optional compactions
+    // before collecting close-time diagnostics or waiting on other owners.
+    // Idempotent; performs no flush/drain and does not stop workers. The caller
+    // must still call Shutdown (also invoked by the destructor).
+    void BeginShutdown();
+    // Graceful durability boundary: close admission, flush and drain, then join.
     void Shutdown();
 
     // True only when terminal shutdown canceled an exact route transfer after
@@ -941,11 +955,18 @@ public:
     // "work remains" cannot mean two different things in the two places.
     bool TierWantsMerge(uint32_t tier) const;
     // No outstanding write maintenance AND serviceable foreground byte demand.
+    // Close disables admission under compacting_mutex_; both disk-fold and
+    // voluntary L0-close claims recheck this predicate under that same lock.
     // All legal topology choices are compared together before any claim.
     bool IdleFoldEligible() const;
     void ObserveScanFoldPolicy(uint64_t now_ns) const;
     bool UpstreamNeedsRoom(uint32_t tier) const;
     bool CanGrowYoungPreterminal(uint32_t feeder_tier) const;
+    // Scan-funded growth is legal at every disk edge, including complete L0
+    // generations. Required penultimate progress retains its existing owner.
+    bool CanGrowYoungResident(uint32_t feeder_tier, bool scan_driven,
+                              bool grouped = false) const;
+    bool RollingPreterminalNeedsMass() const;
     // Completes an open L0 generation while idle (see fold_l0_min_runs).
     // Returns true when a set was sealed for that purpose.
     struct IdleL0ClosePlan {
@@ -954,6 +975,7 @@ public:
         uint32_t filled = 0;
         ScanFoldPolicy::Target target;
         uint64_t geometry_epoch = 0;
+        uint64_t resident_pages = 0; // already priced optional L0 growth, or 0
     };
     // Caller holds active_set_mutex_ (shared for planning, exclusive for claim).
     bool PlanIdleL0CloseLocked(IdleL0ClosePlan* plan) const;
@@ -965,9 +987,20 @@ public:
     std::atomic<uint64_t> stat_idle_folds_{0};
     mutable std::mutex scan_fold_mutex_;
     mutable ScanFoldPolicy scan_fold_policy_;
+    mutable uint64_t scan_fold_sample_ns_ = 0; // Guarded by scan_fold_mutex_.
+    // Fixed per-database, cache-line-separated foreground counters. Reuse
+    // the existing writer ordinal; no new TLS registration, global hot line,
+    // per-record state, or per-Put clock. Collisions remain atomic above128
+    // concurrent writers, with no client-count cap.
+    struct alignas(64) ForegroundWriteCounter {
+        std::atomic<uint64_t> operations{0}, bytes{0};
+    };
+    std::array<ForegroundWriteCounter, 128> foreground_write_counters_{};
     // generation+1; an early L0 close selects its flush/promotion. Do not let
     // downstream fusion expand it beyond the selected topology target.
     std::atomic<uint64_t> scan_optional_l0_generation_{0};
+    // A bound for this pending, already admitted job, not accumulated credit.
+    std::atomic<uint64_t> scan_optional_l0_resident_pages_{0};
     // True when the oldest L0 generation has every slot represented by either
     // a complete disk run or a sealed set still in the flush queue.  This is
     // the single demand predicate for fused L0: both L0 scheduling and the
@@ -1060,6 +1093,8 @@ private:
     friend struct ScanCoverageTestPeer;
     friend struct YoungRunFoldTestPeer;
     friend struct RollingResidentFoldTestPeer;
+    friend struct RollingSizingTestPeer;
+    friend struct GroupedScanFoldTestPeer;
     friend struct ScanFoldPolicyTestPeer;
     friend struct SharedPipelineCacheTestPeer;
 
@@ -1105,6 +1140,7 @@ private:
     // Read-only transition drains partial flush cohorts without preallocating
     // another writer generation. Cleared by actual writer activity/activation.
     std::atomic<bool> cache_idle_write_drain_{false};
+    std::atomic<size_t> cache_idle_retained_tail_bytes_{0};
     // Assigned at MemtableSet creation, before parallel flush completion can
     // reorder runs. Physical IDs are recyclable and are never an age source.
     std::atomic<uint64_t> next_l0_set_ordinal_{0};
@@ -1268,6 +1304,10 @@ private:
     // Background flush threads
     std::unique_ptr<FlushSortExecutor> flush_sort_executor_;
     std::vector<std::thread> flush_threads_;
+    // Separate from worker termination: close must still flush, finish admitted
+    // jobs and perform required promotions. Published under compacting_mutex_
+    // before any close-time wait; stale optional plans cannot cross this gate.
+    std::atomic<bool> optional_compaction_closed_{false};
     std::atomic<bool> shutdown_flag_;
     std::atomic<bool> routing_state_requires_reopen_{false};
 
@@ -1534,6 +1574,7 @@ private:
     void StopPageCacheThread();
     bool SamplePipelineCache(PipelineCachePolicy::Sample& sample) const;
     bool TryReleaseIdleWritePipeline(uint64_t observed_write_sequence);
+    bool TryRearmIdleWritePipeline();
     static uint64_t CacheMemtableBytes(const MemtableSet* set);
     // Serialized by bucket_metadata_mutex_. Zero is reserved for metadata that
     // has not yet crossed the publication boundary.
@@ -2044,7 +2085,10 @@ private:
         uint16_t new_bucket = 0;
         BucketMetadataRanges ranges;
     } bottom_transition_;
-    BottomTransition young_transition_;
+    // Metadata-lock protected, one entry per active selected-value fold.
+    // Disjoint tiers must not overwrite a single global transition. Size is
+    // bounded by claimed compactions, never by keys or physical entries.
+    absl::flat_hash_map<uint16_t, BottomTransition> young_transitions_;
     // Logical value -> complete physical generation, guarded by metadata
     // mutex. Run-sized only; scans continue to lease physical metadata images.
     absl::flat_hash_map<uint16_t, uint16_t> run_generation_bindings_;

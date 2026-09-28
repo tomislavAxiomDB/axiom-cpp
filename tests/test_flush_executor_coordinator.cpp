@@ -108,9 +108,13 @@ void CheckConcurrentCallers() {
                     ++coordinators;
                     cv.notify_all();
                     // Do not wait for every queued ordinal: only two physical
-                    // workers exist. Each caller releases its own initial wave.
+                    // workers exist. Establish actual overlap before releasing
+                    // any initial wave. Otherwise a legal scheduler can finish
+                    // every tiny task on one worker before the second runs,
+                    // making the later peak==2 assertion nondeterministic.
                     const bool okay = Wait(cv, lock, [&] {
                         return coordinators == callers.size() &&
+                               peak.load() == 2 &&
                                states[job].entered != 0;
                     });
                     states[job].release = true;

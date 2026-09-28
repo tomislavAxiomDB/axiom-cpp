@@ -23,6 +23,25 @@ unconsumed L0 ordinal, preventing generation holes. Thus essentially the whole
 pipeline can serve cache during sustained read-only operation (slab rounding
 still applies). Fold workspace is a separate, non-borrowable partition.
 
+An experimental alternative is `axiom.page_cache_idle_tail_policy=retain-bounded`
+(`DatabaseConfig::page_cache_idle_tail_policy`, default `drain`). It retains one
+nonempty, still-writable active tail only if its **full reservation** leaves at
+least one viable successor's capacity. It still releases unused prepared sets
+and unblocks partial immutable/co-flush batches. Full tails, empty tails and
+explicit flush/close boundaries retain normal draining behavior. Returning writes
+reuse the retained tail; the sampler rearms background successor preparation,
+and ordinary rotation remains an independent slow-path fallback. No new per-Put
+counter, lock or allocation is introduced.
+
+This first candidate does not shrink a live generation's growth promise and
+is not a KV/row cache. It can therefore lend less memory than the `drain` policy;
+that is visible in the memory ledger, not hidden as free capacity. Keeping the
+promise avoids allowing a returning writer to allocate against already-lent
+bytes. Unused reservations can only become shareable through a separately
+qualified shrink/readmission design. A retained dirty WAL-off tail has no new
+abrupt-exit durability guarantee: graceful Shutdown/ForceFlush still publishes
+it, while WAL-enabled operation retains the existing WAL recovery contract.
+
 The invariant, under the admission lock, is:
 
 ```

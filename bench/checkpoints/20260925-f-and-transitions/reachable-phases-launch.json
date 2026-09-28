@@ -1,0 +1,17 @@
+{
+  "old_queue_pid": "3677512",
+  "old_queue_ticks": "73285251",
+  "root": "/home/ubuntu/axiom-reachable-phases-on.20260925.mu1w25vt",
+  "candidate": "reachable-sharing-on-sequence",
+  "binary_sha256": "26bc29542b356a4e89c629e15d366f2c9af713bb28b464cea9a6ffd0372e39e6",
+  "predecessor": "/home/ubuntu/axiom-reachable-mixed-5b.20260925.dm_94u80",
+  "old_queue": "axiom-ycsb-eval-static-reachable-queue-dm-94u80.service",
+  "records": 5000000000,
+  "sharing": true,
+  "schedule": "C:300000,A:300000,E:300000,M1:300000,C:300000",
+  "seed": 20260925,
+  "queue_unit": "axiom-ycsb-eval-static-reachable-phases-queue-mu1w25vt.service",
+  "arm_unit": "axiom-ycsb-eval-static-reachable-phases-on-mu1w25vt.service",
+  "authorization": "User2026-09-25: After this, do a sharing-on run of the workload sequence.",
+  "native_stop_authorized": false
+}

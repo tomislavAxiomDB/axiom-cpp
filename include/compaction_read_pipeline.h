@@ -6,6 +6,7 @@
 #include <sys/types.h>
 
 namespace axiom {
+class OptionalCompactionIo;
 
 // Database-wide asynchronous input-read service for cooperative compaction.
 // The service owns one io_uring completion thread, regardless of merge fan-in
@@ -35,7 +36,8 @@ public:
     CompactionReadPipeline& operator=(const CompactionReadPipeline&) = delete;
 
     bool available() const noexcept;
-    Token Submit(int fd, void* buffer, size_t bytes, off_t offset);
+    Token Submit(int fd, void* buffer, size_t bytes, off_t offset,
+                 OptionalCompactionIo* optional_io = nullptr);
     ssize_t Wait(Token token);
     Stats GetStats() const;
 

@@ -1,0 +1,17 @@
+{
+  "root": "/home/ubuntu/axiom-burst-phases.20260925.lqc1bp_g",
+  "unit": "axiom-ycsb-eval-static-bursts-queue-lqc1bp-g.service",
+  "order": [
+    "axiom-on",
+    "axiom-off",
+    "rocks",
+    "splinter"
+  ],
+  "schedule": "C:300000,A:30000,C:150000,A:30000,C:150000,A:30000,M1:300000,C:300000",
+  "seed": 2026092502,
+  "records": 5000000000,
+  "predecessor": "/home/ubuntu/axiom-continuous-phases.20260925.pycz0c0q/runs/splinter-pycz0c0q",
+  "authorization": "authorized comprehensive evaluation, Stage2 short write bursts",
+  "no_stop_request": true,
+  "parent_evaluation_complete": false
+}

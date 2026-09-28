@@ -1,0 +1,27 @@
+{
+  "root": "/home/ubuntu/axiom-f-sharing.20260925.a0yqq3lt",
+  "tag": "a0yqq3lt",
+  "unit": "axiom-ycsb-eval-static-f-pair-a0yqq3lt.service",
+  "order": [
+    "F-off",
+    "F-on"
+  ],
+  "binary_sha256": "40152fdd419176f6c6fa505a1a33c36aa39fd32ab316c718c5b1a2974103366f",
+  "predecessor": "/home/ubuntu/axiom-close-m1-off.20260925.0ci6i5wg",
+  "argv": [
+    "systemd-run",
+    "--user",
+    "--quiet",
+    "--collect",
+    "--unit=axiom-ycsb-eval-static-f-pair-a0yqq3lt.service",
+    "--property=Type=exec",
+    "--property=KillMode=control-group",
+    "/usr/bin/python3",
+    "-B",
+    "/home/ubuntu/axiom-f-sharing.20260925.a0yqq3lt/f_campaign.py",
+    "--continue",
+    "/home/ubuntu/axiom-f-sharing.20260925.a0yqq3lt"
+  ],
+  "no_stop_request": true,
+  "authorization": "User2026-09-25: finish F sharing comparison, then target3 continuous phases."
+}

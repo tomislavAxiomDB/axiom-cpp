@@ -36,6 +36,10 @@ class DB {
   /// Initializes any state for accessing this DB.
   ///
   virtual void Init() { }
+  // Optional adapter preflight and load-to-run preparation. Preparation is
+  // called only after load clients exit, never between timed workload phases.
+  virtual void ValidateConfiguration() { }
+  virtual void PrepareForRun() { }
   ///
   /// Clears any state for accessing this DB.
   ///

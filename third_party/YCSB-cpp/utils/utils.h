@@ -48,17 +48,38 @@ inline uint64_t FNVHash64(uint64_t val) {
 
 inline uint64_t Hash(uint64_t val) { return FNVHash64(val); }
 
-inline uint32_t ThreadLocalRandomInt() {
+inline std::minstd_rand &ThreadLocalIntEngine() {
   static thread_local std::random_device rd;
   static thread_local std::minstd_rand rn(rd());
-  return rn();
+  return rn;
+}
+
+inline std::minstd_rand &ThreadLocalDoubleEngine() {
+  static thread_local std::random_device rd;
+  static thread_local std::minstd_rand rn(rd());
+  return rn;
+}
+
+inline std::mt19937_64 &ThreadLocalUniformEngine() {
+  static thread_local std::mt19937_64 rn(std::random_device{}());
+  return rn;
+}
+
+// Opt-in deterministic client streams. Static workloads retain random seeds.
+// Seed every generator family, not only the operation-selection generator.
+inline void SeedThreadLocalRandom(uint64_t seed) {
+  ThreadLocalIntEngine().seed(FNVHash64(seed ^ 0x243f6a8885a308d3ULL));
+  ThreadLocalDoubleEngine().seed(FNVHash64(seed ^ 0x13198a2e03707344ULL));
+  ThreadLocalUniformEngine().seed(FNVHash64(seed ^ 0xa4093822299f31d0ULL));
+}
+
+inline uint32_t ThreadLocalRandomInt() {
+  return ThreadLocalIntEngine()();
 }
 
 inline double ThreadLocalRandomDouble() {
-  static thread_local std::random_device rd;
-  static thread_local std::minstd_rand rn(rd());
   static thread_local std::uniform_real_distribution<double> uniform(0.0, 1.0);
-  return uniform(rn);
+  return uniform(ThreadLocalDoubleEngine());
 }
 
 ///

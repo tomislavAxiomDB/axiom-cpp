@@ -19,6 +19,7 @@ class Memtable;
 class MemtableBudgetController;
 class FlushSortExecutor;
 class CompactionExecutor;
+class OptionalCompactionIo;
 
 // A sealed, still-memory-resident generation consumed directly by a
 // size-tiered promotion. Inputs must be ordered oldest to newest. The merge
@@ -45,11 +46,18 @@ struct CompactionSourceFusion {
     // lower runs while retaining the K-cursor allowance of the ordinary
     // downstream merge (whose last cursor would be the upstream output).
     size_t lower_disk_input_count = 0;
+    // Scan-funded grouping may consume further fully owned disk levels. The
+    // caller claims the intervening tiers as well; empty levels buy no budget.
+    std::vector<uint32_t> additional_source_levels;
+    // Unlike exact-K, a grouped source need not contain K-1 lower runs. The
+    // same explicit unfused reader allowance still bounds every input cursor.
+    bool grouped = false;
 };
 
-// Fold an upstream cohort into the destination's sole resident run before
-// both destination slots fill. The other EXISTING destination value names
-// the fresh output; the resident value is retired, never reused in place.
+// Fold an upstream cohort into one (youngest) destination resident. A free
+// EXISTING destination value names the fresh output, or a full destination
+// uses a physical generation of the selected stable logical value. All
+// other destination values survive; the routing window never expands.
 // The caller owns both tiers and their complete immutable input generations.
 // Streaming exact provenance replaces the resident value without resetting
 // the destination level or borrowing another routing value/reader allowance.
@@ -361,7 +369,14 @@ std::optional<BucketMetadata> CompactRuns(
     const CompactionSourceFusion* source_fusion = nullptr,
     // Fresh-value consolidation into a two-slot destination. Mutually
     // exclusive with source fusion, memory inputs, and stable-bottom identity.
-    const CompactionDestinationFold* destination_fold = nullptr);
+    const CompactionDestinationFold* destination_fold = nullptr,
+    // Optional foreground-funded jobs only. Every range drains its queued I/O
+    // before returning; the caller retains this object through that barrier.
+    OptionalCompactionIo* optional_io = nullptr,
+    // Complete above-bottom disk cohort -> fresh value in the SAME tier.
+    // Exact streaming provenance retires old values; never reset that level.
+    // No extra logical slot, full-destination generation, or live TRL reads.
+    bool same_tier_coalescence = false);
 
 // First key of an sstable file (partition-splitter source; empty on error).
 std::vector<uint8_t> SstableFirstKey(const std::string& sst_path);

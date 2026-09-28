@@ -1,0 +1,45 @@
+{
+  "root": "/home/ubuntu/axiom-cache-frontier.20260926.mrcqggdj",
+  "unit": "axiom-ycsb-cache-frontier-mrcqggdj.service",
+  "predecessor": "/home/ubuntu/axiom-offered-workers.20260926.qkfq2w78",
+  "cache_bytes": {
+    "intermediate": {
+      "axiom": 4294967296,
+      "rocks": 2147483648,
+      "splinter": 10737418240
+    },
+    "larger": {
+      "axiom": 8589934592,
+      "rocks": 6442450944,
+      "splinter": 15032385536
+    }
+  },
+  "grids": {
+    "C": [
+      100000,
+      200000,
+      350000,
+      500000,
+      650000,
+      800000
+    ],
+    "M1": [
+      100000,
+      200000,
+      300000,
+      400000,
+      500000,
+      650000
+    ]
+  },
+  "order": [
+    "axiom-on",
+    "rocks",
+    "splinter"
+  ],
+  "workers": 96,
+  "load_workers": 16,
+  "no_stop_request": true,
+  "authorization": "comprehensive evaluation Stage4; continuation2026-09-26",
+  "parent_evaluation_complete": false
+}

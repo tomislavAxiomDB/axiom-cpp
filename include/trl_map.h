@@ -793,7 +793,10 @@ public:
     // routes resident in the destination plus routes consumed by that active
     // compaction; it is never a tier-lifetime or future-run reservation.
     //
-    // A required quotient growth is published as the same parent-local lazy
+    // Choose byte-minimal REACHABLE geometry: live values' actual valid bits
+    // bound quotient growth. A larger desired K may require a wider remainder
+    // field instead; allocating that field never regenerates resident bits.
+    // Quotient growth is published as the same parent-local lazy
     // migration used by the governor. Compaction route batches split the old
     // parents they touch and immediately write into the successors, allowing
     // the migration to run inside the producing compaction instead of as a
@@ -803,6 +806,8 @@ public:
     // contract width in the successor snapshot; old residents keep their
     // known bits. A K-only increase uses the same parent-local migration with
     // one successor per parent, not a serial whole-level repack.
+    // Without a fresh value, field growth preserves every value width; the
+    // caller's later full-hash refresh owns any resident precision increase.
     RegenerationCapacityResult PrepareLevelForActiveIncoming(
         uint32_t level_idx, uint64_t active_population_bound,
         uint32_t desired_keff, uint64_t* drain_hold_token,
@@ -893,6 +898,11 @@ public:
     // candidates and therefore do not affect the minimizing bsp.
     static uint8_t MemoryOptimalBitSpacePower(uint64_t physical_entries,
                                                uint32_t contract_keff);
+    // Same cost minimization restricted to reachable quotient widths. The
+    // structural 2^10-slot floor still applies; K is not reduced by this cap.
+    static uint8_t MemoryOptimalBitSpacePower(uint64_t physical_entries,
+                                               uint32_t contract_keff,
+                                               uint32_t max_quotient_bits);
     // Persist the population-derived K high-water mark across a geometric
     // layout publication/restart.  Physical tier birth must never advance this
     // value: K is a cardinality contract, not a tier-depth contract.  The

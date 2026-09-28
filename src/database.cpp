@@ -6,6 +6,7 @@
 #include <cmath>
 #include <pthread.h>
 #include "database.h"
+#include "optional_compaction_io.h"
 #include "phase_trace.h"
 #include "wal_write_pipeline.h"
 #include "write_pace_sleep.h"
@@ -19,6 +20,7 @@
 #include "sorted_run_reader.h"
 #include "compaction_cohort_order.h"
 #include "preterminal_fold_policy.h"
+#include "rolling_fold_policy.h"
 #include "debug_flight_recorder.h"
 #include "varint.h"
 #include "vma_name.h"
@@ -168,6 +170,12 @@ Database::Database(const DatabaseConfig& config)
     }
     if (config_.page_cache_share_pipeline && !config_.memtable_pipeline_budget_bytes)
         throw std::invalid_argument("page_cache_share_pipeline requires a memtable pipeline budget");
+    if (config_.page_cache_idle_tail_policy != PipelineCachePolicy::IdleTailPolicy::kDrain &&
+        config_.page_cache_idle_tail_policy != PipelineCachePolicy::IdleTailPolicy::kRetainBounded)
+        throw std::invalid_argument("invalid page_cache_idle_tail_policy");
+    if (!config_.page_cache_share_pipeline &&
+        config_.page_cache_idle_tail_policy != PipelineCachePolicy::IdleTailPolicy::kDrain)
+        throw std::invalid_argument("idle-tail retention requires page_cache_share_pipeline");
     if (config_.page_cache_bytes > 0 || config_.page_cache_share_pipeline) {
         page_cache_ = std::make_unique<SharedPageCache>(config_.page_cache_bytes);
         std::cerr << "[config] page_cache_bytes=" << config_.page_cache_bytes
@@ -276,6 +284,10 @@ Database::Database(const DatabaseConfig& config)
                   << config_.page_cache_bytes
                   << " elastic_slab_bytes=" << ElasticPageCache::kSlabBytes
                   << " elastic_control_bytes=" << sizeof(ElasticPageCache)
+                  << " idle_tail_policy="
+                  << (config_.page_cache_idle_tail_policy ==
+                          PipelineCachePolicy::IdleTailPolicy::kRetainBounded
+                          ? "retain-bounded" : "drain")
                   << " sample_ms=250 growth_confirmations=4" << std::endl;
     }
 
@@ -340,6 +352,18 @@ Database::Database(const DatabaseConfig& config)
     }
     if (config_.rolling_bottom && !config_.size_tiered)
         throw std::invalid_argument("rolling_bottom requires size_tiered=true");
+    if (const char* enabled = std::getenv("AXIOM_PRETERMINAL_FOLD");
+        config_.rolling_bottom && enabled && std::strcmp(enabled, "1") == 0) {
+        const char* streaming = std::getenv("AXIOM_ROUTE_STREAMING");
+        if (streaming && std::strcmp(streaming, "1") == 0)
+            std::cerr << "[config] rolling_relative_sizing=1 reference=largest_next_tier_run "
+                         "size_metric=data_pages optional_growth_bound=fanout_or_full_feeder "
+                         "growth_scope=all_disk_tiers grouped_scan_sources=complete_disk_tiers "
+                         "grouped_bottom=excluded optional_pressure=foreground_scan_get_write "
+                         "optional_io=prequeue_workspace_share "
+                         "optional_runtime_cost=direct_foreground "
+                         "same_tier_scans=complete_substantial_cohort\n";
+    }
     if (!config_.size_tiered) {
         // layout.meta is written only by the tiered database layout.  The
         // TRLMap's own layout log is intentionally loadable by either
@@ -1288,6 +1312,9 @@ void Database::NoteWriteActivity() {
 }
 void Database::ObserveScanFoldPolicy(uint64_t now_ns) const {
     std::lock_guard<std::mutex> lock(scan_fold_mutex_);
+    // Coordinators and the optional-I/O gate timestamp before taking this
+    // lock. A delayed caller must not erase a newer foreground observation.
+    if (now_ns <= scan_fold_sample_ns_) return;
     if (!scan_fold_policy_.NeedsSample(now_ns)) return;
     ScanFoldPolicy::Sample sample;
     sample.now_ns = now_ns;
@@ -1300,6 +1327,11 @@ void Database::ObserveScanFoldPolicy(uint64_t now_ns) const {
     // and of the process-global counters of any other database instance.
     sample.scan_io_pages = scan_stat_device_bytes_.load(std::memory_order_relaxed) / 4096;
     sample.get_io_pages = sample.get_pages;
+    for (const auto& counter : foreground_write_counters_) {
+        sample.writes += counter.operations.load(std::memory_order_relaxed);
+        sample.write_bytes += counter.bytes.load(std::memory_order_relaxed);
+    }
+    sample.write_pressure_pct = WritePressurePct();
     sample.geometry_epoch = tier_geometry_epoch_.load(std::memory_order_acquire);
 #if AXIOM_INSTRUMENT
     const auto io = IoAccount::Instance().Snapshot();
@@ -1315,9 +1347,11 @@ void Database::ObserveScanFoldPolicy(uint64_t now_ns) const {
     sample.cpu_count = cpu_count;
     sample.merge_active = in_flight_compactions_.load(std::memory_order_relaxed) != 0;
     scan_fold_policy_.Observe(sample);
+    scan_fold_sample_ns_ = now_ns;
 }
 bool Database::IdleFoldEligible() const {
-    if (config_.fold_idle_ms == 0) return false;
+    if (optional_compaction_closed_.load(std::memory_order_acquire) ||
+        config_.fold_idle_ms == 0) return false;
     const uint64_t now = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count());
@@ -1394,14 +1428,26 @@ bool Database::PlanIdleL0CloseLocked(IdleL0ClosePlan* plan) const {
             disk_pages += pages;
         }
     }
-    const unsigned __int128 estimated = static_cast<unsigned __int128>(disk_pages) * 2u +
+    uint64_t resident_pages = 0;
+    if (config_.rolling_bottom && CanGrowYoungResident(0, true)) {
+        const auto residents = bucket_id_allocator_->GetCompleteRunsInTier(1);
+        std::shared_lock<std::shared_mutex> metadata_lock(bucket_metadata_mutex_);
+        if (!residents.empty()) {
+            const auto found = bucket_metadata_.find(static_cast<uint16_t>(residents.back().id));
+            if (found != bucket_metadata_.end() && found->second)
+                resident_pages = found->second->data_pages();
+        }
+    }
+    const unsigned __int128 estimated =
+        (static_cast<unsigned __int128>(disk_pages) + resident_pages) * 2u +
         ((static_cast<unsigned __int128>(active_bytes) + 4095u) / 4096u) * 3u;
     if (estimated > UINT64_MAX || gen == UINT64_MAX || gen + 1 > UINT64_MAX / k) return false;
     // Compare the pre-close topology with the final promoted run: the active
     // memtable was not a disk run, so closing N disk runs removes N-1, not N.
     *plan = {gen, next_slot, static_cast<uint32_t>(filled),
-             {static_cast<uint64_t>(estimated), static_cast<uint32_t>(runs.size() - 1)},
-             tier_geometry_epoch_.load(std::memory_order_acquire)};
+             {static_cast<uint64_t>(estimated),
+              static_cast<uint32_t>(runs.size() - 1 + (resident_pages != 0))},
+             tier_geometry_epoch_.load(std::memory_order_acquire), resident_pages};
     return true;
 }
 
@@ -1410,7 +1456,8 @@ bool Database::TryCloseL0GenerationIdle(const IdleL0ClosePlan& planned) {
     IdleL0ClosePlan actual;
     if (!PlanIdleL0CloseLocked(&actual) || actual.generation != planned.generation ||
         actual.next_slot != planned.next_slot || actual.target.work_pages != planned.target.work_pages ||
-        actual.target.removed_runs != planned.target.removed_runs) return false;
+        actual.target.removed_runs != planned.target.removed_runs ||
+        actual.resident_pages != planned.resident_pages) return false;
     {
         // Serialize just the claim with other optional jobs. Never retain this
         // mutex across writer/flush drain, allocation, or publication waits.
@@ -1420,7 +1467,8 @@ bool Database::TryCloseL0GenerationIdle(const IdleL0ClosePlan& planned) {
         if (!IdleFoldEligible()) return false;
         std::lock_guard<std::mutex> policy_lock(scan_fold_mutex_);
         if (!scan_fold_policy_.CanStart(actual.target)) return false;
-        scan_optional_l0_generation_.store(actual.generation + 1, std::memory_order_relaxed);
+        scan_optional_l0_resident_pages_.store(actual.resident_pages, std::memory_order_relaxed);
+        scan_optional_l0_generation_.store(actual.generation + 1, std::memory_order_release);
         std::cerr << "[scan-fold-policy] source-tier=0 close-l0=1 estimated-work-pages="
                   << actual.target.work_pages << " removed-runs=" << actual.target.removed_runs
                   << " scan-rate=" << scan_fold_policy_.ScanRate()
@@ -1476,6 +1524,7 @@ std::vector<ScanFoldPlan> Database::SnapshotScanFoldTopology(size_t num_tiers) c
         runs[t] = bucket_id_allocator_->GetCompleteRunsInTier(static_cast<uint32_t>(t));
         physical[t] = bucket_id_allocator_->GetPhysicalRunCountInTier(static_cast<uint32_t>(t));
         levels[t].runs = static_cast<uint32_t>(runs[t].size());
+        levels[t].fanout = RunsPerMergeForTier(static_cast<uint32_t>(t));
         levels[t].complete = physical[t] == runs[t].size();
         levels[t].output_has_room = t + 1 < num_tiers &&
             TierHasRoomFor(static_cast<uint32_t>(t + 1));
@@ -1496,11 +1545,41 @@ std::vector<ScanFoldPlan> Database::SnapshotScanFoldTopology(size_t num_tiers) c
                 }
                 levels[t].pages += found->second->data_pages();
                 levels[t].youngest_pages = found->second->data_pages();
+                levels[t].largest_pages = std::max(levels[t].largest_pages, found->second->data_pages());
             }
         }
     }
     const char* enabled = std::getenv("AXIOM_PRETERMINAL_FOLD");
     const char* streaming = std::getenv("AXIOM_ROUTE_STREAMING");
+    if (config_.rolling_bottom && num_tiers >= 4 && enabled &&
+        std::strcmp(enabled, "1") == 0 && streaming && std::strcmp(streaming, "1") == 0) {
+        // No tiny penultimate cohort can cascade into a bottom rewrite.
+        levels[num_tiers - 2].promotion_blocked = RollingPreterminalNeedsMass();
+        if (trl_map_ && compaction_executor_ && compaction_executor_->route_pipeline())
+            for (size_t t = 1; t + 1 < num_tiers; ++t)
+                levels[t].sibling_coalescence_legal = TierHasRoomFor(static_cast<uint32_t>(t));
+        // Every upper edge uses its actual next-tier reference, not the
+        // bottom's size and not a depth-specific policy. L0 is priced by its
+        // generation-close planner, including any resident it will rewrite.
+        for (size_t feeder = 0; feeder + 2 < num_tiers; ++feeder) {
+            if (feeder >= 1)
+                levels[feeder].grouped_resident_legal =
+                    CanGrowYoungResident(static_cast<uint32_t>(feeder), true, true);
+            if (!CanGrowYoungResident(static_cast<uint32_t>(feeder), true)) continue;
+            // Offer actual growth jobs alongside downstream coalescing. The
+            // possibility of a future upstream arrival is not a dependency:
+            // it must not veto a runnable job when that feeder is empty or
+            // still accumulating its batch. Full-cost ranking chooses among
+            // real jobs; the independent bottom mass guard remains above.
+            if (feeder == 0) continue; // L0 generation-close owns this edge.
+            const bool ready = RollingGrowthScanBatchReady(levels[feeder].pages,
+                levels[feeder + 1].youngest_pages,
+                RunsPerMergeForTier(static_cast<uint32_t>(feeder + 1)),
+                levels[feeder].runs, RunsPerMergeForTier(static_cast<uint32_t>(feeder)));
+            levels[feeder].rolling_growth = ready;
+            levels[feeder].promotion_blocked = levels[feeder].promotion_blocked || !ready;
+        }
+    }
     if (num_tiers >= 4 && geometric_front_insertion_enabled_ &&
         enabled && std::strcmp(enabled, "1") == 0 &&
         streaming && std::strcmp(streaming, "1") == 0 &&
@@ -1534,7 +1613,17 @@ std::vector<ScanFoldPlan> Database::SnapshotScanFoldTopology(size_t num_tiers) c
         }
         levels[t].bottom_fold_legal = legal;
     }
-    return PlanScanFolds(levels, config_.fold_min_runs, !config_.rolling_bottom);
+    ScanFoldPolicy pressure;
+    {
+        std::lock_guard<std::mutex> lock(scan_fold_mutex_);
+        pressure = scan_fold_policy_;
+    }
+    auto plans = PlanScanFolds(levels, config_.fold_min_runs, !config_.rolling_bottom, &pressure);
+    auto grouped = PlanGroupedScanFolds(levels, config_.fold_min_runs, &pressure);
+    plans.insert(plans.end(), grouped.begin(), grouped.end());
+    auto siblings = PlanSiblingScanFolds(levels, config_.fold_min_runs);
+    plans.insert(plans.end(), siblings.begin(), siblings.end());
+    return plans;
 }
 
 bool Database::UpstreamNeedsRoom(uint32_t tier) const {
@@ -1545,17 +1634,63 @@ bool Database::UpstreamNeedsRoom(uint32_t tier) const {
 }
 
 bool Database::CanGrowYoungPreterminal(uint32_t feeder_tier) const {
+    return CanGrowYoungResident(feeder_tier, false);
+}
+
+bool Database::CanGrowYoungResident(uint32_t feeder_tier, bool scan_driven,
+                                    bool grouped) const {
     const char* enabled = std::getenv("AXIOM_PRETERMINAL_FOLD");
     const char* streaming = std::getenv("AXIOM_ROUTE_STREAMING");
     const size_t tiers = bucket_id_allocator_->NumTiers();
-    if (!geometric_front_insertion_enabled_ || enabled == nullptr || std::strcmp(enabled, "1") != 0 ||
+    const bool penultimate = static_cast<size_t>(feeder_tier) + 3 == tiers;
+    if ((!geometric_front_insertion_enabled_ && !config_.rolling_bottom) ||
+        (!scan_driven && (feeder_tier == 0 || !penultimate)) ||
+        (!config_.rolling_bottom && !penultimate) ||
+        enabled == nullptr || std::strcmp(enabled, "1") != 0 ||
         streaming == nullptr || std::strcmp(streaming, "1") != 0 ||
-        static_cast<size_t>(feeder_tier) + 3 != tiers ||
-        TierAddressableWindow(feeder_tier + 1) != 2) return false;
+        static_cast<size_t>(feeder_tier) + 2 >= tiers || !trl_map_ ||
+        !compaction_executor_ || !compaction_executor_->route_pipeline()) return false;
     const auto source = bucket_id_allocator_->GetCompleteRunsInTier(feeder_tier);
     const auto residents = bucket_id_allocator_->GetCompleteRunsInTier(feeder_tier + 1);
     const auto bottom = bucket_id_allocator_->GetCompleteRunsInTier(feeder_tier + 2);
     const auto range = bucket_id_allocator_->TierRange(feeder_tier + 1);
+    if (config_.rolling_bottom) {
+        const uint32_t fanout = TierAddressableWindow(feeder_tier + 1);
+        if (residents.empty() || residents.size() > fanout || bottom.empty() ||
+            fanout < 2 ||
+            (residents.size() == fanout && fanout >= range.second - range.first + 1u) ||
+            bucket_id_allocator_->GetPhysicalRunCountInTier(feeder_tier) != source.size() ||
+            bucket_id_allocator_->GetPhysicalRunCountInTier(feeder_tier + 1) != residents.size() ||
+            bucket_id_allocator_->GetPhysicalRunCountInTier(feeder_tier + 2) != bottom.size()) return false;
+        CompactionCohortOrder older, newer;
+        older.Observe(residents.back().min_seq, residents.back().max_seq);
+        for (const auto& run : source) newer.Observe(run.min_seq, run.max_seq);
+        if (!source.empty() && !older.StrictlyBefore(newer)) return false;
+        uint64_t cohort = 0, youngest = 0, reference = 0;
+        std::shared_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
+        for (const auto* runs : {&source, &residents, &bottom}) {
+            for (const auto& run : *runs) {
+                const auto found = bucket_metadata_.find(static_cast<uint16_t>(run.id));
+                if (found == bucket_metadata_.end() || !found->second ||
+                    found->second->sstable_ids.empty() || found->second->leading_partial ||
+                    !found->second->published_key_ranges.empty()) return false;
+                const uint64_t pages = found->second->data_pages();
+                if (pages == 0) return false;
+                if (runs == &residents) {
+                    if (pages > UINT64_MAX - cohort) return false;
+                    cohort += pages;
+                    youngest = pages;
+                } else if (runs == &bottom) reference = std::max(reference, pages);
+            }
+        }
+        // Empty feeder: suppress a premature bottom cascade while waiting for
+        // real arrivals, not a runnable job. Scheduler claims still require
+        // an actual complete input cohort and ordinary progress/scan pressure.
+        if (grouped) return scan_driven && !source.empty() && residents.size() < fanout;
+        return ShouldGrowRollingPreterminal(reference, cohort, youngest,
+                                            residents.size(), fanout);
+    }
+    if (TierAddressableWindow(feeder_tier + 1) != 2) return false;
     if (source.empty() || residents.size() != 2 || bottom.size() != 1 ||
         range.second - range.first < 2) return false;
     CompactionCohortOrder resident_order, incoming_order;
@@ -1598,6 +1733,12 @@ bool Database::TierWantsMerge(uint32_t tier) const {
     const size_t upstream_runs =
         bucket_id_allocator_->GetCompleteRunsInTier(tier - 1).size();
     const size_t num_tiers = bucket_id_allocator_->NumTiers();
+    if (config_.rolling_bottom && num_tiers >= 4) {
+        const uint32_t feeder = static_cast<uint32_t>(num_tiers - 3);
+        if ((tier + 2u == num_tiers || tier + 1u == num_tiers) &&
+            RollingPreterminalNeedsMass() && CanGrowYoungPreterminal(feeder))
+            return false;
+    }
     if (!config_.rolling_bottom && static_cast<size_t>(tier) + 2u == num_tiers) {
         // A lone feeder is not authority to rewrite the whole bottom. Preserve
         // one incoming-run slot of runway once its own upstream needs room,
@@ -2348,7 +2489,12 @@ std::error_code Database::Put(const uint8_t* key, size_t key_len,
     const Memtable::PutResult put_result =
         memtable->Put(key, key_len, value, value_len, sequence_number);
     if (sel_set) my_hazard.store(nullptr, std::memory_order_release);
-    if (put_result == Memtable::PutResult::kInserted) break;
+    if (put_result == Memtable::PutResult::kInserted) {
+        auto& counter = foreground_write_counters_[my_slot % foreground_write_counters_.size()];
+        counter.bytes.fetch_add(key_len + value_len, std::memory_order_relaxed);
+        counter.operations.fetch_add(1, std::memory_order_relaxed);
+        break;
+    }
     if (put_result == Memtable::PutResult::kTooLarge)
         return std::make_error_code(std::errc::value_too_large);
     }
@@ -3033,17 +3179,18 @@ std::string Database::DebugProbeKey(const uint8_t* key, size_t key_len) {
         {
             std::shared_lock<std::shared_mutex> l(bucket_metadata_mutex_);
             uint16_t physical = v;
-            if (young_transition_.active && young_transition_.route_value == v) {
-                bool covered = young_transition_.output_complete;
-                for (const auto& range : young_transition_.ranges) {
+            if (const auto young = young_transitions_.find(v); young != young_transitions_.end()) {
+                const auto& transition = young->second;
+                bool covered = transition.output_complete;
+                for (const auto& range : transition.ranges) {
                     const bool before = std::lexicographical_compare(
                         key, key + key_len, range.first.begin(), range.first.end());
                     const bool after = std::lexicographical_compare(
                         range.second.begin(), range.second.end(), key, key + key_len);
                     covered = covered || (!before && !after);
                 }
-                if (covered) physical = young_transition_.new_bucket;
-                else if (young_transition_.old_bucket) physical = *young_transition_.old_bucket;
+                if (covered) physical = transition.new_bucket;
+                else if (transition.old_bucket) physical = *transition.old_bucket;
                 os << " YOUNG(" << (covered ? "new" : "old") << ")->" << physical;
             } else if (const auto binding = run_generation_bindings_.find(v);
                        binding != run_generation_bindings_.end()) {
@@ -3830,17 +3977,18 @@ bool Database::Get(const uint8_t* key, size_t key_len,
                              candidates.end());
             for (auto it = candidates.begin(); it != candidates.end();) {
                 std::optional<uint16_t> physical;
-                if (young_transition_.active && young_transition_.route_value == *it) {
-                    bool covered = young_transition_.output_complete;
-                    for (const auto& range : young_transition_.ranges) {
+                if (const auto young = young_transitions_.find(*it); young != young_transitions_.end()) {
+                    const auto& transition = young->second;
+                    bool covered = transition.output_complete;
+                    for (const auto& range : transition.ranges) {
                         const bool before = std::lexicographical_compare(
                             key, key + key_len, range.first.begin(), range.first.end());
                         const bool after = std::lexicographical_compare(
                             range.second.begin(), range.second.end(), key, key + key_len);
                         covered = covered || (!before && !after);
                     }
-                    physical = covered ? std::optional<uint16_t>(young_transition_.new_bucket)
-                                       : young_transition_.old_bucket;
+                    physical = covered ? std::optional<uint16_t>(transition.new_bucket)
+                                       : transition.old_bucket;
                 } else if (const auto binding = run_generation_bindings_.find(*it);
                            binding != run_generation_bindings_.end()) {
                     physical = binding->second;
@@ -4710,6 +4858,14 @@ void Database::ForceFlush() {
     flush_backlog_cv_.notify_all();
 }
 
+void Database::BeginShutdown() {
+    // Linearize against BOTH optional admission paths, including plans taken
+    // before close began. Never retain the claim lock across a close-time wait.
+    // A job claimed before this boundary still owns its normal drain/publication.
+    std::lock_guard<std::mutex> claim_lock(compacting_mutex_);
+    optional_compaction_closed_.store(true, std::memory_order_release);
+}
+
 void Database::Shutdown() {
     // Graceful shutdown is a durability boundary, not merely a thread join.
     // Rotate and publish the final partial active set while workers and WAL
@@ -4717,6 +4873,7 @@ void Database::Shutdown() {
     // flushed; a load-only process could lose its entire final set on reopen
     // (41,588/1,000,000 uniform reads failed after a 100M YCSB load).
     if (shutdown_flag_.load(std::memory_order_acquire)) return;
+    BeginShutdown();
     StopPageCacheThread();
     ForceFlush();
 
@@ -5142,7 +5299,9 @@ bool Database::TryCompactOneTier() {
         uint32_t k;
         bool fused_ready, fold, exact_carry, young_progress;
         ScanFoldPolicy::Target target;
-        bool close_l0 = false, grow_resident = false;
+        bool close_l0 = false, grow_resident = false, l0_growth = false;
+        uint32_t first_source_tier = UINT32_MAX;
+        bool same_tier = false;
     };
     const bool fold_ok = IdleFoldEligible();
     std::vector<Cand> cands;
@@ -5190,7 +5349,7 @@ bool Database::TryCompactOneTier() {
     const bool preterminal_fold_enabled =
         preterminal_env != nullptr && std::strcmp(preterminal_env, "1") == 0 &&
         carry_stream != nullptr && std::strcmp(carry_stream, "1") == 0 &&
-        geometric_front_insertion_enabled_ && trl_map_ != nullptr &&
+        (geometric_front_insertion_enabled_ || config_.rolling_bottom) && trl_map_ != nullptr &&
         compaction_executor_ != nullptr && compaction_executor_->route_pipeline() != nullptr;
     for (size_t t = 0; t < num_tiers; ++t) {
         const uint32_t k = RunsPerMergeForTier(static_cast<uint32_t>(t));
@@ -5203,6 +5362,18 @@ bool Database::TryCompactOneTier() {
             ? bucket_id_allocator_->GetLogicalRunCountInTier(0)
             : physical_runs;
         const bool fused_ready = t == 0 && FusedL0GenerationReady();
+        // An optional close already paid for this resident in the topology
+        // comparison. Grow it only from a complete disk generation; memory
+        // fusion can still take the ordinary path without waiting for a flush.
+        bool l0_growth = false;
+        if (t == 0 && config_.rolling_bottom && L0GenerationReadyOnDisk() &&
+            scan_optional_l0_resident_pages_.load(std::memory_order_relaxed) != 0) {
+            const auto l0 = bucket_id_allocator_->GetCompleteRunsInTier(0);
+            l0_growth = !l0.empty() && l0.front().generation_seq &&
+                *l0.front().generation_seq != UINT64_MAX &&
+                scan_optional_l0_generation_.load(std::memory_order_acquire) ==
+                    *l0.front().generation_seq + 1 && CanGrowYoungResident(0, true);
+        }
         // Publish run-count pressure for write backpressure BEFORE the under-trigger
         // skip: a tier below its trigger still contributes (its pct is just < 100), and
         // computing the max only over candidates would report zero pressure exactly when
@@ -5276,6 +5447,10 @@ bool Database::TryCompactOneTier() {
             (t == 1 ? L0GenerationReadyOnDisk() :
                 bucket_id_allocator_->GetCompleteRunsInTier(static_cast<uint32_t>(t - 1)).size() ==
                     RunsPerMergeForTier(static_cast<uint32_t>(t - 1)));
+        if (exact_carry && config_.rolling_bottom &&
+            ((t + 2 == num_tiers && RollingPreterminalNeedsMass()) ||
+             (t + 3 == num_tiers && CanGrowYoungPreterminal(static_cast<uint32_t>(t)))))
+            exact_carry = false;
         if (exact_carry) {
             // Avoid metadata/file snapshot work for an already-owned chain.
             // This is only an inexpensive prefilter; the actual claim below
@@ -5322,8 +5497,7 @@ bool Database::TryCompactOneTier() {
             // amortized full penultimate cohort, compete on the topology's
             // complete rewrite cost. L0 retains its separate generation-close
             // plan. Execution keeps the normal bottom/deepening protocol.
-            if (!(fold_ok && t >= 1 && t + 1 < num_tiers &&
-                  physical_runs >= config_.fold_min_runs))
+            if (!(fold_ok && t >= 1 && t + 1 < num_tiers && physical_runs != 0))
                 continue;
             fold = true;
         }
@@ -5335,15 +5509,17 @@ bool Database::TryCompactOneTier() {
             // Every optional choice comes from the same topology snapshot,
             // including destination capacity and any resident rewrite. Do not
             // rank an impossible cheap job, or price only half of a real one.
-            const auto plan = std::find_if(fold_plans.begin(), fold_plans.end(),
-                [t](const ScanFoldPlan& p) { return p.source_tier == t; });
-            if (plan == fold_plans.end() || !policy_snapshot.CanStart(plan->target)) continue;
-            target = plan->target;
-            grow_resident = plan->grow_resident;
+            for (const auto& plan : fold_plans) {
+                if (plan.source_tier != t || !policy_snapshot.CanStart(plan.target)) continue;
+                cands.push_back({static_cast<double>(physical_runs) / range,
+                    t, k, fused_ready, true, exact_carry, young_progress, plan.target,
+                    false, plan.grow_resident, l0_growth, plan.first_source_tier, plan.same_tier});
+            }
+            continue;
         }
         cands.push_back({static_cast<double>(physical_runs) / range,
                          t, k, fused_ready, fold, exact_carry, young_progress,
-                         target, false, grow_resident});
+                         target, false, grow_resident, l0_growth});
     }
     // Closing an open L0 generation is an optional topology change, not a
     // privileged first action. Include its flush AND promotion in this same
@@ -5393,6 +5569,7 @@ bool Database::TryCompactOneTier() {
         }
         uint64_t optional_l0_generation = 0;
         const size_t t = c.tier;
+        const uint32_t destination_tier = static_cast<uint32_t>(t + (c.same_tier ? 0u : 1u));
         if (config_.rolling_bottom && t + 1u == num_tiers) {
             // No run/route mutation before its destination exists. Appending
             // changes no existing tier index, and excludes only old-bottom
@@ -5404,7 +5581,7 @@ bool Database::TryCompactOneTier() {
         // Once that bottom owns 3/4 of durable routes, the SAME structural
         // boundary instead inserts a new graded tier and promotes into it.
         // No data or stable-bottom route moves merely to change geometry.
-        const bool combined_bottom = !config_.rolling_bottom && (t + 2 == num_tiers);
+        const bool combined_bottom = !c.same_tier && !config_.rolling_bottom && (t + 2 == num_tiers);
 
         // A merge consumes the tier's FULL capacity K_t and writes one run into t+1 --
         // standard size-tiered behaviour. Note the consequence, which is real and measured:
@@ -5439,7 +5616,10 @@ bool Database::TryCompactOneTier() {
         uint64_t active_incoming_drain_hold = 0;
         uint64_t carry_bypassed_records_bound = 0;
         uint32_t source_routing_level = RoutingLevelForTier(static_cast<uint32_t>(t));
-        std::optional<uint32_t> fused_upstream_tier;
+        std::vector<uint32_t> fused_upstream_tiers;
+        const bool grouped = c.first_source_tier != UINT32_MAX;
+        std::vector<std::vector<BucketIdAllocator::TierRun>> grouped_snapshots;
+        uint32_t grouped_populated_tiers = 0;
         std::optional<CompactionSourceFusion> source_fusion;
         std::optional<CompactionDestinationFold> destination_fold;
         bool oversized_bottom_fold = false;
@@ -5522,7 +5702,7 @@ bool Database::TryCompactOneTier() {
         };
         const char* fusion_env = std::getenv("AXIOM_FUSE_UPPER_COHORTS");
         const char* streaming_env = std::getenv("AXIOM_ROUTE_STREAMING");
-        bool fusion_candidate = (c.exact_carry || (fusion_env != nullptr &&
+        bool fusion_candidate = !c.young_progress && (c.exact_carry || (fusion_env != nullptr &&
             std::strcmp(fusion_env, "1") == 0)) && streaming_env != nullptr &&
             std::strcmp(streaming_env, "1") == 0 &&
             (geometric_front_insertion_enabled_ || config_.rolling_bottom) && trl_map_ != nullptr &&
@@ -5603,19 +5783,37 @@ bool Database::TryCompactOneTier() {
                       << " lower-bytes=" << fusion_lower_bytes << " upper-bytes=" << fusion_upper_bytes << '\n';
             continue;
         }
-        if (preterminal_fold_enabled && (c.fold || c.young_progress) && !c.exact_carry &&
-            !combined_bottom && t + 3u == num_tiers &&
-            RunsPerMergeForTier(static_cast<uint32_t>(t + 1)) == 2 &&
-            TierAddressableWindow(static_cast<uint32_t>(t + 1)) == 2) {
+        if (preterminal_fold_enabled && ((c.fold && c.grow_resident) || c.young_progress || c.l0_growth) &&
+            !c.exact_carry && !combined_bottom && t + 2u < num_tiers &&
+            (config_.rolling_bottom || (t + 3u == num_tiers &&
+             TierAddressableWindow(static_cast<uint32_t>(t + 1)) == 2))) {
             fold_source_snapshot = bucket_id_allocator_->GetCompleteRunsInTier(
                 static_cast<uint32_t>(t));
+            if (grouped) {
+                grouped_snapshots.resize(t - c.first_source_tier);
+                grouped_populated_tiers = !fold_source_snapshot.empty();
+                for (uint32_t tier = c.first_source_tier; tier < t; ++tier) {
+                    auto& cohort = grouped_snapshots[tier - c.first_source_tier];
+                    cohort = bucket_id_allocator_->GetCompleteRunsInTier(tier);
+                    if (!cohort.empty()) ++grouped_populated_tiers;
+                    fold_source_snapshot.insert(fold_source_snapshot.end(), cohort.begin(), cohort.end());
+                }
+            }
+            if (t == 0 && !fold_source_snapshot.empty()) {
+                const auto generation = fold_source_snapshot.front().generation_seq;
+                fold_source_snapshot.erase(std::remove_if(fold_source_snapshot.begin(),
+                    fold_source_snapshot.end(), [&](const auto& run) {
+                        return run.generation_seq != generation;
+                    }), fold_source_snapshot.end());
+            }
             fold_resident_snapshot = bucket_id_allocator_->GetCompleteRunsInTier(
                 static_cast<uint32_t>(t + 1));
             fold_bottom_snapshot = bucket_id_allocator_->GetCompleteRunsInTier(
-                static_cast<uint32_t>(num_tiers - 1));
-            fold_snapshot_ready = !fold_source_snapshot.empty() &&
-                (fold_resident_snapshot.size() == 1 || fold_resident_snapshot.size() == 2) &&
-                fold_bottom_snapshot.size() == 1;
+                static_cast<uint32_t>(t + 2));
+            const uint32_t destination_fanout = TierAddressableWindow(static_cast<uint32_t>(t + 1));
+            fold_snapshot_ready = !fold_source_snapshot.empty() && !fold_resident_snapshot.empty() &&
+                fold_resident_snapshot.size() <= destination_fanout && !fold_bottom_snapshot.empty() &&
+                (config_.rolling_bottom || fold_bottom_snapshot.size() == 1);
             if (fold_snapshot_ready) {
                 std::shared_lock<std::shared_mutex> metadata_lock(bucket_metadata_mutex_);
                 for (const auto* cohort : {&fold_source_snapshot, &fold_resident_snapshot,
@@ -5638,8 +5836,15 @@ bool Database::TryCompactOneTier() {
                 // SSTs leave 16K-page ordinal holes. It is not an I/O size.
                 // Use the cached union of readable payload extents, excluding
                 // ordinal holes, then revalidate immutable identities below.
+                uint64_t resident_cohort_pages = 0;
                 for (size_t i = 0; i < fold_images.size(); ++i) {
                     const size_t resident_end = fold_source_snapshot.size() + fold_resident_snapshot.size();
+                    const uint64_t count = fold_images[i]->data_pages();
+                    if (count == 0) { fold_snapshot_ready = false; break; }
+                    if (i >= fold_source_snapshot.size() && i < resident_end) {
+                        if (count > UINT64_MAX - resident_cohort_pages) { fold_snapshot_ready = false; break; }
+                        resident_cohort_pages += count;
+                    }
                     // Only the youngest resident participates. The older
                     // sibling remains in the snapshot for claim revalidation.
                     if (i >= fold_source_snapshot.size() && i + 1 < resident_end) continue;
@@ -5647,14 +5852,32 @@ bool Database::TryCompactOneTier() {
                         ? destination_fold_incoming_pages
                         : (i < resident_end
                             ? destination_fold_resident_pages : destination_fold_bottom_pages);
-                    const uint64_t count = fold_images[i]->data_pages();
-                    if (count == 0 || count > UINT64_MAX - pages) fold_snapshot_ready = false;
+                    if (config_.rolling_bottom && i >= resident_end) pages = std::max(pages, count);
+                    else if (count > UINT64_MAX - pages) fold_snapshot_ready = false;
                     else pages += count;
                     if (!fold_snapshot_ready) break;
                 }
-                fold_snapshot_ready = fold_snapshot_ready && ShouldFoldPreterminalResident(
-                    destination_fold_bottom_pages, destination_fold_incoming_pages,
-                    destination_fold_resident_pages, 2);
+                const bool pressure_growth = c.fold && c.grow_resident &&
+                    c.target.requires_pressure_funding && config_.rolling_bottom &&
+                    fold_resident_snapshot.size() < destination_fanout &&
+                    policy_snapshot.CanStart(c.target);
+                fold_snapshot_ready = fold_snapshot_ready && (pressure_growth || (grouped
+                    ? config_.rolling_bottom && fold_resident_snapshot.size() < destination_fanout &&
+                      RollingGroupedGrowthAmortized(destination_fold_incoming_pages,
+                          destination_fold_resident_pages, destination_fanout, grouped_populated_tiers)
+                    : config_.rolling_bottom
+                    ? ShouldGrowRollingPreterminal(destination_fold_bottom_pages,
+                          resident_cohort_pages, destination_fold_resident_pages,
+                          fold_resident_snapshot.size(), destination_fanout) &&
+                      (!c.fold || RollingGrowthScanBatchReady(destination_fold_incoming_pages,
+                          destination_fold_resident_pages, destination_fanout,
+                          static_cast<uint32_t>(fold_source_snapshot.size()),
+                          RunsPerMergeForTier(static_cast<uint32_t>(t))))
+                    : ShouldFoldPreterminalResident(destination_fold_bottom_pages,
+                          destination_fold_incoming_pages, destination_fold_resident_pages, 2)));
+                if (c.l0_growth)
+                    fold_snapshot_ready = fold_snapshot_ready && destination_fold_resident_pages <=
+                        scan_optional_l0_resident_pages_.load(std::memory_order_relaxed);
             }
         }
         auto requeue_fused_sets = [&]() {
@@ -5700,15 +5923,27 @@ bool Database::TryCompactOneTier() {
             const bool source_busy =
                 merging_tiers_.count(static_cast<uint32_t>(t)) != 0;
             const bool destination_busy = !combined_bottom &&
-                merging_tiers_.count(static_cast<uint32_t>(t + 1)) != 0;
+                merging_tiers_.count(destination_tier) != 0;
             if (source_busy || destination_busy)
+                continue;
+            // Eligibility was sampled without the claim lock. Another merge
+            // can finish without changing the depth epoch, so recheck mass
+            // here too. Otherwise a stale optional/carry candidate can slip a
+            // newly tiny cohort past the scheduler's size guard.
+            if (!c.same_tier && config_.rolling_bottom && t + 2 == num_tiers &&
+                RollingPreterminalNeedsMass() &&
+                (c.fold || c.exact_carry || CanGrowYoungPreterminal(static_cast<uint32_t>(t - 1))))
+                continue;
+            if (config_.rolling_bottom && t + 3 == num_tiers &&
+                !c.fold && !c.young_progress && CanGrowYoungPreterminal(static_cast<uint32_t>(t)))
                 continue;
             // INVARIANT: the output lands in t+1, so t+1 must have room for one more
             // PHYSICAL run. Checked under compacting_mutex_, the same lock the claim
             // takes, so "there is room" and "I am taking it" cannot be separated.
-            if (!combined_bottom && t + 1 < num_tiers &&
-                !TierHasRoomFor(static_cast<uint32_t>(t + 1)) &&
-                !(fold_snapshot_ready && fold_resident_snapshot.size() == 2))
+            if (!combined_bottom && destination_tier < num_tiers &&
+                !TierHasRoomFor(destination_tier) &&
+                !(fold_snapshot_ready && fold_resident_snapshot.size() ==
+                    TierAddressableWindow(static_cast<uint32_t>(t + 1))))
                 continue;
             auto runs = bucket_id_allocator_->GetCompleteRunsInTier(
                 static_cast<uint32_t>(t));
@@ -5792,49 +6027,125 @@ bool Database::TryCompactOneTier() {
                 }
                 logical_claimed = claimed.size();
             }
+            if (c.same_tier && (!config_.rolling_bottom || !c.fold || c.grow_resident || grouped ||
+                t == 0 || t + 1 >= num_tiers || !fused_sets.empty() || c.exact_carry ||
+                claimed.size() != runs.size() || runs.size() < 2 ||
+                runs.size() >= TierAddressableWindow(static_cast<uint32_t>(t)) ||
+                bucket_id_allocator_->GetPhysicalRunCountInTier(static_cast<uint32_t>(t)) != runs.size()))
+                continue;
+            // A grouped scan job owns every intervening disk tier, including
+            // empty ones. Validate the complete cohorts before changing any
+            // scheduler ownership, route state or output IDs. L0 is excluded.
+            if (grouped) {
+                if (!fold_snapshot_ready || c.first_source_tier < 1 ||
+                    c.first_source_tier >= t || !c.fold || !c.grow_resident ||
+                    !fused_sets.empty() || claimed.size() != runs.size() ||
+                    bucket_id_allocator_->GetPhysicalRunCountInTier(static_cast<uint32_t>(t)) != runs.size())
+                    continue;
+                bool valid = true;
+                CompactionCohortOrder older;
+                for (const auto& run : runs) older.Observe(run.min_seq, run.max_seq);
+                std::vector<uint32_t> extra_levels;
+                for (uint32_t tier = static_cast<uint32_t>(t); tier-- > c.first_source_tier;) {
+                    const auto cohort = bucket_id_allocator_->GetCompleteRunsInTier(tier);
+                    const auto& before = grouped_snapshots[tier - c.first_source_tier];
+                    if (merging_tiers_.count(tier) ||
+                        bucket_id_allocator_->GetPhysicalRunCountInTier(tier) != cohort.size() ||
+                        cohort.size() != before.size() || !std::equal(cohort.begin(), cohort.end(), before.begin(),
+                            [](const auto& a, const auto& b) {
+                                return a.id == b.id && a.route_value == b.route_value &&
+                                    a.min_seq == b.min_seq && a.max_seq == b.max_seq;
+                            })) { valid = false; break; }
+                    CompactionCohortOrder newer;
+                    for (const auto& run : cohort) {
+                        valid = valid && compacting_ids_.count(run.id) == 0;
+                        newer.Observe(run.min_seq, run.max_seq);
+                    }
+                    if (!cohort.empty()) {
+                        valid = valid && older.StrictlyBefore(newer);
+                        older = newer;
+                        extra_levels.push_back(RoutingLevelForTier(tier));
+                    }
+                }
+                if (!valid || extra_levels.empty()) continue;
+                // Keep the ordinary lower merge's cursor allowance, including
+                // at most the one intermediate input this grouping bypasses.
+                const size_t ordinary_inputs = std::min<size_t>(c.k, runs.size() + 1);
+                if (UpperCompactionFusionReadChunkBytes(ordinary_inputs,
+                        fold_source_snapshot.size() + 1, SortedRunReader::ResidentBufferBytes(false)) == 0)
+                    continue;
+                source_fusion = CompactionSourceFusion{extra_levels.front(), ordinary_inputs,
+                    runs.size(), {extra_levels.begin() + 1, extra_levels.end()}, true};
+                for (uint32_t tier = c.first_source_tier; tier < t; ++tier) {
+                    fused_upstream_tiers.push_back(tier); // reservations published below, only after all checks
+                    for (const auto& run : grouped_snapshots[tier - c.first_source_tier])
+                        claimed.push_back(run.id);
+                }
+                logical_claimed = claimed.size();
+            }
             if (logical_claimed + fused_sets.size() != c.k - static_cast<uint32_t>(c.exact_carry) &&
-                !(c.fold && logical_claimed >= config_.fold_min_runs) &&
+                !(c.fold && ScanFoldHasEnoughInputs(logical_claimed,
+                    c.grow_resident, config_.fold_min_runs)) &&
                 !(c.young_progress && logical_claimed + 1 >= c.k)) {
                 claimed.clear();
                 continue;
             }
-            // A partial proactive promotion must not fill the last two-slot
-            // pre-terminal ID with another tiny run merely because scans
-            // want less fan-out. While the other slot is still free, absorb the resident
-            // into this fresh output instead. This is NOT stable-bottom route
-            // reuse: both old values retire, and the destination level stays
-            // live. Ordinary load/capacity promotions are unchanged.
-            if (fold_snapshot_ready && (c.fold || c.young_progress) && !c.exact_carry &&
-                !combined_bottom && t + 3u == num_tiers &&
-                claimed.size() == runs.size() && fused_sets.empty() &&
-                RunsPerMergeForTier(static_cast<uint32_t>(t + 1)) == 2 &&
-                TierAddressableWindow(static_cast<uint32_t>(t + 1)) == 2) {
+            // Absorb arrivals into an undersized young resident at any edge.
+            // Fresh output uses an existing free logical slot; full windows
+            // require physical generation headroom without new route bits.
+            std::vector<BucketIdAllocator::TierRun> fold_claim_runs;
+            if (fold_snapshot_ready) fold_claim_runs = runs;
+            if (grouped && fold_snapshot_ready)
+                for (const auto& cohort : grouped_snapshots)
+                    fold_claim_runs.insert(fold_claim_runs.end(), cohort.begin(), cohort.end());
+            if (t == 0 && !fold_claim_runs.empty()) {
+                const auto generation = fold_claim_runs.front().generation_seq;
+                fold_claim_runs.erase(std::remove_if(fold_claim_runs.begin(), fold_claim_runs.end(),
+                    [&](const auto& run) { return run.generation_seq != generation; }),
+                    fold_claim_runs.end());
+            }
+            if (fold_snapshot_ready && (c.fold || c.young_progress || c.l0_growth) && !c.exact_carry &&
+                !combined_bottom && t + 2u < num_tiers &&
+                claimed.size() == fold_claim_runs.size() && fused_sets.empty() &&
+                (config_.rolling_bottom || (t + 3u == num_tiers &&
+                 TierAddressableWindow(static_cast<uint32_t>(t + 1)) == 2))) {
                 const auto resident = bucket_id_allocator_->GetCompleteRunsInTier(
                     static_cast<uint32_t>(t + 1));
                 const auto bottom = bucket_id_allocator_->GetCompleteRunsInTier(
-                    static_cast<uint32_t>(num_tiers - 1));
-                bool eligible = (resident.size() == 1 || resident.size() == 2) && bottom.size() == 1 &&
+                    static_cast<uint32_t>(t + 2));
+                const uint32_t fanout = TierAddressableWindow(static_cast<uint32_t>(t + 1));
+                const auto destination_range = bucket_id_allocator_->TierRange(static_cast<uint32_t>(t + 1));
+                bool eligible = !resident.empty() && resident.size() <= fanout && !bottom.empty() &&
+                    (!grouped || resident.size() < fanout) &&
+                    (config_.rolling_bottom || bottom.size() == 1) &&
+                    (resident.size() < fanout ||
+                     fanout < destination_range.second - destination_range.first + 1u) &&
                     bucket_id_allocator_->GetPhysicalRunCountInTier(
                         static_cast<uint32_t>(t + 1)) == resident.size() &&
                     bucket_id_allocator_->GetPhysicalRunCountInTier(
-                        static_cast<uint32_t>(num_tiers - 1)) == 1 &&
-                    bucket_id_allocator_->GetPhysicalRunCountInTier(
-                        static_cast<uint32_t>(t)) == runs.size();
+                        static_cast<uint32_t>(t + 2)) == bottom.size() &&
+                    (t == 0 ? L0GenerationReadyOnDisk() && logical_claimed == c.k :
+                     bucket_id_allocator_->GetPhysicalRunCountInTier(
+                        static_cast<uint32_t>(t)) == runs.size());
                 auto same_cohort = [](const auto& before, const auto& now) {
                     return before.size() == now.size() && std::equal(
                         before.begin(), before.end(), now.begin(), [](const auto& a, const auto& b) {
                             return a.id == b.id && a.min_seq == b.min_seq && a.max_seq == b.max_seq;
                         });
                 };
-                eligible = eligible && same_cohort(fold_source_snapshot, runs) &&
+                eligible = eligible && same_cohort(fold_source_snapshot, fold_claim_runs) &&
                     same_cohort(fold_resident_snapshot, resident) &&
                     same_cohort(fold_bottom_snapshot, bottom);
+                if (c.l0_growth)
+                    eligible = eligible && optional_l0_generation != 0 &&
+                        destination_fold_resident_pages <=
+                            scan_optional_l0_resident_pages_.load(std::memory_order_relaxed);
                 if (eligible) {
                     eligible = compacting_ids_.count(resident.back().id) == 0;
                     CompactionCohortOrder resident_order, incoming_order;
                     resident_order.Observe(resident.back().min_seq,
                                            resident.back().max_seq);
-                    for (const auto& run : runs)
+                    for (const auto& run : fold_claim_runs)
                         incoming_order.Observe(run.min_seq, run.max_seq);
                     eligible = eligible && resident_order.StrictlyBefore(incoming_order);
                     std::shared_lock<std::shared_mutex> metadata_lock(bucket_metadata_mutex_);
@@ -5848,16 +6159,20 @@ bool Database::TryCompactOneTier() {
                 if (eligible) {
                     destination_fold = CompactionDestinationFold{
                         static_cast<uint16_t>(resident.back().id), claimed.size(),
-                        resident.size() == 2
+                        resident.size() == fanout
                             ? std::optional<uint16_t>(static_cast<uint16_t>(resident.back().route_value))
                             : std::nullopt};
                     claimed.push_back(resident.back().id);
                 }
             }
+            // A required growth candidate must not silently turn into a
+            // plain promotion after a stale snapshot. Re-snapshot, releasing
+            // no data and reserving no IDs, instead of consuming the last slot.
+            if (c.young_progress && !destination_fold) continue;
             // A full destination is legal only for the validated selected-
             // value replacement. A stale/failed preflight cannot fall through
             // to ordinary allocation and manufacture a third logical value.
-            if (!combined_bottom && !TierHasRoomFor(static_cast<uint32_t>(t + 1)) &&
+            if (!combined_bottom && !TierHasRoomFor(destination_tier) &&
                 !(destination_fold && destination_fold->stable_route_value)) {
                 claimed.clear();
                 continue;
@@ -5884,6 +6199,7 @@ bool Database::TryCompactOneTier() {
                 }
                 uint64_t input_pages = 0;
                 uint64_t bottom_pages = 0;
+                uint64_t largest_input_pages = 0;
                 bool complete_images = true;
                 {
                     std::shared_lock<std::shared_mutex> metadata_lock(bucket_metadata_mutex_);
@@ -5901,34 +6217,47 @@ bool Database::TryCompactOneTier() {
                             break;
                         }
                         input_pages += found->second->data_pages();
+                        largest_input_pages = std::max(largest_input_pages, found->second->data_pages());
                         if (index >= claimed.size()) bottom_pages += found->second->data_pages();
                     }
                 }
                 if (!complete_images) continue;
+                if (c.same_tier && !ScanSiblingBatchAmortized(input_pages, largest_input_pages,
+                        TierAddressableWindow(static_cast<uint32_t>(t)))) continue;
                 if (combined_bottom && !ScanBottomFoldAmortized(bottom_pages, input_pages - bottom_pages))
                     continue;
                 const uint64_t estimated_work_pages = 2 * input_pages; // read + output upper bound
                 const uint32_t removed_runs = static_cast<uint32_t>(
                     claimed.size() + optional_bottom_snapshot.size() - 1);
-                const ScanFoldPolicy::Target actual{estimated_work_pages, removed_runs};
+                const ScanFoldPolicy::Target actual{estimated_work_pages, removed_runs,
+                    c.same_tier ? input_pages - largest_input_pages :
+                        destination_fold ? destination_fold_incoming_pages : 0,
+                    c.target.requires_pressure_funding};
                 // A changed cohort or resident cannot inherit another job's
                 // rank. Nothing is owned yet: resnapshot the whole topology on
                 // the next scheduler pass instead of claiming a stale choice.
                 if (actual.work_pages != c.target.work_pages ||
                     actual.removed_runs != c.target.removed_runs ||
+                    actual.incoming_pages != c.target.incoming_pages ||
                     destination_fold.has_value() != c.grow_resident) return false;
                 {
                     std::lock_guard<std::mutex> policy_lock(scan_fold_mutex_);
                     if (!scan_fold_policy_.CanStart(actual)) continue;
                     std::cerr << "[scan-fold-policy] source-tier=" << t
+                              << " first-source-tier=" << (grouped ? c.first_source_tier : t)
                               << " estimated-work-pages=" << estimated_work_pages
                               << " removed-runs=" << removed_runs
                               << " bottom-fold=" << combined_bottom
+                              << " same-tier=" << c.same_tier
                               << " scan-rate=" << scan_fold_policy_.ScanRate()
                               << " get-rate=" << scan_fold_policy_.GetRate()
                               << " scan-read-bytes-per-sec=" << scan_fold_policy_.ScanReadBytesPerSecond()
                               << " avoidable-scan-bytes-per-sec=" << scan_fold_policy_.AvoidableScanBytesPerSecond()
                               << " point-read-bytes-per-sec=" << scan_fold_policy_.PointPressure()
+                              << " write-ops-per-sec=" << scan_fold_policy_.WriteRate()
+                              << " write-bytes-per-sec=" << scan_fold_policy_.WriteBytesPerSecond()
+                              << " repeated-rewrite-bytes-per-sec=" << scan_fold_policy_.RepeatedRewriteBytesPerSecond(actual)
+                              << " pressure-funded=" << actual.requires_pressure_funding
                               << " foreground-scan-byte-share=" << scan_fold_policy_.ScanPressureShare()
                               << " relief-per-work-page=" << scan_fold_policy_.ReliefPerWorkPage(actual)
                               << " topology-targets=" << fold_plans.size() + close_plan.has_value() << '\n';
@@ -5938,16 +6267,20 @@ bool Database::TryCompactOneTier() {
                           << logical_claimed << " k=" << c.k << std::endl;
             }
             if (destination_fold)
-                std::cerr << "[tiering] preterminal-fold-claim source-tier=" << t
+                std::cerr << (t + 3u == num_tiers ? "[tiering] preterminal-fold-claim source-tier=" :
+                              "[tiering] upper-resident-fold-claim source-tier=") << t
                           << " destination-tier=" << t + 1
                           << " resident=" << destination_fold->resident_value
                           << " incoming-runs=" << destination_fold->upstream_disk_input_count
                           << " resident-pages=" << destination_fold_resident_pages
                           << " incoming-pages=" << destination_fold_incoming_pages
-                          << " bottom-pages=" << destination_fold_bottom_pages
+                          << (t + 3u == num_tiers ? " bottom-pages=" : " reference-pages=")
+                          << destination_fold_bottom_pages
+                          << " reference-tier=" << t + 2
                           << " stable-value=" << destination_fold->stable_route_value.has_value()
-                          << " optional=" << c.fold
-                          << " existing-id-window=2 bottom-untouched=1\n";
+                          << " optional=" << (c.fold || c.l0_growth)
+                          << " existing-id-window=" << TierAddressableWindow(static_cast<uint32_t>(t + 1))
+                          << " rolling=" << config_.rolling_bottom << " bottom-untouched=1\n";
             // This is the first point at which the snapshot is proven to name
             // a live, unclaimed, complete deepest cohort. Publishing earlier
             // can strand `pending` if another worker consumes the stale
@@ -6122,14 +6455,13 @@ bool Database::TryCompactOneTier() {
                     }
                 }
                 if (same) {
-                    fused_upstream_tier = static_cast<uint32_t>(t - 1);
+                    fused_upstream_tiers.push_back(static_cast<uint32_t>(t - 1));
                     source_fusion = CompactionSourceFusion{
-                        fusion_upstream_level, c.k, c.exact_carry ? c.k - 1u : 0u};
+                        fusion_upstream_level, c.k, c.exact_carry ? c.k - 1u : 0u, {}, false};
                     for (const auto& run : upstream) claimed.push_back(run.id);
-                    merging_tiers_.insert(*fused_upstream_tier);
                     std::cerr << (c.exact_carry ? "[tiering] exact-carry-claim source-tier=" :
                                                 "[tiering] upper-fusion-claim source-tier=") << t
-                              << " upstream-tier=" << *fused_upstream_tier
+                              << " upstream-tier=" << fused_upstream_tiers.back()
                               << " lower-runs=" << c.k - static_cast<uint32_t>(c.exact_carry)
                               << " nominal-output-runs=" << c.k
                               << " upstream-runs=" << upstream.size()
@@ -6181,10 +6513,15 @@ bool Database::TryCompactOneTier() {
                 }
             }
             merge_source_levels = {source_routing_level};
-            if (source_fusion) merge_source_levels.push_back(source_fusion->upstream_source_level);
+            if (source_fusion) {
+                merge_source_levels.push_back(source_fusion->upstream_source_level);
+                merge_source_levels.insert(merge_source_levels.end(),
+                    source_fusion->additional_source_levels.begin(), source_fusion->additional_source_levels.end());
+            }
             source_physical_runs = claimed.size();
+            for (uint32_t tier : fused_upstream_tiers) merging_tiers_.insert(tier);
             merging_tiers_.insert(static_cast<uint32_t>(t));  // released in unclaim
-            if (!combined_bottom) {
+            if (!combined_bottom && !c.same_tier) {
                 // Whole-level fingerprint transfer requires the destination
                 // level to remain stable until every source chunk commits.
                 // Reserve the adjacent output tier under the same claim lock;
@@ -6235,8 +6572,7 @@ bool Database::TryCompactOneTier() {
             // quotient-table doublings as its second..Kth runs arrive.
             if (trl_map_ != nullptr) {
                 const uint32_t src_li = source_routing_level;
-                const uint32_t dst_li = RoutingLevelForTier(
-                    static_cast<uint32_t>(t) + 1u);
+                const uint32_t dst_li = RoutingLevelForTier(destination_tier);
                 const uint64_t resident_entries =
                     trl_map_->GetLevelPackedEntryCount(dst_li);
                 uint64_t source_entries = 0;
@@ -6285,13 +6621,12 @@ bool Database::TryCompactOneTier() {
                         // later merge through that tier while inflight==0.
                         if (output_tier_reserved)
                             merging_tiers_.erase(static_cast<uint32_t>(t + 1));
-                        if (fused_upstream_tier)
-                            merging_tiers_.erase(*fused_upstream_tier);
+                        for (uint32_t tier : fused_upstream_tiers) merging_tiers_.erase(tier);
                         claimed.clear();
                         requeue_fused_sets();
                         continue;
                     }
-                } else if (!combined_bottom) {
+                } else if (!combined_bottom && !c.same_tier) {
                     // This is not lifetime preallocation. These routes already
                     // exist either in the resident destination or in the
                     // source cohort owned by this claim. Prepare the exact
@@ -6380,7 +6715,7 @@ bool Database::TryCompactOneTier() {
             // actions on every in-transition level, else the governor
             // re-lifts floor births from the doubled overlap population.
             // Unmarked in unclaim on every exit path.
-            merge_out_tier = static_cast<uint32_t>(t) + 1u;
+            merge_out_tier = destination_tier;
             merge_out_li = static_cast<int>(RoutingLevelForTier(merge_out_tier));
             if (trl_map_ != nullptr && merge_out_li >= 0) {
                 merge_inputs_n = 0;
@@ -6402,8 +6737,11 @@ bool Database::TryCompactOneTier() {
                     static_cast<uint32_t>(merge_out_li));
                 std::vector<uint32_t> fz = merge_source_levels;
                 fz.push_back(static_cast<uint32_t>(merge_out_li));
-                trl_map_->MarkMergeTransition(
-                    {static_cast<uint32_t>(merge_out_li)}, fz);
+                // Same-tier output replaces this level's own entries. Its
+                // existing population remains in the global contract; only
+                // geometry is frozen. No fictitious second cohort is added.
+                trl_map_->MarkMergeTransition(c.same_tier ? std::vector<uint32_t>{} :
+                    std::vector<uint32_t>{static_cast<uint32_t>(merge_out_li)}, fz);
                 transition_marked = true;
             }
             in_flight_compactions_.fetch_add(1, std::memory_order_relaxed);
@@ -6415,7 +6753,7 @@ bool Database::TryCompactOneTier() {
 
         // f3 encodes routing-level+1 so zero remains the no-level sentinel.
         RecordDatabaseEvent(DebugFlightKind::kDbMergeClaim,
-            {static_cast<uint64_t>(t), static_cast<uint64_t>(t + 1),
+            {static_cast<uint64_t>(t), destination_tier,
              source_routing_level, static_cast<uint64_t>(merge_out_li + 1),
              combined_bottom ? 1u : 0u, claimed.size(), fused_sets.size(),
              merge_inputs_n, merge_out_prev_n});
@@ -6484,12 +6822,10 @@ bool Database::TryCompactOneTier() {
             }
             if (stable_young_value) {
                 std::unique_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
-                young_transition_.active = true;
-                young_transition_.output_complete = false;
-                young_transition_.route_value = *stable_young_value;
-                young_transition_.old_bucket = destination_fold->resident_value;
-                young_transition_.new_bucket = out_num;
-                young_transition_.ranges.clear();
+                if (!young_transitions_.emplace(*stable_young_value, BottomTransition{
+                        true, false, *stable_young_value, destination_fold->resident_value,
+                        out_num, {}}).second)
+                    throw std::logic_error("selected-value transition already owned");
             }
             RecordDatabaseEvent(DebugFlightKind::kDbMergeOutputAllocated,
                 {static_cast<uint64_t>(t), out_num,
@@ -6519,9 +6855,32 @@ bool Database::TryCompactOneTier() {
                 if (transition_marked && trl_map_ != nullptr && merge_out_li >= 0) {
                     std::vector<uint32_t> fz = merge_source_levels;
                     fz.push_back(static_cast<uint32_t>(merge_out_li));
-                    trl_map_->UnmarkMergeTransition(
-                        {static_cast<uint32_t>(merge_out_li)}, fz);
+                    trl_map_->UnmarkMergeTransition(c.same_tier ? std::vector<uint32_t>{} :
+                        std::vector<uint32_t>{static_cast<uint32_t>(merge_out_li)}, fz);
                     transition_marked = false;
+                }
+                // Finish this owner's metadata cleanup BEFORE releasing its
+                // tiers. Otherwise a new selected-value fold can allocate
+                // the same physical ID while stale cleanup is still pending,
+                // or observe an old transition in the per-value registry.
+                // Lock order is the normal claim -> metadata order. There is
+                // no I/O or reader grace-period wait inside this section.
+                if (pending_output_num->has_value()) {
+                    std::unique_lock<std::shared_mutex> metadata_lock(bucket_metadata_mutex_);
+                    ClearCompactionScanCoverageLocked(pending_output_num->value());
+                    if (combined_bottom && bottom_transition_.active &&
+                        bottom_transition_.new_bucket == pending_output_num->value()) {
+                        bottom_transition_.active = false;
+                        bottom_transition_.output_complete = false;
+                        bottom_transition_.old_bucket.reset();
+                        bottom_transition_.ranges.clear();
+                    }
+                    if (stable_young_value) {
+                        const auto young = young_transitions_.find(*stable_young_value);
+                        if (young != young_transitions_.end() &&
+                            young->second.new_bucket == pending_output_num->value())
+                            young_transitions_.erase(young);
+                    }
                 }
                 for (uint32_t id : claimed) compacting_ids_.erase(id);
                 if (pending_output_num->has_value())
@@ -6529,29 +6888,10 @@ bool Database::TryCompactOneTier() {
                 merging_tiers_.erase(static_cast<uint32_t>(t));
                 if (output_tier_reserved)
                     merging_tiers_.erase(static_cast<uint32_t>(t + 1));
-                if (fused_upstream_tier)
-                    merging_tiers_.erase(*fused_upstream_tier);
+                for (uint32_t tier : fused_upstream_tiers) merging_tiers_.erase(tier);
                 if (bottom_claimed)
                     merging_tiers_.erase(static_cast<uint32_t>(num_tiers - 1));
                 in_flight_compactions_.fetch_sub(1, std::memory_order_relaxed);
-            }
-            // A failed build must not leave scan coverage naming an output
-            // whose frontier will never advance. Sources remain readable.
-            // Match the allocated output so a later transition cannot be
-            // cleared by cleanup from an earlier attempt.
-            if (pending_output_num->has_value()) {
-                std::unique_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
-                ClearCompactionScanCoverageLocked(pending_output_num->value());
-                if (combined_bottom && bottom_transition_.active &&
-                    bottom_transition_.new_bucket == pending_output_num->value()) {
-                    bottom_transition_.active = false;
-                    bottom_transition_.output_complete = false;
-                    bottom_transition_.old_bucket.reset();
-                    bottom_transition_.ranges.clear();
-                }
-                if (stable_young_value && young_transition_.active &&
-                    young_transition_.new_bucket == pending_output_num->value())
-                    young_transition_ = {};
             }
             requeue_fused_sets();
             RecordDatabaseEvent(DebugFlightKind::kDbMergeUnclaim,
@@ -6576,9 +6916,9 @@ bool Database::TryCompactOneTier() {
             continue;
         }
 
-        // Size-tiered: the merged run always goes to the NEXT tier, created on
-        // demand when this merge promotes past the deepest level.
-        const int output_tier = static_cast<int>(t + 1);
+        // Required promotion still goes to the next tier. An optional
+        // sibling job uses an already-free value in its unchanged source tier.
+        const int output_tier = static_cast<int>(destination_tier);
         if (!EnsureTierExists(static_cast<uint32_t>(output_tier))) {
             unclaim();
             std::cerr << "Compaction of tier " << t << " aborted: could not create tier "
@@ -6632,6 +6972,30 @@ bool Database::TryCompactOneTier() {
             scan_source_buckets.push_back(static_cast<uint16_t>(
                 bucket_id_allocator_->ParseBucketId(input_id)));
 
+        uint64_t optional_required_samples = 0;
+        std::unique_ptr<OptionalCompactionIo> optional_io;
+        if (c.fold) {
+            const uint32_t first_source = grouped ? c.first_source_tier : static_cast<uint32_t>(t);
+            optional_io = std::make_unique<OptionalCompactionIo>([this, first_source,
+                &optional_required_samples] {
+                // These checks run outside the gate/pipeline/policy mutexes.
+                // Required jobs also share range workers with us: finish the
+                // current bounded ranges promptly so their runnable work can
+                // acquire workers, rather than throttling the needed owner.
+                const bool required = shutdown_flag_.load(std::memory_order_relaxed) ||
+                    force_flush_active_.load(std::memory_order_relaxed) ||
+                    in_flight_compactions_.load(std::memory_order_relaxed) > 1 ||
+                    UpstreamNeedsRoom(first_source) ||
+                    (WritePressurePct() >= 200 &&
+                     immutable_memtable_sets_.load(std::memory_order_relaxed) != 0);
+                if (required) { ++optional_required_samples; return 1.0; }
+                const uint64_t now = static_cast<uint64_t>(std::chrono::duration_cast<
+                    std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+                ObserveScanFoldPolicy(now);
+                std::lock_guard<std::mutex> lock(scan_fold_mutex_);
+                return scan_fold_policy_.OptionalIoShare();
+            });
+        }
         std::error_code error;
         auto metadata_opt = CompactRuns(
             config_.data_directory, input_ids, bucket_id_allocator_.get(),
@@ -6656,7 +7020,7 @@ bool Database::TryCompactOneTier() {
                     bottom_transition_.output_complete = true;
                 }
                 if (stable_young_value) {
-                    young_transition_.output_complete = true;
+                    young_transitions_.at(*stable_young_value).output_complete = true;
                     run_generation_bindings_[*stable_young_value] =
                         static_cast<uint16_t>(out_meta.bucket_number);
                 }
@@ -7022,7 +7386,17 @@ bool Database::TryCompactOneTier() {
                     config_.memtable_pipeline_budget_bytes
                 ? memtable_budget_.get() : nullptr,
             source_fusion ? &*source_fusion : nullptr,
-            destination_fold ? &*destination_fold : nullptr);
+            destination_fold ? &*destination_fold : nullptr, optional_io.get(), c.same_tier);
+        if (optional_io) {
+            const auto io = optional_io->GetStats();
+            if (io.capacity != 0 || io.inflight != 0) std::abort();
+            std::cerr << "[optional-compaction-io] source-tier=" << t
+                      << " admitted-payload-bytes=" << io.admitted_bytes
+                      << " peak-outstanding-bytes=" << io.peak_inflight
+                      << " waits=" << io.waits << " wait-ns=" << io.wait_ns
+                      << " required-progress-samples=" << optional_required_samples
+                      << " terminal-share=" << io.share << '\n';
+        }
 
         // Input metadata and redirects retire atomically inside the reader
         // epoch barrier above. Keeping a second, post-return redirect cleanup
@@ -7030,12 +7404,14 @@ bool Database::TryCompactOneTier() {
 
         if (!error && metadata_opt.has_value()) {
             if (optional_l0_generation != 0)
-                scan_optional_l0_generation_.compare_exchange_strong(
-                    optional_l0_generation, 0, std::memory_order_relaxed);
+                if (scan_optional_l0_generation_.compare_exchange_strong(
+                        optional_l0_generation, 0, std::memory_order_relaxed))
+                    scan_optional_l0_resident_pages_.store(0, std::memory_order_relaxed);
             if (destination_fold) {
                 std::cerr << (oversized_bottom_fold
                               ? "[tiering] rolling-oversized-fold-commit source-tier="
-                              : "[tiering] preterminal-fold-commit source-tier=") << t
+                              : t + 3u == num_tiers ? "[tiering] preterminal-fold-commit source-tier="
+                              : "[tiering] upper-resident-fold-commit source-tier=") << t
                           << " out=" << metadata_opt->bucket_id
                           << " retired-resident=" << destination_fold->resident_value
                           << " bottom-untouched=" << !oversized_bottom_fold << '\n';
@@ -7063,7 +7439,7 @@ bool Database::TryCompactOneTier() {
                     bottom_transition_.old_bucket.reset();
                     bottom_transition_.ranges.clear();
                 }
-                if (stable_young_value) young_transition_ = {};
+                if (stable_young_value) young_transitions_.erase(*stable_young_value);
                 for (const std::string& bid : input_ids) {
                     RetireBucketMetadataLocked(bid);
                 }
@@ -7130,7 +7506,7 @@ bool Database::TryCompactOneTier() {
             if (merge_inputs_n > 0 && merge_out_li >= 0 && trl_map_ != nullptr) {
                 const uint64_t out_now = trl_map_->GetLevelPackedEntryCount(
                     static_cast<uint32_t>(merge_out_li));
-                const uint64_t gained = destination_fold
+                const uint64_t gained = (destination_fold || c.same_tier)
                     ? out_now
                     : (out_now > merge_out_prev_n ? out_now - merge_out_prev_n : 0);
                 if (gained > 0) {
@@ -7151,10 +7527,10 @@ bool Database::TryCompactOneTier() {
             // publish a new run into the just-emptied tier. This is the
             // Tail-v1 must finish its staged 2->4 / 4->8 regrade. Front-v2
             // never changes an occupied tier's identity or value width.
-            if (!geometric_front_insertion_enabled_)
+            if (!geometric_front_insertion_enabled_ && !c.same_tier)
                 RegradeEmptiedTier(static_cast<uint32_t>(t));
-            if (config_.rolling_bottom && fused_upstream_tier)
-                RegradeEmptiedTier(*fused_upstream_tier);
+            if (config_.rolling_bottom)
+                for (uint32_t tier : fused_upstream_tiers) RegradeEmptiedTier(tier);
             unclaim();
             // Event-driven joints: this commit freed the input tier's ids
             // (unblocks the flush gate / L0 id waiters when t == 0) and may
@@ -7590,8 +7966,9 @@ void Database::PublishCompactionSealLocked(
         bottom_transition_.ranges =
             bucket_metadata_.at(output)->published_key_ranges;
     }
-    if (young_transition_.active && young_transition_.new_bucket == output)
-        young_transition_.ranges = bucket_metadata_.at(output)->published_key_ranges;
+    for (auto& [value, transition] : young_transitions_)
+        if (transition.new_bucket == output)
+            transition.ranges = bucket_metadata_.at(output)->published_key_ranges;
     for (uint16_t source : input_buckets) {
         const bool physical_bottom = combined_bottom &&
             source >= bottom_route_value_ &&
@@ -7739,6 +8116,7 @@ MemtableSet* Database::AllocateMemtableSet(size_t set_bytes,
 void Database::ActivateMemtableSet(MemtableSet* set) {
     if (set == nullptr) throw std::invalid_argument("null memtable set activation");
     cache_idle_write_drain_.store(false, std::memory_order_release);
+    cache_idle_retained_tail_bytes_.store(0, std::memory_order_relaxed);
     const size_t shard_count = set->GetCount();
     current_memtable_shards_.store(shard_count, std::memory_order_relaxed);
     memtable_shard_generations_.fetch_add(1, std::memory_order_relaxed);
@@ -7954,8 +8332,8 @@ std::string Database::EffectiveKDiagString() const {
             if (!config_.rolling_bottom && id >= bottom_route_value_ &&
                 id <= static_cast<uint32_t>(bottom_route_value_) + 2u)
                 value = bottom_route_value_;
-            if (young_transition_.active && young_transition_.new_bucket == id)
-                value = young_transition_.route_value;
+            for (const auto& [route, transition] : young_transitions_)
+                if (transition.new_bucket == id) value = route;
             uint32_t level = static_cast<uint32_t>(levels.size());
             for (const auto& layout : levels) {
                 if (value >= layout.cfg.valueMin && value <= layout.cfg.valueMax) {

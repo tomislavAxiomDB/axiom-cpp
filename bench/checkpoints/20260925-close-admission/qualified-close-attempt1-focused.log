@@ -1,0 +1,7 @@
+Test project /mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build
+    Start 58: close_optional_compaction
+1/1 Test #58: close_optional_compaction ........   Passed    3.76 sec
+
+100% tests passed, 0 tests failed out of 1
+
+Total Test time (real) =   3.76 sec

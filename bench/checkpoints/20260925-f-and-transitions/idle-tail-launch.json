@@ -1,0 +1,14 @@
+{
+  "root": "/home/ubuntu/axiom-idle-tail.20260925.nj8x__44",
+  "unit": "axiom-ycsb-eval-static-idle-tail-queue-nj8x--44.service",
+  "predecessor_campaign": "/home/ubuntu/axiom-moving-locality.20260925.0kljrx8r",
+  "predecessor": "/home/ubuntu/axiom-moving-locality.20260925.0kljrx8r/runs/splinter-0kljrx8r",
+  "policy": "retain-bounded",
+  "records": 5000000000,
+  "schedule": "C:300000,C:300000,C:300000",
+  "seed": 2026092503,
+  "authorization": "User2026-09-25: gate the discussed bounded retention policy and test it",
+  "no_stop_request": true,
+  "no_new_control": true,
+  "parent_evaluation_complete": false
+}

@@ -1,0 +1,29 @@
+{
+  "root": "/home/ubuntu/axiom-continuous-phases.20260925.pycz0c0q",
+  "tag": "pycz0c0q",
+  "unit": "axiom-ycsb-eval-static-phases-pycz0c0q.service",
+  "order": [
+    "axiom-on",
+    "axiom-off",
+    "rocks",
+    "splinter"
+  ],
+  "build": "/home/ubuntu/axiom-phase-build.20260925.vELRm6ee/build",
+  "predecessor": "/home/ubuntu/axiom-f-sharing.20260925.a0yqq3lt/runs/F-on",
+  "argv": [
+    "systemd-run",
+    "--user",
+    "--quiet",
+    "--collect",
+    "--unit=axiom-ycsb-eval-static-phases-pycz0c0q.service",
+    "--property=Type=exec",
+    "--property=KillMode=control-group",
+    "/usr/bin/python3",
+    "-B",
+    "/home/ubuntu/axiom-continuous-phases.20260925.pycz0c0q/transition_campaign.py",
+    "--continue",
+    "/home/ubuntu/axiom-continuous-phases.20260925.pycz0c0q"
+  ],
+  "no_stop_request": true,
+  "authorization": "User: finish F sharing comparison, then continuous transitions at 5B"
+}

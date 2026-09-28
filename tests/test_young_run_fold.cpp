@@ -76,7 +76,8 @@ struct YoungRunFoldTestPeer {
     }
     static bool Published(Database& db) {
         std::shared_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
-        return db.young_transition_.active && db.young_transition_.output_complete;
+        return std::any_of(db.young_transitions_.begin(), db.young_transitions_.end(),
+            [](const auto& item) { return item.second.output_complete; });
     }
     static bool BottomPublished(Database& db) {
         std::shared_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);

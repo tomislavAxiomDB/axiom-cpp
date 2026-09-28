@@ -1379,6 +1379,12 @@ void AxiomDB::Init() {
       *props_, "axiom.align_small_records", c.align_small_records);
   c.page_cache_bytes = U64(*props_, "axiom.page_cache_bytes", c.page_cache_bytes);
   c.page_cache_share_pipeline = Bool(*props_, "axiom.page_cache_share_pipeline", false);
+  const std::string idle_tail_policy = props_->GetProperty(
+      "axiom.page_cache_idle_tail_policy", "drain");
+  if (idle_tail_policy == "retain-bounded")
+    c.page_cache_idle_tail_policy = axiom::PipelineCachePolicy::IdleTailPolicy::kRetainBounded;
+  else if (idle_tail_policy != "drain")
+    throw std::invalid_argument("axiom.page_cache_idle_tail_policy must be drain or retain-bounded");
   c.fold_idle_ms = U64(*props_, "axiom.fold_idle_ms", c.fold_idle_ms);
   c.fold_min_runs = U64(*props_, "axiom.fold_min_runs", c.fold_min_runs);
   c.fold_l0_min_runs = U64(*props_, "axiom.fold_l0_min_runs", c.fold_l0_min_runs);
@@ -1534,8 +1540,12 @@ void AxiomDB::Init() {
 void AxiomDB::Cleanup() {
   std::lock_guard<std::mutex> lock(mu_);
   if (refs_ && --refs_ == 0) {
-    // All foreground clients have joined, and Shutdown has not started. These
-    // totals therefore exclude final flush/compaction cleanup work.
+    // All foreground clients have joined. Close optional admission BEFORE
+    // telemetry/sampler joins: their delay must not let the final scan sample
+    // start new optimization work. This boundary does no I/O; Shutdown below
+    // still owns final flushing, admitted-job drain and durability.
+    db_->BeginShutdown();
+    // Totals still precede Shutdown's final flush/compaction cleanup work.
     const auto stalls = db_->GetStallTotals();
     std::cerr << "[axiom-write-stalls] phase=foreground"
               << " bp_ns=" << stalls.bp_ns << " bp_count=" << stalls.bp_n

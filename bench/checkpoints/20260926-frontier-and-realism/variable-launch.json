@@ -1,0 +1,37 @@
+{
+  "root": "/home/ubuntu/axiom-variable-records.20260926.pnlth5cv",
+  "unit": "axiom-ycsb-variable-records-pnlth5cv.service",
+  "predecessor": "/home/ubuntu/axiom-cache-frontier.20260926.mrcqggdj",
+  "models": [
+    "uniform-mean120",
+    "long-tail-mean120"
+  ],
+  "grids": {
+    "C": [
+      100000,
+      200000,
+      350000,
+      500000,
+      650000,
+      800000
+    ],
+    "M1": [
+      100000,
+      200000,
+      300000,
+      400000,
+      500000,
+      650000
+    ]
+  },
+  "order": [
+    "axiom-on",
+    "rocks",
+    "splinter"
+  ],
+  "workers": 96,
+  "load_workers": 16,
+  "authorization": "comprehensive evaluation Stage4 and continuation2026-09-26",
+  "no_stop_request": true,
+  "parent_evaluation_complete": false
+}

@@ -12,6 +12,7 @@
 namespace axiom {
 
 class CompactionReadPipeline;
+class OptionalCompactionIo;
 
 // Reads a sorted run from one or more SSTables. All pages reserve a 2-byte
 // header; the stream skips those bytes directly. `vpmeta_path` remains in the
@@ -51,7 +52,8 @@ public:
               bool skip_leading_partial = false, uint64_t start_page = 0,
               bool enable_prefetch = true,
               CompactionReadPipeline* read_pipeline = nullptr,
-              size_t read_chunk_bytes = 0);
+              size_t read_chunk_bytes = 0,
+              OptionalCompactionIo* optional_io = nullptr);
 
     // Issue the first chunk without consuming it. Cooperative MergePartition
     // calls this on every opened cursor before asking any cursor for its first
@@ -208,6 +210,7 @@ private:
     bool pf_done_ = false;       // result ready to collect
     bool pf_valid_ = false;      // a prefetch was issued and not yet consumed
     CompactionReadPipeline* read_pipeline_ = nullptr;  // range-task lifetime
+    OptionalCompactionIo* optional_io_ = nullptr; // owner drains every range
     uint64_t pf_token_ = 0;
     ssize_t pf_n_ = 0;
     int pf_fd_ = -1;

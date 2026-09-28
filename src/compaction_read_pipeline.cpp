@@ -2,6 +2,7 @@
 #include "storage_io.h"
 
 #include "io_account.h"
+#include "optional_compaction_io.h"
 #include "vma_name.h"
 
 #include <liburing.h>
@@ -36,6 +37,7 @@ struct CompactionReadPipeline::State {
         size_t done_bytes = 0;
         size_t submitted_bytes = 0;
         std::unique_ptr<IoScope> accounting;
+        OptionalCompactionIo::Permit optional_permit;
         ssize_t result = -1;
         bool complete = false;
         std::condition_variable completion;
@@ -226,6 +228,7 @@ struct CompactionReadPipeline::State {
         // completion visible to Wait().
         request->accounting->Settle(result);
         request->accounting.reset();
+        request->optional_permit.Reset();
 
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -269,7 +272,7 @@ bool CompactionReadPipeline::available() const noexcept {
 }
 
 CompactionReadPipeline::Token CompactionReadPipeline::Submit(
-    int fd, void* buffer, size_t bytes, off_t offset) {
+    int fd, void* buffer, size_t bytes, off_t offset, OptionalCompactionIo* optional_io) {
     if (!available() || fd < 0 || buffer == nullptr || bytes == 0 ||
         bytes > UINT_MAX)
         return 0;
@@ -279,6 +282,9 @@ CompactionReadPipeline::Token CompactionReadPipeline::Submit(
     request->buffer = buffer;
     request->bytes = bytes;
     request->offset = offset;
+    // Before reserving shared request capacity: a throttled optional producer
+    // cannot occupy the queue slots needed by unrelated required compaction.
+    if (optional_io) request->optional_permit = optional_io->Acquire(bytes);
     {
         std::unique_lock<std::mutex> lock(state_->mutex);
         state_->capacity_available.wait(lock, [this] {

@@ -20,6 +20,7 @@
 #include <unistd.h>
 
 #include "io_account.h"
+#include "optional_compaction_io.h"
 #include "io_retry.h"
 #include "vma_name.h"
 
@@ -192,8 +193,11 @@ public:
     AsyncPageWriter(size_t buf_size, int nbuf,
                     IoAccount::Class io_class = IoAccount::kFlushWrite,
                     RecyclePolicy recycle = RecyclePolicy::kDiscardAfterWrite,
-                    WriteMode mode = WriteMode::kSequential)
-        : buf_size_(buf_size), io_class_(io_class), recycle_(recycle), mode_(mode) {
+                    WriteMode mode = WriteMode::kSequential,
+                    OptionalCompactionIo* optional_io = nullptr)
+        : buf_size_(buf_size), io_class_(io_class), recycle_(recycle), mode_(mode),
+          optional_io_(optional_io), optional_capacity_(optional_io,
+              WriterCapacity(buf_size, nbuf)) {
         if (nbuf <= 0 || buf_size == 0 || buf_size % 4096)
             throw std::invalid_argument("page writer requires page-multiple nonempty buffers");
         for (int i = 0; i < nbuf; ++i) {
@@ -281,10 +285,13 @@ public:
     void Submit(int fd, uint8_t* buf, size_t nbytes) {
         if (mode_ != WriteMode::kSequential)
             throw std::logic_error("positional page writer requires SubmitAt");
+        auto permit = optional_io_ ? optional_io_->Acquire(nbytes)
+                                  : OptionalCompactionIo::Permit{};
         {
             std::lock_guard<std::mutex> l(m_);
             queue_.push_back(Item{fd, buf, nbytes, 0});
             ++inflight_;
+            permit.Disarm();
         }
         cv_work_.notify_one();
     }
@@ -300,9 +307,12 @@ public:
             static_cast<uint64_t>(nbytes) >
                 static_cast<uint64_t>(std::numeric_limits<off_t>::max() - offset))
             throw std::invalid_argument("unaligned or overflowing positional page write");
+        auto permit = optional_io_ ? optional_io_->Acquire(nbytes)
+                                  : OptionalCompactionIo::Permit{};
         std::lock_guard<std::mutex> l(m_);
         queue_.push_back(Item{fd, buf, nbytes, offset});
         ++inflight_;
+        permit.Disarm();
         PumpLocked();
     }
     // Block until ALL queued/executing writes finished; returns first errno, 0 if clean.
@@ -321,6 +331,12 @@ public:
     }
 
 private:
+    static uint64_t WriterCapacity(size_t bytes, int buffers) {
+        if (buffers <= 0) return 0;
+        if (bytes > UINT64_MAX / static_cast<uint64_t>(buffers))
+            throw std::overflow_error("writer capacity overflow");
+        return bytes * static_cast<uint64_t>(buffers);
+    }
     struct Item { int fd; uint8_t* buf; size_t n; off_t offset; };
     inline static std::atomic<size_t> g_learned_depth{4};
     static constexpr size_t kAdaptWindow = 8;
@@ -344,6 +360,7 @@ private:
         static_cast<AsyncPageWriter*>(ctx)->Complete(r, err);
     }
     void Complete(const PageWritePool::Request& r, int err) {
+        if (optional_io_) optional_io_->Release(r.n);
         // I/O has completed and no producer owns this buffer (see Run()).
         if (recycle_ == RecyclePolicy::kReuseUntilDrain)
             std::memset(r.buf, 0, r.n);
@@ -441,6 +458,7 @@ private:
                 }
                 io.Settle(static_cast<ssize_t>(off));
             }
+            if (optional_io_) optional_io_->Release(it.n);
             // I/O has completed and no producer owns this buffer. Reuse keeps
             // only already-written pages resident until Drain/destruction;
             // zeroing the submitted prefix never faults an untouched suffix.
@@ -466,6 +484,8 @@ private:
     IoAccount::Class io_class_;
     const RecyclePolicy recycle_;
     const WriteMode mode_;
+    OptionalCompactionIo* optional_io_;
+    OptionalCompactionIo::Capacity optional_capacity_;
     std::vector<uint8_t*> owned_;
     std::vector<uint8_t*> free_;
     std::deque<Item> queue_;

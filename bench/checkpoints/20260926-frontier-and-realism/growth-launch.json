@@ -1,0 +1,25 @@
+{
+  "root": "/home/ubuntu/axiom-growth-variable.20260927.x0nnr9_k",
+  "unit": "axiom-ycsb-growth-variable-x0nnr9-k.service",
+  "predecessor": "/home/ubuntu/axiom-mixgraph-aging.20260927.zhmxri2x",
+  "schedule": "M1:1200000,M1:1200000,M1:1200000,M1:1200000,M1:1200000,M1:1200000",
+  "rates": [
+    100000,
+    200000,
+    350000,
+    500000,
+    350000,
+    200000
+  ],
+  "order": [
+    "axiom-on",
+    "rocks",
+    "splinter"
+  ],
+  "workers": 96,
+  "load_workers": 16,
+  "authorization": "User new inserts/highly variable KV; launch and monitor; comprehensive evaluation",
+  "no_stop_request": true,
+  "parent_evaluation_complete": false,
+  "supersedes_failed_qualification": "/home/ubuntu/axiom-growth-variable.20260927.c0_ewuab"
+}

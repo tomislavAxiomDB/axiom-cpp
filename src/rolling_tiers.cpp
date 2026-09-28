@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <iterator>
 #include <sstream>
@@ -178,6 +179,35 @@ std::optional<Database::RollingResidentFold> Database::SelectOversizedRollingRes
                                resident_pages, incoming_pages};
 }
 
+bool Database::RollingPreterminalNeedsMass() const {
+    if (!config_.rolling_bottom || bucket_id_allocator_->NumTiers() < 4) return false;
+    const char* enabled = std::getenv("AXIOM_PRETERMINAL_FOLD");
+    const char* streaming = std::getenv("AXIOM_ROUTE_STREAMING");
+    if (!enabled || std::strcmp(enabled, "1") != 0 ||
+        !streaming || std::strcmp(streaming, "1") != 0) return false;
+    const auto tiers = bucket_id_allocator_->NumTiers();
+    const auto cohort = bucket_id_allocator_->GetCompleteRunsInTier(tiers - 2);
+    const auto bottom = bucket_id_allocator_->GetCompleteRunsInTier(tiers - 1);
+    uint64_t total = 0, reference = 0;
+    std::shared_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
+    for (const auto* runs : {&cohort, &bottom}) {
+        for (const auto& run : *runs) {
+            const auto found = bucket_metadata_.find(static_cast<uint16_t>(run.id));
+            if (found == bucket_metadata_.end() || !found->second ||
+                found->second->leading_partial || !found->second->published_key_ranges.empty())
+                return false;
+            const uint64_t pages = found->second->data_pages();
+            if (pages == 0) return false;
+            if (runs == &bottom) reference = std::max(reference, pages);
+            else {
+                if (pages > UINT64_MAX - total) return false;
+                total += pages;
+            }
+        }
+    }
+    return axiom::RollingPreterminalNeedsMass(reference, total);
+}
+
 bool Database::AppendRollingBottom(uint64_t expected_geometry_epoch) {
     if (!config_.rolling_bottom) return false;
     std::lock_guard<std::mutex> grow(tier_grow_mutex_);
@@ -189,7 +219,11 @@ bool Database::AppendRollingBottom(uint64_t expected_geometry_epoch) {
     // An upstream producer also reserves its destination tier. This therefore
     // excludes every actor that could change the deepest cohort, without
     // waiting for unrelated source/destination pairs elsewhere in the tree.
-    if (merging_tiers_.count(source) != 0 || !TierWantsMerge(source)) return false;
+    // Keep the selected penultimate edge stable until it publishes/reclaims.
+    // Disjoint selected-value folds now have independent transition records;
+    // non-adjacent compactions remain independent.
+    if (merging_tiers_.count(source) != 0 || merging_tiers_.count(source - 1) != 0 ||
+        !TierWantsMerge(source)) return false;
     const auto runs = bucket_id_allocator_->GetCompleteRunsInTier(source);
     if (runs.size() != RunsPerMergeForTier(source) ||
         bucket_id_allocator_->GetPhysicalRunCountInTier(source) != runs.size())

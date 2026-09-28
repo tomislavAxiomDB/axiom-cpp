@@ -1,0 +1,9 @@
+{
+  "root": "/home/ubuntu/axiom-offered-resume.20260926.nvzgpgtk",
+  "unit": "axiom-ycsb-offered-resume-nvzgpgtk.service",
+  "original": "/home/ubuntu/axiom-offered-curves.20260926.hh85prv6",
+  "completed_first": "/home/ubuntu/axiom-offered-curves.20260926.hh85prv6/c.c-hh85prv6/runs/axiom-on-c-hh85prv6",
+  "no_stop_request": true,
+  "no_benchmark_retry": true,
+  "remaining": "C Rocks/Splinter, mixed all3engines"
+}

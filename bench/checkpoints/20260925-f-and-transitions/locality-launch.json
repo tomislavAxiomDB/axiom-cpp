@@ -1,0 +1,30 @@
+{
+  "root": "/home/ubuntu/axiom-moving-locality.20260925.0kljrx8r",
+  "unit": "axiom-ycsb-eval-static-locality-queue-0kljrx8r.service",
+  "build": "/home/ubuntu/axiom-locality-build.20260925.nViMxDwS/build",
+  "order": [
+    "axiom-on",
+    "axiom-off",
+    "rocks",
+    "splinter"
+  ],
+  "schedule": "C:300000,C:300000,C:300000",
+  "seed": 2026092503,
+  "locality": {
+    "phase.locality": "zipfian-mirror",
+    "phase.locality.theta": "0.8",
+    "phase.locality.directions": "forward,reverse,forward",
+    "phase.insert_budget": "0",
+    "requestdistribution": "uniform",
+    "readproportion": "1",
+    "updateproportion": "0",
+    "insertproportion": "0",
+    "scanproportion": "0",
+    "readmodifywriteproportion": "0"
+  },
+  "records": 5000000000,
+  "predecessor": "/home/ubuntu/axiom-burst-phases.20260925.lqc1bp_g/runs/splinter-lqc1bp-g",
+  "authorization": "user2026-09-25: execute moving-hot-set evaluation with published basis",
+  "no_stop_request": true,
+  "parent_evaluation_complete": false
+}

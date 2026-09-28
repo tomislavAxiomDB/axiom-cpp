@@ -96,6 +96,14 @@ class ComparisonParsing(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate final tag"):
             self.parse(FINAL_PREFIXES[0] + "scans=0\n")
 
+    def test_upper_and_l0_resident_claims(self):
+        _, _, _, counts, _ = self.parse(
+            "[tiering] upper-resident-fold-claim source-tier=0 stable-value=0 optional=1\n"
+            "[tiering] upper-resident-fold-claim source-tier=1 stable-value=1 optional=1\n")
+        self.assertEqual(counts["run"]["upper_resident_claims"], 2)
+        self.assertEqual(counts["run"]["stable_young_generation_claims"], 1)
+        self.assertNotIn("preterminal_claims", counts["run"])
+
 
 if __name__ == "__main__":
     unittest.main()

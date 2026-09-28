@@ -1,0 +1,38 @@
+test_v5_only_exact_on_predecessor (test_coalescing_followup.Identity.test_v5_only_exact_on_predecessor) ... ok
+test_exact_engine_and_workload_contract (test_endpoint.EndpointTests.test_exact_engine_and_workload_contract) ... ok
+test_fixed_scales_and_mode (test_endpoint.EndpointTests.test_fixed_scales_and_mode) ... ok
+test_space_guard_precedes_mutation (test_endpoint.EndpointTests.test_space_guard_precedes_mutation) ... ok
+test_strict_identity (test_endpoint.EndpointTests.test_strict_identity) ... ok
+test_analysis_explicit_cache_mode (test_finish.ReportGuards.test_analysis_explicit_cache_mode) ... ok
+test_full_identity (test_finish.ReportGuards.test_full_identity) ... ok
+test_matching_sharing_reference (test_finish.ReportGuards.test_matching_sharing_reference) ... ok
+test_population_validation (test_finish.ReportGuards.test_population_validation) ... ok
+test_exact_predecessor (test_followup.Guards.test_exact_predecessor) ... ok
+test_waits_for_inactive (test_followup.Guards.test_waits_for_inactive) ... ok
+test_stable_output_is_not_route_work (test_geometry.Tests.test_stable_output_is_not_route_work) ... ok
+test_failed_predecessor_cannot_launch (test_grouped_endpoint.GroupedEndpointTests.test_failed_predecessor_cannot_launch) ... ok
+test_frozen_workload_and_guards (test_grouped_endpoint.GroupedEndpointTests.test_frozen_workload_and_guards) ... ok
+test_identity (test_grouped_endpoint.GroupedEndpointTests.test_identity) ... ok
+test_space_guard_precedes_changes (test_grouped_endpoint.GroupedEndpointTests.test_space_guard_precedes_changes) ... ok
+test_explicit_completed_predecessor (test_prepare.Tests.test_explicit_completed_predecessor) ... ok
+test_full_rejects_other_qualification (test_prepare.Tests.test_full_rejects_other_qualification) ... ok
+test_no_implicit_stopped_predecessor (test_prepare.Tests.test_no_implicit_stopped_predecessor) ... ok
+test_qualification_preserves_explicit_mode (test_prepare.Tests.test_qualification_preserves_explicit_mode) ... ok
+test_queue_carries_qualification_mode (test_prepare.Tests.test_queue_carries_qualification_mode) ... ok
+test_template_contract (test_prepare.Tests.test_template_contract) ... ok
+test_wrong_stopped_identity (test_prepare.Tests.test_wrong_stopped_identity) ... ok
+test_failed_predecessor_cannot_launch (test_pressure_endpoint.PressureEndpointTests.test_failed_predecessor_cannot_launch) ... ok
+test_frozen_workload_and_guards (test_pressure_endpoint.PressureEndpointTests.test_frozen_workload_and_guards) ... ok
+test_identity (test_pressure_endpoint.PressureEndpointTests.test_identity) ... ok
+test_space_guard_precedes_changes (test_pressure_endpoint.PressureEndpointTests.test_space_guard_precedes_changes) ... ok
+test_unrequested_initial_arm_rejected (test_pressure_endpoint.PressureEndpointTests.test_unrequested_initial_arm_rejected) ... ok
+test_exact_qualified_mode_and_predecessor (test_shared_followup.Identity.test_exact_qualified_mode_and_predecessor) ... ok
+test_frozen_workload_and_guards (test_singleton_endpoint.SingletonEndpointTests.test_frozen_workload_and_guards) ... ok
+test_identity (test_singleton_endpoint.SingletonEndpointTests.test_identity) ... ok
+test_no_wrong_stop_or_implicit_reuse (test_singleton_endpoint.SingletonEndpointTests.test_no_wrong_stop_or_implicit_reuse) ... ok
+test_space_guard_precedes_changes (test_singleton_endpoint.SingletonEndpointTests.test_space_guard_precedes_changes) ... ok
+
+----------------------------------------------------------------------
+Ran 33 tests in 0.031s
+
+OK

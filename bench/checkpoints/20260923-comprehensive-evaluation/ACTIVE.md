@@ -5,9 +5,3541 @@ execution of all of it on 2026-09-23, after completed E/F and the discussion of
 mixed traffic, adaptation, memory/latency frontiers and correctness.
 
 Authoritative plan: `docs/evaluation_plan_2026-09-23.md`.
+UPDATE 2026-09-27T23:59Z: Post-hoc resource slice complete; no engine changes or
+new workload. Reproducible script/JSON and five PASS tests in frontier-and-realism:
+`analyze_growth_resources.py`, `test_growth_resources.py`,
+`growth-resource-analysis.json`, `growth-resource-findings.md`.
+Axiom final200k: four rejection episodes/~40s contain all2,227,816 losses;
+three optional tier2->tier3 resident folds overlap98.8% of losses, with ~3.1GiB/s
+reads and ~2.1–2.2GiB/s writes, versus ~200k/s service outside rejecting intervals.
+Not bottom rewrites or metadata-only stalls. Precise CPU/I/O/dependency split
+within merges remains unproven. Splinter lastfour steps ~500k readIOPS plateau;
+final queue at least half full in98.3% of endpoints versus Axiom3.3%/Rocks2.3%.
+Final results complete/PASS; all coordinators inactive. Parent evaluation remains
+unfinished, old46deferred. Next evidence-backed optimization question, if pursued:
+optional nonterminal resident-fold pacing against foreground service pressure;
+no engine fix was requested in the latest status/latency discussion. Broader
+evaluation gaps remain in the parent plan; do not relabel them complete or
+restart deferred sweeps. Latest user clarification was about Splinter's early
+rejections, answered with initial0.322% vs sustained high-rate/final overload.
+
+UPDATE 2026-09-27T23:52Z: EXTENDED GROWTH/VARIABLE-KV SWEEP COMPLETE/PASS ON ALL THREE.
+No measured workload is active. Splinter continuation coordinator
+`axiom-ycsb-growth-splinter-ogp8nabu.service` and native tracked service are
+inactive/MainPID=0/exit0; validation finished 23:43:12Z. Root
+`/home/ubuntu/axiom-growth-splinter.20260927.ogp8nabu` holds final comparison;
+comparison-results.sha256 independently reverified PASS. Original Axiom/Rocks
+results remain in x0nnr9_k. Exact offered stream 8670319918756205816 and all
+18 generator gates PASS. Final report: 20260926-frontier-and-realism/
+growth-variable-results.md. No engine failure: original Splinter setup refusal
+and capacity-metadata fix/continuation are disclosed there.
+Whole-schedule tx/s: Axiom 255,509 / Rocks 207,094 / Splinter 184,646.
+Splinter wins load (3.449M/s) and has slightly lower peak RSS than Axiom;
+Axiom wins total useful work, not every latency quantile. Splinter final 200k
+step rejected 1.971%, versus Axiom 0.928% and Rocks 0.076%; persistent backlog
+versus intermittent queues. Exact metrics and HWM source discrepancy retained.
+Current work: read-only post-hoc resource analysis, using existing CPU/device
+counters and offered samples to distinguish Axiom's final-step queueing episodes
+from steady service. No causal compaction attribution yet, no new engine edits
+or benchmark launch. Next: record phase-separated CPU/I/O and episode evidence.
+Parent evaluation unfinished; old 46 sensitivities remain DEFERRED. Root 1.1GiB
+free; preserve logs/results and do not resume old queues implicitly.
+
+UPDATE 2026-09-27T23:34Z: Extended Splinter at6631.694394516s final200k step:
+124,066,527completed,196,402.767tx/s average,recent193,618.577,2,204,224step
+rejections,queue62283. Queues remained~36k..65k atpolls, persistentnearcapacity
+versusAxiom/Rocksdrainingbetweenspikes; not exactcontinuousoccupancyproof.
+Priorrejectionbaseline705,772,035. PeakRSS last9,817,260KiB (~9.36GiB).
+Same native1242629/service1242505/coordinator1242478,rootogp8nabu;no stop.
+Continue final~9.5min through~23:43:08Z, cleanup/validation/generatorgates and
+exactstream8670319918756205816; verify newrootcomparisonmanifest afterinactive,
+writefinalthreewayreport preservingAxiommean/tailweakness andSplinterloadwin.
+Parentobjectiveunfinished, old46deferred. Rootlast1.2GiBfree.
+
+UPDATE 2026-09-27T23:23Z: Extended Splinter return350k step COMPLETE:
+238,374,745completed /419,994,228offered,181,619,483rejected (~43.24%).
+Completed/1200s=198,645.620833tx/s includes boundarydrain; finaldeadlinepending.
+At6001.502769217s final200k step233,432completed,queue64548; opening1.5s only.
+Separate nextjsonlsample at~6002.5s433,303completed/2,736rejected; do not combine
+unsynchronizedsnapshotcounts. Priorrejectionbaseline705,772,035for slot6.
+PeakRSS last9,801,068KiB (~9.35GiB). Same native1242629/service1242505/
+coordinator1242478,rootogp8nabu; no stop/intervention. Continue final20min
+through~23:43:08Z, cleanup/validation/generatorgates/exactstream andfinalreport.
+
+UPDATE 2026-09-27T23:14Z: Extended Splinter at5437.338288128s return350k step:
+127,275,010completed,199,697.731tx/s average,recent199,491.231,95,725,468step
+rejections,queue65534. Priorrejectionbaseline524,152,552. PeakRSS last9,792,052KiB
+(~9.34GiB). Same native1242629/service1242505/coordinator1242478,rootogp8nabu;
+no stop/intervention. Continue to6000sfinal200k transition, foregroundfinish
+~23:43:08Z, cleanup/validation/generatorgates/exactstream and finalreport.
+
+UPDATE 2026-09-27T23:04Z: Extended Splinter fourth500k step COMPLETE:
+243,745,490completed /599,980,638offered,356,235,148rejected (~59.37%).
+Completed/1200s=203,121.241667tx/s includes boundarydrain; finaldeadlinepending.
+At4817.164361841s return350k step3,424,968completed,199,539.490tx/s earlyaverage,
+2,515,470step-rejected,queue65534. Priorrejectionbaseline524,152,552for slot5.
+PeakRSS last9,791,008KiB (~9.34GiB). Same native1242629/service1242505/
+coordinator1242478,rootogp8nabu; no stop/intervention. Continue350k/200k through
+~23:43:08Z, cleanup/validation/generatorgates/exactstream and finalthreewayreport.
+Rootlast1.2GiBfree. Old46sensitivitiesremainDEFERRED; parentobjectiveunfinished.
+
+UPDATE 2026-09-27T22:53Z: Extended Splinter at4213.999327531s fourth500k step:
+125,507,787completed,204,410.300tx/s average,recent203,444.901,181,425,065step
+rejections,queue65536 (~59% arrivals). Priorrejectionbaseline167,917,404.
+PeakRSS last9,786,036KiB (~9.33GiB). Same native1242629/service1242505/
+coordinator1242478,rootogp8nabu; no stop/intervention. Continue500k then
+return350k/200k through~23:43:08Z, cleanup/validation/exactstream/report.
+
+UPDATE 2026-09-27T22:43Z: Extended Splinter first350k step COMPLETE:
+252,890,079completed /420,035,403offered,167,145,324rejected (~39.79%).
+Completed/1200s=210,741.7325tx/s includes boundarydrain; finaldeadlinepending.
+At3608.833440091s fourth500k step1,750,722completed,2,599,064rejected,queue65534;
+opening9s only, not settled capacity. Priorrejectionbaseline167,917,404for slot4.
+PeakRSS last9,783,392KiB (~9.33GiB). Same native1242629/service1242505/
+coordinator1242478,rootogp8nabu; no stop/intervention. Continue500k/350k/200k
+through~23:43:08Z, cleanup/validation/generatorgates/exactstream/report.
+
+UPDATE 2026-09-27T22:33Z: Extended Splinter at2994.673498219s first350k step:
+126,779,114completed,213,191.128tx/s average,recent211,756.444,81,294,013step
+rejections,queue65536. Persistent~211..215k/s completionrate,~39%rejected;
+not a short startup transient. Priorrejectionbaseline772,080. PeakRSS last
+9,782,240KiB (~9.33GiB). Same native1242629/service1242505/coordinator1242478,
+rootogp8nabu; no stop/intervention. Continue350k/500k/350k/200k through
+~23:43:08Z, cleanup/validation/exactstream8670319918756205816 andreport.
+
+UPDATE 2026-09-27T22:24Z: Extended Splinter second200k step COMPLETE:
+239,260,107completed /240,032,187offered,772,080rejected (~.321657%).
+Completed/1200s=199,383.4225tx/s includes boundarydrain; finaldeadlineratepending.
+At2437.531346899s first350k step8,097,527completed,215,753.701tx/s earlyaverage,
+4,973,460step-rejected,queue65530. Prior rejection baseline772,080 forslot3.
+PeakRSS last9,769,164KiB (~9.32GiB). Same native1242629/service1242505/
+coordinator1242478,rootogp8nabu; no stop/intervention. Continue350k/500k/350k/
+200k through~23:43:08Z, cleanup/validation/generatorgates/exactstream/report.
+
+UPDATE 2026-09-27T22:14Z: Extended Splinter at1838.389769414s second200k step:
+127,252,745completed,199,333.935tx/s average,recent197,484.359,443,849step
+rejections,queue0. First64,598observed at1288.263s (step88s),127,638by1419.292s,
+187,636by1504.312s,289,755by1744.368s,now443,849; queues drain between bursts.
+PeakRSS last9,718,172KiB (~9.27GiB). Same native1242629/service1242505/
+coordinator1242478,rootogp8nabu; no stop/intervention. UserLOL clarifiedabout
+Splinterearlyrejections, answeredtiming/percentagewithoutclaimingcollapse.
+Continue allremainingsteps through~23:43:08Z, cleanup/validation andreport.
+
+UPDATE 2026-09-27T22:04Z: Extended Splinter first100k step COMPLETE:
+119,991,714offered/completed,0rejected. At1230.249861707s second200k step
+6,047,999completed,199,934.765tx/s earlyaverage,0rejected,queue0. Recent60s
+150,374mixes phase rates; do not report it as settled200k throughput. Prior
+rejection baseline0. Same native1242629/service1242505/coordinator1242478,
+rootogp8nabu;no stop/intervention. Continue secondstep and remainder through
+~23:43:08Z then cleanup/validation/finalthreewayreport. Rootlast1.3GiBfree.
+
+UPDATE 2026-09-27T21:53Z: Extended Splinter at609.121049865s first100k step:
+60,913,610completed,100,002.471tx/s average,recent99,988.022,0rejected,queue0.
+PeakRSS last9,570,208KiB (~9.13GiB). Same native1242629/service1242505/
+coordinator1242478,rootogp8nabu;no stop/redirection. Continue to1200s200k
+transition and remaining350k/500k/350k/200k through~23:43:08Z, cleanup/validation,
+threewayreport. OriginalAxiom/Rockscomplete/PASS, expectedstream8670319918756205816.
+
+UPDATE 2026-09-27T21:43Z: EXTENDED SPLINTER FRESH5B LOAD COMPLETE.
+Exactload1449.840951s (~3,448,654inserts/s). Adapter32loadBG->16runBG close
+1.30239s+open1.14498s=2.44737s, separatefromworkload. Workloadbegan~21:43:08Z,
+expectedforegroundend~23:43:08Z. At6.001152764s first100k step600,305completed,
+0rejected,queue0. LiveHWM9,477,712KiB (~9.04GiB), notfinal. Same native1242629/
+ticks95433744,service1242505/coordinator1242478,rootogp8nabu. No stop/redirection.
+Monitor all6x1200s; finalnative/validation/generatorgates/exactstream8670319918756205816,
+comparewithcompleteAxiom/Rocks retainedinoriginalx0root, write finalthreewayreport.
+Root1.3GiBfree; no builds/profiles/compression during active measurement.
+
+UPDATE 2026-09-27T21:39Z: Extended Splinter load1206.437799s:
+4,275,904,273/5B,3,544,239.311inserts/s average,last51s4,465,646.146/s.
+Recentloadrecovered from2.2..2.4M/s midload to4.4..4.5M/s; wholeloadnotfinished.
+LiveHWM9,372,132KiB (~8.94GiB). Same native1242629/service1242505/coordinator
+1242478,rootogp8nabu;no stop/intervention. Capture exactloadfinal,32->16BG
+adaptertransition ifpresent, then monitor all7200s and finalvalidation/report.
+User median sidequestion answered: final200k Getresponse137usRocks/117usAxiom;
+bothqueuep50=3us, no denial ofAxiomworsemean/tails. Parentobjectiveunfinished.
+
+UPDATE 2026-09-27T21:29Z: Extended Splinter load626.214655s:
+2,359,135,329/5B,3,767,294.984inserts/s average,last47s2,263,682.281/s.
+Earlier1.821B at431.130s averaged4.224M; sustainedrecentdecline after~2B,
+not enginefailure or causal diagnosis. LiveHWM9,341,876KiB (~8.91GiB).
+Same native1242629/service1242505/coordinator1242478,newrootogp8nabu;no stop.
+User asked finalAxiomlatency: verified bursty queueing (Getqueuep99=484.863ms,
+nativeexecutionp99=.736ms),notjust inheritedbacklog. Final200k allopmeanresponse
+11.855694msAxiom/7.491734msRocks;meanqueue11.690570/7.219711ms;meanexecution
+.163958/.270796ms. Stored in growth-variable-results.md. No causalcompaction
+claim or intrusive profiling; underlying service-interruption cause unresolved.
+Continue freshload then7200s, cleanup/validation and finalthreewaycomparison.
+
+UPDATE 2026-09-27T21:20Z: Extended Splinter continuation ACTUALLY LOADING.
+Rootaxiom-growth-splinter.20260927.ogp8nabu,coordinator1242478/service1242505.
+Native1242629/ticks95433744,wrapper1242626,cpu_io_begin_us1790543935663632
+(~21:18:55Z). Atload35.007257s170,327,113/5B,4,865,480.120inserts/s cumulative;
+liveHWM9,042,956KiB (~8.62GiB), early notfinal. Correctcapacity/discard/validator
+2048GiB,cache6144MiB,16load/96service,original qualifiedbinary. No stop request.
+Monitor freshload then six1200s steps, cleanup/validation and threewayreport.
+Working progresscommand now references newroot/offered_progress.py and
+growth.growth-ogp8nabu/runs/splinter-growth-ogp8nabu. Original x0 rootHALTED is
+historical failedsetup; completedAxiom/Rocks there remain immutable and valid.
+
+UPDATE 2026-09-27T21:18Z: EXTENDED ROCKS COMPLETE/PASS21:12:51Z; native1146303
+exited0,permissionsPASS. Exactload5214.589399s=958,848.265399inserts/s;
+work7200.045038s,1,491,083,825completed/548,940,015rejected of2,040,023,840offered;
+overall207,093.680266tx/s;cleanup.276981s;exitHWM12,556,380KiB=11.974697GiB.
+All6generatorgatesPASS,producerp99us4/6/6/8/6/6,exactstream8670319918756205816
+matches Axiom. Deadline rates99,721.138333/199,652.114167/248,124.633333/
+245,993.395833/249,074.782500/199,839.592500. Full tails and comparison recorded
+in growth-variable-results.md; Rocks later latency/final200k better despite
+Axiom23.38%moretotalops/21.03%lessHWM. No allmetricwin claim.
+Original Splinter launch REFUSED discard-scope before status/native/discard/
+permissionchange: capacity2048GiB but inherited discard_bytes1128GiB. Original
+rootx0nnr9_k nowHALTED (missing-status follow-on exception), preserved unchanged.
+Fixed working transition_campaign.py explicit bounded capacity+matchingrunner
+guard, growth_campaign caller, regressiontestsPASS (default and growth). New
+continue_growth_splinter.py resumes ONLY unstartedSplinter with noenginechanges,
+verifies prior completed/generator/hash/failedpreparationabsence, no blindretry.
+ACTUAL NEW ROOT/home/ubuntu/axiom-growth-splinter.20260927.ogp8nabu;
+coordinatoraxiom-ycsb-growth-splinter-ogp8nabu.service PID1242478 since21:17:44Z.
+Childgrowth.growth-ogp8nabu/runs/splinter-growth-ogp8nabu;
+unitaxiom-ycsb-eval-static-phases-growth-ogp8nabu-splinter.service,service1242505/
+ticks95426796 started21:17:46Z. Rawauthorized2TiB discardcompleted21:17:55Z;
+6GiBcache unchanged, nativepending60squiet. Capture nativeidentity afterstart,
+monitor fresh5B+7200s, validate and finalthreewayreport. No stop request.
+Root1.3GiBfree. Old46deferred; no builds/profiling/compression during measurement.
+
+UPDATE 2026-09-27T21:03Z: Extended Rocks at6615.676983139s, final200k step:
+123,056,498completed,199,871.851tx/s average,recent199,961.113,76,237step
+rejections,queue0. Prior rejection baseline548,757,912. LiveHWM12,510,648KiB
+(~11.93GiB),current12,424,656KiB. Same native1146303/service1146197/coordinator
+1047369; no stop/intervention. Continue final~10min through~21:12:48Z, cleanup,
+validate exact stream8670319918756205816/accounting/generator gates/HWM/tails,
+then queuedSplinter. Do not end monitoring after Rocks subtask. Root last1.4GiB.
+
+UPDATE 2026-09-27T20:53Z: Extended Rocks return350k step COMPLETE:
+298,955,370completed /419,994,228offered,121,038,858rejected (~28.82%).
+Completed/1200s=249,129.475tx/s includes boundary drain; final deadline
+rate pending. At6002.495227956s final200k step499,418completed,8rejected,
+queue1; opening2.5seconds, backlog already drained. Prior rejection baseline
+548,757,912 for slot6. PeakRSS last12,510,036KiB (~11.93GiB). Same native1146303/
+service1146197/coordinator1047369; no stop/intervention. Continue final~20min
+through~21:12:48Z, cleanup/validation, then queuedSplinter and extendedreport.
+Root last1.4GiB/NVMe1~855GiB free; no builds/profiling/compression whilemeasured.
+
+UPDATE 2026-09-27T20:43Z: Extended Rocks at5425.32798075s, return350k step:
+155,610,156completed,248,845.663tx/s average,recent252,527.881,63,191,042step
+rejections,queue65533. Prior rejection baseline427,719,054. LiveHWM12,498,900KiB
+(~11.92GiB),current12,406,248KiB. Same native1146303/service1146197/coordinator
+1047369; no stop or intervention. Continue to6000s final200k step, then expected
+foregroundfinish~21:12:48Z, cleanup/validation, queuedSplinter andreport.
+
+UPDATE 2026-09-27T20:33Z: Extended Rocks fourth500k step COMPLETE:
+295,257,707completed /599,980,638offered,304,722,931rejected (~50.79%).
+Completed/1200s=246,048.089167tx/s includes boundary drain; final deadline
+rate pending. At4807.15037922s return350k step1,579,543completed,856,496
+rejected,queue65536; opening7seconds only. Prior rejection baseline427,719,054
+for slot5. PeakRSS last12,498,860KiB (~11.92GiB). Same native1146303/service
+1146197/coordinator1047369; no stop/intervention. Continue350k/200k through
+~21:12:48Z, cleanup/validation then Splinter and final extended comparison.
+
+UPDATE 2026-09-27T20:23Z: Extended Rocks at4231.992606532s, fourth500k step:
+155,422,700completed,245,924.871tx/s average,recent248,653.451,160,511,393step
+rejections,queue65535. Persistent overload, not engine failure; prior rejection
+baseline122,996,123. PeakRSS last12,498,860KiB (~11.92GiB). Same native1146303/
+service1146197/coordinator1047369; no stop/intervention. Continue500k then
+return350k/200k to~21:12:48Z, cleanup/validation, queuedSplinter andreport.
+
+UPDATE 2026-09-27T20:13Z: Extended Rocks first350k step COMPLETE:
+297,815,191completed /420,035,403offered,122,220,212rejected (~29.10%).
+Completed/1200s=248,179.325833tx/s includes boundary drain; final deadline
+rate pending. At3610.82189129s fourth500k step2,624,177completed,2,718,010
+rejected,queue65536; opening~11seconds only. Prior rejection baseline122,996,123
+for slot4. LiveHWM last12,498,860KiB (~11.92GiB). Same native1146303/service
+1146197/coordinator1047369; no stop/intervention. User asked extendedAxiom
+comparison: gave matched completed low-rate steps, explicitly partial350k
+comparison, larger Axiom throughput and lower HWM without claiming allmetricwin.
+Continue500k/350k/200k to~21:12:48Z, cleanup/validation then queuedSplinter.
+
+UPDATE 2026-09-27T20:03Z: Extended Rocks at3009.665399894s, first350k step:
+151,184,845completed,247,980.031tx/s average,recent248,438.209,62,132,941step
+rejections,queue65536. Persistent overload through first~10minutes, recent
+rates~242..258k/s, not merely opening transition. Prior rejection baseline
+775,911. PeakRSS last12,442,772KiB (~11.87GiB). Same native1146303/service
+1146197/coordinator1047369; no stop or intervention. Continue all remaining
+steps through~21:12:48Z, cleanup/validation, then Splinter and final report.
+
+UPDATE 2026-09-27T19:53Z: Extended Rocks second200k step COMPLETE:
+239,582,597completed /240,032,187offered,449,590rejected (~0.187304%).
+Completed/1200s=199,652.164167tx/s includes boundary drain; final deadline
+rate pending. At2403.506637488s first350k step924,941completed,238,793rejected,
+queue65535; opening3.5seconds only, not settled capacity. Prior rejection
+baseline775,911 for slot3. Same native1146303/service1146197/coordinator1047369;
+no stop, no intervention. Continue350k/500k/350k/200k to~21:12:48Z then
+cleanup/validation and queued Splinter. PeakRSS last12,442,772KiB (~11.87GiB).
+
+UPDATE 2026-09-27T19:43Z: Extended Rocks at1802.373384104s, second200k step:
+120,363,403completed,199,815.274tx/s average,recent199,733.379,128,692step
+rejections,queue0. First step overflow observed at1616.332s (32,814), then
+112,156 by1707.353s; intermittent overflows with queues drained by polls.
+LiveHWM12,442,772KiB/current12,121,732KiB. Root1.6GiB/NVMe1~868GiB free.
+Same native1146303/service1146197/coordinator1047369; no interventions.
+Continue remaining steps through~21:12:48Z, cleanup/validation, then Splinter.
+
+UPDATE 2026-09-27T19:35Z: Extended Rocks first100k/s step complete:
+119,665,393completed /119,991,714offered,326,321rejected (opening burst only).
+At1328.26913724s, second200k/s step25,654,147completed,200,002.491tx/s phase
+average,recent200,058.836,0step-rejected,queue1. Prior-step rejection baseline
+326,321. LiveHWM12,442,772KiB (~11.87GiB); final accounting pending.
+Same native1146303/service1146197/coordinator1047369, no stop/redirection.
+User's earlier-slowdown question answered with matched load milestones and
+larger-record caveat; no diagnosis or configuration change inferred. Continue
+remaining steps through~21:12:48Z, cleanup/validation, then queued Splinter.
+
+UPDATE 2026-09-27T19:23Z: ExtendedRocks first100k/s step at621.125460369s:
+61,788,186completed,99,477.787tx/s cumulative,recent100,013.963;326,321rejected
+unchanged sinceopening32s,queue1. LiveHWM12,442,772KiB (~11.87GiB),current
+12,143,340KiB. Exactload_finalelapsed_us=5214589399 (5214.589399s),
+prepare_for_run26us; no implicit cachewarming/resetbetweenloadandworkload.
+Same native1146303/service1146197/coordinator1047369;no stop/redirection.
+Continue all6steps through~21:12:48Z,cleanup/validation,thenSplinter andreport.
+
+UPDATE 2026-09-27T19:13Z: EXTENDED ROCKS FRESH5B LOAD COMPLETE, TWOHOUR WORKLOAD
+active since~19:12:48Z; expectedforegroundend~21:12:48Z. Printedload5214.59s,
+958,848inserts/s (exactfinalpending); same native1146303/service1146197.
+Atworkload32.005792378s:first100k/s2,877,090completed /3,203,443offered,
+326,321rejected,queue2;openingaverage89,892.791tx/s. Do NOT discardstartup
+losses or callthepointqualifieduntilfinalgates. LiveHWM12,442,772KiB (~11.87GiB),
+current12,135,800KiB. Coordinator1047369activeRocks;Splinterqueued. Continue
+all6x1200s,cleanup/validation/matchingstream thenSplinter;parentunfinished.
+No stop/redirection/configchange; no builds/profiling/compressionwhilemeasured.
+
+UPDATE 2026-09-27T19:00Z: ExtendedRocks same identities, atload4467.539607s:
+4,507,717,880/5B, cumulative1,008,993.378inserts/s;last49s663,284.989/s.
+LiveHWM11,454,248KiB (~10.92GiB),current11,308,092KiB. 492Mloadrecordsremain;
+twohourworkloadNOTstarted. Splinterqueued;coordinatorhealthy;no stop/request
+tochangeconfiguration. Continue monitoring throughload+7200s andsuccessors.
+
+UPDATE 2026-09-27T18:49Z: ExtendedRocks same identities, atload3783.454543s:
+4,007,939,239/5B, cumulative1,059,333.261inserts/s;last43s809,025.843/s.
+LiveHWM10,216,392KiB (~9.74GiB),current10,213,096KiB; abovecompletedextended
+Axiom9.456GiB but Rocksfinalpeakpending. WorkloadNOTstarted,Splinterqueued.
+UseraskedearlierRocks slowdown: matchedrecordcount60s rates captured in
+growth-variable-results.md. At1B1.227M/sboth;2B1.203vs1.044M;3B1.218vs.972M;
+3.8B1.183vs.787M. Extendedearlyelapsedadvantagegone~2B, recent33.5%lowerat3.8B,
+butlogicalinput~134vs124MB/s because61.7%largerrecords; notpathologicalcauseproof.
+No stop/redirection/intervention. Continueload+7200s thenvalidation/Splinter.
+
+UPDATE 2026-09-27T18:33Z: ExtendedRocks same identities, atload2844.340496s:
+3,223,517,377/5B records, cumulative1,133,309.244inserts/s;last68s946,676.414/s.
+LiveHWM8,392,508KiB (~8.00GiB),current8,347,420KiB. TwohourworkloadNOTstarted;
+Splinterqueued. No stop/redirection/intervention. UseraskedAxiomsecondvsfirst:
+reported1.840Bvs1.942Bcompleted(-5.284%),9.456vs8.037GiBHWM(+17.656%),
+load2.636vs4.027M/s butlogicalinput447vs423MB/s because169.75vs105B/record,
+plusvariablekeys/newinserts. Explicitly flaggedfinal200kGetp99.492->485.631ms,
+queuep99=484.863ms/nativeexecp99=.736ms; no sameworkloadregressionclaim.
+Continue load+7200s thenvalidation/Splinter/finalthreewayreport. Parentunfinished.
+
+UPDATE 2026-09-27T18:13Z: ExtendedRocks same identities, atload1652.194225s:
+2,029,994,698/5B records, cumulative1,228,665.896inserts/s;last44s1,007,295.496/s.
+LiveHWM5,633,120KiB (~5.37GiB),current5,575,308KiB. Freshload progressing;
+twohour Rocks workload NOT started, Splinter still seriallyqueued. Continue
+monitoring; no stop/redirection/intervention. Axiom extension complete/PASS.
+
+UPDATE 2026-09-27T18:02Z: ExtendedRocks stillloading, same native1146303/ticks94155484,
+service1146197/ticks94148846/coordinator1047369. Atload990.117186s:
+1,294,133,059/5B records, cumulative1,307,050.395inserts/s; last349s~1.222M/s.
+HWM3,972,676KiB (~3.79GiB),current3,866,272KiB. Lastpoll elapsed641.073226s
+was867,430,972; do not call349s interval a45s sample. Twohour extendedRocks
+workload NOT started; Splinterqueued. ExtendedAxiomcomplete/PASS/report below.
+User's peakRSS sidequestion answered using ORIGINALreference8.04vs9.92/8.84,
+not mixing extendedAxiom9.46witholdcompetitors. No stop/redirection. Continue
+monitoring fullserialsweep, no builds/profiling/compression during measurement.
+
+UPDATE 2026-09-27T17:47Z: EXTENDED AXIOM COMPLETE/PASS; ROCKS ACTUALLY LOADING.
+Axiom1049466 exited0,permissionsPASS17:44:34Z,validationPASS/finished17:44:38Z.
+Exactload1896.939281s=2,635,825.010363/s;workload7200.015873s,
+1,839,671,951completed /2,040,023,840offered,200,351,889rejected,
+255,509.429903overalltx/s;cleanup8.223020s;HWM9,915,772KiB=9.456417GiB.
+All6generatorgatesPASS,p99us5/5/9/8/9/5;exactstreamhash8670319918756205816.
+Deadline tx/s99,993.083333;199,790.183333;341,885.231667;355,407.377500;
+337,794.359167;198,134.853333. Final200k Getresponsep99=485.631ms, queue
+p99=484.863ms,executionp99=.736ms; preserve stalls despite near200kaverage.
+Report `20260926-frontier-and-realism/growth-variable-results.md` includes
+actualKVbytes/newINSERTcount, allstep tails and priorread-heavy slowdown.
+ROCKS: childruns/rocks-growth-x0nnr9-k,unitaxiom-ycsb-eval-static-phases-growth-x0nnr9-k-rocks.service,
+service1146197/ticks94148846 launched17:44:46Z;native1146303/ticks94155484,
+wrapper1146300,cpu_io_begin_us1790531153061870 (~17:45:53Z). Atload44.004819s:
+64,607,652/5B,1,468,194.927inserts/s,HWM937,984KiB. Coordinator1047369RUNNING,
+armrocks;Splinterqueued. No stop request. Monitor freshload then7200s, validate,
+continueSplinter and finishthreewayreport. Do NOT end afterAxiomsubtask.
+Guarded retirement removed ONLY completed originalRocksDBscratch
+/mnt/nvme1/axiom-5b-af64-data.rocks-zhmxri2x/db (568,469,655,455B/4575files),
+results/logsretained+metadataarchived;DBunrecoverable;userinformed. Receipt
+growth.growth-x0nnr9-k/retired-rocks-scratch.json. Root1.6GiB/NVMe1~1.8TiBfree.
+No builds/profiles/compression whilemeasured;hashpredecessor verifiedbyrunner.
+
+UPDATE 2026-09-27T17:35Z: Growth Axiom at6652.783255593s final200k/s step:
+129,076,103completed (~197,731.945tx/s phaseaverage),1,478,794step-rejected,
+queue1;recent199,996.132tx/s. Total1,730,986,200completed /199,602,867rejected.
+First finalstep rejection736,122 observed6169.627523s;762,511by6486.729539s;
+now1,478,794. HWM9,915,772KiB (~9.46GiB),current9,184,568KiB.
+User challenged elapsed9-10h and asked firstsweep results. Explained ORIGINAL
+threeengine2href06:57..14:49completed, then extensionimplementation14:49..15:12,
+freshload15:12..15:44 and CURRENTextensionworkload15:44..17:44; this was not a
+late initiallaunch. Acknowledged unclear distinction/sequencing, supplied full
+originalthreeengine table and latency caveat/report link. NO stop/redirection.
+Same identities; continue final~9min, cleanup/validation, queuedRocks/Splinter.
+
+UPDATE 2026-09-27T17:25Z: Growth Axiom return350k/s step COMPLETE:
+419,994,228offered,405,353,304completed,14,640,924rejected (~3.48598%).
+Completed/1200s=337,794.42tx/s includes boundary drain; exact finaldeadline
+rate pending. At6015.578738496s final200k/s step3,114,966completed /3,115,000
+offered,0rejected,queue0;earlyphaseaverage199,949.823tx/s.
+Total1,605,025,063completed,198,124,073rejected; priorstep rejected baseline
+for final200k=198,124,073. HWM9,915,772KiB (~9.46GiB),current9,075,016KiB.
+Same native1049466/service1049340/coordinator1047369; no stop. Continue final
+~20min through17:44:26Z, cleanup/validation then queuedRocks/Splinter. Rootlast
+1.7GiB free. Do not build/profile/compress during measurements; preserve logs.
+
+UPDATE 2026-09-27T17:15Z: Growth Axiom at5429.391406666s return350k/s step:
+212,341,244completed (~337,375.506tx/s phaseaverage),7,886,010step-rejected
+(~3.58%),queue60300;recent344,947.014tx/s. Total1,408,898,037completed /
+191,369,159rejected. LiveHWM9,915,772KiB (~9.46GiB),current9,015,244KiB.
+Same identities/no stop request. Continue until6000sfinal200k transition,
+then~17:44:26Z foregroundfinish, cleanup/validation and queuedRocks/Splinter.
+No interventions or new builds/profiling. Original parent evaluation unfinished.
+
+UPDATE 2026-09-27T17:06Z: Growth Axiom500k/s step COMPLETE:
+599,980,638offered,426,554,483completed,173,426,155rejected (~28.90529%).
+Completed/1200s=355,462.069167tx/s includes boundary drain; final exact deadline
+rate pending. At4879.216507461s return350k/s step25,720,455completed,
+2,006,152step-rejected,queue1;phaseaverage324,685.546tx/s,recent346,281.981.
+Total1,222,277,248completed /185,489,301rejected. Priorstep rejected baseline
+for return350k=183,483,149. LiveHWM9,915,772KiB (~9.46GiB),current9,019,412KiB.
+User asked status; reported fourstep table and preserved read-heavy slowdown
+caveat; no redirection/stop. Same native1049466/service1049340/coordinator1047369.
+Continue return350k/200k through~17:44:26Z, cleanup/validation and queuedRocks/
+Splinter. Root1.7GiB free; no builds/profiles/compression during measuredarms.
+
+UPDATE 2026-09-27T16:55Z: Growth Axiom at4224.018065499s,500k/s step:
+217,097,696completed (~347,902.902tx/s phaseaverage),94,844,147step-rejected
+(~30.4%),queue65536;recent371,175.210tx/s. Total987,100,006completed,
+104,901,141rejected. HWM9,915,772KiB (~9.46GiB) unchanged,current8,964,656KiB.
+Recent60s fell to300,881.96 at3995.9536s and246,725.91 at4039.9651s, then
+284,345.54 at4089.9788s and recovered~376k at4181s. Existingiostat16:51:57..59Z:
+280943..283160readIOPS,1581.89..1583.52MiB/s,5.72..5.77KiB/read,0writeIOPS;
+~45%iowait,~25%user,~25%idle. This sampled slowdown is read-heavy, NOT evidence
+of sustained merge-write contention. Logs showed recent~512866-recordflush
+239ms and live9fencebuckets; no causal profiling or intervention. Preserve this
+unresolved performance observation for final analysis. Continue measuredrun and
+successors; same identities/no stop. Rootlast1.8GiB/NVMe1~1.2TiB free.
+
+UPDATE 2026-09-27T16:45Z: Growth Axiom first350k/s step COMPLETE:
+420,035,403offered,410,262,344completed,9,773,059rejected (~2.32672%).
+Completed/1200s=341,885.286667tx/s includes boundary drain; exact deadline
+rate awaits final summary. At3628.848428599s fourth500k/s step11,136,451completed /
+14,422,411offered,3,220,342rejected,queue65535;earlyphaseaverage386,033.193tx/s.
+Total781,138,761completed,13,277,336rejected. Priorstep rejected baseline for
+500k=10,056,994. HWM9,915,772KiB (~9.46GiB),current9,075,956KiB.
+Same identities/no stop request. Continue500k then return350k/200k through
+~17:44:26Z, cleanup/validation and serialRocks/Splinter. No intervention.
+
+UPDATE 2026-09-27T16:35Z: Growth Axiom at3017.683432547s, first350k/s step:
+211,671,942completed (~342,686.773tx/s phaseaverage),4,518,658step-rejected
+(~2.09% arrivals),queue0; recent60s348,161.284tx/s. Total571,411,908completed /
+4,802,593rejected. Full65536queue sampled at2629.580485432s, drained by
+2672.591921986s; repeated rejection increases without persistent observed queue.
+No causal profiling/intervention. HWM9,915,772KiB (~9.46GiB),current9,036,120KiB.
+Same identities/no stop request. Continue to3600s500k transition,remainingsteps,
+cleanup/validation and serialRocks/Splinter. Rootlast1.8GiB free.
+
+UPDATE 2026-09-27T16:25Z: Growth Axiom second200k/s step COMPLETE:
+240,032,187offered,239,748,252completed,283,935rejected (~0.11829%).
+Completed/1200s=199,790.21tx/s includes boundary drain; exact deadline rate
+awaits final summary. At2437.531359809s first350k/s step13,103,832completed /
+13,136,633offered,32,718rejected,queue0;earlyphaseaverage349,143.545tx/s.
+Total372,843,798completed,316,653rejected. HWM9,915,772KiB (~9.46GiB),current
+8,990,720KiB. Same native1049466/service1049340/coordinator1047369; no stop.
+Continue350k/500k/350k/200k, cleanup/validation and queuedRocks/Splinter.
+
+UPDATE 2026-09-27T16:15Z: Growth Axiom second200k/s step at1813.387990167s:
+122,542,350step-completed (~199,779.507tx/s), total242,534,064;153,871rejected,
+queue2. First observed19,178rejections at1618.345671404s (previous1571.334854467s
+0rejected,queue3324); unchanged1670/1717s, then153,871 at1762.376815104s.
+Queues drained after both episodes; no native failure/causal attribution claimed.
+LiveHWM9,915,772KiB unchanged; current8,719,040KiB. Same identities, no stop
+request. Continue currentstep until2400s then350k/500k/350k/200k and successors.
+
+UPDATE 2026-09-27T16:05Z: Growth Axiom first20min100k/s step COMPLETE:
+119,991,714offered/completed,0rejected. At1224.260705901s, second200k/s step
+4,849,894completed /4,849,935offered,0rejected,queue0 (~199,907tx/s first24s).
+Total124,841,608completed; HWM9,915,772KiB (~9.46GiB),current8,710,584KiB.
+Same tracked native1049466/service1049340/coordinator1047369; no stop request.
+Continue secondstep and remaining350k/500k/350k/200k through~17:44:26Z, then
+cleanup/validation and queued Rocks/Splinter. No build/profile/intervention.
+
+UPDATE 2026-09-27T15:55Z: Growth Axiom same identities, first100k/s step at
+615.137968228s:61,514,581completed,100,001.275tx/s cumulative,99,978.817recent,
+0rejected,queue2. LiveHWM9,915,772KiB (~9.46GiB), current9,301,964KiB.
+At257.05093282s native completed1,800,306INSERT,1,800,469UPDATE,21,336,280READ,
+771,477SCAN; growing-key arm is actually exercising new inserts. Keep monitoring
+through1200s200k transition and all remaining steps/engines. No interventions.
+
+UPDATE 2026-09-27T15:45Z: Growth Axiom FRESH5B LOAD COMPLETE; two-hour offered
+workload active since~15:44:26Z (foreground end expected~17:44:26Z).
+Printed load runtime1896.94s, throughput2.63583e6inserts/s; exact final summary
+pending. At workload8.001498595s:794,828completed /800,998offered,0rejected,
+queue6074;99,334.892tx/s opening transient. HWM8,582,136KiB (~8.18GiB).
+Same native1049466/service1049340/coordinator1047369; Rocks/Splinter serially
+queued. Keep monitoring all6x1200s steps, accepted tail, cleanup and validators;
+no stop request or measurement intervention. Original reference load was4.027M/s
+but this extension has different variable initial bytes/keys (169.75B expected
+logicalKV vs105B), not a byte-identical performance regression comparison.
+
+UPDATE 2026-09-27T15:39Z: Growth Axiom same identities, load1560.248253s:
+4,083,147,881/5B records, cumulative2,616,986.030inserts/s, latest44s~2.993M/s;
+liveHWM7,206,596KiB. Foreground stall observed near3.407B: elapsed1223.200065s
+to1277.206593s gained only17,248 records (~319/s). Existing log showed bucket57
+merge partitions continuing (~15M keys each); iostat15:34:31..33Z recorded
+~2979..3397MiB/s read plus3115..3218MiB/s write, not idle/hung. Inserts resumed
+by1344.215015s (3,459,301,055), then latest42s3.707M/s at1386.22215s. No causal
+profile or intervention. Root1.9GiB/NVMe1~1.2TiB free; coordinator healthy.
+Continue fresh5B then six1200s steps, Rocks/Splinter successors; no stop request.
+
+UPDATE 2026-09-27T15:31Z: Same active growth Axiom native1049466 and services.
+At load1119.185496s:3,120,308,107/5B records, cumulative2,788,016.927inserts/s;
+latest56s~2.744M/s, liveHWM5,705,848KiB. Previous72s~1.772M/s slowdown
+overlapped active merges; not a causal profile. Two-hour workload has not started.
+Rocks/Splinter still queued serially, no stop request or intervention. Continue
+lightweight monitoring; preserve no-build/no-profile isolation while measured.
+
+UPDATE 2026-09-27T15:18Z: Active growth Axiom native1049466/ticks93237064,
+wrapper1049463, service1049340/ticks93230106, cpu_io_begin_us1790521968860009
+(~15:12:48Z). At load309.063324s:1,012,880,985/5B records,
+cumulative3,277,260.375inserts/s, last46s~2.619M/s; liveHWM2,471,796KiB.
+Two-hour growth workload NOT started yet. Coordinator1047369 and queued
+Rocks/Splinter unchanged; no stop request. Continue monitoring all arms. No
+builds/profiling/compression while measured load/workload active.
+
+UPDATE 2026-09-27T15:12Z: GROWTH QUALIFIED; ACTUAL FRESH5B AXIOM LAUNCHED.
+Coordinator1047369/unitaxiom-ycsb-growth-variable-x0nnr9-k.service, started
+15:10:02Z. All directed/model/reference-regression/750k-generator gates PASS;
+all6 native content/reopen +10M offered gates PASS on Axiom/Rocks/Splinter.
+Native qualification exact streamhash7023220731793515057 matches all3.
+Build /home/ubuntu/axiom-growth-build.x0nnr9_k, Axiom binary SHA256
+2608266732885fc951e54e8a874ebb72ad563d2c7e241bdbde1ef5795ce1d384.
+ACTIVE child root
+/home/ubuntu/axiom-growth-variable.20260927.x0nnr9_k/growth.growth-x0nnr9-k/runs/axiom-on-growth-x0nnr9-k;
+unitaxiom-ycsb-eval-static-phases-growth-x0nnr9-k-axiom-on.service,
+launched15:11:39Z. Capture exact nativePID/ticks from tracked-service.status.
+Predecessor is completed Splinter2h reference, not a stop request. Fresh5B load,
+then six1200s growth-variable steps; automatic Rocks then Splinter. Monitor all
+arms. No builds/profiling/compression during measurements. Root~1.9GiB free.
+Old failed c0_ewuab packet retained; no engine changes, no commit/push request.
+
+UPDATE 2026-09-27T15:10Z: Growth packet c0_ewuab failed BEFORE native/5B at
+link-profile-driver: nested test includes defined two main functions. Growth
+model, value metrics and old offered-driver/accounting gates had passed. Fixed
+test_growth_driver.cc to include only the established fake DB harness; no engine
+change. Failed frozen packet/logs retained, no benchmark stop or cleanup.
+Explicit guarded replacement launched:
+/home/ubuntu/axiom-growth-variable.20260927.x0nnr9_k,
+unit axiom-ycsb-growth-variable-x0nnr9-k.service; build
+/home/ubuntu/axiom-growth-build.x0nnr9_k. Same recipe/successor sequence. Monitor
+actual status and continue through qualification/5B, not merely submission.
+
+UPDATE 2026-09-27T15:09Z: EXTENDED GROWTH/VARIABLE-KV CAMPAIGN SUBMITTED.
+Root /home/ubuntu/axiom-growth-variable.20260927.c0_ewuab;
+unit axiom-ycsb-growth-variable-c0-ewuab.service, coordinator1047030,
+started15:08:20Z; state BUILDING_COMMON_DRIVER. Build root
+/home/ubuntu/axiom-growth-build.c0_ewuab. No measured5B arm/native qualification
+has run yet. Detached sequence builds directed/model/generator gates, then
+native content/reopen+10M offered on all engines, then fresh5B+7200s per engine
+AxiomON->Rocks->Splinter. Failure closes only candidate; preserve packet and fix
+working source, explicitly replace failed pre-measurement packet if necessary.
+Profile mixgraph-growth-variable:83%Get/7%overwrite/7%new insert/3%scan;
+point keys initial-only, inserts (rank,arrivalID+1) interleaved for scans;
+keys16/24/40/72/136/256B mean35.75; initial/updated/new fields40..1032B
+long-tail mean120; expected initial KV169.75B. Same memory/FPR/WAL/directIO;
+Splinter disk-only arena enlarged1128GiB->2048GiB within authorized raw extent.
+Contract:GROWTH-VARIABLE-KV.md. Exact key/value native/producer ledgers,
+no per-key ack map; tests and validator in working tree. Engine code unchanged.
+NEXT: monitor build/qualification, resolve any gate failure without weakening it,
+then monitor actual5B arms. No stop/commit/push request. Older46 trials deferred.
+
+UPDATE 2026-09-27T14:52Z: TWO-HOUR MIXGRAPH REFERENCE COMPLETE/PASS.
+Splinter 1010746 exited0, validation/permissions PASS, finished14:48:55Z.
+Coordinator863179 exited0/inactive; status MIXGRAPH_2H_COMPLETE, no successor
+queued. All3 exact offered hashes11587931940422345021 match; all18 generator
+gates PASS. Final comparison/results/analysis manifests rechecked PASS.
+Splinter load4,726,090.466355/s; workload7200.028496s,1,630,524,436completed,
+409,499,404rejected,226,460.830941tx/s including accepted tail;cleanup1.748930s.
+Deadline tx/s:99993.0725;200015.095833;287283.866667;284462.028333;
+286860.775833;199991.345833. Rejection fractions:0;.000058383836664372;
+.179101907750381;.430948193364867;.180230253069097;.000000041668460147.
+Get response p99us1149/1025/258303/268543/260479/872;
+p99.9us78527/309247/319743/370687/327679/110015.
+time.log HWM and max250ms proc/stat RSS both9,270,548KiB=8.841084GiB;
+live proc/status reached9,279,176KiB=8.849312GiB. Preserve both/cause unknown.
+Report:20260926-frontier-and-realism/aging-mixgraph-results.md includes final
+three-way table, tails, close/reopen and memory caveats. Axiom total completed
++12.321%vsRocks/+19.122%vsSplinter; does NOT win500k Get p99.
+NEXT EXECUTABLE ACTION: implement shared, explicitly labeled extended realism
+with new inserts, variable key lengths and initial/updated values; qualify
+ordering/content/grow-shrink/reopen/native bounds/generator, then fresh5B per
+engine. No implementation launched/qualified yet. Old46 sensitivity trials
+remain deferred; full parent evaluation unfinished. No stop/commit/push request.
+
+UPDATE 2026-09-27T14:29Z: Splinter 1010746 return-350k/s step drained:
+344,298,562 completed / 419,994,228 offered, 75,695,666 rejected (~18.02%).
+Completed/1200s = 286,915.47 tx/s includes boundary drain; precise deadline
+rate awaits final summary. At elapsed 6038.387864809s, final 200k/s active:
+7,679,661 completed / 7,679,736 offered, 10 rejected, queue 0 (first observed
+post-transition poll; not a measured drain time). Total 1,398,214,437 completed.
+Last HWM 9,268,664 KiB (~8.84 GiB). Same tracked identities; no stop request.
+Continue final20min through ~14:48:50Z, cleanup, validation, identical-stream
+check and final report; extended new-insert/high-variable-KV implementation next.
+
+UPDATE 2026-09-27T14:09Z: Splinter 1010746 500k/s step drained:
+341,420,066 completed / 599,980,638 offered, 258,560,572 rejected (~43.095%).
+Completed/1200s = 284,516.72 tx/s includes boundary drain; precise deadline
+rate awaits final summary. At elapsed 4823.071051274s, return-350k/s active:
+6,587,240 completed / 8,074,156 offered, 1,421,294 rejected, queue 65,529.
+Total 1,052,823,454 completed; last HWM 9,239,000 KiB (~8.81 GiB).
+Continue return-350k/200k, cleanup, validation and final report. Same identities;
+no stop request or measurement interventions. Root still ~2.2 GiB free.
+
+UPDATE 2026-09-27T13:49Z: Splinter 1010746 first 350k/s step drained:
+344,806,261 completed / 420,035,403 offered, 75,229,142 rejected (~17.91%).
+Completed/1200s = 287,338.55 tx/s includes boundary drain; precise deadline
+rate awaits final summary. At elapsed 3614.772348223s, 500k/s step active:
+4,099,771 completed / 7,382,485 offered, 3,217,088 rejected, queue 65,536.
+Total 708,915,919 completed; last HWM 9,175,056 KiB (~8.75 GiB).
+Continue remaining 500k/350k/200k steps, cleanup, validation and final report.
+Tracked identities unchanged, no stop request, no builds/profiling/interventions.
+
+UPDATE 2026-09-27T13:29Z: Splinter 1010746 second 200k/s step complete:
+240,018,173 completed / 240,032,187 offered, 14,014 rejected (~0.00584%).
+Brief rejection episode observed near elapsed 1575s; queue drained afterward.
+At elapsed 2427.490185858s, first 350k/s step: 8,092,030 completed,
+1,468,577 rejected, queue 65,528, initial average 294,360.7 tx/s (not final).
+Total 368,101,917 completed; last HWM 9,143,552 KiB (~8.72 GiB).
+Same tracked identities; no stop request or benchmark changes. Continue through
+14:48:50Z foreground finish, validation and report, then extended-realism work.
+
+UPDATE 2026-09-27T13:09Z: Splinter1010746 first20min100k/s step complete:
+119,991,714offered/completed,zero rejected. At workload1222.239739198s,
+200k/s step4,446,199completed(~199,922tx/s),zero rejects,queue0;
+total124,437,913completed. LiveHWM9,006,072KiB(~8.59GiB). Same service
+1010624/coordinator863179; no stop request. Continue all six steps through
+~14:48:50Z, cleanup, validation and finalthree-engine report. New inserts/highly
+variableKV remain next implementation, not part of this reference or queued.
+
+UPDATE 2026-09-27T12:49Z: SPLINTER fresh5B loadcomplete1057.956896s=
+4,726,090.466355inserts/s. Same native1010746. Configured32normalBG load->16BG
+run transition closes/reopens(1.40713s+0.63998s); disclose it separately from
+load/workload/cleanup. Two-hourworkload began~12:48:50Z; first1.000179460s
+88,012completed,99,988offered,zero rejects,queue11,881 (opening transient).
+MaxliveobservedloadVmHWM8,741,776KiB (~8.34GiB); await lifetimefinaltime.log.
+Expectedforegroundend~14:48:50Z. Continue monitoring through finalvalidation,
+cross-engine streammatch and report. No stop request; parent remainsunfinished.
+
+UPDATE 2026-09-27T12:32Z: Splinter native1010746/ticks92267289,
+wrapper1010743,cpu_io_begin_us1790512271111630 (~12:31:11Z). Freshload
+139,899,739/5B at27.004837s,cumulative5,180,543.730inserts/s (early).
+Same service1010624; no stop request. Continue load+7200s, then final3-wayreport.
+
+UPDATE 2026-09-27T12:30Z: ROCKS COMPLETE/PASS; SPLINTER SUCCESSOR ACTIVE.
+Rocks930203 exited0,validation/permissionrestorePASS,finished12:29:47Z.
+Load4,139.144321s=1,207,979.140672inserts/s. Workload7200.030403s,
+1,729,246,511completed/2,040,023,840offered,310,777,329rejected;
+240,172.112368tx/s including acceptedtail,cleanup9.177830s.
+HWM10,401,084KiB=9.919247GiB. All6generatorgatesPASS(p99us7/10/8/10/8/8).
+Exact streamhash11587931940422345021 matches Axiom (preserveinteger/string).
+Deadline-completedtx/s /rejectionfraction:
+99993.0775 /0;200026.77666666667 /0;
+314472.51666666666 /0.10142660760431187;
+312767.135 /0.37433615316099583;
+313623.7866666667 /0.10376361410376335;199991.35333333333 /0.
+Getresponsep99us638/467/287231/287231/289535/460;p99.9us
+875/840/300543/303103/310015/1015. Rocks beats Axiom500kp99 and200kp99.9;
+do not hide tails behind aggregate throughput. Axiom completed12.321%more total
+requests,500kdeadline+34.349%; single chronologicaltrials,not significance.
+ACTIVE Splinter root /home/ubuntu/axiom-mixgraph-aging.20260927.zhmxri2x/runs/splinter-zhmxri2x;
+unitaxiom-ycsb-eval-static-phases-zhmxri2x-splinter.service,started12:30:06Z,
+service1010624/ticks92260745. Nativeidentity pending in trackedstatus.
+Samefresh5B+7200sMixGraph,16load/96service,WALoff/directIO,6GiBunifiedcache,
+1,211,180,777,472Brawarena. Samecoordinator863179. NO stop request. Continue
+through finalarm/validation/comparison; extendedgrowth/high-variableKV next
+implementation still unimplemented/unqueued. Parent evaluation unfinished.
+
+UPDATE 2026-09-27T12:10Z: Rocks930203 return350k step drained:
+419,994,228offered /376,414,109completed /43,580,119rejected (~10.38%).
+Completed/nominal1200s313,678.424tx/s includes small post-boundarydrain;
+precise deadline rate awaits final summary. At workload6043.458459544s final
+200k8,692,641completed,zero new rejects,queue2; total1,497,949,482completed.
+HWM10,401,084KiBunchanged. Expected foreground end~12:29:35Z, then cleanup,
+validation and automaticSplinter. No stop request. Continue allarms.
+
+UPDATE 2026-09-27T11:50Z: Rocks930203500k step drained:
+599,980,638offered /375,386,194completed /224,594,444rejected (~37.43%).
+Completed/nominal1200s312,821.828tx/s includes small post-boundarydrain;
+precise deadline rate awaits final summary. At workload4810.124154310s,
+return350k3,542,927offered/3,017,248completed/460,051rejected,queue65,529.
+Total1,115,859,980completed. HWM10,401,084KiBunchanged. Continue return350/200,
+validate then automaticSplinter; no stop request, no changes/profiling.
+
+UPDATE 2026-09-27T11:30Z: Rocks930203 first350k/s step drained:
+420,035,403offered /377,432,637completed /42,602,766rejected (~10.14%).
+Completed/nominal1200s314,527.198tx/s includes small post-boundarydrain;
+precise deadline rate awaits final summary. 500k step active, queuefull:
+at workload3617.810332426s8,901,230offered/5,775,817completed/3,059,781rejected.
+HWM10,401,084KiBunchanged (~9.92GiB). Continue; no stop request or changes.
+
+UPDATE 2026-09-27T11:10Z: Rocks930203 second200k/s20min step complete:
+240,032,187completed,zero rejected. First350k step at workload2412.507473269s
+3,563,651completed (~284,922tx/s),753,160rejected,queue65,533/65,536.
+Opening transition, not settledrate. LatestHWM10,401,084KiB. Continue allarms.
+
+UPDATE 2026-09-27T10:50Z: Rocks930203 first20min100k/s step complete:
+119,991,714completed,zero rejected. At workload1203.247500637s200k/s step
+649,783completed,queue0; total120,641,497. LatestHWM10,401,084KiB (~9.92GiB).
+Continue remaining100min then automaticSplinter; no stop request or changes.
+
+UPDATE 2026-09-27T10:30Z: ROCKS fresh5B LOAD COMPLETE in4,139.144321s
+(~1.20798M inserts/s), same native930203. Two-hour six-step workload began
+~10:29:35Z; first100k/s sample31.007003761s,3,103,471completed,zero rejects,
+queue0. LatestHWM10,401,084KiB (~9.92GiB), not final. Foreground expected end
+~12:29:35Z then cleanup/validation and automaticSplinter successor. Continue
+allarms; no stop request. Axiom complete evidence/report unchanged below.
+
+UPDATE 2026-09-27T10:02Z: same Rocks930203 freshload3,014,903,188/5B at
+2465.302902s,cumulative1,222,934.182inserts/s,recent~1.208M/s. HWM6,740,340KiB
+(~6.43GiB). Two-hourworkload has not started; allidentities/successors unchanged.
+No native error/stop request observed. Rootfree~2.5GiB. Continue live monitoring.
+
+UPDATE 2026-09-27T09:42Z: same Rocks930203 freshload1,573,195,141/5B at
+1271.149692s,cumulative1,237,615.956inserts/s,recent~1.203M/s. LatestHWM
+4,045,536KiB (~3.86GiB); no stop request. Still loading, not yet two-hourworkload.
+Completed Axiom report saved in20260926-frontier-and-realism/aging-mixgraph-results.md;
+Rocks/Splinter not final, offered-stream match pending. All active identities below
+unchanged. Continue monitoring exact campaign; no further workload launched.
+
+UPDATE 2026-09-27T09:21Z: TWO-HOUR AXIOM COMPLETE/PASS; ROCKS NOW RUNNING.
+Same coordinatorzhmxri2x/PID863179, stateRUNNING/rocks. Axiom863434 exited0,
+finished09:18:56Z, native/outputvalidation and permissionsPASS, all6generator
+gatesPASS (producerp99us4/5/9/8/9/5). Fresh5B load1241.490490s=
+4,027,417.076711inserts/s. Workload7200.013128s,1,942,306,768completed of
+2,040,023,840offered,97,717,072rejected;269,764.337019tx/s including accepted
+tail. Cleanup7.763050s. LifetimeHWM8,427,752KiB=8.037331GiB (NOT finalRSS).
+Exact streamhash11587931940422345021: keep64-bit integer/string, notJSnumber.
+Final deadline-completedrates / rejectionfraction:
+99993.08083333333 /0;200026.79666666666 /0;
+349180.8858333333 /0.002424305172199973;
+420198.2008333333 /0.15946710767023117;
+349143.81 /0.002432416761689401;199991.36583333334 /0.
+Getresponsep99us665/443/141183/339711/117055/492; p99.9us
+3269/59103/355839/420351/345599/132479. Queueing tails remain despite near-
+target350k and zero200k rejection. NativeGetexecutionp99us620/410/286/461/284/415.
+Manifests/report frozen by coordinator; Rocks preflight checked predecessorPASS.
+OldRocks scratch /mnt/nvme1/axiom-5b-af64-data.rocks-mixgraph-otas8dp2/db
+removed after guarded validation;4,537files/564,947,453,834bytes unrecoverable,
+allresults/logsretained,metadataarchived. User informed. Receipt in coordinator.
+ACTIVE Rocks root /home/ubuntu/axiom-mixgraph-aging.20260927.zhmxri2x/runs/rocks-zhmxri2x;
+unitaxiom-ycsb-eval-static-phases-zhmxri2x-rocks.service, started09:19:29Z,
+runner930074/ticks91117163; native930203/ticks91123794,wrapper930200,
+cpu_io_begin_us1790500836166493 (~09:20:36Z). Fresh5B +same7200s six-step
+MixGraph,64KiBblockcache,WALoff/directIO. Splinter6GiB automatic successor.
+No stop request. Continue monitoring allarms. No build/profile/compression
+alongside measuredrun. Growth/high-variableKV nexttask still unimplemented.
+
+UPDATE 2026-09-27T08:59Z: same aging Axiom return350k/s step drained:
+419,994,228offered /418,972,627completed /1,021,601rejected (~0.243%).
+Completed/nominal1200s349,143.856tx/s (precise deadline rates await final report).
+At workload6033.753889083s final200k/s step6,752,227completed,zero new rejects,
+queue0,overall1,709,069,325completed. LatestHWMrose to8,427,752KiB (~8.04GiB).
+Expected foreground end~09:18:46Z, then cleanup/validation/Rocks auto-launch.
+Continue monitoring exactnative863434; no stop request. Follow-up growth and
+variableKEY/initialVALUE/updatedVALUE implementation still not yet done/queued.
+
+UPDATE 2026-09-27T08:39Z: same aging Axiom500k/s step drained after boundary.
+599,980,638offered /504,303,461completed /95,677,177rejected (~15.95%).
+Completed/nominal1200s=420,252.884tx/s; includes small boundary drain, so final
+report's completed-within-deadline rate must be used for precise comparisons.
+At workload4810.339424296s returning350k/s step3,617,831completed, zero new
+rejects,currentqueue2; overall1,286,962,302completed. LifetimeHWMlatest
+8,338,512KiB. During500k step, lower-throughput window overlapped bucket48
+destination fold516,749,718input ->510,765,468output,30.57s total, tier2->3,
+bottom-untouched=1; association from logs only, not isolated causal profiling.
+No build/profile/engine changes. Continue return350/200, validate then monitor
+automaticRocks/Splinter. Growth/high-variable-KV still unfinished follow-up.
+
+UPDATE 2026-09-27T08:19Z: same aging Axiom first350k/s step complete:
+420,035,403offered,419,017,109completed,1,018,294rejected (~0.2424305%);
+deadline-completed349,180.924tx/s over1200s. Queues repeatedly built/cleared;
+no cause attributed from progress samples. At workload3626.930206402s,
+500k/s step has13,463,638offered,11,246,305completed (~417,609tx/s),
+2,151,707rejected, currentqueue65,535/65,536. All rates provisional until final
+validation. Peak observedHWM8,338,512KiB unchanged. Continue exact863434,
+then automaticRocks/Splinter successors. No stop request or engine changes.
+
+UPDATE 2026-09-27T07:59Z: same aging Axiom completed second20min200k/s step:
+240,032,187operations (~200,026.823tx/s). Both completed steps had zero rejected
+arrivals. At workload2418.593372310s first350k/s step has6,511,621completed
+(~350,212tx/s), currentqueue2, cumulativezero rejects; total366,535,522.
+LifetimeHWMstill8,338,512KiB. Continue serial campaign; native863434 unchanged.
+
+UPDATE 2026-09-27T07:39Z: same aging Axiom native863434 completed first20min
+100k/s step:119,991,714operations (~99,993.095tx/s), cumulative zero rejections.
+At workload1201.283921770s second200k/s step has257,233completed, queue0.
+Latest observed lifetimeHWM8,338,512KiB (~7.95GiB). All provisional pending final
+accounting/validation; current reference remains original overwrite-only model.
+Continue all3 serial arms; no stop request, no successor-extension implementation.
+
+UPDATE 2026-09-27T07:19Z: active aging Axiom fresh5B LOAD COMPLETE.
+Exact load_us1241490490 (1241.490490s); rounded rate4.02742M inserts/s.
+Same exact zhmxri2x native863434. Two-hour offered workload began ~07:18:46Z,
+first100k/s step (20min), opening sample200,343completed/200,361offered,
+zero rejections/queue0. LiveHWM8,338,512KiB (~7.95GiB), not final.
+Load had low-write windows near2.176B and4.975B; late log explicitly reports
+tier0 output-ID wait while bucket57 merge partitions advanced, then load
+resumed. Costs included in load average; no profiling/build/engine changes.
+Continue monitoring all3 serial arms; next new-insert/high-variable-KV extension
+still only specified, not implemented or queued. Do not confuse it with this
+original-model overwrite-aging reference.
+
+LATEST 2026-09-27T06:57Z: TWO-HOUR MIXGRAPH AGING ACTUALLY LAUNCHED.
+User chose2h per engine, then MixGraph instead of old synthetic mixed. Also
+requested new inserts and highly variable KEY AND VALUE sizes as follow-up.
+Current reference remains original83/14/3, fixed48B keys,43B initial fields,
+variable overwrite fields; no growth/variable-key claim. Six20min Poisson
+steps100/200/350/500/350/200k;7200s excluding fresh5B load/tail/cleanup.
+Coordinator /home/ubuntu/axiom-mixgraph-aging.20260927.zhmxri2x,
+unit axiom-ycsb-mixgraph-aging-zhmxri2x.service, PID863179, activeRUNNING/AxiomON.
+Axiom root /home/ubuntu/axiom-mixgraph-aging.20260927.zhmxri2x/runs/axiom-on-zhmxri2x,
+unit axiom-ycsb-eval-static-phases-zhmxri2x-axiom-on.service, runner863206,
+ticks90261507, started06:56:53Z. Native863434/ticks90268465, wrapper863431,
+cpu_io_begin_us1790492282869669. At29.013933s freshload185,867,799/5B,
+cumulative6,406,156.621inserts/s; early transient, not final. User explicitly
+renewed launch-and-monitor instruction. NO stop request. Rocks and Splinter
+automatic serial successors, same16load/96service,
+WALoff/directIO and prior memory settings. Build exact inherited qualified
+/home/ubuntu/axiom-mixgraph-build.otas8dp2; no recompilation/native change.
+Offline duration/command/validator/lifecycle guardsPASS. Original native content,
+shape, generator and full5B gates reused for this duration-only extension.
+Rootfree2.72GiB after verified lossless archive of inactive historic results:
+/home/ubuntu/axiom-cpp/bench/results.aging-archive.20260927.v2.tar.zst;
+raw redundant copy /mnt/nvme1/axiom-aging-historical-results.xR08lEth/results.
+Original path can be restored by extracting archive into/home/ubuntu/axiom-cpp/bench.
+First incomplete archive (without.v2) was NOT used: root-owned perf files caused
+read failure before any move; retained as failed artifact. V2 used privileged
+reads, tar --compare and SHA256 PASS before raw relocation. No evidence lost.
+NEXT: monitor exact active load/workload every40–50s, verify successors; prepare
+explicitly labeled growing-keyspace/high-variance-KV common-driver follow-up,
+then qualify/build only outside measured intervals. Do not claim extension
+implemented or queued yet. Parent/46 deferred sensitivities remain unfinished.
+
+LATEST 2026-09-27T00:27Z: INITIAL THREE-ENGINE MIXGRAPH COMPLETE/PASS.
+Coordinator /home/ubuntu/axiom-mixgraph.20260926.otas8dp2 is now
+MIXGRAPH_INITIAL_COMPLETE; its unit and final Splinter unit are inactive.
+Final Splinter native848670/ticks87695015 exited0, validation/permission restore
+PASS, finished00:24:28Z. Load5B/1035.360285s=4,829,236.810064inserts/s.
+HWM9,063,896KiB=8.644005GiB. Workload248,203,546completed/306,012,885offered,
+57,809,339rejected;1080.022150s=229,813.384846tx/s; cleanup1.85577s.
+Six deadline-completedtx/s / rejection fraction:
+100024.16111111111 /0;
+199992.50555555554 /0;
+293674.7 /0.15991497355903456;
+291782.0333333333 /0.41574165999641777;
+292356.13333333336 /0.16372286283346188;
+199984.59444444443 /0.00000008333965788737079 (exactly3rejections).
+All generator gatesPASS; producerp99us4/5/5/7/6/5. Three-engine exact stream hash
+5413969127121261316. IMPORTANT: older checkpoint text's5413969127121262000
+is floating-point display rounding, not the integer source hash or a mismatch.
+Comparison, all3 completed-results and offered-analysis manifests recheckedPASS.
+Final report:20260926-frontier-and-realism/mixgraph-results.md; comparison.json
+in coordinator root. At500k, Axiom/Rocks/Splinter deadline-completedrates
+420214.3/325428.639/291782.033tx/s, HWM7.988369/9.898849/8.644005GiB.
+Do not hide latency exceptions: Axiom returning350k p99 exceeds competitors;
+Splinter first200k has high p99 despite0rejects. Causes not established.
+No next campaign autoqueued; all current MixGraph arms are finished. Parent
+evaluation remains unfinished.46 older sensitivity trials remain deferred per
+user priority, not live or silently resumed. Aging, durability and repetitions
+remain open. Next executable work: select/resume the next authorized evaluation
+slice from the plan with resource/provenance guards; do not restart the complete
+MixGraph campaign or mistake historic status files below for active services.
+
+LATEST2026-09-26T23:48Z: ROCKS MIXGRAPH COMPLETE/PASS; SPLINTER SUCCESSOR STARTED.
+Same coordinatorotas8dp2/PID756454, service axiom-ycsb-mixgraph-otas8dp2.service.
+Rocks root /home/ubuntu/axiom-mixgraph.20260926.otas8dp2/mixgraph.mixgraph-otas8dp2/runs/rocks-mixgraph-otas8dp2
+finished23:47:41Z, exit0, validation/permission restorePASS. Fresh5B load
+3803.441614s=1,314,598.857412617inserts/s; HWM10,379,696KiB (~9.90GiB).
+Scheduled1080s, run1080.024128s;265,762,545completed/306,012,885offered,
+40,250,340rejected; overall246,070.933149tx/s; cleanup9.59835s.
+Offered stream hash5413969127121261316 matches Axiom. All generator gatesPASS,
+producerp99us4/6/6/8/6/6. Six phases deadline-completedtx/s / rejection fraction:
+100024.20555555556 /0;
+199992.48333333334 /0;
+325134.02777777775 /0.07003429364654473;
+325428.6388888889 /0.3484524765167667;
+324800.3 /0.0710329118732984;
+199984.6277777778 /0.
+Rocks queue stayed nearfull when500k dropped to350k; cleared after dropping to
+200k. Compare completed rates and rejection fractions together; generator
+rejections are not native errors or timeouts. Final analysis/report preserved.
+
+ACTIVE Splinter root:
+/home/ubuntu/axiom-mixgraph.20260926.otas8dp2/mixgraph.mixgraph-otas8dp2/runs/splinter-mixgraph-otas8dp2
+unit axiom-ycsb-eval-static-phases-mixgraph-otas8dp2-splinter.service,
+service848548/ticks87688501, started23:48:03Z. At23:48:24Z preparation active;
+read tracked-service.status for native identity once loading starts. Same5B,
+16load/96service,83/14/3Get/Put/Seek-adaptedMixGraph,WALoff/directIO,6GiB unified
+cache and1,211,180,777,472B rawarena. Do not call Splinter a64KiB-cache arm.
+Rootfree~1.5GiB,NVMe1free~1.2TiB. No native stop request. Preserve Axiom/Rocks
+completed evidence; rawAxiom benchmark state may be reused by authorized
+freshSplinter initialization. NEXT: continue requested live monitoring through
+Splinter load/workload/validation, then finish three-engine comparison. Parent
+comprehensive evaluation remains unfinished; deferred46trials are not live.
+
+LATEST2026-09-26T22:25Z: AXIOM MIXGRAPH COMPLETE/PASS; ROCKS SUCCESSOR RUNNING.
+Same coordinator /home/ubuntu/axiom-mixgraph.20260926.otas8dp2,
+unit axiom-ycsb-mixgraph-otas8dp2.service PID756454. Native libraries unchanged.
+Axiom result /home/ubuntu/axiom-mixgraph.20260926.otas8dp2/mixgraph.mixgraph-otas8dp2/runs/axiom-on-mixgraph-otas8dp2
+finished22:24:36Z, validation/permission restore PASS, exit0.
+Fresh5B load1248.884875s=4,003,571.5862120604inserts/s. Large late-load merge
+bucket57 total113.62s coincided with low-write window near4.966B; partitions and
+device I/O continued. The load rate includes this cost; no engine changes.
+Workload306,012,885offered,290,998,070completed,15,014,815rejected;
+run1080.006291s=269,441.087913tx/s overall. Cleanup7.80454s.
+PeakRSS/HWM8,376,412KiB (~7.99GiB), not finalRSS.
+Per180s phase: offered rate / deadline-completedtx/s / rejection fraction:
+100000 /100024.23333333334 /0;
+200000 /199992.61111111112 /0;
+350000 /349801.18333333335 /0.0005995360563590559;
+500000 /420214.3 /0.15889268938980286;
+350000 /346273.43333333335 /0.01072682936925237;
+200000 /199984.64444444445 /0.
+All generator gates PASS; producerp99us4/5/9/8/9/5. Offered stream
+hash5413969127121261316. After500k->350k at720s, queue samples57185at720.1595,
+8695at721.1598,0at722.1601: cleared by2.16s, but later return350k overload
+produced675,845rejections, so do not label it sustainably rejection-free.
+Report, summary and manifests preserved; compare future engines with same
+offered stream, not identical accepted histories. Rejects are bounded65,536
+front-end queue admission failures, never issued/retried DB calls, not timeouts.
+Accepted work drains across phase boundaries; engine errors separately fail run.
+
+Active Rocks root:
+/home/ubuntu/axiom-mixgraph.20260926.otas8dp2/mixgraph.mixgraph-otas8dp2/runs/rocks-mixgraph-otas8dp2
+unit axiom-ycsb-eval-static-phases-mixgraph-otas8dp2-rocks.service,
+runner797690/ticks87190294 started22:25:01Z, native797776/ticks87196956,
+wrapper797773, cpu_io_begin_us1790461567785187. At3061.359015s load
+4,058,726,768/5B, average1,325,792.482/s, latest minute1,310,002.936/s;
+liveHWM8,703,056KiB. User explicitly requests continued monitoring; do not end
+it merely because Axiom completed or because a side question was answered.
+Fresh5B same48B keys/43B initial field,
+16load/96service,WALoff/directIO,64KiB Rocks blockcache. Splinter6GiB successor
+queued behind this exact arm. Prior Rocks32mixed DB scratch was safely removed
+by guarded coordinator22:25Z, receipt mixgraph.mixgraph-otas8dp2/retired-rocks-scratch.json;
+its results/logs/manifests remain. NVMe1free1.8TiB, rootfree~1.5GiB. Monitor
+evidence headroom, no concurrent build/calibration/profile/compression.
+NEXT: continue requested live monitoring of Rocks then Splinter; validate and
+compare all three MixGraph curves. Parent evaluation remains unfinished.
+
+LATEST2026-09-26T21:46Z: MIXGRAPH QUALIFIED AND FRESH5B AXIOM LOAD RUNNING.
+Working submission pointer20260926-frontier-and-realism/mixgraph-launch.json
+now identifies /home/ubuntu/axiom-mixgraph.20260926.otas8dp2,
+coordinator unit axiom-ycsb-mixgraph-otas8dp2.service, PID756454.
+Build /home/ubuntu/axiom-mixgraph-build.otas8dp2 is QUALIFIED; all six native
+content/offered gates PASS (Axiom/Rocks/Splinter), identical qualification stream
+hash12585134331695791918. Exact48byte ordered keys, variable0..1024field bytes,
+grow/shrink updates, scans/EOF and seven clean reopens verified on each engine.
+Model/reference/bounds/permutation tests PASS, full5B model1.59967M draws/s.
+Integrated750k/s producer gate PASS:3,750,300arrivals, zero rejection,
+producerp99=26us for each active class. Legacy directed/phase tests and new
+MixGraph replay, rejection, late-drain, native-error and evidence-mutation gates
+PASS. Native engine libraries/adapter objects unchanged.
+
+Active arm root:
+/home/ubuntu/axiom-mixgraph.20260926.otas8dp2/mixgraph.mixgraph-otas8dp2/runs/axiom-on-mixgraph-otas8dp2
+unit axiom-ycsb-eval-static-phases-mixgraph-otas8dp2-axiom-on.service,
+runner758715/ticks86946985 started21:44:28Z, native758891/ticks86953954,
+wrapper758888, cpu_io_begin_us1790459137761795. Usual fresh raw preparation
+completed; native load started21:45:37Z. At20.00539s load128,220,505/5B,
+average6,409,297.944/s (opening transient, not final).16load/96service,
+WALoff/directIO, sharingON,608MiB pipeline+64KiB floor,FPRtarget.025,
+MixGraph48B key+43B initial field+14B envelope=105B initialKV. Not comparable
+as a like-for-like load-speed win against earlier142B fixed-record runs.
+Queue allocation remains4,194,304B; value telemetry25,472,344B and native
+histograms35,886,144B plus MixGraph1,071,480B are disclosed in live config.
+Successors Rocks then Splinter automatic/serial, same6x180s100/200/350/500/
+350/200k offered rates; frozen model and adaptations in decision-record.md.
+No full MixGraph workload results yet. Rootfree~1.6GiB; retain evidence guards.
+
+Resolved launch failures (preserve these packets; do not resume or edit them):
+vb2s30l7 halted18:47Z because producer-only range/reference-Seek fields grew
+Request56->64B and existing compile-time test rejected it. Fix keeps shape on
+producer stack and passes it directly to admission accounting, retaining56B
+queue request and the unchanged size test. wb7uvp6p then caught C++17 aggregate
+initialization in the new test harness; fixed ReleaseHeld{held}. No engine
+measurement ran in either packet. Explicit inactive failed-qualification
+supersession records connect them to otas8dp2; old manifests/logs preserved.
+One local submission attempt before wb7uvp6p failed on an exclusive-create
+marker; fixed by preserving previous marker and atomically replacing pointer.
+No benchmark process was stopped. No automatic unreviewed retry.
+
+Rocks32mixed predecessor COMPLETE/PASS18:46:49Z, load5B/4113.310615s=
+1,215,566inserts/s; final650k offered phase167,585.9944deadline-completedtx/s;
+whole18min+tail154,390.314tx/s; HWM10,946,988KiB=10.439861GiB,
+cleanup3.25912s. Its final report/manifests preserved. Worker extension now
+11/18complete;7deferred (Splinter32mixed and all six64worker arms).
+Including six96worker controls:17completed engine/workload combinations.
+NEXT: monitor exact active MixGraph load/workload and serial successors; inspect
+actual producer lag, per-class tails, lengths/ranges, RSS and I/O. No concurrent
+build/calibration/profiling/compression. Parent evaluation still unfinished.
+
+Latest priority2026-09-26T17:23Z (supersedes the old queued chain below): user
+wants MixGraph ahead of worker/cache/ablation sensitivity sweeps. Preserve the
+active Rocks32-worker mixed arm; build/qualify then run MixGraph next. The five
+Python-only coordinators were identity-checked and deferred, not the active
+benchmark. Receipt/root: /home/ubuntu/axiom-mixgraph-priority.20260926.19uswmyx.
+Their old status.json files are now historical; do not mistake them for liveness.
+46remaining trials deferred:7worker+12cache+12variable+9scan-cache+6missing.
+All frozen sources/results/logs preserved. No native stop request or new commit.
+
+Worker coverage17:42Z:16and96 C/mixed COMPLETE/PASS on all3engines.32C
+COMPLETE/PASS on all3;32mixed Axiom COMPLETE/PASS, Rocks RUNNING, Splinter
+deferred. No full64worker arm started.10/18 extension arms complete,11th active.
+Axiom32mixed load3,516,153.5798inserts/s; terminal650k offered phase completed
+311,046.0111tx/s; HWM7.984863GiB. This is the terminal phase, not whole-run rate.
+
+Active root: /home/ubuntu/axiom-offered-workers.20260926.qkfq2w78/w32-m1.w32-m1-qkfq2w78/runs/rocks-w32-m1-qkfq2w78
+unit axiom-ycsb-eval-static-phases-w32-m1-qkfq2w78-rocks.service,
+started17:19:04Z, runner701053/ticks85354616, native701158/ticks85361321,
+wrapper701155. At17:42Z load1,886,955,042/5B in1321.158288s,
+cumulative1,428,258.112/s, recent1,359,022.609/s. No build/calibration/profiling
+or competing storage workload while measured run remains active.
+
+MixGraph common-driver implementation, exact model/shape/native tests and
+guarded3arm successor prepared under20260926-frontier-and-realism. Offline
+runner/source tests4PASS and offered tools6PASS. C++ build/model/generator/native
+gates NOT RUN. Successor ACTUALLY SUBMITTED17:44:25Z:
+/home/ubuntu/axiom-mixgraph.20260926.vb2s30l7,
+unit axiom-ycsb-mixgraph-vb2s30l7.service, coordinator716800. Verified active
+WAITING_FOR_CURRENT_ROCKS; frozen campaign-inputs.sha256 PASS. No device lock,
+build or native benchmark while waiting. It waits for
+exact current Rocks completion, retains its report, then builds/qualifies and
+runs AxiomON/Rocks/Splinter at5B with96service/16load.750k generator qualification
+against500k peak demand; six180s steps100/200/350/500/350/200k,83/14/3Get/Put/Seek,
+48byte keys,43initial field bytes, variable updates/scans. See MIXGRAPH.md for
+published source, envelope/zero-Seek/loading adaptations and memory accounting.
+Next monitor this exact Rocks arm and the MixGraph successor. At17:44:38Z
+Rocks load2,073,444,601/5B in1466.176926s, average1,414,184.444/s,
+recent1,323,309.545/s; same tracked process identities, no native stop request.
+Root free1.8GiB at17:42Z: retain strict future evidence headroom guards, resolve
+between measurements if necessary. Parent remains unfinished; do not treat a
+failed gate or completed arm as completion or silently change the rate/model.
+
 Do not stop at a benchmark launch, completed arm or failed candidate. Track and
 execute the remaining stages unless the user redirects or a concrete external
-blocker survives safe alternatives. No commit/push authorization in this task.
+blocker survives safe alternatives. The later user request to commit existing
+work was fulfilled by checkpoint 8fd9533 before the sizing changes. No push or
+additional commit has been requested.
+
+User continuation2026-09-26: after this continue investigating and RUNNING
+varied evaluations. This reinforces the unfinished parent, not a request to
+stop/cancel the worker queue. Continue through memory/performance frontier,
+variable records, missing Gets, production-derived mixed traffic, aging and
+correctness stages; do not stop at the worker sweep or merely propose next runs.
+No new commit/push/stop authority implied.
+Milestone2026-09-26T10:31:14Z: Splinter16-worker C fresh5B load COMPLETE,
+load1,241.208976s =4,028,330.520226596inserts/s. Preparation/close-reopen
+2.762530s, workload epoch1790418665485340. First9.001648s at100k offered:
+763,943completed (84,867/s cumulative),96,356rejected, queue40,935. Opening
+transient only; do not call it settled capacity or final workload performance.
+Same runner434812/native434986 identities below. At10:31:32Z liveHWM/RSS
+8,487,080KiB (~8.094GiB),36threads after switching background32load->16run.
+Continue remaining six180s phases and cleanup/validation, then automatic
+16-worker mixedAxiom/Rocks/Splinter followed by32/64-worker arms.
+Successor unit liveness verified10:29:26Z, variable/scan-cache/missing packet
+manifests recheckedPASS10:30Z. No stop request, compilation or competing native
+measurement. Parent and all remaining staged evaluation work still unfinished.
+
+Preparation2026-09-26T10:28Z: production-derived model decisionMIXGRAPH.md and
+standalone mixgraph_model.h/test_mixgraph_model.cc written underfrontier-and-realism.
+Inspected paperAppendixA.3, official wiki and pinned localdb_bench source.
+Preserves reference integer range weights/shuffle, power seeds, coupled operation/
+key/length variate, modulo tails,48-byte ordered keys. Explicit common-YCSB
+14-byte envelope and zero-Seek->Scan(1) adaptations; AxiomScan(0) skips traversal
+while Splinter opens iterator, so literal zero-row comparison was rejected.
+Complete-domain scrambled bijective loader avoids replacement/absent keys.
+Reference/bounds/order/load-bijection tests WRITTEN, NOT COMPILED/RUN.
+Not integrated into driver, not queued or a qualified performance model yet.
+Next implementation: couple model to common offered profiles, exact per-range/
+record-size/scan accounting and time-varying independent arrivals; deferred
+generator/native/fidelity gates, then three5B trials. Native engine changesnone.
+Current Splinter16C native434986/ticks82782330, wrapper434983,
+cpu_io_begin_us1790417421518495. At10:28:12Z load4,376,433,390/5B,
+elapsed1070.304872s, cumulative4,088,959.608/s, recent3,815,311.952/s.
+No stop request. Root free2,863,001,600B at10:17Z; later queue storage guards
+remain strict. Preserve/resolve evidence capacity between measurements if needed,
+never compress/build/profile concurrently with an active benchmark.
+
+Update2026-09-26T10:18:17Z: MISSING-GET SUCCESSOR ACTUALLY QUEUED.
+Root /home/ubuntu/axiom-missing-gets.20260926.hupxcxe5,
+unit axiom-ycsb-missing-gets-hupxcxe5.service, coordinator437423, verified
+stateWAITING_FOR_SCAN_FRONTIER. Exact predecessor scan-frontierwycutoc4;
+holds no device lock and runs no benchmark/build while waiting. Source and
+tooling are frozen; future common-driver build at
+/home/ubuntu/axiom-missing-build.hupxcxe5. All original native libraries and
+adapter objects reused, all common objects rebuilt.10/50% missing ×3engines,
+fresh5B each, same96service/16load, low-cache budgets, seed and C rate grid.
+Native content/clean-reopen plus10M offered10/50/100% gates on each engine and
+1.2M/s generator gates precede any5B run. C++/native gates NOT RUN yet.
+3offline accounting/native-error mutations,4runner/source/predecessor guards,
+6offered tools PASS in frozen packet. Workingtree5variable tools/3value tools
+also PASS. Expected-miss width9 vs stored/hit8 and changed common status
+bookkeeping documented; no new0% full control. Frozen predecessor packets
+untouched. All four successor coordinators confirmed waiting as intended.
+Execution chain worker18 -> cache12 -> variable12 -> scan-cache9 -> missing6.
+Parent remains incomplete: MixGraph, broader key/value sizes, scan sensitivity,
+aging, crash/durability, core ablations and repetitions remain open.
+Next: monitor current Splinter16C load and finish read-only attribution/reporting;
+prepare production-derived model with fidelity tests, no concurrent compilation.
+
+Update2026-09-26T10:09:21Z: Rocks16-worker C COMPLETE/PASS; automatic
+Splinter16-worker C successor launched10:09:16Z, same fresh5B/six180s grid.
+Root /home/ubuntu/axiom-offered-workers.20260926.qkfq2w78/w16-c.w16-c-qkfq2w78/runs/splinter-w16-c-qkfq2w78,
+unit axiom-ycsb-eval-static-phases-w16-c-qkfq2w78-splinter.service,
+runner434812/start_ticks82775816. Preparation active; read tracked-service.status
+for native identity after launch. Frozen4b36ae0b...f4384d,6GiB unified cache,
+16load/16service, no stop request. Root workers coordinator331352 unchanged.
+Rocks load1,195,869.266742305inserts/s; HWM10,878,716KiB=10.374752GiB,
+cleanup0.247461s. Deadline-completed reads/s at100/200/350/500/650/800k offered:
+92,849.494/103,371.417/103,973.711/102,592.572/106,779.272/103,004.428.
+Rejection fractions.07172948/.48130323/.70190146/.79409882/.83516746/.87079221.
+All generator gates PASS; identical468,016,336arrivals/hash249813661087010690.
+Startup read-only workload writes36GB-scale background traffic (see
+offered_resource_windows.py); first100k point not a settled capacity claim.
+No original/frozen campaigns changed. Next monitor Splinter and all successors.
+
+Missing-Get preparation10:09Z: workingtree-only common driver version3 supports
+explicit C-only0/10/50/100% absent queries,8-byte stored keys and9-byte negative
+queries, separate READ_MISS native/logical/offered ledgers. Preserve0% stream,
+native adapter/library ABI and error checks. Separate optional read-outcome
+measurement interface resolved at DBWrapper construction; rebuild all common
+objects before use, NOT native engine adapters. Include measurements.h,
+db_wrapper.h,offered_schedule.h,offered_missing_gets.h in future source overlay
+in addition to variable source files. Existing frozen variable packet unchanged.
+3offline missing/accounting/native-error mutation gates plus6offered gates PASS.
+New C++ namespace/replay/slot-size/TLS/native-status tests and fake-driver
+0/10/50/100%, overload/drain/wrong-outcome tests WRITTEN, NOT COMPILED/RUN.
+Build, native qualification and missing5B runner still unfinished/NOT QUEUED.
+Continue implementation without compiling during active storage measurements.
+
+Update2026-09-26T09:49:40Z: SCAN-HEAVY CACHE-FRONTIER SUCCESSOR QUEUED.
+Root /home/ubuntu/axiom-scan-frontier.20260926.wycutoc4,
+unit axiom-ycsb-scan-frontier-wycutoc4.service, coordinator423334, verified
+stateWAITING_FOR_VARIABLE_RECORDS. Waiting on exact variable-record
+predecessor/home/ubuntu/axiom-variable-records.20260926.pnlth5cv; no benchmark,
+device lock or build. Reuses cache-frontier binaries from
+/home/ubuntu/axiom-frontier-build.mrcqggdj (only after predecessor validations).
+After one10M offered-E shape check per engine, runs9fresh5B arms atbaseline/
+intermediate/larger cache capacities ×3engines. E95%scan/5%insert, scan1..100,
+five180s steps25/50/100/150/200k/s,16load/96service, same seed/format/native
+settings/directIO/WALoff. Scope/semantics inSCAN-FRONTIER.md; actualRSS notcaps.
+4offline scan runner/qualification/packet guards and6offered tests PASS. Native
+shape checks and all9full arms NOT RUN. No active/frozen packet altered.
+This is the missing scan endpoint of the memory matrix, not extra C/mixed controls.
+Execution chain nowworker18arms -> cache12 -> variable12 -> scan-cache9.
+Broader missing-key, production-derived, scan-sensitivity, aging, correctness and
+headline-repetition stages remain open. Monitor, diagnose failed gates and continue.
+
+Milestone09:51:06Z: Rocks16-worker5B load COMPLETE in4181.06s, about1.19587M
+inserts/s. First100k offered Cphase started;3.00065s opening sample71,439reads
+(23,807.8/s) is transient, NOT a settled result. Native379976 still active,
+run root/unit/runner unchanged. At09:51:35Z liveVmHWM10,878,716KiB,
+VmRSS10,360,960KiB; HWMnotfinal. Continue six180s steps plus cleanup/validation
+and automatic Splinter16-workerC successor. No stop request.
+
+Read-only interpretation09:40Z: completed16-worker Axiom C200k step has native
+Getp99394µs vs queue/responsep99152.319ms, producerp991µs. Cohortexecution
+equivalent15.7725occupied workers/16, not CPU utilization. Largest1squeue36,011
+atworkload+274.055s. Sampled phase interior has0compaction I/O and0devicewrite
+bytes; processCPU908.52s/~179.735s=~5.055cores. Residual flush finished+4.496s,
+well before200kphase180–360s. Supports near-service-capacity foreground queueing,
+NOT compaction debt in this window; does not isolate every native Get wait.
+Repro scriptanalyze_worker_queue.py and worker-queue-notes.md record boundary
+coverage and cohort caveats. Existing96 and queued32/64 arms are controls; no
+extra run/profile needed for this question. Current Rocksload continues.
+
+Update2026-09-26T09:37:29Z: VARIABLE-RECORD SUCCESSOR ACTUALLY QUEUED.
+Root /home/ubuntu/axiom-variable-records.20260926.pnlth5cv,
+unit axiom-ycsb-variable-records-pnlth5cv.service, coordinator415463,
+stateWAITING_FOR_CACHE_FRONTIER verified. Exact predecessor is
+/home/ubuntu/axiom-cache-frontier.20260926.mrcqggdj. No device lock, native
+process, build or calibration started. Frozen packet must not be edited.
+After all12 cache-frontier arms pass, rebuild only shared driver/common objects,
+reuse native libraries/adapter objects, run model/telemetry/replay/overload and
+closed-loop compatibility gates, then generator headroom, native binary-content/
+grow/shrink/scans/six clean reopens and10M offered checks. Only then12fresh5B
+arms: equal-mean uniform and bounded discrete long-tail × C/mixed ×3engines.
+Same96service/16load, seed/grids/WALoff/directIO, original low-memory settings.
+5offline runner/build/package guards,3byte/size mutation tests,6existing offered
+tests PASS. C++ and native gates NOT RUN; their execution is deferred/guarded.
+Root variable-launch.json and VARIABLE-RECORDS.md contain exact contract.
+Per-client plain size counters are merged only after join; report exact field
+histograms and coarse native-call latency by payload size with byte/duration
+conservation. No additional engine calls, shared per-row atomics or queue-slot
+growth. Native RMW is explicitly Read+Update, not atomic. Constant controls
+reused with instrumentation caveat; no unapproved adjacent reruns. This closes
+preparation/queue submission, NOT the variable study or parent objective.
+Next: monitor current worker trial and all successors; diagnose any gate failure,
+retain the broader missing-Get/MixGraph/scan/aging/correctness/repetition work.
+
+Milestone09:37:29Z: active Rocks16-worker C arm still loading,
+4,244,166,551/5B at3366.423639s, cumulative1,260,734.538inserts/s,
+recent1,006,990.425/s. Same runner379864/native379976; no stop request.
+Root available2,918,236,160bytes at09:31:32Z. Original worker and cache-frontier
+coordinators active. No builds/compression/calibration during measurements.
+
+Update2026-09-26T08:55Z: MEMORY-FRONTIER SUCCESSOR ACTUALLY QUEUED, waiting
+without device lock or native workload. Root
+/home/ubuntu/axiom-cache-frontier.20260926.mrcqggdj,
+unit axiom-ycsb-cache-frontier-mrcqggdj.service. After all18 worker arms pass,
+Coordinator PID388905, started08:55:14Z, stateWAITING_FOR_WORKER_SWEEP verified.
+the frozen coordinator builds only the explicit Rocks cache-shard adapter,
+runs native content/reopen plus10M offered checks for6cache configurations,
+then12fresh5B C/mixed trials at96clients. Existing96-worker low-memory curves
+are reused. Capacities in20260926-frontier-and-realism/DECISION.md; targeting
+RSS bands is NOT a cap. All native builds/qualifications remain deferred until
+worker sweep releases measurements.4runner/build/package tests,5capacity gates,
+6offered tests PASS in frozen packet. No current measurement changed.
+This queues an initial cache-frontier slice, not completion of memory studies
+or the parent. Still execute scan endpoints, variable records, missing Gets,
+production-derived traffic, aging, correctness and repetitions. Inspect achieved
+cache occupancy/RSS and rate-ceiling limits; do not manufacture saturation.
+If the successor fails a guard, diagnose safely rather than abandon the parent.
+
+Next-stage preparation is recorded in
+../20260926-frontier-and-realism/DECISION.md. Initial larger-cache candidates
+target actual roughly12–13/16–17GiB process points, not RSS caps; ingestion and
+routing stay fixed. Must expose suitable Rocks cache sharding (qualified64KiB
+preset currently forces1shard) and parameterize strict capacity validators before
+these runs. MixGraph paperAppendix83/14/3 differs from wiki85/14/1; model fidelity,
+range locality, modulo length bounds and deterministic common-driver semantics
+require explicit gates. No larger-cache native arm built/launched yet; its
+successor coordinator is waiting as recorded above. Active worker queue is
+untouched. Build/calibration only between measured trials.
+
+CURRENT 2026-09-26T08:40:14Z: first16-worker Axiom C arm COMPLETE/PASS;
+automatic16-worker Rocks C successor launched, fresh5B load then same6steps.
+Root /home/ubuntu/axiom-offered-workers.20260926.qkfq2w78/w16-c.w16-c-qkfq2w78/runs/rocks-w16-c-qkfq2w78,
+unit axiom-ycsb-eval-static-phases-w16-c-qkfq2w78-rocks.service,
+runner379864/start_ticks82241613. Read tracked-service.status for native identity.
+Native379976/start_ticks82248354, wrapper379973,
+cpu_io_begin_us1790412081759546. At817.098s load1,196,738,623/5B,
+1,464,620.523inserts/s overall,1,411,212.835/s recent minute.
+Same frozen Rocks5bc16af6...baf4a, no stop request. Parent18-arm queue untouched.
+Axiom load3,518,289.639/s, HWM8,348,820KiB, cleanup8.30766s. Completed by
+phase-deadline reads/s100024.244/199992.539/215071.894/218953.233/217245.083/
+216776.344; rejection%0/0/38.448838/56.139143/66.522371/72.858059.
+All generator gates PASS and same468,016,336-arrival hash249813661087010690.
+Read responsep99 at200k152319us despite no rejection; do not call it a stable
+low-latency200k point. Full native/results/permissions and analysis passed.
+Runner retired exact completed Rocks mixed96 DB782,377,256,136bytes (not
+recoverable); all logs/results and metadata archive retained, receipt
+w16-c.w16-c-qkfq2w78/retired-rocks-scratch.json. User informed.
+Next: monitor Rocks load/curve, then Splinter and remaining workers; prepare
+larger-cache study, no build/calibration/compression during measured trials.
+
+Milestone09:10Z: Rocks load2,386,315,501/5B at1717.216564s,
+1,389,641.558inserts/s overall,1,326,607.171/s recent. At09:10:31Z
+HWM5,883,700KiB and RSS5,818,144KiB (live load values, not final).
+Root free2,925,322,240bytes; cache successor still waiting, no stop request.
+
+Variable-record preparation09:10Z (not queued/build-qualified):
+20260926-frontier-and-realism/VARIABLE-RECORDS.md defines equal-mean120-byte
+constant/uniform16..224/discrete long-tail40..1032 profiles. The latter avoids
+Splinter's1433-byte inline-message boundary after14-byte row overhead; testing
+larger/blob values remains a separate slice. Worktree common offered driver now
+has deterministic value-length selection, explicit model config, per-class
+offered/accepted/rejected/completed supplied-byte ledgers and variable-write
+length-aware stream hashes. Constant bytes/hash intended unchanged. These are
+FUTURE working-tree changes; all current/queued binaries and validators frozen.
+2ledger mutation tests and6existing offered Python tests PASS; Python syntax and
+git diff whitespace checks PASS. New C++ helper/model and replay tests WRITTEN
+BUT NOT COMPILED/RUN. Next preparation: per-size/load distribution and latency
+telemetry, overload ledger coverage, native size-changing max-value content and
+reopen checks, then future build/calibration after cache queue ends. Do not
+mistake partial implementation for a qualified/queued variable5B study.
+
+Preparation08:40Z: strict explicit cache capacity/sharding native validators and
+repo-only floor-aware cache-budget validators implemented. Existing defaults and
+joint608MiB bounds retained.4capacity mutation tests,3full-cache tests,5static
+runner tests,4worker tests PASS. Frozen/hardlinked campaign packets unmodified.
+Future Rocks source overlay and native shard-configuration test written but NOT
+built/run. Do not label larger-cache native qualification complete. Rocks source
+in current repo predates qualified adapter; overlay pinned frozen source hash,
+not a blind recompile of that old binding. Initial Splinter preparation/reopen
+times/caveat now explicitly included in initial C/mixed reports.
+
+Historical 2026-09-26T08:21:48Z: first worker-sweep5B load COMPLETE; C curve running.
+Load5B in1421.15s (~3.51829M inserts/s; exact load_final retained). Initial100k
+phase at16.003s:1,602,169 completed,100,116.76reads/s,zero rejections,queue0.
+Observed HWM8,348,820KiB (~7.962GiB). Same native332952; no stop request.
+Continue all6steps, validation and automatic Rocks16-worker successor.
+
+Launch 2026-09-26T07:56:41Z: FIRST WORKER-SWEEP5B ARM ACTUALLY LAUNCHED.
+All9 native worker-shape checks PASS, same offered hash across engines/counts.
+Current arm16-worker C AxiomON, fresh5B, same frozen binary1c11ea4a...a24655.
+Result /home/ubuntu/axiom-offered-workers.20260926.qkfq2w78/w16-c.w16-c-qkfq2w78/runs/axiom-on-w16-c-qkfq2w78,
+unit axiom-ycsb-eval-static-phases-w16-c-qkfq2w78-axiom-on.service,
+runner PID332820/start_ticks81980302; launched07:56:41Z. Native332952/start_ticks
+81987280, wrapper332949, cpu_io_begin_us1790409471024627; load underway.
+No stop request. NEXT monitor load then all six C phases and automatic successor.
+First measured milestone: at218.0625s,1,025,979,766/5B records loaded,
+4.704980M inserts/s overall,4.987709M/s recent minute. This is load, not the
+16-worker C result. Detached coordinator actively owns all18 successors/gates;
+no performance conclusion or parent completion yet. Resource attribution of the
+previous96-worker mixed startup is added to mixed-results.md (phase-wide
+compaction bytes and scan fan-in, not a claim all delays have one cause).
+
+Launch 2026-09-26T07:54:54Z: WORKER SWEEP QUEUE ACTUALLY LAUNCHED.
+Root /home/ubuntu/axiom-offered-workers.20260926.qkfq2w78,
+unit axiom-ycsb-offered-workers-qkfq2w78.service, coordinator PID331352.
+Authoritative current state is root/status.json. Initial state QUALIFYING:
+10M C/mixed/C checks for16/32/64workers on all3 frozen engines, then automatic
+fresh5B18-arm queue (C and mixed at each worker count, Axiom/Rocks/Splinter).
+No new96-worker control, engine rebuild/tuning/default change, commit or push.
+No stop request. NEXT monitor qualification then first5B Axiom16-worker C,
+all successors and results; parent remains unfinished beyond this queue.
+Runner/validator gates4tests and existing offered gates6tests PASS. Native
+Splinter client validator now compares driver-configured counts instead of
+hard-coding96; load16 invariant and mismatch rejection remain tested. Original
+frozen96-worker packets are untouched. Design: ../20260926-offered-load/WORKERS.md.
+
+Durable headroom:12 exact inactive compiled-build directories losslessly archived
+on root (tar content comparison plus SHA256), redundant uncompressed copies
+retained at /mnt/nvme1/axiom-worker-old-builds.e3iwEWFE. Root archives remain
+beside original directories with .worker-archive.tar.zst suffix. Receipt:
+/home/ubuntu/axiom-worker-build-archive.20260926.EBqCQQMo. Source and benchmark
+results/logs untouched. Root free3,051,573,248bytes after archiving (~1.28GiB
+reclaimed), sufficient for planned queue with per-arm headroom guards retained.
+
+Completed 2026-09-26T07:41:05Z: ALL SIX initial offered-load curves COMPLETE/PASS.
+Authoritative continuation: /home/ubuntu/axiom-offered-resume.20260926.nvzgpgtk/status.json,
+state OFFERED_INITIAL_COMPLETE, parent_evaluation_complete=false. All its benchmark
+processes exited. Below launch/milestone entries are
+historical, not active processes. Reports: ../20260926-offered-load/c-results.md
+and mixed-results.md. All six native validations, permissions and manifests pass;
+all generator points qualified. Same offered stream per profile across engines.
+
+Final mixed Splinter: load4,222,644.198752/s, whole-process HWM8,797,584KiB,
+cleanup1.01692s; within-deadline tx/s100024.222/199992.622/298022.311/
+304470.472/300745.133/308962.172 for100/200/300/400/500/650k offered.
+Rejection%0/0/0.583641/23.790901/39.780721/52.410476.
+Get responsep99us1315/1267/257279/281087/299263/282111.
+Axiom has higher completed throughput at400k+, not uniformly lower latency.
+Same offered mixed stream does NOT mean same accepted mutations when rejecting.
+First100k point is post-load transient, not settled low-rate capacity; exact
+Axiom merge overlap is recorded below. Preserve all initial debt/tail outcomes.
+
+Completed preparation: consolidated comparison; worker-count scaling16/32/64 using
+same frozen engines and six-rate schedules, reusing existing96-worker curves.
+Tracked launch and durable headroom are recorded above. Qualify changed runner
+worker-count plumbing before the automatic fresh5B arms. Broader stages,
+headline repetitions and remaining acceptance criteria are still unfinished.
+
+Historical mixed Splinter milestone: fresh 5B load COMPLETE in 1184.092186s,
+4,222,644.198752 inserts/s. Mixed 100k/s phase started; at9.001709s completed
+901,240 transactions, zero rejected, queue1. Native319989 remains active;
+VmHWM8,540,492KiB (~8.145GiB). No stop request. Finish all six phases and
+validation, verify coordinator comparison and continue parent evaluation.
+
+Launch 2026-09-26T07:02:04Z: MIXED SPLINTER ACTUALLY LAUNCHED (last queued arm).
+Root /home/ubuntu/axiom-offered-curves.20260926.hh85prv6/m1.m1-hh85prv6/runs/splinter-m1-hh85prv6,
+unit axiom-ycsb-eval-static-phases-m1-hh85prv6-splinter.service,
+service PID319873/start_ticks81652591; native319989/start_ticks81659104,
+wrapper319986, cpu_io_begin_us1790406189263056. Binary SHA
+4b36ae0baa552fd012fa63004cf5d0ccc7a23a5add13ec59d7e13fb247f4384d.
+Fresh5B, 6GiB unified cache, WALoff/directI/O, 96 service workers. Same six
+mixed rates100/200/300/400/500/650k. No stop request. Active coordinator remains
+/home/ubuntu/axiom-offered-resume.20260926.nvzgpgtk/status.json, RUNNING.
+NEXT monitor Splinter load/mixed/validation, then verify comparison.json and all
+six curves; continue concurrency, repetitions and remaining parent evaluation.
+
+Mixed Rocks COMPLETE/PASS07:01:49Z; source/result manifests and permissions PASS.
+Load1,181,939.940221/s, HWM10.361534GiB, cleanup9.06326s. Same387,006,770
+arrivals and stream hash3052533623314549405 asAxiom. All generator points
+qualified (p99producer2/4/6/3/3/4us).
+Within-deadline tx/s100024.172/199992.572/296748.778/332732.111/332979.550/331940.050.
+Rejection%0/0/1.087289/16.725432/33.334116/48.875359.
+Get responsep99us175103/753/292095/310783/326399/306431;
+Scan responsep99us180479/3771/294655/313855/329727/309247.
+At500k: nativeGetp99580us, Scan3829us; at650k:Get577us, Scan3721us.
+Axiom has more completed throughput at400k+, but NOT uniformly better latency:
+at200k Getp99101.311ms Axiom vs0.753ms Rocks; at650k335.359vs306.431ms.
+Keep post-load debt/history and all rejected work explicit; no mixed winner
+claim before Splinter finishes, no independent-steady-state interpretation.
+
+Historical mixed Rocks milestone: fresh 5B load COMPLETE in 4230.333395 seconds,
+1,181,939.940221 inserts/s. First mixed 100k/s phase is running; at 51.009973s,
+5,103,678 completed (100,052.55 tx/s), 5,103,699 offered, zero rejected, queue0.
+VmHWM last observed 10,864,856 KiB (~10.362 GiB). Same native270344, no stop
+request. Continue all six phases, validation and automatic Splinter successor.
+
+Launch 2026-09-26T05:32:02Z: MIXED ROCKS ACTUALLY LAUNCHED.
+Result /home/ubuntu/axiom-offered-curves.20260926.hh85prv6/m1.m1-hh85prv6/runs/rocks-m1-hh85prv6,
+unit axiom-ycsb-eval-static-phases-m1-hh85prv6-rocks.service,
+runner PID 270252 / start ticks 81112379; native PID 270344 / start ticks
+81119057, wrapper 270341, cpu_io_begin_us 1790400788794581. At 3151.380949s:
+3,978,958,762/5B loaded, 1.262608M inserts/s overall, 1.042669M/s recent minute,
+VmHWM 8,959,744 KiB (8.545 GiB). Last root-space check ~1.7 GiB free; no stop
+request, coordinator still RUNNING. Preserve active native identity across handoff.
+Same frozen qualified Rocks binary, fresh
+5B + six 180s mixed offered rates 100/200/300/400/500/650k, WAL off/direct I/O,
+64 KiB block cache. No stop request. Authoritative continuation status remains
+/home/ubuntu/axiom-offered-resume.20260926.nvzgpgtk/status.json.
+NEXT monitor Rocks then automatic Splinter mixed; verify complete six-arm
+comparison, analyze history-dependent curves, continue parent concurrency and
+later stages. User asked open vs closed loop: explicitly explained independent
+Poisson producer, 96 synchronous service workers, bounded queue/rejections,
+scheduled-arrival response time. This is OPEN LOOP, unlike earlier throughput runs.
+
+Between trials the guard retired exactly the completed C Rocks scratch DB:
+/mnt/nvme1/axiom-5b-af64-data.rocks-c-hh85prv6/db (772,737,811,393 logical bytes,
+6257 files). Not recoverable; all results/logs/provenance retained. Receipt in
+m1.m1-hh85prv6/retired-rocks-scratch.json; standing DB-only deletion permission.
+
+Mixed Axiom COMPLETE/PASS 05:31:34Z: load 3,583,035.862172 inserts/s,
+HWM 8,497,136 KiB (~8.1035 GiB), cleanup 7.90323s. All manifests/permissions
+and native validation PASS. 387,006,770 arrivals, 353,396,387 completed,
+33,610,383 rejected; stream hash 3052533623314549405. Every point generator
+qualified (producer p99 4/3/6/11/12/5us). Results are NOT a clean latency win:
+
+| Offered tx/s | Within-phase tx/s | Rejected % | Get p99 ms | Scan p99 ms |
+|---:|---:|---:|---:|---:|
+| 100000 | 99618.094 | 0.4060 | 698.367 | 706.047 |
+| 200000 | 199992.639 | 0 | 101.311 | 103.167 |
+| 300000 | 285648.378 | 4.6659 | 325.375 | 327.167 |
+| 400000 | 377701.633 | 5.5741 | 311.039 | 312.575 |
+| 500000 | 480536.222 | 3.8969 | 291.071 | 292.607 |
+| 650000 | 519087.006 | 20.0831 | 335.359 | 337.151 |
+
+Response tails include substantial queue-wait episodes, including at 200k/s
+with no rejected arrivals. Native execution p99 at 500k: Get615us, Scan4005us;
+at 650k: Get720us, Scan4567us. Do not conflate these with response p99, call
+the 519k overloaded point a rejection-free sustainable rate, hide the startup
+rejections, or claim mixed superiority before competitors finish. Single
+chronological trials remain history-dependent. Report and full class histograms
+in mixed Axiom result/OFFERED-RESULTS.md and summary.json.
+
+User correctly identified first mixed 100k/s point as post-load compaction debt,
+not settled low-rate latency. Timeline CONFIRMS overlap: run_epoch unix_us
+1790399603924762; bucket-49 merge producers began 1790399598978003 (-4.946759s),
+completed 1790399642899668 (+38.974906s), then routing drain 1.916474s.
+This demonstrates inherited load work during the initial point; it is not proof
+that this one merge accounts for every response delay. Preserve the startup
+result and label it post-load transient. Do not reinterpret it as steady-state
+100k/s capacity or silently remove it. Later 300–650k queueing episodes still
+need their own timeline attribution after comparison; no extra rerun authorized
+merely to replace this history-dependent trial with a more favorable point.
+
+Historical mixed Axiom milestone: fresh 5B load COMPLETE in 1395.464682 seconds,
+3,583,035.862172 inserts/s. Mixed 100k/s phase started. At workload 19.006802s:
+1,833,965 completed (96,489.93 tx/s), 1,902,862 offered, 68,756 rejected,
+queue 47. Initial overload/rejections remain in the result; do not hide startup
+or infer zero-rejection capacity from a later quiet queue. VmHWM 8,283,724 KiB.
+Native 222610 remains active, no stop request. Continue all six phases and the
+automatic Rocks/Splinter successors before analyzing the complete mixed curves.
+
+Launch 2026-09-26T04:48:59Z: MIXED Axiom offered curve ACTUALLY LAUNCHED.
+Result /home/ubuntu/axiom-offered-curves.20260926.hh85prv6/m1.m1-hh85prv6/runs/axiom-on-m1-hh85prv6,
+unit axiom-ycsb-eval-static-phases-m1-hh85prv6-axiom-on.service,
+runner PID 222456 / start ticks 80854052; native PID 222610 / start ticks
+80861024, wrapper 222607, cpu_io_begin_us 1790398208461037. At 145.041347s:
+708,509,222/5B loaded, 4.884878M inserts/s overall, 4.641118M/s recent minute,
+VmHWM 1,982,104 KiB. Same frozen Axiom
+binary 1c11ea4a...a24655, default idle-tail drain, sharing ON, WAL off, 608 MiB
+pipeline, 64 KiB floor, FPR target .025. Fresh 5B then six 180s mixed phases at
+100/200/300/400/500/650k offered tx/s. No stop request. Authoritative status:
+/home/ubuntu/axiom-offered-resume.20260926.nvzgpgtk/status.json.
+NEXT monitor load/mixed/validation, then automatic Rocks and Splinter successors;
+analyze complete curves and continue remaining parent stages. No engine edits,
+builds, commits, or new unplanned trials during this continuation.
+Completed first C comparison is now in ../20260926-offered-load/c-results.md:
+exact within-deadline rates, rejection fractions, response versus execution
+tails, load/HWM/cleanup, artifact references and history/measurement caveats.
+
+Splinter C COMPLETE/PASS 04:48:37Z. Load 4,161,710.104613 inserts/s;
+cleanup 0.690677s. GNU time HWM 8,496,684 KiB; highest live /proc HWM observed
+was 8,504,436 KiB (~8.110 GiB); preserve the small reporting-source discrepancy.
+All 468,016,336 arrivals accounted, same stream hash 249813661087010690 as both
+competitors. Every point generator-qualified (producer p99 2/3/2/2/3/3 us).
+100/200k: no rejection, response p99 1190/881us.
+350k: 62,767,337 completed, 234,712 rejected (0.3725%), response p99 191359us.
+500k: 62,731,406 completed, 27,273,981 rejected (30.3026%), p99 191615us.
+650k: 62,753,882 completed, 54,248,629 rejected (46.3654%), p99 191487us.
+800k: 62,738,790 completed, 81,264,522 rejected (56.4324%), p99 191487us.
+Within-step completion throughput at last four points ~348k/s. Overloaded
+response is dominated by queue waiting, NOT ~192ms native Get execution:
+execution p99 ~1.09ms. Native/permission/results/analysis manifests PASS.
+Single-trial increasing-load curves remain history-dependent, not independent
+steady-state points. Root result ends /c.c-hh85prv6/runs/splinter-c-hh85prv6.
+
+Historical Splinter C milestone: fresh 5B load COMPLETE in 1201.429190s,
+4,161,710.104613 inserts/s. Six 180-second read-only offered-rate steps have
+started; initial 100k/s step keeps up without rejection. Native 212579 remains
+active; no stop request, source/build/default-policy changes or new trials.
+Continue every 40–50s through validation and the automatically queued mixed
+Axiom/Rocks/Splinter arms. Parent evaluation remains unfinished.
+
+Launch 2026-09-26T04:09:27Z: Splinter C offered curve ACTUALLY LAUNCHED.
+Root /home/ubuntu/axiom-offered-curves.20260926.hh85prv6/c.c-hh85prv6/runs/splinter-c-hh85prv6,
+unit axiom-ycsb-eval-static-phases-c-hh85prv6-splinter.service,
+service PID 212438 / start ticks 80616922; native PID 212579 / start ticks
+80623435, wrapper 212576, cpu_io_begin_us 1790395832568747. At load elapsed
+455.103733s: 1,933,730,529/5B, 4.248989M inserts/s overall, 3.013395M/s
+recent minute; VmHWM 8,470,968 KiB (8.078 GiB). Fresh 5B, 96 workload workers, 6 GiB unified
+cache, WAL off, same six C offered rates. No stop request. Authoritative
+continuation remains /home/ubuntu/axiom-offered-resume.20260926.nvzgpgtk/status.json.
+After C Splinter: mixed Axiom/Rocks/Splinter, then concurrency and parent stages.
+
+Rocks C COMPLETE/PASS at 04:09:03Z; result root ends /runs/rocks-c-hh85prv6.
+Load 1,179,411.316594 inserts/s, cleanup 19.8272s, whole-process HWM 10.416885 GiB.
+All 468,016,336 arrivals accounted, stream hash 249813661087010690 matches Axiom.
+All six points generator-qualified (producer p99 2/3/7/3/3/4 us).
+100/200/350k steps: no rejection; response p99 1811/514/353 us, respectively.
+500k: 71,908,952 completed including late accepted work, 18,096,435 rejected;
+650k: 71,906,014 completed, 45,096,497 rejected;
+800k: 71,897,146 completed, 72,106,166 rejected.
+Those rejection fractions are 20.1%, 38.5%, 50.1%; response p99 roughly 168ms
+and execution p99 roughly 572us. Queue waiting dominates overloaded response
+latency; do not mislabel it as engine-call latency. Last three steps sustain
+roughly 399k completed reads/s. Native/permission/analysis/results checks PASS.
+Reports: OFFERED-RESULTS.md, summary.json, offered-intervals.jsonl in run root.
+Single chronological increasing-load trials, not independent steady-state points.
+
+Historical Rocks C progress: first three steps (100k, 200k, 350k/s) completed with
+zero rejections. At workload elapsed 580.109166 seconds, the 500k/s step has
+completed 15,922,759 reads at 396,985.54/s, rejected 4,061,584 arrivals, and
+filled its 65,536-request queue. This is provisional overload evidence; final
+latency and generator-qualification checks remain pending. No stop request.
+Keep the full curve and follow the automatic queue; do not truncate a losing
+point or compare its rejected workload as equal completed useful work.
+
+Load milestone 2026-09-26T03:51Z: Rocks C finished its fresh 5B load in
+4239.403107 seconds = 1,179,411.316594 inserts/s. Native PID 162085 remains
+active; the six 180-second read-only offered-rate steps have started. Initial
+100k/s step is keeping up without rejection. Load VmHWM 10,922,896 KiB
+(10.416885 GiB). Authoritative continuation remains
+/home/ubuntu/axiom-offered-resume.20260926.nvzgpgtk/status.json, RUNNING.
+No stop request or engine changes. Next: monitor all six steps, validation and
+automatic Splinter successor; then mixed curves and remaining parent stages.
+
+Historical launch 2026-09-26T02:38:55Z: ROCKS C offered curve ACTUALLY LAUNCHED.
+Active continuation /home/ubuntu/axiom-offered-resume.20260926.nvzgpgtk,
+unitaxiom-ycsb-offered-resume-nvzgpgtk.service PID161978. Its status.json is now
+authoritative (originalhh85prv6 coordinator remainsHALTED/preserved).
+Benchmarkroot /home/ubuntu/axiom-offered-curves.20260926.hh85prv6/c.c-hh85prv6/runs/rocks-c-hh85prv6,
+unitaxiom-ycsb-eval-static-phases-c-hh85prv6-rocks.service,
+runner162002/start_ticks80073720; native162085/start_ticks80080492,wrapper162082.
+At3211.375819s load4,031,947,098/5B,1.255520M/s cumulative,1.037503M/s recent60s,
+HWM8.694GiB. ContinuationstatusRUNNING/noerror. Samefresh5B16/96,
+WALoff/direct-I/O/Rocks64KiBmicrocache, PoissonC6x180s100..800k asAxiom.
+RemainingafterRocks: C Splinter, thenmixedAxiom/Rocks/Splinter. No stop request,
+no engine/defaultpolicy change. Resume advances only unlaunchedarms, doesnotretry
+completedAxiom. Resume source/checkpoint in20260926-offered-load/resume_curves.py.
+
+AXIOM C COMPLETE/PASS02:35:55Z: load5B/1402.158456s=3,565,930.782362/s;
+wholeprocessHWM8465232KiB=8.073074GiB,cleanup6.41866s.468,016,336offeredtotal;
+streamhash249813661087010690. Allpoints generatorqualified(p99lag3/3/5/8/12/5us).
+100/200/350/500/650k steps:0rejected,responsep99us1291/427/330/173/211;
+p999us4075/615/452/315/296. Chronologicalwarmup/maintenancehistory confounds
+independentsteady-state interpretation, explicitlylabeledinreport.
+800kstep:144,003,312offered,142,371,670completed(includinglateaccepted),
+1,631,642rejected=1.133%; within-phasedeadline790,589.316667/s;
+responsep99=87,039us,p999=88,767us; executionp99=311us,queuep99=86,911us.
+Thisisqueueoverload, notgeneratorlateness. Bracketknee650..800k forthisfirsttrial.
+See arm/OFFERED-RESULTS.md,offered-intervals.jsonl,summary.json,checkedanalysisSHA.
+
+OriginalcoordinatorHALTED beforeRockslaunchon'Rocks scratch space' afterretiring
+oldcompletedmoving-localityRocksDB(772,735,125,736logicalbytes). NVMeavailable
+was1,644,808,327,168,~4.2GiBbelow1536GiBreserve. Rootalso~1.05GiB(low).
+Betweenmeasurements ONLY archived inactiveAugust30oldRocksCMakeFiles/rocksdb.dir
+losslessly to root .tar.gz; tarcompare+SHA PASS, rawbackup
+/mnt/nvme1/axiom-old-rocks-objects.RmCegXei/rocksdb.dir. Rootfree~1.87GiBafterward.
+Also deletedexactDB+WALfilesfromuser-stoppedSept21BFtrial
+/mnt/nvme1/axiom-bftree-5b-pg7e3vdx-A.nqy3ru6w (238GiB); verifiedinactiveidentity,
+directoryinode/device,fuserandallrootresultartifactSHAunchanged. Deletionnot
+recoverable; logs/results/provenanceuntouched, userinformed. Receipt
+/home/ubuntu/axiom-offered-retired-bftree.20260926.sa4e358z/receipt.json.
+NVMeavailable~1.8TiBnow. ExplicitcontinuationverifiedcompletedAxiom andexact
+unlaunchedsuccessors; doesnotalteroriginalfrozenprogram/manifest.
+NEXT monitorRocksload/ratecurve and remainingqueueevery40–50s,thenanalyzeallcurves
+andcontinueconcurrencyscaling/repetitions/laterparentstages.
+
+Historical Stage3 progress: Axiom5B load COMPLETE1402.16s=3.56593Minserts/s
+(exactfullmetricsavailableatcompletion), HWM8.073GiB. First100k/s C phaseat123s:
+12,305,648offered/12,305,634completed/0rejected, queue0; recent99,987Gets/s.
+Native112994 remainsrunning; upcomingrates200/350/500/650/800k thenRocks/Splinter.
+No stoprequest or enginechanges. Keepmonitoringactualqueue throughall6arms.
+
+Launch2026-09-26T01:53:15Z: detached Stage3 campaign ACTUALLY RUNNING.
+Root /home/ubuntu/axiom-offered-curves.20260926.hh85prv6,
+coordinatoraxiom-ycsb-offered-queue-hh85prv6.service PID112840.
+First arm /c.c-hh85prv6/runs/axiom-on-c-hh85prv6,
+unitaxiom-ycsb-eval-static-phases-c-hh85prv6-axiom-on.service,
+runner112856/start_ticks79799684; native112994/start_ticks79806652,
+wrapper112991. At41.008s load232,273,691/5B, average5,664,046inserts/s;
+early provisional rate, not whole-load performance. No stop request applies.
+Axiom binary1c11ea4a9eff941ebb012b6aefd60b9a1c73f91591faeab23fdbb8f189a24655;
+qualified engine core986362db...5ef1 unchanged, sharingON/default idle-tail drain,
+608MiBpipeline/64KiBfloor/2.5%targetFPR/WALoff. All arms fresh5B16load/96run.
+QueueC100/200/350/500/650/800k offered/s, then mixed100/200/300/400/500/650k;
+six180s phases each, per-profile AxiomON/Rocks/Splinter order. Poissonseed2026092601,
+bounded65,536queue, standardZipfian, fixedinitialloadedlookupdomain. Earlier
+phasebacklog/historycarryforward: do not labelpoints independentsteady-state.
+Tail latencies include producer delay and queue wait; report rejection separately.
+Generator p99lag>100us flags unqualified points, not an engine-latency win/loss.
+Detached coordinator verifies each arm, reports, and advances; no automatic retry.
+
+Build /home/ubuntu/axiom-offered-build.20260926.1aGG7Hcx/build;
+native-qualification siblingdirectory PASS content/reopen+10MofferedC/mixed/C
+all3engines, same requeststreamhash. Originalphasegates and newofferedgatesPASS;
+batched/tinyring concurrentexactlyonce/drain ASAN+UBSANPASS.6runner/validator/
+reporttestsPASS. Profiling isolated excessive wakecalls: batchnotificationswere
+wakingforalreadyconsumedrequests. Wakeonlystillqueuedwork:800kproducerp99=6us,
+1.2M22us (fullrebuiltbinary97us), Zipfian1.2M45us/0rejections.1.6M remains
+generatorlimited, not qualified. Details/evidenceroots in offered-load/DECISION.md.
+
+Preserved launch-only failure /home/ubuntu/axiom-offered-curves.20260926.3f_r7kps:
+HALTED on childdirname lacking the reusable runner's dot/tag convention; zero
+native/benchmark process, no candidate identity created. Added namingregression,
+explicitnewlaunchafterverifyingnochild; didnotrewrite/retryfailedpacket.
+Root free~1.5GiBafter verifieddedup of2immutableidenticaldependency.packfiles;
+bothoriginalrootpaths/contentremain.Receiptaxiom-offered-dedup.20260926.2sPMpadG.
+No source/results/logsdeleted. FirstRocksarm will guardedlyretire exactcompleted
+moving-locality RocksDBscratch (notresults), secondRocksarm retires firstC DB.
+NEXT monitorcurrentAxiomload/workload/close every40–50s, fixconcretequeuefailures,
+analyzecurvesandcontinueparent(concurrencyscaling,repetitions,laterstages).
+
+Historical Stage3 implementation: common offered-load path added in
+third_party/YCSB-cpp/core/offered_{schedule,workload,driver}.* and opt-in dispatch
+from ycsbc.cc when offered.rates exists. Existing phase/closed-loop path unchanged.
+No engine changes, default idle-tail policy remains drain; bounded-tail tested
+opt-in result complete below. No native database benchmark currently running.
+Directed scheduler, config, mixed content, exact accepted/rejected counts,
+blocked-worker/late-drain, worker-count and overload-independent replay PASS.
+Results /home/ubuntu/axiom-offered-gates.20260926.1q8sXN2M; source tests in
+bench/checkpoints/20260926-offered-load, decision record DECISION.md. Synthetic
+96-worker generator ceiling calibration is executing (100/200/400/800k offered,
+2s each, Poisson). Need inspect producer lateness/rejections BEFORE engine trials;
+if generator limited, fix it rather than interpret its ceiling as engine evidence.
+Next finish metrics/validator, native bundle qualification, then actual5B common
+offered-load curves. Parent still open; do not stop at directed gates/calibration.
+
+Historical2026-09-26T01:01Z: bounded-tail5B candidate COMPLETE/PASS; exit0 at01:00:49Z,
+all native/original/analysis/locality/comparison manifests and permissions PASS.
+Load3585967.430692/s; C original493139.896667/reverse595148.996667/
+return493419.513333Gets/s. Whole-processHWM8.008823395GiB,cleanup8.23784s,
+negative-queryFPR2.2963%. Reversed+10.19%versusoldON/+1.72%versusOFF;
+return-1.20%versusoldON. OriginalphasecomparisonconfoundedbyoldONcompaction.
+Tail fullreservation365MiB/actualstorage~294MiB,cacheloan242.8125MiB;
+noimmutable/preparedowners, jointbudgetPASS, terminalreservations0.
+Keep tested opt-in, do not silently promote default. See
+20260925-f-and-transitions/idle-tail-results.md for exact counts,latency,CPU/I/O,
+all caveats and correction of provisionalreturn493403 to final493419.513333.
+Candidate task complete, PARENT OPEN. No active benchmark or stop request now.
+Next execute Stage3 common offered-load/latency driver/gates and engine trials;
+do not manufacture another localitycontrol or call all evaluation complete.
+
+Historical bounded-tail5B LOAD COMPLETE: native64429/start_ticks79250374,
+wrapper64426, runner64300/ticks79243403. Reportedload1394.32s=3.58597Minserts/s.
+Three300sC workload started. Actual retention log reservation382730240bytes
+(365MiB), sampledactive_memtable_total308398920bytes(~294MiB),immutable0,
+prepared0,cacheloan254607360bytes(~243MiB); HWM8397860KiB. Memory remains
+charged, no live-reservation resizing. First4s482732Gets/s is provisional only.
+Continue all3phases/cleanup/validation; no final speedup claim yet.
+
+Historical 2026-09-26T00:20:32Z: actual bounded-tail5B benchmark RUNNING, after two
+orchestration-only failures preserved below. Root
+/home/ubuntu/axiom-idle-tail.20260926.iowxiq_w/runs/axiom-on-iowxiq-w;
+unit axiom-ycsb-eval-static-phases-iowxiq-w-axiom-on.service,
+runner64300/start_ticks79243403; native not started yet (device preparation).
+Coordinator axiom-ycsb-eval-static-idle-tail-resume-iowxiq-w.service owns completion
+and reports. Binary6377dd51beb76003ba172c66be58bae07bd48cc8fa29d4dec7667a8621ef2e93.
+Policy retain-bounded, sharingON,608MiBpipeline/64KiBfloor,2.5%targetFPR,WALoff,
+fresh5B16load/96read,three300sC phases forward/reverse/forward. No new control.
+Continue monitoring through load, all phases, cleanup and final comparison.
+
+Original nj8x__44 build PASSED12/12 focused and61/61 regression tests; native
+content/reopen and10M3x6sC completed successfully, actual retention exercised,
+but post-run validator failed22:47:10Z on missing generic `threadcount`. Config
+has runthreadcount=8. Fixed precedence to match native driver;4runner tests PASS.
+Explicit continuation revalidated existing native metrics/bytes/errors and exact
+source/binary/library hashes without rerunning passing tests. First continuation
+0cghtv8b stopped before creating any benchmark on root evidence-headroom guard.
+Preserve both HALTED packets; neither launched a5B DB process. User was initially
+told launch occurred prematurely; corrected immediately after checking status.
+Five inactive August31 control-build objects in ycsb-handle-control-build are now
+losslessly gzipped on root with verified decodedSHA; raw backups onNVMe1,
+/mnt/nvme1/axiom-idle-tail-old-objects.yyyXC9eX. No source/results/logs deleted.
+Root free1,279,488,000bytes after archiving. New launch actually passed preflight.
+No stop request, no engine changes since qualification, no commit requested.
+
+Historical 2026-09-25T22:37:43Z: moving-locality comparison COMPLETE; final Splinter
+exited0 at22:37:07Z, native validation and permissions PASS. Load4,137,125/s;
+full300s original/reversed/return Gets/s201,641/299,700/202,224;
+HWM8.091232GiB, cleanup0.821579s. Comparison manifest independently verified.
+Full report: /home/ubuntu/axiom-moving-locality.20260925.0kljrx8r/RESULTS.md.
+Bounded-tail candidate queue4179327/start_ticks78082453 advanced to BUILDING,
+scratch /mnt/nvme1/axiom-idle-tail-build.smbyeeh4/build. No measured overlap.
+Root /home/ubuntu/axiom-idle-tail.20260925.nj8x__44; same exact unit below.
+Next monitor directed/broad/native gates, fix actionable failures, then complete
+the queued fresh5B candidate and assess against existing ON/OFF. No new control,
+no stop request, no commit requested. Parent evaluation remains open.
+
+Latest 2026-09-25T22:00Z: Rocks moving-locality COMPLETE/PASS21:59:41Z.
+Load1092198.362526/s,load_us4577922996. Full300s C rates390269.42/
+490103.73/405444.886667; successful Gets117080826/147031119/121633466.
+p99/p999us618/1308,500/676,530/711. HWM10.323684692GiB,cleanup0.324504s.
+Native exit0,validationPASS,permission restorationPASS. Original/analysis/locality
+checksums allPASS. Reported full table versus existing ON/OFF to user.
+Splinter auto-launched21:59:58Z in same campaign:
+/home/ubuntu/axiom-moving-locality.20260925.0kljrx8r/runs/splinter-0kljrx8r
+unitaxiom-ycsb-eval-static-phases-0kljrx8r-splinter.service;
+runner17446/start_ticks78400055. Native PID pending startup. Binary
+443435cbb7425a7885c81a9afa35c06d42b024abc72c74f08a5d1fa87d7de233.
+6GiB unified cache, WALoff,16load/96run, same3C moving-popularity profile.
+No stop/restart/source edits; candidate queue4179327 remains waiting for this
+arm and comparison completion. Continue monitoring; do not relaunch any arm.
+
+Latest 2026-09-25 around21:46Z: Rocks LOAD COMPLETE,5B in4577.92s,
+reported1.0922M inserts/s (final exact metrics pending completion). First original
+popularity C phase at79.000136s:27,966,896 successful Gets,354,010.732/s average,
+383,666.018/s recent60s. Existing native4152090 remains RUNNING. The prior slow
+load tail reached~0.7-0.9M/s, all included in the load average, no intervention.
+At4404s load HWM10.231GiB/RSS10.09GiB. Continue threeC phases and cleanup,
+then queued Splinter; bounded-tail candidate still detached/waiting, not built.
+
+Latest 2026-09-25T21:24:43Z: Rocks load3381.000537s,4,001,877,555/5B,
+1,183,637.066 inserts/s cumulative,979,583.302/s recent60s. Same live native/
+runner/current comparison identities below. At3191s HWM8.19854GiB/RSS8.17665GiB.
+Candidate follow-up PID4179327/start_ticks78082453 remains active and waiting
+for the full existing comparison; no build/test/storage workload overlap. No stop
+request, no new changes to frozen candidate inputs. Next continue Rocks ->
+Splinter, then automatic candidate build/gates/5B, assess results, parent ongoing.
+
+Latest 2026-09-25T21:07:18Z: User AUTHORIZED implementing/testing a policy-gated
+retention candidate. Implemented opt-in `axiom.page_cache_idle_tail_policy=
+retain-bounded`, legacy default `drain` unchanged. Retains only a nonempty partial
+active tail whose FULL reservation leaves a viable successor; always drains
+sealed cohorts and releases unused prepared sets. Returning writes rearm the
+preparer through sampling/ordinary rotation. No live-reservation shrink or KV
+record cache in this first candidate; no TRLMap/compaction algorithm changes.
+Four native files differ from the last qualified native source ledger: database.h,
+pipeline_cache_policy.h, database.cpp, database_cache.cpp (exact candidate scope).
+Added policy boundaries and database tests for ordinary/coflush/fused, WAL off/on,
+overwrites/scans/reopen, pinned-reader/independent-write/partial-cohort publication
+at saturated admission. Code NOT YET BUILT/TESTED; static syntax/diff checks PASS.
+
+ACTUAL DETACHED FOLLOW-UP launched21:07:02Z, waiting without touching competitors:
+/home/ubuntu/axiom-idle-tail.20260925.nj8x__44
+unit axiom-ycsb-eval-static-idle-tail-queue-nj8x--44.service, PID4179327.
+Frozen script/source manifest and changed-source copies on root. It waits for
+current LOCALITY_COMPLETE + coordinator exit, verifies completed Splinter,
+acquires benchmark lock, isolated build, directed/legacy/native gates, then ONE
+fresh5B C300/C300/C300 forward/reverse/forward candidate, same seed2026092503,
+theta0.8/clients/budget/FPR as current controls. No new control arm. On gate failure
+it records HALTED, never stops another run or retries automatically; main agent
+must fix actionable failures and continue authorized outcome. See
+20260925-f-and-transitions/idle-tail-policy.md and idle-tail-launch.json.
+Do not edit frozen queue inputs or current source paths covered by its manifest
+without deliberately replacing/requalifying the queued candidate. No commit asked.
+
+Current Rocks load2336.000526s:2,917,282,574/5B,1,248,836.437/s cumulative,
+1,091,370.930/s recent60s. Same native4152090/ticks77845429, runner4151935/
+ticks77838786; current coordinator4056638/ticks77346336 still owns Rocks then
+Splinter and comparison. Continue monitoring both campaigns, give40-50s updates.
+No stop request; no builds/tests alongside measured storage. Parent still open.
+
+Latest 2026-09-25T20:46:47Z: Rocks moving-locality load 1,473,163,139/5B
+at 1104.000536s, 1,334,386.253 inserts/s cumulative, 1,322,338.517/s recent60s.
+Same live identities below; queue still owns Rocks -> Splinter -> reports.
+No stop/restart/build or engine change. User asks why sharing hurts reversed
+popularity, objects to draining populated memtables for cache, and asks about
+a literal KV cache. Code confirms TryReleaseIdleWritePipeline queues populated
+active tables for flush when policy says idle_writes. Answered with established
+RocksDB optional row-cache example and correctness/memory/scan tradeoffs.
+See locality-axiom-results.md code-attribution section. This was explanation,
+not authorization for a new engine implementation or comparison arm. Continue
+existing monitoring; parent evaluation remains open.
+
+Latest2026-09-25T20:28Z: OFFmoving-locality COMPLETE/PASS20:26:20Z.
+Native/analysis/locality manifestsPASS. Load3563594.967518/s; phasefullrates
+473257.736667/585064.923333/473141.07; final60srates473306/585217/473090.
+HWM7.913173676GiB,cleanup8.96324s,FPR2.2987%,falsecandidates23238.
+All3phases0compactionI/O; p99/p999us439/586,417/537,439/586. Nooptional
+admissionsorcacheloans/reclaims. ON/OFFcomparisonisNOTuniformsharingwin:
+ONsettledoriginal/return~5.6%faster,butreverse~7.7%slower. FulloriginalONalso
+slowerduepostloadmaintenanceoverlap. Bothreturntotheiroriginalrates.
+Reversedphaseledger:ON373samplesactive_memtable_total0/cacheloan636518400;
+OFF401samplesactive_memtable_total266664768/cacheloan0,min=maxthroughout.
+RecentlyloadedIDresidencysupportedbutnoperdirecthitcounter/isolatedcausalproof.
+See20260925-f-and-transitions/locality-axiom-results.md forfullhonesttable.
+
+Rocksauto-launched20:26:26Z:
+/home/ubuntu/axiom-moving-locality.20260925.0kljrx8r/runs/rocks-0kljrx8r;
+unitaxiom-ycsb-eval-static-phases-0kljrx8r-rocks.service;
+runner4151935/ticks77838786,native4152090/ticks77845429,wrapper4152087.
+Coordinator4056638/ticks77346336active;ownsRocks->Splinter->finalreports.
+Latestuser"keep monitoring"active; no stoprequest. Donotrelaunchanycompletedarm.
+NextmonitorRocksload+3Cphases,validation,thenSplinter. Parentstillopen.
+
+LatestOFFmoving-locality load1050.000832s:4030822121/5B,
+3.838875Minserts/s cumulative,4.487830M/s recent61s. Native4104836/
+ticks77602536,wrapper4104833; runner4104591/ticks77595567 andcoordinator
+4056638/ticks77346336 unchanged. No errors/stops/reruns. Next finishOFFload,
+measurethreeC phases, validate/report; thenqueuedRocksandSplinter.
+Userlatest explicit"keep monitoring" remainsactive.
+
+Latest2026-09-25T19:46Z: moving-locality AxiomON COMPLETE/PASS, finished
+19:45:32Z, original/derived/locality manifests allPASS. Load3601213.687663/s
+over1388.420803s; C original455994.593333/reverse540111.923333/return499420.846667
+Get/s full300sphases. HWM8.070476532GiB; cleanup7.09383s. Final60s rates
+499627/540107/499497: returning recoversoriginalperformance, notaccumulated
+degradation. Initial10s181594; reversed539817;return499415. Declaredrecovery
+windowstarts50s/0s/0s,confirm80s/30s/30s; notexactinstantaneouslatency.
+PhaseHDRp99/p999us785/1581,419/536,437/583. Originalphaseincluded97.627GB
+compactionread/95.905GBwrite;reverse/return0compactionI/O. All3zero cache
+reclaims,full607.03125MiB loaninlaterphases. FPR2.2976%(22976/1M),23227false
+candidates. Zero optionalfold admissionsbeforeorafterclose. Singletrial.
+Directionalspeedgap~7.6% onreturn: recentlyloadedIDresidencyisahypothesis,
+notestablishedattribution; OFFcomparisonwillhelp. Userclarifiedandunderstands
+thisisC-only, notmixed; latestinstructioncontinue monitoring.
+
+OFF automaticallylaunched19:45:54Z:
+/home/ubuntu/axiom-moving-locality.20260925.0kljrx8r/runs/axiom-off-0kljrx8r;
+unitaxiom-ycsb-eval-static-phases-0kljrx8r-axiom-off.service;
+runner4104591/ticks77595567; nativependingstartup. Samebinaryandparams except
+sharingfalse. Coordinator4056638/ticks77346336active,ownsOFF->Rocks->Splinter.
+No stoprequest/rebuild/sourcechange. NextmonitorOFF thencompetitors through
+reports/validation; aftercampaignnextofferedloadandremainingparentstages.
+
+Latestmoving-locality ON atload681.002321s:2731330564/5B,
+4.010751Minserts/s cumulative,5.406757M/s recent60s; VmHWM5190812KiB.
+Sameidentitiesbelow; startupgeneratornormalization43.212203s separatelylogged,
+histogramallocation20506368B acrossallnewarms. Briefslowloadnear1.75B overlapped
+mergework, resumedwithoutintervention; no targetedprofiling/enginechanges.
+Nextmonitorremainingload thenoriginal/reversed/return300sC phases. Queueowns
+automaticOFF/Rocks/Splintercontinuation. Do not restartorapplyoldstoprequests.
+
+Latest2026-09-25T19:07Z: same ON run nowloading. Native4057972/ticks77359318,
+wrapper4057969; at5.0071s33115033/5B,6.613615M/s openingonly. Source/binary/
+runner nowfrozen; no builds/compression/profiling alongside measurement.
+
+Latest2026-09-25T19:06Z: all8native gatesPASS (content/reopen +10M three-C
+moving-popularity sequence perarm). Actual5B ON launched19:05:22Z, unit
+axiom-ycsb-eval-static-phases-0kljrx8r-axiom-on.service;
+runner4057798/ticks77352346; native identity pending startup. Coordinator
+4056638/ticks77346336,active; root0kljrx8r below. Next monitor ON thenautomatic
+OFF/Rocks/Splinter through validation+recovery reports. No stops/rebuilds.
+Removed exactcompleted burstRocksDB scratch778207703859B/6275files after
+checks; unrecoverableDB, allresults/logs andhash4be4752457d7bef94c7c012ad32b69eb3eeb4ff9b283c7b955abf4f37f368fcb
+metadataarchive preserved. Receiptcampaign/retired-rocks-scratch.json. Usernotified.
+
+Latest September25 moving-popularity authorization: user asked to execute the
+next stage, preferably based on a paper/established benchmark. Selected Orthus
+FAST2021 Section6.3.2 (YCSB-C,theta0.8,abrupt beginning/end popularity change).
+Our declared profile: fresh5B,16load/96run,three300s read-only phases,
+forward/reverse/forward,hashed uint64be keys,zero insertionbudget,seed2026092503.
+This is paper-inspired changing popularity, NOT exact reproduction/physical
+contiguous hot range. Full decision record20260925-f-and-transitions/LOCALITY.md.
+
+Implemented common-driver locality (phase_schedule.h/phase_driver.cc), directed
+malformed-config/rank/seed/valid-key/lifecycle/operation/5B-ID gates; all PASS.
+New Axiom binary below, unchanged qualified reachable native
+library52138fbc06b37756f3401496be29ac5e768b542f93fc1c8c1e6625fc50f36b2d.
+Axiom binaryaa4dc37e6357b32104a8697d474c967cd961b94530d2ca85a3a9af58c61fa802.
+Buildroot/home/ubuntu/axiom-locality-build.20260925.nViMxDwS/build;
+root source snapshots/commands/binaries retained; no engine recompile/tuning.
+3runner configuration gates+2window-analysis gatesPASS.
+
+Detached queue launched:
+/home/ubuntu/axiom-moving-locality.20260925.0kljrx8r;
+unitaxiom-ycsb-eval-static-locality-queue-0kljrx8r.service.
+Next: verify native content/reopen+10M shape qualifications, then actual5B ON
+->OFF->Rocks->Splinter, all serial and fully tracked. Do not relaunch/restart
+the queue. No outstanding stop request. Exact last completed predecessor remains
+burstSplinter-lqc1bp-g until next measured arm completes. Queue retires ONLY
+completed burstRocks scratch after owner/inactivity/archive checks; result logs
+retained. Prelaunchrootheadroom2.4GiB after hash-verified lossless archives of
+two inactiveAug18perf captures; root.gz evidence preserved, rawbackupnvme1.
+Parent remains open; afterlocality nextoffered-load/latency, plusdeferredstages.
+
+Latest 2026-09-25T18:14Z: user asked "How did it go"; burst campaign COMPLETE
+since17:13:32Z, all FOUR native validations PASS. Rechecked every original and
+derived result manifest plus comparison-results.sha256: PASS without exceptions.
+Coordinatorinactive, original native/runner/wrapper PIDsabsent, no activeYCSB,
+rawpermissionsroot:disk0660. No stop, rerun, newbenchmark or enginechange made
+for this status request. Updated20260925-f-and-transitions/burst-results.md with
+completecomparison and limitations. Parent comprehensive evaluation NOT complete.
+
+Fullfinalrows (load; eightphase ratesC/A/C/A/C/A/mixed/C; HWMGiB; cleanupseconds):
+ON3369567.871;794504.673/1577902.2/885272.78/1685854.567/823749.027/
+1644293.3/448033.59/868834.527;7.959037781;7.208390.
+OFF3587472.471;442997.667/1656360/876768.38/1572085.467/859249.093/
+1655052.9/426577.503/866253.623;7.888908386;6.996140.
+Rocks1166903.509;391976.343/805874.567/708065.593/782395.233/733225.72/
+783043.967/337959.1/679736.4;10.409992218;0.138863.
+Splinter4094038.797;353434.073/748485.067/431760.313/779638.233/451954.887/
+823412.133/333810.963/499353.92;8.413227081;1.806020.
+BothAxiom modes0optionalcloseadmissions; actualFPRON2.3023%,OFF2.3038%.
+ONleadsbothcompetitorsallworkloadphases;Splinterwinsload. ON/OFFinitialC+79.35%,
+mixed+5.03%,bursts-4.74/+7.24/-0.65%; ONload6.07%lower. Notuniformsharingwin,
+notisolatedcausality/significance: one trial and different realizedhistories.
+
+Lastcompletedrawpredecessor:
+/home/ubuntu/axiom-burst-phases.20260925.lqc1bp_g/runs/splinter-lqc1bp-g;
+unitaxiom-ycsb-eval-static-phases-lqc1bp-g-splinter.service;
+runner4041712/ticks76420347,native4041832/ticks76426859,wrapper in status;
+finished17:13:02Z. Newidempotentrestoreworked; original completedmanifestPASS.
+Rocks finished16:29:31Z: runner3984315/ticks75853143,
+native3984398/ticks75859782; OFF finished14:55:00Z with identitiesbelow.
+Do not restart any completed arm/queue. No outstanding stopauthorization.
+Next execution-stage task: implement/qualify common-driver moving-hot-set support
+(not covered by fixed-locality bursts), then representative5B transitions;
+scanmix/ranges, offeredload, memory/records, productionmodel, aging, durability
+and repetitions also remain open. Current request is reporting, not a new launch.
+
+Latest 2026-09-25T14:11Z: burst sharing-ON COMPLETE/PASS, native exited0 and
+runner finished14:08:28Z. Native+derivedchecksumsPASS; resultroot
+/home/ubuntu/axiom-burst-phases.20260925.lqc1bp_g/runs/axiom-on-lqc1bp-g.
+Load3369567.871inserts/s over1483.869799s. Eight-phase rates in schedule order:
+C794504.673;A1577902.2;C885272.78;A1685854.567;C823749.027;
+A1644293.3;mixed448033.59;C868834.527tx/s. HWM7.959037781GiB,
+cleanup7.208390s; actualnegativequeryFPR2.3023%(23023/1M),falsecandidates23415.
+25optionaladmissionsbeforeclose,0after. All logical/call counts/nativeerror gatesPASS.
+
+Read-only cache observations: all4C intervals had0sampled-counterreclaims.
+Each30sAburst sampledloanminimum0 and18reclamations; aggregate recorded reclaim
+times118.227ms/104.813ms/109.990ms, NOT per-requestlatencies. Full607.03125MiB
+loan first observed9.234901s afterburst1,10.476901s afterburst2,10.663901s after
+mixed. Burst3flowsdirectlyintomixed,notread-onlyrecovery. InitialCfullby13.423901s.
+Actualsampleboundarygapsareup to~0.76s; do not claim250ms sampling precision.
+Newread-only summarize_burst_cache.py and2offlineboundarytestsPASS; outputs,
+frozenanalyzer/tests,source summary/memoryhashesboundbycache-observations.sha256.
+Noengine,harness,runnerorqualificationinputs modified during measurement.
+
+Queue automatically launched OFF14:08:58Z; native load14:10:07Z:
+unitaxiom-ycsb-eval-static-phases-lqc1bp-g-axiom-off.service;
+runner3936417/ticks75573949,native3936623/ticks75580919,wrapper3936620.
+At62.001s319723596/5B,5.156788M/s cumulative,5.111898M/s recent60s (earlyonly).
+Samefixed26bc2954...372e39e6,schedule,seed,608MiBpipeline,.025FPR,64KiBfloor,
+sharingfalse. Coordinator3885037/ticks75278800 remainsactive; OFF -> Rocks ->
+Splinter ->comparison. No stoprequest; do not restart ON or duplicate reporting.
+Next: monitor OFF thenremainingcomparators through cleanup/native+derivedvalidation.
+Laterparentworkremainsopen: movinghotsets,scanmix/ranges,offeredload,memory/records,
+productionmodel,aging,durability,repetitions. Newbursttrial is not an isolated
+comparison with the previousfive-phase sequence; histories/durationsdiffer.
+
+Latest 2026-09-25T13:44Z: continue-monitoring turn; same burst ON native and
+coordinator identities below, no edits to frozen inputs and no stop request.
+At1340.001s load4543611646/5B,3.390752M/s cumulative,3.205029M/s recent60s.
+Observed low-insert windows near1.77B and4.012B; latter reached~319inserts/s
+over60s while native log reported L0 output-ID waits and NVMe stillread~2.8/
+wrote~3.1GiB/s. Wait cleared and ingestion resumed without intervention. This is
+observed maintenance/backpressure, not an idle-device hang or a proven new
+regression. All time stays in load average. No targeted profile or optimization
+was run during this measurement. Next: finish load, then eight-phase sequence,
+cleanup/validation/report; queued OFF/Rocks/Splinter remain untouched.
+
+Latest 2026-09-25T13:24Z: same native3886086/ticks75292705, load at125.001s,
+563285143/5B;4.506238M/s cumulative,4.083307M/s recent60s. VmHWM1737020KiB
+(1.66GiB),early load only. No benchmark errors observed. Measured phase histogram
+allocation46139328B versus30759552B for initial five-phase schedule; equal new
+eight-phase allocation policy for every engine, included in whole-process RSS.
+Queue is stillactive and owns automatic serial continuation; do not start a
+second campaign or rebuild/modify its frozen inputs. Initial comparison is
+initial-transition-comparison.md. Full parent evaluation remains unfinished.
+
+Latest 2026-09-25T13:23Z: all FOUR10M eight-phase native qualifications PASS.
+Actual5B AxiomON arm launched13:20:55Z; native load started13:22:05Z.
+Resultroot lqc1bp_g/runs/axiom-on-lqc1bp-g; unit
+axiom-ycsb-eval-static-phases-lqc1bp-g-axiom-on.service;
+runner3885868/ticks75285731,native3886086/ticks75292705,wrapper3886083.
+At27.002s150901640/5B,5.588615Minserts/s openingaverage. This is NOT final
+load throughput. Fresh raw header, all frozen-input/predecessor gates PASS.
+Queue3885037 remainsRUNNING and will serially finish ON/OFF/Rocks/Splinter,
+cleanup, native validation, derived reports and comparison. Monitor using
+root/phase_progress.py runs/axiom-on-lqc1bp-g. No new engine/harness build,
+profiling, compression or native stop while measured work runs. Parent remainsopen.
+
+Latest 2026-09-25T13:20Z: next authorized short-write-burst campaign ACTUALLY
+LAUNCHED as detached coordinator axiom-ycsb-eval-static-bursts-queue-lqc1bp-g.service,
+PID3885037/ticks75278800. Root:
+/home/ubuntu/axiom-burst-phases.20260925.lqc1bp_g.
+It is currently QUALIFYING the eight-phase shape on10M records (not a throughput
+trial): AxiomON/OFF alreadyPASS; Rocks currentlyrunning, thenSplinter. After all
+four PASS it automatically launches fresh5B arms ON -> OFF -> Rocks -> Splinter,
+validates/reports each, then writes comparison. No automatic retry/stop; no stop
+request. Three offline schedule/template/idempotent-restoration tests PASS.
+
+Measured schedule C300s/A30s/C150s/A30s/C150s/A30s/mixed300s/C300s, seed2026092502;
+16load/96workloadclients, WALoff, unchanged engine configs and binaries. Both
+Axiom arms use fixed26bc2954...372e39e6;608MiBpipeline,64KiBfloor,.025globalFPR.
+Eight phases have a larger histogram allocation than five; report it explicitly.
+Only future Splinter runner adds idempotent permission restoration; previous
+frozen runner/artifacts are untouched. BURSTS.md and burst_campaign.py bind the
+question, metrics, caveats and continuation. Moving-hot-set support remains open.
+
+Completed Rocks scratch /mnt/nvme1/axiom-5b-af64-data.rocks-pycz0c0q/db was
+identity/owner/inactivity/open-file checked and irrecoverably removed under the
+standing DB-only deletion permission.781551870629logical bytes/6312files;
+all results/logs/metadata preserved on root. Receiptretired-rocks-scratch.json
+binds metadataarchive SHAae3e5fd7...2356ec. NVMe1now~1.6TiBfree;root~1.5GiBfree.
+Next: monitor qualification then the actual5B service identities written under
+runs/axiom-on-lqc1bp-g; carry full queue through cleanup/validation/report.
+
+Latest 2026-09-25T13:12Z: original five-phase campaign COMPLETE, all native
+arms PASS. Splinter completed normally 12:37:35Z, exit0: load4286457.79/s;
+C352790.25,A851034.69,E66855.30,mixed328293.06,C521887.06tx/s;
+GNU-time whole-process HWM8.498383GiB;cleanup1.073530s. No benchmark remains
+active. Original native identities and every measurement file preserved.
+
+Coordinator HALTED12:38:01 on a status-only checksum mismatch, NOT engine
+failure: normal restore and ExecStopPost both appended permission_restore=PASS
+and the same timestamp. Exact original status prefix SHA005192d3...6712ac9
+matches the original manifest; observed status SHA6fea7c8e...fd4f88. All other
+original result checksums pass. Three proof/mutation-rejection tests PASS and
+unchanged native validator reproduces summary.json exactly. Narrow finalizer
+finalize_initial_transitions.py produced missing report/comparison, preserving
+the original failing manifest, full appended status, pre-append status copy and
+HALTED state. Receipt and journal in pycz0c0q/completion-finalization.json;
+finalization-results.sha256 PASS. No rerun, truncation, blanket hash regeneration,
+stop, engine change, commit or push. Future raw predecessor checks must explicitly
+consume this proven incident receipt, not blindly accept a mismatching manifest.
+
+Initial comparison: pycz0c0q/RESULTS.md (original same-build Axiom ON/OFF).
+Latest fixed-build ON remains separately labeled in reachable-sequence-results.md.
+Target3 first schedule is complete; parent evaluation is NOT. Next executable
+action is qualify and launch a short-write-burst continuous schedule using the
+already-qualified common driver and current frozen binaries, with an idempotent
+future Splinter permission-restoration hook. No engine optimization or new
+adjacent control run. Moving-hot-set support, offered-load curves, sensitivity,
+memory/record-size frontiers, aging, correctness and repetitions remain open.
+
+Latest2026-09-25T12:11Z: user asked where the1.4Bsame-tier merge occurred.
+Confirmed from native log291356..291525: penultimate data tier3,k=4, two live
+siblings643441808(bucket48)+760717307(bucket50) ->1396006234(bucket49),
+same level/unchanged capacity,113.19s; tier4bottom untouched. This is not TRLMap
+precisionK. Preceding upper-to-penultimate growth75.32s was a distinct operation.
+
+Original ROCKS sequence COMPLETE/PASS with derived report in
+axiom-continuous-phases.20260925.pycz0c0q/runs/rocks-pycz0c0q:
+load1166799.67/s; C409632.27,A715767.71,E64378.01,mixed348945.60,C735762.45tx/s;
+HWM10.380283GiB;cleanup7.583790s. Original coordinator advanced normally.
+SPLINTER nowRUNNING in runs/splinter-pycz0c0q; unit
+axiom-ycsb-eval-static-phases-pycz0c0q-splinter.service, started11:52:00Z,
+runner3869623/ticks74752233,native3869742/ticks74758744,wrapper3869739.
+Native load started11:53:05Z; at1058s4.660324628B/5B,4.404840M/s average,
+3.679135M/s recent61s.6GiB unified cache,WALoff,96workloadclients,qualified
+scan-lockfix and disclosed postload background-worker reopen. No stop request.
+Next: finish Splinter load/five300s phases/cleanup/validation and original
+comparison report, then remaining parentmatrix. Do not restart completed arms.
+
+Latest2026-09-25T10:14Z: requested fixed-build sharing-ON sequence COMPLETE/PASS.
+Native3765360 exited0; runner3765129 finished10:13:36Z; rawrestored10:13:33Z.
+Rootmu1w25vt/runs/axiom-on/RESULTS.md,summary and derivedreports checksummed.
+Load3567544.06inserts/s; five300s phases C750315.93,A1654357.62,E87630.51,
+mixed517884.87,C872108.33tx/s. HWM8.081097GiB,cleanup8.561920s,
+FPR2.3045%, optionalcloseadmissions0. FinalCcacheloan607.03125MiB,0reclaims.
+E overlapped1.404Bsource-route same-tier penultimate merge; compactionwrites
+340.986GBversus226.345GBin earlierON. FirstC overlapped65.151GBcompaction
+writes versus0earlierON. Do not omit these costs, attribute them causally to
+geometryfix, or claim isolatedcachecomparison. Full3-arm comparison/evidence:
+20260925-f-and-transitions/reachable-sequence-results.md.
+
+Newfollow-up queue3759510 completed10:13:57Z and RELEASED originalcoordinator
+3560768/ticks72763027. Old mixedscheduler3677512 remains superseded/inactive;
+do not restart either completed follow-up. Both mixed and sequence fullyvalidated.
+Original Rocks ACTUALLY LAUNCHED10:13:58Z:
+/home/ubuntu/axiom-continuous-phases.20260925.pycz0c0q/runs/rocks-pycz0c0q;
+unitaxiom-ycsb-eval-static-phases-pycz0c0q-rocks.service;
+runner3816209/ticks74164033; native3816372/ticks74170695,wrapper3816369,
+native load started10:15:05Z. At49s74.613M/5B,1.523Minserts/s openingaverage.
+Same frozenbc5d8018...882a0d8,64KiBcache,WALoff,5B+five300s.
+Next: monitor Rocks load/phases/cleanup/validation, then queuedSplinter; preserve
+initialoriginalON/OFFpair and separatelylabel newfixedON. Parentplan remainsopen.
+No benchmark stoprequest and no enginechanges since qualification.
+
+Latest2026-09-25T09:49Z: ON sequence full5B LOAD COMPLETE at3567540inserts/s
+over1401.52s. First C phase started~09:48:25Z; at28s9.307177M reads/332394tx/s,
+RSS7.775GiB,HWM8.081GiB. Same native3765360/ticks73870546 and rootmu1w25vt.
+Finish C/A/E/mixed/C,each300s,then cleanup/report. Queue stillownsrelease;
+original comparator coordinator remains intentionally HELD, native unheld.
+
+Latest2026-09-25T09:30Z: requested ON sequence native load RUNNING,
+native3765360/ticks73870546,wrapper3765357,runner3765129/ticks73863572.
+Native started09:25:03Z;1.304145033B/5B at276.001s,4.725143M/s average,
+4.416192M/s recent61s. Same rootmu1w25vt/runs/axiom-on and queue3759510 below.
+Use phase_progress.py RESULT_DIR for bounded read-only progress. Complete this
+fresh load then all five300s phases/cleanup/report. No stoprequest or engine edits.
+
+Latest2026-09-25T09:24Z: fixed-build5B+1B mixed regression COMPLETE/PASS,
+including derived reports. Rootdm_94u80/RESULTS.md: load3609390inserts/s,
+mixed485871tx/s over2058.16s,cleanup7.50012s,inclcleanup484106.746467tx/s,
+HWM8.251728GiB,FPR2.335%,routing10.951422bits/physical entry excluding fences,
+liveeffectiveK37/38(global38),0native scan/DB/decode errors,0optional close
+admissions/cleanup compactionI/O. All1Bcounts/memory/workspace/geometry checks
+PASS. Existingreference491350tx/s: candidate1.115%lower in one independent
+trial, not proof of a causal regression; close-fixed/new-driver comparability
+caveats are in RESULTS. Small-state exhaustive-content gates remain separate
+from this runtime5B regression. Do not fabricate full5Bvalue verification.
+
+Requested fixed-build sharing-ON sequence ACTUALLY LAUNCHED09:23:54Z:
+/home/ubuntu/axiom-reachable-phases-on.20260925.mu1w25vt/runs/axiom-on,
+unitaxiom-ycsb-eval-static-reachable-phases-on-mu1w25vt.service,
+runner3765129/ticks73863572. RawfreshheaderPASS09:24:03Z; normal60squiet interval
+before native load. Track native PID in tracked-service.status once available.
+Queue3759510/ticks73786790 nowRUNNING_SEQUENCE. Finish full5Bload and all five
+300s phases, cleanup and validated report; THEN queue releases original frozen
+coordinator3560768 for Rocks/Splinter. No native stop request. Frozen new/old
+helpers unchanged; no build or competing workload during measurement.
+
+Latest2026-09-25T09:11Z: user added sharing-ON continuous sequence AFTER the
+current fixed-build mixed regression. It is genuinely queued, not future work.
+Root:/home/ubuntu/axiom-reachable-phases-on.20260925.mu1w25vt;
+queue:axiom-ycsb-eval-static-reachable-phases-queue-mu1w25vt.service,
+PID3759510,stateWAITING_FOR_MIXED. Planned arm unit:
+axiom-ycsb-eval-static-reachable-phases-on-mu1w25vt.service.
+Fresh5B/16load clients then96clients,C300->A300->E300->mixed300->C300,
+samequalified26bc2954...372e39e6,608MiBpipeline,64KiBfloor+sharing,.025FPR,
+WALoff,seed20260925. Unchanged previous sequence runner/validators; no rebuild.
+Six offline follow-up/guard tests PASS. Frozen new helper:
+20260925-f-and-transitions/reachable_phases_followup.py; decision reachable-phases.md.
+
+Scheduling transfer at09:11:06Z: ONLY independent old Python queue3677512/
+ticks73285251 was retired after exact command/PID/cgroup checks and ready
+replacement. Receipt in BOTH result roots is scheduler-transfer.json.
+Native mixed3707501/ticks73516453,runner3707322/ticks73509479,wrapper3707498
+remain RUNNING untouched. No native benchmark stop/hold was authorized/performed.
+Original comparator coordinator3560768/ticks72763027 remains HELD; do not thaw
+it manually. New queue validates/reports current mixed, launches requested ON,
+validates/reports ON, THEN thaws original queue for Rocks/Splinter. It HALTs on
+failure without native stop/retry/release. Original run_reachable_5b.py queue
+is now inactive/superseded; do not restart it or launch a duplicate report/run.
+Latest mixed estimate625.048M/1B at1320s,473521tx/s overall/recent510705,
+RSS7.901GiB. Load3609390/s already complete. Finish1B and both reports; parent
+matrix remains open. Frozen helpers/binary must stay unchanged while queued.
+
+Latest2026-09-25T08:50Z: fixed-build regression full5B load COMPLETE at
+3609390inserts/s over1385.28s (existing mixedON reference3654450/s; -1.23%,
+single independent trial). Full1B mixed started~08:49:08Z; first30s estimated
+2377354logicaltx,79245tx/s. Progress.py estimates live mixed tx from engine calls;
+only final count/rate is exact. Native3707501/ticks73516453,wrapper3707498,
+runner3707322/ticks73509479 remain active; rootdm_94u80/queue3677512 unchanged.
+Finishactual1B,cleanup,validation,report before releasing original coordinator.
+User asked why earlier OFF finalC853k vs initial486k. Read-only evidence in
+20260925-f-and-transitions/c1-c2-sharing-off.md: device read IOPS unchanged477k,
+reads/Get0.981→0.560, <=16us Gets2.94%→43.82%, zero loans/compactionI/O in
+bothC intervals. Hot keys retained in normal memtables after Zipfian updates
+are the strongly supported cause; no direct per-phase memtable-hit counter.
+No engine/helper/binary changes or native profiling were made for that question.
+
+Latest2026-09-25T08:25Z: actual fixed-build regression LAUNCHED automatically
+08:24:53Z after OFF completed normally08:24:50Z EXIT0/validationPASS, raw
+permissions restored08:24:48Z. Regression root
+/home/ubuntu/axiom-reachable-mixed-5b.20260925.dm_94u80;
+unitaxiom-ycsb-eval-static-reachable-5b-dm-94u80.service;
+runner3707322/ticks73509479; native3707501/ticks73516453,wrapper3707498.
+Native fresh load began08:26:02Z. First10s69956244inserts (~6.996M/s), opening
+window only, not a full-run result.
+5B fresh+1B mixed, sharingON, qualified26bc2954...372e39e6. No stoprequest.
+Monitor root/progress.py every40–50s, carry through full1B, cleanup, validation
+and queued derived report. Queue3677512 remains responsible for releasing
+original coordinator3560768/ticks72763027 after reportPASS; launcher stillHELD,
+receipt is regression root/launcher-hold.json (not old maintenance receipt).
+Frozen source/helpers must remain unchanged; no build/profiling while measuring.
+OFF transition final counts per300s C145743555,A489857207,E18835689,
+mixed150430526,C255919516; rates485811.85,1632857.36,62785.63,501435.09,
+853065.05tx/s. Load3520610/s, cleanup8.51419s. No OFF derived report yet;
+unchanged original coordinator reports it after regression and then launches
+Rocks/Splinter. Full parentplan stillopen, no commit/push.
+
+Latest 2026-09-25T07:47Z: user explicitly requested actual5B mixed regression
+of the reachable-routing fix. Queued one fresh5B +1B mixed sharingON with the
+qualified26bc2954...372e39e6 binary, exact existing static runner,16/96clients,
+608MiBpipeline,64KiBfloor,.025FPR,WALoff. No new engine/harness tuning/build.
+Root:/home/ubuntu/axiom-reachable-mixed-5b.20260925.dm_94u80.
+Queue:axiom-ycsb-eval-static-reachable-queue-dm-94u80.service;
+native arm:axiom-ycsb-eval-static-reachable-5b-dm-94u80.service (not yet launched).
+Launcher-only hold AGAIN at07:47:30Z, NEW receipt in regression root:
+launcher-hold.json. Exact original coordinator3560768/ticks72763027 is frozen;
+independent OFF benchmark3654974 is NOT held/stopped and continues normally.
+Do not use the old RELEASED maintenance receipt as current hold state.
+After exact OFF completes+validates, detached regression queue automatically
+launches candidate; after its native validation+derived report, it releases
+original coordinator for unchanged Rocks/Splinter transition arms. New queue
+gates do not auto-retry/stop/release on failure; investigate a HALTED state.
+Four offline lifecycle/identity/runner guard tests PASS. All imported local
+helper modules and queued inputs are checksummed: do not mutate frozen helpers.
+Next: monitor actual OFF completion, regression launch/load/full1B/cleanup/report,
+then confirm launcher release and resume parent evaluation. DO NOT stop at
+queue creation. Existing mixedON reference ddn7her8=491350tx/s predates close
+gate/opt-in phased harness; disclose independent streams/topology and versions.
+No new control authorized/needed. No benchmark stop request, commit or push.
+
+Latest 2026-09-25T07:35Z (supersedes older in-progress/OPEN statements below):
+Reachable-geometry fix IMPLEMENTED and regression-verified. Old-library red
+test fails as intended; 57 broader engine gates PASS; both original 1M failing
+profiles PASS unchanged settings; 300K full-value/variable-overwrite/two-reopen
+checks PASS in both sharing modes; ASan+UBSan PASS with three repeats each for
+reachable-incoming and memory-geometry (full TRLMap + test TUs instrumented,
+dependency libraries not instrumented). git diff --check PASS. Candidate/source/
+commands/logs and detailed RESULTS.md retained on root EBS:
+/home/ubuntu/axiom-reachable-gates.20260925.149ge8pz.
+Candidate SHA26bc29542b356a4e89c629e15d366f2c9af713bb28b464cea9a6ffd0372e39e6.
+No 5B candidate performance claim; old comparison library SHA325ec7f...94b4
+verified unchanged. Do not rebuild frozen /mnt/nvme1/axiom-oversized-build.XTR07bkE.
+Launcher hold RELEASED07:34:48.187306Z, receipt at campaign root; no benchmark
+was stopped/frozen. ON report completed and successor OFF LAUNCHED07:34:49Z.
+Campaign:/home/ubuntu/axiom-continuous-phases.20260925.pycz0c0q.
+OFF root:runs/axiom-off-pycz0c0q;
+unit:axiom-ycsb-eval-static-phases-pycz0c0q-axiom-off.service;
+runner3654697/ticks73209128; native3654974/ticks73216099,wrapper3654971.
+Native fresh load began07:35:59Z after preparation.
+Same frozen Axiom SHA25fd3a...8deda; no stop request or source/benchmark tuning.
+ON final:5Bload3475935.3926/s; C796393.65,A1649031.11,E112665.92,
+mixed519056.63,C869635.82 tx/s; HWM8.010399GiB,cleanup7.743920s.
+Next: monitor OFF, then automatic Rocks/Splinter and completed transition
+comparison. Parent comprehensive plan remains unfinished. No commit/push.
+
+Latest 2026-09-25T07:27Z: reachable candidate built ISOLATED, never overwrite
+/mnt/nvme1/axiom-oversized-build.XTR07bkE or any frozen qualification library.
+Current gate runner exec session23719, evidence
+/home/ubuntu/axiom-reachable-gates.20260925.149ge8pz,
+build /mnt/nvme1/axiom-reachable-build.qrjchjrz/build. Old-library red test fails
+as intended; 4 focused gates PASS (fresh incoming, exhausted/mixed/reachable
+incoming, 300K full DB contents + overwrites + twice reopen in ON and OFF,
+restricted byte minimization). Full57gates RUNNING, followed automatically by
+both original1M failure profiles with only output/DB paths changed. Next run
+sanitize_reachable.py RESULT_ROOT after PASS; this instruments complete
+trl_map.cpp plus directed test TUs, not dependency libraries. Then preserve
+candidate binary/evidence and RELEASE exact launcher using hold script below.
+Current frozen ON comparison completed validationPASS naturally07:10:47Z;
+its phase rates C796394,A1649031,E112666,M1519057,C869636 tx/s,5Bload3475935/s.
+Do not conflate this unchanged ON run with candidate correctness results.
+
+Latest 2026-09-25T07:11Z: user AUTHORIZED reachable-geometry fix and regression
+tests. Implementation in src/trl_map.cpp/include/trl_map.h is being written;
+NOT yet built/tested. Current acceptance: exhausted/mixed live widths, dead IDs,
+bounded partial growth, new-output exact K, old precision preservation,
+concurrent readers/retries, compaction refresh and reopen; both tiny failed
+profiles must pass unchanged settings after the fix, then existing engine gates.
+
+IMPORTANT launcher-only maintenance hold: at07:09:18Z froze ONLY coordinator
+axiom-ycsb-eval-static-phases-pycz0c0q.service PID3560768, independently scoped
+from the benchmark. No native benchmark was stopped/frozen. Exact receipt:
+/home/ubuntu/axiom-continuous-phases.20260925.pycz0c0q/routing-fix-launcher-hold.json.
+Current ON arm subsequently completed naturally07:10:47Z EXIT0/validationPASS,
+permissions restored07:10:45Z. Native3561082 and runner3560793 must be absent
+before builds/tests. No OFF/Rocks/Splinter arm should start until maintenance
+ends. Release using bench/checkpoints/20260925-f-and-transitions/
+hold_transition_launcher.py --release after tests; it verifies exact launcher
+PID. Keep all four comparison binaries frozen/unchanged; no version mixing.
+Do not leave the launcher held at handoff without this next executable action.
+
+Current 2026-09-25: user explicitly requests finish F sharing comparison THEN
+target 3. Latest user priority: diagnose the so-called configuration error.
+Diagnosis at06:30Z: it is an engine bug, not an invalid-settings diagnosis.
+See20260925-f-and-transitions/routing-growth-failure.md for the source/log proof.
+Older bucket12 has K21, quotient21, zero valid remainder after a previous split;
+active-incoming's byte optimizer requests quotient22 at bound101372/K23. The
+live-value promotion guard correctly refuses the missing bit; database.cpp then
+incorrectly treats the unreachable optimization as fatal. Retain reachable
+quotient21 and fresh-output K23 as the fix direction; preserve actual old K21.
+No engine patch or post-fix native test has run; this turn is diagnosis. Both
+tiny failures remain OPEN, not waived by production-profile passes. The parent
+campaign stays active and unmodified: native3561082/ticks72770058,
+wrapper3561079, runner3560793/ticks72763086. At447s load1.788561426B,
+average4.001248M/s, recent60s0.707344M/s. No stop request applies.
+
+Latest06:20:29Z: actual5B continuous-transition campaign LAUNCHED.
+Root:/home/ubuntu/axiom-continuous-phases.20260925.pycz0c0q.
+Coordinator:axiom-ycsb-eval-static-phases-pycz0c0q.service.
+Currentarm:axiom-on-pycz0c0q,unitaxiom-ycsb-eval-static-phases-pycz0c0q-axiom-on.service,
+runner3560793/ticks72763086. NativePIDnotyetassigned duringfreshprepare+quiet.
+Build:/home/ubuntu/axiom-phase-build.20260925.vELRm6ee/build.
+Axiombinary25fd3a355bbfc96d7aae206f4ee43d85b7584c000f3602de11ba8a8aef38deda;
+nativecore unchanged325ec7f...94b4. Common phasedriver buildsallthreeengine
+adapters; directedconcurrency/error/count/HDR/bytegatesand3offlinetoolgatesPASS.
+Eightnativeproduction-profilecontent/reopen/continuousgatesPASS at10Mrecords,
+4load/8runclients,2sperphase, directory/filescratch. Histogrammemory30,759,552B
+chargedtoRSSidentically acrossengines. Full5B uses16load/96run and300s each
+C,A,E,M1,C;no reopen/drain/reset betweenfiveworkloadphases. Splinterkeeps
+qualifiedone-timeload→runreopenbeforefirstC,32→16BG;nomisleadingload-adaptationclaim.
+Queue:axiom-on→axiom-off→rocks→splinter, automaticonvalidatedcompletion,
+noautomaticretry/stop. Finishactualrunsandcomparison; do notstopatlaunch.
+No currentstoprequestorcommit/push. Engine/harness/helpersnowfrozen; noheavy
+build/compression/profilingwhilemeasuring. Pollphase_progress.py RESULT every40–50s.
+
+OPENnewlyobservedexistingenginebug: deliberatelytinyqualificationprofile
+(256KiBshard,8MiBpipeline,k_l0=2,one shard) abortedDURINGLOAD with
+"active incoming routes cannot be represented by destination geometry",
+level3 bound101366 K23. Reproducedunchanged40152fddFbinary:bound101372 K23.
+Newdriverfailedcase:build/qualification/axiom-on-phases; oldstaticrepro:
+/home/ubuntu/axiom-tiny-static-check.vst4kgqo. Bothfailedlogs/settingspreserved.
+ExactsubconditioninTRLMap::PrepareLevelForActiveIncoming remainsunisolated;
+src/database.cpp6778deliberatelyabortsafterkImpossible. NOTfixed/waived; native
+productionprofilePASSdoesNOTqualifytinyprofile. UseraskedwhetherAxiom; answered
+yes, explainedexistingengineguard andfingerprintK≠tierfanout. Broadercorrectness
+workmustresolve. No5Bfailureobserved; completedFpairfullyPASS.
+
+Space:lossless3-objectrootarchivesverified,receipt
+/home/ubuntu/axiom-transition-archive.20260925.AKavpmtH, rawduplicateNVMe
+/mnt/nvme1/axiom-transition-old-binaries.qN4JlydX. DeletedEXACTcompletedold
+RocksM1scratchdb /mnt/nvme1/axiom-5b-af64-data.rocks-M1.f17sZw7S/db,
+799,577,344,512logicalbytes,6456files; userstandingpermission. IrrecoverableDB,
+ALLresults/logs/metadataarchivekept. ReceiptatFcampaign/old-rocks-scratch-reclamation.json.
+Userinformed. Rootfree~2.13GB,NVMe1free1.669TB afterqualification; adequate
+fornewRocks1.5TiBpreflight. Noextradatabasecleanup needednow.
+Latest06:12:57Z: F pair COMPLETE/PASS, no native benchmark remains active.
+ON:5Bload3,567,210/s,1BF825,034tx/s,cleanup8.93356s,inclusive818,998.431094/s,
+whole-processHWM7.981739GiB,CPU19.379090us/tx. OFF805,641tx/s,inclusive
+800,303.404624/s,HWM7.912807GiB. ON+2.41%foreground/+2.34%inclusive, one
+independent-stream trial perarm, notstatistical proof. ONnative3496178exited0;
+validationPASS06:11:29Z,permissionsrestored06:11:26Z,serviceinactive/MainPID0.
+Report-only schema bug (ON verifier emits sharing_exercised, notsharing_enabled)
+haltedcoordinatorafter successfulbenchmark. Fixedinrepo f_campaign.py, added
+directed schema test (5/5offlinegatesPASS), completedreport-only repair without
+rerunning either arm. Original frozeninputs/statusfailure retained; newreport
+and originalrawdata verified. PairRESULTS.md atcampaignroot, statusF_COMPLETE.
+Rootheadroom archive of3exactinactivecompiled artifacts NOWRUNNING, tool
+session44744; no DB or resultdeletionperformed yet. Next: validatedoldRocksM1
+scratch reclamation, build/qualifycommonharness, actual4serial5Btransitionarms.
+No currentstoprequest, commit/push orenginechange. ParentT3stillrequired.
+Latest05:51:44Z: matched F-ON finished5Bload at3,567,210inserts/s over1401.66s
+(OFF3,541,590/s). ON workloadstarted~05:51:04Z; first30s9,489,202logicalFtx,
+316,307tx/s. This slow opening is very similar toOFF's30s9,464,495tx;
+do not extrapolate tofinal. Native3496178/ticks72446498,wrapper3496175,
+runner3495901/ticks72439512; samefrozen40152fdd...3366f binary/no stoprequest.
+Target3draftnowincludesdriver, exactlogical/nativecallaccounting, finalHDR and
+cumulativecoarseinterval latencybuckets, directedtests, nativecontent/reopen
+gates, build/qualifier, safety-adaptedserialrunners, reporting/coordinator.
+AllremainUNBUILT/UNTESTED/NOTQUEUED untilFpaircompletes. Engineunchanged.
+AfterF: runboundedlosslessarchive_transition_headroom.sh for3exactinactive
+compiledobjects (rootgzretainsallbytes), reclaimexactcompletedoldRocksM1DB
+usingreclaim_transition_scratch.py (results/metadataarchivekept), buildandtest
+commonharness, qualifyallnativeadapters, launch4serial5Btransitionarms. Tools
+arein20260925-f-and-transitions. No archive/deletion/build executedduringF.
+Do notstopatFcompletion, build, qualificationorlaunch. Parentplanopen.
+Latest05:26:33Z: F-OFF COMPLETE/PASS.5Bload3,541,590/s1411.8s;
+1BFtx805,641/s1241.25s,cleanup8.27611s,inclusive800,303.404624/s.
+Whole-processHWM7.912807GiB,CPU18.920950us/tx,FPR2.2976%,routing
+10.894090bits/physicalentry excludingfences. Zero borrowing; counts/errors/
+memory/workspace/geometryvalidated. Native3441846 exited0; restored05:26:16Z,
+finalstatus05:26:19Z. Per-armRESULTS andanalysis manifests nowcomplete.
+F-ON LAUNCHED05:26:33Z automatically afterreportvalidation; currentunit
+axiom-ycsb-eval-static-f-pair-a0yqq3lt-f-on.service. Sameparentcampaignroot.
+User again requestedONrerun duringOFF; confirmedexistingqueuedarm, noextra
+duplicatecontrol. No stoprequest. CaptureONnativePID afterfreshprepareinterval.
+Target3 common opt-in phase driver is now being drafted in separate repo files
+(phase_driver/phase_metrics/phase_schedule plus default-preserving hooks/seeds).
+It is NOT BUILT or qualified. Frozen F artifacts/engine/helpers unchanged.
+Tests/build wait until F measurement ends; actual target3 runs remain required.
+Draftcommon source, directedfake-DBtests, nativecontenttest, build_phases.py,
+qualify_phases.py, validate_phases.py, transition_inputs.py, phase_progress.py
+nowexist but have NOT run. Campaign orchestration/runner stillincomplete.
+ConfirmedSplinterpriorM1 used20load/96run,normalBG32/16 (NOT4). Newcommon
+transitionplanuses16load forallengines, preserving32/16BGand6GiBcache; doc
+disclosesloadclientdifference. QualifiedRocksadapterneedsiteratorstatuscheck;
+buildscript addsit onlytoitsnewfrozencopy, preservingoldresults/source.
+LAUNCHED04:40:45Z: root/home/ubuntu/axiom-f-sharing.20260925.a0yqq3lt;
+coordinator axiom-ycsb-eval-static-f-pair-a0yqq3lt.service PID3441443.
+Current F-off unit axiom-ycsb-eval-static-f-pair-a0yqq3lt-f-off.service,
+runner3441454/ticks72164686,native3441846/ticks72171678,wrapper3441843.
+Fresh raw header PASS04:40:54Z, native load04:41:55Z. First20s118,854,961/5B,
+5,942,748inserts/s. F-on is automatically gated behind OFF completion/validation;
+no retry/stop. Coordinator finishes both per-arm reports and pair RESULTS.md.
+Target3 still requires driver implementation/qualification and actual5B arms;
+do not stop after this F pair. Four offline launcher/accounting/close guards PASS.
+Rootfree~1.13GiB atlaunch; all artifacts rootEBS, binary/source hardlinked from
+immutable close-fixed predecessor; only runner F allowlist changed. No builds
+or engine/helper modifications while F measures. Reviewing common-driver code
+read-only for target3; initial paths core/ycsbc.cc, core_workload.*, measurements.*,
+db_wrapper.h, client.h and DBFactory/CMake fully read. Phase driver not built.
+
+Requested sequence:
+target3 from the presented schedule: continuous read-only -> write-heavy ->
+scan-heavy -> mixed -> read-only, on one open database. This is not the plan's
+Stage3 offered-load test. Defer the standalone scan-fraction sweep to honor order.
+F OFF -> ON will use the qualified40152fdd...3366f close-fixed engine, eachfresh
+5B +1B F,16/96clients,608MiB pipeline,64KiB floor,WALoff,.025target. Existing
+ON837,992 is pre-v10 and not a clean latest-policy control; gap explained before
+user approved finishing comparison. No engine/driver tuning in F. No stoprequest.
+Checkpoint:bench/checkpoints/20260925-f-and-transitions/README.md.
+Inactive compiled objects were losslessly gzip-archived with roundtrip hashes;
+receipt/home/ubuntu/axiom-f-transition-archive.20260925.dmpyYEZj, raw scratch
+/mnt/nvme1/axiom-f-transition-old-objects.fNjiwChf. Root retained every byte in
+compressed form; no source/log/result loss. Rootfree1,213,837,312B afterarchive.
+PebblesDB question answered with paper/source: useful later FLSM baseline but
+buffered I/O/page-cache comparability requires qualification; not launched and
+does not replace F -> target3. No commits/pushes or subagents.
+
+Previous 2026-09-25T04:17:07Z: requested close-fix 5B mixed/OFF COMPLETE/PASS.
+Result: /home/ubuntu/axiom-close-m1-off.20260925.0ci6i5wg/RESULTS.md.
+Exact 5B load: 3,572,510 inserts/s over 1,399.57s. Exact 1B logical mixed:
+440,241 tx/s over 2,271.48s; cleanup 7.69942s; inclusive 438,754.400476 tx/s.
+Whole-process RSS HWM 7.914658 GiB, CPU 39.308780 us/tx, measured FPR 2.3350%,
+routing 10.935671 bits/physical entry excluding fences. Sharing OFF, fixed
+65,536-byte cache, zero cache loans throughout; unchanged 608 MiB pipeline,
+16/96 clients, WAL off, target FPR 2.5%. Qualified engine 40152fdd...3366f.
+Close acceptance PASS: 270 optional claims before close, ZERO after; cleanup
+compaction reads/writes zero, required final flush 25,796,608 bytes completed.
+Operation/error and memory/workspace validation PASS; final non-L0 populations
+match routing. Historical reconstruction has five missing input-log records;
+one incomplete transient-profile line; no violations in 1,237 complete checks.
+Native exit0/validation PASS at04:17:01Z; root:disk0660 restored04:16:57Z.
+Reporter COMPLETE04:17:07.955605Z. Both exact services inactive/dead, MainPID0;
+input/manifest/completed-results/analysis-results/predecessor SHA256 checks PASS.
+Existing OFF reference h33245gg: 431,692 tx/s, 80.6138s cleanup, inclusive
+417,175.307661 tx/s, HWM7.933037 GiB. Candidate +1.98% foreground/+5.17%
+inclusive; load -1.60%. Independent streams/topologies, one trial: do not
+attribute foreground variation to the close-only gate or claim significance.
+This verifies the requested representative close fix, not the comprehensive
+evaluation. No benchmark/reporter/successor remains active; no commit/push.
+The next parent-plan item is the missing current-loader F sharing control,
+followed by scan-mix/length sensitivity and common-driver work; it is NOT queued.
+The disabled-governor settled-telemetry edge remains a separate recorded issue.
+
+Historical 2026-09-25T03:14:29Z: requested close-fix 5B mixed/OFF RUN LAUNCHED.
+Latest04:12:18Z:MIXED~880,042,671/1B estimatedlogicaltx at2000s,
+440,021tx/s cumulative,434,272/s recent60s,RSS7.578GiB. Final~120Mplus
+close/checks stillrequired. No newstoprequest/code/build/tuning; exacttracked
+candidate and reportercontinue. Do notdeclare improvement before finalreport.
+Latest04:08:58Z:MIXED~791,258,682/1B estimatedlogicaltx at1800s,
+439,588tx/s cumulative,447,383/s recent60s,RSS7.696GiB. Useraskedwhether
+sharingOFF; confirmed frozenstatusfalse and native64KiB/16cachepages. This
+sidequestion didnotstopmonitoring orauthorize changes. Native3376636continues;
+finish final~209M,closevalidation,report. No newstoprequest orsourcechanges.
+Latest04:04:58Z:MIXED~682,711,584/1B estimatedlogicaltx at1560s,
+437,636tx/s cumulative,462,111/s recent60s,RSS7.561GiB. Sameexactrun/
+qualifiedbinary; no newcode/control/stop. Continue remainingmixed andclose.
+Latest04:00:48Z:MIXED~567,459,048/1B estimatedlogicaltx at1310s,
+433,175tx/s cumulative,470,858/s recent60s,RSS7.542GiB. Write-heavy
+foregroundwindow around1100–1180s ended; unchangedcandidatecontinues.
+No stoprequest/mutation; stillneed final1B,cleanup/admissions,validation/report.
+Latest03:55:38Z:MIXED~440,572,862/1B estimatedlogicaltx at1000s,
+440,573tx/s cumulative,460,510/s recent60s,RSS7.525GiB. Samefrozen40152fdd
+engine, no code/build/settings changes or stoprequest. Continue full1B then
+cleanup/validation; finalthroughput and no-post-close-claims not yetmeasured.
+Latest03:51:18Z:MIXED~324,091,068/1B estimatedlogicaltx at740s,
+437,961tx/s cumulative,449,454/s recent60s,RSS7.538GiB. Active unchanged
+candidate3376636, reporting attached; close acceptance still unmeasured.
+Latest03:47:18Z:MIXED~215,426,925/1B estimatedlogicaltx at500s,
+430,854tx/s cumulative,454,745/s recent60s,RSS7.387GiB. Same exactrun,
+no stop/changes; completion/cleanup/validation remainsowned by detachedreporter.
+Latest03:43:08Z:MIXED~100,704,204/1B estimatedlogicaltx at250s,
+402,817tx/s cumulative,468,652/s recent60s,RSS7.346GiB. Earlywrite-heavy
+window cleared, no code/settings changes. Continueactualremainingmixed plus
+close and detachedreport; do not stop at a milestone. No stoprequest.
+LOAD COMPLETE:5,000,000,000 inserts/1399.57s=3,572,510inserts/s native final;
+reference h33245gg3,630,760/s1377.12s. No attribution from this single trial.
+Mixed started~03:38:58Z; at03:39:28Z~11,492,658/1B logicaltx ESTIMATED from
+12,641,924enginecalls,30s,383,089tx/s cumulative,RSS7.298GiB. Need exact final
+logical count/rate and close-admission/cleanup validation. Native3376636 and
+reporterstillactive; no mutations/stop/newbenchmark. Parent remainsOPEN.
+Latest03:36:39Z:4,533,540,089/5B at1260s,3,598,048inserts/s cumulative,
+3,174,247/s recent60s,RSS7.069GiB. Earlier4.002B heavy-I/O window cleared;
+no user stop request or candidate mutation. Finishload then1Bmixed/cleanup/
+automaticreport; exact native3376636 remainslive. Rootfree960MiB at03:34Z.
+Latest03:31:39Z:3,782,907,625/5B at960s,3,940,529inserts/s cumulative,
+4,148,374/s recent60s,RSS5.974GiB. Same exact native3376636/runner3376346;
+load continues, actualmixed/close verification pending. No newaction/stop/build.
+Latest03:27:39Z:2,827,849,159/5B at720s,3,927,568inserts/s cumulative,
+2,317,254/s recent60s,RSS4.824GiB. Both benchmark/reporter stillactive,
+same native3376636. Continue remainingload thenactual1Bmixed/cleanup; no
+source/helper/build/profiling changes and no stoprequest. These are load
+measurements, not an evaluated close improvement.
+Latest03:23:09Z:1,788,408,129/5B at450s,3,974,240inserts/s cumulative,
+702,861/s recent60s,RSS3.338GiB,device~5.16GiB/s combined. Heavy-I/O load
+window, not permission to stop or retune. Still LOAD, no actual mixed result.
+Native process3376636/ticks71654082,wrapper3376633;load began03:15:39Z.
+At03:16:49Z:377,749,653/5B records,70s,5,396,424inserts/s cumulative,
+5,097,640/s recent60s,RSS1.358GiB. Provisional load only; actual mixed/close
+still ahead. Same frozen candidate/runner; no stop or source/build changes.
+User explicitly required executing the proposed fresh5B +1B mixed/off test.
+Root:/home/ubuntu/axiom-close-m1-off.20260925.0ci6i5wg.
+Unit:axiom-ycsb-eval-static-close-5b-off-0ci6i5wg.service;
+runner3376346/start_ticks71647089,started03:14:29Z. Native PID is not yet
+assigned during the standard60s post-format quiet interval. Fresh header PASS;
+format completed03:14:38Z. Exact predecessor h33245gg exited0/validated and
+inactive, all frozen manifests verified; its disposable raw DB is replaced,
+not its logs/results. No stop request or benchmark termination occurred.
+Qualified binary40152fdd419176f6c6fa505a1a33c36aa39fd32ab316c718c5b1a2974103366f;
+exact previous runner/settings retained:5B load,1B logical mixed,16/96clients,
+608MiB pipeline,11,960,320B per shard,64KiB fixed cache,sharingOFF,WALoff,.025FPR.
+Compare existingOFF431,692tx/s/80.6138s cleanup; no fresh control. Random
+streams/topology remain independent, not a paired-seed comparison.
+Reporter:axiom-ycsb-eval-static-close-report-0ci6i5wg.service, stateFULL_RUNNING,
+owns final validation/close-admission check/analysis/RESULTS, no next benchmark
+or automatic retry. Launch identity:20260925-close-admission/launch.json.
+Do not stop at launch. Monitor every40–50s through load,actualmixed,cleanup and
+validation. Acceptance:zero optional admissions after close entry,required and
+admitted work drains,correct counts/memory/FPR/route ownership; include cleanup
+and resource costs. Nonzero cleanup I/O is not itself a failure. Parent OPEN.
+No engine/helper/build changes while measuring. Frozen source and artifacts
+on rootEBS; build/data on NVMe; root free~1018MiB afterfreeze.
+
+Previous 2026-09-25: close-admission correction VERIFIED.
+The user's request to prevent new optional work at close entry is implemented
+and tested. Attempt2 passed53/53 rebuilt correctness/recovery gates195.04s with
+unchanged source hashes; focused close test3.84s. A deterministic polling-helper
+race was corrected after attempt1's52/53 result; retain both attempts and the
+counterexample. Native adapter check with production governor/alignment:100k
+load/200k E,exit0,zero errors,5 optional claims before close/0 after,zero cleanup
+compaction I/O,final partial flush221,184B,cleanup0.607641s. This small check is
+not a new 5B result. First disabled-governor check completed operations but hit
+the known120s post-close settled-metrics timeout; recorded separately, not fixed
+under this scoped change. No test/benchmark/successor remains active.
+Full checkpoint:bench/checkpoints/20260925-close-admission/README.md.
+Qualified binary40152fdd419176f6c6fa505a1a33c36aa39fd32ab316c718c5b1a2974103366f;
+previous frozen ac433c1d...2796 verified unchanged. No commit/push requested or
+performed; no raw-device/database deletion. Parent evaluation stays OPEN.
+Next evaluation work must preserve these close semantics and use a frozen
+qualified artifact. A representative post-fix cleanup comparison is unmeasured;
+the disabled-governor telemetry flag is a distinct recorded follow-up. This
+handoff promises no queued execution that does not actually exist.
+
+Previous 2026-09-25: user authorized closing optional admission at close entry.
+Implemented a distinct admission flag serialized by the existing compaction
+claim mutex, used by Shutdown and by AxiomDB::Cleanup before telemetry/sampler
+joins. Required final flush/promotions and already-admitted jobs still drain.
+No scan-policy/resource/tradeoff change or shared driver change. New real close
+tests cover stale L0 plans, siblings, final writes, WAL/sharing, reopen and an
+admitted merge held by an old-reader lease. First qualification52/53 PASS;
+new test PASS, existing rolling_sizing drain assertion under investigation.
+Tracked diagnostic: test_rolling_sizing under gdb, diagnostic logs under
+bench/checkpoints/20260925-close-admission; no benchmark service is running.
+Next executable action: identify that drain-test failure, complete full gate
+qualification, document the close boundary. No commit/push requested; do not
+declare the implementation verified until the failure is resolved. This scoped
+correction supersedes new evaluation launches during the current turn; parent
+evaluation remains OPEN. Prior completed arms below remain preserved.
+
+Previous 2026-09-25T01:01Z: requested v10 E-off -> M1-off ablation COMPLETE/PASS.
+No benchmark remains active. The parent comprehensive evaluation is still OPEN;
+do not confuse completion of these two requested arms with completion of the plan.
+The user's latest question asks for the mixed-on comparison, not a new optimization.
+No engine/helper/build changes, new benchmark, commit, push or stop were performed.
+
+M1-off root: /home/ubuntu/axiom-v10-m1-off.20260924.h33245gg.
+Exact unit axiom-ycsb-eval-static-v10-m1-off-h33245gg.service, runner3245637 /
+native3245883: exit0 and validation PASS at 00:59:08Z; permissions restored
+00:59:05Z. Coordinator pf873ywp COMPLETE at 00:59:20.818143Z; both services
+confirmed inactive/dead. Completed-results and analysis-results SHA256 checks
+PASS. Reports and raw evidence remain on root EBS. No successor is queued.
+
+| Final metric | M1 sharing ON ddn7her8 | M1 sharing OFF h33245gg |
+|---|---:|---:|
+| Load inserts/s | 3,654,450 | 3,630,760 |
+| Mixed logical tx/s | 491,350 | 431,692 |
+| Mixed seconds | 2,035.21 | 2,316.46 |
+| Cleanup seconds | 7.42106 | 80.6138 |
+| Mixed including cleanup tx/s | 489,564.669598 | 417,175.307661 |
+| Whole-process RSS HWM GiB | 8.233589 | 7.933037 |
+| Workload CPU us/tx | 41.055450 | 39.769870 |
+| Workload device reads GiB | 4,741.762867 | 5,539.303024 |
+| Workload device writes GiB | 724.488491 | 730.478649 |
+| Routing bpe excluding fences | 10.952227 | 10.889797 |
+| Measured FPR % | 2.3350 | 2.3345 |
+
+Sharing ON was 13.82% faster during mixed, 17.35% including cleanup, with
+14.40% fewer workload device read bytes and 0.300552 GiB greater HWM. CPU/tx
+was 3.23% higher on; READ p99 was 939.52us on versus 817.15us off, so this is
+not a universal CPU/latency improvement. Off scan work: 6.97 runs / 9.19 pages /
+8.81 decoded / 1.86 waves, versus on 7.37 / 9.63 / 9.25 / 1.90. Off returned
+5,051,105,966 items across 100,012,090 scans; adapter agrees, zero read/scan/db/
+decode errors and transient violations. Exact logical counts sum to 1B. Off
+loan/elastic use zero; combined point/scan SST-cache hit 0.252099% versus
+20.760996% on. Final routing/topology populations agree; one historical missing
+input-log record remains disclosed; live TRLMap K37/38, global38.
+
+Important cleanup difference: off admitted a same-tier T3 2->1 coalescence AFTER
+the foreground result. Bucket50 consumed/removed 1,451,323,722 routes, output
+1,445,890,839 after deduplication, retained the logical level, and left bottom
+untouched. Payload I/O 424,154,918,912B, zero workspace-gate waits. On had no
+corresponding cleanup job. The inclusive gain includes this policy/timing
+response; it is not an isolated cache-hit-cost estimate. Foreground resource
+figures above exclude cleanup. Same frozen ac433c1d...2796 binary/runner and
+settings except sharing, but independent random streams and realized topology;
+single trials, not paired-seed statistical evidence.
+
+E-off ppzf1myn was already validated at110,050tx/s versus ON141,750 (+28.81%
+ON), inclusive109,686.375 versus141,093.323, HWM7.815796 versus8.020329GiB.
+The requested current-build E/M1 mechanism ablation is now fully reported.
+Broader remaining work includes F's missing matched sharing control, scan-mix/
+length sensitivity, reproducible common-driver transitions and the rest of
+docs/evaluation_plan_2026-09-23.md. Do not resume speculative v11 scan changes:
+the user accepted current E performance and these OFF measurements are not a
+regression to fix. Existing source changes remain uncommitted and preserved.
+
+Historical 2026-09-25T00:44Z: v10 ON E/M1 and OFF E COMPLETE/PASS; OFF M1 ACTIVE.
+Latest h33245gg/native3245883 mixed~619,984,461/1B at1460s,424,646.89tx/s
+cumulative,457,345.57recent60s,RSS7.696GiB. A heavy-write window around
+1220–1260s finished; unchanged candidate continues. No stoprequest or source/
+helper/build changes. pf873ywp owns remaining380M/cleanup/validation/report.
+Latest h33245gg/native3245883 mixed~380,732,001/1B at900s,423,035.56tx/s
+cumulative,438,432.92recent60s,RSS7.546GiB (liveestimates). No stoprequest,
+engine/helper/build changes or extra benchmarks. pf873ywp still owns finish,
+validation/report; complete this requested arm and compare to ON491,350tx/s.
+Latest h33245gg/native3245883: LOADCOMPLETE3,630,760inserts/s1377.12s;
+mixed began~00:19:08Z. At330s~122,996,149/1B logicaltx ESTIMATED from engine
+calls,372,715.60tx/s cumulative,467,360.25recent60s,RSS7.430GiB. Full final
+mixed counts/rate still required. No stoprequest/source/helper/buildchanges.
+pf873ywp still owns final validation/report, no successor after this arm.
+Latest exact h33245gg/native3245883 LOAD4,108,797,280/5B at1150s,
+3,572,867.2inserts/s cumulative,1,712,497.67recent60s,RSS6.278GiB. Foreground
+resumed after the4.006B busy-device window (~6.1GiB/s). No stoprequest or
+source/helper/buildchanges. Continue freshload then actual1Bmixed/cleanup/report;
+pf873ywp remains FULL_RUNNING and owns validation/report. OFF being slower is
+expected, not permission to optimize or replace it. Prior progress below historical.
+Exact h33245gg/native3245883 still LOAD2,329,309,626/5B at580s,
+4,016,051.08inserts/s cumulative,4,092,408.97recent60s,RSS4.144GiB. No
+engine/helper/build changes or stoprequest. pf873ywp owns remaining freshload,
+actual1Bmixed, cleanup, validation and report; no automatic successor afterward.
+Next: finish actual mixed-off result and report this requested same-build pair.
+Broader evaluation remains unfinished; do not reopen v11 scan optimization—the
+user accepted142K E and requested these sharing controls, with OFF expected slower.
+
+Historical23:55Z handoff and final E evidence:
+E-off ppzf1myn exit0/PASS23:54:46Z, restored23:54:43Z, reports/manifests valid.
+Final110,050tx/s1817.35s, cleanup6.03052s/inclusive109,686.375283tx/s;
+load3,629,470/s1377.61s, HWM7.815796GiB, CPU125.16995us/tx,
+reads5322.367653GiB/writes769.726341GiB, routing10.767654bpe excludingfences,
+FPR2.3013%, scan4.20runs/6.36pages/1.51waves; zeroerrors/transientviolations.
+Zero cacheloan/elastic use validated, combinedcachehit0.805146%. Finalrouting
+matches topology; seven historical log gaps disclosed. ON E141,750(+28.8%
+versusOFF), inclusive141,093.323, HWM8.020329, CPU119.0767,reads4145.707962/
+writes608.940907, scan4.88/7.05/1.54, sameFPR. This is same-binary mechanism
+ablation, independentseeds/realizedtopology; not paired statistical proof.
+
+pf873ywp advanced23:55:01.228535Z to full M1-off:
+/home/ubuntu/axiom-v10-m1-off.20260924.h33245gg,
+unit axiom-ycsb-eval-static-v10-m1-off-h33245gg.service,
+start23:55:01Z, runner3245637/ticks70450300, native3245883/ticks70457289,
+wrapper3245880,cpu_io_begin1790294171114061. Early LOAD71,859,164/5B at10s.
+same ac433c1dd11fb631fe87ca43c4e233628657960b8f8a8b81bf8918ca0bbb2796.
+Fresh5Bload+1Blogicalmixed,16/96clients,608MiBpipeline,64KiBfloor,sharingOFF,
+WALoff,.025, unchanged v10 engine/runner. Compare ON ddn7her8=491,350tx/s,
+HWM8.233589GiB. No stoprequest/code/helper/buildchange. Monitor through actual
+M1workload/cleanup/report; pf873ywp has no additional benchmark after M1.
+Parent remainsOPEN; useraccepted142KE and explicitly requested these OFF arms.
+
+Historical23:51Z:
+Latest ppzf1myn/native3191712 E172,784,465/200M at1620s,106,657.08tx/s
+cumulative,147,824.22recent60s,RSS7.311GiB. Another heavy-write window around
+1500–1580s has subsided. All still frozen; no stoprequest or engine/helper
+changes. pf873ywp automatically validates/reports E then launches fresh5B/
+mixed-off1B. Off being slower is expected ablation evidence, not fix authority.
+Latest ppzf1myn/native3191712: E106,835,566/200M at1020s,104,740.75tx/s
+cumulative,129,989.67recent60s,RSS7.370GiB. User explicitly reiterated that
+OFF being behind is expected: this is quantifying borrowing's benefit, not a
+regression to fix or a reason to stop. No source/helper/build changes, no
+stoprequest; continue frozen E -> M1-off under pf873ywp.
+Exact ppzf1myn/native3191712 loadCOMPLETE3,629,470inserts/s1377.61s (ON E
+3,638,300/s1374.27s). E started~23:24:19Z;32,170,238/200M at390s,
+82,487.79tx/s cumulative,131,722.62recent60s,RSS7.436GiB. Quiet recentminutes
+~3GiB/s reads/zero devicewrites. Same-tier T2cohort332,448,848 and T3cohort
+1,314,213,696routes completed; bottom-fold0, levelpreserved. T3payload
+384,659,218,432B,0gatewaits,23required-progresssamples. Currentphysicaltiers
+0,1,0,1,2; newpathdidexecute. No engine/helper/build changes or stoprequest.
+pf873ywp owns fullEreport -> mixed-off; continue through both actualresults.
+Historical UPDATE23:11Z: exact ppzf1myn/native3191712 still LOAD2,302,481,492/5B at580s,
+3,969,795.68inserts/s cumulative,2,915,755.72recent60s,RSS3.954GiB. Earlier
+low-insert window at1.746B coincided with~6.2GiB/s device IO; foreground has
+resumed. No source/helper/build changes or stoprequest. pf873ywp owns full
+Ereport -> M1-off successor. Continue both; do not substitute this load for
+the requested workloads or treat it as evidence for cache-sharing performance.
+The user accepted ~142K E as sufficient for now and explicitly redirected to
+same-build no-sharing E then mixed. Do NOT
+continue speculative v11/bottom/topology changes during this ablation.
+M1 ddn7her8 finished1B at491,350tx/s,2035.21s; cleanup7.42106s, inclusive
+489,564.67tx/s; load3,654,450/s1368.2s. HWM8.233589GiB, CPU41.05545us/tx,
+reads4741.762867GiB/write724.488491GiB, scan7.37runs/9.63pages/1.90waves,
+routing10.952227bpe excluding fences, FPR2.3350%; zero errors/transient
+violations, final routing/topology match, three historical log gaps disclosed.
+Versus v5 mixed489,123: throughput+0.46%, CPU+4.2%, writes~1.99x, HWM+1.06%.
+Same throughput does not establish same work or statistical gain. uv_xkziv
+COMPLETE22:58:19Z; both benchmark/coordinator inactive, permissions restored.
+
+LAUNCHED23:00Z: /home/ubuntu/axiom-v10-e-off.20260924.ppzf1myn,
+unit axiom-ycsb-eval-static-v10-e-off-ppzf1myn.service.
+Native identity verified23:01:38Z: start23:00:12Z, runner3191496/ticks70121399,
+native3191712/ticks70128389, wrapper3191709, cpu_io_begin1790290882115103.
+Early LOAD74,411,684/5B at10s,7.441M/s; nativecache16slots/65536bytes,
+unchangedv10marker, sharingfalse. No stoprequest; exact active status retained.
+Detached continuation /home/ubuntu/axiom-v10-sharing-off.20260924.pf873ywp,
+unit axiom-ycsb-eval-static-v10-sharing-off-pf873ywp.service, E-off -> M1-off.
+Exact frozen ON SHA ac433c1dd11fb631fe87ca43c4e233628657960b8f8a8b81bf8918ca0bbb2796
+and identical runner hardlinked; only cache_share_pipeline=false. Each fresh5B,
+E200M/M1-1B,16load/96workload,608MiBpipeline,64KiB obligatory cache,WALoff,.025.
+No engine changes or rebuild; existing52 engine gates/native profiles reused.
+New six ablation offline guards and five pressure runner guards PASS. Reports
+must validate zero loan/elastic use and compare exact ON E/M1 references with
+independent-seed/topology caveat. Monitor through actual E and mixed completion,
+cleanup and reports; do not stop at launch. No stop request or additional commit.
+Rootfree1,298,669,568B after lossless archiving11 explicit inactive old test
+binaries; original contents verified in root .gz files, raw backups
+/mnt/nvme1/axiom-old-ablation-builds.bPNqFrVW. archive_ablation_headroom.sh is
+CONSUMED, not reusable. Root archive receipt:
+/home/ubuntu/axiom-ablation-binary-archive.20260924.zCobO3ll.
+No source/log/result/frozen benchmark binary removed.
+Parent evaluation remainsOPEN; this requested engineering ablation is next.
+
+Historical 2026-09-24T22:04Z: v10 E COMPLETE/PASS; actual5B/M1-1B RUNNING.
+UPDATE22:37:17Z: ddn7her8/native3131542 still M1~374.388M/1B at790s,
+473,908.80tx/s cumulative,543,527.2recent60s (live estimates),RSS8.021GiB.
+At~180–220s grouped source1+2 -> penultimate growth cost52,089,480workpages,
+2removed, resident23,118,968pages + incoming2,925,772pages, pressure-funded0
+(geometric group eligibility). It completed213,500,899,328payloadbytes,
+3144gatewaits/summed1.3515producerseconds,terminalworkspace share0.44. This is
+NOT an exact bandwidth reservation; point-interference efficacy needs full
+metrics. New large same-tier path was not the cause of that window. Afterward
+recentmixed~503–544K/s. Do not infer fullresult from recentwindows; oldv5
+accepted489,123tx/s remainscomparison. No stoprequest/engine/helper/buildchanges.
+UPDATE22:24:43Z: ddn7her8 loadCOMPLETE3,654,450inserts/s1368.2s; M1started.
+At30s~2.430M/1Btransactions (live calls*10/11 ESTIMATE),~81Ktx/s while
+load-end compaction active. Final exact mixed counts required. Native3131542
+and frozenac433c1d...2796 unchanged, no stoprequest/code/helper/build changes.
+Monitor through1B/cleanup/automaticreport; compare acceptedv5M1489,123tx/s.
+UPDATE22:16:39Z: exact ddn7her8/native3131542 still LOAD3,659,824,326/5B
+at920s=3,978,069.92inserts/s cumulative,4,906,857.52recent60s,RSS5.811GiB.
+No engine/helper changes, no stoprequest. uv_xkziv fullmixed/report remains
+active. Current parent acceptance still requires actual mixed result, not
+only improved E. Only read-only bounded follow-on review was performed:
+selected young-bottom growth could remove the remaining persistent cursor,
+but currently CanGrowYoungResident excludes bottom and grouped+stable output
+is explicitly unsupported. This is NOT implemented or authorized as a fresh
+control. Need measured mixed result and cost/recency/memory proof before any
+new candidate; do not assume all further bottom work is free/beneficial.
+NativeM1 zxs2lhpr exit0/PASS21:59:59Z, restored same time:10Mload7,299,380/s,
+20Mlogical transactions721,658/s27.7139s, cleanup1.44414s. No5Bspeedup claim.
+uv_xkziv advanced22:00:10.015471Z to FULL_RUNNING:
+/home/ubuntu/axiom-pressure-m1-5b.20260924.ddn7her8,
+unit axiom-ycsb-eval-static-pressure-m1-5b-ddn7her8.service,
+runner3131293/ticks69761179, start22:00:10Z, native3131542/ticks69767672,
+wrapper3131539,cpu_io_begin1790287274941308. Sameac433c1d...2796SHA.
+At22:03:34Z load658,546,834/5B130s=5,065,744.88/s,4,665,380.57recent60s,
+RSS1.716GiB. No stoprequest/helper/source changes or builds. Monitor exact
+fullmixed through report; continuation has NO further benchmark after this
+arm. Parent evaluation remainsOPEN; follow-on must use actual mixed evidence.
+
+Historical21:59Z: v10 E COMPLETE/PASS; native M1 running, fullM1 queued.
+E s2a1pdit exit0/PASS21:58:10Z, permissions restored21:58:07Z. Final141,750
+tx/s1410.93s, cleanup6.57152s/inclusive141,093.323tx/s; load3,638,300/s1374.27s.
+HWM8.020329GiB, CPU119.0767us/tx, reads4145.707962/write608.940907GiB,
+scan4.88runs/7.05pages/1.54waves, FPR2.3013%, routing10.820303bpe excluding
+fences. Zero errors/transient violations; eight historical input-log gaps
+disclosed, final populations agree. Two native same-tier jobs, including
+1.354695B penultimate; no bottom rewrite. Versusv9 E+12.64%, CPU-3.92%,
+writes+36.88%, HWM+1.33%; this candidate remains16.2% below the old169,158E
+rate. Independent seeds/layouts, older historical
+loader: not a paired ablation/statistical claim. Partial improvement, not full
+recovery of historical scan performance or a Pareto dominance claim.
+
+At21:58:19Z uv_xkziv launched nativeM1
+/home/ubuntu/axiom-pressure-m1-qualify.20260924.zxs2lhpr,
+unit axiom-ycsb-eval-static-pressure-m1-qualify-zxs2lhpr.service,
+runner3130415/ticks69750095, sameac433c1d...2796SHA. Fresh5B/M1-1B will follow
+validated native exit. Monitor; no stoprequest, no newcontrol, no source/build/
+helper changes during measured work. Parent OPEN; do not stop after E result.
+
+Historical21:50Z: qualified v10 full5B/E ACTIVE; mixed queued.
+E114,336,117/200M at900s=127,040.13tx/s cumulative,187,146.95recent60s.
+Same-tier penultimate job completed: bucket49 consumed/inserted1,354,694,778
+routes, level preserved, bottom untouched;396,565,979,136payloadbytes,0waits.
+First quiet49s interval4.954runs/7.224pages/1.502waves, no compaction IO/errors.
+At~710s pressure admitted one more source2->penultimate growth,97,335,010
+workpages/removes1;398,870,216,704payloadbytes,0waits. Finished by21:47:39Z.
+After it, recent E193K then187K/s; last58.81s4.045runs/6.313pages/1.500waves,
+zero errors, only0.191GiB compaction reads/0.168GiB writes. Cumulative remains
+below old169K reference: initial and repeated rewrite costs still count. Need
+full E/cleanup/resource result and then queued M1; no claimed accepted win.
+Exact s2a1pdit/native3076771 unchanged; no stoprequest/build/helper changes.
+UPDATE21:38Z: loadCOMPLETE3,638,300inserts/s1374.27s. E7,681,853/200M
+at210s=36,580.25tx/s cumulative,43,797.38recent60s. Required load-end work
+dominated opening. New in-place source1job20,862,954routes completed; source1
+growth and source2growth completed next. Target source3 SAME-TIER penultimate
+coalescence now RUNNING:96,764,164read+writepages (~369GiB), removes1run,
+bottom-fold=0, pressure-funded1. This proves the missing candidate was admitted,
+NOT an end-to-end win; wait for completion/quiet scan work then full result.
+Exact s2a1pdit/native3076771, RSS7.525GiB; no stoprequest or source/build change.
+uv_xkziv still owns next native/fullmixed; parent OPEN.
+Exact s2a1pdit/native3076771: loading3,133,307,263/5B at790s,
+3,966,211.73inserts/s cumulative,4,098,954.1recent60s,RSS5.217GiB. No E
+performance inference yet; source/helper/binary unchanged, no stoprequest.
+uv_xkziv continuation still owns Evalidation/report -> native/fullM1. All
+current identities/qualification are immediately below; older sections history.
+LIVE21:11:59Z fullE identity: runner3076526/ticks69463232, start21:10:30Z;
+native3076771/ticks69469719, wrapper3076768, cpu_io_begin1790284295414300.
+Loading123,578,038/5B at20s,6,178,901.9inserts/s cumulative. Same s2a1pdit,
+no stoprequest; no engine/helper changes or builds during measured work.
+UPDATE21:10:30Z: native bx5o4s_2 COMPLETE/PASS exit0 at21:10:25Z, permission
+restorePASS. Load6,555,680/s, E20M314,486tx/s63.5959s, cleanup0.949042s;
+zero scan/database/decode errors. Not5Bperformance evidence. FullE successor
+/home/ubuntu/axiom-pressure-e-5b.20260924.s2a1pdit is ACTIVE, unit
+axiom-ycsb-eval-static-pressure-e-5b-s2a1pdit.service, sameac433c1d...2796SHA.
+Continuation uv_xkziv FULL_RUNNING21:10:30.551499Z; M1qualification/full is
+queued after Evalidated/report. No stoprequest, no newcontrol. Monitor exact
+fresh5B load then200M E and native/fullmixed, report memory/CPU/IO/fanin/fold
+claims/cleanup/FPR. Candidate removes one persistent cursor, not proof that
+all old-baseline performance has recovered; parent OPEN.
+LAUNCHED21:08:10Z: v10 native E qualification
+/home/ubuntu/axiom-pressure-e-qualify.20260924.bx5o4s_2,
+unit axiom-ycsb-eval-static-pressure-e-qualify-bx5o4s-2.service,
+runner3075407/ticks69449163. Frozen SHA
+ac433c1dd11fb631fe87ca43c4e233628657960b8f8a8b81bf8918ca0bbb2796.
+Detached continuation /home/ubuntu/axiom-pressure-followup.20260924.uv_xkziv,
+unit axiom-ycsb-eval-static-pressure-followup-uv-xkziv.service, state
+NATIVE_E_QUALIFICATION21:08:09.957550Z. It queues actual E200M and M1-1B
+after native qualification, each fresh5B. No benchmark stoprequest. Preserve
+frozen files/helpers; no builds/compression during measured work. Monitor
+through completion/cleanup/report; parent OPEN and no performance win claimed.
+UPDATE21:08Z: all52 rebuilt v10-attempt2 gates PASS190.44s, unchanged source
+hashes; policy ASan/UBSan and33offlineguards PASS. Exact successful v9
+predecessor/manifests/permissions and inactive reporter verified. Launch
+pressure_endpoint.py --launch NOW, nativeE -> fresh5B/E200M -> nativeM1 ->
+fresh5B/M1-1B. Record identities and monitor through actual results/cleanup.
+No newcontrol/stoprequest; qualification is NOT performance acceptance.
+UPDATE21:03Z: initial qualification50/52 caught old test conflating in-place
+work with promotion, plus disabled overlap counter used in new conservation
+assertion. Both fixed, no benchmark launched. Focused same-tier database/crash
+test PASS8.51s and all original sizing cases PASS121.12s. Full52-gate
+`qualify.py --revision v10 --attempt 2` now running on fixed sources. Policy
+ASan/UBSan and33offlineguards PASS. Endpoint expectsqualified-v10-attempt2;
+after it passes, launch actual E then mixed (native qualification first).
+Exact jg62m5p4 E125,842tx/s, cleanup5.92021s, inclusive125,375.326tx/s;
+load3,674,290/s, HWM7.914925GiB, CPU123.93435us/tx,
+reads4302.124569/write444.864841GiB, scan5.43runs/7.57pages/1.84waves,
+FPR2.3006%, routing10.753211bpe excluding fences. Zero errors; ten historical
+log-input gaps disclosed, final populations agree. Reporter vxysj4ej COMPLETE
+20:52:41Z, exact benchmark/reporter services inactive and native gone. No v9
+mixed was launched; no benchmark was stopped. Only0.65% throughput overv8.
+
+V10 supplies the absent complete/substantial same-tier sibling coalescence;
+not promotion into bottom, not another tiny-arrival rewrite, no capacity
+change. Real model/lease/owner/memory/fixed-capacity/reopen/three-crash-boundary
+tests written; `qualify.py --revision v10` building52gates, NOT qualified yet.
+Native pressure_endpoint.py updated to v10, predecessor exact completedv9.
+Next: finish52gates + sanitizer/offline guards, freeze/launch actual E then
+mixed. Detached sequence is nativeE10M/20M -> fresh5B/E200M -> nativeM110M/20M
+-> fresh5B/M1-1B; do not stop at build/launch. Parent OPEN, no win claimed.
+
+Historical 2026-09-24T19:54Z: v8 E COMPLETE/PASS; v9 runtime correction implemented.
+CURRENT20:45Z: v9 E jg62m5p4/native2967954 still measured UNCHANGED.
+143,152,328/200M at1130s,126,683.48tx/s cumulative,133,302.5recent60s.
+At20:38:44Z ONLYfuturecoordinatorea_dgn2m PID2966545/ticks69037956 was
+replaced by exactpidfd/cgroupguard (receipt ea_dgn2m/retargeting.json). No
+benchmarkstoprequest. New report-only continuation
+/home/ubuntu/axiom-runtime-report.20260924.vxysj4ej,
+unit axiom-ycsb-eval-static-runtime-report-vxysj4ej.service, automatically
+finishes/reports exactv9E. No v9 mixed will launch; mixed MUSTrun afterv10qual.
+
+V10 same-tier candidate SOURCE EDITS UNDERWAY; frozenv9files/binary untouched.
+No compilation/compression while E measured. Newcomplete/substantialabove-
+bottomsibling plans, fixedfanout/freshfreeslot, fullrewritepressure and geometric
+batching; scheduler and CompactRuns mode wired, UNBUILT/UNTESTED. Same-level
+output must keep contractpopulation (freezeonly, notzero), avoid fictitious
+activeincomingdoubling and preservelevelinstead ofReset. Conservation uses
+initialwhole-cohortroutecount + exactstream insert/remove + outputcount, NOT
+anotherfullpackedroutepass. Alloldphysicalrunsinselectedtiermustbeclaimed.
+Pureplannerregressionadded; real model/readerlease/capacity/crashfixtures are
+NEXT, then build/fullqualification afterEexit. Need sourcecode review and
+qualificationrunner+endpointv10before actualE/mixed. ParentOPEN, no win claimed.
+LAUNCHED19:59:38Z: native E qualification
+UPDATE20:02Z: popp276t qualification COMPLETE/PASS exit0 at20:02:07Z,
+permissionsrestored20:02:07Z; load6,676,930/s, E20M259,519tx/s77.0656s,
+cleanup0.926533s. Full successor ACTIVE
+/home/ubuntu/axiom-pressure-e-5b.20260924.jg62m5p4,
+unit axiom-ycsb-eval-static-pressure-e-5b-jg62m5p4.service,
+sameSHA079faae5...41e9b. Continuation ea_dgn2m FULL_RUNNING20:02:08.455115Z.
+No benchmark stoprequest; mixed remains queued after validated E result.
+FullE identity: runner2967719/ticks69053023, start20:02:08Z;
+native2967954/ticks69059510, wrapper2967951, cpu_io_begin1790280193318776.
+Update20:16Z: exact jg62m5p4 still loading3,023,196,042/5B at760s;
+3,977,889.53inserts/s cumulative,4,356,865.68recent60s,RSS4.830GiB.
+Optional pressure inactive during pure load; no performance inference yet.
+At410s a253K/sminute coincided with6.1GiB/scombineddeviceIO, not idle device.
+Continue exactE through200M/cleanup/report; mixed remainsqueued. No stoprequest.
+Update20:26Z: loadCOMPLETE3,674,290inserts/s1360.81s, essentiallyv8's3,673,560.
+E20s430797/200M=21539.85tx/s; openingcoalescenceactive. Firsttier1job
+25,799,217,152payloadbytes,0gatewaits,terminalshare1.00; tier2job49,735,960
+workpages/removes7running. Do not infer large-scaleEperformance from startup.
+Runtime-onlyv9fixdoesnotchangepureload; samebinarymixedstillqueued.
+/home/ubuntu/axiom-pressure-e-qualify.20260924.popp276t,
+unit axiom-ycsb-eval-static-pressure-e-qualify-popp276t.service,
+runner2966542/ticks69037954. FrozenSHA
+079faae575a490ba78f48a794bb9edc548d13f2512d554b5b9c575fc8ae41e9b.
+Detached continuation /home/ubuntu/axiom-pressure-followup.20260924.ea_dgn2m,
+unit axiom-ycsb-eval-static-pressure-followup-ea-dgn2m.service,
+NATIVE_E_QUALIFICATION19:59:37.857902Z; fullE then mixedqualification/fullM1
+are queued after successful validation. This is the active sequence; no stop
+request. No source/helper/build/compression changes while measured. ParentOPEN.
+Update19:59Z: all51 rebuilt engine gates PASS186.83s with unchanged sources,
+policy ASan/UBSan and33 offline runner/report guards PASS. Launch v9 detached
+E->M1 sequence now; record exact fresh identities immediately. Rootfree1.596GB
+after16 inactive build-storage ELFs archived losslessly on root; raw backups
+/mnt/nvme1/axiom-old-runtime-builds.c0yNh1vg. Archive script consumed, no evidence
+removed. No v9 performance claim. Qualification/source check required at freeze.
+Exact ia_r_r2l exited0/validated19:41:05Z, restored permissions19:41:02Z;
+reporter umk0cl19 COMPLETE19:41:17Z, manifests valid. No benchmark active.
+E125,029tx/s1599.63s, cleanup6.0336s, inclusive124,559.091954tx/s;
+load3,673,560/s1361.08s, HWM7.972771GiB, CPU123.849350us/tx;
+reads4303.207943/write417.513466GiB, scan5.70runs/7.72pages, zeroerrors;
+routing10.855777bits/physical entry excluding fences, measuredFPR2.3013%.
+Versusv7: throughput-0.6%, CPU+8.2%, writes3.23x for negligible fan-in change.
+This is a work-efficiency regression, not a performance win. No bottom rewrite.
+
+V9 separates admission's hypothetical repeated rewrite cost from execution's
+current foreground scan/Get bytes and direct successful write bytes, with
+pipeline-backlog and Get-service feedback preserved. Light-write regression
+test passes: reject repeating an expensive job, allow already-admitted job to
+finish with high concurrency. Full51gates/native E/M1 still REQUIRED, not run.
+Same-tier sibling coalescing is a distinct next hypothesis: two large persistent
+penultimate cursors survived v8. Streaming exact-provenance relocation can
+insert/remove within a level, but current CompactRuns completion assumes a
+whole consumed routing level becomes empty and resets it. Need selected-values
+retirement with reader/crash/memory tests; NOT implemented or mixed into v9.
+Next executable: freeze/launch nativeE -> fresh5B/E200M -> nativeM1
+-> fresh5B/M1-1B, no freshcontrol or stoprequest. Rootfree1.25GB; ensure evidence
+headroom before queue. Parent OPEN. No v8 mixed was launched; prior coordinator
+retarget receipt remains exhausted and does not authorize any benchmark stop.
+
+Historical 2026-09-24T19:35Z: v8 E STILL RUNNING UNCHANGED; correct runtime model next.
+Exact native2885566/runner2885203 ia_r_r2l remainactive, no benchmarkstoprequest.
+Observed secondpressure-fundedjob:193,526,554,624payloadbytes,peak6,279,168B,
+251,783producerwaits/summed1037.074s,terminalshare0,requiredprogresssamples0.
+This is E with no Gets, only~1MB/s foregroundwrites. Admission appropriately
+charges hypothetical repeatedrewritework, but using that SAME amplification
+to throttle an already-running job manufactures competition. Separate the
+models: keep full-cost/amplification admission; runtime responds to current
+foreground scan/Get bytes, actual write-pipeline pressure and direct write
+traffic/service slowdown, not this job's hypothetical future repetition.
+No engine edits/builds during measured E. Finish/report this evidence, then
+implement/test/qualify v9 and ACTUALLY run corrected E and mixed.
+
+At19:35:01Z agent-ownedfuture-workcoordinator o7c8mppm PID2883477/ticks68605137
+was replaced (NOT a benchmark stop). Exact PIDfd/cgroup/command/active-E checks
+and receipt in o7c8mppm/retargeting.json; stateRETARGETED. No v8 M1willlaunch.
+Replacement detachedreporter /home/ubuntu/axiom-pressure-report.20260924.umk0cl19,
+unit axiom-ycsb-eval-static-pressure-report-umk0cl19.service, waitsforvalidEexit,
+reportsv8, thenCOMPLETE. Current E unit/native/settings/files unchanged. No stop
+authority transfers. Parent OPEN; fullmatrix stillunfinished.
+
+Historical 2026-09-24T18:47Z: v8 qualified; launch detached pressure_endpoint sequence.
+UPDATE18:50:30Z: native sanro1fw COMPLETE/PASS exit0 at18:50:21Z; restored
+permissions18:50:20Z. Load10M7,054,240/s, E20M201,911tx/s99.0533s,
+cleanup1.01426s. Small qualification slowed in client-finishing tail; not a
+performance win or representative5B comparison. Continuationo7c8mppm now
+FULL_RUNNING with /home/ubuntu/axiom-pressure-e-5b.20260924.ia_r_r2l,
+unit axiom-ycsb-eval-static-pressure-e-5b-ia-r-r2l.service, sameSHA6ffe5db2...837fa.
+This is the ACTIVE measured run; no stop request. M1 qualification/full queued
+after successful E validation/report. Monitor through full result/cleanup.
+Identity update18:53Z: runner2885203/ticks68623205, start18:50:30Z;
+native2885566/ticks68629690, wrapper2885563, cpu_io_begin1790275895123095.
+Load428,487,426/5B at80s,5,356,092.83/s cumulative,5,084,899.7recent60s;
+RSS0.894GiB. Native workload notstarted, no pressure-policy speedup claimed.
+Update19:08:41Z: exact ia_r_r2l/native2885566 still RUNNING; load4,064,125,939/
+5B at1020s=3,984,437.20inserts/s,3,770,009.38recent60s,HWM6.970GiB.
+Ordinary load merge windows included; no E result yet. No stop/build/edit.
+Update19:19Z: loadCOMPLETE3,673,560/s1361.08s (~v7 3,679,720/s), Eactive.
+28,518,447/200M at280s=101,851.60tx/s,97,948.68recent60s. Opening ordinary
+upperfolds completed; quiet5runinterval measured5.000runs/7.247pages,144.4K/s.
+Newpressure-funded=1 claim now FIRED atsource2: work46,932,030pages,removed1,
+foregroundwrites984,870B/s,estimatedrepeatedrewrite249,706,721B/s. Bottomnot
+selected. Need full E payoff/resources, then queued mixed protection test.
+Observed planner restriction: one populated source separated from resident by
+an empty last source tier is not offered (grouped source currently nonempty).
+It delayed this edge until a second shallow arrival promoted into tier2; not
+a permanent absence of pressure-funded work. Record if it materially limits
+adaptation; do not claim the whole-topology issue solved yet. No source edits.
+LAUNCHED18:47:30Z: native qualification root
+/home/ubuntu/axiom-pressure-e-qualify.20260924.sanro1fw,
+unit axiom-ycsb-eval-static-pressure-e-qualify-sanro1fw.service,
+runner2883474/ticks68605135. FrozenSHA
+6ffe5db2b818306c5e7cc4978e4b2ef21f8c7e001c4ea9ab5e23613dfcd837fa.
+Continuation /home/ubuntu/axiom-pressure-followup.20260924.o7c8mppm,
+unit axiom-ycsb-eval-static-pressure-followup-o7c8mppm.service,
+NATIVE_E_QUALIFICATION18:47:29.665959Z. Tracked sequence will run fullE then
+mixedqualification/fullM1/report after each successful validation. No stop.
+All51 rebuilt engine gates PASS192.87s, unchanged engine sources; pure-policy
+ASan/UBSan PASS; all33 offline runner/report guards PASS. Launch now against
+exact completedv7 l8q1ecpy: nativeE10M/20M -> fresh5B/E200M -> nativeM110M/20M
+-> fresh5B/M1-1B, frozen identical binary/settings; each success gates next.
+No newcontrol, no stoprequest, no performance win yet. Parent OPEN. Active
+identities must be recorded immediately after launch; monitor/report40–50s.
+
+Historical 2026-09-24T18:42Z: v8 pressure candidate implemented, qualification running.
+No benchmark active/no stop request. Focused5/5 gates PASS130.29s incl real
+rolling/grouped model+leases/recovery, foreground successful write counters,
+stale sampler rejection and optional-vs-required I/O progress/completion release.
+Full51 rebuilt gates running in qualified-v8-*.log; no engine source changes
+during qualification.17 offline endpoint guards PASS. New pressure_endpoint.py
+not yet launched: native E -> fresh5B/E200M -> native M1 -> fresh5B/M1-1B,
+same frozen binary/608MiB/64KiBfloor/sharingON/WALoff/.025/16load96workload.
+Admission compares removable scan bytes/s against Get bytes/s and estimated
+repeated foreground-write rewrite cost. Current optional payload I/O share is
+enforced before queue submission; required jobs bypass and writer dependencies
+promote running work to full share. One request always drains, no new buffers
+or routing state. Bottom mass/capacity/memory/recovery preserved. Metadata and
+scratch writes remain outside payload gate; existing scan starvation safeguard
+unchanged. See relative-sizing/DECISION.md for model and evidence limitations.
+Next executable: finish51gates+sanitizers, then freeze/launch actual E and M1,
+compare cleanup/resources/fan-in/pressure-funded jobs against archived controls.
+Rootfree1.39GB after36 inactive ELF binaries archived losslessly in root .gz;
+raw backup /mnt/nvme1/axiom-old-pressure-builds.OofvTop8. Do not rerun consumed
+archive_pressure_headroom.sh. All evidence/source/results retained. Parent OPEN.
+
+Historical 2026-09-24T18:10Z: v7 E COMPLETE/PASS; implement dynamic pressure next.
+Exact l8q1ecpy native2790732 exited0, validationPASS18:09:18Z; permissions
+restored18:09:15Z, continuationqagc2zdr COMPLETE18:09:32Z, bothunitsinactive.
+No benchmark active and no stop request applies. E125,804tx/s1589.77s;
+cleanup6.94442s,inclusive125,257.214123tx/s; load3,679,720/s1358.8s.
+HWM7.868984GiB,CPU114.4635us/tx,read4271.961918/write129.075645GiB;
+scan5.73runs/7.93pages,190,000,640scans/9,595,117,946items,zeroerrors.
+Routing10.796162bpe excluding fences,FPR2.3010%,effectiveK37/38(global38).
+13optionalclaims,zero grouped multi-tier claims. Nine missing historical input
+logs disclosed; final routing/populations match. RESULTS.md and all manifests
+validate; ~8.6% abovev6, still25.6% belowolder169158, not a grouping proof.
+Tracing pressure: AXIOM_IO_SCHED_MODE=off; enabled ScanMergeAdmission paces
+FOREGROUND SCANS based on merge scratch-write latency, not optional compaction
+based on competing Gets/writes. Need optional-only admission/issue feedback,
+required-write dependency priority and current foreground byte accounting.
+No M1 queue: implement/test this identified gap then representative E/mixed.
+Reclaim root headroom losslessly from explicit inactive old build binaries
+before next launch; preserve logs/source/results. Parent OPEN.
+
+Historical 2026-09-24T18:01Z: v7 E RUNNING; next priority is dynamic foreground pressure.
+Exact l8q1ecpy/native2790732 unchanged, no stop request. At1080s E135,635,004/
+200M,125,587.97tx/s cumulative,135,697.93recent60s; RSS7.490GiB. Six-run
+windows measured6.000runs/8.283pages per scan and~126Ktx/s with no compaction
+I/O; five-run windows~135K. Grouped first-source-tier<source-tier still absent.
+Newest user wants sufficient scan pressure to admit more expensive merges,
+counterbalanced dynamically by point queries and writes, including execution.
+Acknowledged existing policy observes scans/Gets, lacks explicit foreground write
+demand; hard geometric batching rejects otherwise useful scan-dominant jobs.
+Next: finish this exact frozen E/cleanup/report while tracing admission and
+ongoing I/O controls; implement missing pressure balance with deterministic
+demand-switch/write-progress tests, then actually benchmark it. Do NOT blindly
+launch the previously suggested v7 M1: no launcher/queue exists, and the new
+decision-driven priority is this known policy gap. Preserve complete merge-cost
+pricing, tiny-bottom protection, fixed tier capacities/routing-memory/correctness.
+No engine/helper/build edits while measured. Root free~880MB at17:53; native
+space guard is preflight-only, evidence growth bounded; archive inactive builds
+losslessly on root AFTER completion before next run. Parent OPEN.
+
+Historical 2026-09-24T17:45Z: v7 E RUNNING, GROUPED PATH NOT YET EXERCISED NATIVELY.
+Exact l8q1ecpy/native2790732 active. Load5B complete3,679,720inserts/s,
+1358.8s (~2.7% above v6, no causal claim: grouped scan policy inactive in load).
+E began~17:42:38Z;12,678,203/200M at140s=90,558.59tx/s cumulative,
+135,206.38recent60s, RSS7.396GiB. No stop request, no edits/builds during run.
+Opening E ordinary single-tier jobs: tier1 inputs7 grew tier2; tier2 inputs7
+grew young tier3 from346.193M to699.549M, bottom untouched. At~60s completed
+topology T0one652706;T1/T2empty;T3two650.577M+699.549M;
+T4two1383.378M+2264.597M. Initial load-end had7tier1 and7tier2 runs, unlikev6.
+No first-source-tier<source-tier claims yet. Thus improved later E throughput
+cannot yet be credited to grouping; this is a different realized load geometry.
+Only10M inserts inE may not refill the cleared upper tiers enough to reach
+grouped mass threshold. Finish/validate this candidate, then evidence-backed
+next action (e.g. already-authorized write-heavier M1 comparison) must actually
+exercise grouping; do not manufacture a grouping win or start fresh controls.
+Parent OPEN. qagc2zdr continuation auto-reports after full E/cleanup.
+
+Historical 2026-09-24T17:19Z: v7 FULL5B/E200M ACTUALLY LAUNCHED.
+Update17:30:43Z: l8q1ecpy/native2790732 active; load2,639,306,685/5B at640s,
+4,123,916.70inserts/s cumulative,4,252,349.48recent60s. Current RSS4.295GiB,
+HWM4.768GiB. Ordinary load-time merge blocked L0 output IDs near1.750B while
+device remained busy; progress subsequently resumed. No scan-group claims or
+E result yet. Preserve frozen run, continue through E200M and report.
+Update17:24Z: exact l8q1ecpy/native2790732 active; load1,149,983,050/5B at240s,
+4,791,596.04inserts/s cumulative,4,426,385.95recent60s. Current RSS2.088GiB,
+HWM2.544GiB. Still load, no representative E/grouped-policy benefit yet.
+Update17:20:22Z: runner2790429/ticks68073639, service started17:18:55Z;
+native2790732/ticks68080124, wrapper2790729, cpu_io_begin_us1790270399464160.
+Load123,425,979/5B at20s=6,171,298.95inserts/s; RSS0.642GiB. Early load only.
+Qualification dgo22z8w native2789613/ticks68065553, wrapper2789610; load10M
+7,573,150/s; E20M268,155tx/s74.5838s; cleanup0.951058s. Completed/validated
+successfully; small-scale qualification only, not5B performance evidence.
+Continuation qagc2zdr FULL_RUNNING17:18:54.616356Z, successor
+/home/ubuntu/axiom-grouped-e-5b.20260924.l8q1ecpy;
+unit axiom-ycsb-eval-static-grouped-5b-l8q1ecpy.service.
+Same frozen SHA12dd61d44f984bc38632be70e5e8633e6fe8a11ff6239eefb6736883f8f42f00,
+16load/96workload,608MiBpipeline,64KiBfloor,sharingON,WALoff,FPR.025.
+No stop request applies. Monitor progress.py/claimed source spans/resources
+through E200M/cleanup/validated report. Parent OPEN; no speedup claim yet.
+
+Historical 2026-09-24T17:17Z: v7 NATIVE E QUALIFICATION RUNNING; FULL5B QUEUED.
+Root /home/ubuntu/axiom-grouped-e-qualify.20260924.dgo22z8w;
+unit axiom-ycsb-eval-static-grouped-qualify-dgo22z8w.service;
+started17:16:24Z, runner2789277/ticks68058572. Native not launched yet at17:16:40Z
+during ordinary guarded setup. Frozen SHA12dd61d44f984bc38632be70e5e8633e6fe8a11ff6239eefb6736883f8f42f00.
+Continuation /home/ubuntu/axiom-grouped-e-followup.20260924.qagc2zdr;
+unit axiom-ycsb-eval-static-grouped-followup-qagc2zdr.service, PID2789280,
+NATIVE_QUALIFICATION. Automatically advances successful10M/E20M to identical
+fresh5B/E200M sharingON and report. Monitor exact progress.py/status/next-run.json;
+no source/build changes while measured, no stop authority. Root free1.153GB.
+Parent OPEN; no v7 performance claim. No new control. Next: monitor qualification
+then its guarded actual full successor through representative E/resources/FPR.
+
+Historical 2026-09-24T17:16Z: v7 QUALIFIED, LAUNCH NATIVE/FULL E NEXT.
+All50 rebuilt gates PASS209.33s, unchanged source fingerprint; old aggregate
+split into growth121.01s + all nine recovery cases52.89s, no checks omitted or
+per-case/test deadlines increased. New grouped gate13.92s. ASan/UBSan and28
+offline guards PASS. qualified-v7-attempt2, SHA
+12dd61d44f984bc38632be70e5e8633e6fe8a11ff6239eefb6736883f8f42f00.
+Next executable: grouped_endpoint.py --launch, exact completed v6 predecessor
+4e23zmth. Detached10M/E20M qualification -> identical frozen fresh5B/E200M ->
+report. Same16/96,608MiB,64KiBfloor,sharingON,WALoff,.025. No new control/stop.
+Record exact launch identities below; do not stop at launch. Parent OPEN.
+
+Historical 2026-09-24T17:05Z: GROUPED SCAN COALESCING v7 IMPLEMENTED, QUALIFY NEXT.
+Focused2/2 gates PASS13.96s, including real2/3-source-tier streaming folds,
+empty intervening ownership, point/busy/recency rejection, Get/Scan model,
+old-reader leases, unchanged destination window/bottom, memory/reopen/crashes.
+No benchmark active. Next: original48+new grouped gate, policy sanitizers,
+guarded same-binary10M/E20M then fresh5B/E200M. Completed v6 is predecessor;
+no stop authority. No E speedup claim yet; parent OPEN. See DECISION.md v7entry
+for exact grouped batch/cost/memory/ownership rules. No L0/stable-full grouping.
+
+Historical 2026-09-24T16:44Z: V6 E COMPLETE/PASS; MULTI-TIER SCAN COALESCING NEXT.
+Exact4e23zmth native2679070 finished16:36:06Z, exit0, validationPASS and raw
+permissions restored16:36:02Z. Continuationv1nguxr9 COMPLETE16:36:16Z; both
+services inactive/MainPID0. No benchmark is active and no stop request applies.
+RESULTS.md and analysis-results.sha256 preserve all v6 evidence on root.
+Load3,584,090/s; E200M115,837tx/s/1726.57s; cleanup7.91707s; includingcleanup
+115,307.864474tx/s. HWM7.947659GiB; CPU116.377850us/tx; read4635.060192GiB,
+write29.932724GiB. Scan6.46runs/8.8pages, all189,998,088scans/9,594,409,150items,
+zeroerrors. Routing10.912892bpe excluding fences, FPR2.3008%, effectiveK37/38,
+globalK38. Eight missing historical log inputs disclosed; final non-L0 counts
+match routing. Matched approximate141M checkpoint1200s vs v5stopped1280s,
+~6.7% provisional version difference, not full-run/statistical speedup proof.
+E remains31.5% below historical169,158 with older loader/fold policy. Not solved.
+
+Newest user hypothesis: shallow-only choices leave one run in every tier;
+merge multiple upper tiers directly into a deeper tier in one pass. Explained
+actual five disk tiers with final counts1,1,1,2,2 (not seven disk tiers). Their
+three shallow runs plus young penultimate total~732.879M records; hypothetical
+single absorption would leave4diskruns without touching bottom or tier capacity.
+This is a proposed candidate, NOT implemented or currently admitted by policy.
+Prioritize investigating/implementing topology-wide multi-source candidates,
+not another isolated L0 guard patch. No post-v6 engine changes made yet.
+Read existing exact-carry/source-fusion and destination-fold caller/validation/
+streaming/recovery boundaries. Internal route pipeline uses vectors of consumed
+source levels; scheduler and CompactionSourceFusion currently restrict to2.
+Must preserve complete source ownership/recency, unchanged destination routing
+capacity, one-bit unique-level transient accounting, fixed reader allowance,
+atomic supersession/reopen and unchanged tiny-bottom protection. No TRL files.
+Next: finish bounded design for multi-tier candidate admission/claim/execution,
+implement with deterministic model/concurrency/crash tests, qualify and actually
+run representative candidate. Reuse existing controls, no new control campaign.
+Rootfree~1.11GB; recover headroom losslessly from inactive artifacts before next
+freeze/launch. Parent optimization and comprehensive evaluation remain OPEN.
+
+Historical 2026-09-24T15:43Z: V6 E FULL5B REPLACEMENT RUNNING.
+Update16:16Z: E64,217,856/200M at550s,116,759.74tx/s average,
+134,343.82recent60s. v6 singleton actual-input growth observed: source-tier1
+inputs1 grows tier2 resident41 (2,565,024resident pages+337,986incoming pages),
+reducing topology to0,0,1,2,2 without bottom rewrite; subsequent flush now
+1,0,1,2,2. No representative/full result yet. Same exact active native/service;
+no stop applies. Keep monitoring through cleanup/automatic report.
+Update16:07Z: LOAD COMPLETE5B/1395.05s=3,584,090inserts/s. E began16:07:08Z.
+Native2679070 and continuationv1nguxr9 unchanged. First optional upper-resident
+growth claim observed; no E conclusion yet. Monitor all200M/cleanup/report.
+Update15:48Z: native2679070/ticks67503491, wrapper2679067,
+cpu_io_begin_us1790264633133018; native load began15:43:53Z.
+At230s1,097,480,391/5B,4.771654M/s average,4.833473M/s recent60s;
+RSS2.233GiB. No E measurement yet. Same exact frozen candidate/continuation.
+Root /home/ubuntu/axiom-singleton-e-5b.20260924.4e23zmth,
+unit axiom-ycsb-eval-static-singleton-5b-4e23zmth.service,
+started15:42:48Z, runner2678745/ticks67497005; native pending standard prep.
+Frozen SHA e26ac66d9377dc22a65a4a3ac57c058686380fc46e531891f59136f8e8b08e02.
+Fresh5B+200ME, sharingON,16/96,608MiB,64KiBfloor,WALoff,FPR.025. Qualification
+mbvvuvll PASS/exit0 at15:42:45Z: load7,179,980/s,20ME307,755tx/s,64.9867s,
+cleanup0.954081s; small-scale qualification is not5B performance evidence.
+Continuation v1nguxr9/PID2677376 FULL_RUNNING and will report after cleanup.
+Monitor this exact native/full run; no stop applies. No heavy work or engine/
+helper/config edits during measurement. Root free1,192,148,992B. Parent OPEN.
+
+Historical 2026-09-24T15:41Z: V6 E NATIVE QUALIFICATION RUNNING.
+All 48 rebuilt engine gates PASS in qualified-v6-attempt3 (182.15s total),
+unchanged engine/test source fingerprint, policy ASan/UBSan PASS, 20 offline
+runner checks PASS. No test timeout change was needed. Engine SHA256
+e26ac66d9377dc22a65a4a3ac57c058686380fc46e531891f59136f8e8b08e02.
+Qualification /home/ubuntu/axiom-singleton-e-qualify.20260924.mbvvuvll,
+unit axiom-ycsb-eval-static-singleton-qualify-mbvvuvll.service,
+started15:40:28Z, runner2677373/ticks67482937; native pending standard prep.
+Detached continuation /home/ubuntu/axiom-singleton-e-followup.20260924.v1nguxr9,
+unit axiom-ycsb-eval-static-singleton-followup-v1nguxr9.service, PID2677376,
+NATIVE_QUALIFICATION. It advances a successful 10Mload+20ME to fresh5B+200ME
+sharingON then reports, same16/96,608MiB,64KiBfloor,WALoff,FPR.025.
+Monitor qualification, successor identity, full workload/cleanup/report. No
+heavy concurrent work, controls, source/config changes or stop authorization.
+The v5 stop is exhausted; its partial logs/manifests are frozen on root.
+Parent optimization/evaluation remains OPEN; representative v6 result pending.
+
+Historical 2026-09-24T15:34Z: V5 E USER-STOPPED; V6 APPLIED, TESTING.
+Exact stop request15:20:29Z bound to jq20q46r/unitstatic-endpoint-5b-jq20q46r,
+MainPID2554740/ticks67087875/native2555085/ticks67094362. Guard stopped it;
+permissions restored15:20:43Z, original processes absent. Continuation2mpsqqj1
+HALTED15:20:49Z without successor/retry. Exit143 is user-directed, not engine
+failure. No stop authority transfers to a replacement. Last complete E sample
+140,996,069/200M at1280s=110,153.18tx/s,98,086.05recent60s; no final/cleanup
+claim. All logs/results retained; STOPPED-RESULT.md records the prefix.
+V6 counts resident+incoming actual inputs consistently in planner/claim and
+removes hypothetical-upstream-growth vetoes. Batch fraction/full-feeder rule,
+bottom mass protection, foreground scan/Get policy and memory remain unchanged.
+47/48 gates passed in first2 attempts; fixture failed to isolate growth from
+newly eligible ordinary coalescing. Larger older siblings and a preinitialized
+routing partition now isolate the intended selected-value path; assertions
+inspect exact publication while an old-reader lease still holds the claim.
+qualified-v6-attempt3 is running. No active database benchmark. Next execute
+singleton_endpoint.py --launch after48/48PASS and source match;20 offline runner
+guards alreadyPASS. It qualifies10M+20ME then automaticallyruns fresh5B+200ME
+sharingON/report, identical16/96,608MiB,64KiBfloor,WALoff,FPR.025. It verifies
+the exact stopped predecessor and never reuses the exhausted stop authorization.
+Root headroom losslessly recovered from9inactive generated old test binaries;
+rootgzip verified, no source/log/result deletion. Parent remainsOPEN.
+
+Historical 2026-09-24T15:14Z: V5 E ON WORKLOAD RUNNING; next scheduling fix identified.
+Exact jq20q46r/native2555085, continuation2mpsqqj1 unchanged, no stop applies.
+Load complete:5B/1410.98s=3,543,630inserts/s. E at860s95,456,534/200M,
+110,995.97tx/s average,121,556.28recent60s. Scan fan-in remains~6–7 despite
+little compaction; no final result. One-source-plus-resident growth is blocked
+by source-count guards in planning AND claiming. Hypothetical upstream growth
+also vetoes real downstream optional work. Detailed bounded next implementation
+and invariants are in relative-sizing/DECISION.md15:14Z. Finish this frozen E
+through cleanup/automatic report before modifying engine or helpers. Then fix
+the actual-input counting and hypothetical veto, retaining batch amortization,
+bottom mass protection, point-only behavior and memory/correctness contracts;
+qualify and run the candidate rather than ending at this diagnosis. No new
+control, commit or push. Parent evaluation remains OPEN.
+
+Historical 2026-09-24T14:35Z: V5 E ON FULL5B ACTUALLY RUNNING.
+Update14:43Z:native2555085/ticks67094362,wrapper2555082,loadsince14:35:41Z,
+cpu_io_begin_us1790260541846076. At420s1.744B/5B,4.153M/savg; existing188GiB-
+inputloadmerge isdevicebusy (~3.01GiB/sread+3.16GiB/swrite). No E result yet.
+Samebinary/settings/continuation; monitorall5B+200ME/cleanup/report, no stop.
+Root /home/ubuntu/axiom-all-tier-e-5b.20260924.jq20q46r,
+unitaxiom-ycsb-eval-static-endpoint-5b-jq20q46r.service,started14:34:37Z,
+runner2554740/ticks67087875; nativependingstandarddeviceprep. FrozenSHAa2c3795...,
+fresh5B+200ME ON,16/96,608MiB,64KiBfloor,WALoff,FPR.025. Continuation2mpsqqj1/
+PID2553449 FULL_RUNNING, automaticreportaftercleanup. Qualificationoshjxyh_
+PASS14:34:27Z:20ME254,925tx/s,78.4545s,cleanup0.968102s; not5Bperformance.
+No code/configchanges, heavywork, controls or stoprequests. Monitor40–50s and
+finishthisexactfullrun/resources/FPR/cleanup/report. Parent remainsOPEN.
+
+Historical 2026-09-24T14:32Z: V5 E ON QUALIFICATION ACTUALLY RUNNING.
+Root /home/ubuntu/axiom-all-tier-e-qualify.20260924.oshjxyh_,
+unitaxiom-ycsb-eval-static-endpoint-qualify-oshjxyh-.service,started14:31:56Z,
+runner2553446/ticks67071816; nativependingdeviceprep. SamefrozenSHAa2c3795...,
+10Mload+20ME ON. Detached2mpsqqj1/PID2553449 advances success to fresh5B+E200M
+thenreports; unitaxiom-ycsb-eval-static-endpoint-followup-2mpsqqj1.service.
+No controls, enginechange, retries or stoprequests. 16 offlineguardsPASS.
+Rootheadroomrecovered losslessly; no results/logs/source deleted. FullE identity
+willappear in qualificationnext-run.json/continuationstatus. Monitorthrough
+allwork/cleanup/report; shortqualification is not performanceevidence.
+
+Historical 2026-09-24T14:24Z: V5 ON MIXED COMPLETE/PASS; next E ON qualification.
+fk6gz73v native exit0; dGchMfa2 COMPLETE14:22:50Z, both services inactive.
+Exact5Bload3,551,300/s;1Bmixed489,123tx/s (+13.53% v3ON), cleanup8.37397s,
+includingcleanup487,129.08tx/s (+13.40%). MixedCPU39.38537us/tx, read4715.327GiB,
+write363.646GiB (-31.3%); HWM8.147221GiB. Scan8.28runs/10.67pages; zeroerrors,
+no mixedbottomrewrite. FPR2.3347%,routing10.933843bpeexclfences. Finalgeometry/
+native/manifestsPASS. See relative-sizing/DECISION.md and exact RESULTS.md.
+Single trial, not statistical/general-workload proof. Parent remains OPEN.
+Next qualify/run samefrozenSHAa2c3795... fresh5B+E200M sharingON. This tests low-
+write/high-scan accumulation, not a new control. Same16/96,608MiB,64KiBfloor,
+WALoff,FPR.025. Completed fk6gz73v is scratchpredecessor; no stop applies.
+No furtherenginechange or commit/push. Recover slightrootheadroom losslessly,
+then native qualification/full E through a fresh tracked continuation.
+
+Historical 2026-09-24T13:24Z: FULL V5 SHARING-ON ACTUALLY RUNNING.
+Update14:07Z:1080smixed~527.070M/1B,488,028avg/446,652recenttx/s. A24.3GiB-
+input tier2 promotion completed12.18s into a thirdpenultimate resident; bottom
+untouched. Lastscan7.697runs,zeroerrors,RSS7.701GiB. Finishremainingworkload/
+cleanup/report, same2491068/dGchMfa2. Notfinalperformanceacceptance.
+Update13:57Z:510smixed~255.781M/1B,501,532avg/486,363recenttx/s; RSS7.739GiB.
+Bothnewupperedges0->1and1->2 committed. Recent~7.2–8.2runs/scan,zeroerrors.
+No finalresult/acceptance; same2491068/dGchMfa2. Finish/reportthisexactrun.
+Update13:49Z:LOADCOMPLETE5B/1407.93s=3,551,300/s; mixedstarted~13:48:24Z.
+New uppergrowth actuallycommittedsource1->destination2:fourincomingruns
+1,023,676pages+resident1,703,387pages,reference-tier3,bottomuntouched. This
+verifiesactivation,notperformance. Same2491068/frozenSHA/settings/queue; finish
+all1Bmixed+cleanup+automaticreport. No stop/control/config/sourcechange.
+Update13:34Z: same native2491068, load520s2.08462B/5B,4.00889M/s avg,
+4.33265M/s recent. Existing~188GiB-input load oversized-resident merge committed
+~13:32:05Z after device-busy insertion wait. RSS3.591GiB. No mixed results yet;
+source/config frozen, no stop. Continue exact fk6gz73v through automatic report.
+Update13:25Z: native2491068/ticks66669867,wrapper2491065,
+runner2490839/ticks66663381;started13:23:52Z;loadstart13:24:56Z,
+cpu_io_begin_us1790256296886767. First10s72.563M/5B,7.256M/s opening prefix.
+Startup bothsharingON/all_disk_tiers verified. No finalresult or performance
+acceptance; monitor through mixed/cleanup/reporter with source/config frozen.
+Root /home/ubuntu/axiom-relative-sizing-5b-on.20260924.fk6gz73v
+Unit axiom-ycsb-eval-static-sizing-5b-fk6gz73v.service
+SHAa2c3795ba597c2baf7850691b5adeb30ee43c3ee6d6975d61ad918b9381977c8,
+fresh5B+1Bmixed ON;16/96,608MiB,64KiBfloor,WALoff,FPR.025 unchanged.
+Detached dGchMfa2 continuation FULL_RUNNING13:23:52Z; final report automatic.
+Native load pending during standard device prep at13:24:20Z. Record runner/
+native identity from tracked-service.status; no stop applies. Qualification
+3u6yf1yi PASS13:23:51Z (10Mload7.604M/s,20Mmixed723,109tx/s,cleanup1.37904s),
+not5Bperformance evidence. Monitor40–50s, finish this exact full run, inspect
+scan fan-in and total maintenance/CPU/cleanup/FPR versus existing v3ON/v4ON.
+No source/config changes, concurrent storage job or new control. Parent open.
+
+Historical 2026-09-24T13:23Z: V5 SHARING-ON NATIVE QUALIFICATION RUNNING.
+Root /home/ubuntu/axiom-relative-sizing-qualify-on.20260924.3u6yf1yi
+Unit axiom-ycsb-eval-static-sizing-qualify-3u6yf1yi.service
+Started13:22:11Z; runner2489905/ticks66653274; native pending during prep.
+10Mload+20Mmixed ON, finalSHAa2c3795ba597c2baf7850691b5adeb30ee43c3ee6d6975d61ad918b9381977c8.
+Continuation /home/ubuntu/axiom-all-tier-followup.20260924.dGchMfa2,
+unit axiom-ycsb-eval-static-sizing-all-tier-followup-dgchmfa2.service,
+MainPID2490089, advances only successful qualification to identical frozen
+5B+1Bmixed ON then reports automatically. No stop, new control or retry.
+Monitor40–50s and record exact full successor; no further engine/source changes
+or concurrent heavy work. Short qualification is not performance evidence.
+
+Historical 2026-09-24T13:22Z: FINAL V5 qualified; native launch next.
+48/48 rebuilt engine gates PASS139.49s, unchanged source fingerprint; final
+SHA a2c3795ba597c2baf7850691b5adeb30ee43c3ee6d6975d61ad918b9381977c8.
+Transition cleanup now precedes claim release. Policy ASan/UBSan PASS;
+16 offline queue/report and9 parser tests PASS. Start10M+20M sharingON native
+qualification then exact same binary fresh5B+1Bmixed through detached
+coalescing_followup.py; completed7ly_i_ar is predecessor, fnbe6thc reference.
+No performance acceptance yet. No new control, stop, commit or push.
+
+Historical 2026-09-24T13:16Z: V5 all-tier growth implementation, not yet benchmarked.
+User clarified growth at any tier. Production path now covers every disk edge
+including complete L0 generations, local next-tier size reference, batched
+resident rewrites, whole-topology scan/Get pressure/cost, and independent
+selected-value transition records. No additional routing bits; required upper
+load scheduling and bottom mass guard preserved. Focused tests 3/3 PASS in
+94.85s, 16 offline queue/report + 9 parser tests PASS. Full 48 rebuilt engine
+gates running as qualified-v5-*. Before freezing, tighten transition cleanup
+to precede claim release, then requalify final binary. Next native run is
+sharing ON, fresh5B+1Bmixed, same 608MiB/64KiBfloor/WALoff/FPR.025/16+96;
+completed v4 7ly_i_ar is the storage predecessor, v3 ON fnbe6thc the primary
+performance comparator. No active benchmark, new control, stop, commit or push.
+Detailed decision/invariants: 20260924-relative-sizing/DECISION.md.
+
+Historical 2026-09-24T12:50Z: V4 FULL ON COMPLETE/PASS; optimization remains open.
+Root /home/ubuntu/axiom-relative-sizing-5b-on.20260924.7ly_i_ar; native exit 0,
+GuGaJRkg continuation COMPLETE at 12:45:16Z; no active benchmark. Exact 5B load
+3,460,210/s; 1B mixed 427,007 tx/s, cleanup 15.551s, including cleanup
+424,190.57 tx/s. Sharing ON: 64 KiB obligatory cache plus 608 MiB pipeline.
+Against v3 ON: scans 10.37 -> 8.36 runs, 12.56 -> 10.45 pages, but CPU/tx
+41.75995 -> 48.95079 us and writes 529.512 -> 1091.700 GiB. Throughput slightly
+lower (430,813 -> 427,007), not an accepted performance win. HWM 8.193047 GiB,
+FPR 2.3347%, routing 10.753606 bpe excluding fences; zero errors; no mixed
+bottom rewrite. See complete RESULTS.md and DECISION.md for comparison.
+Next: inspect measured fold sizes and destination ownership, then implement
+the cheapest supported way to coalesce small inputs without repeated large
+young-resident rewrites. Do not stop at this failed candidate or launch a new
+control. All sizing changes remain uncommitted after checkpoint 8fd9533.
+
+Historical 2026-09-24T11:41Z: V4 FULL ON RUNNING, native qualification PASS.
+Update12:33Z:1640smixed,~709.954M/1B,432,899avg/421,319recent;scan8.30runs,
+zeroerrors. Native2370291 and continuationGuGaJRkg unchanged. Finish/report
+this exact run; no stopping or new control. Lowerfan-in is not yet a speedup.
+Update12:26Z:1210smixed,~522.835M/1B,432,095avg/427,001recenttx/s. Latest
+scan8.20runs/10.27totalpages;zeroerrors. Fullresult/CPU/I/O/cleanup stillpending;
+reducedfan-in alone is not an overall performancewin. Same2370291/GuGaJRkg.
+Update12:15Z:540smixed,~225.661M/1B,417,890avg/462,075recenttx/s. Last60s
+8.049runs/scan,zeroerrors; newtwo-run subfraction folds demonstrablycommit
+withouttouchingbottom. SharingON reverified for user. No finalresult yet.
+Update12:07Z: LOAD COMPLETE5B/1445s=3,460,210/s; mixedstart12:05:45Z.
+At50s~4.935M/1B,98,696tx/s opening average. Same native2370291; no final result.
+Root /home/ubuntu/axiom-relative-sizing-5b-on.20260924.7ly_i_ar,
+unit axiom-ycsb-eval-static-sizing-5b-7ly-i-ar.service,started11:40:36Z.
+Runner2370027/ticks66043768;native2370291/ticks66050268,wrapper2370288;
+loadstart11:41:40Z,cpu_io_begin_us1790250100907184. At20s118.497M/5B,
+5.925M/s. No mixed result yet. This is the active identity, not fnbe6thc.
+SHA6b1c7b05db46cd65900b5f9e53693f3d717f8e66aa8a19d30755a0ee0bcb4990.
+Fresh5B+1Bmixed ON;608MiB/64KiBfloor/WALoff/FPR.025/16load96run unchanged.
+Continuation GuGaJRkg / PID2369305 FULL_RUNNING will report after completion.
+Qualification5t9sldhf completed10Mload/20MmixedPASS; no full result yet.
+Monitor40–50s. No stop request, source/config change or competing storage job.
+
+Historical 2026-09-24T11:39Z: v4 native qualification RUNNING; full continuation active.
+Root /home/ubuntu/axiom-relative-sizing-qualify-on.20260924.5t9sldhf,
+unit axiom-ycsb-eval-static-sizing-qualify-5t9sldhf.service,started11:38:52Z,
+runner2369120/ticks66033349.10M+20M mixed ON, SHA6b1c7b05db46cd65900b5f9e53693f3d717f8e66aa8a19d30755a0ee0bcb4990.
+Continuation /home/ubuntu/axiom-coalescing-followup.20260924.GuGaJRkg,
+unit axiom-ycsb-eval-static-sizing-coalescing-followup-gugajrkg.service,
+MainPID2369305. It qualifies then runs/reports fresh5B+1Bmixed ON, unchanged
+608MiB pipeline/64KiB floor/WALoff/FPR.025/16load96run.48/48 engine gates,
+policy sanitizer,16offline checks PASS. Source/binary frozen. No stop request.
+Monitor40–50s; native qualification is not performance evidence. Parent open.
+
+Historical 2026-09-24T11:31Z: v3 ON finished/PASS; v4 scan coalescing being implemented.
+Exact5B load3,582,560/s,1B mixed430,813tx/s vsold431,642;cleanup6.63862s,
+HWM8.246166GiB,mixedwrites529.512GiB vs1493.603. But10.37runs/12.56pages
+per scan vsold8.02/10.03. User clarified: fold into still-small residents and
+keep run count low, not simply prevent compaction. Remove v3's partial-input
+fraction veto while preserving bottom mass guard and existing foreground
+pressure/full-cost ranking. Add real partial-subfraction growth tests, qualify,
+then launch fresh5B+1Bmixed sharingON candidate; no new control. No active run.
+Run fnbe6thc native exit0. Reporter failed on missing explicit elastic opt-in;
+fixed with unit test and successfully produced immutable RESULTS/manifests.
+RxopjEh3's original HALTED report receipt is preserved; not a DB failure.
+Details/decision: bench/checkpoints/20260924-relative-sizing/DECISION.md.
+Pre-change commit8fd9533 remains HEAD; subsequent changes are uncommitted.
+
+Historical 2026-09-24T10:21Z: FULL SHARING-ON CANDIDATE RUNNING.
+Update10:45Z:5Bloadcomplete1395.65s/3,582,560inserts/s; mixedbegan10:45:25Z.
+The exact1B mixed result/resources/cleanup/FPR remain pending. No stop request.
+Root /home/ubuntu/axiom-relative-sizing-5b-on.20260924.fnbe6thc,
+unit axiom-ycsb-eval-static-sizing-5b-fnbe6thc.service, started10:21:05Z,
+runner2261843/ticks65566637; native2262074/ticks65573123,wrapper2262071,
+cpu_io_begin_us1790245329447115/native load started10:22:09Z. At60s316.009M/5B,
+5.267M inserts/s. Startup confirms both sharing and the full-feeder policy.
+Same frozen v3 SHA747fcfd71fd7de42549f2414d268f5394a8b5fe183867e1c1fbba290224f406f,
+fresh5B+1Bmixed ON,16/96,608MiB,64KiBfloor,WALoff,FPR.025.
+Qualification0aaa7bma PASS:10Mload7.625M/s,20Mmixed714,366tx/s,cleanup1.36094s.
+ContinuationRxopjEh3/PID2261213 is FULL_RUNNING and will report the exact full
+successor automatically. No stop request or retry. Monitor every40–50s through
+completion, evaluate against the existing old ON reference431,642tx/s including
+all work/resources/FPR, then continue the parent objective. No new control.
+
+Historical 2026-09-24T10:19Z: v3 q1x5xi4s OFF COMPLETE/PASS, report verified.
+5B load 3,597,220/s; 1B mixed 371,045 tx/s (+1.88% vs old off); cleanup 7.41868s.
+HWM 8.102676 GiB; mixed CPU 45.03188us/tx, reads6451.883GiB/writes457.393GiB.
+Writes -80.04%, CPU/tx -5.67%, HWM -18.76%. No mixed bottom rewrite. FPR2.335%
+within2.5%target; one1.384B bottom run K37, other non-L0 runs K38/global38.
+Scan fan-in10.05 vsold7.20; actual work/resource tradeoffs in full RESULTS.md.
+Single-trial throughput is not a statistical claim. Parent is NOT complete.
+
+Sharing-ON qualification launched 10:19:23Z:
+/home/ubuntu/axiom-relative-sizing-qualify-on.20260924.0aaa7bma
+unit axiom-ycsb-eval-static-sizing-qualify-0aaa7bma.service,
+runner2261063/ticks65556477; native pending during standard device preparation.
+Exact same SHA747fcfd71fd7de42549f2414d268f5394a8b5fe183867e1c1fbba290224f406f,
+16/96 clients,608MiBpipeline,64KiBfloor,FPR.025,WALoff. Only sharing switched ON.
+Continuation /home/ubuntu/axiom-relative-sizing-shared-followup.20260924.RxopjEh3,
+unit axiom-ycsb-eval-static-sizing-shared-followup-rxopjeh3.service,PID2261213,
+advances successful10M+20M qualification to fresh5B+1B ON and final report.
+Read its status.json/qualification next-run.json for full identity. No stop
+request, retry or new control. Existing on-reference reused. Completed off
+scratch was reinitialized; all evidence preserved and user informed.
+Next: monitor ON through full completion/resources/FPR, then advance the parent
+evaluation or address any measured remaining regression. Do not stop at launch.
+
+Historical 2026-09-24T09:58Z: v3 q1x5xi4s is approximately 560.385M / 1B mixed
+transactions complete, 373,590 tx/s average / 442,585 recent. Same unit, source,
+binary and native PID 2199808 recorded below. Optional full-feeder growth has
+actually activated below the old fraction gate; no mixed bottom rewrite seen.
+The load result is 3,597,220 inserts/s. Full performance acceptance is pending;
+followup 6CM3enr1 remains FULL_RUNNING and reports this exact run on completion.
+No stop request, retry or new control is authorized by these historical notes.
+Next: finish and compare end-to-end performance/resources/FPR, then continue
+the primary sharing-on candidate and broader evaluation as supported by results.
+The older entries below are history, not current process state.
+
+Current 2026-09-24T09:35Z: V3 LOAD COMPLETE; FULL1B MIXED ACTIVE.
+Root /home/ubuntu/axiom-relative-sizing-5b.20260924.q1x5xi4s,
+unitaxiom-ycsb-eval-static-sizing-5b-q1x5xi4s.service, launched09:09:15Z,
+runner2199526/ticks65135715; native2199808/ticks65142205,wrapper2199805,
+cpu_io_begin_us1790241020273227/native09:10:20Z. Load1389.96s/3,597,220inserts/s.
+Mixedbegan09:33:30Z;at60s~11.921M/1B,198,678tx/s. Startupfull-feederflagverified.
+SHA747fcfd71fd7de42549f2414d268f5394a8b5fe183867e1c1fbba290224f406f.
+Fresh5B+1BmixedOFF,same16/96,608MiBpipeline,64KiBcache,WALoff,FPR.025.
+Qualificationnjl88w3i PASS09:09:14Z:10Mload6.877M/s,20Mmixed640,707tx/s,
+cleanup1.10015s. No performanceacceptance yet. Continuation6CM3enr1 watches
+and reports this fullrun. No stop request applies; no newcontrol/retry queued.
+Next monitorfullrun/cleanup,verifyfull-feederactivation/nohugebottomrewrite,
+comparethroughput/resources/FPR to oldM1off and firstsizingcandidate.
+
+Historical v3 qualification:
+Root /home/ubuntu/axiom-relative-sizing-qualify.20260924.njl88w3i,
+unitaxiom-ycsb-eval-static-sizing-qualify-njl88w3i.service, launched09:07:31Z,
+runner2198508/ticks65125240. SHA747fcfd71fd7de42549f2414d268f5394a8b5fe183867e1c1fbba290224f406f.
+Nativependingat09:08:02Z duringnormaldeviceprep/quiet. No stop request.
+48gates114.99s PASS plusASan/UBSanpolicyPASS; sourcefingerprintsverified.
+Continuation6CM3enr1 willlaunchfresh5B+1BmixedOFFONLYafternativequalification
+succeeds. Readcontinuationstatus.json/successor for newfullidentity. No duplicates.
+
+First sizing candidate (completed, not performance-accepted):
+First finished09:04:06Z exit0/validationPASS,report/manifestsverified. Load3,592,990/s;
+1Bmixed336,990/s vsold364,208 (-7.47%),cleanup7.56947s,HWM8.026268GiB,
+writes390.363GiB vs2291.581 (-82.97%),but11.92runs/scan vs7.20 andmore
+readIO; CPU/op effectivelyunchanged. NOT accepted as final performance fix.
+FPR2.3356% within2.5%target;one1.386BbottomrunK37,allothernonL0K38/global38.
+Firstroot RESULTS.md and comparison.json preserve complete evidence. No postload
+bottom rewrite. Full-feeder admission revision source nowbuilding/testing48gates
+under existing continuation since09:04:20Z; no benchmark runs concurrently.
+
+Continuation identity (still active):
+Detached continuation root /home/ubuntu/axiom-relative-sizing-followup.20260924.6CM3enr1,
+unitaxiom-ycsb-eval-static-sizing-followup-6cm3enr1.service, MainPID2167365,
+started08:43:22Z, now BUILDING_AND_TESTING_V3. It reports the exact first run below,
+then builds/tests qualified-v3 (48gates), qualifies10M+20M and runs fresh5B+1B
+mixedOFF automatically only on success. No retries, stops, controls or concurrent
+build/storage benchmark. Read its status.json for successor root/unit once launched.
+Current source is v3, NOT the frozen first binary: full feeder can compete under
+scan pressure even below the25%growth fraction. First run exposed an actual
+8-run21.5%batch waiting for upstream capacity, scanfan-in~18 and lowwriteIO.
+Bottom size guard, partial-batch bound, full resident cost, point-only behavior,
+ownership/durability/memory unchanged. Pure/real engine tests added butNOT RUN
+yet; seven offline launcher/continuation testsPASS. See relative-sizing/DECISION.md.
+
+First full candidate (completed09:04:06Z; historical launch identity):
+Root /home/ubuntu/axiom-relative-sizing-5b.20260924.rz9ucaie
+Unit axiom-ycsb-eval-static-sizing-5b-rz9ucaie.service
+Launched07:50:12Z, runner2112686/ticks64661335; native2112866/ticks64667828,
+wrapper2112863,cpu_io_begin1790236276501411 (native07:51:16Z).
+Load1391.6s/3,592,990inserts/s, versus existingM1-off3,467,120/s (+3.63%,
+single trial). Mixed began08:14:28Z; at60s~7.873M/1Blogicaltransactions,
+131,223tx/s. At1730s~605.303M/1B,349,886average/324,221recent60s.
+Required95.56GB-input penultimate growth merge crossed the phase
+boundary and completed54.60s, bottom unchanged. Still RUNNING; no stop request.
+Same qualified SHAe24d83471cc05b819b50413e36a602c3afbb4db167a75237bc4ad0b9ca68d504.
+Fresh5Bload+1Bmixed, sharingOFF,16load/96workload,608MiBpipeline,64KiBcache,
+WALoff,targetFPR.025. Native identities are in that root/tracked-service.status.
+Qualification aj6m11yr completed07:50:09Z exit0/validationPASS/permissionsPASS:
+10Mload6,824,870/s;20Mmixed640,190tx/s;cleanup1.16114s. Not a5Bperformance claim.
+Detached queue successfully launched the full candidate (next-run.json).
+No stop request applies. Continue40-50s updates, topology/total-work validation
+and comparison with existing M1-off364,208/on431,642; no new control.
+
+Historical 2026-09-24T07:48Z: ALL48 FINAL GATES PASS; NATIVE QUALIFICATION ACTIVE;
+FULL5B QUEUED AFTER SUCCESS. Checkpoint before change is `8fd9533`.
+Candidate SHA e24d83471cc05b819b50413e36a602c3afbb4db167a75237bc4ad0b9ca68d504.
+Root /home/ubuntu/axiom-relative-sizing-qualify.20260924.aj6m11yr
+Unit axiom-ycsb-eval-static-sizing-qualify-aj6m11yr.service
+Runner2111767/startticks64650853, launched07:48:27Z; native not yet started
+at07:48:38Z (same fresh-format/quiet preparation as references).
+Detached queue axiom-ycsb-eval-static-sizing-queue-aj6m11yr.service PID2111891
+runs prepare.py --await-full on the exact qualification. It advances ONLY
+after validated success and freezes the same binary/config; no auto retry or
+stop. Full run identity will be in qualification/next-run.json and full-queue.log.
+Qualification10Mload+20M mixed, then fresh5B+1Bmixed, sharingOFF,64KiBfloor,
+608MiBpipeline,16load/96workload,WALoff,FPRtarget.025,unchangedrecordformat.
+Stopped E scratch is replaced under standing disposable-DB permission; all E
+logs/status/stop receipts and stopped-results.sha256 preserved. Old E stop
+authorization exhausted, no stop request applies to candidate or queue.
+Monitor every40-50s through full completion, resource/geometry verification
+and comparison. No performance improvement claimed yet. E/F controls cancelled.
+
+Historical 2026-09-24T07:44Z: checkpoint committed as `8fd9533`; relative-sizing
+candidate implemented in `bench/checkpoints/20260924-relative-sizing/DECISION.md`.
+Dedicated real8/4/2 fold/reopen/crash test and48 broader gates passed. Final
+claim-time size revalidation added; exact final rebuild+48gates RUNNING under
+qualify.py, logs qualified-v2-{build,gates}.log. No benchmark active yet.
+E/F queue remains cancelled. No benchmark active. Next: deterministic policy,
+real four-way fold/recovery gates, then representative candidate against the
+existing mixed baselines. Do not stop at build or launch.
 
 Update 2026-09-24T07:15Z: USER STOPPED E; F CANCELLED; COMMIT BEFORE ENGINE FIX.
 User: "Stop this stupid control. Implement the fix." Stop request observed

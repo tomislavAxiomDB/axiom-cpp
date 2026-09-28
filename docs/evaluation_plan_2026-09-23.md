@@ -190,6 +190,13 @@ in sampled telemetry and reconstructed geometry, never assume unobserved peaks.
 
 ## 6. Execution matrix and order
 
+User ordering update2026-09-25: finish the missing F sharing comparison, then
+go directly to the continuous-workload transition experiment ("target3" in
+the presented schedule; Stage2 below). Defer the standalone scan-mix sweep.
+Use the current close-fixed policy for F OFF/ON since the old F ON predates
+the compaction changes. The explicitly explained comparability gap and user
+approval are recorded in20260925-f-and-transitions/README.md.
+
 ### Stage 0 — freeze, qualify, preserve
 
 Inventory existing baselines and competitor recipes. Freeze source/binary/config
@@ -225,6 +232,23 @@ sharing-on runs can supply initial controls with run-variation caveats; repeated
 headline trials below test robustness. Do not turn an initial single pair into a
 statistical claim. Record existing RMW latency instrumentation limitations.
 
+September25 checkpoint: the user's requested latest-build E-off -> M1-off
+sequence is complete and validated, using frozen v10 ac433c1d...2796 on both
+sides. E on/off=141,750/110,050tx/s; M1 on/off=491,350/431,692tx/s, or
+489,565/417,175 including cleanup. M1 off admitted an additional penultimate
+same-tier merge after foreground completion (80.614s cleanup versus7.421s on).
+Independent streams/topologies and that cleanup difference remain explicit.
+See ACTIVE.md and the exact run RESULTS.md files; this closes these requested
+engineering-mechanism ablations, not all missing controls or Stage1 sensitivity.
+
+Subsequent close-admission correction was verified on fresh5B +1B mixed/OFF
+(`axiom-close-m1-off.20260925.0ci6i5wg`): 440,241tx/s, 7.69942s cleanup,
+438,754.400476tx/s including cleanup, HWM7.914658GiB. Zero new optional
+admissions after close, zero cleanup compaction I/O, required final flush
+completed, native/results validation PASS. Compare previousOFF431,692tx/s and
+80.6138s cleanup with independent-stream/topology caveats. This completes the
+requested representative lifecycle check, not the remaining evaluation matrix.
+
 Scan interference: M1 variants at 1%, 5%, 10%, 25% scans, with the remaining
 operation proportions scaled from M1's non-scan mix. Use the no-scan endpoint
 as well. Keep scan length fixed initially; then vary scan length with short,
@@ -248,6 +272,27 @@ Measure time to grow/reclaim cache, writer progress and tail latency during
 reclamation, scan/point-read interference, optional fold admission, backlog and
 recovery after each burst. A rising throughput alone is not proof of adaptation.
 
+September25 checkpoint: the first5B continuous sequence is complete on all
+three engines plus AxiomOFF, with the separately requested fixed-build AxiomON
+sequence also complete. Full initial comparison and status-only Splinter artifact
+incident disclosure are in20260925-f-and-transitions/initial-transition-comparison.md.
+The short-burst campaign is complete and validated at
+/home/ubuntu/axiom-burst-phases.20260925.lqc1bp_g: C300/A30/C150/A30/C150/A30/
+mixed300/C300 seconds, after small native shape qualification. It reuses the
+qualified frozen engines, fixes only future runner restoration bookkeeping, and
+does not implement or claim moving-hot-set coverage. See BURSTS.md and ACTIVE.md.
+
+User September25 next-stage authorization: run moving-hot-set evaluation using
+a published basis if available. Selected Orthus FAST2021 Section6.3.2: read-only
+YCSB-C with Zipfian theta0.8 and abruptly reversed popularity. Our scaled
+adaptation uses fresh5B,96workload clients, three300s phases forward/reverse/return,
+retaining hashed uint64be keys (scattered popularity, not physical hot ranges).
+Exact distribution, invariants, differences and recovery criteria are in
+20260925-f-and-transitions/LOCALITY.md. Common-driver implementation and directed
+gates passed; detached queue0kljrx8r qualifies all native bindings before5B
+AxiomON/OFF, Rocks and Splinter. No engine-library changes. See ACTIVE.md for
+current identities/results; this paragraph is not a completion claim.
+
 ### Stage 3 — latency/throughput curves and concurrency
 
 Add a common independently scheduled request generator with bounded queueing,
@@ -262,7 +307,62 @@ application scenario or present the complete curves without an arbitrary winner.
 Report p99/p99.9 and maximum sustainable throughput at common targets. Sweep
 client/worker counts (16, 32, 64, 96 as supported) separately from arrival rate.
 
+Priority override2026-09-26T17:23Z: user prioritizes MixGraph over remaining
+worker/cache/ablation/sensitivity sweeps. Preserve the active Rocks32 mixed arm;
+after it, build/qualify the shared MixGraph driver and run three fresh5B arms.
+The five old coordinators were deferred with exact identity receipts in
+/home/ubuntu/axiom-mixgraph-priority.20260926.19uswmyx; no active DB process
+was stopped.46 remaining trials (7worker,12cache,12variable,9scan-cache,6missing)
+are deferred, not canceled or completed. Their older queue descriptions below
+are historical; ACTIVE.md and the new MixGraph service determine live order.
+Worker coverage:16and96 C/mixed complete on all3;32C complete on all3;
+32mixed Axiom complete, Rocks active, Splinter deferred;64 all deferred.
+See20260926-frontier-and-realism/MIXGRAPH.md for frozen model adaptations,
+generator/native gates and the initial six-step100/200/350/500/350/200k demand.
+
+September26 checkpoint: initial96-worker C/mixed six-step curves complete and
+validated on all3engines. Reports:20260926-offered-load/c-results.md and
+mixed-results.md. First low-rate step includes post-load debt; keep it distinct
+from settled capacity. Worker-only16/32/64 extension is a tracked serial queue
+with native shape gates, using the same frozen binaries and schedules and
+reusing96-worker controls. WORKERS.md and ACTIVE.md hold exact launch/state.
+This is not completion of concurrency scaling or the broader evaluation.
+
 ### Stage 4 — memory/data frontier and variable records
+
+September26: a tracked larger-cache successor is queued behind the worker
+sweep, rootaxiom-cache-frontier.20260926.mrcqggdj. It first builds/qualifies the
+explicit cache settings, then runs12fresh5B C/mixed curves at two larger
+capacities per engine, reusing the completed96-worker low-memory points.
+Actual HWM, not nominal cache capacity, defines the plotted memory point.
+Rocks uses size-appropriate sharding, an explicitly coupled tuning change;
+do not call its capacity comparison a pure byte-only ablation. This initial
+slice leaves scan endpoints and all realism/aging/correctness stages open.
+
+September26 continuation: equal-mean variable-value study is also genuinely
+queued, behind that cache frontier, rootaxiom-variable-records.20260926.pnlth5cv.
+Its guarded successor first compiles/qualifies the shared driver, native content/
+grow-shrink/reopen behavior and generator headroom, then12fresh5B C/mixed curves:
+uniform16..224 and discrete long-tail40..1032, each mean120field bytes, all3engines.
+Original low-memory settings and96workers retained. Per-client size distributions,
+byte conservation and size-grouped native latency added; old constant controls
+reused with instrumentation caveat. See20260926-frontier-and-realism/VARIABLE-RECORDS.md
+and ACTIVE.md. No variable native test or5B arm has run at queue submission.
+
+The scan-heavy cache endpoint is also queued afterward, root
+axiom-scan-frontier.20260926.wycutoc4: nine fresh5B E curves across the same
+three cache points and engines,25k–200k offeredtx/s, constant records and existing
+cache-frontier binaries. One short native E-shape qualification per engine;
+no new engine compilation or adjacent C/mixed control. SeeSCAN-FRONTIER.md.
+This queues coverage; it is not a measurement-completion claim.
+
+A missing-Get successor is queued after scan-cache, root
+axiom-missing-gets.20260926.hupxcxe5: six fresh5B C curves at10%/50% expected
+absence on three engines. New common status bookkeeping requires deferred
+directed/native/reopen/generator gates. Stored/hit keys stay8bytes; negative
+queries append one byte for proven absence, an explicit query-width confound.
+Reuse0% controls with driver caveat, do not claim native qualification or
+completed measurements from submission. SeeMISSING-GETS.md and ACTIVE.md.
 
 At 5B, obtain at least three feasible total-memory points spanning the existing
 tight budget and larger budgets. Calibrate full-process memory, not merely cache
@@ -288,6 +388,18 @@ the requested target. Unsupported length/range limits must be measured/reported.
 
 ### Stage 5 — production-derived workload
 
+September27 checkpoint: initial MixGraph-derived Prefix_dist comparison is
+complete on fresh5B AxiomON/Rocks/Splinter, all native/output/generator gates
+PASS, identical offered stream. Report:
+`bench/checkpoints/20260926-frontier-and-realism/mixgraph-results.md`.
+Six180s stepped100/200/350/500/350/200k demand; not a literal paper diurnal
+profile. At500k offered, deadline-completed420,214/325,429/291,782tx/s, with
+15.889%/34.845%/41.574%rejections and lifetimeHWM7.988/9.899/8.644GiB.
+Splinter wins load; Axiom does not win every p99 tail. No unqualified claim of
+rejection-free sustainability or statistical significance. Coordinatorotas8dp2
+is inactive/complete, no successor queued. Broader profile coverage, repetitions,
+aging and correctness/durability remain open;46 older sensitivities stay deferred.
+
 Implement MixGraph-style common-driver profiles from the published FAST '20
 model: Get/Put/Seek mix, key-range locality, variable value and iterator lengths,
 and time-varying offered load. Preserve the cited parameter set and all changes
@@ -300,6 +412,52 @@ YCSB binding for another. Verify seeks/scans return equivalent records/bytes.
 Run a small fidelity qualification, then representative 5B trials.
 
 ### Stage 6 — sustained aging, cleanup and restart
+
+September27 completion23:43Z: the growth/variable-KV extension below is now
+complete/PASS on all three engines. All 18 generator gates pass, identical
+offered stream8670319918756205816. Final report:
+20260926-frontier-and-realism/growth-variable-results.md. Splinter needed a
+guarded continuation after a pre-native capacity-metadata mismatch; the refusal,
+fix, unchanged qualified engine and preserved original results are disclosed.
+At500k offered, deadline tx/s355,407/245,993/203,067 for Axiom/Rocks/Splinter;
+process-exit HWM9.456/11.975/9.373GiB (Splinter observed live peak9.381GiB).
+Splinter wins load. Axiom's intermittent final-step queueing is an unresolved
+latency weakness; current post-hoc resource analysis must not assume compaction
+causality. This completes the requested extended sweep, not repetitions,
+post-aging reopen, new-key point locality, or the comprehensive evaluation.
+
+September27 continuation15:12Z: the requested new-insert/variable-KV extension
+is implemented in the shared driver and qualified on all3 native adapters,
+including ordered content, interleaved scans, grow/shrink, clean reopen, exact
+accounting and750k/s generator headroom. Actual fresh5B Axiom launched15:11:39Z
+underaxiom-growth-variable.20260927.x0nnr9_k; Rocks/Splinter serial successors.
+Contract:GROWTH-VARIABLE-KV.md. Synthetic83/7/7/3Get/overwrite/insert/scan,
+16..256B keys and40..1032B initial/updated fields. Point selection remains on
+initial keys; scans see successful inserts. Same memory budgets, Splinter's
+disk-only arena2048GiB for the larger dataset. No5B completion claim yet.
+
+September27 completion: the two-hour MixGraph overwrite-aging reference below
+is complete/PASS on all three engines; coordinatorzhmxri2x inactive/exited0.
+Final report:20260926-frontier-and-realism/aging-mixgraph-results.md. Identical
+offered stream and all18 generator gatesPASS. At500k offered, deadline throughput
+420,198/312,767/284,462tx/s for Axiom/Rocks/Splinter; process-exit HWM
+8.037/9.919/8.841GiB. Preserve Splinter's slightly higher live proc/status reading
+and Axiom's worse500k Get p99. Extended growth/variableKV remains next work;
+this reference does not establish new inserts, variable keys or post-aging reopen.
+
+User override2026-09-27: initial horizon is TWO hours per engine, not six.
+User then selected MixGraph directly rather than the older mixed profile.
+Actual detached launch06:56:53Z:
+`/home/ubuntu/axiom-mixgraph-aging.20260927.zhmxri2x`, coordinator
+`axiom-ycsb-mixgraph-aging-zhmxri2x.service`. AxiomON -> Rocks -> Splinter,
+fresh5B, exact qualified MixGraph binaries, six1200s100/200/350/500/350/200k
+offered steps. `20260926-frontier-and-realism/AGING-MIXGRAPH.md` freezes this
+duration-only overwrite-aging reference. No growing-keyspace claim.
+User additionally requested new inserts and highly variable KV sizes. Preserve
+this as the immediate extended-realism follow-up: variable key lengths AND
+initial/updated value sizes, growing/shrinking overwrites, new inserts. Qualify
+shared generation, order/content/native limits before5B; do not silently change
+the published MixGraph model or call fixed48-byte keys variable-key coverage.
 
 Run overwrite-heavy and M1 histories long enough to cross multiple substantial
 compaction events and observe backlog/space trends. Use a six-hour initial

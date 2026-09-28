@@ -1,0 +1,11 @@
+{
+  "root": "/home/ubuntu/axiom-idle-tail.20260926.iowxiq_w",
+  "unit": "axiom-ycsb-eval-static-idle-tail-resume-iowxiq-w.service",
+  "continued_from": "/home/ubuntu/axiom-idle-tail.20260925.nj8x__44",
+  "reason": "validation parser used threadcount instead of runthreadcount",
+  "binary_sha256": "6377dd51beb76003ba172c66be58bae07bd48cc8fa29d4dec7667a8621ef2e93",
+  "no_stop_request": true,
+  "records": 5000000000,
+  "policy": "retain-bounded",
+  "no_new_control": true
+}

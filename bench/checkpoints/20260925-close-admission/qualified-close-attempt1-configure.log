@@ -1,0 +1,20 @@
+-- BIND_ROCKSDB - OFF
+-- BIND_AXIOM - ON (/home/ubuntu/axiom-rolling-oversized)
+-- ZSTD VERSION: 1.5.5
+-- CMAKE_INSTALL_PREFIX: /usr/local
+-- CMAKE_INSTALL_LIBDIR: lib
+-- ZSTD_LEGACY_SUPPORT defined!
+-- ZSTD_MULTITHREAD_SUPPORT is enabled
+-- Using the multi-header code from /home/ubuntu/axiom-cpp/build/_deps/nlohmann_json-src/include/
+-- BIND_LMDB - OFF
+-- BIND_LEVELDB - OFF
+-- BIND_WIREDTIGER - OFF
+-- WITH_ZLIB - ON
+-- Found ZLIB library
+-- WITH_SNAPPY - OFF
+-- WITH_LZ4 - OFF
+-- WITH_ZSTD - OFF
+-- WITH_BZ2 - OFF
+-- Configuring done (0.1s)
+-- Generating done (0.4s)
+-- Build files have been written to: /mnt/nvme1/axiom-oversized-build.XTR07bkE

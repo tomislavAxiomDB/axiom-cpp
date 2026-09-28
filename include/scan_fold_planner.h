@@ -2,6 +2,7 @@
 
 #include "preterminal_fold_policy.h"
 #include "scan_fold_policy.h"
+#include "rolling_fold_policy.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -26,13 +27,36 @@ struct ScanFoldLevel {
     // satisfy the normal ownership/recency path. Payload amortization below
     // is separate from this legality check.
     bool bottom_fold_legal = false;
+    // Rolling topology facts, already validated against immutable metadata.
+    // A blocked promotion must accumulate through its feeder instead.
+    bool rolling_growth = false;
+    bool promotion_blocked = false;
+    uint32_t fanout = 0;
+    // Ownership/recency permits a fresh-value resident replacement on this
+    // edge. Group sizing is evaluated only after all source tiers are priced.
+    bool grouped_resident_legal = false;
+    uint64_t largest_pages = 0;
+    bool sibling_coalescence_legal = false;
 };
 
 struct ScanFoldPlan {
     uint32_t source_tier = 0;
     ScanFoldPolicy::Target target;
     bool grow_resident = false;
+    // UINT32_MAX means the existing single-source plan. A grouped plan owns
+    // the complete contiguous range [first_source_tier, source_tier].
+    uint32_t first_source_tier = UINT32_MAX;
+    bool same_tier = false;
 };
+
+// The resident is a real input and disappears into the same output. A single
+// incoming run can therefore coalesce; a plain one-run promotion cannot.
+// Share this rule with claim validation so a legal plan is actually runnable.
+inline bool ScanFoldHasEnoughInputs(size_t incoming_runs, bool grows_resident,
+                                    size_t minimum_runs) {
+    return incoming_runs >= std::max(size_t{2}, minimum_runs) -
+        static_cast<size_t>(grows_resident);
+}
 
 // A scan-funded bottom rewrite must consume a geometrically substantial
 // cohort, not merely the arrival that occupied a second ID. At the existing
@@ -44,9 +68,34 @@ inline bool ScanBottomFoldAmortized(uint64_t bottom_pages, uint64_t incoming_pag
         incoming_pages >= bottom_pages / 2u + bottom_pages % 2u;
 }
 
+// Coalesce substantial siblings without promoting into the bottom. The
+// smaller siblings must form a geometric batch relative to the largest one;
+// a newly arrived tiny run is still grown independently by the existing path.
+// Traffic pressure and full rewrite cost remain separate admission tests.
+inline bool ScanSiblingBatchAmortized(uint64_t pages, uint64_t largest, uint32_t fanout) {
+    return fanout >= 2 && largest != 0 && pages > largest &&
+        pages - largest >= largest / fanout + (largest % fanout != 0);
+}
+
+inline std::vector<ScanFoldPlan> PlanSiblingScanFolds(
+    const std::vector<ScanFoldLevel>& levels, uint32_t minimum_runs) {
+    std::vector<ScanFoldPlan> plans;
+    for (size_t t = 1; t + 1 < levels.size(); ++t) {
+        const auto& source = levels[t];
+        if (!source.complete || !source.sibling_coalescence_legal ||
+            !ScanFoldHasEnoughInputs(source.runs, false, minimum_runs) ||
+            source.runs >= source.fanout || source.pages > UINT64_MAX / 2 ||
+            !ScanSiblingBatchAmortized(source.pages, source.largest_pages, source.fanout)) continue;
+        plans.push_back({static_cast<uint32_t>(t),
+            {2 * source.pages, source.runs - 1, source.pages - source.largest_pages, true},
+            false, UINT32_MAX, true});
+    }
+    return plans;
+}
+
 inline std::vector<ScanFoldPlan> PlanScanFolds(
     const std::vector<ScanFoldLevel>& levels, uint32_t minimum_runs,
-    bool singleton_bottom = true) {
+    bool singleton_bottom = true, const ScanFoldPolicy* pressure = nullptr) {
     std::vector<ScanFoldPlan> plans;
     plans.reserve(levels.size());
     // L0's active-set close is added by Database. Include a legal amortized
@@ -54,14 +103,26 @@ inline std::vector<ScanFoldPlan> PlanScanFolds(
     // while a scan-heavy workload stays stuck on several large runs.
     for (size_t t = 1; t + 1 < levels.size(); ++t) {
         const auto& source = levels[t];
-        if (!source.complete || source.runs < std::max(2u, minimum_runs) ||
+        const auto& destination = levels[t + 1];
+        const bool priced_growth = source.pages <= UINT64_MAX / 2 &&
+            destination.youngest_pages <= UINT64_MAX / 2 - source.pages;
+        const ScanFoldPolicy::Target growth_target = priced_growth
+            ? ScanFoldPolicy::Target{2 * (source.pages + destination.youngest_pages),
+                                     source.runs, source.pages, true} : ScanFoldPolicy::Target{};
+        // Pressure can justify growth beyond the nominal per-run size. It
+        // cannot bypass bottom protection, ownership, or destination capacity.
+        const bool pressure_growth = pressure && t + 2 < levels.size() &&
+            source.grouped_resident_legal && destination.complete &&
+            destination.runs != 0 && destination.runs < destination.fanout &&
+            destination.youngest_pages != 0 && pressure->CanStart(growth_target);
+        if ((source.promotion_blocked && !pressure_growth) || !source.complete || source.runs == 0 ||
             source.pages == 0) continue;
         uint64_t inputs = source.pages;
         uint32_t removed = source.runs - 1;
         bool grow = false;
-        const auto& destination = levels[t + 1];
         if (singleton_bottom && t + 2 == levels.size()) {
-            if (!source.bottom_fold_legal || source.runs != 2 ||
+            if (!ScanFoldHasEnoughInputs(source.runs, false, minimum_runs) ||
+                !source.bottom_fold_legal || source.runs != 2 ||
                 !destination.complete || destination.runs != 1 ||
                 !ScanBottomFoldAmortized(destination.pages, source.pages) ||
                 destination.pages > UINT64_MAX - inputs) continue;
@@ -70,22 +131,67 @@ inline std::vector<ScanFoldPlan> PlanScanFolds(
             plans.push_back({static_cast<uint32_t>(t), {2 * inputs, source.runs}, false});
             continue;
         }
-        if (singleton_bottom && t + 3 == levels.size() && source.resident_growth_legal &&
+        if (source.rolling_growth || pressure_growth || (singleton_bottom && t + 3 == levels.size() && source.resident_growth_legal &&
             destination.complete && levels.back().complete &&
             (destination.runs == 1 || destination.runs == 2) &&
             levels.back().runs == 1 &&
             ShouldFoldPreterminalResident(levels.back().pages, source.pages,
-                                          destination.youngest_pages, 2)) {
+                                          destination.youngest_pages, 2))) {
             if (destination.youngest_pages > UINT64_MAX - inputs) continue;
             inputs += destination.youngest_pages;
             ++removed;
             grow = true;
         }
+        if (!ScanFoldHasEnoughInputs(source.runs, grow, minimum_runs)) continue;
         // A full destination is usable only through the already-validated
         // stable young-value replacement, never a third logical route value.
-        if (!source.output_has_room && !(grow && destination.runs == 2)) continue;
+        if (!source.output_has_room && !grow) continue;
         if (inputs > UINT64_MAX / 2) continue;
-        plans.push_back({static_cast<uint32_t>(t), {2 * inputs, removed}, grow});
+        plans.push_back({static_cast<uint32_t>(t),
+            {2 * inputs, removed, grow ? source.pages : 0,
+             pressure_growth && !source.rolling_growth}, grow});
+    }
+    return plans;
+}
+
+// Complete disk tiers only. L0's open/closing generation has a separate owner
+// and cannot be swept into this plan just because some of its files exist.
+// The destination is strictly ABOVE the bottom; its capacity never changes.
+inline std::vector<ScanFoldPlan> PlanGroupedScanFolds(
+    const std::vector<ScanFoldLevel>& levels, uint32_t minimum_runs,
+    const ScanFoldPolicy* pressure = nullptr) {
+    std::vector<ScanFoldPlan> plans;
+    for (size_t last = 2; last + 2 < levels.size(); ++last) {
+        if (!levels[last].complete || levels[last].runs == 0 || levels[last].pages == 0 ||
+            !levels[last].grouped_resident_legal) continue;
+        const auto& destination = levels[last + 1];
+        if (!destination.complete || destination.runs == 0 ||
+            destination.runs >= destination.fanout || destination.youngest_pages == 0)
+            continue;
+        uint64_t pages = levels[last].pages;
+        uint64_t runs = levels[last].runs;
+        uint32_t populated = 1;
+        for (size_t first = last; first-- > 1;) {
+            const auto& source = levels[first];
+            if (!source.complete || (source.runs == 0) != (source.pages == 0) ||
+                source.pages > UINT64_MAX - pages ||
+                source.runs > UINT32_MAX - runs) break;
+            pages += source.pages;
+            runs += source.runs;
+            if (source.runs == 0) continue;
+            if (source.pages == 0) break;
+            ++populated;
+            if (!ScanFoldHasEnoughInputs(runs, true, minimum_runs) ||
+                pages > UINT64_MAX / 2 || destination.youngest_pages > UINT64_MAX / 2 - pages)
+                continue;
+            ScanFoldPolicy::Target target{
+                2 * (pages + destination.youngest_pages), static_cast<uint32_t>(runs), pages};
+            target.requires_pressure_funding = !RollingGroupedGrowthAmortized(
+                pages, destination.youngest_pages, destination.fanout, populated);
+            if (target.requires_pressure_funding && !(pressure && pressure->CanStart(target))) continue;
+            plans.push_back({static_cast<uint32_t>(last),
+                target, true, static_cast<uint32_t>(first)});
+        }
     }
     return plans;
 }

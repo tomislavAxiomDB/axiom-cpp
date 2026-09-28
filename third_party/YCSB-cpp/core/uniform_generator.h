@@ -10,6 +10,7 @@
 #define YCSB_C_UNIFORM_GENERATOR_H_
 
 #include "generator.h"
+#include "utils/utils.h"
 
 #include <atomic>
 #include <cstdint>
@@ -32,9 +33,8 @@ class UniformGenerator : public Generator<uint64_t> {
 };
 
 inline uint64_t UniformGenerator::Next() {
-  static thread_local std::mt19937_64 generator(std::random_device{}());
   std::uniform_int_distribution<uint64_t> dist(min_, max_);
-  uint64_t next = dist(generator);
+  uint64_t next = dist(utils::ThreadLocalUniformEngine());
   last_int_.store(next, std::memory_order_relaxed);
   return next;
 }

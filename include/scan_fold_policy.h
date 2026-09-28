@@ -24,10 +24,16 @@ public:
         uint32_t cpu_count = 1;
         uint64_t geometry_epoch = 0;
         bool merge_active = false;
+        uint64_t writes = 0, write_bytes = 0;
+        uint32_t write_pressure_pct = 0;
     };
     struct Target {
         uint64_t work_pages = 0; // complete read+write cost, including a resident
         uint32_t removed_runs = 0;
+        // New source payload, excluding the resident. Zero denotes an
+        // ordinary non-resident target with no repeated resident rewrite.
+        uint64_t incoming_pages = 0;
+        bool requires_pressure_funding = false;
     };
 
     bool NeedsSample(uint64_t now_ns) const {
@@ -43,7 +49,8 @@ public:
             sample.get_pages < previous_.get_pages || sample.scan_io_ns < previous_.scan_io_ns ||
             sample.get_io_ns < previous_.get_io_ns || sample.scan_io_pages < previous_.scan_io_pages ||
             sample.get_io_pages < previous_.get_io_pages || sample.scan_io_ops < previous_.scan_io_ops ||
-            sample.get_io_ops < previous_.get_io_ops || sample.process_cpu_ns < previous_.process_cpu_ns) {
+            sample.get_io_ops < previous_.get_io_ops || sample.process_cpu_ns < previous_.process_cpu_ns ||
+            sample.writes < previous_.writes || sample.write_bytes < previous_.write_bytes) {
             *this = ScanFoldPolicy{};
             previous_ = sample;
             return;
@@ -66,6 +73,14 @@ public:
         const double io_pages = static_cast<double>(sample.scan_io_pages - previous_.scan_io_pages);
         const double io_fraction = pages > 0 ? std::min(1.0, io_pages / pages) : 0;
         const double alpha = 1.0 - std::exp(-seconds / 1.0);
+        write_rate_ = static_cast<double>(sample.writes - previous_.writes) / seconds;
+        const double write_bytes = static_cast<double>(sample.write_bytes - previous_.write_bytes) / seconds;
+        // Rising competing demand takes effect in this sample; only release
+        // is smoothed. These are successful foreground KV bytes, never our
+        // own compaction writes or unrelated instances' device traffic.
+        write_bytes_per_sec_ = write_bytes > write_bytes_per_sec_ ? write_bytes
+            : write_bytes_per_sec_ + alpha * (write_bytes - write_bytes_per_sec_);
+        write_pressure_pct_ = sample.write_pressure_pct;
         scan_rate_ += alpha * (scans / seconds - scan_rate_);
         get_rate_ = gets / seconds;
         avoidable_rate_ += alpha * (avoidable_pages * io_fraction / seconds - avoidable_rate_);
@@ -140,13 +155,50 @@ public:
         return recent_scans_ && healthy_windows_ >= 2 && scan_pressure_share_ > 0.5;
     }
     double ReliefPerWorkPage(const Target& target) const {
-        const double benefit = std::min(avoidable_rate_,
-            scan_rate_ * target.removed_runs * pages_per_run_);
+        const double benefit = ReliefBytesPerSecond(target) / 4096.0;
         return target.work_pages != 0 && target.removed_runs != 0
             ? benefit / static_cast<double>(target.work_pages) : 0;
     }
     bool CanStart(const Target& target) const {
-        return Eligible() && ReliefPerWorkPage(target) > 0;
+        return Eligible() && write_pressure_pct_ < 100 && ReliefPerWorkPage(target) > 0 &&
+            (!target.requires_pressure_funding || CanFundRewrite(target));
+    }
+    double ReliefBytesPerSecond(const Target& target) const {
+        return 4096.0 * std::min(avoidable_rate_,
+            scan_rate_ * target.removed_runs * pages_per_run_);
+    }
+    double RepeatedRewriteBytesPerSecond(const Target& target) const {
+        // Estimate the cost of maintaining this coalescence under current
+        // writes: foreground bytes/s times COMPLETE read+write amplification.
+        // Charge every write, including overwrites, rather than only net growth.
+        return target.incoming_pages != 0
+            ? write_bytes_per_sec_ * (static_cast<double>(target.work_pages) /
+                                      static_cast<double>(target.incoming_pages))
+            : 2.0 * write_bytes_per_sec_;
+    }
+    bool CanFundRewrite(const Target& target) const {
+        return target.incoming_pages != 0 && target.work_pages != 0 &&
+            target.incoming_pages <= target.work_pages / 2 &&
+            ReliefBytesPerSecond(target) >
+                point_pressure_ + RepeatedRewriteBytesPerSecond(target);
+    }
+    // Optional payload-I/O concurrency, not a foreground request gate.
+    // A zero share still permits one completed I/O at a time in the executor;
+    // shutdown and newly required space dependencies bypass it altogether.
+    double OptionalIoShare() const {
+        if (scan_pressure_ == 0 && point_pressure_ == 0 && write_rate_ == 0) return 1;
+        if (write_pressure_pct_ >= 100) return 0;
+        if (scan_pressure_ <= 0) return 0;
+        // Admission prices hypothetical REPEATED rewrites. Execution must not
+        // count those repetitions as competing current traffic: doing so made
+        // an E-like job serialize its I/O despite no Gets and ~1MiB/s writes.
+        // Raw successful KV bytes represent actual write demand; charge one
+        // read+write pair conservatively, with pipeline backlog independently
+        // protecting required drain above. This is not measured device bytes
+        // or an exact bandwidth reservation. Point latency supplies feedback.
+        const double competition = point_pressure_ + 2.0 * write_bytes_per_sec_;
+        return std::clamp(scan_pressure_ / (scan_pressure_ + competition), 0.0, 1.0) /
+            std::max(1.0, get_service_ratio_);
     }
     bool Prefer(const Target& a, const Target& b) const {
         const double gain_a = ReliefPerWorkPage(a), gain_b = ReliefPerWorkPage(b);
@@ -172,6 +224,8 @@ public:
     double ScanPressureShare() const { return scan_pressure_share_; }
     double ScanPressure() const { return scan_pressure_; }
     double PointPressure() const { return point_pressure_; }
+    double WriteRate() const { return write_rate_; }
+    double WriteBytesPerSecond() const { return write_bytes_per_sec_; }
     double CpuUtilization() const { return cpu_utilization_; }
     double ScanServiceRatio() const { return scan_service_ratio_; }
     double GetServiceRatio() const { return get_service_ratio_; }
@@ -182,6 +236,8 @@ private:
     double scan_pressure_share_ = 0, scan_pressure_ = 0, point_pressure_ = 0;
     double scan_rate_ = 0, get_rate_ = 0, avoidable_rate_ = 0, pages_per_run_ = 0;
     double scan_read_bytes_per_sec_ = 0;
+    double write_rate_ = 0, write_bytes_per_sec_ = 0;
+    uint32_t write_pressure_pct_ = 0;
     double scan_service_floor_ = 0, get_service_floor_ = 0;
     double cpu_utilization_ = 0, scan_service_ratio_ = 0, get_service_ratio_ = 0;
     uint32_t healthy_windows_ = 0;

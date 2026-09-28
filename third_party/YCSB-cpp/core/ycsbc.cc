@@ -24,6 +24,8 @@
 #include "core_workload.h"
 #include "db_factory.h"
 #include "measurements.h"
+#include "phase_driver.h"
+#include "offered_driver.h"
 #include "utils/countdown_latch.h"
 #include "utils/rate_limit.h"
 #include "utils/timer.h"
@@ -118,6 +120,13 @@ void RateLimitThread(std::vector<std::pair<int64_t, int64_t>> rate_schedule,
 int main(const int argc, const char *argv[]) {
   ycsbc::utils::Properties props;
   ParseCommandLine(argc, argv, props);
+
+  if (props.ContainsKey("offered.rates")) {
+    return ycsbc::RunOfferedEvaluation(props);
+  }
+  if (props.ContainsKey("phase.schedule")) {
+    return ycsbc::RunPhaseEvaluation(props);
+  }
 
   const bool do_load = (props.GetProperty("doload", "false") == "true");
   const bool do_transaction = (props.GetProperty("dotransaction", "false") == "true");

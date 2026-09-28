@@ -52,6 +52,9 @@ bool Database::SamplePipelineCache(PipelineCachePolicy::Sample& sample) const {
 }
 
 bool Database::TryReleaseIdleWritePipeline(uint64_t observed_write_sequence) {
+    // Read immutable budget geometry outside database locks. No reservation
+    // is released on behalf of live records or their future write growth.
+    const auto budget = memtable_budget_->GetSnapshot();
     // Optional maintenance must never wait behind rotation or a preparer that
     // is waiting for immutable retirement. Ask batching workers to drain first;
     // otherwise a lone co-flush member can keep that preparer blocked forever.
@@ -63,8 +66,8 @@ bool Database::TryReleaseIdleWritePipeline(uint64_t observed_write_sequence) {
     flush_backlog_cv_.notify_all();
     std::unique_lock<std::mutex> prepare_lock(memtable_prepare_mutex_, std::try_to_lock);
     if (!prepare_lock.owns_lock()) return false;
-    // There is no future writer demand until AcquirePreparedMemtableSet rearms
-    // this request under the same mutex. Destroy real storage before RAII gives
+    // AcquirePreparedMemtableSet (or observed returning writes on a retained
+    // tail) rearms this request under the same mutex. Destroy real storage before RAII gives
     // its full growth reservation back; never lend allocated pages on paper.
     memtable_prepare_requested_ = false;
     prepared_memtable_set_.reset();
@@ -73,7 +76,33 @@ bool Database::TryReleaseIdleWritePipeline(uint64_t observed_write_sequence) {
     prepare_lock.unlock();
 
     MemtableSet* set = active_memtable_set_.load(std::memory_order_relaxed);
-    if (!set) return true;
+    if (!set) {
+        cache_idle_retained_tail_bytes_.store(0, std::memory_order_relaxed);
+        return true;
+    }
+    const bool has_records = set->GetSequenceRange().has_value();
+    // Key-sharded insertion rotates when ANY key's home shard is full; the
+    // writer-sharded mode can continue in another available shard.
+    const bool write_full = set->IsLocked() ||
+        (MemtableSet::KeyShardEnabled()
+            ? std::any_of(set->GetMemtables().begin(), set->GetMemtables().end(),
+                          [](const Memtable* m) { return m->IsFull(); })
+            : set->AreAllFull());
+    if (PipelineCachePolicy::RetainIdleTail(
+            config_.page_cache_idle_tail_policy, budget.memtable_limit_bytes,
+            budget.minimum_set_bytes, set->ResidentBudgetBytes(), has_records,
+            write_full, force_flush_active_.load(std::memory_order_acquire) ||
+                optional_compaction_closed_.load(std::memory_order_acquire))) {
+        // The idle-drain flag ABOVE remains set: an incomplete immutable
+        // cohort must publish without waiting for this active tail to fill.
+        // Leave the tail writable/readable, its ordinal and WAL unchanged.
+        if (cache_idle_retained_tail_bytes_.exchange(set->ResidentBudgetBytes(),
+                std::memory_order_relaxed) == 0)
+            std::cerr << "[pipeline-cache] idle-write-tail retained reservation_bytes="
+                      << set->ResidentBudgetBytes() << '\n';
+        return true;
+    }
+    cache_idle_retained_tail_bytes_.store(0, std::memory_order_relaxed);
     if (immutable_memtable_sets_.load(std::memory_order_acquire) >=
         std::max<size_t>(1, config_.max_immutable_memtable_sets)) return false;
     // Same writer/reader lifetime protocol as ordinary rotation. A writer
@@ -121,6 +150,24 @@ bool Database::TryReleaseIdleWritePipeline(uint64_t observed_write_sequence) {
     return true;
 }
 
+bool Database::TryRearmIdleWritePipeline() {
+    // Retaining the active tail does not mean abandoning background successor
+    // preparation once writes resume. Never block the sampler behind rotation
+    // or a preparer waiting for old owners; the Put slow path can also rearm.
+    std::shared_lock<std::shared_mutex> active_lock(active_set_mutex_, std::try_to_lock);
+    if (!active_lock.owns_lock()) return false;
+    const auto* set = active_memtable_set_.load(std::memory_order_relaxed);
+    if (!set || !cache_idle_retained_tail_bytes_.load(std::memory_order_relaxed))
+        return true;
+    std::unique_lock<std::mutex> prepare_lock(memtable_prepare_mutex_, std::try_to_lock);
+    if (!prepare_lock.owns_lock()) return false;
+    requested_memtable_set_bytes_ = AdaptiveSetBytes();
+    requested_memtable_shards_ = set->GetCount();
+    memtable_prepare_requested_ = true;
+    memtable_prepare_cv_.notify_all();
+    return true;
+}
+
 void Database::PageCacheThreadMain() {
     pthread_setname_np(pthread_self(), "axiom-cache");
     PipelineCachePolicy policy;
@@ -138,8 +185,12 @@ void Database::PageCacheThreadMain() {
             try {
                 if (decision.idle_writes)
                     TryReleaseIdleWritePipeline(sample.write_sequence);
-                else
+                else {
                     cache_idle_write_drain_.store(false, std::memory_order_release);
+                    if (cache_idle_retained_tail_bytes_.load(std::memory_order_relaxed) &&
+                        TryRearmIdleWritePipeline())
+                        cache_idle_retained_tail_bytes_.store(0, std::memory_order_relaxed);
+                }
                 page_cache_->SetElasticTarget(decision.target_bytes, decision.write_headroom_bytes);
             } catch (const std::exception& e) {
                 // Reclaim failure keeps its physical reservation. Do not
@@ -164,6 +215,7 @@ void Database::StopPageCacheThread() {
     page_cache_thread_.join();
     page_cache_->SetElasticTarget(0, 0);
     cache_target_bytes_.store(0, std::memory_order_relaxed);
+    cache_idle_retained_tail_bytes_.store(0, std::memory_order_relaxed);
 }
 
 }  // namespace axiom

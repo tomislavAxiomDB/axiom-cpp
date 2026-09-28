@@ -1,0 +1,28 @@
+{
+  "root": "/home/ubuntu/axiom-mixgraph-aging.20260927.zhmxri2x",
+  "unit": "axiom-ycsb-mixgraph-aging-zhmxri2x.service",
+  "predecessor": "/home/ubuntu/axiom-mixgraph.20260926.otas8dp2/mixgraph.mixgraph-otas8dp2/runs/splinter-mixgraph-otas8dp2",
+  "build": "/home/ubuntu/axiom-mixgraph-build.otas8dp2",
+  "schedule": "M1:1200000,M1:1200000,M1:1200000,M1:1200000,M1:1200000,M1:1200000",
+  "rates": [
+    100000,
+    200000,
+    350000,
+    500000,
+    350000,
+    200000
+  ],
+  "order": [
+    "axiom-on",
+    "rocks",
+    "splinter"
+  ],
+  "records": 5000000000,
+  "workers": 96,
+  "load_workers": 16,
+  "seed": 2026092601,
+  "workload_seconds_per_engine": 7200,
+  "authorization": "User2026-09-27: two hours per engine; use MixGraph",
+  "no_stop_request": true,
+  "parent_evaluation_complete": false
+}

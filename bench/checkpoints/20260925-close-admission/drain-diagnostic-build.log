@@ -1,0 +1,54 @@
+[  0%] Built target rinne_rt
+[  3%] Built target absl_spinlock_wait
+[  3%] Built target absl_log_severity
+[  7%] Built target absl_time_zone
+[  7%] Built target absl_int128
+[  7%] Built target absl_exponential_biased
+[  7%] Built target absl_civil_time
+[ 28%] Built target libzstd_static
+[ 28%] Built target absl_raw_logging_internal
+[ 28%] Built target absl_throw_delegate
+[ 28%] Built target absl_bad_variant_access
+[ 32%] Built target absl_debugging_internal
+[ 35%] Built target absl_base
+[ 35%] Built target absl_bad_optional_access
+[ 39%] Built target absl_cordz_functions
+[ 39%] Built target absl_stacktrace
+[ 42%] Built target absl_malloc_internal
+[ 42%] Built target absl_strings_internal
+[ 42%] Built target absl_demangle_internal
+[ 46%] Built target absl_string_view
+[ 50%] Built target absl_city
+[ 50%] Built target absl_low_level_hash
+[ 50%] Built target absl_crc_cpu_detect
+[ 50%] Built target absl_graphcycles_internal
+[ 57%] Built target absl_strings
+[ 57%] Built target absl_crc_internal
+[ 60%] Built target absl_symbolize
+[ 60%] Built target absl_hash
+[ 64%] Built target absl_time
+[ 67%] Built target absl_str_format_internal
+[ 67%] Built target absl_kernel_timeout_internal
+[ 67%] Built target absl_crc32c
+[ 75%] Built target absl_synchronization
+[ 78%] Built target absl_crc_cord_state
+[ 82%] Built target absl_hashtablez_sampler
+[ 82%] Built target absl_cordz_handle
+[ 85%] Built target absl_cord_internal
+[ 85%] Built target absl_raw_hash_set
+[ 85%] Built target absl_cordz_info
+[ 85%] Built target absl_cord
+[100%] Built target axiom_core
+[100%] Building CXX object axiom-build/CMakeFiles/test_rolling_sizing.dir/tests/test_rolling_sizing.cpp.o
+In file included from /home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/btree_map.h:57,
+                 from /home/ubuntu/axiom-rolling-oversized/include/database.h:39,
+                 from /home/ubuntu/axiom-rolling-oversized/tests/test_rolling_sizing.cpp:5:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h: In constructor ‘absl::lts_20240116::container_internal::key_compare_adapter<Compare, Key>::checked_compare::checked_compare(Compare)’:
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h:227:29: warning: declaration of ‘comp’ shadows a member of ‘absl::lts_20240116::container_internal::key_compare_adapter<Compare, Key>::checked_compare’ [-Wshadow]
+  227 |     checked_compare(Compare comp) : Base(std::move(comp)) {}  // NOLINT
+      |                     ~~~~~~~~^~~~
+/home/ubuntu/axiom-cpp/build/_deps/abseil-src/absl/container/internal/btree.h:209:17: note: shadowed declaration is here
+  209 |     using Base::comp;
+      |                 ^~~~
+[100%] Linking CXX executable test_rolling_sizing
+[100%] Built target test_rolling_sizing

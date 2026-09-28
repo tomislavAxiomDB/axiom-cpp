@@ -1,0 +1,15 @@
+Test project /mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build
+    Start 54: rolling_sizing
+1/5 Test #54: rolling_sizing ...................   Passed  115.70 sec
+    Start 56: grouped_scan_fold
+2/5 Test #56: grouped_scan_fold ................   Passed   13.96 sec
+    Start 60: scan_fold_policy
+3/5 Test #60: scan_fold_policy .................   Passed    0.00 sec
+    Start 61: scan_fold_accounting
+4/5 Test #61: scan_fold_accounting .............   Passed    0.42 sec
+    Start 62: optional_compaction_io
+5/5 Test #62: optional_compaction_io ...........   Passed    0.21 sec
+
+100% tests passed, 0 tests failed out of 5
+
+Total Test time (real) = 130.29 sec

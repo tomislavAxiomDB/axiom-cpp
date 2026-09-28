@@ -1,0 +1,17 @@
+{
+  "root": "/home/ubuntu/axiom-growth-splinter.20260927.ogp8nabu",
+  "unit": "axiom-ycsb-growth-splinter-ogp8nabu.service",
+  "build": "/home/ubuntu/axiom-growth-build.x0nnr9_k",
+  "continues": "/home/ubuntu/axiom-growth-variable.20260927.x0nnr9_k",
+  "retained_results": {
+    "axiom-on": "/home/ubuntu/axiom-growth-variable.20260927.x0nnr9_k/growth.growth-x0nnr9-k/runs/axiom-on-growth-x0nnr9-k",
+    "rocks": "/home/ubuntu/axiom-growth-variable.20260927.x0nnr9_k/growth.growth-x0nnr9-k/runs/rocks-growth-x0nnr9-k"
+  },
+  "order": [
+    "splinter"
+  ],
+  "change": "match launch discard_bytes to previously authorized 2048GiB runner/engine/validator",
+  "no_engine_changes": true,
+  "no_stop_request": true,
+  "parent_evaluation_complete": false
+}

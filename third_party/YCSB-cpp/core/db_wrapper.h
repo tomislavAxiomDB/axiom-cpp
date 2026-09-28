@@ -20,7 +20,8 @@ namespace ycsbc {
 
 class DBWrapper : public DB {
  public:
-  DBWrapper(DB *db, Measurements *measurements) : db_(db), measurements_(measurements) {}
+  DBWrapper(DB *db, Measurements *measurements) : db_(db), measurements_(measurements),
+      read_outcomes_(dynamic_cast<ReadOutcomeMeasurements*>(measurements)) {}
   ~DBWrapper() {
     delete db_;
   }
@@ -30,16 +31,15 @@ class DBWrapper : public DB {
   void Cleanup() {
     db_->Cleanup();
   }
+  void ValidateConfiguration() override { db_->ValidateConfiguration(); }
+  void PrepareForRun() override { db_->PrepareForRun(); }
   Status Read(const std::string &table, const std::string &key,
               const std::vector<std::string> *fields, std::vector<Field> &result) {
     timer_.Start();
     Status s = db_->Read(table, key, fields, result);
     uint64_t elapsed = timer_.End();
-    if (s == kOK) {
-      measurements_->Report(READ, elapsed);
-    } else {
-      measurements_->Report(READ_FAILED, elapsed);
-    }
+    if (read_outcomes_) read_outcomes_->ReportReadResult(elapsed, s);
+    else measurements_->Report(s == kOK ? READ : READ_FAILED, elapsed);
     return s;
   }
   Status Scan(const std::string &table, const std::string &key, int record_count,
@@ -90,6 +90,7 @@ class DBWrapper : public DB {
  private:
   DB *db_;
   Measurements *measurements_;
+  ReadOutcomeMeasurements *read_outcomes_;
   utils::Timer<uint64_t, std::nano> timer_;
 };
 

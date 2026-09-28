@@ -1,0 +1,31 @@
+{
+  "root": "/home/ubuntu/axiom-reachable-mixed-5b.20260925.dm_94u80",
+  "candidate": "reachable-routing-5b",
+  "unit": "axiom-ycsb-eval-static-reachable-5b-dm-94u80.service",
+  "queue_unit": "axiom-ycsb-eval-static-reachable-queue-dm-94u80.service",
+  "binary_sha256": "26bc29542b356a4e89c629e15d366f2c9af713bb28b464cea9a6ffd0372e39e6",
+  "predecessor": "/home/ubuntu/axiom-continuous-phases.20260925.pycz0c0q/runs/axiom-off-pycz0c0q",
+  "qualification_only": false,
+  "coordinator_pid": "3560768",
+  "coordinator_ticks": "72763027",
+  "argv": [
+    "systemd-run",
+    "--user",
+    "--quiet",
+    "--collect",
+    "--unit=axiom-ycsb-eval-static-reachable-5b-dm-94u80.service",
+    "--property=Type=exec",
+    "--property=KillMode=control-group",
+    "--property=TimeoutStopSec=30s",
+    "--property=LimitNOFILE=1048576",
+    "--property=ExecStopPost=/usr/bin/bash /home/ubuntu/axiom-reachable-mixed-5b.20260925.dm_94u80/runner.sh --restore-after-stop",
+    "/usr/bin/bash",
+    "/home/ubuntu/axiom-reachable-mixed-5b.20260925.dm_94u80/runner.sh",
+    "--inside"
+  ],
+  "no_stop_request": true,
+  "workload": "M1",
+  "records": 5000000000,
+  "operations": 1000000000,
+  "sharing": true
+}

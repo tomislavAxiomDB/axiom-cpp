@@ -1,6 +1,7 @@
 #include "sorted_run_reader.h"
 #include "storage_io.h"
 #include "compaction_read_pipeline.h"
+#include "optional_compaction_io.h"
 #include "io_account.h"
 #include "io_retry.h"
 #include "varint.h"
@@ -48,7 +49,7 @@ bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std:
                            bool skip_leading_partial, uint64_t start_page,
                            bool enable_prefetch,
                            CompactionReadPipeline* read_pipeline,
-                           size_t read_chunk_bytes) {
+                           size_t read_chunk_bytes, OptionalCompactionIo* optional_io) {
     Close();
     if (sst_paths.empty()) {
         std::cerr << "[SortedRunReader::Open] sst_paths empty" << std::endl;
@@ -170,6 +171,10 @@ bool SortedRunReader::Open(const std::vector<std::string>& sst_paths, const std:
         return false;
     }
 
+    // A cursor owns at most one issued chunk, independent of its spare
+    // parsing buffer. Registration adds no memory and is undone after drain.
+    if (optional_io) optional_io->Register(read_chunk_bytes_);
+    optional_io_ = optional_io;
     return true;
 }
 
@@ -179,6 +184,8 @@ void SortedRunReader::Close() {
     // memory / a closed descriptor.
     if (read_pipeline_ != nullptr && pf_valid_) (void)CollectPrefetch();
     StopPrefetchWorker();
+    if (optional_io_) optional_io_->Unregister(read_chunk_bytes_);
+    optional_io_ = nullptr;
     if (current_fd_ >= 0) {
         axiom::storage::close(current_fd_);
         current_fd_ = -1;
@@ -284,6 +291,8 @@ void SortedRunReader::StartPrefetchWorker() {
             // concurrently without an lseek race.
             ssize_t n = -1;
             if (fd >= 0 && bytes > 0 && dst != nullptr) {
+                auto permit = optional_io_ ? optional_io_->Acquire(bytes)
+                                          : OptionalCompactionIo::Permit{};
                 IoScope io(IoAccount::kCompactRead, bytes);
                 n = axiom::storage::pread(fd, dst, bytes, off);
                 io.Settle(n);
@@ -326,7 +335,7 @@ void SortedRunReader::IssuePrefetch(int fd, off_t off, size_t bytes) {
     pf_done_ = false;
     pf_valid_ = true;
     if (read_pipeline_ != nullptr) {
-        pf_token_ = read_pipeline_->Submit(fd, spare_buffer_, bytes, off);
+        pf_token_ = read_pipeline_->Submit(fd, spare_buffer_, bytes, off, optional_io_);
         if (pf_token_ == 0) {
             pf_inflight_ = false;
             pf_valid_ = false;
@@ -424,6 +433,8 @@ bool SortedRunReader::RefillBuffer() {
             if (InjectIoFailure("cmp-pread")) {
                 e_ = EIO;
             } else {
+                auto permit = optional_io_ ? optional_io_->Acquire(bytes_to_read)
+                                          : OptionalCompactionIo::Permit{};
                 IoScope io(IoAccount::kCompactRead, bytes_to_read);
                 n = axiom::storage::pread(current_fd_, read_buffer_, bytes_to_read, seek_off);
                 io.Settle(n);

@@ -89,10 +89,11 @@ def read_log(path):
             for label, needle in (
                     ("optional_scan_claims", "[scan-fold-policy] source-tier="),
                     ("preterminal_claims", "[tiering] preterminal-fold-claim "),
+                    ("upper_resident_claims", "[tiering] upper-resident-fold-claim "),
                     ("idle_folds", "[tiering] idle-fold ")):
                 if needle in line:
                     counts[stage][label] = counts[stage].get(label, 0) + 1
-                    if label == "preterminal_claims" and "stable-value=1" in line:
+                    if label in ("preterminal_claims", "upper_resident_claims") and "stable-value=1" in line:
                         key = "stable_young_generation_claims"
                         counts[stage][key] = counts[stage].get(key, 0) + 1
             for peak, limit in (("total-route-peak-bytes", "transient-limit-bytes"),

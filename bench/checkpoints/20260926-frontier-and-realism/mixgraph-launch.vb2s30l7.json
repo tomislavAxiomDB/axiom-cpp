@@ -1,0 +1,25 @@
+{
+  "root": "/home/ubuntu/axiom-mixgraph.20260926.vb2s30l7",
+  "unit": "axiom-ycsb-mixgraph-vb2s30l7.service",
+  "predecessor": "/home/ubuntu/axiom-offered-workers.20260926.qkfq2w78/w32-m1.w32-m1-qkfq2w78/runs/rocks-w32-m1-qkfq2w78",
+  "priority": "/home/ubuntu/axiom-mixgraph-priority.20260926.19uswmyx",
+  "schedule": "M1:180000,M1:180000,M1:180000,M1:180000,M1:180000,M1:180000",
+  "rates": [
+    100000,
+    200000,
+    350000,
+    500000,
+    350000,
+    200000
+  ],
+  "order": [
+    "axiom-on",
+    "rocks",
+    "splinter"
+  ],
+  "workers": 96,
+  "load_workers": 16,
+  "authorization": "User2026-09-26 prioritizes MixGraph; preserve active run, defer sensitivity queues",
+  "no_stop_request": true,
+  "parent_evaluation_complete": false
+}

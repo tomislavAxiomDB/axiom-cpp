@@ -13,6 +13,22 @@ namespace axiom {
 class PipelineCachePolicy {
 public:
     static constexpr uint64_t kTickNs = 250000000;
+    enum class IdleTailPolicy { kDrain, kRetainBounded };
+
+    // This is independent of draining ALREADY sealed flush cohorts. Retention
+    // keeps the existing write reservation, not just today's allocated bytes:
+    // subsequent writes may use the granted growth without readmission. Leave
+    // room for at least one viable successor; never pin the entire pipeline.
+    // Empty/full tails and explicit flush/close boundaries are not retained.
+    static bool RetainIdleTail(IdleTailPolicy policy, size_t pipeline_bytes,
+                               size_t minimum_set_bytes, size_t tail_reservation,
+                               bool has_records, bool write_full,
+                               bool forced_boundary) {
+        return policy == IdleTailPolicy::kRetainBounded && has_records &&
+               !write_full && !forced_boundary && minimum_set_bytes != 0 &&
+               tail_reservation != 0 && minimum_set_bytes < pipeline_bytes &&
+               tail_reservation <= pipeline_bytes - minimum_set_bytes;
+    }
     struct Sample {
         uint64_t now_ns = 0;
         uint64_t admitted_bytes = 0;

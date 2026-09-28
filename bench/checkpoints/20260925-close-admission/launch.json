@@ -1,0 +1,31 @@
+{
+  "root": "/home/ubuntu/axiom-close-m1-off.20260925.0ci6i5wg",
+  "candidate": "close-admission",
+  "revision": "v10-close",
+  "unit": "axiom-ycsb-eval-static-close-5b-off-0ci6i5wg.service",
+  "reporter_unit": "axiom-ycsb-eval-static-close-report-0ci6i5wg.service",
+  "binary_sha256": "40152fdd419176f6c6fa505a1a33c36aa39fd32ab316c718c5b1a2974103366f",
+  "predecessor": "/home/ubuntu/axiom-v10-m1-off.20260924.h33245gg",
+  "qualification_only": false,
+  "argv": [
+    "systemd-run",
+    "--user",
+    "--quiet",
+    "--collect",
+    "--unit=axiom-ycsb-eval-static-close-5b-off-0ci6i5wg.service",
+    "--property=Type=exec",
+    "--property=KillMode=control-group",
+    "--property=TimeoutStopSec=30s",
+    "--property=LimitNOFILE=1048576",
+    "--property=ExecStopPost=/usr/bin/bash /home/ubuntu/axiom-close-m1-off.20260925.0ci6i5wg/runner.sh --restore-after-stop",
+    "/usr/bin/bash",
+    "/home/ubuntu/axiom-close-m1-off.20260925.0ci6i5wg/runner.sh",
+    "--inside"
+  ],
+  "no_stop_request": true,
+  "authorization": "User 2026-09-25: run the proposed fresh5B plus1B mixed/off close test.",
+  "workload": "M1",
+  "records": 5000000000,
+  "operations": 1000000000,
+  "sharing": false
+}

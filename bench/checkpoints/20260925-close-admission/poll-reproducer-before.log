@@ -1,0 +1,3 @@
+Until failure: first=1 final=0 elapsed_ms=1
+rolling sizing: poller discarded an observed success
+[SlabStats] class | block_sz | base | frontier | gap

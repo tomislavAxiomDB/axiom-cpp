@@ -1,0 +1,38 @@
+{
+  "root": "/home/ubuntu/axiom-scan-frontier.20260926.wycutoc4",
+  "unit": "axiom-ycsb-scan-frontier-wycutoc4.service",
+  "predecessor": "/home/ubuntu/axiom-variable-records.20260926.pnlth5cv",
+  "native": "/home/ubuntu/axiom-frontier-build.mrcqggdj",
+  "cache_bytes": {
+    "baseline": {
+      "axiom": 65536,
+      "rocks": 65536,
+      "splinter": 6442450944
+    },
+    "intermediate": {
+      "axiom": 4294967296,
+      "rocks": 2147483648,
+      "splinter": 10737418240
+    },
+    "larger": {
+      "axiom": 8589934592,
+      "rocks": 6442450944,
+      "splinter": 15032385536
+    }
+  },
+  "rates": [
+    25000,
+    50000,
+    100000,
+    150000,
+    200000
+  ],
+  "order": [
+    "axiom-on",
+    "rocks",
+    "splinter"
+  ],
+  "no_stop_request": true,
+  "authorization": "comprehensive evaluation Stage4 scan endpoint; continuation2026-09-26",
+  "parent_evaluation_complete": false
+}

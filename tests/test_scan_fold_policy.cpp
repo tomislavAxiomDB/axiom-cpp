@@ -1,4 +1,5 @@
 #include "scan_fold_planner.h"
+#include "rolling_fold_policy.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -163,6 +164,53 @@ void ForegroundTrafficNotWaitTime() {
     Require(!scan_waits.policy.Eligible(), "point-only switch retained scan pressure");
 }
 
+void WritePressureFundsResidentCost() {
+    Fixture f;
+    const Target expensive{2000000, 1, 10000, true}; //200x total rewrite amplification.
+    for (int i = 0; i < 4; ++i) f.Step(10000, 0, 6);
+    Require(f.policy.CanFundRewrite(expensive) && f.policy.CanStart(expensive),
+            "scan-only pressure could not fund an expensive upper rewrite");
+    Require(f.policy.OptionalIoShare() > 0.99, "uncontended optional I/O capped");
+    f.sample.writes += 10000;
+    f.sample.write_bytes += 1000000;
+    f.Step(10000, 0, 6);
+    Require(f.policy.WriteRate() == 10000 && f.policy.WriteBytesPerSecond() == 1000000 &&
+                !f.policy.CanStart(expensive),
+            "rising writes did not immediately counterbalance repeated resident work");
+    Require(f.policy.OptionalIoShare() > 0.99,
+            "hypothetical repeated rewrites throttled an already-admitted E-like job");
+    const Target substantial{2000000, 1, 500000, true};
+    Require(f.policy.CanStart(substantial), "substantial batch inherited tiny-batch cost");
+    for (int i = 0; i < 12; ++i) f.Step(10000, 0, 6);
+    Require(f.policy.CanStart(expensive), "released write pressure permanently blocked scans");
+    f.Step(10000, 20000, 6);
+    Require(f.policy.Eligible() && !f.policy.CanStart(expensive),
+            "competing point bytes did not constrain a low-benefit expensive job");
+    f.sample.write_pressure_pct = 100;
+    f.Step(10000, 0, 6);
+    Require(!f.policy.CanStart(substantial) && f.policy.OptionalIoShare() == 0,
+            "pending write-drain pressure admitted optional I/O");
+    f.sample.write_pressure_pct = 0;
+    f.Step(0, 0);
+    Require(f.policy.OptionalIoShare() == 1 && !f.policy.Eligible(),
+            "idle completion was blocked or idle traffic started a new job");
+    Require(!f.policy.CanFundRewrite({1, 1, UINT64_MAX}), "invalid rewrite shape accepted");
+
+    Fixture runtime;
+    for (int i=0;i<4;++i) runtime.Step(10000,0,6);
+    const double scan_only = runtime.policy.OptionalIoShare();
+    runtime.Step(10000,20000,6);
+    Require(runtime.policy.OptionalIoShare() < scan_only && runtime.policy.OptionalIoShare() > 0,
+            "competing Gets did not reduce execution share");
+    runtime.sample.writes += 10000000; runtime.sample.write_bytes += 1000000000;
+    runtime.Step(10000,0,6);
+    Require(runtime.policy.OptionalIoShare() < 0.20 &&
+        std::abs(runtime.policy.OptionalIoShare() - 491520000.0 / 2491520000.0) < 1e-12,
+            "substantial actual write traffic did not reduce execution share");
+    runtime.Step(0,10000,6);
+    Require(runtime.policy.OptionalIoShare() == 0, "point-only transition retained optional concurrency");
+}
+
 void MixedTrafficAndNecessaryScanPayload() {
     Fixture mixed, long_scan, short_scan;
     for (int i = 0; i < 10; ++i) {
@@ -322,14 +370,238 @@ void RollingBottomDoesNotRewriteResidents() {
     Require(plans.size() == 1 && plans[0].source_tier == 1,
             "optional scan work bypassed rolling bottom's capacity");
 }
+
+void RollingRelativeSizing() {
+    using axiom::ShouldGrowRollingPreterminal;
+    // Observed record counts stand in for proportional payload pages here.
+    Require(ShouldGrowRollingPreterminal(2743317264, 47760512, 8521679, 4, 4),
+            "47.76M cohort still triggers a 4.994B bottom rewrite");
+    Require(ShouldGrowRollingPreterminal(4994242408, 67608891, 16084109, 4, 4),
+            "67.61M cohort still triggers the second bottom rewrite");
+    Require(!ShouldGrowRollingPreterminal(4000, 4000, 1000, 4, 4),
+            "substantial full cohort cannot promote");
+    Require(ShouldGrowRollingPreterminal(4000, 1200, 200, 2, 4) &&
+            !ShouldGrowRollingPreterminal(4000, 2000, 1000, 2, 4),
+            "per-run target does not govern the next sibling");
+    Require(ShouldGrowRollingPreterminal(UINT64_MAX, 16, 4, 4, 4) &&
+            !ShouldGrowRollingPreterminal(UINT64_MAX, UINT64_MAX, 4, 4, 4),
+            "mass comparison overflow");
+    Require(!axiom::RollingGrowthAmortized(249, 1000, 4) &&
+            axiom::RollingGrowthAmortized(250, 1000, 4), "optional growth not amortized");
+    // Actual full-scale wait: eight runs contained21.5% of the resident,
+    // so the fraction alone hid the only available complete feeder cohort.
+    using axiom::RollingGrowthScanBatchReady;
+    Require(!RollingGrowthScanBatchReady(847413, 3944402, 4, 7, 8) &&
+            RollingGrowthScanBatchReady(847413, 3944402, 4, 8, 8) &&
+            !RollingGrowthScanBatchReady(20000, 3944402, 4, 2, 8) &&
+            RollingGrowthScanBatchReady(250, 1000, 4, 2, 8),
+            "batch fraction or full-feeder headroom rule changed");
+    Require(!RollingGrowthScanBatchReady(0, 1000, 4, 8, 8) &&
+            !RollingGrowthScanBatchReady(1, 0, 4, 8, 8) &&
+            !RollingGrowthScanBatchReady(1, 1000, 4, 9, 8) &&
+            !RollingGrowthScanBatchReady(1, 1000, 1, 8, 8) &&
+            !RollingGrowthScanBatchReady(1000, 1000, 4, 0, 8),
+            "invalid/full feeder facts admitted growth");
+    Require(RollingGrowthScanBatchReady(250, 1000, 4, 1, 8) &&
+            !RollingGrowthScanBatchReady(249, 1000, 4, 1, 8),
+            "singleton growth ignored its byte batch or was rejected by source count");
+    std::vector<axiom::ScanFoldLevel> levels(4);
+    levels[1] = {200, 100, 2, true, false};
+    levels[1].rolling_growth = true;
+    levels[2] = {800, 200, 4, true, true};
+    levels[2].promotion_blocked = true;
+    levels[3] = {10000, 5000, 2, true, false};
+    const auto plans = axiom::PlanScanFolds(levels, 2, false);
+    Require(plans.size() == 1 && plans[0].source_tier == 1 && plans[0].grow_resident &&
+            plans[0].target.work_pages == 800 && plans[0].target.removed_runs == 2,
+            "rolling planner omitted resident work or admitted downstream cascade");
+    levels[1].rolling_growth = false;
+    levels[1].promotion_blocked = true;
+    Require(axiom::PlanScanFolds(levels, 2, false).empty(), "tiny optional input bypassed growth");
+    levels[1] = {847413, 100000, 8, true, false};
+    levels[1].rolling_growth = RollingGrowthScanBatchReady(847413, 3944402, 4, 8, 8);
+    levels[2].youngest_pages = 3944402;
+    const auto full = axiom::PlanScanFolds(levels, 2, false);
+    Require(full.size() == 1 && full[0].grow_resident && full[0].target.removed_runs == 8 &&
+            full[0].target.work_pages == 2 * (847413ull + 3944402ull),
+            "full feeder escaped total resident cost or bottom mass protection");
+    Fixture scans, points;
+    scans.Step(27000, 162000, 18, 400000); scans.Step(27000, 162000, 18, 400000);
+    points.Step(0, 1000000); points.Step(0, 1000000);
+    Require(BestTier(scans.policy, full) == 1 && BestTier(points.policy, full) == SIZE_MAX,
+            "full feeder did not follow current foreground scan/point pressure");
+    // Grow a tiny young run one tier higher while the expensive lower batch
+    // accumulates. Full resident cost is still ranked against all other work.
+    std::vector<axiom::ScanFoldLevel> upper(5);
+    upper[1] = {4000, 2000, 2, true, true};
+    upper[1].rolling_growth = RollingGrowthScanBatchReady(4000, 10000, 8, 2, 8);
+    upper[2] = {20000, 10000, 2, true, true};
+    upper[2].promotion_blocked = true;
+    upper[3] = {8000000, 3944402, 3, true, false};
+    upper[3].promotion_blocked = true;
+    upper[4] = {100000000, 50000000, 2, true, false};
+    const auto partial = axiom::PlanScanFolds(upper, 2, false);
+    Require(partial.size() == 1 && partial[0].source_tier == 1 && partial[0].grow_resident &&
+                partial[0].target.work_pages == 28000 && partial[0].target.removed_runs == 2 &&
+                BestTier(scans.policy, partial) == 1 && BestTier(points.policy, partial) == SIZE_MAX,
+            "cheap upper growth missing, mispriced, or allowed under point-only pressure");
+    const Target choices[] = {partial[0].target, {4000, 2}};
+    Require(scans.policy.Select(choices, 2) == 1,
+            "resident fold preempted a cheaper coalescing target");
+}
+
+void SingletonResidentInputs() {
+    using axiom::ScanFoldHasEnoughInputs;
+    Require(ScanFoldHasEnoughInputs(1, true, 2) &&
+            !ScanFoldHasEnoughInputs(1, false, 2) &&
+            !ScanFoldHasEnoughInputs(0, true, 0) &&
+            !ScanFoldHasEnoughInputs(1, true, 3) &&
+            ScanFoldHasEnoughInputs(2, true, 3),
+            "actual input minimum disagrees with fan-in relief");
+    std::vector<axiom::ScanFoldLevel> levels(5);
+    levels[1] = {250, 250, 1, true, true};
+    levels[1].rolling_growth = true;
+    levels[2] = {1000, 1000, 1, true, true};
+    levels[3] = {10000, 10000, 1, true, true};
+    levels[4] = {100000, 100000, 1, true, false};
+    const auto plans = axiom::PlanScanFolds(levels, 2, false);
+    Require(plans.size() == 1 && plans[0].source_tier == 1 && plans[0].grow_resident &&
+            plans[0].target.work_pages == 2500 && plans[0].target.removed_runs == 1,
+            "singleton resident growth omitted cost or relief");
+    Require(axiom::PlanScanFolds(levels, 3, false).empty(), "larger input minimum bypassed");
+    levels[1].rolling_growth = false;
+    Require(axiom::PlanScanFolds(levels, 0, false).empty(), "one-run promotion claimed relief");
+}
+
+void GroupedDiskTiers() {
+    using axiom::RollingGroupedGrowthAmortized;
+    Require(!RollingGroupedGrowthAmortized(124,1000,4,2) &&
+            RollingGroupedGrowthAmortized(125,1000,4,2) &&
+            !RollingGroupedGrowthAmortized(125,1000,4,1) &&
+            !RollingGroupedGrowthAmortized(0,1000,4,2) &&
+            !RollingGroupedGrowthAmortized(1000,0,4,2) &&
+            !RollingGroupedGrowthAmortized(1000,1000,1,2), "grouped batch bound");
+    Require(!RollingGroupedGrowthAmortized(UINT64_MAX/8,UINT64_MAX,4,2) &&
+            RollingGroupedGrowthAmortized(UINT64_MAX/8+1,UINT64_MAX,4,2) &&
+            RollingGroupedGrowthAmortized(2,UINT64_MAX,UINT32_MAX,UINT32_MAX),
+            "grouped fraction overflow or rounding");
+    std::vector<axiom::ScanFoldLevel> levels(6);
+    for (auto& level : levels) { level.complete=true; level.fanout=8; }
+    levels[0].pages=10000; levels[0].runs=7; // Never buy allowance from L0.
+    levels[1].pages=25; levels[1].runs=1;
+    // Tier2 empty, but still a fully owned intervening tier.
+    levels[3].pages=100; levels[3].runs=1; levels[3].grouped_resident_legal=true;
+    levels[4].pages=1800; levels[4].youngest_pages=1000; levels[4].runs=2; levels[4].fanout=4;
+    levels[5].pages=100000; levels[5].runs=2;
+    auto plans=axiom::PlanGroupedScanFolds(levels,2);
+    Require(plans.size()==1 && plans[0].first_source_tier==1 && plans[0].source_tier==3 &&
+            plans[0].grow_resident && plans[0].target.work_pages==2250 &&
+            plans[0].target.removed_runs==2, "grouped plan price or topology");
+    Fixture scans, points;
+    scans.Step(); scans.Step(); points.Step(0,1000000); points.Step(0,1000000);
+    Require(scans.policy.CanStart(plans[0].target) && !points.policy.CanStart(plans[0].target),
+            "grouping bypassed foreground traffic pressure");
+    levels[1].pages=24;
+    Require(axiom::PlanGroupedScanFolds(levels,2).empty(), "empty tier bought growth allowance");
+    levels[1].pages=25; levels[4].youngest_pages=1125;
+    Require(axiom::PlanGroupedScanFolds(levels,2).empty(), "same small batch could immediately rewrite larger resident");
+    levels[4].youngest_pages=1000; levels[2].complete=false;
+    Require(axiom::PlanGroupedScanFolds(levels,2).empty(), "group skipped incomplete intervening tier");
+    levels[2].complete=true; levels[2].pages=1;
+    Require(axiom::PlanGroupedScanFolds(levels,2).empty(), "empty run set with nonzero pages accepted");
+    levels[2].pages=0; levels[2].runs=1;
+    Require(axiom::PlanGroupedScanFolds(levels,2).empty(), "missing source payload accepted");
+    levels[2].pages=1;
+    plans=axiom::PlanGroupedScanFolds(levels,2);
+    Require(plans.size()==1 && plans[0].target.removed_runs==3 && plans[0].target.work_pages==2252,
+            "third populated source tier not counted exactly once");
+    levels[4].runs=4;
+    Require(axiom::PlanGroupedScanFolds(levels,2).empty(), "group expanded a full destination capacity");
+    levels[4].runs=2; levels[3].grouped_resident_legal=false;
+    Require(axiom::PlanGroupedScanFolds(levels,2).empty(), "unsafe resident selected");
+    levels[3].grouped_resident_legal=true; levels[4].youngest_pages=UINT64_MAX;
+    Require(axiom::PlanGroupedScanFolds(levels,2).empty(), "group work overflow became cheap");
+    levels[4].youngest_pages=1000; levels.pop_back();
+    Require(axiom::PlanGroupedScanFolds(levels,2).empty(), "group selected a bottom rewrite");
+}
+
+void PressureCanCoalesceBeyondGeometricBatch() {
+    std::vector<axiom::ScanFoldLevel> levels(5);
+    for (auto& level : levels) { level.complete = true; level.fanout = 8; }
+    levels[1].pages = 1; levels[1].runs = 1;
+    levels[2].pages = 1; levels[2].runs = 1;
+    levels[2].grouped_resident_legal = true;
+    levels[2].promotion_blocked = true; // Existing byte batch is too small.
+    levels[3].pages = 2000; levels[3].youngest_pages = 1000;
+    levels[3].runs = 2; levels[3].fanout = 4;
+    levels[4].pages = 100000; levels[4].runs = 2;
+    Fixture scans;
+    for (int i = 0; i < 4; ++i) scans.Step(10000, 0, 6);
+    Require(axiom::PlanScanFolds(levels, 2, false).empty() &&
+                axiom::PlanGroupedScanFolds(levels, 2).empty(), "fixture already geometrically ready");
+    const auto single = axiom::PlanScanFolds(levels, 2, false, &scans.policy);
+    const auto grouped = axiom::PlanGroupedScanFolds(levels, 2, &scans.policy);
+    Require(single.size() == 1 && single[0].grow_resident &&
+                single[0].target.work_pages == 2002 && single[0].target.incoming_pages == 1 &&
+                single[0].target.requires_pressure_funding, "scan-funded singleton growth missing or mispriced");
+    Require(grouped.size() == 1 && grouped[0].first_source_tier == 1 &&
+                grouped[0].target.work_pages == 2004 && grouped[0].target.incoming_pages == 2 &&
+                grouped[0].target.requires_pressure_funding, "scan-funded grouped growth missing or mispriced");
+    scans.sample.writes += 10000; scans.sample.write_bytes += 1000000;
+    scans.Step(10000, 0, 6);
+    Require(axiom::PlanScanFolds(levels, 2, false, &scans.policy).empty() &&
+                axiom::PlanGroupedScanFolds(levels, 2, &scans.policy).empty(),
+            "write pressure failed to remove the same expensive topology choices");
+    levels[3].grouped_resident_legal = true;
+    levels[3].promotion_blocked = true;
+    for (int i = 0; i < 12; ++i) scans.Step(10000, 0, 6);
+    for (const auto& plan : axiom::PlanScanFolds(levels, 2, false, &scans.policy))
+        Require(plan.source_tier != 3, "scan funding bypassed independent bottom mass protection");
+}
+void SubstantialSiblingsWithoutBottomPromotion() {
+    Fixture scan, points;
+    for (int i=0;i<4;++i) { scan.Step(10000,0,6); points.Step(0,100000); }
+    std::vector<axiom::ScanFoldLevel> levels(5);
+    levels[3] = {13500,7000,2,true,false,false};
+    levels[3].fanout=4; levels[3].largest_pages=7000;
+    levels[3].sibling_coalescence_legal=true; levels[3].promotion_blocked=true;
+    levels[4] = {36500,22600,2,true,false,false}; levels[4].fanout=2;
+    auto plans=axiom::PlanSiblingScanFolds(levels,2);
+    Require(plans.size()==1 && plans[0].same_tier && plans[0].source_tier==3 &&
+        !plans[0].grow_resident && plans[0].first_source_tier==UINT32_MAX &&
+        plans[0].target.work_pages==27000 && plans[0].target.removed_runs==1 &&
+        plans[0].target.incoming_pages==6500 && plans[0].target.requires_pressure_funding,
+        "substantial siblings not priced within their own tier");
+    Require(scan.policy.CanStart(plans[0].target) && !points.policy.CanStart(plans[0].target),
+        "sibling choice bypassed foreground pressure");
+    scan.sample.writes+=10000000; scan.sample.write_bytes+=1000000000;
+    scan.Step(10000,0,6);
+    Require(!scan.policy.CanStart(plans[0].target), "sibling rewrite ignored competing writes");
+    levels[3].runs=4;
+    Require(axiom::PlanSiblingScanFolds(levels,2).empty(), "sibling job invented an extra slot");
+    levels[3].runs=2; levels[3].largest_pages=13499;
+    Require(axiom::PlanSiblingScanFolds(levels,2).empty(), "tiny sibling triggered resident reprocessing");
+    levels[3].largest_pages=7000; levels[3].complete=false;
+    Require(axiom::PlanSiblingScanFolds(levels,2).empty(), "partial cohort coalesced");
+    levels[3].complete=true; levels[3].sibling_coalescence_legal=false;
+    Require(axiom::PlanSiblingScanFolds(levels,2).empty(), "unowned sibling path admitted");
+    levels[4].sibling_coalescence_legal=true; levels[4].largest_pages=22600; levels[4].fanout=4;
+    Require(axiom::PlanSiblingScanFolds(levels,2).empty(), "same-tier scan choice included bottom");
+}
 } // namespace
 
 int main() {
+    RollingRelativeSizing();
+    SingletonResidentInputs();
+    GroupedDiskTiers();
+    PressureCanCoalesceBeyondGeometricBatch();
+    SubstantialSiblingsWithoutBottomPromotion();
     NoUnproductiveWork();
     HysteresisWithoutCreditsOrDemandAge();
     HeadroomAndCounterReset();
     FullScalePressureAndNoSizeCeiling();
     ForegroundTrafficNotWaitTime();
+    WritePressureFundsResidentCost();
     MixedTrafficAndNecessaryScanPayload();
     WholeTopologyAndResidentCost();
     L0CompetesAndInvalidTopology();

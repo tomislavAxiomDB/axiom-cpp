@@ -4753,7 +4753,8 @@ bool MergePartition(const std::string& data_directory,
                     size_t inline_part = 0,
                     BottomEpochRouteTransfer* bottom_epoch_routes = nullptr,
                     size_t reader_chunk_bytes = 0,
-                    bool weighted_reader_buffers = false) {
+                    bool weighted_reader_buffers = false,
+                    OptionalCompactionIo* optional_io = nullptr) {
     // Charges this partition's ON-CPU time against its wall time. cmp-rd/cmp-wr
     // io time is already accounted, so wall - cpu - io is the merge's blocked
     // time: the number that says whether the body is computing or waiting.
@@ -4853,7 +4854,7 @@ bool MergePartition(const std::string& data_directory,
             auto reader = std::make_unique<SortedRunReader>();
             if (!reader->Open(run.sst_paths, run.vpmeta_path, run.skip_leading_partial,
                               run.start_page, reader_prefetch, read_pipeline,
-                              this_chunk_bytes)) {
+                              this_chunk_bytes, optional_io)) {
                 error = std::make_error_code(std::errc::io_error);
                 return false;
             }
@@ -5033,7 +5034,8 @@ bool MergePartition(const std::string& data_directory,
     // decoupling here matters more in steady state than the flush side did.
     AsyncPageWriter page_writer(
         buffer_size, static_cast<int>(kCompactionWriteBuffersPerRange),
-        IoAccount::kCompactWrite);
+        IoAccount::kCompactWrite, AsyncPageWriter::RecyclePolicy::kDiscardAfterWrite,
+        AsyncPageWriter::WriteMode::kSequential, optional_io);
     if (page_writer.alloc_failed()) {
         axiom::storage::close(sstable_fd);
         { std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " page buffer alloc" << std::endl; error = std::error_code(ENOMEM, std::system_category()); }
@@ -7233,7 +7235,8 @@ std::optional<BucketMetadata> CompactRuns(
         const std::string&)>& input_metadata_lookup,
     MemtableBudgetController* shared_memory_budget,
     const CompactionSourceFusion* source_fusion,
-    const CompactionDestinationFold* destination_fold) {
+    const CompactionDestinationFold* destination_fold, OptionalCompactionIo* optional_io,
+    bool same_tier_coalescence) {
     const auto t_f0 = std::chrono::steady_clock::now();
     error.clear();
     if (input_bucket_ids.empty() &&
@@ -7253,6 +7256,27 @@ std::optional<BucketMetadata> CompactRuns(
         destination_fold->stable_route_value.has_value();
     if (consumed_level_idx >= 0)
         consumed_source_levels.push_back(static_cast<uint32_t>(consumed_level_idx));
+    std::vector<uint32_t> fused_source_levels;
+    if (source_fusion != nullptr) {
+        const auto levels = trl_map ? trl_map->GetLevelLayout() : std::vector<TRLMap::LevelLayout>{};
+        fused_source_levels.push_back(source_fusion->upstream_source_level);
+        fused_source_levels.insert(fused_source_levels.end(),
+            source_fusion->additional_source_levels.begin(), source_fusion->additional_source_levels.end());
+        bool valid = consumed_level_idx >= 0 &&
+            static_cast<size_t>(consumed_level_idx) < levels.size() &&
+            (source_fusion->grouped || source_fusion->additional_source_levels.empty()) &&
+            (!source_fusion->grouped || (destination_fold != nullptr &&
+                source_fusion->lower_disk_input_count != 0));
+        for (size_t i = 0; i < fused_source_levels.size(); ++i)
+            valid = valid && fused_source_levels[i] < levels.size() &&
+                fused_source_levels[i] != static_cast<uint32_t>(consumed_level_idx) &&
+                std::find(fused_source_levels.begin(), fused_source_levels.begin() + i,
+                          fused_source_levels[i]) == fused_source_levels.begin() + i;
+        if (!valid) {
+            error = std::make_error_code(std::errc::invalid_argument);
+            return std::nullopt;
+        }
+    }
     if (destination_fold != nullptr) {
         auto reject = [&](const char* reason) -> std::optional<BucketMetadata> {
             std::cerr << "[tiering] destination-fold rejected: " << reason << '\n';
@@ -7270,10 +7294,10 @@ std::optional<BucketMetadata> CompactRuns(
             compaction_executor == nullptr || compaction_executor->route_pipeline() == nullptr ||
             output_tier < 0 ||
             static_cast<size_t>(output_tier) >= bucket_id_allocator->NumTiers() ||
-            output_tier_window != 2 ||
+            output_tier_window < 2 ||
             destination_fold->upstream_disk_input_count == 0 ||
             destination_fold->upstream_disk_input_count != input_bucket_ids.size() - 1u) {
-            return reject("requires an ordinary disk-only streaming merge and two-slot output");
+            return reject("requires an ordinary disk-only streaming merge and bounded output window");
         }
         const auto levels = trl_map->GetLevelLayout();
         if (static_cast<size_t>(consumed_level_idx) >= levels.size())
@@ -7288,19 +7312,22 @@ std::optional<BucketMetadata> CompactRuns(
             [&](const TRLMap::LevelLayout& level) {
                 return level.cfg.valueMin == destination_lo &&
                     static_cast<uint64_t>(level.cfg.valueMax) ==
-                        static_cast<uint64_t>(destination_lo) + 1u;
+                        static_cast<uint64_t>(destination_lo) + output_tier_window - 1u;
             });
         if (destination_hi <= destination_lo || destination == levels.end() ||
             destination->levelIdx == static_cast<uint32_t>(consumed_level_idx) ||
-            (source_fusion != nullptr && destination->levelIdx == source_fusion->upstream_source_level) ||
+            std::find(fused_source_levels.begin(), fused_source_levels.end(), destination->levelIdx) !=
+                fused_source_levels.end() ||
             bucket_id_allocator->RouteValue(destination_fold->resident_value) < destination_lo ||
             static_cast<uint64_t>(bucket_id_allocator->RouteValue(destination_fold->resident_value)) >
-                static_cast<uint64_t>(destination_lo) + 1u) {
-            return reject("resident/output must share a distinct existing two-value level");
+                static_cast<uint64_t>(destination_lo) + output_tier_window - 1u ||
+            (stable_destination_fold && output_tier_window >= destination_hi - destination_lo + 1u)) {
+            return reject("resident/output must share an existing level with physical generation headroom");
         }
         const auto residents = bucket_id_allocator->GetCompleteRunsInTier(
             static_cast<uint32_t>(output_tier));
-        if (residents.size() != (stable_destination_fold ? 2u : 1u) ||
+        if (residents.empty() || (stable_destination_fold ? residents.size() != output_tier_window
+                                                        : residents.size() >= output_tier_window) ||
             std::none_of(residents.begin(), residents.end(), [&](const auto& run) {
                 return run.id == destination_fold->resident_value &&
                     (!stable_destination_fold || run.route_value == *destination_fold->stable_route_value);
@@ -7321,9 +7348,10 @@ std::optional<BucketMetadata> CompactRuns(
             if (value == destination_fold->resident_value) ++resident_inputs;
             else if (bucket_id_allocator->RouteValue(value) >= upstream.valueMin &&
                      bucket_id_allocator->RouteValue(value) <= upstream.valueMax) ++upstream_inputs;
-            else if (source_fusion != nullptr &&
-                     bucket_id_allocator->RouteValue(value) >= levels[source_fusion->upstream_source_level].cfg.valueMin &&
-                     bucket_id_allocator->RouteValue(value) <= levels[source_fusion->upstream_source_level].cfg.valueMax)
+            else if (std::any_of(fused_source_levels.begin(), fused_source_levels.end(), [&](uint32_t level) {
+                const uint32_t route = bucket_id_allocator->RouteValue(value);
+                return route >= levels[level].cfg.valueMin && route <= levels[level].cfg.valueMax;
+            }))
                 ++upstream_inputs;
             else return reject("input is outside the resident and upstream cohort");
         }
@@ -7350,7 +7378,8 @@ std::optional<BucketMetadata> CompactRuns(
             error = std::make_error_code(std::errc::invalid_argument);
             return std::nullopt;
         }
-        consumed_source_levels.push_back(source_fusion->upstream_source_level);
+        consumed_source_levels.insert(consumed_source_levels.end(),
+            fused_source_levels.begin(), fused_source_levels.end());
         const auto levels = trl_map->GetLevelLayout();
         if (static_cast<size_t>(consumed_level_idx) >= levels.size() ||
             source_fusion->upstream_source_level >= levels.size()) {
@@ -7358,25 +7387,108 @@ std::optional<BucketMetadata> CompactRuns(
             return std::nullopt;
         }
         const auto& lower = levels[static_cast<size_t>(consumed_level_idx)].cfg;
-        const auto& upstream = levels[source_fusion->upstream_source_level].cfg;
         size_t lower_inputs = 0, upstream_inputs = 0;
+        std::vector<size_t> fused_counts(fused_source_levels.size(), 0);
         for (const auto& id : input_bucket_ids) {
             if (destination_fold != nullptr &&
                 bucket_id_allocator->ParseBucketId(id) == destination_fold->resident_value)
                 continue; // Already validated as the sole complete destination resident.
             const uint32_t value = bucket_id_allocator->RouteValue(bucket_id_allocator->ParseBucketId(id));
             if (value >= lower.valueMin && value <= lower.valueMax) ++lower_inputs;
-            else if (value >= upstream.valueMin && value <= upstream.valueMax) ++upstream_inputs;
             else {
-                error = std::make_error_code(std::errc::invalid_argument);
-                return std::nullopt;
+                bool found = false;
+                for (size_t i = 0; i < fused_source_levels.size(); ++i) {
+                    const auto& upstream = levels[fused_source_levels[i]].cfg;
+                    if (value >= upstream.valueMin && value <= upstream.valueMax) {
+                        ++upstream_inputs;
+                        ++fused_counts[i];
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) {
+                    error = std::make_error_code(std::errc::invalid_argument);
+                    return std::nullopt;
+                }
             }
         }
         const size_t expected_lower_inputs = source_fusion->lower_disk_input_count != 0
             ? source_fusion->lower_disk_input_count : source_fusion->unfused_disk_input_count;
         if (lower_inputs != expected_lower_inputs || upstream_inputs == 0 ||
-            (source_fusion->lower_disk_input_count != 0 &&
+            std::find(fused_counts.begin(), fused_counts.end(), size_t{0}) != fused_counts.end() ||
+            (!source_fusion->grouped && source_fusion->lower_disk_input_count != 0 &&
              expected_lower_inputs + 1u != source_fusion->unfused_disk_input_count)) {
+            error = std::make_error_code(std::errc::invalid_argument);
+            return std::nullopt;
+        }
+        if (source_fusion->grouped) {
+            // Whole-level retirement is legal only for complete disk cohorts.
+            // Recheck the physical-ID set before allocation; a missing cursor
+            // must never sweep another run's routes away. Empty intervening
+            // levels are allowed, but L0 and the bottom are not grouped here.
+            bool valid = output_tier >= 3 &&
+                static_cast<size_t>(output_tier) + 1 < bucket_id_allocator->NumTiers();
+            uint32_t first_tier = static_cast<uint32_t>(output_tier);
+            std::vector<uint32_t> owned_tiers;
+            for (uint32_t level : consumed_source_levels) {
+                uint32_t tier = 1;
+                for (; tier < static_cast<uint32_t>(output_tier); ++tier)
+                    if (bucket_id_allocator->TierRange(tier).first == levels[level].cfg.valueMin) break;
+                if (tier == static_cast<uint32_t>(output_tier)) { valid = false; break; }
+                owned_tiers.push_back(tier);
+                first_tier = std::min(first_tier, tier);
+                const auto cohort = bucket_id_allocator->GetCompleteRunsInTier(tier);
+                valid = valid && !cohort.empty() &&
+                    bucket_id_allocator->GetPhysicalRunCountInTier(tier) == cohort.size();
+                for (const auto& run : cohort)
+                    valid = valid && std::count_if(input_bucket_ids.begin(), input_bucket_ids.end(),
+                        [&](const auto& id) { return bucket_id_allocator->ParseBucketId(id) == run.id; }) == 1;
+            }
+            for (uint32_t tier = first_tier; tier < static_cast<uint32_t>(output_tier); ++tier)
+                if (std::find(owned_tiers.begin(), owned_tiers.end(), tier) == owned_tiers.end())
+                    valid = valid && bucket_id_allocator->GetPhysicalRunCountInTier(tier) == 0;
+            const size_t lower_window = static_cast<size_t>(lower.valueMax) - lower.valueMin + 1;
+            valid = valid && source_fusion->unfused_disk_input_count <= lower_window &&
+                source_fusion->unfused_disk_input_count <= lower_inputs + 1;
+            if (!valid) {
+                error = std::make_error_code(std::errc::invalid_argument);
+                return std::nullopt;
+            }
+        }
+    }
+
+    if (same_tier_coalescence) {
+        const char* streaming = std::getenv("AXIOM_ROUTE_STREAMING");
+        bool valid = trl_map != nullptr && consumed_level_idx >= 0 && consumed_level_idx2 < 0 &&
+            output_tier >= 1 && static_cast<size_t>(output_tier) + 1 < bucket_id_allocator->NumTiers() &&
+            !output_route_value && !resident_input_value && !source_fusion && !destination_fold &&
+            (memory_inputs == nullptr || memory_inputs->empty()) &&
+            on_output_registered && on_output_allocated && on_seal_publish && on_fragment_commit &&
+            on_route_retirement_begin && on_inputs_quiesce && input_metadata_lookup &&
+            compaction_executor && compaction_executor->route_pipeline() &&
+            streaming && std::strcmp(streaming, "1") == 0;
+        const auto levels = trl_map ? trl_map->GetLevelLayout() : std::vector<TRLMap::LevelLayout>{};
+        valid = valid && static_cast<size_t>(consumed_level_idx) < levels.size();
+        if (valid) {
+            const auto& level = levels[static_cast<size_t>(consumed_level_idx)].cfg;
+            const auto range = bucket_id_allocator->TierRange(static_cast<uint32_t>(output_tier));
+            const auto cohort = bucket_id_allocator->GetCompleteRunsInTier(static_cast<uint32_t>(output_tier));
+            valid = range.first == level.valueMin && output_tier_window >= 3 &&
+                output_tier_window == static_cast<uint32_t>(level.valueMax) - level.valueMin + 1u &&
+                cohort.size() >= 2 && cohort.size() < output_tier_window &&
+                input_bucket_ids.size() == cohort.size() &&
+                bucket_id_allocator->GetPhysicalRunCountInTier(static_cast<uint32_t>(output_tier)) == cohort.size();
+            for (const auto& run : cohort) {
+                valid = valid && run.route_value == run.id && run.id >= level.valueMin && run.id <= level.valueMax &&
+                    std::count_if(input_bucket_ids.begin(), input_bucket_ids.end(), [&](const auto& id) {
+                        return bucket_id_allocator->ParseBucketId(id) == run.id;
+                    }) == 1;
+                const auto meta = input_metadata_lookup ? input_metadata_lookup(BucketIdAllocator::BucketIdToString(run.id)) : nullptr;
+                valid = valid && meta && !meta->leading_partial && meta->published_key_ranges.empty() &&
+                    !meta->sstable_ids.empty();
+            }
+        }
+        if (!valid) {
             error = std::make_error_code(std::errc::invalid_argument);
             return std::nullopt;
         }
@@ -7694,7 +7806,7 @@ std::optional<BucketMetadata> CompactRuns(
          upper_source_routes >
              inline_journal_limit_bytes / exact_route_record_bytes);
     const bool external_route_candidate =
-        (destination_fold != nullptr || upper_requires_external_epochs ||
+        (same_tier_coalescence || destination_fold != nullptr || upper_requires_external_epochs ||
          (bottom_route_transfer && physical_bottom_inputs <= 1)) &&
         memory_record_count == 0 && on_fragment_commit != nullptr &&
         compaction_executor != nullptr &&
@@ -7712,6 +7824,8 @@ std::optional<BucketMetadata> CompactRuns(
     // including the old resident value, and resets only the empty upstream.
     if (destination_fold != nullptr && !streaming_route_transfer)
         throw std::logic_error("destination fold requires bounded streaming retirement");
+    if (same_tier_coalescence && !streaming_route_transfer)
+        throw std::logic_error("same-tier coalescence requires bounded streaming retirement");
     const bool route_epoch_transfer =
         external_route_candidate && !streaming_route_transfer;
     const size_t inline_producer_hint = compaction_executor != nullptr
@@ -9297,7 +9411,7 @@ std::optional<BucketMetadata> CompactRuns(
         }
     } retiring_level_guard;
     retiring_level_guard.map = trl_map;
-    if (trl_map != nullptr)
+    if (trl_map != nullptr && !same_tier_coalescence)
         for (uint32_t level : consumed_source_levels) {
             retiring_level_guard.levels.push_back(level);
             trl_map->AdjustRetiringLevel(level, 1);
@@ -9346,7 +9460,7 @@ std::optional<BucketMetadata> CompactRuns(
                             cooperative_read_pipeline,
                             inline_transfer_ptr, 0,
                             bottom_epoch_transfer_ptr, reader_chunk_bytes,
-                            weighted_reader_buffers)) {
+                            weighted_reader_buffers, optional_io)) {
             // Environmental refusals block-and-retry INSIDE the body
             // (io_retry.h), so a false return can only be a violated
             // invariant. Removals may already have fired behind published
@@ -9499,7 +9613,7 @@ std::optional<BucketMetadata> CompactRuns(
                 reader_prefetch, cooperative_read_pipeline,
                 inline_transfer_ptr, ordinal,
                 bottom_epoch_transfer_ptr, reader_chunk_bytes,
-                weighted_reader_buffers) ? 1 : 0;
+                weighted_reader_buffers, optional_io) ? 1 : 0;
         };
         if (compaction_executor != nullptr) {
             try {
@@ -10258,7 +10372,7 @@ std::optional<BucketMetadata> CompactRuns(
     const auto t_f3 = std::chrono::steady_clock::now();  // assembly+end-writes
     commit_trace.Mark("merge-metadata");
 
-    if (destination_fold != nullptr) {
+    if (destination_fold != nullptr || same_tier_coalescence) {
         // A fresh-value absorption also needs exact durable supersession.
         // With an exact carry, all original files survive until final commit.
         // Reopening with both output and its resident source would leave
@@ -10277,8 +10391,9 @@ std::optional<BucketMetadata> CompactRuns(
             generation.inputs.push_back({static_cast<uint16_t>(physical), sequence->first, sequence->second});
         }
         // Data and complete metadata are durable first. The following marker
-        // commits the binding AND this exact supersession set atomically. No
-        // source metadata or file was changed by streaming publication.
+        // commits the binding AND this exact supersession set atomically.
+        // Progressive publication may already have retired covered source
+        // prefixes; their durable suffixes keep the original sequence identity.
         for (uint64_t attempt = 0;;) {
             const auto ec = SaveRunGeneration(data_directory, generation);
             if (!ec) break;
@@ -10350,7 +10465,7 @@ std::optional<BucketMetadata> CompactRuns(
     // The fresh destination generation is durable and published; no input
     // marker or witness has retired. Reopen must preserve newer overwrite
     // values even though both physical generations of this level survive.
-    if (destination_fold != nullptr) {
+    if (destination_fold != nullptr || same_tier_coalescence) {
         const char* crash = std::getenv(
             "AXIOM_PRETERMINAL_FOLD_CRASH_AFTER_OUTPUT_REGISTRATION");
         if (crash != nullptr && std::strcmp(crash, "1") == 0) ::_exit(88);
@@ -11014,6 +11129,30 @@ std::optional<BucketMetadata> CompactRuns(
             if (count > UINT64_MAX - remaining) std::abort();
             remaining += count;
         }
+        if (same_tier_coalescence) {
+            // Preflight owns EVERY old value in this level. Each exact source
+            // contributor is removed once, and each output record inserted
+            // once, before completion. Prove conservation with those already-
+            // maintained counts: do not add a full packed-map verification
+            // scan or reset a level that now owns the output.
+            const uint64_t inserted = inline_transfer.inserted_routes.load();
+            uint64_t output_records = 0;
+            // Producer-counted output routes, independent of the mutation
+            // workers' inserted count. Resident-overlap counters are disabled
+            // for a same-tier cohort and would incorrectly report zero here.
+            for (const auto& part : parts) output_records += part.keys_flipped;
+            if (source != upper_source_routes || reused != 0 || inserted != output_records ||
+                remaining != inserted) {
+                std::cerr << "[tiering] FATAL: same-tier route conservation failed source=" << source
+                          << " initial=" << upper_source_routes << " inserted=" << inserted
+                          << " output=" << output_records << " remaining=" << remaining << '\n';
+                std::abort();
+            }
+            remaining = 0; // Only the verified output remains, not old inputs.
+            std::cerr << "[tiering] same-tier route conservation out=" << output_bucket_id
+                      << " source=" << source << " removed=" << removed << " output=" << inserted
+                      << " level-preserved=1\n";
+        }
         if (remaining != 0 || reused > source || removed != source - reused ||
             inline_transfer.deferred_routes.load() != 0) {
             std::cerr << "[tiering] FATAL: streaming source conservation failed"
@@ -11048,8 +11187,9 @@ std::optional<BucketMetadata> CompactRuns(
         }
         // Only the empty skeleton remains. Never use reset to hide a missing
         // provenance retirement; conservation is proved before this call.
-        for (uint32_t level : consumed_source_levels)
-            trl_map->ResetLevelSlot(level);
+        if (!same_tier_coalescence)
+            for (uint32_t level : consumed_source_levels)
+                trl_map->ResetLevelSlot(level);
     } else if (upper_route_transfer && !exact_route_retirement) {
         trl_map->ResetLevelSlot(static_cast<uint32_t>(consumed_level_idx));
     } else if (bottom_route_transfer && !exact_route_retirement) {

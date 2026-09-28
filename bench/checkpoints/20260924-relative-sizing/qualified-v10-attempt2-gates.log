@@ -1,0 +1,109 @@
+Test project /mnt/nvme1/axiom-oversized-build.XTR07bkE/axiom-build
+      Start  55: rolling_sizing_crash
+      Start  54: rolling_sizing
+ 1/52 Test  #55: rolling_sizing_crash ....................   Passed   52.67 sec
+      Start  65: young_run_fold
+ 2/52 Test  #65: young_run_fold ..........................   Passed   24.22 sec
+      Start  53: rolling_resident_fold
+ 3/52 Test  #53: rolling_resident_fold ...................   Passed   30.49 sec
+      Start  52: rolling_bottom_no_carry
+ 4/52 Test  #52: rolling_bottom_no_carry .................   Passed   12.02 sec
+      Start  51: rolling_bottom
+ 5/52 Test  #54: rolling_sizing ..........................   Passed  123.51 sec
+      Start 108: shared_pipeline_cache_fused
+ 6/52 Test  #51: rolling_bottom ..........................   Passed   11.69 sec
+      Start 107: shared_pipeline_cache_coflush
+ 7/52 Test #108: shared_pipeline_cache_fused .............   Passed   10.37 sec
+      Start 106: shared_pipeline_cache_wal
+ 8/52 Test #107: shared_pipeline_cache_coflush ...........   Passed   10.36 sec
+      Start 105: shared_pipeline_cache
+ 9/52 Test #106: shared_pipeline_cache_wal ...............   Passed   10.36 sec
+      Start  57: sibling_scan_fold
+10/52 Test  #57: sibling_scan_fold .......................   Passed    7.52 sec
+      Start  56: grouped_scan_fold
+11/52 Test #105: shared_pipeline_cache ...................   Passed   10.36 sec
+      Start  64: preterminal_fold
+12/52 Test  #64: preterminal_fold ........................   Passed    7.38 sec
+      Start  22: parallel_flush
+13/52 Test  #22: parallel_flush ..........................   Passed    6.68 sec
+      Start  90: rolling_streaming_crash_recovery
+14/52 Test  #56: grouped_scan_fold .......................   Passed   14.79 sec
+      Start 130: idle_fold
+15/52 Test  #90: rolling_streaming_crash_recovery ........   Passed    6.44 sec
+      Start  88: streaming_route_crash_recovery
+16/52 Test #130: idle_fold ...............................   Passed    6.05 sec
+      Start 110: shared_pipeline_cache_idle_crash_wal
+17/52 Test #110: shared_pipeline_cache_idle_crash_wal ....   Passed    4.39 sec
+      Start 109: shared_pipeline_cache_idle_crash
+18/52 Test  #88: streaming_route_crash_recovery ..........   Passed    6.61 sec
+      Start  87: bottom_epoch_crash_recovery
+19/52 Test #109: shared_pipeline_cache_idle_crash ........   Passed    4.39 sec
+      Start  89: streaming_route_finish_crash_recovery
+20/52 Test  #87: bottom_epoch_crash_recovery .............   Passed    4.63 sec
+      Start  91: rolling_finish_crash_recovery
+21/52 Test  #89: streaming_route_finish_crash_recovery ...   Passed    4.53 sec
+      Start  82: fused_l0_promotion
+22/52 Test  #82: fused_l0_promotion ......................   Passed    1.03 sec
+      Start  83: coalesced_l0_flush
+23/52 Test  #91: rolling_finish_crash_recovery ...........   Passed    4.40 sec
+      Start  32: flush_hash_sort
+24/52 Test  #83: coalesced_l0_flush ......................   Passed    1.04 sec
+      Start  81: wal_pipeline_handoff
+25/52 Test  #81: wal_pipeline_handoff ....................   Passed    0.62 sec
+      Start  76: wal_write_pipeline
+26/52 Test  #32: flush_hash_sort .........................   Passed    0.88 sec
+      Start  79: wal_async_sync
+27/52 Test  #76: wal_write_pipeline ......................   Passed    0.47 sec
+      Start  80: wal_async_sync_pool
+28/52 Test  #79: wal_async_sync ..........................   Passed    0.32 sec
+      Start  17: parallel_flush_metadata_commit
+29/52 Test  #17: parallel_flush_metadata_commit ..........   Passed    0.23 sec
+      Start  24: flush_compaction_handoff
+30/52 Test  #24: flush_compaction_handoff ................   Passed    0.21 sec
+      Start  13: database_nowal_rotation
+31/52 Test  #80: wal_async_sync_pool .....................   Passed    0.55 sec
+      Start  66: run_generation
+32/52 Test  #66: run_generation ..........................   Passed    0.12 sec
+      Start  21: flush_range_writer
+33/52 Test  #13: database_nowal_rotation .................   Passed    0.21 sec
+      Start  63: optional_compaction_io
+34/52 Test  #21: flush_range_writer ......................   Passed    0.14 sec
+      Start  69: memtable_budget
+35/52 Test  #69: memtable_budget .........................   Passed    0.11 sec
+      Start 103: page_cache
+36/52 Test  #63: optional_compaction_io ..................   Passed    0.21 sec
+      Start  62: scan_fold_accounting
+37/52 Test #103: page_cache ..............................   Passed    0.09 sec
+      Start 104: shared_page_cache
+38/52 Test #104: shared_page_cache .......................   Passed    0.05 sec
+      Start  14: flush_pipeline
+39/52 Test  #14: flush_pipeline ..........................   Passed    0.04 sec
+      Start  15: flush_pipeline_restart
+40/52 Test  #15: flush_pipeline_restart ..................   Passed    0.04 sec
+      Start  16: flush_metadata_commit
+41/52 Test  #16: flush_metadata_commit ...................   Passed    0.03 sec
+      Start  75: wal_serialization_pool
+42/52 Test  #75: wal_serialization_pool ..................   Passed    0.02 sec
+      Start 111: fd_cache_epoch
+43/52 Test #111: fd_cache_epoch ..........................   Passed    0.01 sec
+      Start  19: flush_executor_coordinator
+44/52 Test  #19: flush_executor_coordinator ..............   Passed    0.00 sec
+      Start  20: flush_witness_coordinator
+45/52 Test  #20: flush_witness_coordinator ...............   Passed    0.00 sec
+      Start  23: flush_workspace
+46/52 Test  #23: flush_workspace .........................   Passed    0.00 sec
+      Start  84: recovered_l0_cohorts
+47/52 Test  #84: recovered_l0_cohorts ....................   Passed    0.00 sec
+      Start  74: wal_serialization
+48/52 Test  #74: wal_serialization .......................   Passed    0.00 sec
+      Start 129: scan_merge_admission
+49/52 Test #129: scan_merge_admission ....................   Passed    0.00 sec
+      Start  78: flush_service_rate
+50/52 Test  #78: flush_service_rate ......................   Passed    0.00 sec
+      Start  61: scan_fold_policy
+51/52 Test  #61: scan_fold_policy ........................   Passed    0.00 sec
+52/52 Test  #62: scan_fold_accounting ....................   Passed    0.42 sec
+
+100% tests passed, 0 tests failed out of 52
+
+Total Test time (real) = 190.44 sec

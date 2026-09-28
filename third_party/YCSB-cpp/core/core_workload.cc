@@ -173,8 +173,16 @@ void CoreWorkload::Init(const utils::Properties &p) {
   insert_key_sequence_ = new CounterGenerator(insert_start);
   transaction_insert_key_sequence_ = new AcknowledgedCounterGenerator(record_count_);
 
+  // Timed multi-phase runs cannot derive their insertion horizon from a fixed
+  // transaction count. Their driver validates and enforces this explicit bound.
+  // The default count-bounded workload remains unchanged.
+  const uint64_t expected_new_keys = std::stoull(
+      p.GetProperty("requestdistribution.expectednewkeys", "0"));
+  if (expected_new_keys > UINT64_MAX - record_count_) {
+    throw utils::Exception("anticipated request keyspace overflow");
+  }
   if (request_dist == "uniform") {
-    key_chooser_ = new UniformGenerator(0, record_count_ - 1);
+    key_chooser_ = new UniformGenerator(0, record_count_ + expected_new_keys - 1);
 
   } else if (request_dist == "sequential") {
     // Verification mode: visit every key exactly once when operationcount
@@ -190,8 +198,10 @@ void CoreWorkload::Init(const utils::Properties &p) {
     // and pick another key.
     const uint64_t op_count =
         std::stoull(p.GetProperty(OPERATION_COUNT_PROPERTY));
-    const uint64_t new_keys = static_cast<uint64_t>(
-        static_cast<double>(op_count) * insert_proportion * 2.0); // a fudge factor
+    const uint64_t new_keys = p.ContainsKey("requestdistribution.expectednewkeys")
+        ? expected_new_keys
+        : static_cast<uint64_t>(
+              static_cast<double>(op_count) * insert_proportion * 2.0); // a fudge factor
     if (p.ContainsKey(ZIPFIAN_CONST_PROPERTY)) {
       double zipfian_const = std::stod(p.GetProperty(ZIPFIAN_CONST_PROPERTY));
       key_chooser_ = new ScrambledZipfianGenerator(0, record_count_ + new_keys - 1, zipfian_const);

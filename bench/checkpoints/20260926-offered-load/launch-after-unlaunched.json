@@ -1,0 +1,34 @@
+{
+  "root": "/home/ubuntu/axiom-offered-curves.20260926.hh85prv6",
+  "unit": "axiom-ycsb-offered-queue-hh85prv6.service",
+  "build": "/home/ubuntu/axiom-offered-build.20260926.1aGG7Hcx/build",
+  "qualification": "/home/ubuntu/axiom-offered-build.20260926.1aGG7Hcx/native-qualification",
+  "grids": {
+    "C": [
+      100000,
+      200000,
+      350000,
+      500000,
+      650000,
+      800000
+    ],
+    "M1": [
+      100000,
+      200000,
+      300000,
+      400000,
+      500000,
+      650000
+    ]
+  },
+  "order": [
+    "axiom-on",
+    "rocks",
+    "splinter"
+  ],
+  "predecessor": "/home/ubuntu/axiom-idle-tail.20260926.iowxiq_w/runs/axiom-on-iowxiq-w",
+  "seed": 2026092601,
+  "no_stop_request": true,
+  "authorization": "user comprehensive evaluation2026-09-23, Stage3 offered load/latency",
+  "parent_evaluation_complete": false
+}

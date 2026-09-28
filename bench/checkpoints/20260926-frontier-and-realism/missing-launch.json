@@ -1,0 +1,27 @@
+{
+  "root": "/home/ubuntu/axiom-missing-gets.20260926.hupxcxe5",
+  "unit": "axiom-ycsb-missing-gets-hupxcxe5.service",
+  "predecessor": "/home/ubuntu/axiom-scan-frontier.20260926.wycutoc4",
+  "percentages": [
+    10,
+    50
+  ],
+  "rates": [
+    100000,
+    200000,
+    350000,
+    500000,
+    650000,
+    800000
+  ],
+  "order": [
+    "axiom-on",
+    "rocks",
+    "splinter"
+  ],
+  "workers": 96,
+  "load_workers": 16,
+  "authorization": "comprehensive evaluation Stage4 and continuation2026-09-26",
+  "no_stop_request": true,
+  "parent_evaluation_complete": false
+}

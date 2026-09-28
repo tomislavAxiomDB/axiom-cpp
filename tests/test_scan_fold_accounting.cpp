@@ -110,6 +110,9 @@ void Check(size_t cache_bytes, const std::filesystem::path& dir) {
         const auto aggregate_before = db.GetReadStats().page_reads;
         get(0);
         const auto point = observe();
+        const auto stale = axiom::ScanFoldPolicyTestPeer::Observe(db, initial.now_ns);
+        Require(stale.now_ns == point.now_ns && stale.get_pages == point.get_pages,
+                "delayed coordinator erased a newer foreground sample");
         Require(point.get_pages > initial.get_pages && point.pages == initial.pages,
                 "physical point read was not attributed only to point demand");
         Require(point.get_pages - initial.get_pages ==
@@ -155,6 +158,9 @@ void Check(size_t cache_bytes, const std::filesystem::path& dir) {
                 "memtable fixture Put failed");
         get(128);
         const auto memory = observe();
+        Require(memory.writes == full_scan.writes + 1 &&
+                    memory.write_bytes == full_scan.write_bytes + memory_key.size() + value.size(),
+                "successful foreground Put bytes/operations missing from policy sample");
         Require(memory.get_pages == full_scan.get_pages && memory.gets == full_scan.gets + 1,
                 "memtable hit charged physical point-read work");
         Require(memory.scan_io_pages == full_scan.scan_io_pages &&
