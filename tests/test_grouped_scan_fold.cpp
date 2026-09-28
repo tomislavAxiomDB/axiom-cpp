@@ -35,7 +35,7 @@ struct GroupedScanFoldTestPeer {
         // Keep an unequivocally eligible scan signal across close. The test
         // must pass because admission closed, not because telemetry decayed.
         std::lock_guard<std::mutex> lock(db.scan_fold_mutex_);
-        db.scan_fold_policy_=ScanFoldPolicy{};
+        db.scan_fold_policy_=ScanFoldPolicy{db.GetConfig().optional_compaction_mode};
         ScanFoldPolicy::Sample sample; sample.now_ns=1;
         db.scan_fold_policy_.Observe(sample);
         for (int i=0;i<2;++i) {

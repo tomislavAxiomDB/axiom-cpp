@@ -9618,7 +9618,9 @@ std::optional<BucketMetadata> CompactRuns(
         if (compaction_executor != nullptr) {
             try {
                 dispatch_begin = std::chrono::steady_clock::now();
-                compaction_executor->Run(static_cast<size_t>(P_eff), merge_task);
+                compaction_executor->Run(static_cast<size_t>(P_eff), merge_task,
+                    optional_io ? CompactionExecutor::WorkClass::kOptional
+                                : CompactionExecutor::WorkClass::kRequired);
             } catch (const std::exception& ex) {
                 std::cerr << "[tiering] FATAL: cooperative merge executor: "
                           << ex.what() << std::endl;

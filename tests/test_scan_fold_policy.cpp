@@ -18,7 +18,8 @@ void Require(bool condition, const char* message) {
 struct Fixture {
     axiom::ScanFoldPolicy policy;
     axiom::ScanFoldPolicy::Sample sample;
-    Fixture() {
+    explicit Fixture(axiom::OptionalCompactionMode mode = axiom::OptionalCompactionMode::kPaced)
+        : policy(mode) {
         sample.now_ns = 1;
         sample.cpu_count = 8;
         policy.Observe(sample);
@@ -183,6 +184,9 @@ void WritePressureFundsResidentCost() {
     Require(f.policy.CanStart(substantial), "substantial batch inherited tiny-batch cost");
     for (int i = 0; i < 12; ++i) f.Step(10000, 0, 6);
     Require(f.policy.CanStart(expensive), "released write pressure permanently blocked scans");
+    // Get traffic discounts scan savings; it is not itself rewrite work.
+    // Keep a real marginal rewrite cost when testing that counterbalance.
+    f.sample.writes += 1000; f.sample.write_bytes += 200000;
     f.Step(10000, 20000, 6);
     Require(f.policy.Eligible() && !f.policy.CanStart(expensive),
             "competing point bytes did not constrain a low-benefit expensive job");
@@ -209,6 +213,94 @@ void WritePressureFundsResidentCost() {
             "substantial actual write traffic did not reduce execution share");
     runtime.Step(0,10000,6);
     Require(runtime.policy.OptionalIoShare() == 0, "point-only transition retained optional concurrency");
+}
+
+void GeometricBatchesMustPayRecurringWork() {
+    Fixture mixed, scans;
+    for (int i = 0; i < 6; ++i) {
+        mixed.sample.writes += 28000; mixed.sample.write_bytes += 5000000;
+        mixed.Step(6000, 166000, 12, 100000, 1, false, false, 8);
+        scans.sample.writes += 28000; scans.sample.write_bytes += 5000000;
+        scans.Step(95000, 0, 12, 100000, 1, false, false, 8);
+    }
+    // Observed baseline first final-step resident fold. It passed a geometric
+    // check but its recurring bytes exceeded even the total removable scan
+    // traffic. False must no longer mean "skip the economic check".
+    const Target small_batch{2 * (6286990ull + 465721ull), 2, 465721, false};
+    Require(mixed.policy.Eligible() && !mixed.policy.CanStart(small_batch),
+            "geometric resident batch bypassed recurring rewrite cost");
+    Require(scans.policy.CanStart(small_batch),
+            "scan-heavy traffic cannot fund the same useful coalescence");
+    Require(mixed.policy.CanStart({24000000, 2, 6000000, false}),
+            "a substantial incoming batch inherited tiny-batch amplification");
+    const Target marginal{14000000, 2, 2000000, false};
+    Require(mixed.policy.CanStart(marginal), "mixed positive-net-benefit target rejected");
+    mixed.sample.writes += 28000; mixed.sample.write_bytes += 5000000;
+    mixed.Step(6000, 446000, 12, 100000, 1, false, false, 8);
+    Require(mixed.policy.Eligible() && !mixed.policy.CanStart(marginal),
+            "rising Get competition did not reduce affordable rewrite work");
+    Require(mixed.policy.OptionalIoByteRate().has_value() &&
+                *mixed.policy.OptionalIoByteRate() > 0 && !scans.policy.OptionalIoByteRate(),
+            "mixed byte rate or scan-only path changed incorrectly");
+    mixed.sample.write_pressure_pct = 100;
+    mixed.Step(6000, 166000, 12, 100000, 1, false, false, 8);
+    Require(mixed.policy.OptionalIoByteRate().has_value() &&
+                *mixed.policy.OptionalIoByteRate() == 0,
+            "backlog returned unrestricted byte rate");
+    mixed.Step(0, 166000);
+    Require(!mixed.policy.OptionalIoByteRate(), "point-only completion policy changed");
+}
+
+void SelectableModesPreserveTheirEquations() {
+    using Mode = axiom::OptionalCompactionMode;
+    Require(axiom::ScanFoldPolicy{}.mode() == Mode::kLegacy, "legacy default changed");
+    Fixture legacy(Mode::kLegacy), paced(Mode::kPaced);
+    for (auto* f : {&legacy, &paced}) {
+        for (int i = 0; i < 6; ++i) {
+            f->sample.writes += 28000; f->sample.write_bytes += 5000000;
+            f->Step(6000, 166000, 12, 100000, 1, false, false, 8);
+        }
+    }
+    const Target geometric{2 * (6286990ull + 465721ull), 2, 465721, false};
+    Require(legacy.policy.CanStart(geometric) && !paced.policy.CanStart(geometric),
+            "legacy geometry exemption or paced recurring cost changed");
+    Require(!legacy.policy.OptionalIoByteRate() && paced.policy.OptionalIoByteRate(),
+            "mode failed to select concurrency-only versus issued-byte pacing");
+    for (const Target t : {geometric, Target{14000000, 2, 2000000, true},
+                          Target{24000000, 2, 6000000, true}}) {
+        Require(legacy.policy.CanFundRewrite(t) ==
+            (legacy.policy.ReliefBytesPerSecond(t) > legacy.policy.PointPressure() +
+             legacy.policy.RepeatedRewriteBytesPerSecond(t)), "legacy funding equation changed");
+        Require(paced.policy.CanFundRewrite(t) ==
+            (paced.policy.ReliefBytesPerSecond(t) * paced.policy.OptionalIoShare() >
+             paced.policy.RepeatedRewriteBytesPerSecond(t)), "paced funding equation changed");
+    }
+    for (auto* f : {&legacy, &paced}) {
+        const auto mode = f->policy.mode();
+        auto copy = f->policy;
+        Require(copy.mode() == mode, "snapshot lost mode");
+        f->sample.scans = 0; f->sample.now_ns += 1000000000ull;
+        f->policy.Observe(f->sample);
+        Require(f->policy.mode() == mode && !f->policy.Eligible(), "counter reset lost mode");
+        f->sample.now_ns = 1; f->policy.Observe(f->sample);
+        Require(f->policy.mode() == mode, "clock reset lost mode");
+    }
+    using Escape = axiom::OptionalCompactionEscape;
+    using axiom::OptionalCompactionProgressEscape;
+    for (Mode mode : {Mode::kLegacy, Mode::kPaced}) {
+        Require(OptionalCompactionProgressEscape(mode, true, false, false, false, false) == Escape::kClose &&
+            OptionalCompactionProgressEscape(mode, false, false, true, false, false) == Escape::kFeeder,
+            "close or actual feeder cannot drain");
+        Require(OptionalCompactionProgressEscape(mode, false, false, false, true, false) ==
+            (mode == Mode::kLegacy ? Escape::kLegacyMaintenance : Escape::kNone),
+            "unrelated job escaped paced admission or legacy behavior lost");
+        Require(OptionalCompactionProgressEscape(mode, false, false, false, false, true) ==
+            (mode == Mode::kLegacy ? Escape::kLegacyMaintenance : Escape::kNone),
+            "unrelated backlog escaped paced admission or legacy behavior lost");
+        Require(OptionalCompactionProgressEscape(mode, false, true, false, false, false) ==
+            (mode == Mode::kPaced ? Escape::kGeometry : Escape::kNone),
+            "geometry dependency behavior changed");
+    }
 }
 
 void MixedTrafficAndNecessaryScanPayload() {
@@ -602,6 +694,8 @@ int main() {
     FullScalePressureAndNoSizeCeiling();
     ForegroundTrafficNotWaitTime();
     WritePressureFundsResidentCost();
+    GeometricBatchesMustPayRecurringWork();
+    SelectableModesPreserveTheirEquations();
     MixedTrafficAndNecessaryScanPayload();
     WholeTopologyAndResidentCost();
     L0CompetesAndInvalidTopology();

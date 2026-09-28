@@ -1,5 +1,7 @@
 #pragma once
 
+#include "compaction_byte_pacer.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -18,17 +20,26 @@ namespace axiom {
 // publication; completion workers only Release and never call feedback/wait.
 // Required jobs/flushes have no gate. The maximum is the job's existing
 // registered cursor/writer I/O workspace, not another allocation or device knob.
-// Reducing the share never revokes issued I/O. One wide request may always
-// proceed when empty, so changing demand cannot strand a partially published job.
+// Reducing the share never revokes issued I/O. The wide-request concurrency
+// escape cannot bypass the independent byte schedule. Required range capacity
+// is protected by CompactionExecutor, not by disabling this gate globally.
 class OptionalCompactionIo {
 public:
     static constexpr uint64_t kSampleNs = 200000000;
+    struct Control {
+        double share;
+        std::optional<double> byte_rate;
+        Control(double concurrency_share = 1, std::optional<double> rate = std::nullopt)
+            : share(concurrency_share), byte_rate(rate) {}
+    };
     struct Stats {
         uint64_t capacity = 0, inflight = 0, peak_inflight = 0;
         uint64_t admitted_bytes = 0, waits = 0, wait_ns = 0;
         double share = 1;
+        uint64_t rate_waits = 0;
+        std::optional<double> byte_rate;
     };
-    explicit OptionalCompactionIo(std::function<double()> feedback)
+    explicit OptionalCompactionIo(std::function<Control()> feedback)
         : feedback_(std::move(feedback)) {
         if (!feedback_) throw std::invalid_argument("optional I/O requires feedback");
     }
@@ -87,40 +98,53 @@ public:
     Permit Acquire(uint64_t bytes) {
         if (bytes == 0) return {};
         const uint64_t began = Now();
-        bool waited = false;
+        bool waited = false, rate_waited = false;
         std::unique_lock<std::mutex> lock(mutex_);
         for (;;) {
-            const uint64_t now = Now();
+            uint64_t now = Now();
             if (!refreshing_ && (last_sample_ == 0 || now - last_sample_ >= kSampleNs)) {
                 refreshing_ = true;
                 lock.unlock();
-                double share;
-                try { share = feedback_(); }
+                Control control;
+                try { control = feedback_(); }
                 catch (...) {
                     lock.lock(); refreshing_ = false; changed_.notify_all(); throw;
                 }
                 lock.lock();
-                state_.share = std::isfinite(share) ? std::clamp(share, 0.0, 1.0) : 0.0;
+                now = Now();
+                state_.share = std::isfinite(control.share) ? std::clamp(control.share, 0.0, 1.0) : 0.0;
+                try { pacer_.SetLimit(control.byte_rate, now); }
+                catch (...) { refreshing_ = false; changed_.notify_all(); throw; }
+                state_.byte_rate = control.byte_rate;
                 last_sample_ = now;
                 refreshing_ = false;
                 changed_.notify_all();
             }
+            if (last_sample_ == 0) {
+                changed_.wait_for(lock, std::chrono::nanoseconds(kSampleNs));
+                continue;
+            }
+            const uint64_t rate_wait_ns = pacer_.WaitNs(now, kSampleNs);
             const uint64_t limit = state_.share >= 1 ? state_.capacity
                 : static_cast<uint64_t>(static_cast<long double>(state_.capacity) * state_.share);
-            if (state_.inflight == 0 ||
-                (state_.inflight <= limit && bytes <= limit - state_.inflight)) {
+            if (rate_wait_ns == 0 && (state_.inflight == 0 ||
+                (state_.inflight <= limit && bytes <= limit - state_.inflight))) {
                 if (bytes > UINT64_MAX - state_.inflight) std::abort();
                 state_.inflight += bytes;
                 state_.peak_inflight = std::max(state_.peak_inflight, state_.inflight);
                 state_.admitted_bytes += bytes;
+                pacer_.Admit(bytes, now);
                 if (waited) state_.wait_ns += Now() - began;
                 return {this, bytes};
             }
             if (!waited) { waited = true; ++state_.waits; }
+            if (rate_wait_ns && !rate_waited) { rate_waited = true; ++state_.rate_waits; }
             // Feedback is rechecked even if no completion/producer arrives.
             // It runs outside this mutex; a one-coordinator database therefore
             // responds to demand changes without a new thread or scheduler poll.
-            changed_.wait_for(lock, std::chrono::nanoseconds(kSampleNs));
+            const auto until_sample = kSampleNs - std::min(kSampleNs - 1, now - last_sample_);
+            changed_.wait_for(lock, std::chrono::nanoseconds(
+                rate_wait_ns ? std::min(rate_wait_ns, until_sample) : until_sample));
         }
     }
     void Release(uint64_t bytes) noexcept {
@@ -138,10 +162,11 @@ private:
         return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count());
     }
-    std::function<double()> feedback_;
+    std::function<Control()> feedback_;
     mutable std::mutex mutex_;
     std::condition_variable changed_;
     Stats state_;
+    CompactionBytePacer pacer_;
     uint64_t last_sample_ = 0;
     bool refreshing_ = false;
 };

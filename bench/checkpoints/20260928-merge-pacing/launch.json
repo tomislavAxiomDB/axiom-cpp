@@ -1,0 +1,23 @@
+{
+  "root": "/home/ubuntu/axiom-merge-paced-run.20260928.kxmrea70",
+  "unit": "axiom-ycsb-merge-paced-kxmrea70.service",
+  "build": "/home/ubuntu/axiom-merge-pacing.20260928.crwef7Y6",
+  "baseline": "/home/ubuntu/axiom-growth-variable.20260927.x0nnr9_k/growth.growth-x0nnr9-k/runs/axiom-on-growth-x0nnr9-k",
+  "predecessor": "/home/ubuntu/axiom-growth-splinter.20260927.ogp8nabu/growth.growth-ogp8nabu/runs/splinter-growth-ogp8nabu",
+  "authorization": "2026-09-28 commit then improve merges; representative verification",
+  "schedule": "M1:1200000,M1:1200000,M1:1200000,M1:1200000,M1:1200000,M1:1200000",
+  "rates": [
+    100000,
+    200000,
+    350000,
+    500000,
+    350000,
+    200000
+  ],
+  "fresh_records": 5000000000,
+  "load_workers": 16,
+  "service_workers": 96,
+  "no_stop_request": true,
+  "no_competitor_rerun": true,
+  "no_new_control": true
+}

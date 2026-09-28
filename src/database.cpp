@@ -52,6 +52,14 @@ namespace {
 
 DebugFlightRecorder g_database_flight(192);
 
+DatabaseConfig ResolveOptionalCompactionMode(DatabaseConfig config) {
+    // Validate before the storage mount or filesystem can be modified.
+    (void)OptionalCompactionModeName(config.optional_compaction_mode);
+    if (const char* value = std::getenv("AXIOM_OPTIONAL_COMPACTION_MODE"))
+        config.optional_compaction_mode = ParseOptionalCompactionMode(value);
+    return config;
+}
+
 // A failed asynchronous WAL data write cannot be turned into a successful
 // rotation, sync, or shutdown. Background callers have no error-return channel;
 // stop at the failed boundary instead of freeing ring entries and continuing
@@ -118,13 +126,16 @@ bool LiveSstsHaveTrlCoverage(const std::string& data_directory,
 }  // namespace
 
 Database::Database(const DatabaseConfig& config)
-    : config_(config),
-      storage_mount_(config.data_directory, config.storage),
+    : config_(ResolveOptionalCompactionMode(config)),
+      storage_mount_(config_.data_directory, config_.storage),
       active_memtable_set_(nullptr),
       shutdown_flag_(false),
       in_flight_flushes_(0),
       next_sequence_number_(0),
       next_wal_id_(0) {
+    scan_fold_policy_ = ScanFoldPolicy(config_.optional_compaction_mode);
+    std::cerr << "[config] optional_compaction_mode="
+              << OptionalCompactionModeName(config_.optional_compaction_mode) << '\n';
     // Create data directory if it doesn't exist
     std::error_code ec;
     axiom::storage::fs::create_directories(config_.data_directory, ec);
@@ -360,8 +371,10 @@ Database::Database(const DatabaseConfig& config)
                          "size_metric=data_pages optional_growth_bound=fanout_or_full_feeder "
                          "growth_scope=all_disk_tiers grouped_scan_sources=complete_disk_tiers "
                          "grouped_bottom=excluded optional_pressure=foreground_scan_get_write "
-                         "optional_io=prequeue_workspace_share "
-                         "optional_runtime_cost=direct_foreground "
+                      << "optional_io="
+                      << (config_.optional_compaction_mode == OptionalCompactionMode::kPaced
+                          ? "isolated_ranges_and_mixed_byte_rate" : "prequeue_workspace_share")
+                      << " optional_runtime_cost=direct_foreground "
                          "same_tier_scans=complete_substantial_cohort\n";
     }
     if (!config_.size_tiered) {
@@ -960,13 +973,17 @@ Database::Database(const DatabaseConfig& config)
             std::max<size_t>(1, std::min(demand, range_budget));
         compaction_executor_ = std::make_unique<CompactionExecutor>(
             aggregate_range_workers, per_job,
-            std::max<uint32_t>(config_.k_l0, config_.k_general));
+            std::max<uint32_t>(config_.k_l0, config_.k_general), config_.optional_compaction_mode);
         trl_map_->SetMigrationRoutePipeline(
             compaction_executor_->route_pipeline());
         std::cerr << "[compaction-executor] coordinators=" << coordinators
                   << " range-workers=" << aggregate_range_workers
                   << " per-job-partitions=" << per_job
-                  << " scheduling=least-active" << std::endl;
+                  << " scheduling="
+                  << (config_.optional_compaction_mode == OptionalCompactionMode::kPaced
+                      ? "required-first-least-active" : "least-active")
+                  << " optional-range-limit=" << compaction_executor_->optional_worker_limit()
+                  << std::endl;
     }
     trl_map_->StartLevelLoadWorkers(
         config_.trlmap_widen_fill_ratio,
@@ -6231,7 +6248,9 @@ bool Database::TryCompactOneTier() {
                     claimed.size() + optional_bottom_snapshot.size() - 1);
                 const ScanFoldPolicy::Target actual{estimated_work_pages, removed_runs,
                     c.same_tier ? input_pages - largest_input_pages :
-                        destination_fold ? destination_fold_incoming_pages : 0,
+                        destination_fold ? destination_fold_incoming_pages :
+                        combined_bottom && config_.optional_compaction_mode == OptionalCompactionMode::kPaced
+                            ? input_pages - bottom_pages : 0,
                     c.target.requires_pressure_funding};
                 // A changed cohort or resident cannot inherit another job's
                 // rank. Nothing is owned yet: resnapshot the whole topology on
@@ -6258,6 +6277,7 @@ bool Database::TryCompactOneTier() {
                               << " write-bytes-per-sec=" << scan_fold_policy_.WriteBytesPerSecond()
                               << " repeated-rewrite-bytes-per-sec=" << scan_fold_policy_.RepeatedRewriteBytesPerSecond(actual)
                               << " pressure-funded=" << actual.requires_pressure_funding
+                              << " funded-relief-bytes-per-sec=" << scan_fold_policy_.FundedReliefBytesPerSecond(actual)
                               << " foreground-scan-byte-share=" << scan_fold_policy_.ScanPressureShare()
                               << " relief-per-work-page=" << scan_fold_policy_.ReliefPerWorkPage(actual)
                               << " topology-targets=" << fold_plans.size() + close_plan.has_value() << '\n';
@@ -6972,28 +6992,41 @@ bool Database::TryCompactOneTier() {
             scan_source_buckets.push_back(static_cast<uint16_t>(
                 bucket_id_allocator_->ParseBucketId(input_id)));
 
-        uint64_t optional_required_samples = 0;
+        uint64_t optional_close_samples = 0, optional_dependency_samples = 0;
+        uint64_t optional_geometry_samples = 0, optional_legacy_samples = 0;
         std::unique_ptr<OptionalCompactionIo> optional_io;
         if (c.fold) {
             const uint32_t first_source = grouped ? c.first_source_tier : static_cast<uint32_t>(t);
             optional_io = std::make_unique<OptionalCompactionIo>([this, first_source,
-                &optional_required_samples] {
-                // These checks run outside the gate/pipeline/policy mutexes.
-                // Required jobs also share range workers with us: finish the
-                // current bounded ranges promptly so their runnable work can
-                // acquire workers, rather than throttling the needed owner.
-                const bool required = shutdown_flag_.load(std::memory_order_relaxed) ||
-                    force_flush_active_.load(std::memory_order_relaxed) ||
-                    in_flight_compactions_.load(std::memory_order_relaxed) > 1 ||
-                    UpstreamNeedsRoom(first_source) ||
-                    (WritePressurePct() >= 200 &&
-                     immutable_memtable_sets_.load(std::memory_order_relaxed) != 0);
-                if (required) { ++optional_required_samples; return 1.0; }
+                &optional_close_samples, &optional_dependency_samples,
+                &optional_geometry_samples, &optional_legacy_samples]() -> OptionalCompactionIo::Control {
+                // Independent required ranges have reserved executor capacity.
+                // Another merge or unrelated flush backlog cannot disable our
+                // I/O budget. The source claim DOES exclude incoming adjacent
+                // merges even with spare IDs, so a ready immediate feeder is
+                // a real dependency. Explicit drain and geometry rendezvous
+                // also require all pre-existing owners to finish.
+                const auto escape = OptionalCompactionProgressEscape(
+                    config_.optional_compaction_mode,
+                    shutdown_flag_.load(std::memory_order_relaxed) ||
+                        force_flush_active_.load(std::memory_order_relaxed),
+                    geometric_deepening_pending_.load(std::memory_order_acquire),
+                    UpstreamNeedsRoom(first_source),
+                    in_flight_compactions_.load(std::memory_order_relaxed) > 1,
+                    WritePressurePct() >= 200 &&
+                        immutable_memtable_sets_.load(std::memory_order_relaxed) != 0);
+                switch (escape) {
+                case OptionalCompactionEscape::kClose: ++optional_close_samples; return 1.0;
+                case OptionalCompactionEscape::kFeeder: ++optional_dependency_samples; return 1.0;
+                case OptionalCompactionEscape::kGeometry: ++optional_geometry_samples; return 1.0;
+                case OptionalCompactionEscape::kLegacyMaintenance: ++optional_legacy_samples; return 1.0;
+                case OptionalCompactionEscape::kNone: break;
+                }
                 const uint64_t now = static_cast<uint64_t>(std::chrono::duration_cast<
                     std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
                 ObserveScanFoldPolicy(now);
                 std::lock_guard<std::mutex> lock(scan_fold_mutex_);
-                return scan_fold_policy_.OptionalIoShare();
+                return {scan_fold_policy_.OptionalIoShare(), scan_fold_policy_.OptionalIoByteRate()};
             });
         }
         std::error_code error;
@@ -7394,8 +7427,16 @@ bool Database::TryCompactOneTier() {
                       << " admitted-payload-bytes=" << io.admitted_bytes
                       << " peak-outstanding-bytes=" << io.peak_inflight
                       << " waits=" << io.waits << " wait-ns=" << io.wait_ns
-                      << " required-progress-samples=" << optional_required_samples
-                      << " terminal-share=" << io.share << '\n';
+                      << " required-progress-samples=" << optional_close_samples +
+                          optional_dependency_samples + optional_geometry_samples + optional_legacy_samples
+                      << " close-samples=" << optional_close_samples
+                      << " feeder-dependency-samples=" << optional_dependency_samples
+                      << " geometry-dependency-samples=" << optional_geometry_samples
+                      << " legacy-maintenance-samples=" << optional_legacy_samples
+                      << " terminal-share=" << io.share
+                      << " rate-waits=" << io.rate_waits
+                      << " rate-limited=" << io.byte_rate.has_value()
+                      << " terminal-bytes-per-sec=" << io.byte_rate.value_or(0) << '\n';
         }
 
         // Input metadata and redirects retire atomically inside the reader

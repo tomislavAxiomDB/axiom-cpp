@@ -1,0 +1,24 @@
+{
+  "root": "/home/ubuntu/axiom-merge-isolated-run.20260928.g5uh29i0",
+  "unit": "axiom-ycsb-merge-isolated-g5uh29i0.service",
+  "build": "/home/ubuntu/axiom-merge-isolation.20260928.vyHzzhKp",
+  "baseline": "/home/ubuntu/axiom-growth-variable.20260927.x0nnr9_k/growth.growth-x0nnr9-k/runs/axiom-on-growth-x0nnr9-k",
+  "completed_anchor": "/home/ubuntu/axiom-growth-splinter.20260927.ogp8nabu/growth.growth-ogp8nabu/runs/splinter-growth-ogp8nabu",
+  "most_recent_stopped_run": "/home/ubuntu/axiom-merge-paced-run.20260928.kxmrea70/growth.growth-kxmrea70/runs/axiom-on-growth-kxmrea70",
+  "authorization": "2026-09-28 rollback to committed checkpoint then implement and verify merge correction",
+  "schedule": "M1:1200000,M1:1200000,M1:1200000,M1:1200000,M1:1200000,M1:1200000",
+  "rates": [
+    100000,
+    200000,
+    350000,
+    500000,
+    350000,
+    200000
+  ],
+  "fresh_records": 5000000000,
+  "load_workers": 16,
+  "service_workers": 96,
+  "no_stop_request": true,
+  "no_competitor_rerun": true,
+  "no_new_control": true
+}

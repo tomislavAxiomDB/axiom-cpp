@@ -454,6 +454,11 @@ struct DatabaseConfig {
     // benefit signal. Required capacity progress is independent of this policy.
     // 0 = off (default).
     size_t fold_idle_ms = 0;
+    // Optional compaction operating point. Legacy preserves the original
+    // concurrency-only policy; paced bounds mixed-read issued bytes and
+    // reserves required range progress. No format change; safe across reopen.
+    // AXIOM_OPTIONAL_COMPACTION_MODE=legacy|paced overrides this field at open.
+    OptionalCompactionMode optional_compaction_mode = OptionalCompactionMode::kLegacy;
     // Actual merge inputs, including an absorbed destination resident. One
     // source plus one resident reduces fan-in; a single-source promotion does not.
     size_t fold_min_runs = 2;

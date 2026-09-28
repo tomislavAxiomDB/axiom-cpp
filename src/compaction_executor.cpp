@@ -16,9 +16,12 @@ namespace axiom {
 
 CompactionExecutor::CompactionExecutor(size_t thread_count,
                                        size_t partition_parallelism,
-                                       size_t max_merge_fan_in)
+                                       size_t max_merge_fan_in,
+                                       OptionalCompactionMode mode)
     : thread_count_(thread_count),
-      partition_parallelism_(std::max<size_t>(1, partition_parallelism)) {
+      partition_parallelism_(std::max<size_t>(1, partition_parallelism)),
+      mode_(mode) {
+    (void)OptionalCompactionModeName(mode);
     if (thread_count == 0)
         throw std::invalid_argument("CompactionExecutor requires at least one worker");
     if (max_merge_fan_in == 0)
@@ -105,7 +108,8 @@ CompactionExecutor::~CompactionExecutor() {
 }
 
 void CompactionExecutor::Run(
-    size_t task_count, const std::function<void(size_t)>& task) {
+    size_t task_count, const std::function<void(size_t)>& task,
+    WorkClass work_class) {
     if (task_count == 0) return;
     if (!task) throw std::invalid_argument("CompactionExecutor received an empty task");
 
@@ -126,7 +130,7 @@ void CompactionExecutor::Run(
         return;
     }
 
-    auto batch = std::make_shared<Batch>(task);
+    auto batch = std::make_shared<Batch>(task, work_class);
     std::exception_ptr submit_error;
     std::unique_lock<std::mutex> batch_lock(batch->mutex);
     {
@@ -163,7 +167,30 @@ CompactionExecutor::Stats CompactionExecutor::GetStats() const noexcept {
         tasks_.load(std::memory_order_relaxed),
         partition_parallelism_,
         queued_tasks_.load(std::memory_order_relaxed),
+        optional_workers_.load(std::memory_order_relaxed),
+        peak_optional_workers_.load(std::memory_order_relaxed),
     };
+}
+
+std::deque<CompactionExecutor::WorkItem>::iterator
+CompactionExecutor::FindRunnableLocked() {
+    auto best = queue_.end();
+    for (auto it = queue_.begin(); it != queue_.end(); ++it) {
+        if (mode_ == OptionalCompactionMode::kLegacy) {
+            if (best == queue_.end() || it->batch->active < best->batch->active)
+                best = it;
+            continue;
+        }
+        const bool optional = it->batch->work_class == WorkClass::kOptional;
+        if (optional && optional_workers_.load(std::memory_order_relaxed) >=
+                            optional_worker_limit()) continue;
+        const bool best_optional = best != queue_.end() &&
+            best->batch->work_class == WorkClass::kOptional;
+        if (best == queue_.end() || (best_optional && !optional) ||
+            (best_optional == optional && it->batch->active < best->batch->active))
+            best = it;
+    }
+    return best;
 }
 
 void CompactionExecutor::WakeIdleWorkers() noexcept {
@@ -186,12 +213,13 @@ void CompactionExecutor::WorkerMain() {
             std::unique_lock<std::mutex> lock(queue_mutex_);
             idle_helpers_.fetch_add(1, std::memory_order_seq_cst);
             work_available_.wait(lock, [this] {
-                return stopping_ || !queue_.empty() ||
+                return (stopping_ && queue_.empty()) || FindRunnableLocked() != queue_.end() ||
                        route_pipeline_->HasHelperWork();
             });
             idle_helpers_.fetch_sub(1, std::memory_order_seq_cst);
-            if (queue_.empty()) {
-                if (stopping_) return;
+            auto runnable = FindRunnableLocked();
+            if (runnable == queue_.end()) {
+                if (stopping_ && queue_.empty()) return;
                 // The eligible child queue may already have drained. Never
                 // acquire it under this mutex, nor help from inside Execute.
                 // Whole route parents stay on their dedicated pool; return to
@@ -200,20 +228,17 @@ void CompactionExecutor::WorkerMain() {
                 route_pipeline_->TryExecuteOne();
                 continue;
             }
-            // Select from the batch with the fewest workers already active.
-            // The choice and charge occur under one mutex, so a new job can
-            // catch up as lanes return while unused lanes remain borrowable by
-            // every runnable job. Ties retain queue order through min_element.
-            auto runnable = std::min_element(
-                queue_.begin(), queue_.end(), [](const WorkItem& a,
-                                                 const WorkItem& b) {
-                    return a.batch->active < b.batch->active;
-                });
-            if (runnable == queue_.end()) std::abort();
+            // Required work wins; within each class retain least-active batch
+            // fairness and FIFO ties. Selection and ownership are atomic.
             item = std::move(*runnable);
             queue_.erase(runnable);
             queued_tasks_.fetch_sub(1, std::memory_order_relaxed);
             ++item.batch->active;
+            if (item.batch->work_class == WorkClass::kOptional) {
+                const auto active = optional_workers_.fetch_add(1, std::memory_order_relaxed) + 1;
+                peak_optional_workers_.store(std::max(active,
+                    peak_optional_workers_.load(std::memory_order_relaxed)), std::memory_order_relaxed);
+            }
         }
         Execute(item);
     }
@@ -232,6 +257,8 @@ void CompactionExecutor::Execute(const WorkItem& item) {
         std::lock_guard<std::mutex> lock(queue_mutex_);
         if (item.batch->active == 0) std::abort();
         --item.batch->active;
+        if (item.batch->work_class == WorkClass::kOptional &&
+            optional_workers_.fetch_sub(1, std::memory_order_relaxed) == 0) std::abort();
     }
     work_available_.notify_all();
     Complete(item.batch, error);

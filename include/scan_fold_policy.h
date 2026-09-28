@@ -1,9 +1,12 @@
 #pragma once
 
+#include "optional_compaction_mode.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstddef>
+#include <optional>
 
 namespace axiom {
 
@@ -15,6 +18,9 @@ namespace axiom {
 // are compared against the same current pressure snapshot.
 class ScanFoldPolicy {
 public:
+    explicit ScanFoldPolicy(OptionalCompactionMode mode = OptionalCompactionMode::kLegacy)
+        : mode_(mode) { (void)OptionalCompactionModeName(mode); }
+    OptionalCompactionMode mode() const { return mode_; }
     static constexpr uint64_t kSampleNs = 200000000;
     struct Sample {
         uint64_t now_ns = 0, scans = 0, gets = 0, runs = 0, pages = 0, get_pages = 0;
@@ -33,6 +39,8 @@ public:
         // New source payload, excluding the resident. Zero denotes an
         // ordinary non-resident target with no repeated resident rewrite.
         uint64_t incoming_pages = 0;
+        // Legacy prices geometry exceptions only; paced prices every resident
+        // rewrite, including those that meet the ordinary geometric batch.
         bool requires_pressure_funding = false;
     };
 
@@ -51,7 +59,7 @@ public:
             sample.get_io_pages < previous_.get_io_pages || sample.scan_io_ops < previous_.scan_io_ops ||
             sample.get_io_ops < previous_.get_io_ops || sample.process_cpu_ns < previous_.process_cpu_ns ||
             sample.writes < previous_.writes || sample.write_bytes < previous_.write_bytes) {
-            *this = ScanFoldPolicy{};
+            *this = ScanFoldPolicy{mode_};
             previous_ = sample;
             return;
         }
@@ -161,7 +169,9 @@ public:
     }
     bool CanStart(const Target& target) const {
         return Eligible() && write_pressure_pct_ < 100 && ReliefPerWorkPage(target) > 0 &&
-            (!target.requires_pressure_funding || CanFundRewrite(target));
+            ((!target.requires_pressure_funding &&
+              (mode_ == OptionalCompactionMode::kLegacy || target.incoming_pages == 0)) ||
+             CanFundRewrite(target));
     }
     double ReliefBytesPerSecond(const Target& target) const {
         return 4096.0 * std::min(avoidable_rate_,
@@ -179,8 +189,16 @@ public:
     bool CanFundRewrite(const Target& target) const {
         return target.incoming_pages != 0 && target.work_pages != 0 &&
             target.incoming_pages <= target.work_pages / 2 &&
-            ReliefBytesPerSecond(target) >
-                point_pressure_ + RepeatedRewriteBytesPerSecond(target);
+            (mode_ == OptionalCompactionMode::kLegacy
+                ? ReliefBytesPerSecond(target) > point_pressure_ + RepeatedRewriteBytesPerSecond(target)
+                : FundedReliefBytesPerSecond(target) > RepeatedRewriteBytesPerSecond(target));
+    }
+    double FundedReliefBytesPerSecond(const Target& target) const {
+        // Competing traffic discounts usable scan benefit continuously. Do
+        // not charge ALL unrelated point bytes as a fixed cost of each job.
+        return mode_ == OptionalCompactionMode::kLegacy
+            ? ReliefBytesPerSecond(target) - point_pressure_
+            : ReliefBytesPerSecond(target) * OptionalIoShare();
     }
     // Optional payload-I/O concurrency, not a foreground request gate.
     // A zero share still permits one completed I/O at a time in the executor;
@@ -199,6 +217,14 @@ public:
         const double competition = point_pressure_ + 2.0 * write_bytes_per_sec_;
         return std::clamp(scan_pressure_ / (scan_pressure_ + competition), 0.0, 1.0) /
             std::max(1.0, get_service_ratio_);
+    }
+    std::optional<double> OptionalIoByteRate() const {
+        // Retain established pure-scan, point-only and idle completion
+        // behavior. Mixed reads bound issued bytes as well as concurrency.
+        // Explicit zero means wait, never unlimited under write pressure.
+        if (mode_ == OptionalCompactionMode::kLegacy || point_pressure_ <= 0 || scan_pressure_ <= 0)
+            return std::nullopt;
+        return (scan_pressure_ + point_pressure_) * OptionalIoShare();
     }
     bool Prefer(const Target& a, const Target& b) const {
         const double gain_a = ReliefPerWorkPage(a), gain_b = ReliefPerWorkPage(b);
@@ -232,6 +258,7 @@ public:
 
 private:
     friend struct ScanFoldPolicyTestPeer;
+    OptionalCompactionMode mode_;
     Sample previous_;
     double scan_pressure_share_ = 0, scan_pressure_ = 0, point_pressure_ = 0;
     double scan_rate_ = 0, get_rate_ = 0, avoidable_rate_ = 0, pages_per_run_ = 0;

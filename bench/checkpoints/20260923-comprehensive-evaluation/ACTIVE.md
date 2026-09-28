@@ -5,6 +5,211 @@ execution of all of it on 2026-09-23, after completed E/F and the discussion of
 mixed traffic, adaptation, memory/latency frontiers and correctness.
 
 Authoritative plan: `docs/evaluation_plan_2026-09-23.md`.
+UPDATE 2026-09-28: User explicitly rejects recovering Gets by progressively
+worsening scans through reduced coalescing. Preserve selectable checkpoint with
+LEGACY DEFAULT, but further optimization must jointly protect scan throughput,
+latency and per-scan work/fan-out; reducing merge rate or moving debt later is
+not success. Candidate2's34.37pages/scan vs31.93 and6.88runs/scan vs4.70 remain
+documented costs. Next target efficient concurrent merge execution, with both
+the original and paced measurements as references; no new control authorized.
+
+UPDATE 2026-09-28T08:55Z: Selectable legacy/paced modes now QUALIFIED:
+27/27 engine tests in each mode (143.57s/144.98s), both native variable content/
+grow-shrink/scans/six reopens and 10M offered accounting/generator gates PASS.
+Frozen Axiom adapter sources were RECOMPILED for the new C++ layout; common
+driver objects unchanged. Root evidence/binaries: /home/ubuntu/axiom-merge-modes.20260928.PxwcOcXn.
+Both offered qualification streams hash7023220731793515057. Build finished;
+no measured benchmark active. Root remains4.8GiB free. Final completed candidate
+comparison saved20260928-merge-isolation/FINAL.md, including resource/FPR/close.
+Next commit selectable checkpoint, then continue mean-latency improvement as
+authorized. No push/new control requested; parent objective remains unfinished.
+
+UPDATE 2026-09-28T08:42Z: User explicitly requested clearing root space. DONE:
+root recovered from 0 available to 5,180,280,832 bytes available (df: 4.9G,
+90% used). Failed incomplete archive relocated to scratch; originals intact.
+321 older completed-run logs (4.695 GiB) losslessly archived to a verified
+427 MiB ROOT archive; expanded copies moved to NVMe with original-path symlinks.
+All 321 original SHA256 hashes and archive comparison PASS. No source, binaries,
+small summaries, current candidate files, runtime files or evidence deleted.
+Receipt/restore instructions: /home/ubuntu/axiom-root-cleanup.20260928.swXHjlx5/README.md.
+g5uh29i0 native run finished successfully at08:21:52Z, cleanup8.42512s.
+Wrapper incorrectly rejected a stale policy-log label; original FAILED/1 status
+is retained, not rewritten. Separate reviewed completion receipt verifies
+native exit0 and all original gates: /home/ubuntu/axiom-merge-isolated-run.20260928.g5uh29i0/reviewed-completion/receipt.json.
+All six generator gates PASS, generated2,040,023,840, streamhash8670319918756205816,
+completed1,856,322,322, rejected183,701,518; final200k has ZERO rejections.
+Candidate Get mean/p99(ms), six phases: .470602/2.953; .370896/.582;
+31.631160/239.615;183.752508/278.015;30.374043/243.071;.446649/.554.
+P99 improves throughout, but both350k means remain worse than original.
+No measured benchmark or stop request active. Selectable-mode implementation
+and tests are drafted but UNBUILT/UNQUALIFIED; no commit yet. Next: qualify both
+modes (including rebuilding ABI-dependent frozen Axiom adapters), commit the
+verified selectable checkpoint, then continue mean-latency optimization.
+The parent optimization/evaluation is NOT complete. No new control authorized.
+
+UPDATE 2026-09-28T08:09Z: User authorized finishing g5uh29i0, then preserving
+original and candidate behavior as selectable operating modes, qualifying and
+COMMITTING the incremental update (no push requested). After that checkpoint,
+continue recovering original means while retaining improved tails, useful work,
+memory and correctness. Commit is an intermediate milestone, not completion.
+No engine edits/builds while the measured arm remains active. No new control.
+Return350k drained414,215,921 completed/5,778,307 rejected(1.375806%):
+useful completions+2.1864% versus baseline405,353,304. Getmean30.374043ms
+versus24.238351ms; livep99bounds131.072..262.143ms versus495.871ms.
+Final200k at436.725s:87,339,196complete/zero rejects, recent200,012/s.
+Same native1392268/service1392047; expected end08:21:43Z then cleanup/gates.
+HWM9.531853GiB/root613MiBfree. No stop request. Mode selection not yet built;
+candidate is still hardwired in the dirty source. Parent optimization unfinished.
+
+UPDATE 2026-09-28T07:42Z: g5uh29i0 firstfourphases drained.500k completed
+428,470,651 with171,509,987rejections(28.585920%), versus baseline426,554,483
+completed. Difference+0.449%=essentially matched capacity; not largewin.
+Getmean183.752508ms vs184.521219ms; responsep99livebounds262.144..524.287ms,
+exactHDRpending. First350k +0.819%useful work/betterp99/worsemean; first100/200k
+bothmean/p99 improved andzero rejections. Tables/decision at20260928-merge-isolation.
+Now RETURN350k, followed final200k ending08:21:43Z, cleanup/finalvalidation.
+Same native1392268/service1392047. HWM9.531853GiB/root676MiBfree. No stop;
+no new engine edits/builds/runs/commits. Parentoptimization not yet accepted.
+
+UPDATE 2026-09-28T07:22Z: g5uh29i0 first350k complete/drained413,622,179ops,
+6,413,224rejections (1.526829%) versus baseline410,262,344/9,773,059 (2.326723%).
+Useful completions+0.819%; Get mean31.631ms vs17.012ms WORSE, responsep99 live
+bounds131.072..262.143ms vs baseline394.239ms BETTER. These are completed-request
+latencies; rejections separate. First100/200k zero rejections andbothmean/p99
+improved. Full reference/candidate table in20260928-merge-isolation/latency-reference.md.
+500k now running, same native1392268/service1392047. Remaining500/350/200k
+through08:21:43Z, cleanup andfinalvalidation still required; no acceptanceyet.
+HWM9.531853GiB; root718MiBfree. No new stop, no newbuild/run/commit requested.
+Parent mergeoptimization andbroader evaluation unfinished; continue monitoring.
+
+UPDATE 2026-09-28T07:01Z: g5uh29i0 still active, same native1392268/service
+1392047. Workload2377.525s: second200k235,536,798completed,zero rejections,
+recent200,011/s, Get execution126.632us after large optional merge completed.
+Paced huge merge826.977s vs baseline137.536s; all bypass counters0. Direct
+workload0..2300s compaction bytes4.81% LOWER than baseline, scan bytes17.62%
+HIGHER due delayed consolidation. Earlier high interval compaction rate was
+timing/pacing, not evidence of increased total work. Recent Get126..127us now
+near baseline128us supports temporary device interference, not a lasting CPU
+regression. Details/counter provenance in20260928-merge-isolation/DECISION.md.
+HWM9.531853GiB,root759MiB free. Continue first350k/500k/350k/200k through
+08:21:43Z and cleanup/final gates; no new stop request, no performance acceptance.
+Parent optimization and broader evaluation unfinished.
+
+UPDATE 2026-09-28T06:43Z: g5uh29i0 first100k step completed all119,991,714ops,
+zero rejections. Live slot counters after draining:all-op response mean0.490162ms
+versus baseline fullfirststep1.006880ms. Timing/end validation still pending;
+do not substitute totalphasecompleted/s for exact deadline-completed metric.
+Large REQUIRED bottom merge565.803GB producer225.981781s completed before
+200kphase. PeakRSS9.531853GiB vs baseline9.456417GiB (~0.8%); user explicitly
+notes this can be run variance, not concerned. Keep documented, not a proven
+regression. High-rate useful completions/rejections/tails and cleanup are key.
+Second200k at40.2649s:8,049,616completed,zero rejects,queue0,199916.45/s.
+Large OPTIONAL tier3 promotion is active and paced; no performance acceptance
+yet. Same native1392268/service1392047, no stop request. Root~795MiBfree.
+Next continue200/350/500/350/200k phases, final gates and comparison. Broader
+evaluation and requested merge optimization remain unfinished.
+
+UPDATE 2026-09-28T06:22Z: g5uh29i0 fresh5B LOAD COMPLETE,1969.424198s,
+2,538,813.124inserts/s versus baseline2,635,825.010 (-3.6805%,singletrial).
+Large required bucket57 producer353,174,016,000inputB/113.927922s versus
+baseline347,062,034,432B/111.720822s, near-equal processing rate; input/run
+timing differs. Do not claim load improvement. Native1392268 unchanged.
+Actual two-hour offered mixed workload started; first5.001s500071completed,
+zero rejections,queue0,HWM8.092457GiB. Scheduledend~08:22Z then cleanup/
+validation. Root823MiB free, sudden earlierdrop has not repeated. Continue all
+six steps and final resource/tail/scan-work/debt comparison. Parent acceptance
+remains unproven; no stop request/no extra runs launched.
+
+UPDATE 2026-09-28T06:10:45Z: Terminal access restored after managed-sandbox
+launcher failures (`bwrap: loopback: Failed RTM_NEWADDR`) temporarily prevented
+all live checks. No stop/restart occurred. Same g5uh29i0 service1392047/native
+1392268 identity verified active. Load at1310.220372s:3,439,594,891/5B,
+2,625,203.336inserts/s average,554,651.403/s recent60s,HWM6.238091GiB.
+Required bucket57 range output continues during tier0 output-ID waits; recent
+device read2928/write3148MiB/s. This load interval is not optional mixed-read
+pacing. Root838MiB free; current campaign79MiB total. Earlier sudden~425MiB
+root-space drop accompanied .codex growth8.2G->8.6G; exact file unconfirmed,
+no runtime files touched. Growth since then consistent with modest log growth.
+Continue monitoring EXISTING fresh5B/two-hour arm through validation and compare
+against x0nnr9_k; no new control/no stop request. Parent task not complete.
+
+UPDATE 2026-09-28T05:47:44Z: Candidate2 implemented from6e1d495: bounded
+required-range isolation (same8workers, at most7 optional owners), no unrelated
+merge throttle bypass, explicit zero byte-rate blocking, narrow logged
+close/feeder/geometry escapes, all-resident recurring rewrite economics with
+foreground Get/write competition. All26 engine gates PASS; native variable
+content/grow-shrink/scans/six reopens and10M offered qualificationPASS.
+Qualified root /home/ubuntu/axiom-merge-isolation.20260928.vyHzzhKp.
+Fresh5B+two-hour candidate ACTUALLY LAUNCHED, root
+/home/ubuntu/axiom-merge-isolated-run.20260928.g5uh29i0; coordinator
+axiom-ycsb-merge-isolated-g5uh29i0.service; childgrowth.growth-g5uh29i0,
+armruns/axiom-on-growth-g5uh29i0; tracked childunit
+axiom-ycsb-eval-static-phases-growth-g5uh29i0-axiom-on.service,
+service1392047/startticks98486598. Native1392268/startticks98493576,
+wrapper1392265, CPU/I/O begin1790574533990610us after raw preparation.
+Same unchanged driver/contract5B16load96service,6x1200s100/200/350/500/350/200k,
+WALoff,608MiBsharedpipeline,64KiBcachefloor,2.5%FPR. No current stop request.
+Old stopped kxmrea70 separately exact-guarded; completedSplinteranchor retained,
+not misrepresented as the most recent run. No old-stop propagation/no retry.
+Existing x0nnr9_k baseline only; no control/competitor rerun. Parent unfinished.
+Next monitor load then all offered phases, cleanup/validation and evaluate
+useful work/tails/resources/debt against baseline; a launch is not acceptance.
+Unused handle-control and debug builds losslessly archived/compared onroot in
+/home/ubuntu/axiom-handle-build-archive.20260928.152cZKGa; redundant uncompressed
+copies onNVMe, restore receipts retained. No benchmark results/logs removed.
+
+UPDATE 2026-09-28T05:20Z: User explicitly rejected pacing candidate and requested
+rollback to checkpoint6e1d495 and reimplementation. Exact child kxmrea70
+service1301544/native1301691 stopped through tracked guard with request05:19:30Z;
+all original processes absent, raw restoredroot:disk0660. CoordinatorHALTED
+completion guard, no database assertion failure, no retry. Stop is exhausted.
+Engine include/src/tests match6e1d495 exactly before new work. Candidate source,
+tests and checkpoint copied durably to
+/home/ubuntu/axiom-rejected-merge-pacing.20260928.yJefIiRV; all run logs retained.
+New decision record20260928-merge-isolation/DECISION.md: bounded required-worker
+progress independent of optional admission, remove unrelated-job bypass, price
+all optional resident rewrites against actual foreground demand. Implement,
+qualify and run representative candidate; do not stop at proposed work/tests.
+Existing valid baseline reused, no new control. Broader matrix still unfinished.
+
+UPDATE 2026-09-28T04:15Z: Candidate1 native qualification PASS (variable key/
+value content, interleaved scans/inserts, grow/shrink, six clean reopens,10M
+load+offered accounting/generator gates).23 engine gates alreadyPASS. Actual
+detached candidate submitted, root
+/home/ubuntu/axiom-merge-paced-run.20260928.kxmrea70; coordinator
+axiom-ycsb-merge-paced-kxmrea70.service; childgrowth.growth-kxmrea70,
+armruns/axiom-on-growth-kxmrea70. Same5B/16load/96service, six1200s rates
+100/200/350/500/350/200k, WALoff/2.5%FPR/608MiBsharing/64KiBfloor. Reuses
+qualified baseline common driver/adapters, only engine library changed.
+Root logs/receipts preserve all qualification and launch inputs. Headroom
+recovered via verified lossless archives in
+/home/ubuntu/axiom-merge-headroom.20260928.oZ2RRd5i (old b94 build and old
+preservation listings; compressed originals onroot, redundant raw NVMe copies).
+No benchmark results deleted. Continue monitoring launch/native identity, load,
+all workload phases, cleanup/validation, then compare with x0nnr9_k. Do not
+claim improvement from qualification. No new stop request or deferred-sweep
+resumption. Economics changes remain separate until this pacing arm is judged.
+
+UPDATE 2026-09-28T04:13Z: User explicitly requested checkpoint commit, then
+merge improvements preserving throughput/scan policies. Committed current work
+as6e1d495 on perf/rolling-oversized-incoming (not pushed). Candidate1 implements
+mixed-read optional merge byte pacing before existing queue publication, retaining
+all merge selection/geometry and scan-only behavior. See20260928-merge-pacing/
+DECISION.md. New byte-pacer tests and all23 rebuilt engine gates PASS, including
+required-progress concurrency, scan/route visibility and crash/recovery tests.
+Durable build /home/ubuntu/axiom-merge-pacing.20260928.crwef7Y6; scratch
+/mnt/nvme1/axiom-merge-pacing.crwef7Y6/build. Same frozen growth driver/adapters;
+only engine library changed.45 used baseline dependency libraries independently
+hash-verified. Initial qualification setup missed fresh CTest JSON's absent
+command fields; fixed target discovery from generated CTest file, resumed before
+build with identical source manifest. No engine test failure or benchmark started.
+Current action: verified lossless root archiving of exact inactive build and
+old backup listing files for evidence headroom, then candidate-only native
+growth content/reopen/10M offered qualification, then launch fresh5B/two-hour
+candidate using run_candidate.py. Existing x0nnr9_k Axiom is the control; no new
+control/competitor rerun, no old46 resumption. No stop request. No performance
+claim yet. Parent merge improvement/evaluation tasks remain unfinished.
+
 UPDATE 2026-09-27T23:59Z: Post-hoc resource slice complete; no engine changes or
 new workload. Reproducible script/JSON and five PASS tests in frontier-and-realism:
 `analyze_growth_resources.py`, `test_growth_resources.py`,

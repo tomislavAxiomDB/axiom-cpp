@@ -128,7 +128,9 @@ inline std::vector<ScanFoldPlan> PlanScanFolds(
                 destination.pages > UINT64_MAX - inputs) continue;
             inputs += destination.pages;
             if (inputs > UINT64_MAX / 2) continue;
-            plans.push_back({static_cast<uint32_t>(t), {2 * inputs, source.runs}, false});
+            plans.push_back({static_cast<uint32_t>(t),
+                {2 * inputs, source.runs,
+                 pressure && pressure->mode() == OptionalCompactionMode::kPaced ? source.pages : 0}, false});
             continue;
         }
         if (source.rolling_growth || pressure_growth || (singleton_bottom && t + 3 == levels.size() && source.resident_growth_legal &&
