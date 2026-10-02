@@ -1,0 +1,48 @@
+{
+  "root": "/home/ubuntu/axiom-fpr5-run.20261001.44fm254c",
+  "unit": "axiom-ycsb-fpr5-44fm254c.service",
+  "build": "/home/ubuntu/axiom-l0fix-qual.20261001.TP9ziR9n",
+  "base_commit": "6aa99bb",
+  "mode": "paced",
+  "release": false,
+  "trl_governor_fpr": "0.05",
+  "fpr025_reference": "/home/ubuntu/axiom-l0fix-run.20261001.pkljpskx/growth.growth-pkljpskx/runs/axiom-on-growth-pkljpskx",
+  "fpr_validator": {
+    "tool": "/home/ubuntu/axiom-l0-staging-fix/bench/checkpoints/20260925-f-and-transitions/validate_phases.py",
+    "tool_sha256": "babdbdb30465e1deaca36673133c50a545363ab71f42cabf679480c530bb940d",
+    "packet_sha256": "0d974741449a8afce47d195ca5beb5235d9bbcaabe66c8f05e80fc1de4ef01a7"
+  },
+  "fold_checker": "corrected (bench/checkpoints/20260930-l0-staging-fix)",
+  "previous": "/home/ubuntu/axiom-c2-hybrid-run.20260929.i9_ak4lg/growth.growth-i9-ak4lg/runs/axiom-on-growth-i9-ak4lg",
+  "previous_kind": "completed",
+  "device_last_user": "/home/ubuntu/axiom-l0fix-run.20261001.pkljpskx/growth.growth-pkljpskx/runs/axiom-on-growth-pkljpskx",
+  "device_last_user_status": {
+    "state": "FAILED",
+    "exit": "1",
+    "validation": "FAIL",
+    "permission_restore": "PASS",
+    "finished_utc": "2026-10-01T08:13:07Z"
+  },
+  "original": "/home/ubuntu/axiom-growth-variable.20260927.x0nnr9_k/growth.growth-x0nnr9-k/runs/axiom-on-growth-x0nnr9-k",
+  "c2": "/home/ubuntu/axiom-merge-isolated-run.20260928.g5uh29i0/growth.growth-g5uh29i0/runs/axiom-on-growth-g5uh29i0",
+  "c2_repeat": "/home/ubuntu/axiom-c2-repeat.20260929.3t5nfqc0/growth.growth-3t5nfqc0/runs/axiom-on-growth-3t5nfqc0",
+  "schedule": "M1:1200000,M1:1200000,M1:1200000,M1:1200000,M1:1200000,M1:1200000",
+  "rates": [
+    100000,
+    200000,
+    350000,
+    500000,
+    350000,
+    200000
+  ],
+  "fresh_records": 5000000000,
+  "load_workers": 16,
+  "service_workers": 96,
+  "device_last_user_corrected_validation": "/home/ubuntu/axiom-l0-staging-fix/bench/checkpoints/20260930-l0-staging-fix/corrected-validation-pkljpskx.json",
+  "authorization": "2026-10-01 author: \"Let's give it a shot with a 5b run. That'll lock in the result\" (TRL governor FPR 0.05; otherwise pkljpskx engine and protocol) against existing controls",
+  "qualified_source_files": 247,
+  "no_stop_request": true,
+  "no_control_rerun": true,
+  "fiocal_bracket": false,
+  "parent_evaluation_complete": false
+}

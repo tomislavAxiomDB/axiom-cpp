@@ -2069,6 +2069,9 @@ private:
     void CompactionWorkerThread();
     // Scan tiers for one qualifying merge and run it. Returns true if a merge ran.
     bool TryCompactOneTier();
+    // Diagnostic log: a required claim was refused because its destination
+    // needs the TRL staging namespace another claim's migration holds.
+    void NoteRequiredStagingWait(size_t tier, const char* reason);
     // Verify that the structural boundary already established the requested
     // output tier before a merge is allowed to allocate into it.
     bool EnsureTierExists(uint32_t tier);

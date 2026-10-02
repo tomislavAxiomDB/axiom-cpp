@@ -880,7 +880,14 @@ public:
                r == EmptyLevelBirth::kEncodingOnly;
     }
     static const char* EmptyLevelBirthName(EmptyLevelBirth r);
-    EmptyLevelBirth BirthEmptyLevel(uint32_t level_idx, uint8_t bsp, uint8_t la);
+    // wait_for_shared_freeze=false never blocks: a caller that holds its own
+    // scheduler lock (the merge claim) gets kFreezeBusy instead of parking
+    // behind an exclusive freeze holder, and retries on its next pass.
+    EmptyLevelBirth BirthEmptyLevel(uint32_t level_idx, uint8_t bsp, uint8_t la,
+                                    bool wait_for_shared_freeze = true);
+    // Ownership epoch of the published compaction-owned lazy migration, i.e.
+    // the claim that holds the single staging namespace; 0 when none is.
+    uint64_t StagingMigrationOwner() const;
 
     // Return the single nonzero integral K target shared by the map. Query FPR
     // is sized from the distinct-hash sketch, not physical version routes.

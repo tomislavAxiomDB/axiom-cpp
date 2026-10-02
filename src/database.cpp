@@ -5298,6 +5298,21 @@ void Database::CompactionWorkerThread() {
     }
 }
 
+void Database::NoteRequiredStagingWait(size_t tier, const char* reason) {
+    // Diagnostic only: a required claim was refused because its destination
+    // needs the staging namespace another claim's migration holds. Nothing is
+    // boosted or escaped; the claim simply retries on the next pass.
+    const uint64_t owner = trl_map_ != nullptr ? trl_map_->StagingMigrationOwner() : 0;
+    if (owner == 0) return;
+    static std::atomic<uint64_t> waits{0};
+    const uint64_t n = waits.fetch_add(1, std::memory_order_relaxed);
+    if (n % 200 == 0) {
+        std::cerr << "[tiering] required tier " << tier << " " << reason
+                  << " waits on staging migration owner=" << owner
+                  << " (event " << n << ")" << std::endl;
+    }
+}
+
 bool Database::TryCompactOneTier() {
     // Candidate tiers at/above trigger, ordered by ID-range occupancy
     // (descending). A tier whose range is nearly exhausted is exactly the tier
@@ -6633,7 +6648,23 @@ bool Database::TryCompactOneTier() {
                                   << " la=" << static_cast<unsigned>(la)
                                   << std::endl;
                     }
-                    if (!trl_map_->ResizeEmptyLevel(dst_li, bsp, la)) {
+                    // Same birth primitive as the L0 generation birth: a live
+                    // lazy migration on another level (or a sweep's shared
+                    // freeze) does not own this empty level, so a recycled slot
+                    // that is not undersized is born encoding-only (bsp kept,
+                    // K preserved, no base moves). Measured 2026-09-30: the old
+                    // ResizeEmptyLevel refused every L0 -> tier-1 claim for the
+                    // whole of a 1099 s optional tier-3 fold, because shrinking
+                    // tier 1's recycled slot would move the fold's migrating
+                    // level; L0 filled to its 32-run cap and writes stopped.
+                    // Never block on the freeze here: compacting_mutex_ is held.
+                    const TRLMap::EmptyLevelBirth birth = trl_map_->BirthEmptyLevel(
+                        dst_li, bsp, la, /*wait_for_shared_freeze=*/false);
+                    if (!TRLMap::EmptyLevelBirthSettled(birth)) {
+                        // Only an undersized slot still needs the base-moving
+                        // resize; that genuinely waits for the migration owner.
+                        if (birth == TRLMap::EmptyLevelBirth::kMigrationBase && !c.fold)
+                            NoteRequiredStagingWait(t, "empty-birth");
                         merging_tiers_.erase(static_cast<uint32_t>(t));
                         // The claim reserved both source and destination
                         // tiers above. This pre-unclaim retry path must roll
@@ -6692,6 +6723,7 @@ bool Database::TryCompactOneTier() {
                         // namespace. This cohort is still wholly live and no
                         // route or file has changed: release it and let the
                         // scheduler retry after that migration commits.
+                        if (!c.fold) NoteRequiredStagingWait(t, "bottom-regeneration");
                         merging_tiers_.erase(static_cast<uint32_t>(t));
                         if (bottom_claimed) {
                             merging_tiers_.erase(
@@ -6813,6 +6845,10 @@ bool Database::TryCompactOneTier() {
                     }
                     if (prepared !=
                         TRLMap::RegenerationCapacityResult::kReady) {
+                        // Deferred with a migration published: this
+                        // destination must grow, and growth needs the staging
+                        // namespace that migration's owner holds.
+                        if (!c.fold) NoteRequiredStagingWait(t, "incoming-growth");
                         return false;
                     }
                     // A packed-only geometry split preserves both values but

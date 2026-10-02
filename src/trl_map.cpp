@@ -5231,7 +5231,14 @@ TRLMap::PrepareLevelForActiveIncoming(
         const Layout& lay = *rcu_dereference(layout_);
         if (level_idx >= lay.levels.size())
             return RegenerationCapacityResult::kImpossible;
-        if (lay.mig != nullptr) {
+        // A published lazy migration owns only its modified level (see the
+        // successor composition in the lazy-widen completion). Another level
+        // with enough capacity is independent work: NotifyBucketCreated has
+        // already replenished the fresh value there, and its routes insert
+        // under the live geometry exactly as flushes do during a migration.
+        const bool staging_busy = lay.mig != nullptr;
+        if (staging_busy && (!lay.mig->lazy_regeneration_widen ||
+                             lay.mig->modified_level == level_idx)) {
             // The fresh output value must be replenished before its migration
             // snapshot is constructed. If somebody else already published a
             // snapshot, wait for it to commit and retry with a fresh output ID;
@@ -5272,6 +5279,9 @@ TRLMap::PrepareLevelForActiveIncoming(
         const uint32_t field_k = level.cfg.bitSpacePower + level.cfg.lookaheadBits;
         if (level.cfg.bitSpacePower >= target_bsp && field_k >= desired_keff)
             return RegenerationCapacityResult::kReady;
+        // Growth needs the single staging namespace; while another level's
+        // migration holds it, no widen can be published by this call.
+        if (staging_busy) target_bsp = 0;
         return RegenerationCapacityResult::kDeferred;
     };
 
@@ -5918,8 +5928,15 @@ const char* TRLMap::EmptyLevelBirthName(EmptyLevelBirth r) {
     return "unknown";
 }
 
+uint64_t TRLMap::StagingMigrationOwner() const {
+    RcuReadGuard rcu;
+    const Layout& lay = *rcu_dereference(layout_);
+    return lay.mig != nullptr ? lay.mig->ownership_epoch : 0;
+}
+
 TRLMap::EmptyLevelBirth TRLMap::BirthEmptyLevel(uint32_t level_idx,
-                                                 uint8_t bsp, uint8_t la) {
+                                                 uint8_t bsp, uint8_t la,
+                                                 bool wait_for_shared_freeze) {
     if (la == 0 || bsp == 0) return EmptyLevelBirth::kInvalid;
     const uint32_t keff = uint32_t{bsp} + uint32_t{la};
 
@@ -6010,7 +6027,9 @@ TRLMap::EmptyLevelBirth TRLMap::BirthEmptyLevel(uint32_t level_idx,
     //    Layout object here is the same operation AddLevel already performs
     //    without any freeze.
     {
-        std::shared_lock<std::shared_mutex> freeze(width_freeze_);
+        std::shared_lock<std::shared_mutex> freeze(width_freeze_, std::defer_lock);
+        if (wait_for_shared_freeze) freeze.lock();
+        else if (!freeze.try_lock()) return EmptyLevelBirth::kFreezeBusy;
         std::lock_guard<std::mutex> lock(widen_mutex_);
         Layout* cur = layout_;
         if (cur->levels.empty() || level_idx >= cur->levels.size())

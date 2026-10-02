@@ -1,0 +1,139 @@
+{
+  "validation": "PASS",
+  "run": "h7pi3mmj",
+  "result": "/home/ubuntu/axiom-release-run.20260930.h7pi3mmj/growth.growth-h7pi3mmj/runs/axiom-on-growth-h7pi3mmj",
+  "unit": "axiom-ycsb-eval-static-phases-growth-h7pi3mmj-axiom-on.service",
+  "native_exit": 0,
+  "original_service_exit": 1,
+  "original_validation": "FAIL",
+  "original_state": "FAILED",
+  "original_checker_sha256": "0da7c9bd67d2c0ca6b7304a02b5d9f960550f43a91a599b704d874eb9aab6362",
+  "original_checker_error": "ValueError: changed claim or retry after output allocation",
+  "corrected_checker_sha256": "8fe9585df6b1fb37cdb71cf301270c076969be86447bf75d8aac68d98272020a",
+  "corrected_policy": {
+    "validation": "PASS",
+    "enabled": true,
+    "minimum_payload_ratio": 4,
+    "claimed": 3,
+    "committed": 1,
+    "claims": [
+      [
+        3,
+        4,
+        57,
+        4,
+        7257569,
+        44802157,
+        0
+      ],
+      [
+        3,
+        4,
+        57,
+        4,
+        7257569,
+        44802157,
+        0
+      ],
+      [
+        3,
+        4,
+        57,
+        4,
+        7257569,
+        44802157,
+        0
+      ]
+    ],
+    "commits": [
+      [
+        3,
+        56,
+        57
+      ]
+    ],
+    "preallocation_retries": 2,
+    "completed_folds": [
+      {
+        "claim": [
+          3,
+          4,
+          57,
+          4,
+          7257569,
+          44802157,
+          0
+        ],
+        "attempt_offsets": [
+          9206269,
+          9206505,
+          9207912
+        ],
+        "allocation_offset": 9208597,
+        "commit_offset": 9479173,
+        "commit": [
+          3,
+          56,
+          57
+        ],
+        "other_merge_allocations": [
+          {
+            "allocation_offset": 9206475,
+            "output": 36,
+            "completion_offset": 9221422
+          }
+        ]
+      }
+    ],
+    "no_eligible_fold_is_valid": true
+  },
+  "flush_workspace": {
+    "validation": "PASS",
+    "parseable_events": 9280,
+    "parallel_events": 0,
+    "above_old_cutoff_parallel_events": 0,
+    "serial_fallback_events": 9280,
+    "max_required_bytes": 1433841,
+    "max_reserved_bytes": 372736,
+    "caveat": "Checks observed admission estimates, not unobserved physical peaks."
+  },
+  "shared_cache": {
+    "validation": "PASS",
+    "sharing_exercised": true,
+    "obligatory_floor_bytes": 65536,
+    "pipeline_limit_bytes": 637534208,
+    "foreground": {
+      "phase": "foreground",
+      "budget_mb": "212",
+      "floor_bytes": "65536",
+      "elastic_bytes": "222781440",
+      "elastic_peak_bytes": "381911040",
+      "elastic_control_bytes": "9336",
+      "elastic_grows": "73092",
+      "elastic_shrinks": "72882",
+      "target_bytes": "223608832",
+      "write_headroom_bytes": "0",
+      "fill_bps": "5084898",
+      "drain_bps": "0",
+      "slots": "53776",
+      "resident": "49360",
+      "hits": "38009727",
+      "misses": "2283962934",
+      "hit_rate": "0.02",
+      "inserts": "6694193549",
+      "evictions": "6693772779",
+      "drops": "371507"
+    },
+    "samples": 11668,
+    "sampled_peak_loan_bytes": 381911040,
+    "charged_peak_loan_bytes": 381911040,
+    "sampled_joint_peak_bytes": 637534208,
+    "write_reclaims": 462,
+    "write_reclaim_ns": 8376250411,
+    "terminal_cache_bytes": 0,
+    "terminal_memtable_bytes": 0
+  },
+  "summary_sha256": "466150fc1fa889435fb961c1eb3ac998e98ed8461a79250c9140acbe294410e7",
+  "completed_results_sha256": "4620b1ea24e850719b1caf4c763b582c24b5f3f73e291b8053ba95dc849057f2",
+  "result_directory_modified": false
+}
