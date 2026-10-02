@@ -26,6 +26,7 @@
 #include "wal.h"
 #include "bucket_metadata.h"
 #include "bucket_id_allocator.h"
+#include "caller_slack.h"
 #include "trl_map.h"
 #include <map>
 #include <set>
@@ -972,6 +973,9 @@ public:
     bool CanGrowYoungResident(uint32_t feeder_tier, bool scan_driven,
                               bool grouped = false) const;
     bool RollingPreterminalNeedsMass() const;
+    // True when no run in the feeder, preterminal or bottom tier is between
+    // MarkRunsRetiring and RemoveRun. The bottom hold is decided only then.
+    bool RollingTiersSettled(uint32_t feeder_tier) const;
     // Completes an open L0 generation while idle (see fold_l0_min_runs).
     // Returns true when a set was sealed for that purpose.
     struct IdleL0ClosePlan {
@@ -1675,6 +1679,16 @@ private:
     // Periodic malloc_trim worker (see malloc_trim_interval_ms).
     std::thread malloc_trim_thread_;
     void MallocTrimThreadMain();
+    // Merge-smoothing diagnostics (measurement only, one line per second):
+    // ingest, background bytes, keep-up floor, caller slack and the bottom
+    // hold's inputs. Nothing here gates or reorders any work.
+    CallerSlack caller_slack_;
+    std::thread smoothing_sample_thread_;
+    std::mutex smoothing_sample_mutex_;
+    std::condition_variable smoothing_sample_cv_;
+    void SmoothingSampleThreadMain();
+    void StopSmoothingSampleThread();
+    bool RollingPreterminalMass(uint64_t* reference_pages, uint64_t* cohort_pages) const;
     std::atomic<bool> wal_drain_stop_{false};
     void WalRingEnqueue(uint8_t kind, const uint8_t* key, size_t key_len,
                         const uint8_t* value, size_t value_len, uint64_t op_seq);

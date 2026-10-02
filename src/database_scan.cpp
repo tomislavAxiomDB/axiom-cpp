@@ -663,6 +663,7 @@ bool Database::Scan(const uint8_t* start_key, size_t start_len, size_t limit,
     out.Clear();
     scan_stat_scans_.fetch_add(1, std::memory_order_relaxed);
     if (limit == 0) return true;
+    const auto caller = caller_slack_.Enter();
     const MemSpan start{start_key, static_cast<uint32_t>(start_len)};
     ScanWorkspace& ws = Workspace();
 

@@ -1151,6 +1151,7 @@ Database::Database(const DatabaseConfig& config)
     StartMemtablePrepareThread();
     if (config_.page_cache_share_pipeline)
         page_cache_thread_ = std::thread(&Database::PageCacheThreadMain, this);
+    smoothing_sample_thread_ = std::thread(&Database::SmoothingSampleThreadMain, this);
 }
 
 Database::~Database() {
@@ -1752,9 +1753,18 @@ bool Database::TierWantsMerge(uint32_t tier) const {
     const size_t num_tiers = bucket_id_allocator_->NumTiers();
     if (config_.rolling_bottom && num_tiers >= 4) {
         const uint32_t feeder = static_cast<uint32_t>(num_tiers - 3);
-        if ((tier + 2u == num_tiers || tier + 1u == num_tiers) &&
-            RollingPreterminalNeedsMass() && CanGrowYoungPreterminal(feeder))
-            return false;
+        if (tier + 2u == num_tiers || tier + 1u == num_tiers) {
+            // Decide the bottom hold on settled tiers only. A run withdrawn
+            // by MarkRunsRetiring stays physical until RemoveRun, and
+            // CanGrowYoungResident reads that transient as "cannot grow".
+            // Measured in every 5B run: the 562 GB bottom rewrite began
+            // inside such a 0.03-0.17 s window of an unrelated feeder fold.
+            // The retiring merge's commit wakes the scheduler, so the hold
+            // is re-decided on the settled state at once.
+            if (!RollingTiersSettled(feeder)) return false;
+            if (RollingPreterminalNeedsMass() && CanGrowYoungPreterminal(feeder))
+                return false;
+        }
     }
     if (!config_.rolling_bottom && static_cast<size_t>(tier) + 2u == num_tiers) {
         // A lone feeder is not authority to rewrite the whole bottom. Preserve
@@ -2261,6 +2271,7 @@ void Database::ApplyWriteBackpressure(size_t write_bytes) {
 
 std::error_code Database::Put(const uint8_t* key, size_t key_len,
                               const uint8_t* value, size_t value_len) {
+    const auto caller = caller_slack_.Enter();
     // Write admission control against the SLOWEST downstream stage. See
     // WritePressurePct/ApplyWriteBackpressure. Applied at entry holding no locks.
     ApplyWriteBackpressure(key_len + value_len);
@@ -3684,6 +3695,7 @@ bool Database::ReadBucketPage(
 bool Database::Get(const uint8_t* key, size_t key_len,
                    std::vector<uint8_t>& value_out,
                    std::error_code& error) {
+    const auto caller = caller_slack_.Enter();
     error = std::error_code{};
 #if !AXIOM_INSTRUMENT
     // Policy operation traffic remains available without timing diagnostics.
@@ -4906,6 +4918,7 @@ void Database::Shutdown() {
 
     // Set shutdown flag
     shutdown_flag_.store(true, std::memory_order_release);
+    StopSmoothingSampleThread();
     // Release any writers blocked in Put's backpressure stop-wait (their
     // predicate checks shutdown_flag_).
     flush_backlog_cv_.notify_all();
@@ -9056,6 +9069,102 @@ void Database::MallocTrimThreadMain() {
         ::malloc_trim(0);
         next = std::chrono::steady_clock::now() + interval;
     }
+}
+
+void Database::SmoothingSampleThreadMain() {
+    NameCurrentThreadStack();
+    pthread_setname_np(pthread_self(), "axiom-smooth");
+    // Measurement only. One line per second: the period is the reporting
+    // resolution of this diagnostic, not a control constant.
+    using clock = std::chrono::steady_clock;
+    const auto opened = clock::now();
+    auto ns_since = [](clock::time_point a, clock::time_point b) {
+        return static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(b - a).count());
+    };
+    auto write_bytes = [this] {
+        uint64_t bytes = 0;
+        for (const auto& counter : foreground_write_counters_)
+            bytes += counter.bytes.load(std::memory_order_relaxed);
+        return bytes;
+    };
+    const auto io0 = IoAccount::Instance().Snapshot();
+    auto io_prev = io0;
+    uint64_t writes0 = write_bytes(), writes_prev = writes0;
+    auto callers_prev = caller_slack_.Sum();
+    auto prev = opened;
+    std::unique_lock<std::mutex> lock(smoothing_sample_mutex_);
+    while (!shutdown_flag_.load(std::memory_order_acquire)) {
+        smoothing_sample_cv_.wait_for(lock, std::chrono::seconds(1));
+        if (shutdown_flag_.load(std::memory_order_acquire)) break;
+        const auto now = clock::now();
+        const uint64_t dt = ns_since(prev, now);
+        if (dt < 500000000ull) continue;   // spurious wake
+        const auto io = IoAccount::Instance().Snapshot();
+        const uint64_t writes = write_bytes();
+        const auto callers = caller_slack_.Sum();
+        const double secs = static_cast<double>(dt) / 1e9;
+        auto rate = [&](int c) {
+            return static_cast<double>(io.bytes[c] - io_prev.bytes[c]) / secs;
+        };
+        const double cmp_rd = rate(IoAccount::kCompactRead);
+        const double cmp_wr = rate(IoAccount::kCompactWrite);
+        const double flush = rate(IoAccount::kFlushWrite);
+        const double ingest = static_cast<double>(writes - writes_prev) / secs;
+        // Background bytes per user byte written since this database opened.
+        const uint64_t bg_total =
+            (io.bytes[IoAccount::kCompactRead] - io0.bytes[IoAccount::kCompactRead]) +
+            (io.bytes[IoAccount::kCompactWrite] - io0.bytes[IoAccount::kCompactWrite]);
+        const uint64_t user_total = writes - writes0;
+        const double amp = user_total ? static_cast<double>(bg_total) / user_total : 0.0;
+        const double floor = ingest * amp;
+        const double ns = static_cast<double>(dt);
+        const double inside = (callers.inside_ns - callers_prev.inside_ns) / ns;
+        const double outside = (callers.outside_ns - callers_prev.outside_ns) / ns;
+        const double outside_cpu = (callers.outside_cpu_ns - callers_prev.outside_cpu_ns) / ns;
+        const double calls = (callers.calls - callers_prev.calls) / secs;
+        // Bottom-hold inputs, read without changing any decision.
+        const uint32_t tiers = static_cast<uint32_t>(bucket_id_allocator_->NumTiers());
+        int settled = -1, can_grow = -1, needs_mass = -1;
+        uint64_t reference = 0, cohort = 0;
+        if (config_.rolling_bottom && tiers >= 4) {
+            const uint32_t feeder = tiers - 3;
+            settled = RollingTiersSettled(feeder) ? 1 : 0;
+            can_grow = CanGrowYoungPreterminal(feeder) ? 1 : 0;
+            if (RollingPreterminalMass(&reference, &cohort))
+                needs_mass = axiom::RollingPreterminalNeedsMass(reference, cohort) ? 1 : 0;
+        }
+        std::cerr << "[merge-smoothing] elapsed_ms=" << ns_since(opened, now) / 1000000
+                  << " ingest_Bps=" << static_cast<uint64_t>(ingest)
+                  << " flush_Bps=" << static_cast<uint64_t>(flush)
+                  << " cmp_rd_Bps=" << static_cast<uint64_t>(cmp_rd)
+                  << " cmp_wr_Bps=" << static_cast<uint64_t>(cmp_wr)
+                  << " amp_cum=" << amp
+                  << " floor_Bps=" << static_cast<uint64_t>(floor)
+                  << " calls_ps=" << static_cast<uint64_t>(calls)
+                  << " callers_inside=" << inside
+                  << " callers_outside_cpu=" << outside_cpu
+                  << " callers_idle=" << (outside - outside_cpu)
+                  << " tiers=" << tiers
+                  << " hold_settled=" << settled
+                  << " needs_mass=" << needs_mass
+                  << " reference_pages=" << reference
+                  << " cohort_pages=" << cohort
+                  << " can_grow=" << can_grow << '\n';
+        io_prev = io;
+        writes_prev = writes;
+        callers_prev = callers;
+        prev = now;
+    }
+}
+
+void Database::StopSmoothingSampleThread() {
+    if (!smoothing_sample_thread_.joinable()) return;
+    {
+        std::lock_guard<std::mutex> lock(smoothing_sample_mutex_);
+    }
+    smoothing_sample_cv_.notify_all();
+    smoothing_sample_thread_.join();
 }
 
 bool Database::TryScheduleWalSync() {

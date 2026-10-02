@@ -70,6 +70,25 @@ struct RollingSizingTestPeer {
                 (plan.source_tier == 2 || (plan.source_tier == 1 && !plan.grow_resident)))
                 throw std::runtime_error("optional promotion bypasses mass rule");
     }
+    // A feeder run withdrawn for retirement (MarkRunsRetiring) stays physical
+    // until RemoveRun. The bottom hold must not read that transient as
+    // "cannot grow": measured in every 5B run, the 562 GB bottom rewrite began
+    // inside exactly this window of an unrelated feeder-resident fold.
+    static void RetireWindowHolds(Database& db, bool full) {
+        const auto feeder = db.bucket_id_allocator_->GetCompleteRunsInTier(1);
+        if (feeder.empty()) throw std::runtime_error("held fixture has no feeder run");
+        const uint32_t id = feeder.front().id;
+        std::error_code ec;
+        if (!db.bucket_id_allocator_->MarkRunsRetiring({id}, ec))
+            throw std::runtime_error("could not open a retirement window");
+        const bool wants_bottom = db.TierWantsMerge(3);
+        const bool wants_preterminal = full && db.TierWantsMerge(2);
+        db.bucket_id_allocator_->NotifyCompactedRunComplete(id);
+        if (wants_bottom || wants_preterminal)
+            throw std::runtime_error("retiring feeder run lifted the bottom hold");
+        if (!db.CanGrowYoungPreterminal(1) || db.TierWantsMerge(3))
+            throw std::runtime_error("retirement window did not restore the held state");
+    }
     static void Pin(Database& db, uint16_t id) {
         std::shared_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
         if (!db.bucket_metadata_.count(id)) throw std::runtime_error("missing pin");
@@ -268,7 +287,10 @@ void Run(const fs::path& dir, size_t residents, bool optional, size_t scan_batch
         if (upper) { const auto reference = Bottom(dir,20,4); stamps.insert(stamps.end(),reference.begin(),reference.end()); }
         axiom::Database db(Config(dir, optional));
         if (upper) axiom::RollingSizingTestPeer::UpperPlan(db);
-        else axiom::RollingSizingTestPeer::Inspect(db,residents == 4);
+        else {
+            axiom::RollingSizingTestPeer::Inspect(db,residents == 4);
+            axiom::RollingSizingTestPeer::RetireWindowHolds(db,residents == 4);
+        }
         if (scan_batch) axiom::RollingSizingTestPeer::SubfractionFeeder(db, scan_batch);
         const auto old = db.GetBucketIdAllocator()->GetCompleteRunsInTier(2).back().id;
         axiom::RollingSizingTestPeer::Pin(db,old); bool pinned = true;

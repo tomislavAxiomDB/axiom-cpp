@@ -390,6 +390,10 @@ if(BUILD_TESTING)
     target_link_libraries(test_trl_empty_level_birth PRIVATE axiom_core)
     add_test(NAME trl_empty_level_birth COMMAND test_trl_empty_level_birth)
 
+    add_executable(test_caller_slack tests/test_caller_slack.cpp)
+    target_link_libraries(test_caller_slack PRIVATE axiom_core)
+    add_test(NAME caller_slack COMMAND test_caller_slack)
+
     add_executable(test_trl_staging_independence
         tests/test_trl_staging_independence.cpp
     )

@@ -180,6 +180,13 @@ std::optional<Database::RollingResidentFold> Database::SelectOversizedRollingRes
 }
 
 bool Database::RollingPreterminalNeedsMass() const {
+    uint64_t reference = 0, total = 0;
+    return RollingPreterminalMass(&reference, &total) &&
+        axiom::RollingPreterminalNeedsMass(reference, total);
+}
+
+bool Database::RollingPreterminalMass(uint64_t* reference_pages, uint64_t* cohort_pages) const {
+    *reference_pages = *cohort_pages = 0;
     if (!config_.rolling_bottom || bucket_id_allocator_->NumTiers() < 4) return false;
     const char* enabled = std::getenv("AXIOM_PRETERMINAL_FOLD");
     const char* streaming = std::getenv("AXIOM_ROUTE_STREAMING");
@@ -205,7 +212,17 @@ bool Database::RollingPreterminalNeedsMass() const {
             }
         }
     }
-    return axiom::RollingPreterminalNeedsMass(reference, total);
+    *reference_pages = reference;
+    *cohort_pages = total;
+    return true;
+}
+
+bool Database::RollingTiersSettled(uint32_t feeder_tier) const {
+    const uint32_t tiers = static_cast<uint32_t>(bucket_id_allocator_->NumTiers());
+    for (uint32_t tier = feeder_tier; tier < tiers; ++tier)
+        if (bucket_id_allocator_->GetPhysicalRunCountInTier(tier) !=
+            bucket_id_allocator_->GetCompleteRunsInTier(tier).size()) return false;
+    return true;
 }
 
 bool Database::AppendRollingBottom(uint64_t expected_geometry_epoch) {
