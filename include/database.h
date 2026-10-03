@@ -603,9 +603,11 @@ public:
         uint64_t waves = 0;   // batched I/O submissions (first wave + refills)
         uint64_t errors = 0;
         uint64_t cache_pages = 0;   // scan pages served from the page cache
-        uint64_t admission_rate = 0;  // requests/s, zero when disabled
+        // Retired scan-merge admission: scans are never delayed for merges.
+        // The fields remain zero so existing scan-sample writers stay valid.
+        uint64_t admission_rate = 0;
         uint64_t admission_requests = 0;
-        uint64_t admission_wait_ns = 0;  // aggregate reserved delay, not wall time
+        uint64_t admission_wait_ns = 0;
         uint64_t admission_up = 0;
         uint64_t admission_down = 0;
     };
@@ -855,8 +857,17 @@ public:
     FenceMemory GetFenceMemory() const {
         FenceMemory fm;
         uint64_t encoded_chunks = 0;
-        std::shared_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
-        for (const auto& [id, md] : bucket_metadata_) {
+        // Published metadata is immutable and owned by reference count, so
+        // only the run list is copied under the lock. Walking every chunk of
+        // every run there held the lock for time proportional to the whole
+        // database, and a retirement waiting for it exclusively blocks reads.
+        std::vector<std::shared_ptr<const BucketMetadata>> runs;
+        {
+            std::shared_lock<std::shared_mutex> lock(bucket_metadata_mutex_);
+            runs.reserve(bucket_metadata_.size());
+            for (const auto& [id, md] : bucket_metadata_) runs.push_back(md);
+        }
+        for (const auto& md : runs) {
             fm.buckets++;
             fm.fence_pointers_raw += md->fence_pointers_raw.size();
             fm.valid_bitmaps += md->valid_pages_bitmap.size();
@@ -1040,6 +1051,32 @@ public:
     // policy and moves first.
     uint32_t TierAddressableWindow(uint32_t tier) const;
     uint32_t TierHardCap(uint32_t tier) const;
+    // MERGE PACING (range dispatch). Foreground ingest bytes that can still
+    // arrive before a merge claiming `source_tier` delays the next merge that
+    // would naturally start: the next L0 generation (two generations of
+    // logical L0 runs, counting the one being merged) and, for deeper
+    // sources, the upstream tier reaching its own merge trigger. Zero means
+    // the merge is already due and runs every remaining range at once.
+    uint64_t MergeSlackBytes(uint32_t source_tier, uint64_t upstream_run_bytes) const;
+    // MERGE PACING (relief). Foreground device read bytes/s that a merge
+    // claiming `source_tier` frees on completion: the scan startup reads of
+    // `removed_runs` plus those of every upstream tier queued behind it (each
+    // tier that needs room in the next, from source_tier upward, whose runs
+    // collapse to one once the cascade proceeds). Measured by ScanFoldPolicy;
+    // zero without scan traffic. Writes the run count used to *runs.
+    double MergeReliefBytesPerSecond(uint32_t source_tier, uint32_t removed_runs,
+                                     uint32_t* runs = nullptr) const;
+    uint64_t ForegroundWriteBytes() const;
+    // Foreground consumption shared by every merge's pace (merge_pace.h).
+    // Re-measured at most once per CompactionExecutor::kGateRecheckNs from
+    // CallerSlack, foreground write bytes and foreground device read bytes;
+    // callers within the period reuse the last measurement.
+    struct ForegroundLoad {
+        double idle_share = 1;          // 1 = no foreground
+        double foreground_read_bps = 0;
+        double ingest_bps = 0;
+    };
+    ForegroundLoad SampleForegroundLoad();
     uint32_t L0RoutingLevel(uint64_t generation_seq) const;
     uint32_t RoutingLevelForTier(uint32_t tier) const;
     struct RollingResidentFold {
@@ -1683,6 +1720,10 @@ private:
     // ingest, background bytes, keep-up floor, caller slack and the bottom
     // hold's inputs. Nothing here gates or reorders any work.
     CallerSlack caller_slack_;
+    std::mutex foreground_load_mutex_;
+    ForegroundLoad foreground_load_;
+    CallerSlack::Totals foreground_load_callers_{};
+    uint64_t foreground_load_ns_ = 0, foreground_load_writes_ = 0, foreground_load_reads_ = 0;
     std::thread smoothing_sample_thread_;
     std::mutex smoothing_sample_mutex_;
     std::condition_variable smoothing_sample_cv_;
@@ -2059,8 +2100,20 @@ private:
         BucketMetadata seal_meta,
         const std::vector<uint16_t>& input_buckets, bool combined_bottom);
     void ClearCompactionScanCoverageLocked(uint16_t output_bucket);
-    void RetireBucketMetadataLocked(const std::string& bucket_id);
-    void RetireBucketMetadataLocked(uint16_t bucket_num);
+    // A retired run's cached fds and pages. Retirement removes the run from
+    // the published map under the resolver locks; closing its fds and
+    // dropping its page-cache incarnation needs neither lock.
+    struct RetiredRunCaches {
+        uint64_t bucket_number = 0;
+        uint64_t incarnation = 0;
+    };
+    // With `deferred`, the cache drops are appended there for the caller to
+    // run after releasing the locks; without it they run inline.
+    void RetireBucketMetadataLocked(const std::string& bucket_id,
+                                    std::vector<RetiredRunCaches>* deferred = nullptr);
+    void RetireBucketMetadataLocked(uint16_t bucket_num,
+                                    std::vector<RetiredRunCaches>* deferred = nullptr);
+    void DropRetiredRunCaches(const RetiredRunCaches& run);
     void EnsureActiveMemtableSet();
     MemtableSet* AllocateMemtableSet(size_t set_bytes, size_t shard_count);
     void ActivateMemtableSet(MemtableSet* set);

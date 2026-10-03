@@ -58,6 +58,20 @@ public:
              const std::function<void(size_t)>& task,
              WorkClass work_class = WorkClass::kRequired);
 
+    // Range-dispatch pacing. The coordinator submits ordinal 0 at once and
+    // each later ordinal only when gate(submitted, running, total) admits
+    // it; the gate is re-evaluated after every range completion and at
+    // least every kGateRecheckNs. It runs on the coordinator thread, never
+    // under an executor lock. A dispatched range runs on an ordinary worker
+    // at full speed; pacing never parks a worker. Same completion and
+    // exception contract as Run.
+    using DispatchGate = std::function<bool(size_t submitted, size_t running, size_t total)>;
+    static constexpr uint64_t kGateRecheckNs = 200000000;
+    void RunGated(size_t task_count,
+                  const std::function<void(size_t)>& task,
+                  WorkClass work_class,
+                  const DispatchGate& gate);
+
     // Optional I/O admission may sleep inside a range. Keep one physical
     // range lane outside OPTIONAL ownership, across all optional batches,
     // so a later required merge need not accelerate their unrelated I/O.

@@ -25,6 +25,7 @@ class CallerSlack {
 public:
     struct Totals {
         uint64_t calls = 0;
+        uint64_t active = 0;           // callers inside an outermost call now
         uint64_t inside_ns = 0;        // wall time inside outermost calls
         uint64_t outside_ns = 0;       // wall time between consecutive calls
         uint64_t outside_cpu_ns = 0;   // caller CPU time in those intervals
@@ -51,6 +52,7 @@ public:
         if (s.depth++ != 0) return Scope{this, false};
         const uint64_t wall = MonotonicNs(), cpu = ThreadCpuNs();
         Slot& slot = slots_[s.slot];
+        slot.active.fetch_add(1, std::memory_order_relaxed);
         if (s.exit_wall != 0 && wall >= s.exit_wall && cpu >= s.exit_cpu) {
             slot.outside_ns.fetch_add(wall - s.exit_wall, std::memory_order_relaxed);
             slot.outside_cpu_ns.fetch_add(cpu - s.exit_cpu, std::memory_order_relaxed);
@@ -63,6 +65,8 @@ public:
         Totals t;
         for (const Slot& slot : slots_) {
             t.calls += slot.calls.load(std::memory_order_relaxed);
+            const int64_t active = slot.active.load(std::memory_order_relaxed);
+            if (active > 0) t.active += static_cast<uint64_t>(active);
             t.inside_ns += slot.inside_ns.load(std::memory_order_relaxed);
             t.outside_ns += slot.outside_ns.load(std::memory_order_relaxed);
             t.outside_cpu_ns += slot.outside_cpu_ns.load(std::memory_order_relaxed);
@@ -74,6 +78,9 @@ private:
     static constexpr size_t kSlots = 128;
     struct alignas(64) Slot {
         std::atomic<uint64_t> calls{0}, inside_ns{0}, outside_ns{0}, outside_cpu_ns{0};
+        // Signed per-slot gauge: a thread may enter on one slot only, so the
+        // sum is exact even though one slot can be shared by several threads.
+        std::atomic<int64_t> active{0};
     };
     struct ThreadState {
         uint64_t owner = 0;            // database instance id, never reused
@@ -99,6 +106,7 @@ private:
         if (!outermost) return;
         const uint64_t wall = MonotonicNs(), cpu = ThreadCpuNs();
         Slot& slot = slots_[s.slot];
+        slot.active.fetch_sub(1, std::memory_order_relaxed);
         slot.calls.fetch_add(1, std::memory_order_relaxed);
         if (wall >= s.enter_wall)
             slot.inside_ns.fetch_add(wall - s.enter_wall, std::memory_order_relaxed);

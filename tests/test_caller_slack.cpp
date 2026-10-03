@@ -37,20 +37,24 @@ int main() {
         const uint64_t idle = t.outside_ns - t.outside_cpu_ns;
         Require(idle >= 40000000 && idle <= 80000000, "the sleep is idle");
 
-        // Nested calls count once and do not end the outer interval.
+        // Nested calls count once and do not end the outer interval; the
+        // live gauge counts the caller inside exactly once until it leaves.
+        Require(slack.Sum().active == 0, "no caller inside between calls");
         {
             auto outer = slack.Enter();
-            { auto inner = slack.Enter(); }
+            Require(slack.Sum().active == 1, "outer call is inside");
+            { auto inner = slack.Enter(); Require(slack.Sum().active == 1, "nested inside once"); }
+            Require(slack.Sum().active == 1, "still inside after nested exit");
             Spin(2ms);
         }
-        Require(slack.Sum().calls == 4, "nested call counted once");
+        Require(slack.Sum().calls == 4 && slack.Sum().active == 0, "nested call counted once");
 
         // Several threads land in separate slots and sum exactly.
         std::vector<std::thread> threads;
         for (int i = 0; i < 8; ++i)
             threads.emplace_back([&] { for (int k = 0; k < 1000; ++k) { auto s = slack.Enter(); } });
         for (auto& th : threads) th.join();
-        Require(slack.Sum().calls == 4 + 8000, "per-thread slots sum");
+        Require(slack.Sum().calls == 4 + 8000 && slack.Sum().active == 0, "per-thread slots sum");
 
         // A second instance on the same thread never inherits the first's exit.
         axiom::CallerSlack other;

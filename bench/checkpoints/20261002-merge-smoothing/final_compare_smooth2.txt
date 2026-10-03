@@ -1,0 +1,62 @@
+load/s, RSS:
+  smooth2 32nb_o6x   load 2.548M/s  rss 9.297 GiB  completed 1734.0M rejected 306.0M  hash 8670319918756205816 valid PASS
+  FPR5 44fm254c      load 2.615M/s  rss 9.119 GiB  completed 1827.2M rejected 212.8M  hash 8670319918756205816 valid PASS
+  L0fix pkljpskx     load 2.589M/s  rss 9.644 GiB  completed 1861.5M rejected 178.5M  hash 8670319918756205816 valid PASS
+  C2 g5uh29i0        load 2.539M/s  rss 9.532 GiB  completed 1856.3M rejected 183.7M  hash 8670319918756205816 valid PASS
+  C2rep 3t5nfqc0     load 2.595M/s  rss 9.638 GiB  completed 1856.0M rejected 184.0M  hash 8670319918756205816 valid PASS
+  orig x0nnr9_k      load 2.636M/s  rss 9.456 GiB  completed 1839.7M rejected 200.4M  hash 8670319918756205816 valid PASS
+  Rocks              load 0.959M/s  rss 11.975 GiB  completed 1491.1M rejected 548.9M  hash 8670319918756205816 valid PASS
+  Splinter           load 3.449M/s  rss 9.373 GiB  completed 1329.5M rejected 710.5M  hash 8670319918756205816 valid PASS
+
+Get mean (ms) by phase
+                          100k      200k      350k      500k     r350k     r200k
+  smooth2 32nb_o6x        0.18      0.88     53.10    214.73    150.30      0.31
+  FPR5 44fm254c           0.70     70.38     68.06    182.56     31.01      0.46
+  L0fix pkljpskx          0.42      0.36     27.68    181.44     34.27      0.50
+  C2 g5uh29i0             0.47      0.37     31.63    183.75     30.37      0.45
+  C2rep 3t5nfqc0          0.41      0.44     28.32    184.28     32.80      0.76
+  orig x0nnr9_k           0.98      4.67     17.01    184.52     24.24     11.83
+  Rocks                  12.21      8.33    264.20    266.56    263.26      7.37
+  Splinter                1.35     15.77    311.27    322.97    330.25    310.86
+
+Get p99 (ms) by phase
+                          100k      200k      350k      500k     r350k     r200k
+  smooth2 32nb_o6x        0.55     20.14    263.17    584.19    534.01      0.59
+  FPR5 44fm254c           0.57    586.24    262.40    272.38    241.28      0.58
+  L0fix pkljpskx          3.15      0.68    235.65    268.54    244.22      1.12
+  C2 g5uh29i0             2.95      0.58    239.62    278.01    243.07      0.55
+  C2rep 3t5nfqc0          3.33      0.67    238.34    276.74    246.91      0.76
+  orig x0nnr9_k           6.64    201.85    394.24    430.33    495.87    485.63
+  Rocks                 728.06    270.33    389.89    372.48    369.41    246.40
+  Splinter                1.36    365.31    364.54    381.95    404.99    410.88
+
+Get p999 (ms) by phase
+                          100k      200k      350k      500k     r350k     r200k
+  smooth2 32nb_o6x        7.34    119.61    442.11    697.86    566.27     40.13
+  FPR5 44fm254c         300.80    630.27    323.07    352.77    302.33     73.02
+  L0fix pkljpskx         38.62     51.77    280.57    344.32    302.59     77.95
+  C2 g5uh29i0            78.97     81.47    285.69    366.59    291.84     76.22
+  C2rep 3t5nfqc0         31.90     95.30    288.77    358.91    301.06    129.09
+  orig x0nnr9_k         132.99    421.89    464.13    587.77    582.65    532.48
+  Rocks                 926.21    520.45    470.01    507.90    468.99    421.63
+  Splinter              398.85    465.41    459.77    466.94    580.10    704.51
+
+rejection % by phase
+  smooth2 32nb_o6x       0.000     0.000     1.404    38.887    15.909     0.000
+  FPR5 44fm254c          0.000     7.266     4.980    28.132     1.354     0.000
+  L0fix pkljpskx         0.000     0.000     1.197    27.683     1.755     0.000
+  C2 g5uh29i0            0.000     0.000     1.527    28.586     1.376     0.000
+  C2rep 3t5nfqc0         0.000     0.000     1.194    28.800     1.467     0.003
+  orig x0nnr9_k          0.000     0.118     2.327    28.905     3.486     0.928
+  Rocks                  0.272     0.187    29.098    50.789    28.819     0.076
+  Splinter               0.000     0.322    39.793    59.374    43.243     1.971
+
+within-deadline tx/s by phase
+  smooth2 32nb_o6x      100.0k    200.0k    345.1k    305.5k    294.3k    200.0k
+  FPR5 44fm254c         100.0k    185.5k    332.6k    359.3k    345.3k    200.0k
+  L0fix pkljpskx        100.0k    200.0k    345.8k    361.5k    343.8k    200.0k
+  C2 g5uh29i0           100.0k    200.0k    344.6k    357.0k    345.2k    200.0k
+  C2rep 3t5nfqc0        100.0k    200.0k    345.8k    355.9k    344.9k    200.0k
+  orig x0nnr9_k         100.0k    199.8k    341.9k    355.4k    337.8k    198.1k
+  Rocks                  99.7k    199.7k    248.1k    246.0k    249.1k    199.8k
+  Splinter              100.0k    199.4k    210.7k    203.1k    198.6k    196.0k

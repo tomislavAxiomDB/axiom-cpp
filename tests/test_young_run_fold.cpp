@@ -392,7 +392,6 @@ void RunRound(const std::filesystem::path& directory, size_t round,
         }
         std::atomic<bool> done{false}, reader_ok{true};
         std::atomic<size_t> observations{0};
-        const uint64_t admission_before = database.GetScanStats().admission_requests;
         std::thread reader([&] {
             try {
                 do {
@@ -422,15 +421,6 @@ void RunRound(const std::filesystem::path& directory, size_t round,
             std::this_thread::sleep_for(1ms);
         }
         const bool published_while_pinned = axiom::YoungRunFoldTestPeer::Published(database);
-        // Hold reclamation while the reader proves that real scan waves join
-        // the same write-service balancer during a selected OPTIONAL job.
-        // This is production wiring, not just a hand-built controller sample.
-        while (published_while_pinned && reader_ok.load(std::memory_order_acquire) &&
-               database.GetScanStats().admission_requests == admission_before &&
-               std::chrono::steady_clock::now() < deadline)
-            std::this_thread::sleep_for(1ms);
-        const bool optional_balanced = axiom::YoungRunFoldTestPeer::ActiveWork(database) != 0 &&
-            database.GetScanStats().admission_requests > admission_before;
         axiom::YoungRunFoldTestPeer::Release(database, pinned);
         auto absorbed = [&] {
             const auto* map = database.GetTRLMap();
@@ -450,7 +440,6 @@ void RunRound(const std::filesystem::path& directory, size_t round,
         Require(reader_ok.load() && observations.load() != 0,
                 "concurrent Get/Scan checks did not complete");
         Require(published_while_pinned, "old reader blocked independent replacement construction/publication");
-        Require(optional_balanced, "selected optional fold bypassed scan/write balancing");
         Require(absorbed(), "young run did not absorb feeders beside its untouched sibling");
         const auto after = map->GetLevelLayout()[3].cfg;
         Require(after.bitSpacePower + map->GetValueWidth(13) == giant_known_bits &&
@@ -600,7 +589,9 @@ void CheckRequiredProgress(const std::filesystem::path& directory, bool bottom_e
         const bool required = axiom::YoungRunFoldTestPeer::ActiveWork(database) != 0;
         axiom::YoungRunFoldTestPeer::Release(database, pinned);
         Require(progressed && required && database.IdleFolds() == 0,
-                "capacity progress waited for scans or the wrong destination");
+                (std::string("capacity progress waited for scans or the wrong destination (progressed=") +
+                    std::to_string(progressed) + " required=" + std::to_string(required) +
+                    " idle_folds=" + std::to_string(database.IdleFolds()) + ")").c_str());
         while (!database.CompactionQuiescent() && std::chrono::steady_clock::now() < deadline)
             std::this_thread::sleep_for(1ms);
         Require(database.CompactionQuiescent(), "required work failed to drain");
@@ -642,7 +633,6 @@ void CheckOptionalBottomProgress(const std::filesystem::path& directory) {
         CheckBottomUnchanged(original_files);
         const auto bottom_before = database.GetTRLMap()->GetLevelLayout()[4].cfg;
         const uint16_t pinned = axiom::YoungRunFoldTestPeer::Pin(database);
-        const uint64_t admission_before = database.GetScanStats().admission_requests;
         std::atomic<bool> done{false}, reader_ok{true};
         std::atomic<size_t> observations{0};
         std::thread reader([&] {
@@ -671,20 +661,14 @@ void CheckOptionalBottomProgress(const std::filesystem::path& directory) {
             std::this_thread::sleep_for(1ms);
         }
         const bool published = axiom::YoungRunFoldTestPeer::BottomPublished(database);
-        while (published && reader_ok.load(std::memory_order_acquire) &&
-               database.GetScanStats().admission_requests == admission_before &&
-               std::chrono::steady_clock::now() < deadline)
-            std::this_thread::sleep_for(1ms);
-        const bool balanced = axiom::YoungRunFoldTestPeer::ActiveWork(database) != 0 &&
-            database.GetScanStats().admission_requests > admission_before;
         axiom::YoungRunFoldTestPeer::Release(database, pinned);
         while (!database.CompactionQuiescent() && reader_ok.load(std::memory_order_acquire) &&
                std::chrono::steady_clock::now() < deadline)
             std::this_thread::sleep_for(1ms);
         done.store(true, std::memory_order_release);
         reader.join();
-        Require(reader_ok.load() && observations.load() != 0 && published && balanced,
-                "optional bottom fold lost concurrent reads, publication overlap or scan balancing");
+        Require(reader_ok.load() && observations.load() != 0 && published,
+                "optional bottom fold lost concurrent reads or publication overlap");
         Require(database.CompactionQuiescent() && database.IdleFolds() != 0,
                 "scan pressure did not complete the optional bottom target");
         const auto tiers = database.RunsPerTier();
@@ -773,7 +757,6 @@ int main() {
     ::setenv("AXIOM_EXACT_COHORT_CARRY", "0", 1);
     ::setenv("AXIOM_ROUTE_STREAMING", "1", 1);
     ::setenv("AXIOM_TRLMAP_LAZY_SEGS", "1", 1);
-    ::setenv("AXIOM_SCAN_MERGE_ADMISSION", "1", 1);
     std::string temporary = (std::filesystem::temp_directory_path() /
                             "axiom-young-run-fold-XXXXXX").string();
     char* created = ::mkdtemp(temporary.data());

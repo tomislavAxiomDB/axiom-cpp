@@ -431,17 +431,6 @@ Database::ScanStats Database::GetScanStats() const {
     s.pages_decoded = scan_stat_pages_decoded_.load(std::memory_order_relaxed);
     s.errors = scan_stat_errors_.load(std::memory_order_relaxed);
     s.cache_pages = scan_stat_cache_pages_.load(std::memory_order_relaxed);
-    if (compaction_executor_ && compaction_executor_->route_pipeline()) {
-        const auto& admission = compaction_executor_->route_pipeline()->scan_admission();
-        if (admission.enabled()) {
-            const auto a = admission.GetStats();
-            s.admission_rate = a.rate_requests_per_sec;
-            s.admission_requests = a.limited_requests;
-            s.admission_wait_ns = a.reserved_wait_ns;
-            s.admission_up = a.rate_increases;
-            s.admission_down = a.rate_decreases;
-        }
-    }
     return s;
 }
 
@@ -520,28 +509,6 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n) {
         wave_bytes += reqs[i].len;
     }
     if (!issue.empty()) {
-        // Reserve one virtual-time slot for this actual cache-miss wave.
-        // Snapshot locks are already released; no mutex is held while waiting.
-        // Admission selected useful coalescing from the whole topology; its
-        // execution still needs read/write balance. Unrestricted scan waves
-        // can starve real device writes for seconds, leaving an admitted fold
-        // unable to remove the fan-out that is causing the scan pressure.
-        // Reuse the existing adaptive write-service feedback for BOTH required
-        // and selected optional work. Point reads never enter this gate.
-        if (compaction_executor_ && compaction_executor_->route_pipeline()) {
-            auto& admission = compaction_executor_->route_pipeline()->scan_admission();
-            if (admission.enabled()) {
-                const uint64_t now_ns = static_cast<uint64_t>(
-                    std::chrono::duration_cast<std::chrono::nanoseconds>(
-                        std::chrono::steady_clock::now().time_since_epoch()).count());
-                const uint64_t delay = admission.ReserveReadDelayNs(
-                    static_cast<uint32_t>(issue.size()),
-                    in_flight_compactions_.load(std::memory_order_relaxed) != 0,
-                    now_ns);
-                if (delay != 0)
-                    std::this_thread::sleep_for(std::chrono::nanoseconds(delay));
-            }
-        }
         // SCAN WAVES BYPASS SCHEDULER ADMISSION BY DEFAULT; AXIOM_SCAN_IO_SCHED=1
         // restores it for an A/B on one binary. Per-class accounting is kept
         // either way. MEASURED (10M Workload E, 96 threads, 16 malloc arenas,

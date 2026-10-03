@@ -1,0 +1,48 @@
+{
+  "root": "/home/ubuntu/axiom-smooth2-run.20261002.32nb_o6x",
+  "unit": "axiom-ycsb-smooth2-32nb-o6x.service",
+  "build": "/home/ubuntu/axiom-smooth-qual.20261002.cUKKWppp",
+  "base_commit": "6aa99bb",
+  "mode": "paced",
+  "release": false,
+  "trl_governor_fpr": "0.05",
+  "fpr5_reference": "/home/ubuntu/axiom-fpr5-run.20261001.44fm254c/growth.growth-44fm254c/runs/axiom-on-growth-44fm254c",
+  "fpr025_reference": "/home/ubuntu/axiom-l0fix-run.20261001.pkljpskx/growth.growth-pkljpskx/runs/axiom-on-growth-pkljpskx",
+  "step": "merge-smoothing-2 (race fix + diagnostics, no pacer)",
+  "fpr_validator": {
+    "tool": "/home/ubuntu/axiom-l0-staging-fix/bench/checkpoints/20260925-f-and-transitions/validate_phases.py",
+    "tool_sha256": "babdbdb30465e1deaca36673133c50a545363ab71f42cabf679480c530bb940d",
+    "packet_sha256": "0d974741449a8afce47d195ca5beb5235d9bbcaabe66c8f05e80fc1de4ef01a7"
+  },
+  "fold_checker": "corrected (bench/checkpoints/20260930-l0-staging-fix)",
+  "previous": "/home/ubuntu/axiom-fpr5-run.20261001.44fm254c/growth.growth-44fm254c/runs/axiom-on-growth-44fm254c",
+  "previous_kind": "completed (and device last user)",
+  "previous_status": {
+    "state": "EXITED",
+    "exit": "0",
+    "validation": "PASS",
+    "permission_restore": "PASS",
+    "finished_utc": "2026-10-01T21:06:42Z"
+  },
+  "original": "/home/ubuntu/axiom-growth-variable.20260927.x0nnr9_k/growth.growth-x0nnr9-k/runs/axiom-on-growth-x0nnr9-k",
+  "c2": "/home/ubuntu/axiom-merge-isolated-run.20260928.g5uh29i0/growth.growth-g5uh29i0/runs/axiom-on-growth-g5uh29i0",
+  "c2_repeat": "/home/ubuntu/axiom-c2-repeat.20260929.3t5nfqc0/growth.growth-3t5nfqc0/runs/axiom-on-growth-3t5nfqc0",
+  "schedule": "M1:1200000,M1:1200000,M1:1200000,M1:1200000,M1:1200000,M1:1200000",
+  "rates": [
+    100000,
+    200000,
+    350000,
+    500000,
+    350000,
+    200000
+  ],
+  "fresh_records": 5000000000,
+  "load_workers": 16,
+  "service_workers": 96,
+  "authorization": "2026-10-02 author: \"Give it a shot.\" (merge smoothing: build race fix, keep-up floor and caller-slack diagnostics, then one 5B run measuring them) against existing controls",
+  "qualified_source_files": 249,
+  "no_stop_request": true,
+  "no_control_rerun": true,
+  "fiocal_bracket": false,
+  "parent_evaluation_complete": false
+}

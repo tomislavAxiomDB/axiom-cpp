@@ -14,7 +14,6 @@
 #include <thread>
 #include <vector>
 
-#include "scan_merge_admission.h"
 
 namespace axiom {
 
@@ -124,12 +123,6 @@ public:
         return submitted >= completed ? submitted - completed : UINT64_MAX;
     }
     Stats GetStats() const noexcept;
-    // Fixed database-wide scan/write feedback, independent of the transient
-    // route-memory gate. Journals and foreground scans share this lifetime.
-    ScanMergeAdmission& scan_admission() noexcept { return scan_admission_; }
-    const ScanMergeAdmission& scan_admission() const noexcept {
-        return scan_admission_;
-    }
 
 private:
     friend class CompactionExecutor;
@@ -157,7 +150,6 @@ private:
     void NotifyHelpers() noexcept;
     static void Complete(const BatchHandle& batch, std::exception_ptr error);
 
-    ScanMergeAdmission scan_admission_;
     const std::function<void()> helper_wakeup_;
     std::mutex queue_mutex_;
     std::condition_variable available_;

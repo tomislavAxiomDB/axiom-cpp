@@ -60,9 +60,11 @@ struct RollingSizingTestPeer {
                 return p.source_tier == 2 && !p.grow_resident;
             })) throw std::runtime_error("hypothetical upstream growth blocked runnable coalescing");
     }
-    static void Inspect(Database& db, bool full) {
-        if (!db.CanGrowYoungPreterminal(1) || db.TierWantsMerge(3) ||
-            (full && db.TierWantsMerge(2))) throw std::runtime_error("count-only cascade still eligible");
+    static void Inspect(Database& db, bool) {
+        // Required preterminal work is due by count (no mass hold); young
+        // growth of the preterminal is still preferred by the scheduler.
+        if (!db.CanGrowYoungPreterminal(1) || db.TierWantsMerge(3))
+            throw std::runtime_error("bottom merge due without a full bottom");
         for (const auto& plan : db.SnapshotScanFoldTopology(4))
             // In-place siblings do not promote into the protected bottom.
             // Continue rejecting every undersized downward promotion.
@@ -74,6 +76,7 @@ struct RollingSizingTestPeer {
     // until RemoveRun. The bottom hold must not read that transient as
     // "cannot grow": measured in every 5B run, the 562 GB bottom rewrite began
     // inside exactly this window of an unrelated feeder-resident fold.
+    // The settled check still decides on settled tiers only.
     static void RetireWindowHolds(Database& db, bool full) {
         const auto feeder = db.bucket_id_allocator_->GetCompleteRunsInTier(1);
         if (feeder.empty()) throw std::runtime_error("held fixture has no feeder run");
@@ -190,7 +193,8 @@ void Unchanged(const std::vector<Stamp>& stamps) {
 }
 void Add(const fs::path& dir, Model& model, size_t residents, size_t feeders, unsigned round,
          size_t resident_records = 512, size_t feeder_records = 512,
-         bool upper = false, bool stable_upper = false, size_t older_records = 0) {
+         bool upper = false, bool stable_upper = false, size_t older_records = 0,
+         bool full_bottom = false) {
     if (round == 0) {
         fs::create_directory(dir);
         // Seed an empty, valid four-tier durable layout before any run exists.
@@ -223,7 +227,15 @@ void Add(const fs::path& dir, Model& model, size_t residents, size_t feeders, un
         Require(alloc.RegisterCompactedRun(number,first,seq-1,ec) && !ec, "register fixture");
     };
     if (round == 0) {
-        write(upper ? 4 : 3,2,0,65536,1); write(upper ? 4 : 3,2,65536,65536,2);
+        // A full two-run bottom under a full preterminal is a count-due
+        // bottom merge (no mass hold on required work). Growth fixtures keep
+        // one bottom run so they isolate preterminal growth; the count-due
+        // case is CountFullBottomMerges.
+        if (upper || full_bottom) {
+            write(upper ? 4 : 3,2,0,65536,1); write(upper ? 4 : 3,2,65536,65536,2);
+        } else {
+            write(3,2,0,131072,1);
+        }
         if (upper) { write(3,4,300000,32768,2); write(3,4,340000,32768,2); }
         for (size_t i = 0; i < residents; ++i)
             write(2,upper && !stable_upper ? 8 : 4,131072+i*16384,
@@ -335,6 +347,46 @@ void Run(const fs::path& dir, size_t residents, bool optional, size_t scan_batch
         db.Shutdown();
         axiom::Database reopened(Config(dir)); Check(reopened,model,true); reopened.Shutdown();
     }
+}
+bool Rewritten(const std::vector<Stamp>& stamps) {
+    for (const auto& [path, before] : stamps) {
+        struct stat now{};
+        if (::stat(path.c_str(), &now) != 0 || now.st_ino != before.st_ino ||
+            now.st_mtim.tv_sec != before.st_mtim.tv_sec ||
+            now.st_mtim.tv_nsec != before.st_mtim.tv_nsec) return true;
+    }
+    return false;
+}
+// A full feeder under a full (4-run) preterminal cohort is due by count even
+// though the cohort is far below one bottom run of mass: the cohort promotes
+// into the bottom tier instead of growing its youngest run. Rows survive.
+void FullCohortPromotes(const fs::path& dir) {
+    Model model; Add(dir,model,4,8,0);
+    axiom::Database db(Config(dir));
+    Require(Until([&] {
+        Check(db,model);
+        return db.GetBucketIdAllocator()->GetCompleteRunsInTier(2).size() < 4 &&
+            db.GetBucketIdAllocator()->GetCompleteRunsInTier(3).size() >= 2 &&
+            db.CompactionQuiescent();
+    }), "count-full preterminal was held for mass");
+    Check(db,model,true); db.Shutdown();
+    axiom::Database reopened(Config(dir)); Check(reopened,model,true); reopened.Shutdown();
+}
+// A full bottom under a full preterminal cohort is due by count even though
+// the cohort is far below one bottom run of mass: required bottom work is not
+// held for mass. The merge runs, the bottom is rewritten (or the tree deepens),
+// and every row survives, including after reopen.
+void CountFullBottomMerges(const fs::path& dir) {
+    Model model; Add(dir,model,4,0,0,512,512,false,false,0,true);
+    const auto bottom = Bottom(dir);
+    axiom::Database db(Config(dir));
+    Require(Until([&] {
+        Check(db,model);
+        return (Rewritten(bottom) || db.GetBucketIdAllocator()->NumTiers() > 4) &&
+            db.CompactionQuiescent();
+    }), "count-full bottom was held for mass");
+    Check(db,model,true); db.Shutdown();
+    axiom::Database reopened(Config(dir)); Check(reopened,model,true); reopened.Shutdown();
 }
 void EmptyFeederCoalesces(const fs::path& dir) {
     Model model; Add(dir,model,2,0,0,512,512,true,false);
@@ -451,7 +503,7 @@ void FirstDiskGrowth(const fs::path& dir) {
 }
 void Crash(const fs::path& dir, const char* hook, int expected, bool upper = false,
            bool stable_upper = false, bool singleton = false) {
-    Model model; Add(dir,model,upper && !stable_upper ? (singleton ? 1 : 2) : 4,
+    Model model; Add(dir,model,upper && !stable_upper ? (singleton ? 1 : 2) : upper ? 4 : 2,
                      singleton ? 1 : upper ? 2 : 8,0,
                      512,512,upper,stable_upper,upper && stable_upper ? 8192 : 0);
     auto stamps = Bottom(dir,upper ? 28 : 20);
@@ -487,8 +539,11 @@ int main(int argc, char** argv) {
         Require(mkdtemp(pattern.data()) != nullptr, "mkdtemp"); const fs::path root(pattern);
         if (!crash_only) {
         std::cout << "rolling sizing: growth/reader/model cases\n";
-        Run(root/"full",4,false); Run(root/"fresh",2,false); Run(root/"optional",4,true);
-        Run(root/"full-scan-fresh",2,true,8); Run(root/"full-scan-stable",4,true,8);
+        // A full feeder under a full preterminal is a count-due promotion
+        // (no mass hold on required work): FullCohortPromotes covers it.
+        Run(root/"fresh",2,false); Run(root/"optional",4,true);
+        Run(root/"full-scan-fresh",2,true,8);
+        FullCohortPromotes(root/"full-cohort-promotes");
         PartialScanPressure(root/"partial-pressure-fresh",2);
         PartialScanPressure(root/"partial-batched-stable",4);
         Run(root/"upper-fresh",2,true,0,true,false);
@@ -496,6 +551,7 @@ int main(int argc, char** argv) {
         Run(root/"upper-single-fresh",1,true,0,true,false,true);
         Run(root/"upper-single-stable",4,true,0,true,true,true);
         EmptyFeederCoalesces(root/"empty-feeder-coalesces");
+        CountFullBottomMerges(root/"count-full-bottom");
         FirstDiskGrowth(root/"first-disk");
         } else {
         std::cout << "rolling sizing: all nine original recovery cases\n";

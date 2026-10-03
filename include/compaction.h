@@ -376,7 +376,14 @@ std::optional<BucketMetadata> CompactRuns(
     // Complete above-bottom disk cohort -> fresh value in the SAME tier.
     // Exact streaming provenance retires old values; never reset that level.
     // No extra logical slot, full-destination generation, or live TRL reads.
-    bool same_tier_coalescence = false);
+    bool same_tier_coalescence = false,
+    // Range-dispatch pacing (CompactionExecutor::RunGated): ranges after the
+    // first start only when the gate admits them. Never changes work class.
+    const std::function<bool(size_t submitted, size_t running, size_t total)>*
+        range_dispatch_gate = nullptr,
+    // The I/O gate above paces this merge's bytes; true keeps the merge in
+    // the executor's REQUIRED class (a gated required merge is not optional).
+    bool io_gate_required_work = false);
 
 // First key of an sstable file (partition-splitter source; empty on error).
 std::vector<uint8_t> SstableFirstKey(const std::string& sst_path);

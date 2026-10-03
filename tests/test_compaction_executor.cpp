@@ -1,4 +1,5 @@
 #include "compaction_executor.h"
+#include "merge_pace.h"
 #include "compaction_read_pipeline.h"
 #include "compaction_route_pipeline.h"
 
@@ -494,9 +495,149 @@ bool CheckRouteHelperTeardown() {
     return true;
 }
 
+// The pace law: deadline + idle share of the foreground's read bandwidth.
+bool CheckMergePaceLaw() {
+    using axiom::MergePaceInputs;
+    auto rate = [](double s, double fg, double ingest, uint64_t remaining, uint64_t slack) {
+        MergePaceInputs in; in.idle_share = s; in.foreground_read_bps = fg; in.ingest_bps = ingest;
+        in.remaining_work_bytes = remaining; in.slack_bytes = slack;
+        return axiom::MergeByteRate(in);
+    };
+    // Idle foreground, a merge already due, or no foreground device reads: unlimited.
+    if (rate(1.0, 1e9, 1e6, 1u << 30, 1u << 20) || rate(0.5, 1e9, 1e6, 1u << 30, 0) ||
+        rate(0.5, 0, 1e6, 1u << 30, 1u << 20)) {
+        std::cerr << "pace law limited an idle, due or read-free merge\n";
+        return false;
+    }
+    // Saturated foreground keeps exactly the deadline rate: remaining work by
+    // the time `slack` more bytes are ingested at `ingest` bytes/s.
+    const auto saturated = rate(0.0, 2e9, 8e6, 4000000000ull, 1000000000ull);
+    if (!saturated || *saturated != 4.0 * 8e6) {
+        std::cerr << "saturated pace is not the deadline rate\n";
+        return false;
+    }
+    // The spare term is s/(1-s) of the foreground read rate and grows with idleness.
+    const auto half = rate(0.5, 1e9, 0, 1, 1), light = rate(0.8, 1e9, 0, 1, 1);
+    if (!half || !light || *half != 1e9 || !(*light > 3.9e9 && *light < 4.1e9)) {
+        std::cerr << "spare pace is not the idle callers' share of foreground reads\n";
+        return false;
+    }
+    // Relief beyond the headroom (spare) makes the merge unlimited: its
+    // completion repays every displaced byte sooner. Relief within the
+    // headroom leaves the smooth deadline + spare rate unchanged.
+    {
+        MergePaceInputs in; in.idle_share = 0.0; in.foreground_read_bps = 2e9; in.ingest_bps = 8e6;
+        in.remaining_work_bytes = 4000000000ull; in.slack_bytes = 1000000000ull; in.relief_bps = 5e8;
+        if (axiom::MergeByteRate(in)) {
+            std::cerr << "saturated merge with relief beyond the headroom was paced\n";
+            return false;
+        }
+        in.idle_share = 0.5; in.relief_bps = 5e8;   // spare = 2e9 > relief
+        const auto within = axiom::MergeByteRate(in);
+        in.relief_bps = -1;
+        const auto none = axiom::MergeByteRate(in);
+        if (!within || *within != 4.0 * 8e6 + 2e9 || !none || *none != *within) {
+            std::cerr << "relief within the headroom changed the smooth rate\n";
+            return false;
+        }
+    }
+    // The range share is the merge's fraction of device reads at its rate.
+    if (axiom::MergeRateShare(std::nullopt, 1e9) != 1.0 || axiom::MergeRateShare(1e9, 0) != 1.0 ||
+        axiom::MergeRateShare(1e9, 1e9) != 0.5 || axiom::MergeRateShare(0.0, 1e9) != 0.0 ||
+        axiom::MergeRateShare(3e9, 1e9) != 0.75) {
+        std::cerr << "rate share is not rate / (rate + foreground reads)\n";
+        return false;
+    }
+    if (axiom::MergeRangeAllowance(0.0, 16) != 1 || axiom::MergeRangeAllowance(1.0, 16) != 16 ||
+        axiom::MergeRangeAllowance(0.5, 9) != 5 || axiom::MergeRangeAllowance(0.9, 1) != 1) {
+        std::cerr << "range allowance is not one-to-width linear in the rate share\n";
+        return false;
+    }
+    return true;
+}
+
+// Range-dispatch pacing: a gate that admits only when nothing is running
+// keeps the batch strictly serial; an always-open gate runs ranges
+// concurrently; every ordinal runs exactly once and a failure still drains
+// the submitted siblings.
+bool CheckGatedDispatch() {
+    axiom::CompactionExecutor executor(4);
+    {
+        constexpr size_t tasks = 12;
+        std::vector<std::atomic<unsigned>> visits(tasks);
+        for (auto& v : visits) v.store(0);
+        std::atomic<unsigned> live{0}, peak{0};
+        size_t gate_calls = 0, last_submitted = 0;
+        bool monotone = true;
+        const axiom::CompactionExecutor::DispatchGate serial =
+            [&](size_t submitted, size_t running, size_t total) {
+                ++gate_calls;
+                if (submitted < last_submitted || submitted == 0 || submitted >= total) monotone = false;
+                last_submitted = submitted;
+                return running == 0;
+            };
+        last_submitted = 0;
+        executor.RunGated(tasks, [&](size_t ordinal) {
+            const unsigned now = live.fetch_add(1) + 1;
+            unsigned seen = peak.load();
+            while (now > seen && !peak.compare_exchange_weak(seen, now)) {}
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            visits[ordinal].fetch_add(1);
+            live.fetch_sub(1);
+        }, axiom::CompactionExecutor::WorkClass::kRequired, serial);
+        for (size_t i = 0; i < tasks; ++i)
+            if (visits[i].load() != 1) {
+                std::cerr << "gated task " << i << " not executed exactly once\n";
+                return false;
+            }
+        if (peak.load() != 1 || !monotone || gate_calls < tasks - 1) {
+            std::cerr << "serial gate did not serialize ranges: peak=" << peak.load()
+                      << " monotone=" << monotone << " calls=" << gate_calls << '\n';
+            return false;
+        }
+    }
+    {
+        constexpr size_t tasks = 8;
+        std::mutex m;
+        std::condition_variable cv;
+        size_t arrived = 0;
+        bool release = false;
+        const axiom::CompactionExecutor::DispatchGate open =
+            [](size_t, size_t, size_t) { return true; };
+        executor.RunGated(tasks, [&](size_t) {
+            std::unique_lock<std::mutex> lock(m);
+            if (++arrived == 4) { release = true; cv.notify_all(); }
+            // Four workers must be concurrently inside the batch.
+            if (!cv.wait_for(lock, std::chrono::seconds(10), [&] { return release; }))
+                throw std::runtime_error("open gate did not run ranges concurrently");
+        }, axiom::CompactionExecutor::WorkClass::kRequired, open);
+    }
+    {
+        std::atomic<unsigned> completed{0};
+        bool saw_exception = false;
+        const axiom::CompactionExecutor::DispatchGate serial =
+            [](size_t, size_t running, size_t) { return running == 0; };
+        try {
+            executor.RunGated(6, [&](size_t ordinal) {
+                completed.fetch_add(1);
+                if (ordinal == 2) throw std::runtime_error("injected gated failure");
+            }, axiom::CompactionExecutor::WorkClass::kRequired, serial);
+        } catch (const std::runtime_error&) {
+            saw_exception = true;
+        }
+        if (!saw_exception || completed.load() != 6) {
+            std::cerr << "gated batch did not run every ordinal before failing: completed="
+                      << completed.load() << '\n';
+            return false;
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 int main() {
+    if (!CheckMergePaceLaw() || !CheckGatedDispatch()) return 1;
     axiom::CompactionExecutor executor(4);
     const auto read_stats = executor.read_pipeline()->GetStats();
     if (read_stats.capacity != 4u * 8u) {

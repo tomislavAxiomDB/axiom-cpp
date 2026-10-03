@@ -7236,7 +7236,9 @@ std::optional<BucketMetadata> CompactRuns(
     MemtableBudgetController* shared_memory_budget,
     const CompactionSourceFusion* source_fusion,
     const CompactionDestinationFold* destination_fold, OptionalCompactionIo* optional_io,
-    bool same_tier_coalescence) {
+    bool same_tier_coalescence,
+    const std::function<bool(size_t, size_t, size_t)>* range_dispatch_gate,
+    bool io_gate_required_work) {
     const auto t_f0 = std::chrono::steady_clock::now();
     error.clear();
     if (input_bucket_ids.empty() &&
@@ -9618,9 +9620,15 @@ std::optional<BucketMetadata> CompactRuns(
         if (compaction_executor != nullptr) {
             try {
                 dispatch_begin = std::chrono::steady_clock::now();
-                compaction_executor->Run(static_cast<size_t>(P_eff), merge_task,
-                    optional_io ? CompactionExecutor::WorkClass::kOptional
-                                : CompactionExecutor::WorkClass::kRequired);
+                const auto work_class = optional_io && !io_gate_required_work
+                    ? CompactionExecutor::WorkClass::kOptional
+                    : CompactionExecutor::WorkClass::kRequired;
+                if (range_dispatch_gate != nullptr && *range_dispatch_gate)
+                    compaction_executor->RunGated(static_cast<size_t>(P_eff), merge_task,
+                        work_class, *range_dispatch_gate);
+                else
+                    compaction_executor->Run(static_cast<size_t>(P_eff), merge_task,
+                        work_class);
             } catch (const std::exception& ex) {
                 std::cerr << "[tiering] FATAL: cooperative merge executor: "
                           << ex.what() << std::endl;

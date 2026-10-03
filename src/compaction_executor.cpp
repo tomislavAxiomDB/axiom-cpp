@@ -5,6 +5,7 @@
 
 #include <pthread.h>
 
+#include <chrono>
 #include <cstdlib>
 #include <algorithm>
 #include <iostream>
@@ -159,6 +160,74 @@ void CompactionExecutor::Run(
     if (worker_error) std::rethrow_exception(worker_error);
 }
 
+void CompactionExecutor::RunGated(
+    size_t task_count, const std::function<void(size_t)>& task,
+    WorkClass work_class, const DispatchGate& gate) {
+    if (!gate) { Run(task_count, task, work_class); return; }
+    if (task_count == 0) return;
+    if (!task) throw std::invalid_argument("CompactionExecutor received an empty task");
+
+    batches_.fetch_add(1, std::memory_order_relaxed);
+    tasks_.fetch_add(task_count, std::memory_order_relaxed);
+
+    if (workers_.empty()) {
+        // Inline execution is already one range at a time.
+        for (size_t ordinal = 0; ordinal < task_count; ++ordinal) {
+            WorkerEntered();
+            try {
+                task(ordinal);
+            } catch (...) {
+                WorkerLeft();
+                throw;
+            }
+            WorkerLeft();
+        }
+        return;
+    }
+
+    auto batch = std::make_shared<Batch>(task, work_class);
+    size_t submitted = 0;
+    std::exception_ptr submit_error;
+    auto submit_one = [&] {
+        // Same lock order as Run: batch mutex (held by the caller), then queue.
+        {
+            std::lock_guard<std::mutex> lock(queue_mutex_);
+            if (stopping_)
+                throw std::runtime_error("compaction executor is stopping");
+            queue_.push_back(WorkItem{batch, submitted});
+            ++batch->remaining;
+            queued_tasks_.fetch_add(1, std::memory_order_relaxed);
+        }
+        ++submitted;
+        work_available_.notify_all();
+    };
+    std::unique_lock<std::mutex> batch_lock(batch->mutex);
+    try {
+        submit_one();
+        while (submitted < task_count) {
+            // remaining = submitted ranges not yet complete (queued or running).
+            const size_t running = batch->remaining;
+            batch_lock.unlock();
+            bool admit = false;
+            try { admit = gate(submitted, running, task_count); }
+            catch (...) { batch_lock.lock(); throw; }
+            batch_lock.lock();
+            if (admit) { submit_one(); continue; }
+            const size_t before = batch->remaining;
+            batch->completed.wait_for(batch_lock, std::chrono::nanoseconds(kGateRecheckNs),
+                [&] { return batch->remaining < before; });
+        }
+    } catch (...) {
+        submit_error = std::current_exception();
+    }
+
+    std::exception_ptr worker_error;
+    batch->completed.wait(batch_lock, [&batch] { return batch->remaining == 0; });
+    worker_error = batch->first_error;
+    if (submit_error) std::rethrow_exception(submit_error);
+    if (worker_error) std::rethrow_exception(worker_error);
+}
+
 CompactionExecutor::Stats CompactionExecutor::GetStats() const noexcept {
     return {
         active_workers_.load(std::memory_order_relaxed),
@@ -269,7 +338,10 @@ void CompactionExecutor::Complete(const std::shared_ptr<Batch>& batch,
     std::lock_guard<std::mutex> lock(batch->mutex);
     if (error && !batch->first_error) batch->first_error = error;
     if (batch->remaining == 0) std::abort();
-    if (--batch->remaining == 0) batch->completed.notify_one();
+    // Every completion wakes the coordinator: a gated batch re-evaluates its
+    // dispatch gate per finished range; Run's predicate ignores early wakes.
+    --batch->remaining;
+    batch->completed.notify_one();
 }
 
 void CompactionExecutor::WorkerEntered() {

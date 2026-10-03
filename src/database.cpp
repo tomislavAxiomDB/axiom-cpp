@@ -13,6 +13,7 @@
 #include "flush_sort_executor.h"
 #include "flush_workspace.h"
 #include "compaction_executor.h"
+#include "merge_pace.h"
 #include "compaction_route_pipeline.h"
 #include "io_account.h"
 #include "uring_read.h"   // per-thread io_uring for foreground page reads
@@ -1762,8 +1763,12 @@ bool Database::TierWantsMerge(uint32_t tier) const {
             // The retiring merge's commit wakes the scheduler, so the hold
             // is re-decided on the settled state at once.
             if (!RollingTiersSettled(feeder)) return false;
-            if (RollingPreterminalNeedsMass() && CanGrowYoungPreterminal(feeder))
-                return false;
+            // No mass hold on REQUIRED bottom work: a full feeder cohort is
+            // due by count, as for every other tier. Holding it for mass
+            // deferred the bottom rewrite into the heaviest foreground phase;
+            // merge pacing now prices that work by foreground consumption
+            // (merge_pace.h), aggressive when the foreground is light.
+            // Optional promotions and carries keep the mass rule.
         }
     }
     if (!config_.rolling_bottom && static_cast<size_t>(tier) + 2u == num_tiers) {
@@ -1857,6 +1862,108 @@ uint32_t Database::TierAddressableWindow(uint32_t tier) const {
         return static_cast<uint32_t>(c.valueMax - c.valueMin) + 1u;
     }
     return config_.k_general;
+}
+
+uint64_t Database::ForegroundWriteBytes() const {
+    uint64_t bytes = 0;
+    for (const auto& counter : foreground_write_counters_)
+        bytes += counter.bytes.load(std::memory_order_relaxed);
+    return bytes;
+}
+
+Database::ForegroundLoad Database::SampleForegroundLoad() {
+    const uint64_t now = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+    std::lock_guard<std::mutex> lock(foreground_load_mutex_);
+    if (foreground_load_ns_ != 0 && now >= foreground_load_ns_ &&
+        now - foreground_load_ns_ < CompactionExecutor::kGateRecheckNs)
+        return foreground_load_;
+    const auto callers = caller_slack_.Sum();
+    const uint64_t writes = ForegroundWriteBytes();
+    const uint64_t reads = scan_stat_device_bytes_.load(std::memory_order_relaxed) +
+        stat_get_page_reads_.load(std::memory_order_relaxed) * 4096ull;
+    if (foreground_load_ns_ != 0 && now > foreground_load_ns_) {
+        const double seconds = static_cast<double>(now - foreground_load_ns_) / 1e9;
+        const auto& p = foreground_load_callers_;
+        auto delta = [](uint64_t a, uint64_t b) { return a >= b ? a - b : 0; };
+        const uint64_t inside = delta(callers.inside_ns, p.inside_ns);
+        const uint64_t outside = delta(callers.outside_ns, p.outside_ns);
+        const uint64_t outside_cpu = std::min(outside, delta(callers.outside_cpu_ns, p.outside_cpu_ns));
+        ForegroundLoad load;
+        if (callers.calls == p.calls) {
+            // No call completed: either nobody calls (idle) or every caller
+            // is stuck inside the engine (saturated). The live gauge decides.
+            load.idle_share = callers.active == 0 ? 1.0 : 0.0;
+        } else {
+            const uint64_t total = inside + outside;
+            load.idle_share = total == 0 ? 1.0
+                : static_cast<double>(outside - outside_cpu) / static_cast<double>(total);
+        }
+        load.ingest_bps = static_cast<double>(delta(writes, foreground_load_writes_)) / seconds;
+        load.foreground_read_bps = static_cast<double>(delta(reads, foreground_load_reads_)) / seconds;
+        foreground_load_ = load;
+    }
+    foreground_load_callers_ = callers;
+    foreground_load_writes_ = writes;
+    foreground_load_reads_ = reads;
+    foreground_load_ns_ = now;
+    return foreground_load_;
+}
+
+uint64_t Database::MergeSlackBytes(uint32_t source_tier,
+                                   uint64_t upstream_run_bytes) const {
+    if (!bucket_id_allocator_) return 0;
+    // Ingest bytes per future L0 run: the active generation's granted set,
+    // i.e. what the next flush will retire. No pipeline budget -> set target.
+    uint64_t run_bytes = 0;
+    if (memtable_budget_) run_bytes = memtable_budget_->GetSnapshot().last_grant_bytes;
+    if (run_bytes == 0) run_bytes = AdaptiveSetBytes();
+    auto saturating_product = [](uint64_t runs, uint64_t bytes) {
+        return bytes != 0 && runs > UINT64_MAX / bytes ? UINT64_MAX : runs * bytes;
+    };
+    // The next L0 merge is due when the generation after the one in flight
+    // is complete: two generations of logical runs, counting the claimed one.
+    const uint64_t l0_runs = bucket_id_allocator_->GetLogicalRunCountInTier(0);
+    const uint64_t l0_due = 2ull * config_.k_l0;
+    uint64_t slack = l0_runs < l0_due ? saturating_product(l0_due - l0_runs, run_bytes) : 0;
+    // A source >= 2 claim blocks (source-1) -> source. While geometric
+    // deepening is pending no claim of any kind starts, so only L0 slack
+    // remains for every in-flight merge.
+    if (source_tier >= 2 &&
+        !geometric_deepening_pending_.load(std::memory_order_acquire)) {
+        const uint32_t upstream = source_tier - 1;
+        const uint64_t runs = bucket_id_allocator_->GetPhysicalRunCountInTier(upstream);
+        const uint64_t trigger = RunsPerMergeForTier(upstream);
+        if (runs < trigger) {
+            const uint64_t extra = saturating_product(trigger - runs, upstream_run_bytes);
+            slack = extra > UINT64_MAX - slack ? UINT64_MAX : slack + extra;
+        }
+    }
+    return slack;
+}
+
+double Database::MergeReliefBytesPerSecond(uint32_t source_tier, uint32_t removed_runs,
+                                           uint32_t* runs) const {
+    uint64_t total = removed_runs;
+    // Tier u-1 queued behind tier u: its runs merge only after u has room,
+    // and u gains room only once the merge out of it (ultimately this one)
+    // completes. Stop at the first tier that is not waiting.
+    if (bucket_id_allocator_) {
+        for (uint32_t u = source_tier; u > 0 && UpstreamNeedsRoom(u); --u) {
+            const size_t queued = bucket_id_allocator_->GetCompleteRunsInTier(u - 1).size();
+            if (queued > 1) total += queued - 1;
+        }
+    }
+    const uint32_t counted = static_cast<uint32_t>(std::min<uint64_t>(total, UINT32_MAX));
+    if (runs != nullptr) *runs = counted;
+    if (counted == 0) return 0;
+    const uint64_t now = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+    ObserveScanFoldPolicy(now);
+    ScanFoldPolicy::Target target;
+    target.removed_runs = counted;
+    std::lock_guard<std::mutex> lock(scan_fold_mutex_);
+    return scan_fold_policy_.ReliefBytesPerSecond(target);
 }
 
 uint32_t Database::TierHardCap(uint32_t tier) const {
@@ -5976,8 +6083,7 @@ bool Database::TryCompactOneTier() {
             // here too. Otherwise a stale optional/carry candidate can slip a
             // newly tiny cohort past the scheduler's size guard.
             if (!c.same_tier && config_.rolling_bottom && t + 2 == num_tiers &&
-                RollingPreterminalNeedsMass() &&
-                (c.fold || c.exact_carry || CanGrowYoungPreterminal(static_cast<uint32_t>(t - 1))))
+                RollingPreterminalNeedsMass() && (c.fold || c.exact_carry))
                 continue;
             if (config_.rolling_bottom && t + 3 == num_tiers &&
                 !c.fold && !c.young_progress && CanGrowYoungPreterminal(static_cast<uint32_t>(t)))
@@ -7041,42 +7147,204 @@ bool Database::TryCompactOneTier() {
             scan_source_buckets.push_back(static_cast<uint16_t>(
                 bucket_id_allocator_->ParseBucketId(input_id)));
 
+        // MERGE PACING (merge_pace.h). Every merge, required or optional, is
+        // paced by the foreground's measured consumption:
+        //  - bytes: the deadline rate (remaining work by the time slack more
+        //    bytes are ingested) plus the idle callers' share s/(1-s) of the
+        //    foreground's device read rate -- unless the merge's relief (the
+        //    foreground read bytes/s its completion frees, counting the
+        //    upstream queue it blocks) exceeds that headroom, in which case
+        //    it is unlimited (MergeByteRate);
+        //  - key ranges: one always runs; more run concurrently in proportion
+        //    to that rate's share of device reads (MergeRateShare,
+        //    MergeRangeAllowance), adding at most one range per recheck so a
+        //    short merge cannot burst; and whenever the ingest-driven schedule
+        //    requires it (all remaining ranges started before MergeSlackBytes
+        //    of foreground ingest arrive).
+        // Saturated foreground -> relieving work unlimited, the rest at its
+        // deadline; idle foreground -> every range, unlimited. Shutdown and
+        // forced flush admit everything.
+        struct MergePace {
+            std::mutex mutex;
+            uint64_t ingest0 = 0, last_ramp_ns = 0;
+            size_t peak_running = 0, serial_admits = 0, schedule_admits = 0;
+            size_t share_admits = 0, close_admits = 0;
+            uint64_t first_slack = UINT64_MAX, rate_samples = 0, unlimited_samples = 0;
+            double min_rate = 0, max_rate = 0, idle_sum = 0, relief_sum = 0;
+            uint32_t max_relief_runs = 0;
+        };
+        auto pace_now_ns = [] {
+            return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count());
+        };
+        auto merge_pace = std::make_shared<MergePace>();
+        merge_pace->ingest0 = ForegroundWriteBytes();
+        // A grouped claim consumes every tier from its first source down, so
+        // the tier feeding it -- whose room bounds the merge's slack and whose
+        // queue it blocks -- is the one above the FIRST source, not above t.
+        const uint32_t pace_source_tier = grouped ? c.first_source_tier : static_cast<uint32_t>(t);
+        uint64_t upstream_run_bytes = 0, merge_input_bytes = 0;
+        {
+            std::vector<BucketIdAllocator::TierRun> upstream_runs;
+            if (pace_source_tier >= 2)
+                upstream_runs = bucket_id_allocator_->GetCompleteRunsInTier(pace_source_tier - 1);
+            uint64_t source_bytes = 0, source_runs = 0, upstream_bytes = 0;
+            std::shared_lock<std::shared_mutex> metadata_lock(bucket_metadata_mutex_);
+            for (const auto& run : upstream_runs) {
+                const auto found = bucket_metadata_.find(static_cast<uint16_t>(run.id));
+                if (found != bucket_metadata_.end() && found->second)
+                    upstream_bytes += found->second->data_pages() * 4096ull;
+            }
+            for (const std::string& input_id : input_ids) {
+                const uint32_t id = bucket_id_allocator_->ParseBucketId(input_id);
+                const auto found = bucket_metadata_.find(static_cast<uint16_t>(id));
+                if (found == bucket_metadata_.end() || !found->second) continue;
+                const uint64_t bytes = found->second->data_pages() * 4096ull;
+                merge_input_bytes += bytes;
+                if (bucket_id_allocator_->TierOfBucket(id) == static_cast<int>(pace_source_tier)) {
+                    source_bytes += bytes;
+                    ++source_runs;
+                }
+            }
+            if (!upstream_runs.empty()) {
+                upstream_run_bytes = upstream_bytes / upstream_runs.size();
+            } else if (pace_source_tier >= 2 && source_runs != 0) {
+                // An empty upstream tier: one of its runs is one source run's
+                // worth of data split by the upstream merge fan-in.
+                const uint64_t fan_in = std::max<uint64_t>(1,
+                    RunsPerMergeForTier(pace_source_tier - 1));
+                upstream_run_bytes = source_bytes / source_runs / fan_in;
+            }
+        }
+        // Read + write payload of the whole merge.
+        const uint64_t merge_work_bytes =
+            merge_input_bytes > UINT64_MAX / 2 ? UINT64_MAX : 2 * merge_input_bytes;
+        // Disk runs the output replaces: every input collapses into one run.
+        const uint32_t pace_removed_runs = input_ids.empty() ? 0u
+            : static_cast<uint32_t>(std::min<size_t>(input_ids.size() - 1, UINT32_MAX));
+        const size_t pace_workers = compaction_executor_ ? compaction_executor_->thread_count() : 1;
+        OptionalCompactionIo* pace_io = nullptr;
+        // One measurement feeds both gates: the byte gate takes the rate, the
+        // range gate the rate's share of device reads (merge_pace.h).
+        struct PaceSample { MergePaceInputs in; uint32_t relief_runs = 0; std::optional<double> rate; };
+        auto pace_sample = [this, merge_work_bytes, pace_source_tier, pace_removed_runs,
+                            upstream_run_bytes, &pace_io]() {
+            PaceSample sample;
+            const ForegroundLoad load = SampleForegroundLoad();
+            sample.in.idle_share = load.idle_share;
+            sample.in.foreground_read_bps = load.foreground_read_bps;
+            sample.in.ingest_bps = load.ingest_bps;
+            const uint64_t admitted = pace_io ? pace_io->GetStats().admitted_bytes : 0;
+            sample.in.remaining_work_bytes = merge_work_bytes > admitted ? merge_work_bytes - admitted : 0;
+            sample.in.slack_bytes = MergeSlackBytes(pace_source_tier, upstream_run_bytes);
+            sample.in.relief_bps = MergeReliefBytesPerSecond(pace_source_tier, pace_removed_runs,
+                                                             &sample.relief_runs);
+            sample.rate = MergeByteRate(sample.in);
+            return sample;
+        };
+        const std::function<bool(size_t, size_t, size_t)> range_gate =
+            [this, merge_pace, pace_now_ns, pace_source_tier, upstream_run_bytes, pace_workers,
+             pace_sample](size_t submitted, size_t running, size_t total) -> bool {
+                MergePace& p = *merge_pace;
+                {
+                    std::lock_guard<std::mutex> lock(p.mutex);
+                    p.peak_running = std::max(p.peak_running, running);
+                    if (shutdown_flag_.load(std::memory_order_relaxed) ||
+                        force_flush_active_.load(std::memory_order_relaxed)) {
+                        ++p.close_admits;
+                        return true;
+                    }
+                    if (running == 0) { ++p.serial_admits; return true; }
+                    const uint64_t ingested = ForegroundWriteBytes() - p.ingest0;
+                    const uint64_t slack = MergeSlackBytes(pace_source_tier, upstream_run_bytes);
+                    if (p.first_slack == UINT64_MAX) p.first_slack = slack;
+                    // All remaining ranges started by the time `slack` more bytes
+                    // arrive: ingested * remaining >= started * slack.
+                    if (static_cast<unsigned __int128>(ingested) * (total - submitted) >=
+                        static_cast<unsigned __int128>(submitted) * slack) {
+                        ++p.schedule_admits;
+                        return true;
+                    }
+                }
+                // Measured outside the pace lock: relief samples the scan
+                // policy under its own mutex.
+                const PaceSample sample = pace_sample();
+                const double share = MergeRateShare(sample.rate, sample.in.foreground_read_bps);
+                const uint64_t now = pace_now_ns();
+                std::lock_guard<std::mutex> lock(p.mutex);
+                if (running < MergeRangeAllowance(share, std::min(total, pace_workers)) &&
+                    now - p.last_ramp_ns >= CompactionExecutor::kGateRecheckNs) {
+                    p.last_ramp_ns = now;
+                    ++p.share_admits;
+                    return true;
+                }
+                return false;
+            };
+        const auto pace_started_ns = pace_now_ns();
+
         uint64_t optional_close_samples = 0, optional_dependency_samples = 0;
         uint64_t optional_geometry_samples = 0, optional_legacy_samples = 0;
+        // The merge's byte gate. Optional folds keep the scan-fold policy's
+        // in-flight share; every merge takes its byte rate from the pace law.
+        // The rate replaces the old load-proportional optional rate and the
+        // feeder/geometry full-speed escapes: an upstream queued behind the
+        // merge raises its relief (past the headroom, the merge runs
+        // unlimited), and a pending deepening shrinks MergeSlackBytes, which
+        // raises the deadline term continuously.
         std::unique_ptr<OptionalCompactionIo> optional_io;
-        if (c.fold) {
+        {
             const uint32_t first_source = grouped ? c.first_source_tier : static_cast<uint32_t>(t);
-            optional_io = std::make_unique<OptionalCompactionIo>([this, first_source,
+            const bool fold = c.fold;
+            optional_io = std::make_unique<OptionalCompactionIo>([this, first_source, fold,
+                merge_pace, pace_sample,
                 &optional_close_samples, &optional_dependency_samples,
                 &optional_geometry_samples, &optional_legacy_samples]() -> OptionalCompactionIo::Control {
-                // Independent required ranges have reserved executor capacity.
-                // Another merge or unrelated flush backlog cannot disable our
-                // I/O budget. The source claim DOES exclude incoming adjacent
-                // merges even with spare IDs, so a ready immediate feeder is
-                // a real dependency. Explicit drain and geometry rendezvous
-                // also require all pre-existing owners to finish.
-                const auto escape = OptionalCompactionProgressEscape(
-                    config_.optional_compaction_mode,
-                    shutdown_flag_.load(std::memory_order_relaxed) ||
-                        force_flush_active_.load(std::memory_order_relaxed),
-                    geometric_deepening_pending_.load(std::memory_order_acquire),
-                    UpstreamNeedsRoom(first_source),
-                    in_flight_compactions_.load(std::memory_order_relaxed) > 1,
-                    WritePressurePct() >= 200 &&
-                        immutable_memtable_sets_.load(std::memory_order_relaxed) != 0);
-                switch (escape) {
-                case OptionalCompactionEscape::kClose: ++optional_close_samples; return 1.0;
-                case OptionalCompactionEscape::kFeeder: ++optional_dependency_samples; return 1.0;
-                case OptionalCompactionEscape::kGeometry: ++optional_geometry_samples; return 1.0;
-                case OptionalCompactionEscape::kLegacyMaintenance: ++optional_legacy_samples; return 1.0;
-                case OptionalCompactionEscape::kNone: break;
+                const bool closing = shutdown_flag_.load(std::memory_order_relaxed) ||
+                    force_flush_active_.load(std::memory_order_relaxed);
+                double share = 1;
+                if (fold) {
+                    const auto escape = OptionalCompactionProgressEscape(
+                        config_.optional_compaction_mode, closing,
+                        geometric_deepening_pending_.load(std::memory_order_acquire),
+                        UpstreamNeedsRoom(first_source),
+                        in_flight_compactions_.load(std::memory_order_relaxed) > 1,
+                        WritePressurePct() >= 200 &&
+                            immutable_memtable_sets_.load(std::memory_order_relaxed) != 0);
+                    switch (escape) {
+                    case OptionalCompactionEscape::kClose: ++optional_close_samples; return 1.0;
+                    case OptionalCompactionEscape::kLegacyMaintenance: ++optional_legacy_samples; return 1.0;
+                    case OptionalCompactionEscape::kFeeder: ++optional_dependency_samples; break;
+                    case OptionalCompactionEscape::kGeometry: ++optional_geometry_samples; break;
+                    case OptionalCompactionEscape::kNone: break;
+                    }
+                    const uint64_t now = static_cast<uint64_t>(std::chrono::duration_cast<
+                        std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+                    ObserveScanFoldPolicy(now);
+                    std::lock_guard<std::mutex> lock(scan_fold_mutex_);
+                    share = scan_fold_policy_.OptionalIoShare();
+                    if (config_.optional_compaction_mode == OptionalCompactionMode::kLegacy)
+                        return {share, scan_fold_policy_.OptionalIoByteRate()};
+                } else if (closing) {
+                    return 1.0;
                 }
-                const uint64_t now = static_cast<uint64_t>(std::chrono::duration_cast<
-                    std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
-                ObserveScanFoldPolicy(now);
-                std::lock_guard<std::mutex> lock(scan_fold_mutex_);
-                return {scan_fold_policy_.OptionalIoShare(), scan_fold_policy_.OptionalIoByteRate()};
+                const PaceSample sample = pace_sample();
+                {
+                    MergePace& p = *merge_pace;
+                    std::lock_guard<std::mutex> lock(p.mutex);
+                    ++p.rate_samples;
+                    p.idle_sum += sample.in.idle_share;
+                    p.relief_sum += sample.in.relief_bps;
+                    p.max_relief_runs = std::max(p.max_relief_runs, sample.relief_runs);
+                    if (!sample.rate) ++p.unlimited_samples;
+                    else {
+                        p.min_rate = p.rate_samples - p.unlimited_samples == 1 ? *sample.rate
+                                                                                : std::min(p.min_rate, *sample.rate);
+                        p.max_rate = std::max(p.max_rate, *sample.rate);
+                    }
+                }
+                return {share, sample.rate};
             });
+            pace_io = optional_io.get();
         }
         std::error_code error;
         auto metadata_opt = CompactRuns(
@@ -7195,6 +7463,8 @@ bool Database::TryCompactOneTier() {
                 const auto visibility_wait_start =
                     std::chrono::steady_clock::now();
                 std::chrono::steady_clock::time_point visibility_acquired;
+                std::vector<RetiredRunCaches> retired_caches;
+                retired_caches.reserve(retired_inputs.size());
                 {
                     std::unique_lock<std::shared_mutex> lifetime_lock(
                         routed_resolver_lifetime_mutex_);
@@ -7216,7 +7486,7 @@ bool Database::TryCompactOneTier() {
                     std::unique_lock<std::shared_mutex> metadata_lock(
                         bucket_metadata_mutex_);
                     for (const std::string& id : retired_inputs) {
-                        RetireBucketMetadataLocked(id);
+                        RetireBucketMetadataLocked(id, &retired_caches);
                         const uint16_t in_num = static_cast<uint16_t>(
                             bucket_id_allocator_->ParseBucketId(id));
                         bucket_route_redirects_.erase(in_num);
@@ -7225,6 +7495,8 @@ bool Database::TryCompactOneTier() {
                 }
                 const auto visibility_released =
                     std::chrono::steady_clock::now();
+                for (const auto& caches : retired_caches)
+                    DropRetiredRunCaches(caches);
                 route_visibility_transitions_.fetch_add(
                     1, std::memory_order_relaxed);
                 route_visibility_wait_ns_.fetch_add(
@@ -7468,10 +7740,41 @@ bool Database::TryCompactOneTier() {
                     config_.memtable_pipeline_budget_bytes
                 ? memtable_budget_.get() : nullptr,
             source_fusion ? &*source_fusion : nullptr,
-            destination_fold ? &*destination_fold : nullptr, optional_io.get(), c.same_tier);
-        if (optional_io) {
+            destination_fold ? &*destination_fold : nullptr, optional_io.get(), c.same_tier,
+            &range_gate, /*io_gate_required_work=*/!c.fold);
+        {
             const auto io = optional_io->GetStats();
-            if (io.capacity != 0 || io.inflight != 0) std::abort();
+            MergePace& p = *merge_pace;
+            std::lock_guard<std::mutex> lock(p.mutex);
+            std::ostringstream line;
+            line << "[merge-pace] source-tier=" << t << " first-source-tier=" << pace_source_tier
+                 << " out-tier=" << output_tier
+                 << " optional=" << (c.fold ? 1 : 0)
+                 << " seconds=" << static_cast<double>(pace_now_ns() - pace_started_ns) / 1e9
+                 << " work-bytes=" << merge_work_bytes
+                 << " admitted-bytes=" << io.admitted_bytes
+                 << " ingested-bytes=" << (ForegroundWriteBytes() - p.ingest0)
+                 << " first-slack-bytes=" << (p.first_slack == UINT64_MAX ? 0 : p.first_slack)
+                 << " upstream-run-bytes=" << upstream_run_bytes
+                 << " peak-running=" << p.peak_running
+                 << " serial-admits=" << p.serial_admits
+                 << " schedule-admits=" << p.schedule_admits
+                 << " share-admits=" << p.share_admits
+                 << " close-admits=" << p.close_admits
+                 << " rate-samples=" << p.rate_samples
+                 << " unlimited-samples=" << p.unlimited_samples
+                 << " mean-idle-share=" << (p.rate_samples ? p.idle_sum / p.rate_samples : 1.0)
+                 << " removed-runs=" << pace_removed_runs
+                 << " max-relief-runs=" << p.max_relief_runs
+                 << " mean-relief-bps=" << (p.rate_samples ? p.relief_sum / p.rate_samples : 0.0)
+                 << " min-rate=" << p.min_rate << " max-rate=" << p.max_rate
+                 << " rate-waits=" << io.rate_waits << " wait-ns=" << io.wait_ns << '\n';
+            std::cerr << line.str();
+        }
+        if (optional_io && optional_io->GetStats().capacity != 0) std::abort();
+        if (optional_io && optional_io->GetStats().inflight != 0) std::abort();
+        if (c.fold) {
+            const auto io = optional_io->GetStats();
             std::cerr << "[optional-compaction-io] source-tier=" << t
                       << " admitted-payload-bytes=" << io.admitted_bytes
                       << " peak-outstanding-bytes=" << io.peak_inflight
@@ -8078,12 +8381,20 @@ void Database::ClearCompactionScanCoverageLocked(uint16_t output_bucket) {
     }
 }
 
-void Database::RetireBucketMetadataLocked(const std::string& bucket_id) {
+void Database::RetireBucketMetadataLocked(const std::string& bucket_id,
+                                          std::vector<RetiredRunCaches>* deferred) {
     RetireBucketMetadataLocked(
-        static_cast<uint16_t>(bucket_id_allocator_->ParseBucketId(bucket_id)));
+        static_cast<uint16_t>(bucket_id_allocator_->ParseBucketId(bucket_id)),
+        deferred);
 }
 
-void Database::RetireBucketMetadataLocked(uint16_t bucket_num) {
+void Database::DropRetiredRunCaches(const RetiredRunCaches& run) {
+    fd_cache_.DropBucket(run.bucket_number);
+    if (page_cache_) page_cache_->DropIncarnation(run.incarnation);
+}
+
+void Database::RetireBucketMetadataLocked(uint16_t bucket_num,
+                                          std::vector<RetiredRunCaches>* deferred) {
     for (auto it = run_generation_bindings_.begin(); it != run_generation_bindings_.end();) {
         if (it->second == bucket_num) run_generation_bindings_.erase(it++);
         else ++it;
@@ -8098,11 +8409,14 @@ void Database::RetireBucketMetadataLocked(uint16_t bucket_num) {
     const uint64_t retired_pages = static_cast<uint64_t>(it->second->num_pages());
     disk_pages_total_.fetch_sub(static_cast<uint64_t>(it->second->num_pages()),
                                 std::memory_order_relaxed);
-    // Drop the run's cached fds now: they keep the (about to be unlinked)
+    // Drop the run's cached fds before its files are unlinked: they keep the
     // files' blocks allocated otherwise. Pinned fds are doomed and closed by
-    // their last releaser, so in-flight preads still complete safely.
-    fd_cache_.DropBucket(it->second->bucket_number);
-    if (page_cache_) page_cache_->DropIncarnation(it->second->fd_cache_incarnation);
+    // their last releaser, so in-flight preads still complete safely. Neither
+    // drop depends on the resolver locks, so a caller holding them defers it.
+    const RetiredRunCaches caches{it->second->bucket_number,
+                                  it->second->fd_cache_incarnation};
+    if (deferred != nullptr) deferred->push_back(caches);
+    else DropRetiredRunCaches(caches);
     // Erasing drops this map's reference only: a reader mid-probe on the retired
     // run holds its own, so its in-flight page reads stay valid to completion.
     bucket_metadata_.erase(it);
@@ -9134,23 +9448,26 @@ void Database::SmoothingSampleThreadMain() {
             if (RollingPreterminalMass(&reference, &cohort))
                 needs_mass = axiom::RollingPreterminalNeedsMass(reference, cohort) ? 1 : 0;
         }
-        std::cerr << "[merge-smoothing] elapsed_ms=" << ns_since(opened, now) / 1000000
-                  << " ingest_Bps=" << static_cast<uint64_t>(ingest)
-                  << " flush_Bps=" << static_cast<uint64_t>(flush)
-                  << " cmp_rd_Bps=" << static_cast<uint64_t>(cmp_rd)
-                  << " cmp_wr_Bps=" << static_cast<uint64_t>(cmp_wr)
-                  << " amp_cum=" << amp
-                  << " floor_Bps=" << static_cast<uint64_t>(floor)
-                  << " calls_ps=" << static_cast<uint64_t>(calls)
-                  << " callers_inside=" << inside
-                  << " callers_outside_cpu=" << outside_cpu
-                  << " callers_idle=" << (outside - outside_cpu)
-                  << " tiers=" << tiers
-                  << " hold_settled=" << settled
-                  << " needs_mass=" << needs_mass
-                  << " reference_pages=" << reference
-                  << " cohort_pages=" << cohort
-                  << " can_grow=" << can_grow << '\n';
+        // One write per line: separate inserts interleave with other threads.
+        std::ostringstream line;
+        line << "[merge-smoothing] elapsed_ms=" << ns_since(opened, now) / 1000000
+             << " ingest_Bps=" << static_cast<uint64_t>(ingest)
+             << " flush_Bps=" << static_cast<uint64_t>(flush)
+             << " cmp_rd_Bps=" << static_cast<uint64_t>(cmp_rd)
+             << " cmp_wr_Bps=" << static_cast<uint64_t>(cmp_wr)
+             << " amp_cum=" << amp
+             << " floor_Bps=" << static_cast<uint64_t>(floor)
+             << " calls_ps=" << static_cast<uint64_t>(calls)
+             << " callers_inside=" << inside
+             << " callers_outside_cpu=" << outside_cpu
+             << " callers_idle=" << (outside - outside_cpu)
+             << " tiers=" << tiers
+             << " hold_settled=" << settled
+             << " needs_mass=" << needs_mass
+             << " reference_pages=" << reference
+             << " cohort_pages=" << cohort
+             << " can_grow=" << can_grow << '\n';
+        std::cerr << line.str();
         io_prev = io;
         writes_prev = writes;
         callers_prev = callers;
