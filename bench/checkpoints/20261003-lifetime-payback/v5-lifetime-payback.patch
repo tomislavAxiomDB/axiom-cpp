@@ -1,0 +1,183 @@
+diff --git a/include/database.h b/include/database.h
+index 4918d25..b8906c9 100644
+--- a/include/database.h
++++ b/include/database.h
+@@ -1077,6 +1077,16 @@ public:
+         double ingest_bps = 0;
+     };
+     ForegroundLoad SampleForegroundLoad();
++    // A merge's lifetime baseline: the foreground counters at the last sample
++    // boundary. ForegroundLoadSince averages idle share and device read rate
++    // from that boundary to the latest sample (the instantaneous load until a
++    // second sample exists). Reuses SampleForegroundLoad's snapshots only.
++    struct ForegroundMark {
++        CallerSlack::Totals callers{};
++        uint64_t reads = 0, ns = 0;
++    };
++    ForegroundMark ForegroundLoadMark();
++    ForegroundLoad ForegroundLoadSince(const ForegroundMark& mark);
+     uint32_t L0RoutingLevel(uint64_t generation_seq) const;
+     uint32_t RoutingLevelForTier(uint32_t tier) const;
+     struct RollingResidentFold {
+diff --git a/include/merge_pace.h b/include/merge_pace.h
+index bb72173..4a83659 100644
+--- a/include/merge_pace.h
++++ b/include/merge_pace.h
+@@ -26,6 +26,12 @@ struct MergePaceInputs {
+     uint64_t remaining_work_bytes = 0;
+     uint64_t slack_bytes = 0;
+     double relief_bps = 0;
++    // The same two foreground measures averaged over the merge's lifetime so
++    // far (negative = use the instantaneous values). The payback decision
++    // weighs relief against the headroom over the merge's whole duration;
++    // a single 200 ms sample flips with every queue swing.
++    double lifetime_idle_share = -1;
++    double lifetime_read_bps = -1;
+ };
+ 
+ // Byte rate. spare = s/(1-s) x the foreground's own device read rate: the
+@@ -38,6 +44,9 @@ struct MergePaceInputs {
+ //   relief <= spare: smooth -- the deadline rate plus the headroom, never
+ //                    displacing the foreground for work that does not pay;
+ //   relief >  spare: unlimited -- every byte displaced is repaid sooner.
++// The decision uses the headroom averaged over the merge's lifetime (the W
++// above is the whole merge); the smooth rate itself follows the current
++// headroom so it still backs off when callers stop idling.
+ // Saturated foreground (spare -> 0) runs relieving work at once and paces
+ // the rest to its deadline; an idle foreground (s = 1), a merge already due
+ // (slack 0), or a foreground that reads nothing from the device leaves the
+@@ -51,7 +60,14 @@ inline std::optional<double> MergeByteRate(const MergePaceInputs& in) {
+               static_cast<double>(in.slack_bytes)
+         : 0.0;
+     const double spare = s / (1.0 - s) * in.foreground_read_bps;
+-    if (in.relief_bps > spare) return std::nullopt;
++    // Payback over the merge's duration: lifetime headroom when known.
++    const double ls = in.lifetime_idle_share >= 0 ? in.lifetime_idle_share : in.idle_share;
++    const double lr = in.lifetime_read_bps >= 0 ? in.lifetime_read_bps : in.foreground_read_bps;
++    if (ls < 1.0) {   // a fully idle lifetime has unbounded headroom: never repaid faster
++        const double c = std::clamp(ls, 0.0, 1.0);
++        const double lifetime_spare = lr > 0 ? c / (1.0 - c) * lr : 0.0;
++        if (in.relief_bps > lifetime_spare) return std::nullopt;
++    }
+     return deadline + spare;
+ }
+ 
+diff --git a/src/database.cpp b/src/database.cpp
+index 2b5c08f..c40f339 100644
+--- a/src/database.cpp
++++ b/src/database.cpp
+@@ -1910,6 +1910,32 @@ Database::ForegroundLoad Database::SampleForegroundLoad() {
+     return foreground_load_;
+ }
+ 
++Database::ForegroundMark Database::ForegroundLoadMark() {
++    SampleForegroundLoad();
++    std::lock_guard<std::mutex> lock(foreground_load_mutex_);
++    return {foreground_load_callers_, foreground_load_reads_, foreground_load_ns_};
++}
++
++Database::ForegroundLoad Database::ForegroundLoadSince(const ForegroundMark& mark) {
++    SampleForegroundLoad();
++    std::lock_guard<std::mutex> lock(foreground_load_mutex_);
++    if (foreground_load_ns_ <= mark.ns) return foreground_load_;
++    auto delta = [](uint64_t a, uint64_t b) { return a >= b ? a - b : 0; };
++    const auto& now = foreground_load_callers_;
++    ForegroundLoad load = foreground_load_;
++    const double seconds = static_cast<double>(foreground_load_ns_ - mark.ns) / 1e9;
++    load.foreground_read_bps = static_cast<double>(delta(foreground_load_reads_, mark.reads)) / seconds;
++    if (now.calls != mark.callers.calls) {
++        const uint64_t inside = delta(now.inside_ns, mark.callers.inside_ns);
++        const uint64_t outside = delta(now.outside_ns, mark.callers.outside_ns);
++        const uint64_t outside_cpu = std::min(outside, delta(now.outside_cpu_ns, mark.callers.outside_cpu_ns));
++        const uint64_t total = inside + outside;
++        load.idle_share = total == 0 ? 1.0
++            : static_cast<double>(outside - outside_cpu) / static_cast<double>(total);
++    }
++    return load;
++}
++
+ uint64_t Database::MergeSlackBytes(uint32_t source_tier,
+                                    uint64_t upstream_run_bytes) const {
+     if (!bucket_id_allocator_) return 0;
+@@ -7153,8 +7179,8 @@ bool Database::TryCompactOneTier() {
+         //    bytes are ingested) plus the idle callers' share s/(1-s) of the
+         //    foreground's device read rate -- unless the merge's relief (the
+         //    foreground read bytes/s its completion frees, counting the
+-        //    upstream queue it blocks) exceeds that headroom, in which case
+-        //    it is unlimited (MergeByteRate);
++        //    upstream queue it blocks) exceeds that headroom averaged over the
++        //    merge's lifetime, in which case it is unlimited (MergeByteRate);
+         //  - key ranges: one always runs; more run concurrently in proportion
+         //    to that rate's share of device reads (MergeRateShare,
+         //    MergeRangeAllowance), adding at most one range per recheck so a
+@@ -7172,6 +7198,7 @@ bool Database::TryCompactOneTier() {
+             uint64_t first_slack = UINT64_MAX, rate_samples = 0, unlimited_samples = 0;
+             double min_rate = 0, max_rate = 0, idle_sum = 0, relief_sum = 0;
+             uint32_t max_relief_runs = 0;
++            double lifetime_idle = -1;
+         };
+         auto pace_now_ns = [] {
+             return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+@@ -7227,13 +7254,17 @@ bool Database::TryCompactOneTier() {
+         // One measurement feeds both gates: the byte gate takes the rate, the
+         // range gate the rate's share of device reads (merge_pace.h).
+         struct PaceSample { MergePaceInputs in; uint32_t relief_runs = 0; std::optional<double> rate; };
++        const ForegroundMark pace_mark = ForegroundLoadMark();
+         auto pace_sample = [this, merge_work_bytes, pace_source_tier, pace_removed_runs,
+-                            upstream_run_bytes, &pace_io]() {
++                            upstream_run_bytes, pace_mark, &pace_io]() {
+             PaceSample sample;
+             const ForegroundLoad load = SampleForegroundLoad();
+             sample.in.idle_share = load.idle_share;
+             sample.in.foreground_read_bps = load.foreground_read_bps;
+             sample.in.ingest_bps = load.ingest_bps;
++            const ForegroundLoad lifetime = ForegroundLoadSince(pace_mark);
++            sample.in.lifetime_idle_share = lifetime.idle_share;
++            sample.in.lifetime_read_bps = lifetime.foreground_read_bps;
+             const uint64_t admitted = pace_io ? pace_io->GetStats().admitted_bytes : 0;
+             sample.in.remaining_work_bytes = merge_work_bytes > admitted ? merge_work_bytes - admitted : 0;
+             sample.in.slack_bytes = MergeSlackBytes(pace_source_tier, upstream_run_bytes);
+@@ -7334,6 +7365,7 @@ bool Database::TryCompactOneTier() {
+                     ++p.rate_samples;
+                     p.idle_sum += sample.in.idle_share;
+                     p.relief_sum += sample.in.relief_bps;
++                    p.lifetime_idle = sample.in.lifetime_idle_share;
+                     p.max_relief_runs = std::max(p.max_relief_runs, sample.relief_runs);
+                     if (!sample.rate) ++p.unlimited_samples;
+                     else {
+@@ -7767,6 +7799,7 @@ bool Database::TryCompactOneTier() {
+                  << " removed-runs=" << pace_removed_runs
+                  << " max-relief-runs=" << p.max_relief_runs
+                  << " mean-relief-bps=" << (p.rate_samples ? p.relief_sum / p.rate_samples : 0.0)
++                 << " lifetime-idle-share=" << p.lifetime_idle
+                  << " min-rate=" << p.min_rate << " max-rate=" << p.max_rate
+                  << " rate-waits=" << io.rate_waits << " wait-ns=" << io.wait_ns << '\n';
+             std::cerr << line.str();
+diff --git a/tests/test_compaction_executor.cpp b/tests/test_compaction_executor.cpp
+index d04c039..5b6ba85 100644
+--- a/tests/test_compaction_executor.cpp
++++ b/tests/test_compaction_executor.cpp
+@@ -541,6 +541,23 @@ bool CheckMergePaceLaw() {
+             return false;
+         }
+     }
++    // The payback decision uses the lifetime headroom: a saturated sample
++    // within an idle-enough lifetime stays paced (at its current, deadline
++    // rate); a busy lifetime runs relieving work unlimited.
++    {
++        MergePaceInputs in; in.idle_share = 0.0; in.foreground_read_bps = 2e9; in.ingest_bps = 8e6;
++        in.remaining_work_bytes = 4000000000ull; in.slack_bytes = 1000000000ull; in.relief_bps = 5e8;
++        in.lifetime_idle_share = 0.5; in.lifetime_read_bps = 2e9;      // lifetime spare 2e9 > relief
++        const auto paced = axiom::MergeByteRate(in);
++        in.lifetime_idle_share = 0.05;                                  // lifetime spare ~1.05e8 < relief
++        const auto busy = axiom::MergeByteRate(in);
++        in.lifetime_idle_share = 1.0;                                   // idle lifetime: never repaid faster
++        const auto idle_life = axiom::MergeByteRate(in);
++        if (!paced || *paced != 4.0 * 8e6 || busy || !idle_life || *idle_life != 4.0 * 8e6) {
++            std::cerr << "payback decision does not follow the lifetime headroom\n";
++            return false;
++        }
++    }
+     // The range share is the merge's fraction of device reads at its rate.
+     if (axiom::MergeRateShare(std::nullopt, 1e9) != 1.0 || axiom::MergeRateShare(1e9, 0) != 1.0 ||
+         axiom::MergeRateShare(1e9, 1e9) != 0.5 || axiom::MergeRateShare(0.0, 1e9) != 0.0 ||
