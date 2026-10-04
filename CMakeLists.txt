@@ -223,6 +223,19 @@ if(BUILD_TESTING)
     add_test(NAME bucket_metadata_read_extent
              COMMAND test_bucket_metadata_read_extent)
 
+    add_executable(test_database_get_boundary tests/test_database_get_boundary.cpp)
+    target_link_libraries(test_database_get_boundary PRIVATE axiom_core)
+    add_test(NAME database_get_boundary COMMAND test_database_get_boundary)
+    add_test(NAME database_get_incomplete_record
+             COMMAND test_database_get_boundary --incomplete-record)
+    set_tests_properties(database_get_boundary database_get_incomplete_record
+                         PROPERTIES TIMEOUT 120)
+
+    add_executable(test_database_get_continuation tests/test_database_get_continuation.cpp)
+    target_link_libraries(test_database_get_continuation PRIVATE axiom_core)
+    add_test(NAME database_get_continuation COMMAND test_database_get_continuation)
+    set_tests_properties(database_get_continuation PROPERTIES TIMEOUT 120)
+
     add_executable(test_bucket_metadata_heap_accounting
         tests/test_bucket_metadata_heap_accounting.cpp
     )

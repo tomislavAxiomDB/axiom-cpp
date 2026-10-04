@@ -4518,6 +4518,15 @@ bool Database::Get(const uint8_t* key, size_t key_len,
             bool exited_first_page = false;
 
             while (true) {
+                // cur_page_index is one past the loaded page. A skipped
+                // nonmatching record may finish beyond this chunk's entry
+                // extent with offset still below 4096. Finishing it does not
+                // permit starting another one beyond this chunk's fence.
+                // Keep this check between records: matching keys, lengths and
+                // values below may still extend to readable_page_limit.
+                if (cur_page_index > fence_page_limit) {
+                    break;
+                }
                 // Between entries: the next entry starts in the next VALID page (pages
                 // holding only a spanning entry's tail never start an entry, and their
                 // header bytes are meaningless). A valid page's 2-byte header is the

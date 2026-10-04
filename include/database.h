@@ -1137,6 +1137,7 @@ private:
     friend struct FdCacheEpochTestPeer;
     friend struct FlushOwnershipTestPeer;
     friend struct ScanCoverageTestPeer;
+    friend struct GetBoundaryTestPeer;
     friend struct YoungRunFoldTestPeer;
     friend struct RollingResidentFoldTestPeer;
     friend struct RollingSizingTestPeer;
