@@ -575,9 +575,35 @@ void CheckRequiredProgress(const std::filesystem::path& directory, bool bottom_e
             return bottom_escape ? axiom::YoungRunFoldTestPeer::BottomPublished(database)
                                  : axiom::YoungRunFoldTestPeer::Published(database);
         };
+        // Required work is demand-driven: a tier merges only when the tier
+        // above it needs room. Since 8fa00cd an L0 promotion may proceed while
+        // the young fold's destination widen holds the staging namespace, so
+        // the first L0 merge can take the feeder's last free slot. The feeder
+        // then rests full but undemanded, as designed, and nothing is required
+        // until the next L0 generation needs room. Keep writing flush-sized
+        // batches, as a real workload would, until the feeder is demanded
+        // again; the required young fold must then publish without any scan
+        // demand while the old resident stays pinned.
+        size_t next_index = first_key + 64;
+        size_t extra_flushes = 0;
+        constexpr size_t kMaxExtraFlushes = 8;
+        auto next_write = std::chrono::steady_clock::now() + 2s;
         try {
             while (!published() && std::chrono::steady_clock::now() < deadline) {
                 CheckPoint(database, model, 128);
+                if (extra_flushes < kMaxExtraFlushes &&
+                    std::chrono::steady_clock::now() >= next_write) {
+                    for (size_t i = 0; i < 32; ++i, ++next_index) {
+                        const auto key = Key(next_index);
+                        const auto value = Value(next_index, 41);
+                        Require(!database.Put(key.data(), key.size(), value.data(), value.size()),
+                                "write could not fill the next L0 generation");
+                        model[next_index] = 41;
+                    }
+                    database.ForceFlush();
+                    ++extra_flushes;
+                    next_write = std::chrono::steady_clock::now() + 2s;
+                }
                 std::this_thread::sleep_for(1ms);
             }
         } catch (...) {
@@ -586,11 +612,18 @@ void CheckRequiredProgress(const std::filesystem::path& directory, bool bottom_e
         }
         const bool progressed = published();
         const bool required = axiom::YoungRunFoldTestPeer::ActiveWork(database) != 0;
+        std::string tiers;
+        const auto per_tier = database.RunsPerTier();
+        for (size_t tier = 0; tier < per_tier.size(); ++tier)
+            tiers += " t" + std::to_string(tier) + "=" + std::to_string(per_tier[tier]) +
+                (database.UpstreamNeedsRoom(static_cast<uint32_t>(tier)) ? "/demanded" : "");
         axiom::YoungRunFoldTestPeer::Release(database, pinned);
         Require(progressed && required && database.IdleFolds() == 0,
                 (std::string("capacity progress waited for scans or the wrong destination (progressed=") +
                     std::to_string(progressed) + " required=" + std::to_string(required) +
-                    " idle_folds=" + std::to_string(database.IdleFolds()) + ")").c_str());
+                    " idle_folds=" + std::to_string(database.IdleFolds()) +
+                    " extra_flushes=" + std::to_string(extra_flushes) + " runs:" + tiers +
+                    ")").c_str());
         while (!database.CompactionQuiescent() && std::chrono::steady_clock::now() < deadline)
             std::this_thread::sleep_for(1ms);
         Require(database.CompactionQuiescent(), "required work failed to drain");
