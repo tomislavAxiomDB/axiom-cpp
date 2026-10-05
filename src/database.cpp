@@ -408,8 +408,7 @@ Database::Database(const DatabaseConfig& config)
             static_cast<uint8_t>(std::clamp(config_.trlmap_lookahead_bits, 1, 255)),
             static_cast<uint8_t>(std::clamp(config_.trlmap_value_bits, 1, 16)),
             1, config_.data_directory, false,
-            config_.trlmap_governor_fpr,
-            config_.trlmap_governor_fill_target);
+            config_.trlmap_governor_fpr);
         uint32_t max_bucket_id =
             (1u << static_cast<unsigned>(std::clamp(config_.trlmap_value_bits, 1, 16))) - 1;
         bucket_id_allocator_ = std::make_unique<BucketIdAllocator>(config_.data_directory, max_bucket_id);
@@ -719,7 +718,6 @@ Database::Database(const DatabaseConfig& config)
         trl_map_ = std::make_unique<TRLMap>(
             level_cfgs, 1, config_.data_directory, false,
             config_.trlmap_governor_fpr,
-            config_.trlmap_governor_fill_target,
             front_regeneration_keff_floor_);
 
         // trlmap_layout.log is the first durable record in a depth change. If
@@ -758,14 +756,13 @@ Database::Database(const DatabaseConfig& config)
                     trl_map_->GetDurableTailLevelKeff());
                 if (front_leaf_capacity_entries_ == 0 &&
                     actual_levels > base_levels) {
+                    // Largest population the memory-optimal split keeps
+                    // at this quotient width (whole-segment levels).
                     const uint32_t bsp =
                         actual_layout[actual_levels - 1u].cfg.bitSpacePower;
-                    const double fill =
-                        config_.trlmap_governor_fill_target > 0.0
-                            ? config_.trlmap_governor_fill_target : 0.785;
                     front_leaf_capacity_entries_ = static_cast<uint64_t>(
                         std::floor(static_cast<double>(uint64_t{1} << bsp) *
-                                   fill));
+                                   TRLMap::kMemoryOptimalMaxFill));
                 }
             }
             tiers_needed = actual_graded;
@@ -990,7 +987,6 @@ Database::Database(const DatabaseConfig& config)
         config_.trlmap_widen_fill_ratio,
         std::chrono::milliseconds(config_.trlmap_widen_poll_ms),
         config_.trlmap_narrow_fill_ratio,
-        config_.trlmap_governor_fill_target,
         config_.trlmap_governor_fpr,
         // Compaction-headroom gates optional governor decisions only. A
         // released migration tail is always safe to drain through its own
@@ -6843,7 +6839,7 @@ bool Database::TryCompactOneTier() {
                             dst_li, contract_routes, {src_li}, false));
                     const auto capacity =
                         trl_map_->PrepareLevelCapacityForRegeneration(
-                            dst_li, resident_routes, 0.785, desired_keff,
+                            dst_li, resident_routes, desired_keff,
                             &bottom_regeneration_keff);
                     if (capacity ==
                         TRLMap::RegenerationCapacityResult::kDeferred) {
@@ -8174,13 +8170,10 @@ bool Database::DeepenBeforeBottom(uint64_t expected_geometry_epoch) {
         std::clamp(config_.trlmap_bit_space_power, 10, 63));
     if (geometric_front_insertion_enabled_ &&
         front_leaf_capacity_entries_ != 0) {
-        const double fill = config_.trlmap_governor_fill_target > 0.0
-            ? config_.trlmap_governor_fill_target : 0.785;
-        birth_bsp = 10;
-        while (birth_bsp < 60u &&
-               static_cast<double>(uint64_t{1} << birth_bsp) * fill <
-                   static_cast<double>(front_leaf_capacity_entries_))
-            ++birth_bsp;
+        // Born at the split the governor would choose for the level's
+        // lifetime capacity at the prospective K.
+        birth_bsp = TRLMap::MemoryOptimalBitSpacePower(
+            front_leaf_capacity_entries_, prospective_horizon);
     }
     cfg.bitSpacePower = static_cast<uint8_t>(birth_bsp);
     const uint32_t seed_la = static_cast<uint32_t>(

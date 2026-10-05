@@ -99,7 +99,6 @@ axiom::DatabaseConfig TestConfig(const std::filesystem::path& data_dir) {
     config.merge_partitions = 2;
     config.trlmap_bit_space_power = 14;
     config.trlmap_lookahead_bits = 19;
-    config.trlmap_governor_fill_target = 0.785;
     config.trlmap_governor_fpr = 0.05;
     config.trlmap_widen_poll_ms = 1;
     config.chunk_num_pages = 1;

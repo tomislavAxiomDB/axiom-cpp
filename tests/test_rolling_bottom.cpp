@@ -65,7 +65,6 @@ axiom::DatabaseConfig Config(const fs::path& directory) {
     c.trlmap_bit_space_power = 16;
     c.trlmap_lookahead_bits = 12;
     c.trlmap_widen_fill_ratio = 0;
-    c.trlmap_governor_fill_target = 0;
     c.malloc_trim_interval_ms = 0;
     return c;
 }

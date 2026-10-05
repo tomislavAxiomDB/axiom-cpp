@@ -85,7 +85,6 @@ axiom::DatabaseConfig Config(const std::filesystem::path& directory) {
     config.trlmap_bit_space_power = 20;
     config.trlmap_lookahead_bits = 12;
     config.trlmap_widen_fill_ratio = 0.0;
-    config.trlmap_governor_fill_target = 0.0;
     config.malloc_trim_interval_ms = 0;
     return config;
 }
@@ -120,7 +119,7 @@ std::vector<std::filesystem::path> Prepare(const std::filesystem::path& director
         empty.Shutdown();
     }
     {
-        axiom::TRLMap map(Levels(), 1, directory.string(), false, 0.05, 0.785);
+        axiom::TRLMap map(Levels(), 1, directory.string(), false, 0.05);
         // Prepare one append-only physical front tier. Reopen derives logical
         // [L0,8,4,2,1] from this authoritative log, just as after a crash
         // between AddLevel and layout.meta publication.
@@ -401,7 +400,7 @@ L0Fixture PrepareL0(const std::filesystem::path& directory, bool coalesced = fal
     uint32_t other_id = UINT32_MAX;
     L0Fixture fixture;
     {
-        axiom::TRLMap map(Levels(), 1, directory.string(), false, 0.05, 0.785);
+        axiom::TRLMap map(Levels(), 1, directory.string(), false, 0.05);
         map.SetInsertDeltaCap(0);
         axiom::BucketIdAllocator allocator(directory.string(), 22,
             {{0, 3}, {4, 11}, {12, 19}, {20, 22}});

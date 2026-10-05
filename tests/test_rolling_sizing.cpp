@@ -148,7 +148,7 @@ axiom::DatabaseConfig Config(const fs::path& dir, bool optional = false) {
     c.memtable_pipeline_budget_bytes = 8u << 20; c.resident_pipeline_budget_bytes = 96u << 20;
     c.num_flush_threads = 1; c.num_flush_sort_threads = 1; c.num_compaction_threads = 2;
     c.merge_partitions = 4; c.disable_wal = true; c.trlmap_bit_space_power = 20;
-    c.trlmap_lookahead_bits = 12; c.trlmap_widen_fill_ratio = 0; c.trlmap_governor_fill_target = 0;
+    c.trlmap_lookahead_bits = 12; c.trlmap_widen_fill_ratio = 0;
     c.malloc_trim_interval_ms = 0; c.fold_idle_ms = optional ? 20 : 0;
     c.fold_min_runs = 2; c.fold_l0_min_runs = 0; return c;
 }
@@ -202,10 +202,10 @@ void Add(const fs::path& dir, Model& model, size_t residents, size_t feeders, un
           out << "format=graded-bottom-v1 k_l0=2 k_general=8 l0gens=2 active_tiers="
               << (upper ? 5 : 4) << '\n'; }
         // Retained four-wide ancestors are a valid post-deepening layout.
-        { axiom::TRLMap seed(Levels(upper,stable_upper),1,dir.string(),false,.05,.785); }
+        { axiom::TRLMap seed(Levels(upper,stable_upper),1,dir.string(),false,.05); }
         axiom::Database empty(Config(dir)); empty.Shutdown();
     }
-    axiom::TRLMap map(Levels(upper,stable_upper), 1, dir.string(), false, .05, .785); map.SetInsertDeltaCap(0);
+    axiom::TRLMap map(Levels(upper,stable_upper), 1, dir.string(), false, .05); map.SetInsertDeltaCap(0);
     std::vector<std::pair<uint32_t,uint32_t>> ranges{{0,3},{4,11},{12,19},{20,27}};
     if (upper) ranges.emplace_back(28,35);
     axiom::BucketIdAllocator alloc(dir.string(), upper ? 35 : 27, ranges);
@@ -454,7 +454,7 @@ void FirstDiskGrowth(const fs::path& dir) {
             c.valueBits=hi-lo==7 ? 3 : hi-lo==3 ? 2 : 1;
             c.bitSpacePower=20; c.lookaheadBits=12; levels.push_back(c);
         }
-        axiom::TRLMap map(levels,1,dir.string(),false,.05,.785); map.SetInsertDeltaCap(0);
+        axiom::TRLMap map(levels,1,dir.string(),false,.05); map.SetInsertDeltaCap(0);
         axiom::BucketIdAllocator alloc(dir.string(),31,{{0,7},{8,15},{16,23},{24,31}});
         std::error_code ec; Require(alloc.Load(ec) && !ec,"L0 fixture load");
         uint64_t seq=1;

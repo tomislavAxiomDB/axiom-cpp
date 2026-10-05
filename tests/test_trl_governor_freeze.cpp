@@ -39,7 +39,7 @@ int main() {
     // Configure the governor while pinning the initial layout long enough to
     // derive the target exercised by both deferral paths below.
     auto sizing_sweep = map.AcquireSweepWidthFreeze();
-    map.StartLevelLoadWorkers(0.0, 1ms, 0.0, 0.785, 0.05);
+    map.StartLevelLoadWorkers(0.0, 1ms, 0.0, 0.05);
     const uint32_t target_k = map.ContractKeffForLevel(
         0, hashes.size(), {}, false);
     const uint32_t target_bsp = axiom::TRLMap::MemoryOptimalBitSpacePower(
@@ -62,7 +62,7 @@ int main() {
     // per-level mask test, level 0 would migrate while the unrelated bit was
     // set and then block that transition's next wave of route sweeps.
     map.MarkMergeTransition({}, {1});
-    map.StartLevelLoadWorkers(0.0, 1ms, 0.0, 0.785, 0.05);
+    map.StartLevelLoadWorkers(0.0, 1ms, 0.0, 0.05);
     const auto transition_deadline = std::chrono::steady_clock::now() + 2s;
     while (map.GovernorTransitionDeferrals() == 0 &&
            std::chrono::steady_clock::now() < transition_deadline) {
@@ -96,7 +96,7 @@ int main() {
     // Independently cover the race where a sweep starts without a transition
     // mask. Governor rela must try-lock and retry rather than queue a writer.
     auto sweep = map.AcquireSweepWidthFreeze();
-    map.StartLevelLoadWorkers(0.0, 1ms, 0.0, 0.785, 0.05);
+    map.StartLevelLoadWorkers(0.0, 1ms, 0.0, 0.05);
     const auto deferral_deadline = std::chrono::steady_clock::now() + 2s;
     while (map.GovernorRelaDeferrals() == 0 &&
            std::chrono::steady_clock::now() < deferral_deadline) {
@@ -136,7 +136,7 @@ int main() {
 
     // Deferral is not cancellation. Once routing releases the freeze, the
     // next governor episode must converge to the same target.
-    map.StartLevelLoadWorkers(0.0, 1ms, 0.0, 0.785, 0.05);
+    map.StartLevelLoadWorkers(0.0, 1ms, 0.0, 0.05);
     const auto settle_deadline = std::chrono::steady_clock::now() + 2s;
     while (!map.GovernorSettled() &&
            std::chrono::steady_clock::now() < settle_deadline) {
@@ -193,7 +193,7 @@ int main() {
             }
         }
     });
-    lazy_map.StartLevelLoadWorkers(0.0, 1ms, 0.0, 0.785, 0.05);
+    lazy_map.StartLevelLoadWorkers(0.0, 1ms, 0.0, 0.05);
     const uint32_t lazy_k = lazy_map.ContractKeffForLevel(
         0, lazy_hashes.size(), {}, false);
     const uint32_t lazy_bsp = axiom::TRLMap::MemoryOptimalBitSpacePower(

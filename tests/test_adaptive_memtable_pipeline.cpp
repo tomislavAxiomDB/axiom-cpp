@@ -67,7 +67,6 @@ axiom::DatabaseConfig Config(const std::filesystem::path& path) {
     c.delayed_write_bytes_per_sec = 0;
     c.trlmap_bit_space_power = 14;
     c.trlmap_lookahead_bits = 19;
-    c.trlmap_governor_fill_target = 0.785;
     c.trlmap_governor_fpr = 0.05;
     c.trlmap_widen_poll_ms = 1;
     c.chunk_num_pages = 1;

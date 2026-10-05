@@ -65,7 +65,7 @@ void RunTRLMapSerializeTests(std::optional<uint64_t> seed) {
         std::exit(1);
     }
     map1.StartLevelLoadWorkers(0.0, std::chrono::milliseconds(1000), 0.0,
-                               0.785, 0.05);
+                               0.05);
     const uint32_t query_k = map1.ContractKeffForLevel(0, 200, {}, false);
     map1.StopLevelLoadWorkers();
     if (query_k != 11) {

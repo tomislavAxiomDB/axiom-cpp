@@ -266,7 +266,6 @@ public:
                     const std::string& trlmapDir = "",
                     bool enableCheckpointWorker = false,
                     double replayTargetFpr = 0.0,
-                    double replayTargetFill = 0.0,
                     uint32_t regenerationKeffFloor = 0);
 
     // Segmented multi-level constructor.
@@ -277,7 +276,6 @@ public:
                     const std::string& trlmapDir = "",
                     bool enableCheckpointWorker = false,
                     double replayTargetFpr = 0.0,
-                    double replayTargetFill = 0.0,
                     uint32_t regenerationKeffFloor = 0);
 
     ~TRLMap();
@@ -746,8 +744,8 @@ public:
     // falls back to the insert-and-reset path for that merge.
     bool CanRelabelLevelValue(uint32_t level_idx, uint16_t new_value) const;
 
-    // Grow a level until it can hold n_projected entries at fill_target, widening one bit
-    // at a time through the existing incremental migration. Returns false (having possibly
+    // Grow a level until it can hold n_projected entries at kMemoryOptimalMaxFill, widening
+    // one bit at a time through the existing incremental migration. Returns false (having possibly
     // widened partway) if it cannot get there -- the regeneration-debt gate blocks widening
     // once any live value's lookahead width has decayed to 0.
     //
@@ -755,8 +753,7 @@ public:
     // means the level inherits the MERGED population, ~2x what it was sized for. Measured
     // consequence of skipping it: bsp23 (8.39M slots) inheriting 10.95M entries, load
     // factor 1.31, quotient-filter runs that never terminate, zero forward progress.
-    bool EnsureLevelCapacity(uint32_t level_idx, uint64_t n_projected,
-                             double fill_target = 0.785);
+    bool EnsureLevelCapacity(uint32_t level_idx, uint64_t n_projected);
     enum class RegenerationCapacityResult {
         kReady,
         kDeferred,
@@ -780,12 +777,10 @@ public:
     // live capacity and requested contract are already ready. If either
     // needs a geometry change, the single staging namespace still defers it.
     RegenerationCapacityResult PrepareLevelCapacityForRegeneration(
-        uint32_t level_idx, uint64_t n_projected,
-        double fill_target = 0.785, uint32_t desired_keff = 0,
+        uint32_t level_idx, uint64_t n_projected, uint32_t desired_keff = 0,
         uint32_t* established_keff = nullptr);
     bool EnsureLevelCapacityForRegeneration(uint32_t level_idx,
                                             uint64_t n_projected,
-                                            double fill_target = 0.785,
                                             uint32_t desired_keff = 0);
 
     // Prepare an ordinary multi-value destination for the population owned by
@@ -910,6 +905,25 @@ public:
     static uint8_t MemoryOptimalBitSpacePower(uint64_t physical_entries,
                                                uint32_t contract_keff,
                                                uint32_t max_quotient_bits);
+    // Resident bits one quotient slot costs in that model: its share of a
+    // Chunk plus the chunk's lock byte. Segment rounding is ignored, which is
+    // exact once a level spans whole segments.
+    static constexpr double kQuotientSlotCostBits =
+        static_cast<double>(sizeof(Chunk) * 8u + 8u) /
+        static_cast<double>(kTrlSlotsPerChunk);
+    // Fill (physical entries per slot) at and beyond which one more quotient
+    // bit always lowers resident bytes: it frees one packed lookahead bit per
+    // entry and costs kQuotientSlotCostBits per slot of the doubled table.
+    // The cost is convex in bsp, so this is the largest fill the minimizer
+    // ever keeps once a level spans whole segments, and the capacity bound
+    // for sizing a level ahead of a merge (1.07 with the 136-byte Chunk).
+    static constexpr double kMemoryOptimalMaxFill = kQuotientSlotCostBits;
+    // Continuous optimum of the same cost, C(f) = a/f + log2 f at
+    // f = a * ln 2 (0.742 with the 136-byte Chunk). Integer bsp keeps the
+    // minimizer between kMemoryOptimalMaxFill / 2 and kMemoryOptimalMaxFill;
+    // the governor's compaction-time hysteresis band is centred on this.
+    static constexpr double kMemoryOptimalFill =
+        kQuotientSlotCostBits * 0.69314718055994530942;
     // Persist the population-derived K high-water mark across a geometric
     // layout publication/restart.  Physical tier birth must never advance this
     // value: K is a cardinality contract, not a tier-depth contract.  The
@@ -1199,7 +1213,6 @@ public:
     // Idempotent: stops any existing worker before starting. StopLevelLoadWorkers in destructor.
     void StartLevelLoadWorkers(double widen_load_threshold, std::chrono::milliseconds poll_period,
                                double narrow_fill_threshold = 0.0,
-                               double governor_fill_target = 0.0,
                                double governor_fpr = 0.0,
                                std::function<bool()> compaction_ok = nullptr);
     void StopLevelLoadWorkers();
@@ -1639,16 +1652,13 @@ private:
     // triggers a halving of bitspace. Held strictly below the widen fill ratio
     // (hysteresis band) so a level cannot oscillate. <= 0 disables narrowing.
     double level_load_narrow_threshold_ = 0.0;
-    // K-governor enable. When both this and the FPR target are positive, the
-    // worker preserves one global K and chooses the per-level bsp/la split by
-    // exact resident-byte cost. In legacy no-FPR mode this remains the fill
-    // target. Debounce state (below) suppresses reacting to transient N swings:
-    // a target must persist kGovernorStable polls before the worker steps.
-    double level_load_governor_target_ = 0.0;
-    // Governor target negative-query FPR p: when > 0, one K is maintained from
-    // distinct key-hash cardinality (via rela), and the per-level bsp/la split
-    // is solved for memory. Physical version-routes instead determine mean
-    // candidate count and memory. 0 = Stage 1 (bsp/fill targeting only).
+    // K-governor enable and target negative-query FPR p: when > 0, one K is
+    // maintained from distinct key-hash cardinality (via rela), and the
+    // per-level bsp/la split is solved for exact resident bytes. Physical
+    // version-routes instead determine mean candidate count and memory.
+    // Debounce state (below) suppresses reacting to transient N swings: a
+    // target must persist kGovernorStable polls before the worker steps.
+    // 0 = governor off.
     double level_load_governor_fpr_ = 0.0;
     // Durable population-derived K high-water recorded at geometric layout
     // publication.  It may preserve an already-required K across restart but
@@ -1829,7 +1839,6 @@ private:
     // and then migrating it after Open, which both violates unified-K and
     // turns an otherwise transient seed geometry into the reported segpeak.
     double replay_target_fpr_ = 0.0;
-    double replay_target_fill_ = 0.0;
     bool replay_ok_ = false;
     uint64_t layout_epoch_ = 0;
     uint32_t durable_tail_level_keff_ = 0;

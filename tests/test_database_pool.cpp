@@ -97,15 +97,14 @@ int main(int argc, char** argv) {
         // promoting a live value whose remaining witness width is zero; that
         // same guard also fires in directory mode (the explicit parity fixture
         // below retains that reproducer). It is not relaxed by this backend.
-        config.trlmap_governor_fill_target = 0.0; config.trlmap_governor_fpr = 0.0;
+        config.trlmap_governor_fpr = 0.0;
         config.malloc_trim_interval_ms = 0;
         if (parity) {
-            config.trlmap_governor_fill_target = 0.785;
             config.trlmap_governor_fpr = 0.05;
             std::cerr << "ROUTING_PARITY backend=" << (directory ? "directory" : "file")
                       << " records=" << Count << " writers=4 shards=4 memtable=262144"
                          " pipeline=33554432 resident=100663296 k_l0=8 k_general=8"
-                         " l0gens=4 bsp=24 lookahead=8 fpr=0.05 fill=0.785"
+                         " l0gens=4 bsp=24 lookahead=8 fpr=0.05"
                          " fused_l0=0 coalesced_l0=0 wal=1\n";
             { axiom::Database db(config); Load(db, 1); db.Shutdown(); }
             std::cout << "PASS routing parity fixture\n";

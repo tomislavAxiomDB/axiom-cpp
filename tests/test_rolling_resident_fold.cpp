@@ -65,7 +65,7 @@ axiom::DatabaseConfig Config(const fs::path& dir, bool enabled = true) {
     c.num_flush_threads = 1; c.num_flush_sort_threads = 1;
     c.num_compaction_threads = 2; c.merge_partitions = 4;
     c.disable_wal = true; c.trlmap_bit_space_power = 20; c.trlmap_lookahead_bits = 12;
-    c.trlmap_widen_fill_ratio = 0; c.trlmap_governor_fill_target = 0;
+    c.trlmap_widen_fill_ratio = 0;
     c.malloc_trim_interval_ms = 0; c.fold_idle_ms = 0;
     return c;
 }
@@ -82,7 +82,7 @@ std::vector<axiom::TRLMap::LevelConfig> Levels() {
 uint16_t Prepare(const fs::path& dir, Model& model, bool carry, bool oversized) {
     fs::create_directory(dir);
     { axiom::Database empty(Config(dir)); empty.Shutdown(); }
-    axiom::TRLMap map(Levels(), 1, dir.string(), false, .05, .785);
+    axiom::TRLMap map(Levels(), 1, dir.string(), false, .05);
     map.SetInsertDeltaCap(0);
     axiom::BucketIdAllocator alloc(dir.string(), 19, {{0,3},{4,11},{12,19}});
     std::error_code ec;

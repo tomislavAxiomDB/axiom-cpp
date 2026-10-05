@@ -603,11 +603,10 @@ static inline uint64_t ExtractLookahead(uint64_t hash, uint8_t bitSpacePower, ui
 TRLMap::TRLMap(uint64_t bitSpaceSize, uint8_t lookaheadBits, uint8_t valueBits,
                size_t persistenceWriterCount, const std::string& trlmapDir,
                bool enableCheckpointWorker, double replayTargetFpr,
-               double replayTargetFill, uint32_t regenerationKeffFloor)
+               uint32_t regenerationKeffFloor)
     : lookaheadConsumed_(0),
       trlmap_dir_(trlmapDir),
       replay_target_fpr_(replayTargetFpr),
-      replay_target_fill_(replayTargetFill),
       enable_checkpoint_worker_(enableCheckpointWorker),
       persistence_sequence_(1),
       persistence_writer_count_(persistenceWriterCount),
@@ -659,11 +658,10 @@ TRLMap::TRLMap(const std::vector<LevelConfig>& levels,
                size_t persistenceWriterCount,
                const std::string& trlmapDir,
                bool enableCheckpointWorker, double replayTargetFpr,
-               double replayTargetFill, uint32_t regenerationKeffFloor)
+               uint32_t regenerationKeffFloor)
     : lookaheadConsumed_(0),
       trlmap_dir_(trlmapDir),
       replay_target_fpr_(replayTargetFpr),
-      replay_target_fill_(replayTargetFill),
       enable_checkpoint_worker_(enableCheckpointWorker),
       persistence_sequence_(1),
       persistence_writer_count_(persistenceWriterCount),
@@ -3074,12 +3072,11 @@ bool TRLMap::Replay() {
                     min_known = std::min(min_known, known_it->second);
             }
 
+            // Recover the split the governor would choose for this
+            // population at the recovered K.
             int bsp = cfg.bitSpacePower;
-            if (n != 0 && replay_target_fill_ > 0.0) {
-                const double slots = static_cast<double>(n) /
-                                     replay_target_fill_;
-                bsp = static_cast<int>(std::llround(std::log2(slots)));
-            }
+            if (n != 0)
+                bsp = MemoryOptimalBitSpacePower(n, replay_global_k);
             bsp = std::clamp(
                 bsp, static_cast<int>(kTrlSlotsPerChunkLog2),
                 static_cast<int>(replay_global_k) - 1);
@@ -5047,15 +5044,13 @@ void TRLMap::FinishValueWidthRefresh(uint16_t value) {
     delete cur;
 }
 
-bool TRLMap::EnsureLevelCapacity(uint32_t level_idx, uint64_t n_projected,
-                                 double fill_target) {
+bool TRLMap::EnsureLevelCapacity(uint32_t level_idx, uint64_t n_projected) {
     // RESHAPE BEFORE REASSIGN. A relabel keeps a generation's entries where they are, but
     // the level then has to hold the MERGED population -- roughly double. MEASURED failure
     // when this step was missing: level 5 sized bsp23 (8.39M slots) inherited 10.95M
     // entries, load factor 1.31, and the quotient filter's runs stopped terminating -- the
     // run burned 26% of a core with RSS flat and made zero progress for minutes. Capacity
     // is not an optimisation here, it is a precondition.
-    if (fill_target <= 0.0 || fill_target > 1.0) fill_target = 0.785;
     // Bounded: each pass adds one bit, and bsp is capped well under 60.
     for (int guard = 0; guard < 24; ++guard) {
         uint8_t bsp = 0;
@@ -5066,7 +5061,7 @@ bool TRLMap::EnsureLevelCapacity(uint32_t level_idx, uint64_t n_projected,
             bsp = lay.levels[level_idx].cfg.bitSpacePower;
         }
         if (bsp >= 60) return false;
-        if (static_cast<double>(1ULL << bsp) * fill_target >=
+        if (static_cast<double>(1ULL << bsp) * kMemoryOptimalMaxFill >=
             static_cast<double>(n_projected))
             return true;                       // already wide enough
 
@@ -5088,10 +5083,9 @@ bool TRLMap::EnsureLevelCapacity(uint32_t level_idx, uint64_t n_projected,
 
 TRLMap::RegenerationCapacityResult
 TRLMap::PrepareLevelCapacityForRegeneration(
-    uint32_t level_idx, uint64_t n_projected, double fill_target,
-    uint32_t desired_keff, uint32_t* established_keff) {
+    uint32_t level_idx, uint64_t n_projected, uint32_t desired_keff,
+    uint32_t* established_keff) {
     if (established_keff != nullptr) *established_keff = 0;
-    if (fill_target <= 0.0 || fill_target > 1.0) fill_target = 0.785;
     bool retried_after_refusal = false;
     for (int guard = 0; guard < 24; ++guard) {
         uint8_t bsp = 0, la = 0;
@@ -5125,7 +5119,7 @@ TRLMap::PrepareLevelCapacityForRegeneration(
             }
         }
         const bool capacity_ready =
-            static_cast<double>(uint64_t{1} << bsp) * fill_target >=
+            static_cast<double>(uint64_t{1} << bsp) * kMemoryOptimalMaxFill >=
             static_cast<double>(n_projected);
         const bool contract_ready =
             desired_keff == 0 || static_cast<uint32_t>(bsp) + la >= desired_keff;
@@ -5164,12 +5158,14 @@ TRLMap::PrepareLevelCapacityForRegeneration(
 
         uint32_t target_bsp = bsp;
         while (target_bsp < 60u &&
-               static_cast<double>(uint64_t{1} << target_bsp) * fill_target <
+               static_cast<double>(uint64_t{1} << target_bsp) *
+                       kMemoryOptimalMaxFill <
                    static_cast<double>(n_projected)) {
             ++target_bsp;
         }
         if (target_bsp >= 60u &&
-            static_cast<double>(uint64_t{1} << target_bsp) * fill_target <
+            static_cast<double>(uint64_t{1} << target_bsp) *
+                    kMemoryOptimalMaxFill <
                 static_cast<double>(n_projected)) {
             return RegenerationCapacityResult::kImpossible;
         }
@@ -5205,10 +5201,9 @@ TRLMap::PrepareLevelCapacityForRegeneration(
 }
 
 bool TRLMap::EnsureLevelCapacityForRegeneration(
-    uint32_t level_idx, uint64_t n_projected, double fill_target,
-    uint32_t desired_keff) {
+    uint32_t level_idx, uint64_t n_projected, uint32_t desired_keff) {
     return PrepareLevelCapacityForRegeneration(
-               level_idx, n_projected, fill_target, desired_keff, nullptr) ==
+               level_idx, n_projected, desired_keff, nullptr) ==
            RegenerationCapacityResult::kReady;
 }
 
@@ -7330,7 +7325,7 @@ void TRLMap::LevelLoadWorkerMain() {
         ReleaseEmptyLevelSegments();
 
         const double param = level_load_widen_threshold_;
-        if (param <= 0.0 && level_load_governor_target_ <= 0.0) continue;
+        if (param <= 0.0 && level_load_governor_fpr_ <= 0.0) continue;
 
         // This thread is the (only) layout writer: it must NOT hold a
         // read-side section across WidenLevelBitspace (which calls
@@ -7345,8 +7340,8 @@ void TRLMap::LevelLoadWorkerMain() {
         // Governor debounce state grows with the (append-only) level count.
         ++governor_poll_;  // global poll counter for per-level migration cooldown
         bool governor_pass_unsettled = false;  // any level needing an actionable migration this pass
-        int K_target = 0;  // 0 = no FPR target (Stage 1: bsp/fill only)
-        if (level_load_governor_target_ > 0.0) {
+        int K_target = 0;  // 0 = no distinct hashes yet: nothing to size
+        if (level_load_governor_fpr_ > 0.0) {
             if (governor_prev_target_.size() < nlevels) {
                 governor_prev_target_.resize(nlevels, -1);
                 governor_stable_.resize(nlevels, 0);
@@ -7357,13 +7352,11 @@ void TRLMap::LevelLoadWorkerMain() {
             // events are correlated, though they still count independently in
             // mean-candidate and memory metrics. The 3% upper margin is ~3.7
             // standard errors for the 16K-register sketch.
-            if (level_load_governor_fpr_ > 0.0) {
-                const uint64_t distinct_estimate = GetDistinctHashEstimate();
-                const uint64_t query_population = static_cast<uint64_t>(
-                    std::ceil(static_cast<double>(distinct_estimate) * 1.03));
-                K_target = ComputeGlobalContractK(query_population,
-                                                  level_load_governor_fpr_);
-            }
+            const uint64_t distinct_estimate = GetDistinctHashEstimate();
+            const uint64_t query_population = static_cast<uint64_t>(
+                std::ceil(static_cast<double>(distinct_estimate) * 1.03));
+            K_target = ComputeGlobalContractK(query_population,
+                                              level_load_governor_fpr_);
         }
 
         // BACKGROUND GEOMETRY YIELDS TO THE WHOLE COMPACTION TRANSITION, not
@@ -7378,7 +7371,7 @@ void TRLMap::LevelLoadWorkerMain() {
         // every transition mask clears. Required compaction-owned geometry
         // continues through its explicit blocking call sites.
         if (action_freeze_mask_.load(std::memory_order_acquire) != 0) {
-            if (level_load_governor_target_ > 0.0) {
+            if (level_load_governor_fpr_ > 0.0) {
                 governor_transition_deferrals_.fetch_add(
                     1, std::memory_order_relaxed);
                 governor_settled_.store(false, std::memory_order_relaxed);
@@ -7466,13 +7459,13 @@ void TRLMap::LevelLoadWorkerMain() {
             // Actuators: bsp via widen/narrow (both preserve/restore K), la via
             // rela. One migration per poll; act only after the derived target has
             // held steady (debounce) so we ignore transient N swings.
-            if (level_load_governor_target_ > 0.0) {
+            if (level_load_governor_fpr_ > 0.0) {
                 if (n == 0) { governor_stable_[level_index] = 0; continue; }
                 const int bsp_min = static_cast<int>(kTrlSlotsPerChunkLog2);  // >= 1 chunk
                 const int la_floor = 1;
                 const int la_ceil = 56;
 
-                int la_t = la_cur;  // Stage 1 (no FPR target): leave la to widen/narrow.
+                int la_t = la_cur;
                 int protected_k = static_cast<int>(bsp_cur + la_cur);
                 int level_k_target = K_target;
                 const int regeneration_floor = static_cast<int>(
@@ -7486,18 +7479,14 @@ void TRLMap::LevelLoadWorkerMain() {
                     level_k_target = regeneration_floor;
                 }
 
-                int bsp_t = 0;
-                if (level_k_target > 0) {
-                    bsp_t = static_cast<int>(MemoryOptimalBitSpacePower(
-                        n, static_cast<uint32_t>(level_k_target)));
-                } else {
-                    // Legacy Stage 1 has no global K to preserve, so retain
-                    // its configured fill objective.
-                    const double slots_needed =
-                        static_cast<double>(n) / level_load_governor_target_;
-                    bsp_t = static_cast<int>(
-                        std::llround(std::log2(slots_needed)));
+                // No K yet (empty sketch, no regeneration floor): the split
+                // has no contract to preserve, so there is nothing to size.
+                if (level_k_target <= 0) {
+                    governor_stable_[level_index] = 0;
+                    continue;
                 }
+                int bsp_t = static_cast<int>(MemoryOptimalBitSpacePower(
+                    n, static_cast<uint32_t>(level_k_target)));
 
                 if (level_k_target > 0) {
                     // la ABSORBS the per-level bsp difference so that K is UNIFORM
@@ -7661,10 +7650,11 @@ void TRLMap::LevelLoadWorkerMain() {
                     // run-length cost, bounded by the band), narrow only
                     // under target/2.25 (kills the drain sawtooth, e.g. L1
                     // bsp 25<->21). Out-of-band keeps the old ~1s force.
+                    // Target fill is the cost model's continuous optimum.
                     const double fill_cur =
                         static_cast<double>(n) /
                         static_cast<double>(1ULL << bsp_cur);
-                    const double tgt = level_load_governor_target_;
+                    const double tgt = kMemoryOptimalFill;
                     const bool widen_pending = bsp_t > static_cast<int>(bsp_cur);
                     const bool narrow_pending = bsp_t < static_cast<int>(bsp_cur);
                     if (widen_pending && fill_cur < tgt * 1.5) continue;
@@ -7840,14 +7830,13 @@ void TRLMap::LevelLoadWorkerMain() {
         // Publish governor settledness for this pass (governor mode only): true
         // iff no level needed an actionable migration. Drains poll this so they
         // wait out in-flight convergence instead of freezing mid-episode.
-        if (level_load_governor_target_ > 0.0)
+        if (level_load_governor_fpr_ > 0.0)
             governor_settled_.store(!governor_pass_unsettled, std::memory_order_relaxed);
     }
 }
 
 void TRLMap::StartLevelLoadWorkers(double widen_load_threshold, std::chrono::milliseconds poll_period,
-                                   double narrow_fill_threshold, double governor_fill_target,
-                                   double governor_fpr,
+                                   double narrow_fill_threshold, double governor_fpr,
                                    std::function<bool()> compaction_ok) {
     StopLevelLoadWorkers();
     {
@@ -7856,7 +7845,6 @@ void TRLMap::StartLevelLoadWorkers(double widen_load_threshold, std::chrono::mil
     }
     level_load_widen_threshold_ = widen_load_threshold;
     level_load_narrow_threshold_ = narrow_fill_threshold;
-    level_load_governor_target_ = governor_fill_target;
     level_load_governor_fpr_ = governor_fpr;
     level_load_compaction_ok_ = std::move(compaction_ok);
     governor_prev_target_.clear();
@@ -7865,7 +7853,7 @@ void TRLMap::StartLevelLoadWorkers(double widen_load_threshold, std::chrono::mil
     governor_transition_deferrals_.store(0, std::memory_order_relaxed);
     // Governor mode starts unsettled (nothing verified yet); the first full pass
     // publishes the real state. Non-governor runs stay settled.
-    governor_settled_.store(governor_fill_target <= 0.0, std::memory_order_relaxed);
+    governor_settled_.store(governor_fpr <= 0.0, std::memory_order_relaxed);
     level_load_poll_period_ = poll_period;
     level_load_stop_.store(false, std::memory_order_relaxed);
     level_load_thread_ = std::thread([this]() {

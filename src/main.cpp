@@ -4002,7 +4002,7 @@ int main(int argc, char* argv[]) {
         // version-routes are reported separately as mean false candidates and
         // remain the memory-accounting denominator.
         double update_frac = 0.5, widen_ratio = 0.5, narrow_ratio = 0.0,
-               governor_fill = 0.785, governor_fpr = 0.05;
+               governor_fpr = 0.05;
         long long memtable_kb = 512;  // default 512 KB; bump for large runs
         long long max_memtable_kb = 0;  // 0 preserves the adaptive policy's legacy cap
         // 0 = let DatabaseConfig auto-size the shard count (cores, clamped 2..16). This
@@ -4048,7 +4048,12 @@ int main(int argc, char* argv[]) {
             else if (arg == "--update-frac") { if (i+1>=argc) exit(1); update_frac = std::stod(argv[++i]); }
             else if (arg == "--widen-ratio") { if (i+1>=argc) exit(1); widen_ratio = std::stod(argv[++i]); }
             else if (arg == "--narrow-ratio") { if (i+1>=argc) exit(1); narrow_ratio = std::stod(argv[++i]); }
-            else if (arg == "--governor-fill") { if (i+1>=argc) exit(1); governor_fill = std::stod(argv[++i]); }
+            else if (arg == "--governor-fill") {
+                if (i+1>=argc) exit(1);
+                ++i;
+                std::cerr << "--governor-fill is ignored: level fills follow from "
+                             "--governor-fpr and level populations" << std::endl;
+            }
             else if (arg == "--governor-fpr") { if (i+1>=argc) exit(1); governor_fpr = std::stod(argv[++i]); }
             else if (arg == "--memtable-mb") memtable_kb = 1024 * next_val("--memtable-mb");
             else if (arg == "--max-memtable-mb")
@@ -4180,7 +4185,6 @@ int main(int argc, char* argv[]) {
         config.trlmap_lookahead_bits = 8;
         config.trlmap_widen_fill_ratio = widen_ratio;
         config.trlmap_narrow_fill_ratio = narrow_ratio;
-        config.trlmap_governor_fill_target = governor_fill;
         config.trlmap_governor_fpr = governor_fpr;
         // Physical routing entries include superseded versions until their
         // owning runs compact. The strict workload bound is one initial route
@@ -6494,7 +6498,6 @@ int main(int argc, char* argv[]) {
         int trl_sample = 0;  // 0 = sample every key
         int get_threads = 1;
         double widen_ratio = 0.5;
-        double governor_fill = 0.0;
         double governor_fpr = 0.0;
         size_t compaction_poll_ms = 20;
         for (int i = 2; i < argc; i++) {
@@ -6522,7 +6525,9 @@ int main(int argc, char* argv[]) {
             }
             else if (arg == "--governor-fill") {
                 if (i + 1 >= argc) { std::cerr << "Error: --governor-fill requires a value" << std::endl; return 1; }
-                governor_fill = std::stod(argv[++i]);
+                ++i;
+                std::cerr << "--governor-fill is ignored: level fills follow from "
+                             "--governor-fpr and level populations" << std::endl;
             }
             else if (arg == "--governor-fpr") {
                 if (i + 1 >= argc) { std::cerr << "Error: --governor-fpr requires a value" << std::endl; return 1; }
@@ -6551,7 +6556,6 @@ int main(int argc, char* argv[]) {
                   << ", K_L0: " << k_l0 << ", K_general: " << k_general
                   << ", bsp: " << bit_space_power << ", la: " << lookahead_bits
                   << ", memtable: " << memtable_bytes << " B"
-                  << ", governor fill: " << governor_fill
                   << ", governor FPR: " << governor_fpr << std::endl;
 
         axiom::DatabaseConfig config;
@@ -6569,7 +6573,6 @@ int main(int argc, char* argv[]) {
         config.trlmap_bit_space_power = bit_space_power;
         config.trlmap_lookahead_bits = lookahead_bits;
         config.trlmap_widen_fill_ratio = widen_ratio;
-        config.trlmap_governor_fill_target = governor_fill;
         config.trlmap_governor_fpr = governor_fpr;
         config.trlmap_widen_poll_ms = 50;
         config.compaction_poll_ms = compaction_poll_ms;

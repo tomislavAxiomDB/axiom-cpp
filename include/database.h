@@ -504,16 +504,17 @@ struct DatabaseConfig {
     // strictly below trlmap_widen_fill_ratio so the two form a hysteresis band a
     // level cannot oscillate within. <= 0 disables narrowing.
     double trlmap_narrow_fill_ratio = 0.0;
-    // K-governor target fill (docs/trlmap_k_governor.md). When > 0, the level
-    // worker ignores the widen/narrow thresholds and drives each level's bsp to
-    // round(log2(N_i / this)), i.e. target fill = this (~0.69 = ln2 optimum).
-    // 0 = legacy threshold mode.
-    double trlmap_governor_fill_target = 0.0;
-    // Governor target negative-query FPR (docs/trlmap_k_governor.md). When > 0
-    // (with a fill target set), K is derived from distinct key-hash cardinality;
-    // duplicate physical versions remain correlated for query-FPR purposes.
-    // The governor then solves the per-level bsp/la split for memory.
+    // K-governor target negative-query FPR (docs/trlmap_k_governor.md). When
+    // > 0, the level worker ignores the widen/narrow thresholds: K is derived
+    // from distinct key-hash cardinality (duplicate physical versions remain
+    // correlated for query-FPR purposes), and each level's bsp/la split is
+    // solved from its population for exact resident bytes. There is no fill
+    // target to configure; the fills it implies follow from the Chunk cost
+    // (TRLMap::kMemoryOptimalFill). 0 = legacy threshold mode.
     double trlmap_governor_fpr = 0.0;
+    // Retired: the governor has no fill target any more (see above). Kept only
+    // so frozen benchmark adapters that still assign it compile; it is ignored.
+    double trlmap_governor_fill_target = 0.0;
     size_t trlmap_widen_poll_ms = 100;
     // Log every flush and every tier merge (start + commit) to stderr. For tests/debugging.
     bool verbose_tiering = false;

@@ -7964,7 +7964,7 @@ std::optional<BucketMetadata> CompactRuns(
                       : std::vector<uint32_t>{});
         uint32_t established_keff = 0;
         const auto capacity = trl_map->PrepareLevelCapacityForRegeneration(
-            bottom_level, resident_routes, 0.785, desired_keff,
+            bottom_level, resident_routes, desired_keff,
             &established_keff);
         if (capacity != TRLMap::RegenerationCapacityResult::kReady) {
             std::cerr << "[tiering] FATAL: bottom resident geometry is undersized"

@@ -207,7 +207,7 @@ int main(int argc, char** argv) {
         c.num_compaction_threads = 1; c.merge_partitions = 2;
         c.size_tiered = true; c.k_l0 = 4;
         c.trlmap_bit_space_power = 18; c.trlmap_lookahead_bits = 16;
-        c.trlmap_governor_fpr = 0.05; c.trlmap_governor_fill_target = 0.785;
+        c.trlmap_governor_fpr = 0.05;
         c.delayed_write_bytes_per_sec = 0; c.malloc_trim_interval_ms = 0;
         c.page_cache_bytes = 65536; c.page_cache_share_pipeline = true;
         if (retain_tail)

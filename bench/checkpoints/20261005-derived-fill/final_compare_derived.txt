@@ -1,0 +1,83 @@
+load/s, RSS, totals:
+  derived-fill     load 2.798M/s  rss 8.92 GiB  completed 1864.9M rejected 175.1M  hash 8670319918756205816 valid PASS
+  v4 clr6tdyu      load 2.712M/s  rss 8.99 GiB  completed 1866.8M rejected 173.2M  hash 8670319918756205816 valid PASS
+  v4 rep vdpeyybi  load 2.687M/s  rss 8.86 GiB  completed 1865.8M rejected 174.2M  hash 8670319918756205816 valid PASS
+  v5 njqxdgpg      load 2.712M/s  rss 8.96 GiB  completed 1863.0M rejected 177.0M  hash 8670319918756205816 valid PASS
+  v5 rep vh0o81n9  load 2.668M/s  rss 9.02 GiB  completed 1865.4M rejected 174.6M  hash 8670319918756205816 valid PASS
+  C2 g5uh29i0      load 2.539M/s  rss 9.53 GiB  completed 1856.3M rejected 183.7M  hash 8670319918756205816 valid PASS
+
+Get mean (ms) by phase
+                       100k     200k     350k     500k    r350k    r200k
+  derived-fill         0.21     0.13    16.20   180.85    27.94     0.19
+  v4 clr6tdyu          0.27     0.13    15.91   180.76    20.15     0.16
+  v4 rep vdpeyybi      0.23     0.13    15.36   181.20    21.27     0.17
+  v5 njqxdgpg          0.23     0.16    17.50   181.58    27.88     0.19
+  v5 rep vh0o81n9      0.23     0.14    17.92   181.42    24.60     0.18
+  C2 g5uh29i0          0.47     0.37    31.63   183.75    30.37     0.45
+
+Get p99 (ms) by phase
+                       100k     200k     350k     500k    r350k    r200k
+  derived-fill         0.67     0.40   251.39   272.64   275.45     0.40
+  v4 clr6tdyu          0.73     0.43   258.18   275.97   266.75     0.44
+  v4 rep vdpeyybi      0.71     0.43   259.07   269.57   269.06     0.43
+  v5 njqxdgpg          0.71     0.43   258.05   269.57   278.53     0.43
+  v5 rep vh0o81n9      0.72     0.43   258.94   273.92   260.10     0.44
+  C2 g5uh29i0          2.95     0.58   239.62   278.01   243.07     0.55
+
+Get p999 (ms) by phase
+                       100k     200k     350k     500k    r350k    r200k
+  derived-fill         5.62     1.09   303.62   320.77   325.63     2.71
+  v4 clr6tdyu         19.09     1.46   309.50   330.24   312.32     3.06
+  v4 rep vdpeyybi      6.01     1.44   308.22   340.48   310.27     2.73
+  v5 njqxdgpg          7.11     2.28   306.18   325.63   326.14     2.93
+  v5 rep vh0o81n9      7.81     1.57   319.49   323.07   317.95     2.93
+  C2 g5uh29i0         78.97    81.47   285.69   366.59   291.84    76.22
+
+rejection % by phase
+  derived-fill        0.000    0.000    0.837   27.445    1.654    0.000
+  v4 clr6tdyu         0.000    0.000    0.954   27.411    1.127    0.000
+  v4 rep vdpeyybi     0.000    0.000    0.937   27.587    1.126    0.000
+  v5 njqxdgpg         0.000    0.000    0.879   27.735    1.654    0.000
+  v5 rep vh0o81n9     0.000    0.000    0.950   27.677    1.086    0.000
+  C2 g5uh29i0         0.000    0.000    1.527   28.586    1.376    0.000
+
+routing bits per physical entry, no fences (end of load | per-phase mean)
+                       load     100k     200k     350k     500k    r350k    r200k
+  derived-fill        10.15    10.38    10.41    10.44    10.48    10.50    10.52
+  v4 clr6tdyu         10.34    10.39    10.42    10.45    10.49    10.52    10.54
+  v4 rep vdpeyybi     10.16    10.38    10.41    10.44    10.48    10.51    10.52
+  v5 njqxdgpg         10.16    10.38    10.42    10.45    10.49    10.50    10.54
+  v5 rep vh0o81n9     10.39    10.41    10.44    10.48    10.51    10.54    10.55
+  C2 g5uh29i0         11.29    11.08    11.41    11.44    11.48    11.51    11.53
+
+routing bits per physical entry, no fences (per-phase max)
+  derived-fill                 10.40    10.43    10.48    10.52    10.53    10.55
+  v4 clr6tdyu                  10.41    10.45    10.48    10.51    10.55    10.57
+  v4 rep vdpeyybi              10.40    10.44    10.47    10.51    10.53    10.55
+  v5 njqxdgpg                  10.40    10.44    10.48    10.52    10.54    10.56
+  v5 rep vh0o81n9              10.44    10.47    10.52    10.55    10.59    10.58
+  C2 g5uh29i0                  11.27    11.42    11.47    11.51    11.54    11.55
+
+routing bits per physical entry WITH fences (end of load | per-phase mean)
+  derived-fill        11.36    11.34    11.37    11.41    11.46    11.48    11.51
+  v4 clr6tdyu         11.39    11.35    11.38    11.42    11.46    11.50    11.53
+  v4 rep vdpeyybi     11.36    11.34    11.37    11.41    11.46    11.49    11.51
+  v5 njqxdgpg         11.37    11.34    11.38    11.41    11.46    11.49    11.53
+  v5 rep vh0o81n9     11.44    11.37    11.40    11.45    11.49    11.52    11.54
+  C2 g5uh29i0         12.34    12.13    12.38    12.41    12.46    12.49    12.52
+
+physical route entries at end of each phase (M)
+  derived-fill                  5015     5041     5083     5119     5149     5176
+  v4 clr6tdyu                   5015     5039     5080     5115     5152     5168
+  v4 rep vdpeyybi               5015     5040     5080     5115     5152     5169
+  v5 njqxdgpg                   5015     5041     5083     5119     5151     5178
+  v5 rep vh0o81n9               5015     5041     5081     5118     5157     5173
+  C2 g5uh29i0                   5011     5042     5079     5113     5153     5169
+
+read amplification (whole run, final [axiom-read-amp])
+  derived-fill     gets 1.495B  probes/get 1.01  false-positive probes/get 0.00651  stale 0  pages/get 2.26
+  v4 clr6tdyu      gets 1.482B  probes/get 1.01  false-positive probes/get 0.00659  stale 0  pages/get 2.26
+  v4 rep vdpeyybi  gets 1.482B  probes/get 1.01  false-positive probes/get 0.00653  stale 0  pages/get 2.26
+  v5 njqxdgpg      gets 1.494B  probes/get 1.01  false-positive probes/get 0.00651  stale 0  pages/get 2.26
+  v5 rep vh0o81n9  gets 1.493B  probes/get 1.01  false-positive probes/get 0.00658  stale 0  pages/get 2.26
+  C2 g5uh29i0      gets 1.483B  probes/get 1.00  false-positive probes/get 0.00392  stale 0  pages/get 2.28

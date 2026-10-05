@@ -41,7 +41,7 @@ axiom::DatabaseConfig Config(const fs::path& path, Mode mode) {
     c.num_flush_threads = 1; c.num_flush_sort_threads = 1;
     c.num_compaction_threads = 2; c.merge_partitions = 4;
     c.trlmap_bit_space_power = 20; c.trlmap_lookahead_bits = 10;
-    c.trlmap_widen_fill_ratio = 0; c.trlmap_governor_fill_target = 0;
+    c.trlmap_widen_fill_ratio = 0;
     c.malloc_trim_interval_ms = 0; c.fold_idle_ms = 0;
     return c;
 }

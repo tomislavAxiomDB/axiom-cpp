@@ -58,7 +58,6 @@ axiom::DatabaseConfig BaseConfig(const std::filesystem::path& data_dir,
     config.trlmap_bit_space_power = 16;
     config.trlmap_lookahead_bits = 12;
     config.trlmap_widen_fill_ratio = 0.0;
-    config.trlmap_governor_fill_target = 0.0;
     config.malloc_trim_interval_ms = 0;
     return config;
 }
@@ -129,7 +128,7 @@ bool CheckCrashOrderRecovery(const std::filesystem::path& data_dir) {
     // must derive both from the authoritative append-only log and reconstruct
     // them newest-first in logical order.
     {
-        axiom::TRLMap map(BaseLevels(), 1, data_dir.string(), false, 0.05, 0.785);
+        axiom::TRLMap map(BaseLevels(), 1, data_dir.string(), false, 0.05);
         axiom::TRLMap::LevelConfig extra;
         extra.bitSpacePower = 16;
         extra.lookaheadBits = 12;
@@ -159,7 +158,7 @@ bool CheckCrashOrderRecovery(const std::filesystem::path& data_dir) {
         return false;
     }
     {
-        axiom::TRLMap map(BaseLevels(), 1, data_dir.string(), false, 0.05, 0.785);
+        axiom::TRLMap map(BaseLevels(), 1, data_dir.string(), false, 0.05);
         const auto layout = map.GetLevelLayout();
         if (layout.size() != 7 || layout[4].cfg.valueBits != 0 ||
             layout[4].cfg.valueMin != 12 || layout[4].cfg.valueMax != 12 ||
@@ -184,7 +183,7 @@ bool CheckTailV1Reopen(const std::filesystem::path& data_dir) {
         if (!out) return false;
     }
     {
-        axiom::TRLMap map(BaseLevels(), 1, data_dir.string(), false, 0.05, 0.785);
+        axiom::TRLMap map(BaseLevels(), 1, data_dir.string(), false, 0.05);
         axiom::TRLMap::LevelConfig extra;
         extra.bitSpacePower = 16;
         extra.lookaheadBits = 12;
@@ -238,7 +237,7 @@ bool CheckLegacyFixedReopen(const std::filesystem::path& data_dir) {
     add(1, 12, 13);
     add(0, 14, 14);
     {
-        axiom::TRLMap map(levels, 1, data_dir.string(), false, 0.05, 0.785);
+        axiom::TRLMap map(levels, 1, data_dir.string(), false, 0.05);
     }
     {
         axiom::Database reopened(config);
@@ -323,7 +322,7 @@ bool CheckLiveDeepening(const std::filesystem::path& data_dir) {
         return false;
     }
     {
-        axiom::TRLMap map(BaseLevels(), 1, data_dir.string(), false, 0.05, 0.785);
+        axiom::TRLMap map(BaseLevels(), 1, data_dir.string(), false, 0.05);
         const auto layout = map.GetLevelLayout();
         if (layout.size() != 6 || layout[3].cfg.valueMin != 8 ||
             layout[3].cfg.valueMax != 9 || layout[4].cfg.valueBits != 0 ||

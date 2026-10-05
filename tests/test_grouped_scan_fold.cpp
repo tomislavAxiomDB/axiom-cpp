@@ -120,7 +120,7 @@ axiom::DatabaseConfig Config(const fs::path& dir,bool optional) {
     c.resident_pipeline_budget_bytes=96u<<20; c.num_flush_threads=1; c.num_flush_sort_threads=1;
     c.num_compaction_threads=2; c.merge_partitions=4; c.disable_wal=true;
     c.trlmap_bit_space_power=22; c.trlmap_lookahead_bits=10; c.trlmap_widen_fill_ratio=0;
-    c.trlmap_governor_fill_target=0; c.malloc_trim_interval_ms=0;
+    c.malloc_trim_interval_ms=0;
     // Isolate the grouped publication. Scan-only pressure now also permits a
     // smaller two-input local fold; that is a distinct, legal candidate.
     c.fold_idle_ms=optional ? 20 : 0; c.fold_min_runs=3; c.fold_l0_min_runs=0; return c;
@@ -148,10 +148,10 @@ Fixture Prepare(const fs::path& dir,uint32_t last,bool gap=false,bool bad_recenc
     Fixture f; f.last=last; Require(fs::create_directory(dir),"fixture directory");
     { std::ofstream out(dir/"layout.meta");
       out<<"format=graded-bottom-v1 k_l0=2 k_general=8 l0gens=2 active_tiers="<<last+3<<'\n'; }
-    { axiom::TRLMap seed(Levels(last),1,dir.string(),false,.05,.785); }
+    { axiom::TRLMap seed(Levels(last),1,dir.string(),false,.05); }
     { axiom::Database empty(Config(dir,false)); empty.Shutdown(); }
     {
-        axiom::TRLMap map(Levels(last),1,dir.string(),false,.05,.785); map.SetInsertDeltaCap(0);
+        axiom::TRLMap map(Levels(last),1,dir.string(),false,.05); map.SetInsertDeltaCap(0);
         std::vector<std::pair<uint32_t,uint32_t>> ranges{{0,3}};
         for (uint32_t t=1;t<=last+2;++t) ranges.emplace_back(Base(t),Base(t)+7);
         axiom::BucketIdAllocator alloc(dir.string(),ranges.back().second,ranges);

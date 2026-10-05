@@ -281,3 +281,23 @@ compaction property, not index weight).
 - Whole-DB ~855 b/entry for both (data-dominated) — the win is free end-to-end.
 - Root cause: RocksDB's per-SST blooms compound with resident run count (~18
   filters/negative here); the unified TRLMap does not — same FPR churn vs at rest.
+
+## 10. Fill target removed (2026-10-05)
+
+With an FPR target set, Stage 2 already took each level's bsp from the exact
+resident-byte minimizer (`MemoryOptimalBitSpacePower`) given the level's
+population and K; the configured fill (`trlmap_governor_fill_target`, 0.785)
+did not enter that choice. It survived only as the governor's on/off switch,
+the compaction-time hysteresis band, front-level birth sizing, replay sizing,
+and the pre-merge capacity check. 0.785 was the continuous optimum `a ln 2`
+for a 144-byte Chunk (a = 1.133 bits/slot); the Chunk is now 136 bytes
+(a = 1.070), so it had drifted.
+
+The knob no longer has any effect (the field remains only so frozen benchmark
+adapters that assign it still compile). The governor runs whenever
+`trlmap_governor_fpr > 0`.
+Birth and replay call the minimizer. The capacity check uses the minimizer's
+widen point, `TRLMap::kMemoryOptimalMaxFill = a` (1.07 entries/slot): beyond
+it one more quotient bit always lowers resident bytes. The band is centred on
+`TRLMap::kMemoryOptimalFill = a ln 2` (0.742). Both constants are derived
+from `sizeof(Chunk)` and the per-chunk lock byte.

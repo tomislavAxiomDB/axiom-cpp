@@ -60,7 +60,6 @@ void Check(size_t cache_bytes, const std::filesystem::path& dir) {
     config.merge_partitions = 1;
     config.trlmap_bit_space_power = 16;
     config.trlmap_lookahead_bits = 8;
-    config.trlmap_governor_fill_target = 0;
     config.trlmap_governor_fpr = 0;
     config.malloc_trim_interval_ms = 0;
     config.fold_idle_ms = 0; // Only the test samples; no scheduler clock races.

@@ -57,7 +57,7 @@ int main() {
     constexpr uint16_t kL0Value = 3;
     constexpr uint32_t kL0 = 0;
     constexpr uint32_t kBottomLevel = 1;
-    constexpr size_t kRoutes = 15000;
+    constexpr size_t kRoutes = 20000;
 
     // L0-like recycled generation slot physically before the bottom level,
     // both at K = 20.

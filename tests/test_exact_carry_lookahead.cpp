@@ -70,7 +70,6 @@ axiom::DatabaseConfig Config(const std::filesystem::path& directory) {
     c.trlmap_bit_space_power = 20;
     c.trlmap_lookahead_bits = 12;
     c.trlmap_widen_fill_ratio = 0;
-    c.trlmap_governor_fill_target = 0;
     c.malloc_trim_interval_ms = 0;
     return c;
 }
@@ -109,7 +108,7 @@ Fixture Prepare(const std::filesystem::path& directory, bool eligible) {
     { axiom::Database empty(Config(directory)); empty.Shutdown(); }
     std::vector<uint32_t> l0_ids, upper_ids, lower_ids;
     {
-        axiom::TRLMap map(Levels(), 1, directory.string(), false, 0.05, 0.785);
+        axiom::TRLMap map(Levels(), 1, directory.string(), false, 0.05);
         auto front = Levels().front();
         front.valueBits = 3;
         front.valueMin = 23;

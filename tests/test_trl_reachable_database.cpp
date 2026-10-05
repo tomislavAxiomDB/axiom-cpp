@@ -49,7 +49,6 @@ axiom::DatabaseConfig Config(const std::string& path, bool sharing) {
     c.align_small_records = true;
     c.trlmap_bit_space_power = 20;
     c.trlmap_lookahead_bits = 12;
-    c.trlmap_governor_fill_target = .785;
     c.trlmap_governor_fpr = .025;
     c.page_cache_bytes = 64u << 10;
     c.page_cache_share_pipeline = sharing;

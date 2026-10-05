@@ -47,8 +47,7 @@ bool PrepareSplit(axiom::TRLMap& map,
     *token = 0;
     const bool ready = append
         ? map.EnsureLevelCapacityForRegeneration(
-              0, uint64_t{1} << (cfg.bitSpacePower + promoted_bits - 1),
-              0.785, 24)
+              0, uint64_t{3} << (cfg.bitSpacePower + promoted_bits - 2), 24)
         : map.PrepareLevelForActiveIncoming(0, 4096, 24, token) ==
               axiom::TRLMap::RegenerationCapacityResult::kReady;
     if (!ready || !map.GetMemoryBreakdown().migrating ||
@@ -333,7 +332,7 @@ bool CheckPackedSplitWidths(unsigned bpe, bool upper_empty) {
     }
     map.PutHashBatch(hashes.data(), hashes.size(), 11, std::string());
     const SplitByteOracle oracle(map);
-    if (!map.EnsureLevelCapacityForRegeneration(0, 1024, 0.785,
+    if (!map.EnsureLevelCapacityForRegeneration(0, 1536,
                                                 cfg.bitSpacePower + cfg.lookaheadBits) ||
         map.GetLevelLayout()[0].cfg.bitSpacePower != 11 ||
         !map.GetMemoryBreakdown().migrating || !SettleSplit(map, 0)) return false;
@@ -469,8 +468,8 @@ bool CheckSparseWiden(unsigned promoted_bits) {
         }
     }
     map.PutHashBatch(hashes.data(), hashes.size(), value, std::string());
-    const uint64_t projected = uint64_t{1} << (9u + promoted_bits);
-    if (!map.EnsureLevelCapacityForRegeneration(0, projected, 0.785, 24)) {
+    const uint64_t projected = uint64_t{3} << (8u + promoted_bits);
+    if (!map.EnsureLevelCapacityForRegeneration(0, projected, 24)) {
         std::cerr << "sparse widen preparation failed bits=" << promoted_bits << '\n';
         return false;
     }
@@ -540,7 +539,7 @@ bool CheckPreparedBottomDuringUnrelatedMigration(bool recovered_debt,
     map.PutHashBatch(upper_hashes.data(), upper_hashes.size(), upper.valueMin, "");
     uint32_t established = 0;
     if (map.PrepareLevelCapacityForRegeneration(
-            0, resident.size(), 0.785, target_k, &established) != Result::kReady ||
+            0, resident.size(), target_k, &established) != Result::kReady ||
         established != target_k) {
         std::cerr << "bottom preflight did not establish capacity/contract\n";
         return false;
@@ -570,7 +569,7 @@ bool CheckPreparedBottomDuringUnrelatedMigration(bool recovered_debt,
     const auto before = map.GetLevelLayout();
     established = 0;
     if (map.PrepareLevelCapacityForRegeneration(
-            0, resident.size(), 0.785, target_k, &established) != Result::kReady ||
+            0, resident.size(), target_k, &established) != Result::kReady ||
         established != target_k) {
         std::cerr << "already-prepared bottom falsely deferred behind unrelated migration\n";
         return false;
@@ -579,17 +578,17 @@ bool CheckPreparedBottomDuringUnrelatedMigration(bool recovered_debt,
     // a second migration. These refusals must leave the held owner intact.
     established = 123;
     if (map.PrepareLevelCapacityForRegeneration(
-            0, uint64_t{1} << before[0].cfg.bitSpacePower, 0.785,
+            0, uint64_t{3} << (before[0].cfg.bitSpacePower - 1),
             target_k, &established) != Result::kDeferred || established != 0) {
         std::cerr << "insufficient bottom capacity was incorrectly accepted\n";
         return false;
     }
     established = 123;
     if (map.PrepareLevelCapacityForRegeneration(
-            0, resident.size(), 0.785, target_k + 1, &established) !=
+            0, resident.size(), target_k + 1, &established) !=
             Result::kDeferred || established != 0 ||
         map.PrepareLevelCapacityForRegeneration(
-            1, 1, 0.785, target_k, nullptr) != Result::kDeferred) {
+            1, 1, target_k, nullptr) != Result::kDeferred) {
         std::cerr << "unavailable contract/migration was incorrectly accepted\n";
         return false;
     }
@@ -715,7 +714,7 @@ int main() {
     }
     map.SetInsertDeltaCap(0);
 
-    constexpr size_t kRoutes = 15000;
+    constexpr size_t kRoutes = 20000;
     std::vector<uint64_t> hashes;
     hashes.reserve(kRoutes);
     std::mt19937_64 rng(0x4c415a5957494445ULL);
@@ -944,7 +943,7 @@ int main() {
                           std::string());
     uint32_t jump_keff = 0;
     if (jump_map.PrepareLevelCapacityForRegeneration(
-            0, 2500, 0.785, 20, &jump_keff) !=
+            0, 2500, 20, &jump_keff) !=
             axiom::TRLMap::RegenerationCapacityResult::kReady ||
         jump_keff != 20) {
         std::cerr << "multi-bit bottom capacity preparation failed\n";
@@ -1000,14 +999,14 @@ int main() {
     k_only_map.PutHashBatch(k_only_hashes.data(), k_only_hashes.size(),
                             kBottom, std::string());
     if (!k_only_map.EnsureLevelCapacityForRegeneration(
-            kBottomLevel, k_only_hashes.size(), 0.785, 20)) {
+            kBottomLevel, k_only_hashes.size(), 20)) {
         std::cerr << "K-only growth did not begin lazy widen\n";
         return 1;
     }
     uint32_t prepared_keff = 0;
     const auto advanced_intent =
         k_only_map.PrepareLevelCapacityForRegeneration(
-            kBottomLevel, k_only_hashes.size(), 0.785, 21,
+            kBottomLevel, k_only_hashes.size(), 21,
             &prepared_keff);
     if (advanced_intent !=
             axiom::TRLMap::RegenerationCapacityResult::kReady ||
@@ -1016,7 +1015,7 @@ int main() {
         return 1;
     }
     if (k_only_map.PrepareLevelCapacityForRegeneration(
-            1, 1, 0.785, 20, nullptr) !=
+            1, 1, 20, nullptr) !=
         axiom::TRLMap::RegenerationCapacityResult::kDeferred) {
         std::cerr << "occupied migration namespace was not reported deferred\n";
         return 1;
@@ -1054,7 +1053,7 @@ int main() {
     // prepared K=20 epoch commits, that next fold can stage K=21 normally.
     prepared_keff = 0;
     if (k_only_map.PrepareLevelCapacityForRegeneration(
-            kBottomLevel, k_only_hashes.size(), 0.785, 21,
+            kBottomLevel, k_only_hashes.size(), 21,
             &prepared_keff) !=
             axiom::TRLMap::RegenerationCapacityResult::kReady ||
         prepared_keff != 21) {
@@ -1086,11 +1085,11 @@ int main() {
     epoch_bottom.lookaheadBits = 3;  // witnessed K=21
     axiom::TRLMap epoch_map(
         std::vector<axiom::TRLMap::LevelConfig>{epoch_bottom}, 1, "", false,
-        0.05, 0.785, 21);
+        0.05, 21);
     epoch_map.SetInsertDeltaCap(0);
     epoch_map.PutHashBatch(epoch_hashes.data(), epoch_hashes.size(), kBottom,
                            std::string());
-    epoch_map.StartLevelLoadWorkers(0.0, std::chrono::milliseconds(100), 0.0, 0.785,
+    epoch_map.StartLevelLoadWorkers(0.0, std::chrono::milliseconds(100), 0.0,
                                     0.05, [] { return true; });
     const std::string pending_diag = epoch_map.DrainDiagString();
     epoch_map.StopLevelLoadWorkers();
@@ -1105,11 +1104,11 @@ int main() {
 
     axiom::TRLMap drift_map(
         std::vector<axiom::TRLMap::LevelConfig>{epoch_bottom}, 1, "", false,
-        0.05, 0.785, 22);
+        0.05, 22);
     drift_map.SetInsertDeltaCap(0);
     drift_map.PutHashBatch(epoch_hashes.data(), epoch_hashes.size(), kBottom,
                            std::string());
-    drift_map.StartLevelLoadWorkers(0.0, std::chrono::milliseconds(100), 0.0, 0.785,
+    drift_map.StartLevelLoadWorkers(0.0, std::chrono::milliseconds(100), 0.0,
                                     0.05, [] { return true; });
     const std::string drift_diag = drift_map.DrainDiagString();
     drift_map.StopLevelLoadWorkers();
