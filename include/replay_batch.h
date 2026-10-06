@@ -98,11 +98,19 @@ private:
     bool stop_ = false;
 };
 
-// Validation uses the legacy two-file-buffer ceiling. Once the physical
-// population is known, startup borrows the configured memtable pipeline plus
-// one bit per recovered physical route. All staging, radix and decoder storage
-// shares this one ceiling and is released before normal memtable operation.
+// Validation borrows the configured memtable pipeline, with the legacy
+// two-file-buffer ceiling as its minimum. Once the physical population is
+// known, construction also borrows one bit per recovered physical route.
+// Validation decoders and construction staging never overlap in lifetime.
+// Construction readers may borrow idle sort scratch until their drain barrier;
+// all workspace is released before normal memtable operation.
 class ReplayBatchWorkspace {
+    struct ReadBuffers {
+        uint8_t* input = nullptr;
+        uint8_t* output = nullptr;
+        ZSTD_DStream* decoder = nullptr;
+        size_t input_bytes = 0;
+    };
 public:
     static constexpr size_t kMaxFileBytes = 64u << 20;
     static constexpr size_t kMemoryCeiling = 2 * kMaxFileBytes + (4u << 20);
@@ -125,6 +133,7 @@ public:
                   compact ? sizeof(uint64_t) : sizeof(ReplayBatchRecord));
     }
     template<class Record> Record* Records() {
+        if (validation_lanes_ != 0) throw std::logic_error("validation still owns replay workspace");
         if (sizeof(Record) != record_bytes_) throw std::logic_error("replay record width mismatch");
         return reinterpret_cast<Record*>(records_);
     }
@@ -137,14 +146,113 @@ public:
     size_t merge_bytes() const {
         return (capacity_ * record_bytes_ / ReplayWorkers::kLanes) & ~size_t{63};
     }
-    uint8_t* merge_buffer(size_t lane) { return scratch_ + lane * merge_bytes(); }
+    uint8_t* merge_buffer(size_t lane) {
+        if (input_lanes_ != 0) throw std::logic_error("input readers still own sort scratch");
+        return scratch_ + lane * merge_bytes();
+    }
 
-    // Parallel positional reads issue up to four independent aligned requests.
-    // The decoder consumes only after their barrier. Sort/apply can reuse those
-    // same workers from a record callback; no I/O worker remains outstanding.
+    // Validation borrows only the configured pipeline before the route count
+    // is known. Decoder count follows its actual bounded workspace cost; no
+    // route staging is live concurrently. Each file keeps the established
+    // per-lane input size and the existing worker limit.
+    static size_t ValidationMemoryBytes(size_t lanes) {
+        if (lanes == 0 || lanes > ReplayWorkers::kLanes)
+            throw std::invalid_argument("invalid replay validation lane count");
+        return std::max(kMemoryCeiling, kFixedAllowance +
+            lanes * ReaderStride(kInputBytes / ReplayWorkers::kLanes));
+    }
+    void PrepareValidation(size_t pipeline_bytes) {
+        Configure(Budget(pipeline_bytes, 0), sizeof(ReplayBatchRecord));
+        const size_t input_bytes = kInputBytes / ReplayWorkers::kLanes;
+        const size_t stride = ReaderStride(input_bytes);
+        validation_lanes_ = std::min(ReplayWorkers::kLanes,
+            (memory_ceiling_ - kFixedAllowance) / stride);
+        if (validation_lanes_ == 0) throw std::logic_error("no replay decoder fits");
+        for (size_t lane = 0; lane < validation_lanes_; ++lane) {
+            auto* input = memory_.get() + lane * stride;
+            auto* output = input + input_bytes;
+            auto* decoder = ZSTD_initStaticDStream(output + kOutputBytes, DecoderBytes());
+            if (!decoder) throw std::runtime_error("cannot initialize replay validation decoder");
+            validation_buffers_[lane] = {input, output, decoder, input_bytes};
+        }
+    }
+    size_t validation_lanes() const { return validation_lanes_; }
+    template<class Visit>
+    void ReadFileOnLane(size_t lane, const std::string& path, size_t compressed_bytes,
+                        uint32_t minimum_bits, Visit&& visit) {
+        if (lane >= validation_lanes_) throw std::logic_error("inactive replay validation lane");
+        ReadFileImpl(path, compressed_bytes, minimum_bits, std::forward<Visit>(visit),
+                     validation_buffers_[lane], false);
+    }
+
+    static size_t ParallelInputMemoryBytes(size_t lanes) {
+        if (lanes == 0 || lanes > ReplayWorkers::kLanes)
+            throw std::invalid_argument("invalid replay input lane count");
+        // Fund both radix halves from the existing loan. The idle half must
+        // fit the extra decoders even at its worst direct-I/O alignment.
+        const size_t scratch = ((lanes - 1) * ReaderStride(kInputBytes / ReplayWorkers::kLanes) +
+            2 * (kAlignment - 1)) & ~(kAlignment - 1);
+        return std::max(kMemoryCeiling, kFixedAllowance + RecordsOffset() + 2 * scratch);
+    }
+    template<class Work> size_t RunFileReaders(Work&& work) {
+        if (validation_lanes_ != 0 || input_lanes_ != 0)
+            throw std::logic_error("replay workspace already has active readers");
+        const size_t input_bytes = kInputBytes / ReplayWorkers::kLanes;
+        const size_t stride = ReaderStride(input_bytes);
+        const size_t padding = (kAlignment -
+            (reinterpret_cast<uintptr_t>(scratch_) & (kAlignment - 1))) & (kAlignment - 1);
+        const size_t scratch_bytes = capacity_ * record_bytes_;
+        const size_t additional = scratch_bytes < padding ? 0 :
+            std::min(ReplayWorkers::kLanes - 1, (scratch_bytes - padding) / stride);
+        const size_t lanes = 1 + additional;
+        input_buffers_[0] = {input_, output_, decoder_, input_bytes};
+        for (size_t lane = 1; lane < lanes; ++lane) {
+            auto* input = scratch_ + padding + (lane - 1) * stride;
+            auto* output = input + input_bytes;
+            auto* decoder = ZSTD_initStaticDStream(output + kOutputBytes, DecoderBytes());
+            if (!decoder) throw std::runtime_error("cannot initialize replay input decoder");
+            input_buffers_[lane] = {input, output, decoder, input_bytes};
+        }
+        input_lanes_ = lanes;
+        try {
+            workers_.Run([&](size_t lane) { if (lane < lanes) work(lane, lanes); });
+        } catch (...) {
+            // Run has drained every lane before decoder bytes become scratch.
+            input_lanes_ = 0;
+            input_buffers_ = {};
+            throw;
+        }
+        input_lanes_ = 0;
+        input_buffers_ = {};
+        return lanes;
+    }
+    template<class Visit>
+    void ReadFileOnInputLane(size_t lane, const std::string& path, size_t compressed_bytes,
+                             uint32_t minimum_bits, Visit&& visit) {
+        if (lane >= input_lanes_) throw std::logic_error("inactive replay input lane");
+        ReadFileImpl(path, compressed_bytes, minimum_bits, std::forward<Visit>(visit),
+                     input_buffers_[lane], false);
+    }
+
+    // Construction retains the existing parallel positional-read barrier, so
+    // its record callback can safely reuse all workers for sort and apply.
     template<class Visit>
     void ReadFile(const std::string& path, size_t compressed_bytes,
                   uint32_t minimum_bits, Visit&& visit) {
+        if (validation_lanes_ != 0) throw std::logic_error("validation still owns replay workspace");
+        if (input_lanes_ != 0) throw std::logic_error("parallel input still owns replay decoder");
+        ReadFileImpl(path, compressed_bytes, minimum_bits, std::forward<Visit>(visit),
+                     {input_, output_, decoder_, kInputBytes}, true);
+    }
+
+private:
+    template<class Visit>
+    void ReadFileImpl(const std::string& path, size_t compressed_bytes,
+                      uint32_t minimum_bits, Visit&& visit,
+                      const ReadBuffers& buffers, bool parallel_reads) {
+        auto* input_data = buffers.input;
+        auto* output_data = buffers.output;
+        auto* decoder = buffers.decoder;
         if (compressed_bytes == 0 || compressed_bytes > kMaxFileBytes)
             throw std::runtime_error("invalid replay witness size");
         struct Descriptor {
@@ -152,8 +260,8 @@ public:
             ~Descriptor() { if (value >= 0) storage::close(value); }
         } fd{storage::open(path.c_str(), O_RDONLY)};
         if (fd.value < 0) throw std::runtime_error("cannot open replay witness: " + path);
-        Check(ZSTD_DCtx_reset(decoder_, ZSTD_reset_session_only));
-        Check(ZSTD_DCtx_setParameter(decoder_, ZSTD_d_windowLogMax, 26));
+        Check(ZSTD_DCtx_reset(decoder, ZSTD_reset_session_only));
+        Check(ZSTD_DCtx_setParameter(decoder, ZSTD_d_windowLogMax, 26));
         uint64_t expected = 0, decoded = 0;
         size_t carry = 0;
         std::array<uint8_t, 9> pending{};
@@ -184,31 +292,39 @@ public:
                 visit(bits == 64 ? prefix : prefix << (64 - bits), bits);
             }
         };
-        for (size_t offset = 0; offset < compressed_bytes; offset += kInputBytes) {
-            const size_t size = std::min(kInputBytes, compressed_bytes - offset);
-            workers_.Run([&](size_t lane) {
-                const size_t begin = lane * (kInputBytes / ReplayWorkers::kLanes);
+        for (size_t offset = 0; offset < compressed_bytes; offset += buffers.input_bytes) {
+            const size_t size = std::min(buffers.input_bytes, compressed_bytes - offset);
+            const auto read_lane = [&](size_t lane) {
+                const size_t begin = lane * (buffers.input_bytes / ReplayWorkers::kLanes);
                 if (begin >= size) return;
-                const size_t bytes = std::min(kInputBytes / ReplayWorkers::kLanes, size - begin);
+                const size_t bytes = std::min(buffers.input_bytes / ReplayWorkers::kLanes, size - begin);
                 const size_t aligned = bytes & ~(kAlignment - 1);
-                ReadExact(fd.value, input_ + begin, aligned, offset + begin);
-                ReadExact(fd.value, input_ + begin + aligned, bytes - aligned,
+                ReadExact(fd.value, input_data + begin, aligned, offset + begin);
+                ReadExact(fd.value, input_data + begin + aligned, bytes - aligned,
                           offset + begin + aligned);
-            });
+            };
+            if (parallel_reads) workers_.Run(read_lane);
+            else {
+                // One existing per-lane input span, one independent file and
+                // decoder. No shared file offset or nested executor barrier.
+                const size_t aligned = size & ~(kAlignment - 1);
+                ReadExact(fd.value, input_data, aligned, offset);
+                ReadExact(fd.value, input_data + aligned, size - aligned, offset + aligned);
+            }
             if (offset == 0) {
-                expected = ZSTD_getFrameContentSize(input_, size);
+                expected = ZSTD_getFrameContentSize(input_data, size);
                 if (expected == ZSTD_CONTENTSIZE_ERROR || expected == ZSTD_CONTENTSIZE_UNKNOWN ||
                     expected > kMaxFileBytes)
                     throw std::runtime_error("invalid replay compressed frame");
             }
-            ZSTD_inBuffer input{input_, size, 0};
+            ZSTD_inBuffer input{input_data, size, 0};
             do {
-                ZSTD_outBuffer output{output_, kOutputBytes, 0};
-                remaining = ZSTD_decompressStream(decoder_, &output, &input);
+                ZSTD_outBuffer output{output_data, kOutputBytes, 0};
+                remaining = ZSTD_decompressStream(decoder, &output, &input);
                 Check(remaining);
                 decoded += output.pos;
                 if (decoded > expected) throw std::runtime_error("replay witness expanded past its bound");
-                parse(output_, output.pos);
+                parse(output_data, output.pos);
                 if (remaining == 0) {
                     if (input.pos != input.size || offset + size != compressed_bytes)
                         throw std::runtime_error("trailing replay witness data");
@@ -221,6 +337,46 @@ public:
             throw std::runtime_error("truncated replay witness");
     }
 
+public:
+    // Replay fills files in durable ordinal order, so their boundaries are
+    // already known from validation. Reverse whole file groups with one bulk
+    // copy, preserving order inside each group, then stably radix-sort slots.
+    // This removes the per-record histogram/scatter passes for file ordinals.
+    // Metadata is read from the existing file table; no additional workspace.
+    template<class Record, class SlotKey, class FileSize>
+    void SortGroupedFiles(size_t count, const SlotKey& slot_key,
+                          size_t first_file, uint64_t first_offset,
+                          size_t file_count, const FileSize& file_size) {
+        if (input_lanes_ != 0) throw std::logic_error("input readers still own sort scratch");
+        if (count > capacity_) throw std::runtime_error("replay batch overflow");
+        if (count < 2) return;
+        const auto* source = Records<Record>();
+        auto* destination = reinterpret_cast<Record*>(scratch_);
+        workers_.Run([&](size_t lane) {
+            const size_t lane_begin = count * lane / ReplayWorkers::kLanes;
+            const size_t lane_end = count * (lane + 1) / ReplayWorkers::kLanes;
+            size_t begin = 0;
+            for (size_t file = first_file; begin < count; ++file) {
+                if (file >= file_count) throw std::runtime_error("replay file groups underrun");
+                const uint64_t size = file_size(file);
+                const uint64_t skipped = file == first_file ? first_offset : 0;
+                if (skipped > size) throw std::runtime_error("replay file group offset overflow");
+                const size_t end = begin + static_cast<size_t>(
+                    std::min<uint64_t>(count - begin, size - skipped));
+                const size_t from = std::max(begin, lane_begin);
+                const size_t to = std::min(end, lane_end);
+                if (from < to)
+                    std::memcpy(destination + (count - end) + (from - begin),
+                                source + from, (to - from) * sizeof(Record));
+                begin = end;
+            }
+        });
+        std::swap(records_, scratch_);
+        // File order is now descending. Equal-slot stability preserves it,
+        // so a constant secondary key intentionally performs no file passes.
+        Sort<Record>(count, slot_key, [](const Record&) { return uint32_t{0}; });
+    }
+
     // Stable LSD radix: slot ascending, durable file ordinal descending.
     // Per-lane prefix sums preserve input order without atomics in the scatter.
     template<class SlotKey> void Sort(size_t count, const SlotKey& slot_key) {
@@ -228,6 +384,7 @@ public:
     }
     template<class Record, class SlotKey, class FileKey>
     void Sort(size_t count, const SlotKey& slot_key, const FileKey& file_key) {
+        if (input_lanes_ != 0) throw std::logic_error("input readers still own sort scratch");
         if (count > capacity_) throw std::runtime_error("replay batch overflow");
         if (count < 2) return;
         Record* source = Records<Record>();
@@ -235,12 +392,20 @@ public:
         std::array<uint64_t, ReplayWorkers::kLanes> slot_difference{};
         std::array<uint32_t, ReplayWorkers::kLanes> file_difference{};
         const uint64_t first_slot = slot_key(source[0]);
+        const uint32_t first_file = file_key(source[0]);
         workers_.Run([&](size_t lane) {
+            // Publish once after the local reduction. Writing the adjacent
+            // lane cells per record creates cache-line contention and also
+            // prevents the compiler from keeping the reduction in registers.
+            uint64_t slots = 0;
+            uint32_t files = 0;
             for (size_t i = count * lane / ReplayWorkers::kLanes;
                  i < count * (lane + 1) / ReplayWorkers::kLanes; ++i) {
-                slot_difference[lane] |= first_slot ^ slot_key(source[i]);
-                file_difference[lane] |= file_key(source[0]) ^ file_key(source[i]);
+                slots |= first_slot ^ slot_key(source[i]);
+                files |= first_file ^ file_key(source[i]);
             }
+            slot_difference[lane] = slots;
+            file_difference[lane] = files;
         });
         for (size_t lane = 1; lane < ReplayWorkers::kLanes; ++lane) {
             slot_difference[0] |= slot_difference[lane];
@@ -278,12 +443,27 @@ public:
     }
 
 private:
+    static size_t DecoderBytes() {
+        const size_t bytes = ZSTD_estimateDStreamSize(kMaxFileBytes);
+        if (ZSTD_isError(bytes) || bytes > kMaxFileBytes + (2u << 20))
+            throw std::runtime_error("unbounded replay decoder workspace");
+        return bytes;
+    }
+    static size_t ReaderStride(size_t input_bytes) {
+        return (input_bytes + kOutputBytes + DecoderBytes() + kAlignment - 1) & ~(kAlignment - 1);
+    }
+    static size_t RecordsOffset() {
+        return (kInputBytes + kOutputBytes + DecoderBytes() + 15u) & ~size_t{15};
+    }
     void Configure(size_t ceiling, size_t record_bytes) {
+        if (input_lanes_ != 0) throw std::logic_error("cannot resize active replay readers");
         if (ceiling < kMemoryCeiling) throw std::invalid_argument("replay workspace below decoder bound");
         // Validation has drained its decoder before reconfiguration. Release
         // its allocation BEFORE acquiring the larger startup loan.
         memory_.reset();
         decoder_ = nullptr;
+        validation_lanes_ = 0;
+        validation_buffers_ = {};
         void* memory = nullptr;
         if (posix_memalign(&memory, kAlignment, ceiling - kFixedAllowance) != 0)
             throw std::bad_alloc();
@@ -293,12 +473,10 @@ private:
         input_ = memory_.get();
         output_ = input_ + kInputBytes;
         const size_t decoder_offset = kInputBytes + kOutputBytes;
-        const size_t decoder_bytes = ZSTD_estimateDStreamSize(kMaxFileBytes);
-        if (ZSTD_isError(decoder_bytes) || decoder_bytes > kMaxFileBytes + (2u << 20))
-            throw std::runtime_error("unbounded replay decoder workspace");
+        const size_t decoder_bytes = DecoderBytes();
         decoder_ = ZSTD_initStaticDStream(memory_.get() + decoder_offset, decoder_bytes);
         if (!decoder_) throw std::runtime_error("cannot initialize replay decoder");
-        const size_t records_offset = (decoder_offset + decoder_bytes + 15u) & ~size_t{15};
+        const size_t records_offset = RecordsOffset();
         capacity_ = (ceiling - kFixedAllowance - records_offset) / (2 * record_bytes);
         records_ = memory_.get() + records_offset;
         scratch_ = records_ + capacity_ * record_bytes;
@@ -321,6 +499,10 @@ private:
     ZSTD_DStream* decoder_ = nullptr;
     uint8_t *records_ = nullptr, *scratch_ = nullptr;
     size_t capacity_ = 0, memory_ceiling_ = 0, record_bytes_ = 0;
+    std::array<ReadBuffers, ReplayWorkers::kLanes> validation_buffers_{};
+    size_t validation_lanes_ = 0;
+    std::array<ReadBuffers, ReplayWorkers::kLanes> input_buffers_{};
+    size_t input_lanes_ = 0;
 };
 
 } // namespace axiom::detail

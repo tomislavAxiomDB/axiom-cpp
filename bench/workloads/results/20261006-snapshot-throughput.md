@@ -273,3 +273,104 @@ Whole process read18,736,443,392B/wrote4,706,304B; ZERO scratch I/O. No CPU
 sampling during this measurement. This verifies average sizing, reuse, growth
 and final trim; it does not complete the remaining M3–M8 functionality matrix.
 Evidence: /mnt/nvme1/axiom-snapshot-recovery.20261006.92jt4ru2.
+
+## Follow-up recovery improvements after commit4784b24
+
+The committed77.917262192s source remains preserved. Two further candidates
+passed the same retained1B model/configuration/routing-byte checks and ten
+recovery gates, with no configuration change or disk scratch:
+
+| Candidate | Reopen seconds | Sampled validation seconds | Final close seconds | Peak RSS KiB | User/system CPU seconds |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| bjyf2qei | 63.834417128 | 3.812615099 | 0.674372882 | 2,420,004 | 133.697481/4.182834 |
+| _guwq41i | 52.040142051 | 3.204531930 | 0.676692209 | 2,420,472 | 132.326237/3.577122 |
+
+bjyf2qei materializes compact numeric slots once, streams fresh packed output,
+keeps radix reduction values local until the lane barrier, and coalesces the
+unpublished map's cardinality observation counter. Exact register/count equality
+is checked against a separate bit-by-bit oracle.
+
+_guwq41i additionally validates independent witness files on the existing four
+workers. Decoder storage is derived from its actual bounded requirements within
+the configured608MiB startup pipeline loan; it is released before construction
+staging. Validation took4.41719s. The held-reader test proves other files can
+still decode and failure drains readers before workspace reuse.
+
+Both preserve all1,310,651,421 routes,1,501,035,056 routing bytes,29 batches,
+45,524,597 records/batch (derived, not a source constant),25,985,024 merges,
+2,001,434 entry allocations,657,946 growths and579,555 final trims. Temporary
+presizing again releases19,245,152B. Each process reads about18.74GB and writes
+about4.70MB of existing catalog/metadata work, with zero recovery scratch I/O.
+These are individual end-to-end measurements, not repeated-trial estimates.
+The RocksDB comparison remains0.488852361s Open plus17.962557220s sampled
+validation; no new competitor/control run was launched.
+
+A prior numeric-slot/streaming candidate yd69gnhq is rejected:147.321372659s,
+despite matching correctness and routing size. Before profiling it had already
+exceeded the accepted77.9s. A subsequent5s/99Hz capture found65.30% of samples in
+a radix setup loop repeatedly publishing adjacent per-lane accumulators. Its
+final time includes that capture. The corrected loop publishes once after a
+register-local reduction; compiled code confirms no stores in the principal loop.
+This identifies the defect; the short capture does not isolate the independent
+streaming-copy benefit. Evidence is retained under that candidate's regression-cpu.
+
+Evidence roots:
+
+- /mnt/nvme1/axiom-snapshot-recovery.20261006.bjyf2qei
+- /mnt/nvme1/axiom-snapshot-recovery.20261006._guwq41i
+- /mnt/nvme1/axiom-snapshot-recovery.20261006.yd69gnhq
+
+Reopen improvement remains active;52.0s is not declared comparable to RocksDB's
+Open. The parent M3–M8 functionality/performance objective remains unfinished.
+
+Further candidate f_jh61hy passed at50.950624256s, a2.09% single-run reduction
+from52.040142051s. It replaces file-ordinal radix passes with one group reversal,
+then stable-sorts slots. Ten recovery gates and the same retained-data checks
+passed; all routes/routing bytes,29 batches and allocation/trim counts are exact.
+Peak RSS2,419,812KiB, CPU128.396794user/3.886333system seconds; read18,735,808,512B,
+write4,702,208B. No CPU sampling or scratch I/O. Coarse phase wall times:
+validation4.42324s, construction input16.8528s, sort7.62111s, merge18.5121s,
+trim0.384742s. These phases identify serial construction input as the next target.
+Evidence: /mnt/nvme1/axiom-snapshot-recovery.20261006.f_jh61hy.
+
+## Parallel construction input: verified37.028754411s
+
+Candidate wh_lfr18 completed PASS2026-10-06T22:37:25Z on the same retained1B
+post-v3 database. Open37.028754411s, sampled validation3.391374269s and final
+close0.522509904s. This is27.32% below the prior50.950624256s and52.48% below
+the committed77.917262192s, in individual runs without CPU sampling. It does not
+establish RocksDB-equivalent open latency or complete the M3–M8 matrix.
+
+Construction input fell16.8528s ->4.57242s. Existing four workers decoded3450
+whole witness files (1,299,050,857 records) into fixed, disjoint durable-order
+intervals. Twenty-eight crossing files retained the original decoder and exact
+full-batch boundaries. Extra decoder state borrowed idle radix scratch and
+drained before sort/merge reuse; no new thread, allocation loan or disk scratch.
+Other phases: validation4.40905s, sort6.66014s, merge17.9984s, trim0.353208s.
+
+All1,310,651,421 physical routes,1,501,035,056 routing bytes and9.162070292
+bits/entry are exact. The unchanged801,365,636B derived workspace still stages
+45,524,597 eight-byte records per batch across29 batches. All25,985,024 merges,
+23,983,590 allocation reuses,2,001,434 entry allocations,657,946 growths,
+1,325,687 mean presizes and579,555 final trims remain identical. Final trims
+release19,245,152B. Peak RSS2,420,596KiB; CPU121.917434user/3.492828system seconds;
+process read18,736,246,784B/write4,702,208B. The writes are existing metadata
+work; recovery scratch remains zero. Effective configuration/profile unchanged.
+
+Eleven recovery gates passed, including held-reader progress/failure drain,
+scratch exclusion, both radix orientations/record widths and bulk parallel input
+across boundaries for slot/hash compact and wide representations. Both engines'
+shared model/configuration checks and96-reader overlap passed. The new combined
+fixture needed a timeout covering its three exhaustive representation oracles;
+its boundary-only wide case also needed a corrected growth-coverage expectation:
+mean presizing covered the last14records without growth. Dedicated original
+wide/skew growth checks are unchanged. Every new boundary case retains all-key
+lookups, exact counts/HLL/recency and trim checks. Strict source/compile/archive
+receipts verify identical engine binaries and reuse of the ten prior passing
+gates; only the corrected test translation unit was rebuilt. Failed qualification
+packets6xnztm1j and jvo_bcyq remain recorded; neither opened retained1B data.
+
+Evidence: /mnt/nvme1/axiom-snapshot-recovery.20261006.wh_lfr18.
+Binary SHA256:2b652bd1674de42712e291fb30e5805a98f67e245fedb642a5c3591ef354813c.
+Main3201712 and native3206858/startticks173660597 exited; service inactive and
+raw-device permissions restored. No new competitor/control performance run.

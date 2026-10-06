@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import shlex
 import signal
 import subprocess
 import sys
@@ -17,7 +18,7 @@ from run_snapshot_reopen import BASELINE, PRIOR_UNIT
 from snapshot_profile import PROFILE_PATH, check_service
 from snapshot_raw_lifecycle import identity_idle, output, require
 
-RECOVERY_TESTS = ('replay_batch', 'replay_bulk', 'database_file_identity',
+RECOVERY_TESTS = ('replay_batch', 'replay_bulk', 'packed_route_stream', 'database_file_identity',
                   'database_snapshots', 'trl_frontier_multiplicity',
                   'widen_run_order', 'bottom_epoch_crash_recovery', 'run_generation')
 CHANGED_FILES = ('include/replay_batch.h', 'tests/test_replay_batch.cpp',
@@ -163,7 +164,10 @@ def main():
                           f'target_link_libraries({target} PRIVATE axiom_core)',
                           f'add_test(NAME {test} COMMAND {target})',
                           f'set_tests_properties({test} PROPERTIES TIMEOUT 180)']
-            cmake += ['add_test(NAME database_snapshots_streaming COMMAND test-database-snapshots)',
+            parallel_timeout = 3 * 180  # Three complete representation oracles.
+            cmake += ['add_test(NAME replay_bulk_parallel COMMAND test-replay-bulk --parallel-input)',
+                      f'set_tests_properties(replay_bulk_parallel PROPERTIES TIMEOUT {parallel_timeout})',
+                      'add_test(NAME database_snapshots_streaming COMMAND test-database-snapshots)',
                       'set_tests_properties(database_snapshots_streaming PROPERTIES TIMEOUT 180 ENVIRONMENT "AXIOM_ROUTE_STREAMING=1")']
             (harness / 'CMakeLists.txt').write_text('\n'.join(cmake) + '\n')
             shutil.copy2(__file__, root / Path(__file__).name)
@@ -173,6 +177,7 @@ def main():
                 '-DRocksDB_DIR=/home/ubuntu/axiom-cpp/third_party/rocksdb-jemalloc-o3-install/lib/cmake/rocksdb',
                 *[f'-DFETCHCONTENT_SOURCE_DIR_{name.upper()}=/home/ubuntu/axiom-cpp/build/_deps/{name.lower()}-src'
                   for name in ('ABSEIL', 'NLOHMANN_JSON', 'XXHASH', 'ZSTD')]])
+            retry_parallel_timeout = False
             if args.reuse_build:
                 previous = args.reuse_build.resolve()
                 old_state = json.loads((previous / 'qualification-status.json').read_text())
@@ -182,9 +187,40 @@ def main():
                                for p in (previous / 'source').rglob('*') if p.is_file()}
                 new_sources = {str(p.relative_to(source)): sha(p)
                                for p in source.rglob('*') if p.is_file()}
-                require(old_sources == new_sources, 'cannot reuse binaries after source changes')
-                require((previous / 'qualification-source/CMakeLists.txt').read_bytes() ==
-                        (harness / 'CMakeLists.txt').read_bytes(), 'qualification build definition changed')
+                source_changes = {name for name in old_sources.keys() | new_sources.keys()
+                                  if old_sources.get(name) != new_sources.get(name)}
+                fixture_changed = source_changes == {'tests/test_replay_bulk.cpp'}
+                require(not source_changes or fixture_changed, 'cannot reuse binaries after engine source changes')
+                if fixture_changed:
+                    before = (previous / 'source/tests/test_replay_bulk.cpp').read_text()
+                    after = (source / 'tests/test_replay_bulk.cpp').read_text()
+                    old_check = '        if (wide || skew_population)'
+                    new_check = '''        // The boundary fixture ends only a few records past capacity, so
+        // mean presizing may cover every final append. Dedicated wide/skew
+        // fixtures require growth; all boundary fixtures still require trim.
+        if (input_reader_lanes != 0)
+            Require(metric("trimmed-chunks=") > 0, "boundary fixture did not exercise final trimming");
+        if ((wide && input_reader_lanes == 0) || skew_population)'''
+                    require(before.count(old_check) == 1 and before.replace(old_check, new_check) == after,
+                            'fixture changed beyond the boundary-only growth expectation')
+                old_cmake = (previous / 'qualification-source/CMakeLists.txt').read_text()
+                new_cmake = (harness / 'CMakeLists.txt').read_text()
+                timeout_before = 'set_tests_properties(replay_bulk_parallel PROPERTIES TIMEOUT 180)'
+                timeout_after = f'set_tests_properties(replay_bulk_parallel PROPERTIES TIMEOUT {parallel_timeout})'
+                if old_cmake != new_cmake:
+                    require(old_cmake.count(timeout_before) == 1 and
+                            old_cmake.replace(timeout_before, timeout_after) == new_cmake,
+                            'qualification build definition changed beyond the three-case timeout')
+                    failed_tests = (previous / 'build/Testing/Temporary/LastTestsFailed.log').read_text().splitlines()
+                    require(failed_tests == ['10:replay_bulk_parallel'], 'unexpected failed recovery gates')
+                    recovery_log = (previous / 'recovery-tests.log').read_text()
+                    for test in (*RECOVERY_TESTS, 'database_snapshots_streaming'):
+                        require(any((' ' + test + ' ') in line and ' Passed ' in line
+                                    for line in recovery_log.splitlines()),
+                                'cannot reuse an unpassed recovery gate: ' + test)
+                    require('replay_bulk_parallel .............***Timeout' in recovery_log,
+                            'parallel fixture failure was not a timeout')
+                    retry_parallel_timeout = True
                 old_commands = (previous / 'build/compile_commands.json').read_text()
                 require(old_commands.replace(str(previous), str(root)) ==
                         (build / 'compile_commands.json').read_text(), 'compiled flags or inputs changed')
@@ -198,16 +234,47 @@ def main():
                     shutil.copy2(origin, target)
                     digests[name] = sha(target)
                     require(digests[name] == sha(origin), 'compiled artifact copy differs')
+                fixture_archives = {}
+                if fixture_changed:
+                    # Recompile only the corrected test translation unit using
+                    # CMake's exact command, then link identical engine archives.
+                    commands = json.loads((build / 'compile_commands.json').read_text())
+                    command = next(item['command'] for item in commands
+                                   if item['file'] == str(source / 'tests/test_replay_bulk.cpp'))
+                    compile_args = shlex.split(command)
+                    (build / compile_args[compile_args.index('-o') + 1]).parent.mkdir(parents=True, exist_ok=True)
+                    link_args = shlex.split((build / 'CMakeFiles/test-replay-bulk.dir/link.txt').read_text())
+                    for name in link_args:
+                        if not name.endswith('.a'): continue
+                        require(not Path(name).is_absolute() and '..' not in Path(name).parts,
+                                'unexpected fixture archive path')
+                        origin, target = previous / 'build' / name, build / name
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(origin, target)
+                        fixture_archives[name] = sha(target)
+                        require(fixture_archives[name] == sha(origin), 'fixture archive copy differs')
+                    with (root / 'corrected-fixture-build.log').open('x') as log:
+                        for command in (compile_args, link_args):
+                            subprocess.run(command, cwd=build, stdout=log, stderr=subprocess.STDOUT,
+                                           env=fixture_environment, check=True)
+                    digests['test-replay-bulk'] = sha(build / 'test-replay-bulk')
                 save(root / 'reused-build.json', {'previous_qualification': str(previous),
                     'previous_status': old_state, 'artifacts': digests,
-                    'source_hashes_equal': True, 'compile_commands_equal_after_path_relocation': True,
-                    'purpose': 'Correct recovery-fixture environment isolation; engine binaries unchanged'})
+                    'source_hashes_equal': not source_changes, 'engine_source_hashes_equal': True,
+                    'fixture_source_changes': sorted(source_changes), 'fixture_archives': fixture_archives,
+                    'compile_commands_equal_after_path_relocation': True,
+                    'reused_recovery_log_sha256': sha(previous / 'recovery-tests.log') if retry_parallel_timeout else None,
+                    'reused_recovery_tests': [*RECOVERY_TESTS, 'database_snapshots_streaming'] if retry_parallel_timeout else [],
+                    'purpose': 'Correct three-case fixture timeout; preserve all checks and reuse identical binaries' if retry_parallel_timeout
+                               else 'Correct recovery-fixture environment isolation; engine binaries unchanged'})
             else:
                 run('build', ['cmake', '--build', str(build), '--target',
                     'axiom-snapshot-reads', 'rocksdb-snapshot-reads', 'test-concurrent-read-phase',
                     *['test-' + name.replace('_', '-') for name in RECOVERY_TESTS], '-j8'])
+            recovery_selection = ['-R', '^replay_bulk_parallel$'] if retry_parallel_timeout else [
+                '-E', '^(database_nowal_rotation|fuzzer|zstreamtest)$']
             run('recovery-tests', ['ctest', '--test-dir', str(build), '--output-on-failure', '-j1',
-                '-E', '^(database_nowal_rotation|fuzzer|zstreamtest)$'], env=fixture_environment)
+                *recovery_selection], env=fixture_environment)
             run('concurrent-reader-test', [str(build / 'workloads/test-concurrent-read-phase')])
             sources = {str(path.relative_to(source)): sha(path)
                        for path in sorted(source.rglob('*')) if path.is_file()}

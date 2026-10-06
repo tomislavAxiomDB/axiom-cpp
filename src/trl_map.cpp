@@ -2882,6 +2882,7 @@ bool TRLMap::Replay() {
         uint64_t max_seq = 0;
         uint64_t compressed_bytes = 0;
         uint64_t records = 0;
+        uint64_t first_record = 0;
         uint32_t min_known_bits = 65;
         uint32_t level_index = 0;
     };
@@ -2966,33 +2967,65 @@ bool TRLMap::Replay() {
     std::unordered_map<uint16_t, uint32_t> route_min_known_bits;
     std::vector<ReplayFile> valid_files;
     valid_files.reserve(candidates.size());
-    for (ReplayFile file : candidates) {
-        uint64_t count = 0;
-        uint32_t min_bits = 65;
-        try {
-            workspace.ReadFile(file.path, file.compressed_bytes, minimum_replay_bits,
-                [&](uint64_t hash, uint32_t num_bits) {
-                    ObserveDistinctHashPrefix(hash, num_bits);
-                    ++count;
-                    min_bits = std::min(min_bits, num_bits);
-                });
-        } catch (const std::exception& error) {
-            std::cerr << "[trl-replay] invalid sidecar: " << file.path
-                      << ": " << error.what() << std::endl;
+    workspace.PrepareValidation(replay_pipeline_bytes_);
+    const auto validation_started = std::chrono::steady_clock::now();
+    const size_t validation_lanes = workspace.validation_lanes();
+    std::vector<std::exception_ptr> validation_errors(candidates.size());
+    std::array<uint64_t, detail::ReplayWorkers::kLanes> observations{};
+    workers.Run([&](size_t lane) {
+        if (lane >= validation_lanes) return;
+        uint64_t distinct_observations = 0;
+        for (size_t index = lane; index < candidates.size(); index += validation_lanes) {
+            auto& file = candidates[index];
+            uint64_t count = 0;
+            uint32_t min_bits = 65;
+            try {
+                workspace.ReadFileOnLane(lane, file.path, file.compressed_bytes, minimum_replay_bits,
+                    [&](uint64_t hash, uint32_t num_bits) {
+                        if (num_bits >= kDistinctHllPrecision) {
+                            UpdateDistinctHashRegister(hash, num_bits);
+                            ++distinct_observations;
+                        }
+                        ++count;
+                        min_bits = std::min(min_bits, num_bits);
+                    });
+                file.records = count;
+                file.min_known_bits = min_bits;
+            } catch (...) {
+                validation_errors[index] = std::current_exception();
+            }
+        }
+        // No per-record shared counter or adjacent per-lane stores. The map
+        // remains unpublished until all independent readers have drained.
+        observations[lane] = distinct_observations;
+    });
+    for (uint64_t count : observations)
+        distinct_hll_observations_.fetch_add(count, std::memory_order_relaxed);
+    for (size_t index = 0; index < candidates.size(); ++index) {
+        auto& file = candidates[index];
+        if (validation_errors[index]) {
+            std::cerr << "[trl-replay] invalid sidecar: " << file.path;
+            try { std::rethrow_exception(validation_errors[index]); }
+            catch (const std::exception& error) { std::cerr << ": " << error.what(); }
+            catch (...) { std::cerr << ": unknown validation failure"; }
+            std::cerr << std::endl;
             ok = false;
             continue;
         }
-        file.records = count;
-        file.min_known_bits = min_bits;
-        replayed_hashes += count;
-        route_counts[file.route_value] += count;
-        if (count != 0) {
+        replayed_hashes += file.records;
+        route_counts[file.route_value] += file.records;
+        if (file.records != 0) {
             auto [it, inserted] = route_min_known_bits.emplace(
-                file.route_value, min_bits);
-            if (!inserted) it->second = std::min(it->second, min_bits);
+                file.route_value, file.min_known_bits);
+            if (!inserted) it->second = std::min(it->second, file.min_known_bits);
         }
         valid_files.push_back(std::move(file));
     }
+    std::cerr << "[trl-replay-validation] files=" << candidates.size()
+              << " validation-lanes=" << validation_lanes
+              << " workspace-ceiling=" << workspace.memory_ceiling()
+              << " seconds=" << std::chrono::duration<double>(
+                     std::chrono::steady_clock::now() - validation_started).count() << std::endl;
 
     // PutHashBatchDirect prepends each replayed witness. Replay durable runs
     // oldest-to-newest so the materialized alias runs remain newest-first.
@@ -3069,6 +3102,9 @@ bool TRLMap::Replay() {
     // Files arrive oldest-first and each batch sorts newest-first within a
     // slot, so prepending the batch preserves recency across both boundaries.
     uint64_t batches = 0;
+    uint64_t parallel_files = 0, parallel_records = 0, boundary_files = 0;
+    size_t input_lanes = 0;
+    double input_seconds = 0, sort_seconds = 0, merge_seconds = 0, trim_seconds = 0;
     struct alignas(64) ReplayStats {
         uint64_t merges = 0, reuses = 0, allocations = 0, grows = 0;
         uint64_t presizes = 0, trims = 0, trimmed_bytes = 0;
@@ -3083,7 +3119,12 @@ bool TRLMap::Replay() {
         if (valid_files.size() > UINT32_MAX)
             throw std::runtime_error("too many routing witness files");
         const Layout& replay_layout = *layout_;
+        uint64_t next_record = 0;
         for (auto& file : valid_files) {
+            file.first_record = next_record;
+            if (file.records > UINT64_MAX - next_record)
+                throw std::runtime_error("replay record offsets overflow");
+            next_record += file.records;
             uint64_t ignored_slot = 0;
             (void)GlobalSlotForHashAndValueWithLevels(0, file.route_value,
                 replay_layout.levels, &file.level_index, &ignored_slot);
@@ -3091,14 +3132,23 @@ bool TRLMap::Replay() {
         const unsigned file_bits = valid_files.size() <= 1 ? 0 :
             64u - static_cast<unsigned>(__builtin_clzll(valid_files.size() - 1));
         const uint64_t file_mask = file_bits == 0 ? 0 : (uint64_t{1} << file_bits) - 1;
-        unsigned precision = 0;
-        for (const auto& level : replay_layout.levels)
+        unsigned precision = 0, suffix_bits = 0;
+        uint64_t highest_slot = 0;
+        for (const auto& level : replay_layout.levels) {
             precision = std::max(precision,
                 unsigned(level.cfg.bitSpacePower) + unsigned(level.cfg.lookaheadBits));
-        // Only the hash prefix consumed by the recovered geometry matters.
-        // Put the file ordinal in unused LOW hash bits, preserving every bit
-        // that slot/suffix extraction reads. Wide geometries retain full hashes.
-        const bool compact = precision + file_bits <= 64;
+            suffix_bits = std::max(suffix_bits, unsigned(level.cfg.lookaheadBits));
+            highest_slot = std::max(highest_slot, level.baseSlot + level.slotCount - 1);
+        }
+        const unsigned slot_bits = highest_slot == 0 ? 0 :
+            64u - static_cast<unsigned>(__builtin_clzll(highest_slot));
+        // Materialize the numeric slot once, before sorting. A compact tuple
+        // contains (global slot, durable file ordinal, lookahead); each radix
+        // pass then needs shifts instead of dependent file/level table probes.
+        // If the tuple is too wide, retain the prior compact hash representation
+        // whenever it fits, so this optimization never enlarges staging records.
+        const bool direct_slots = slot_bits + file_bits + suffix_bits <= 64;
+        const bool compact = direct_slots || precision + file_bits <= 64;
         workspace.Prepare(replay_pipeline_bytes_, replayed_hashes, compact);
         std::vector<size_t> average_heap(replay_layout.levels.size());
         for (size_t index = 0; index < replay_layout.levels.size(); ++index) {
@@ -3118,11 +3168,17 @@ bool TRLMap::Replay() {
                   << " workspace-ceiling=" << workspace.memory_ceiling()
                   << " batch-records=" << workspace.capacity()
                   << " record-bytes=" << workspace.record_bytes()
+                  << " record-encoding=" << (direct_slots ? "slot" : compact ? "hash" : "wide")
                   << " workers=" << detail::ReplayWorkers::kLanes << std::endl;
-        const auto build = [&](auto* record_type) {
+        const auto build = [&](auto* record_type, auto direct_tag) {
         using Record = std::remove_pointer_t<decltype(record_type)>;
+        constexpr bool direct = decltype(direct_tag)::value;
+        const unsigned slot_shift = file_bits + suffix_bits;
+        const uint64_t suffix_mask = suffix_bits == 64 ? UINT64_MAX :
+            (uint64_t{1} << suffix_bits) - 1;
         const auto file_for = [&](const Record& record) -> uint32_t {
-            if constexpr (std::is_same_v<Record, uint64_t>) return record & file_mask;
+            if constexpr (direct) return (record >> suffix_bits) & file_mask;
+            else if constexpr (std::is_same_v<Record, uint64_t>) return record & file_mask;
             else return record.file;
         };
         const auto hash_for = [](const Record& record) -> uint64_t {
@@ -3130,9 +3186,12 @@ bool TRLMap::Replay() {
             else return record.hash;
         };
         const auto slot_for = [&](const Record& record) {
+            if constexpr (direct) return record >> slot_shift;
+            else {
             const auto& file = valid_files[file_for(record)];
             const auto& level = replay_layout.levels[file.level_index];
             return level.baseSlot + (hash_for(record) >> (64 - level.cfg.bitSpacePower));
+            }
         };
         const auto chunk_for = [&](const Record& record) {
             return TrlSlotChunkIndex(slot_for(record));
@@ -3171,6 +3230,10 @@ bool TRLMap::Replay() {
                 // overwritten. No per-entry expansion or whole-chunk memset.
                 uint32_t src_entry = 0, dst_entry = 0, old_slot_cursor = 0;
                 const detail::PackedRouteRunCopyLayout copy_layout(bits);
+                // Both fresh allocations and the idle radix half are disjoint
+                // from the resident payload. Emit bytes once, accumulating
+                // partial words in registers instead of rewriting boundaries.
+                detail::PackedRouteStreamWriter<> output(destination);
                 const auto count_old_runs_before = [&](uint32_t end_slot) {
                     uint32_t runs = 0;
                     while (old_slot_cursor < end_slot) {
@@ -3188,8 +3251,8 @@ bool TRLMap::Replay() {
                 const auto copy_old_runs = [&](uint32_t runs) {
                     if (!runs) return;
                     if (copy_layout.supported()) {
-                        const auto span = detail::CopyPackedRouteRuns(destination,
-                            size_t{dst_entry} * bits, source, size_t{src_entry} * bits,
+                        const auto span = detail::CopyPackedRouteRunsToStream(output,
+                            source, size_t{src_entry} * bits,
                             old_count - src_entry, runs, copy_layout);
                         if (span.runends != runs)
                             throw std::runtime_error("replay resident run underrun");
@@ -3223,15 +3286,18 @@ bool TRLMap::Replay() {
                         const uint8_t lookahead = level.cfg.lookaheadBits;
                         const uint8_t width = std::min<uint8_t>(lookahead,
                             level.value_widths[file.route_value - level.cfg.valueMin]);
-                        const uint64_t suffix = lookahead == 0 ? 0 :
-                            ExtractLookahead(hash_for(records[i]), level.cfg.bitSpacePower,
-                                             lookahead, lookaheadConsumed_) >> (lookahead - width);
+                        const uint64_t full_suffix = [&] {
+                            if constexpr (direct) return records[i] & suffix_mask;
+                            else return ExtractLookahead(hash_for(records[i]), level.cfg.bitSpacePower,
+                                                         lookahead, lookaheadConsumed_);
+                        }();
+                        const uint64_t suffix = full_suffix >> (lookahead - width);
                         const uint64_t value = file.route_value - level.cfg.valueMin;
                         const size_t offset = size_t{dst_entry++} * bits;
                         if (bits <= 64) {
                             const uint64_t packed = runend | (suffix << 1) |
                                 (level.cfg.valueBits == 0 ? 0 : (value << (1 + lookahead)));
-                            detail::StorePackedRouteWord(destination, offset, packed, bits);
+                            output.Append(packed, bits);
                         } else {
                             PackBits(destination, offset, runend, 1);
                             PackBits(destination, offset + 1, suffix, lookahead);
@@ -3246,6 +3312,7 @@ bool TRLMap::Replay() {
                 copy_old_runs(count_old_runs_before(kTrlSlotsPerChunk));
                 if (src_entry != old_count || dst_entry != elements)
                     throw std::runtime_error("replay route conservation failed");
+                if (copy_layout.supported()) output.Finish();
                 const size_t used_bits = size_t{elements} * bits;
                 const size_t used_bytes = (used_bits + 7) / 8;
                 if (used_bits & 7)
@@ -3272,9 +3339,16 @@ bool TRLMap::Replay() {
             return reuse;
         };
         size_t populated = 0;
+        size_t batch_first_file = 0;
+        uint64_t batch_first_offset = 0;
         const auto apply_batch = [&] {
             if (!populated) return;
-            workspace.Sort<Record>(populated, slot_for, file_for);
+            const auto sort_started = std::chrono::steady_clock::now();
+            workspace.SortGroupedFiles<Record>(populated, slot_for,
+                batch_first_file, batch_first_offset, valid_files.size(),
+                [&](size_t file) { return valid_files[file].records; });
+            const auto sort_finished = std::chrono::steady_clock::now();
+            sort_seconds += std::chrono::duration<double>(sort_finished - sort_started).count();
             auto* records = workspace.Records<Record>();
             std::array<size_t, detail::ReplayWorkers::kLanes + 1> cuts{};
             cuts.back() = populated;
@@ -3293,38 +3367,120 @@ bool TRLMap::Replay() {
                     first = end;
                 }
             });
+            size_t remaining = populated;
+            while (remaining != 0) {
+                if (batch_first_file >= valid_files.size())
+                    throw std::runtime_error("replay batch file cursor overflow");
+                const uint64_t file_records = valid_files[batch_first_file].records;
+                const size_t used = static_cast<size_t>(
+                    std::min<uint64_t>(remaining, file_records - batch_first_offset));
+                remaining -= used;
+                batch_first_offset += used;
+                if (batch_first_offset == file_records) {
+                    ++batch_first_file;
+                    batch_first_offset = 0;
+                }
+            }
             populated = 0;
             ++batches;
+            merge_seconds += std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - sort_finished).count();
             if (batches % 8 == 0)
                 std::cerr << "[trl-replay-progress] batches=" << batches
                           << " records=" << batches * workspace.capacity()
                           << " total=" << replayed_hashes << std::endl;
         };
-        for (size_t index = 0; index < valid_files.size(); ++index) {
+        const auto encode = [&](uint64_t hash, size_t index, const auto& level) -> Record {
+            if constexpr (direct) {
+                const uint64_t slot = level.baseSlot + (hash >> (64 - level.cfg.bitSpacePower));
+                const uint64_t suffix = ExtractLookahead(hash, level.cfg.bitSpacePower,
+                    level.cfg.lookaheadBits, lookaheadConsumed_);
+                return (slot << slot_shift) | (uint64_t{index} << suffix_bits) | suffix;
+            } else if constexpr (std::is_same_v<Record, uint64_t>)
+                return (hash & ~file_mask) | index;
+            else return {hash, static_cast<uint32_t>(index)};
+        };
+        for (size_t index = 0; index < valid_files.size();) {
+            // Whole files fill predetermined, disjoint intervals in durable
+            // order. Extra decoders temporarily occupy the idle sort half;
+            // every reader drains before sorting or merging may reuse it.
+            size_t end = index, count = 0;
+            const size_t available = workspace.capacity() - populated;
+            while (end < valid_files.size() && valid_files[end].records <= available - count) {
+                count += static_cast<size_t>(valid_files[end].records);
+                ++end;
+            }
+            if (end != index) {
+                const auto input_started = std::chrono::steady_clock::now();
+                auto* output = workspace.Records<Record>() + populated;
+                const uint64_t first_record = valid_files[index].first_record;
+                std::atomic<size_t> next_file{index};
+                input_lanes = std::max(input_lanes, workspace.RunFileReaders([&](size_t lane, size_t) {
+                    for (;;) {
+                        const size_t file_index = next_file.fetch_add(1, std::memory_order_relaxed);
+                        if (file_index >= end) break;
+                        const auto& file = valid_files[file_index];
+                        const auto& level = replay_layout.levels[file.level_index];
+                        auto* destination = output + (file.first_record - first_record);
+                        uint64_t observed = 0;
+                        workspace.ReadFileOnInputLane(lane, file.path, file.compressed_bytes,
+                            minimum_replay_bits, [&](uint64_t hash, uint32_t) {
+                                if (observed == file.records)
+                                    throw std::runtime_error("routing witness grew during replay");
+                                destination[observed++] = encode(hash, file_index, level);
+                            });
+                        if (observed != file.records)
+                            throw std::runtime_error("routing witness changed during replay");
+                    }
+                }));
+                input_seconds += std::chrono::duration<double>(
+                    std::chrono::steady_clock::now() - input_started).count();
+                parallel_files += end - index;
+                parallel_records += count;
+                replayed_files += end - index;
+                populated += count;
+                index = end;
+                if (populated == workspace.capacity()) apply_batch();
+                continue;
+            }
+            // Keep a crossing file's decoder outside both radix halves. Its
+            // callback can flush an exactly full batch, then resume decoding
+            // into the next one. No capacity or file boundary is rounded down.
             const auto& file = valid_files[index];
+            const auto& level = replay_layout.levels[file.level_index];
             uint64_t observed = 0;
+            auto* output = workspace.Records<Record>();
+            const auto input_started = std::chrono::steady_clock::now();
+            const double apply_before = sort_seconds + merge_seconds;
             workspace.ReadFile(file.path, file.compressed_bytes, minimum_replay_bits,
                 [&](uint64_t hash, uint32_t) {
                     if (observed == file.records)
                         throw std::runtime_error("routing witness grew during replay");
-                    if constexpr (std::is_same_v<Record, uint64_t>)
-                        workspace.Records<Record>()[populated++] = (hash & ~file_mask) | index;
-                    else
-                        workspace.Records<Record>()[populated++] = {hash, static_cast<uint32_t>(index)};
+                    output[populated++] = encode(hash, index, level);
                     ++observed;
-                    if (populated == workspace.capacity()) apply_batch();
+                    if (populated == workspace.capacity()) {
+                        apply_batch();
+                        output = workspace.Records<Record>();
+                    }
                 });
+            input_seconds += std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - input_started).count() -
+                (sort_seconds + merge_seconds - apply_before);
             if (observed != file.records)
                 throw std::runtime_error("routing witness changed during replay");
             ++replayed_files;
+            ++boundary_files;
+            ++index;
         }
         apply_batch();
         };
-        if (compact) build(static_cast<uint64_t*>(nullptr));
-        else build(static_cast<detail::ReplayBatchRecord*>(nullptr));
+        if (direct_slots) build(static_cast<uint64_t*>(nullptr), std::true_type{});
+        else if (compact) build(static_cast<uint64_t*>(nullptr), std::false_type{});
+        else build(static_cast<detail::ReplayBatchRecord*>(nullptr), std::false_type{});
         // Every route is now installed. Drop the temporary average reservation
         // before returning from Open; no excess capacity survives into operation.
         // Each lane owns disjoint chunks and no entry pin spans Rinne realloc.
+        const auto trim_started = std::chrono::steady_clock::now();
         workers.Run([&](size_t lane) {
             for (uint64_t index = replay_layout.num_chunks * lane / detail::ReplayWorkers::kLanes;
                  index < replay_layout.num_chunks * (lane + 1) / detail::ReplayWorkers::kLanes; ++index) {
@@ -3348,10 +3504,18 @@ bool TRLMap::Replay() {
         for (const auto& [value, count] : route_counts)
             if (value < kTrlMaxValueId)
                 value_entries_[value].fetch_add(count, std::memory_order_relaxed);
+        trim_seconds = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - trim_started).count();
     } catch (const std::exception& error) {
         ok = false;
         std::cerr << "[trl-replay] construction failed: " << error.what() << std::endl;
     }
+    std::cerr << "[trl-replay-timing] input-seconds=" << input_seconds
+              << " sort-seconds=" << sort_seconds << " merge-seconds=" << merge_seconds
+              << " trim-seconds=" << trim_seconds << std::endl;
+    std::cerr << "[trl-replay-input] input-lanes=" << input_lanes
+              << " parallel-files=" << parallel_files << " parallel-records=" << parallel_records
+              << " boundary-files=" << boundary_files << std::endl;
     std::cerr << "[trl-replay-build] chunk-merges="
               << total(&ReplayStats::merges)
               << " batches=" << batches << " batch-records=" << workspace.capacity()
