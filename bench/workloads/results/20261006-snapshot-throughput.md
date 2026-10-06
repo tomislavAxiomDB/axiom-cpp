@@ -1,0 +1,275 @@
+# Aggregate snapshot throughput comparison
+
+Status: PASS for both engines, including model/lifecycle checks and final
+calibration. Comparison completed2026-10-06T19:09:01Z.
+
+Axiom completed/PASS at13:49:20Z:16 measured phases and all five sampled model
+checks, including reopen. RocksDB also passed all16 measured phases and five
+sampled model checks; its final device calibration passed at19:09:01Z.
+This is snapshot-pinned churn (WL-4), not the relational workload (WL-2).
+
+## Workload
+
+Fresh1B records,16-byte keys and128-byte values,16 writers, three retained
+snapshots, two100M point update/delete rounds and a middle100M-key range delete.
+Each read phase uses96 concurrent callers for at least60seconds. Caller-local
+deterministic query prefixes share a generator/distribution across engines;
+completed request sets differ because measurement is time based. Aggregate
+operations/s use shared wall time through the final completion. Every returned
+key/value and expected absence is model checked; separate sampled validation
+checks200K points and1K scan windows per view. MultiGet batches contain64 keys;
+scans seek and return up to16 key/value records. Scan latency includes model
+checking; phase wall time includes all inline model checks. These are closed-loop
+throughput measurements, not an offered-load latency curve.
+
+## Completed throughput measurements
+
+| Operation | Original snapshot | After first churn | After second churn/range delete |
+|---|---:|---:|---:|
+| Get queries/s | 467,633.6 | 464,339.5 | 530,579.0 |
+| MultiGet keys/s | 595,687.9 | 591,783.9 | 675,159.4 |
+| Forward scans/s | 70,284.7 | 75,791.4 | 80,921.8 |
+| Reverse scans/s | 20,733.2 | 42,128.4 | 42,200.8 |
+
+Load: 4,617,494.8 inserts/s in 216.568s.
+Restore190M records: 5,790,429.0 writes/s in 32.813s.
+
+Completed RocksDB read phases:
+
+| Operation | Original snapshot | After first churn | After second churn/range delete |
+|---|---:|---:|---:|
+| Get queries/s | 366,358.3 | 450,765.1 | 467,538.6 |
+| MultiGet keys/s | 375,014.5 | 452,523.0 | 469,042.4 |
+| Forward scans/s | 157,674.8 | 157,546.3 | 1.4643 |
+| Reverse scans/s | 80,410.1 | 93,152.7 | 1.3192 |
+
+RocksDB load:1,792,176.7 inserts/s in557.981s. First/second100M churn rounds:
+1,753,998.4/1,744,421.2 operations/s, versus Axiom2,867,835.4/5,920,452.6.
+RocksDB restored190M records at1,702,550.9 writes/s in111.597s; Axiom was3.40x
+faster for that phase. Axiom's load advantage is2.58x, Get advantage3.0–27.6%
+across views, and MultiGet advantage30.8–58.8%. RocksDB was2.08–2.24x faster
+for historical forward scans and2.21–3.88x faster for historical reverse scans.
+
+RocksDB latest-view forward completed1340 scans/21440 returned records in
+915.127497928s. Mean request time32.040869s; p99 upper bound566.935683s;
+maximum607.873782s. Process read delta1,059,537,423,360bytes. Inline results
+passed the model. The aggregate phase rate includes the long drain and required
+minimum work after the60-second deadline; it is not a claim that all96 callers
+remained continuously active for915seconds. Axiom completed this same workload
+definition at80,921.8 scans/s with a7.102ms maximum. Request counts differ under
+the common time-based protocol; this is not an identical completed-request set.
+
+Latest-view RocksDB reverse completed1360 scans/21760 records in1030.912487417s,
+mean30.641376s, p99 upper532.575945s, maximum601.050241s; process reads increased
+1,059,039,907,840bytes. Axiom measured42,200.8 scans/s, maximum8.515ms.
+
+Reconstructing the completed request ordinals from `caller_calls` and the shared
+`Mix` generator finds132 forward and135 reverse starts inside the deleted range.
+Their distances to the respective range boundary sum to6,639,320,494 and
+6,698,693,320 deleted keys. Measured reads divided by those distances are159.585
+and158.096bytes/key. This strongly supports linear traversal of the deleted
+physical records as the large cost, rather than ordinary per-request seek setup.
+This is an inference from exact request accounting and process I/O, not a CPU
+profile; I/O counters include any background work. The separate latest-view
+validation passed at approximately19:04:54Z:200K point checks and15,985 returned
+scan records,15,587.369seconds (4hours20minutes),799,178,792,448 additional read
+bytes. This correctness pass uses one serial iterator and is not a throughput
+measurement. RocksDB subsequently released its snapshots, restored190M keys,
+and passed both final model checks and final calibration.
+
+Forward/reverse asymmetry is present in the implementation: per-page record
+boundary decoding, repeated forward traversal to select historical versions,
+and forward-only prefetch. Their individual contribution is not profiled. The
+oldest-view scan phases overlapped substantial background writes; their ratio
+must not be presented as a universal reverse-scan penalty.
+
+## Configuration and evidence
+
+### Snapshot retention and proactive compaction
+
+All three snapshots remain registered through every timed read phase. Axiom's
+proactive compaction remains active: engine.log records four completed optional
+folds. Merges retain the versions required by the snapshot boundaries, cap
+tombstone reclamation at the oldest boundary, and disable whole-run deletion
+when their inputs still need history. Merging can consolidate runs while keeping
+multiple versions within a run; fewer routing entries do not prove that those
+versions were reclaimed. Both engines use the same snapshot schedule.
+
+This driver does not measure read throughput after snapshot release. It proves
+performance with retained history, not fully reclaimed/unpinned performance.
+Retention can affect scan work and compaction benefit, but its share of the
+measured difference has not been isolated. The timed read measurements preceded
+the separate serial latest-view validation, which passed at approximately19:04:54Z.
+
+### Scan path differences from historical YCSB
+
+The historical frozen YCSB Axiom binding calls `Database::Scan(start, count)`
+with the requested result count and reuses its thread-local result buffer. This
+snapshot driver reuses one native iterator per caller, calls `Seek`, and consumes
+up to16 records with `Next` (or the reverse equivalents). In the tested Axiom
+implementation, `Seek` calls `ScanOnce` for one record; the first `Next` calls it
+again and fills a16KiB result buffer, potentially decoding/copying more records
+than the caller consumes. The repeated scan setup and unused results are concrete
+additional work; their share of the measured gap has not been profiled.
+
+The frozen YCSB RocksDB binding constructs and destroys a native iterator for
+each scan. Here RocksDB reuses the caller's iterator across requests, as Axiom
+does, and `Next` advances that native cursor. This removes per-request iterator
+construction for RocksDB. Retained historical snapshots, churn, range deletion,
+record encoding and scan lengths also differ from historical YCSB; these runs
+cannot establish a regression in the historical bulk-Scan path.
+
+RocksDB completed forward scans at157674.8/s forv0 and157546.3/s forv1,
+versus Axiom70284.7/s and75791.4/s. Reverse rates were80410.1/s and93152.7/s,
+versus20733.2/s and42128.4/s. These are view-specific results. The latest-view
+RocksDB forward phase completed with the severe elapsed-time/latency cost
+reported above after the100M-key range deletion. A three-second process-counter
+sample during that phase measured4.426GB of reads and15.68 CPU-seconds;
+the process was doing substantial work. No profile or engine change was made.
+
+### Preserved profiles
+
+Both engines retain the established production profiles. Axiom uses glibc and
+raw first2TiB of/dev/nvme2n1; RocksDB uses its existing jemalloc build and
+filesystem/mnt/nvme1. Memory settings remain native to each established profile;
+no matched-device or matched-total-memory claim is made. No allocator, background
+worker, FPR, cache, compaction geometry, storage or process-limit change.
+
+RocksDB filesystem calibration passed the runner's internal checks before and
+after the arm, but the device did not return identical rates:
+
+| Calibration (throughput in MiB/s) | Before | After |
+|---|---:|---:|
+| Read only | 382.6 | 347.2 |
+| Write only | 3267.4 | 2913.5 |
+| Combined read/write | 3312.7 | 2107.5 |
+| Read p99, read only | 293us | 342us |
+| Read p99, concurrent writes | 831us | 913us |
+
+The combined rate fell36.4%; this limits claims about stationary device
+performance across the five-hour RocksDB arm. Its contribution to individual
+phase differences is not isolated. No replacement control or retry was run.
+Axiom preserves its established raw-device protocol without filesystem fiocal;
+these calibrations are not a matched-device comparison.
+
+The tested engine source is the qualified scan-fix packet4xkuuvno. Later M6/M7
+feature code is excluded from this frozen snapshot comparison. Only the shared
+workload and lifecycle tooling changed. The old single-reader measurements do
+not establish aggregate capacity and are superseded for this purpose.
+
+Run root: `/mnt/nvme1/axiom-snapshot-throughput.20261006.ide_rx2y`.
+Unit: `axiom-ycsb-eval-static-snapshot-throughput-ide-rx2y.service`.
+Main PID3002904, started2026-10-06T13:08:55Z. Axiom native3003039/ticks170260388.
+The service completed PASS and is inactive with MainPID0. Axiom's raw device
+permissions were restored to root:disk0660. No stop request applied to this run.
+The12:56:30 stop belonged only tox9w92995.
+
+All six native/model qualification cases and seven configuration tests per
+engine passed. A deterministic concurrency test proved96 simultaneous entries
+and checked exact accounting, duration extension and error propagation.
+
+Parent M3-M8 functionality/performance proof remains unfinished. After this
+pair, relational and graph workload coverage is still required; do not return
+an aggregate KV result as proof of either workload.
+
+Axiom reopen:1320.087s (22minutes), with reopened model validation PASS in3.197s.
+HWM2.593GiB; SST213,983,977,472bytes; allocated/raw-file total225,314,865,152bytes.
+Physical routes1,310,651,421 before close and after reopen. Reopened routing9.162
+bits per physical entry excluding fences. No reclamation errors; no live snapshots.
+This does not establish complete history reclamation after snapshot release.
+
+The user challenged reopen time. One targeted5-second99Hz CPU sample during
+reopen (1093 samples, zero lost; three short-lived thread attachment races)
+shows repeated packed-entry copy/store (~40%) and chunk-storage deallocation
+(26.5%) dominating. Replay inserts small batches into the general mutation path,
+rebuilding existing chunks repeatedly. The raw-read-bandwidth explanation is
+rejected. Configuration was unchanged; an initial unprivileged perf attempt
+failed before samples and a target-only privileged capture succeeded. Reopen time
+includes this brief capture; all measured throughput phases predate it. This is
+cause evidence, not a delivered recovery fix.
+
+Recovery candidate jgwvtpg4 started isolated qualification after this comparison
+completed. Its retained-database reopen result is separate evidence; it does not
+replace or rewrite the original1320.087s measurement in this table.
+
+RocksDB reopen completed in0.488852361s, followed by17.962557220s of sampled
+validation, both PASS. Its earlier multi-hour delay was the deleted-range scan
+validation, not reopen. Restored-data validation before close took22.903735736s.
+Final close took0.065153057s. Peak RSS was5,176,004KiB (4.936GiB); SST bytes
+170,605,848,407 and total directory bytes170,631,469,327. Final resources report
+zero snapshots, zero background errors and zero pending compaction bytes.
+
+Axiom used47.5% less peak process RSS in this pair, while its final measured
+storage was larger. These are established native profiles on different storage
+backends/devices, with different time spent in validation and different amounts
+of work completed by the time-based read phases. The pair does not establish
+equal-budget performance, steady-state space amplification, or a general
+performance ranking. The unusually slow deleted-range case is kept separate
+from historical scans and ordinary point operations.
+
+Separate recovery candidate yr084pba completed PASS: reopen528.757004584s,
+validation3.933668587s,1,310,651,421 physical routes, routing1,501,035,056B
+(9.162070292 bits/physical entry), HWM1,930,556KiB. This is2.4966x faster
+than the original reopen, but wrote/read47,183,451,156B of temporary partitions
+(three12-byte passes per route). It is rejected as the recovery solution; the
+next candidate uses CPU batches and no disk scratch. No original result is
+replaced. Evidence: /mnt/nvme1/axiom-snapshot-recovery.20261006.yr084pba.
+
+RocksDB's0.488852361s Open included eager index/Bloom metadata loading:
+max_open_files=-1, cache_index_and_filter_blocks=false, default16 file-opening
+threads in the local9.11.2 source. Its reopen process-read delta was2,684,906,496B
+(~5.49GB/s), and that metadata resides outside the64KiB data block cache.
+
+CPU-batch candidate i_1io25k completed PASS: reopen336.683736078s (3.92085x
+original;1.57048x rejected scratch candidate), validation3.095778025s,
+zero scratch I/O. All1,310,651,421 routes and routing bytes/BPE preserved.
+Whole candidate read18,747,973,632B, wrote4,702,208B, HWM2,022,196KiB.
+A5-second99Hz CPU sample during reopen captured1915 samples/0 lost and
+found allocation plus packed chunk merge/copy dominant. It still made483M
+chunk merges. This is an intermediate result; the next authorized startup
+workspace borrows the608MiB pipeline plus one bit per physical route.
+Evidence: /mnt/nvme1/axiom-snapshot-recovery.20261006.i_1io25k.
+
+Larger CPU-batch candidate9m0ad6rm completed PASS: reopen80.700377505s,
+validation3.407389993s, close0.599247887s. This is16.3579x faster than the
+original1320.086586768s, and4.171x faster than i_1io25k. The user authorized
+startup staging equal to the608MiB memtable pipeline plus one bit per physical
+route:801,365,636B here. Compact8-byte records yield45,524,597 records/batch,
+29 batches and25,985,024 chunk merges (159,245 allocation reuses).
+All1,310,651,421 physical routes,1,501,035,056 routing bytes and9.162070292
+bits/entry are preserved. ZERO scratch I/O. Whole candidate read18,736,078,848B,
+wrote4,706,304B, HWM2,470,908KiB (2.356GiB), user180.704847s/system13.397984s.
+No CPU profiler ran during this measurement. Required recovery/model/profile
+qualifications passed; separate cross-batch allocation-reuse regression passed.
+The original comparison is unchanged. Evidence:
+/mnt/nvme1/axiom-snapshot-recovery.20261006.9m0ad6rm and
+/mnt/nvme1/axiom-replay-reuse-regression.20261006.yxln46w2.
+
+Capacity-credit candidate _2pkr_6g completed correctness PASS but is rejected
+for performance:149.823307113s reopen versus80.700377505s for9m0ad6rm.
+Workspace stayed801,365,636B but reserving163,831,428B for anticipatory capacity
+reduced staging to637,534,208B and batches to35,285,133 records:38 batches,
+32,833,536 chunk merges,18,357,094 allocations,17,013,606 growths and
+16,406,176 capacity denials. It trimmed579,555 chunks and returned all credits.
+Exact1,310,651,421 routes and1,501,035,056 routing bytes remained unchanged;
+model validation3.312730194s, final close0.562369532s. ZERO scratch I/O.
+No CPU profiling was performed; this does not isolate the cost of extra batches
+from the credit-accounting overhead. Source and evidence are preserved at
+/mnt/nvme1/axiom-snapshot-recovery.20261006._2pkr_6g. The successor restores the
+original staging implementation and applies per-level average sizing directly.
+
+Average-presizing candidate92jt4ru2 completed PASS: reopen77.917262192s versus
+80.700377505s for9m0ad6rm, a3.45% improvement in this single candidate run.
+No repeated-trial speedup claim is made. Relative to original1320.086586768s,
+this is16.9422x faster. The configured profile and complete batch workspace
+implementation match9m0ad6rm; capacity remains data/configuration derived.
+Twenty-nine batches performed25,985,024 merges. Entry allocations dropped from
+25,825,779 to2,001,434;657,946 were growth allocations (2.532% of merges).
+Presizing occurred1,325,687 times; final trimming shrank579,555 allocations by
+19,245,152B. All1,310,651,421 routes and1,501,035,056 routing bytes remain exact.
+Model validation2.959314859s and close0.55520059s passed. HWM2,421,040KiB
+(2.309GiB), below9m0ad6rm's2,470,908KiB. CPU user172.407314s/system7.863931s.
+Whole process read18,736,443,392B/wrote4,706,304B; ZERO scratch I/O. No CPU
+sampling during this measurement. This verifies average sizing, reuse, growth
+and final trim; it does not complete the remaining M3–M8 functionality matrix.
+Evidence: /mnt/nvme1/axiom-snapshot-recovery.20261006.92jt4ru2.

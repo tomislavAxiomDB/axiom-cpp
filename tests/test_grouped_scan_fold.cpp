@@ -1,3 +1,4 @@
+#include "compaction_retirement_gate.h"
 // Complete multi-tier streaming folds: real route ownership, overwrite
 // visibility, fixed destination capacity, old-reader leases and recovery.
 #include "bucket_id_allocator.h"
@@ -22,6 +23,7 @@
 
 namespace axiom {
 struct GroupedScanFoldTestPeer {
+    static inline std::shared_ptr<const BucketMetadata> pinned_image;
     static bool Closing(const Database& db) {
         return db.optional_compaction_closed_.load(std::memory_order_acquire);
     }
@@ -76,13 +78,16 @@ struct GroupedScanFoldTestPeer {
                 return p.first_source_tier==1 && p.source_tier==last && p.grow_resident;
             })) throw std::runtime_error("complete multi-tier candidate missing");
     }
-    static void Pin(Database& db,uint16_t id) {
+    static void PinAndInspect(Database& db,uint16_t id) {
         std::shared_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
         if (!db.bucket_metadata_.count(id)) throw std::runtime_error("missing resident pin");
-        db.bucket_reader_refs_[id].fetch_add(1);
+        if (pinned_image) throw std::runtime_error("overlapping test pins");
+        pinned_image = db.bucket_metadata_.at(id);
+        test::CompactionRetirementGate::Arm(db.config_.data_directory, pinned_image->bucket_id);
     }
-    static void Release(Database& db,uint16_t id) {
-        db.bucket_reader_refs_[id].fetch_sub(1); db.reader_quiesce_cv_.notify_all();
+    static void Release(Database&, uint16_t) {
+        test::CompactionRetirementGate::Release();
+        pinned_image.reset();
     }
     static bool Published(Database& db,uint16_t id) {
         std::shared_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
@@ -250,7 +255,7 @@ void Run(const fs::path& dir,uint32_t last,bool gap=false) {
     while (std::chrono::steady_clock::now()<busy_end) Scan(db);
     Require(db.IdleFolds()==0,"group bypassed intervening tier owner");
     axiom::GroupedScanFoldTestPeer::Busy(db,gap ? 2 : 1,false);
-    axiom::GroupedScanFoldTestPeer::Pin(db,f.resident); bool pinned=true;
+    axiom::GroupedScanFoldTestPeer::PinAndInspect(db,f.resident); bool pinned=true;
     try {
         Require(Until([&] { Scan(db); return axiom::GroupedScanFoldTestPeer::Published(db,f.resident); }),
             "grouped publication did not complete");
@@ -293,7 +298,7 @@ void Siblings(const fs::path& dir) {
     const auto busy_end=std::chrono::steady_clock::now()+500ms;
     while (std::chrono::steady_clock::now()<busy_end) Scan(db);
     Require(db.IdleFolds()==0,"sibling merge bypassed tier owner");
-    axiom::GroupedScanFoldTestPeer::Pin(db,f.resident); bool pinned=true;
+    axiom::GroupedScanFoldTestPeer::PinAndInspect(db,f.resident); bool pinned=true;
     axiom::GroupedScanFoldTestPeer::Busy(db,tier,false);
     try {
         Require(Until([&] { Scan(db); return axiom::GroupedScanFoldTestPeer::Published(db,f.resident); }),
@@ -398,7 +403,7 @@ void CloseL0(const fs::path& dir,bool required,bool wal) {
 void CloseDrainsClaimedSibling(const fs::path& dir) {
     const auto f=Prepare(dir,2,false,false,true); auto config=Config(dir,true); config.fold_min_runs=2;
     axiom::Database db(config);
-    axiom::GroupedScanFoldTestPeer::Pin(db,f.resident); bool pinned=true;
+    axiom::GroupedScanFoldTestPeer::PinAndInspect(db,f.resident); bool pinned=true;
     std::future<void> close;
     try {
         Require(Until([&] { Scan(db); return axiom::GroupedScanFoldTestPeer::Published(db,f.resident); }),
@@ -408,7 +413,7 @@ void CloseDrainsClaimedSibling(const fs::path& dir) {
         close=std::async(std::launch::async,[&] { db.Shutdown(); });
         Require(Until([&] { return axiom::GroupedScanFoldTestPeer::Closing(db); }),"close boundary missing");
         Require(close.wait_for(0ms)==std::future_status::timeout && !db.CompactionQuiescent(),
-                "close bypassed an admitted job's old-reader lease");
+                "close bypassed an admitted job's outstanding directory sync");
         Require(db.IdleFolds()==1,"close admitted another optional job");
         axiom::GroupedScanFoldTestPeer::Release(db,f.resident); pinned=false;
         Require(close.wait_for(25s)==std::future_status::ready,"admitted sibling failed to drain during close");

@@ -32,7 +32,8 @@ int main() {
                 baseline.Get(TrackedHeapTag::kRouteProducerStaging)
                         .current_requested_bytes + requested ||
             staging_stats.current_usable_bytes < requested ||
-            staging_stats.current_chunk_bytes < requested) {
+            (staged.glibc_chunk_bytes_available ? staging_stats.current_chunk_bytes < requested
+                                               : staging_stats.current_chunk_bytes != 0)) {
             std::cerr << "tracked vector footprint mismatch\n";
             return 1;
         }

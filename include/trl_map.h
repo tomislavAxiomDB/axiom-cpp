@@ -21,6 +21,7 @@
 
 #include "rinne_rt.h"  // Rinne pool allocator C API for per-chunk entries buffers
 #include "mmap_large_allocator.h"
+#include "axiom/slice.h"
 
 // Compile-time chunk granularity: 2^N slots per chunk (bitmap bits) and per lock region.
 // Override at build time, e.g. -DAXIOM_TRLMAP_SLOTS_PER_CHUNK_LOG2=11 for 2048 slots/chunk.
@@ -266,7 +267,8 @@ public:
                     const std::string& trlmapDir = "",
                     bool enableCheckpointWorker = false,
                     double replayTargetFpr = 0.0,
-                    uint32_t regenerationKeffFloor = 0);
+                    uint32_t regenerationKeffFloor = 0,
+                    size_t replayPipelineBytes = 0);
 
     // Segmented multi-level constructor.
     // NOTE: Persistence/checkpoint/replay is currently only supported for the single-level
@@ -276,7 +278,8 @@ public:
                     const std::string& trlmapDir = "",
                     bool enableCheckpointWorker = false,
                     double replayTargetFpr = 0.0,
-                    uint32_t regenerationKeffFloor = 0);
+                    uint32_t regenerationKeffFloor = 0,
+                    size_t replayPipelineBytes = 0);
 
     ~TRLMap();
 
@@ -286,6 +289,7 @@ public:
     TRLMap& operator=(TRLMap&&) = delete;
 
     std::vector<uint16_t> Get(const uint8_t* key, size_t keyLen);
+    void GetBatch(const Slice* keys, size_t count, std::vector<uint16_t>* results);
     // Same lookup from a precomputed hash (diagnostics: lets the harness
     // probe bit-flipped hashes to detect mis-addressed entries).
     std::vector<uint16_t> GetByHash(uint64_t hash);
@@ -417,6 +421,7 @@ public:
         uint64_t split_fused_limit_bytes = 0;
     };
     struct PublishedRelocationStats {
+        uint64_t discarded_records = 0; // covered tombstones: no destination witness
         uint64_t source_routes = 0;   // physical contributors consumed
         uint64_t inserted_routes = 0;
         uint64_t reused_routes = 0;
@@ -440,7 +445,11 @@ public:
         bool packed_sources_only = false,
         // Caller-proven constant high-hash bits in this batch (0..64). This
         // skips only redundant full-byte sort passes, not any route mutation.
-        unsigned known_prefix_bits = 0);
+        unsigned known_prefix_bits = 0,
+        // One extra provenance bit, immediately after the input bits, marks
+        // a covered tombstone. Retire every contributor without inserting or
+        // retaining a destination route. Caller must publish absence first.
+        bool has_discard_bit = false);
     // Complete the whole-level ownership transition opened by relocation with
     // `deferred_source_level`. The caller has already made every destination
     // route readable and joined every relocation task. Exact journal
@@ -1434,6 +1443,7 @@ private:
         uint64_t bit_space_size = 0;
         MigrationState* mig = nullptr;  // non-null only while a widen is migrating
     };
+    std::vector<uint16_t> GetByHashInLayout(const Layout& layout, uint64_t hash, uint32_t only_level);
     struct FlushBatchSectionStats {
         uint64_t dense_chunks = 0;
         uint64_t dense_records = 0;
@@ -1839,6 +1849,8 @@ private:
     // and then migrating it after Open, which both violates unified-K and
     // turns an otherwise transient seed geometry into the reported segpeak.
     double replay_target_fpr_ = 0.0;
+    // Startup-only loan; Replay releases its workspace before memtables start.
+    size_t replay_pipeline_bytes_ = 0;
     bool replay_ok_ = false;
     uint64_t layout_epoch_ = 0;
     uint32_t durable_tail_level_keff_ = 0;

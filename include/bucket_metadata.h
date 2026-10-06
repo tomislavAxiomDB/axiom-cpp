@@ -1,6 +1,8 @@
 #ifndef BUCKET_METADATA_H
 #define BUCKET_METADATA_H
 
+#include "physical_run_files.h"
+
 #include <atomic>   // FenceCounters: fence-resolution hit/miss/walk accounting
 #include <cstring>
 #include <cstdint>
@@ -25,8 +27,12 @@
 #include <zstd.h>
 #include "fence_restart.h"
 #include "varint.h"
+#include "range_tombstone_codec.h"
 
 namespace axiom {
+
+class PhysicalRunFiles;
+class PhysicalRunView;
 
 enum class BucketMetadataAllocationKind : uint8_t {
     kGeneral = 0,
@@ -37,6 +43,9 @@ enum class BucketMetadataAllocationKind : uint8_t {
 // including unpublished compaction inputs and output/seal snapshots.  The
 // published fence ledger alone cannot see those transient duplicate objects.
 struct BucketMetadataHeapStats {
+    // False for replacement allocators: chunk fields are unavailable/zero.
+    // Requested and usable allocation bytes remain exact.
+    bool glibc_chunk_bytes_available = false;
     uint64_t current_requested_bytes = 0;
     uint64_t current_usable_bytes = 0;
     uint64_t current_chunk_bytes = 0;
@@ -520,6 +529,23 @@ static_assert(sizeof(ChunkEntry) == 40,
 struct BucketMetadata {
     std::string bucket_id;
     uint64_t bucket_number = 0;
+    // Zero preserves legacy names; modern physical identities never follow a
+    // recycled routing slot. Shared fragments/prefix views retain this number.
+    uint64_t file_number = 0;
+    // Process-local physical ownership. Publication creates a fresh bounded
+    // view; copying an immutable image shares its existing read lease.
+    std::shared_ptr<PhysicalRunFiles> physical_files;
+    std::shared_ptr<PhysicalRunView> physical_view;
+    uint32_t record_format = 1;
+    uint64_t record_base_seq = 0;
+    uint64_t record_max_seq = 0;
+    uint32_t has_point_deletions = 0;
+    // One route still names each distinct key. This flag only enables seeking
+    // back to the first record of a retained version group during compaction.
+    uint32_t has_multi_versions = 0;
+    // Shared by immutable publication snapshots. Marker-only runs may have no
+    // SST pages; their committed metadata still owns this range coverage.
+    RangeTombstoneImage::Ptr range_tombstones;
 
     // Process-local identity of this live bucket incarnation.  SST
     // pathnames are recyclable: compaction can atomically replace a sealed
@@ -536,6 +562,9 @@ struct BucketMetadata {
     // time does NOT make them newer than an unrelated flush. Never persisted:
     // after terminal commit/recovery the marker supplies the same authority.
     std::optional<uint64_t> pending_compaction_max_seq;
+    // Captured with publication, so legacy records and scan run ordering do
+    // not consult a routing ID after it has been recycled by compaction.
+    uint64_t published_max_seq = 0;
     
     // Prefix length for this bucket (2, 3, or 4 bytes)
     // Determined from filename or metadata
@@ -687,6 +716,38 @@ public:
         return SIZE_MAX;
     }
     
+    // Seek through the existing bitmap, excluding unpublished chunk gaps.
+    size_t next_valid_page(size_t at_or_after) const {
+        const size_t limit = valid_pages_bitmap.size() * size_t{8};
+        size_t page = at_or_after;
+        while (page < limit) {
+            const size_t byte = page / 8;
+            const unsigned bits = valid_pages_bitmap[byte] & (0xffu << (page % 8));
+            if (bits != 0) {
+                page = byte * 8 + static_cast<unsigned>(__builtin_ctz(bits));
+                if (chunks.empty() || chunk_for_page(page)) return page;
+                ++page;
+            } else page = (byte + 1) * 8;
+        }
+        return SIZE_MAX;
+    }
+
+    // Seek before an existing record-start page.
+    size_t previous_valid_page(size_t before) const {
+        size_t limit = std::min(before, valid_pages_bitmap.size() * size_t{8});
+        while (limit != 0) {
+            const size_t byte = (limit - 1) / 8;
+            const unsigned count = static_cast<unsigned>((limit - 1) % 8 + 1);
+            const unsigned bits = valid_pages_bitmap[byte] & ((1u << count) - 1u);
+            if (bits != 0) {
+                const size_t page = byte * 8 + (31u - static_cast<unsigned>(__builtin_clz(bits)));
+                if (chunks.empty() || chunk_for_page(page)) return page;
+                limit = page;
+            } else limit = byte * 8;
+        }
+        return SIZE_MAX;
+    }
+
     // Check if a page is an overflow-only page (continuation page)
     // Overflow pages are simply pages where valid_pages_bitmap bit is 0
     bool is_overflow_page(size_t page_index) const {
@@ -767,12 +828,7 @@ public:
         // PHYSICAL PAGE READ (~1.18/get), and the stream variant constructed a
         // locale-aware stream object plus a heap string on the hottest read
         // path (arch v2 phase 3).
-        char buf[512];
-        const int len = snprintf(buf, sizeof(buf), "%s/%s-%04llx.sst",
-                                 data_directory.c_str(), bucket_id.c_str(),
-                                 static_cast<unsigned long long>(sstable_id));
-        if (len <= 0 || static_cast<size_t>(len) >= sizeof(buf)) return "";
-        return std::string(buf, static_cast<size_t>(len));
+        return SstablePath(data_directory, bucket_id, sstable_id, file_number);
     }
     
     // Get page offset within SSTable for a given page index
@@ -1080,7 +1136,6 @@ public:
     // Find the single unique base page that might contain the given key
     // Returns the page index of the base page, or SIZE_MAX if not found
     size_t find_candidate_page(const std::vector<uint8_t>& key) const {
-        if (key.empty()) return SIZE_MAX;
         Fence().calls.fetch_add(1, std::memory_order_relaxed);
         
         // If chunks haven't been built, fall back to linear search over all pages
@@ -1307,6 +1362,12 @@ public:
     static std::error_code remove_runmeta_fragments(
         const std::string& data_directory,
         const std::string& bucket_id);
+    // Only after durable invalidation, or after a terminal rmeta supersedes
+    // every fragment. Keep the terminal image when supplied. Readers retain
+    // their owned in-memory index; no read path opens the retired sidecar.
+    static std::error_code remove_range_sidecars(
+        const std::string& data_directory,
+        const std::string& bucket_id, const RangeTombstoneImage::Ptr& keep = {});
 
     // Return the live suffix after removing `sstable_count` complete leading
     // SSTs.  The cut is accepted only when no retained fence chunk begins in

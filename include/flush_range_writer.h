@@ -23,6 +23,7 @@ struct FlushRangeWriteOptions {
     const std::vector<MemtableSnapshot>* snapshots = nullptr;
     const std::vector<FlushSnapshotRange>* ranges = nullptr;
     std::string bucket_id;
+    uint64_t file_number = 0;
     std::string data_directory;
     uint64_t first_sstable_id = 0;
     uint64_t sstable_id_limit = 0;  // Exclusive, pre-reserved, disjoint per lane.
@@ -30,6 +31,13 @@ struct FlushRangeWriteOptions {
     size_t chunk_num_pages = 1024;
     int zstd_compression_level = 3;
     bool align_small_records = false;
+    uint32_t record_format = kLegacyRecordFormat;
+    uint64_t record_base_seq = 0;
+    uint64_t record_max_seq = 0;
+    RangeTombstoneImage::Ptr range_tombstones;
+    // Optional immutable snapshot plan. Inputs must order equal keys by
+    // descending sequence. Null preserves ordinary latest-only production.
+    const VersionRetention* retention = nullptr;
 
     // Disjoint slice of the coordinator's existing whole-flush hash storage.
     // Only emitted winners consume entries. No per-SST hash copy/cache exists.

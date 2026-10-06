@@ -196,7 +196,7 @@ inline int Compare(const std::vector<uint8_t>& key,
     return 0;
 }
 
-struct Slice {
+struct SeparatorSlice {
     uint32_t off = 0;
     uint32_t len = 0;
 };
@@ -320,7 +320,7 @@ inline bool EncodeRestartFence(const uint8_t* stream, size_t stream_size,
         return have <= payload_limit && add <= payload_limit - have;
     };
 
-    std::vector<Slice> separators;
+    std::vector<SeparatorSlice> separators;
     separators.reserve(expected_separators);
     size_t stream_off = 0;
     while (stream_off < stream_size) {
@@ -340,7 +340,7 @@ inline bool EncodeRestartFence(const uint8_t* stream, size_t stream_size,
 
     const bool fixed8 = !separators.empty() && std::all_of(
         separators.begin(), separators.end(),
-        [](const Slice& separator) { return separator.len == 8; });
+        [](const SeparatorSlice& separator) { return separator.len == 8; });
     const RestartFenceMode mode = fixed8 ? RestartFenceMode::kFixed8Delta
                                          : RestartFenceMode::kFrontCoded;
     std::vector<uint8_t> payload;
@@ -355,7 +355,7 @@ inline bool EncodeRestartFence(const uint8_t* stream, size_t stream_size,
         offsets.push_back(static_cast<uint32_t>(payload.size()));
         const size_t end = std::min(separators.size(),
                                     base + kRestartFenceInterval);
-        const Slice first = separators[base];
+        const SeparatorSlice first = separators[base];
         const uint8_t* first_key = stream + first.off;
         if (mode == RestartFenceMode::kFixed8Delta) {
             if (!can_append(payload.size(), 8)) {
@@ -383,9 +383,9 @@ inline bool EncodeRestartFence(const uint8_t* stream, size_t stream_size,
             }
             AppendVarint64(payload, first.len);
             payload.insert(payload.end(), first_key, first_key + first.len);
-            Slice previous = first;
+            SeparatorSlice previous = first;
             for (size_t i = base + 1; i < end; ++i) {
-                const Slice current = separators[i];
+                const SeparatorSlice current = separators[i];
                 const size_t max_prefix = std::min<size_t>(previous.len, current.len);
                 size_t prefix = 0;
                 while (prefix < max_prefix &&
@@ -617,7 +617,7 @@ inline bool BuildFenceBlob(const uint8_t* separator_stream, size_t stream_size,
                                        : static_cast<uint64_t>(bound);
     if (restart_mode) {
         workspace += static_cast<uint64_t>(separators) *
-                     sizeof(fence_restart_detail::Slice);
+                     sizeof(fence_restart_detail::SeparatorSlice);
         workspace += static_cast<uint64_t>(
                          (separators + kRestartFenceInterval - 1) /
                          kRestartFenceInterval) * sizeof(uint32_t);

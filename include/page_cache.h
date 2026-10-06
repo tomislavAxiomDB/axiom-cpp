@@ -43,6 +43,7 @@
 #include <mutex>
 #include <unordered_map>
 #include <vector>
+#include <optional>
 
 namespace axiom {
 
@@ -173,14 +174,18 @@ public:
 
     // Removes every page of a retired bucket incarnation. O(resident) under the
     // shard locks; called at bucket retirement, which is rare.
-    void DropIncarnation(uint64_t incarnation) {
+    void DropFile(uint64_t incarnation, uint64_t sstable) {
+        DropIncarnation(incarnation, sstable);
+    }
+    void DropIncarnation(uint64_t incarnation, std::optional<uint64_t> sstable = std::nullopt) {
         if (!enabled_) return;
         uint64_t dropped = 0;
         for (size_t i = 0; i < shard_count_; ++i) {
             auto& s = shards_[i];
             std::lock_guard<std::mutex> lk(s.mu);
             for (auto it = s.map.begin(); it != s.map.end();) {
-                if (it->first.incarnation == incarnation) {
+                if (it->first.incarnation == incarnation &&
+                    (!sstable || it->first.sstable_id == *sstable)) {
                     // Leave the slot's bytes; mark it free by giving it a key
                     // that can never be looked up (incarnation 0 is reserved)
                     // and clearing its reference so the hand takes it first.

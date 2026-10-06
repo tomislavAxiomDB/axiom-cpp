@@ -2,6 +2,7 @@
 #define _GNU_SOURCE   // O_DIRECT, sync_file_range
 #endif
 #include "wal.h"
+#include "record_format.h"
 #include "wal_write_pipeline.h"
 #include "storage_io.h"
 #include "io_account.h"
@@ -228,6 +229,12 @@ size_t WAL::GetBufferedBytes() const {
 std::error_code WAL::AppendLocked(const uint8_t* key, size_t key_len,
                                   const uint8_t* value, size_t value_len,
                                   uint64_t sequence_number, bool fsync_on_flush) {
+    // Keep the existing 8-byte field and buffered pipeline. Typed records use
+    // its high byte for kind; file range metadata always contains plain seqs.
+    const uint64_t logical_sequence = RecordSequence(sequence_number);
+    const RecordType type = RecordKind(sequence_number);
+    if (static_cast<uint8_t>(type) > 3 || (IsDeletion(type) && value_len != 0))
+        return std::make_error_code(std::errc::invalid_argument);
     if (closed_) return std::error_code(EBADF, std::system_category());
     if (pipeline_open_error_) return pipeline_open_error_;
     if (write_pipeline_) {
@@ -235,12 +242,12 @@ std::error_code WAL::AppendLocked(const uint8_t* key, size_t key_len,
     }
     // Header carries the first sequence number; write it lazily on first entry.
     if (!header_written_) {
-        std::error_code error = WriteHeader(sequence_number);
+        std::error_code error = WriteHeader(logical_sequence);
         if (error) {
             if (!dio_enabled_ && storage::IsPoolFd(wal_fd_)) pipeline_open_error_ = error;
             return error;
         }
-        first_sequence_number_ = sequence_number;
+        first_sequence_number_ = logical_sequence;
         header_written_ = true;
     }
 
@@ -290,8 +297,8 @@ std::error_code WAL::AppendLocked(const uint8_t* key, size_t key_len,
     buffer_.num_entries++;
     // Footer reports the RANGE of sequence numbers: entries may be slightly
     // out of order in the file (decoupled writers), so track the max.
-    if (sequence_number > last_sequence_number_) {
-        last_sequence_number_ = sequence_number;
+    if (logical_sequence > last_sequence_number_) {
+        last_sequence_number_ = logical_sequence;
     }
 
     if (buffer_.total_bytes >= config_.max_bytes_threshold ||

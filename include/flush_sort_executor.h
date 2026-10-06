@@ -33,7 +33,8 @@ public:
     // scalar output per input, not another record pass, array or dispatch.
     std::vector<MemtableSnapshot> BuildSortedSnapshots(
         const std::vector<Memtable*>& memtables,
-        std::vector<size_t>* max_key_lengths = nullptr);
+        std::vector<size_t>* max_key_lengths = nullptr,
+        const VersionRetention* retention = nullptr);
 
     // Enqueue every ordinal transactionally, then invoke coordinator on this
     // caller while workers execute task. Return/rethrow only after ALL tasks
@@ -71,6 +72,7 @@ private:
         // function per batch rather than allocating a function per ordinal.
         const std::function<void(size_t)>* function = nullptr;
         std::vector<size_t>* max_key_lengths = nullptr;
+        const VersionRetention* retention = nullptr;
     };
 
     void WorkerMain();

@@ -33,6 +33,7 @@ public:
     // physical L0 run.  Ordinary flushes use one; coalesced flushes use more.
     uint32_t generation_span = 1;
     uint32_t route_value = UINT32_MAX;
+    uint64_t file_number = 0;
   };
 
   // data_directory: where marker files live (e.g. same as DB data dir).
@@ -66,7 +67,8 @@ public:
                             uint64_t generation_seq, uint32_t generation_slot,
                             uint32_t generation_span,
                             uint32_t runs_per_generation,
-                            uint32_t max_generations, std::error_code& ec);
+                            uint32_t max_generations, std::error_code& ec,
+                            uint64_t file_number = 0);
 
   // Call when an L0 run has completed (advances next_seq and marks the run complete,
   // making it eligible for tier compaction scheduling).
@@ -135,7 +137,8 @@ public:
   // Returns false on error (ec set).
   bool RegisterCompactedRun(uint32_t bucket_id, uint64_t min_seq, uint64_t max_seq,
                             std::error_code& ec, bool complete = true,
-                            std::optional<uint16_t> route_value = std::nullopt);
+                            std::optional<uint16_t> route_value = std::nullopt,
+                            uint64_t file_number = 0);
 
   // Make an incrementally published output eligible for normal tier
   // selection after its final seal. A crash forgets only this scheduling bit;
@@ -177,6 +180,7 @@ private:
     uint32_t generation_span = 1;
     uint32_t route_value = UINT32_MAX;
     bool complete = true;  // false only for an L0 run between AllocateForL0 and NotifyL0Complete
+    uint64_t file_number = 0;
   };
 
   std::string data_directory_;
@@ -189,7 +193,8 @@ private:
   std::set<uint32_t> pending_ids_;     // IDs reserved by AllocateBucket(), not yet registered
 
   bool removeOrphanMarkers(std::error_code& ec);
-  std::string markerPath(uint32_t id, uint64_t min_seq, uint64_t max_seq) const;
+  std::string markerPath(uint32_t id, uint64_t min_seq, uint64_t max_seq,
+                         uint64_t file_number) const;
   std::string l0GenerationPath(uint32_t id) const;
   int tierOfLocked(uint32_t bucket_id) const;
   std::string allocateFromRangeLocked(uint32_t lo, uint32_t hi, std::error_code& ec);

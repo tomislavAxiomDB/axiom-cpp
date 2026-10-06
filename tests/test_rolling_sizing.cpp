@@ -1,3 +1,4 @@
+#include "compaction_retirement_gate.h"
 // Exercise real 8/4/2 rolling geometry: tiny full penultimate cohorts must
 // absorb arrivals without reprocessing the bottom. No mock route transfer.
 #include "bucket_id_allocator.h"
@@ -24,6 +25,7 @@
 
 namespace axiom {
 struct RollingSizingTestPeer {
+    static inline std::shared_ptr<const BucketMetadata> pinned_image;
     static void SubfractionFeeder(Database& db, size_t expected_runs, bool expected_plan = true) {
         const auto source = db.bucket_id_allocator_->GetCompleteRunsInTier(1);
         const auto residents = db.bucket_id_allocator_->GetCompleteRunsInTier(2);
@@ -92,14 +94,16 @@ struct RollingSizingTestPeer {
         if (!db.CanGrowYoungPreterminal(1) || db.TierWantsMerge(3))
             throw std::runtime_error("retirement window did not restore the held state");
     }
-    static void Pin(Database& db, uint16_t id) {
+    static void PinAndInspect(Database& db, uint16_t id) {
         std::shared_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
         if (!db.bucket_metadata_.count(id)) throw std::runtime_error("missing pin");
-        db.bucket_reader_refs_[id].fetch_add(1);
+        if (pinned_image) throw std::runtime_error("overlapping test pins");
+        pinned_image = db.bucket_metadata_.at(id);
+        test::CompactionRetirementGate::Arm(db.config_.data_directory, pinned_image->bucket_id);
     }
-    static void Release(Database& db, uint16_t id) {
-        db.bucket_reader_refs_[id].fetch_sub(1);
-        db.reader_quiesce_cv_.notify_all();
+    static void Release(Database&, uint16_t) {
+        test::CompactionRetirementGate::Release();
+        pinned_image.reset();
     }
     static bool Published(Database& db, uint16_t old) {
         std::shared_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
@@ -305,7 +309,7 @@ void Run(const fs::path& dir, size_t residents, bool optional, size_t scan_batch
         }
         if (scan_batch) axiom::RollingSizingTestPeer::SubfractionFeeder(db, scan_batch);
         const auto old = db.GetBucketIdAllocator()->GetCompleteRunsInTier(2).back().id;
-        axiom::RollingSizingTestPeer::Pin(db,old); bool pinned = true;
+        axiom::RollingSizingTestPeer::PinAndInspect(db,old); bool pinned = true;
         try {
             // Point-only traffic must not coalesce a partial source cohort.
             if (optional) {
@@ -319,7 +323,7 @@ void Run(const fs::path& dir, size_t residents, bool optional, size_t scan_batch
             Require(Until([&] { Check(db,model,false,optional); return axiom::RollingSizingTestPeer::Published(db,old); }),
                 "fold publication blocked by reader or sizing policy");
             Check(db,model);
-            // Inspect this exact growth while its old-reader lease still
+            // Inspect this exact growth while its test-only directory-sync gate still
             // holds the source/destination claim. After release a newly legal
             // downstream fold may immediately coalesce the resident tier.
             Require(Until([&] {
@@ -477,7 +481,7 @@ void FirstDiskGrowth(const fs::path& dir) {
     const auto bottom=Bottom(dir,24), reference=Bottom(dir,16,4);
     axiom::Database db(config);
     const auto old=db.GetBucketIdAllocator()->GetCompleteRunsInTier(1).back().id;
-    axiom::RollingSizingTestPeer::Pin(db,old); bool pinned=true;
+    axiom::RollingSizingTestPeer::PinAndInspect(db,old); bool pinned=true;
     try {
         for (unsigned f=0;f<3;++f) {
             for (uint64_t i=0;i<64;++i) {

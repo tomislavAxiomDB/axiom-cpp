@@ -22,6 +22,9 @@
 #include "memtable_budget.h"
 #include "mmap_large_allocator.h"
 #include "byte_key_order.h"
+#include "record_format.h"
+#include "version_retention.h"
+#include "range_tombstone_index.h"
 
 // Define XXH_INLINE_ALL to use xxhash as header-only
 #define XXH_INLINE_ALL
@@ -69,6 +72,20 @@ struct MemtableSlot {
     uint16_t key_len_code = 0;
     uint16_t value_len_code = 0;
 
+    // The high unused type bit is an in-memory history anchor, never part of
+    // a persisted record tag. Only that bit may change after publication.
+    static constexpr uint64_t kHistoryAnchor = uint64_t{1} << 63;
+    uint64_t sequence() const {
+        return RecordSequence(__atomic_load_n(&sequence_number, __ATOMIC_RELAXED));
+    }
+    RecordType type() const {
+        return RecordKind(__atomic_load_n(&sequence_number, __ATOMIC_RELAXED) & ~kHistoryAnchor);
+    }
+    bool history_anchor() const {
+        return (__atomic_load_n(&sequence_number, __ATOMIC_RELAXED) & kHistoryAnchor) != 0;
+    }
+    void MarkHistoryAnchor() { __atomic_fetch_or(&sequence_number, kHistoryAnchor, __ATOMIC_RELAXED); }
+
     static constexpr uint16_t kExtendedLength = UINT16_MAX;
 
     static uint32_t DecodeLength(const uint8_t* data,
@@ -95,10 +112,19 @@ struct MemtableRecord {
     const MemtableSlot* slot = nullptr;
     MemSpan key() const { return {slot->key, slot->key_len()}; }
     MemSpan value() const { return {slot->value, slot->value_len()}; }
-    uint64_t sequence_number() const { return slot->sequence_number; }
+    uint64_t sequence_number() const { return slot->sequence(); }
+    RecordType type() const { return slot->type(); }
     uint64_t hash() const { return MemSpanHash{}(key()); }
 };
-using MemtableSnapshot = MmapLargeVector<MemtableRecord>;
+struct MemtableSnapshot : MmapLargeVector<MemtableRecord> {
+    using MmapLargeVector<MemtableRecord>::MmapLargeVector;
+    // One offset per immutable shard, not per record. Prepared batches assign
+    // their global range only when the whole set becomes readable.
+    uint64_t sequence_base = 0;
+    uint64_t Sequence(const MemtableRecord& record) const {
+        return sequence_base + record.sequence_number();
+    }
+};
 static_assert(sizeof(MemtableRecord) == sizeof(void*),
               "flush snapshot must remain pointer-sized");
 
@@ -364,8 +390,9 @@ private:
 };
 
 class Memtable {
+    friend struct WriteStallTestPeer;
 public:
-    enum class PutResult { kInserted, kFull, kTooLarge };
+    enum class PutResult { kInserted, kFull, kTooLarge, kBusy };
     // Record ids: zero is empty; records are published as record index + 1.
     using SlotId = uint32_t;
     struct MemoryUsage {
@@ -376,16 +403,18 @@ public:
         size_t record_directory = 0;
         size_t negative_filter = 0;
         size_t order_index = 0;
+        size_t range_tombstones = 0;
+        size_t range_workspace_reservation = 0;
         size_t flush_snapshot_reservation = 0;
         size_t flush_workspace_reservation = 0;
         size_t entries = 0;
         size_t TotalAllocated() const {
             return arena_allocated + slot_array + record_blocks +
-                   record_directory + negative_filter + order_index;
+                   record_directory + negative_filter + order_index + range_tombstones;
         }
         size_t BudgetedBytes() const {
             return TotalAllocated() + flush_snapshot_reservation +
-                   flush_workspace_reservation;
+                   flush_workspace_reservation + range_workspace_reservation;
         }
         MemoryUsage& operator+=(const MemoryUsage& o) {
             arena_used += o.arena_used;
@@ -395,6 +424,8 @@ public:
             record_directory += o.record_directory;
             negative_filter += o.negative_filter;
             order_index += o.order_index;
+            range_tombstones += o.range_tombstones;
+            range_workspace_reservation += o.range_workspace_reservation;
             flush_snapshot_reservation += o.flush_snapshot_reservation;
             flush_workspace_reservation += o.flush_workspace_reservation;
             entries += o.entries;
@@ -437,7 +468,23 @@ public:
     // shard cannot hold the row within the configured hard limit.
     PutResult Put(const uint8_t* key, size_t key_len,
                   const uint8_t* value, size_t value_len,
-                  uint64_t sequence_number);
+                  uint64_t sequence_number, RecordType type = RecordType::kPut);
+
+    // The admission callback runs only with the write lock and sufficient
+    // capacity, before modifying records. A false return publishes nothing.
+    using TryAdmission = bool (*)(void*);
+    PutResult TryPut(const uint8_t* key, size_t key_len,
+                     const uint8_t* value, size_t value_len,
+                     uint64_t sequence_number, RecordType type,
+                     TryAdmission admission, void* context);
+
+private:
+    template<bool NoSlowdown>
+    PutResult PutImpl(const uint8_t* key, size_t key_len,
+                      const uint8_t* value, size_t value_len,
+                      uint64_t sequence_number, RecordType type,
+                      TryAdmission admission, void* context);
+public:
 
     bool Get(const uint8_t* key, size_t key_len,
              std::vector<uint8_t>& value_out) const;
@@ -453,7 +500,38 @@ public:
     // reads before this existed. The only correct discriminator is the sequence
     // number, so Get has to hand it back.
     bool GetWithSeq(const uint8_t* key, size_t key_len,
-                    std::vector<uint8_t>& value_out, uint64_t& seq_out) const;
+                    std::vector<uint8_t>& value_out, uint64_t& seq_out,
+                    RecordType* type_out = nullptr) const;
+
+    // Historical lookup within this pinned memtable. Reuses the existing
+    // ordered record log; the latest-value hash probe remains unchanged.
+    // A true result may be a tombstone, as with GetWithSeq.
+    bool GetAtSequence(const uint8_t* key, size_t key_len, uint64_t read_sequence,
+                       std::vector<uint8_t>& value_out, uint64_t& seq_out,
+                       RecordType* type_out = nullptr) const;
+
+    // Only for a privately prepared, sealed set before any reader can acquire
+    // it. This metadata remains immutable until reader quiescence and Reset.
+    void SetSequenceBaseForPublication(uint64_t base) noexcept { sequence_base_ = base; }
+    uint64_t SequenceBase() const noexcept { return sequence_base_; }
+    uint64_t Sequence(const MemtableSlot& record) const noexcept {
+        return sequence_base_ + record.sequence();
+    }
+
+    // Private batch preparation only, before point construction/publication.
+    // Ranges never occupy latest-point slots, so a later Put at a range's
+    // begin cannot erase coverage of the rest of that interval.
+    static std::optional<size_t> RangePreparationBytes(size_t count, size_t endpoints);
+    size_t RangePreparationBudget() const;
+    Status PrepareRangeTombstones(const RangeTombstoneViews& markers);
+    const RangeTombstoneIndex& RangeTombstones() const { return range_tombstones_; }
+    size_t RangeWorkspaceBytes() const { return range_workspace_bytes_; }
+    std::optional<uint64_t> CoveringRangeSequence(Slice key,
+                                                uint64_t before = UINT64_MAX) const {
+        if (before <= sequence_base_) return std::nullopt;
+        const auto relative = range_tombstones_.CoveringSequence(key, before - sequence_base_);
+        return relative ? std::optional<uint64_t>(*relative + sequence_base_) : std::nullopt;
+    }
 
     // Key-sorted view for flushing. Spans point into the arena and stay valid
     // for the memtable's lifetime. Intended for rotated (locked) sets; takes
@@ -461,6 +539,17 @@ public:
     // Optional exact maximum over the captured live records, reduced while
     // collecting their existing snapshot pointers (no additional record pass).
     MemtableSnapshot SnapshotSorted(size_t* max_key_length = nullptr) const;
+    // Called while a snapshot fence excludes later writes and all earlier
+    // reservations have drained, before registering/releasing that snapshot.
+    // Marks existing heads in place; later admission funds their history sort
+    // inside the original resident limit. No record-sized side array is built.
+    void ProtectSnapshotBoundary(uint64_t read_before);
+    // Bounded tables sort only marked heads plus records after the first
+    // protected boundary. Unbounded low-level callers may request all history.
+    // Result order is key ascending, sequence descending, retaining only the
+    // versions selected by this flush's immutable visibility plan.
+    MemtableSnapshot SnapshotSortedWithHistory(const VersionRetention& retention,
+                                              size_t* max_key_length = nullptr) const;
 
     // Thread-safe size queries (read-only)
     size_t GetSize() const;
@@ -570,7 +659,7 @@ public:
     // force: build even below kOrderBuildMinRecords (immutable sets, whose
     // records are final, index everything once).
     std::shared_ptr<const OrderIndexState> OrderIndex(size_t published_records,
-                                                      bool force = false);
+                                                      bool force = false, bool allow_build = true);
     // Number of builds that extended an ordered view (diagnostic).
     static uint64_t OrderIndexBuilds() {
         return OrderIndexBuildCounter().load(std::memory_order_relaxed);
@@ -589,7 +678,7 @@ public:
         const MemSpan kb{rb->key, rb->key_len()};
         if (MemSpanLess(ka, kb)) return true;
         if (MemSpanLess(kb, ka)) return false;
-        return ra->sequence_number > rb->sequence_number;
+        return ra->sequence() > rb->sequence();
     }
     // entry.key < probe, for lower_bound.
     bool EntryKeyBelow(const OrderEntry& e, uint64_t probe_prefix,
@@ -661,6 +750,9 @@ private:
     SlotView slots_;
     size_t slot_mask_ = 0;
     size_t entries_ = 0;            // occupancy; guarded by rw_lock_ like the table was
+    uint64_t sequence_base_ = 0;
+    RangeTombstoneIndex range_tombstones_;
+    size_t range_workspace_bytes_ = 0;
 
     // Records live in one demand-paged extent per generation.  They cannot share
     // the byte arena (its raw byte offsets need not be MemSlot-aligned), and a
@@ -679,6 +771,13 @@ private:
     std::unique_ptr<std::atomic<MemSlot*>[]> rec_block_index_;
     size_t rec_block_capacity_ = 0;
     size_t rec_count_ = 0;
+    size_t history_first_record_ = SIZE_MAX;
+    size_t history_head_count_ = 0;
+    uint64_t history_read_before_ = UINT64_MAX;
+    size_t SnapshotCandidateCountLocked() const {
+        return history_first_record_ == SIZE_MAX ? entries_ :
+            history_head_count_ + rec_count_ - history_first_record_;
+    }
     size_t max_record_count_ = 0;
     bool prepared_for_pool_ = false;
     size_t RecordBlockCount() const {
@@ -727,7 +826,8 @@ private:
                RecordAllocatedBytes() +
                rec_block_capacity_ * sizeof(std::atomic<MemSlot*>) +
                nf_words_ * sizeof(std::atomic<uint64_t>) +
-               order_index_bytes_.load(std::memory_order_relaxed);
+               order_index_bytes_.load(std::memory_order_relaxed) +
+               (range_tombstones_.empty() ? 0 : range_tombstones_.RequestedBytes());
     }
     // Ordered scan view state (see OrderIndex above). order_state_ is read
     // with atomic_load and replaced with atomic_store; builders serialise on
@@ -754,11 +854,11 @@ private:
             (rec_count_ % kRecordsPerBlock == 0)
                 ? kRecordsPerBlock * sizeof(MemSlot)
                 : 0;
-        // Every live key will add one pointer to SnapshotSorted during flush.
-        // Reserve that space now so the flush cannot push the generation over
-        // its budget after writers have already filled it.
-        const size_t snapshot_bytes =
-            (entries_ + (new_key ? 1 : 0)) * sizeof(MemtableRecord);
+        // Charge actual admitted candidates, including overwrites after a
+        // protected snapshot. This changes neither the resident limit nor the
+        // head-only allowance of a table which has never needed history.
+        const size_t snapshot_bytes = (SnapshotCandidateCountLocked() +
+            (history_first_record_ != SIZE_MAX || new_key ? 1 : 0)) * sizeof(MemtableRecord);
         const size_t stored_key_bytes = new_key
             ? StoredPayloadAllocationBytes(key_bytes) : 0;
         const size_t stored_value_bytes =
@@ -771,7 +871,7 @@ private:
             stored_key_bytes, stored_value_bytes);
         if (arena_growth == std::numeric_limits<size_t>::max()) return true;
         return ResidentBytesLocked() + record_growth + arena_growth +
-                   snapshot_bytes > max_resident_bytes_;
+                   snapshot_bytes + range_workspace_bytes_ > max_resident_bytes_;
     }
     static size_t StoredPayloadAllocationBytes(size_t bytes) {
         if (bytes > UINT32_MAX)
@@ -1088,7 +1188,7 @@ public:
         std::vector<MergedEntry> entries;
         std::vector<std::shared_ptr<const Memtable::OrderIndexState>> keep;
     };
-    std::shared_ptr<const MergedOrderIndex> MergedOrder();
+    std::shared_ptr<const MergedOrderIndex> MergedOrder(bool allow_build = true);
 
     // Check if all memtables are full
     bool AreAllFull() const;
@@ -1103,6 +1203,21 @@ public:
 
     // Check if set is locked
     bool IsLocked() const;
+    // A batch publication (and its sealed predecessor) is a complete flush
+    // boundary even when the optional coalescer has no next partner.
+    void RequestImmediateFlush() noexcept { immediate_flush_ = true; }
+    bool RequiresImmediateFlush() const noexcept { return immediate_flush_; }
+    // Roll back a failed private-batch handoff. The database still owns this
+    // empty active set and holds its rotation mutex; admitted writers drained.
+    void ReopenEmptyAfterFailedPublication() noexcept {
+        if (GetSequenceRange()) std::terminate();
+        is_locked_.store(false, std::memory_order_release);
+    }
+    // Caller retains active-set ownership and its rotation mutex. No queue
+    // handoff occurred, so admitted writers and new selections may continue.
+    void ReopenAfterFailedSeal() noexcept {
+        is_locked_.store(false, std::memory_order_release);
+    }
 
     // Writer admission. Enter() is called while the caller still holds the
     // database's active_set_mutex_, so it is ordered against rotation: once
@@ -1173,6 +1288,7 @@ public:
     // increment.
     void AddReader() const { readers_.fetch_add(1, std::memory_order_acquire); }
     void ReleaseReader() const { readers_.fetch_sub(1, std::memory_order_release); }
+    bool HasReaders() const { return readers_.load(std::memory_order_acquire) != 0; }
     // Called by the owner immediately before destruction, AFTER the set has been
     // unregistered from every collection a Get could find it through.
     void WaitForReaders() const {
@@ -1227,6 +1343,7 @@ private:
     uint64_t l0_generation_seq_ = 0;
     uint32_t l0_generation_slot_ = 0;
     uint32_t l0_span_override_ = 0;
+    bool immediate_flush_ = false;
     mutable std::atomic<int> readers_{0};
 };
 

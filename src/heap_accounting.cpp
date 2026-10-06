@@ -4,7 +4,24 @@
 #include <malloc.h>
 #include <mutex>
 
+// glibc exports the underlying allocator separately from interposable malloc.
+// A build flag alone cannot identify LD_PRELOAD or sanitizer interposition.
+extern "C" void* __libc_malloc(size_t) noexcept __attribute__((weak));
+
 namespace axiom {
+
+bool GlibcChunkAccountingAvailable() noexcept {
+    static const bool available = __libc_malloc != nullptr && &std::malloc == &__libc_malloc;
+    return available;
+}
+
+HeapAllocationFootprint GetHeapAllocationFootprint(void* pointer) noexcept {
+    if (pointer == nullptr) return {};
+    const uint64_t usable = malloc_usable_size(pointer);
+    if (!GlibcChunkAccountingAvailable()) return {usable, 0};
+    const size_t raw_size = *(reinterpret_cast<const size_t*>(pointer) - 1);
+    return {usable, raw_size & ~static_cast<size_t>(0x7)};
+}
 
 namespace {
 
@@ -18,18 +35,6 @@ Counters& HeapCounters() {
     return counters;
 }
 
-struct AllocationFootprint {
-    uint64_t usable = 0;
-    uint64_t chunk = 0;
-};
-
-AllocationFootprint Footprint(void* pointer) noexcept {
-    if (pointer == nullptr) return {};
-    const uint64_t usable = malloc_usable_size(pointer);
-    const size_t raw_size = *(reinterpret_cast<const size_t*>(pointer) - 1);
-    return {usable, raw_size & ~static_cast<size_t>(0x7)};
-}
-
 TrackedHeapAllocationStats& Category(TrackedHeapSnapshot& snapshot,
                                      TrackedHeapTag tag) noexcept {
     const size_t index = static_cast<size_t>(tag);
@@ -39,7 +44,7 @@ TrackedHeapAllocationStats& Category(TrackedHeapSnapshot& snapshot,
 
 void AddAllocation(TrackedHeapAllocationStats& stats,
                    uint64_t requested_bytes,
-                   const AllocationFootprint& footprint) noexcept {
+                   const HeapAllocationFootprint& footprint) noexcept {
     stats.current_requested_bytes += requested_bytes;
     stats.current_usable_bytes += footprint.usable;
     stats.current_chunk_bytes += footprint.chunk;
@@ -57,7 +62,7 @@ void AddAllocation(TrackedHeapAllocationStats& stats,
 
 void RemoveAllocation(TrackedHeapAllocationStats& stats,
                       uint64_t requested_bytes,
-                      const AllocationFootprint& footprint) noexcept {
+                      const HeapAllocationFootprint& footprint) noexcept {
     if (stats.current_requested_bytes < requested_bytes ||
         stats.current_usable_bytes < footprint.usable ||
         stats.current_chunk_bytes < footprint.chunk ||
@@ -76,7 +81,7 @@ void RemoveAllocation(TrackedHeapAllocationStats& stats,
 void RecordTrackedHeapAllocation(TrackedHeapTag tag, void* pointer,
                                  uint64_t requested_bytes) noexcept {
     if (pointer == nullptr) return;
-    const AllocationFootprint footprint = Footprint(pointer);
+    const auto footprint = GetHeapAllocationFootprint(pointer);
     auto& counters = HeapCounters();
     std::lock_guard<std::mutex> lock(counters.mutex);
     AddAllocation(Category(counters.snapshot, tag), requested_bytes,
@@ -88,7 +93,7 @@ void RecordTrackedHeapAllocation(TrackedHeapTag tag, void* pointer,
 void RecordTrackedHeapDeallocation(TrackedHeapTag tag, void* pointer,
                                    uint64_t requested_bytes) noexcept {
     if (pointer == nullptr) return;
-    const AllocationFootprint footprint = Footprint(pointer);
+    const auto footprint = GetHeapAllocationFootprint(pointer);
     auto& counters = HeapCounters();
     std::lock_guard<std::mutex> lock(counters.mutex);
     RemoveAllocation(Category(counters.snapshot, tag), requested_bytes,
@@ -100,7 +105,9 @@ void RecordTrackedHeapDeallocation(TrackedHeapTag tag, void* pointer,
 TrackedHeapSnapshot GetTrackedHeapSnapshot() noexcept {
     auto& counters = HeapCounters();
     std::lock_guard<std::mutex> lock(counters.mutex);
-    return counters.snapshot;
+    auto result = counters.snapshot;
+    result.glibc_chunk_bytes_available = GlibcChunkAccountingAvailable();
+    return result;
 }
 
 }  // namespace axiom

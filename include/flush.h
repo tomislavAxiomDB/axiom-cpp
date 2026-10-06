@@ -58,7 +58,10 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                                                std::error_code& error,
                                                FlushSortExecutor* sort_executor = nullptr,
                                                bool align_small_records = false,
-                                               size_t reserved_workspace_bytes = 0);
+                                               size_t reserved_workspace_bytes = 0,
+                                               uint32_t record_format = kLegacyRecordFormat,
+                                               uint64_t file_number = 0,
+                                               const VersionRetention* retention = nullptr);
 
 // Write accumulated pages to disk
 // pages_already_written: Number of pages already written to the file (for seeking to append position)

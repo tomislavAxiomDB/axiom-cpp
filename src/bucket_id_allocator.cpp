@@ -1,6 +1,7 @@
 #include "bucket_id_allocator.h"
 #include "storage_io.h"
 #include "run_generation.h"
+#include "physical_run_files.h"
 #include <filesystem>
 #include <fstream>
 #include <algorithm>
@@ -12,34 +13,7 @@ namespace axiom {
 
 namespace {
 
-const char kMarkerSuffix[] = ".marker";
 const char kBucketPrefix[] = "bucket-";
-
-bool parseMarkerFilename(const std::string& filename,
-                         uint32_t& id, uint64_t& min_seq, uint64_t& max_seq) {
-  if (filename.size() < sizeof(kBucketPrefix) + 2 ||
-      filename.compare(0, sizeof(kBucketPrefix) - 1, kBucketPrefix) != 0)
-    return false;
-  if (filename.compare(filename.size() - sizeof(kMarkerSuffix) + 1,
-                       sizeof(kMarkerSuffix) - 1, kMarkerSuffix) != 0)
-    return false;
-  // rest = "id-min-max" (no "bucket-" and no ".marker")
-  size_t rest_len = filename.size() - (sizeof(kBucketPrefix) - 1) - (sizeof(kMarkerSuffix) - 1);
-  if (rest_len == 0) return false;
-  std::string rest = filename.substr(sizeof(kBucketPrefix) - 1, rest_len);
-  size_t d1 = rest.find('-');
-  size_t d2 = rest.rfind('-');
-  if (d1 == std::string::npos || d2 == std::string::npos || d1 >= d2)
-    return false;
-  try {
-    id = static_cast<uint32_t>(std::stoul(rest.substr(0, d1)));
-    min_seq = std::stoull(rest.substr(d1 + 1, d2 - (d1 + 1)));
-    max_seq = std::stoull(rest.substr(d2 + 1));
-    return true;
-  } catch (...) {
-    return false;
-  }
-}
 
 // Lock-free raw parse (no bound check): for use inside locked sections, where
 // re-taking mutex_ would deadlock. UINT32_MAX on parse failure.
@@ -176,20 +150,28 @@ bool BucketIdAllocator::Load(std::error_code& ec) {
     if (!entry.is_regular_file()) continue;
     std::string name = entry.path().filename().string();
     uint32_t id;
-    uint64_t min_seq, max_seq;
-    if (!parseMarkerFilename(name, id, min_seq, max_seq)) continue;
+    const auto marker = ParseRunMarker(name);
+    if (!marker) continue;
+    id = marker->bucket;
+    const uint64_t min_seq = marker->min_seq, max_seq = marker->max_seq;
+    if (marker->file_number == UINT64_MAX) {
+      ec = std::make_error_code(std::errc::illegal_byte_sequence);
+      return false;
+    }
     if (id > max_bucket_id_) continue;
     RunInfo info;
     info.id = id;
     info.min_seq = min_seq;
     info.max_seq = max_seq;
     info.marker_path = entry.path().string();
+    info.file_number = marker->file_number;
     info.route_value = id;
     if (id <= UINT16_MAX) {
       std::optional<RunGeneration> generation;
       if ((ec = LoadRunGeneration(data_directory_, static_cast<uint16_t>(id), generation))) return false;
       if (generation) {
         if (generation->min_seq != min_seq || generation->max_seq != max_seq ||
+            generation->file_number != marker->file_number ||
             tierOfLocked(generation->route_value) != tierOfLocked(id)) {
           ec = std::make_error_code(std::errc::state_not_recoverable);
           return false;
@@ -383,17 +365,11 @@ bool BucketIdAllocator::removeOrphanMarkers(std::error_code& ec) {
   return true;
 }
 
-std::string BucketIdAllocator::markerPath(uint32_t id, uint64_t min_seq, uint64_t max_seq) const {
+std::string BucketIdAllocator::markerPath(uint32_t id, uint64_t min_seq,
+                                           uint64_t max_seq, uint64_t file_number) const {
   std::string p = data_directory_;
   if (!p.empty() && p.back() != '/') p += '/';
-  p += "bucket-";
-  p += std::to_string(id);
-  p += "-";
-  p += std::to_string(min_seq);
-  p += "-";
-  p += std::to_string(max_seq);
-  p += kMarkerSuffix;
-  return p;
+  return p + RunMarkerName(id, min_seq, max_seq, file_number);
 }
 
 std::string BucketIdAllocator::l0GenerationPath(uint32_t id) const {
@@ -406,13 +382,14 @@ std::string BucketIdAllocator::AllocateForL0(
     uint64_t min_op_seq, uint64_t max_op_seq, uint64_t generation_seq,
     uint32_t generation_slot, uint32_t generation_span,
     uint32_t runs_per_generation,
-    uint32_t max_generations, std::error_code& ec) {
+    uint32_t max_generations, std::error_code& ec, uint64_t file_number) {
   ec.clear();
   std::lock_guard<std::mutex> lock(mutex_);
   const auto [tier_lo, tier_hi] = tier_ranges_[0];
   const uint32_t runs = std::max<uint32_t>(1, runs_per_generation);
   const uint32_t generations = std::max<uint32_t>(1, max_generations);
-  if (generation_span == 0 || generation_slot >= runs ||
+  if (file_number == UINT64_MAX || min_op_seq > max_op_seq ||
+      generation_span == 0 || generation_slot >= runs ||
       generation_span > runs - generation_slot ||
       static_cast<uint64_t>(runs) * generations >
           static_cast<uint64_t>(tier_hi) - tier_lo + 1) {
@@ -439,7 +416,7 @@ std::string BucketIdAllocator::AllocateForL0(
   if (id_str.empty())
     return "";
   uint32_t id = ParseBucketNumberRaw(id_str);
-  std::string path = markerPath(id, min_op_seq, max_op_seq);
+  std::string path = markerPath(id, min_op_seq, max_op_seq, file_number);
   axiom::storage::ofstream of(path);
   if (!of) {
     free_set_.push_back(id);
@@ -461,6 +438,7 @@ std::string BucketIdAllocator::AllocateForL0(
   info.min_seq = min_op_seq;
   info.max_seq = max_op_seq;
   info.marker_path = path;
+  info.file_number = file_number;
   info.generation_seq = generation_seq;
   info.generation_slot = generation_slot;
   info.generation_span = generation_span;
@@ -565,7 +543,7 @@ std::vector<BucketIdAllocator::TierRun> BucketIdAllocator::GetCompleteRunsInTier
       out.push_back(TierRun{r.id, r.min_seq, r.max_seq,
                             r.generation_seq, r.generation_slot,
                             r.generation_span,
-                            r.route_value == UINT32_MAX ? r.id : r.route_value});
+                            r.route_value == UINT32_MAX ? r.id : r.route_value, r.file_number});
   }
   std::sort(out.begin(), out.end(), [tier](const TierRun& a, const TierRun& b) {
     if (tier == 0 && a.generation_seq && b.generation_seq) {
@@ -629,9 +607,10 @@ void BucketIdAllocator::ReleaseBucket(uint32_t bucket_id) {
 
 bool BucketIdAllocator::RegisterCompactedRun(uint32_t bucket_id, uint64_t min_seq,
                                              uint64_t max_seq, std::error_code& ec,
-                                             bool complete, std::optional<uint16_t> route_value) {
+                                             bool complete, std::optional<uint16_t> route_value,
+                                             uint64_t file_number) {
   ec.clear();
-  if (bucket_id > max_bucket_id_) {
+  if (bucket_id > max_bucket_id_ || file_number == UINT64_MAX || min_seq > max_seq) {
     ec = std::make_error_code(std::errc::invalid_argument);
     return false;
   }
@@ -646,7 +625,8 @@ bool BucketIdAllocator::RegisterCompactedRun(uint32_t bucket_id, uint64_t min_se
     if ((ec = LoadRunGeneration(data_directory_, static_cast<uint16_t>(bucket_id), generation)))
       return false;
     if (!generation || generation->route_value != *route_value ||
-        generation->min_seq != min_seq || generation->max_seq != max_seq) {
+        generation->min_seq != min_seq || generation->max_seq != max_seq ||
+        generation->file_number != file_number) {
       ec = std::make_error_code(std::errc::state_not_recoverable);
       return false;
     }
@@ -667,7 +647,7 @@ bool BucketIdAllocator::RegisterCompactedRun(uint32_t bucket_id, uint64_t min_se
     }
     free_set_.erase(it);
   }
-  std::string path = markerPath(bucket_id, min_seq, max_seq);
+  std::string path = markerPath(bucket_id, min_seq, max_seq, file_number);
   const std::string tmp = path + ".tmp";
   int marker_fd = axiom::storage::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
   bool marker_ok = marker_fd >= 0;
@@ -717,6 +697,7 @@ bool BucketIdAllocator::RegisterCompactedRun(uint32_t bucket_id, uint64_t min_se
   info.min_seq = min_seq;
   info.max_seq = max_seq;
   info.marker_path = path;
+  info.file_number = file_number;
   info.complete = complete;
   info.route_value = route_value ? static_cast<uint32_t>(*route_value) : bucket_id;
   runs_.push_back(info);

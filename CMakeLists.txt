@@ -95,16 +95,23 @@ add_library(axiom_core STATIC
     src/compaction_route_pipeline.cpp
     src/sorted_run_reader.cpp
     src/database.cpp
+    src/db.cpp
+    src/column_family_registry.cpp
+    src/database_write_batch.cpp
     src/rolling_tiers.cpp
     src/database_scan.cpp
     src/database_cache.cpp
     src/wal.cpp
+    src/write_batch.cpp
+    src/range_tombstone_codec.cpp
     src/dump_metadata.cpp
     src/bucket_metadata.cpp
     src/run_generation.cpp
     src/heap_accounting.cpp
     src/compaction.cpp
     src/bucket_id_allocator.cpp
+    src/file_number_allocator.cpp
+    src/physical_run_lifetime.cpp
     src/process_memory.cpp
 )
 
@@ -190,6 +197,114 @@ target_link_libraries(audit_fence_formats PRIVATE axiom_core)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(test_replay_batch tests/test_replay_batch.cpp)
+    target_link_libraries(test_replay_batch PRIVATE axiom_core)
+    add_test(NAME replay_batch COMMAND test_replay_batch)
+    add_executable(test_replay_bulk tests/test_replay_bulk.cpp)
+    target_link_libraries(test_replay_bulk PRIVATE axiom_core)
+    add_test(NAME replay_bulk COMMAND test_replay_bulk)
+    set_tests_properties(replay_batch replay_bulk PROPERTIES TIMEOUT 180)
+    add_executable(test_column_families tests/test_column_families.cpp)
+    target_link_libraries(test_column_families PRIVATE axiom_core)
+    add_test(NAME column_families COMMAND test_column_families)
+    add_test(NAME column_families_streaming COMMAND test_column_families)
+    set_tests_properties(column_families column_families_streaming PROPERTIES TIMEOUT 120)
+    set_tests_properties(column_families_streaming PROPERTIES ENVIRONMENT "AXIOM_ROUTE_STREAMING=1")
+    add_executable(test_database_snapshots tests/test_database_snapshots.cpp)
+    target_link_libraries(test_database_snapshots PRIVATE axiom_core)
+    add_test(NAME database_snapshots COMMAND test_database_snapshots)
+    add_test(NAME database_snapshots_streaming COMMAND test_database_snapshots)
+    set_tests_properties(database_snapshots database_snapshots_streaming PROPERTIES TIMEOUT 120)
+    set_tests_properties(database_snapshots_streaming PROPERTIES ENVIRONMENT "AXIOM_ROUTE_STREAMING=1")
+    add_executable(test_compaction_versions tests/test_compaction_versions.cpp)
+    target_link_libraries(test_compaction_versions PRIVATE axiom_core)
+    add_test(NAME compaction_versions COMMAND test_compaction_versions)
+    set_tests_properties(compaction_versions PROPERTIES TIMEOUT 120)
+    add_executable(test_write_batch tests/test_write_batch.cpp)
+    target_link_libraries(test_write_batch PRIVATE axiom_core)
+    add_test(NAME write_batch COMMAND test_write_batch)
+    add_executable(test_write_sequence_domain tests/test_write_sequence_domain.cpp)
+    target_include_directories(test_write_sequence_domain PRIVATE include)
+    target_link_libraries(test_write_sequence_domain PRIVATE pthread)
+    add_test(NAME write_sequence_domain COMMAND test_write_sequence_domain)
+    set_tests_properties(write_sequence_domain PROPERTIES TIMEOUT 30)
+    add_executable(test_snapshot_registry tests/test_snapshot_registry.cpp)
+    target_link_libraries(test_snapshot_registry PRIVATE axiom_core)
+    add_test(NAME snapshot_registry COMMAND test_snapshot_registry)
+    set_tests_properties(snapshot_registry PROPERTIES TIMEOUT 30)
+    add_executable(test_memtable_history_budget tests/test_memtable_history_budget.cpp)
+    target_link_libraries(test_memtable_history_budget PRIVATE axiom_core)
+    target_link_options(test_memtable_history_budget PRIVATE "-Wl,--wrap=mmap")
+    add_test(NAME memtable_history_budget COMMAND test_memtable_history_budget)
+    set_tests_properties(memtable_history_budget PROPERTIES TIMEOUT 30)
+    add_executable(test_flush_version_groups tests/test_flush_version_groups.cpp)
+    target_link_libraries(test_flush_version_groups PRIVATE axiom_core)
+    add_test(NAME flush_version_groups COMMAND test_flush_version_groups)
+    set_tests_properties(flush_version_groups PROPERTIES TIMEOUT 120)
+
+    add_executable(test_range_tombstone_index tests/test_range_tombstone_index.cpp)
+    target_include_directories(test_range_tombstone_index PRIVATE include)
+    target_link_libraries(test_range_tombstone_index PRIVATE axiom_core)
+    add_test(NAME range_tombstone_index COMMAND test_range_tombstone_index)
+    set_tests_properties(range_tombstone_index PROPERTIES TIMEOUT 30)
+    add_executable(test_range_tombstone_codec tests/test_range_tombstone_codec.cpp)
+    target_link_libraries(test_range_tombstone_codec PRIVATE axiom_core)
+    add_test(NAME range_tombstone_codec COMMAND test_range_tombstone_codec)
+    set_tests_properties(range_tombstone_codec PROPERTIES TIMEOUT 30)
+    add_executable(test_range_tombstone_metadata tests/test_range_tombstone_metadata.cpp)
+    target_link_libraries(test_range_tombstone_metadata PRIVATE axiom_core)
+    target_link_options(test_range_tombstone_metadata PRIVATE "-Wl,--wrap=fsync")
+    add_test(NAME range_tombstone_metadata COMMAND test_range_tombstone_metadata)
+    set_tests_properties(range_tombstone_metadata PROPERTIES TIMEOUT 30)
+
+    add_executable(test_database_write_stalls tests/test_database_write_stalls.cpp)
+    target_link_libraries(test_database_write_stalls PRIVATE axiom_core)
+    add_test(NAME database_write_stalls COMMAND test_database_write_stalls)
+    add_test(NAME database_write_stalls_coalesced COMMAND test_database_write_stalls --coalesced)
+    add_test(NAME database_write_stalls_fused COMMAND test_database_write_stalls --fused)
+    set_tests_properties(database_write_stalls database_write_stalls_coalesced
+                         database_write_stalls_fused PROPERTIES TIMEOUT 120)
+
+    add_executable(test_database_delete tests/test_database_delete.cpp)
+    target_link_libraries(test_database_delete PRIVATE axiom_core)
+    add_test(NAME database_delete COMMAND test_database_delete)
+    set_tests_properties(database_delete PROPERTIES TIMEOUT 180)
+    add_test(NAME database_range_reclamation COMMAND test_database_delete --ranges)
+    set_tests_properties(database_range_reclamation PROPERTIES TIMEOUT 180)
+
+    add_executable(test_database_range_delete tests/test_database_range_delete.cpp)
+    target_link_libraries(test_database_range_delete PRIVATE axiom_core)
+    add_test(NAME database_range_delete COMMAND test_database_range_delete)
+    add_test(NAME database_range_delete_coalesced COMMAND test_database_range_delete --coalesced)
+    add_test(NAME database_range_delete_fused COMMAND test_database_range_delete --fused)
+    add_test(NAME database_range_empty_cohorts COMMAND test_database_range_delete --marker-only)
+    set_tests_properties(database_range_delete database_range_delete_coalesced
+                         database_range_delete_fused database_range_empty_cohorts PROPERTIES TIMEOUT 180)
+
+    add_executable(test_database_batch tests/test_database_batch.cpp)
+    target_link_libraries(test_database_batch PRIVATE axiom_core)
+    add_test(NAME database_batch COMMAND test_database_batch)
+    add_test(NAME database_batch_coalesced COMMAND test_database_batch --coalesced)
+    add_test(NAME database_batch_fused COMMAND test_database_batch --fused)
+    set_tests_properties(database_batch database_batch_coalesced database_batch_fused
+                         PROPERTIES TIMEOUT 180)
+    add_executable(test_batch_flush tests/test_batch_flush.cpp)
+    target_link_libraries(test_batch_flush PRIVATE axiom_core)
+    add_test(NAME batch_flush COMMAND test_batch_flush)
+    set_tests_properties(batch_flush PROPERTIES TIMEOUT 60)
+    add_executable(test_database_get_probe tests/test_database_get_probe.cpp)
+    target_link_libraries(test_database_get_probe PRIVATE axiom_core)
+    add_test(NAME database_get_probe COMMAND test_database_get_probe)
+    set_tests_properties(database_get_probe PROPERTIES TIMEOUT 60)
+
+    add_executable(test_database_get_sequence tests/test_database_get_sequence.cpp)
+    target_link_libraries(test_database_get_sequence PRIVATE axiom_core)
+    add_test(NAME database_get_sequence COMMAND test_database_get_sequence)
+    add_test(NAME database_get_sequence_coalesced COMMAND test_database_get_sequence --coalesced)
+    add_test(NAME database_get_sequence_fused COMMAND test_database_get_sequence --fused)
+    set_tests_properties(database_get_sequence database_get_sequence_coalesced
+                         database_get_sequence_fused PROPERTIES TIMEOUT 180)
+
     add_executable(test_storage_pool tests/test_storage_pool.cpp)
     target_link_libraries(test_storage_pool PRIVATE axiom_core)
     target_link_options(test_storage_pool PRIVATE "-Wl,--wrap=pwrite" "-Wl,--wrap=pread")
@@ -294,7 +409,12 @@ if(BUILD_TESTING)
     add_test(NAME flush_metadata_commit COMMAND test_flush_metadata_commit)
     add_test(NAME parallel_flush_metadata_commit
         COMMAND test_flush_metadata_commit --parallel)
+    add_test(NAME typed_flush_metadata_commit
+        COMMAND test_flush_metadata_commit --typed)
+    add_test(NAME typed_parallel_flush_metadata_commit
+        COMMAND test_flush_metadata_commit --parallel --typed)
     set_tests_properties(flush_metadata_commit parallel_flush_metadata_commit
+        typed_flush_metadata_commit typed_parallel_flush_metadata_commit
         PROPERTIES TIMEOUT 30)
 
     foreach(flush_test async_page_writer flush_executor_coordinator flush_witness_coordinator flush_range_writer parallel_flush flush_workspace)
@@ -508,17 +628,23 @@ if(BUILD_TESTING)
 
     add_executable(test_rolling_resident_fold tests/test_rolling_resident_fold.cpp)
     target_link_libraries(test_rolling_resident_fold PRIVATE axiom_core)
+    target_link_options(test_rolling_resident_fold PRIVATE "-Wl,--wrap=fsync"
+        "-Wl,--wrap=_ZNSt10filesystem6removeERKNS_7__cxx114pathERSt10error_code")
     add_test(NAME rolling_resident_fold COMMAND test_rolling_resident_fold)
     set_tests_properties(rolling_resident_fold PROPERTIES TIMEOUT 120)
 
     add_executable(test_rolling_sizing tests/test_rolling_sizing.cpp)
     target_link_libraries(test_rolling_sizing PRIVATE axiom_core)
+    target_link_options(test_rolling_sizing PRIVATE "-Wl,--wrap=fsync"
+        "-Wl,--wrap=_ZNSt10filesystem6removeERKNS_7__cxx114pathERSt10error_code")
     add_test(NAME rolling_sizing COMMAND test_rolling_sizing)
     add_test(NAME rolling_sizing_crash COMMAND test_rolling_sizing --crash)
     set_tests_properties(rolling_sizing PROPERTIES TIMEOUT 180)
     set_tests_properties(rolling_sizing_crash PROPERTIES TIMEOUT 180)
     add_executable(test_grouped_scan_fold tests/test_grouped_scan_fold.cpp)
     target_link_libraries(test_grouped_scan_fold PRIVATE axiom_core)
+    target_link_options(test_grouped_scan_fold PRIVATE "-Wl,--wrap=fsync"
+        "-Wl,--wrap=_ZNSt10filesystem6removeERKNS_7__cxx114pathERSt10error_code")
     add_test(NAME grouped_scan_fold COMMAND test_grouped_scan_fold)
     set_tests_properties(grouped_scan_fold PROPERTIES TIMEOUT 180)
     add_test(NAME sibling_scan_fold COMMAND test_grouped_scan_fold --siblings)
@@ -563,8 +689,31 @@ if(BUILD_TESTING)
 
     add_executable(test_young_run_fold tests/test_young_run_fold.cpp)
     target_link_libraries(test_young_run_fold PRIVATE axiom_core)
+    target_link_options(test_young_run_fold PRIVATE "-Wl,--wrap=fsync"
+        "-Wl,--wrap=_ZNSt10filesystem6removeERKNS_7__cxx114pathERSt10error_code")
     add_test(NAME young_run_fold COMMAND test_young_run_fold)
     set_tests_properties(young_run_fold PROPERTIES TIMEOUT 180)
+
+    add_executable(test_file_number_allocator tests/test_file_number_allocator.cpp)
+    target_link_libraries(test_file_number_allocator PRIVATE axiom_core)
+    target_link_options(test_file_number_allocator PRIVATE "-Wl,--wrap=fsync")
+    add_test(NAME file_number_allocator COMMAND test_file_number_allocator)
+    set_tests_properties(file_number_allocator PROPERTIES TIMEOUT 60)
+
+    add_executable(test_database_file_identity tests/test_database_file_identity.cpp)
+    target_link_libraries(test_database_file_identity PRIVATE axiom_core)
+    add_test(NAME database_file_identity COMMAND test_database_file_identity)
+    set_tests_properties(database_file_identity PROPERTIES TIMEOUT 120)
+
+    add_executable(test_physical_run_lifetime tests/test_physical_run_lifetime.cpp)
+    target_link_libraries(test_physical_run_lifetime PRIVATE axiom_core)
+    add_test(NAME physical_run_lifetime COMMAND test_physical_run_lifetime)
+    set_tests_properties(physical_run_lifetime PROPERTIES TIMEOUT 60)
+
+    add_executable(test_database_file_lifetime tests/test_database_file_lifetime.cpp)
+    target_link_libraries(test_database_file_lifetime PRIVATE axiom_core)
+    add_test(NAME database_file_lifetime COMMAND test_database_file_lifetime)
+    set_tests_properties(database_file_lifetime PROPERTIES TIMEOUT 120)
 
     add_executable(test_run_generation tests/test_run_generation.cpp)
     target_link_libraries(test_run_generation PRIVATE axiom_core)

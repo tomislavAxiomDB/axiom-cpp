@@ -124,6 +124,20 @@ preferences as hypotheses; preserve measured facts and project invariants.
 
 ## Verification
 
+- Preserve the user's validated engine and benchmark configuration exactly.
+  Dataset scale or feature-work authorization does not authorize changing the
+  allocator, thread counts, routing/FPR targets, storage backend/device, memory
+  budgets, cache policy, or compaction geometry. Any deviation needs explicit
+  user approval before editing configuration or launching a run.
+- Never hardcode batch sizes or other tunable resource capacities without the
+  user's explicit instruction. Derive them from the established configuration,
+  actual data/record sizes and required workspace accounting. A measured
+  capacity from one dataset must never become an implementation constant.
+- Keep bounded correctness-fixture settings separate from production benchmark
+  profiles. Check the binary's effective configuration against the recorded
+  baseline before database creation, calibration, or a measured launch; refuse
+  mismatches. Never substitute a convenient configuration silently.
+
 - Add a focused test for the changed invariant or failure mode.
 - Build and run the relevant unit, recovery, and benchmark gates.
 - Performance claims require end-to-end measurements at representative scales

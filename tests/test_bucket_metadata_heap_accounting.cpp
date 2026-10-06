@@ -66,7 +66,8 @@ int main() {
                                       RequestedBytes(metadata);
         if (one.current_requested_bytes != one_expected ||
             one.current_usable_bytes < one.current_requested_bytes ||
-            one.current_chunk_bytes < one.current_usable_bytes ||
+            (one.glibc_chunk_bytes_available ? one.current_chunk_bytes < one.current_usable_bytes
+                                            : one.current_chunk_bytes != 0) ||
             one.current_allocations <= baseline.current_allocations ||
             one.current_fence_image_requested_bytes !=
                 baseline.current_fence_image_requested_bytes +

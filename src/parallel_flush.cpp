@@ -49,7 +49,10 @@ std::optional<BucketMetadata> FlushSortedRanges(
     size_t chunk_num_pages, int zstd_compression_level, TRLMap* trl_map,
     FlushSortExecutor& executor, bool align_small_records, PhaseTrace& trace,
     FlushProfileStats& profile, bool& selected, std::error_code& error,
-    size_t reserved_workspace_bytes) {
+    size_t reserved_workspace_bytes, uint32_t record_format,
+    uint64_t record_base_seq, uint64_t record_max_seq,
+    RangeTombstoneImage::Ptr range_tombstones, uint64_t file_number,
+    const VersionRetention* retention) {
     selected = false;
     try {
     if (!trl_map || executor.thread_count() < 2 || record_count < 65536)
@@ -156,8 +159,28 @@ std::optional<BucketMetadata> FlushSortedRanges(
         return std::nullopt;
     }
 
+    // History pointers were funded when records were admitted. Hash storage
+    // remains bounded by distinct input keys, not the number of versions. This
+    // history-only pointer pass counts each shard's keys within its lane; the
+    // writer resolves overlap between shards without another hash array.
+    auto hash_counts = counts;
+    size_t hash_capacity = record_count;
+    if (retention) {
+        hash_counts.fill(0);
+        hash_capacity = 0;
+        for (size_t lane = 0; lane < lanes; ++lane) {
+            for (size_t shard = 0; shard < snapshots.size(); ++shard) {
+                const auto range = ranges[lane][shard];
+                for (size_t i = range.begin; i < range.end; ++i)
+                    if (i == range.begin ||
+                        !(snapshots[shard][i].key() == snapshots[shard][i - 1].key()))
+                        ++hash_counts[lane];
+            }
+            hash_capacity += hash_counts[lane];
+        }
+    }
     selected = true;
-        FlushHashStorage hashes(record_count);
+        FlushHashStorage hashes(hash_capacity);
         detail::FlushWitnessCoordinator witnesses(lanes);
         std::array<FlushRangeWriteResult, 4> results;
         std::array<std::error_code, 4> errors;
@@ -165,11 +188,12 @@ std::optional<BucketMetadata> FlushSortedRanges(
         std::array<FlushRangeWriteOptions, 4> options;
         std::array<size_t, 4> hash_offsets{};
         for (size_t lane = 0; lane < lanes; ++lane) {
-            if (lane != 0) hash_offsets[lane] = hash_offsets[lane - 1] + counts[lane - 1];
+            if (lane != 0) hash_offsets[lane] = hash_offsets[lane - 1] + hash_counts[lane - 1];
             auto& opt = options[lane];
             opt.snapshots = &snapshots;
             opt.ranges = &ranges[lane];
             opt.bucket_id = bucket_id;
+            opt.file_number = file_number;
             opt.data_directory = data_directory;
             opt.first_sstable_id = lane * id_block;
             opt.sstable_id_limit = (lane + 1) * id_block;
@@ -177,8 +201,13 @@ std::optional<BucketMetadata> FlushSortedRanges(
             opt.chunk_num_pages = chunk_num_pages;
             opt.zstd_compression_level = zstd_compression_level;
             opt.align_small_records = align_small_records;
+            opt.record_format = record_format;
+            opt.record_base_seq = record_base_seq;
+            opt.range_tombstones = range_tombstones;
+            opt.record_max_seq = record_max_seq;
+            opt.retention = retention;
             opt.hashes = hashes.data + hash_offsets[lane];
-            opt.hash_capacity = counts[lane];
+            opt.hash_capacity = hash_counts[lane];
             opt.persist_witness = [&, lane](const std::string& segment,
                 const uint64_t* span, size_t count, std::error_code& ec) {
                 if (witnesses.SubmitAndWait(lane, segment, span, count)) return true;
@@ -289,6 +318,8 @@ std::optional<BucketMetadata> FlushSortedRanges(
         metadata.bucket_number = bucket_number;
         for (size_t lane = 1; lane < lanes; ++lane) {
             auto& next = results[lane].metadata;
+            metadata.has_point_deletions |= next.has_point_deletions;
+            metadata.has_multi_versions |= next.has_multi_versions;
             const uint64_t page_base = metadata.sstable_ids.size() * 16384;
             metadata.valid_pages_bitmap.reserve(page_base / 8 + next.valid_pages_bitmap.size());
             metadata.valid_pages_bitmap.resize(page_base / 8, 0);

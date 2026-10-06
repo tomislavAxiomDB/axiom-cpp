@@ -97,7 +97,7 @@ void Database::InitializeRollingTierLayout() {
         add(static_cast<uint32_t>(l0_ids) + (tier - 1u) * config_.k_general,
             RunsPerMergeForTierOf(tier, tiers));
     trl_map_ = std::make_unique<TRLMap>(seeds, 1, config_.data_directory, false,
-        config_.trlmap_governor_fpr);
+        config_.trlmap_governor_fpr, 0, config_.memtable_pipeline_budget_bytes);
     const auto actual = trl_map_->GetLevelLayout();
     if (actual.size() < seeds.size() || actual.size() > kTrlMaxLevels)
         throw std::runtime_error("rolling-bottom scalar depth is ahead of durable TRL layout");

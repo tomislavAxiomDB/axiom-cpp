@@ -117,13 +117,17 @@ public:
         std::memcpy(slab + kMetadataBytes + victim * kPage, src, kPage);
         ++s.stats.inserts;
     }
-    void DropIncarnation(uint64_t incarnation) {
+    void DropFile(uint64_t incarnation, uint64_t sstable) {
+        DropIncarnation(incarnation, sstable);
+    }
+    void DropIncarnation(uint64_t incarnation, std::optional<uint64_t> sstable = std::nullopt) {
         for (auto& s : shards_) {
             std::lock_guard<std::mutex> lock(s.mutex);
             for (size_t b = 0; b < s.slabs; ++b) {
                 auto& m = *reinterpret_cast<Metadata*>(Slab(s, b));
                 for (auto& slot : m.slots) {
-                    if (slot.valid && slot.key.incarnation == incarnation) {
+                    if (slot.valid && slot.key.incarnation == incarnation &&
+                        (!sstable || slot.key.sstable_id == *sstable)) {
                         slot.valid = slot.ref = 0;
                         --m.resident;
                         --s.stats.resident;
@@ -281,6 +285,10 @@ public:
     void DropIncarnation(uint64_t incarnation) {
         floor_.DropIncarnation(incarnation);
         if (elastic_) elastic_->DropIncarnation(incarnation);
+    }
+    void DropFile(uint64_t incarnation, uint64_t sstable) {
+        floor_.DropFile(incarnation, sstable);
+        if (elastic_) elastic_->DropFile(incarnation, sstable);
     }
     void SetElasticTarget(size_t bytes, size_t headroom) {
         if (elastic_) elastic_->SetTarget(bytes, headroom);

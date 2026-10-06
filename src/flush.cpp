@@ -2,8 +2,10 @@
 #include "storage_io.h"
 #include "fence_restart.h"
 #include "flush.h"
+#include "record_page.h"
 #include "flush_sort_executor.h"
 #include "parallel_flush.h"
+#include "run_metadata_io.h"
 #include "varint.h"
 #include "trl_map.h"
 #include "trl_segment_io.h"
@@ -229,11 +231,51 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     std::error_code& error,
     FlushSortExecutor* sort_executor,
     bool align_small_records,
-    size_t reserved_workspace_bytes) {
+    size_t reserved_workspace_bytes, uint32_t record_format, uint64_t file_number,
+    const VersionRetention* retention) {
 
     FlushProfileScope profile;
 
     error.clear(); // Initialize to success
+    if (file_number == UINT64_MAX || (retention && record_format != kTypedRecordFormat)) {
+        error = std::make_error_code(std::errc::invalid_argument);
+        return std::nullopt;
+    }
+    const std::string physical_stem = PhysicalRunStem(bucket_id, file_number);
+    if (retention && !retention->NeedsHistory()) retention = nullptr;
+
+    uint64_t record_base_seq = UINT64_MAX, record_max_seq = 0;
+    for (const Memtable* table : memtables) {
+        if (const auto range = table->GetSequenceRange()) {
+            record_base_seq = std::min(record_base_seq, range->first);
+            record_max_seq = std::max(record_max_seq, range->second);
+        }
+    }
+    if (record_base_seq == UINT64_MAX) record_base_seq = 0;
+    uint32_t has_point_deletions = 0;
+    uint32_t has_multi_versions = 0;
+    RangeTombstoneImage::Ptr range_tombstones;
+    std::vector<RangeTombstoneSource> range_sources;
+    size_t range_workspace_bytes = 0;
+    for (const Memtable* table : memtables) {
+        if (table->RangeTombstones().empty()) continue;
+        if (record_format != kTypedRecordFormat ||
+            table->RangeWorkspaceBytes() > SIZE_MAX - range_workspace_bytes) {
+            error = std::make_error_code(std::errc::invalid_argument);
+            return std::nullopt;
+        }
+        range_sources.push_back({&table->RangeTombstones(), table->SequenceBase()});
+        range_workspace_bytes += table->RangeWorkspaceBytes();
+    }
+    if (!range_sources.empty()) {
+        const auto status = MergeRangeTombstoneImages(
+            range_sources, range_workspace_bytes, 0, &range_tombstones);
+        if (!status.ok()) {
+            error = status.IsBusy() ? std::make_error_code(std::errc::not_enough_memory)
+                                    : std::make_error_code(std::errc::invalid_argument);
+            return std::nullopt;
+        }
+    }
 
     if (memtables.empty()) {
         error = std::make_error_code(std::errc::invalid_argument); // No memtables to flush
@@ -282,11 +324,12 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         if (sort_executor != nullptr) {
             snapshots = sort_executor->BuildSortedSnapshots(memtables,
                 trl_map != nullptr && sort_executor->thread_count() >= 2
-                    ? &max_key_lengths : nullptr);
+                    ? &max_key_lengths : nullptr, retention);
         } else {
             snapshots.reserve(memtables.size());
             for (const Memtable* memtable : memtables) {
-                snapshots.push_back(memtable->SnapshotSorted());
+                snapshots.push_back(retention ? memtable->SnapshotSortedWithHistory(*retention)
+                                              : memtable->SnapshotSorted());
             }
         }
     } catch (const std::bad_alloc&) {
@@ -301,9 +344,43 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         snapshot_record_count += snapshot.size();
     profile.records_snapshotted = snapshot_record_count;
 
+    if (snapshot_record_count == 0 && range_tombstones) {
+        BucketMetadata metadata;
+        metadata.bucket_id = bucket_id;
+        metadata.file_number = file_number;
+        try {
+            size_t consumed = 0;
+            if (bucket_id.compare(0, 7, "bucket-") != 0) throw std::invalid_argument("bucket id");
+            metadata.bucket_number = std::stoull(bucket_id.substr(7), &consumed);
+            if (consumed != bucket_id.size() - 7 || metadata.bucket_number > UINT16_MAX)
+                throw std::invalid_argument("bucket id");
+        } catch (const std::exception&) {
+            error = std::make_error_code(std::errc::invalid_argument);
+            return std::nullopt;
+        }
+        metadata.record_format = record_format;
+        metadata.record_base_seq = record_base_seq;
+        metadata.record_max_seq = record_max_seq;
+        metadata.range_tombstones = std::move(range_tombstones);
+        error = metadata.finalize_runmeta_atomic(data_directory);
+        if (error) return std::nullopt;
+        profile.success = true;
+        return metadata;
+    }
+
     if (sort_executor != nullptr) {
         uint64_t input_bytes = 0;
-        for (const Memtable* memtable : memtables) input_bytes += memtable->GetSize();
+        if (retention) {
+            // GetSize describes current heads. Retained history can be larger;
+            // bound physical lane IDs from the selected records themselves.
+            // This adds one pointer pass only to a history-bearing flush.
+            for (const auto& snapshot : snapshots)
+                for (const auto& record : snapshot)
+                    input_bytes += static_cast<uint64_t>(record.key().len) + record.value().len + 20;
+        } else for (const Memtable* memtable : memtables) input_bytes += memtable->GetSize();
+        // Physical SST reservations must also cover the typed record headers.
+        if (!retention && record_format == kTypedRecordFormat)
+            input_bytes += static_cast<uint64_t>(snapshot_record_count) * 11;
         FlushProfileStats parallel;
         bool selected = false;
         size_t max_key_length = 0;
@@ -313,7 +390,8 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
             input_bytes, max_key_length, bucket_id, data_directory, pages_before_flush,
             chunk_num_pages, zstd_compression_level, trl_map, *sort_executor,
             align_small_records, flush_trace, parallel, selected, error,
-            reserved_workspace_bytes);
+            reserved_workspace_bytes, record_format, record_base_seq, record_max_seq,
+            range_tombstones, file_number, retention);
         if (selected) {
             profile.success = parallel.successful_flushes != 0;
             profile.records_emitted = parallel.records_emitted;
@@ -335,6 +413,7 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         RecordIterator current;
         RecordIterator end;
         uint64_t key_prefix = 0;
+        uint64_t sequence_base = 0;
         void RefreshPrefix() {
             if (current == end) { key_prefix = 0; return; }
             const MemSpan key = current->key();
@@ -346,7 +425,7 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     std::vector<FlushCursor> cursors;
     cursors.reserve(snapshots.size());
     for (const auto& snap : snapshots) {
-        cursors.push_back({snap.begin(), snap.end(), 0});
+        cursors.push_back({snap.begin(), snap.end(), 0, snap.sequence_base});
         cursors.back().RefreshPrefix();
     }
 
@@ -377,6 +456,11 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         const int order = compare_key(cursors[a], cursors[b].key_prefix, cursors[b].current->key());
         if (order < 0) return a;
         if (order > 0) return b;
+        if (retention) {
+            const uint64_t a_seq = cursors[a].sequence_base + cursors[a].current->sequence_number();
+            const uint64_t b_seq = cursors[b].sequence_base + cursors[b].current->sequence_number();
+            if (a_seq != b_seq) return a_seq > b_seq ? a : b;
+        }
         return std::min(a, b);
     };
     for (size_t i = 0; i < cursors.size(); ++i) {
@@ -400,13 +484,13 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     uint64_t sstable_id = 0;
     auto segment_id_for = [&](uint64_t id) {
         std::ostringstream name;
-        name << bucket_id << "-" << std::hex << std::setfill('0')
+        name << physical_stem << "-" << std::hex << std::setfill('0')
              << std::setw(4) << id;
         return name.str();
     };
     std::string current_sstable_segment_id = segment_id_for(sstable_id);
     std::ostringstream sstable_name;
-    sstable_name << data_directory << "/" << bucket_id << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id << ".sst";
+    sstable_name << data_directory << "/" << physical_stem << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id << ".sst";
     std::string sstable_file_path = sstable_name.str();
 
     int sstable_fd = axiom::storage::open(sstable_file_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_DIRECT, 0644);
@@ -551,7 +635,9 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     MmapLargeVector<uint64_t> segment_hashes(
         MmapLargeAllocator<uint64_t>("axiom-flush-work"));
     if (trl_map != nullptr) {
-        flush_all_hashes.reserve(snapshot_record_count);
+        size_t key_capacity = 0;
+        for (const Memtable* table : memtables) key_capacity += table->GetEntryCount();
+        flush_all_hashes.reserve(key_capacity);
         segment_hashes.reserve(65536);
     }
     auto flush_segment_hashes = [&]() {
@@ -597,22 +683,45 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     // K-way merge loop. Records are span views into the immutable, rotated
     // memtable arenas. Advancing an iterator cannot invalidate a record or its
     // bytes, so the winning record remains safe while its leaf is repaired.
+    const VersionRetention latest_only;
+    VersionRetention::Cursor versions(retention ? *retention : latest_only);
+    MemSpan considered_key;
+    uint64_t considered_sequence = 0;
+    bool have_considered = false;
     while (merge_tree[1] != no_iterator) {
         const size_t first_idx = merge_tree[1];
         const MemSpan min_key = cursors[first_idx].current->key();
         const uint64_t min_prefix = cursors[first_idx].key_prefix;
         const MemtableRecord* winner_record = &*cursors[first_idx].current;
-        uint64_t winner_seq = winner_record->sequence_number();
+        uint64_t winner_seq = cursors[first_idx].sequence_base + winner_record->sequence_number();
 
-        // Drain every shard whose current head has this key. Each memtable is
-        // a unique-key map, so one advance per matching shard consumes the
-        // complete duplicate group.
-        do {
+        // A history flush merges descending sequences and applies one plan
+        // across shards. Ordinary flushes still collapse the whole key group.
+        if (retention) {
+            advance_merge_iterator(first_idx);
+            const bool same_key = have_considered && min_key == considered_key;
+            if (same_key && winner_seq == considered_sequence) continue;
+            if (same_key && winner_seq > considered_sequence) {
+                error = std::make_error_code(std::errc::illegal_byte_sequence);
+                (void)page_writer.Drain();
+                axiom::storage::close(sstable_fd);
+                axiom::storage::close(bmeta_fd);
+                axiom::storage::close(csmeta_fd);
+                return std::nullopt;
+            }
+            if (!same_key) versions.ResetKey();
+            considered_key = min_key;
+            considered_sequence = winner_seq;
+            have_considered = true;
+            if (!versions.Keep(winner_seq)) continue;
+        } else do {
             const size_t current_idx = merge_tree[1];
             const MemtableRecord* current_record = &*cursors[current_idx].current;
-            if (current_record->sequence_number() > winner_seq) {
+            const uint64_t current_seq = cursors[current_idx].sequence_base +
+                current_record->sequence_number();
+            if (current_seq > winner_seq) {
                 winner_record = current_record;
-                winner_seq = current_record->sequence_number();
+                winner_seq = current_seq;
             }
             advance_merge_iterator(current_idx);
         } while (merge_tree[1] != no_iterator &&
@@ -624,12 +733,15 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         // twice before the actual page-buffer copy.
         const MemSpan key = winner_record->key();
         const MemSpan value = winner_record->value();
+        const bool continues_group = have_last_key && key == last_key;
+        has_multi_versions |= static_cast<uint32_t>(continues_group);
         ++profile.records_emitted;
+        has_point_deletions |= static_cast<uint32_t>(IsDeletion(winner_record->type()));
         
         // Compute once for the whole live-map batch. Per-SST attribution must
         // wait until begin_record: alignment padding can itself seal this SST.
         uint64_t route_hash = 0;
-        if (trl_map != nullptr) {
+        if (trl_map != nullptr && !continues_group) {
             // The compact slot keeps only a 32-bit lookup tag. Recompute the
             // full route hash once for each emitted winner. MemSpanHash maps
             // an empty key to zero, while TRLMap::HashOfKey hashes the empty
@@ -652,13 +764,9 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
             flush_all_hashes.push_back(route_hash);
         }
 
-        std::array<uint8_t, VARINT_MAX_BYTES> key_varint{};
-        std::array<uint8_t, VARINT_MAX_BYTES> value_varint{};
-        const size_t key_varint_size = EncodeVarint(
-            key_varint.data(), key_varint.size(), key.len);
-        const size_t value_varint_size = EncodeVarint(
-            value_varint.data(), value_varint.size(), value.len);
-        if (key_varint_size == 0 || value_varint_size == 0) {
+        EncodedRecordHeader header;
+        if (!header.Encode(record_format, record_base_seq, key.len, value.len,
+                           winner_seq, winner_record->type())) {
             error = std::make_error_code(std::errc::value_too_large);
             (void)page_writer.Drain();
             axiom::storage::close(sstable_fd);
@@ -667,18 +775,23 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
             return std::nullopt;
         }
 
+        const auto& key_varint = header.key_length;
+        const auto& value_varint = header.metadata;
+        const size_t key_varint_size = header.key_length_bytes;
+        const size_t value_varint_size = header.metadata_bytes;
+
         // Record-start metadata must be emitted AFTER optional tail padding:
         // the fence/header belongs to the next page, not the page we sealed.
         auto begin_record = [&]() -> bool {
-        if (trl_map != nullptr) {
+        if (trl_map != nullptr && !continues_group) {
             segment_hashes.push_back(route_hash);
             if (segment_hashes.size() >= 65536) flush_segment_hashes();
         }
         if (ovp_acc[pages_written] == 0) {
             // if first key in page, write offset to page header
             size_t offset = last_byte_pos%4096;
-            output_buffer[last_byte_pos - offset] = offset >> 8;
-            output_buffer[last_byte_pos - offset + 1] = offset & 0xFF;
+            WriteRecordPageHeader(output_buffer + last_byte_pos - offset,
+                                  static_cast<uint16_t>(offset), continues_group);
             
             if (have_last_key) {
                 // Find depth at which keys differ
@@ -690,11 +803,11 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                 }
                 // Compute minimal separator: S such that last_key < S <= key
                 // Separator is key[0..diff_depth] (inclusive), which is diff_depth + 1 bytes
-                if (diff_depth >= key.len) {
+                if (diff_depth >= key.len && !continues_group) {
                     error = std::make_error_code(std::errc::invalid_argument);
                     return false;
                 }
-                const size_t separator_size = diff_depth + 1;
+                const size_t separator_size = continues_group ? key.len : diff_depth + 1;
 
                 if (chunk_valid_pages == chunk_num_pages) {
                     // This page begins a NEW chunk; the boundary separator IS
@@ -703,7 +816,9 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                         error = std::make_error_code(std::errc::invalid_argument);
                         return false;
                     }
-                    chunk_seps.emplace_back(key.data, key.data + separator_size);
+                    chunk_seps.emplace_back();
+                    if (separator_size != 0)
+                        chunk_seps.back().assign(key.data, key.data + separator_size);
                     chunk_valid_pages = 0;
                 } else {
                     // Insert separator into separator accumulator
@@ -713,8 +828,9 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                         old_size + separator_varint_size + separator_size);
                     EncodeVarint(separator_acc.data() + old_size,
                                  separator_varint_size, separator_size);
-                    std::memcpy(separator_acc.data() + old_size + separator_varint_size,
-                                key.data, separator_size);
+                    if (separator_size != 0)
+                        std::memcpy(separator_acc.data() + old_size + separator_varint_size,
+                                    key.data, separator_size);
                     num_seps++;
                 }
             }
@@ -952,7 +1068,7 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
                 sstable_ids_created.push_back(sstable_id);  // Track new SSTable ID
                 ++profile.sstables_emitted;
                 std::ostringstream new_sstable_name;
-                new_sstable_name << data_directory << "/" << bucket_id << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id << ".sst";
+                new_sstable_name << data_directory << "/" << physical_stem << "-" << std::hex << std::setfill('0') << std::setw(4) << sstable_id << ".sst";
                 sstable_file_path = new_sstable_name.str();
                 sstable_fd = axiom::storage::open(sstable_file_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_DIRECT, 0644);
                 if (sstable_fd < 0) {
@@ -1232,14 +1348,16 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     
     axiom::storage::close(csmeta_fd);
 
-    const auto bitmap_commit_t0 = std::chrono::steady_clock::now();
-    error = PublishFlushBitmap(data_directory, vpmeta_file_path, output_valid_pages);
-    profile.metadata_fsync_ns += ElapsedNs(bitmap_commit_t0);
-    if (error) return std::nullopt;
-    
     // Construct BucketMetadata object from accumulated data
     BucketMetadata metadata;
     metadata.bucket_id = bucket_id;
+    metadata.file_number = file_number;
+    metadata.record_format = record_format;
+    metadata.record_base_seq = record_base_seq;
+    metadata.record_max_seq = record_max_seq;
+    metadata.has_point_deletions = has_point_deletions;
+    metadata.has_multi_versions = has_multi_versions;
+    metadata.range_tombstones = std::move(range_tombstones);
     
     // Set bucket number (already extracted earlier)
     metadata.bucket_number = bucket_id_uint16;
@@ -1250,6 +1368,21 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     // Move chunk entries and inter-chunk separators to metadata
     metadata.chunks = std::move(chunk_objects);
     metadata.chunk_separators = std::move(chunk_seps);
+    // The legacy sidecars do not identify the typed record codec or its
+    // sequence base. Recovery accepts a legacy bitmap as a commit, so the
+    // typed image must be durable BEFORE that bitmap becomes discoverable.
+    // Otherwise a crash in between would decode typed SST bytes as legacy.
+    if (record_format != kLegacyRecordFormat || file_number != 0) {
+        decltype(flush_all_hashes){}.swap(flush_all_hashes);
+        const auto metadata_t0 = std::chrono::steady_clock::now();
+        error = metadata.finalize_runmeta_atomic(data_directory);
+        profile.metadata_fsync_ns += ElapsedNs(metadata_t0);
+        if (error) return std::nullopt;
+    }
+    const auto bitmap_commit_t0 = std::chrono::steady_clock::now();
+    error = PublishFlushBitmap(data_directory, vpmeta_file_path, metadata.valid_pages_bitmap);
+    profile.metadata_fsync_ns += ElapsedNs(bitmap_commit_t0);
+    if (error) return std::nullopt;
     // The initial SST is emitted even when no rollover occurs.
     ++profile.sstables_emitted;
     profile.success = true;

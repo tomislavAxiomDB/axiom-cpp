@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include "storage_io.h"
+#include "physical_run_lifetime.h"
 #include <fcntl.h>
 #include <unistd.h>
 #include <cstddef>
@@ -17,6 +18,12 @@
 #include <atomic>
 #include <system_error>
 #include "hazard_slot_domain.h"
+#include "write_sequence_domain.h"
+#include "snapshot_registry.h"
+#include "axiom/status.h"
+#include "axiom/options.h"
+#include "axiom/iterator.h"
+#include "axiom/slice.h"
 #include "io_account.h"
 #include "memtable.h"
 #include "flush.h"
@@ -38,6 +45,7 @@
 #include <condition_variable>
 #include <exception>
 #include "absl/container/btree_map.h"
+#include "absl/container/inlined_vector.h"
 #include "absl/container/flat_hash_map.h"
 #include "shared_page_cache.h"
 #include "pipeline_cache_policy.h"
@@ -46,6 +54,8 @@ namespace axiom {
 
 class FlushSortExecutor;
 class CompactionExecutor;
+class WriteBatch;
+class FileNumberAllocator;
 
 // Fixed-point denominator for the L0 admission curve. If x is the fractional
 // count of live generations and F is the full-speed count, admission is
@@ -69,6 +79,14 @@ inline uint64_t L0AdmissionDivisorMilli(
 
 // Configuration options for the database
 struct DatabaseConfig {
+    // Internal public-facade key-space marker. The frozen adapter uses plain
+    // keys; opening a prefixed database through that interface fails closed.
+    bool column_family_key_space = false;
+    bool create_if_missing = true;
+    bool error_if_exists = false;
+    // New writes carry type/sequence; legacy runs remain readable. Setting 1
+    // is a compatibility fixture mode and does not support Delete/empty keys.
+    uint32_t record_format_version = kTypedRecordFormat;
     // Initial number of memtables per MemtableSet. Each is its own shared_mutex
     // + arena + map. Writer-affine leases keep a shard core-local within one
     // generation, and the generation-boundary controller can resize the next
@@ -533,12 +551,35 @@ public:
     
     // Destructor: ensures all flushes complete
     ~Database();
-    storage::PoolStats GetStorageStats() const { return storage_mount_.stats(); }
+    storage::PoolStats GetStorageStats() const { return storage_mount_->stats(); }
+    struct ObsoleteFileStats {
+        uint64_t sstables, bytes, reclaimed_sstables, reclamation_errors;
+    };
+    ObsoleteFileStats GetObsoleteFileStats() const {
+        return {physical_file_stats_->obsolete_sstables.load(std::memory_order_relaxed),
+                physical_file_stats_->obsolete_bytes.load(std::memory_order_relaxed),
+                physical_file_stats_->reclaimed_sstables.load(std::memory_order_relaxed),
+                physical_file_stats_->reclamation_errors.load(std::memory_order_relaxed)};
+    }
     
     // Put a key-value pair into the database
     // Returns error code on failure
     std::error_code Put(const uint8_t* key, size_t key_len,
                        const uint8_t* value, size_t value_len);
+    std::error_code Delete(const uint8_t* key, size_t key_len);
+    Status Put(const WriteOptions& options, Slice key, Slice value);
+    Status Delete(const WriteOptions& options, Slice key);
+    // Delete [begin, end). A later Put remains visible. Range writes currently
+    // require WAL-off mode, like other atomic batches.
+    Status DeleteRange(Slice begin, Slice end);
+    Status DeleteRange(const WriteOptions& options, Slice begin, Slice end);
+    // Atomically publish a prepared Put/Delete/DeleteRange batch. WAL batch
+    // framing and nondefault column families are not enabled yet.
+    Status Write(const WriteBatch& batch);
+    Status Write(const WriteOptions& options, const WriteBatch& batch);
+    // Lock-free observations; concurrent progress may change them immediately.
+    // Supported properties are documented in docs/production/write-stalls.md.
+    bool GetIntProperty(Slice name, uint64_t* value) const;
     
     // Get a value by key
     // Returns true if found, false otherwise
@@ -546,6 +587,21 @@ public:
     bool Get(const uint8_t* key, size_t key_len,
              std::vector<uint8_t>& value_out,
              std::error_code& error);
+
+    // The value and sequence come from the same lookup. NotFound returns the
+    // winning retained point/range deletion sequence, or kNoRecordSequence if
+    // no record/marker was observed. Errors also return kNoRecordSequence.
+    // Legacy SST records have the source run's synthetic maximum sequence.
+    static constexpr uint64_t kNoRecordSequence = UINT64_MAX;
+    bool GetWithSeq(const uint8_t* key, size_t key_len,
+                    std::vector<uint8_t>& value_out, uint64_t& sequence_out,
+                    std::error_code& error);
+
+    Snapshot GetSnapshot();
+    void ReleaseSnapshot(Snapshot& snapshot) const { snapshot = {}; }
+    Status Get(const ReadOptions& options, Slice key, std::vector<uint8_t>* value);
+    Status GetWithSeq(const ReadOptions& options, Slice key,
+                      std::vector<uint8_t>* value, uint64_t* sequence);
 
     // ─── RANGE SCAN (docs/range_scan_plan_2026-09-03.md) ───
     // Returns at most `limit` records with key >= start_key in ascending key
@@ -584,6 +640,12 @@ public:
     // Convenience form for tests and callers that want owned records.
     bool Scan(const uint8_t* start_key, size_t start_len, size_t limit,
               std::vector<ScanRecord>& out, std::error_code& error);
+    Status Scan(const ReadOptions& options, Slice start, size_t limit, ScanBuffer* out);
+    std::unique_ptr<Iterator> NewIterator(const ReadOptions& options = {});
+    // One snapshot for the entire call. Output arrays have count elements;
+    // per-key failures are reported in statuses, preserving input order.
+    Status MultiGet(const ReadOptions& options, const Slice* keys, size_t count,
+                    std::vector<uint8_t>* values, Status* statuses);
     // Relaxed counters for the scan path, decomposed so a benchmark can report
     // pages and bytes per scan, memtable work per scan, and where items came
     // from. Read once at the end of a phase and differenced.
@@ -1135,10 +1197,47 @@ public:
     std::string EffectiveKDiagString() const;
 
 private:
+    friend class DatabaseIterator;
+    bool OwnsSnapshot(const Snapshot& snapshot) const;
+    void ResolveReadCandidates(const uint8_t* key, size_t key_len,
+        std::vector<uint16_t>& candidates, absl::InlinedVector<uint16_t, 8>& bucket_order,
+        bool& had_unresolved);
+    std::error_code WriteRecord(const uint8_t* key, size_t key_len,
+                                const uint8_t* value, size_t value_len,
+                                RecordType type);
+    template<bool NoSlowdown>
+    std::error_code WriteRecordImpl(const uint8_t* key, size_t key_len,
+                                    const uint8_t* value, size_t value_len,
+                                    RecordType type);
+    Status WriteWithOptions(const WriteOptions& options, Slice key, Slice value,
+                            RecordType type);
+    Status WriteBatchImpl(const WriteOptions& options, const WriteBatch& batch);
+    bool GetOnce(const uint8_t* key, size_t key_len, std::vector<uint8_t>& value_out,
+                 uint64_t& sequence_out, std::error_code& error, uint64_t read_before);
+    bool GetAtReadBefore(const uint8_t* key, size_t key_len, std::vector<uint8_t>& value_out,
+                         uint64_t& sequence_out, std::error_code& error, uint64_t read_before);
+    bool ScanOnce(const uint8_t* start_key, size_t start_len, size_t limit,
+                  ScanBuffer& out, std::error_code& error, uint64_t read_before = UINT64_MAX,
+                  const ReadOptions* options = nullptr, Slice prefix = {},
+                  size_t max_bytes = SIZE_MAX, bool reverse = false,
+                  bool exclusive_start = false, bool unbounded_start = false);
+    // Only logical range-batch publication changes this short seqlock. Point
+    // writers remain independent. A read crossing that publication retries
+    // instead of combining old points with a new batch's range coverage.
+    std::atomic<uint64_t> range_write_epoch_{0};
+    bool ReclaimRetiredBatchEmpty(bool wait);
+    std::atomic<uint64_t> no_slowdown_rejections_{0};
+    uint64_t TombstoneGcBefore(const std::vector<std::string>& inputs);
     friend struct FdCacheEpochTestPeer;
     friend struct FlushOwnershipTestPeer;
     friend struct ScanCoverageTestPeer;
     friend struct GetBoundaryTestPeer;
+    friend struct DatabaseSequenceReadTestPeer;
+    friend struct DatabaseFileLifetimeTestPeer;
+    friend struct DatabaseDeleteTestPeer;
+    friend struct DatabaseBatchTestPeer;
+    friend struct DatabaseRangeDeleteTestPeer;
+    friend struct WriteStallTestPeer;
     friend struct YoungRunFoldTestPeer;
     friend struct RollingResidentFoldTestPeer;
     friend struct RollingSizingTestPeer;
@@ -1150,7 +1249,11 @@ private:
     DatabaseConfig config_;
     // Declared before every owner of a logical fd: destroyed after WAL, TRL,
     // compaction pipelines, and the descriptor cache have drained and closed.
-    storage::Mount storage_mount_;
+    std::shared_ptr<storage::Mount> storage_mount_;
+    std::unique_ptr<FileNumberAllocator> file_numbers_;
+    std::shared_ptr<PhysicalFileStats> physical_file_stats_ =
+        std::allocate_shared<PhysicalFileStats>(
+            TrackedHeapAllocator<PhysicalFileStats, TrackedHeapTag::kPhysicalFiles>{});
     std::unique_ptr<MemtableBudgetController> memtable_budget_;
     std::unique_ptr<MemtableShardPolicy> memtable_shard_policy_;
     size_t memtable_shard_limit_ = 1;
@@ -1178,6 +1281,18 @@ private:
     mutable std::mutex memtable_prepare_mutex_;
     std::condition_variable memtable_prepare_cv_;
     std::unique_ptr<MemtableSet> prepared_memtable_set_;
+    // Only batch callers serialize here. The private owner uses the existing
+    // pipeline reservation and is included in prepared-memory accounting.
+    std::mutex batch_write_mutex_;
+    std::atomic<bool> batch_write_active_{false};
+    mutable std::mutex batch_state_mutex_;
+    MemtableSet* preparing_batch_set_ = nullptr;
+    MemtableSet* batch_empty_predecessor_ = nullptr;
+    // At most one empty predecessor awaits short readers. It keeps its existing
+    // pipeline reservation and is reported through batch_empty_predecessor_.
+    std::unique_ptr<MemtableSet> retired_batch_empty_;
+    std::atomic<bool> retired_batch_empty_pending_{false};
+    std::function<void()> batch_prepared_test_hook_;
     size_t prepared_memtable_set_bytes_ = 0;
     size_t prepared_memtable_shards_ = 0;
     size_t requested_memtable_set_bytes_ = 0;
@@ -1585,6 +1700,27 @@ private:
             std::lock_guard<std::mutex> lk(s.mu);
             if (--ent->refs == 0 && ent->doomed) { axiom::storage::close(ent->fd); delete ent; }
         }
+        void DropFile(const Key& key) {
+            Shard& s = shards[ShardOf(key)];
+            std::lock_guard<std::mutex> lk(s.mu);
+            const auto found = s.map.find(key);
+            if (found == s.map.end()) return;
+            Ent* entry = found->second;
+            if (entry->refs == 0) { axiom::storage::close(entry->fd); delete entry; }
+            else entry->doomed = true;
+            s.map.erase(found);
+        }
+        void DropIncarnation(uint64_t incarnation) {
+            for (auto& s : shards) {
+                std::lock_guard<std::mutex> lk(s.mu);
+                for (auto it = s.map.begin(); it != s.map.end();) {
+                    if (it->first.bucket_incarnation != incarnation) { ++it; continue; }
+                    if (it->second->refs == 0) { axiom::storage::close(it->second->fd); delete it->second; }
+                    else it->second->doomed = true;
+                    it = s.map.erase(it);
+                }
+            }
+        }
         // Doom (or close, if unpinned) every entry of `bucket`; called when a
         // run's metadata is retired. Also used with doom-only semantics for a
         // read error (possible truly-stale fd).
@@ -1605,10 +1741,10 @@ private:
                 for (auto& kv : s.map) { axiom::storage::close(kv.second->fd); delete kv.second; }
         }
     };
-    mutable FdCache fd_cache_;
+    std::shared_ptr<FdCache> fd_cache_ = std::make_shared<FdCache>();
     // Optional page cache (DatabaseConfig::page_cache_bytes). Keyed by the
     // FdCache's file identity plus page offset; see include/page_cache.h.
-    std::unique_ptr<SharedPageCache> page_cache_;
+    std::shared_ptr<SharedPageCache> page_cache_;
     // Started last, stopped before shutdown's flush/drain boundary. No sampler
     // holds a database mutex while changing cache capacity or taking admission.
     std::thread page_cache_thread_;
@@ -1735,6 +1871,8 @@ private:
     std::atomic<bool> wal_drain_stop_{false};
     void WalRingEnqueue(uint8_t kind, const uint8_t* key, size_t key_len,
                         const uint8_t* value, size_t value_len, uint64_t op_seq);
+    bool TryWalRingEnqueue(uint8_t kind, const uint8_t* key, size_t key_len,
+                           const uint8_t* value, size_t value_len, uint64_t op_seq);
     void WalDrainThreadMain();
     void WalSyncThreadMain();
     bool TryScheduleWalSync();
@@ -1749,6 +1887,8 @@ private:
     
     // Global sequence number generator (atomic for thread safety)
     std::atomic<uint64_t> next_sequence_number_;
+    WriteSequenceDomain write_sequences_;
+    SnapshotRegistry snapshots_;
     
     // WAL ID counter for generating unique WAL file names
     std::atomic<uint64_t> next_wal_id_;
@@ -1785,6 +1925,11 @@ private:
     absl::flat_hash_map<uint16_t, BucketMetadataPtr,
                         absl::Hash<uint16_t>, std::equal_to<uint16_t>,
                         BucketMetadataMapAllocator> bucket_metadata_;
+    using RangeRunMapValue = std::pair<const uint16_t, RangeTombstoneImage::Ptr>;
+    absl::flat_hash_map<uint16_t, RangeTombstoneImage::Ptr,
+        absl::Hash<uint16_t>, std::equal_to<uint16_t>,
+        TrackedHeapAllocator<RangeRunMapValue, TrackedHeapTag::kRangeTombstones>>
+        range_tombstone_runs_; // Only marker-owning runs; metadata mutex.
     // Commit-window redirects used while packed routes move from consumed
     // levels into a compacted output. Bounded by merge-input count; protected
     // by bucket_metadata_mutex_.
@@ -1819,9 +1964,8 @@ private:
     // (including disk reads), so concurrent readers scale; flush/compaction
     // metadata updates take it exclusive for microseconds.
     mutable std::shared_mutex bucket_metadata_mutex_;
-    // Per-physical-run read leases. Compaction changes routes first, then
-    // waits for the old generation's leases to drain before unlinking it.
-    // The fixed 16-bit ID domain costs 256 KiB independent of database size.
+    // Diagnostic active-call counts only. Physical files belong to immutable
+    // metadata views; compaction never waits on this recycled routing domain.
     std::array<std::atomic<uint32_t>, 1u << 16> bucket_reader_refs_{};
     // Direct route-resolution lifetime boundary. Readers hold shared only
     // from TRL lookup through physical lease acquisition (never across I/O);
@@ -1831,8 +1975,6 @@ private:
     // files.  Disjoint compactions therefore serialize only this short
     // visibility transition, not their merge construction or route transfer.
     mutable std::shared_mutex routed_resolver_lifetime_mutex_;
-    mutable std::mutex reader_quiesce_mutex_;
-    mutable std::condition_variable reader_quiesce_cv_;
     
     // TRLMap for key-to-bucket mapping (Temporally-Regenerative Lookahead map)
     // Default bitSpaceSize: 2^24 (16,777,216)
@@ -2118,10 +2260,12 @@ private:
     void DropRetiredRunCaches(const RetiredRunCaches& run);
     void EnsureActiveMemtableSet();
     MemtableSet* AllocateMemtableSet(size_t set_bytes, size_t shard_count);
-    void ActivateMemtableSet(MemtableSet* set);
+    void ActivateMemtableSet(MemtableSet* set, const MemtableSet* reuse_empty = nullptr);
     MemtableSet* NewMemtableSet(size_t set_bytes, size_t shard_count);
     MemtableSet* AcquirePreparedMemtableSet(size_t set_bytes,
-                                            size_t shard_count);
+                                            size_t shard_count, bool no_wait = false);
+    MemtableSet* TakePreparedMemtableSet(size_t set_bytes, size_t shard_count,
+                                        bool no_wait = false);
     void MemtablePrepareThreadMain();
     void StartMemtablePrepareThread();
     void StopMemtablePrepareThread();
