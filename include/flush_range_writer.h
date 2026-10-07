@@ -17,11 +17,22 @@ struct FlushSnapshotRange {
     size_t end = 0;
 };
 
+struct SortedInputRecord {
+    MemSpan key, value;
+    uint64_t sequence = 0;
+    RecordType type = RecordType::kPut;
+};
+
 struct FlushRangeWriteOptions {
     // Borrowed immutable snapshots and one half-open range per shard. The
     // coordinator must put every copy of an equal key in the same range lane.
     const std::vector<MemtableSnapshot>* snapshots = nullptr;
     const std::vector<FlushSnapshotRange>* ranges = nullptr;
+    // Offline sorted input, mutually exclusive with snapshots/ranges. Bytes
+    // survive until the next invocation. False with no error means EOF.
+    // The streaming specialization validates strictly increasing keys and
+    // buffers witness hashes for one existing-size SST only.
+    std::function<bool(SortedInputRecord&, std::error_code&)> next_record;
     std::string bucket_id;
     uint64_t file_number = 0;
     std::string data_directory;
@@ -69,6 +80,11 @@ struct FlushRangeWriteTelemetry {
 };
 
 struct FlushRangeWriteResult {
+    FlushRangeWriteResult() = default;
+    FlushRangeWriteResult(FlushRangeWriteResult&&) = default;
+    FlushRangeWriteResult& operator=(FlushRangeWriteResult&&) = default;
+    FlushRangeWriteResult(const FlushRangeWriteResult&) = delete;
+    FlushRangeWriteResult& operator=(const FlushRangeWriteResult&) = delete;
     // PRIVATE, not directly publishable: chunk coordinates and bitmap use
     // zero-based LOCAL output slots. SST IDs remain physical. The coordinator
     // rebases by prior lanes' actual SST count*16384 (NOT physical filename ID)
@@ -78,6 +94,9 @@ struct FlushRangeWriteResult {
     BucketMetadata metadata;
     MemSpan first_key;
     MemSpan last_key;
+    // Only streaming inputs need owned boundary bytes. Ordinary flushes keep
+    // their existing arena-backed, zero-copy boundary spans.
+    std::vector<uint8_t> owned_first_key, owned_last_key;
     size_t hash_count = 0;
     FlushRangeWriteTelemetry telemetry;
 };

@@ -15,10 +15,12 @@ public:
     explicit operator bool() const { return bool(registration_); }
     // Exclusive sequence bound; zero represents the empty initial snapshot.
     uint64_t read_before() const { return registration_ ? read_before_ : 0; }
+    uint64_t read_time_micros() const { return read_time_micros_; }
 private:
     friend class Database;
     // Type-erased ownership keeps engine internals out of public headers.
     std::shared_ptr<const void> registration_;
     uint64_t read_before_ = 0;
+    uint64_t read_time_micros_ = 0;
 };
 } // namespace axiom

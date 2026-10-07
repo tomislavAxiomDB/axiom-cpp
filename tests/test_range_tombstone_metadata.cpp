@@ -168,12 +168,14 @@ void FragmentsAndRetirement(const fs::path& dir, uint64_t file_number = 0) {
     fs::create_directories(dir);
     auto first = Metadata();
     first.file_number = file_number;
+    first.point_max_seq = 10;
     first.sstable_ids = {0};
     first.valid_pages_bitmap.resize(BucketMetadata::PAGES_PER_SSTABLE / 8);
     first.published_key_ranges = {{{'a'}, {'b'}}};
     std::ofstream(axiom::SstablePath(dir.string(), first.bucket_id, 0, file_number)).put('\0');
     std::ofstream(axiom::SstablePath(dir.string(), first.bucket_id, 1, file_number)).put('\0');
     auto second = first;
+    second.point_max_seq = 12;
     second.sstable_ids = {1};
     second.published_key_ranges = {{{'c'}, {'d'}}};
     Check(first.save_runmeta_fragment_atomic(dir.string(), 0));
@@ -184,11 +186,25 @@ void FragmentsAndRetirement(const fs::path& dir, uint64_t file_number = 0) {
     Require(loaded.range_tombstones->count() == 3 && loaded.sstable_ids.size() == 2,
             "fragment assembly duplicated ranges or lost points");
     Require(loaded.file_number == file_number, "fragment assembly lost its physical identity");
+    Require(loaded.point_max_seq == (file_number ? 12 : UINT64_MAX),
+            "fragment assembly underestimated the point sequence bound");
     const auto pinned = loaded.range_tombstones;
     auto suffix = loaded.trim_sstable_prefix(1);
     Require(suffix && suffix->sstable_ids == std::vector<uint64_t>{1} &&
             suffix->range_tombstones == pinned && suffix->file_number == file_number,
             "point-prefix retirement dropped range/file ownership");
+    Require(suffix->point_max_seq == loaded.point_max_seq,
+            "point-prefix retirement lost its conservative sequence bound");
+    if (file_number) {
+        second.point_max_seq = UINT64_MAX;
+        Check(second.save_runmeta_fragment_atomic(dir.string(), 1));
+        BucketMetadata mixed;
+        Check(mixed.load_from_disk(dir.string(), first.bucket_id));
+        Require(mixed.point_max_seq == UINT64_MAX,
+                "unknown fragment bound became a known bound");
+        second.point_max_seq = 12;
+        Check(second.save_runmeta_fragment_atomic(dir.string(), 1));
+    }
     second.file_number = file_number + 1;
     Check(second.save_runmeta_fragment_atomic(dir.string(), 1));
     Require(bool(loaded.load_from_disk(dir.string(), first.bucket_id)) &&
@@ -216,6 +232,41 @@ void FragmentsAndRetirement(const fs::path& dir, uint64_t file_number = 0) {
     for (const auto& entry : fs::directory_iterator(dir))
         Require(entry.path().filename().string().find("bucket-7.rdel-") != 0,
                 "retirement left an obsolete sidecar incarnation");
+}
+
+void PointSequenceBounds(const fs::path& dir) {
+    fs::create_directories(dir);
+    auto md = Metadata();
+    md.file_number = 19;
+    md.point_max_seq = 0; // A range-only run contains no point versions.
+    const auto path = dir / "bucket-7.rmeta";
+    BucketMetadata loaded;
+    for (uint64_t bound : {uint64_t{0}, uint64_t{12}, md.record_max_seq}) {
+        md.point_max_seq = bound;
+        Check(md.save_runmeta_atomic(dir.string()));
+        const auto bytes = Read(path);
+        uint32_t version = 0;
+        std::memcpy(&version, bytes.data() + 8, sizeof(version));
+        Require(version == 7, "known point bound not persisted in v7");
+        Check(loaded.load_from_disk(dir.string(), md.bucket_id));
+        Require(loaded.point_max_seq == bound && loaded.record_max_seq == md.record_max_seq,
+                "point and complete sequence bounds changed on recovery");
+    }
+    const auto original = Read(path);
+    md.point_max_seq = md.record_max_seq + 1;
+    Require(bool(md.save_runmeta_atomic(dir.string())) && Read(path) == original,
+            "invalid point bound replaced committed metadata");
+    auto corrupt = original;
+    std::memcpy(corrupt.data() + corrupt.size() - 16, &md.point_max_seq, sizeof(uint64_t));
+    Rechecksum(corrupt);
+    Write(path, corrupt);
+    Require(bool(loaded.load_from_disk(dir.string(), md.bucket_id)) &&
+            loaded.point_max_seq == md.record_max_seq,
+            "invalid point bound replaced reader metadata");
+    md.point_max_seq = UINT64_MAX;
+    Check(md.save_runmeta_atomic(dir.string()));
+    Check(loaded.load_from_disk(dir.string(), md.bucket_id));
+    Require(loaded.point_max_seq == UINT64_MAX, "v6 did not retain conservative unknown bound");
 }
 
 void PhysicalIdentities(const fs::path& root) {
@@ -283,6 +334,7 @@ int main() {
         FragmentsAndRetirement(root / "fragments");
         FragmentsAndRetirement(root / "physical-fragments", UINT64_C(0x1000000000009));
         PhysicalIdentities(root / "physical-identities");
+        PointSequenceBounds(root / "point-sequence-bounds");
         const auto after = axiom::GetTrackedHeapSnapshot();
         for (auto tag : {axiom::TrackedHeapTag::kRangeTombstones,
                          axiom::TrackedHeapTag::kRangeTombstoneIo}) {

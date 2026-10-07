@@ -897,7 +897,11 @@ Build the relevant workload drivers alongside M3-M7, then finish coverage and qu
    - It runs against Axiom (C++ API) and against RocksDB (the repo already builds RocksDB under
      `third_party/rocksdb-*`) with matched memory. **Running RocksDB baselines needs author approval**
      (rule 1). The author requested the equivalent-functionality RocksDB comparison at 1B records
-     on 2026-10-06; this authorizes that first pair, not additional controls or automatic retries.
+     on 2026-10-06. On 2026-10-07 the author clarified that reaching representative
+     equivalent-functionality evaluation is the purpose of this work and directed execution.
+     First graph/relational comparisons needed by this plan are authorized; do not ask again
+     based on the earlier snapshot-pair wording. Preserve the established configuration;
+     this does not authorize tuning sweeps or unjustified repeat controls.
 5. **Short-scan study:** quantify per-run seek cost (reads per short scan against runs per scan) and
    propose options within the constraints, then present them to the author:
    - skipping runs by per-run key range (already in `.rmeta` v4);

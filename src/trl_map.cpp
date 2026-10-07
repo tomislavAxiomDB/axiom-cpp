@@ -1,4 +1,3 @@
-#include "replay_batch.h"
 #include "trl_map.h"
 #include "storage_io.h"
 #include "bucket_metadata.h"
@@ -6,6 +5,7 @@
 #include "compaction_route_pipeline.h"
 #include "published_route_sort.h"
 #include "flush_hash_sort.h"
+#include "replay_batch.h"
 #include "published_route_provenance.h"
 #include "packed_route_bits.h"
 #include "packed_route_insert.h"
@@ -1853,14 +1853,7 @@ bool TRLMap::LoadLayoutFromLogIfPresent(std::vector<LevelConfig>* out_levels) {
     return true;
 }
 
-bool TRLMap::AppendLayoutLogRecord() {
-    if (trlmap_dir_.empty() || trlmap_dir_.size() > 4096) return false;
-    std::error_code ec;
-    axiom::storage::fs::create_directories(trlmap_dir_, ec);
-    const std::string path = trlmap_dir_ + "/trlmap_layout.log";
-
-    const uint64_t epoch = layout_epoch_ + 1;
-
+std::vector<uint8_t> TRLMap::EncodeLayoutLogRecord(uint64_t epoch) const {
     const size_t per = 1 + 1 + 1 + 2 + 2; // bsp, la, vb, vmin, vmax
     std::vector<uint8_t> payload;
     uint32_t level_count = 0;
@@ -1868,7 +1861,7 @@ bool TRLMap::AppendLayoutLogRecord() {
         RcuReadGuard rcu;
         const Layout* lay = rcu_dereference(layout_);
         level_count = static_cast<uint32_t>(lay->levels.size());
-        if (level_count == 0) return false;
+        if (level_count == 0) return {};
         payload.resize(static_cast<size_t>(level_count) * per);
         size_t off = 0;
         for (uint32_t i = 0; i < level_count; i++) {
@@ -1895,14 +1888,28 @@ bool TRLMap::AppendLayoutLogRecord() {
     std::memcpy(chk_buf.data(), hdr, sizeof(hdr));
     if (!payload.empty()) std::memcpy(chk_buf.data() + sizeof(hdr), payload.data(), payload.size());
     const uint32_t chk = Fnv1a32(chk_buf.data(), chk_buf.size());
+    const size_t end = chk_buf.size(); chk_buf.resize(end + 4);
+    WriteUint32LE(chk_buf.data() + end, chk);
+    return chk_buf;
+}
+
+std::vector<uint8_t> TRLMap::CaptureLayoutRecord() {
+    std::lock_guard<std::mutex> writer(widen_mutex_);
+    return EncodeLayoutLogRecord(std::max<uint64_t>(1, layout_epoch_));
+}
+
+bool TRLMap::AppendLayoutLogRecord() {
+    if (trlmap_dir_.empty() || trlmap_dir_.size() > 4096) return false;
+    std::error_code ec;
+    axiom::storage::fs::create_directories(trlmap_dir_, ec);
+    const std::string path = trlmap_dir_ + "/trlmap_layout.log";
+    const uint64_t epoch = layout_epoch_ + 1;
+    const auto record = EncodeLayoutLogRecord(epoch);
+    if (record.empty()) return false;
 
     axiom::storage::ofstream out(path, std::ios::binary | std::ios::app);
     if (!out.is_open()) return false;
-    out.write(reinterpret_cast<const char*>(hdr), sizeof(hdr));
-    if (!payload.empty()) out.write(reinterpret_cast<const char*>(payload.data()), static_cast<std::streamsize>(payload.size()));
-    uint8_t chk_bytes[4];
-    WriteUint32LE(chk_bytes, chk);
-    out.write(reinterpret_cast<const char*>(chk_bytes), sizeof(chk_bytes));
+    out.write(reinterpret_cast<const char*>(record.data()), static_cast<std::streamsize>(record.size()));
     out.flush();
     if (!out.good()) return false;
     out.close();
@@ -6304,6 +6311,13 @@ uint64_t TRLMap::StagingMigrationOwner() const {
     RcuReadGuard rcu;
     const Layout& lay = *rcu_dereference(layout_);
     return lay.mig != nullptr ? lay.mig->ownership_epoch : 0;
+}
+
+uint64_t TRLMap::StagingMigrationOwner(uint32_t level_idx) const {
+    RcuReadGuard rcu;
+    const Layout& lay = *rcu_dereference(layout_);
+    return lay.mig != nullptr && lay.mig->modified_level == level_idx
+        ? lay.mig->ownership_epoch : 0;
 }
 
 TRLMap::EmptyLevelBirth TRLMap::BirthEmptyLevel(uint32_t level_idx,

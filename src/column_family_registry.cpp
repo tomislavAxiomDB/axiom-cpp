@@ -12,7 +12,7 @@
 
 namespace axiom {
 namespace {
-constexpr char kMagic[] = "AXCFREG1";
+constexpr char kMagic[] = "AXCFREG4";
 Status Error(const char* operation) {
     return Status::IOError(std::string(operation) + ": " + std::strerror(errno));
 }
@@ -26,7 +26,7 @@ uint64_t Read64(const uint8_t* bytes) {
 }
 }
 
-Status ColumnFamilyRegistry::Open(bool create_if_missing, bool error_if_exists) {
+Status ColumnFamilyRegistry::Open(bool create_if_missing, bool error_if_exists, uint64_t default_ttl_seconds) {
     const auto path = directory_ + "/CFREGISTRY";
     const int fd = storage::open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) {
@@ -38,7 +38,7 @@ Status ColumnFamilyRegistry::Open(bool create_if_missing, bool error_if_exists) 
                 return Status::InvalidArgument("directory is not an empty public-API database");
         }
         if (error) return Status::FromError(error);
-        entries = {{0, State::kLive, "default"}};
+        entries = {{0, State::kLive, "default", {}, {}, default_ttl_seconds}};
         next_id = 1;
         return Persist();
     }
@@ -61,7 +61,10 @@ Status ColumnFamilyRegistry::Open(bool create_if_missing, bool error_if_exists) 
     }
     if (storage::close(fd) != 0 && status.ok()) status = Error("close CFREGISTRY");
     if (!status.ok()) return status;
-    if (std::memcmp(bytes.data(), kMagic, 8) != 0 ||
+    const bool legacy = std::memcmp(bytes.data(), "AXCFREG1", 8) == 0;
+    const bool version2 = std::memcmp(bytes.data(), "AXCFREG2", 8) == 0;
+    const bool version3 = std::memcmp(bytes.data(), "AXCFREG3", 8) == 0;
+    if ((!legacy && !version2 && !version3 && std::memcmp(bytes.data(), kMagic, 8) != 0) ||
         Read64(bytes.data() + bytes.size() - 8) != XXH3_64bits(bytes.data(), bytes.size() - 8))
         return Status::Corruption("CFREGISTRY checksum or format mismatch");
     const uint64_t next = Read64(bytes.data() + 8), count = Read64(bytes.data() + 16);
@@ -84,7 +87,32 @@ Status ColumnFamilyRegistry::Open(bool create_if_missing, bool error_if_exists) 
         pos += static_cast<size_t>(length);
         if (state == State::kLive && !names.insert(name).second)
             return Status::Corruption("duplicate live column family name");
-        decoded.push_back({static_cast<uint32_t>(id), state, std::move(name)});
+        std::string merge_operator;
+        if (!legacy) {
+            if (bytes.size() - 8 - pos < 8) return Status::Corruption("truncated merge binding");
+            const uint64_t size = Read64(bytes.data() + pos); pos += 8;
+            if (size > bytes.size() - 8 - pos || size > 1024)
+                return Status::Corruption("invalid merge operator name");
+            merge_operator.assign(reinterpret_cast<const char*>(bytes.data() + pos), static_cast<size_t>(size));
+            pos += static_cast<size_t>(size);
+        }
+        std::string compaction_filter;
+        if (!legacy && !version2) {
+            if (bytes.size() - 8 - pos < 8) return Status::Corruption("truncated filter binding");
+            const uint64_t size = Read64(bytes.data() + pos); pos += 8;
+            if (size > bytes.size() - 8 - pos || size > 1024)
+                return Status::Corruption("invalid compaction filter name");
+            compaction_filter.assign(reinterpret_cast<const char*>(bytes.data() + pos), static_cast<size_t>(size));
+            pos += static_cast<size_t>(size);
+        }
+        uint64_t ttl_seconds = 0;
+        if (!legacy && !version2 && !version3) {
+            if (bytes.size() - 8 - pos < 8) return Status::Corruption("truncated TTL binding");
+            ttl_seconds = Read64(bytes.data() + pos); pos += 8;
+            if (ttl_seconds > UINT64_MAX / 1000000u) return Status::Corruption("invalid TTL duration");
+        }
+        decoded.push_back({static_cast<uint32_t>(id), state, std::move(name),
+                           std::move(merge_operator), std::move(compaction_filter), ttl_seconds});
     }
     if (pos != bytes.size() - 8 || decoded.front().id != 0 ||
         decoded.front().state != State::kLive || decoded.front().name != "default")
@@ -101,6 +129,11 @@ Status ColumnFamilyRegistry::Persist() {
         Append64(bytes, entry.id); bytes.push_back(static_cast<uint8_t>(entry.state));
         Append64(bytes, entry.name.size());
         bytes.insert(bytes.end(), entry.name.begin(), entry.name.end());
+        Append64(bytes, entry.merge_operator.size());
+        bytes.insert(bytes.end(), entry.merge_operator.begin(), entry.merge_operator.end());
+        Append64(bytes, entry.compaction_filter.size());
+        bytes.insert(bytes.end(), entry.compaction_filter.begin(), entry.compaction_filter.end());
+        Append64(bytes, entry.ttl_seconds);
     }
     Append64(bytes, XXH3_64bits(bytes.data(), bytes.size()));
     const auto path = directory_ + "/CFREGISTRY", temporary = path + ".tmp";

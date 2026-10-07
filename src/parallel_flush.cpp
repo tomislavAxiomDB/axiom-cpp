@@ -320,6 +320,8 @@ std::optional<BucketMetadata> FlushSortedRanges(
             auto& next = results[lane].metadata;
             metadata.has_point_deletions |= next.has_point_deletions;
             metadata.has_multi_versions |= next.has_multi_versions;
+            metadata.has_merge_operands |= next.has_merge_operands;
+            metadata.point_max_seq = std::max(metadata.point_max_seq, next.point_max_seq);
             const uint64_t page_base = metadata.sstable_ids.size() * 16384;
             metadata.valid_pages_bitmap.reserve(page_base / 8 + next.valid_pages_bitmap.size());
             metadata.valid_pages_bitmap.resize(page_base / 8, 0);

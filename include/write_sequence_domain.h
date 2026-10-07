@@ -185,16 +185,20 @@ public:
         SnapshotBoundary(const SnapshotBoundary&) = delete;
         SnapshotBoundary& operator=(const SnapshotBoundary&) = delete;
         uint64_t read_before() const { return reservation_.first(); }
+        bool ready() const { return lock_.owns_lock(); }
         void Release() {
             reservation_.Complete();
             if (lock_.owns_lock()) lock_.unlock();
         }
     private:
         friend class WriteSequenceDomain;
-        SnapshotBoundary(State& state, Slot& slot, std::atomic<uint64_t>& clock)
+        SnapshotBoundary(State& state, Slot& slot, std::atomic<uint64_t>& clock,
+                         bool wait_for_older = true)
             : lock_(state.publication_mutex), reservation_(slot, clock, 0, state, true) {
-            while (state.CompletedBefore(clock) < read_before())
+            while (state.CompletedBefore(clock) < read_before()) {
+                if (!wait_for_older) { Release(); break; }
                 std::this_thread::yield();
+            }
         }
         std::unique_lock<std::mutex> lock_;
         Reservation reservation_;
@@ -214,8 +218,8 @@ public:
     }
 
     // Preparation and every fallible/waiting admission step must precede this
-    // call. Between this call and Publish(), install only a constant-size
-    // ownership/sequence-base handoff: no copying, I/O or waiting for writers.
+    // call. Between this call and Publish(), install only prepared records or
+    // ownership metadata: no allocation, payload copying, I/O or writer waits.
     Publication BeginPublication(std::atomic<uint64_t>& clock, Lease& lease,
                                  uint64_t count) const {
         if (count == 0 || count > kSequenceMask)
@@ -232,6 +236,16 @@ public:
                                            Lease& lease) const {
         PrepareLease(lease);
         return SnapshotBoundary(*state_, *lease.slot_, clock);
+    }
+
+    // Acquires the short publication mutex, but never waits for an older
+    // reservation. An older writer may need a shard held by a private batch
+    // whose publication needs this fence. Release before falling back to an
+    // ownership/drain path; ready()==false owns neither fence nor writer slot.
+    SnapshotBoundary BeginSnapshotBoundaryIfReady(std::atomic<uint64_t>& clock,
+                                                  Lease& lease) const {
+        PrepareLease(lease);
+        return SnapshotBoundary(*state_, *lease.slot_, clock, false);
     }
 
     // Every write below this exclusive boundary has finished publication.

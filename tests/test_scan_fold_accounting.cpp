@@ -84,6 +84,11 @@ void Check(size_t cache_bytes, const std::filesystem::path& dir) {
             Require(db.GetReadStats().page_reads == sample.get_pages +
                         axiom::ScanFoldPolicyTestPeer::ScanPages(db),
                     "aggregate page counter no longer equals point + scan pages");
+            const auto reads = db.GetReadStats();
+            const auto scans = db.GetScanStats();
+            Require(reads.device_ops == sample.get_io_ops && reads.device_ns == sample.get_io_ns &&
+                        scans.device_ops == sample.scan_io_ops && scans.device_ns == sample.scan_io_ns,
+                    "public read-service statistics differ from policy inputs");
             return sample;
         };
         auto get = [&](uint64_t n) {
@@ -114,6 +119,9 @@ void Check(size_t cache_bytes, const std::filesystem::path& dir) {
                 "delayed coordinator erased a newer foreground sample");
         Require(point.get_pages > initial.get_pages && point.pages == initial.pages,
                 "physical point read was not attributed only to point demand");
+        Require(point.get_io_ops > initial.get_io_ops && point.get_io_ns > initial.get_io_ns &&
+                    point.scan_io_ops == initial.scan_io_ops && point.scan_io_ns == initial.scan_io_ns,
+                "physical point service missing from production policy sample");
         Require(point.get_pages - initial.get_pages ==
                     db.GetReadStats().page_reads - aggregate_before,
                 "point aggregate delta changed");
@@ -122,6 +130,11 @@ void Check(size_t cache_bytes, const std::filesystem::path& dir) {
         Require(cache_bytes ? repeat.get_pages == point.get_pages
                             : repeat.get_pages > point.get_pages,
                 "cached/uncached point attribution mismatch");
+        Require(cache_bytes ? (repeat.get_io_ops == point.get_io_ops &&
+                               repeat.get_io_ns == point.get_io_ns)
+                            : (repeat.get_io_ops > point.get_io_ops &&
+                               repeat.get_io_ns > point.get_io_ns),
+                "cached/uncached point service attribution mismatch");
         scan(1);
         const auto short_scan = observe();
         Require(short_scan.get_pages == repeat.get_pages &&
@@ -130,6 +143,9 @@ void Check(size_t cache_bytes, const std::filesystem::path& dir) {
         if (cache_bytes) {
             Require(short_scan.scan_io_pages == repeat.scan_io_pages,
                     "fully cached scan was charged device I/O");
+            Require(short_scan.scan_io_ops == repeat.scan_io_ops &&
+                        short_scan.scan_io_ns == repeat.scan_io_ns,
+                    "fully cached scan was charged device service");
         }
         scan(128);
         const auto full_scan = observe();
@@ -137,6 +153,11 @@ void Check(size_t cache_bytes, const std::filesystem::path& dir) {
                     full_scan.pages > short_scan.pages &&
                     full_scan.scan_io_pages > short_scan.scan_io_pages,
                 "multi-page scan attribution mismatch");
+        Require(full_scan.scan_io_ops > short_scan.scan_io_ops &&
+                    full_scan.scan_io_ns > short_scan.scan_io_ns &&
+                    full_scan.get_io_ops == short_scan.get_io_ops &&
+                    full_scan.get_io_ns == short_scan.get_io_ns,
+                "physical scan-wave service missing or charged to point reads");
 #if AXIOM_INSTRUMENT
         // Background traffic and unrelated instances' process-global I/O must
         // never become this database's foreground byte demand. No I/O is
@@ -145,10 +166,18 @@ void Check(size_t cache_bytes, const std::filesystem::path& dir) {
         for (const auto cls : {axiom::IoAccount::kCompactRead, axiom::IoAccount::kCompactWrite,
                               axiom::IoAccount::kFlushWrite, axiom::IoAccount::kWalWrite,
                               axiom::IoAccount::kScanRead, axiom::IoAccount::kGetRead})
+        {
             io[cls].bytes.fetch_add(1ull << 30, std::memory_order_relaxed);
+            io[cls].ops.fetch_add(1ull << 20, std::memory_order_relaxed);
+            io[cls].busy_ns.fetch_add(1ull << 40, std::memory_order_relaxed);
+        }
         const auto unrelated = observe();
         Require(unrelated.scan_io_pages == full_scan.scan_io_pages &&
                     unrelated.get_io_pages == full_scan.get_io_pages &&
+                    unrelated.scan_io_ops == full_scan.scan_io_ops &&
+                    unrelated.scan_io_ns == full_scan.scan_io_ns &&
+                    unrelated.get_io_ops == full_scan.get_io_ops &&
+                    unrelated.get_io_ns == full_scan.get_io_ns &&
                     unrelated.scans == full_scan.scans && unrelated.gets == full_scan.gets,
                 "unrelated/background device traffic contaminated foreground demand");
 #endif
@@ -165,6 +194,11 @@ void Check(size_t cache_bytes, const std::filesystem::path& dir) {
         Require(memory.scan_io_pages == full_scan.scan_io_pages &&
                     memory.get_io_pages == full_scan.get_io_pages,
                 "memory hit generated foreground device bytes");
+        Require(memory.scan_io_ops == full_scan.scan_io_ops &&
+                    memory.scan_io_ns == full_scan.scan_io_ns &&
+                    memory.get_io_ops == full_scan.get_io_ops &&
+                    memory.get_io_ns == full_scan.get_io_ns,
+                "memory hit generated foreground device service");
         db.Shutdown();
     }
 }

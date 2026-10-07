@@ -86,8 +86,10 @@ struct Cursor {
     }
 };
 
+template<bool Streaming>
 void WriteRange(const FlushRangeWriteOptions& o, FlushRangeWriteResult& result) {
-    if (!o.snapshots || !o.ranges || o.snapshots->size() != o.ranges->size() ||
+    if ((Streaming ? o.snapshots || o.ranges || o.retention :
+         !o.snapshots || !o.ranges || o.snapshots->size() != o.ranges->size()) ||
         o.data_directory.empty() || o.bucket_id.empty() ||
         o.bucket_id.find('/') != std::string::npos ||
         o.pages_before_flush == 0 || o.pages_before_flush > kPagesPerSstable ||
@@ -116,14 +118,16 @@ void WriteRange(const FlushRangeWriteOptions& o, FlushRangeWriteResult& result) 
     result.metadata.record_format = o.record_format;
     result.metadata.record_base_seq = o.record_base_seq;
     result.metadata.record_max_seq = o.record_max_seq;
+    result.metadata.point_max_seq = 0;
     result.metadata.range_tombstones = o.range_tombstones;
 
     // These are O(shards) controls, never a second O(records) snapshot. Each
     // key's bytes and MemtableRecord remain owned by the immutable input arena.
     std::vector<Cursor> cursors;
-    cursors.reserve(o.snapshots->size());
+    const size_t shard_count = Streaming ? 0 : o.snapshots->size();
+    cursors.reserve(shard_count);
     bool nonempty = false;
-    for (size_t i = 0; i < o.snapshots->size(); ++i) {
+    for (size_t i = 0; i < shard_count; ++i) {
         const auto& snapshot = (*o.snapshots)[i];
         const auto& range = (*o.ranges)[i];
         if (range.begin > range.end || range.end > snapshot.size())
@@ -138,8 +142,24 @@ void WriteRange(const FlushRangeWriteOptions& o, FlushRangeWriteResult& result) 
         cursors.back().Refresh();
         nonempty |= range.begin != range.end;
     }
+    SortedInputRecord streamed;
+    const auto next = [&] {
+        std::error_code error;
+        const bool have = o.next_record(streamed, error);
+        if (error) throw std::system_error(error);
+        if (have && ((streamed.key.len && !streamed.key.data) ||
+            (streamed.value.len && !streamed.value.data) ||
+            streamed.sequence < o.record_base_seq || streamed.sequence > o.record_max_seq ||
+            (streamed.type != RecordType::kPut && streamed.type != RecordType::kDelete) ||
+            (streamed.type == RecordType::kDelete && streamed.value.len)))
+            Fail(std::errc::invalid_argument);
+        return have;
+    };
+    if constexpr (Streaming) nonempty = next();
     if (!nonempty) return;
-    if (!o.hashes || o.hash_capacity == 0) Fail(std::errc::invalid_argument);
+    if constexpr (!Streaming)
+        if (!o.hashes || o.hash_capacity == 0) Fail(std::errc::invalid_argument);
+    std::vector<uint64_t> streamed_hashes;
 
     const size_t missing = cursors.size();
     size_t leaf_base = 1;
@@ -280,14 +300,15 @@ void WriteRange(const FlushRangeWriteOptions& o, FlushRangeWriteResult& result) 
             std::error_code witness_error;
             start = Clock::now();
             const bool persisted = o.persist_witness(segment,
-                o.hashes + sstable_hash_begin,
-                result.hash_count - sstable_hash_begin, witness_error);
+                Streaming ? streamed_hashes.data() : o.hashes + sstable_hash_begin,
+                Streaming ? streamed_hashes.size() : result.hash_count - sstable_hash_begin, witness_error);
             profile.witness_ns += Elapsed(start);
             if (!persisted || witness_error)
                 throw std::system_error(witness_error ? witness_error :
                                        std::make_error_code(std::errc::io_error));
         }
         sstable_hash_begin = result.hash_count;
+        if constexpr (Streaming) streamed_hashes.clear();
         sstable.Close();
     };
 
@@ -299,12 +320,30 @@ void WriteRange(const FlushRangeWriteOptions& o, FlushRangeWriteResult& result) 
     MemSpan considered_key;
     uint64_t considered_sequence = 0;
     bool have_considered = false;
-    while (tree[1] != missing) {
+    bool first_streamed = true;
+    for (;;) {
+        MemSpan key, value;
+        uint64_t sequence = 0;
+        RecordType type = RecordType::kPut;
+        if constexpr (Streaming) {
+            if (!first_streamed) {
+                result.owned_last_key.clear();
+                if (result.last_key.len) result.owned_last_key.assign(result.last_key.data,
+                    result.last_key.data + result.last_key.len);
+                result.last_key = {result.owned_last_key.data(), static_cast<uint32_t>(result.owned_last_key.size())};
+                if (!next()) break;
+                if (detail::CompareKeyBytes(streamed.key.data, streamed.key.len,
+                    result.last_key.data, result.last_key.len) <= 0) Fail(std::errc::invalid_argument);
+            }
+            first_streamed = false;
+            key = streamed.key; value = streamed.value; sequence = streamed.sequence; type = streamed.type;
+        } else {
+        if (tree[1] == missing) break;
         const size_t first = tree[1];
         const MemSpan minimum = cursors[first].current->key();
         const uint64_t prefix = cursors[first].prefix;
         const MemtableRecord* record = &*cursors[first].current;
-        uint64_t sequence = cursors[first].sequence_base + record->sequence_number();
+        sequence = cursors[first].sequence_base + record->sequence_number();
         if (o.retention) {
             advance(first);
             const bool same_key = have_considered && minimum == considered_key;
@@ -314,7 +353,7 @@ void WriteRange(const FlushRangeWriteOptions& o, FlushRangeWriteResult& result) 
             considered_key = minimum;
             considered_sequence = sequence;
             have_considered = true;
-            if (!versions.Keep(sequence)) continue;
+            if (!versions.Keep(sequence, record->type())) continue;
         } else do {
             const size_t current = tree[1];
             const MemtableRecord* candidate = &*cursors[current].current;
@@ -327,14 +366,16 @@ void WriteRange(const FlushRangeWriteOptions& o, FlushRangeWriteResult& result) 
             advance(current);
         } while (tree[1] != missing && compare_key(cursors[tree[1]], prefix, minimum) == 0);
 
-        const MemSpan key = record->key();
+        key = record->key(); value = record->value(); type = record->type();
+        }
         const bool continues_group = have_last_key && key == result.last_key;
+        result.metadata.point_max_seq = std::max(result.metadata.point_max_seq, sequence);
         result.metadata.has_multi_versions |= static_cast<uint32_t>(continues_group);
-        result.metadata.has_point_deletions |= static_cast<uint32_t>(IsDeletion(record->type()));
-        const MemSpan value = record->value();
+        result.metadata.has_merge_operands |= static_cast<uint32_t>(type == RecordType::kMerge);
+        result.metadata.has_point_deletions |= static_cast<uint32_t>(IsDeletion(type));
         EncodedRecordHeader header;
         if (!header.Encode(o.record_format, o.record_base_seq, key.len, value.len,
-                           sequence, record->type()))
+                           sequence, type))
             Fail(std::errc::value_too_large);
         const auto& key_varint = header.key_length;
         const auto& value_varint = header.metadata;
@@ -342,12 +383,24 @@ void WriteRange(const FlushRangeWriteOptions& o, FlushRangeWriteResult& result) 
         const size_t value_varint_bytes = header.metadata_bytes;
 
         const auto begin_record = [&] {
-            if (!continues_group && result.hash_count == o.hash_capacity) Fail(std::errc::no_buffer_space);
+            if constexpr (!Streaming)
+                if (!continues_group && result.hash_count == o.hash_capacity) Fail(std::errc::no_buffer_space);
             // Padding may itself seal an SST. Assign the witness only now,
             // at the actual record start; continuation pages never reassign it.
-            if (!continues_group) o.hashes[result.hash_count++] = XXH3_64bits(key.data, key.len);
+            if (!continues_group) {
+                const uint64_t hash = XXH3_64bits(key.data, key.len);
+                if constexpr (Streaming) streamed_hashes.push_back(hash);
+                else o.hashes[result.hash_count] = hash;
+                ++result.hash_count;
+            }
             ++profile.records;
-            if (!have_last_key) result.first_key = key;
+            if (!have_last_key) {
+                result.first_key = key;
+                if constexpr (Streaming) {
+                    if (key.len) result.owned_first_key.assign(key.data, key.data + key.len);
+                    result.first_key = {result.owned_first_key.data(), key.len};
+                }
+            }
             if (valid[pages_in_buffer] == 0) {
                 const size_t offset = position % kPageBytes;
                 WriteRecordPageHeader(output + position - offset,
@@ -487,7 +540,8 @@ bool WriteFlushRange(const FlushRangeWriteOptions& options,
     }
     *result = FlushRangeWriteResult{};
     try {
-        WriteRange(options, *result);
+        if (options.next_record) WriteRange<true>(options, *result);
+        else WriteRange<false>(options, *result);
         return true;
     } catch (const std::system_error& failure) {
         error = failure.code();

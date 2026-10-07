@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <future>
 #include <iostream>
 #include <map>
 #include <random>
@@ -25,6 +26,39 @@ namespace axiom {
 // streaming-seal publication helper, using real flushed SSTs. No timing hooks,
 // fake readers, or changes to the tiering engine.
 struct ScanCoverageTestPeer {
+    static bool CachedPageAvoidsDescriptorWait(Database& db) {
+        std::shared_ptr<const BucketMetadata> metadata;
+        {
+            std::shared_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
+            if (db.bucket_metadata_.size() != 1) return false;
+            metadata = db.bucket_metadata_.begin()->second;
+        }
+        if (metadata->sstable_ids.empty()) return false;
+        alignas(4096) std::array<uint8_t, 4096> expected{}, actual{};
+        Database::ScanPageRead warm{metadata.get(), 0, 1, expected.data()};
+        db.ReadScanPages(&warm, 1);
+        if (warm.result != static_cast<ssize_t>(expected.size())) return false;
+        const Database::FdCache::Key key{metadata->fd_cache_incarnation,
+                                        metadata->sstable_ids.front()};
+        auto& shard = db.fd_cache_->shards[Database::FdCache::ShardOf(key)];
+        std::unique_lock<std::mutex> held(shard.mu);
+        std::promise<void> entered;
+        auto started = entered.get_future();
+        auto read = std::async(std::launch::async, [&] {
+            Database::ScanPageRead request{metadata.get(), 0, 1, actual.data()};
+            entered.set_value();
+            db.ReadScanPages(&request, 1);
+            return request.result;
+        });
+        started.wait();
+        const bool independent = read.wait_for(std::chrono::seconds(1)) ==
+                                 std::future_status::ready;
+        held.unlock(); // Always drain the failed baseline before destroying DB.
+        const auto bytes = read.get();
+        if (!independent) std::cerr << "cached scan waited on descriptor shard\n";
+        return independent && bytes == static_cast<ssize_t>(expected.size()) && actual == expected;
+    }
+
     static std::vector<uint16_t> Buckets(Database& db) {
         std::shared_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
         std::vector<uint16_t> result;
@@ -386,6 +420,25 @@ axiom::DatabaseConfig Config(const std::string& dir, bool aligned,
     c.trlmap_lookahead_bits = 8;
     c.malloc_trim_interval_ms = 0;
     return c;
+}
+
+bool CheckCachedScanDescriptor() {
+    const auto dir = std::filesystem::temp_directory_path() /
+        ("axiom-cached-scan-descriptor-" + std::to_string(::getpid()));
+    struct Cleanup {
+        std::filesystem::path path;
+        ~Cleanup() { std::error_code error; std::filesystem::remove_all(path, error); }
+    } cleanup{dir};
+    auto config = Config(dir.string(), true, 4096);
+    axiom::Database db(config);
+    Model model;
+    for (uint32_t i = 0; i < 128; ++i) {
+        if (!Put(db, model, i, 0, 128)) return false;
+    }
+    db.ForceFlush();
+    const bool passed = axiom::ScanCoverageTestPeer::CachedPageAvoidsDescriptorWait(db);
+    db.Shutdown();
+    return passed;
 }
 
 bool CheckCoveredSources(bool streaming_seal = false) {
@@ -772,6 +825,19 @@ bool CheckScanStopsAtLimit() {
                   << " decoded=" << decoded << " waves=" << waves << '\n';
     }
 
+    // Train both iterators on a short walk before introducing a later error.
+    // Their next seeks may speculate, but already verified records must remain
+    // readable and the error must surface at the actual failing boundary.
+    auto forward = db.NewIterator();
+    auto reverse = db.NewIterator();
+    const Key first = EncodeKey(0), fourth = EncodeKey(3), third = EncodeKey(2);
+    forward->Seek(axiom::Slice(first.data(), first.size()));
+    for (size_t i = 0; i < 3 && forward->Valid(); ++i) forward->Next();
+    reverse->SeekForPrev(axiom::Slice(fourth.data(), fourth.size()));
+    for (size_t i = 0; i < 2 && reverse->Valid(); ++i) reverse->Prev();
+    if (!forward->Valid() || !reverse->Valid() ||
+        !forward->status().ok() || !reverse->status().ok()) return false;
+
     // Corrupt ONLY the second page of this test's private SST. A one-record
     // result is already complete on page zero and must still succeed; asking
     // for two records must continue to surface the decoder error. This also
@@ -795,6 +861,34 @@ bool CheckScanStopsAtLimit() {
         ::fsync(fd) == 0;
     const int close_result = ::close(fd);
     if (!corrupted || close_result != 0) return false;
+    const auto at = [](const axiom::Iterator& cursor, const Key& key) {
+        return cursor.Valid() && cursor.status().ok() &&
+            cursor.key().compare(axiom::Slice(key.data(), key.size())) == 0;
+    };
+    forward->Seek(axiom::Slice(first.data(), first.size()));
+    if (!at(*forward, first)) {
+        std::cerr << "lookahead error invalidated a valid seek prefix\n";
+        return false;
+    }
+    forward->Next();
+    if (forward->Valid() || forward->status().ok()) {
+        std::cerr << "iterator hid the deferred forward error\n";
+        return false;
+    }
+    forward->Seek(axiom::Slice(third.data(), third.size()));
+    if (!at(*forward, third)) {
+        std::cerr << "fresh seek retained an unrelated deferred error\n";
+        return false;
+    }
+    reverse->SeekForPrev(axiom::Slice(fourth.data(), fourth.size()));
+    if (!at(*reverse, fourth)) return false;
+    reverse->Prev();
+    if (!at(*reverse, third)) return false;
+    reverse->Prev();
+    if (reverse->Valid() || reverse->status().ok()) {
+        std::cerr << "iterator hid the deferred reverse error\n";
+        return false;
+    }
     if (!CheckScan(db, model, EncodeKey(0), 1, "unneeded-corrupt-page"))
         return false;
     std::vector<axiom::Database::ScanRecord> got;
@@ -938,6 +1032,8 @@ int main(int argc, char** argv) {
     ::setenv("AXIOM_WAL_DIRECT", "0", 1);
     ::setenv("AXIOM_WAL_SFR", "0", 1);
     ::setenv("AXIOM_TRLMAP_LAZY_SEGS", "1", 1);
+    if (argc == 2 && std::string(argv[1]) == "--check-cached-scan-descriptor")
+        return CheckCachedScanDescriptor() ? 0 : 1;
     if (argc == 2 && std::string(argv[1]) == "--check-small-cache") {
         // Exercise real cache-backed reads through flush/merge/reopen with
         // tiny budgets, including values spanning multiple physical pages.

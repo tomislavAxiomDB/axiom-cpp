@@ -14,7 +14,7 @@ expected_main_pid=$3
 stop_request_utc=$4
 
 case ${expected_unit} in
-  axiom-ycsb-postload-*.service|axiom-ycsb-range-e-*.service|axiom-ycsb-native-calibration-*.service|axiom-ycsb-eval-static-*.service|axiom-ycsb-eval-splinter-mixed-*.service|axiom-ycsb-eval-rocks-mixed-*.service) ;;
+  axiom-ycsb-postload-*.service|axiom-ycsb-range-e-*.service|axiom-ycsb-native-calibration-*.service|axiom-ycsb-eval-static-*.service|axiom-ycsb-eval-splinter-mixed-*.service|axiom-ycsb-eval-rocks-mixed-*.service|axiom-ycsb-eval-graph-*.service|axiom-ycsb-eval-relational-*.service|axiom-ycsb-eval-snapshot-*.service) ;;
   *) printf 'refusing unexpected unit: %s\n' "${expected_unit}" >&2; exit 2 ;;
 esac
 case ${expected_main_pid} in
@@ -91,8 +91,11 @@ printf 'stopping exact tracked run: unit=%s pid=%s result_dir=%s\n' \
 "${stop_service[@]}" stop "${expected_unit}"
 
 active_state=$("${inspect_service[@]}" show "${expected_unit}" -p ActiveState --value)
-[[ ${active_state} == inactive ]] || {
-  printf 'tracked unit did not stop: unit=%s state=%s\n' \
-    "${expected_unit}" "${active_state}" >&2
+main_pid=$("${inspect_service[@]}" show "${expected_unit}" -p MainPID --value)
+# A runner that records an interruption and exits nonzero leaves systemd in
+# failed, even after the cgroup has stopped. Preserve that failure state.
+[[ ( ${active_state} == inactive || ${active_state} == failed ) && ${main_pid} == 0 ]] || {
+  printf 'tracked unit did not stop: unit=%s state=%s pid=%s\n' \
+    "${expected_unit}" "${active_state}" "${main_pid}" >&2
   exit 1
 }

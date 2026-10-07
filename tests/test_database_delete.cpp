@@ -250,7 +250,10 @@ void WriteOrdering() {
     Require(selected.size() == 38 && selected.front().sequence_number() == 1636 &&
                 selected.back().sequence_number() == 1599,
             "uncommitted history lost its previous visible version");
-    Require(axiom::VersionRetention({0}).CanDropTombstone(100, 101) &&
+    // An empty transaction snapshot still needs later insert/delete cycles
+    // for conflict detection. Releasing the reader permits physical deletion.
+    Require(!axiom::VersionRetention({0}).CanDropTombstone(100, 101) &&
+                axiom::VersionRetention{}.CanDropTombstone(100, 101) &&
                 !axiom::VersionRetention({100}).CanDropTombstone(100, 101) &&
                 axiom::VersionRetention({101}).CanDropTombstone(100, 101) &&
                 !pending.CanDropTombstone(1600, 1700),

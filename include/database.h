@@ -20,6 +20,7 @@
 #include "hazard_slot_domain.h"
 #include "write_sequence_domain.h"
 #include "snapshot_registry.h"
+#include "snapshot_mutation_gate.h"
 #include "axiom/status.h"
 #include "axiom/options.h"
 #include "axiom/iterator.h"
@@ -51,11 +52,15 @@
 #include "pipeline_cache_policy.h"
 
 namespace axiom {
+struct PreparedExternalRun;
+struct CheckpointImage;
 
 class FlushSortExecutor;
 class CompactionExecutor;
 class WriteBatch;
 class FileNumberAllocator;
+class MergeOperatorRegistry;
+class CompactionFilterRegistry;
 
 // Fixed-point denominator for the L0 admission curve. If x is the fractional
 // count of live generations and F is the full-speed count, admission is
@@ -79,6 +84,9 @@ inline uint64_t L0AdmissionDivisorMilli(
 
 // Configuration options for the database
 struct DatabaseConfig {
+    std::shared_ptr<MergeOperatorRegistry> merge_operators;
+    std::shared_ptr<CompactionFilterRegistry> compaction_filters;
+    std::map<std::string, uint64_t> ttl_seconds;
     // Internal public-facade key-space marker. The frozen adapter uses plain
     // keys; opening a prefixed database through that interface fails closed.
     bool column_family_key_space = false;
@@ -568,6 +576,7 @@ public:
                        const uint8_t* value, size_t value_len);
     std::error_code Delete(const uint8_t* key, size_t key_len);
     Status Put(const WriteOptions& options, Slice key, Slice value);
+    Status Merge(const WriteOptions& options, Slice key, Slice operand);
     Status Delete(const WriteOptions& options, Slice key);
     // Delete [begin, end). A later Put remains visible. Range writes currently
     // require WAL-off mode, like other atomic batches.
@@ -602,6 +611,18 @@ public:
     Status Get(const ReadOptions& options, Slice key, std::vector<uint8_t>* value);
     Status GetWithSeq(const ReadOptions& options, Slice key,
                       std::vector<uint8_t>* value, uint64_t* sequence);
+    // Validation observes record identity without evaluating user callbacks.
+    Status GetLatestSequence(Slice key, uint64_t* sequence);
+    // A retained snapshot keeps conflict history alive. Runs whose sequence
+    // upper bound predates it cannot contain a conflicting mutation.
+    Status HasWriteSince(Slice key, const Snapshot& snapshot, bool* changed);
+    // Validate an actual transaction's key set with one pinned memory view.
+    // PRECONDITION: the caller excludes mutations of every supplied key from
+    // before this call through its publication (DB's exact-key/range locks).
+    // No values are read on the memory path. Recent disk publications use the
+    // ordinary routed path. Use HasWriteSince when key ownership is not held.
+    Status HasWritesSinceLocked(const Slice* keys, size_t count,
+                                const Snapshot& snapshot, bool* changed);
 
     // ─── RANGE SCAN (docs/range_scan_plan_2026-09-03.md) ───
     // Returns at most `limit` records with key >= start_key in ascending key
@@ -673,6 +694,8 @@ public:
         uint64_t admission_wait_ns = 0;
         uint64_t admission_up = 0;
         uint64_t admission_down = 0;
+        uint64_t device_ops = 0; // physical waves, excluding fully cached waves
+        uint64_t device_ns = 0;  // summed service after admission, not elapsed phase time
     };
     ScanStats GetScanStats() const;
     // Complete runs per tier, index 0 = L0 (physical runs), last = bottom.
@@ -776,6 +799,7 @@ public:
     // Force flush of all memtables to SSTables (blocks until complete)
     // Useful for testing and ensuring data is persisted to disk
     void ForceFlush();
+    Status CompactRange(std::optional<Slice> begin = {}, std::optional<Slice> end = {});
     
     // Once foreground clients have stopped, prevent new optional compactions
     // before collecting close-time diagnostics or waiting on other owners.
@@ -975,6 +999,8 @@ public:
         // second source (e.g. a merge's insert-before-remove duplicate window)
         // and the tier it lives on.
         std::array<uint64_t, 16> probe_fp_tier;
+        uint64_t device_ops = 0; // point requests, excluding page-cache hits
+        uint64_t device_ns = 0;  // summed service after admission
     };
     ReadStats GetReadStats() const {
         ReadStats rs{stat_gets_.load(std::memory_order_relaxed),
@@ -990,6 +1016,8 @@ public:
                      {}};
         for (size_t t = 0; t < rs.probe_fp_tier.size(); ++t)
             rs.probe_fp_tier[t] = stat_probe_fp_tier_[t].load(std::memory_order_relaxed);
+        rs.device_ops = stat_get_device_ops_.load(std::memory_order_relaxed);
+        rs.device_ns = stat_get_device_ns_.load(std::memory_order_relaxed);
         return rs;
     }
 
@@ -1198,6 +1226,13 @@ public:
 
 private:
     friend class DatabaseIterator;
+    friend class DB;
+    Status PrepareExternalFile(const std::string& directory, uint32_t family, uint64_t ttl,
+                               std::unique_ptr<struct PreparedExternalRun>* output);
+    Status IngestExternalFile(struct PreparedExternalRun& prepared);
+    Status CaptureCheckpoint(CheckpointImage* image);
+    std::function<void(const char*)> ingest_test_hook_;
+    SnapshotMutationGate snapshot_mutations_;
     bool OwnsSnapshot(const Snapshot& snapshot) const;
     void ResolveReadCandidates(const uint8_t* key, size_t key_len,
         std::vector<uint16_t>& candidates, absl::InlinedVector<uint16_t, 8>& bucket_order,
@@ -1212,19 +1247,36 @@ private:
     Status WriteWithOptions(const WriteOptions& options, Slice key, Slice value,
                             RecordType type);
     Status WriteBatchImpl(const WriteOptions& options, const WriteBatch& batch);
+    Status WritePointBatchImpl(const WriteOptions& options, const WriteBatch& batch,
+                              size_t bytes, bool has_merges);
+    std::unique_lock<std::shared_mutex> LockBatchPreparation(bool no_wait = false);
     bool GetOnce(const uint8_t* key, size_t key_len, std::vector<uint8_t>& value_out,
-                 uint64_t& sequence_out, std::error_code& error, uint64_t read_before);
+                 uint64_t& sequence_out, std::error_code& error, uint64_t read_before,
+                 RecordType* type_out = nullptr, uint64_t minimum_sequence = 0);
     bool GetAtReadBefore(const uint8_t* key, size_t key_len, std::vector<uint8_t>& value_out,
-                         uint64_t& sequence_out, std::error_code& error, uint64_t read_before);
+                         uint64_t& sequence_out, std::error_code& error, uint64_t read_before,
+                         RecordType* type_out = nullptr, uint64_t minimum_sequence = 0);
+    struct ReadResolution {
+        const Slice* exact_key = nullptr;
+        uint64_t sequence = kNoRecordSequence;
+        Status status;
+        // Iterator lookahead may return a verified prefix before surfacing an
+        // error at its next record. Point and bounded Scan callers stay atomic.
+        bool preserve_scan_prefix = false;
+    };
+    Status ResolveMergeRead(uint64_t read_before, Slice key, std::vector<uint8_t>* value,
+                             uint64_t* sequence);
     bool ScanOnce(const uint8_t* start_key, size_t start_len, size_t limit,
                   ScanBuffer& out, std::error_code& error, uint64_t read_before = UINT64_MAX,
                   const ReadOptions* options = nullptr, Slice prefix = {},
                   size_t max_bytes = SIZE_MAX, bool reverse = false,
-                  bool exclusive_start = false, bool unbounded_start = false);
-    // Only logical range-batch publication changes this short seqlock. Point
-    // writers remain independent. A read crossing that publication retries
-    // instead of combining old points with a new batch's range coverage.
+                  bool exclusive_start = false, bool unbounded_start = false,
+                  ReadResolution* resolution = nullptr);
+    // Logical batches and external-run publication change this seqlock. Latest
+    // reads retry a crossing publication; fixed snapshots use their sequence
+    // boundary and retained versions without depending on later publication.
     std::atomic<uint64_t> range_write_epoch_{0};
+    std::mutex range_publication_mutex_;
     bool ReclaimRetiredBatchEmpty(bool wait);
     std::atomic<uint64_t> no_slowdown_rejections_{0};
     uint64_t TombstoneGcBefore(const std::vector<std::string>& inputs);
@@ -1236,6 +1288,7 @@ private:
     friend struct DatabaseFileLifetimeTestPeer;
     friend struct DatabaseDeleteTestPeer;
     friend struct DatabaseBatchTestPeer;
+    friend struct DatabaseSnapshotTestPeer;
     friend struct DatabaseRangeDeleteTestPeer;
     friend struct WriteStallTestPeer;
     friend struct YoungRunFoldTestPeer;
@@ -1243,6 +1296,7 @@ private:
     friend struct RollingSizingTestPeer;
     friend struct GroupedScanFoldTestPeer;
     friend struct ScanFoldPolicyTestPeer;
+    friend struct StagingMigrationProgressTestPeer;
     friend struct SharedPipelineCacheTestPeer;
 
     // Configuration
@@ -1281,9 +1335,12 @@ private:
     mutable std::mutex memtable_prepare_mutex_;
     std::condition_variable memtable_prepare_cv_;
     std::unique_ptr<MemtableSet> prepared_memtable_set_;
-    // Only batch callers serialize here. The private owner uses the existing
-    // pipeline reservation and is included in prepared-memory accounting.
-    std::mutex batch_write_mutex_;
+    // Fitting single-shard appends share admission. Capacity changes, spanning
+    // appends, snapshot fallback and ingestion exclude preparation before
+    // acquiring a publication fence. An exclusive waiter stops new shared
+    // admissions, so a stream of fitting appends cannot starve that boundary.
+    std::shared_mutex batch_write_mutex_;
+    std::atomic<size_t> batch_exclusive_waiters_{0};
     std::atomic<bool> batch_write_active_{false};
     mutable std::mutex batch_state_mutex_;
     MemtableSet* preparing_batch_set_ = nullptr;
@@ -1523,6 +1580,8 @@ private:
     // available; see the FATAL handler). Reset on any successful merge.
     std::atomic<uint32_t> enospc_retries_{0};
     mutable std::mutex compacting_mutex_;  // mutable: TierHasRoomFor is a const query
+    std::mutex manual_compaction_mutex_;
+    std::atomic<bool> manual_compaction_active_{false};
     // In-flight merges (for quiescence checks in tests/shutdown)
     std::atomic<size_t> in_flight_compactions_{0};
     // Actual merge windows, from the first authoritative route mutation until
@@ -1549,6 +1608,10 @@ private:
     // of disjoint workers can keep in_flight_compactions_ perpetually nonzero
     // and starve a valid deepening boundary.
     std::atomic<bool> geometric_deepening_pending_{false};
+    // Exact staging incarnation which has refused required work. Epochs are
+    // monotonic; an old request cannot promote another level or a later owner.
+    // One control-plane scalar, independent of key/run population.
+    std::atomic<uint64_t> required_staging_migration_owner_{0};
     // Realized output/inputs entry ratio of the last merge INTO each tier
     // (dedup factor), indexed by output tier. Birth-time sizing uses it so
     // slot count and fp field both reflect what actually arrives, not the
@@ -1960,6 +2023,10 @@ private:
     // entry and this counter together; that lockstep is what makes an
     // incremental counter safe where a cache would drift.
     std::atomic<uint64_t> disk_pages_total_{0};
+    // Conservative upper bound over every published point/range mutation,
+    // including retired runs. Updated before metadata becomes discoverable.
+    // Conflict checks newer than this bound need only their pinned memtables.
+    std::atomic<uint64_t> published_record_max_seq_{0};
     // shared_mutex: Get holds it SHARED across its whole bucket-probe section
     // (including disk reads), so concurrent readers scale; flush/compaction
     // metadata updates take it exclusive for microseconds.
@@ -1987,6 +2054,10 @@ private:
     // than adding another hot-path counter. In particular, a scan must never
     // count as competing point-read demand in the optional-fold policy.
     mutable std::atomic<uint64_t> stat_get_page_reads_{0};
+    // Policy inputs, not optional diagnostics: completed physical requests and
+    // their service time after scheduler admission, local to this database.
+    mutable std::atomic<uint64_t> stat_get_device_ns_{0};
+    mutable std::atomic<uint64_t> stat_get_device_ops_{0};
     mutable std::atomic<uint64_t> stat_scan_page_reads_{0};
     mutable std::atomic<uint64_t> stat_fallback_passes_{0};
     // Wasted-probe attribution (see the accounting in Get). Three causes, three fixes:
@@ -2033,6 +2104,8 @@ private:
     mutable std::atomic<uint64_t> scan_stat_pages_{0};
     mutable std::atomic<uint64_t> scan_stat_page_bytes_{0};
     mutable std::atomic<uint64_t> scan_stat_device_bytes_{0};
+    mutable std::atomic<uint64_t> scan_stat_device_ns_{0};
+    mutable std::atomic<uint64_t> scan_stat_device_ops_{0};
     mutable std::atomic<uint64_t> scan_stat_memtable_cursors_{0};
     mutable std::atomic<uint64_t> scan_stat_tail_records_{0};
     mutable std::atomic<uint64_t> scan_stat_index_builds_{0};
@@ -2281,10 +2354,12 @@ private:
     void ObserveL0LogicalRuns();
     void CompactionWorkerThread();
     // Scan tiers for one qualifying merge and run it. Returns true if a merge ran.
-    bool TryCompactOneTier();
-    // Diagnostic log: a required claim was refused because its destination
-    // needs the TRL staging namespace another claim's migration holds.
+    bool TryCompactOneTier(int manual_tier = -1, bool rewrite_cohort = false);
+    void ForceFlushImpl(bool close_generation, uint64_t* closed_before);
+    // A required claim needs the staging namespace held by another migration.
+    // Its exact owner inherits progress until that migration releases it.
     void NoteRequiredStagingWait(size_t tier, const char* reason);
+    bool RequiredStagingMigrationProgress(uint32_t output_level) const;
     // Verify that the structural boundary already established the requested
     // output tier before a merge is allowed to allocate into it.
     bool EnsureTierExists(uint32_t tier);

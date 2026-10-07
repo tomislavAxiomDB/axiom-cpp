@@ -48,6 +48,10 @@ void Check(const Table& table, const Model& model, const std::vector<uint64_t>& 
             "history sort exceeded its existing memtable allowance");
     size_t position = 0;
     for (const auto& [key, versions] : model) {
+        const axiom::MemSpan probe{reinterpret_cast<const uint8_t*>(key.data()),
+                                   static_cast<uint32_t>(key.size())};
+        Require(table.LatestSequence(probe, axiom::MemSpanHash{}(probe)) == versions.rbegin()->first,
+                "sequence-only lookup lost an out-of-order write or deletion");
         std::set<uint64_t, std::greater<uint64_t>> expected{versions.rbegin()->first};
         for (uint64_t boundary : boundaries) {
             auto visible = versions.lower_bound(boundary);
@@ -201,12 +205,152 @@ void AllocationFailure() {
     Require(history.size() == 2 && history[0].sequence_number() == 12 &&
             history[1].sequence_number() == 11, "history visited an incomplete record slot");
 }
+void BatchAppendFailure() {
+    constexpr size_t budget = 512u << 10;
+    Table first(budget, 128, budget), second(budget, 128, budget);
+    const uint8_t key = 'k', old = 'a', value = 'b';
+    Require(first.Put(&key, 1, &old, 1, 10) == Table::PutResult::kInserted, "batch seed failed");
+    first.ProtectSnapshotBoundary(11);
+    bool failed = false;
+    try {
+        Table::BatchAppend batch;
+        Require(batch.Prepare(first, &key, 1, &value, 1, 0, axiom::RecordType::kPut, false, false) ==
+                    Table::PutResult::kInserted, "private append failed");
+        Require(first.PublishedRecordCount() == 1, "preparation exposed the private record log");
+        fail_mapping = 2; // second shard arena succeeds, record extent fails
+        batch.Prepare(second, &key, 1, &value, 1, 1, axiom::RecordType::kPut, false, false);
+    } catch (const std::bad_alloc&) { failed = true; }
+    fail_mapping = 0;
+    Require(failed && first.PublishedRecordCount() == 1 && second.PublishedRecordCount() == 0 &&
+            !second.GetSequenceRange(), "failed multi-shard preparation leaked records");
+    std::vector<uint8_t> found;
+    uint64_t seq = 0;
+    Require(first.GetWithSeq(&key, 1, found, seq) && seq == 10 && found == std::vector<uint8_t>{old},
+            "failed preparation changed an existing head");
+    Require(first.GetMemoryUsage().BudgetedBytes() <= budget &&
+            second.GetMemoryUsage().BudgetedBytes() <= budget, "failed preparation escaped accounting");
+    {
+        Table::BatchAppend batch;
+        Require(batch.Prepare(first, &key, 1, &value, 1, 0, axiom::RecordType::kPut, false, false) ==
+                    Table::PutResult::kInserted &&
+                batch.Prepare(second, &key, 1, &value, 1, 1, axiom::RecordType::kPut, false, false) ==
+                    Table::PutResult::kInserted, "retry after failed preparation did not fit");
+        batch.Publish(100);
+    }
+    Require(first.PublishedRecordCount() == 2 && second.PublishedRecordCount() == 1,
+            "failed preparation left a hole in the shared record log");
+    const auto history = first.SnapshotSortedWithHistory(axiom::VersionRetention({11}));
+    Require(history.size() == 2 && history[0].sequence_number() == 100 && history[1].sequence_number() == 10,
+            "shared batch did not preserve old snapshot history");
+    Require(second.GetWithSeq(&key, 1, found, seq) && seq == 101 && found == std::vector<uint8_t>{value},
+            "shared batch ordinal was not rebased at publication");
+}
+
+void DeferredMergeHistory() {
+    constexpr size_t budget = 512u << 10;
+    Table table(budget, 128, budget);
+    const uint8_t key = 'k', value = 'v';
+    const auto put = [&](uint64_t seq, axiom::RecordType type) {
+        return table.Put(&key, 1, &value, type == axiom::RecordType::kDelete ? 0 : 1, seq, type);
+    };
+    for (uint64_t i = 0; i < 2048; ++i)
+        Require(put(i, axiom::RecordType::kPut) == Table::PutResult::kInserted, "merge base did not fit");
+    const auto before = table.GetMemoryUsage();
+    Require(put(2048, axiom::RecordType::kMerge) == Table::PutResult::kInserted, "first operand refused");
+    auto records = table.SnapshotSorted();
+    Require(records.size() == 2 && records[0].type() == axiom::RecordType::kMerge &&
+        records[1].sequence_number() == 2047 && records[1].type() == axiom::RecordType::kPut,
+        "no-snapshot flush lost the operand base");
+    Require(table.GetMemoryUsage().flush_snapshot_reservation == 2 * sizeof(axiom::MemtableRecord) &&
+        before.flush_snapshot_reservation == sizeof(axiom::MemtableRecord),
+        "merge retained overwritten history before its base");
+    table.ProtectSnapshotBoundary(2049);
+    Require(put(2049, axiom::RecordType::kDelete) == Table::PutResult::kInserted &&
+        put(2050, axiom::RecordType::kMerge) == Table::PutResult::kInserted, "second chain refused");
+    records = table.SnapshotSortedWithHistory(axiom::VersionRetention({2049}));
+    Require(records.size() == 4 && records[1].type() == axiom::RecordType::kDelete &&
+        records[3].sequence_number() == 2047, "snapshot merge base/deletion was lost");
+    records = table.SnapshotSorted();
+    Require(records.size() == 2 && records[1].type() == axiom::RecordType::kDelete,
+        "released snapshot retained an obsolete merge chain");
+    uint64_t next = 2051;
+    while (put(next, axiom::RecordType::kMerge) == Table::PutResult::kInserted) {
+        Require(table.GetMemoryUsage().BudgetedBytes() <= budget, "merge history exceeded resident limit");
+        Require(++next < 100000, "merge admission failed to apply backpressure");
+    }
+    records = table.SnapshotSorted();
+    Require(records.size() == next - 2049 && records.back().type() == axiom::RecordType::kDelete &&
+        records.capacity() * sizeof(axiom::MemtableRecord) <= table.GetMemoryUsage().flush_snapshot_reservation,
+        "operand sort escaped funded history capacity");
+    table.PrepareForPool(); table.Reset(budget, 128, budget);
+    Require(!table.HasMergeOperands(), "recycled table retained merge flag");
+    Require(put(0, axiom::RecordType::kPut) == Table::PutResult::kInserted &&
+            put(1, axiom::RecordType::kMerge) == Table::PutResult::kInserted,
+            "relative batch merge fixture failed");
+    table.SetSequenceBaseForPublication(1000);
+    records = table.SnapshotSortedWithHistory(axiom::VersionRetention({1001}));
+    Require(records.size() == 2 && records.Sequence(records[0]) == 1001 &&
+            records.Sequence(records[1]) == 1000, "publication base lost merge history boundary");
+}
+void BoundedOrderViews() {
+    constexpr size_t budget = 512u << 10;
+    Table table(budget, 128, budget);
+    table.ProtectSnapshotBoundary(0);
+    std::vector<std::shared_ptr<const Table::OrderIndexState>> readers;
+    bool indexed = false, refused = false;
+    for (size_t sequence = 0; sequence < budget / sizeof(axiom::MemtableSlot); ++sequence) {
+        const auto key = "ordered/" + std::to_string(sequence);
+        const auto value = std::to_string(sequence);
+        const auto result = table.Put(reinterpret_cast<const uint8_t*>(key.data()), key.size(),
+            reinterpret_cast<const uint8_t*>(value.data()), value.size(), sequence);
+        if (result == Table::PutResult::kFull) break;
+        Require(result == Table::PutResult::kInserted, "ordered-view insertion failed");
+        if (table.PublishedRecordCount() % Table::kOrderBlockRecords == 0) {
+            const auto before = table.GetMemoryUsage().order_index;
+            auto view = table.OrderIndex(table.PublishedRecordCount());
+            Require(table.GetMemoryUsage().BudgetedBytes() <= budget,
+                    "index replacement or retained readers exceeded the resident limit");
+            if (view && view->indexed_records == table.PublishedRecordCount()) {
+                indexed = true;
+                readers.push_back(std::move(view));
+            } else {
+                refused = true;
+                Require(table.GetMemoryUsage().order_index == before,
+                        "refused index build leaked private allocation charges");
+            }
+        }
+        Require(table.GetMemoryUsage().BudgetedBytes() <= budget,
+                "writes ignored retained ordered-view memory");
+    }
+    Require(indexed && refused && readers.size() > 1,
+            "fixture missed index growth, retained views or capacity refusal");
+    for (const auto& view : readers) {
+        size_t count = 0;
+        for (const auto& run : view->runs) {
+            count += run.count;
+            for (size_t i = 1; i < run.count; ++i)
+                Require(!table.EntryLess(run.entries[i], run.entries[i - 1]),
+                        "replacement changed a retained ordered view");
+        }
+        Require(count == view->indexed_records, "ordered view lost records");
+    }
+    const auto pinned = table.GetMemoryUsage().order_index;
+    readers.clear();
+    Require(table.GetMemoryUsage().order_index < pinned,
+            "released index readers did not return their allocation charges");
+    table.Reset(budget, 128, budget);
+    Require(table.GetMemoryUsage().order_index == 0,
+            "reset retained ordered-index allocation charges");
+}
 } // namespace
 int main() {
     try {
+        DeferredMergeHistory();
+        BatchAppendFailure();
         AllocationFailure();
         BoundedHistory();
         BoundariesAndVisibility();
+        BoundedOrderViews();
         std::cout << "PASS bounded memtable snapshot history, overwrite churn, types, empty keys and reuse\n";
     } catch (const std::exception& error) {
         std::cerr << "FAIL " << error.what() << '\n';

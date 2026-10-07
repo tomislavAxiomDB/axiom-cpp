@@ -329,6 +329,8 @@ public:
             {"migration_flips_during_walk", memory.mig_flips_walk}, {"gets", reads.gets},
             {"probes", reads.bucket_probes}, {"false_probes", reads.probe_fp}, {"stale_probes", reads.probe_stale},
             {"page_reads", reads.page_reads}, {"scan_waves", scans.waves}, {"obsolete_file_bytes", files.bytes},
+            {"get_device_ops", reads.device_ops}, {"get_device_ns", reads.device_ns},
+            {"scan_device_ops", scans.device_ops}, {"scan_device_ns", scans.device_ns},
             {"reclamation_errors", files.reclamation_errors}};
         const auto storage = GetStorageStats();
         if (storage.capacity_bytes) {

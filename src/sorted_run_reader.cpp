@@ -732,6 +732,7 @@ bool SortedRunReader::Next(std::vector<uint8_t>& key, std::vector<uint8_t>& valu
         }
         last_record_sst_index_ =
             SstIndexForLogicalOffset(record_stream_offset);
+        last_record_page_ = record_stream_offset / (kPageSize - 2);
         if (log_entries_) {
             size_t key_varint_start = LogicalToFileOffset(record_stream_offset);
             std::cerr << "  key_len_varint stream_pos=" << key_varint_start
@@ -866,6 +867,7 @@ bool SortedRunReader::NextView(RecordView& view,
 
         last_record_sst_index_ = SstIndexForLogicalOffset(
             run_stream_offset_ + record_start);
+        last_record_page_ = (run_stream_offset_ + record_start) / (kPageSize - 2);
         parse_pos_ = value_start + value_size;
         view.key_data = read_buffer_ + key_start;
         view.key_size = key_size;

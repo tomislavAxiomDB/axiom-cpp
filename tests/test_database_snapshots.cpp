@@ -2,12 +2,41 @@
 #include "axiom/write_batch.h"
 
 #include <atomic>
+#include <chrono>
 #include <filesystem>
+#include <future>
 #include <iostream>
 #include <map>
 #include <stdexcept>
 #include <thread>
 #include <unistd.h>
+
+namespace axiom {
+struct DatabaseSnapshotTestPeer {
+    struct HeldTables {
+        std::shared_lock<std::shared_mutex> owner;
+        std::vector<std::unique_lock<std::shared_mutex>> tables;
+        explicit HeldTables(Database& db) : owner(db.active_set_mutex_) {
+            if (auto* set = db.active_memtable_set_.load())
+                for (auto* table : set->GetMemtables()) tables.emplace_back(table->rw_lock_);
+        }
+        void Release() { tables.clear(); owner.unlock(); }
+    };
+    static auto HoldRouting(Database& db) {
+        return std::unique_lock<std::shared_mutex>(db.routed_resolver_lifetime_mutex_);
+    }
+    // Hold only the logical visibility fence: physical source ownership is a
+    // separate dependency. This models a publisher descheduled in its handoff.
+    static void BeginPublication(Database& db) {
+        db.range_publication_mutex_.lock();
+        db.range_write_epoch_.fetch_add(1, std::memory_order_acq_rel);
+    }
+    static void EndPublication(Database& db) {
+        db.range_write_epoch_.fetch_add(1, std::memory_order_release);
+        db.range_publication_mutex_.unlock();
+    }
+};
+}
 
 namespace {
 using Model = std::map<std::string, std::string>;
@@ -270,6 +299,63 @@ void BatchWaveAndBinaryBounds(const std::string& directory) {
     Require(statuses[0].IsInvalidArgument() && values[0].empty() && statuses[1].ok(),
             "MultiGet per-key argument isolation failed");
 }
+void IteratorObservedDemand(const std::string& directory) {
+    axiom::Database db(Config(directory));
+    const auto key = [](size_t n) { return "demand" + std::to_string(100000 + n); };
+    const auto value = [](size_t n) { return std::string(128, static_cast<char>('a' + n % 26)); };
+    for (size_t n = 0; n < 4096; ++n) Ok(db.Put({}, key(n), value(n)));
+    const axiom::ReadOptions read{db.GetSnapshot()};
+    // Later publications cannot change a learned window's retained view.
+    for (size_t n = 0; n < 4096; n += 17) Ok(db.Delete({}, key(n)));
+    for (bool flushed : {false, true}) {
+        if (flushed) db.ForceFlush();
+        auto cursor = db.NewIterator(read);
+        auto interleaved = db.NewIterator(read);
+        for (bool reverse : {false, true}) {
+            // Both changing demand and seek-only reuse use the same iterator.
+            for (size_t count : {size_t{0}, size_t{3}, size_t{17}, size_t{61}, size_t{200}, size_t{0}}) {
+                for (size_t repeat = 0; repeat < 3; ++repeat) {
+                    const size_t start = 1000 + repeat * 250;
+                    const auto before = db.GetScanStats();
+                    if (reverse) cursor->SeekForPrev(key(start)); else cursor->Seek(key(start));
+                    for (size_t step = 0; step <= count; ++step) {
+                        const auto expected = reverse ? start - step : start + step;
+                        Require(cursor->Valid() && cursor->key().ToString() == key(expected) &&
+                                cursor->value().ToString() == value(expected),
+                                "learned iterator demand changed a snapshot result");
+                        if (step != count) {
+                            if (reverse) cursor->Prev(); else cursor->Next();
+                        }
+                    }
+                    Ok(cursor->status());
+                    const auto after = db.GetScanStats();
+                    if (repeat != 0 && count <= 61) {
+                        Require(after.scans - before.scans == 1,
+                                "reused short iterator restarted its scan");
+                        Require(after.items - before.items == count + 1,
+                                "reused iterator materialized unused records");
+                    }
+                    // Another cursor may overwrite the thread-local scan
+                    // workspace; completed iterator results remain owned.
+                    const auto held_key = cursor->key().ToString();
+                    const auto held_value = cursor->value().ToString();
+                    interleaved->Seek(key(3500));
+                    Require(cursor->key().ToString() == held_key &&
+                            cursor->value().ToString() == held_value,
+                            "iterator lookahead retained thread-local scratch");
+                    if (count != 0 && repeat == 2) {
+                        if (reverse) { cursor->Next(); cursor->Prev(); }
+                        else { cursor->Prev(); cursor->Next(); }
+                        Require(cursor->Valid() && cursor->key().ToString() == held_key &&
+                                cursor->value().ToString() == held_value,
+                                "iterator lookahead direction reversal changed its result");
+                    }
+                }
+            }
+        }
+    }
+    std::cout << "PASS observed iterator demand, snapshot ownership and direction changes\n";
+}
 void ReverseVisibilityWork(const std::string& directory, bool mixed) {
     auto config = Config(directory);
     config.k_l0 = 8; config.k_general = 8;
@@ -293,12 +379,13 @@ void ReverseVisibilityWork(const std::string& directory, bool mixed) {
     Require(pages <= 8, "reverse seek drained invisible source keys: pages=" + std::to_string(pages));
     std::cout << "PASS reverse visibility mixed=" << mixed << " pages=" << pages << '\n';
 }
-void RangeSeekWork(const std::string& directory, bool flushed_range) {
+void RangeSeekWork(const std::string& directory, bool flushed_range, bool compacted_range = false) {
     auto config = Config(directory);
     config.k_l0 = 8; config.k_general = 8;
     config.max_memtable_size = 2u << 20;
     config.memtable_pipeline_budget_bytes = 16u << 20;
-    axiom::Database db(config);
+    auto owner = std::make_unique<axiom::Database>(config);
+    auto& db = *owner;
     Ok(db.Put({}, "a", "left"));
     for (size_t i = 0; i < 4096; ++i)
         Ok(db.Put({}, "r" + std::to_string(100000 + i), std::string(128, 'o')));
@@ -307,6 +394,7 @@ void RangeSeekWork(const std::string& directory, bool flushed_range) {
     const axiom::ReadOptions old{db.GetSnapshot()};
     Ok(db.DeleteRange("r100000", "r104096"));
     if (flushed_range) db.ForceFlush();
+    if (compacted_range) Ok(db.CompactRange());
     Ok(db.Put({}, "r102050", "newer"));
     auto iterator = db.NewIterator({});
     const auto before = db.GetScanStats();
@@ -337,7 +425,73 @@ void RangeSeekWork(const std::string& directory, bool flushed_range) {
     historical->SeekForPrev("r103000");
     Require(historical->Valid() && historical->key().ToString() == "r103000", "reverse range jump erased snapshot history");
     std::cout << "PASS range seek flushed=" << flushed_range
+              << " compacted=" << compacted_range
               << " decoded=" << after.pages_decoded - before.pages_decoded << '\n';
+    if (compacted_range) {
+        // A newer point in the SAME compacted run must invalidate the range
+        // jump, even while older versions are retained for a reader.
+        db.ForceFlush();
+        Ok(db.CompactRange());
+        for (bool reverse : {false, true}) {
+            if (reverse) iterator->SeekForPrev("r103000");
+            else iterator->Seek("r101000");
+            Require(iterator->Valid() && iterator->key().ToString() == "r102050" &&
+                    iterator->value().ToString() == "newer", "compacted range skipped newer point");
+        }
+        historical->Seek("r101000");
+        Require(historical->Valid() && historical->key().ToString() == "r101000",
+                "compacted newer point erased old snapshot");
+        historical.reset();
+        iterator.reset();
+        owner.reset();
+        axiom::Database reopened(config);
+        auto restored = reopened.NewIterator({});
+        restored->Seek("r101000");
+        Require(restored->Valid() && restored->key().ToString() == "r102050" &&
+                restored->value().ToString() == "newer", "reopen skipped newer point");
+        restored->SeekForPrev("r103000");
+        Require(restored->Valid() && restored->key().ToString() == "r102050",
+                "reopen reverse skipped newer point");
+    }
+}
+
+void EqualSequenceRange(const std::string& directory) {
+    const auto config = Config(directory);
+    uint64_t sequence = 0;
+    {
+        axiom::Database db(config);
+        Ok(db.Put({}, "a", "left"));
+        Ok(db.Put({}, "z", "right"));
+        Ok(db.Put({}, "m", "equal"));
+        std::vector<uint8_t> value;
+        Ok(db.GetWithSeq({}, "m", &value, &sequence));
+        db.ForceFlush();
+    }
+    // The public writer reserves distinct sequences. Construct the supported
+    // on-disk equality case explicitly; equality must never authorize a jump.
+    size_t runs = 0;
+    for (const auto& file : std::filesystem::directory_iterator(directory)) {
+        if (file.path().extension() != ".rmeta") continue;
+        axiom::BucketMetadata md;
+        Require(!md.load_from_disk(directory, file.path().stem().string()), "load equal-sequence run");
+        Require(md.point_max_seq == sequence, "fixture point bound mismatch");
+        axiom::RangeTombstoneIndex index;
+        Ok(axiom::RangeTombstoneIndex::Build({{"m", "n", sequence}},
+            config.max_memtable_size, &index));
+        Ok(axiom::RangeTombstoneImage::Create(std::move(index),
+            config.max_memtable_size, &md.range_tombstones));
+        Require(!md.save_runmeta_atomic(directory), "persist equal-sequence range");
+        ++runs;
+    }
+    Require(runs == 1, "equal-sequence fixture did not create one run");
+    axiom::Database reopened(config);
+    auto iterator = reopened.NewIterator({});
+    iterator->Seek("m");
+    Require(iterator->Valid() && iterator->key().ToString() == "m" &&
+            iterator->value().ToString() == "equal", "range skipped equal-sequence point");
+    iterator->SeekForPrev("m");
+    Require(iterator->Valid() && iterator->key().ToString() == "m",
+            "reverse range skipped equal-sequence point");
 }
 void AtomicBatches(const std::string& directory) {
     axiom::Database db(Config(directory));
@@ -380,6 +534,191 @@ void AtomicBatches(const std::string& directory) {
     db.ForceFlush();
     Require(SnapshotCount(db) == 0, "concurrent reader registration leaked");
 }
+
+void SnapshotPublicationIndependence(const std::string& directory) {
+    using namespace std::chrono_literals;
+    axiom::Database db(Config(directory));
+    const Model expected{{"a", "old-a"}, {"b", "old-b"}, {"c", "old-c"}};
+    for (const auto& [key, value] : expected) Ok(db.Put({}, key, value));
+    const axiom::ReadOptions read{db.GetSnapshot()};
+    axiom::WriteBatch newer;
+    Ok(newer.Put("a", "new-a"));
+    Ok(newer.Delete("b"));
+    Ok(newer.Put("later", "new-key"));
+    Ok(db.Write(newer));
+    Ok(db.DeleteRange("c", "d"));
+
+    for (bool flushed : {false, true}) {
+        if (flushed) db.ForceFlush();
+        axiom::DatabaseSnapshotTestPeer::BeginPublication(db);
+        auto reading = std::async(std::launch::async, [&] {
+            std::vector<axiom::Slice> keys;
+            for (const auto& [key, value] : expected) {
+                keys.push_back(key);
+                std::vector<uint8_t> actual;
+                Ok(db.Get(read, key, &actual));
+                Require(std::string(actual.begin(), actual.end()) == value,
+                        "later publication changed a snapshot Get");
+            }
+            std::vector<std::vector<uint8_t>> values(keys.size());
+            std::vector<axiom::Status> statuses(keys.size());
+            Ok(db.MultiGet(read, keys.data(), keys.size(), values.data(), statuses.data()));
+            for (size_t i = 0; i < keys.size(); ++i) {
+                Ok(statuses[i]);
+                Require(std::string(values[i].begin(), values[i].end()) == expected.at(keys[i].ToString()),
+                        "later publication changed snapshot MultiGet");
+            }
+            auto iterator = db.NewIterator(read);
+            Walk(*iterator, expected);
+        });
+        const bool ready = reading.wait_for(5s) == std::future_status::ready;
+        // Always release before joining, including when the regression fails.
+        axiom::DatabaseSnapshotTestPeer::EndPublication(db);
+        reading.get();
+        Require(ready, "fixed snapshot waited for a later logical publication");
+    }
+}
+
+void RecentValidationWithoutOldRouting(const std::string& directory) {
+    using namespace std::chrono_literals;
+    // Repeat after open reconstructs the publication bound from run metadata.
+    for (unsigned open = 0; open < 2; ++open) {
+        axiom::Database db(Config(directory));
+        Ok(db.Put({}, "old", "disk"));
+        Ok(db.Put({}, "deleted", "disk"));
+        db.ForceFlush();
+        const auto snapshot = db.GetSnapshot();
+        Ok(db.Put({}, "memory", std::to_string(open)));
+        Ok(db.Delete({}, "deleted"));
+        const axiom::ReadOptions current{db.GetSnapshot()};
+        const auto check = [&](const char* key, bool expected) {
+            bool changed = !expected;
+            Ok(db.HasWriteSince(key, snapshot, &changed));
+            Require(changed == expected, std::string("incorrect conflict coverage for ") + key);
+        };
+        // A route publisher is deliberately held. A recent conflict lookup
+        // must still finish using its memory owners when every run is older.
+        auto routing = axiom::DatabaseSnapshotTestPeer::HoldRouting(db);
+        auto checking = std::async(std::launch::async, [&] {
+            check("old", false);
+            check("absent", false);
+            check("memory", true);
+            check("deleted", true);
+            for (const auto& read : {axiom::ReadOptions{}, current}) {
+                std::vector<uint8_t> value;
+                Ok(db.Get(read, "memory", &value));
+                Require(std::string(value.begin(), value.end()) == std::to_string(open),
+                        "memory winner changed while disk routing was held");
+                Require(db.Get(read, "deleted", &value).IsNotFound(),
+                        "memory tombstone required routing or resurrected an older disk value");
+            }
+        });
+        const bool ready = checking.wait_for(5s) == std::future_status::ready;
+        routing.unlock(); // Release even on failure before joining the reader.
+        checking.get();
+        Require(ready, "recent conflict validation waited on wholly older disk routing");
+        db.ForceFlush();
+        check("old", false);
+        check("memory", true);
+        check("deleted", true);
+        Ok(db.DeleteRange("range-", "range-z"));
+        db.ForceFlush();
+        check("range-key", true); // Includes a range-only, route-free run.
+    }
+}
+
+void MemtableSequencePruning(const std::string& directory) {
+    using namespace std::chrono_literals;
+    axiom::Database db(Config(directory));
+    Ok(db.Put({}, "older", "before"));
+    const auto after_memory = db.GetSnapshot();
+    auto old_tables = axiom::DatabaseSnapshotTestPeer::HeldTables(db);
+    auto validating = std::async(std::launch::async, [&] {
+        for (const char* key : {"older", "absent"}) {
+            bool changed = true;
+            Ok(db.HasWriteSince(key, after_memory, &changed));
+            Require(!changed, "older memtable conflicted with a newer snapshot");
+        }
+    });
+    const bool skipped_old = validating.wait_for(5s) == std::future_status::ready;
+    old_tables.Release();
+    validating.get();
+    Require(skipped_old, "conflict validation probed a wholly older memtable");
+    Ok(db.Put({}, "older", "after"));
+    bool changed = false;
+    Ok(db.HasWriteSince("older", after_memory, &changed));
+    Require(changed, "pruning lost a newly extended memtable sequence range");
+    db.ForceFlush();
+    const axiom::ReadOptions disk_snapshot{db.GetSnapshot()};
+    Ok(db.Put({}, "future", "newer"));
+    auto new_tables = axiom::DatabaseSnapshotTestPeer::HeldTables(db);
+    auto reading = std::async(std::launch::async, [&] {
+        std::vector<uint8_t> value;
+        Require(db.Get(disk_snapshot, "future", &value).IsNotFound(),
+                "snapshot admitted a wholly newer memtable");
+        Ok(db.Get(disk_snapshot, "older", &value));
+        Require(std::string(value.begin(), value.end()) == "after",
+                "skipping newer memory lost the visible disk value");
+    });
+    const bool skipped_new = reading.wait_for(5s) == std::future_status::ready;
+    new_tables.Release();
+    reading.get();
+    Require(skipped_new, "snapshot read probed a wholly newer memtable");
+    Ok(db.HasWriteSince("future", disk_snapshot.snapshot, &changed));
+    Require(changed, "pruning skipped a relevant recent mutation");
+}
+
+void LockedBatchValidation(const std::string& directory) {
+    using namespace std::chrono_literals;
+    const std::string binary("key\0tail", 8);
+    for (unsigned open = 0; open < 2; ++open) {
+        axiom::Database db(Config(directory));
+        Ok(db.Put({}, "old", "disk"));
+        Ok(db.Put({}, "deleted", "disk"));
+        db.ForceFlush();
+        const auto snapshot = db.GetSnapshot();
+        Ok(db.Put({}, "memory", "new"));
+        Ok(db.Put({}, binary, ""));
+        Ok(db.Put({}, "", "empty key"));
+        Ok(db.Delete({}, "deleted"));
+        // No writer changes these keys during validation, satisfying the
+        // method's ownership precondition without coupling to the facade.
+        const auto check = [&](std::initializer_list<axiom::Slice> keys, bool expected) {
+            bool changed = !expected;
+            Ok(db.HasWritesSinceLocked(keys.begin(), keys.size(), snapshot, &changed));
+            Require(changed == expected, "batch conflict coverage mismatch");
+        };
+        const auto memory_checks = [&] {
+            check({}, false);
+            check({"old", "absent", "old"}, false);
+            check({"absent", "memory"}, true);
+            check({"old", "deleted"}, true);
+            check({"old", binary}, true);
+            check({"old", ""}, true);
+        };
+        // Neither wholly older disk routing nor an unrelated atomic
+        // publication is a dependency when these keys are already owned.
+        auto routing = axiom::DatabaseSnapshotTestPeer::HoldRouting(db);
+        axiom::DatabaseSnapshotTestPeer::BeginPublication(db);
+        auto checking = std::async(std::launch::async, memory_checks);
+        const bool ready = checking.wait_for(5s) == std::future_status::ready;
+        axiom::DatabaseSnapshotTestPeer::EndPublication(db);
+        routing.unlock();
+        checking.get();
+        Require(ready, "owned-key validation waited on unrelated publication or old routing");
+        db.ForceFlush();
+        memory_checks(); // Now every changed point is reached through disk.
+        Ok(db.DeleteRange("range-", "range-z"));
+        check({"old", "range-key"}, true);
+        db.ForceFlush();
+        check({"old", "range-key"}, true); // Route-free range-only run.
+        bool changed = true;
+        Require(db.HasWritesSinceLocked(nullptr, 1, snapshot, &changed).IsInvalidArgument() && !changed,
+                "invalid key array was accepted");
+        Require(db.HasWritesSinceLocked(nullptr, 0, {}, &changed).IsInvalidArgument(),
+                "unretained conflict snapshot was accepted");
+    }
+}
 } // namespace
 
 int main() {
@@ -389,11 +728,18 @@ int main() {
         ModelAndLifetime((root / "unaligned").string(), false);
         ModelAndLifetime((root / "aligned").string(), true);
         BatchWaveAndBinaryBounds((root / "batch-wave").string());
+        IteratorObservedDemand((root / "iterator-demand").string());
         ReverseVisibilityWork((root / "reverse-newer").string(), false);
         ReverseVisibilityWork((root / "reverse-mixed").string(), true);
         RangeSeekWork((root / "range-memory").string(), false);
         RangeSeekWork((root / "range-disk").string(), true);
+        RangeSeekWork((root / "range-compacted").string(), true, true);
+        EqualSequenceRange((root / "range-equal-sequence").string());
         AtomicBatches((root / "batches").string());
+        SnapshotPublicationIndependence((root / "publication-independent").string());
+        RecentValidationWithoutOldRouting((root / "recent-validation").string());
+        LockedBatchValidation((root / "locked-batch-validation").string());
+        MemtableSequencePruning((root / "memtable-pruning").string());
         std::cout << "PASS snapshot model through memory, flush, compaction, deletes and lifetime\n";
     } catch (const std::exception& error) {
         std::cerr << "FAIL " << error.what() << " evidence=" << root << '\n';

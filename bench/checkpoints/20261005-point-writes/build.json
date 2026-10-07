@@ -1,0 +1,9 @@
+{
+  "qualification": "/mnt/nvme1/axiom-semantics-point-qual.20261005.d3xmej5y",
+  "build": "/mnt/nvme1/axiom-semantics-build",
+  "source": "/home/ubuntu/axiom-semantics-first",
+  "stage": "independent-point-writes",
+  "performance_claim": false,
+  "export": "/home/ubuntu/axiom-semantics-point-qual.20261005.d3xmej5y",
+  "rejected_qualification": "/home/ubuntu/axiom-semantics-first/bench/checkpoints/20261005-semantics-visibility/build.json"
+}

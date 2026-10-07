@@ -2,6 +2,7 @@
 #include "axiom/write_batch.h"
 
 #include <filesystem>
+#include <future>
 #include <iostream>
 #include <map>
 #include <stdexcept>
@@ -13,6 +14,46 @@ struct DatabaseSequenceReadTestPeer {
     // Test writers are serialized; background maintenance reserves no writes.
     static uint64_t Next(const Database& db) {
         return db.next_sequence_number_.load(std::memory_order_acquire);
+    }
+    static bool ResolvedReadAvoidsSchedulingLocks(Database& db) {
+        constexpr uint16_t logical = UINT16_MAX; // Private resolver fixture only.
+        uint16_t physical;
+        {
+            std::unique_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
+            if (db.bucket_metadata_.size() != 1) return false;
+            physical = db.bucket_metadata_.begin()->first;
+            if (db.run_generation_bindings_.contains(logical)) return false;
+            db.run_generation_bindings_[logical] = physical;
+        }
+        const auto check = [&](std::mutex& mutex, const char* name) {
+            std::unique_lock<std::mutex> held(mutex);
+            std::promise<void> entered;
+            auto started = entered.get_future();
+            auto query = std::async(std::launch::async, [&] {
+                std::shared_lock<std::shared_mutex> lifetime(db.routed_resolver_lifetime_mutex_);
+                std::vector<uint16_t> candidates{logical};
+                absl::InlinedVector<uint16_t, 8> order;
+                bool unresolved = false;
+                entered.set_value();
+                db.ResolveReadCandidates(reinterpret_cast<const uint8_t*>("a"), 1,
+                                         candidates, order, unresolved);
+                return !unresolved && order.size() == 1 && order.front() == physical;
+            });
+            started.wait();
+            const bool independent = query.wait_for(std::chrono::seconds(1)) ==
+                                     std::future_status::ready;
+            held.unlock(); // Drain even when checking the blocked baseline.
+            const bool correct = query.get();
+            if (!independent) std::cerr << "resolved read waited on " << name << '\n';
+            return independent && correct;
+        };
+        const bool compaction = check(db.compacting_mutex_, "compaction-state mutex");
+        const bool allocator = check(db.bucket_id_allocator_->mutex_, "bucket allocator mutex");
+        {
+            std::unique_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
+            db.run_generation_bindings_.erase(logical);
+        }
+        return compaction && allocator;
     }
 };
 } // namespace axiom
@@ -203,6 +244,14 @@ int main(int argc, char** argv) {
     const auto root = std::filesystem::temp_directory_path() /
         ("axiom-get-sequence-" + std::to_string(getpid()));
     try {
+        if (mode == "--resolve-no-scheduling-locks") {
+            Database db(Config((root / "resolve").string(), ""));
+            Put(db, "a", "one");
+            db.ForceFlush();
+            Require(Peer::ResolvedReadAvoidsSchedulingLocks(db),
+                    "resolved reads depend on unrelated scheduler bookkeeping");
+            return 0;
+        }
         OrderedRecords(Config((root / "ordered").string(), mode));
         CompactedRecords(Config((root / "compacted").string(), mode));
         LegacyRecords(Config((root / "legacy").string(), mode));

@@ -3,6 +3,7 @@
 #include "flush.h"
 #include "physical_run_files.h"
 #include "sorted_run_reader.h"
+#include "merge_operator_registry.h"
 
 #include <filesystem>
 #include <iostream>
@@ -15,6 +16,20 @@ namespace {
 using Bytes = std::vector<uint8_t>;
 struct Record { Bytes value; axiom::RecordType type; };
 using Model = std::map<Bytes, std::map<uint64_t, Record>>;
+class Append final : public axiom::MergeOperator {
+public:
+    const char* Name() const override { return "test.append.v1"; }
+    axiom::Status PartialMerge(axiom::Slice, axiom::Slice a, axiom::Slice b, Bytes* out) const override {
+        if (!a.empty()) out->insert(out->end(), a.data(), a.data() + a.size());
+        if (!b.empty()) out->insert(out->end(), b.data(), b.data() + b.size());
+        return {};
+    }
+    axiom::Status FullMerge(axiom::Slice key, const axiom::Slice* base, axiom::Slice operand, Bytes* out) const override {
+        if (key.size() == 1 && key.data()[0] == 1) return axiom::Status::Corruption("test refusal");
+        if (key.size() == 1 && key.data()[0] == 2) { out->resize(1000, 'e'); return {}; }
+        return PartialMerge(key, base ? *base : axiom::Slice{}, operand, out);
+    }
+};
 void Require(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
@@ -62,14 +77,15 @@ void Check(const std::string& directory, const axiom::BucketMetadata& metadata,
 }
 axiom::BucketMetadata Compact(const std::string& directory,
     const std::vector<std::string>& inputs, axiom::BucketIdAllocator& allocator,
-    const axiom::VersionRetention* retention, size_t partitions, bool aligned) {
+    const axiom::VersionRetention* retention, size_t partitions, bool aligned,
+    const axiom::MergeOperatorRegistry* merge_operators = nullptr, uint64_t safe_before = UINT64_MAX) {
     std::error_code error;
     auto output = axiom::CompactRuns(directory, inputs, &allocator,
         16, 1, 3, aligned, nullptr, error,
         -1, 0, nullptr, -1, -1, nullptr, static_cast<int>(partitions), nullptr,
         {}, {}, nullptr, nullptr, 0, nullptr, nullptr, nullptr,
         nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
-        false, nullptr, false, UINT64_MAX, nullptr, retention);
+        false, nullptr, false, safe_before, nullptr, retention, merge_operators);
     Require(output && !error, "history compaction failed");
     return std::move(*output);
 }
@@ -144,11 +160,97 @@ void Exercise(const std::string& directory, bool aligned, size_t partitions, boo
     output = Compact(directory, {output.bucket_id}, allocator, nullptr, partitions, aligned);
     Check(directory, output, model, {}, true, ranges);
 }
+void MergeChains(const std::string& directory, size_t partitions) {
+    std::filesystem::create_directories(directory);
+    axiom::BucketIdAllocator allocator(directory, 31);
+    std::error_code error;
+    Require(allocator.Load(error) && !error, "cannot open merge fixture allocator");
+    std::vector<std::string> inputs;
+    for (uint64_t source = 0; source < 2; ++source) {
+        axiom::Memtable table(4u << 20, 128, 4u << 20);
+        for (uint8_t k = 0; k < 32; ++k) {
+            const Bytes key = k == 0 ? Bytes{} : Bytes{k};
+            const Bytes base = source == 1 && k % 2 ? Bytes{} : Bytes{'b'};
+            const auto type = source == 1 && k % 2 ? axiom::RecordType::kDelete : axiom::RecordType::kPut;
+            Require(table.Put(key.data(), key.size(), base.data(), base.size(), 1 + source * 2, type) ==
+                    axiom::Memtable::PutResult::kInserted, "cannot prepare merge base");
+            const Bytes operand = k == 0 ? Bytes{} : Bytes{static_cast<uint8_t>('x' + source)};
+            Require(table.Put(key.data(), key.size(), operand.data(), operand.size(), 2 + source * 2,
+                    axiom::RecordType::kMerge) == axiom::Memtable::PutResult::kInserted,
+                    "cannot prepare deferred operand");
+        }
+        const auto id = allocator.AllocateBucket(error);
+        auto md = axiom::FlushMemtables({&table}, id, directory, 16, 1, 3,
+            nullptr, error, nullptr, true, 0, axiom::kTypedRecordFormat);
+        Require(md && !error && md->has_multi_versions && md->has_merge_operands,
+            "no-snapshot flush discarded a deferred base");
+        Require(allocator.RegisterCompactedRun(allocator.ParseBucketId(id), md->record_base_seq,
+            md->record_max_seq, error) && !error, "cannot register merge history");
+        inputs.push_back(id);
+    }
+    const axiom::VersionRetention retained({3});
+    auto md = Compact(directory, inputs, allocator, &retained, partitions, true);
+    const auto check = [&](bool old_snapshot) {
+        axiom::BucketMetadata loaded;
+        Require(!loaded.load_from_disk(directory, md.bucket_id) && loaded.has_merge_operands &&
+                loaded.has_multi_versions, "merge metadata did not survive reopen");
+        axiom::SortedRunReader reader;
+        Require(reader.Open(Paths(directory, loaded), directory + "/" + loaded.bucket_id + ".vpmeta",
+            false, 0, false), "cannot reopen deferred chain");
+        Bytes key, value;
+        for (uint8_t k = 0; k < 32; ++k) {
+            const Bytes expected_key = k == 0 ? Bytes{} : Bytes{k};
+            for (uint64_t seq = 4; seq >= (old_snapshot ? 1u : 3u); --seq) {
+                const auto type = seq % 2 == 0 ? axiom::RecordType::kMerge :
+                    seq == 3 && k % 2 ? axiom::RecordType::kDelete : axiom::RecordType::kPut;
+                const Bytes expected = axiom::IsDeletion(type) || (seq % 2 == 0 && k == 0) ? Bytes{} :
+                    Bytes{static_cast<uint8_t>(seq % 2 == 0 ? 'x' + (seq - 2) / 2 : 'b')};
+                Require(reader.Next(key, value) && key == expected_key && value == expected &&
+                    reader.LastSequence() == seq && reader.LastType() == type,
+                    "compaction dropped/reordered an operand, base or snapshot chain");
+            }
+        }
+        Require(!reader.Next(key, value) && !reader.Status(), "extra merge history survived");
+    };
+    check(true);
+    md = Compact(directory, {md.bucket_id}, allocator, nullptr, partitions, true);
+    check(false);
+    axiom::MergeOperatorRegistry operators({}, false);
+    operators.Install(0, std::make_shared<Append>());
+    // An outside record could interleave with this chain: leave it deferred.
+    md = Compact(directory, {md.bucket_id}, allocator, nullptr, partitions, true, &operators, 3);
+    check(false);
+    md = Compact(directory, {md.bucket_id}, allocator, nullptr, partitions, true, &operators);
+    axiom::SortedRunReader reader;
+    Require(reader.Open(Paths(directory, md), directory + "/" + md.bucket_id + ".vpmeta",
+        false, 0, false), "cannot reopen resolved compaction");
+    Bytes key, value;
+    for (uint8_t k = 0; k < 32; ++k) {
+        const Bytes expected_key = k == 0 ? Bytes{} : Bytes{k};
+        Require(reader.Next(key, value) && key == expected_key && reader.LastSequence() == 4,
+                "resolved compaction changed identity/sequence");
+        if (k == 1) {
+            Require(reader.LastType() == axiom::RecordType::kMerge && value == Bytes{'y'},
+                    "callback refusal corrupted deferred operand");
+            Require(reader.Next(key, value) && key == expected_key && reader.LastSequence() == 3 &&
+                reader.LastType() == (k == 1 ? axiom::RecordType::kDelete : axiom::RecordType::kPut) &&
+                value == (k == 1 ? Bytes{} : Bytes{'b'}), "refused resolution lost original base");
+        } else {
+            const Bytes expected = k == 2 ? Bytes(1000, 'e') :
+                k == 0 ? Bytes{'b'} : k % 2 ? Bytes{'y'} : Bytes{'b', 'y'};
+            Require(reader.LastType() == axiom::RecordType::kPut && value == expected,
+                    "compaction did not resolve the merge base/deletion");
+        }
+    }
+    Require(!reader.Next(key, value) && !reader.Status(), "resolved compaction leaked old history");
+}
 } // namespace
 int main() {
     const auto root = std::filesystem::temp_directory_path() /
         ("axiom-compaction-versions-" + std::to_string(getpid()));
     try {
+        MergeChains((root / "merge-serial").string(), 1);
+        MergeChains((root / "merge-partitioned").string(), 4);
         Exercise((root / "serial").string(), false, 1, false);
         Exercise((root / "partitioned").string(), true, 4, false);
         Exercise((root / "large-group").string(), false, 4, true);

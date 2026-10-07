@@ -400,7 +400,14 @@ std::optional<BucketMetadata> CompactRuns(
     // reclamation. The Database supplies this only for a bottom compaction.
     uint64_t tombstone_gc_before = 0,
     FileNumberAllocator* file_numbers = nullptr,
-    const VersionRetention* retention = nullptr);
+    const VersionRetention* retention = nullptr,
+    const class MergeOperatorRegistry* merge_operators = nullptr,
+    const class CompactionFilterRegistry* compaction_filters = nullptr,
+    // Explicit maintenance of a complete non-L0 cohort in its existing tier,
+    // including a single bottom run. Reuse one logical value through a fresh
+    // physical generation; exact streaming retirement preserves the level.
+    // The caller claims the entire tier and supplies publication callbacks.
+    bool rewrite_cohort = false);
 
 // First key of an sstable file (partition-splitter source; empty on error).
 std::vector<uint8_t> SstableFirstKey(const std::string& sst_path, uint32_t record_format = 1);

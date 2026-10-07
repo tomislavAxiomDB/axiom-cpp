@@ -374,3 +374,65 @@ Evidence: /mnt/nvme1/axiom-snapshot-recovery.20261006.wh_lfr18.
 Binary SHA256:2b652bd1674de42712e291fb30e5805a98f67e245fedb642a5c3591ef354813c.
 Main3201712 and native3206858/startticks173660597 exited; service inactive and
 raw-device permissions restored. No new competitor/control performance run.
+
+## Optional packed-boundary follow-up: not adopted
+
+After committing the37.028754411s checkpoint as9390f79, candidate yrxj4mcd
+replaced a packed-boundary integer division with exact bitmap rank. All11recovery
+gates (including an additional dense-boundary oracle), both model/profile suites
+and retained-data validation passed. Open37.036144476s is effectively unchanged
+from37.028754411s; this single comparison establishes no useful end-to-end gain.
+Merge17.7071s versus17.9984s is a small phase difference, offset elsewhere;
+no isolated or repeated-trial speedup is claimed. Keep9390f79's implementation.
+
+All routes, routing bytes, batches, capacity and allocation/trim totals remained
+identical. Sampled validation3.162665125s, close0.523422102s; HWM2,420,816KiB;
+CPU121.087969user/3.387311system; read18,736,369,664B/write4,702,208B, no scratch.
+The measured arm had no CPU sampling. Diagnostic profile jo1xpb0d used the accepted
+binary beforehand:13,700samples, zero lost, merge45.83% of sampledCPU. Its40.625s
+Open includes profiling and is not an unprofiled performance result.
+
+The experimental header, additional test and qualification-port changes were
+restored to9390f79 after verification; the complete candidate and disposition
+remain at /mnt/nvme1/axiom-snapshot-recovery.20261006.yrxj4mcd. No configuration
+change, data reload or new competitor/control run. The accepted37.03s checkpoint
+remains committed, and later M6/M7/M8 working files remain intact.
+
+
+## 2026-10-07 iterator-demand attempt: incomplete after deleted-range regression
+
+Packet `/mnt/nvme1/axiom-snapshot-iteratordemand.20261007._ikzbq95` used the unchanged production profile and workload loops in a fresh child of the retained raw pool. It was stopped at13:39:03Z after latest forward scans dropped to roughly1–3 requests/s. The exact tracked stop, profile, source, logs and partial results are retained; cleanup restored raw permissions. This attempt is not accepted full-workload performance evidence. Historical forward v0/v1 reached166089/189139 requests/s and reverse97943/149977, but those partial gains do not excuse the latest-view failure.
+
+A bounded4096-record reproduction isolates the cause: after compaction combines a range marker with its older points, the complete run sequence maximum includes the marker. Requiring a visible marker to be newer than that envelope then prevents every jump over its deleted interval. The unfixed test decoded112pages, exceeding the existing32-page guard. The correction records a point-only sequence upper bound per run, keeps the complete envelope for transaction validation, and preserves strict marker>point ordering. Older metadata falls back conservatively.
+
+Core gate1698eno4v0i passes39 checks, including compacted-range forward/reverse work, snapshot history, newer points in the same compacted run, equal-sequence points after recovery, versioned metadata/fragments/trimming, ingestion, transactions, publication failures and memory accounting. This is correctness qualification, not representative speedup acceptance. Next: complete benchmark qualification, rerun all snapshot phases/reopen with the existing Rocks control, and retain relational phases as guards.
+
+
+## 2026-10-07 completed point-bound and iterator-demand snapshot comparison
+Packet `/mnt/nvme1/axiom-snapshot-pointbound.20261007.btcza323` passed all16phases, five model validations, close/reopen and permission restoration. Frozen580files, nativeSHA28967eaee34887f7858b109b1546b925d089886aaea6c58fd636c800cd70d6a3; core gate169(39tests), semantic gate170 and snapshot gate171 PASS. Retained Rocks ide_rx2y reused without a new control. Source and workload settings unchanged during measurement.
+| Phase | Candidate requests/s (MultiGet: keys/s) | / prior Axiom | / Rocks |
+|---|---:|---:|---:|
+| write-v0 | 4,416,397.0 | 0.956x | 2.464x |
+| write-v1 | 2,963,829.0 | 1.033x | 1.690x |
+| write-v2 | 5,773,733.3 | 0.975x | 3.310x |
+| get-v0 | 471,576.2 | 1.008x | 1.287x |
+| multiget-v0 | 599,833.2 | 1.007x | 1.599x |
+| forward16-v0 | 182,077.6 | 2.591x | 1.155x |
+| reverse16-v0 | 93,149.2 | 4.493x | 1.158x |
+| get-v1 | 468,047.7 | 1.008x | 1.038x |
+| multiget-v1 | 594,959.4 | 1.005x | 1.315x |
+| forward16-v1 | 189,538.1 | 2.501x | 1.203x |
+| reverse16-v1 | 153,773.7 | 3.650x | 1.651x |
+| get-v2 | 530,317.7 | 1.000x | 1.134x |
+| multiget-v2 | 675,352.7 | 1.000x | 1.440x |
+| forward16-v2 | 197,782.3 | 2.444x | deleted-range collapse; see caveat |
+| reverse16-v2 | 187,458.5 | 4.442x | deleted-range collapse; see caveat |
+| write-v3 | 5,668,646.4 | 0.979x | 3.330x |
+
+The stopped predecessor _ikzbq95 is still an invalid full-workload attempt. Its latest forward scan collapsed to1–3requests/s; the corrected forward/reverse phases finish at197782/187458requests/s. Strict tombstone ordering and newer/equal-point preservation passed both bounded tests and this full history. Rocks also collapses on the deleted interval (1.464/1.319requests/s); do not generalize the resulting extreme ratios to ordinary scans. All four historical scan phases now exceed Rocks.
+
+Initial load is4.36% below the older Axiom reference; v1write is3.35% higher, v2write2.48% lower and restoration2.10% lower. Point throughput differs by−0.05% to+0.84%. Whole-process reads3,202,871,869,440B versus3,739,423,617,024B (−14.35%); writes1,038,355,881,984B versus1,039,513,112,576B. PeakRSS3,075,124KiB versus2,719,388KiB (+13.08%;2.933 versus2.593GiB); Rocks5,176,004KiB. Candidate own SSTbytes213,964,152,832 versus213,983,977,472 prior. Candidate disk_bytes reports the entire shared pool and is not a per-database space comparison.
+
+Close0.692851s, reopen39.040157s, reopened validation3.131056s, finalclose0.703905s. Do not attribute the reference’s old1320.086587s reopen to this candidate: the separately accepted reopen implementation intervened. Rocks reopen0.488852s. Reopened routing1,502,620,128B/1,311,530,268physicalroutes =9.1656bits/entry excluding fences; metadataheap234,134,504B. Zero duplicate/stale routes, obsolete bytes or reclamation errors at every sampled resource boundary.
+
+Comparability: identical logical workload loops, key/value format, production configuration and96readcallers; current Axiom has intervening semantic/reopen changes and uses a child within a retained multi-database raw pool, while the older reference used the original root. Extra shared-catalog state contributes to memory/accounting differences, but its exact RSS contribution was not isolated. Graph has a closer source baseline and measured ScanOnce reduction. Treat the cross-snapshot ratios as current-system results, not an isolated iterator-only ablation. Representative relational guard is next; Payment and graph adjacency10 deficits and remainingM7/M8 work stay open.

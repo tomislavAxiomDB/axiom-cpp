@@ -485,7 +485,7 @@ NO APPROVAL RECEIVED YET; no stop receipt applies. Continue other-engine prep.
 
 At19:25Z current5B arm still running,467,272,836 loaded at1940s;
 240,862/s cumulative,187,348/s last60s,HWM4,650,380KiB(~4.44GiB).
-User subsequently said "Good fucking lord... this is so bad"; that is NOT an
+The user subsequently expressed dissatisfaction; this was not an
 explicit stop authorization. Do not carry earlier stop receipts forward.
 No Bf-Tree preallocation mutation/build/test has happened. A clean candidate
 could reserve the data file AFTER BfTree::with_config initializes its offset

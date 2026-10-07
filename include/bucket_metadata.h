@@ -539,10 +539,15 @@ struct BucketMetadata {
     uint32_t record_format = 1;
     uint64_t record_base_seq = 0;
     uint64_t record_max_seq = 0;
+    // Upper bound for point records only. The run envelope also includes range
+    // markers, which cannot establish the age of the points they delete.
+    // Unknown in older metadata; readers conservatively use record_max_seq.
+    uint64_t point_max_seq = UINT64_MAX;
     uint32_t has_point_deletions = 0;
     // One route still names each distinct key. This flag only enables seeking
     // back to the first record of a retained version group during compaction.
     uint32_t has_multi_versions = 0;
+    uint32_t has_merge_operands = 0;
     // Shared by immutable publication snapshots. Marker-only runs may have no
     // SST pages; their committed metadata still owns this range coverage.
     RangeTombstoneImage::Ptr range_tombstones;

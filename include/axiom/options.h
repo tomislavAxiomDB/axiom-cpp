@@ -2,6 +2,12 @@
 
 #include "axiom/snapshot.h"
 #include "axiom/slice.h"
+#include "axiom/merge_operator.h"
+#include "axiom/compaction_filter.h"
+#include "axiom/clock.h"
+#include "axiom/status.h"
+#include <map>
+#include <memory>
 #include <optional>
 
 namespace axiom {
@@ -10,6 +16,15 @@ namespace axiom {
 // Default geometry follows the validated configuration; WAL remains enabled
 // by default. Atomic batches currently require disable_wal until replay lands.
 struct Options {
+    // Registered by column-family name (including "default"). Reopen requires
+    // the same stable operator Name for every family with a persisted binding.
+    std::map<std::string, std::shared_ptr<const MergeOperator>> merge_operators;
+    std::map<std::string, std::shared_ptr<const CompactionFilter>> compaction_filters;
+    // Optional TTL for a newly created default family, or assertions of
+    // persisted family TTLs on reopen. Existing TTLs are loaded when omitted.
+    // Enabling/disabling/changing TTL on an existing family is rejected.
+    std::map<std::string, uint64_t> ttl_seconds;
+    std::shared_ptr<const Clock> clock; // null uses the system UTC clock
     bool create_if_missing = true;
     bool error_if_exists = false;
     bool disable_wal = false;
@@ -26,8 +41,16 @@ struct Options {
     uint32_t l0_generations = 4;
     uint32_t routing_bits = 24;
     uint32_t routing_lookahead_bits = 8;
+    // Zero preserves the existing engine-derived fill target. Explicit targets
+    // allow callers to reproduce their recorded configuration without env edits.
+    double routing_fill_target = 0;
     bool align_small_records = true;
 };
+
+// Load the recorded public options, preserving runtime callbacks/Clock already
+// present in *options. Required merge/filter implementations must still be
+// supplied by name. Does not open, repair, or change the database.
+Status LoadOptions(const std::string& directory, Options* options);
 
 struct ReadOptions {
     // Empty means latest visibility. A copied option retains its snapshot.
@@ -47,6 +70,15 @@ struct WriteOptions {
     // Synchronous durability is deferred to the WAL recovery milestone.
     // Requesting it currently returns NotSupported before any write effect.
     bool sync = false;
+    // Waiting for a pessimistic transaction's point/range locks. Ordinary
+    // writes do not enter the lock manager when no such transactions exist.
+    int64_t lock_timeout_ms = 1000;
+};
+
+struct IngestOptions {
+    // Applies only to point/range lock conflicts. Validation still performs I/O.
+    int64_t lock_timeout_ms = 1000;
+    bool no_wait = false;
 };
 
 } // namespace axiom

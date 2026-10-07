@@ -1,5 +1,38 @@
 # Semantic workloads
 
+Graph adjacency/traversal and relational transaction drivers are now qualified
+on both engines. See [the workload report](../../docs/production/workloads.md)
+for actual schemas, transaction accounting, fixed production settings and model
+evidence. Representative results are recorded in the
+[graph report](results/20261007-graph.md),
+[historical relational diagnostics](results/20261007-relational.md) and
+[completed sustained mixed comparison](results/20261007-relational-mixed.md).
+The sustained comparison passed both engines' models and clean reopen: Axiom
+18,419 versus RocksDB 9,654 committed transactions/s, with the established
+profiles unchanged. The report also retains latency and lifecycle gaps.
+
+The sustained relational comparison uses `axiom-relational-mixed` and
+`rocksdb-relational-mixed`. Both share the existing transaction definitions and
+one pool of 16 callers. `relational_mixed_profile.json` records the attempted
+transaction weights (NewOrder/Payment/OrderStatus/Delivery/StockLevel =
+45/43/4/4/4), seed, 600-second warmup, 1800-second measurement and one-second
+sampling. The same callers continue through the boundary without a flush,
+restart or counter reset. Warmup outcomes, latency and physical I/O remain in
+the result. This is a TPC-C-style workload, not a compliant TPC-C result; Delivery
+still services one district. The approximate transaction mix follows the
+[TPC-hosted reference report](https://tpc.org/results/fdr/tpcc/hp_pl_ml350_1p_fdr.pdf).
+
+The mixed generator preserves the engine profile byte for byte, including Axiom's
+64 KiB cache floor with pipeline sharing enabled. Live cumulative counters and
+process I/O are timestamped in `mixed-sample` records, including the final partial
+interval; final per-type counts and latency histograms include every attempt.
+Payment history IDs continue across both intervals. Correctness fixtures check
+stored payment/order totals, complete payment histories and clean reopen. The
+validator rejects discarded warmup outcomes, reused histories and intermediate
+flushes. Duration alone does not establish steady state: compare rolling rates
+and maintenance backlog throughout both intervals. These new mixed runs need
+matching mixed controls; the older single-type 60-second phases are diagnostics.
+
 These drivers are separate from the frozen YCSB adapter and measurement path.
 They exercise new APIs directly. The author requested a first equivalent-
 functionality Axiom/RocksDB comparison at 1B records on 2026-10-06. Adding

@@ -1,0 +1,9 @@
+{
+  "qualification": "/mnt/nvme1/axiom-semantics-visibility-qual.20261005.cufjv003",
+  "build": "/mnt/nvme1/axiom-semantics-build",
+  "source": "/home/ubuntu/axiom-semantics-first",
+  "stage": "visibility-prototype",
+  "performance_claim": false,
+  "export": "/home/ubuntu/axiom-semantics-visibility-qual.20261005.cufjv003",
+  "previous_failed_qualification": "/mnt/nvme1/axiom-semantics-visibility-qual.20261005.adnlaiii"
+}

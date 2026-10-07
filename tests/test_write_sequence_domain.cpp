@@ -239,6 +239,32 @@ void ConcurrentReclamationCoverage() {
     Require(domain.CompletedBefore(clock) == clock.load(), "final boundary left a gap");
 }
 
+void ReadySnapshotBoundary() {
+    axiom::WriteSequenceDomain domain;
+    std::atomic<uint64_t> clock{10};
+    axiom::WriteSequenceDomain::Lease older_lease, snapshot_lease, batch_lease;
+    auto older = domain.Reserve(clock, older_lease);
+    {
+        auto rejected = domain.BeginSnapshotBoundaryIfReady(clock, snapshot_lease);
+        Require(!rejected.ready() && clock.load() == 11,
+                "snapshot attempt waited for an older writer or leaked the clock fence");
+        // This publication can release a shard needed by the older writer.
+        auto batch = domain.BeginPublication(clock, batch_lease, 2);
+        Require(batch.first() == 11, "rejected snapshot prevented independent batch publication");
+        batch.Publish();
+    }
+    older.Complete();
+    {
+        auto snapshot = domain.BeginSnapshotBoundaryIfReady(clock, snapshot_lease);
+        Require(snapshot.ready() && snapshot.read_before() == 13,
+                "completed earlier writers did not admit a ready snapshot");
+        auto later = domain.TryReserve(clock, older_lease);
+        Require(!later.valid(), "later writer escaped ready snapshot registration");
+    }
+    Require(domain.CompletedBefore(clock) == 13 && clock.load() == 13,
+            "ready snapshot consumed a sequence or retained its fence");
+}
+
 void LeaseLifetime() {
     axiom::WriteSequenceDomain::Lease lease;
     for (uint64_t start : {uint64_t{0}, uint64_t{100}, uint64_t{10000}}) {
@@ -277,6 +303,7 @@ int main() {
         PreparedPublication();
         NonblockingReservation();
         SnapshotBoundary();
+        ReadySnapshotBoundary();
         ConcurrentReclamationCoverage();
         LeaseLifetime();
         RegistrationFailure();

@@ -40,7 +40,7 @@ def identity_idle():
     require(output('lsblk', '-nr', '-o', 'NAME', RAW) == 'nvme2n1', 'partitioned device')
     for command, message in [(['findmnt', '-rn', '-S', RAW], 'device mounted'),
                              (['sudo', '-n', 'fuser', RAW], 'device open'),
-                             (['pgrep', '-f', '(^|/)(ycsb|axiom-ycsb|rocks-ycsb|fio|db_bench|axiom-snapshot-reads|rocksdb-snapshot-reads)( |$)'], 'competing workload')]:
+                             (['pgrep', '-f', '(^|/)(ycsb|axiom-ycsb|rocks-ycsb|fio|db_bench|axiom-snapshot-reads|rocksdb-snapshot-reads|axiom-relational-mixed|rocksdb-relational-mixed)( |$)'], 'competing workload')]:
         result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         require(result.returncode == 1, message + ' or check unavailable')
     require(not any(Path('/sys/class/block/nvme2n1/holders').iterdir()), 'device holders')

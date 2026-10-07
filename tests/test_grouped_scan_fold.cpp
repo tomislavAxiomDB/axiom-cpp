@@ -21,6 +21,24 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+namespace axiom::test {
+// Observe the actual worker wake boundary without timing or production hooks.
+// The probe is local to the explicit coordinator call made by this test.
+struct CompactionWakeProbe {
+    static inline thread_local std::condition_variable* watched = nullptr;
+    static inline thread_local size_t notifications = 0;
+};
+}
+extern "C" void RealConditionNotifyAll(std::condition_variable*)
+    asm("__real__ZNSt18condition_variable10notify_allEv");
+extern "C" void WrappedConditionNotifyAll(std::condition_variable*)
+    asm("__wrap__ZNSt18condition_variable10notify_allEv");
+extern "C" void WrappedConditionNotifyAll(std::condition_variable* cv) {
+    if (cv == axiom::test::CompactionWakeProbe::watched)
+        ++axiom::test::CompactionWakeProbe::notifications;
+    RealConditionNotifyAll(cv);
+}
+
 namespace axiom {
 struct GroupedScanFoldTestPeer {
     static inline std::shared_ptr<const BucketMetadata> pinned_image;
@@ -49,7 +67,13 @@ struct GroupedScanFoldTestPeer {
         db.scan_fold_sample_ns_=UINT64_MAX;
     }
     static bool Eligible(Database& db) { return db.IdleFoldEligible(); }
-    static bool Claim(Database& db) { return db.TryCompactOneTier(); }
+    static bool Claim(Database& db, int tier = -1) { return db.TryCompactOneTier(tier); }
+    static std::condition_variable* WorkerWake(Database& db) { return &db.compaction_cv_; }
+    static bool ClaimsReleased(Database& db) {
+        std::lock_guard<std::mutex> lock(db.compacting_mutex_);
+        return db.compacting_ids_.empty() && db.merging_tiers_.empty() &&
+            db.pending_merge_outputs_.empty() && db.in_flight_compactions_.load() == 0;
+    }
     static auto L0Plan(Database& db) {
         db.last_write_activity_ns_.store(0);
         std::shared_lock<std::shared_mutex> lock(db.active_set_mutex_);
@@ -437,6 +461,42 @@ void Crash(const fs::path& dir,const char* hook,int expected,bool siblings=false
         "grouped crash boundary not reached");
     axiom::Database recovered(Config(dir,false)); Check(recovered,f.model); Unchanged(f); recovered.Shutdown();
 }
+void FailedAdmission(const fs::path& dir) {
+    const auto fixture = Prepare(dir, 2);
+    auto config = Config(dir, false);
+    // Private correctness fixture: call one real coordinator at a time so the
+    // dependency and notification boundary are deterministic.
+    config.num_compaction_threads = 0;
+    axiom::Database db(config);
+    auto* allocator = db.GetBucketIdAllocator();
+    std::vector<uint32_t> reserved;
+    std::error_code error;
+    for (;;) {
+        const auto id = allocator->AllocateBucketInTier(2, error);
+        if (id.empty()) break;
+        reserved.push_back(allocator->ParseBucketId(id));
+    }
+    Require(!reserved.empty() && error == std::errc::resource_unavailable_try_again,
+            "fixture did not hold the output allocation dependency");
+    using Probe = axiom::test::CompactionWakeProbe;
+    struct Watch {
+        explicit Watch(axiom::Database& db) {
+            Probe::watched = axiom::GroupedScanFoldTestPeer::WorkerWake(db);
+            Probe::notifications = 0;
+        }
+        ~Watch() { Probe::watched = nullptr; }
+    } watch(db);
+    Require(!axiom::GroupedScanFoldTestPeer::Claim(db, 1), "blocked output was admitted");
+    Require(axiom::GroupedScanFoldTestPeer::ClaimsReleased(db), "failed admission retained a claim");
+    Require(Probe::notifications == 0, "failed admission woke idle coordinators without progress");
+    Check(db, fixture.model);
+    for (auto id : reserved) allocator->ReleaseBucket(id);
+    Require(axiom::GroupedScanFoldTestPeer::Claim(db, 1), "released output dependency failed to progress");
+    Require(Probe::notifications != 0, "successful merge did not wake idle coordinators");
+    Require(axiom::GroupedScanFoldTestPeer::ClaimsReleased(db), "successful merge retained a claim");
+    Check(db, fixture.model); Unchanged(fixture); db.Shutdown();
+    axiom::Database reopened(config); Check(reopened, fixture.model); reopened.Shutdown();
+}
 }
 int main(int argc,char** argv) {
     try {
@@ -447,6 +507,12 @@ int main(int argc,char** argv) {
         setenv("AXIOM_EXACT_COHORT_CARRY","1",1); setenv("AXIOM_FUSE_UPPER_COHORTS","1",1);
         std::string pattern=(fs::temp_directory_path()/"axiom-grouped-XXXXXX").string();
         Require(mkdtemp(pattern.data())!=nullptr,"mkdtemp"); const fs::path root(pattern);
+        if (argc==2 && std::string(argv[1])=="--admission") {
+            FailedAdmission(root/"failed-admission");
+            fs::remove_all(root);
+            std::cout<<"compaction admission: no-progress wake suppression, claim release, progress, model and reopen PASS\n";
+            return 0;
+        }
         if (argc==2 && std::string(argv[1])=="--close") {
             CloseRejectsSiblings(root/"close-off",false,false);
             CloseRejectsSiblings(root/"close-on-wal",true,true);

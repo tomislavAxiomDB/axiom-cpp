@@ -126,7 +126,7 @@ BucketMetadataHeapStats GetBucketMetadataHeapStats() noexcept {
 namespace {
 
 constexpr char kRunMetaMagic[8] = {'A', 'X', 'R', 'M', 'E', 'T', 'A', '1'};
-constexpr uint32_t kRunMetaVersion = 6;
+constexpr uint32_t kRunMetaVersion = 7;
 constexpr char kRunMetaManifestMagic[8] = {
     'A', 'X', 'R', 'M', 'A', 'N', 'F', '1'};
 constexpr uint32_t kRunMetaManifestVersion = 1;
@@ -327,13 +327,14 @@ std::optional<uint64_t> RunMetaEncodedBytes(
         !add(2 * sizeof(uint32_t) + 2 * sizeof(uint64_t)) ||
         ((metadata.range_tombstones || metadata.file_number) && !add(3 * sizeof(uint64_t))) ||
         (metadata.file_number && !add(sizeof(uint64_t))) ||
+        (metadata.file_number && metadata.point_max_seq != UINT64_MAX && !add(sizeof(uint64_t))) ||
         !add(sizeof(uint64_t)))
         return std::nullopt;
     return bytes;
 }
 
-// The durable format is unchanged: this writer emits the same native-endian
-// byte stream and trailing FNV checksum as the former monolithic vector. Its
+// This writer emits the versioned native-endian byte stream and trailing FNV
+// checksum without assembling a second run-sized metadata image. Its
 // only owned payload storage is a fixed 8 MiB staging buffer. Large resident
 // fields (notably the valid-page bitmap and compressed fence blobs) can flow
 // directly from the immutable metadata image to the file, so progressive
@@ -417,6 +418,8 @@ std::error_code SaveRunMetaImageAtomic(
     PhaseTrace trace(path);
     if (metadata.file_number == UINT64_MAX)
         return std::make_error_code(std::errc::invalid_argument);
+    if (metadata.point_max_seq != UINT64_MAX && metadata.point_max_seq > metadata.record_max_seq)
+        return std::make_error_code(std::errc::invalid_argument);
     if (const std::error_code format =
             ValidateConfiguredFenceFormat(metadata, operation);
         format)
@@ -465,9 +468,10 @@ std::error_code SaveRunMetaImageAtomic(
     bool wrote = writer.AppendPayload(
         reinterpret_cast<const uint8_t*>(kRunMetaMagic),
         sizeof(kRunMetaMagic));
-    // Legacy physical names retain byte-identical v4/v5 metadata. Modern v6
-    // carries an optional range reference and its immutable physical identity.
-    wrote = wrote && writer.AppendScalar<uint32_t>(metadata.file_number ? kRunMetaVersion : ranges ? 5 : 4);
+    // v7 adds a point-only sequence upper bound. Unknown bounds retain v6;
+    // legacy physical names retain the existing v4/v5 encoding.
+    wrote = wrote && writer.AppendScalar<uint32_t>(metadata.file_number ?
+        (metadata.point_max_seq != UINT64_MAX ? kRunMetaVersion : 6) : ranges ? 5 : 4);
     wrote = wrote && writer.AppendScalar<uint32_t>(
         static_cast<uint32_t>(metadata.prefix_length));
     wrote = wrote && writer.AppendScalar<uint8_t>(
@@ -516,7 +520,8 @@ std::error_code SaveRunMetaImageAtomic(
     wrote = wrote && writer.AppendScalar<uint64_t>(metadata.record_base_seq);
     wrote = wrote && writer.AppendScalar<uint64_t>(metadata.record_max_seq);
     wrote = wrote && writer.AppendScalar<uint32_t>(
-        metadata.has_point_deletions | (metadata.has_multi_versions << 1));
+        metadata.has_point_deletions | (metadata.has_multi_versions << 1) |
+        (metadata.has_merge_operands << 2));
     if (ranges || metadata.file_number) {
         wrote = wrote && writer.AppendScalar<uint64_t>(ranges ? ranges->count() : 0);
         wrote = wrote && writer.AppendScalar<uint64_t>(ranges ? ranges->encoded_bytes() : 0);
@@ -524,6 +529,8 @@ std::error_code SaveRunMetaImageAtomic(
     }
     if (metadata.file_number)
         wrote = wrote && writer.AppendScalar<uint64_t>(metadata.file_number);
+    if (metadata.file_number && metadata.point_max_seq != UINT64_MAX)
+        wrote = wrote && writer.AppendScalar<uint64_t>(metadata.point_max_seq);
     wrote = wrote && writer.Finish(*encoded_bytes);
     trace.Mark("rmeta-stream", *encoded_bytes);
     const bool synced = wrote && axiom::storage::fsync(fd) == 0;
@@ -694,14 +701,15 @@ std::error_code LoadRunMetaImage(const std::string& data_directory,
         (!ConsumeScalar(buf, off, &parsed.record_format) ||
          !ConsumeScalar(buf, off, &parsed.record_base_seq) ||
          !ConsumeScalar(buf, off, &parsed.record_max_seq) ||
-         !ConsumeScalar(buf, off, &record_flags) || record_flags > 3 ||
-         ((record_flags & 2) && parsed.record_format != 2) ||
+         !ConsumeScalar(buf, off, &record_flags) || record_flags > 7 ||
+         ((record_flags & 6) && parsed.record_format != 2) ||
          (parsed.record_format != 1 && parsed.record_format != 2) ||
          parsed.record_base_seq > parsed.record_max_seq ||
          parsed.record_max_seq > ((uint64_t{1} << 56) - 1)))
         return std::make_error_code(std::errc::illegal_byte_sequence);
     parsed.has_point_deletions = record_flags & 1;
     parsed.has_multi_versions = (record_flags >> 1) & 1;
+    parsed.has_merge_operands = (record_flags >> 2) & 1;
     if (version >= 5) {
         uint64_t count = 0, bytes = 0, checksum = 0;
         if (!ConsumeScalar(buf, off, &count) ||
@@ -741,6 +749,9 @@ std::error_code LoadRunMetaImage(const std::string& data_directory,
     if (version >= 6 &&
         (!ConsumeScalar(buf, off, &parsed.file_number) || parsed.file_number == 0 ||
          parsed.file_number == UINT64_MAX))
+        return std::make_error_code(std::errc::illegal_byte_sequence);
+    if (version >= 7 &&
+        (!ConsumeScalar(buf, off, &parsed.point_max_seq) || parsed.point_max_seq > parsed.record_max_seq))
         return std::make_error_code(std::errc::illegal_byte_sequence);
     if (off + sizeof(uint64_t) != buf.size() ||
         parsed.chunk_separators.size() + static_cast<size_t>(!parsed.chunks.empty()) != parsed.chunks.size() ||
@@ -880,6 +891,7 @@ std::error_code LoadRunMetaManifest(const std::string& data_directory,
             assembled.record_format = fragment.record_format;
             assembled.record_base_seq = fragment.record_base_seq;
             assembled.record_max_seq = fragment.record_max_seq;
+            assembled.point_max_seq = fragment.point_max_seq;
             assembled.range_tombstones = fragment.range_tombstones;
         } else if (assembled.file_number != fragment.file_number ||
                    assembled.record_format != fragment.record_format ||
@@ -889,6 +901,8 @@ std::error_code LoadRunMetaManifest(const std::string& data_directory,
         }
         assembled.has_point_deletions |= fragment.has_point_deletions;
         assembled.has_multi_versions |= fragment.has_multi_versions;
+        assembled.has_merge_operands |= fragment.has_merge_operands;
+        assembled.point_max_seq = std::max(assembled.point_max_seq, fragment.point_max_seq);
         if (bool(assembled.range_tombstones) != bool(fragment.range_tombstones) ||
             (assembled.range_tombstones && !assembled.range_tombstones->SameReference(
                 *fragment.range_tombstones)))
@@ -1282,8 +1296,10 @@ std::optional<BucketMetadata> BucketMetadata::trim_sstable_prefix(
     trimmed.pending_compaction_max_seq = pending_compaction_max_seq;
     trimmed.record_base_seq = record_base_seq;
     trimmed.record_max_seq = record_max_seq;
+    trimmed.point_max_seq = point_max_seq;
     trimmed.has_point_deletions = has_point_deletions;
     trimmed.has_multi_versions = has_multi_versions;
+    trimmed.has_merge_operands = has_merge_operands;
     // Point-prefix retirement does not establish range coverage elsewhere.
     trimmed.range_tombstones = range_tombstones;
     trimmed.leading_partial = true;
@@ -1360,8 +1376,10 @@ std::error_code BucketMetadata::load_from_disk(
     file_number = 0;
     record_format = 1;
     record_base_seq = record_max_seq = 0;
+    point_max_seq = UINT64_MAX;
     has_point_deletions = 0;
     has_multi_versions = 0;
+    has_merge_operands = 0;
     range_tombstones.reset();
     
     // Extract bucket number from bucket_id (e.g., "bucket-0" -> 0)

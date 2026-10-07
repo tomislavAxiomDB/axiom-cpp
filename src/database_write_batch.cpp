@@ -1,5 +1,6 @@
 #include "database.h"
 #include "axiom/write_batch.h"
+#include "merge_operator_registry.h"
 
 #include <limits>
 
@@ -7,13 +8,17 @@ namespace axiom {
 namespace {
 class BatchValidation final : public WriteBatch::Handler {
 public:
+    explicit BatchValidation(const MergeOperatorRegistry* operators) : operators_(operators) {}
     Status Record(WriteBatch::Type type, uint32_t family,
                   Slice key, Slice value) override {
         if (family != 0)
             return Status::NotSupported("column families are not enabled");
         if (type != WriteBatch::Type::kPut && type != WriteBatch::Type::kDelete &&
-            type != WriteBatch::Type::kDeleteRange)
+            type != WriteBatch::Type::kDeleteRange && type != WriteBatch::Type::kMerge)
             return Status::NotSupported("batch operation is not enabled");
+        if (type == WriteBatch::Type::kMerge && (!operators_ || !operators_->Lookup(key)))
+            return Status::NotSupported("no merge operator registered for this family");
+        has_merges |= type == WriteBatch::Type::kMerge;
         if (key.size() > UINT32_MAX || value.size() > UINT32_MAX ||
             key.size() > SIZE_MAX - value.size() ||
             bytes > SIZE_MAX - key.size() - value.size())
@@ -28,6 +33,9 @@ public:
     size_t bytes = 0;
     size_t range_count = 0;
     size_t range_endpoints = 0;
+    bool has_merges = false;
+private:
+    const MergeOperatorRegistry* operators_;
 };
 
 class BatchRangeBuilder final : public WriteBatch::Handler {
@@ -61,7 +69,8 @@ public:
             if (!table)
                 return Status::InvalidArgument("batch exceeds one budgeted memtable set");
             const auto result = table->Put(k, key.size(), v, value.size(), ordinal_,
-                type == WriteBatch::Type::kPut ? RecordType::kPut : RecordType::kDelete);
+                type == WriteBatch::Type::kPut ? RecordType::kPut :
+                type == WriteBatch::Type::kMerge ? RecordType::kMerge : RecordType::kDelete);
             if (result == Memtable::PutResult::kInserted) { ++ordinal_; return Status::OK(); }
             if (result == Memtable::PutResult::kTooLarge)
                 return Status::InvalidArgument("batch record exceeds the memtable budget");
@@ -71,7 +80,66 @@ private:
     MemtableSet& set_;
     uint64_t ordinal_ = 0;
 };
+
+class ActiveBatchBuilder final : public WriteBatch::Handler {
+public:
+    ActiveBatchBuilder(MemtableSet& set, Memtable::BatchAppend& append,
+                       size_t writer, bool merges, bool no_slowdown, bool single_shard = false)
+        : set_(set), append_(append), writer_(writer), merges_(merges),
+          no_slowdown_(no_slowdown), single_shard_(single_shard) {}
+    Status Record(WriteBatch::Type type, uint32_t, Slice key, Slice value) override {
+        const auto* k = reinterpret_cast<const uint8_t*>(key.data());
+        const auto* v = reinterpret_cast<const uint8_t*>(value.data());
+        const uint64_t hash = MemtableSet::KeyShardEnabled()
+            ? MemSpanHash{}({k, static_cast<uint32_t>(key.size())}) : 0;
+        for (;;) {
+            auto* table = MemtableSet::KeyShardEnabled()
+                ? set_.SelectMemtableForKey(hash, writer_) : set_.SelectMemtable(writer_);
+            if (!table) {
+                capacity_shortage = true;
+                return Status::Busy("active memtable capacity cannot admit the batch");
+            }
+            if (single_shard_ && first_shard_ && first_shard_ != table) {
+                needs_exclusive = true;
+                return Status::Busy("batch spans writer shards");
+            }
+            first_shard_ = table;
+            const auto result = append_.Prepare(*table, k, key.size(), v, value.size(), ordinal_,
+                type == WriteBatch::Type::kPut ? RecordType::kPut :
+                type == WriteBatch::Type::kMerge ? RecordType::kMerge : RecordType::kDelete,
+                merges_, no_slowdown_);
+            if (result == Memtable::PutResult::kInserted) { ++ordinal_; return Status::OK(); }
+            if (result == Memtable::PutResult::kBusy) return Status::Busy("memtable writer is active");
+            if (result == Memtable::PutResult::kTooLarge)
+                return Status::InvalidArgument("batch record exceeds memtable limits");
+            if (single_shard_) {
+                capacity_shortage = true;
+                return Status::Busy("batch needs additional shard capacity");
+            }
+        }
+    }
+    bool capacity_shortage = false;
+    bool needs_exclusive = false;
+private:
+    MemtableSet& set_;
+    Memtable::BatchAppend& append_;
+    size_t writer_;
+    bool merges_, no_slowdown_, single_shard_;
+    Memtable* first_shard_ = nullptr;
+    uint64_t ordinal_ = 0;
+};
 } // namespace
+
+std::unique_lock<std::shared_mutex> Database::LockBatchPreparation(bool no_wait) {
+    if (no_wait)
+        return std::unique_lock<std::shared_mutex>(batch_write_mutex_, std::try_to_lock);
+    struct Waiting {
+        std::atomic<size_t>& count;
+        explicit Waiting(std::atomic<size_t>& n) : count(n) { count.fetch_add(1, std::memory_order_acq_rel); }
+        ~Waiting() { count.fetch_sub(1, std::memory_order_release); }
+    } waiting(batch_exclusive_waiters_);
+    return std::unique_lock<std::shared_mutex>(batch_write_mutex_);
+}
 
 Status Database::DeleteRange(Slice begin, Slice end) {
     return DeleteRange(WriteOptions{}, begin, end);
@@ -126,17 +194,17 @@ Status Database::WriteBatchImpl(const WriteOptions& options, const WriteBatch& b
         return Status::NotSupported("atomic batch WAL framing is not implemented");
     if (config_.record_format_version != kTypedRecordFormat)
         return Status::NotSupported("atomic batches require typed records");
-    BatchValidation validation;
+    BatchValidation validation(config_.merge_operators.get());
     const Status valid = batch.Iterate(validation);
     if (!valid.ok()) return valid;
+    if (validation.range_count == 0)
+        return WritePointBatchImpl(options, batch, validation.bytes, validation.has_merges);
 
     try {
-        std::unique_lock<std::mutex> batch_lock(batch_write_mutex_, std::defer_lock);
+        auto batch_lock = LockBatchPreparation(options.no_slowdown);
         if (options.no_slowdown) {
-            if (!batch_lock.try_lock()) return Status::Busy("another batch is being prepared");
+            if (!batch_lock.owns_lock()) return Status::Busy("another batch is being prepared");
             if (WritePressurePct() >= 100) return Status::Busy("write pressure requires waiting");
-        } else {
-            batch_lock.lock();
         }
         if (shutdown_flag_.load(std::memory_order_acquire))
             return Status::ShutdownInProgress("database is shutting down");
@@ -286,6 +354,10 @@ Status Database::WriteBatchImpl(const WriteOptions& options, const WriteBatch& b
             bool committed = false;
             ~QueueRollback() { if (!committed) db.flush_queue_.pop_back(); }
         } rollback{*this};
+        // External ingestion also publishes a range/point image. Acquire
+        // this short handoff lock before fencing later sequence reservations.
+        std::unique_lock<std::mutex> range_lock(range_publication_mutex_, std::defer_lock);
+        if (validation.range_count) range_lock.lock();
         static thread_local WriteSequenceDomain::Lease sequence_lease;
         auto publication = write_sequences_.BeginPublication(
             next_sequence_number_, sequence_lease, batch.Count());
@@ -333,6 +405,173 @@ Status Database::WriteBatchImpl(const WriteOptions& options, const WriteBatch& b
         flush_backlog_cv_.notify_all();
         compaction_cv_.notify_all();
         return Status::OK();
+    } catch (const std::bad_alloc&) {
+        return Status::Busy("batch preparation could not allocate within available memory");
+    } catch (const std::system_error& error) {
+        return Status::FromError(error.code());
+    } catch (const std::exception& error) {
+        return Status::IOError(error.what());
+    }
+}
+Status Database::WritePointBatchImpl(const WriteOptions& options, const WriteBatch& batch,
+                                     size_t bytes, bool has_merges) {
+    try {
+        static thread_local HazardSlotDomain<MemtableSet>::Lease writer_lease;
+        auto& writer_slot = writer_hazards_.Acquire(writer_lease);
+        const size_t writer = writer_slot.ordinal;
+        std::optional<CallerSlack::Scope> caller;
+        const auto publish = [&](Memtable::BatchAppend& append) -> Status {
+            if (batch_prepared_test_hook_) batch_prepared_test_hook_();
+            // No copy, allocation, budget wait or writer drain follows
+            // this fence. Readers retry the short head/log publication;
+            // old snapshots retain their already protected versions.
+            std::unique_lock<std::mutex> range_lock(range_publication_mutex_, std::defer_lock);
+            if (options.no_slowdown) {
+                if (!range_lock.try_lock()) return Status::Busy("record publication is active");
+            } else range_lock.lock();
+            static thread_local WriteSequenceDomain::Lease sequence_lease;
+            auto publication = write_sequences_.BeginPublication(next_sequence_number_, sequence_lease, batch.Count());
+            if (publication.first() > kMaxRecordSequence ||
+                batch.Count() - 1 > kMaxRecordSequence - publication.first())
+                return Status::InvalidArgument("record sequence space exhausted");
+            range_write_epoch_.fetch_add(1, std::memory_order_acq_rel);
+            append.Publish(publication.first());
+            range_write_epoch_.fetch_add(1, std::memory_order_release);
+            publication.Publish();
+            foreground_write_counters_[writer % foreground_write_counters_.size()].bytes.fetch_add(bytes, std::memory_order_relaxed);
+            foreground_write_counters_[writer % foreground_write_counters_.size()].operations.fetch_add(batch.Count(), std::memory_order_relaxed);
+            return Status::OK();
+        };
+        // Most point batches stay in their writer's current shard. Independent
+        // shard owners can copy concurrently; none may take a second shard lock
+        // under shared admission, which rules out cross-shard lock cycles.
+        // Exclusive waiters close admission before taking a snapshot fence or
+        // changing capacity. Never carry a hazard into the exclusive fallback:
+        // a rotating writer may own active_set_mutex_ while draining that token.
+        if (WritePressurePct() < 100 &&
+            batch_exclusive_waiters_.load(std::memory_order_acquire) == 0) {
+            std::shared_lock<std::shared_mutex> admission(batch_write_mutex_, std::try_to_lock);
+            if (admission.owns_lock()) {
+                if (shutdown_flag_.load(std::memory_order_acquire))
+                    return Status::ShutdownInProgress("database is shutting down");
+                struct WriterPin {
+                    std::atomic<MemtableSet*>& slot;
+                    ~WriterPin() { slot.store(nullptr, std::memory_order_release); }
+                } pin{writer_slot.value};
+                auto* set = active_memtable_set_.load(std::memory_order_acquire);
+                if (set) {
+                    writer_slot.value.store(set, std::memory_order_release);
+                    if (active_memtable_set_.load(std::memory_order_acquire) == set && !set->IsLocked()) {
+                        if (bytes > AdaptiveSetBytes())
+                            return Status::InvalidArgument("batch exceeds one memtable generation");
+                        caller.emplace(caller_slack_.Enter());
+                        Memtable::BatchAppend append;
+                        ActiveBatchBuilder builder(*set, append, writer, has_merges,
+                                                   options.no_slowdown, true);
+                        const auto status = batch.Iterate(builder);
+                        if (status.ok()) return publish(append);
+                        if (!builder.capacity_shortage && !builder.needs_exclusive) return status;
+                        // Roll back every private record before releasing the
+                        // pin and retrying under exclusive capacity ownership.
+                    }
+                }
+            }
+        }
+        auto batch_lock = LockBatchPreparation(options.no_slowdown);
+        if (options.no_slowdown) {
+            if (!batch_lock.owns_lock()) return Status::Busy("another batch is being prepared");
+            if (WritePressurePct() >= 100) return Status::Busy("write pressure requires waiting");
+        }
+        if (shutdown_flag_.load(std::memory_order_acquire))
+            return Status::ShutdownInProgress("database is shutting down");
+        if (!caller) caller.emplace(caller_slack_.Enter());
+        struct Admission {
+            Database& db;
+            bool draining = false;
+            explicit Admission(Database& database) : db(database) {}
+            void RequireCapacity() {
+                if (draining) return;
+                draining = true;
+                db.batch_write_active_.store(true, std::memory_order_release);
+                db.flush_backlog_cv_.notify_all();
+            }
+            ~Admission() {
+                if (!draining) return;
+                db.batch_write_active_.store(false, std::memory_order_release);
+                db.flush_backlog_cv_.notify_all();
+            }
+        } admission(*this);
+        // An append into existing capacity creates no flush work. Wake the
+        // pipeline only when admission actually needs it to release capacity;
+        // broadcasting twice per transaction otherwise convoys readers on the
+        // flush-queue mutex and lengthens this batch's publication dependency.
+        if (!options.no_slowdown) {
+            if (WritePressurePct() >= 100) admission.RequireCapacity();
+            ApplyWriteBackpressure(bytes);
+        }
+        // Rotation cannot retire these active shards until preparation either
+        // publishes or rolls back. Ordinary point writers retain their fast
+        // path and can write other shards throughout preparation.
+        std::unique_lock<std::shared_mutex> active_lock(active_set_mutex_, std::defer_lock);
+        if (options.no_slowdown) {
+            if (!active_lock.try_lock()) return Status::Busy("memtable rotation is active");
+        } else active_lock.lock();
+        if (bytes > AdaptiveSetBytes()) return Status::InvalidArgument("batch exceeds one memtable generation");
+        for (;;) {
+            if (shutdown_flag_.load(std::memory_order_acquire))
+                return Status::ShutdownInProgress("database is shutting down");
+            auto* set = active_memtable_set_.load(std::memory_order_relaxed);
+            if (!set) {
+                admission.RequireCapacity();
+                set = AcquirePreparedMemtableSet(AdaptiveSetBytes(),
+                    current_memtable_shards_.load(std::memory_order_relaxed), options.no_slowdown);
+                if (!set) return Status::Busy("no prepared memtable capacity is available");
+                active_memtable_set_.store(set, std::memory_order_release);
+            }
+            if (!set->IsLocked()) {
+                Memtable::BatchAppend append;
+                ActiveBatchBuilder builder(*set, append, writer, has_merges, options.no_slowdown);
+                const auto status = batch.Iterate(builder);
+                if (status.ok()) {
+                    return publish(append);
+                }
+                if (!builder.capacity_shortage) return status;
+                // append is destroyed before sealing: admitted point writers
+                // must never drain behind shard locks held by this batch.
+            }
+            if (!set->GetSequenceRange())
+                return Status::InvalidArgument("batch exceeds one budgeted memtable set");
+            admission.RequireCapacity();
+            if (options.no_slowdown) {
+                if (immutable_memtable_sets_.load(std::memory_order_acquire) >=
+                    std::max<size_t>(1, config_.max_immutable_memtable_sets))
+                    return Status::Busy("immutable memtable capacity is full");
+            } else WaitForImmutableMemtableSlot();
+            set->Lock();
+            struct SealRollback {
+                MemtableSet* set;
+                ~SealRollback() { if (set) set->ReopenAfterFailedSeal(); }
+            } seal{set};
+            if (options.no_slowdown) {
+                if (!writer_hazards_.TryWaitFor(set)) return Status::Busy("memtable writers are active");
+            } else WaitForWriterSlots(set);
+            const size_t successor_shards = SuccessorMemtableShardCount(set);
+            std::unique_lock<std::mutex> queue_lock(flush_queue_mutex_, std::defer_lock);
+            if (options.no_slowdown) {
+                if (!queue_lock.try_lock()) return Status::Busy("flush queue is active");
+            } else queue_lock.lock();
+            flush_queue_.emplace_back(set, std::string{});
+            AccountImmutableMemtableSet();
+            flush_queue_len_.store(flush_queue_.size(), std::memory_order_relaxed);
+            active_memtable_set_.store(nullptr, std::memory_order_release);
+            seal.set = nullptr;
+            queue_lock.unlock();
+            flush_backlog_cv_.notify_all();
+            active_memtable_set_.store(AcquirePreparedMemtableSet(AdaptiveSetBytes(),
+                successor_shards, options.no_slowdown), std::memory_order_release);
+            if (options.no_slowdown && !active_memtable_set_.load(std::memory_order_relaxed))
+                return Status::Busy("no prepared memtable capacity is available");
+        }
     } catch (const std::bad_alloc&) {
         return Status::Busy("batch preparation could not allocate within available memory");
     } catch (const std::system_error& error) {

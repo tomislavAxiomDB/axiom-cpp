@@ -120,6 +120,7 @@ public:
     // Unlike GetCurrentSstIndex this never points beyond a prefetched but not
     // yet emitted cursor key, so it is a safe source-retirement frontier.
     size_t GetLastRecordSstIndex() const { return last_record_sst_index_; }
+    size_t GetLastRecordPage() const { return last_record_page_; }
 
     bool IsOpen() const { return !sst_paths_.empty() && read_buffer_ != nullptr; }
 
@@ -243,6 +244,7 @@ private:
     int current_fd_ = -1;
     uint64_t global_page_ = 0;
     size_t last_record_sst_index_ = 0;
+    size_t last_record_page_ = 0;
 
     uint8_t* read_buffer_ = nullptr;       // O_DIRECT-aligned; payload compacted in place
     size_t read_chunk_bytes_ = 0;         // exact allocation/read size for this cursor

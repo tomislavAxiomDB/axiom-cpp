@@ -1,6 +1,7 @@
 #pragma once
 
 #include "heap_accounting.h"
+#include "record_format.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -20,7 +21,8 @@ public:
         : boundaries_(std::move(read_before)), committed_before_(committed_before) {
         std::sort(boundaries_.begin(), boundaries_.end(), std::greater<uint64_t>());
         boundaries_.erase(std::unique(boundaries_.begin(), boundaries_.end()), boundaries_.end());
-        if (!boundaries_.empty() && boundaries_.back() == 0) boundaries_.pop_back();
+        // Boundary zero sees no values, but it still pins later tombstones:
+        // a transaction must detect an insert/delete cycle after its snapshot.
     }
 
     template <typename Allocator>
@@ -31,10 +33,10 @@ public:
     class Cursor {
     public:
         explicit Cursor(const VersionRetention& plan) : plan_(plan) {}
-        void ResetKey() { boundary_ = 0; first_ = true; committed_seen_ = false; }
+        void ResetKey() { boundary_ = 0; first_ = true; committed_seen_ = false; merge_chain_ = false; }
         // Call in descending sequence order within each user key.
-        bool Keep(uint64_t sequence) {
-            bool keep = first_ || sequence >= plan_.committed_before_;
+        bool Keep(uint64_t sequence, RecordType type = RecordType::kPut) {
+            bool keep = first_ || merge_chain_ || sequence >= plan_.committed_before_;
             first_ = false;
             if (!committed_seen_ && sequence < plan_.committed_before_) {
                 keep = true;
@@ -45,6 +47,9 @@ public:
                 keep = true;
                 ++boundary_;
             }
+            // A selected operand requires every older operand through its
+            // base/deletion. Snapshot boundaries may select additional chains.
+            merge_chain_ = keep && type == RecordType::kMerge;
             return keep;
         }
     private:
@@ -52,11 +57,13 @@ public:
         size_t boundary_ = 0;
         bool first_ = true;
         bool committed_seen_ = false;
+        bool merge_chain_ = false;
     };
 
     bool NeedsHistory() const {
         return !boundaries_.empty() || committed_before_ != UINT64_MAX;
     }
+    bool HasReaders() const { return !boundaries_.empty(); }
     uint64_t OldestReadBefore() const {
         return boundaries_.empty() ? committed_before_
             : std::min(committed_before_, boundaries_.back());

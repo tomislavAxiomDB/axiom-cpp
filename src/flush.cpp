@@ -242,7 +242,15 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         return std::nullopt;
     }
     const std::string physical_stem = PhysicalRunStem(bucket_id, file_number);
-    if (retention && !retention->NeedsHistory()) retention = nullptr;
+    const VersionRetention merge_retention;
+    const bool merges = std::any_of(memtables.begin(), memtables.end(),
+        [](const Memtable* table) { return table->HasMergeOperands(); });
+    if (retention && !retention->NeedsHistory() && !merges) retention = nullptr;
+    if (!retention && merges) retention = &merge_retention;
+    if (merges && record_format != kTypedRecordFormat) {
+        error = std::make_error_code(std::errc::invalid_argument);
+        return std::nullopt;
+    }
 
     uint64_t record_base_seq = UINT64_MAX, record_max_seq = 0;
     for (const Memtable* table : memtables) {
@@ -254,6 +262,8 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     if (record_base_seq == UINT64_MAX) record_base_seq = 0;
     uint32_t has_point_deletions = 0;
     uint32_t has_multi_versions = 0;
+    uint32_t has_merge_operands = 0;
+    uint64_t point_max_seq = 0;
     RangeTombstoneImage::Ptr range_tombstones;
     std::vector<RangeTombstoneSource> range_sources;
     size_t range_workspace_bytes = 0;
@@ -361,6 +371,7 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         metadata.record_format = record_format;
         metadata.record_base_seq = record_base_seq;
         metadata.record_max_seq = record_max_seq;
+        metadata.point_max_seq = 0; // Range-only run.
         metadata.range_tombstones = std::move(range_tombstones);
         error = metadata.finalize_runmeta_atomic(data_directory);
         if (error) return std::nullopt;
@@ -713,7 +724,7 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
             considered_key = min_key;
             considered_sequence = winner_seq;
             have_considered = true;
-            if (!versions.Keep(winner_seq)) continue;
+            if (!versions.Keep(winner_seq, winner_record->type())) continue;
         } else do {
             const size_t current_idx = merge_tree[1];
             const MemtableRecord* current_record = &*cursors[current_idx].current;
@@ -735,6 +746,8 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
         const MemSpan value = winner_record->value();
         const bool continues_group = have_last_key && key == last_key;
         has_multi_versions |= static_cast<uint32_t>(continues_group);
+        has_merge_operands |= static_cast<uint32_t>(winner_record->type() == RecordType::kMerge);
+        point_max_seq = std::max(point_max_seq, winner_seq);
         ++profile.records_emitted;
         has_point_deletions |= static_cast<uint32_t>(IsDeletion(winner_record->type()));
         
@@ -1357,6 +1370,8 @@ std::optional<BucketMetadata> FlushMemtables(const std::vector<Memtable*>& memta
     metadata.record_max_seq = record_max_seq;
     metadata.has_point_deletions = has_point_deletions;
     metadata.has_multi_versions = has_multi_versions;
+    metadata.has_merge_operands = has_merge_operands;
+    metadata.point_max_seq = point_max_seq;
     metadata.range_tombstones = std::move(range_tombstones);
     
     // Set bucket number (already extracted earlier)

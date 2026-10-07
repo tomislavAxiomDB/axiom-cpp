@@ -22,6 +22,8 @@
 // one release store per Put (Memtable::published_records_).
 
 #include "database.h"
+#include "merge_accumulator.h"
+#include "merge_operator_registry.h"
 #include "version_group_seek.h"
 #include "compaction_executor.h"
 #include "compaction_route_pipeline.h"
@@ -663,6 +665,8 @@ Database::ScanStats Database::GetScanStats() const {
     s.pages_decoded = scan_stat_pages_decoded_.load(std::memory_order_relaxed);
     s.errors = scan_stat_errors_.load(std::memory_order_relaxed);
     s.cache_pages = scan_stat_cache_pages_.load(std::memory_order_relaxed);
+    s.device_ops = scan_stat_device_ops_.load(std::memory_order_relaxed);
+    s.device_ns = scan_stat_device_ns_.load(std::memory_order_relaxed);
     return s;
 }
 
@@ -686,10 +690,6 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n) {
                 ? static_cast<uint64_t>(sst_index)
                 : md.sstable_ids[std::min(sst_index, md.sstable_ids.size() - 1)];
         pins[i].key = FdCache::Key{md.fd_cache_incarnation, fd_sst_id};
-        pins[i].ent = fd_cache_->Acquire(
-            pins[i].key, md.bucket_number,
-            md.get_sstable_path(r.first_page, config_.data_directory).c_str());
-        reqs[i].fd = pins[i].ent ? pins[i].ent->fd : -1;
         reqs[i].buf = r.buf;
         reqs[i].len = r.pages * kPageBytes;
         reqs[i].off = static_cast<off_t>(
@@ -702,7 +702,11 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n) {
         // for 2 pages one time and 3 the next; all-or-nothing matching measured
         // ~5% device-read savings at 1B where prefix matching is expected to
         // give the zipfian hot set (2026-09-05).
-        if (page_cache_ && pins[i].ent) {
+        // Immutable metadata supplies the cache identity. A resident page is
+        // already copied under the cache's own lock and needs neither a file
+        // descriptor pin nor pathname construction, just like ReadBucketPage.
+        size_t cached = 0;
+        if (page_cache_) {
             const uint64_t off0 = md.get_page_offset_in_sstable(r.first_page);
             size_t hit = 0;
             for (; hit < r.pages; ++hit) {
@@ -712,13 +716,21 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n) {
             if (hit > 0) scan_stat_cache_pages_.fetch_add(hit, std::memory_order_relaxed);
             if (hit == r.pages) {
                 reqs[i].result = static_cast<ssize_t>(r.pages * kPageBytes);
-                reqs[i].fd = -1;   // nothing to issue for this group
-            } else if (hit > 0) {
-                prefix[i] = hit;
-                reqs[i].buf = r.buf + hit * kPageBytes;
-                reqs[i].off += static_cast<off_t>(hit * kPageBytes);
-                reqs[i].len = (r.pages - hit) * kPageBytes;
+                continue; // Request's default fd=-1 leaves no device work.
             }
+            cached = hit;
+        }
+        pins[i].ent = fd_cache_->Acquire(
+            pins[i].key, md.bucket_number,
+            md.get_sstable_path(r.first_page, config_.data_directory).c_str());
+        reqs[i].fd = pins[i].ent ? pins[i].ent->fd : -1;
+        // Preserve the existing open-failure contract. A partial prefix is
+        // credited only after its remaining suffix has a valid descriptor.
+        if (pins[i].ent && cached > 0) {
+            prefix[i] = cached;
+            reqs[i].buf = r.buf + cached * kPageBytes;
+            reqs[i].off += static_cast<off_t>(cached * kPageBytes);
+            reqs[i].len = (r.pages - cached) * kPageBytes;
         }
     }
     // ONE SCHEDULED OPERATION PER WAVE. The scheduler's contract is that the
@@ -766,10 +778,18 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n) {
             return e && e[0] == '1';
         }();
         ssize_t moved = 0;
+        uint64_t service_ns = 0;
+        const auto issue_wave = [&] {
+            const auto service_begin = std::chrono::steady_clock::now();
+            UringRead::PreadBatch(issue.data(), issue.size());
+            service_ns = static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - service_begin).count());
+        };
         if (scheduled) {
             IoScope io(IoAccount::kScanRead, wave_bytes,
                        static_cast<uint32_t>(issue.size()));
-            UringRead::PreadBatch(issue.data(), issue.size());
+            issue_wave();
             for (size_t k = 0; k < issue.size(); ++k) {
                 reqs[issue_index[k]].result = issue[k].result;
                 if (issue[k].result > 0) moved += issue[k].result;
@@ -781,7 +801,7 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n) {
             k.inflight.fetch_add(1, std::memory_order_relaxed);
             const auto t0 = std::chrono::steady_clock::now();
 #endif
-            UringRead::PreadBatch(issue.data(), issue.size());
+            issue_wave();
             for (size_t k2 = 0; k2 < issue.size(); ++k2) {
                 reqs[issue_index[k2]].result = issue[k2].result;
                 if (issue[k2].result > 0) moved += issue[k2].result;
@@ -797,6 +817,10 @@ void Database::ReadScanPages(ScanPageRead* reads, size_t n) {
             k.busy_ns.fetch_add(ns, std::memory_order_relaxed);
 #endif
         }
+        // One completion per physical wave, including failed I/O, with no
+        // service attributed to fully cached waves or scheduler admission.
+        scan_stat_device_ns_.fetch_add(service_ns, std::memory_order_relaxed);
+        scan_stat_device_ops_.fetch_add(1, std::memory_order_relaxed);
         // One update per issued wave, excluding cache bytes and independent
         // of diagnostic builds. Never subtract counters updated at different
         // operation boundaries to manufacture physical read traffic.
@@ -890,8 +914,8 @@ public:
     }
     void Seek(Slice target) override { SeekTarget(target, false); }
     void SeekForPrev(Slice target) override { SeekTarget(target, true); }
-    void SeekToFirst() override { prefix_.clear(); Refill({}, false, false, false, 1); }
-    void SeekToLast() override { prefix_.clear(); Refill({}, true, false, true, 1); }
+    void SeekToFirst() override { prefix_.clear(); StartSeek({}, false, false); }
+    void SeekToLast() override { prefix_.clear(); StartSeek({}, true, true); }
     void Next() override { Step(false); }
     void Prev() override { Step(true); }
     bool Valid() const override { return status_.ok() && position_ < buffer_.entries.size(); }
@@ -905,18 +929,42 @@ public:
 private:
     void SeekTarget(Slice target, bool reverse) {
         if (!target.valid() || target.size() > UINT32_MAX) {
-            buffer_.Clear(); status_ = Status::InvalidArgument("invalid iterator target"); return;
+            buffer_.Clear(); monotonic_walk_ = false;
+            status_ = Status::InvalidArgument("invalid iterator target"); return;
         }
         const std::string owned = target.ToString();
         prefix_ = options_.prefix_same_as_start ? owned : std::string{};
-        Refill(owned, reverse, false, false, 1);
+        StartSeek(owned, reverse, false);
+    }
+    void StartSeek(Slice target, bool reverse, bool unbounded) {
+        // Reused short-scan iterators reveal their demand between seeks. Use
+        // that observed walk, including the positioned record, without adding
+        // a resource knob or retaining any physical source across API calls.
+        // A seek-only iterator continues to request exactly one record.
+        seek_lookahead_ = monotonic_walk_ && seek_reverse_ == reverse
+            ? steps_since_seek_ + 1 : 1;
+        steps_since_seek_ = 0;
+        seek_reverse_ = reverse;
+        monotonic_walk_ = true;
+        Refill(target, reverse, false, unbounded, seek_lookahead_);
     }
     void Step(bool reverse) {
         if (!Valid()) return;
+        if (reverse != seek_reverse_) monotonic_walk_ = false;
+        if (steps_since_seek_ < kSlabBytes / sizeof(Database::ScanBuffer::Entry) - 1)
+            ++steps_since_seek_;
         if (reverse == reverse_) {
             if (position_ + 1 < buffer_.entries.size()) { ++position_; return; }
+            if (!deferred_status_.ok()) {
+                status_ = std::move(deferred_status_);
+                buffer_.Clear();
+                return;
+            }
         } else if (position_ != 0) { --position_; return; }
-        const size_t limit = reverse == reverse_ ? kSlabBytes / sizeof(Database::ScanBuffer::Entry) : 1;
+        const size_t remaining = monotonic_walk_ && seek_lookahead_ > steps_since_seek_
+            ? seek_lookahead_ - steps_since_seek_
+            : kSlabBytes / sizeof(Database::ScanBuffer::Entry);
+        const size_t limit = reverse == reverse_ ? remaining : 1;
         Refill(key(), reverse, true, false, limit);
     }
     void Refill(Slice target, bool reverse, bool exclusive, bool unbounded, size_t limit) {
@@ -929,6 +977,7 @@ private:
         position_ = 0;
         reverse_ = reverse;
         status_ = initial_;
+        deferred_status_ = {};
         if (!status_.ok() || options_.snapshot.read_before() == 0) return;
         if (options_.iterate_lower_bound && options_.iterate_upper_bound &&
             options_.iterate_lower_bound->compare(*options_.iterate_upper_bound) >= 0) return;
@@ -945,27 +994,39 @@ private:
         if ((!reverse && options_.iterate_upper_bound && target.compare(*options_.iterate_upper_bound) >= 0) ||
             (reverse && !unbounded && options_.iterate_lower_bound && target.compare(*options_.iterate_lower_bound) < 0)) return;
         std::error_code error;
-        for (;;) {
-            const uint64_t epoch = db_->range_write_epoch_.load(std::memory_order_acquire);
-            if (epoch & 1) { std::this_thread::yield(); continue; }
-            // At most one existing scan slab plus the final oversized record.
-            // Every source lease dies before this call returns to the user.
-            db_->ScanOnce(reinterpret_cast<const uint8_t*>(target.data()), target.size(),
-                limit, buffer_, error,
-                options_.snapshot.read_before(), &options_, prefix_, kSlabBytes,
-                reverse, exclusive, unbounded);
-            if (error || db_->range_write_epoch_.load(std::memory_order_acquire) == epoch) break;
-        }
+        Database::ReadResolution resolution;
+        resolution.preserve_scan_prefix = limit > 1;
+        // The retained snapshot excludes every later publication. Source leases
+        // protect physical movement; unrelated commits never restart the scan.
+        // At most one existing scan slab plus the final oversized record.
+        db_->ScanOnce(reinterpret_cast<const uint8_t*>(target.data()), target.size(),
+            limit, buffer_, error,
+            options_.snapshot.read_before(), &options_, prefix_, kSlabBytes,
+            reverse, exclusive, unbounded, &resolution);
         status_ = Status::FromError(error);
-        if (!status_.ok()) buffer_.Clear();
+        if (!resolution.status.ok()) status_ = resolution.status;
+        if (!status_.ok()) {
+            if (limit > 1 && !buffer_.entries.empty()) {
+                // The merge has verified these complete records. A failure
+                // beyond them must not invalidate an already requested key;
+                // report it only if the caller advances to that boundary.
+                deferred_status_ = std::move(status_);
+                status_ = {};
+            } else buffer_.Clear();
+        }
     }
     Database* db_;
     ReadOptions options_;
     std::string lower_, upper_, prefix_;
     Status initial_, status_;
+    Status deferred_status_;
     Database::ScanBuffer buffer_;
     size_t position_ = 0;
     bool reverse_ = false;
+    size_t seek_lookahead_ = 1;
+    size_t steps_since_seek_ = 0;
+    bool seek_reverse_ = false;
+    bool monotonic_walk_ = false;
 };
 
 std::unique_ptr<Iterator> Database::NewIterator(const ReadOptions& options) {
@@ -989,27 +1050,31 @@ Status Database::Scan(const ReadOptions& options, Slice start, size_t limit, Sca
     out->Clear();
     if (!start.valid() || start.size() > UINT32_MAX)
         return Status::InvalidArgument("invalid Scan start");
-    auto iterator = NewIterator(options);
-    if (limit == 0) return iterator->status();
-    iterator->Seek(start);
-    while (iterator->Valid() && out->entries.size() < limit) {
-        const auto key = iterator->key(), value = iterator->value();
-        if (key.size() + value.size() > UINT32_MAX - out->bytes.size()) {
-            out->Clear(); return Status::InvalidArgument("ScanBuffer exceeds 32-bit offsets");
-        }
-        ScanBuffer::Entry entry;
-        entry.key_offset = static_cast<uint32_t>(out->bytes.size());
-        entry.key_len = static_cast<uint32_t>(key.size());
-        out->bytes.insert(out->bytes.end(), key.data(), key.data() + key.size());
-        entry.value_offset = static_cast<uint32_t>(out->bytes.size());
-        entry.value_len = static_cast<uint32_t>(value.size());
-        out->bytes.insert(out->bytes.end(), value.data(), value.data() + value.size());
-        out->entries.push_back(entry);
-        if (out->entries.size() == limit) break;
-        iterator->Next();
-    }
-    if (!iterator->status().ok()) out->Clear();
-    return iterator->status();
+    ReadOptions read = options;
+    const auto valid = [](Slice key) { return key.valid() && key.size() <= UINT32_MAX; };
+    if ((read.iterate_lower_bound && !valid(*read.iterate_lower_bound)) ||
+        (read.iterate_upper_bound && !valid(*read.iterate_upper_bound)))
+        return Status::InvalidArgument("invalid Scan bound");
+    if (read.snapshot && !OwnsSnapshot(read.snapshot))
+        return Status::InvalidArgument("snapshot belongs to another database");
+    try { if (!read.snapshot) read.snapshot = GetSnapshot(); }
+    catch (const std::system_error& failure) { return Status::FromError(failure.code()); }
+    if (limit == 0 || read.snapshot.read_before() == 0) return Status::OK();
+    const Slice prefix = read.prefix_same_as_start ? start : Slice{};
+    if (read.iterate_lower_bound && start.compare(*read.iterate_lower_bound) < 0)
+        start = *read.iterate_lower_bound;
+    if (read.iterate_upper_bound && start.compare(*read.iterate_upper_bound) >= 0)
+        return Status::OK();
+    std::error_code error;
+    ReadResolution resolution;
+    // A bounded Scan already knows its whole request. Preserve that limit at
+    // the storage cursor instead of seeking one row then filling iterator pages.
+    ScanOnce(reinterpret_cast<const uint8_t*>(start.data()), start.size(), limit,
+             *out, error, read.snapshot.read_before(), &read, prefix, SIZE_MAX,
+             false, false, false, &resolution);
+    const auto status = resolution.status.ok() ? Status::FromError(error) : resolution.status;
+    if (!status.ok()) out->Clear();
+    return status;
 }
 
 Status Database::MultiGet(const ReadOptions& options, const Slice* keys, size_t count,
@@ -1045,243 +1110,269 @@ Status Database::MultiGet(const ReadOptions& options, const Slice* keys, size_t 
     ScanWorkspace& ws = Workspace();
     for (size_t begin = 0; begin < count; begin += kBatchKeys) {
         const size_t end = std::min(count, begin + kBatchKeys);
-        for (;;) {
-            const uint64_t epoch = range_write_epoch_.load(std::memory_order_acquire);
-            if (epoch & 1) { std::this_thread::yield(); continue; }
-            std::array<KeyRead, kBatchKeys> work;
-            std::array<Slice, kBatchKeys> batch_keys;
-            std::array<std::vector<uint16_t>, kBatchKeys> routes;
-            size_t n = 0;
-            for (size_t i = begin; i < end; ++i) {
-                values[i].clear();
-                if (!keys[i].valid() || keys[i].size() > UINT32_MAX) {
-                    statuses[i] = Status::InvalidArgument("invalid MultiGet key"); continue;
-                }
-                statuses[i] = Status::NotFound();
-                work[n].output = i;
-                batch_keys[n++] = keys[i];
+        std::array<KeyRead, kBatchKeys> work;
+        std::array<Slice, kBatchKeys> batch_keys;
+        std::array<std::vector<uint16_t>, kBatchKeys> routes;
+        size_t n = 0;
+        for (size_t i = begin; i < end; ++i) {
+            values[i].clear();
+            if (!keys[i].valid() || keys[i].size() > UINT32_MAX) {
+                statuses[i] = Status::InvalidArgument("invalid MultiGet key"); continue;
             }
-            if (n == 0 || read_before == 0) break;
-            struct SetGuard {
-                absl::InlinedVector<MemtableSet*, 8> sets;
-                ~SetGuard() { for (auto* set : sets) set->ReleaseReader(); }
-            } memory;
-            {
-                static thread_local HazardSlotDomain<MemtableSet>::Lease lease;
-                auto& hazard = reader_hazards_.Acquire(lease).value;
-                for (;;) {
-                    auto* set = active_memtable_set_.load(std::memory_order_acquire);
-                    if (!set) break;
-                    hazard.store(set, std::memory_order_release);
-                    if (active_memtable_set_.load(std::memory_order_acquire) == set) {
-                        set->AddReader();
-                        hazard.store(nullptr, std::memory_order_release);
-                        memory.sets.push_back(set);
-                        break;
-                    }
+            statuses[i] = Status::NotFound();
+            work[n].output = i;
+            batch_keys[n++] = keys[i];
+        }
+        if (n == 0 || read_before == 0) continue;
+        struct SetGuard {
+            absl::InlinedVector<MemtableSet*, 8> sets;
+            ~SetGuard() { for (auto* set : sets) set->ReleaseReader(); }
+        } memory;
+        {
+            static thread_local HazardSlotDomain<MemtableSet>::Lease lease;
+            auto& hazard = reader_hazards_.Acquire(lease).value;
+            for (;;) {
+                auto* set = active_memtable_set_.load(std::memory_order_acquire);
+                if (!set) break;
+                hazard.store(set, std::memory_order_release);
+                if (active_memtable_set_.load(std::memory_order_acquire) == set) {
+                    set->AddReader();
                     hazard.store(nullptr, std::memory_order_release);
+                    memory.sets.push_back(set);
+                    break;
                 }
+                hazard.store(nullptr, std::memory_order_release);
             }
-            {
-                std::lock_guard<std::mutex> lock(flush_queue_mutex_);
-                for (const auto& entry : flush_queue_) {
-                    entry.first->AddReader(); memory.sets.push_back(entry.first);
+        }
+        {
+            std::lock_guard<std::mutex> lock(flush_queue_mutex_);
+            for (const auto& entry : flush_queue_) {
+                entry.first->AddReader(); memory.sets.push_back(entry.first);
+            }
+            for (auto* set : flushing_sets_) { set->AddReader(); memory.sets.push_back(set); }
+        }
+        const auto include_range = [](KeyRead& key, std::optional<uint64_t> range) {
+            if (range && (!key.range || *range > *key.range)) key.range = range;
+        };
+        std::vector<uint8_t> value;
+        for (size_t i = 0; i < n; ++i) {
+            auto& key = work[i];
+            const Slice target = batch_keys[i];
+            const uint64_t hash = MemtableSet::KeyShardEnabled() ?
+                MemSpanHash{}(MemSpan{reinterpret_cast<const uint8_t*>(target.data()),
+                                     static_cast<uint32_t>(target.size())}) : 0;
+            const auto probe = [&](const Memtable* table) {
+                uint64_t sequence;
+                RecordType type;
+                if (table->GetAtSequence(reinterpret_cast<const uint8_t*>(target.data()),
+                    target.size(), read_before - 1, value, sequence, &type) &&
+                    (!key.have || sequence > key.sequence)) {
+                    key.have = true; key.sequence = sequence; key.type = type;
+                    values[key.output].swap(value);
                 }
-                for (auto* set : flushing_sets_) { set->AddReader(); memory.sets.push_back(set); }
-            }
-            const auto include_range = [](KeyRead& key, std::optional<uint64_t> range) {
-                if (range && (!key.range || *range > *key.range)) key.range = range;
             };
-            std::vector<uint8_t> value;
+            for (const auto* set : memory.sets) {
+                if (!set->GetMemtables().empty())
+                    include_range(key, set->GetMemtables().front()->CoveringRangeSequence(target, read_before));
+                if (MemtableSet::KeyShardEnabled()) probe(set->MemtableForHash(hash));
+                else for (const auto* table : set->GetMemtables()) probe(table);
+            }
+        }
+        {
+            std::shared_lock<std::shared_mutex> lifetime(routed_resolver_lifetime_mutex_);
+            if (trlmap_authoritative_ && config_.trlmap_routed_reads)
+                trl_map_->GetBatch(batch_keys.data(), n, routes.data());
+            absl::InlinedVector<uint16_t, 8> order;
             for (size_t i = 0; i < n; ++i) {
                 auto& key = work[i];
-                const Slice target = batch_keys[i];
-                const uint64_t hash = MemtableSet::KeyShardEnabled() ?
-                    MemSpanHash{}(MemSpan{reinterpret_cast<const uint8_t*>(target.data()),
-                                         static_cast<uint32_t>(target.size())}) : 0;
-                const auto probe = [&](const Memtable* table) {
-                    uint64_t sequence;
-                    RecordType type;
-                    if (table->GetAtSequence(reinterpret_cast<const uint8_t*>(target.data()),
-                        target.size(), read_before - 1, value, sequence, &type) &&
-                        (!key.have || sequence > key.sequence)) {
-                        key.have = true; key.sequence = sequence; key.type = type;
-                        values[key.output].swap(value);
-                    }
-                };
-                for (const auto* set : memory.sets) {
-                    if (!set->GetMemtables().empty())
-                        include_range(key, set->GetMemtables().front()->CoveringRangeSequence(target, read_before));
-                    if (MemtableSet::KeyShardEnabled()) probe(set->MemtableForHash(hash));
-                    else for (const auto* table : set->GetMemtables()) probe(table);
-                }
-            }
-            {
-                std::shared_lock<std::shared_mutex> lifetime(routed_resolver_lifetime_mutex_);
+                bool unresolved = false;
+                order.clear();
                 if (trlmap_authoritative_ && config_.trlmap_routed_reads)
-                    trl_map_->GetBatch(batch_keys.data(), n, routes.data());
-                absl::InlinedVector<uint16_t, 8> order;
-                for (size_t i = 0; i < n; ++i) {
-                    auto& key = work[i];
-                    bool unresolved = false;
-                    order.clear();
-                    if (trlmap_authoritative_ && config_.trlmap_routed_reads)
-                        ResolveReadCandidates(reinterpret_cast<const uint8_t*>(batch_keys[i].data()),
-                            batch_keys[i].size(), routes[i], order, unresolved);
-                    else for (const auto& bucket : GetBucketsByRecency())
-                        order.push_back(static_cast<uint16_t>(bucket_id_allocator_->ParseBucketId(bucket)));
-                    if (unresolved) {
-                        statuses[key.output] = Status::Corruption("unresolved authoritative route"); continue;
+                    ResolveReadCandidates(reinterpret_cast<const uint8_t*>(batch_keys[i].data()),
+                        batch_keys[i].size(), routes[i], order, unresolved);
+                else for (const auto& bucket : GetBucketsByRecency())
+                    order.push_back(static_cast<uint16_t>(bucket_id_allocator_->ParseBucketId(bucket)));
+                if (unresolved) {
+                    statuses[key.output] = Status::Corruption("unresolved authoritative route"); continue;
+                }
+                std::shared_lock<std::shared_mutex> metadata_lock(bucket_metadata_mutex_);
+                for (const auto& [bucket, ranges] : range_tombstone_runs_)
+                    include_range(key, ranges->index().CoveringSequence(batch_keys[i], read_before));
+                for (uint16_t bucket : order) {
+                    for (unsigned hop = 0; hop < 4; ++hop) {
+                        const auto redirect = bucket_route_redirects_.find(bucket);
+                        if (redirect == bucket_route_redirects_.end() || redirect->second == bucket) break;
+                        bucket = redirect->second;
                     }
-                    std::shared_lock<std::shared_mutex> metadata_lock(bucket_metadata_mutex_);
-                    for (const auto& [bucket, ranges] : range_tombstone_runs_)
-                        include_range(key, ranges->index().CoveringSequence(batch_keys[i], read_before));
-                    for (uint16_t bucket : order) {
-                        for (unsigned hop = 0; hop < 4; ++hop) {
-                            const auto redirect = bucket_route_redirects_.find(bucket);
-                            if (redirect == bucket_route_redirects_.end() || redirect->second == bucket) break;
-                            bucket = redirect->second;
-                        }
-                        const auto found = bucket_metadata_.find(bucket);
-                        if (found == bucket_metadata_.end()) {
-                            statuses[key.output] = Status::Corruption("routed run has no metadata"); break;
-                        }
-                        key.candidates.push_back(found->second);
+                    const auto found = bucket_metadata_.find(bucket);
+                    if (found == bucket_metadata_.end()) {
+                        statuses[key.output] = Status::Corruption("routed run has no metadata"); break;
                     }
+                    key.candidates.push_back(found->second);
                 }
             }
-            // One candidate per key per wave. Newer winners can suppress older
-            // candidates before they consume any I/O. Leases span all waves.
-            std::vector<RunCursor> cursors(n);
-            std::vector<uint8_t> seek;
-            struct PlannedPage { size_t key; size_t page; };
-            std::vector<PlannedPage> planned;
-            std::vector<ScanPageRead> reads;
-            std::vector<size_t> request;
-            for (;;) {
-                planned.clear(); reads.clear(); request.clear();
-                for (size_t i = 0; i < n; ++i) {
-                    auto& key = work[i];
-                    if (!statuses[key.output].IsNotFound()) continue;
-                    while (key.next < key.candidates.size()) {
-                        auto md = key.candidates[key.next++];
-                        const uint64_t maximum = md->record_format == kTypedRecordFormat ?
-                            md->record_max_seq : md->published_max_seq;
-                        const uint64_t minimum = md->record_format == kTypedRecordFormat ?
-                            md->record_base_seq : maximum;
-                        if (minimum >= read_before || (key.have && maximum <= key.sequence) ||
-                            (key.range && maximum < *key.range)) continue;
-                        seek.clear();
-                        if (!batch_keys[i].empty()) seek.assign(batch_keys[i].data(),
-                            batch_keys[i].data() + batch_keys[i].size());
-                        const size_t page = md->find_candidate_page(seek);
-                        if (page == SIZE_MAX) continue;
-                        auto& cursor = cursors[i];
-                        cursor = RunCursor{};
-                        cursor.metadata = std::move(md);
-                        cursor.recency = cursor.metadata->published_max_seq;
-                        cursor.fence_limit = cursor.metadata->fence_pages();
-                        cursor.readable_limit = cursor.metadata->num_pages();
-                        cursor.next_page = page;
-                        cursor.seek_key = MemSpan{reinterpret_cast<const uint8_t*>(batch_keys[i].data()),
-                                                  static_cast<uint32_t>(batch_keys[i].size())};
-                        cursor.slab[0] = ws.Slab(2 * i);
-                        cursor.slab[1] = ws.Slab(2 * i + 1);
-                        if (!cursor.slab[0] || !cursor.slab[1]) {
-                            statuses[key.output] = Status::IOError("MultiGet page allocation failed"); break;
-                        }
-                        planned.push_back({i, page});
-                        break;
-                    }
-                }
-                if (planned.empty()) break;
-                std::sort(planned.begin(), planned.end(), [&](const auto& a, const auto& b) {
-                    const auto& ma = *cursors[a.key].metadata;
-                    const auto& mb = *cursors[b.key].metadata;
-                    return ma.fd_cache_incarnation != mb.fd_cache_incarnation ?
-                        ma.fd_cache_incarnation < mb.fd_cache_incarnation : a.page < b.page;
-                });
-                for (const auto& page : planned) {
-                    auto& cursor = cursors[page.key];
-                    if (reads.empty() || reads.back().metadata != cursor.metadata.get() ||
-                        reads.back().first_page != page.page) {
-                        ScanPageRead read;
-                        read.metadata = cursor.metadata.get(); read.first_page = page.page;
-                        read.pages = 1; read.buf = cursor.slab[0];
-                        reads.push_back(read);
-                    }
-                    request.push_back(reads.size() - 1);
-                }
-                ReadScanPages(reads.data(), reads.size());
-                for (size_t p = 0; p < planned.size(); ++p) {
-                    const auto page = planned[p];
-                    auto& cursor = cursors[page.key];
-                    const auto& read = reads[request[p]];
-                    if (read.result != static_cast<ssize_t>(kPageBytes)) {
-                        cursor.Fail("MultiGet first wave"); continue;
-                    }
-                    if (read.buf != cursor.slab[0]) std::memcpy(cursor.slab[0], read.buf, kPageBytes);
-                    cursor.slab_first[0] = page.page; cursor.slab_pages[0] = 1;
-                }
-                auto refill = [&](RunCursor& cursor, size_t page) {
-                    cursor.PreserveInPageFields();
-                    const int slab = cursor.active ^ 1;
-                    ScanPageRead read;
-                    read.metadata = cursor.metadata.get(); read.first_page = page;
-                    read.pages = 1; read.buf = cursor.slab[slab];
-                    ReadScanPages(&read, 1);
-                    if (read.result != static_cast<ssize_t>(kPageBytes)) {
-                        cursor.Fail("MultiGet continuation"); return false;
-                    }
-                    cursor.slab_first[slab] = page; cursor.slab_pages[slab] = 1;
-                    return true;
-                };
-                for (const auto& page : planned) {
-                    auto& cursor = cursors[page.key];
-                    auto& key = work[page.key];
-                    const Slice target = batch_keys[page.key];
-                    bool following = false;
-                    while (!cursor.failed && AdvanceRun(cursor, refill, ws, false, &target, read_before)) {
-                        const int cmp = Slice(cursor.key.data, cursor.key.len).compare(target);
-                        if (cmp == 0) {
-                            following = true;
-                            if (cursor.sequence < read_before) {
-                                if (!key.have || cursor.sequence > key.sequence) {
-                                    key.have = true; key.sequence = cursor.sequence; key.type = cursor.type;
-                                    values[key.output].assign(cursor.value.data, cursor.value.data + cursor.value.len);
-                                }
-                                break;
-                            }
-                        }
-                        if (!following && (cursor.cur_page != cursor.record_page ||
-                            cursor.offset == kPageBytes || cursor.page[cursor.offset] == 0)) break;
-                    }
-                    if (cursor.failed) statuses[key.output] = Status::IOError("MultiGet leased page read failed");
-                }
-            }
+        }
+        // One candidate per key per wave. Newer winners can suppress older
+        // candidates before they consume any I/O. Leases span all waves.
+        std::vector<RunCursor> cursors(n);
+        std::vector<uint8_t> seek;
+        struct PlannedPage { size_t key; size_t page; };
+        std::vector<PlannedPage> planned;
+        std::vector<ScanPageRead> reads;
+        std::vector<size_t> request;
+        for (;;) {
+            planned.clear(); reads.clear(); request.clear();
             for (size_t i = 0; i < n; ++i) {
-                const auto& key = work[i];
-                if (statuses[key.output].IsNotFound() && key.have && !IsDeletion(key.type) &&
-                    (!key.range || key.sequence >= *key.range)) statuses[key.output] = Status::OK();
-                else values[key.output].clear();
+                auto& key = work[i];
+                if (!statuses[key.output].IsNotFound()) continue;
+                while (key.next < key.candidates.size()) {
+                    auto md = key.candidates[key.next++];
+                    const uint64_t maximum = md->record_format == kTypedRecordFormat ?
+                        md->record_max_seq : md->published_max_seq;
+                    const uint64_t minimum = md->record_format == kTypedRecordFormat ?
+                        md->record_base_seq : maximum;
+                    if (minimum >= read_before || (key.have && maximum <= key.sequence) ||
+                        (key.range && maximum < *key.range)) continue;
+                    seek.clear();
+                    if (!batch_keys[i].empty()) seek.assign(batch_keys[i].data(),
+                        batch_keys[i].data() + batch_keys[i].size());
+                    const size_t page = md->find_candidate_page(seek);
+                    if (page == SIZE_MAX) continue;
+                    auto& cursor = cursors[i];
+                    cursor = RunCursor{};
+                    cursor.metadata = std::move(md);
+                    cursor.recency = cursor.metadata->published_max_seq;
+                    cursor.fence_limit = cursor.metadata->fence_pages();
+                    cursor.readable_limit = cursor.metadata->num_pages();
+                    cursor.next_page = page;
+                    cursor.seek_key = MemSpan{reinterpret_cast<const uint8_t*>(batch_keys[i].data()),
+                                              static_cast<uint32_t>(batch_keys[i].size())};
+                    cursor.slab[0] = ws.Slab(2 * i);
+                    cursor.slab[1] = ws.Slab(2 * i + 1);
+                    if (!cursor.slab[0] || !cursor.slab[1]) {
+                        statuses[key.output] = Status::IOError("MultiGet page allocation failed"); break;
+                    }
+                    planned.push_back({i, page});
+                    break;
+                }
             }
-            if (range_write_epoch_.load(std::memory_order_acquire) == epoch) break;
+            if (planned.empty()) break;
+            std::sort(planned.begin(), planned.end(), [&](const auto& a, const auto& b) {
+                const auto& ma = *cursors[a.key].metadata;
+                const auto& mb = *cursors[b.key].metadata;
+                return ma.fd_cache_incarnation != mb.fd_cache_incarnation ?
+                    ma.fd_cache_incarnation < mb.fd_cache_incarnation : a.page < b.page;
+            });
+            for (const auto& page : planned) {
+                auto& cursor = cursors[page.key];
+                if (reads.empty() || reads.back().metadata != cursor.metadata.get() ||
+                    reads.back().first_page != page.page) {
+                    ScanPageRead read;
+                    read.metadata = cursor.metadata.get(); read.first_page = page.page;
+                    read.pages = 1; read.buf = cursor.slab[0];
+                    reads.push_back(read);
+                }
+                request.push_back(reads.size() - 1);
+            }
+            ReadScanPages(reads.data(), reads.size());
+            for (size_t p = 0; p < planned.size(); ++p) {
+                const auto page = planned[p];
+                auto& cursor = cursors[page.key];
+                const auto& read = reads[request[p]];
+                if (read.result != static_cast<ssize_t>(kPageBytes)) {
+                    cursor.Fail("MultiGet first wave"); continue;
+                }
+                if (read.buf != cursor.slab[0]) std::memcpy(cursor.slab[0], read.buf, kPageBytes);
+                cursor.slab_first[0] = page.page; cursor.slab_pages[0] = 1;
+            }
+            auto refill = [&](RunCursor& cursor, size_t page) {
+                cursor.PreserveInPageFields();
+                const int slab = cursor.active ^ 1;
+                ScanPageRead read;
+                read.metadata = cursor.metadata.get(); read.first_page = page;
+                read.pages = 1; read.buf = cursor.slab[slab];
+                ReadScanPages(&read, 1);
+                if (read.result != static_cast<ssize_t>(kPageBytes)) {
+                    cursor.Fail("MultiGet continuation"); return false;
+                }
+                cursor.slab_first[slab] = page; cursor.slab_pages[slab] = 1;
+                return true;
+            };
+            for (const auto& page : planned) {
+                auto& cursor = cursors[page.key];
+                auto& key = work[page.key];
+                const Slice target = batch_keys[page.key];
+                bool following = false;
+                while (!cursor.failed && AdvanceRun(cursor, refill, ws, false, &target, read_before)) {
+                    const int cmp = Slice(cursor.key.data, cursor.key.len).compare(target);
+                    if (cmp == 0) {
+                        following = true;
+                        if (cursor.sequence < read_before) {
+                            if (!key.have || cursor.sequence > key.sequence) {
+                                key.have = true; key.sequence = cursor.sequence; key.type = cursor.type;
+                                values[key.output].assign(cursor.value.data, cursor.value.data + cursor.value.len);
+                            }
+                            break;
+                        }
+                    }
+                    if (!following && (cursor.cur_page != cursor.record_page ||
+                        cursor.offset == kPageBytes || cursor.page[cursor.offset] == 0)) break;
+                }
+                if (cursor.failed) statuses[key.output] = Status::IOError("MultiGet leased page read failed");
+            }
+        }
+        for (size_t i = 0; i < n; ++i) {
+            const auto& key = work[i];
+            if (statuses[key.output].IsNotFound() && key.have && !IsDeletion(key.type) &&
+                (!key.range || key.sequence >= *key.range)) {
+                statuses[key.output] = Status::OK();
+                if (key.type == RecordType::kMerge) {
+                    uint64_t sequence;
+                    statuses[key.output] = ResolveMergeRead(read_before, keys[key.output],
+                        &values[key.output], &sequence);
+                }
+            }
+            else values[key.output].clear();
         }
     }
     return Status::OK();
 }
 
+Status Database::ResolveMergeRead(uint64_t read_before, Slice key,
+                                  std::vector<uint8_t>* value, uint64_t* sequence) {
+    value->clear(); *sequence = kNoRecordSequence;
+    ReadResolution resolution; resolution.exact_key = &key;
+    ScanBuffer output;
+    std::error_code error;
+    try {
+        ScanOnce(reinterpret_cast<const uint8_t*>(key.data()), key.size(), 1, output, error,
+                 read_before, nullptr, {}, SIZE_MAX, false, false, false, &resolution);
+        if (!resolution.status.ok()) return resolution.status;
+        if (error) return Status::FromError(error);
+        *sequence = resolution.sequence;
+        if (output.entries.empty()) return Status::NotFound();
+        value->assign(output.Value(0), output.Value(0) + output.entries[0].value_len);
+        return Status::OK();
+    } catch (const std::bad_alloc&) { return Status::Busy("merge read workspace allocation failed"); }
+}
+
 bool Database::ScanOnce(const uint8_t* start_key, size_t start_len, size_t limit,
                         ScanBuffer& out, std::error_code& error, uint64_t read_before,
                         const ReadOptions* options, Slice prefix, size_t max_bytes,
-                        bool reverse, bool exclusive_start, bool unbounded_start) {
+                        bool reverse, bool exclusive_start, bool unbounded_start, ReadResolution* resolution) {
     error = std::error_code{};
+    if (resolution) { resolution->status = {}; resolution->sequence = kNoRecordSequence; }
     out.Clear();
     scan_stat_scans_.fetch_add(1, std::memory_order_relaxed);
     if (limit == 0) return true;
     const auto caller = caller_slack_.Enter();
     const MemSpan start{start_key, static_cast<uint32_t>(start_len)};
-    ScanWorkspace& ws = Workspace();
+    // Reverse cursors expose one visible version per disk key. Resolving a
+    // merge there uses a forward point cursor with separate scratch ownership;
+    // it must not overwrite the outer scan's thread-local pages or tail views.
+    std::optional<ScanWorkspace> point_workspace;
+    if (resolution && resolution->exact_key) point_workspace.emplace();
+    ScanWorkspace& ws = point_workspace ? *point_workspace : Workspace();
 
     // ── 1. Memtable sets: register as a reader, exactly as Get does. ──
     struct SetReaderGuard {
@@ -1606,7 +1697,7 @@ bool Database::ScanOnce(const uint8_t* start_key, size_t start_len, size_t limit
             const size_t published = mt->PublishedRecordCount();
             if (published == 0) continue;
             std::shared_ptr<const Memtable::OrderIndexState> state =
-                mt->OrderIndex(published, false, read_before == UINT64_MAX);
+                mt->OrderIndex(published);
             size_t indexed = 0;
             if (state) {
                 indexed = state->indexed_records;
@@ -1651,7 +1742,9 @@ bool Database::ScanOnce(const uint8_t* start_key, size_t start_len, size_t limit
                 MemCursor order;
                 order.memtable = mt;
                 order.reverse = reverse;
-                const size_t tail_limit = std::min(limit, kSlabBytes / sizeof(Memtable::OrderEntry));
+                const size_t tail_limit = resolution && resolution->exact_key ?
+                    kSlabBytes / sizeof(Memtable::OrderEntry) :
+                    std::min(limit, kSlabBytes / sizeof(Memtable::OrderEntry));
                 const auto less = [&order](const Memtable::OrderEntry& a,
                                        const Memtable::OrderEntry& b) {
                     return order.TailLess(a, b);
@@ -1745,7 +1838,7 @@ bool Database::ScanOnce(const uint8_t* start_key, size_t start_len, size_t limit
                 c.range_seek = false;
             }
             const uint64_t maximum = c.metadata->record_format == kTypedRecordFormat ?
-                c.metadata->record_max_seq : c.recency;
+                std::min(c.metadata->record_max_seq, c.metadata->point_max_seq) : c.recency;
             const auto covered = covered_interval(Slice(c.key.data, c.key.len), maximum);
             if (!covered) return true;
             const Slice target = reverse ? covered->begin : covered->end;
@@ -1793,7 +1886,12 @@ bool Database::ScanOnce(const uint8_t* start_key, size_t start_len, size_t limit
     // ── 7. Merge newest-first per key until the limit. ──
     // Emit into the caller's flat buffer; the last emitted key is addressed by
     // offset there, so duplicate detection allocates nothing either.
+    Status merge_status;
     auto emit = [&](const MemSpan& k, const MemSpan& v) {
+        if (static_cast<size_t>(k.len) + v.len > UINT32_MAX - out.bytes.size()) {
+            merge_status = Status::InvalidArgument("ScanBuffer exceeds 32-bit offsets");
+            return;
+        }
         ScanBuffer::Entry e;
         e.key_offset = static_cast<uint32_t>(out.bytes.size());
         e.key_len = k.len;
@@ -1803,17 +1901,24 @@ bool Database::ScanOnce(const uint8_t* start_key, size_t start_len, size_t limit
         out.bytes.insert(out.bytes.end(), v.data, v.data + v.len);
         out.entries.push_back(e);
     };
-    const auto range_deleted = [&](MemSpan key, uint64_t sequence) {
+    const auto covering_sequence = [&](MemSpan key) {
         const Slice user_key(key.data, key.len);
+        std::optional<uint64_t> newest;
+        const auto include = [&](std::optional<uint64_t> sequence) {
+            if (sequence && (!newest || *sequence > *newest)) newest = sequence;
+        };
         for (const auto& image : range_images)
-            if (image->index().Covers(user_key, sequence, read_before)) return true;
+            include(image->index().CoveringSequence(user_key, read_before));
         for (const auto* set : reader_guard.sets) {
             if (set->GetMemtables().empty()) continue;
-            const auto covering = set->GetMemtables().front()->CoveringRangeSequence(user_key, read_before);
-            if (covering && sequence < *covering) return true;
+            include(set->GetMemtables().front()->CoveringRangeSequence(user_key, read_before));
         }
-        return false;
+        return newest;
     };
+    if (resolution && resolution->exact_key) {
+        const auto range = covering_sequence(start);
+        if (range) resolution->sequence = *range;
+    }
     bool last_was_deleted = false;
     std::vector<uint8_t> last_deleted_key;
     auto is_duplicate = [&](const MemSpan& k) {
@@ -1832,12 +1937,73 @@ bool Database::ScanOnce(const uint8_t* start_key, size_t start_len, size_t limit
         return out.entries.size() == limit || (!out.entries.empty() &&
             out.bytes.size() + out.entries.size() * sizeof(ScanBuffer::Entry) >= max_bytes);
     };
+    std::shared_ptr<const MergeOperator> merge_operator;
+    std::optional<MergeAccumulator> operands;
+    std::vector<uint8_t> merge_key, merge_value;
+    uint64_t operand_sequence = 0;
+    const auto finish_merge = [&](const Slice* base) {
+        merge_status = operands->Resolve(base, &merge_value);
+        if (merge_status.ok()) {
+            emit({merge_key.data(), static_cast<uint32_t>(merge_key.size())},
+                 {merge_value.data(), static_cast<uint32_t>(merge_value.size())});
+            last_was_deleted = false;
+        }
+        operands.reset(); merge_operator.reset();
+    };
+    const auto consume = [&](MemSpan key, MemSpan value, uint64_t sequence, RecordType type, bool memory) {
+        if (resolution && resolution->exact_key &&
+            (resolution->sequence == kNoRecordSequence || sequence > resolution->sequence))
+            resolution->sequence = sequence;
+        const auto range = covering_sequence(key);
+        const bool deleted = IsDeletion(type) || (range && sequence < *range);
+        if (operands) {
+            if (sequence >= operand_sequence) return; // Equal-sequence publication copies.
+            operand_sequence = sequence;
+            if (deleted) finish_merge(nullptr);
+            else if (type == RecordType::kMerge) merge_status = operands->AddOlder({value.data, value.len});
+            else { const Slice base(value.data, value.len); finish_merge(&base); }
+        } else if (deleted) {
+            last_was_deleted = true;
+            last_deleted_key.assign(key.data, key.data + key.len);
+        } else if (type == RecordType::kMerge) {
+            if (reverse) {
+                uint64_t resolved_sequence;
+                merge_status = ResolveMergeRead(read_before, Slice(key.data, key.len),
+                                                &merge_value, &resolved_sequence);
+                if (merge_status.ok()) {
+                    emit(key, {merge_value.data(), static_cast<uint32_t>(merge_value.size())});
+                    last_was_deleted = false;
+                }
+            } else {
+                Slice user_key;
+                merge_operator = config_.merge_operators ?
+                    config_.merge_operators->Lookup(Slice(key.data, key.len), &user_key) : nullptr;
+                if (!merge_operator) { merge_status = Status::Corruption("merge record has no registered operator"); return; }
+                const size_t family_prefix = key.len - user_key.size();
+                merge_key.assign(key.data, key.data + key.len);
+                operands.emplace(*merge_operator,
+                    Slice(merge_key.empty() ? nullptr : merge_key.data() + family_prefix, user_key.size()));
+                operand_sequence = sequence;
+                merge_status = operands->AddOlder({value.data, value.len});
+            }
+        } else {
+            emit(key, value);
+            last_was_deleted = false;
+        }
+        if (memory) ++mem_items; else ++disk_items;
+    };
     absl::InlinedVector<uint32_t, 16> resumed;
     std::vector<uint8_t> resume_key;
-    while (!failed && !heap.empty() && out.entries.size() < limit &&
+    while (!failed && merge_status.ok() && !heap.empty() && out.entries.size() < limit &&
            (out.entries.empty() || out.bytes.size() + out.entries.size() * sizeof(ScanBuffer::Entry) < max_bytes)) {
         HeapEntry top = heap.top();
         heap.pop();
+        if (operands && Slice(top.key.data, top.key.len).compare(Slice(merge_key.data(), merge_key.size())) != 0) {
+            finish_merge(nullptr);
+            if (!merge_status.ok() || result_full()) break;
+        }
+        if (resolution && resolution->exact_key &&
+            Slice(top.key.data, top.key.len).compare(*resolution->exact_key) != 0) break;
         if (!reverse && options && options->iterate_upper_bound &&
             Slice(top.key.data, top.key.len).compare(*options->iterate_upper_bound) >= 0) break;
         if (reverse && options && options->iterate_lower_bound &&
@@ -1882,13 +2048,8 @@ bool Database::ScanOnce(const uint8_t* start_key, size_t start_len, size_t limit
             MemCursor& c = mem[top.cursor];
             if (!duplicate) {
                 const MemtableSlot* r = c.Record();
-                last_was_deleted = IsDeletion(r->type()) || range_deleted(top.key, top.recency);
-                if (last_was_deleted) last_deleted_key.assign(r->key, r->key + r->key_len());
-                else {
-                    emit(MemSpan{r->key, r->key_len()}, MemSpan{r->value, r->value_len()});
-                    ++mem_items;
-                }
-                if (result_full()) break;
+                consume(top.key, {r->value, r->value_len()}, top.recency, r->type(), true);
+                if (!merge_status.ok() || result_full()) break;
             }
             if (c.Advance(ws)) {
                 const MemtableSlot* r = c.Record();
@@ -1899,13 +2060,11 @@ bool Database::ScanOnce(const uint8_t* start_key, size_t start_len, size_t limit
         } else {
             RunCursor& c = runs[top.cursor];
             if (!duplicate) {
-                last_was_deleted = IsDeletion(c.type) || range_deleted(c.key, c.sequence);
-                if (last_was_deleted) last_deleted_key.assign(c.key.data, c.key.data + c.key.len);
-                else { emit(c.key, c.value); ++disk_items; }
+                consume(c.key, c.value, c.sequence, c.type, false);
                 // The caller owns a complete copy of the requested result.
                 // Advancing again can refill (and fail on) a page outside the
                 // requested range; no cursor is needed once the limit is met.
-                if (result_full()) break;
+                if (!merge_status.ok() || result_full()) break;
             }
             // The emitted copy is complete; the page may now change.
             if (advance_source(c)) {
@@ -1915,6 +2074,7 @@ bool Database::ScanOnce(const uint8_t* start_key, size_t start_len, size_t limit
             }
         }
     }
+    if (!failed && merge_status.ok() && operands) finish_merge(nullptr);
 
     uint64_t pages = 0;
     for (const RunCursor& c : runs) pages += c.pages_read;
@@ -1934,6 +2094,13 @@ bool Database::ScanOnce(const uint8_t* start_key, size_t start_len, size_t limit
         scan_stat_runs_resumed_.fetch_add(resumed.size(), std::memory_order_relaxed);
     // Merge is complete, so no cursor references a tail buffer any more.
     ws.ReleaseOversizedTails();
+
+    if (!merge_status.ok()) {
+        if (!resolution || !resolution->preserve_scan_prefix) out.Clear();
+        if (resolution) resolution->status = merge_status;
+        error = std::make_error_code(std::errc::io_error);
+        return false;
+    }
 
     if (failed || std::any_of(runs.begin(), runs.end(),
                               [](const RunCursor& c) { return c.failed; })) {

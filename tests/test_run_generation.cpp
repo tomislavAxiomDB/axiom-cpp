@@ -1,5 +1,6 @@
 #include "run_generation.h"
 #include "bucket_metadata.h"
+#include "bucket_id_allocator.h"
 #include "storage_io.h"
 
 #include <filesystem>
@@ -227,6 +228,75 @@ void CheckPhysicalIdentity(const Path& root) {
          "bucket-4294967296-0-1.marker", "bucket-7-0-1.f0000000000000001junk.marker"})
         Require(!axiom::ParseRunMarker(malformed), "malformed marker accepted");
 }
+
+void CheckDetachedGeneration(const Path& root) {
+    const Path path = root / "detached";
+    fs::create_directories(path);
+    const std::vector<std::pair<uint32_t, uint32_t>> tiers{{0, 7}, {8, 9}, {10, 11}};
+    axiom::BucketIdAllocator ids(path.string(), 11, tiers);
+    std::error_code error;
+    for (uint16_t id : {uint16_t{10}, uint16_t{11}}) {
+        Touch(path / (Stem(id) + ".vpmeta"));
+        Require(ids.RegisterCompactedRun(id, id, id, error), "cannot register full tier fixture");
+    }
+    Require(ids.AllocateRunGeneration(2, 10, error).empty() &&
+            error == std::errc::resource_unavailable_try_again,
+            "ordinary generation unexpectedly widened its physical range");
+    const auto output = ids.AllocateRunGeneration(2, 10, error, true);
+    const auto physical = ids.ParseBucketId(output);
+    Require(!error && physical == UINT16_MAX - 1u && ids.RouteValue(physical) == 10 &&
+            ids.TierOfBucket(physical) == 2 && ids.TierRange(2) == tiers.back(),
+            "detached reservation changed routing geometry or lost its binding");
+    Require(ids.AddTier(UINT16_MAX - 11u) == UINT32_MAX && ids.NumTiers() == 3,
+            "layout expansion overlapped a pending physical generation");
+    Require(!ids.RegisterCompactedRun(physical, 10, 11, error),
+            "detached output registered without durable authority");
+    axiom::RunGeneration generation{static_cast<uint16_t>(physical), 10, 10, 11,
+                                    {{10, 10, 10}, {11, 11, 11}}};
+    Require(!axiom::SaveRunGeneration(path.string(), generation), "cannot persist detached binding");
+    axiom::BucketMetadata metadata;
+    metadata.bucket_id = output; metadata.bucket_number = physical;
+    metadata.sstable_ids = {0}; metadata.valid_pages_bitmap = {1};
+    axiom::ChunkEntry chunk; chunk.start_page_index = 0; chunk.end_page_index = 1;
+    Require(axiom::BuildFenceBlob(nullptr, 0, 0, 1, true, &chunk.compressed_data),
+            "cannot build detached fixture fence");
+    metadata.chunks.push_back(std::move(chunk));
+    Touch(path / (output + "-0000.sst")); Touch(path / (output + "-0000.trl"));
+    Require(!metadata.save_runmeta_atomic(path.string()), "cannot publish detached metadata");
+    Require(!ids.RegisterCompactedRun(physical, 10, 11, error, true, 11),
+            "detached output registered under a different route");
+    Require(ids.RegisterCompactedRun(physical, 10, 11, error, true, 10),
+            "cannot commit detached generation");
+    Require(ids.AddTier(UINT16_MAX - 11u) == UINT32_MAX,
+            "layout expansion overlapped a live physical generation");
+
+    // Crash after replacement commit, before old-file retirement. Recover the
+    // exact inputs and the existing route without adding a logical level/slot.
+    axiom::BucketIdAllocator recovered(path.string(), 11, tiers);
+    Require(recovered.Load(error) && recovered.GetPhysicalRunCountInTier(2) == 1 &&
+            recovered.GetLogicalRunCountInTier(2) == 1 &&
+            recovered.GetCompleteRunsInTier(2).front().id == physical &&
+            recovered.RouteValue(physical) == 10 && recovered.TierOfBucket(physical) == 2 &&
+            recovered.ParseBucketId(output) == physical && recovered.NumTiers() == 3,
+            "detached generation failed recovery or scheduling membership");
+    const auto sibling = recovered.AllocateBucketInTier(2, error, 2);
+    Require(sibling == "bucket-11", "replacement consumed the remaining logical slot");
+    recovered.ReleaseBucket(11);
+    const auto second = recovered.AllocateRunGeneration(2, 10, error, true);
+    Require(recovered.ParseBucketId(second) == physical - 1u,
+            "replacement reused the live generation pathname");
+    recovered.ReleaseBucket(physical - 1u);
+    Require(recovered.AllocateRunGeneration(2, 10, error, true) == second,
+            "abandoned detached reservation leaked its identity");
+    recovered.ReleaseBucket(physical - 1u);
+    for (const char* invalid : {"bucket-65535", "bucket-1junk", "bucket--1", "bucket-+1"})
+        Require(recovered.ParseBucketId(invalid) == UINT32_MAX, "invalid physical identity parsed");
+    Touch(Marker(path, static_cast<uint16_t>(physical - 2u), 20, 20));
+    Require(!recovered.Load(error) && error == std::errc::state_not_recoverable,
+            "unknown detached marker was silently omitted");
+    fs::remove(Marker(path, static_cast<uint16_t>(physical - 2u), 20, 20));
+    Require(recovered.Load(error), "repaired detached generation failed recovery");
+}
 } // namespace
 
 int main() {
@@ -238,6 +308,7 @@ int main() {
         CheckAuthority(root);
         CheckCorruption(root);
         CheckPhysicalIdentity(root);
+        CheckDetachedGeneration(root);
         // Same logical-file backend and durability boundaries as the raw 5B
         // runs, using only this test's private prewritten backing file.
         const auto backing = root / "pool", logical = root / "logical";
@@ -248,6 +319,7 @@ int main() {
             CheckAuthority(logical);
             CheckCorruption(logical);
             CheckPhysicalIdentity(logical);
+            CheckDetachedGeneration(logical);
             mount.sync();
         }
         Require(!std::filesystem::exists(logical), "pool fixture escaped to host files");

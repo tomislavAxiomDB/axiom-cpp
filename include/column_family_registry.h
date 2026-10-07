@@ -11,9 +11,13 @@ namespace axiom {
 class ColumnFamilyRegistry {
 public:
     enum class State : uint8_t { kLive = 0, kDropPending = 1, kDropped = 2 };
-    struct Entry { uint32_t id; State state; std::string name; };
+    struct Entry {
+        uint32_t id; State state; std::string name;
+        std::string merge_operator, compaction_filter;
+        uint64_t ttl_seconds = 0;
+    };
     explicit ColumnFamilyRegistry(std::string directory) : directory_(std::move(directory)) {}
-    Status Open(bool create_if_missing, bool error_if_exists);
+    Status Open(bool create_if_missing, bool error_if_exists, uint64_t default_ttl_seconds = 0);
     Status Persist();
     const Entry* Find(uint32_t id) const;
     Entry* Find(uint32_t id);

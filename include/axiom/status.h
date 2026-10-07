@@ -55,6 +55,7 @@ public:
         if (error == std::errc::timed_out) return TimedOut(error.message());
         if (error == std::errc::operation_not_supported) return NotSupported(error.message());
         if (error == std::errc::operation_canceled) return Aborted(error.message());
+        if (error == std::errc::operation_in_progress) return Incomplete(error.message());
         return IOError(error.message());
     }
 

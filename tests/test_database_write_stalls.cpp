@@ -25,7 +25,7 @@ struct WriteStallTestPeer {
         return std::unique_lock<std::mutex>(db.memtable_prepare_mutex_);
     }
     static auto HoldBatch(Database& db) {
-        return std::unique_lock<std::mutex>(db.batch_write_mutex_);
+        return db.LockBatchPreparation();
     }
     static MemtableSet* PinEmpty(Database& db) {
         // A batch leaves no active point-write generation; ForceFlush does
@@ -99,7 +99,8 @@ template<class Function> void Retry(Function&& function) {
         std::this_thread::sleep_for(1ms);
     }
 }
-template<class Lock, class Function> void WhileHeld(Lock&& acquire, Function&& operation) {
+template<class Lock, class Function> void WhileHeld(Lock&& acquire, Function&& operation,
+                                                  bool expect_busy = true) {
     std::promise<void> entered, release;
     auto released = release.get_future();
     std::thread holder([&] {
@@ -113,7 +114,8 @@ template<class Lock, class Function> void WhileHeld(Lock&& acquire, Function&& o
     release.set_value();
     holder.join();
     const auto result = attempt.get();
-    Require(returned && result.IsBusy(), "no_slowdown waited for a held admission resource");
+    Require(returned && (expect_busy ? result.IsBusy() : result.ok()),
+            "no_slowdown did not respect the actual admission dependency");
 }
 axiom::DatabaseConfig Config(const std::string& path, bool wal, const std::string& mode) {
     axiom::DatabaseConfig c;
@@ -234,7 +236,7 @@ void Run(const axiom::DatabaseConfig& config) {
     }
 }
 
-void Batches(const axiom::DatabaseConfig& config) {
+void RangeBatches(const axiom::DatabaseConfig& config) {
     axiom::WriteOptions now;
     now.no_slowdown = true;
     {
@@ -242,6 +244,7 @@ void Batches(const axiom::DatabaseConfig& config) {
         axiom::WriteBatch batch;
         Check(batch.Put("left", "old"));
         Check(batch.Put("right", "old"));
+        Check(batch.DeleteRange("unused-range-a", "unused-range-z"));
         axiom::WriteOptions sync;
         sync.sync = true;
         Require(db.Write(sync, batch).IsNotSupported(), "batch silently ignored sync");
@@ -278,6 +281,7 @@ void Batches(const axiom::DatabaseConfig& config) {
         batch.Clear();
         Check(batch.Put("left", "new"));
         Check(batch.Delete("right"));
+        Check(batch.DeleteRange("unused-range-a", "unused-range-z"));
         Require(db.Write(now, batch).IsBusy(), "second batch bypassed the retired-owner bound");
         Read(db, "left", true, "old");
         Read(db, "right", true, "old");
@@ -323,6 +327,49 @@ void Batches(const axiom::DatabaseConfig& config) {
         Read(db, "point-after-rejection", true, "ok");
     }
 }
+
+void PointBatches(const axiom::DatabaseConfig& config) {
+    axiom::WriteOptions now;
+    now.no_slowdown = true;
+    {
+        axiom::Database db(config);
+        Retry([&] { return db.Put(now, "left", "old"); });
+        axiom::WriteBatch batch;
+        Check(batch.Put("left", "new"));
+        Check(batch.Put("right", "new"));
+        WhileHeld([&] { return axiom::WriteStallTestPeer::HoldBatch(db); },
+                  [&] { return db.Write(now, batch); });
+        WhileHeld([&] { return axiom::WriteStallTestPeer::HoldTable(db); },
+                  [&] { return db.Write(now, batch); });
+        Read(db, "left", true, "old");
+        Read(db, "right", false);
+        // A fitting append pins the writable owner through its writer token;
+        // it need not wait for an unrelated holder of the rotation mutex.
+        WhileHeld([&] { return axiom::WriteStallTestPeer::HoldRotation(db); },
+                  [&] { return db.Write(now, batch); }, false);
+        // Once that owner is sealed, capacity really does require rotation.
+        auto* sealed = axiom::WriteStallTestPeer::Seal(db);
+        WhileHeld([&] { return axiom::WriteStallTestPeer::HoldRotation(db); },
+                  [&] { return db.Write(now, batch); });
+        sealed->ReopenAfterFailedSeal();
+        // Available active capacity does not depend on preparing a successor.
+        {
+            auto held = axiom::WriteStallTestPeer::HoldPrepared(db);
+            Check(db.Write(now, batch));
+        }
+        Require(Property(db, "axiom.immutable-memtable-sets") == 0 &&
+                Property(db, "axiom.retired-empty-memtable-sets") == 0,
+                "point batch created a private generation or retired its active owner");
+        Read(db, "left", true, "new");
+        Read(db, "right", true, "new");
+        db.ForceFlush();
+    }
+    {
+        axiom::Database db(config);
+        Read(db, "left", true, "new");
+        Read(db, "right", true, "new");
+    }
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -333,7 +380,8 @@ int main(int argc, char** argv) {
         const std::string mode = argc > 1 ? argv[1] : "";
         Run(Config((root / "nowal").string(), false, mode));
         Run(Config((root / "wal").string(), true, mode));
-        Batches(Config((root / "batches").string(), false, mode));
+        RangeBatches(Config((root / "range-batches").string(), false, mode));
+        PointBatches(Config((root / "point-batches").string(), false, mode));
         std::cout << "PASS no_slowdown admission, rejection, retries and clean reopen; retained "
                   << root << '\n';
     } catch (const std::exception& error) {

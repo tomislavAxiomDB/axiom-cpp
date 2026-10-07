@@ -1,4 +1,410 @@
+UPDATE 2026-10-07T21:33Z: sustained mixed comparison COMPLETE PASS at21:27:38Z.
+Packet /mnt/nvme1/axiom-relational-mixed-progress.20261007.194650.
+Axiom measurement33,154,844commits/1800.007s=18,419.281/s; Rocks
+17,377,688/1800.027s=9,654.128/s; ratio1.907918. Warmup retained:
+19,561.540vs10,725.184/s. All2400s44,891,878vs23,812,856commits.
+Both native/model/updated/reopened validators, calibrations and raw restore PASS.
+Unit axiom-ycsb-eval-relational-mixed-progress-194650.service inactive/dead,
+MainPID0/exit0, tracked-serviceEXITED; runner4157642, native4157678/4170206,
+supervisor4158017 and samplers4158018/4170255 all gone. Watch69466 reaped0.
+No active run, no pending stop request. Old185142 stop never applies elsewhere.
+Profile SHA bcbdf83efc5ba8e431ee6a33b2737505fe74e9b6c1128e62e531f979487cb234
+unchanged. Full report bench/workloads/results/20261007-relational-mixed.md;
+read-only reproduction bench/workloads/analyze_relational_mixed.py.
+Specific staging dependency fixed: real owner77 drained285GB in59.4525s;
+slowest full sampled second5594.936/s, rolling minute8367.548/s, nozero sample.
+Remaining measured gaps: StockLevel mean8.455vs6.117ms, overall p99upper
+9.175vs7.733ms, close22.732vs0.151s, reopen43.537vs0.541s. Peak RSS
+3.491vs5.604GiB; mixed CPU8.933vs3.654cores. Different end histories.
+Current user request: commit the current implementation and explain measured
+latency/lifecycle gaps. No new representative run or configuration change.
+Parent M3-M8 remains unfinished: common causes across below-Rocks phases,
+M7 persistent-ENOSPC Close and operability, M8 C API/shim/micro suite. The
+storage cancellation boundary/ownership record is io-error-cancel-decision.md;
+never implement naive early return across already-authoritative route mutation.
+Earlier entries are historical. Retain all evidence and original raw root.
+
+UPDATE 2026-10-07T21:10Z: mixed-progress194650 pair still RUNNING, Rocks
+measurement 14min complete:14,712,175 total commits/recent9,980/s. Same exact
+unit/main/native identities and unchanged profile as20:51 entry. Axiom remains
+complete PASS (44,891,878 total; measurement18,419.281/s; specific engine-level
+staging dependency exercised/resolved). Watch69466; adaptive polling records
+last commentary in functions store mixedLastCommentMs. No stop request applies.
+Next finish Rocks full2400s window (approximately21:25:47Z), models, reopen,
+calibration-after and lifecycle drain, then full aggregate/resource report.
+No engine/harness edits or builds while pair is live.
+Documentation added: docs/user_guide.md and docs/operations.md; current-key lock
+contract corrected in docs/production/transactions.md. M7 next-action record
+is docs/production/io-error-cancel-decision.md: old graph ENOSPC hangs inside
+async-pwrite/stream-route-write retry loops; changing outer compaction handler
+alone cannot help. Existing cancellation only supports exact-transfer alias-
+closed rollback, not inline/seal-frontier route mutation. Shared writer pool
+must not be stopped to cancel one DB. Preserve route authority, durability and
+buffer/permit drain; no naive early-return or retry-timeout workaround.
+Parent M3-M8/common below-Rocks causes/M7-M8 still unfinished. Earlier entries
+historical; old185142 stop request never applies to this replacement.
+
+UPDATE 2026-10-07T20:51Z: matching Rocks mixed control RUNNING in packet
+/mnt/nvme1/axiom-relational-mixed-progress.20261007.194650.
+User unit axiom-ycsb-eval-relational-mixed-progress-194650.service,
+runner4157642; Rocks native4170206/startticks181580805, sampler4170255,
+supervisor4158017, watch session69466. No stop request applies.
+Calibration-before PASS; Rocks load 999,561,142 records in538.273008s
+(1,856,978.016/s), loaded model PASS. Mixed begin1816349142143721ns,
+warm end1816949142143721ns, measurement end1818749142143721ns
+(approximately21:25:47Z). At320s:3,597,339 commits/recent10,623/s.
+Axiom arm complete PASS as below. Both production profile hashes unchanged.
+No engine/harness edits or builds during pair. Planned user_guide.md and
+operations.md now describe implemented APIs and explicit unimplemented/error
+limits; transaction contract corrected to current actual-key locks.
+Next finish full Rocks warmup/measurement, models/reopen/calibration-after,
+compare total throughput, all intervals, per-type latency/resources/lifecycle,
+and update reports. Parent M3-M8/common below-Rocks causes/M7-M8 remain open.
+Earlier entries are historical.
+
+UPDATE 2026-10-07T20:36Z: Axiom sustained mixed 1B arm PASS at 20:35:13Z,
+including updated-state and reopened relation/counter validation. All 2400s
+retained: warmup 11,737,034 commits at 19,561.540/s; measurement 33,154,844
+commits at 18,419.281/s; total 44,891,878 at 18,704.888/s. Slowest rolling
+minute 8,367.548/s; slowest full sampled second 5,594.936/s; no zero-commit
+sample interval. Max attempted transaction latency 218.572ms warmup / 92.335ms
+measurement. Specific engine-level staging ownership fix exercised in the live
+owner77 merge (59.4525s), with exact-owner regression gate186 already PASS.
+Close 22.731852s; reopen 43.537071s; final close 0.705051s; peak RSS 3,660,288KiB.
+Raw permission restoration PASS. Evidence in staging-progress-proof.json,
+stall-progress-analysis.json and mixed-analysis.json in packet
+/mnt/nvme1/axiom-relational-mixed-progress.20261007.194650.
+Pair still RUNNING: calibration-before now active; matching Rocks load/mixed/
+models/reopen/calibration-after pending. Unit remains
+axiom-ycsb-eval-relational-mixed-progress-194650.service, main4157642.
+Axiom native4157678 has exited; supervisor4158017 will sample Rocks automatically.
+Watch session69466. No stop request applies. Production configuration unchanged;
+no engine/harness edits or builds during pair. Next finish matching control,
+compare total throughput first, warmup and all rolling windows, per-type latency,
+resources and lifecycle; update report. Parent M3-M8, common causes across all
+below-Rocks phases, M7 ENOSPC Close and remaining M7/M8 remain unfinished.
+Earlier entries are historical.
+
+UPDATE 2026-10-07T20:14Z: mixed-progress194650 still RUNNING, Axiom halfway
+through2400s mixed window; ~22.47Mcommits/recent19.03k/s. Production required
+staging path EXERCISED: required tier1 incoming growth waited on owner77;
+optional source-tier3->4 merge processed285217181696payload bytes in59.4525s,
+233staging-dependency-samples,101required-staging-admits, terminalshare1/rate
+unlimited. CPU~13.4cores/read~5.9GB/s/write~3.0GB/s during overlap, not old
+near-idle21tx/s condition. Latest40s rate recovered19.5k then19.0k. Preserve
+staging-progress-proof.json/logs, warmup/measurement lows and cleanup. This is
+live progress evidence, not a final Rocks comparison/performance acceptance.
+Exactidentity unitaxiom-ycsb-eval-relational-mixed-progress-194650.service,
+main4157642/native4157678/startticks181285601, supervisor4158017/sampler4158018,
+watchsession69466. No stop request applies; old19:34:58 request onlymixed185142.
+Next finish full pair, models/reopen/rawrestore and Rocks calibrations/run,
+compare total/per-type/rolling/latency/resources/cleanup. Noengine/harness edits
+or builds during the pair. ParentM3-M8/common ALL-sub-Rocks causes/ENOSPC Close
+and remainingM7/M8 unfinished. Earlier entries historical.
+
+UPDATE 2026-10-07T19:47:29Z: replacement sustained mixed1B pair RUNNING,
+/mnt/nvme1/axiom-relational-mixed-progress.20261007.194650, user unit
+axiom-ycsb-eval-relational-mixed-progress-194650.service, main4157642; fresh namespace and423frozenfiles.
+No stop request against this replacement. Old19:34:58Z stop applies ONLY to
+mixed185142, which is STOPPED/nativegone/rawrestorePASS/diagnostic-only.
+Gate186q0atj5ye PASS55 including real staging-owner progress/isolation/expiry;
+187lqa730mr PASSboth graph/relational models/reopens/preflights;
+18847zacrth PASSboth mixedcounted/timedmodels/history/reopen/preflights,
+20runner+6stop+5validatorchecks. Source and binaries frozen after qualification.
+Production profile SHA bcbdf83efc5ba8e431ee6a33b2737505fe74e9b6c1128e62e531f979487cb234 unchanged.
+Same16continuous callers, attemptedweights45/43/4/4/4,600swarm+1800smeasurement;
+64KiB cache floor/pipeline sharingON. TPC-C-style, not compliant.
+Fix: only live routing migration owner which refused required work inherits
+byte/concurrency/range progress; exact epoch+modified level, no extra capacity
+or item state, unchanged publication/reclamation. New logs report
+required-staging-admits and staging-dependency-samples. Stop handler now forwards
+guarded signal to owned Popen native and drains before restoring permissions.
+Rawretiremento8vq97ku PASS4658stopped-child SSTs/287937921024B, allothercatalog
+entries/extents identical, permissions unchanged, originalroot/evidence intact.
+Rawfree654553645056B>649422319505Badmission; filesystem570739216384B>400GiB.
+Next monitor load/warmup/measurement, including poor windows, both models,
+close/reopen/rawrestoration and matchingRocks calibration/run. Noengine/harness
+edits/builds while measured. ParentM3-M8/common ALL-sub-Rocks causes/M7ENOSPC
+Close/remainingM7-M8 unfinished; a passed subtask does not finish it.
+
+UPDATE 2026-10-07T19:35:19Z: mixed185142 STOPPED by exact guarded request
+19:34:58Z, unit/main/native/startticks matched. KillMode=mixed initially
+signaled only runner; pidfd-bound native SIGTERM drained its exact child.
+Guardexit0, unitfailed/MainPID0, both native/runner and telemetry exited,
+raw permissions restored root:disk660 PASS. Retain all evidence; not a valid
+completed comparison, no matching Rocks mixed result yet. Do not apply this
+stop request to any replacement. Prior19:29 decision to finish was superseded.
+
+Owner-specific required-progress correction now implemented: record only an
+actual required staging refusal, compare exact monotonic ownership epoch and
+modified routing level, bypass both byte/concurrency and range admission for
+that owner until it releases staging. No route authority, publication,
+retirement, resource capacity or production settings changed. New real-owned
+migration test holds zero-rate producers, proves owner-only overlapping I/O
+permits, drain, expiry on same-level reincarnation and route conservation.
+Gate186q0atj5ye currently running focused55checks; new regression PASS. Stop
+handler also forwards guarded signal to its owned Popen child before permission
+restoration, with mocked lifecycle regression in next native/runner gate.
+Next finish gates186/187/188, retire only stopped diagnostic child's SST
+payload via qualified catalog-preserving helper, freeze a fresh mixed pair and
+execute both engines unchanged. Do not broaden into unrelated audits. Parent
+M3-M8/common ALL-sub-Rocks causes/M7-M8 and ENOSPC Close remain unfinished.
+
+UPDATE 2026-10-07T19:29Z: mixed185142 still RUNNING with severe owner-progress
+throttling, not normal steady performance. Around790s Axiom falls to~21tx/s;
+CPU~.07cores and ~13MB/s reads/~7MB/s writes reject ordinary saturation.
+Required tier1 incoming-growth waits on staging owner74; deeper optional merge
+share0/rate~25.8MB/s, writepressure200 with flushqueue0/immutables0. Fifteen
+callers wait batch preparation. Dependency is outside tier-feeder slack model.
+Read-only GDB captures retained in packet and diagnostic-receipt.json; Axiom
+performance is contaminated and must be labeled diagnostic. No live settings
+or state overridden. Exact unit/main/native/startticks unchanged below.
+Decision: finish full fixed-duration pair and retain all poor intervals, then
+implement owner-epoch/routing-level scoped progress inheritance with real
+staging/concurrency regression coverage. No edits/builds while either arm is
+live. Matching Rocks control still pending, automatically follows Axiom.
+Parent M3-M8/common ALL-sub-Rocks causes/M7-M8 unfinished; not complete.
+
+UPDATE 2026-10-07T18:52:14Z: sustained relational mixed1B pair RUNNING,
+/mnt/nvme1/axiom-relational-mixed.20261007.185142, user unit
+axiom-ycsb-eval-relational-mixed-185142.service, main4114370/native4114404/
+startticks180954224. No stop request.415files frozen from gate1853lbnnnzb.
+User requested sustained mixed traffic with warmup fully recorded. New protocol:
+same five transaction definitions,16continuous callers, weights45/43/4/4/4,
+600s warmup +1800s measurement,1s per-type cumulative counters/latency/physical I/O.
+No flush/restart at boundary. Existing engine profile SHA
+bcbdf83efc5ba8e431ee6a33b2737505fe74e9b6c1128e62e531f979487cb234 unchanged;
+Axiom cache floor64KiB with pipeline sharing ON. Fresh matching Rocks mixed
+control authorized by new workload request; old60s single-type controls do not
+represent it. TPC-C-style, not compliant; existing single-district Delivery.
+No engine/harness edits/builds until both arms, model/reopen and permissions drain.
+Read-only telemetry supervisor binds each native PID/startticks independently.
+
+Service feedback correction implemented and gated: perDB actual point/scan
+physical-I/O ns/ops are always recorded, including production instrumentationOFF;
+cache hits excluded, admission waits excluded. ScanFoldPolicy observes these
+instead of instrumentation-gated process-global counters. No thresholds/settings
+changed. Baseline deterministic FAIL in both compile modes; coregate181PASS51,
+semantic179PASSboth models/reopens/preflights, snapshot180PASSnamespace+6cases.
+No representative performance acceptance yet. Light read-service property adds
+constant-time sampling without full routing-memory walks.
+
+Mixed qualification: normal mix counted fixtures and read-heavy timed fixtures
+PASSboth engines, exact stored totals/history/reopen;185PASS19runner+6stop+
+5validator guards, reuses unchanged184nativePASS with hashed provenance.182
+history checker failed because it used a terminated empty tuple as prefix; fixed
+to true table prefix.183normal countedPASSboth; tiny timed Rocks fixture reached
+its existing8MiB WBM stall (production WBMoff), timed fixture now read-heavy.
+184wrapper failed only by invoking argparse-based test_snapshot_profile as a
+unittest module; native evidence retained, corrected185does not rerun it.
+
+Rawretirement6j7f63ny PASS18:48:33: only completed superseded relationalsharedread
+38566a24's2734SSTs/169111191552allocated bytes; every other catalog node/extent
+identical, permissions unchanged. Filesystem retirementm77ybcxi PASS18:48:48:
+completed preparedl52_2832 Rocks1087SSTs/141726485442bytes only; both original
+failed and resumedPASScontrol receipts/results/source remain byte-identical.
+Both DBpayloads non-reopenable; original snapshot root always intact. Rawfree
+675831349248B exceeds649422319505B admission (prior observed high-water +extra
+entry-growth estimate using both prior peak single-type rates over2400s;
+conservative experiment estimate, not general bound). Filesystemfree571GB>400GiB.
+
+Prior short Delivery phase overlaps49.171s optional tier2->3 bucket51 merge
+(205470793728workbytes),~82%of its60s;5s rates fall from15.3k to3.0k then recover
+12.8k. This supports compaction timing sensitivity; does not explain every
+Payment gap. All short candidate sources/results/analyses retained. Parent
+M3-M8 semantic proof/comparisons, COMMON causes across ALL sub-Rocks phases,
+Payment/graphadj10 gaps, regression guards, ENOSPC Close hang and remainingM7/M8
+remain unfinished. Next monitor full mixed pair through load/warmup/measurement,
+model/reopen/raw restoration and both calibrations; compare total/per-type and
+rolling rates/latencies, maintenance/cache/memory/cleanup. Do not infer steady
+state solely from elapsed time. Previous entries below are historical.
+
+UPDATE 2026-10-07T17:59Z: NO LIVE BENCHMARK. Relational sharedread38566a24 functionalPASS, permissionrestorePASS, unitinactive/MainPID0/exit0; sampler22039reaped. Combined performance FAILED: load2.654M,new-order25.963k,Payment62.103k,OrderStatus79.898k,Delivery6.767k,StockLevel8.784k; /Rocks1.416/1.866/.792/4.435/.746/3.480. Fullanalysis/report retained. Delivery regresses44.1% versus scanproof and overlaps114.278GB writes; broadfalse-probes15.020/attempt versus1.263prior, actualpointpages5.469versus3.275. Graphsharedreadca20d3fc also failed long-scan/load guards. Neither accepted.
+
+Decision: production policy service feedback is compiled away and process-global when enabled. Next reproduce in existing real-SST accounting fixture with AXIOM_INSTRUMENT=0, then wire perDB actualpoint/scanservicecompletions with unchanged profile, instrumentation flags and policy thresholds. Baseline backup path recorded in /tmp/axiom-policy-service-before-path. No new profiler/control. Parent common causes across ALL below-Rocks phases, Delivery regression, Payment latency/adj10 gap, M7/M8 remain unfinished. Prior entries historical.
+
 # Comprehensive evaluation — ACTIVE
+
+UPDATE 2026-10-07T17:46:51Z: relational shared-read1B RUNNING, /mnt/nvme1/axiom-relational-sharedread.20261007.38566a24, unit axiom-ycsb-eval-relational-sharedread-38566a24.service, main4067446/native4067479/startticks180561318.421 files frozen from gate1764fl3ivf0; unchanged production settings,16modifying/96read-only callers and retained preparedl52_2832 Rocks, no new control. No stop request. No engine/harness edits/builds during measured run. Read-only sampler binds native. Permissions resumption: ordinary sandbox startup fails RTM_NEWADDR; approved escalated execution works. Cleanupjiuzd_7o resumed only after current catalog proved byte-identical to before interruption and helper log absent. receipt-resumed.json PASS17:46:33Z,2822 completed scanproof SST payloads/170270916608B retired, all other catalog nodes/extents identical, raw permissions unchanged, all evidence preserved. Rawfree521931849728B exceeds prior481130708992B admission; filesystem430269911040B exceeds400GiB gate. Original snapshot root preserved.
+
+Graph sharedreadca20d3fc completed functional PASS16:35:14Z/rawrestorePASS/unitinactive/MainPID0/exit0; sampler67510 reaped. Rates/s load2765024.477,vertex796243.689,adj10 214289.452,trav10 142765.778,adj100 59498.214,trav100 16868.523. /iterator .890/.993/1.429/.994/.405/.755; /Rocks1.403/1.804/.877/3.552/.633/3.725. Close2.279220s/reopen32.040898s/finalclose1.475241s,HWM2933808KiB. All model checks pass; overall performance guard FAILED and candidate remains unaccepted. Longscan slowdown overlaps sustained compaction (~4.34GB/s reads+1.36GB/s writes in observed interior). Full graph-shared-read-analysis.json and frozen source/config/output preserved.
+
+Next finish all relational phases/models/reopen/resources, compare against both keyindex and scanproof plus Rocks. Select correction across shared read-I/O, maintenance/fanout and scheduling dependencies from existing graph/Payment/Delivery profiles; no further broad capture. Read-only review identified existing exact immutable_memtable_sets_ zero-list guard (not implemented), and instrumentation-gated ScanFoldPolicy service observations (causal effect on paced jobs not established). Do not turn either into an accepted claim without tests/representative evidence. Parent ALL-sub-Rocks/common causes, regression guards, Payment/adj10, M7/M8 remain unfinished. Previous entries historical.
+
+UPDATE 2026-10-07T16:23:32Z: graph shared-read1B RUNNING, /mnt/nvme1/axiom-graph-sharedread.20261007.ca20d3fc, unit axiom-ycsb-eval-graph-sharedread-ca20d3fc.service, main4055744/native4055779/startticks180061485.421 files frozen from gate1764fl3ivf0; unchanged production settings and retained Rocks graphtefj7, no new control. No stop request. No engine/harness edits/builds during measured run. Read-only resource sampler binds native identity. Scoped retirement5_68psax PASS16:22:43Z: rejected localreadzo4kkz9_2827 SST payloads/170269868032B only; all other catalog nodes/extents identical, raw permissions unchanged, original root/evidence preserved. Raw free523456479232B exceeds prior481130708992B admission; filesystem430566457344B exceeds unchanged400GiB gate. Next monitor all five reads/load/validation/reopen/resources, compare all phases to retained graph0mchdqte and Rocks, then relational guard. Parent common causes, below-Rocks gaps, regression and M7/M8 remain open. Previous entries historical.
+
+UPDATE 2026-10-07T16:23Z: NO LIVE BENCHMARK. Graph all-phase decoder completed PASS16:04:29Z (session47433 reaped): 627161 CPU samples, scheduler waits from middle10% of each phase, 0 lost records, 0 negative paired waits; trace reported3327 out-of-order events. Read I/O dominates off-CPU time in vertex/adj10/trav10/adj100 (99.46/98.87/82.41/96.30%); trav10033.86% plus metadata/allocator locks. Thread-time aggregates are not critical-path seconds. Settled four-run diagnostic geometry explains a major comparability difference from maintenance-heavy original scans, not a universally isolated cause. Payment recent slower result has fewer read/write bytes, so maintenance alone does not explain all regressions. Full reports/evidence retained.
+
+Shared-path candidate now implemented: ReadScanPages serves fully cached pages before FD shard acquisition; ResolveReadCandidates uses published_max_seq from pinned metadata instead of allocator scheduling state and avoids compacting_mutex for already resolved candidates. No capacities/configuration changes. Deterministic before/after tests hold each irrelevant lock and prove independent reads complete; byte/sequence correctness retained. Baseline tests failed on all three waits; after tests pass. Backups ebzmd2zi (scan) and r_t5c93n (resolver), exact incremental evidence in /tmp/axiom-{cache-first,resolve}-{before,after}-*.log. Gate175s0n84rif PASS47 focused tests16:18:30Z; gate1764fl3ivf0 PASS both-engine graph/relational models/reopens/exact production preflights16:19:39Z; gate177eda0puhk PASS namespace isolation/six snapshot models/separate reopens/production preflight16:20:36Z. Session11924 reaped. No performance acceptance claimed yet.
+
+Next executable action: retire only completed rejected localreadzo4kkz9_ direct-child SST payloads with existing qualified helper/catalog preservation receipt, freeze gate176 candidate, run graph and relational1B against retained controls with all-phase/cleanup/resource regression guards. Raw free353456095232B currently below prior conservative481130708992B admission estimate; filesystem430766841856B narrowly above unchanged400GiB gate. Preserve original snapshot root, all traces/source/logs/results, existing controls; no new control/config changes. No stop request. Parent ALL-sub-Rocks/common-causes investigation, Payment/adj10 gaps, relational regression and M7/M8 remain open. Previous entries historical.
+
+UPDATE 2026-10-07T15:49Z: graph common-profile aqo5jjbi full PASS15:48:56Z including raw restoration; native completed all five reads/three validations/reopen by15:39Z, perf finalized its66.03GB scheduler trace afterward. Unitinactive/MainPID0/exit0; sampler1329 reaped. No live benchmark/stop. CPU/wait decoding now running under global flock (script /tmp/axiom-decode-graph-profile.py): all-phase CPU samples, middle10% of each phase for scheduler attribution; full trace retained. Question remains shared I/O vs scan/run processing vs transaction-only bookkeeping. No new control/config changes.
+
+Graph diagnostic rates/s: vertex791594.986,adj10 337370.210,trav10 158627.176,adj100 150935.059,trav100 21359.792. All phases stable4runs [0,1,1,0,2]. Short adjacency4.000run consultations/4.408decodedpages/1.408rounds perrequest versus original14.175/13.678/1.406; originalphase120387743744B writes and276702814208B reads, continuation36864B writes and117858062336Breads while2.25xmorequeries. Continuation is diagnostic, not fresh-load acceptance; geometry and later point-bound source differ. Shortscan interior~14CPUcores,480kphysicalreads/s; longscan~22.48cores/3.10GB/s. Resource-comparison.json preserves allphase quantities; diskstats timing invalidated on any decreasing counter. Payment recent guard still slower despite fewer bytes, so compaction traffic alone is not universal explanation. Existing Payment/Delivery read and key bookkeeping profiles retained; parent bottleneck/regression/M7/M8 work remains unfinished. Previous entries historical.
+
+
+UPDATE 2026-10-07T15:34Z: graph ALL-read CPU/scheduler diagnostic RUNNING, /mnt/nvme1/axiom-graph-common-profile.20261007.aqo5jjbi, unit axiom-ycsb-eval-graph-common-profile-aqo5jjbi.service/main4018234/native4018266/startticks179758640, started15:33:04Z. No stop request. Reuses completed graph0mchdqte1B child, exact five workload loops/96callers/60seconds/production profile; diagnostic rates are not fresh-load acceptance.405frozen files. Small fixture gate5s350s0l native/model/reopen and incomplete-prior/dimension/config/missing-DB rejection checks PASS; decode ownership/event-name issues corrected without workload rerun, status-resumed.json binds original FAIL receipt.123CPU/53131scheduler events,0lost, ReadWorkload stacks verified. Production preflight exact equality. Read-only sampler bound to native. No engine/harness edits/builds during capture. Next finish all five phases, validate/reopen/restore, attribute CPU/offCPU and geometry against existing Payment/Delivery evidence. Parent shared causes and relational regression guards remain unfinished. Prior entries historical.
+
+
+UPDATE 2026-10-07T15:29Z: NO LIVE BENCHMARK. Local estimator zo4kkz9_ completed functional PASS15:13:37Z, raw restoration PASS, inactive/MainPID0/exit0; sampler10429 reaped. Rates/s: load2734273.865, NewOrder24167.383, Payment62673.327, OrderStatus76546.059, Delivery14309.041, StockLevel7756.043. Relative to keyindex .906/.926/.924/.947/1.129/.756; relative to Rocks1.458/1.737/.799/4.249/1.578/3.072. Close.645315s/reopen31.660408s/finalclose.550450s, HWM3024148KiB. StockLevel overlapped maintenance (116434325504B reads/38219337728B writes), unlike prior steady phases; this does not isolate an estimator defect. Overall guard failed, candidate not retained. Analysis/source/output preserved in packet. Exactly database_scan.cpp, test_database_scan.cpp, root CMakeLists restored15:19:45 from scanproof2osq_fdr frozen source after verifying candidate bytes. Existing build binaries still contain rejected estimator until rebuild.
+
+Next: graph continuation CPU/scheduler diagnostic across ALL five read phases using unchanged graph ReadWorkload, retained graph0mchdqte completed1B child, same production settings and no reload/control. New wrapper graph_diagnostic.cpp adds only phase markers/profiler control/existing-db and prior-config guards. Qualification pending. Question: separate scan preparation/merge CPU from I/O waits and maintenance fanout; combine with existing Payment/Delivery profiles before choosing shared-path implementation. Settled continuation geometry means diagnostic rates are not fresh-load acceptance. No graph payload retirement; original snapshot root untouched. Parent ALL-sub-Rocks/common-causes plus relational regression guard and M7/M8 remain open. Prior entries below historical.
+
+
+UPDATE 2026-10-07T15:02Z: local forward-read estimator relational1B RUNNING, /mnt/nvme1/axiom-relational-localread.20261007.zo4kkz9_, unit axiom-ycsb-eval-relational-localread-zo4kkz9.service, main4008403/native4008439/startticks179570429, started15:01:42Z. No stop request.420files frozen; same production settings/16modifying/96read-only callers and retained Rocks preparedl52_2832; no new control. Original snapshot root preserved. No engine/harness edits/builds until full validation/reopen/raw restore. Read-only sampler attached by native identity. Rawfree533042561024B>481130708992B prior observed-admission estimate; filesystemfree497520844800B>429496729600B; no new cleanup.
+
+Candidate changes exactly src/database_scan.cpp plus regression test/CMake relative to completed scanproof2osq_fdr. One returned_records scalar per run cursor supplies observed forward contribution after first results; initial wave and reverse estimator unchanged, existing slabs/readable/file bounds retained. Core172667yaas5 PASS42tests; semantic173y93agplm PASS both-engine models/reopens/preflights; snapshot174y305vc5l PASS namespace+six cases/separate reopens/preflight. All build/test sessions57271/68353 reaped. Snapshot nativeSHA b6f5e2648e572a9796da4b8b4f1c07b36c6ab3946b1bf504742ff624e62700ea. Source backupw9m9j082. Focused reduction5rounds/8pages to3rounds/9pages is mechanism evidence only; representative acceptance pending.
+
+Next monitor all phases of zo4kkz9_, compare every rate/resource/cleanup result to both immediate scanproof2osq_fdr and keyindexvz7aq23r plus Rocks. Do not call higher StockLevel alone a complete win. Scanproof fully functionalPASS but all phases regressed; combined iterator/point-bound performance remains provisional. Snapshotbtcza323 fullPASS and graph0mchdqte positive proof remain, historical controls/comparability explicit. After a retained local-planner candidate, representative graph/snapshot guards remain needed; no new controls. Parent ALL-sub-Rocks/common causes, Payment/graphadj10, unexplained load/Payment slowdown, M7ENOSPCshutdown and remainingM7/M8 still open. Prior entries below historical.
+
+UPDATE 2026-10-07T14:57Z: NO LIVE BENCHMARK. Relational scanproof2osq_fdr completed PASS14:45:08Z, raw restorationPASS; sampler1610 reaped. All model checks/reopen pass, but combined performance is PROVISIONAL: load2696014.905/s(-10.66%keyindex), NewOrder25456.335(-2.46%),Payment62967.854(-7.18%),OrderStatus68279.594(-15.50%),Delivery12100.372(-4.55%),StockLevel9408.099(-8.29%). /Rocks respectively1.438,1.830,.803,3.790,1.334,3.727. Close.739675s,reopen31.567971s,finalclose.573793s,HWM2879816KiB. relational-analysis.json and report appended; source/control/output retained. Source differences from keyindex are exactly nine engine files (iterator + point-bound work); settings/build flags identical except namespace. Do not infer absence of regression from unchanged point-call code.
+
+Shared measurements: OrderStatus fanout18.067vs13.105; one ScanOnce both. Delivery fanout16.170vs14.628, rounds1.366vs1.368. StockLevel7vs14settled runs,5ScanOnce both,35vs70consultations,94.974vs127.738pages,44.673vs81.051decoded, but9.239vs8.742rounds. Rounds include cache work, not equal physical I/O waits. Payment false probes125114vs231645; increased false probes do not explain its slower rate. Load read/write volume961.43/665.74GB versus963.09/666.57GB nearly identical, slower elapsed unexplained. Sampler misses early load; its CPU total is not whole-phase. Existing point-read/key-lock/maintenance evidence remains relevant; no new profiler/control run launched.
+
+Next implementation active: local forward scan contribution estimate. Before source backup /mnt/nvme1/axiom-local-scan-before.20261007.w9m9j082 (source plus newly added regression test/CMake); /tmp/axiom-local-scan-before-path. Focused two-real-run test has4096older records and512in a small young range; requesting200 fromyoung needs5rounds/8pages with unchanged planner (FAILexisting4round upper guard),3rounds/9pages afterfix(PASS), with model checks across changing starts/lengths. Evidence /tmp/axiom-scan-concentrated-{before,after}-test.log. A test config field typo was corrected before the meaningful baseline run; v2build log retains that trail. Runtime source adds one returned_records counter per RunCursor; initial-wave global estimate preserved, subsequent forward page grouping/prefetch uses observed returned fraction. Existing page slabs/file/readable bounds remain caps; reverse uses prior estimate. No new resource knob/constant or production config change. Merge chains can conservatively under-credit contributions; this sizing heuristic never alters visibility.
+
+Core gate172667yaas5 RUNNING under global flock, session57271. Scripts /tmp/axiom-semantic-gate172.py (42targetedchecks), gate173 (both-engine graph/relational models/preflights), gate174 (snapshot/namespace cases) prepared. No measured run active. Next pollgate172, resolve only actual failures, qualify benchmark binaries and test representative effect without new Rocks controls. The bounded round reduction is not a performance acceptance. Snapshotpointbound btcza323 remains fullPASS with six scan improvements; graph0mchdqte proof positive, but relational guards prevent declaring combined performance accepted. Parent ALL-sub-Rocks/common-cause objective, Payment/graphadj10 gaps, load regression, M7shutdown and remainingM7/M8 still open. Prior entries below are historical.
+
+UPDATE 2026-10-07T14:33Z: relational1B scanproof guard RUNNING, /mnt/nvme1/axiom-relational-scanproof.20261007.2osq_fdr, unit axiom-ycsb-eval-relational-scanproof-2osq-fdr.service, main3969480/native3969515/startticks179399011, started14:33:08Z. No stop request.420files frozen from qualified gate170xbwrtb7j. No engine/harness changes/builds until all phases/model/reopen/raw restore finish. Unchanged production settings,16modifying/96read-only callers and retained Rocks preparedl52_2832 (no new control); baseline current Axiom keyindexvz7aq23r. Read-only resource sampler binds this native identity. Parent is common bottlenecks across ALL sub-Rocks phases, not Payment only.
+
+Snapshot pointbound btcza323 fully PASS14:28:23Z, sampler82831 reaped, unitinactive/MainPID0/exit0, raw permissions restored. All16phases/five model checks passed, fixing prior latest-range collapse. Rates: forwardv0/v1/v2=182077.607/189538.123/197782.291; reverse=93149.215/153773.725/187458.497. Historical/Rocks ratios1.155/1.203 and1.158/1.651; prior-Axiom factors2.591/2.501 and4.493/3.650. Getv0/v1/v2=471576.207/468047.686/530317.727; MultiGetkeys599833.193/594959.371/675352.688. Writev0=4416396.993(-4.36% prior),v1=2963829.021(+3.35%),v2=5773733.344(-2.48%),v3=5668646.351(-2.10%). All compared to appropriate retained controls; Rocks latest-range collapse not an ordinary-scan headline.
+
+Snapshot close.692851s,reopen39.040157s,reopenvalidate3.131056s,finalclose.703905s. PeakRSS3075124KiB vsolder2719388KiB(+13.08%); shared-pool catalog and intervening semantic/reopen changes confound isolation. Metadataheap~234.13MB essentiallysame; no claim of exact RSS attribution. Reads3.203TB vs3.739TB; writes1.03836TB vs1.03951TB. OwnSST213964152832B; disk_bytes1.804TB includes other retained DBs. Routing1,502,620,128B/1,311,530,268routes=9.16560bits/entry exfences. Zero duplicate/stale/obsolete/reclamation errors at sampled boundaries. Full snapshot-analysis.json and report bench/workloads/results/20261006-snapshot-throughput.md preserved. A commentary estimate of completed reversev0 near78500 was corrected to final93149; the lower number was in-progress before a late surge.
+
+Cleanup57ac7y4c PASS14:31:40Z: stopped _ikzbq95 only5139SSTs/317270786048B retired after corrected full workload PASS; every other catalog node/extent/validity and permissions unchanged. Its original STOPPED receipt, metadata, TRL, traces/source/results remain, but child is non-reopenable. Diagnostic completion.json closes stale CAPTURING note,644CPU samples/0lost. Original snapshot root preserved. New relational raw-headroom.json read-only check712892219392Bfree vs481130708992B inherited admission estimate; filesystemfree497790910464B>429496729600B.
+
+Next finish full relational guard and compare ALL phases, geometry, cleanup, resource costs against keyindex/Rocks; retain graph0mchdqte proof. Common-cause ledger now has removed iterator restart/unused work and corrected range/point envelope, plus remaining point I/O (Payment/Delivery/property Gets), scan local refill planning, maintenance placement and modifying-key bookkeeping. Existing Payment boundary has17.15GB charged point reads of31.45GB totalprocessreads, with run changes; residual not automatically all compaction. Do not transfer later continuation profile fractions/rates to fresh-load acceptance. Graphadj10 gap, Payment gap, ENOSPC shutdown and remainingM7/M8 are open. All previous active identities below are historical.
+
+UPDATE 2026-10-07T14:10Z: point-bound + iterator-demand snapshot1B replacement RUNNING, /mnt/nvme1/axiom-snapshot-pointbound.20261007.btcza323, unit axiom-ycsb-eval-snapshot-pointbound-btcza323.service, main3950848/native3950900/startticks179261692, runner started14:10:06Z/native14:10:15Z. No stop request.580 files frozen; nativeSHA28967eaee34887f7858b109b1546b925d089886aaea6c58fd636c800cd70d6a3. No engine/harness changes or builds while measured. Same production profile/workload and retained Rocks ide_rx2y; no new control. Root snapshot database unchanged; fresh child namespace. Resource sampler binds native identity; starts after initial load seconds.
+
+Gate1698eno4v0i PASS39 core checks, gate170xbwrtb7j PASS both-engine graph/relational models/reopens/preflights, gate171ouc_l946 PASS namespace isolation +6snapshot cases/separate reopens/exact production preflight. Unchanged runner qualification reused from168 with every runner hash checked. Point-only sequence bound is persisted in v7; strict marker>point deletion and complete-envelope conflict validation preserved. New tests cover compacted old points, same-run newer points, equal-sequence points on recovery, invalid bounds, old metadata, fragment maximum/unknown propagation and prefix trimming. Production configuration unchanged. Docs format updated. Failed _ikzbq95 remains STOPPED; its run-specific stop never applies to this replacement, and its payload/evidence remains retained.
+
+Space receipts e6ay23ef and d9mhgrve PASS: only superseded parallel6tl_fc0q2852SSTs/171448467456B and validationrdcsuel52864SSTs/172018892800B retired. Every other catalog node/extent/validity and permissions preserved. Raw free620333367296B exceeds450629730304B admission; filesystemfree497984233472B exceeds429496729600B. Admission estimate is unchanged, not an engine configuration. No original-root deletion/format/reload.
+
+Next monitor ALL16snapshot phases, five model checks, cleanup/reopen and raw restoration; compare retained Axiom/Rocks with shared-pool accounting caveat. Then representative relational guard using already-qualified gate170 and retained keyindex/Rocks. Graph0mchdqte complete PASS remains evidence; historical snapshot partial gains are NOT full acceptance. Common causes still include iterator restart/refill work, compaction geometry, point I/O in Payment/Delivery/property Gets, and modifying-key bookkeeping. ENOSPC shutdown and remainingM7/M8 open. Prior entries below historical.
+
+UPDATE 2026-10-07T13:55Z: snapshot iterator-demand _ikzbq95 STOPPED at13:39:03Z after latest deleted-range forward scans collapsed to about1-3 requests/s. This is a failed full-workload acceptance attempt; historical scan gains are provisional. Exact agent stop request binds unit axiom-ycsb-eval-snapshot-iteratordemand-ikzbq95.service/main3897597/native3897649/startticks178972380. Guard returned0, native/main exited, tracked EXITED, comparison STOPPED, raw permissions restored. Resource sampler89897 reaped. No live benchmark or pending stop against any replacement. Payload and all evidence retained.
+
+Bounded reproduction added to RangeSeekWork: retain old snapshot, compact range marker together with4096older point records, then seek both directions. Unfixed decoded112pages and failed existing32-page bound. New point-only sequence maximum per run passes this reproduction and the complete snapshot model test (build/test session21376 exit0, /tmp/axiom-range-point-bound-{build,test}.log). Root cause: range marker contributes to record_max_seq, so after compaction a marker cannot prove it is strictly newer than every point using that combined envelope. New point_max_seq tracks actual point emissions through flush, compaction, fragments, trimming and ingestion; metadata v7 persists it. Older metadata conservatively falls back to full envelope. Strict marker>point rule is preserved; no resource/configuration change. Serialization, reopened/equal/newer-point tests and broader targeted qualification remain pending.
+
+Diagnostic packet _ikzbq95/deleted-range-diagnostic retains12second CPU profile (644samples,0lost) and scope. It supports repeated Seek/ScanOnce/page decoding, not a claim that mutex waits are the primary cause. Partial historical forward v0/v1=166089/189139 requests/s and reverse=97943/149977, all above retained Rocks; latest point reads stable. No full snapshot win accepted while deleted-range phase fails. Graph0mchdqte remains complete PASS; snapshot and representative relational guard remain required. Reuse existing Rocks controls; do not rerun them. Original snapshot root remains untouched. Next finish focused correctness/metadata qualification, provide safe raw headroom, freeze and rerun full snapshot once, then relational guard. Common-cause ledger still includes point I/O (Payment/Delivery/graph properties), scan restart/refill work and compaction geometry; remaining M7/M8 and ENOSPC shutdown are open. Prior entries below are historical.
+
+UPDATE 2026-10-07T13:22Z: snapshot1B iterator-demand candidate RUNNING,
+/mnt/nvme1/axiom-snapshot-iteratordemand.20261007._ikzbq95,
+unit axiom-ycsb-eval-snapshot-iteratordemand-ikzbq95.service,
+main3897597/native3897649/startticks178972380, started13:21:53Z. No stop request.
+580 files frozen; no engine/harness edits/builds while active. Namespace adapter
+owns the enclosing raw pool before the DB and releases it after DB destruction;
+same workload loops/model/callers/production configuration, fresh child beneath
+retained root. Original snapshot1B root is untouched. Gate168_ikzbq95 PASS new
+namespace byte-isolation/history/reopen/profile fixture plus all6snapshot cases
+and separate reopens. Runner15/stop6 offline checks PASS. Retained Rocks ide_rx2y
+receipt8527246be4ea883cc70a103e639995652b2eb0fdfa46454fc85270981bd990c3,
+outputd94e2e971f3a9faf8079ad09f98e99424db477273c1296f2a5ec1031ff2cb30b.
+No new control. Automatic read-only raw admission:609501577216B free vs450629730304B
+(two completed reference DB footprints, an experiment estimate not engine config).
+Native starts after runner's identity/headroom checks. Bind read-only sampler.
+
+Graph replacement0mchdqte fully PASS and sampler60382 reaped. Completed rates:
+load3105514.847,Get801700.383,adj10 149981.263,trav10 143612.210,
+adj100 147025.962,trav100 22330.388. Vs prior Axiom:+5.95%,-0.33%,+111.88%,
++121.94%,+68.88%,-0.85%. VsRocks:1.576,1.817,.614,3.573,1.565,4.931x.
+Reopen29.19684s,HWM2833880KiB,reads1.689TB,writes785.260GB, zero stale/duplicate/
+reclamation/obsolete/snapshot errors.8settled runs vs4before; routing9.86157BPE
+vs9.36871 excluding fences. Finalclose1.3083s vs.5447s. Report appended to
+bench/workloads/results/20261007-graph.md. Timing-derived disk latency/queue
+estimates excluded for entire candidate capture because some counters decrease;
+raw observations and original derived JSON retained. Candidate graph proof is
+positive, but snapshot/relational acceptance remains pending.
+
+Scoped retiremento4y6iyom PASS13:16:53Z: superseded perkey2eogyqw9 only2736SSTs/
+165053202432B; allother79029catalog nodes/extents/validity unchanged. Root/evidence/
+metadata preserved. Its completed Delivery profile8dyid15z also EXITED/PASS,
+unit inactive/MainPID0, with full evidence retained. No active diagnostic.
+
+Next monitor all16snapshot phases/five model checks/reopen/raw restore, compare
+with retained Axiom/Rocks, then run representative relational guard against
+retained keyindex/Rocks. Adjacency10 gap, Payment/shared point-read cost,
+geometry/refill variability, ENOSPC shutdown failure and remainingM7/M8 remain
+open. Invalidgraph5b9e88ad remains STOPPED; its stop request does not apply here.
+Previous entries below are historical.
+
+
+UPDATE 2026-10-07T12:58Z: replacement iterator-demand graph1B RUNNING,
+/mnt/nvme1/axiom-graph-iteratordemand-retry.20261007.0mchdqte,
+unit axiom-ycsb-eval-graph-iteratordemand-retry-0mchdqte.service,
+main3883393/native3883426/startticks178821354, started12:56:51Z. No stop request.
+Read-only resource sampler60382 is identity bound. Same qualified gate167 engine,
+413 frozen files, production settings and retained graph Rocks tefj7. Engine/
+harness frozen through model/reopen/raw restoration. No new control.
+
+Headroom receipt raw-headroom.json:616100265984B free; conservative admission
+481130708992B = prior failed candidate peak309345648640B + completed graph
+footprint171785060352B. This is experiment admission, not a changed engine
+capacity or universal space bound. Three scoped retirements PASS:1kh0b5zi removes
+firstgraph2668SSTs/163325149184B;3m1yzism removes stopped invalid candidate4523SSTs/
+288116178944B;6v278j0d removes superseded shared2687SSTs/164658937856B. Each verifies
+all other catalog nodes/extents/validity identical, geometry and permissions
+unchanged. Root snapshot database intact; all evidence/TRL/metadata preserved.
+Old children marked non-reopenable. Original invalid5b9e88ad remains STOPPED;
+its12:47:32 stop request does not apply to replacement.
+
+Next finish replacement all-phase comparison; then representative forward/reverse
+snapshot proof and relational guards. Common Payment point-read/key bookkeeping,
+scan-wave variability and remaining M7/M8 are still open. Previous entries below
+are historical, not active service identities.
+
+
+UPDATE 2026-10-07T12:54Z: iterator-demand graph1B 5b9e88ad STOPPED after shared
+raw pool ENOSPC; not accepted performance evidence. All six workload phases
+finished, but close/reopen did not. The optional tier3 fold exhausted remaining
+space and storage retries blocked close. Starting free309345648640B was
+insufficient. Run-specific agent stop request12:47:32Z binds status/unit/main
+3873509/native3873543/startticks178686843; native/main exited, comparison STOPPED
+12:47:33Z, tracked EXITED, permissions restored root:disk0660, fuser empty.
+Guard returned1 because systemd state failed despite MainPID0; helper now accepts
+failed or inactive only with MainPID0; six offline guard tests PASS, retaining
+identity/timestamp/scope refusals. Sampler66352 reaped. No live measured run.
+
+Candidate source remains qualified and unchanged; validity failure alone does
+not reject it. Repeat once after reclaiming adequate inactive payloads, using
+retained graph Rocks tefj7 (no new control), then test representative snapshot
+forward/reverse and relational guards. Firstgraph SST retirement1kh0b5zi active
+under global lock; original snapshot root and all evidence must remain intact.
+ENOSPC shutdown cancellation/error handling is a separate unresolved M7 issue;
+do not weaken durability to evade it. Common-cause scope still includes graph
+adjacency and historical snapshot scan deficits, synchronous point reads in
+Payment/graph properties, compaction interference, and transaction bookkeeping.
+Parent M3–M8 remains unfinished. Previous RUNNING entries below are historical.
+
+
+UPDATE 2026-10-07T12:39Z: First graph1B pair tefj7 PASS, full report
+bench/workloads/results/20261007-graph.md. Graph adjacency10/100 are below Rocks;
+load, vertex Gets and traversals are above. Iterator-demand candidate5b9e88ad
+RUNNING: unit axiom-ycsb-eval-graph-iteratordemand-5b9e88ad.service,
+main3873509/native3873543/startticks178686843, launched12:34:26Z. No stop.
+Gate166 PASS29 plus final167 both-engine graph/relational fixtures/preflights.
+Frozen engine/harness through final reopen/raw restore; unchanged configuration,
+retained Rocks tefj7, no new control. Read-only sampler66352 active. Parent scope
+is common costs across graph, historical snapshot and relational deficits; Payment
+and remaining M7/M8 stay open. Exact next actions/cleanup receipts/source backup
+are in docs/production/ACTIVE.md. Historical optimization backlog remains closed.
+
+UPDATE 2026-10-07T11:57Z: First authorized graph1B Axiom/Rocks pair RUNNING,
+packet /mnt/nvme1/axiom-graph-first.20261007.tefj7, unit
+axiom-ycsb-eval-graph-first-tefj7.service, main3841789/native3841820.
+Current source matches qualifiedkeyindex; failed latercandidates reverted.
+No stop request; freezeengine/harness across botharms. See production/ACTIVE
+for exact identities, nextactions, unresolved commoncosts and parentM3–M8.
+
+UPDATE 2026-10-07T11:15Z: Current work is the user-prioritized M3–M8 semantics
+and 1B functionality comparisons, tracked in docs/production/ACTIVE.md and
+docs/production/atomic-batch-decision.md. Historical performance backlog below
+is reference only. Current queued-release candidate addresses common modifying
+transaction bookkeeping; Payment remains the sole below-Rocks relational phase
+in qualified keyindexvz7aq23r. Other phases and resource/maintenance costs remain
+acceptance guards. Core gate161tpgmw06a running; no benchmark or stop request.
 
 Parent authorization: user requested a comprehensive durable plan and then
 execution of all of it on 2026-09-23, after completed E/F and the discussion of

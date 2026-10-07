@@ -892,6 +892,9 @@ public:
     // Ownership epoch of the published compaction-owned lazy migration, i.e.
     // the claim that holds the single staging namespace; 0 when none is.
     uint64_t StagingMigrationOwner() const;
+    // The same ownership snapshot, restricted to the level being migrated.
+    // Other levels and a settled migration have no owner for this query.
+    uint64_t StagingMigrationOwner(uint32_t level_idx) const;
 
     // Return the single nonzero integral K target shared by the map. Query FPR
     // is sized from the distinct-hash sketch, not physical version routes.
@@ -948,6 +951,9 @@ public:
     uint32_t GetDurableTailLevelKeff() const {
         return durable_tail_level_keff_;
     }
+    // A single current recovery record, bounded by live level count. Does not
+    // advance the source journal or reserve routing capacity.
+    std::vector<uint8_t> CaptureLayoutRecord();
     // Set a level's field width so bsp+lookahead equals an already-computed
     // contract K.  Used by stable-value bottom commits after exact output count
     // is known; geometry is then re-witnessed from the output hash stream.
@@ -1884,6 +1890,7 @@ private:
     void AppendToSstableSegment(const Layout& lay, uint64_t hash, const std::string& sstable_id);
     bool LoadLayoutFromLogIfPresent(std::vector<LevelConfig>* out_levels);
     bool AppendLayoutLogRecord();
+    std::vector<uint8_t> EncodeLayoutLogRecord(uint64_t epoch) const;
     void RebuildFromLevelConfigs(const std::vector<LevelConfig>& cfgs,
                                  bool enforce_uniform_k = true);
     bool ReplayLegacyCheckpointLog(const std::vector<std::string>& chk_paths,

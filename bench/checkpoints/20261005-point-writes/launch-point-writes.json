@@ -1,0 +1,70 @@
+{
+  "root": "/home/ubuntu/axiom-semantics-point-run.20261005.x9lk3szy",
+  "unit": "axiom-ycsb-semantics-point-x9lk3szy.service",
+  "build": "/home/ubuntu/axiom-semantics-point-qual.20261005.d3xmej5y",
+  "base_commit": "0688b03",
+  "mode": "paced",
+  "release": false,
+  "trl_governor_fpr": "0.05",
+  "fpr5_reference": "/home/ubuntu/axiom-fpr5-run.20261001.44fm254c/growth.growth-44fm254c/runs/axiom-on-growth-44fm254c",
+  "fpr025_reference": "/home/ubuntu/axiom-l0fix-run.20261001.pkljpskx/growth.growth-pkljpskx/runs/axiom-on-growth-pkljpskx",
+  "step": "typed records, Delete GC and independent point-write acknowledgement on main 0688b03",
+  "payback_reference": "/home/ubuntu/axiom-payback-run.20261003.clr6tdyu/growth.growth-clr6tdyu/runs/axiom-on-growth-clr6tdyu",
+  "payback_repeat_reference": "/home/ubuntu/axiom-payback-repeat.20261003.vdpeyybi/growth.growth-vdpeyybi/runs/axiom-on-growth-vdpeyybi",
+  "lifetime_reference": "/home/ubuntu/axiom-lifetime-run.20261003.njqxdgpg/growth.growth-njqxdgpg/runs/axiom-on-growth-njqxdgpg",
+  "lifetime_repeat_reference": "/home/ubuntu/axiom-lifetime-repeat.20261004.vh0o81n9/growth.growth-vh0o81n9/runs/axiom-on-growth-vh0o81n9",
+  "relief_reference": "/home/ubuntu/axiom-relief-run.20261003.ul_6z5ic/growth.growth-ul-6z5ic/runs/axiom-on-growth-ul-6z5ic",
+  "fpr_validator": {
+    "tool": "/home/ubuntu/axiom-semantics-first/bench/checkpoints/20260925-f-and-transitions/validate_phases.py",
+    "tool_sha256": "babdbdb30465e1deaca36673133c50a545363ab71f42cabf679480c530bb940d",
+    "packet_sha256": "0d974741449a8afce47d195ca5beb5235d9bbcaabe66c8f05e80fc1de4ef01a7"
+  },
+  "fold_checker": "corrected (bench/checkpoints/20260930-l0-staging-fix)",
+  "previous": "/home/ubuntu/axiom-derivedfill-run.20261005.u0g9n68f/growth.growth-u0g9n68f/runs/axiom-on-growth-u0g9n68f",
+  "previous_kind": "completed receipt anchor; latest stopped user verified separately",
+  "most_recent_stopped_run": "/home/ubuntu/axiom-semantics-visibility-run.20261005.g4ogsit5/growth.growth-g4ogsit5/runs/axiom-on-growth-g4ogsit5",
+  "stopped_predecessor": {
+    "root": "/home/ubuntu/axiom-semantics-visibility-run.20261005.g4ogsit5/growth.growth-g4ogsit5/runs/axiom-on-growth-g4ogsit5",
+    "request_utc": "2026-10-05T21:02:38Z",
+    "identity": {
+      "unit": "axiom-ycsb-eval-static-phases-growth-g4ogsit5-axiom-on.service",
+      "service_pid": "2161749",
+      "service_start_ticks": "164256248",
+      "ycsb_pid": "2161911",
+      "ycsb_start_ticks": "164263225",
+      "wrapper_pid": "2161908"
+    },
+    "terminal_kind": "explicitly_stopped_not_completed",
+    "stop_request_exhausted": true
+  },
+  "previous_status": {
+    "state": "EXITED",
+    "exit": "0",
+    "validation": "PASS",
+    "permission_restore": "PASS",
+    "finished_utc": "2026-10-05T11:07:09Z"
+  },
+  "original": "/home/ubuntu/axiom-growth-variable.20260927.x0nnr9_k/growth.growth-x0nnr9-k/runs/axiom-on-growth-x0nnr9-k",
+  "c2": "/home/ubuntu/axiom-merge-isolated-run.20260928.g5uh29i0/growth.growth-g5uh29i0/runs/axiom-on-growth-g5uh29i0",
+  "c2_repeat": "/home/ubuntu/axiom-c2-repeat.20260929.3t5nfqc0/growth.growth-3t5nfqc0/runs/axiom-on-growth-3t5nfqc0",
+  "schedule": "M1:1200000,M1:1200000,M1:1200000,M1:1200000,M1:1200000,M1:1200000",
+  "rates": [
+    100000,
+    200000,
+    350000,
+    500000,
+    350000,
+    200000
+  ],
+  "fresh_records": 5000000000,
+  "load_workers": 16,
+  "service_workers": 96,
+  "authorization": "2026-10-05 author: M3-M8 proof of functionality and performance first; continue authorized work to completion. Author explicitly requested stopping g4ogsit5 and rerunning without the rejected barrier at 2026-10-05T21:02:38Z.",
+  "qualified_source_files": 260,
+  "no_stop_request": true,
+  "no_control_rerun": true,
+  "approved_repeat": false,
+  "approved_replacement": true,
+  "fiocal_bracket": false,
+  "parent_evaluation_complete": false
+}

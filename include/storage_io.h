@@ -88,6 +88,9 @@ int stat(const char* path, struct stat* result);
 int statvfs(const char* path, struct statvfs* result);
 int unlink(const char* path);
 int rename(const char* from, const char* to);
+// Immutable-file sharing is supported only between Directory paths. Pool/raw
+// callers receive EXDEV and can copy through the ordinary descriptor API.
+int link(const char* from, const char* to);
 int ftruncate(int fd, off_t size);
 int sync_file_range(int fd, off_t offset, off_t bytes, unsigned flags);
 int posix_fadvise(int fd, off_t offset, off_t bytes, int advice);
