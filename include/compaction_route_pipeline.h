@@ -13,6 +13,7 @@
 #include <mutex>
 #include <thread>
 #include <vector>
+#include "io_retry.h"
 
 
 namespace axiom {
@@ -26,6 +27,7 @@ namespace axiom {
 class CompactionRoutePipeline {
 public:
     struct Batch {
+        IoRetryContext* retry_context = current_io_retry_context;
         std::mutex mutex;
         std::condition_variable completed;
         uint64_t outstanding = 0;

@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "memtable.h"
+#include "io_retry.h"
 
 namespace axiom {
 
@@ -57,6 +58,7 @@ public:
 
 private:
     struct Batch {
+        IoRetryContext* retry_context = current_io_retry_context;
         std::mutex mutex;
         std::condition_variable completed;
         size_t remaining = 0;

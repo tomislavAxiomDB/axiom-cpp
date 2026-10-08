@@ -99,8 +99,10 @@ void MixedAttempt(SemanticEngine& db, const Options& options, Kind kind,
     else Check(status);
 }
 
-Totals MixedRun(SemanticEngine& db, const Options& options, const MixedProfile& profile) {
+Totals MixedRun(SemanticEngine& db, const Options& options, const MixedProfile& profile,
+                uint64_t ordinal_base = 0) {
     const auto callers = options.writers;
+    Require(ordinal_base <= UINT64_MAX - callers, "mixed query sequence exhausted");
     auto counters = std::make_unique<MixedCaller[]>(callers);
     std::atomic<bool> start{false}, cancel{false}; std::atomic<size_t> ready{0};
     uint64_t begin = 0, warmup_end = 0, end = 0;
@@ -110,7 +112,7 @@ Totals MixedRun(SemanticEngine& db, const Options& options, const MixedProfile& 
         jobs.push_back(std::async(std::launch::async, [&, caller] {
             ready.fetch_add(1); while (!start.load(std::memory_order_acquire)) std::this_thread::yield();
             try {
-                uint64_t ordinal = caller;
+                uint64_t ordinal = ordinal_base + caller;
                 for (size_t stage = 0; stage < 2 && !cancel.load(); ++stage) {
                     auto& c = counters[caller]; c.first_ns[stage] = Ns();
                     const auto deadline = stage ? end : warmup_end;
@@ -224,6 +226,7 @@ void ValidateHistory(SemanticEngine& db, const Options& options, const Totals& t
 }
 } // namespace
 
+#ifndef AXIOM_RELATIONAL_MIXED_LIBRARY_ONLY
 int main(int argc, char** argv) {
     struct Redirect {
         std::streambuf* original = std::cout.rdbuf(std::cerr.rdbuf());
@@ -303,3 +306,4 @@ int main(int argc, char** argv) {
         Emit({{"event", "failure"}, {"message", error.what()}}); return 1;
     }
 }
+#endif

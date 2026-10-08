@@ -48,6 +48,12 @@ struct GroupedScanFoldTestPeer {
     static bool WorkersStopped(const Database& db) {
         return db.shutdown_flag_.load(std::memory_order_acquire);
     }
+    static bool WorkersJoined(const Database& db) {
+        if (db.in_flight_compactions_.load() != 0 || db.active_compaction_work_.load() != 0)
+            return false;
+        for (const auto& worker : db.compaction_threads_) if (worker.joinable()) return false;
+        return db.GetCompactionConcurrencyStats().active_range_workers == 0;
+    }
     static auto HoldFinalFlush(Database& db) {
         return std::unique_lock<std::mutex>(db.wal_mutex_);
     }
@@ -414,11 +420,12 @@ void CloseL0(const fs::path& dir,bool required,bool wal) {
         db.Shutdown();
         Require(db.IdleFolds()==0 && axiom::GroupedScanFoldTestPeer::L0Closes(db)==0,
                 "required drain used new optional work");
-        if (required) {
-            Require(db.GetBucketIdAllocator()->GetPhysicalRunCountInTier(0)==0 &&
-                    db.GetBucketIdAllocator()->GetCompleteRunsInTier(1).size()==1,
-                    "close gate blocked required promotion of the final full L0 generation");
-        }
+        const auto memory=db.GetMemtableMemoryStats();
+        Require(memory.active_sets==0 && memory.immutable_sets==0 && memory.prepared_sets==0 &&
+                db.GetMemtablePipelineStats().current_reserved_bytes==0,
+                "close left a memory generation unflushed or reserved");
+        Require(axiom::GroupedScanFoldTestPeer::WorkersJoined(db),
+                "close returned before admitted compaction owners joined");
     }
     config.fold_idle_ms=0;
     axiom::Database reopened(config); Check(reopened,model); reopened.Shutdown();

@@ -537,6 +537,10 @@ struct MemCursor {
     size_t tail_begin = 0, tail_end = 0, tail_capacity = 0;
     uint64_t read_before = UINT64_MAX;
     bool reverse = false;
+    // Borrowed only for this ScanOnce, whose ReadOptions owns the bound.
+    // Refills must use the same end as initial bounded tail selection.
+    const Slice* end_bound = nullptr;
+    uint64_t end_prefix = 0;
     uint32_t group_begin = 0, group_end = 0;
     const MemtableSlot* RecordAt(uint32_t index) const {
         if (merged) {
@@ -553,6 +557,13 @@ struct MemCursor {
         const int cmp = Slice(ra->key, ra->key_len()).compare(Slice(rb->key, rb->key_len()));
         return cmp != 0 ? cmp > 0 : memtable->Sequence(*ra) > memtable->Sequence(*rb);
     }
+    bool TailWithinEnd(const Memtable::OrderEntry& entry) const {
+        if (!end_bound) return true;
+        const MemSpan end{reinterpret_cast<const uint8_t*>(end_bound->data()),
+                          static_cast<uint32_t>(end_bound->size())};
+        const bool below = memtable->EntryKeyBelow(entry, end_prefix, end);
+        return reverse ? !below : below; // lower inclusive, upper exclusive
+    }
     void PreviousGroup() {
         pos = group_end - 1;
         const auto* last = RecordAt(pos);
@@ -565,7 +576,7 @@ struct MemCursor {
         group_begin = pos;
     }
     void ReverseStart() { reverse = true; group_end = count; PreviousGroup(); }
-    bool Advance(ScanWorkspace& ws) {
+    bool Advance(ScanWorkspace& ws, uint64_t& tail_candidates) {
         if (reverse && tail_slot == SIZE_MAX) {
             if (++pos < group_end) return true;
             if (group_begin == 0) return false;
@@ -588,7 +599,8 @@ struct MemCursor {
             if (read_before != UINT64_MAX &&
                 memtable->Sequence(*memtable->RecordAtIndex(i)) >= read_before) continue;
             const auto entry = memtable->EntryFor(i);
-            if (!less(previous, entry)) continue;
+            if (!TailWithinEnd(entry) || !less(previous, entry)) continue;
+            ++tail_candidates;
             if (tail.size() < tail_capacity) {
                 tail.push_back(entry);
                 std::push_heap(tail.begin(), tail.end(), less);
@@ -660,6 +672,7 @@ Database::ScanStats Database::GetScanStats() const {
     s.page_bytes = scan_stat_page_bytes_.load(std::memory_order_relaxed);
     s.memtable_cursors = scan_stat_memtable_cursors_.load(std::memory_order_relaxed);
     s.memtable_tail_records = scan_stat_tail_records_.load(std::memory_order_relaxed);
+    s.memtable_tail_candidates = scan_stat_tail_candidates_.load(std::memory_order_relaxed);
     s.memtable_index_builds = scan_stat_index_builds_.load(std::memory_order_relaxed);
     s.waves = scan_stat_waves_.load(std::memory_order_relaxed);
     s.pages_decoded = scan_stat_pages_decoded_.load(std::memory_order_relaxed);
@@ -918,14 +931,20 @@ public:
     void SeekToLast() override { prefix_.clear(); StartSeek({}, true, true); }
     void Next() override { Step(false); }
     void Prev() override { Step(true); }
-    bool Valid() const override { return status_.ok() && position_ < buffer_.entries.size(); }
+    bool Valid() const override {
+        return !db_->shutdown_flag_.load(std::memory_order_acquire) &&
+            status_.ok() && position_ < buffer_.entries.size();
+    }
     Slice key() const override {
         return Valid() ? Slice(buffer_.Key(position_), buffer_.entries[position_].key_len) : Slice{};
     }
     Slice value() const override {
         return Valid() ? Slice(buffer_.Value(position_), buffer_.entries[position_].value_len) : Slice{};
     }
-    Status status() const override { return status_; }
+    Status status() const override {
+        return db_->shutdown_flag_.load(std::memory_order_acquire)
+            ? Status::ShutdownInProgress("database is closed") : status_;
+    }
 private:
     void SeekTarget(Slice target, bool reverse) {
         if (!target.valid() || target.size() > UINT32_MAX) {
@@ -978,6 +997,10 @@ private:
         reverse_ = reverse;
         status_ = initial_;
         deferred_status_ = {};
+        if (db_->shutdown_flag_.load(std::memory_order_acquire)) {
+            status_ = Status::ShutdownInProgress("database is closed");
+            return;
+        }
         if (!status_.ok() || options_.snapshot.read_before() == 0) return;
         if (options_.iterate_lower_bound && options_.iterate_upper_bound &&
             options_.iterate_lower_bound->compare(*options_.iterate_upper_bound) >= 0) return;
@@ -1655,6 +1678,7 @@ bool Database::ScanOnce(const uint8_t* start_key, size_t start_len, size_t limit
     std::vector<std::shared_ptr<const MemtableSet::MergedOrderIndex>> keep_merged;
     std::vector<MemCursor> mem;
     uint64_t tail_records = 0;
+    uint64_t tail_candidates = 0;
     const uint64_t builds_before = Memtable::OrderIndexBuilds();
     size_t tail_slot = 0;
     const uint64_t start_prefix = Memtable::KeyPrefix(start_key, static_cast<uint32_t>(start_len));
@@ -1742,6 +1766,14 @@ bool Database::ScanOnce(const uint8_t* start_key, size_t start_len, size_t limit
                 MemCursor order;
                 order.memtable = mt;
                 order.reverse = reverse;
+                if (options) {
+                    const auto& end = reverse ? options->iterate_lower_bound : options->iterate_upper_bound;
+                    if (end) {
+                        order.end_bound = &*end;
+                        order.end_prefix = Memtable::KeyPrefix(
+                            reinterpret_cast<const uint8_t*>(end->data()), static_cast<uint32_t>(end->size()));
+                    }
+                }
                 const size_t tail_limit = resolution && resolution->exact_key ?
                     kSlabBytes / sizeof(Memtable::OrderEntry) :
                     std::min(limit, kSlabBytes / sizeof(Memtable::OrderEntry));
@@ -1753,11 +1785,16 @@ bool Database::ScanOnce(const uint8_t* start_key, size_t start_len, size_t limit
                     if (read_before != UINT64_MAX &&
                         mt->Sequence(*mt->RecordAtIndex(idx)) >= read_before) continue;
                     const Memtable::OrderEntry e = mt->EntryFor(idx);
+                    // Reject the end of the requested interval before heap
+                    // selection. Narrow iterators otherwise sort a slab of
+                    // unrelated records from every shard on every refill.
+                    if (!order.TailWithinEnd(e)) continue;
                     if (reverse && !unbounded_start) {
                         const auto* r = mt->RecordAtIndex(idx);
                         if (MemSpanLess(start, MemSpan{r->key, r->key_len()})) continue;
                     } else if (!reverse && start_len != 0 && mt->EntryKeyBelow(e, start_prefix, start))
                         continue;
+                    ++tail_candidates;
                     if (tail.size() < tail_limit) {
                         tail.push_back(e);
                         std::push_heap(tail.begin(), tail.end(), less);
@@ -1770,8 +1807,7 @@ bool Database::ScanOnce(const uint8_t* start_key, size_t start_len, size_t limit
                 tail_records += published - indexed;
                 if (!tail.empty()) {
                     std::sort_heap(tail.begin(), tail.end(), less);
-                    MemCursor c;
-                    c.memtable = mt;
+                    MemCursor c = order;
                     c.entries = tail.data();
                     c.tail_slot = tail_slot - 1;
                     c.tail_begin = indexed;
@@ -2051,7 +2087,7 @@ bool Database::ScanOnce(const uint8_t* start_key, size_t start_len, size_t limit
                 consume(top.key, {r->value, r->value_len()}, top.recency, r->type(), true);
                 if (!merge_status.ok() || result_full()) break;
             }
-            if (c.Advance(ws)) {
+            if (c.Advance(ws, tail_candidates)) {
                 const MemtableSlot* r = c.Record();
                 heap.push(HeapEntry{MemSpan{r->key, r->key_len()},
                                     c.Sequence(*r),
@@ -2085,6 +2121,7 @@ bool Database::ScanOnce(const uint8_t* start_key, size_t start_len, size_t limit
     scan_stat_page_bytes_.fetch_add(pages * kPageBytes, std::memory_order_relaxed);
     scan_stat_items_.fetch_add(out.entries.size(), std::memory_order_relaxed);
     scan_stat_memtable_items_.fetch_add(mem_items, std::memory_order_relaxed);
+    scan_stat_tail_candidates_.fetch_add(tail_candidates, std::memory_order_relaxed);
     scan_stat_disk_items_.fetch_add(disk_items, std::memory_order_relaxed);
     // Configuration-sized counters, updated only on the coverage path. The
     // settled/no-redirect path adds neither an atomic update nor a clock read.

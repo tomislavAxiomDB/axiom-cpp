@@ -11,6 +11,16 @@ void rinne_rt_shutdown(void);
 
 uint64_t rinne_halloc(size_t size);
 void     rinne_hfree(uint64_t handle);
+/* Caller-owned bounded workspace; context moves with its handle. This only
+ * snapshots physical positions and orders items: it never frees a handle.
+ * The caller relinquishes its own reference before calling ordinary hfree.
+ * Concurrent relocation affects ordering effectiveness, never correctness. */
+typedef struct rinne_free_item {
+    uint64_t handle;
+    uint64_t position;
+    void* context;
+} rinne_free_item;
+void     rinne_prepare_frees(rinne_free_item* items, size_t count);
 uint64_t rinne_hrealloc(uint64_t handle, size_t new_size);
 
 size_t rinne_block_size(uint64_t handle);

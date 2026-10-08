@@ -26,12 +26,14 @@
 #include "axiom/iterator.h"
 #include "axiom/slice.h"
 #include "io_account.h"
+#include "io_retry.h"
 #include "memtable.h"
 #include "flush.h"
 #include "flush_service_rate.h"
 #include "scan_fold_policy.h"
 #include "scan_fold_planner.h"
 #include "wal.h"
+#include "wal_flush_coverage.h"
 #include "bucket_metadata.h"
 #include "bucket_id_allocator.h"
 #include "caller_slack.h"
@@ -683,6 +685,7 @@ public:
         uint64_t page_bytes = 0;
         uint64_t memtable_cursors = 0;
         uint64_t memtable_tail_records = 0;
+        uint64_t memtable_tail_candidates = 0; // visible in-range entries considered for tail heaps
         uint64_t memtable_index_builds = 0;
         uint64_t waves = 0;   // batched I/O submissions (first wave + refills)
         uint64_t errors = 0;
@@ -1298,6 +1301,7 @@ private:
     friend struct ScanFoldPolicyTestPeer;
     friend struct StagingMigrationProgressTestPeer;
     friend struct SharedPipelineCacheTestPeer;
+    friend struct ShutdownTestPeer;
 
     // Configuration
     DatabaseConfig config_;
@@ -1522,6 +1526,10 @@ private:
     std::atomic<uint64_t> flush_bps_stamp_ns_{0}; // last successful retirement
     
     // Background flush threads
+    IoRetryContext shutdown_io_;
+    std::atomic<bool> shutdown_complete_{false};
+    std::mutex terminal_compaction_memory_mutex_;
+    std::vector<MemtableBudgetController::WorkspaceReservation> terminal_compaction_memory_;
     std::unique_ptr<FlushSortExecutor> flush_sort_executor_;
     std::vector<std::thread> flush_threads_;
     // Separate from worker termination: close must still flush, finish admitted
@@ -1832,6 +1840,7 @@ private:
 
     // WAL for durability (one per active memtable set)
     std::unique_ptr<WAL> wal_;
+    std::unique_ptr<WalFlushCoverage> wal_flush_coverage_;
     // Path of the WAL segment currently accepting appends. Guarded by
     // wal_mutex_, and it MUST stay that way: CreateNewWAL is a SECOND writer of
     // both this field and next_wal_id_ (it decides whether to reuse an existing
@@ -2108,6 +2117,7 @@ private:
     mutable std::atomic<uint64_t> scan_stat_device_ops_{0};
     mutable std::atomic<uint64_t> scan_stat_memtable_cursors_{0};
     mutable std::atomic<uint64_t> scan_stat_tail_records_{0};
+    mutable std::atomic<uint64_t> scan_stat_tail_candidates_{0};
     mutable std::atomic<uint64_t> scan_stat_index_builds_{0};
     mutable std::atomic<uint64_t> scan_stat_errors_{0};
 
@@ -2355,7 +2365,10 @@ private:
     void CompactionWorkerThread();
     // Scan tiers for one qualifying merge and run it. Returns true if a merge ran.
     bool TryCompactOneTier(int manual_tier = -1, bool rewrite_cohort = false);
-    void ForceFlushImpl(bool close_generation, uint64_t* closed_before);
+    void ForceFlushImpl(bool close_generation, uint64_t* closed_before,
+                        bool terminal = false);
+    void NotifyShutdownIoFailure();
+    void RetireTerminalRouting();
     // A required claim needs the staging namespace held by another migration.
     // Its exact owner inherits progress until that migration releases it.
     void NoteRequiredStagingWait(size_t tier, const char* reason);

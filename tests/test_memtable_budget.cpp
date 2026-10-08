@@ -11,7 +11,7 @@
 
 namespace {
 
-using Controller = axiom::MemtableBudgetController;
+    using Controller = axiom::MemtableBudgetController;
 
 bool Expect(bool condition, const char* message) {
     if (condition) return true;
@@ -22,6 +22,30 @@ bool Expect(bool condition, const char* message) {
 }  // namespace
 
 int main() {
+    {
+        Controller cancelling(128, 128, 64);
+        auto retained = cancelling.Reserve(128);
+        std::atomic<bool> cancel{false};
+        std::promise<void> entered;
+        auto entered_future = entered.get_future();
+        auto admission = std::async(std::launch::async, [&] {
+            bool announced = false;
+            return cancelling.Reserve(128, [&] {
+                if (!announced) { announced = true; entered.set_value(); }
+                return cancel.load(std::memory_order_acquire);
+            });
+        });
+        entered_future.wait();
+        cancel.store(true, std::memory_order_release);
+        cancelling.NotifyAdmissionWaiters();
+        const bool ready = admission.wait_for(std::chrono::seconds(1)) == std::future_status::ready;
+        if (!ready) retained.Reset(); // Never strand the fixture on failure.
+        auto cancelled = admission.get();
+        const auto state = cancelling.GetSnapshot();
+        if (!Expect(ready && !cancelled && state.reserved_bytes == 128 &&
+                    state.live_reservations == 1 && state.grant_count == 1,
+                    "cancelled admission discarded or borrowed an existing owner's charge")) return 1;
+    }
     // 1,024-byte pipeline, 128-byte viable minimum, 64-byte shard/page
     // alignment. Preferred 384-byte generations consume headroom as
     // 384+384+128+128 rather than statically forcing eight 128-byte

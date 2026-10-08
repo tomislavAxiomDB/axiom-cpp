@@ -81,6 +81,7 @@ public:
         void (*done)(void* ctx, const Request& req, int err) = nullptr;
         void* ctx = nullptr;
         uint64_t submit_ns = 0;
+        IoRetryContext* retry_context = nullptr;
     };
     static PageWritePool& Instance() {
         static PageWritePool pool;
@@ -136,14 +137,18 @@ private:
         }
     }
     static int Perform(const Request& r) {
+        IoRetryScope retry_scope(r.retry_context);
         size_t off = 0;
         IoScope io(r.io_class, r.n);
         // Environmental refusals block and retry with the buffer in hand: this
         // is the only copy of these bytes. Bug-class errnos abort here.
         uint64_t attempt = 0;
-        while (off < r.n) {
+        int error = 0;
+        try {
+          while (off < r.n) {
+            if (r.retry_context != nullptr) r.retry_context->ThrowIfFailed();
             if (InjectIoFailure("async-pwrite")) {
-                IoRetryBackoff("async-pwrite", EIO, ++attempt);
+                IoRetryBackoff("async-pwrite", errno ? errno : EIO, ++attempt);
                 continue;
             }
             const ssize_t w = axiom::storage::pwrite(
@@ -165,9 +170,12 @@ private:
             }
             attempt = 0;
             off += static_cast<size_t>(w);
+          }
+        } catch (const IoShutdownError& failure) {
+            error = failure.code().value();
         }
         io.Settle(static_cast<ssize_t>(off));
-        return 0;
+        return error;
     }
     std::vector<std::thread> threads_;
     std::deque<Request> queue_;
@@ -194,12 +202,15 @@ public:
                     IoAccount::Class io_class = IoAccount::kFlushWrite,
                     RecyclePolicy recycle = RecyclePolicy::kDiscardAfterWrite,
                     WriteMode mode = WriteMode::kSequential,
-                    OptionalCompactionIo* optional_io = nullptr)
+                    OptionalCompactionIo* optional_io = nullptr,
+                    IoRetryContext* retry_context = current_io_retry_context)
         : buf_size_(buf_size), io_class_(io_class), recycle_(recycle), mode_(mode),
+          retry_context_(retry_context),
           optional_io_(optional_io), optional_capacity_(optional_io,
               WriterCapacity(buf_size, nbuf)) {
         if (nbuf <= 0 || buf_size == 0 || buf_size % 4096)
             throw std::invalid_argument("page writer requires page-multiple nonempty buffers");
+        try {
         for (int i = 0; i < nbuf; ++i) {
             void* p = MAP_FAILED;
             // ENOMEM is environmental: block and retry (memory frees as
@@ -232,6 +243,10 @@ public:
                 g_learned_depth.load(std::memory_order_relaxed), 1, depth_cap_);
             max_depth_seen_ = depth_limit_;
             (void)PageWritePool::Instance();
+        }
+        } catch (...) {
+            for (uint8_t* p : owned_) (void)::munmap(p, buf_size_);
+            throw;
         }
     }
     ~AsyncPageWriter() {
@@ -271,8 +286,13 @@ public:
     // A zeroed, 4096-aligned buffer to fill. Blocks only when every buffer is
     // still in flight — i.e. only when the device is genuinely behind.
     uint8_t* Acquire() {
+        if (retry_context_ != nullptr && io_class_ == IoAccount::kCompactWrite)
+            retry_context_->ThrowIfCompactionStopped();
         std::unique_lock<std::mutex> l(m_);
         cv_free_.wait(l, [this] { return !free_.empty(); });
+        if (retry_context_ != nullptr) retry_context_->ThrowIfFailed();
+        if (retry_context_ != nullptr && io_class_ == IoAccount::kCompactWrite)
+            retry_context_->ThrowIfCompactionStopped();
         uint8_t* p = free_.back();
         free_.pop_back();
         return p;
@@ -283,6 +303,7 @@ public:
     // write therefore keeps the WHOLE buffer zero without touching its unused
     // suffix. This includes continuation-page headers and final-page padding.
     void Submit(int fd, uint8_t* buf, size_t nbytes) {
+        if (retry_context_ != nullptr) retry_context_->ThrowIfFailed();
         if (mode_ != WriteMode::kSequential)
             throw std::logic_error("positional page writer requires SubmitAt");
         auto permit = optional_io_ ? optional_io_->Acquire(nbytes)
@@ -300,6 +321,7 @@ public:
     // The fd must outlive Drain/destruction. A later offset may complete
     // first; neither publication nor durability may precede Drain.
     void SubmitAt(int fd, uint8_t* buf, size_t nbytes, off_t offset) {
+        if (retry_context_ != nullptr) retry_context_->ThrowIfFailed();
         if (mode_ != WriteMode::kDisjointOffsets)
             throw std::logic_error("explicit offsets require positional writer mode");
         if (offset < 0 || offset % 4096 || nbytes == 0 || nbytes % 4096 ||
@@ -353,6 +375,7 @@ private:
             r.done = &AsyncPageWriter::OnPoolDone;
             r.ctx = this;
             r.submit_ns = PageWritePool::NowNs();
+            r.retry_context = retry_context_;
             PageWritePool::Instance().Enqueue(r);
         }
     }
@@ -372,7 +395,7 @@ private:
         free_.push_back(r.buf);
         --inflight_;
         --submitted_;
-        AdaptLocked(r.n, now);
+        if (!err) AdaptLocked(r.n, now);
         PumpLocked();
         // Notify under the mutex: the destructor and Drain wait on cv_done_
         // and must not observe inflight_==0 while this callback still runs.
@@ -413,6 +436,7 @@ private:
 
     // ---- sequential mode -------------------------------------------------
     void Run() {
+        IoRetryScope retry_scope(retry_context_);
         NameCurrentThreadStack();
         for (;;) {
             Item it{};
@@ -436,9 +460,11 @@ private:
                 // Bug-class errnos abort at the fault site instead. See
                 // io_retry.h for the taxonomy.
                 uint64_t attempt = 0;
-                while (off < it.n) {
+                try {
+                  while (off < it.n) {
+                    if (retry_context_ != nullptr) retry_context_->ThrowIfFailed();
                     if (InjectIoFailure("async-pwrite")) {
-                        IoRetryBackoff("async-pwrite", EIO, ++attempt);
+                        IoRetryBackoff("async-pwrite", errno ? errno : EIO, ++attempt);
                         continue;
                     }
                     ssize_t w = axiom::storage::write(it.fd, it.buf + off, it.n - off);
@@ -453,8 +479,15 @@ private:
                         IoRetryBackoff("async-pwrite", err, ++attempt);
                         continue;
                     }
-                    attempt = 0;
+                    if (w == 0) {
+                        IoRetryBackoff("async-pwrite", EIO, ++attempt);
+                        continue;
+                    }
                     off += static_cast<size_t>(w);
+                    attempt = 0;
+                  }
+                } catch (const IoShutdownError& failure) {
+                    e = failure.code().value();
                 }
                 io.Settle(static_cast<ssize_t>(off));
             }
@@ -484,6 +517,7 @@ private:
     IoAccount::Class io_class_;
     const RecyclePolicy recycle_;
     const WriteMode mode_;
+    IoRetryContext* retry_context_;
     OptionalCompactionIo* optional_io_;
     OptionalCompactionIo::Capacity optional_capacity_;
     std::vector<uint8_t*> owned_;

@@ -412,6 +412,8 @@ void SortedRunReader::PrimePrefetch() {
 }
 
 bool SortedRunReader::RefillBuffer() {
+    if (current_io_retry_context != nullptr)
+        current_io_retry_context->ThrowIfCompactionStopped();
     const auto rf0 = std::chrono::steady_clock::now();
     struct RefillTimer {
         std::chrono::steady_clock::time_point t0;

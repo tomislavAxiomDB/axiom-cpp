@@ -11,6 +11,9 @@
 
 namespace axiom {
 struct DatabaseFileLifetimeTestPeer {
+    static bool Joined(Database& db) {
+        return db.compaction_threads_.empty() && db.in_flight_compactions_.load() == 0;
+    }
     static std::shared_ptr<const BucketMetadata> Pin(Database& db) {
         std::shared_lock<std::shared_mutex> lock(db.bucket_metadata_mutex_);
         for (const auto& [id, metadata] : db.bucket_metadata_)
@@ -113,8 +116,12 @@ void Check(const axiom::DatabaseConfig& config) {
         // The old implementation waits forever here until the reader releases.
         // CTest's bound makes this a deterministic forward-progress regression.
         db.Shutdown();
-        Require(db.CompactionQuiescent() && db.GetCompactionConcurrencyStats().visibility_transitions != 0,
-                "held reader blocked compaction completion");
+        const auto concurrency = db.GetCompactionConcurrencyStats();
+        // Close may leave durable maintenance for reopen. Every admitted
+        // owner must still join while this physical reader remains pinned.
+        Require(Peer::Joined(db) && concurrency.active == 0 && concurrency.active_range_workers == 0 &&
+                    concurrency.visibility_transitions != 0,
+                "held reader blocked compaction owner drain");
         Require(reused, "fixture did not recycle the pinned routing slot");
         Require(fs::exists(old_path) && db.GetObsoleteFileStats().bytes != 0,
                 "obsolete physical data not retained/accounted for held reader");

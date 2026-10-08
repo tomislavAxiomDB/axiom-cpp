@@ -11,8 +11,10 @@
 // publish -> remove; data before metadata; metadata before registration).
 // So the failed step blocks and retries until the environment yields; the
 // stall propagates as ordinary backpressure (tier caps -> pacing -> writers)
-// and everything resumes in order. No process aborts on a failed fsync, no
-// stopped merges, no recovery writes.
+// and everything resumes in order during ordinary operation. Explicit
+// terminal close may instead drain the affected database and report its
+// original error. That path retains durable inputs, joins every borrowed
+// owner, and never reports a successful durability boundary.
 //
 // Retry granularity is the smallest step that is idempotent FROM MEMORY:
 // a raw O_DIRECT write retries with its buffer in hand; a buffered metadata
@@ -28,13 +30,121 @@
 #include "storage_io.h"
 #include <cerrno>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <thread>
+#include <mutex>
+#include <system_error>
 #include <sys/statvfs.h>
 
 namespace axiom {
+
+// A terminal close can report an environmental refusal instead of waiting
+// forever for storage to recover. Ordinary operation retains the retry policy
+// below. This owner must outlive all of its queued requests and their joins;
+// it never stops a shared worker pool or turns a failed write into success.
+class IoShutdownError : public std::system_error {
+public:
+    explicit IoShutdownError(int error)
+        : std::system_error(error, std::system_category(),
+                            "storage refused I/O during terminal close") {}
+};
+
+// A healthy terminal close stops only speculative disk maintenance, after its
+// final memory flush succeeds. This is never an I/O error or a failed write.
+class CompactionStopped : public std::exception {
+public:
+    const char* what() const noexcept override { return "terminal compaction stop"; }
+};
+
+class IoRetryContext {
+public:
+    using TestFault = int (*)(void*, const char*);
+    // Install only while the fixture owns an idle database; callback storage
+    // must outlive every joined request. Production leaves this hook null.
+    void SetTestFault(TestFault fault, void* argument) noexcept {
+        test_argument_.store(argument, std::memory_order_relaxed);
+        test_fault_.store(fault, std::memory_order_release);
+    }
+    int InjectForTesting(const char* site) const noexcept {
+        const auto fault = test_fault_.load(std::memory_order_acquire);
+        return fault ? fault(test_argument_.load(std::memory_order_relaxed), site) : 0;
+    }
+    void NotifyForTesting(const char* event) const noexcept {
+        // A publication notification can arm a later syscall refusal; it is
+        // never itself an I/O failure or a production cancellation boundary.
+        if (InjectForTesting(event) != 0) std::abort();
+    }
+    void BeginClose() noexcept {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            closing_.store(true, std::memory_order_release);
+        }
+        changed_.notify_all();
+    }
+    int error() const noexcept { return error_.load(std::memory_order_acquire); }
+    bool closing() const noexcept { return closing_.load(std::memory_order_acquire); }
+    void RequestCompactionStop() noexcept {
+        if (!closing()) std::abort();
+        compaction_stop_.store(true, std::memory_order_release);
+    }
+    bool compaction_stopped() const noexcept {
+        return compaction_stop_.load(std::memory_order_acquire);
+    }
+    bool terminal_routing_stop() const noexcept { return error() != 0 || compaction_stopped(); }
+    void ThrowIfCompactionStopped() const {
+        ThrowIfFailed(); // an actual storage refusal always takes priority
+        if (compaction_stopped()) throw CompactionStopped();
+    }
+    void RecordCloseError(int error) noexcept {
+        if (!closing() || error == 0) std::abort();
+        int expected = 0;
+        error_.compare_exchange_strong(expected, error, std::memory_order_acq_rel);
+    }
+    size_t retrying_requests() const noexcept {
+        return retrying_.load(std::memory_order_acquire);
+    }
+    void ThrowIfFailed() const {
+        if (const int failure = error()) throw IoShutdownError(failure);
+    }
+    void Wait(int error, std::chrono::milliseconds delay) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        retrying_.fetch_add(1, std::memory_order_release);
+        struct Waiting {
+            std::atomic<size_t>& count;
+            ~Waiting() { count.fetch_sub(1, std::memory_order_release); }
+        } waiting{retrying_};
+        if (!changed_.wait_for(lock, delay, [this] { return closing(); })) return;
+        RecordCloseError(error);
+        throw IoShutdownError(error_.load(std::memory_order_acquire));
+    }
+private:
+    std::atomic<int> error_{0};
+    std::atomic<size_t> retrying_{0};
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    std::atomic<bool> closing_{false};
+    std::atomic<bool> compaction_stop_{false};
+    std::atomic<TestFault> test_fault_{nullptr};
+    std::atomic<void*> test_argument_{nullptr};
+};
+
+inline thread_local IoRetryContext* current_io_retry_context = nullptr;
+
+class IoRetryScope {
+public:
+    explicit IoRetryScope(IoRetryContext* context) noexcept
+        : previous_(current_io_retry_context) {
+        current_io_retry_context = context;
+    }
+    ~IoRetryScope() { current_io_retry_context = previous_; }
+    IoRetryScope(const IoRetryScope&) = delete;
+    IoRetryScope& operator=(const IoRetryScope&) = delete;
+private:
+    IoRetryContext* previous_;
+};
 
 inline bool IoErrnoIsBug(int err) {
     return err == EBADF || err == EFAULT;
@@ -50,6 +160,12 @@ inline bool IoErrnoIsBug(int err) {
 // Announces itself at arm time — a check you cannot observe having run is
 // not a check. Default: inert.
 inline bool InjectIoFailure(const char* site) {
+    if (current_io_retry_context != nullptr) {
+        if (const int error = current_io_retry_context->InjectForTesting(site)) {
+            errno = error;
+            return true;
+        }
+    }
     static std::atomic<long> budget{[] {
         const char* e = std::getenv("AXIOM_INJECT_IO_FAILS");
         const long v = e != nullptr ? std::strtol(e, nullptr, 10) : 0L;
@@ -110,6 +226,7 @@ inline bool InjectIoFailure(const char* site) {
     }
     if (budget.fetch_sub(1, std::memory_order_relaxed) > 0) {
         std::fprintf(stderr, "[io-inject] injected EIO at %s\n", site);
+        errno = EIO;
         return true;
     }
     return false;
@@ -118,7 +235,8 @@ inline bool InjectIoFailure(const char* site) {
 // One blocking-retry step: rate-limited loud logging (attempts 1..4, then
 // every power of two), ENOSPC forensics (statvfs convicted the host once
 // already — f_bavail=391.62 GiB at a refused write, 2026-07-23), exponential
-// backoff 10ms -> 1s cap. The caller loops; this never throws or exits.
+// backoff 10ms -> 1s cap. The caller loops. Only an explicitly closing owner
+// may interrupt the retry; its error must propagate through drain/publication.
 inline void IoRetryBackoff(const char* site, int err, uint64_t attempt,
                            const char* statvfs_path = nullptr) {
     if (attempt <= 4 || (attempt & (attempt - 1)) == 0) {
@@ -141,7 +259,11 @@ inline void IoRetryBackoff(const char* site, int err, uint64_t attempt,
         }
     }
     const uint64_t shift = attempt < 7 ? attempt : 7;
-    std::this_thread::sleep_for(std::chrono::milliseconds(10ull << shift));
+    const auto delay = std::chrono::milliseconds(10ull << shift);
+    if (current_io_retry_context != nullptr)
+        current_io_retry_context->Wait(err, delay);
+    else
+        std::this_thread::sleep_for(delay);
 }
 
 }  // namespace axiom

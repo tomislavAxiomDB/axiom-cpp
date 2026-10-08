@@ -82,6 +82,7 @@ private:
     friend struct TransactionTestPeer;
     friend struct IngestTestPeer;
     friend struct CheckpointTestPeer;
+    friend struct ShutdownTestPeer;
     friend class BackupEngine;
     struct Impl;
     explicit DB(std::shared_ptr<Impl> implementation);
@@ -90,6 +91,7 @@ private:
     void SetTransactionActivationTestHook(std::function<void(bool)> hook);
     void SetIngestTestHook(std::function<void(const char*)> hook);
     void SetCheckpointTestHook(std::function<void(const char*)> hook);
+    void SetShutdownIoTestHook(int (*hook)(void*, const char*), void* argument);
     Status CaptureCheckpointImage(CheckpointImage* image, std::function<void(const char*)>* hook);
     std::shared_ptr<Impl> impl_;
     ColumnFamilyHandle default_;

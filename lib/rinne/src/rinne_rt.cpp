@@ -2,6 +2,7 @@
 #include "pool_allocator.h"
 #include "handle_table.h"
 #include "decommit_queue.h"
+#include <algorithm>
 #include <cstring>
 #include <cstdlib>
 #include <cstdio>
@@ -84,6 +85,24 @@ void rinne_hfree(uint64_t h) {
         return;
     }
     pool().Deallocate(hid(h));
+}
+
+void rinne_prepare_frees(rinne_free_item* items, size_t count) {
+    if (count == 0) return;
+    auto& allocator = pool();
+    for (size_t i = 0; i < count; ++i)
+        if (ish(items[i].handle)) allocator.PrefetchForDeallocate(hid(items[i].handle));
+    for (size_t i = 0; i < count; ++i) {
+        uint64_t packed = 0;
+        const auto h = items[i].handle;
+        // Read each sort key once. A concurrent relocation may make this
+        // snapshot stale, but must never change std::sort's comparator order.
+        items[i].position = ish(h) && allocator.handle_table().try_load(hid(h), &packed)
+            ? packed : UINT64_MAX;
+    }
+    std::sort(items, items + count, [](const auto& a, const auto& b) {
+        return a.position < b.position;
+    });
 }
 
 uint64_t rinne_hrealloc(uint64_t h, size_t sz) {

@@ -1093,6 +1093,7 @@ TRLMap::~TRLMap() {
         Layout* lay = layout_;
         layout_ = nullptr;
         if (lay != nullptr) {
+            if (lay->mig == nullptr) FreeLayoutEntriesInAllocationOrder(lay);
             if (lay->mig != nullptr) {
                 // Defensive: a widen died mid-flight without cleaning up.
                 FreeMigrationState(lay->mig);
@@ -1744,6 +1745,66 @@ size_t TRLMap::ReclaimCompletedMigrationSegments() {
     g_seg_frees.fetch_add(victims.size(), std::memory_order_relaxed);
     for (Chunk* segment : victims) FreeChunkSegment(segment);
     return victims.size();
+}
+
+void TRLMap::FreeLayoutEntriesInAllocationOrder(Layout* lay) noexcept {
+#ifndef AXIOM_TRLMAP_MALLOC_ENTRIES
+    // Terminal-only: the destructor has joined workers and has no readers.
+    // Shared physical stores and unfinished migration retain ordinary frees.
+    // Reuse at most the established one-bit-per-entry transient allowance;
+    // no pipeline loan, future reservation or per-key resident index is added.
+    const auto visit = [lay](const auto& function) {
+        for (const auto& level : lay->levels) {
+            if (!level.storage || level.storage.use_count() != 1) continue;
+            const auto& storage = *level.storage;
+            for (size_t s = 0; s < storage.num_segs; ++s) {
+                Chunk* segment = storage.chunk_segs[s];
+                if (!segment) continue;
+                for (size_t i = 0; i < kChunksPerSeg; ++i)
+                    if (segment[i].entries_handle) function(segment[i]);
+            }
+        }
+    };
+    size_t handles = 0;
+    uint64_t entries = 0;
+    bool overflow = false;
+    visit([&](Chunk& chunk) {
+        if (handles == SIZE_MAX || chunk.elementCount > UINT64_MAX - entries) overflow = true;
+        else { ++handles; entries += chunk.elementCount; }
+    });
+    const uint64_t budget = entries / 8;
+    if (overflow || !handles || handles > budget / sizeof(rinne_free_item)) return;
+    const long native_page = ::sysconf(_SC_PAGESIZE);
+    if (native_page <= 0) return;
+    const size_t page = static_cast<size_t>(native_page);
+    if (handles > (SIZE_MAX - (page - 1)) / sizeof(rinne_free_item)) return;
+    const size_t bytes = ((handles * sizeof(rinne_free_item) + page - 1) / page) * page;
+    if (bytes > budget) return;
+    void* memory = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE,
+                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (memory == MAP_FAILED) return; // Nothing changed; normal Chunk frees remain valid.
+    NameAnonymousVma(memory, bytes, "axiom-trl-retirement");
+    auto* items = static_cast<rinne_free_item*>(memory);
+    size_t count = 0;
+    visit([&](Chunk& chunk) {
+        ::new (&items[count++]) rinne_free_item{
+            TrlEntriesRuntimeHandle(chunk.entries_handle), 0, &chunk.entries_handle};
+    });
+    rinne_prepare_frees(items, count);
+    for (size_t i = 0; i < count; ++i) {
+        // Clear the owning reference immediately before its ordinary free:
+        // no retired Chunk can later free a recycled handle belonging elsewhere.
+        *static_cast<TrlEntriesHandle*>(items[i].context) = 0;
+        rinne_hfree(items[i].handle);
+    }
+    (void)::munmap(memory, bytes);
+    if (PhaseTrace::Enabled())
+        std::fprintf(stderr, "[trlmap-retirement] handles=%zu entries=%llu scratch_bytes=%zu budget_bytes=%llu\n",
+                     handles, static_cast<unsigned long long>(entries), bytes,
+                     static_cast<unsigned long long>(budget));
+#else
+    (void)lay;
+#endif
 }
 
 void TRLMap::FreeLayoutTables(Layout* lay) noexcept {

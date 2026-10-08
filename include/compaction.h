@@ -10,6 +10,7 @@
 #include <system_error>
 #include <optional>
 #include "bucket_metadata.h"
+#include "memtable_budget.h"
 
 namespace axiom {
 
@@ -407,7 +408,11 @@ std::optional<BucketMetadata> CompactRuns(
     // including a single bottom run. Reuse one logical value through a fresh
     // physical generation; exact streaming retirement preserves the level.
     // The caller claims the entire tier and supplies publication callbacks.
-    bool rewrite_cohort = false);
+    bool rewrite_cohort = false,
+    // Retain this admitted reservation after terminal failure until the
+    // partially mutated routing map physically retires. Must not throw.
+    const std::function<void(MemtableBudgetController::WorkspaceReservation&&)>&
+        retain_terminal_workspace = nullptr);
 
 // First key of an sstable file (partition-splitter source; empty on error).
 std::vector<uint8_t> SstableFirstKey(const std::string& sst_path, uint32_t record_format = 1);

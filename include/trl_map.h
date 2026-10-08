@@ -1928,6 +1928,7 @@ private:
     // bitmap. Does not touch MigrationState. Safe only after no reader can hold
     // the snapshot (post-grace-period, destructor, or never-published).
     static void FreeLayoutTables(Layout* lay) noexcept;
+    static void FreeLayoutEntriesInAllocationOrder(Layout* lay) noexcept;
     // Drops staging level-store references and frees the changed level's
     // authority array. Shared stores survive in any published successor.
     static void FreeMigrationState(MigrationState* mig) noexcept;

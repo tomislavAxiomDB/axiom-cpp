@@ -153,9 +153,12 @@ struct DB::Impl {
     Status registry_error;
     std::atomic<bool> ingest_recovery_required{false};
     bool closed = false;
+    std::atomic<bool> close_requested{false};
+    Status close_status;
     Impl(Options opts, std::string directory) : options(std::move(opts)), registry(std::move(directory)) {}
     Status Ready() const {
-        if (closed) return Status::ShutdownInProgress("database is closed");
+        if (close_requested.load(std::memory_order_acquire))
+            return Status::ShutdownInProgress("database is closing or closed");
         if (ingest_recovery_required.load(std::memory_order_acquire))
             return Status::Incomplete("external publication requires reopen");
         return registry_error;
@@ -655,12 +658,18 @@ Status DB::IngestExternalFile(const ColumnFamilyHandle& family, const std::strin
       catch (const std::system_error& error) { return Status::FromError(error.code()); }
 }
 Status DB::Close() {
+    // Reject new calls and wake a refused I/O before waiting for an active
+    // Flush/Put's family lease. Physical retirement still begins only after
+    // all such callers have left, under exclusive family ownership below.
+    impl_->close_requested.store(true, std::memory_order_release);
+    impl_->engine->shutdown_io_.BeginClose();
     std::unique_lock<std::shared_mutex> lock(impl_->families);
-    if (impl_->closed) return Status::OK();
+    if (impl_->closed) return impl_->close_status;
     impl_->closed = true;
     impl_->transaction_locks.Close();
-    try { impl_->engine->Shutdown(); return Status::OK(); }
-    catch (const std::system_error& error) { return Status::FromError(error.code()); }
+    try { impl_->engine->Shutdown(); }
+    catch (const std::system_error& error) { impl_->close_status = Status::FromError(error.code()); }
+    return impl_->close_status;
 }
 Status DB::CompactRange(std::optional<Slice> begin, std::optional<Slice> end) {
     return CompactRange(default_, begin, end);
@@ -856,6 +865,10 @@ void DB::SetIngestTestHook(std::function<void(const char*)> hook) {
 void DB::SetCheckpointTestHook(std::function<void(const char*)> hook) {
     std::unique_lock<std::shared_mutex> lock(impl_->families);
     impl_->checkpoint_test_hook = std::move(hook);
+}
+void DB::SetShutdownIoTestHook(int (*hook)(void*, const char*), void* argument) {
+    std::unique_lock<std::shared_mutex> lock(impl_->families);
+    impl_->engine->shutdown_io_.SetTestFault(hook, argument);
 }
 
 Status Transaction::Buffer(const ColumnFamilyHandle& family, Slice key, Slice value, WriteKind kind) {

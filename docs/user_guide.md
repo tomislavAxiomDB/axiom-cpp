@@ -85,9 +85,11 @@ selecting a supported workflow.
 
 With WAL disabled, acknowledged data can still reside only in memory. `Flush()`
 publishes the current memtable data, and graceful `Close()` flushes accepted data
-and drains required maintenance. Neither is a substitute for the deferred
-crash/power-loss qualification. The representative semantic benchmarks explicitly
-use WAL-off mode for both engines.
+and joins admitted background work. Unfinished disk compactions may stop with
+their durable recovery inputs preserved. Neither operation substitutes for the
+deferred crash/power-loss qualification. Inspect the returned Close status;
+storage failure must not be treated as successful durability. The representative
+semantic benchmarks explicitly use WAL-off mode for both engines.
 
 `WriteOptions::no_slowdown` returns `Busy` before installation/logging when write
 admission would wait. It is not an execution deadline. Lock timeouts govern

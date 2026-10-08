@@ -110,6 +110,7 @@ add_library(axiom_core STATIC
     src/database_scan.cpp
     src/database_cache.cpp
     src/wal.cpp
+    src/wal_flush_coverage.cpp
     src/write_batch.cpp
     src/range_tombstone_codec.cpp
     src/dump_metadata.cpp
@@ -301,6 +302,31 @@ if(BUILD_TESTING)
     add_test(NAME database_snapshots_streaming COMMAND test_database_snapshots)
     set_tests_properties(database_snapshots database_snapshots_streaming PROPERTIES TIMEOUT 120)
     set_tests_properties(database_snapshots_streaming PROPERTIES ENVIRONMENT "AXIOM_ROUTE_STREAMING=1")
+    add_executable(test_database_scan_bounds tests/test_database_scan_bounds.cpp)
+    target_link_libraries(test_database_scan_bounds PRIVATE axiom_core)
+    add_test(NAME database_scan_bounds COMMAND test_database_scan_bounds)
+    set_tests_properties(database_scan_bounds PROPERTIES TIMEOUT 120)
+    add_executable(test_database_io_close tests/test_database_io_close.cpp)
+    add_executable(test_wal_flush_coverage tests/test_wal_flush_coverage.cpp)
+    target_link_libraries(test_wal_flush_coverage PRIVATE axiom_core)
+    target_link_options(test_wal_flush_coverage PRIVATE "-Wl,--wrap=fsync")
+    add_test(NAME wal_flush_coverage COMMAND test_wal_flush_coverage)
+    set_tests_properties(wal_flush_coverage PROPERTIES TIMEOUT 90)
+    target_link_libraries(test_database_io_close PRIVATE axiom_core)
+    add_test(NAME database_io_close COMMAND test_database_io_close)
+    set_tests_properties(database_io_close PROPERTIES TIMEOUT 90)
+    add_test(NAME database_io_close_compaction_data COMMAND test_database_io_close async-pwrite)
+    add_test(NAME database_io_close_compaction_journal COMMAND test_database_io_close stream-route-write)
+    add_test(NAME database_io_close_compaction_fragment COMMAND test_database_io_close async-pwrite --durable-fragments)
+    add_test(NAME database_io_close_compaction_active_routes COMMAND test_database_io_close stream-route-write --active-routes)
+    add_test(NAME database_close_compaction_stream COMMAND test_database_io_close healthy-stop)
+    add_test(NAME database_close_compaction_fragment COMMAND test_database_io_close healthy-stop --durable-fragments)
+    add_test(NAME database_close_compaction_active_routes COMMAND test_database_io_close healthy-stop --active-routes)
+    set_tests_properties(database_io_close_compaction_data database_io_close_compaction_journal
+        database_io_close_compaction_fragment
+        database_io_close_compaction_active_routes
+        database_close_compaction_stream database_close_compaction_fragment database_close_compaction_active_routes
+        PROPERTIES TIMEOUT 240)
     add_executable(test_compaction_versions tests/test_compaction_versions.cpp)
     target_link_libraries(test_compaction_versions PRIVATE axiom_core)
     add_test(NAME compaction_versions COMMAND test_compaction_versions)
@@ -506,7 +532,7 @@ if(BUILD_TESTING)
         typed_flush_metadata_commit typed_parallel_flush_metadata_commit
         PROPERTIES TIMEOUT 30)
 
-    foreach(flush_test async_page_writer flush_executor_coordinator flush_witness_coordinator flush_range_writer parallel_flush flush_workspace)
+    foreach(flush_test async_page_writer io_retry_close flush_executor_coordinator flush_witness_coordinator flush_range_writer parallel_flush flush_workspace)
         add_executable(test_${flush_test} tests/test_${flush_test}.cpp)
         target_link_libraries(test_${flush_test} PRIVATE axiom_core)
         add_test(NAME ${flush_test} COMMAND test_${flush_test})
@@ -674,6 +700,10 @@ if(BUILD_TESTING)
     )
     target_link_libraries(test_rinne_memory_stats PRIVATE rinne_rt)
     add_test(NAME rinne_memory_stats COMMAND test_rinne_memory_stats)
+    add_executable(test_rinne_batch_free tests/test_rinne_batch_free.cpp)
+    target_link_libraries(test_rinne_batch_free PRIVATE rinne_rt)
+    add_test(NAME rinne_batch_free COMMAND test_rinne_batch_free)
+    set_tests_properties(rinne_batch_free PROPERTIES TIMEOUT 120)
 
     add_executable(test_handle_table_dense_reuse
         tests/test_handle_table_dense_reuse.cpp

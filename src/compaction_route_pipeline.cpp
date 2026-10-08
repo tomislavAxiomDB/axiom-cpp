@@ -376,6 +376,7 @@ void CompactionRoutePipeline::WorkerMain() {
 }
 
 void CompactionRoutePipeline::Execute(const WorkItem& item, bool helper) {
+    IoRetryScope retry_scope(item.batch->retry_context);
     // Borrowed children own one physical CPU/wall/occupancy interval. Nested
     // cooperative calls, if any, remain serial inside that same interval.
     RouteWorkerScope worker_scope(this, helper);

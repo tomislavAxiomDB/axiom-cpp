@@ -1,3 +1,381 @@
+UPDATE 2026-10-08T04:55Z: user requested committing the current tested
+implementation and continuing principled latency investigation. This authorizes
+the current Close behavior with its reported discarded-output cost; it does not
+establish a net performance win. Candidate013003 remains native/recovery PASS,
+and the slower warmup/load, repeated compaction work and tail gaps remain open.
+No benchmark is running, no configuration changed, and no control rerun is
+planned. Next use the retained mixed CPU/wait attribution to identify repeated
+work or avoidable dependencies in the common read-I/O path, qualify the specific
+fix, then measure a representative candidate including maintenance and lifecycle.
+The parent M3-M8 objective remains unfinished. Earlier entries are historical.
+
+UPDATE 2026-10-08T02:29Z: current latency/reclamation implementation is
+reviewable; native candidate013003 COMPLETE PASS02:18:01Z. No live benchmark,
+stop request, native, sampler, supervisor or watch. Unitinactive/dead/MainPID0;
+main159230/native159266/sampler159405 gone; supervisor80891/watch46224 reaped0.
+Rawroot:disk660 restored.465manifestfiles/395qualifiedsources/14libs match.
+999561142-entry load377.698s; warm10757855commits/17929.651s^-1;
+measurement35156138commits/19531.138s^-1, +0.3415%accepted224243/2.0231xRocks.
+All40min45913993commits/19130.792s^-1, -3.0793%prior47372762; slowerwarm/load
+must remain in conclusions. Current StockLevelp99=18.874ms/overallp99=8.389ms;
+Paymentp99=.868ms; StockLevelmean7.367ms stilltrailsRocks6.117. EndBPE9.209751
+exclfences/RSS3.54739GiB/CPU8.59985cores; FPRtarget.05, independentnegativeFPR
+notmeasured. Native loaded/updated/reopened aggregate+10000relation samplesPASS.
+ActiveClose.868886s, stop->join.103195s, reopen42.474980s/finalClose.858640s
+(alsoactive). HOWEVER fasthealthyClose discards partial compaction progress:
+reopen reclaimed841files/26708790659B, and read-only finalcatalog proves635
+bucket50files/20392200545B uncommitted remain afterfinalClose. Rawfree606031839232B.
+Do NOT call this a net performance win or accept the healthy-close policy yet.
+Actual I/O-error cancellation/retention foundation and prior224243 scan/free
+latency result remain separately qualified. Finaldelta52iej0dg20/20+finiteIO and
+workload_dzi5hhhPASS; priorcorevsjpx0u1 remains61/62 with its final-layout failure
+repaired/passed in delta. No repeated control/config tuning/commits.
+Behavior decision pending: accept fasthealthyClose with measured discarded/repeated
+work, or keep draining admitted merges and build durable streaming resume before
+accepting fastClose. Existing progressive_fragments explicitly excludes inline
+whole-level streaming; toggling it is unsafe and configuration remains unchanged.
+A new durable producer/route/source resume protocol is distinct additional work.
+AGENTS.md148-149 rejects gains moved into cleanup/recovery; ask before accepting
+this measured tradeoff. Report bench/workloads/results/20261008-terminal-close.md
+and packetREPORT.md include full method/costs/limits. Earlier pre-M7 latency report
+remainsqualified. ParentM3-M8 incomplete; allnewchangesuncommitted,7b391e8 intact.
+Earlier entries historical.
+
+UPDATE 2026-10-08T01:57Z: representative candidate013003 still RUNNING,
+same unit/main159230/native159266/sampler159405; supervisor80891/watch46224
+active. Source frozen, no stop request. Load999561142 entries PASS377.698s,
+2646455.843/s (5.81% slower than accepted224243 load). Loaded model sampled
+10000 keys PASS. Warmup10757855commits/600s (~17929.76/s), below previous
+20560.29/s; do not hide it. Measurement now616.33s/12051729commits=19553.94/s,
+provisional. Heavy compaction window around measurement4min fell~7.4-8.7k/s;
+recorded40s resource window13.18cores/5.579GB/sread/2.890GB/swrite. Recovered
+20-21k/s; all windows retained. This is not the former near-idle stall. Final
+performance, Close/reopen/actual active work, routing/memory/I/O, native model
+validation and permission restoration still pending. Next keep monitoring every
+40-50s through full1800smeasurement, then analyze with /tmp/axiom-compare-terminal-close.py
+against224243 and retainedRocks194650. ParentM3-M8 unfinished, changesuncommitted.
+Earlier entries historical.
+
+UPDATE 2026-10-08T01:31Z: final-delta 52iej0dg PASS01:28:08Z,20/20 plus
+four finite coverage and four finite data I/O retries. Prior core vsjpx0u1 remains
+explicit61/62; its sole final-layout assertion repaired and passed in this delta.
+Equivalent-engine workload _dzi5hhh PASS01:29:46Z: counted/timed full fixture
+models/history/reopen, both production preflights, diagnostic continuation,
+runner/stop safeguards. Native sources now frozen for representative candidate
+/mnt/nvme1/axiom-relational-terminal-close.20261008.013003, RUNNING since01:30:12Z.
+Tracked unit axiom-ycsb-eval-relational-terminal-close-013003.service;
+main159230/native159266(startticks183341934)/sampler159405. Resource supervisor
+session80891 and progress watch46224 must be reaped after completion. No stop
+request. Raw pool unchanged, direct first2TiB nvme2n1, unique child namespace;
+raw admission861535207424Bfree>=649422319505Brequired, FS547586269184Bfree.
+Profile SHA bcbdf83efc5ba8e431ee6a33b2737505fe74e9b6c1128e62e531f979487cb234,
+all allocator/workers/cache/FPR/geometry/memory/storage settings preserved.
+999561142-entry fresh load then600swarm+1800smeasure, all windows retained,
+Rocks194650 control reused without rerun. Source/headers/tests/bench/rinne frozen;
+docs may update. Next monitor every40-50s, verify updated/reopened model, Close
+stop/join receipts, resources/full I/O/reopen/rework and actual routing scratch;
+compare against acceptedpre-M7 candidate224243 AND retainedRocks194650. Use
+/tmp/axiom-compare-terminal-close.py plus analyze_relational_mixed.py; do not
+claim a quiet Close proves the active-fold improvement. Qualifying logic passed,
+new representative performance still pending. Changes uncommitted/7b391e8
+intact, parentM3-M8 unfinished. Earlier entries historical.
+
+UPDATE 2026-10-08T01:24Z: core vsjpx0u1 completed 61/62 PASS (full scan
+112.62s). Sole failure was the known optional-close fixture requiring final
+L0->L1 promotion. Replaced that layout assertion with zero memory owners and
+pipeline reservations, joined compaction owners, and unchanged full reopen model.
+WAL coverage publication now uses existing per-owner retry/backoff; explicit
+Close wakes a foreground Flush held in its metadata publication retry. Coverage
+bound clamps at the record-format exclusive maximum after rejected exhausted
+reservations. Added persistent metadata-refusal test and finite retry checks.
+Focused final-delta 52iej0dg RUNNING/session38893; native source frozen. Combined
+qualification will retain the prior 61/62 result explicitly, not relabel it PASS.
+Next finish final delta, bounded equivalent-engine workload/reopen and production
+preflights, then prepare/execute a fresh 1B candidate against retained Rocks194650.
+No configuration changes, production run, stop request or new commit. Measured
+224243 result remains pre-M7. Parent M3-M8 remains unfinished. Earlier entries
+historical.
+
+UPDATE 2026-10-08T01:15Z: final terminal-close gatevsjpx0u1 RUNNING/session19560,
+source frozen. Previous expanded coreyyzja4il completed57/59PASS; fullscan PASS,
+failed durable-fragment stop boundary and physical-reader fixture's obsolete
+whole-cascade assertion. Fragment boundary now observes explicit healthy stop;
+error and healthy raw routing observers both retain map+actual charges until
+Database destruction (included in benchmark Close). Memory observers now span
+failed Shutdown too; final destruction helper proves zero route/workspace debt
+after observers leave. Physical-reader/fused/concurrent-reader tests require
+joined owners while retaining byte/reclaim/reopen checks. Cold Shutdown receipts
+record actual stop/join timestamps, active work and retained workspace bytes.
+New gate includes normal59 plus fused/reader/optional-close cases (62total).
+Known next small corrections before workload qualification: older optional-close
+fixture still assumes forced final L0->L1 promotion; change that implementation
+assumption to zero memory owners/full reopen model. New WAL coverage publication
+must use existing per-owner ordinary retry/backoff and explicit-close error wake
+rather than a bare metadata I/O exception; add its held-refusal test. These are
+scoped contract corrections, not resource/configuration changes. Do not edit
+native sources during the active frozen gate. New performance remains unaccepted;
+prior224243 latency/throughput PASS is pre-M7. No production run/stoprequest.
+Next finish native gate, apply the targeted corrections, focused final lifetime/
+WAL retry + workload gates, then production-scale candidate against retainedRocks.
+Changes uncommitted;7b391e8 intact. ParentM3-M8 remains unfinished. Earlier entries
+historical.
+
+UPDATE 2026-10-08T01:02Z: latency/Close request remains active; no pause or stop.
+Active-route failure recovery y2ygo60k PASS00:37:57Z, full12,582,912-key model,
+actual route mutations before journal refusal. Core2_yjjwb9 passed46/48; only
+pool + small-cache recovery failed after successful ForceFlush/_exit because
+new nonempty-WAL guard was too broad (fullscan PASSED92.85s).
+Correction adds durable checksummed exclusive flush coverage captured before
+memory sealing from CompletedBefore; read-only bounded record validation refuses
+uncovered/truncated logs and retires only fully proven logs. Gateo5wm7t8s
+PASS00:56:37Z,12/12: both pool recovery regressions fixed, coverage corruption,
+sequence zero/out-of-order/empty/deletes, failed sync, unfinished writer and all
+small failed-close compaction/independence/memory cases pass. Replay still deferred.
+Healthy active-fold stop now implemented separately from real I/O errors:
+request only after final forced flush, drain submitted work/owners, preserve
+sources and durable fragments, retain routing observer lifetime and actual
+charges until destruction (timed Close includes destruction). Current gate
+5bevovit RUNNING/session4219, streaming/durable/active-mutation held-worker tests,
+including concurrent memory observation and full recovery. Not yet accepted.
+Production settings unchanged. Next finish this gate, normal core/workload
+regression, then representative lifecycle/performance using retained Rocks control;
+measure reopen/rework costs, not merely short Close. Earlier candidate224243
+PASS performance remains separately qualified pre-M7. All changes uncommitted;
+7b391e8 intact. No production benchmark or stoprequest. Earlier entries historical.
+
+UPDATE 2026-10-08T00:36Z: complete bounded M7-close gatew331yb4k PASS00:32:19Z,
+9/9 including foreground Flush/Put lease drain, immutable/memory admission wake,
+sticky error, WAL byte preservation/safe Open refusal, independent DB, full2.1M
+key streaming data/journal + durable-fragment recovery and route/workspace debt.
+Manual compaction now preserves original downstream error after terminal wake.
+All production settings unchanged. Full M7/M0-M2 NOT complete; WAL entry replay,
+rotation retention and WAL-own error handling remain explicit deferred gaps.
+Active-overlap fixture y2ygo60k RUNNING/session92758: existing~12M crash-fixture
+scale, must observe applied route mutation while producers remain active BEFORE
+journal refusal. This is required lifetime coverage, not a performance run.
+Next finish overlap gate then normal core/workload regression and production
+scale healthy lifecycle/performance check. Prior candidate224243 performance
+PASS remains pre-M7 and separately qualified. New changes uncommitted;7b391e8
+baseline intact. No production benchmark/stoprequest; raw root:disk660.
+Earlier entries historical.
+
+UPDATE 2026-10-08T00:17Z: latency request remains active; user status request
+was answered without stopping work. Measured candidate224243 still PASS, see
+23:34Z below. Subsequent M7 error-close draft is UNCOMMITTED and not part of
+that performance result. Per-DB/request retry contexts, terminal drain/error
+propagation and retained partial-workspace ownership implemented. Owner gate
+oydskndl PASS23:46:54; integrationc910d62_/fsbsrmwh FAIL exposed iterator reuse
+and pre-existing absent WAL entry replay, not a validated recovery result.
+Retention gate r4n1ez37 PASS00:14:30: /dev/full both writer modes, background
+flush refusal, sticky error Close, iterator shutdown, every unpublished point
+record retained in WAL, safe Open refusal without changing WAL bytes, independent
+DB full model/reopen. WAL replay is explicitly deferred by plan2.2; startup now
+refuses nonempty surviving logs before cleanup/new WAL, even with WAL-off.
+No automatic unpublished-record recovery claim; rotation/retention and WAL-own
+failure hardening remain M0-M2. Production configuration unchanged.
+Current core build/fault gate m5omwyjr RUNNING, session1097; bounded correctness
+fixture injects after real source-prefix retirement, separately async-pwrite and
+stream-route-write, then full durable tombstone/empty-value scan recovery and
+route/workspace debt drain. Candidate is not accepted until this passes.
+Next verify that fragment gate, fix only evidence-backed failures, then foreground
+Flush/Close error wakeup and normal core/workload regressions. Healthy active-fold
+pause remains separate and unchanged; no general M7 completion claim. No live
+production benchmark, no stoprequest; raw root:disk660. Commit7b391e8 intact.
+Earlier entries historical.
+
+UPDATE 2026-10-07T23:34Z: candidate224243 COMPLETE PASS, native/updated/reopened
+validatorsPASS, rawroot:disk660 restored. Unitinactive/dead/MainPID0/exit0;
+main17703/native17765/sampler17850 gone; resourcesupervisor73168 and watch49932
+reaped0. No active benchmark or stoprequest. All frozen manifest files and
+qualified engine/harness source hashes verified unchanged through completion.
+~1B fresh load356.959s/2800215.155/s; warm600.004s/12336257commits=20560.295/s;
+measurement1800.006s/35036505commits=19464.659/s, +5.675% priorAxiom194650,
+2.0162x retainedRocks194650. All2400s47372762commits. StockLevel mean8.455->7.349ms,
+p99upper33.030->18.874ms (-13.08%/-42.86%); allp99upper9.175->8.389ms (-8.57%).
+Fourotherp99boundsunchanged; Deliverymean+1.91%, OrderStatus+.11%; raremaxima
+forfourtypes worsened52-66ms. These remain limitations, not auniformlatencywin.
+RSS3.48354GiB vs3.49072prior; mixedCPU8.70577vs8.93305cores. MixedI/O1.70355TB
+reads/.535768TBwrites, increasedpercommit~7.78%/8.50%; reportincludesfullprocess
+cost and differingmaintenanceoverlap. Min1s5443.91/s, nozero; min60s8722.12/s.
+Close.601174275s/reopen43.839964034s/finalClose.534456200s; no producerbody
+atmainclose (lastbucket49ended~30.33sbefore); do notclaim22.73->.60causally.
+Global-orderquietdiagnostic8dzamn0d previouslyPASS.472/.425s vs.646/.641s.
+Candidateclose scratch38.83MB fits170.17MB allowance; configfixedthroughout.
+Finalroutes1360904529/1535028176B/9.02358BPEexcl fences; zero snapshots/duplicates/
+stale/obsolete/reclaimerrors. NegativeFPRnotmeasured; target5%unchanged.
+Report bench/workloads/results/20261007-latency-close.md and SVG; packetREPORT.md,
+latency-comparison.json/mixed-analysis.json/timeline/telemetry withanalysismanifest.
+Current improvements uncommitted; committedbaseline7b391e8 remainsintact.
+Currentrequest's measured bounded-scan/quiet-teardown improvements and scoped
+reclamation verified; M3-M8 parent NOTcomplete. Remainingactive-fold terminal
+pause and M7persistentENOSPC/cancellation need a durablepartial-publication,
+perDB/requestdrain/error protocol, notnaiveearlyreturn. Reopenoutsidepass.
+Next parentwork is that protocol and unfinishedM8CAPI/shim/micro matrix; consult
+io-error-cancel-decision.md and latestlatency-close-decision.md before edits.
+Earlierentries historical.
+
+UPDATE 2026-10-07T23:18Z: candidate224243 RUNNING unchangedidentities/config.
+Measurement1116.46s/22105732commits=19799.92/s, recent19641.81/s; warmup
+12336257commits. Fullmeasurement1800s and updated/reopen checks stillpending.
+Progress49932/resource73168 active, main17703/native17765/startticks182337518.
+No stoprequest applies. Analysis-only helper /tmp/axiom-compare-latency.py is
+ready to derive allfive-type/all-attempt latencies, nativeRSS and sampledCPU,
+I/O/route stats and minima from the completed candidate/baseline/control.
+Run only after comparisonPASS; frozen analyzer also needs to run with60swindow.
+Next complete remaining~11.5minmeasurement plus lifecycle, drain/restore,
+fill reviewable report bench/workloads/results/20261007-latency-close.md.
+Quietteardown27-34%better remains diagnostic; no claim activecompactioncostgone.
+New implementation uncommitted, baseline7b391e8 intact. ParentM3-M8/M7unresolved.
+Earlierentries historical.
+
+UPDATE 2026-10-07T23:09Z: candidate224243 RUNNING healthy. Mixedwarmup
+completed12336257commits/600s~20560.4/s. At595.32smeasurement11486448commits,
+19294.52/s cumulative, recent19843.09/s. Early32smeasurement7891.9/s overlaps
+bucket56producer (45s active atcheck), nearbyI/O5.81GB/sread3.01GB/swrite;
+rate recovered~20-21k/s. Minimumone-second5443.91/s, nozerointervals through
+1005samples; finalslowwindowanalysispending. Exactidentitiesunchanged
+main17703/native17765/startticks182337518/sampler17850. No stoprequest applies.
+Sources/config frozen, progress49932/resource73168 active. Next finish remaining
+~20minmeasurement, exactmodel/reopen/drain and resource/performance comparison.
+Reviewable report bench/workloads/results/20261007-latency-close.md has completed
+diagnostic/test facts and explicitlypending representative acceptance. Main
+active-compaction Close and M7error/cancel remain separate unresolved work.
+Earlierentries historical.
+
+UPDATE 2026-10-07T22:57Z: candidate224243 stillRUNNING, exactidentitiesunchanged.
+Fresh999561142-entry load356.958693041s=2800215.155/s, loadflush.185887741s,
+initialstatevalidationPASS. Mixedwarmup476.13s/9824802commits=20634.8/s,
+recent40s20839.4/s, provisional. Slowwindow~430s16.1k/s overlapped33.59s
+bucket51 producer plus smaller completedcompactions; recordedI/O1.35GB/sread,
+.563GB/swrite over nearby40s. Keep allwarmup/slowwindows. No nativefailure.
+Full600s+1800s acceptance stillpending; no engine/harness/config changes.
+Progresswatch49932/resourcesupervisor73168 remaintracked; originalPID17765,
+startticks182337518. No stoprequest applies. Next complete measurement,
+model/reopen/drain/permissions, compare latency and total system throughput to
+baseline Axiom194650 and retainedRocks194650. Earlierentries historical.
+
+UPDATE 2026-10-07T22:43Z: global-order Close diagnostic8dzamn0d PASS,
+Close .472477597s/final .424744074s versus baseline .646019240/.641273852s;
+reopen41.96348296s, all3state checksPASS, permissionrestorePASS. Main17131/
+native17155/sampler17459 gone; unitinactive/dead/MainPID0/exit0; watch77212reaped0.
+Scratch32440320B fits168936575B allowance for1351492607entries/1351680handles.
+This diagnostic improvement does not remove active-compaction close cost.
+Fresh representative candidate RUNNING:
+/mnt/nvme1/axiom-relational-mixed-latency.20261007.224243
+unit axiom-ycsb-eval-relational-latency-candidate-224243.service,
+started2026-10-07T22:42:49Z; main17703/native17765/startticks182337518;
+sampler17850, resource supervisor execsession73168, progresswatch49932.
+No stop request applies. Exactly999561142entries,16mixedcallers,
+600swarm+1800smeasurement, profilebcbdf83efc5ba8e431ee6a33b2737505fe74e9b6c1128e62e531f979487cb234.
+Raw /dev/nvme2n1 first2TiB; original logical root preserved, unique childnamespace.
+Reuses PASS Rocks194650 control with explicit provenance; no Rocks run launched.
+Engine/harness sources frozen until native/samplers drain. Next monitor fullrun,
+validate/report latency/throughput/slowwindows/resources/lifecycle, then continue
+unresolved active-compaction Close and M7operational work. New changes uncommitted;
+7b391e8 committed baseline. Earlier entries historical.
+
+UPDATE 2026-10-07T22:41Z: workload gatefednf14m PASS both engine mixed
+models/histories/reopen, production preflights, runner/stop/validation checks,
+Axiom continuation. Global terminal ordering diagnostic RUNNING:
+/mnt/nvme1/axiom-close-latency-candidate.20261007.8dzamn0d
+unit axiom-ycsb-eval-close-latency-candidate-224040.service; exact main/native
+PID/startticks in tracked-service.status/profile-status.json. Watchsession77212.
+No stop request applies. Existing ~1B DB only, latest wwy55r57 counters bound,
+one-second diagnostic traffic; no resource setting changes. Engine/harness
+sources frozen until native and samplers drain. Next compare close/finalClose
+with .646/.641s baseline, then representative fresh Axiom600s+1800s arm using
+retained Rocks194650 control. Rejected segment-local candidate remains rejected.
+Baseline7b391e8 committed; new changes uncommitted. Earlier entries historical.
+
+UPDATE 2026-10-07T22:39Z: core gate190saeyj PASS all27checks in121.64s;
+full database_scan91.36s passed. Workload gate RUNNING
+/mnt/nvme1/axiom-latency-workload-gate.20261007.fednf14m, execsession8801.
+No native representative benchmark active. Next global terminal-free Close
+diagnostic uses wwy55r57 as prior (exact counters/history); then representative
+~1B Axiom sustained mixed arm with the retained completed Rocks194650 control.
+All engine and benchmark resource settings preserved. Current changes uncommitted;
+7b391e8 remains the committed baseline. Earlier entries below are historical.
+
+UPDATE 2026-10-07T22:36Z: no live native benchmark. The segment-local Close
+candidate is REJECTED: wwy55r57 PASS models/reopen, Close .687/final .671s
+versus .646/.641s profile baseline. Earlier 2ipw15k5 failed duration preflight
+before Open; no measured result. Last continuation wwy55r57 has new_orders
+21273948, payments20319772, payment_cents5079621474814, delivered_orders1889961;
+ordinal_base47799792. Bind further continuation to its diagnostic.jsonl.
+Revised candidate orders all exclusively owned routing buffers at terminal
+teardown; snapshots physical keys once, clears owning chunk before ordinary
+hfree, preserves shared stores/unfinished migrations and pin/grace semantics.
+Page-rounded scratch must fit existing one-bit-per-entry transient allowance;
+otherwise unchanged fallback. No configuration changes. New code uncommitted.
+Core qualification RUNNING /mnt/nvme1/axiom-latency-core-gate.20261007.190saeyj,
+exec session33044. Next workload qualification, one ~1B Close diagnostic, then
+fresh full Axiom sustained comparison using retained Rocks194650 control.
+Bounded scan-before-heap/refill correction remains; previous correctness gates
+passed, representative performance unverified. Active-compaction Close cost and
+M7 ENOSPC/cancellation protocol still unresolved; M3-M8 parent remains active.
+Old entries below are historical.
+
+UPDATE 2026-10-07T22:25Z: latency work active; baseline commit 7b391e8 intact,
+new work uncommitted. Reclaimed 676740464640B raw plus 162440600924B completed
+Rocks SSTs, evidence retained and packets explicitly marked nonreopenable.
+Generated perf cache moved intact to NVME1, original path symlink preserved;
+root free restored from86MB to3.58GB. No engine configuration changes.
+Continuation profile aa4xwboc PASS:16 callers,2357502 commits/120s diagnostic,
+state/reopen PASS. CPU107546 caller samples: StockLevel57992, order-index18821,
+large additional bounded-tail heap/comparison work. Middle12s offCPU94.263
+caller-seconds:point reads72.733,scan reads19.995,runnable.033; no lostrecords,
+11 boundary unmatched switchins. Full decision docs/production/latency-close-decision.md.
+Close baseline22.732s mainly already-claimed85GB optional fold (20.86s overlap);
+idle diagnosticClose.646/final.641s, mostly routing frees/copy/decommit. Reopen
+accepted/outside pass. Implemented bounds before tail heap selection AND refills,
+plus physical-allocation-order frees within retired chunk segments (existing
+hfree/pin/grace/accounting preserved; stackworkspace derived from segment).
+New fixture exposed fresh legacy Open ENOENT layout-marker bug; guard corrected,
+othererrors and incompatible-layout rejection remain. Corev117grce26checksPASS;
+resumebsih9bnaPASS bounds/defaultOpen/options, binds prior sourcehashes. Workload
+6qh9f4g7PASS both mixedmodels/histories/reopen/preflights plus continuation.
+Close candidate diagnostic RUNNING, packet
+/mnt/nvme1/axiom-close-latency-candidate.20261007.2ipw15k5
+unit axiom-ycsb-eval-close-latency-candidate-222441.service;
+read tracked-service.status for exact main/native identity.
+No stop request applies. Minimal counted traffic on latest mixed DB; prior totals
+bound to aa4xwboc/diagnostic.jsonl, freshHistory ordinals. Keep teardown only if
+measured improved; otherwise reject only that candidate. Next finish lifecycle/
+raw restoration; prepare and launch fresh~1B Axiom600s warm+1800smeasurement,
+using existing completed Rocks194650 control, no rerun. Preparer script
+/tmp/axiom-prepare-latency-candidate.py. Parent M3-M8 and M7 ENOSPC/cancel/M8
+bindings still unfinished. No engine/harness edits during live native jobs.
+Earlier entries historical.
+
+UPDATE 2026-10-07T22:01Z: current user request is reclaim more space and measure/
+improve transaction latency and Close. Reopen reconstruction accepted/outside pass.
+Committed baseline7b391e8 remains intact; current diagnostic changes uncommitted.
+Raw reclamation b6nnid8u PASS:4superseded relational SST populations,
+676740464640B reclaimed; free1100699664384B. Allothercatalog nodes/extents
+identical; evidence preserved; retired packets markednonreopenable. Additional
+Rocks mixed control SST retirement7g1hj_n4 PASS162440600924B, allotherfiles/
+evidence unchanged; its completed performance control remains valid.
+Existing baseline Close trace: about20.86of22.73s in already-claimed optional
+bucket49 producer body, tier2->3,85GBpayload, total35.04s. About51GBreads/
+27.5GBwrites during Close; no evidence slowfsync. Do not abandon inline route
+mutation. Decision record docs/production/latency-close-decision.md.
+Mixed continuation diagnostic RUNNING:
+/mnt/nvme1/axiom-mixed-latency-profile.20261007.aa4xwboc
+user unit axiom-ycsb-eval-relational-latency-215941.service,
+main4175316/native4175343/startticks182078376, sampler4175373,
+watch execsession65586. No stop request applies. Same16callers/weights/seed,
+allengine production settings unchanged; explicit120sdiagnostic only, not
+performance acceptance. Reuses latest mixed DB and exact prior counters;
+ordinalbase45384880 avoids History overwrite. Open41.483s/pre-modelPASS.
+Qualification i53j9stb/status-resumed.json PASS: repeatedcontinuations/full
+histories/models/reopen and prior/configurationguards; perfCPU/sched capture.
+Initial decode ownership/event-name assertion failure resolved fromsamecapture;
+no recapture. Engine/harness frozen while live. Next finish capture/models/
+reopen/drain/permissions, decode all CPU plus middle10% scheduler interval,
+identify common costs and implement evidence-backed correction; qualify and
+representative Axiom comparison against retained Rocks control. Parent M3-M8,
+M7error/cancel and M8bindings still unfinished. Oldentries historical.
+
 UPDATE 2026-10-07T21:33Z: sustained mixed comparison COMPLETE PASS at21:27:38Z.
 Packet /mnt/nvme1/axiom-relational-mixed-progress.20261007.194650.
 Axiom measurement33,154,844commits/1800.007s=18,419.281/s; Rocks

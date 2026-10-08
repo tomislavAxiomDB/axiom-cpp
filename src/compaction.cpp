@@ -1,5 +1,6 @@
 #include "sep_compress.h"   // separator-stream codec knob (read-path Huffman table cost)
 #include "storage_io.h"
+#include "storage_fd_guard.h"
 #include "fence_restart.h"
 #include "compaction.h"
 #include "merge_accumulator.h"
@@ -54,6 +55,7 @@
 #include <sstream>
 #include <iomanip>
 #include <algorithm>
+#include <utility>
 #include <filesystem>
 #include <fstream>
 #include <thread>
@@ -672,11 +674,23 @@ struct InlineRouteTransfer {
     ~InlineRouteTransfer() {
         // Keep arena ownership alive through all submitted consumers even if
         // a producer or a final conservation check reports an exception.
-        if (streaming && route_pipeline != nullptr && route_batch) {
+        if (route_pipeline != nullptr && route_batch) {
             try { route_pipeline->Wait(route_batch); }
+            catch (const IoShutdownError&) {}
+            catch (const CompactionStopped&) {}
             catch (...) { std::abort(); }
         }
         ReleaseStreamingStorage();
+        for (auto& domain : domains) {
+            if (domain.active) std::abort();
+            std::vector<uint64_t>{}.swap(domain.hashes);
+            std::vector<uint8_t>{}.swap(domain.masks);
+        }
+        // Producer-local slices and all consumers have gone. Release the
+        // remaining journal credit only after freeing its actual allocations.
+        const uint64_t journal = journal_bytes.exchange(0, std::memory_order_relaxed);
+        if (route_pipeline != nullptr && journal != 0)
+            route_pipeline->ReleaseRouteMemory(journal, 0, 0);
     }
 };
 
@@ -1131,6 +1145,9 @@ static bool SubmitStreamingDomainLocked(InlineRouteTransfer& transfer,
                             std::memory_order_acquire) < transfer.parts.size())
                         transfer.stream_overlapped_tasks.fetch_add(1, std::memory_order_relaxed);
                     ExecuteInlineRouteWork(&transfer, work);
+                    if (current_io_retry_context != nullptr &&
+                        transfer.stream_producers_finished.load(std::memory_order_acquire) < transfer.parts.size())
+                        current_io_retry_context->NotifyForTesting("compaction-stream-routes-applied-with-active-producers");
                     if (const char* crash = std::getenv("AXIOM_CRASH_AFTER_STREAM_ROUTE_BATCH")) {
                         if (std::strcmp(crash, "1") == 0 &&
                             transfer.stream_producers_finished.load(
@@ -2360,6 +2377,7 @@ struct BottomEpochRouteProducerStaging {
 };
 
 struct BottomEpochRouteTransfer {
+    ~BottomEpochRouteTransfer();
     struct Domain {
         bool active = false;
         bool admitted = false;
@@ -2554,6 +2572,46 @@ struct BottomEpochRouteTransfer {
     size_t activity_target = 0;
     bool activity_started = false;
 };
+
+BottomEpochRouteTransfer::~BottomEpochRouteTransfer() {
+    if (pipeline == nullptr || !batch) return;
+    // Producers have joined before CompactRuns unwinds. Keep the objects
+    // borrowed by submitted consumers alive through their completion too.
+    try { pipeline->Wait(batch); }
+    catch (const IoShutdownError&) {}
+    catch (const CompactionStopped&) {}
+    catch (...) { std::abort(); }
+    if (memory_live_bytes == 0) return;
+    if (current_io_retry_context == nullptr || !current_io_retry_context->terminal_routing_stop())
+        std::abort();
+    if (active_tasks != 0 || active_retirements != 0 || producer_write_tasks_inflight != 0)
+        std::abort();
+    bool all_unlinked = true;
+    for (auto& cohort : cohorts) {
+        cohort.writers.Clear();
+        if (cohort.scratch) {
+            if (cohort.scratch->fd >= 0)
+                axiom::storage::close(std::exchange(cohort.scratch->fd, -1));
+            if (!cohort.scratch->path.empty()) {
+                if (axiom::storage::unlink(cohort.scratch->path.c_str()) == 0 || errno == ENOENT)
+                    cohort.scratch->path_handed_off = true;
+                else all_unlinked = false;
+            }
+        }
+    }
+    domains.Clear();
+    retirement_domains.Clear();
+    std::vector<BottomEpochRouteCohort>{}.swap(cohorts);
+    std::vector<size_t>{}.swap(producer_cohorts);
+    extent_index = DirectScratchBlock{};
+    extents = nullptr;
+    if (all_unlinked) pipeline->AccountScratchUnlink(scratch_live_bytes.exchange(0));
+    // Entries still owned by the terminal routing map remain charged until
+    // Database physically retires that map. Only scratch is free at this join.
+    if (memory_live_bytes < map_debt_live_bytes) std::abort();
+    pipeline->ReleaseRouteMemory(memory_live_bytes - map_debt_live_bytes, 0, 0);
+    memory_live_bytes = map_debt_live_bytes;
+}
 
 static void AccountBottomEpochScratchWrite(
     BottomEpochRouteTransfer& transfer, uint64_t bytes) {
@@ -5127,6 +5185,14 @@ bool MergePartition(const std::string& data_directory,
     std::array<size_t, kTransferBuckets> source_domain_fills{};
     output_domain_fds.fill(-1);
     source_domain_fds.fill(-1);
+    struct ProvenanceFdGuard {
+        std::array<int, kTransferBuckets>& output;
+        std::array<int, kTransferBuckets>& source;
+        ~ProvenanceFdGuard() {
+            for (int fd : output) if (fd >= 0) axiom::storage::close(fd);
+            for (int fd : source) if (fd >= 0) axiom::storage::close(fd);
+        }
+    } provenance_owners{output_domain_fds, source_domain_fds};
     out.source_hash_counts.assign(input_runs.size(), 0);
     if (spill_source_provenance) {
         for (size_t b = 0; b < kTransferBuckets; ++b) {
@@ -5240,6 +5306,7 @@ bool MergePartition(const std::string& data_directory,
     std::string sstable_file_path = sstable_name.str();
 
     int sstable_fd = -1;
+    detail::StorageFdGuard sstable_owner(sstable_fd);
     for (uint64_t attempt = 0;; ) {
         if (!InjectIoFailure("sst-open")) {
             sstable_fd = axiom::storage::open(sstable_file_path.c_str(),
@@ -5274,7 +5341,7 @@ bool MergePartition(const std::string& data_directory,
         IoAccount::kCompactWrite, AsyncPageWriter::RecyclePolicy::kDiscardAfterWrite,
         AsyncPageWriter::WriteMode::kSequential, optional_io);
     if (page_writer.alloc_failed()) {
-        axiom::storage::close(sstable_fd);
+        axiom::storage::close(std::exchange(sstable_fd, -1));
         { std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " page buffer alloc" << std::endl; error = std::error_code(ENOMEM, std::system_category()); }
         return false;
     }
@@ -5483,6 +5550,8 @@ bool MergePartition(const std::string& data_directory,
             auto snapshot = BuildInlineRouteSnapshot(*inline_routes);
             if (snapshot.published_key_ranges.empty()) return;
             inline_routes->publish(std::move(snapshot));
+            if (current_io_retry_context != nullptr)
+                current_io_retry_context->NotifyForTesting("compaction-stream-frontier-published");
             // Finish read visibility before any included producer may flush
             // its journal and advance its own routing frontier. This can wait
             // for TRL readers, so it runs outside both queue and DB locks.
@@ -6035,7 +6104,7 @@ bool MergePartition(const std::string& data_directory,
                                type)) {
                 error = std::make_error_code(std::errc::illegal_byte_sequence);
                 (void)page_writer.Drain();
-                axiom::storage::close(sstable_fd);
+                axiom::storage::close(std::exchange(sstable_fd, -1));
                 return false;
             }
             const size_t key_varint_size = header.key_length_bytes;
@@ -6081,7 +6150,7 @@ bool MergePartition(const std::string& data_directory,
                     // inter-chunk separator, by definition.
                     if (!close_current_chunk(sstable_id * 16384 + total_pages_written + pages_written)) {
                         error = std::make_error_code(std::errc::invalid_argument);
-                        axiom::storage::close(sstable_fd);
+                        axiom::storage::close(std::exchange(sstable_fd, -1));
                         return false;
                     }
                     chunk_seps.push_back(std::move(separator));
@@ -6174,6 +6243,7 @@ bool MergePartition(const std::string& data_directory,
                 // Every queued page must land before this file is synced+closed.
                 const auto td0 = std::chrono::steady_clock::now();
                 if (int de = page_writer.Drain(); de != 0) {
+            if (current_io_retry_context != nullptr) current_io_retry_context->ThrowIfFailed();
                     // The writer worker blocks-and-retries environmental
                     // refusals internally; a surfaced errno is a bug.
                     std::cerr << "[compaction] FATAL: async writer surfaced errno="
@@ -6205,13 +6275,13 @@ bool MergePartition(const std::string& data_directory,
                     if (!WriteSstableTrlSegment(
                             trl_map, data_directory, current_sstable_segment_id,
                             zstd_compression_level, error)) {
-                        axiom::storage::close(sstable_fd);
+                        axiom::storage::close(std::exchange(sstable_fd, -1));
                         return false;
                     }
                 }
                 out.t_trlseg += std::chrono::duration<double>(
                     std::chrono::steady_clock::now() - td3).count();
-                axiom::storage::close(sstable_fd);
+                axiom::storage::close(std::exchange(sstable_fd, -1));
                 // ── EAGER SUPERSESSION at the seal (seal -> publish -> remove) ──
                 // The just-sealed file is durable and closed; sstable_id still
                 // names it. Ordering inside this block is the correctness law:
@@ -6619,7 +6689,7 @@ bool MergePartition(const std::string& data_directory,
             if (cursors[i].Sequence() > version_sequence) {
                 error = std::make_error_code(std::errc::illegal_byte_sequence);
                 (void)page_writer.Drain();
-                axiom::storage::close(sstable_fd);
+                axiom::storage::close(std::exchange(sstable_fd, -1));
                 return false;
             }
             if (next_version == cursors.size() ||
@@ -6703,7 +6773,7 @@ bool MergePartition(const std::string& data_directory,
         if (cursor.reader && cursor.reader->Status()) {
             error = cursor.reader->Status();
             (void)page_writer.Drain();
-            axiom::storage::close(sstable_fd);
+            axiom::storage::close(std::exchange(sstable_fd, -1));
             return false;
         }
     }
@@ -6717,7 +6787,7 @@ bool MergePartition(const std::string& data_directory,
     if (chunk_valid_pages > 0) {
         if (!close_current_chunk(sstable_id * 16384 + total_pages_written + actual_pages)) {
             error = std::make_error_code(std::errc::invalid_argument);
-            axiom::storage::close(sstable_fd);
+            axiom::storage::close(std::exchange(sstable_fd, -1));
             return false;
         }
         // The partition is complete, so its final chunk has no successor-page
@@ -6732,6 +6802,7 @@ bool MergePartition(const std::string& data_directory,
         output_buffer = nullptr;  // owned by the writer from here
         const auto tfd0 = std::chrono::steady_clock::now();
         if (int de = page_writer.Drain(); de != 0) {
+            if (current_io_retry_context != nullptr) current_io_retry_context->ThrowIfFailed();
             std::cerr << "[compaction] FATAL: async writer surfaced errno=" << de
                       << std::endl;
             std::abort();
@@ -6757,6 +6828,7 @@ bool MergePartition(const std::string& data_directory,
     // could still be in flight here. Nothing outstanding when we declare durable.
     const auto te0 = std::chrono::steady_clock::now();
     if (int de = page_writer.Drain(); de != 0) {
+            if (current_io_retry_context != nullptr) current_io_retry_context->ThrowIfFailed();
         std::cerr << "[compaction] FATAL: async writer surfaced errno=" << de
                   << std::endl;
         std::abort();
@@ -6779,7 +6851,7 @@ bool MergePartition(const std::string& data_directory,
     // in (or the merge fails) before it reports success.
     if (!do_flip() || !join_flip() || !join_removal()) {
         { std::cerr << "[compaction-io-fail] compaction.cpp:" << __LINE__ << " inline flip failed" << std::endl; error = std::error_code(EIO, std::system_category()); }
-        axiom::storage::close(sstable_fd);
+        axiom::storage::close(std::exchange(sstable_fd, -1));
         return false;
     }
     out.t_flip_worker = flip_worker_s;
@@ -6788,13 +6860,13 @@ bool MergePartition(const std::string& data_directory,
         if (!WriteSstableTrlSegment(trl_map, data_directory,
                                     current_sstable_segment_id,
                                     zstd_compression_level, error)) {
-            axiom::storage::close(sstable_fd);
+            axiom::storage::close(std::exchange(sstable_fd, -1));
             return false;
         }
     }
     out.t_trlseg += std::chrono::duration<double>(
         std::chrono::steady_clock::now() - te3).count();
-    axiom::storage::close(sstable_fd);
+    axiom::storage::close(std::exchange(sstable_fd, -1));
     if (inline_relocation) {
         seal_inline_slice(inline_buffer_end_page);
         const uint64_t final_readable_end =
@@ -7687,7 +7759,9 @@ std::optional<BucketMetadata> CompactRuns(
     bool io_gate_required_work, uint64_t tombstone_gc_before,
     FileNumberAllocator* file_numbers, const VersionRetention* retention,
     const MergeOperatorRegistry* merge_operators,
-    const CompactionFilterRegistry* compaction_filters, bool rewrite_cohort) {
+    const CompactionFilterRegistry* compaction_filters, bool rewrite_cohort,
+    const std::function<void(MemtableBudgetController::WorkspaceReservation&&)>&
+        retain_terminal_workspace) {
     const auto t_f0 = std::chrono::steady_clock::now();
     error.clear();
     if (input_bucket_ids.empty() &&
@@ -9016,6 +9090,18 @@ std::optional<BucketMetadata> CompactRuns(
     }
     MemtableBudgetController::WorkspaceReservation
         compaction_workspace_reservation;
+    struct TerminalWorkspaceGuard {
+        IoRetryContext* owner;
+        MemtableBudgetController::WorkspaceReservation& reservation;
+        const std::function<void(MemtableBudgetController::WorkspaceReservation&&)>& retain;
+        ~TerminalWorkspaceGuard() {
+            if (owner != nullptr && owner->terminal_routing_stop() && reservation) {
+                if (!retain) std::abort();
+                retain(std::move(reservation));
+            }
+        }
+    } terminal_workspace_guard{current_io_retry_context,
+                              compaction_workspace_reservation, retain_terminal_workspace};
     uint64_t compaction_reader_reservation_bytes = 0;
     uint64_t compaction_writer_reservation_bytes = 0;
     uint64_t compaction_route_reservation_bytes = 0;
@@ -9065,6 +9151,8 @@ std::optional<BucketMetadata> CompactRuns(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - admission_begin).count());
         if (!compaction_workspace_reservation) {
+            if (current_io_retry_context != nullptr)
+                current_io_retry_context->ThrowIfCompactionStopped();
             error = std::make_error_code(std::errc::operation_canceled);
             return std::nullopt;
         }
@@ -9986,6 +10074,14 @@ std::optional<BucketMetadata> CompactRuns(
                 }
                 if (source_file_updates != 0)
                     progressive_source_committed = true;
+                if (current_io_retry_context != nullptr) {
+                    current_io_retry_context->NotifyForTesting("compaction-durable-fragment");
+                    if (source_file_updates != 0)
+                        current_io_retry_context->NotifyForTesting("compaction-source-prefix-retired");
+                    // This committed fragment is also a bounded terminal
+                    // producer boundary, including a partition's final seal.
+                    current_io_retry_context->ThrowIfCompactionStopped();
+                }
                 std::cerr << "[tiering] fragment-commit out=" << output_bucket_id
                           << " sealed-ssts=" << sealed_sstables
                           << " source-view-updates=" << source_view_updates
@@ -10240,7 +10336,10 @@ std::optional<BucketMetadata> CompactRuns(
         auto dispatch_begin = std::chrono::steady_clock::now();
         std::atomic<uint64_t> first_start_ns{UINT64_MAX};
         std::atomic<uint64_t> last_start_ns{0};
+        IoRetryContext* const merge_retry_context = current_io_retry_context;
         auto merge_task = [&](size_t ordinal) {
+          IoRetryScope retry_scope(merge_retry_context);
+          try {
             const uint64_t delay_ns = static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now() - dispatch_begin).count());
@@ -10289,6 +10388,13 @@ std::optional<BucketMetadata> CompactRuns(
                         route_epoch_transfer || exact_route_retirement) ? merge_before : 0,
                     compaction_filters, output_tier >= 0 &&
                         static_cast<size_t>(output_tier) + 1 == bucket_id_allocator->NumTiers()) ? 1 : 0;
+          } catch (const IoShutdownError& failure) {
+              perrs[ordinal] = failure.code();
+              pok[ordinal] = 0;
+          } catch (const CompactionStopped&) {
+              perrs[ordinal] = std::make_error_code(std::errc::operation_canceled);
+              pok[ordinal] = 0;
+          }
         };
         if (compaction_executor != nullptr) {
             try {
@@ -10302,6 +10408,10 @@ std::optional<BucketMetadata> CompactRuns(
                 else
                     compaction_executor->Run(static_cast<size_t>(P_eff), merge_task,
                         work_class);
+            } catch (const IoShutdownError&) {
+                throw;
+            } catch (const CompactionStopped&) {
+                throw;
             } catch (const std::exception& ex) {
                 std::cerr << "[tiering] FATAL: cooperative merge executor: "
                           << ex.what() << std::endl;
@@ -10335,6 +10445,7 @@ std::optional<BucketMetadata> CompactRuns(
         // the failure mode itself.
         for (int p = 0; p < P_eff; ++p) {
             if (!pok[static_cast<size_t>(p)]) {
+                if (merge_retry_context != nullptr) merge_retry_context->ThrowIfCompactionStopped();
                 std::cerr << "[tiering] FATAL: merge partition " << p << " of "
                           << P_eff << " failed (" << output_bucket_id << "): "
                           << perrs[static_cast<size_t>(p)].message() << std::endl;
@@ -10365,6 +10476,10 @@ std::optional<BucketMetadata> CompactRuns(
             // deferred source reclamation are complete.  Return shared
             // pipeline headroom before commit-only metadata work.
             compaction_workspace_reservation.Reset();
+        } catch (const IoShutdownError&) {
+            throw;
+        } catch (const CompactionStopped&) {
+            throw;
         } catch (const std::exception& ex) {
             std::cerr << "[tiering] FATAL: route-epoch pipeline: "
                       << ex.what() << std::endl;

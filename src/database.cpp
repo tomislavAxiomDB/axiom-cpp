@@ -155,6 +155,12 @@ Database::Database(const DatabaseConfig& config)
     if (storage::fs::exists(config_.data_directory + "/CHECKPOINT.pending", ec))
         throw std::system_error(std::make_error_code(std::errc::operation_in_progress), "checkpoint is not committed");
     if (ec) throw std::system_error(ec, "inspect checkpoint state");
+    // Replay is deferred. Only a durable forced-flush proof can classify
+    // surviving records as already published; validate before any cleanup.
+    // This also applies to a WAL-off open of a previously WAL-backed DB.
+    wal_flush_coverage_ = std::make_unique<WalFlushCoverage>(config_.data_directory);
+    const auto covered_wals = wal_flush_coverage_->ValidateRetainedLogs(
+        config_.wal_max_bytes_threshold);
     if (config_.column_family_key_space) {
         ColumnFamilyRegistry registry(config_.data_directory);
         const auto default_ttl = config_.ttl_seconds.find("default");
@@ -454,7 +460,9 @@ Database::Database(const DatabaseConfig& config)
         const std::string tiered_layout = config_.data_directory + "/layout.meta";
         const bool tiered_layout_exists =
             axiom::storage::fs::is_regular_file(tiered_layout, layout_ec);
-        if (layout_ec) {
+        // A fresh legacy database has no tiered layout marker. Native
+        // is_regular_file reports ENOENT for that ordinary absence.
+        if (layout_ec && layout_ec != std::errc::no_such_file_or_directory) {
             std::cerr << "[layout] FATAL: cannot inspect " << tiered_layout
                       << ": " << layout_ec.message() << std::endl;
             std::abort();
@@ -1123,14 +1131,14 @@ Database::Database(const DatabaseConfig& config)
         std::memory_order_relaxed);
     ObserveL0LogicalRuns();
 
-    // Load WAL metadata from existing WAL files
-    LoadWALMetadata();
-
     // Operation sequence numbers define run recency and newest-version wins.
     // Reopening previously reset this clock to zero once the WALs of flushed
     // sets had been retired. New L0 runs then looked OLDER than every pre-reopen
     // run, so an overwrite after restart could resolve to stale data. Recover
-    // the clock from both durable run markers and any surviving WAL.
+    // the clock from durable run markers and the forced-flush coverage proof.
+    // Every surviving log was proven covered above. Its unframed tail may be
+    // an unfinished record stream rather than a footer; never interpret that
+    // payload as a sequence range.
     {
         uint64_t max_sequence = 0;
         bool have_sequence = false;
@@ -1143,14 +1151,9 @@ Database::Database(const DatabaseConfig& config)
                 ? std::max(max_sequence, range->second) : range->second;
             have_sequence = true;
         }
-        {
-            std::lock_guard<std::mutex> lock(wal_metadata_mutex_);
-            for (const auto& [path, range] : wal_metadata_) {
-                (void)path;
-                max_sequence = have_sequence
-                    ? std::max(max_sequence, range.second) : range.second;
-                have_sequence = true;
-            }
+        if (const uint64_t before = wal_flush_coverage_->recovered_before(); before != 0) {
+            max_sequence = std::max(max_sequence, before - 1);
+            have_sequence = true;
         }
         if (have_sequence) {
             if (max_sequence == UINT64_MAX) {
@@ -1175,6 +1178,10 @@ Database::Database(const DatabaseConfig& config)
     // Print bucket statistics
     PrintBucketStats();
     
+    // Other recovery validation succeeded. Retire only the logs proven above,
+    // before CreateNewWAL can reuse a nonempty sequence-zero segment.
+    wal_flush_coverage_->RetireCoveredLogs(covered_wals);
+    LoadWALMetadata();
     // Ensure active memtable set exists (this will also create the first WAL)
     EnsureActiveMemtableSet();
 
@@ -1196,6 +1203,9 @@ Database::Database(const DatabaseConfig& config)
         malloc_trim_thread_ = std::thread(&Database::MallocTrimThreadMain, this);
     }
 
+    // One admitted workspace per coordinator plus the single manual owner.
+    // These control slots are reserved before workers start, never on failure.
+    terminal_compaction_memory_.reserve(config_.num_compaction_threads + 1);
     // Start background flush threads
     flush_threads_.reserve(config_.num_flush_threads);
     for (size_t i = 0; i < config_.num_flush_threads; ++i) {
@@ -1224,7 +1234,15 @@ Database::Database(const DatabaseConfig& config)
 }
 
 Database::~Database() {
-    Shutdown();
+    // Explicit Shutdown reports a failed durability boundary. Destruction must
+    // still be safe and must not retry that terminal error or throw it again.
+    try { Shutdown(); }
+    catch (const std::system_error& error) {
+        std::fprintf(stderr, "[shutdown] durability failure: %s\n", error.what());
+    }
+    // Healthy Shutdown retains raw routing-observer lifetimes. Observers must
+    // have left before destruction, as for an ordinary healthy closed DB.
+    if (shutdown_io_.terminal_routing_stop()) RetireTerminalRouting();
 }
 
 Database::CompactionConcurrencyStats
@@ -5673,7 +5691,16 @@ void Database::ForceFlush() {
     ForceFlushImpl(false, nullptr);
 }
 
-void Database::ForceFlushImpl(bool close_generation, uint64_t* closed_before) {
+void Database::ForceFlushImpl(bool close_generation, uint64_t* closed_before,
+                              bool terminal) {
+    shutdown_io_.ThrowIfFailed();
+    IoRetryScope io_scope(&shutdown_io_);
+    // CompletedBefore excludes every unfinished reservation. All earlier
+    // writes are already in a published memory owner (or an SST) before this
+    // forced seal; later concurrent writes cannot inflate the coverage proof.
+    const uint64_t durable_before = config_.disable_wal ? 0 :
+        std::min<uint64_t>(write_sequences_.CompletedBefore(next_sequence_number_),
+                           kMaxRecordSequence + 1);
     const bool previous_force = force_flush_active_.exchange(
         true, std::memory_order_acq_rel);
     struct ForceFlushGuard {
@@ -5776,8 +5803,9 @@ void Database::ForceFlushImpl(bool close_generation, uint64_t* closed_before) {
                 compaction_cv_.notify_all();
 
                 // Create new active MemtableSet
-                active_memtable_set_ = AcquirePreparedMemtableSet(
-                    AdaptiveSetBytes(), successor_shards);
+                if (!terminal)
+                    active_memtable_set_ = AcquirePreparedMemtableSet(
+                        AdaptiveSetBytes(), successor_shards);
                 // Rotate asynchronously (marker rides the ring).
                 RotateWALAsync();
             } else if (!wal_file_path.empty()) {
@@ -5808,9 +5836,11 @@ void Database::ForceFlushImpl(bool close_generation, uint64_t* closed_before) {
     // Wait for all flush threads to process the queue and complete in-flight flushes
     std::unique_lock<std::mutex> lock(flush_complete_mutex_);
     flush_complete_cv_.wait(lock, [this] {
+        if (shutdown_io_.error() != 0) return true;
         std::lock_guard<std::mutex> queue_lock(flush_queue_mutex_);
         return flush_queue_.empty() && in_flight_flushes_.load(std::memory_order_relaxed) == 0;
     });
+    shutdown_io_.ThrowIfFailed();
     // Do not delete active_memtable_set_ here: it is the new empty set we created for the
     // next phase. Deleting it would cause the next Put() to call EnsureActiveMemtableSet(),
     // which would create another set and call CreateNewWAL() again (creating wal-N+1 instead
@@ -5834,6 +5864,21 @@ void Database::ForceFlushImpl(bool close_generation, uint64_t* closed_before) {
         flush_queue_len_.store(0, std::memory_order_relaxed);
     }
     flush_backlog_cv_.notify_all();
+    if (!config_.disable_wal) {
+        // Retry the complete idempotent publication. In-memory coverage only
+        // advances after the replacement and directory sync both succeed.
+        for (uint64_t attempt = 1;; ++attempt) {
+            try {
+                wal_flush_coverage_->Publish(durable_before);
+                break;
+            } catch (const std::system_error& error) {
+                const int failure = error.code().value();
+                if (IoErrnoIsBug(failure)) std::abort();
+                IoRetryBackoff("wal-flush-coverage", failure, attempt,
+                               config_.data_directory.c_str());
+            }
+        }
+    }
 }
 
 void Database::BeginShutdown() {
@@ -5857,8 +5902,11 @@ Status Database::CompactRange(std::optional<Slice> begin, std::optional<Slice> e
         if (order == 0) return {};
     }
     std::unique_lock<std::mutex> manual_lock(manual_compaction_mutex_);
-    if (shutdown_flag_.load(std::memory_order_acquire))
+    if (shutdown_flag_.load(std::memory_order_acquire)) {
+        if (const int error = shutdown_io_.error())
+            return Status::FromError(std::error_code(error, std::system_category()));
         return Status::ShutdownInProgress("database is closing");
+    }
     uint64_t closed_before = 0;
     try {
         // Flush before excluding new automatic claims: a flush waiting for
@@ -5922,8 +5970,10 @@ Status Database::CompactRange(std::optional<Slice> begin, std::optional<Slice> e
         // admission budget; readers retain their ordinary leases throughout.
         for (size_t tier = 0; tier < bucket_id_allocator_->NumTiers(); ++tier) {
             for (;;) {
-                if (shutdown_flag_.load(std::memory_order_acquire))
+                if (shutdown_flag_.load(std::memory_order_acquire)) {
+                    shutdown_io_.ThrowIfFailed();
                     return Status::ShutdownInProgress("database is closing");
+                }
                 const auto runs = bucket_id_allocator_->GetCompleteRunsInTier(static_cast<uint32_t>(tier));
                 if (runs.empty()) break;
                 if (tier == 0 && (!runs.front().generation_seq || *runs.front().generation_seq >= closed_before)) break;
@@ -5948,6 +5998,7 @@ Status Database::CompactRange(std::optional<Slice> begin, std::optional<Slice> e
         }
         return {};
     } catch (const std::system_error& error) { return Status::FromError(error.code()); }
+      catch (const CompactionStopped&) { return Status::ShutdownInProgress("terminal compaction stop"); }
       catch (const std::exception& error) { return Status::Corruption(error.what()); }
 }
 
@@ -5957,21 +6008,31 @@ void Database::Shutdown() {
     // draining are still alive. Previously only already-queued sets were
     // flushed; a load-only process could lose its entire final set on reopen
     // (41,588/1,000,000 uniform reads failed after a 100M YCSB load).
-    if (shutdown_flag_.load(std::memory_order_acquire)) return;
+    if (shutdown_complete_.load(std::memory_order_acquire)) {
+        shutdown_io_.ThrowIfFailed();
+        return;
+    }
+    IoRetryScope retry_scope(&shutdown_io_);
+    shutdown_io_.BeginClose();
+    const auto shutdown_begin = std::chrono::steady_clock::now();
     BeginShutdown();
     StopPageCacheThread();
     ReclaimRetiredBatchEmpty(true);
-    ForceFlush();
+    try { ForceFlushImpl(false, nullptr, true); }
+    catch (const IoShutdownError&) { NotifyShutdownIoFailure(); }
 
-    // ForceFlush can publish the run that makes the next tier mergeable.  Do
-    // not stop compaction workers until that entire event-driven cascade has
-    // reached the scheduler's own resting predicate.  Stopping first strands
-    // actionable runs and can also leave the routing governor waiting forever
-    // for width debt that only the missing compaction can repay.
-    {
-        std::unique_lock<std::mutex> lock(compaction_cv_mutex_);
-        compaction_cv_.wait(lock, [this] { return CompactionQuiescent(); });
-    }
+    // The forced-flush counter includes fused memory owners until durable
+    // publication. Remaining disk-only producers need not finish the whole
+    // maintenance cascade. Stop them at bounded I/O boundaries, then join all
+    // submitted work while preserving durable sources/committed fragments.
+    if (shutdown_io_.error() == 0) shutdown_io_.RequestCompactionStop();
+    std::fprintf(stderr, "[shutdown] stop-request monotonic_ns=%llu compactions=%llu active-work=%llu io-errno=%d\n",
+        static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count()),
+        static_cast<unsigned long long>(in_flight_compactions_.load(std::memory_order_acquire)),
+        static_cast<unsigned long long>(active_compaction_work_.load(std::memory_order_acquire)),
+        shutdown_io_.error());
+    if (memtable_budget_) memtable_budget_->NotifyAdmissionWaiters();
 
     // Set shutdown flag
     shutdown_flag_.store(true, std::memory_order_release);
@@ -6021,6 +6082,7 @@ void Database::Shutdown() {
     
     // Process any remaining flush queue items
     while (true) {
+        if (shutdown_io_.error() != 0) break;
         std::pair<MemtableSet*, std::string> item;
         {
             std::lock_guard<std::mutex> lock(flush_queue_mutex_);
@@ -6037,7 +6099,11 @@ void Database::Shutdown() {
         if (item.first) {
             std::vector<std::pair<MemtableSet*, std::string>> batch;
             batch.push_back(std::move(item));
-            FlushMemtableSets(std::move(batch));
+            try { FlushMemtableSets(std::move(batch)); }
+            catch (const IoShutdownError&) {
+                NotifyShutdownIoFailure();
+                break;
+            }
             
             // Decrement in-flight counter and notify waiters
             {
@@ -6048,15 +6114,40 @@ void Database::Shutdown() {
         }
     }
 
-    // No compaction worker can request another successor and every remaining
-    // immutable owner has now retired. A preparer blocked at the hard byte cap
-    // can finish, observe the stop, and release its accounted ready object.
-    StopMemtablePrepareThread();
+    if (shutdown_io_.error() != 0) {
+        // All producers/readers of these sets have joined. A failed close is
+        // not a durability acknowledgement: retain every WAL and committed
+        // disk fragment, and release the terminal in-memory fallback only now.
+        // The queue and rendezvous borrow objects also named in flushing_sets_.
+        std::vector<MemtableSet*> abandoned;
+        {
+            std::lock_guard<std::mutex> lock(flush_queue_mutex_);
+            abandoned.swap(flushing_sets_);
+            for (const auto& item : flush_queue_) abandoned.push_back(item.first);
+            for (const auto& item : coflush_pending_) abandoned.push_back(item.first);
+            flush_queue_.clear();
+            coflush_pending_.clear();
+            flush_queue_len_.store(0, std::memory_order_relaxed);
+        }
+        std::sort(abandoned.begin(), abandoned.end(), std::less<MemtableSet*>());
+        abandoned.erase(std::unique(abandoned.begin(), abandoned.end()), abandoned.end());
+        for (MemtableSet* set : abandoned) {
+            if (!set) continue;
+            WaitForReaderSlots(set);
+            WaitForWriterSlots(set);
+            set->WaitForReaders();
+            delete set;
+        }
+        immutable_memtable_sets_.store(0, std::memory_order_release);
+        in_flight_flushes_.store(0, std::memory_order_release);
+    }
 
-    // ForceFlush creates a fresh empty active set for continued operation. At
-    // terminal shutdown it has no owner after this Database dies, so retire it
-    // explicitly (and make an explicit Shutdown followed by the destructor
-    // idempotent through the flag check above).
+    // Raw routing observers may continue sampling through either successful
+    // or failed Shutdown. Keep the map AND its actual charges until database
+    // destruction, after observers leave (included in benchmark Close).
+
+    // Terminal ForceFlush creates no successor. An unrotated empty set, or
+    // an active set retained after an error, still needs terminal retirement.
     {
         std::unique_lock<std::shared_mutex> lock(active_set_mutex_);
         MemtableSet* empty = active_memtable_set_.exchange(
@@ -6068,9 +6159,60 @@ void Database::Shutdown() {
             delete empty;
         }
     }
+    // Return the final active reservation before joining a preparer that may
+    // be waiting for exactly that headroom at the existing hard byte cap.
+    StopMemtablePrepareThread();
     // Directory mode is a no-op. Pool mode must report catalog/barrier errors
     // at this explicit durability boundary, not only from Mount's destructor.
-    storage_mount_->sync();
+    try { storage_mount_->sync(); }
+    catch (const std::system_error& error) {
+        shutdown_io_.RecordCloseError(error.code().value());
+        routing_state_requires_reopen_.store(true, std::memory_order_release);
+    }
+    const auto shutdown_end = std::chrono::steady_clock::now();
+    std::fprintf(stderr, "[shutdown] joined monotonic_ns=%llu elapsed_ns=%llu routing-requires-reopen=%d retained-workspaces=%zu workspace-bytes=%zu io-errno=%d\n",
+        static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            shutdown_end.time_since_epoch()).count()),
+        static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            shutdown_end - shutdown_begin).count()),
+        RoutingStateRequiresReopen() ? 1 : 0, terminal_compaction_memory_.size(),
+        memtable_budget_ ? memtable_budget_->GetSnapshot().workspace_reserved_bytes : 0,
+        shutdown_io_.error());
+    shutdown_complete_.store(true, std::memory_order_release);
+    shutdown_io_.ThrowIfFailed();
+}
+
+void Database::RetireTerminalRouting() {
+    if (!trl_map_) return;
+    if (shutdown_io_.error() != 0)
+        routing_state_requires_reopen_.store(true, std::memory_order_release);
+    // No producer/consumer remains. Free physical routes BEFORE their debt
+    // and retained resident reservations, keeping the existing memory bound.
+    trl_map_.reset();
+    if (compaction_executor_ && compaction_executor_->route_pipeline()) {
+        auto* pipeline = compaction_executor_->route_pipeline();
+        const auto memory = pipeline->GetRouteMemoryStats();
+        pipeline->ReleaseRouteMemory(memory.scratch_reserved_live_bytes,
+            memory.map_debt_reserved_live_bytes, memory.map_transient_reserved_live_bytes);
+    }
+    terminal_compaction_memory_.clear();
+}
+
+void Database::NotifyShutdownIoFailure() {
+    if (shutdown_io_.error() == 0 || !shutdown_io_.closing()) std::abort();
+    routing_state_requires_reopen_.store(true, std::memory_order_release);
+    shutdown_flag_.store(true, std::memory_order_release);
+    // A preparer may hold its control mutex while waiting for the full byte
+    // budget. Wake admission first, before any lock an active caller may hold.
+    if (memtable_budget_) memtable_budget_->NotifyAdmissionWaiters();
+    { std::lock_guard<std::mutex> lock(memtable_prepare_mutex_); memtable_prepare_cv_.notify_all(); }
+    // Pair each notification with its predicate mutex. Do not hold two of
+    // these locks together: ForceFlush evaluates queue state under its own
+    // completion lock, and publication has different ownership boundaries.
+    { std::lock_guard<std::mutex> lock(flush_queue_mutex_); flush_backlog_cv_.notify_all(); }
+    { std::lock_guard<std::mutex> lock(flush_complete_mutex_); flush_complete_cv_.notify_all(); }
+    { std::lock_guard<std::mutex> lock(compaction_cv_mutex_); compaction_cv_.notify_all(); }
+    { std::lock_guard<std::mutex> lock(tier_ids_mutex_); tier_ids_cv_.notify_all(); }
 }
 
 void Database::EnsureActiveMemtableSet() {
@@ -6141,14 +6283,16 @@ void Database::WaitForImmutableMemtableSlot() {
     std::unique_lock<std::mutex> lock(flush_queue_mutex_);
     flush_backlog_cv_.wait(lock, [this, limit] {
         return immutable_memtable_sets_.load(std::memory_order_acquire) < limit ||
-               shutdown_flag_.load(std::memory_order_acquire);
+               shutdown_flag_.load(std::memory_order_acquire) || shutdown_io_.error() != 0;
     });
+    shutdown_io_.ThrowIfFailed();
     stall_immutslot_.Record(static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now() - wait_t0).count()));
 }
 
 void Database::FlushWorkerThread() {
+    IoRetryScope retry_scope(&shutdown_io_);
     // Named so perf can attribute cycles PER THREAD CLASS: every thread shares
     // the "axiom-cpp" comm otherwise, which makes "where does flush spend its
     // 1.62 cores" unanswerable without call-graph unwinding (broken through libc
@@ -6323,7 +6467,11 @@ void Database::FlushWorkerThread() {
         // If we got one or more sets, flush them without holding the queue.
         if (!flush_batch.empty()) {
             const size_t batch_size = flush_batch.size();
-            FlushMemtableSets(std::move(flush_batch));
+            try { FlushMemtableSets(std::move(flush_batch)); }
+            catch (const IoShutdownError&) {
+                NotifyShutdownIoFailure();
+                return;
+            }
             
             // Decrement in-flight counter and notify waiters
             {
@@ -6357,6 +6505,7 @@ void Database::FlushWorkerThread() {
 }
 
 void Database::CompactionWorkerThread() {
+    IoRetryScope retry_scope(&shutdown_io_);
     // Named so perf can attribute cycles PER THREAD CLASS: every thread shares
     // the "axiom-cpp" comm otherwise, which makes "where does flush spend its
     // 1.62 cores" unanswerable without call-graph unwinding (broken through libc
@@ -6364,7 +6513,17 @@ void Database::CompactionWorkerThread() {
     pthread_setname_np(pthread_self(), "axiom-cmpct");
     NameCurrentThreadStack();
     while (!shutdown_flag_.load(std::memory_order_acquire)) {
-        if (!TryCompactOneTier()) {
+        bool worked = false;
+        try {
+            worked = TryCompactOneTier();
+            shutdown_io_.ThrowIfFailed();
+        } catch (const IoShutdownError&) {
+            NotifyShutdownIoFailure();
+            return;
+        } catch (const CompactionStopped&) {
+            return;
+        }
+        if (!worked) {
             // Wait for a flush publish or merge commit to change the picture;
             // the old poll interval remains as the timeout fallback (the
             // pressure publication in TryCompactOneTier must keep running even
@@ -6402,6 +6561,8 @@ bool Database::RequiredStagingMigrationProgress(uint32_t output_level) const {
 }
 
 bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
+    IoRetryScope retry_scope(&shutdown_io_);
+    shutdown_io_.ThrowIfCompactionStopped();
     if (manual_tier < 0 && manual_compaction_active_.load(std::memory_order_acquire)) return false;
     // Candidate tiers at/above trigger, ordered by ID-range occupancy
     // (descending). A tier whose range is nearly exhausted is exactly the tier
@@ -8118,6 +8279,18 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
             bool begun = false;
         };
         auto route_retirement = std::make_shared<RouteRetirementWindow>();
+        struct TerminalRouteWindowGuard {
+            Database* db;
+            const std::shared_ptr<RouteRetirementWindow>& window;
+            ~TerminalRouteWindowGuard() {
+                if (window->begun && db->shutdown_io_.terminal_routing_stop()) {
+                    db->routing_state_requires_reopen_.store(true, std::memory_order_release);
+                    window->begun = false;
+                    if (db->active_compaction_work_.fetch_sub(1, std::memory_order_relaxed) == 0)
+                        std::abort();
+                }
+            }
+        } terminal_route_window_guard{this, route_retirement};
 
         std::vector<CompactionMemtableInput> memory_inputs;
         memory_inputs.reserve(fused_sets.size());
@@ -8700,7 +8873,13 @@ bool Database::TryCompactOneTier(int manual_tier, bool rewrite_cohort) {
             &range_gate, /*io_gate_required_work=*/!c.fold,
             output_tier + 1 == static_cast<int>(bucket_id_allocator_->NumTiers())
                 ? TombstoneGcBefore(input_ids) : 0, file_numbers_.get(), &retention,
-            config_.merge_operators.get(), filters, c.rewrite);
+            config_.merge_operators.get(), filters, c.rewrite,
+            [this](MemtableBudgetController::WorkspaceReservation&& reservation) noexcept {
+                std::lock_guard<std::mutex> lock(terminal_compaction_memory_mutex_);
+                if (terminal_compaction_memory_.size() == terminal_compaction_memory_.capacity())
+                    std::abort();
+                terminal_compaction_memory_.push_back(std::move(reservation));
+            });
         if (filter_publication.owns_lock()) filter_publication.unlock();
         {
             const auto io = optional_io->GetStats();
@@ -9507,7 +9686,8 @@ MemtableSet* Database::AllocateMemtableSet(size_t set_bytes,
     size_t flush_workspace_bytes = 0;
     MemtableBudgetController::Reservation reservation;
     if (config_.memtable_pipeline_budget_bytes != 0) {
-        reservation = memtable_budget_->Reserve(set_bytes);
+        reservation = memtable_budget_->Reserve(set_bytes, [this] { return shutdown_io_.terminal_routing_stop(); });
+        if (!reservation) shutdown_io_.ThrowIfCompactionStopped();
         // Fixed lookup geometry is a function of the generation actually
         // granted, not of the larger preferred target. Otherwise a shrunken
         // set retains the preferred set's slot and record directories and
@@ -9585,13 +9765,14 @@ MemtableSet* Database::TakePreparedMemtableSet(size_t set_bytes,
         memtable_prepare_error_ = nullptr;
         memtable_prepare_cv_.notify_all();
         const auto ready = [&] {
-            return memtable_prepare_error_ ||
+            return shutdown_io_.error() != 0 || memtable_prepare_error_ ||
                    (prepared_memtable_set_ &&
                     prepared_memtable_set_bytes_ == set_bytes &&
                     prepared_memtable_shards_ == shard_count);
         };
         if (no_wait && !ready()) return nullptr;
         memtable_prepare_cv_.wait(lock, ready);
+        shutdown_io_.ThrowIfFailed();
         if (memtable_prepare_error_)
             std::rethrow_exception(memtable_prepare_error_);
         set = std::move(prepared_memtable_set_);
@@ -10000,6 +10181,10 @@ void Database::FlushMemtableSets(
     std::error_code alloc_ec;
     const uint64_t file_number = file_numbers_->Allocate(alloc_ec);
     if (alloc_ec) {
+        if (shutdown_io_.closing() && !IoErrnoIsBug(alloc_ec.value())) {
+            shutdown_io_.RecordCloseError(alloc_ec.value());
+            throw IoShutdownError(alloc_ec.value());
+        }
         // Keep the only readable memtable image and fail closed, just as for
         // a refused flush commit. No reusable routing ID has been consumed.
         std::fprintf(stderr, "[flush] FATAL file-number reservation error=%d message=%s\n",
@@ -10275,6 +10460,10 @@ void Database::FlushMemtableSets(
     // workspace while up to the whole immutable pipeline remained resident.
     const bool published = !error && metadata_opt.has_value();
     if (!published) {
+        if (shutdown_io_.closing() && !IoErrnoIsBug(error.value())) {
+            shutdown_io_.RecordCloseError(error ? error.value() : EIO);
+            throw IoShutdownError(shutdown_io_.error());
+        }
         // Never recycle the only readable in-memory image after a refused
         // flush. In particular a parallel producer/metadata error must not
         // look like successful retirement to readers or admission. Fail

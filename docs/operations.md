@@ -108,17 +108,37 @@ framework.
 
 ## Shutdown, storage exhaustion and recovery limits
 
-Graceful `Close()` flushes accepted writes, waits for actionable compaction to
-settle, joins background work and completes the storage boundary. Include this
-cost in performance results. A successfully returned close and clean reopen are
-covered by functionality tests; they are not the deferred crash/power-loss proof.
-Call `Close()` explicitly to inspect its status.
+Graceful `Close()` flushes accepted writes, joins admitted background owners and
+completes the storage boundary. After the final memory flush, unfinished disk
+compactions can stop at recovery-safe boundaries with durable source files and
+committed fragments preserved. Close need not finish the entire compaction
+cascade. Submitted I/O and route callbacks still drain before their buffers or
+credits are released. Include Close, reopen and any repeated maintenance in
+performance results. Successful close/reopen is covered by functionality tests;
+the full crash/power-loss qualification remains deferred. Call `Close()`
+explicitly to inspect its status.
 
-Environmental I/O failures currently block and retry the failed idempotent step.
-Persistent ENOSPC can therefore prevent shutdown from completing. This is an
-unresolved M7 cancellation/error-reporting issue, not a supported bounded-close
-guarantee. `CancelAllBackgroundWork` and `Resume` do not yet exist. Clearing a
-dependency-throttling bug does not remove this external-error limitation.
+The healthy cancellation policy remains under evaluation: the representative
+active-close draft discarded unfinished compaction output that could be repeated
+after reopen. See [the measured tradeoff](../bench/workloads/results/20261008-terminal-close.md)
+before treating the shorter Close as a net performance gain.
+
+Environmental I/O failures retain the ordinary blocking retry policy. For the
+flush/compaction writer, route-journal and WAL flush-coverage retry paths, explicit
+Close wakes the owning database's retries, joins its work and returns the first
+storage error. It does not cancel another database sharing the I/O workers.
+Repeated Close retains that error; subsequent operations are rejected. This is
+terminal failure handling, not a universal I/O deadline. General production
+background-error/resume handling, `CancelAllBackgroundWork`, `Resume` and WAL's
+own error hardening remain unfinished.
+
+Failed close preserves unpublished WAL records. Recovery validates retained logs
+against a durable, checksummed flush-coverage boundary before deleting any of
+them. Covered records can be retired; uncovered or truncated logs cause Open to
+return `NotSupported` without changing the logs, including when WAL is disabled
+for the new Open. General WAL entry replay remains deferred. Preserve the logs
+and diagnose the original error rather than treating refusal as successful
+recovery.
 
 Plan transient free space for overlapping input/output files and reader pins.
 Steady database size alone does not bound compaction peak usage. In a shared

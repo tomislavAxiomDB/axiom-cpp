@@ -182,6 +182,7 @@ void FlushSortExecutor::WorkerMain() {
 
         std::exception_ptr error;
         try {
+            IoRetryScope retry_scope(task.batch->retry_context);
             // The parent flush scope already accounts this interval's wall
             // time. Charge only delegated on-CPU time here so nested parallel
             // work is visible without double-counting wall time.

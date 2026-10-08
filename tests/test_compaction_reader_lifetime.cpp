@@ -202,7 +202,7 @@ int main() {
 
         db.Shutdown();
         concurrency = db.GetCompactionConcurrencyStats();
-        if (!db.CompactionQuiescent() || concurrency.active != 0) {
+        if (concurrency.active != 0 || concurrency.active_range_workers != 0) {
             std::cerr << "shutdown left compaction work active\n";
             return 1;
         }
