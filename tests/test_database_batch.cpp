@@ -45,6 +45,11 @@ struct DatabaseBatchTestPeer {
     }
     static auto ExclusivePreparation(Database& db) { return db.LockBatchPreparation(); }
     static size_t ExclusiveWaiters(Database& db) { return db.batch_exclusive_waiters_.load(); }
+    static size_t SharedWaiters(Database& db) { return db.batch_shared_waiters_.load(); }
+    static void PublicationHook(Database& db, std::function<void(uint64_t)> hook) {
+        db.point_batch_publication_test_hook_ = std::move(hook);
+    }
+    static void ExhaustSoon(Database& db) { db.next_sequence_number_.store(kMaxRecordSequence - 2); }
     static void Pressure(Database& db, size_t sets) { db.immutable_memtable_sets_.store(sets); }
     static bool ActiveSealed(Database& db) {
         // The paused batch holds its writer token until the test releases it.
@@ -383,13 +388,23 @@ void SnapshotDuringPreparation(const axiom::DatabaseConfig& config) {
         axiom::DatabaseBatchTestPeer::Hook(db, {});
         Require(copied && published && independent != older_pending,
                 "snapshot serialized with private preparation or fenced its older writer dependency");
+        // A snapshot may establish its cut before or after the still-private
+        // image. Check its actual exclusive sequence boundary, rather than
+        // requiring the old drain/fence implementation's later linearization.
+        std::vector<uint8_t> latest;
+        uint64_t latest_sequence = 0;
+        Check(db.GetWithSeq({}, "a", &latest, &latest_sequence));
+        Require(std::string(latest.begin(), latest.end()) == value,
+                "prepared batch did not publish its complete latest image");
+        const std::string expected = latest_sequence < snapshot.read_before()
+            ? value : (older_pending ? "first" : "before");
         const axiom::ReadOptions read{snapshot};
         for (bool flushed : {false, true}) {
             if (flushed) db.ForceFlush();
             for (const char* key : {"a", "b"}) {
                 std::vector<uint8_t> actual;
                 Check(db.Get(read, key, &actual));
-                Require(std::string(actual.begin(), actual.end()) == (older_pending ? value : "before"),
+                Require(std::string(actual.begin(), actual.end()) == expected,
                         "snapshot admitted a private batch or lost its retained version");
             }
         }
@@ -497,6 +512,173 @@ void ParallelPreparation(const axiom::DatabaseConfig& config, bool pressured = f
     }
     axiom::Database reopened(config); Verify(reopened, model);
 }
+
+void FittingWaitersRemainShared(const axiom::DatabaseConfig& config) {
+    using namespace std::chrono_literals;
+    using Peer = axiom::DatabaseBatchTestPeer;
+    axiom::Database db(config);
+    // Seed on a participating writer and keep its lease alive. A separate
+    // seed writer would own one of the two fixture shards; scheduling could
+    // then make both participants fall back to the same remaining shard.
+    axiom::WriteBatch seed, first, second, refused;
+    Check(seed.Put("admission-seed", "before"));
+    Check(first.Put("admission-first", "after"));
+    Check(second.Put("admission-second", "after"));
+    Check(refused.Put("admission-refused", "absent"));
+    std::promise<axiom::Status> seeded;
+    std::promise<void> start_first;
+    auto first_start = start_first.get_future().share();
+    auto a = std::async(std::launch::async, [&] {
+        seeded.set_value(db.Write(seed));
+        first_start.wait();
+        return db.Write(first);
+    });
+    const auto seed_status = seeded.get_future().get();
+    auto blocker = Peer::ExclusivePreparation(db);
+    std::promise<void> exclusive_entered, exclusive_release, prepared_release;
+    auto release_exclusive = exclusive_release.get_future().share();
+    auto release_prepared = prepared_release.get_future().share();
+    auto exclusive = std::async(std::launch::async, [&] {
+        auto ownership = Peer::ExclusivePreparation(db);
+        exclusive_entered.set_value();
+        release_exclusive.wait();
+    });
+    const auto waiting_until = std::chrono::steady_clock::now() + 5s;
+    while (!Peer::ExclusiveWaiters(db) && std::chrono::steady_clock::now() < waiting_until)
+        std::this_thread::yield();
+    std::atomic<size_t> prepared{0};
+    Peer::Hook(db, [&] { prepared.fetch_add(1); release_prepared.wait(); });
+    start_first.set_value();
+    auto b = std::async(std::launch::async, [&] { return db.Write(second); });
+    const auto shared_until = std::chrono::steady_clock::now() + 5s;
+    while (Peer::SharedWaiters(db) != 2 && std::chrono::steady_clock::now() < shared_until)
+        std::this_thread::yield();
+    const bool stayed_shared = Peer::SharedWaiters(db) == 2 && Peer::ExclusiveWaiters(db) == 1;
+    axiom::WriteOptions no_wait; no_wait.no_slowdown = true;
+    const auto rejected = db.Write(no_wait, refused);
+    blocker.unlock();
+    const bool priority = exclusive_entered.get_future().wait_for(5s) == std::future_status::ready;
+    const bool protected_owner = prepared.load() == 0;
+    exclusive_release.set_value();
+    const auto parallel_until = std::chrono::steady_clock::now() + 5s;
+    while (prepared.load() != 2 && std::chrono::steady_clock::now() < parallel_until)
+        std::this_thread::yield();
+    const bool independent = prepared.load() == 2;
+    prepared_release.set_value(); // Release all test-owned dependencies before checks/joins.
+    exclusive.get(); Check(a.get()); Check(b.get()); Peer::Hook(db, {}); Check(seed_status);
+    Require(stayed_shared, "fitting callers perpetuated the exclusive preparation queue");
+    Require(priority && protected_owner, "shared waiters bypassed a real exclusive owner");
+    Require(independent, "fitting callers did not regain independent shared preparation");
+    Require(rejected.IsBusy(), "no_slowdown waited behind shared admission");
+    Verify(db, {{"admission-seed", "before"}, {"admission-first", "after"},
+                {"admission-second", "after"}});
+    Require(Peer::WithinBudget(db), "shared admission exceeded the pipeline budget");
+}
+
+void DirectPublication(const axiom::DatabaseConfig& config, bool fail_first) {
+    using Peer = axiom::DatabaseBatchTestPeer;
+    axiom::Database db(config);
+    Model model{{"direct-a", "before"}, {"direct-delete", "before"},
+                {"direct-b1", "before"}, {"direct-b2", "before"}};
+    axiom::WriteBatch seed, first, second, later;
+    for (const auto& [key, value] : model) Check(seed.Put(key, value));
+    Check(first.Put("direct-a", "intermediate")); Check(first.Put("direct-a", "after"));
+    Check(first.Delete("direct-delete"));
+    Check(second.Put("direct-b1", "after")); Check(second.Put("direct-b2", "after"));
+    Check(later.Put("direct-later", "after"));
+    std::promise<axiom::Status> seeded, first_returned;
+    std::promise<void> first_start, later_start;
+    auto start_first = first_start.get_future().share();
+    auto start_later = later_start.get_future().share();
+    auto first_result = first_returned.get_future();
+    // Reuse this writer for the seed, first publication and later append.
+    // Its shard and lease stay identical across the held second publication.
+    auto a = std::async(std::launch::async, [&] {
+        seeded.set_value(db.Write(seed));
+        start_first.wait();
+        first_returned.set_value(db.Write(first));
+        start_later.wait();
+        return db.Write(later);
+    });
+    const auto seed_status = seeded.get_future().get();
+    const auto old_snapshot = db.GetSnapshot();
+    std::promise<void> first_entered, first_release, second_entered, second_release;
+    auto first_reached = first_entered.get_future();
+    auto second_reached = second_entered.get_future();
+    auto release_first = first_release.get_future().share();
+    auto release_second = second_release.get_future().share();
+    std::atomic<size_t> prepared{0};
+    Peer::Hook(db, [&] { prepared.fetch_add(1); });
+    Peer::PublicationHook(db, [&](uint64_t records) {
+        if (records == 3) {
+            first_entered.set_value(); release_first.wait();
+            if (fail_first) throw std::bad_alloc(); // Before the first visible image.
+        } else if (records == 2) {
+            second_entered.set_value(); release_second.wait();
+        }
+    });
+    first_start.set_value();
+    const bool fenced = first_reached.wait_for(5s) == std::future_status::ready;
+    auto b = std::async(std::launch::async, [&] { return db.Write(second); });
+    const auto ready_until = std::chrono::steady_clock::now() + 5s;
+    while (prepared.load() != 2 && std::chrono::steady_clock::now() < ready_until)
+        std::this_thread::yield();
+    const bool independent = prepared.load() == 2;
+    const bool private_image = ReadEquals(db, "direct-a", "before") &&
+                               ReadEquals(db, "direct-b1", "before");
+    auto snapshotting = std::async(std::launch::async, [&] { return db.GetSnapshot(); });
+    const bool snapshot_waited = snapshotting.wait_for(50ms) == std::future_status::timeout;
+    first_release.set_value();
+    const bool returned = first_result.wait_for(5s) == std::future_status::ready;
+    const bool second_fenced = second_reached.wait_for(5s) == std::future_status::ready;
+    // The first owner must return and release its own shard while the second
+    // publication is held. A later fitting caller can prepare on that shard.
+    later_start.set_value();
+    const auto later_until = std::chrono::steady_clock::now() + 5s;
+    while (prepared.load() != 3 && std::chrono::steady_clock::now() < later_until)
+        std::this_thread::yield();
+    const bool released_shard = prepared.load() == 3;
+    second_release.set_value(); // Release every fixture-owned dependency before joining/checking.
+    const auto first_status = first_result.get(); Check(b.get()); Check(a.get()); Check(seed_status);
+    const auto snapshot = snapshotting.get(); Peer::Hook(db, {}); Peer::PublicationHook(db, {});
+    Require(fenced && independent && private_image && snapshot_waited && returned &&
+            second_fenced && released_shard,
+            "direct publication retained a completed owner or exposed private records");
+    if (fail_first) Require(first_status.IsBusy(), "pre-publication failure did not roll back");
+    else { Check(first_status); model["direct-a"] = "after"; model.erase("direct-delete"); }
+    model["direct-b1"] = model["direct-b2"] = model["direct-later"] = "after";
+    std::vector<uint8_t> a_value, b1, b2, deleted;
+    Check(db.Get(axiom::ReadOptions{snapshot}, "direct-a", &a_value));
+    Check(db.Get(axiom::ReadOptions{snapshot}, "direct-b1", &b1));
+    Check(db.Get(axiom::ReadOptions{snapshot}, "direct-b2", &b2));
+    const auto delete_status = db.Get(axiom::ReadOptions{snapshot}, "direct-delete", &deleted);
+    Require(std::string(a_value.begin(), a_value.end()) == (fail_first ? "before" : "after") &&
+            b1 == b2 && (fail_first ? delete_status.ok() : delete_status.IsNotFound()),
+            "snapshot admitted a partial direct image or wrong same-key ordinal");
+    Verify(db, model); db.ForceFlush(); Verify(db, model);
+    for (const char* key : {"direct-a", "direct-delete", "direct-b1", "direct-b2"}) {
+        std::vector<uint8_t> value;
+        Check(db.Get(axiom::ReadOptions{old_snapshot}, key, &value));
+        Require(std::string(value.begin(), value.end()) == "before", "direct publication lost protected history");
+    }
+    Require(Peer::WithinBudget(db), "direct publication exceeded the pipeline budget");
+}
+void DirectSequenceExhaustion(const axiom::DatabaseConfig& config) {
+    using Peer = axiom::DatabaseBatchTestPeer;
+    axiom::Database db(config);
+    Put(db, "sequence-first", "before"); Put(db, "sequence-a", "before");
+    Put(db, "sequence-b", "before"); Peer::ExhaustSoon(db);
+    axiom::WriteBatch first, rejected;
+    Check(first.Put("sequence-first", "after"));
+    Check(rejected.Put("sequence-a", "intermediate"));
+    Check(rejected.Put("sequence-a", "after")); Check(rejected.Delete("sequence-b"));
+    Check(db.Write(first));
+    Require(db.Write(rejected).IsInvalidArgument(), "sequence exhaustion did not reject the complete batch");
+    Verify(db, {{"sequence-first", "after"}, {"sequence-a", "before"}, {"sequence-b", "before"}});
+    Require(Peer::WithinBudget(db), "exhausted direct publication exceeded the pipeline budget");
+}
+
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -523,6 +705,10 @@ int main(int argc, char** argv) {
         SnapshotDuringPreparation(Config((root / "snapshot-preparation").string(), mode));
         ParallelPreparation(Config((root / "parallel-preparation").string(), mode));
         ParallelPreparation(Config((root / "pressured-preparation").string(), mode), true);
+        FittingWaitersRemainShared(Config((root / "shared-admission").string(), mode));
+        DirectPublication(Config((root / "direct-publication").string(), mode), false);
+        DirectPublication(Config((root / "direct-rollback").string(), mode), true);
+        DirectSequenceExhaustion(Config((root / "direct-sequence").string(), mode));
         WalRejection(Config((root / "wal").string(), mode));
         std::cout << "PASS atomic batch model, rejection, independent publication, scans and reopen\n";
     } catch (const std::exception& error) {

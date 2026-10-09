@@ -3,6 +3,10 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <exception>
+#include <future>
+#include <string>
+#include <time.h>
 #include <iostream>
 #include <new>
 #include <stdexcept>
@@ -190,6 +194,86 @@ void SnapshotBoundary() {
     }
 }
 
+void NonFencingReadBoundary() {
+    axiom::WriteSequenceDomain domain;
+    std::atomic<uint64_t> clock{10};
+    axiom::WriteSequenceDomain::Lease older_lease, cut_lease, later_lease;
+    auto older = domain.ReservePrepared(clock, older_lease, 3);
+    auto cut = domain.CaptureReadBoundary(clock, cut_lease);
+    Require(cut.read_before() == 13 && clock.load() == 13 &&
+            domain.IsCurrentReadBoundary(clock, 13),
+            "read cut consumed a sequence or fenced the clock");
+    std::atomic<bool> entered{false}, drained{false};
+    std::thread reader([&] {
+        entered.store(true, std::memory_order_release);
+        cut.WaitForEarlier(); drained.store(true, std::memory_order_release);
+    });
+    while (!entered.load(std::memory_order_acquire)) std::this_thread::yield();
+    auto later = domain.ReservePrepared(clock, later_lease, 2);
+    later.Complete();
+    const bool earlier_pending = !drained.load(std::memory_order_acquire);
+    const bool independent = later.first() == 13 &&
+        !domain.IsCurrentReadBoundary(clock, 13) && domain.CompletedBefore(clock) == 10;
+    older.Complete(); reader.join();
+    Require(independent, "read cut gated a later owner or lost earlier reclamation coverage");
+    Require(earlier_pending && drained.load() && domain.CompletedBefore(clock) == 13,
+            "read cut passed an earlier owner or lost registration coverage");
+    cut.Release(); cut.Release();
+    Require(domain.CompletedBefore(clock) == 15, "released read cut pinned reclamation");
+    // Reuse and abandoned boundaries retain no slot or clock ownership.
+    { auto abandoned = domain.CaptureReadBoundary(clock, cut_lease); }
+    auto reused = domain.Reserve(clock, cut_lease);
+    reused.Complete();
+    Require(domain.CompletedBefore(clock) == 16, "abandoned read cut leaked its lease");
+    // A cut captured during direct atomic publication includes that complete
+    // earlier image and drains it; it never clears somebody else's fence.
+    auto batch = domain.BeginPublication(clock, older_lease, 2);
+    auto pending = domain.CaptureReadBoundary(clock, cut_lease);
+    Require(pending.read_before() == 18 && (clock.load() >> 63) != 0,
+            "read cut changed an existing publication fence");
+    batch.Publish(); pending.WaitForEarlier(); pending.Release();
+    Require(clock.load() == 18 && domain.CompletedBefore(clock) == 18,
+            "read cut during publication lost its completed interval");
+}
+
+void IndependentReadCuts() {
+    using namespace std::chrono_literals;
+    axiom::WriteSequenceDomain domain;
+    std::atomic<uint64_t> clock{10};
+    axiom::WriteSequenceDomain::Lease first_reader, writer;
+    auto held = domain.CaptureReadBoundary(clock, first_reader);
+    auto published = domain.ReservePrepared(clock, writer, 1);
+    published.Complete();
+    auto next = std::async(std::launch::async, [&] {
+        axiom::WriteSequenceDomain::Lease lease;
+        auto cut = domain.CaptureReadBoundary(clock, lease);
+        cut.WaitForEarlier();
+        return cut.read_before();
+    });
+    const bool independent = next.wait_for(250ms) == std::future_status::ready;
+    const bool retained = domain.CompletedBefore(clock) == 10;
+    held.Release();
+    const auto bound = next.get();
+    Require(independent && retained && bound == 11 && domain.CompletedBefore(clock) == 11,
+            "later snapshot waited for a reader or lost its reclamation protection");
+    // Reusing a read lease for a writer must restore completion ordering.
+    auto older = domain.Reserve(clock, first_reader);
+    std::promise<void> captured;
+    auto waiting = std::async(std::launch::async, [&] {
+        axiom::WriteSequenceDomain::Lease lease;
+        auto cut = domain.CaptureReadBoundary(clock, lease);
+        captured.set_value();
+        cut.WaitForEarlier();
+        return cut.read_before();
+    });
+    captured.get_future().wait();
+    const bool waited = waiting.wait_for(250ms) != std::future_status::ready;
+    older.Complete();
+    const auto later_bound = waiting.get();
+    Require(waited && later_bound == 12 && domain.CompletedBefore(clock) == 12,
+            "reused read lease let an unfinished writer escape the snapshot cut");
+}
+
 void ConcurrentReclamationCoverage() {
     constexpr size_t writers = 12, iterations = 2000, max_batch = 4;
     axiom::WriteSequenceDomain domain;
@@ -214,6 +298,10 @@ void ConcurrentReclamationCoverage() {
                 auto publication = domain.BeginPublication(clock, lease, count);
                 install(publication);
                 publication.Publish();
+            } else if (w % 4 == 1) {
+                auto reservation = domain.ReservePrepared(clock, lease, count);
+                install(reservation);
+                reservation.Complete();
             } else {
                 auto reservation = domain.Reserve(clock, lease, count);
                 install(reservation);
@@ -224,8 +312,14 @@ void ConcurrentReclamationCoverage() {
     });
     start.store(true, std::memory_order_release);
     uint64_t checked = 0;
+    axiom::WriteSequenceDomain::Lease snapshot_lease;
     do {
-        const uint64_t before = domain.CompletedBefore(clock);
+        // Exercise successive fence activation/completion while ordinary and
+        // prepared intervals sleep behind prior cuts. A later cut must wake
+        // the earlier interval it needs, rather than waiting on a sleeper.
+        auto snapshot = domain.BeginSnapshotBoundaryIfReady(clock, snapshot_lease);
+        const uint64_t before = snapshot.ready() ? snapshot.read_before()
+                                                : domain.CompletedBefore(clock);
         // An announcing writer can conservatively return zero. A lower bound
         // need not be monotonic, but it must never pass uninstalled records.
         while (checked < before) {
@@ -265,6 +359,82 @@ void ReadySnapshotBoundary() {
             "ready snapshot consumed a sequence or retained its fence");
 }
 
+void PreparedSnapshotBoundary() {
+    axiom::WriteSequenceDomain domain;
+    std::atomic<uint64_t> clock{10};
+    axiom::WriteSequenceDomain::Lease older_lease;
+    auto older = domain.ReservePrepared(clock, older_lease, 3);
+    Require(domain.CompletedBefore(clock) == 10, "prepared marker escaped reclamation coverage");
+    std::atomic<bool> ready{false}, returned{false}, release{false}, later_done{false};
+    std::atomic<uint64_t> bound{UINT64_MAX}, later_first{UINT64_MAX};
+    std::thread snapshot([&] {
+        axiom::WriteSequenceDomain::Lease lease;
+        auto fence = domain.BeginSnapshotBoundaryIfReady(clock, lease);
+        if (fence.ready()) { bound.store(fence.read_before()); ready.store(true); }
+        returned.store(true);
+        while (!release.load()) std::this_thread::yield();
+    });
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!(clock.load() >> 63) && !returned.load() &&
+           std::chrono::steady_clock::now() < until) std::this_thread::yield();
+    const bool fenced = (clock.load() >> 63) != 0 && !returned.load();
+    // Always join before reporting a dependency failure.
+    if (!fenced) {
+        older.Complete(); release.store(true); snapshot.join();
+        Require(false, "prepared publisher incorrectly declined the fast snapshot cut");
+    }
+    axiom::WriteSequenceDomain::Lease rejected_lease;
+    auto rejected = domain.TryReservePrepared(clock, rejected_lease, 2);
+    const bool no_wait = !rejected.valid();
+    std::thread later([&] {
+        axiom::WriteSequenceDomain::Lease lease;
+        auto image = domain.ReservePrepared(clock, lease, 2);
+        later_first.store(image.first()); image.Complete(); later_done.store(true);
+    });
+    while ((clock.load() & ~(uint64_t{1} << 63)) != 15 &&
+           std::chrono::steady_clock::now() < until) std::this_thread::yield();
+    const bool later_fenced = (clock.load() & ~(uint64_t{1} << 63)) == 15 && !later_done.load();
+    older.Complete();
+    while (!returned.load() && std::chrono::steady_clock::now() < until) std::this_thread::yield();
+    const bool complete_cut = ready.load() && bound.load() == 13 &&
+                              domain.CompletedBefore(clock) == 13 && !later_done.load();
+    release.store(true); snapshot.join(); later.join();
+    Require(no_wait && later_fenced && complete_cut && later_first.load() == 13 &&
+            domain.CompletedBefore(clock) == 15 && clock.load() == 15,
+            "prepared snapshot lost its complete cut, no-wait refusal or later-write fence");
+    // Reusing a formerly prepared lease for an unsafe writer must not retain
+    // its ready marker and wait for a shard under the snapshot fence.
+    auto unsafe = domain.Reserve(clock, older_lease);
+    axiom::WriteSequenceDomain::Lease snapshot_lease;
+    auto fallback = domain.BeginSnapshotBoundaryIfReady(clock, snapshot_lease);
+    const bool released = !fallback.ready() && !(clock.load() >> 63);
+    unsafe.Complete();
+    Require(released && domain.CompletedBefore(clock) == 16,
+            "prepared lease reuse marked an unsafe writer ready or leaked its fence");
+}
+
+void PreparedSequenceLimit() {
+    axiom::WriteSequenceDomain domain;
+    constexpr uint64_t limit = ~(uint64_t{1} << 63);
+    std::atomic<uint64_t> clock{limit - 1};
+    axiom::WriteSequenceDomain::Lease lease;
+    auto last = domain.ReservePrepared(clock, lease, 1);
+    Require(last.first() == limit - 1 && last.end() == limit &&
+            domain.CompletedBefore(clock) == limit - 1,
+            "largest prepared first sequence collided with idle marker");
+    last.Complete();
+    bool rejected = false;
+    try { auto overflow = domain.ReservePrepared(clock, lease, 1); }
+    catch (const std::overflow_error&) { rejected = true; }
+    auto no_wait = domain.TryReservePrepared(clock, lease, 1);
+    Require(rejected && !no_wait.valid() && clock.load() == limit &&
+            domain.CompletedBefore(clock) == limit,
+            "prepared overflow changed the clock or retained a live marker");
+    clock.store(7);
+    auto retried = domain.ReservePrepared(clock, lease, 2); retried.Complete();
+    Require(domain.CompletedBefore(clock) == 9, "prepared overflow left an unusable lease");
+}
+
 void LeaseLifetime() {
     axiom::WriteSequenceDomain::Lease lease;
     for (uint64_t start : {uint64_t{0}, uint64_t{100}, uint64_t{10000}}) {
@@ -274,6 +444,53 @@ void LeaseLifetime() {
         reservation.Complete();
         Require(domain.CompletedBefore(clock) == start + 2,
                 "thread-local lease retained another database's state");
+    }
+}
+
+void FencedWriterSleeps() {
+    for (bool prepared : {false, true}) {
+        axiom::WriteSequenceDomain domain;
+        std::atomic<uint64_t> clock{10};
+        axiom::WriteSequenceDomain::Lease snapshot_lease;
+        auto fence = domain.BeginSnapshotBoundary(clock, snapshot_lease);
+        std::atomic<bool> finished{false};
+        std::exception_ptr failure;
+        uint64_t cpu_ns = 0, elapsed_ns = 0;
+        std::thread writer([&] {
+            try {
+                axiom::WriteSequenceDomain::Lease lease;
+                timespec cpu_start{}, cpu_end{};
+                Require(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu_start) == 0,
+                        "cannot measure fenced writer CPU time");
+                const auto start = std::chrono::steady_clock::now();
+                auto write = prepared ? domain.ReservePrepared(clock, lease, 1)
+                                      : domain.Reserve(clock, lease);
+                write.Complete();
+                elapsed_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - start).count();
+                Require(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu_end) == 0,
+                        "cannot measure resumed writer CPU time");
+                cpu_ns = (cpu_end.tv_sec - cpu_start.tv_sec) * uint64_t{1000000000} +
+                         cpu_end.tv_nsec - cpu_start.tv_nsec;
+                finished.store(true);
+            } catch (...) { failure = std::current_exception(); }
+        });
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while ((clock.load() & ~(uint64_t{1} << 63)) != 11 &&
+               std::chrono::steady_clock::now() < until) std::this_thread::yield();
+        const bool reserved = (clock.load() & ~(uint64_t{1} << 63)) == 11;
+        // Bounded test interval, not an engine capacity or benchmark setting.
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        const bool covered = domain.CompletedBefore(clock) == 10 && !finished.load();
+        fence.Release();
+        writer.join();
+        if (failure) std::rethrow_exception(failure);
+        Require(reserved && covered && finished.load() && clock.load() == 11 &&
+                domain.CompletedBefore(clock) == 11,
+                "sleeping fenced writer escaped, lost coverage or failed to resume");
+        std::cout << "fenced writer prepared=" << prepared << " elapsed_ns=" << elapsed_ns
+                  << " cpu_ns=" << cpu_ns << '\n';
+        Require(cpu_ns < elapsed_ns / 2, "fenced writer consumed busy CPU while blocked");
     }
 }
 
@@ -296,14 +513,23 @@ void RegistrationFailure() {
 }
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     try {
+        if (argc == 2 && std::string(argv[1]) == "--fenced-sleep-only") {
+            FencedWriterSleeps();
+            return 0;
+        }
+        FencedWriterSleeps();
         ReclamationCoverage();
         IndependentCompletion();
         PreparedPublication();
         NonblockingReservation();
         SnapshotBoundary();
         ReadySnapshotBoundary();
+        PreparedSnapshotBoundary();
+        PreparedSequenceLimit();
+        NonFencingReadBoundary();
+        IndependentReadCuts();
         ConcurrentReclamationCoverage();
         LeaseLifetime();
         RegistrationFailure();

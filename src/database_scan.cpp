@@ -930,10 +930,10 @@ bool Database::Scan(const uint8_t* start_key, size_t start_len, size_t limit,
         return status.ok();
     }
     for (;;) {
-        const uint64_t epoch = range_write_epoch_.load(std::memory_order_acquire);
-        if (epoch & 1) { std::this_thread::yield(); continue; }
+        uint64_t epoch;
+        if (!range_write_epoch_.TryRead(epoch)) { std::this_thread::yield(); continue; }
         const bool found = ScanOnce(start_key, start_len, limit, out, error);
-        if (error || range_write_epoch_.load(std::memory_order_acquire) == epoch) return found;
+        if (error || range_write_epoch_.Unchanged(epoch)) return found;
     }
 }
 

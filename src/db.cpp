@@ -465,7 +465,9 @@ Status DB::Write(const WriteOptions& options, const WriteBatch& batch) {
         }
     } families(impl_->registry);
     if (!requests.requests.empty()) { status = batch.Iterate(families); if (!status.ok()) return status; }
-    status = impl_->engine->Write(options, encoder.encoded);
+    status = impl_->key_access_enabled
+        ? impl_->engine->WriteKeyOwned(options, encoder.encoded)
+        : impl_->engine->Write(options, encoder.encoded);
     if (batch.Count() != 0) guard.Published(status);
     return status;
 }
@@ -874,6 +876,10 @@ void DB::SetIngestTestHook(std::function<void(const char*)> hook) {
     std::unique_lock<std::shared_mutex> lock(impl_->families);
     impl_->engine->ingest_test_hook_ = std::move(hook);
 }
+void DB::SetPointBatchPublicationTestHook(std::function<void(uint64_t)> hook) {
+    std::unique_lock<std::shared_mutex> lock(impl_->families);
+    impl_->engine->point_batch_publication_test_hook_ = std::move(hook);
+}
 void DB::SetCheckpointTestHook(std::function<void(const char*)> hook) {
     std::unique_lock<std::shared_mutex> lock(impl_->families);
     impl_->checkpoint_test_hook = std::move(hook);
@@ -1222,7 +1228,7 @@ Status Transaction::Commit() {
             if (!status.ok()) return status;
         }
         if (impl_->db->transaction_validation_test_hook) impl_->db->transaction_validation_test_hook();
-        status = impl_->db->engine->Write(impl_->write_options, batch);
+        status = impl_->db->engine->WriteKeyOwned(impl_->write_options, batch);
         if (batch.Count() != 0) guard.Published(status);
         if (status.ok()) impl_->Finish();
         return status;

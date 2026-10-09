@@ -135,10 +135,51 @@ std::unique_lock<std::shared_mutex> Database::LockBatchPreparation(bool no_wait)
         return std::unique_lock<std::shared_mutex>(batch_write_mutex_, std::try_to_lock);
     struct Waiting {
         std::atomic<size_t>& count;
-        explicit Waiting(std::atomic<size_t>& n) : count(n) { count.fetch_add(1, std::memory_order_acq_rel); }
-        ~Waiting() { count.fetch_sub(1, std::memory_order_release); }
-    } waiting(batch_exclusive_waiters_);
+        std::mutex& mutex;
+        std::condition_variable& changed;
+        Waiting(std::atomic<size_t>& n, std::mutex& m, std::condition_variable& cv)
+            : count(n), mutex(m), changed(cv) { count.fetch_add(1, std::memory_order_acq_rel); }
+        ~Waiting() {
+            if (count.fetch_sub(1, std::memory_order_release) == 1) {
+                // Couple the notification with the predicate check/wait so a
+                // last exclusive acquisition cannot strand sleeping readers.
+                std::lock_guard<std::mutex> notification(mutex);
+                changed.notify_all();
+            }
+        }
+    } waiting(batch_exclusive_waiters_, batch_admission_mutex_, batch_admission_cv_);
     return std::unique_lock<std::shared_mutex>(batch_write_mutex_);
+}
+
+std::shared_lock<std::shared_mutex> Database::LockSharedBatchPreparation(bool no_wait) {
+    std::shared_lock<std::shared_mutex> admission(batch_write_mutex_, std::defer_lock);
+    struct WaitingShared {
+        std::atomic<size_t>* count = nullptr;
+        void Enter(std::atomic<size_t>& waiters) {
+            if (!count) { count = &waiters; count->fetch_add(1, std::memory_order_relaxed); }
+        }
+        ~WaitingShared() { if (count) count->fetch_sub(1, std::memory_order_relaxed); }
+    } waiting;
+    for (;;) {
+        if (batch_exclusive_waiters_.load(std::memory_order_acquire) == 0 && admission.try_lock()) {
+            if (batch_exclusive_waiters_.load(std::memory_order_acquire) == 0) return admission;
+            admission.unlock();
+        }
+        if (no_wait) return admission;
+        waiting.Enter(batch_shared_waiters_);
+        {
+            std::unique_lock<std::mutex> wait(batch_admission_mutex_);
+            batch_admission_cv_.wait(wait, [&] {
+                return batch_exclusive_waiters_.load(std::memory_order_acquire) == 0;
+            });
+        }
+        // Never retain the notification mutex, a writer hazard, or a shard
+        // while waiting for the current exclusive owner. Its acquisition
+        // wakes this condition; its normal unlock releases this shared lock.
+        admission.lock();
+        if (batch_exclusive_waiters_.load(std::memory_order_acquire) == 0) return admission;
+        admission.unlock(); // A newly waiting exclusive owner retains priority.
+    }
 }
 
 Status Database::DeleteRange(Slice begin, Slice end) {
@@ -157,6 +198,13 @@ Status Database::Write(const WriteBatch& batch) {
 
 Status Database::Write(const WriteOptions& options, const WriteBatch& batch) {
     const auto status = WriteBatchImpl(options, batch);
+    if (options.no_slowdown && status.IsBusy())
+        no_slowdown_rejections_.fetch_add(1, std::memory_order_relaxed);
+    return status;
+}
+
+Status Database::WriteKeyOwned(const WriteOptions& options, const WriteBatch& batch) {
+    const auto status = WriteBatchImpl(options, batch, true);
     if (options.no_slowdown && status.IsBusy())
         no_slowdown_rejections_.fetch_add(1, std::memory_order_relaxed);
     return status;
@@ -186,7 +234,8 @@ bool Database::ReclaimRetiredBatchEmpty(bool wait) {
     return true;
 }
 
-Status Database::WriteBatchImpl(const WriteOptions& options, const WriteBatch& batch) {
+Status Database::WriteBatchImpl(const WriteOptions& options, const WriteBatch& batch,
+                                bool key_owned) {
     if (options.sync)
         return Status::NotSupported("synchronous write acknowledgement is not implemented");
     if (batch.Count() == 0) return Status::OK();
@@ -198,7 +247,8 @@ Status Database::WriteBatchImpl(const WriteOptions& options, const WriteBatch& b
     const Status valid = batch.Iterate(validation);
     if (!valid.ok()) return valid;
     if (validation.range_count == 0)
-        return WritePointBatchImpl(options, batch, validation.bytes, validation.has_merges);
+        return WritePointBatchImpl(options, batch, validation.bytes,
+                                   validation.has_merges, key_owned);
 
     try {
         auto batch_lock = LockBatchPreparation(options.no_slowdown);
@@ -368,19 +418,7 @@ Status Database::WriteBatchImpl(const WriteOptions& options, const WriteBatch& b
         // Constant-size metadata and ownership handoff. Records are already
         // copied, ordered within each key, and immutable. Earlier point
         // reservations are not a dependency of this publication.
-        struct RangePublication {
-            std::atomic<uint64_t>* epoch;
-            explicit RangePublication(std::atomic<uint64_t>* e) : epoch(e) {
-                if (epoch) epoch->fetch_add(1, std::memory_order_acq_rel);
-            }
-            void Finish() {
-                if (epoch) {
-                    epoch->fetch_add(1, std::memory_order_release);
-                    epoch = nullptr;
-                }
-            }
-            ~RangePublication() { Finish(); }
-        } range_publication(validation.range_count ? &range_write_epoch_ : nullptr);
+        auto range_publication = range_write_epoch_.Begin();
         for (Memtable* table : owners.prepared->GetMemtables())
             table->SetSequenceBaseForPublication(publication.first());
         ActivateMemtableSet(owners.prepared.get(), empty_rollback.previous);
@@ -397,8 +435,8 @@ Status Database::WriteBatchImpl(const WriteOptions& options, const WriteBatch& b
         rollback.committed = true;
         state_lock.unlock();
         queue_lock.unlock();
+        range_publication.Complete();
         publication.Publish();
-        range_publication.Finish();
         active_lock.unlock();
         foreground_write_counters_[0].bytes.fetch_add(validation.bytes, std::memory_order_relaxed);
         foreground_write_counters_[0].operations.fetch_add(batch.Count(), std::memory_order_relaxed);
@@ -414,7 +452,7 @@ Status Database::WriteBatchImpl(const WriteOptions& options, const WriteBatch& b
     }
 }
 Status Database::WritePointBatchImpl(const WriteOptions& options, const WriteBatch& batch,
-                                     size_t bytes, bool has_merges) {
+                                     size_t bytes, bool has_merges, bool key_owned) {
     try {
         // Pacing reserves time on one common atomic clock. It needs no batch,
         // shard or publication ownership, just as for ordinary point writes.
@@ -428,22 +466,44 @@ Status Database::WritePointBatchImpl(const WriteOptions& options, const WriteBat
         std::optional<CallerSlack::Scope> caller;
         const auto publish = [&](Memtable::BatchAppend& append) -> Status {
             if (batch_prepared_test_hook_) batch_prepared_test_hook_();
-            // No copy, allocation, budget wait or writer drain follows
-            // this fence. Readers retry the short head/log publication;
-            // old snapshots retain their already protected versions.
-            std::unique_lock<std::mutex> range_lock(range_publication_mutex_, std::defer_lock);
-            if (options.no_slowdown) {
-                if (!range_lock.try_lock()) return Status::Busy("record publication is active");
-            } else range_lock.lock();
             static thread_local WriteSequenceDomain::Lease sequence_lease;
-            auto publication = write_sequences_.BeginPublication(next_sequence_number_, sequence_lease, batch.Count());
-            if (publication.first() > kMaxRecordSequence ||
-                batch.Count() - 1 > kMaxRecordSequence - publication.first())
-                return Status::InvalidArgument("record sequence space exhausted");
-            range_write_epoch_.fetch_add(1, std::memory_order_acq_rel);
-            append.Publish(publication.first());
-            range_write_epoch_.fetch_add(1, std::memory_order_release);
-            publication.Publish();
+            const auto expose = [&](uint64_t first) -> Status {
+                if (first > kMaxRecordSequence ||
+                    batch.Count() - 1 > kMaxRecordSequence - first)
+                    return Status::InvalidArgument("record sequence space exhausted");
+                if (point_batch_publication_test_hook_)
+                    point_batch_publication_test_hook_(batch.Count());
+                auto epoch = range_write_epoch_.Begin();
+                append.Publish(first);
+                return Status::OK();
+            };
+            if (key_owned) {
+                // The facade retains every exact-key/range conflict until this
+                // image and its sequence reservation are complete. Independent
+                // owners may publish concurrently; snapshots still drain all
+                // earlier reservations and latest reads validate the epoch.
+                auto reservation = options.no_slowdown
+                    ? write_sequences_.TryReservePrepared(next_sequence_number_, sequence_lease, batch.Count())
+                    : write_sequences_.ReservePrepared(next_sequence_number_, sequence_lease, batch.Count());
+                if (!reservation.valid())
+                    return Status::Busy("record publication is active");
+                const auto status = expose(reservation.first());
+                if (!status.ok()) return status;
+                reservation.Complete();
+            } else {
+                // Direct engine users have no exact-key ownership proof. Their
+                // later writes must remain fenced until the complete batch is
+                // exposed, including external-run publication interleavings.
+                std::unique_lock<std::mutex> range_lock(range_publication_mutex_, std::defer_lock);
+                if (options.no_slowdown) {
+                    if (!range_lock.try_lock()) return Status::Busy("record publication is active");
+                } else range_lock.lock();
+                auto publication = write_sequences_.BeginPublication(
+                    next_sequence_number_, sequence_lease, batch.Count());
+                const auto status = expose(publication.first());
+                if (!status.ok()) return status;
+                publication.Publish();
+            }
             foreground_write_counters_[writer % foreground_write_counters_.size()].bytes.fetch_add(bytes, std::memory_order_relaxed);
             foreground_write_counters_[writer % foreground_write_counters_.size()].operations.fetch_add(batch.Count(), std::memory_order_relaxed);
             return Status::OK();
@@ -454,9 +514,10 @@ Status Database::WritePointBatchImpl(const WriteOptions& options, const WriteBat
         // Exclusive waiters close admission before taking a snapshot fence or
         // changing capacity. Never carry a hazard into the exclusive fallback:
         // a rotating writer may own active_set_mutex_ while draining that token.
-        if (batch_exclusive_waiters_.load(std::memory_order_acquire) == 0) {
-            std::shared_lock<std::shared_mutex> admission(batch_write_mutex_, std::try_to_lock);
-            if (admission.owns_lock()) {
+        {
+            auto admission = LockSharedBatchPreparation(options.no_slowdown);
+            if (!admission.owns_lock()) return Status::Busy("batch admission requires waiting");
+            {
                 if (shutdown_flag_.load(std::memory_order_acquire))
                     return Status::ShutdownInProgress("database is shutting down");
                 struct WriterPin {

@@ -6113,11 +6113,14 @@ bool MergePartition(const std::string& data_directory,
             std::vector<uint8_t>& kv_buf = kv_buf_res;
             kv_buf.resize(kv_size);
             std::memcpy(kv_buf.data(), header.key_length.data(), key_varint_size);
-            std::memcpy(kv_buf.data() + key_varint_size, key.data, key.len);
+            if (key.len != 0)
+                std::memcpy(kv_buf.data() + key_varint_size, key.data, key.len);
             const size_t bytes_after_key = key_varint_size + key.len;
             std::memcpy(kv_buf.data() + bytes_after_key, header.metadata.data(), value_varint_size);
-            std::memcpy(kv_buf.data() + bytes_after_key + value_varint_size,
-                        value.data, value.len);
+            // Empty values and deletion markers may have a null payload.
+            if (value.len != 0)
+                std::memcpy(kv_buf.data() + bytes_after_key + value_varint_size,
+                            value.data, value.len);
             encoded_kv = kv_buf.data();
         }
 

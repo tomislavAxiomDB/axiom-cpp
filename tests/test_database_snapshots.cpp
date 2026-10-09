@@ -70,14 +70,14 @@ struct DatabaseSnapshotTestPeer {
     }
     // Hold only the logical visibility fence: physical source ownership is a
     // separate dependency. This models a publisher descheduled in its handoff.
-    static void BeginPublication(Database& db) {
-        db.range_publication_mutex_.lock();
-        db.range_write_epoch_.fetch_add(1, std::memory_order_acq_rel);
-    }
-    static void EndPublication(Database& db) {
-        db.range_write_epoch_.fetch_add(1, std::memory_order_release);
-        db.range_publication_mutex_.unlock();
-    }
+    struct HeldPublication {
+        std::unique_lock<std::mutex> owner;
+        WritePublicationEpoch::Publication epoch;
+        explicit HeldPublication(Database& db)
+            : owner(db.range_publication_mutex_), epoch(db.range_write_epoch_.Begin()) {}
+        void Release() { epoch.Complete(); owner.unlock(); }
+    };
+    static auto BeginPublication(Database& db) { return HeldPublication(db); }
 };
 }
 
@@ -751,7 +751,7 @@ void SnapshotPublicationIndependence(const std::string& directory) {
 
     for (bool flushed : {false, true}) {
         if (flushed) db.ForceFlush();
-        axiom::DatabaseSnapshotTestPeer::BeginPublication(db);
+        auto publication = axiom::DatabaseSnapshotTestPeer::BeginPublication(db);
         auto reading = std::async(std::launch::async, [&] {
             std::vector<axiom::Slice> keys;
             for (const auto& [key, value] : expected) {
@@ -774,7 +774,7 @@ void SnapshotPublicationIndependence(const std::string& directory) {
         });
         const bool ready = reading.wait_for(5s) == std::future_status::ready;
         // Always release before joining, including when the regression fails.
-        axiom::DatabaseSnapshotTestPeer::EndPublication(db);
+        publication.Release();
         reading.get();
         Require(ready, "fixed snapshot waited for a later logical publication");
     }
@@ -900,10 +900,10 @@ void LockedBatchValidation(const std::string& directory) {
         // Neither wholly older disk routing nor an unrelated atomic
         // publication is a dependency when these keys are already owned.
         auto routing = axiom::DatabaseSnapshotTestPeer::HoldRouting(db);
-        axiom::DatabaseSnapshotTestPeer::BeginPublication(db);
+        auto publication = axiom::DatabaseSnapshotTestPeer::BeginPublication(db);
         auto checking = std::async(std::launch::async, memory_checks);
         const bool ready = checking.wait_for(5s) == std::future_status::ready;
-        axiom::DatabaseSnapshotTestPeer::EndPublication(db);
+        publication.Release();
         routing.unlock();
         checking.get();
         Require(ready, "owned-key validation waited on unrelated publication or old routing");

@@ -239,6 +239,11 @@ private:
             // the next batch would then pair one stale completion with one of
             // its own left behind, failing one request per wave forever and
             // landing bytes in the wrong slab (see the header comment).
+            // Nothing consumes an individual page before this whole group
+            // drains. Ask the kernel for that actual completion count once,
+            // instead of sleeping and waking at each intermediate CQE. CPU
+            // overlap above still executes immediately after submission.
+            WaitGroup(r, static_cast<unsigned>(group));
             size_t harvested = 0;
             while (harvested < group) {
                 io_uring_cqe* cqe = nullptr;
@@ -399,6 +404,27 @@ private:
             if (++consecutive < 1000) { Pause(); continue; }
             std::fprintf(stderr,
                 "[uring] FATAL: io_uring_wait_cqe failed persistently rc=%d "
+                "with reads in flight; cannot continue safely\n", rc);
+            std::abort();
+        }
+    }
+
+    // The ring has exactly this submitted group outstanding. Its CQ capacity
+    // already exceeds the existing SQ depth, and no callback may reuse this
+    // thread's ring. Returning early cannot help a caller which needs every
+    // page, so retain all ready CQEs until the group is complete. No new batch
+    // capacity, polling budget, timeout or worker is introduced.
+    static void WaitGroup(Ring& r, unsigned count) {
+        int consecutive = 0;
+        while (io_uring_cq_ready(&r.ring) < count) {
+            const int rc = io_uring_submit_and_wait(&r.ring, count);
+            if (rc >= 0 || rc == -EINTR || rc == -EAGAIN) {
+                consecutive = 0;
+                continue;
+            }
+            if (++consecutive < 1000) { Pause(); continue; }
+            std::fprintf(stderr,
+                "[uring] FATAL: io_uring_submit_and_wait failed persistently rc=%d "
                 "with reads in flight; cannot continue safely\n", rc);
             std::abort();
         }

@@ -3,6 +3,7 @@
 #include <future>
 #include <iostream>
 #include <thread>
+#include <unordered_map>
 
 namespace {
 thread_local size_t fail_allocation = SIZE_MAX;
@@ -39,16 +40,28 @@ void operator delete(void* memory, std::size_t) noexcept { ::operator delete(mem
 namespace axiom {
 struct TransactionLockManagerTestPeer {
     static size_t Bucket(const TransactionLockManager& locks, Slice key) {
-        return locks.keys_.bucket(TransactionLockManager::Key::Borrow(key));
+        return locks.Index(std::hash<std::string_view>{}(key.view()));
     }
     static void Rehash(TransactionLockManager& locks) {
-        locks.keys_.rehash(locks.keys_.bucket_count() * 2 + 1);
+        const auto status = locks.Grow(locks.chain_count_ + 1);
+        if (!status.ok()) throw std::runtime_error(status.ToString());
     }
     static bool NextInsertGrows(const TransactionLockManager& locks) {
-        return locks.keys_.size() + 1 > locks.keys_.bucket_count() * locks.keys_.max_load_factor();
+        return locks.indexed_keys_.load() + 1 > locks.chain_count_;
     }
     static void* OwnedBytes(const TransactionLockManager& locks, Slice key) {
-        return const_cast<char*>(locks.keys_.find(TransactionLockManager::Key::Borrow(key))->first.bytes().data());
+        const auto probe = TransactionLockManager::Key::Copy(key);
+        auto& chain = locks.chains_[locks.Index(probe.hash)];
+        return const_cast<char*>(TransactionLockManager::Find(chain, probe)->key.bytes.data());
+    }
+    struct Guard {
+        std::shared_lock<std::shared_mutex> layout;
+        std::unique_lock<std::mutex> chain;
+        Guard(TransactionLockManager& locks, Slice key)
+            : layout(locks.layout_mutex_), chain(locks.chains_[Bucket(locks, key)].mutex) {}
+    };
+    static Guard HoldChain(TransactionLockManager& locks, Slice key) {
+        return Guard(locks, key);
     }
 };
 }
@@ -280,11 +293,113 @@ void AllocationAndReclamationOverlap() {
     Require(locks.GetStats().owners == 0 && locks.GetStats().keys == 0,
             "overlapped allocation/reclamation retained ownership");
 }
+void IndependentIndexChains() {
+    Manager locks;
+    // Use the actual dynamically grown index to choose colliding/independent
+    // chains. Its capacity is not a benchmark setting or a test hash override.
+    axiom::TransactionLockManagerTestPeer::Rehash(locks);
+    const std::string slow = "held-index-chain";
+    std::string fast;
+    for (size_t n = 0;; ++n) {
+        fast = "independent-index-chain-" + std::to_string(n);
+        if (axiom::TransactionLockManagerTestPeer::Bucket(locks, slow) !=
+            axiom::TransactionLockManagerTestPeer::Bucket(locks, fast)) break;
+    }
+    const Request slow_key{slow, {}, false}, fast_key{fast, {}, false};
+    std::future<axiom::Status> blocked, independent;
+    bool independent_completed = false, blocked_waited = false;
+    {
+        auto held = axiom::TransactionLockManagerTestPeer::HoldChain(locks, slow);
+        std::promise<void> started;
+        auto arrived = started.get_future();
+        blocked = std::async(std::launch::async, [&] {
+            started.set_value();
+            Manager::OwnerId owner = 0;
+            auto status = locks.RegisterAndAcquire(&owner, &slow_key, 1, 0ms);
+            if (status.ok()) locks.Release(owner);
+            return status;
+        });
+        arrived.wait();
+        independent = std::async(std::launch::async, [&] {
+            Manager::OwnerId owner = 0;
+            auto status = locks.RegisterAndAcquire(&owner, &fast_key, 1, 0ms);
+            if (status.ok()) locks.Release(owner);
+            return status;
+        });
+        independent_completed = independent.wait_for(5s) == std::future_status::ready;
+        blocked_waited = blocked.wait_for(0ms) != std::future_status::ready;
+    }
+    Ok(blocked.get()); Ok(independent.get());
+    Require(independent_completed && blocked_waited,
+            "one guarded index chain blocked unrelated ownership bookkeeping");
+    Require(locks.GetStats().owners == 0 && locks.GetStats().keys == 0,
+            "independent index-chain operations retained ownership");
+}
+void AtomicRequestsAndEndedOwner() {
+    Manager locks;
+    const auto a = locks.Register(), b = locks.Register(), c = locks.Register();
+    const Request held{"held", {}, false};
+    const Request batch[]{{"new-point", {}, false}, {"held", {}, false}, {"range-a", "range-z", true}};
+    Ok(locks.Acquire(a, &held, 1, 0ms));
+    Require(locks.Acquire(b, batch, std::size(batch), 0ms, true).IsBusy(),
+            "conflicting atomic request unexpectedly succeeded");
+    const Request point{"new-point", {}, false}, range_point{"range-middle", {}, false};
+    Ok(locks.Acquire(c, &point, 1, 0ms, true));
+    Ok(locks.Acquire(c, &range_point, 1, 0ms, true));
+    Require(locks.GetStats().keys == 3 && locks.GetStats().ranges == 0,
+            "failed multi-key/range request installed a prefix");
+    auto waiting = std::async(std::launch::async, [&] { return locks.Acquire(b, &held, 1, 5s); });
+    Wake wake{locks}; WaitForWaiter(locks);
+    locks.Release(b);
+    Require(waiting.get().code() == axiom::Status::Code::kAborted,
+            "ended owner left an acquisition sleeping or installed ownership");
+    locks.Release(a); locks.Release(c);
+    Require(locks.GetStats().owners == 0 && locks.GetStats().keys == 0,
+            "ended acquisition retained owner state");
+}
+void ConcurrentGrowthAndRelease() {
+    Manager locks;
+    const std::vector<std::string> names{"a", "b", "c", "d", "e", "f", "g", "h"};
+    std::promise<void> start;
+    const auto ready = start.get_future().share();
+    std::vector<std::future<void>> workers;
+    std::atomic<bool> occupied{false};
+    std::atomic<size_t> commits{0};
+    for (const auto& name : names) workers.push_back(std::async(std::launch::async, [&, name] {
+        ready.wait();
+        for (size_t round = 0; round < 200; ++round) {
+            std::vector<std::string> bytes;
+            // Vary actual live ownership to exercise directory migration while
+            // other threads acquire and release stable node references.
+            for (size_t key = 0; key <= round % names.size(); ++key)
+                bytes.push_back(name + "-" + std::to_string(key));
+            std::vector<Request> requests;
+            for (const auto& key : bytes) requests.push_back({key, {}, false});
+            requests.push_back({"shared-exact-key", {}, false});
+            Manager::OwnerId owner = 0;
+            const auto status = locks.RegisterAndAcquire(&owner, requests.data(), requests.size(), 5s);
+            Ok(status);
+            Require(!occupied.exchange(true), "exact-key ownership overlapped across concurrent owners");
+            std::this_thread::yield();
+            Require(occupied.exchange(false), "exact-key ownership disappeared before release");
+            ++commits;
+            locks.Release(owner);
+        }
+    }));
+    start.set_value();
+    Wake wake{locks};
+    for (auto& worker : workers) worker.get();
+    Require(commits == names.size() * 200 && locks.GetStats().owners == 0 &&
+            locks.GetStats().keys == 0 && locks.GetStats().waiters == 0,
+            "concurrent migration/release lost operations or retained ownership");
+}
 }
 int main() {
     try {
         KeysAndRanges(); DeadlockAndWake(); Shutdown(); TemporaryOwners();
         IndexGrowthAndCollisions(); PreparationFailure(); AllocationAndReclamationOverlap();
+        IndependentIndexChains(); AtomicRequestsAndEndedOwner();
+        ConcurrentGrowthAndRelease();
         std::cout << "PASS point/range locks, timeouts, deadlock graph, shutdown and reclamation\n";
     } catch (const std::exception& error) { std::cerr << "FAIL " << error.what() << '\n'; return 1; }
 }

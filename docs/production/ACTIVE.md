@@ -1,3 +1,2040 @@
+UPDATE 2026-10-09T17:10:59.256663+00:00: Parent ACTIVE. Completed snapshot-cut162114 PASS: measured52,663.949024/s (+11.707% versus committed47,144.641597; +0.822% retained Rocks52,234.724766),94,795,525 measured commits. Four means beat Rocks; Stock14.336761ms and aggregate tails remain worse. Severe compaction minimum1,954.513/s unresolved. Updated/reopened exact counters+10k relations PASS; reopen64.419043s/close1.159906s. Source403/frozen1434/DSO14 integrity PASS; resource80775 and review91423 reaped actual0; all processes gone/raw root:disk0660. Full root archive62,737,248B/SHA18689fe97bda0772a0648718ebb0706e8db9c775a745fe783ca5ab6c50e5dad7/fullcomparePASS, archive actual0. User authorizes commit this completed improvement, then continue per-level migration/local-coordinate/shared-budget compaction fix; no new Rocks/settings. No active benchmark. Next stage exact source/library, held-deep/shallow-progress frozen baseline failure, implement and qualify before fresh Axiom proof.
+
+UPDATE 2026-10-09T16:51:05.870621+00:00: Parent ACTIVE. User directs per-level migration ownership for disjoint TRLMap levels and dynamic pacing without hard global staging promotion. Current frozen snapshot-cut162114 stays active/main1738522/native1738626/resource80775. Read-only source/log evidence: Layout::mig is singleton; PrepareLevelForActiveIncoming growth refuses unrelated active staging; deep optional bucket56/tier3->4 producer618.470–723.949s owns epoch79; required tiers0/1 incoming-growth repeatedly blocked. Pacer finite0.948–2.052GB/s initially, but107 exact-staging range promotions/372byte-control samples; terminal unlimited.700–720s~1,985/s, modifying attempts50–54ms vsRO5–10ms; raw5.1–5.5GB/s/native12cores; recovers56–61k/s after723–730s completion. One-secondminimum1,954.513/s,no zeros so far. Decision /tmp/axiom-disjoint-migrations-decision.md: per-level immutable migration state/local authority coordinates, exact-owner release and independently composed completion, one shared existing transient allowance; deterministic held-deep/shallow-progress baseline-fail/candidate-pass. Preserve active source403 through full cleanup/model/reopen/reap80775actual0/completion archive; then native implementation under flock and required gates/fresh proof. No config/newRocks/extra commit/subagents/stop. Snapshot spin/direct StockLevel timing gap remains separate, do not claim old profiles explain current candidate.
+
+UPDATE 2026-10-09T16:41:08.954287+00:00: Parent ACTIVE. Fresh snapshot-cut162114 remains RUNNING, native1738626/main1738522/unit axiom-ycsb-eval-relational-snapshot-cut-162114.service/resource exec80775 ACTIVE. Source403/native/config FROZEN through cleanup and model/reopen. At mixed799.776s: measurement8,159,116 commits/40,841.233 per second, recent56,957.043/s; StockLevel recent14.150ms remains behind retained Rocks9.129ms. Warmup alone is not a win. User requests examine reducing snapshot wait. Current ReadBoundary still drains all earlier images using State::WaitBefore mutex/scan/yield; reader-to-reader and later-publication gates removed. Older completed cut alone would omit already acknowledged out-of-order commits, so not a valid fix. Next after frozen arm: attribute current StockLevel scan/points/snapshot and actual pending-writer completion versus runnable delay before choosing signaling or a representation change. Root mirroring temporarily refused below1GiB; /tmp is separate tmpfs so inactive fixture relocation20932 actual0 preserved bytes but freed no ROOT space. Exact inactive historical run directories on real root losslessly relocated with original symlinks, full SHA/metadata/fsync/unused checks; exec59567 actual0, receipt inactive-root-run-relocation.json, root896,700,416 to2,831,167,488B. Canonical root archives/active files unchanged; mirroring resumed successfully16:40:02. Continue observe every40-50s, finish600+1800/updated+reopened models/close; reap80775actual0 before completion review/archive/any native mutation. No config/newRocks/commit/subagents/stop; a negative candidate does not complete parent.
+
+UPDATE 2026-10-09T16:23:42.224658+00:00: Parent ACTIVE. Revisedsnapshotcut fullyqualified:24855actual0 reaped; domainindependencePASS/frozenv1DBEXPECTEDFAIL/focusedv410PASS/coretyvmpt0366+actualfallback+finiteEIOretryPASS/fullconsistentSan308808poPASS/workload26m89p40bothboundedmodels/history/reopen/96/preflightPASS, exact403sources. Currentfullqualb2522vfl. Source/binaries/config nowFROZEN throughoutfreshrepresentative; NO native edits/builds/tests/capture/archive/retirementwhiletrackedrunactive. Qualifiedfullroot55428actual0/330,467,184B/SHAa57143c1aa817fbb94f0f62266c88095e8f9504079e44e32e0fcd3d8028b40c6/fullcomparePASS, rootfree1.364GB. Retirement71111actual0 n61029o7only4916exactinactive140316namespaceSSTs312,752,472,064B; allother208637catalognodes/extentsidentical, rawfree915,052,429,312B; latestegyqcontinuationvalidatedandfullyarchivedprior. Oneprematureprepareflockrefusedwithoutmutationwhile71111active; afteractual0prepare85671actual0PASSprofileSHAbcbdf83efc5ba8e431ee6a33b2737505fe74e9b6c1128e62e531f979487cb234. Freshsnapshotcut RUNNING packet/mnt/nvme1/axiom-relational-snapshot-cut.20261009.162114, unitaxiom-ycsb-eval-relational-snapshot-cut-162114.service, main1738522, steps[{'name': 'axiom', 'command': ['/mnt/nvme1/axiom-relational-snapshot-cut.20261009.162114/axiom-relational-mixed', '--db', '/mnt/nvme1/axiom-snapshot-throughput.20261006.ide_rx2y/axiom/representative/db/axiom-relational-snapshot-cut.20261009.162114-relational-mixed', '--profile', 'validated-production-v1', '--profile-lock', '/mnt/nvme1/axiom-relational-snapshot-cut.20261009.162114/snapshot_production_profile.json', '--target-records', '1000000000', '--districts', '10', '--customers', '3000', '--items', '100000', '--orders', '3000', '--lines', '10', '--stock-window', '20', '--stock-threshold', '20', '--writers', '16', '--readers', '96', '--seconds', '1800', '--queries', '10000', '--value-bytes', '128', '--validation-keys', '10000', '--mixed-profile', '/mnt/nvme1/axiom-relational-snapshot-cut.20261009.162114/relational_mixed_profile.json'], 'started_utc': '2026-10-09T16:22:17Z', 'pid': 1738626, 'start_ticks': '197333964'}], resources80775ACTIVE identities[{'engine': 'axiom', 'native_pid': 1738626, 'start_ticks': '197333964', 'sampler_pid': 1738978, 'started_utc': '2026-10-09T16:22:27.512422+00:00'}]; launch70858actual0. Samefresh999561142seed/96tx/16load/600recordedwarm+1800measurement/allsettingsrawnvme2; AxiomONLY/retainedRocks212852+best47k000018; no newRocks/config/commit/subagents/stop. At16:22:35load65,191,872/15.0003s(~4.346M/s), provisional. Rawactivepermissionsubuntu0600 mustrestoreoncompletion. Monitorobserve-snapshot-cut.py ROOTevery40-50s withphasecounts/rates; no morethan60s betweenupdates. Nextcomplete600+1800/nativeupdated+reopenedmodels, reap80775actual0/finalmirror/finish-snapshot-cut-observers.py ROOT80775, complete-snapshot-cut-review.py underflock/reap0/all5/resources/stalls/source/readonlypool, fullcompletedrootarchive; compareall5means/tails+totalagainstretainedcontrols. Negativearmdoesnotfinishparent. Ifnegativecollectonlyspecificmissingobservation/newsourcefrozenpostrun; prospectivecapturehelpernowexcludespre-mixedlookbackbutoriginalcompletedegyqfirsttriggerfailurepreserved.
+
+UPDATE 2026-10-09T16:08:33.508649+00:00: Parent ACTIVE. User resource-conditioned profiling delivered: egyq1ojk exactold403native/442frozen/14DSO/config/modelbefore+after+reopen/PIDs/rawrestore PASS; sampler26699actual0/completion82489actual0/decode12475actual0/review92242actual0/fullarchive79955actual0 allreaped. Completedroot641,512,032B/SHA17e30d94ec238e49db778c41c7a9bd127cb4dbc5374401f5a9ab9cb49ca04cc0/fullcomparePASS. Each3captures96callers/zeroLoss/no repeatedOUT/IN; rawnegativeidentityhandled; CPUdirectIPcomplete/fullstacksLIMITED, wakeupmissing/censoredexplicit. Firstlow_io triggerREJECTED(pre-mixedlookback); actualstartup2,373.605MiB/s. CPU-pressureactual1,636.365MiB/s/20.220runnableequivalents/125usFGreadmean; highIO5,259.462MiB/s/69.342blockedequivalents/531usFGreadmean. Commonpublication/snapshotownerblockingremains; separatedevicecontentionmeasured, no configchanges. All findings in20261009-transaction-fence-wait-profile.md anddecision. LatestcurrentDBcontinuationnowegyq1ojk/diagnostic.jsonl SHA1f76e8913581cc356895d6e813f637683411cd8b323790937468429051e69a06, original140316JSONLunchangedcc75296d..., DBretained. Additionallosslessunused3rootbuildrelocation51062actual0 preservingSHA/owner/mode/fsync/originalsymlinks/canonicalarchives yieldsroot1.697GB; receiptevidence/resource-root-relocation.json. Replacementcutreviewprovedunnecessaryreader-to-readeredge: minimaldomainEXPECTEDFAIL, frozenqualifiedcutv1 DB EXPECTEDFAIL; all403v1sources/corelibpreservedstage/reader-progress-proof/before. Corrected3nativefilesundernonblockingbenchmarkflock: per-slotreadrolepinsGCbutexcludedfromwriterdrain, SCtransition/reuse/staticunchangedslotfootprint, domain+DBprogress/history/delete/flush/budgetregressions. Newqual24855ACTIVE underflock; domain-afterPASS/frozenDBEXPECTEDFAIL, focusedv4building. Currentstage1xuodw4m remains, oldcore1cxvv9yd/sanvkzlrwho/workloadtksqyl2u PASSbelongv1andmustNOTqualifynewsource; freshgate markerswillreplaceafterfocus. Nextmonitor40-50s/reap24855actual0/allnewsource403core/San/workloadPASS, retire ONLY exact archivedinactive140316namespace withlatestegyqcontinuation, prepare+archivequalifiedsnapshotcut andfreshunchanged1B/96/16/600+1800Axiomproof againstretained47k/Rocks. No newRocks/config/commit/subagents/stop. Do notendafterqualification ornegativecandidate.
+
+UPDATE 2026-10-09T15:49:10.103857+00:00: Parent ACTIVE. Latest user instruction requires profiling observed low-I/O, I/O-contention and CPU-contention periods before further design guesses. Snapshot-cut outer delivery qualification33686 reaped actual0: frozen-prior independent-publication EXPECTED_FAIL, revised batch-cut fixture passes prior all3modes, candidate focused10/10, clean core66+uringfallback+finiteEIO/retry PASS1cxvv9yd, consistent ASan/UBSan PASSvkzlrwho, bounded both-adapter/history/reopen/96/preflights PASStksqyl2u, source403 exact. No performance claim or new commit. Full old profile archive33479ee...verified before edits, original xr3 unchanged. External raw-identity recovery58898actual0 v725amy4 restores exactly11 synthesized-negative-header events;96callers/no repeatedOUT/IN/negative,94duplicates, boundarycensored. Resource review sewi_clh excludes discontinuous disk timing counters; prior derived uwv81aj0 superseded, no latency/queue claim from its wrap assumption. Existing capture lowI/O~1022.745MiB/s/19sampledgauge/26.256cores; fresh warm100-110s5123.929MiB/s/62gauge/15.434cores/9219/s is uncaptured high-traffic condition. Next ACTIVE targeted diagnostic egyq1ojk unitaxiom-ycsb-eval-resource-conditioned-154720.service on exactold403nativeSHA31ba4e54/config/latestxr3continuation;120s/no representative claim, existing12scapturebudget split resource triggers, allworkerCPU/switch/wakeup/rawnvme2issue-complete; resource exec26699ACTIVE. Recorder20607actual1 bareCPUname assertion preserved4hnn163r, samecapture validationactual0 qualification-v2 PASS4365pairs/1413issue+complete/zeroLoss. Qualifiedroot32,832,464B/SHAefdb10.../fullcomparePASS. Latest DBretained/no retirement/no newRocks/config/stop/subagents. Monitor40-50s, reap26699actual0/nativevalidation/reopen+restore, validatecurrent403archivedsources ratherthan pendingcandidateworktree, independently verify conditions/capturecoverage; archivecompleteddiag and preservelatestcontinuation. Then use measured causes/qualifiedcut and fresh unchangedAxiomproof, all5best+Rocks; continue unfinishedparent. Report bench/workloads/results/20261009-transaction-fence-wait-profile.md.
+
+UPDATE 2026-10-09T14:54:41.416995+00:00: Parent ACTIVE. Fence-wait140316 COMPLETE native/updated/reopen/source403/packet982/DSO14/PIDs/observerPASS; resource52329actual0/review86533actual0 reaped, fullrootactual0/59583641B/SHAeaf972ab41cd7b53af4fb27bed47f2937c90bfe45a7b2c24dac98ad31433ede3/fullcomparePASS BEFOREcontinuation. Final45818.676036/s (82474022/1800.008842), warm43606.043911/all45265.742361; rejected -2.8125%best47k/-12.282%Rocks. MeansmsNO1.993994/Pay1.246668/OS2.636744/Del3.512482/Stock10.027182, remainingRocksNO/Pay/Stock; all5tails/reportpreserved. Peak4.56953GiB/CPU.563996mscommit, close.987479/reopen59.719612/final.977840s. OriginalJSONLcc75296d...1ff8f06 unchanged; currentDBretainedandnowcontinuationRUNNING. Losslessunusedbuild-storage relocation77963actual0/SHA+owner+mode+fsync+allprocessunused/originalsymlink, rootfree1.616GB; canonicalarchivesuntouched. Filteredrecorder95815actual0 PASS yuic375t/native2TIDs/bothCPU+IN+OUT/1434pairs2.104727s/negative0/lost0/perf2944584B. Directproductionparser proof initialassertionnonexistentALLcountFAILpreserved; correctedsumdisjointcategorycounts samefrozentrace/independent1434pairs+timeexactPASS actual0. CurrentparserSHAaab704a294f3c371c9fde26b1c42ffe82ccfe69cece679e67853abca1e50d934; productionprepguardsit. Changed-path diagnostic RUNNING /mnt/nvme1/axiom-filtered-fence-model-profile.20261009.xr3vjcoq unitaxiom-ycsb-eval-relational-filtered-fence-profile-145329.service main1606089 sampler{'state': 'RUNNING', 'supervisor_pid': 1606138, 'started_utc': '2026-10-09T14:53:44.759345+00:00', 'native_pid': 1606116, 'native_start_ticks': '196801887', 'command': ['/usr/bin/python3', '/mnt/nvme1/axiom-filtered-fence-model-profile.20261009.xr3vjcoq/resource-sample.py', '/mnt/nvme1/axiom-filtered-fence-model-profile.20261009.xr3vjcoq/telemetry', '1606116', '196801887'], 'sampler_pid': 1606139}, resource35401ACTIVE/launchactual0. Qualifiedfullrootactual0/32636098B/SHAce92d7b05c521b6cb4755b1ae45c096323b53615755af42b9a4225779e071517/fullcomparePASS. Same403native/source/96+16/120diag/middle12s/CPU99Hz DWARF installeddefaultstack+schedFPnative-maincommfilterbothdirections/no globalSWITCHmetadata/no host/buffer/nativeflagchanges. NativeprofileSHA31ba4e54...31cc5d. Nextobserve-filtered-fence-profile.py every40-50s throughinitialopen/beforemodel/mixedcapture/aftermodel/reopen. Reap35401actual0/finalmirror/finish-filtered-fence-profile-observers.py35401, check-filtered-fence-profile.py underflock/reap0(bindslatestvalidatedcontinuation), decode-model.py underflock/reap0 exact96CPU/waitcoverage/lost0/negative0/OUT-INpairs andall5sourceownerattribution; fullcompletedfilteredprofilearchiveactual0 BEFOREnativeedit. Then implementevidence-backedcommoncorrection/fullgates/freshunchangedAxiomproof; no endafterdiagnostic/negativecandidate. No newRocks/config/extra commit/subagents/stop; best47k4cafbd4committed. Currentrawpermissionsactiveubuntu0600 mustrestorerootdisk0660oncompletion. No retiredcurrentDB/continuationreclaimwhileactive.
+
+UPDATE 2026-10-09T14:45:17.958760+00:00: Parent ACTIVE. Fence-wait140316 stillRUNNING native1588101ticks196501899/main1588000/sampler1588349/resource52329ACTIVE/launch37035actual0; frozen403source/982packetfiles/config/binaries unchanged. At2129.145778mixed/1529.145778measured:70604655commits/46172.612196/s, recent48021.020869; belowbest47144.641597/Rocks52234.724766. Nozero intervals(lastallcheck1893samples,min1968.506680warm105->106), finalreviewrequired. RootCPUobserversteady22.7user/2.97systemcores; no preciseowner attributionfromthatcounter. Nextfinishremaining~4.5minmeasurement+updated/reopenmodels, reap52329actual0/finalmirror/finish-fence-wait-observers.py PACKET52329, complete-fence-wait-review.py underflock/reap0/all5/resources/stalls/source/readonlypool, copyCPU+intervalobserver scripts supplemental, fullcompleted-fence-waitrootarchiveactual0 BEFOREanycontinuation/nativeedit. Conditionalnext missing-observationworkflow readyONLY/tmp guardedcompletedarchive: axiom-relocate-filtered-fence-root.py losslessunusedhistoricalbuild-storage→preserved-filtered-fence-root/originalsymlink(allSHA/modes/owners/fsync/unusedproof; no executeyet), axiom-filtered-recorder-gate.py separate2thread2sfixtureCPU99/DWARFdefault+schedFPmaincommfilterbothdirections, directnext_tidpairing/zeroLost/no globalSWITCHmetadata mustPASS. Then axiom-prepare-filtered-fence-profile.py verifiescurrent403qual/preflight/prior, includesboundedrecorderalltraceproof; archive-qualified-filtered-fence-profile.py underflock/reap0; launch-filtered-fence-profile.py NOouterflock; resource-supervisor.py trackedexec; observe-filtered-fence-profile.py. 120sdiagnostic/middle12s/96+16 oncompletedcurrentDB/before-after-reopen, sourceunchanged. Newdecoder axiom-analyze-filtered-fence-profile.py pairsactualSCHEDnext_tid, rejectsOUTwithoutIN/selftransitionignored, CPUdecodednativePID/DWARF; axiom-decode-filtered-fence-profile.py waitdecodeglobalfilteredSCHED(noPIDfilter), exact96callers/zeroLost/negative0. Finish-filtered-fence-profile-observers.py acceptsactualresourceSessionargv1 afteractual0reap, check-filtered-fence-profile.py handlesinitialpriorcontinuationNone andbindslatestvalidateddiag, archivecompletedfilteredprofilefullrootbeforeanynativeedit. Remainingall5CPU/releasing-ownerquestionin/tmp/axiom-filtered-fence-profile-decision.md; implementcommoncorrectiononceevidencesufficient/fullgates/freshunchangedAxiomproof. Gate/capture/profile/negativecandidate isnotparentcompletion. No newRocks/config/extra commit/subagents/stop; best47k4cafbd4committed. CurrentDBNOTretired,130054retired/evidencefullarchive9a77180c...62ba intact. Do not executeoldretirement/helper again.
+
+UPDATE 2026-10-09T14:25:15.649650+00:00: Parent ACTIVE. Fence-wait140316 RUNNING measurement native1588101ticks196501899/main1588000/sampler1588349/resource52329ACTIVE, launch37035actual0. At934.520449s mixed,15358417measured/334.520449=45911.743398/s, recent51922.986542/s; provisionalbelowbest47144.641597/Rocks52234.724766. Warmup~43600/s. Nozero sampledintervals/min1968.506680/s atwarm105.055798->106.056048 (lastallcheck410samples; finalrequired). ReadonlyCPU supplemental-observation/user-system-cpu.jsonl showssteady~22.66user/~3systemcores, earlierdeliveryprobe17.43user/10.27system; notisolatedcausal attribution. Native/source/config/binary freeze intact; no activecapture/codeedit. Completeunchanged600+1800 andmodels, reap52329actual0/finalmirror/finish-observers52329/completion-reviewall5/resources/bounds/stalls/readonlypool/fullrootarchiveactual0 BEFOREanynativeedit/continuation. Ifremainingmean/throughputgapspersist, changed-path releasing-owner attribution is needed. Inactive /tmp/axiom-capture-filtered-fence-profile.py preparedonly: CPUwide avoidsfatal transienttaskmapping; same99Hz/middle10%120sdiagnostic, per-eventCPU DWARF(defaultstack)/schedulerFP andkerneltracepoint maincommfilterbothdirections, no globalSWITCHmetadata. Requiresseparateboundedrecorder/pairing/zeroLossvalidationAFTERcurrentarchive beforeanyproductioncapture; decoder mustpairSCHEDnext_tid directly, CPUdecodednativePIDonly. Installedperf BPFskeletonOFF so no BPFfilter/install/sysctl or bufferoverrideplanned. This targetsprior5GB/globalmetadataeventloss withoutweakeningcoverage. Onlycapturehelperprepared; no nextprofile/gates/launchyet. Current47kcommit4cafbd4 retained, parentunfinished; no newRocks/extra commit/config/subagents/stop. Rootfreeafterqualified1.248GBbeforelive; finalarchive~60MBplusmirror~35MB expectedreserveheld; futureprofilemayneedlosslessunusedbuildrelocation. No proofornegativeexperimentfinishesparent.
+
+UPDATE 2026-10-09T14:04:20.157215+00:00: Parent ACTIVE. Fresh fence-wait RUNNING /mnt/nvme1/axiom-relational-fence-wait.20261009.140316; unitaxiom-ycsb-eval-relational-fence-wait-140316.service main1588000, identities[{'engine': 'axiom', 'native_pid': 1588101, 'start_ticks': '196501899', 'sampler_pid': 1588349, 'started_utc': '2026-10-09T14:03:43.676652+00:00'}], resource52329ACTIVE/launch37035reapedactual0. NativeSHA12191d882010a81194fe64fc27e1236d3ba81aa3fa0a9f443d61342fa3d13a68;403qualifiedsource/config/binary freeze intact. Unchanged999561142fresh/96transaction+16load/600recordedwarm+1800measurement/rawnvme2/sharingON/profilebcbdf83e...cb234; Axiomonly/retainedRocks52234.724766 andbest4cafbd4/47144.641597. Signaledordinary+prepared later-fence waits preserveactualfirst/GCcoverage; notificationoncompletion ANDlaterfenceactivationbeforeWaitBefore; no hardcodedcapacity/configchange. Focus97061actual0/10PASS andoldheader busyCPUexpectedFAIL; fullqualification83298actual0 PASS scngncai: core dj6ibb8266checks/fallback4EIO/transientretry, consistentASan/UBSan jfw4u70d, bothboundedmodels cizh0n9k/exactpreflight/403integrity. Fullqualifiedroot39967actual0/149331152B/SHA5279c9b80c7cb350d5c3773ae124551150ee3b491bdf4ef058ddda9fd8a7f7c2/fullcomparePASS. Rootfree1248403456Bbeforelivemirror; keep1GiBreserve. Retiredonlyarchivedinactive130054SST3641actual0/4399files271900999680B/allothercatalogidentical/rawfree932543725568. Completed130054 archive9a77180c...adc62ba native/model/integrityPASS, rejected35157.803325; DBnowretiredcannotreopen, allresults/evidencepreserved. Next monitor /tmp/axiom-observe-fence-wait.py /mnt/nvme1/axiom-relational-fence-wait.20261009.140316 every40-50s throughload+warm+measurement+updated/reopenmodels; reap52329actual0/finalmirror/finish-fence-wait-observers.py /mnt/nvme1/axiom-relational-fence-wait.20261009.140316 52329, complete-fence-wait-review.py underflock/reap0 all5/best/original/preceding130054/Rocks/resources/stalls/source/readonlypool, fullcompletedrootarchiveactual0 BEFOREanynativeedit/continuation. Negativecandidate/subtaskdoesnotfinishparent: selectexecute supportednextcorrection. No newRocks/extra commit/subagents/stop. ClosedprocessprogressemptyIOrowfixonlynewpacketobserver, currentfreeze includescorrectedhelper.
+
+UPDATE 2026-10-09T13:59:34.158950+00:00: Parent ACTIVE. Fence-wait apply/focus97061reapedactual0,10/10PASS. Onlynativeheader+domainCPPchanged;403frozenpriorstage d2ilxz1c. Oldheader100.094592msblocked/100.096942msCPU failsassertion; candidateordinary100.285236msblocked/.043910msCPU, prepared100.247777/.022500msCPU, coverage/progressPASS. Fullqualification83298ACTIVE /mnt/nvme1/axiom-fence-wait-qualification.20261009.scngncai; core /mnt/nvme1/axiom-fence-wait-core-gate.20261009.dj6ibb82 PASS clean44targets/66checks+actualdisableduring+4finiteEIO+transientretry. CurrentconsistentSan /mnt/nvme1/axiom-fence-wait-full-sanitizers.20261009.jfw4u70d RUNNING build; nextboundedbothadaptermodels/preflights, reap83298actual0, retireonlyfullarchivedinactive130054SST withfence-wait-retire.py, prepare/fullqualifiedrootarchive, launchnoouterflock unchangedfresh1B/96/16/600+1800Axiomonly, observer/sessionidentitiestracked. Compareall5/tails/resources/stalls/close/reopen toretainedbest47k/Rocks52.2k andpreceding35.16k; no newcontrol/config/extra commit/subagents/stop. Rejectingcandidate/subtask doesnotfinishparent. Completed130054 fullroot9a77180c...adc62ba verifiedbeforeedit, currentdataretaineduntilnextretireguard; allpast evidencepreserved.
+
+UPDATE 2026-10-09T13:50:08.365581+00:00: Parent ACTIVE. Snapshot-delivery130054 COMPLETE native/models/frozen403/DSO14/observer PASS; resource33013actual0 and review9222actual0 reaped; fullrootarchive actual0/58610923B/SHA9a77180c1429a96727831e14e2cf0bb6795bde85f45be17c97985dbf5adc62ba/fullcomparePASS BEFOREedit. Final35157.803325/s (63284356/1800.008818), -25.426% best47144.641597/-32.693% retainedRocks; all5meansworsebest; remainingRocksmeans NO/Pay/Stock, tailsreported. Nozero intervals/min1991.439/swarm. Reopen53.140508/finalclose.952246s; currentDBretained. Progressdisplayonly failedatclosedprocessIOemptyrow; failurelogpreserved supplemental beforearchive, frozenhelperunchanged. Nextnewpacketprogresshelper filtersrowswithoutread/writecounters, testedagainstsamecompleteddataPASS; no engine/harnessperfchange. FencewaitnativechangeAPPLIEDafterarchive onlywrite_sequence_domain.h/test_write_sequence_domain.cpp, stage d2ilxz1c403priorfrozen. Oldheader baselineexpectedFAIL/100.095msCPUper100.095msblocked. Pipeline97061ACTIVE focusedbuild; next reap0, qualification underflock, all66/fallback/4EIO/fullconsistentSan/bothadapterboundedmodels/exactpreflights. Signaled wait must notifycompletion ANDlaterfenceactivationbeforeWaitBefore. No tunables/configchanged. All/tmpfence-wait workflow+exact130054retirementguards prepared (none retirementexecuted); no newRocks/subagents/extra commit/stop. Next finishgates/retire onlyarchivedinactive130054SST/allothercatalogidentical/prepare/fullrootqualarchive/launchfreshunchanged1B/96/16/600+1800Axiom proof, all5/resources/stalls/close/reopencompare andarchive. Negativecandidate doesnotcompleteparent; execute nextsupportedactiononremaininggaps. Rootfree1.398GBafterarchive, stageheaderbaselinewithoutunneededlibcopy.
+
+UPDATE 2026-10-09T13:38:30.246303+00:00: Parent ACTIVE. Best47k committed4cafbd4; snapshot-delivery130054 stillRUNNING main1512345/native1512447ticks196129669/sampler1512448/resource33013ACTIVE, launch72389reaped0; no stop/config/native edit. At1867.945844s mixed,44571047 measured commits/1267.945844s=35152.169326/s, belowbest47144.641597 andretainedRocks52234.724766. Current403 sources/config/native freeze intact. Next finish unchanged1800 measurement/models, reap33013actual0, finalmirror/finish-observers33013/completion-review/fullrootarchiveactual0 BEFOREnativeedit. Inactive nextcandidate scripts /tmp/axiom-fence-wait-{edit,test-edit,stage,baseline-test,focused,qualification}.py andworkflow helpers prepared; onlytmp+decisiondoc changed whileactive. Signaled later-writer fence wait preservesactualfirst/GC coverage; SC waiter handshake skipsmutexwhenempty; notify oncompletion AND laterfenceactivationbeforeWaitBefore toavoidolder sleeper/dependencycycle. CPU evidence observedpreparedfenceyieldloop fromlossy9oyavtsl, exactwaitsREJECTED; no extrapolatedwaitpercentage. Regression ordinary+prepared heldfenceCPU/progress plus existingmixedconcurrencyextendedtosuccessivecuts. Gate same66core/fallback/4EIO/fullconsistentSan/boundedbothadapters/exactprofile, thenfresh unchangedAxiom1B proof. Currentnegative isnotparentcompletion. No newRocks/extra commit/subagents; original112049 DBretired, evidencepreserved.
+
+UPDATE 2026-10-09T13:02:14.842996+00:00: Parent ACTIVE. Fresh snapshot-delivery candidate RUNNING /mnt/nvme1/axiom-relational-snapshot-delivery.20261009.130054; unitaxiom-ycsb-eval-relational-snapshot-delivery-130054.service main1512345, identities[{'engine': 'axiom', 'native_pid': 1512447, 'start_ticks': '196129669', 'sampler_pid': 1512448, 'started_utc': '2026-10-09T13:01:34.912545+00:00'}], resource33013ACTIVE/launch72389reapedactual0. Native SHA9fed1ef5a8c0defa2913a4537556238a6aa6057ebf33dd954fe52cfb2c03af63;403source/config/binary freeze. Unchanged fresh999561142seed/96transactional+16loaders/600recordedwarm+1800measurement/rawnvme2/profilebcbdf83e...cb234/sharingON; Axiomonly, retained Rocks52234.724766/s andcommittedbest4cafbd4/47144.641597/s. Registration/membershipclosure/TTL stay underfence; creator returns and releases sequence/batch/memtable/filter ownership before leader delivers/notify_all. Held-delivery test fails frozen prior exactly, focused40582actual0/10checksPASS. Fullqualification31791actual0 PASS: core_lb30igy66checks+disableduring+4finiteEIO, consistentASan/UBSan nuc_e358 withleaks, boundedboth-adaptermodels/preflights fombssye; fullwrapper chht8s2v/403exact. Latestvalidated112049 SST retired63349actual0 only4692files/291138174976B; allothercatalogentries/extentsidentical, rawfree947861323776B, no evidence removed. Fullqualifiedroot69751actual0/222851991B/SHA1eeb1f9398bd960ae9937aa843c1e4601b4c4dc6d82d22f47dd73b2db437b3bc/fullcomparePASS. Rootfree~1.49GB before live mirror. CPUwide prior9oyavtsl trace had31lostchunks; decode83164actual1 remainsFAIL, exactwaitcomparisonREJECTED/qualityLIMITED, nativevalidationPASS; fullroot2d3abf80...024verified BEFOREedit; original112049 unchanged/currentDBretired cannotreopen. Next observe /tmp/axiom-observe-snapshot-delivery.py /mnt/nvme1/axiom-relational-snapshot-delivery.20261009.130054 every40-50s; complete load+600+1800+updated/reopenedmodels. Reap33013actual0, finalmirror, /tmp/axiom-finish-snapshot-delivery-observers.py /mnt/nvme1/axiom-relational-snapshot-delivery.20261009.130054 33013, /tmp/axiom-complete-snapshot-delivery-review.py /mnt/nvme1/axiom-relational-snapshot-delivery.20261009.130054 underflock/reap0(all5/resources/source/process/finalreadonlypool), fullcompletedrootarchiveactual0 BEFOREedit/continuation. Compareactualpreceding112049+best000018+original96+retainedRocks. If parentgapsremain, choose andexecute next evidence-backed correction; completed/negativecandidate isnot parentcompletion. No nativeeditwhileactive/no newcontrol/config/extra commit/stop.
+
+UPDATE 2026-10-09T12:48:03.087114+00:00: Parent ACTIVE. 47k best committed4cafbd4, later112049 rejected33465.021/s. CPUwide diagnostic9oyavtsl native before/after/reopen and403source/14DSO integrity PASS, resource62247 actual0/completion19915 actual0 reaped, allnative/service/perf/samplers gone/rawrootdisk0660. Decoder83164 actual1 reaped:31 lost chunks/477432 events,96callercoverage/negative0/unmatched166730. Original decode FAIL preserved; capture-quality LIMITED rejects exact waits and quantitative prior-profile comparison. Observed CPU plus assembly resolves WritePointBatchImpl+0x2d99 to publication-lambda call and its ReservePrepared sched_yield fenced-clock loop. Snapshot creator retains sequence/batch/memtable ownership through group delivery/notify_all; no cut/retention invariant requires this edge. Limited source review14028 actual0; full completedroot433030070B/SHA2d3abf807880bc6d776291b1ebf66242571b6e1b15799a5820629fe09e8ff024/fullcomparePASS45205 actual0 BEFORE native edit. Current112049 continuation is9oyavtsl diagnosticSHA6ac3ccac...570ae; original6768f323...1b5bc7 unchanged. Historical natural-slab build relocation35755 actual0 lossless406MB/originalsymlink/SHA/mode/owner/fsync/unusedproof; rootfree~1.718GB afterarchive. Native ordering correction nowAPPLIED onlysrc/database.cpp andtests/test_owned_batch_publication.cpp: creator returns and releases all sequence/batch/memtable/filter ownership before leader delivers/notify_all; registration/membershipclosure/TTL remain underfence. Stage /mnt/nvme1/axiom-snapshot-delivery-stage.20261009.sh2dvgxc froze403prior sources/library. Held-delivery independent writer/later-fresh-cut/flush-retention/finalrelease test fails frozen prior library exactly as expected. Pipeline40582ACTIVE focused5target build/10checks; no settings/capacity/harness change. Next reap40582actual0, run /tmp/axiom-snapshot-delivery-qualification.py underflock/actual0 (same66 core/current consistent full sanitizer/bounded both-adapter models/preflights), retire only latest archived inactive112049 SST with /tmp/axiom-snapshot-delivery-retire.py underflock/reap0, prepare/qualifiedfullrootarchive thenlaunch noouterflock fresh unchanged1B/96/16/600+1800 Axiomonly. All helper names prefixsnapshot-delivery prepared; finish-observers accepts actualresource sessionargv2. Benchmark references retained Rocks52234.725 andcommittedbest47144.642; no newcontrol/config/extra commit/stop. Aftercandidate all-five/resources/model/observer/process/completionreview/fullarchive; remain ACTIVE on negative/inconclusive result and execute next evidence-backed correction.
+
+UPDATE 2026-10-09T12:26:34.341011+00:00: Parent ACTIVE. 47k best committed4cafbd4; all later candidates rejected, latest11204933465.021/s. Both task-target captures nj8i0cyb and43zd1v5i failed255 before useful samples; native before/after/reopen PASS, observers9953/28197 actual0 reaped, raw restored, full failure archives5226f863...370bb and1d03d232...c1797/fullcomparePASS. Verified perf task-map synthesis treats a disappearing thread as fatal; CPU-wide synthesis tolerates it. Separate bounded CPU-wide recorder returned0, fixed event-label validator PASS on same retained trace, native CPU/scheduler TIDs exactly2,1293 paired waits/negative0/lost0; original failed validator retained. No native/config/perf-system edits. Changed-path CPUwide diagnostic now RUNNING /mnt/nvme1/axiom-snapshot-group-cpuwide-model-profile.20261009.9oyavtsl, unitaxiom-ycsb-eval-relational-snapshot-group-cpuwide-profile-122558.service main1451110/native1451133ticks195916983, resource62247ACTIVE. Same403 qualified sources/nativeSHA1255f1a2...b539/96+16/120s/middle12s CPU99Hz+FP+switch+scheduler; CPUwide host capture filtered to native sample PID in decode, global switch-ins only match pending native switch-outs. Qualified fullroot32350635B/SHAec73cf1aa57dffd925b3beef88604fcd874ee075826dd64e6c629cf9eedee7f7/fullcomparePASSactual0. Current112049 DB prior is latest failed43zd1v5i diagnostic, original benchmark unchanged. Next observe /tmp/axiom-observe-snapshot-group-cpuwide-profile.py every40-50s, finish native validations/reap62247actual0/finalmirror/finish-cpuwide-profile-observers62247/check-completion underflock then decode-model/resolve-snapshot-group-profile underflock and reap0. Analyze all-five CPU and actual releasing-owner waits, full completed archive before any native edit, implement supported common correction and deterministic regression/full gates/fresh unchanged Axiom1B/96/600+1800 proof. No stop/config/new Rocks/extra commit; parent unfinished.
+
+UPDATE 2026-10-09T12:15:05.004552+00:00: Parent ACTIVE. Changedpathnj8i0cyb nativebefore/after/reopenmodelsPASS butperfattachFAILED255(readLOSTcount on transientexitedthread/proc1449527),554080B no usabletrace. Resource9953reapedactual0/allmain/native/perf/samplersgone/rawrootdisk0660; failurefinalizeractual0 preserved403sources/426frozen/14DSOs/nativecontinuation andfullfailedroot32701242B/SHA5226f8636cdf9c36ff9ebb27d5fc2a3e30271232670a7e419591de2f505370bb/fullcomparePASS. Native current112049 DB nowrequiresnj8i0cyb diagnosticJSONLaslatestprior; originalbenchmark6768f323...1b5bc7 unchanged, no nativeedit/configchange. Oneidenticalmissing-observationretry RUNNING43zd1v5i, unitaxiom-ycsb-eval-relational-snapshot-group-retry-profile-121400.service main1450053/native1450076ticks195845382/sampler1450079/supervisor1450078, resource28197ACTIVE. Samequalified403binarySHA1255f1a2...b539/96+16/120s/middle10%CPU99Hz+FP+switchwait/noClose, priorresultsfailedvalidateddiag, no instrumentationchange. Qualifiedroot32348476B/SHA0a6751b64b7557cfd4e5ec665075fa4d4c1f94c3a13ac93660616b02d86c1797/fullcomparePASSactual0. Nextobserve/tmp/axiom-observe-snapshot-group-retry-profile.py every40-50s, finishnativevalidation/reap28197actual0/finalmirror/finish-retry-profile-observers28197/check-retry-completionunderflock tobind latestcontinuation, decode-modelunderflock/reap0, resolve-snapshot-group-profileunderflock/reap0/all5sourceownerreport/fullcompleted-retryrootarchiveactual0 BEFOREnativeedit. Then nextsupportedcommoncorrection/deterministicregression/fullgates/freshAxiomonlyproof; donotstopatfailedprofiler/rejectedcandidate. Representative112049REJECTED33465.021/CPU.815873msall5slowerpreceding, fullroot7dc05d7...ece4PASS;47kcommitted4cafbd4partialbest/retainedRocks52234.725. Parentunfinished/no stop/config/newcontrol/extra commit.
+
+UPDATE 2026-10-09T12:09:35.618773+00:00: Parent ACTIVE. Fresh112049 completedALLnativeupdated/reopenedmodels/frozen403sources+DSOsPASS, resource30069reapedactual0/observerPASS/completion81904reapedactual0. Final33465.021204/s(-29.016%best47144.642/-35.934%Rocks52234.725),warm32385.261031/all33195.233110,CPU.815873mscommit/27.083cores,peak4.007309GiB,read35667.333/write9753.877Bcommit,close1.073923/reopen51.451356/final.877588s. Meansms NO2.771551/Pay2.039611/OS3.097941/Del4.455193/Stock10.531208 allworseprecedingcandidate;RocksmeanNO/Pay/Stockremain/tailgapsNO+Payp99+p999/OS+Stockp999. Zero intervals0/min7519.531/s. ClassifiedREJECTED_AS_PERFORMANCE_CANDIDATE_PARENT_ACTIVE/report20261009-transaction-snapshot-group.md. Fullcompletedroot58396302B/SHA7dc05d7d164947abbd91a232b8f0d59c83933c47ffd1d993054d05cb49e2ece4/fullcomparePASSactual0. Losslesshistoricalbuild-trl-structopt-malloc relocation88932reaped0, originalsymlink/SHA/owner/modes/fsync/unusedproof;rootfree1.909GB/canonicalevidencenativessourceuntouched. Changedpathall5profilenj8i0cyb nowRUNNING same120s/96/16/middle12sCPU+wait/noClose claim; unitaxiom-ycsb-eval-relational-snapshot-group-profile-120852.service main1449110, resource9953ACTIVE. Qualifiedfullroot32345492B/SHA1bcdca654add2364b7749ab187b9463855a336f2eaeaeb706b88f23c70102bee/fullcomparePASSactual0;403sources/binaries/settingsfrozen. Questionactualgroup-leader/releasingowner vsaddedCPU/membership/allocator/notifications/readservice, all5; comparepriorx80guz0wonlydifferenthistoryattributionnotpairedcause. Nextobservevia/tmp/axiom-observe-snapshot-group-profile.py; finishbefore/after/reopenmodels/reap9953actual0, finalmirror/finish-profile-observers9953/check-completion bindingcontinuation; decode-modelunderflock/reap0 thenresolve-snapshot-group-profileunderflock/reap0, inspectall5owner/source/report/fullrootarchiveactual0 BEFOREnativeedit. Thenlargest supportedcommoncorrection/deterministicregression/currentgates/freshAxiomonlyproof.47k4cafbd4partialbest; parentunfinished/no stop/config/newRocks/extra commit.
+
+UPDATE 2026-10-09T12:00:31.763632+00:00: Parent ACTIVE. Snapshot-group112049 RUNNINGfrozen1B/96/16/600+1800rawnvme2; unitaxiom-ycsb-eval-relational-snapshot-group-112049.service main1433300/native1433401ticks195527725/sampler1433762/resource30069ACTIVE. Measurement1415.956327s/48015240commits=33910.114/s/recent35340.491, allmixed33456.469/RSS3.4915GiB/27.264cores, no failure. ~6.4minmeasurementremain thenupdated/reopenmodels. Source/config/binary403 unchanged/fullqualification/fullroot83f4ba93...63435. Rootfree1171591168B/live mirrormaintained. Preparedlosslessreservehelper now selects historical build-trl-structopt-malloc(~780MB), internal/absolutesymlinkschecked, no moveexecuted; onlyaftercurrentcomparison+observer+completionPASSunderflock, fullSHA/mode/owner/fsync/allprocessinactivityproof+originalpathsymlink, canonicalevidence/sourceuntouched. This replacesearlier406MB natural-slab choice tofund fullcompletion/profile/nextqualification archives. Nextreap30069actual0 atnativecompletion, finalobserver+finish-observers30069, complete-snapshot-group-reviewunderflock/reap0, reserveasneededvia preparedrelocationthenfullcompletedarchiveactual0. Conditionalall5profilehelpersreadyonly AFTERfullarchive/unresolvedgap; same120s/96/middle12sCPU+wait/noClose/newRocks. Attributeleaderandactualreleasingowner/CV/membership/allocation/notification/readservice; implementnextsupportedcommoncorrection/currentgates/freshproofwithoutwaitingforprompt.47kcommitted4cafbd4partialbest, currenttrails47144.642and52234.725; parentunfinished/no stop/config/newcontrol/extra commit.
+
+UPDATE 2026-10-09T11:47:48.553957+00:00: Parent ACTIVE. Snapshot-group112049 remainsRUNNINGfrozen1B/96/16/600+1800, unitaxiom-ycsb-eval-relational-snapshot-group-112049.service main1433300/native1433401ticks195527725/sampler1433762/resource30069ACTIVE. Measurement654.580932s/22403779commits=34226.141/s/recent35954.911; allmixed33346.051/s/RSS2.881GiB/27.21cores, no failure. Source/config/binaries untouched, qualification andfullrootarchive83f4ba93...63435 unchanged. Rootfree1177882624B; live mirror maintained. Completion archive/profile may need additional reserve: /tmp/axiom-relocate-snapshot-group-profile-root.py PREPARED ONLY, allowed only aftercomparison/observer/completionPASS underflock, losslessly moves unused historical build-natural-slab-dev (~406MB) withSHA/mode/owner/fsync/inactive-process checks and originalpathsymlink; canonical evidence/source untouched. No relocation executed duringrun. Nextfinish1800measurement+updated/reopenmodels/reap30069actual0; finalmirror/finish-observers30069; /tmp/axiom-complete-snapshot-group-review.py underflock/reap0, reservecheckedlosslessrelocationifneeded thenfullcompletedarchiveactual0 BEFOREedits/continuation. Conditionalall5profilehelpersreadyonly ifgapremains, same120s/middle12sCPU+wait/96/noClose/noRocks. Traceleader/releasingowner/membership/allocator/notification/readservice, thenimplementnextsupportedcommoncorrection/freshproof ratherthanstopatnegativecandidate.47k4cafbd4partialbest; currenttrailsbothbest/Rocks. No stop/config/newcontrol/extra commit.
+
+UPDATE 2026-10-09T11:37:20.321427+00:00: Parent ACTIVE. Fresh snapshot-group112049 stillRUNNINGfrozen1B/96/16/600+1800 rawnvme2; unitaxiom-ycsb-eval-relational-snapshot-group-112049.service main1433300/native1433401ticks195527725/sampler1433762, resource30069ACTIVE. Load~296s/3.37Minserts_s; warm~32.4k/s. Measurement45.274946s/1663428commits=36740.585/s/recent36362.458, allmixed32691.443/s/RSS2.657GiB/27.14cores, no failure; belowbest47144.642 andRocks52234.725, no acceptance. Early recordedunsuccessfulattempts<1%, notsufficienttoexplainlargerdrop; read-only also slower. Allnative/source/config/binaries frozen,403exactfullqualification androotarchive83f4ba93...63435 unchanged. Conditional snapshot-group profile helpers syntaxcheckedONLY, notlaunched: /tmp/axiom-prepare-snapshot-group-profile.py and profile-decision.md; requiresnativecompletion/fullcompletedarchive/unresolvedgap, same120s/same96/middle12sCPU+wait/noClose/newcontrol, attributes group leader and actualreleasingowner, membership/allocation/notifications/readservice/all5. Next continueobserveevery40-50s/reap30069actual0 aftermeasurement+updated/reopenmodels; finalmirror/finish-observers with30069, /tmp/axiom-complete-snapshot-group-review.py underflock (all5comparison/resources/report/finalreadonlypool), /tmp/axiom-archive-completed-snapshot-group.py underflock/reap0 BEFOREedits/continuation. Rootreservecurrently1182912512B; maintain>=1GiB. Prior094942DBretiredonlyec9umbqz/benchmark+profilefullyarchived; currentDBretainedforconditionalattribution. Thenparentacceptanceornextsupportedcommoncorrection/freshproof; do notstopatrejectedcandidate.47kcommitted4cafbd4partial; no stop/config/newRocks/extra commit.
+
+UPDATE 2026-10-09T11:21:44.542119+00:00: Parent ACTIVE. Fresh snapshot-group112049 RUNNING Axiom-only frozen999561142/96tx/16load/600warm+1800measurement rawnvme2; unitaxiom-ycsb-eval-relational-snapshot-group-112049.service main1433300/native1433401 ticks195527725/sampler1433762, resource30069ACTIVE. Launch2443reaped0. Full qualification40508reapedactual0: coremkjvtsxr clean66/66PASS148.89s, actualfallback/fourEIO, consistent fullASan/UBSan79og8hllPASSwithleaks, boundedbothadaptermodels/history/reopen/legacy5/96fixtures/productionpreflightsworkloadjnq1cohwPASS;403sourcesexactmatch. Baseline78149EXPECTED_FAIL and focused3396410/10PASS; groupmembershipclosesunderfinalfence beforeTTL sampling, no completedcutcache, failurefanout/laterwrite/ordinal/delete/history/finalcopytestsPASS. Prior094942 SST retiredONLYec9umbqz,4523reaped0:5543files/346335215616Bfreed/allothercatalog+extentsidentical/rawfree964164583424B; priorbenchmark+continuationfullyarchived. Preparedcandidatecf2047exit0profilebcbdf...234; fullqualifiedarchive86051reapedactual0,222485841B/SHA83f4ba93bf6315948f1fdc621e551f3be24fb538d31c60a09b8ac46a23763435/fullcomparePASS/rootfree1204146176B. Next observe via /tmp/axiom-observe-snapshot-group.py every40-50s, maintainrootmirror/reserve>=1GiB, native/source/binary/settingsfrozen. Complete1800measurement+nativeupdated/reopenmodels; reap30069actual0, finalobserver/finish-observers30069, fullcompletionreviewunderflock/all5comparison/resources/report/finalreadonlypool, fullcompletedarchiveactual0 beforeedits/continuation. Then parentacceptance or nextsupportedcommon correction, neverstopatnegativecandidate. Best47k4cafbd4partial, retainedRocks52234.724766; no newcontrol/config/stop/extra commit.
+
+UPDATE 2026-10-09T11:10:47.346352+00:00: Parent ACTIVE. Snapshot grouping implemented in database.h/database.cpp with tests in existing owned-batch fixture. Baseline78149 reapedactual0 with EXPECTED_FAIL on separate registrations against frozen prior403 sources/library. Focused33964 reapedactual0,10/10PASS29.98s including deterministic group registration, later write/delete/ordinal and history/flush/lifetime, TTL and actual leader allocation-failure fanout/retry. No settings/capacity drift. Full serial qualification40508 ACTIVE underflock, wrapper05brqzu7/coremkjvtsxr currently clean build44targets then66checks/fallback+fourfiniteEIO, consistent fullASan/UBSan build and both-adapter bounded models/96fixture/productionpreflight. Exact prior094942 DB remains retained/currentdiag0c980...f0ddc; no active native representative process or stop. Next complete/reap40508 actual0, archive qualification, exact archived priorSST retirement with all-other-catalog preservation, freeze/prepare/fullrootarchive and launch Axiom-only fresh1B/96/16/600+1800. Keep sources/config/binaries frozen throughout proof.47kcommit4cafbd4 remains partialbest; prepared-only39504 rejected and profilefullarchivedb4ebf03...bec20. If gaps persist, continue supported common correction; no newRocks/extra commit.
+
+UPDATE 2026-10-09T11:06:09.937922+00:00: Parent ACTIVE. Profile x80guz0w fully decoded/resolved: 553.465824 summed thread seconds on blocking snapshot publication mutex; batch preparation wait10.044313, total batch79.452627, moved convoy. Decode22673/source68666/archive91216 all reaped actual0. Full profile root archive169024688B/SHAb4ebf03ae2a609ef6658f8302558d21c2cf16466dfb0cf52a1e2fdbc0b7bec20/fullcomparePASS. Current094942 DB continuation diagSHA0c980c7f35ed849782b823a39db6b09e7039094ca165adebd4b601cd153f0ddc; original native JSONL unchanged; all processes gone/rawroot:disk0660. New snapshot-group stage bhdaazto froze403 exact sources and prior normal library/flags/link underflock before edits. Implemented overlapping-call group: close membership while final sequence fence held, then TTL time/registration-result publication; no completed cut cache, membership mutex never held for fence/allocation/history, exception fanout. Added shared registration/later write/delete/history/refcount/TTL/allocation-failure regression in existing fixture. Next baseline EXPECTED_FAIL against frozen prior library then focused/clean66/fullconsistent sanitizer/both-adapter model gates, full qualified archive, exact archived094942 retirement and fresh unchanged Axiom-only1B/96/16/600+1800 proof. No settings/capacity changes/newRocks/stop/extra commit. Best47k committed4cafbd4 partial; current39504 rejected; parent remains unfinished.
+
+UPDATE 2026-10-09T10:48:19.730139+00:00: Parent ACTIVE. Changed-path prepared-snapshot profile x80guz0w completed native before/after/reopen models and capturePASS. Resource24348 reaped0; observer/frozencompletion96080reaped0,426files/403sources/14DSOs matched/all main/native/perf/samplers gone/rawroot:disk0660. Current094942 DB continuation now bound to diagnosticSHA0c980c7f35ed849782b823a39db6b09e7039094ca165adebd4b601cd153f0ddc; originalbenchmark a4f0771c...cc1d7 unchanged. Perf1503855768B/SHA480666e9301e58cb82bbb56360b3d517ee7c5350f28fe634dcd45191248ca5dc. Decode22673 ACTIVE underflock:CPU complete26233samples/no losses/same12.024482s; wait-parser1372877 making99%CPU progress, no wait result yet. CallerCPU categories batchpublication3846/scan5635/routing2864/keyownership625/snapshot731, cannot select fix until wait/source-owner attribution. Exactquestion remains unsafe-writer fallback vs active unprotected-history marking vs moved fence/slot/read costs; source publicationmutex alreadyblocking, no rejectionretry. Next reap22673actual0, /tmp/axiom-resolve-prepared-snapshot-profile.py underflock/reap0, inspect all5/owner/source, concise report and fullprofile root archive before native edit. Then largest supported common correction with deterministic regression/currentcore/workloadqualification/freshAxiom-only1B/96/600+1800; no additional Rocks or configuration/capacity changes. Fresh094942 REJECTED39504.122330/s vs47144.641597 committed4cafbd4 and52234.724766 Rocks, allbenchmark/model/integrity/fullrootarchivePASS (completed58601171B/SHA6624ae59...219ab4). Parent remains unfinished; source frozen; no stop/extra commit.
+
+UPDATE 2026-10-09T10:40:32.459462+00:00: Parent ACTIVE. Prepared-snapshot094942 completed all native updated/reopened models,992frozenfiles/403sources/14DSOs PASS, processes gone/rawroot:disk0660. Resource33820 reapedactual0, completion73372reaped0, fullcompletedroot58601171B/SHA6624ae59a8527d269b97aa21a48e663f8db61cdb7b2777fdb7bc6bf640219ab4/fullcomparePASS actual0. Final39504.122330/s (-16.207%best47144.641597/-24.372%Rocks52234.724766/-1.438%preceding40080.529943); warm38318.463775; CPU.654444ms/commit (+12.233%preceding/+25.466%best),peak4.055126GiB,read34423.168/write9177.816Bcommit;close1.321191/reopen56.303389/final.868509s. Meansms NO2.421101/Pay1.637823/OS3.008059/Del3.533979/Stock9.161609;aggp9912.582911/p99922.020095/max175.75115ms. Zero intervals0/min6707.645/s warm19–20s. ClassifiedREJECTED_AS_PERFORMANCE_CANDIDATE_PARENT_ACTIVE; report20261009-transaction-prepared-snapshot.md. CurrentDBretained, no continuation yet at launch. Lossless inactive historical build-trl-chunk-malloc relocationPASS98374reaped0, originalsymlink/SHA/modes/owners;rootfree1.636GB before profilearchive. Changed-path allfive diagnostic now RUNNING /mnt/nvme1/axiom-prepared-snapshot-model-profile.20261009.x80guz0w; unitaxiom-ycsb-eval-relational-prepared-snapshot-profile-103910.service main1371813/native1371840(start195278283)/supervisor1371864/sampler1371865, resource24348ACTIVE. Same120s/same96+16/middle10%CPU+wait/~12s/noClose claim. Qualifiedfullroot32319952B/SHA7ab8c9cf6db4a5667c361e88877eaea6f8cbe1789a9eb2281a7a71c16376a69c/fullcomparePASS actual0;source/binary/settings frozen. Question remaining common releasing owner/CPU/actualreadservice; specifically GetSnapshot fallback unsafewriter vs unprotected activehistory (publication mutex is blocking, rejectedhypothesis), not a paired-history causal comparison. Next observevia/tmp/axiom-observe-prepared-snapshot-profile.py; finishbefore/after/reopen/reap24348actual0, finalmirror/finish-profile-observers with24348, frozencheck/continuation proof, decode-model.py then /tmp/axiom-resolve-prepared-snapshot-profile.py, all5report/fullrootarchive BEFORE native edit. Then supported common correction/currentcorrectness/cleanworkloadgates/freshAxiomonly proof. No newRocks/config/stop/extra commit;47kcommitted4cafbd4 partialbest. Do not stop after diagnosis or rejectedcandidate.
+
+UPDATE 2026-10-09T10:29:24.347974+00:00: Parent ACTIVE. Fresh prepared-snapshot094942 still RUNNING frozen1B/96/16/600+1800 rawnvme2. Unitaxiom-ycsb-eval-relational-prepared-snapshot-094942.service main1354945/native1355046(start194983924)/sampler1355049, resource33820ACTIVE. Measurement1384.973s/54998441commits=39710.853/s, recent43579.645; no eventfailure/RSS3.325GiB, below committed47k and retained52k. Approx7minutes measurement remain, then actual updated/reopen model and service drain. All native/source/settings and full qualified root archive unchanged. Next reap33820actual0 only after native completes, final frozen observer/mirror, finish-observer receipt33820, completion review underflock (fullfrozenproof/allfivecomparison/report/acceptance/finalreadonlypool), fullcompletedarchive underflock and actual0 before native edits or continuation. Candidate DB must stay retained for conditional allfive changed-path attribution; preceding074711 retiredcub3o8zn. Conditional prepared-snapshot profile helpers ready only, no profile launched; branch question distinguishes active-history protection vs unsafe reservation fallback, releasing owner and actual useful IO. Different histories not paired causes; no selective one-type optimization or new control. Parent continues after rejected result. No stop/config/extra commit;4cafbd4 partialbest.
+
+UPDATE 2026-10-09T10:16:09.589194+00:00: Parent ACTIVE. Fresh prepared-snapshot094942 continues frozen1B/96/16/600+1800 rawnvme2; unitaxiom-ycsb-eval-relational-prepared-snapshot-094942.service main1354945/native1355046(start194983924)/sampler1355049, resource33820ACTIVE. Load999561142/315.255110995s, warm~38.3k/s. Latest measurement570.574s/22981180commits=40277.288/s/recent39074.113, ~26.2CPUcores/RSS3.188GiB, no eventfailure; below47k localbest/52k retainedRocks. Not performance acceptance. Qualifiedfullroot221668229B/SHA076816eefedf7403d5a89d634a98e7966440a080c18a7933488e190971fe02ff remains verified, allsource/config/binaries frozen. Conditional profile tools prepared only; updated decision distinguishes GetSnapshot fallback for unsafe earlier writes from active unprotected history; publication-mutex fast-path rejection hypothesis ruled out by blockingunique_lock source. /tmp/axiom-prepared-snapshot-followup-hypotheses.md records branch/owner question; no native changes or profile launched. Next complete1800measurement+native updated/reopen checks; reap33820actual0, frozen synchronous observer/finalmirror, observer receipt with33820, /tmp/axiom-complete-prepared-snapshot-review.py underflock, fullcompletedarchive underflock/reap0 BEFORE edits. If parentgap remains, /tmp/axiom-prepare-prepared-snapshot-profile.py plus qualifiedarchive/launch/resource/observe/decode/resolve/report/fullarchive, all96 same120s/middle12s noClose/newRocks; attribute actual remaining common owner and then implement, do not stop at rejected candidate. Exact074711 DB retired via cub3o8zn; current094942 DB retained for conditional attribution. No stop/config/extra commit.47k committed4cafbd4 remains partialbest.
+
+UPDATE 2026-10-09T10:02:09.692363+00:00: Parent ACTIVE. Fresh prepared-snapshot094942 RUNNING frozen1B/96/16/600+1800 Axiom-only rawnvme2; unitaxiom-ycsb-eval-relational-prepared-snapshot-094942.service main1354945/native1355046(start194983924)/sampler1355049, resource33820ACTIVE. Load999561142/315.255110995s (~3.171M/s). Warm355.190601s/12968770commits=36512.143/s/recent40174.541; provisional below committed47k best and retained Rocks52k, no throughput win established. All prior source/config/qualification archives unchanged. Root live mirror kept with frozen synchronous observer. Conditional prepared-snapshot-profile helpers (prepare/check/observe/decode via inherited capture/resolve/summarize/archive/finalobserver) syntaxchecked only, NOT executed. They require completed candidate semantic/integrity/full root archive and remaining comparison gap; same120s continuation/middle10% CPU+wait/all96, no Close claim and no new Rocks. Compare previous fully archived owned-profile18mvvf4j, especially prepared-admission convoy vs moved fence/slot/shard/latest/ownership or actual read service; different history remains explicit. Next finish warm+1800measurement, update/reopen validation, reap33820actual0/finalmirror/observer/completionreview/finalpool/fullcompletedarchive before edits, then acceptance or next supported correction. No stop/config/extra commit.47k4cafbd4 remains partial best, parent unfinished.
+
+UPDATE 2026-10-09T09:51:06.808215+00:00: Parent ACTIVE. Final clean qualification19382 reaped0: core _m2kuwcc66/66+disabled fallback+finite4EIO PASS; both bounded adapter relational/history/reopen/actual96/preflight gates _9tx0zx9 PASS; complete consistent sanitizer2r_mpp8u PASS including leak detection. Six current applied source files frozen; no settings or workload change. Exact archived inactive074711 namespace retirement cub3o8zn PASS,41673reaped0:5623SST/354030714880B reclaimed, everyother catalog node/extent identical, rawfree983335698432B;074711 DB retired. New candidate /mnt/nvme1/axiom-relational-prepared-snapshot.20261009.094942 prepared493files and profileSHA bcbdf83e...234 matched; qualified full root archive221668229B/SHA076816eefedf7403d5a89d634a98e7966440a080c18a7933488e190971fe02ff/fullcomparePASS,80391reaped0. Fresh Axiom-only1B/96/16/600+1800 RUNNING; unitaxiom-ycsb-eval-relational-prepared-snapshot-094942.service main1354945 identities[{"engine":"axiom","native_pid":1355046,"start_ticks":"194983924","sampler_pid":1355049,"started_utc":"2026-10-09T09:50:37.509788+00:00"}]; launch63882reaped0/resource33820ACTIVE, synchronous frozen-packet progress/mirror commands only. Native/source/binaries/config frozen. Rootfree~1.406GB before live mirrors. Compare all-five means/tails, total/warm throughput, CPU/RSS/I/O/routing and close/reopen against committed4cafbd4 best47144.641597 and retained Rocks52234.724766. Next continue monitoring through native update/reopen validation, reap resourcesactual0, finalmirror/observer proof/completion review/finalreadonlypool/fullcompletedarchive BEFORE source edits; then parent acceptance or next evidence-backed common correction. No fresh Rocks/settings/stop/additional commit. Gate/benchmark completion alone does not finish parent.
+
+UPDATE 2026-10-09T09:47:10.971435+00:00: Parent ACTIVE. Final clean66 core axiom-prepared-snapshot-core-gate.20261009._m2kuwcc PASS (149.53s), actual-disabled snapshot and transaction models PASS, finite4 async-pwrite EIO checks PASS, frozen403source matches complete consistent sanitizer2r_mpp8u. Stage current six-source applied proof refreshed from actual clean66 (including previous focusedten); original ten-check proof preserved. Qualification19382 remains ACTIVE, now clean workload build axiom-prepared-snapshot-workload-gate.20261009._9tx0zx9 before both bounded adapter relational/history/reopen/preflights; no representative Rocks run. Lossless route-debug relocation PASS, source/configuration frozen. Next reap19382actual0, exact archived inactive074711 SST retirement/catalog preservation, prepare/freeze candidate/full qualified root archive, fresh unchanged1B/96/600+1800 Axiom-only proof vs47k committed4cafbd4 and retained Rocks52k. Parent all-five mean/tail/total throughput/resource/lifecycle acceptance remains unmet. No settings/new Rocks/stop/additional commit.
+
+UPDATE 2026-10-09T09:40:16.460710+00:00: Parent ACTIVE. Final complete consistent ASan/UBSan73843 reaped actual0; packet2r_mpp8u PASS publication/domain/full snapshot with leak detection, frozen403 sources and all Axiom/Abseil compile commands instrumented. Diagnosed zero-length compaction memcpy and caller-thread scalar page leaks corrected; full prior failure archives retained. Clean qualification19382 ACTIVE at g3zclv8k: lossless inactive build-route-debug relocation PASS with original-path symlink/SHA/modes/owners (rootfree~1.63GB), clean66 core currently building at _m2kuwcc. Native source frozen since lifetime correction. After clean core0, stage focused hashes will be qualified by same66 including previousten, then clean both bounded adapter workloads/history/reopen/config gates. Next reap19382actual0, exact inactive archived074711 namespace SST retirement, prepare/freeze/full root qualified archive, launch fresh unchanged1B/96/600+1800 Axiom-only proof against committed4cafbd4 best47144.641597/s and retained Rocks52234.724766/s. Current074711 inactive DB still not retired. No new Rocks, representative settings, stop or extra commit; parent continues after every gate/candidate until all-five throughput/tails/resources/lifecycle criteria are satisfied or concrete necessary decision.
+
+UPDATE 2026-10-09T09:37:35.674170+00:00: Parent ACTIVE. Full consistent sanitizer retry7980 reaped1 after all snapshot semantics passed: LeakSanitizer found12288B in three scalar-read thread page allocations at database.cpp5160. Existing raw thread_local pointer intentionally never freed; replaced with same one-page reuse plus thread-exit destructor, and correct posix_memalign error propagation. Full retry failure archived before edit:65768380B/SHAc75695da1841289cc5bbe9a2794ff124a5756d7c7f934e68a990b8b013dc1d73/fullcomparePASS,51557reaped0. Final full sanitizer73843 ACTIVE, packet2r_mpp8u; owned and domain checks pass, full snapshots running. Source adds compaction zero-copy guards and scalar-page lifecycle fix to prepared-only snapshot drain. Stage focused-before-thread-cleanup preserves prior10check proof/applied files. Next reap sanitizer0, clean66 core (also qualifies previous focused checks), refresh stage hashes with actual clean-core proof, both bounded adapter workload/history/reopen/config gates, exact inactive archived074711 SST retirement, qualified frozen root archive, fresh unchanged1B/96/600+1800 Axiom-only proof. Prepared lossless relocation helper targets inactive original build-route-debug with original-path symlink/SHA/modes proof; not executed. Parent remains unfinished; no new Rocks/settings/stop/additional commit.
+
+UPDATE 2026-10-09T09:34:00.138982+00:00: Parent ACTIVE. Complete consistent ASan/UBSan43541 reaped actual1: owned publication and sequence checks PASS, database snapshots detected existing null zero-length memcpy at compaction.cpp6116. Full failed packets archived before source edit:125025909B/SHA03d8964327851f2858e44304ceccd18fbedae15313ea2aa5f0a33cc6436edb41/fullcomparePASS, archive48926 reaped0. Guarded zero-length key/value copies; encoding/settings unchanged, existing snapshot fixture is reproducer. Prior normal core qualification now superseded because compaction source changed. Full consistent sanitizer retry7980 ACTIVE at yimcdy09, reused separate fully instrumented builddrt9chna. Next reap sanitizer0, fresh clean66 core and both bounded adapter workload/history/reopen/preflight gates, exact inactive archived074711 SST retirement, freeze/full qualified root archive and fresh unchanged1B/96/600+1800 Axiom-only proof vs committed47k and retained Rocks. No new Rocks/config/stop/additional commit. Parent continues after gates or any rejected candidate.
+
+UPDATE 2026-10-09T09:30:55.419769+00:00: Parent ACTIVE. Committed best4cafbd4 remains47144.641597/s versus retained96 Rocks52234.724766/s. Prepared-only snapshot drain now passes clean66 core checks, actual-disabled snapshot and transaction models, four finite async-pwrite EIO retries and frozen403-source integrity; core3317 reaped actual0. Focused10/10 PASS and deterministic baseline EXPECTED_FAIL retained. Partial sanitizer91284 failed/reaped actual1; all failure evidence retained at z4infzq1. ABI probe73910 reaped0 confirms ordinary Database size/trl_map offset284864/283768 versus ASan284992/283888 because Abseil generation fields differ; mixed object check is invalid. No production fix/config change for that tooling error. Complete separate Debug ASan/UBSan engine+dependencies now RUNNING underflock, exec43541; packet7bzw9t1g/builddrt9chna, prepared publication/domain/database snapshots fixtures. Workload qualification not yet started. Next reap full sanitizer0, clean both bounded adapter models/history/reopen/config gates, exact archived inactive074711 SST retirement, prepare/freeze/full root archive and fresh unchanged1B/96/600+1800 Axiom-only comparison. Old owned40080.529943/s rejected; profile18mvvf4j fully archived, current074711 DB continued but inactive and not retired. No new Rocks, settings, stop or additional commit authorization. Preserve parent acceptance across every candidate.
+
+UPDATE 2026-10-09T09:12:02.064696+00:00: Parent ACTIVE. Owned-publication changed-path18mvvf4j complete/native+samplers gone; resource58944/completion39804/decode57801/source84655 reaped actual0. Frozen426/source403/14DSOs intact, original074711 output90e5744e...e2fd6 unchanged; continuation binds diagnostic4c2020d7...824171. Same12.017119s CPU/wait,24285total/23634callerCPU,5275615scheduler/all96/lost0/negative0/unmatched130/noClose. Batch waits679.324/881.213summed seconds; shared admission condition624.998+notification34.225+shared11.895. Exclusive preparation30.418 includes29.826GetSnapshot fallback; shard only3.734, old global range gate no longer dominant. CPUadmission2232samples/batch3170; read120.211s, changed history prevents causal service comparison. Report20261009-transaction-owned-publication-profile.md. Full root archive240090791B/SHA3904fae96bff0c94320f7b18780d31ad8d3b4bb51981004e885e405422be67f2/fullcomparePASS,89349reaped0 before native edits. Selected correction now implemented: existing writer-slot high-bit prepared marker, marker-aware GC and snapshot wait only for older prepared images, unsafe owners retain existing fallback; prepared overflow-checked CAS avoids idle-sentinel collision. No slot-size/per-key metadata/capacity/settings change. Stage7o8r2uum freezes403 sources+qualified lib; new paused publisher/snapshot/independent preparation regression EXPECTED_FAIL against frozen baseline26985reaped0; patched focused10/10 PASS87143reaped0, complete cuts/ordinal/delete/history/flush/bounds plus marker/GC/later fence/no-wait/unsafe lease reuse/limit/retry. Decisionprepared-snapshot-decision.md. Clean66 corevhfnsddt currently RUNNING underflock, exec3317ACTIVE. Next reapcore0, extended full snapshot+write/facade/ingestion ASan/UBSan and standalone sequence sanitizer, both bounded adapter workload/history/reopen/preflight. Twelve prepared-snapshot run/archive/retire/monitor/review helpers prepared only, NOT executed. Current074711 DB inactive/archived+continued, not yet retired. After clean qualification exact archived SST retirement, prepared candidate/full qualified root archive then fresh unchanged1B/96/600+1800 Axiom-only proof vs committed4cafbd4 best47144.641597 and retained Rocks52234.724766. No new Rocks/config/commit/stop. Parent remains unfinished even if candidate/gates finish; common costs require representative improvement and all-five/tail/resource/lifecycle acceptance.
+
+UPDATE 2026-10-09T08:42:25.253656+00:00: Parent ACTIVE. Owned-publication074711 full fresh run+updated/reopened exact counters/10000 relations PASS; all981 frozen files/403 qualified sources/14DSOs intact, native/main/samplers gone, rawroot:disk0660. Resource37736 reaped actual0, completion-review55943 reaped0, final readonly pool PASS. Measured40080.529943/s (-14.984% best47144.641597/-23.268% retained Rocks52234.724766); warm40257.413103/s, CPU.583113ms/commit, peak4.126228GiB, read34287.797/write9029.451Bcommit; close1.124394/reopen58.571965/final1.167168s. Meansms NO2.456048/Pay1.816609/OS1.721485/Del3.461928/Stock6.967085; NO+24.221%/Pay+37.152% versus best, aggregate p99.9 17.301503ms and max157.924821ms. Zero sampled intervals0/min10429.221995/s; large135477556entry narrow metadata publication logged0ms, no causal isolated-component claim. Final routing8.987907bpe excluding fences; duplicates/stale/migration/reclamation/obsolete0. Classification REJECTED_AS_PERFORMANCE_CANDIDATE_PARENT_ACTIVE; report20261009-transaction-owned-publication.md. Completed full root archive57793529B/SHA7046766ee629167dce6359e51d45459ae80a02c2b8b8d256fa6c9edf5bd9da28/fullcomparePASS actual0. Changed-path diagnostic now RUNNING /mnt/nvme1/axiom-owned-publication-model-profile.20261009.18mvvf4j; unitaxiom-ycsb-eval-relational-owned-publication-profile-084113.service main1244320; sampler{'state': 'RUNNING', 'supervisor_pid': 1244367, 'started_utc': '2026-10-09T08:41:39.109829+00:00', 'native_pid': 1244347, 'native_start_ticks': '194569582', 'command': ['/usr/bin/python3', '/mnt/nvme1/axiom-owned-publication-model-profile.20261009.18mvvf4j/resource-sample.py', '/mnt/nvme1/axiom-owned-publication-model-profile.20261009.18mvvf4j/telemetry', '1244347', '194569582'], 'sampler_pid': 1244368}, resource exec58944ACTIVE. Same120s all-five96+16 continuation/middle10% CPU99Hz/FP+wait/all96/noClose; qualified root32312988B/SHA0ed5312886e4c2dd0f91763a52bd525c92f4236556dfbf224359358df6a97191/fullcomparePASS actual0. Question current releasing owners: displaced snapshot/preparation/shard/publication/epoch/ownership vs useful read service/planning across all-five. Source hypothesis/tmp/axiom-owned-publication-followup-hypotheses.md: safe prepared owned reservation currently triggers conservative snapshot exclusive-preparation fallback; unsafe ordinary writers still require fallback to avoid cycles. This is not yet selected without attribution. Next monitor native before/after/reopen, reap58944actual0/mirror/observers/completion/continuation, decode/source attribution, full verified root archive before native edits, then implement supported common correction and focused/clean gates/fresh unchanged Axiom-only proof. No new Rocks/config/commit/stop; parent unfinished,47k committed4cafbd4.
+
+UPDATE 2026-10-09T08:10:16.685589+00:00: Parent ACTIVE. Fresh owned-publication074711 unchanged frozen native/config now measurement: mixed634.274915s, measured1359358/34.274915s=39660.434379/s; recorded warmup provisional24154841/about600s=40258.068333/s versus preceding best warm47364.958183/s. Early unfavorable signal, no acceptance. Unit/main1227868/native1227976 ticks194276233/sampler1228141/resource37736 remain active; no stop request. Root live mirrors maintained. First419 sampled seconds zero-commit intervals0/min10772.402922/s; full-run interval/tail review still required. Conditional owned-publication changed-path profile helpers prepared only in/tmp, NOT executed; guards completed full candidate+verified full root archive+unresolved gaps+unchanged qualified sources/effective config. Same120s all-five96 continuation/middle10% CPU+wait/all96/noClose; question common read service vs displaced snapshot/preparation/shard/epoch/ownership/index waits, prior i09 wait shares not current truth. No new Rocks/settings/build/commit. Next monitor remaining1800s full measurement/model/close/reopen, reap37736actual0 and final observers/frozen/all-five/resource/routing/pool/fullrootarchive. If parent gaps remain, execute one changed-path attribution and implement the largest supported common correction; candidate completion does not finish parent. Validated47k committed4cafbd4; retained Rocks52234.724766/s.
+
+UPDATE 2026-10-09T07:53:36.703787+00:00: Parent ACTIVE. User-authorized exact validated47k commit4cafbd4352bb70b1d6fc96d34260e02912229b18 complete; all399 frozen qualified sources match commit, experimental working bytes preserved/index clean. Owned-publication qualification complete: core8dce0k2b66/66+actual disabled-uring models+exact4 finite async-pwrite EIO/source integrity19146reaped0; complete changed-path ASan/UBSantr1aq1cw and both bounded adapter workload/model/history/reopen/preflight nfoz5zsb81453reaped0. Exact archived inactive053544 namespace retirementl9h7q0ex4882SST/310145712128B freed, all other catalog nodes/extents identical71744reaped0. Qualified full root archive192535132B/SHAcee2b106ccaa1fa705b8dcb54ed1c0de6e8d533606504eb2508ac578f91d71a1/fullcomparePASS71649reaped0. Inactive historical async-prefetch build losslessly relocated to NVMe1 with original symlink/byte-owner-mode verification; receiptowned-publication-root-relocation.json,82949reaped0; rootfree1912606720B. Fresh candidate now RUNNING/load /mnt/nvme1/axiom-relational-owned-publication.20261009.074711, unitaxiom-ycsb-eval-relational-owned-publication-074711.service started07:52:33Z main1227868/native1227976 ticks194276233/sampler1228141, launch72084reaped0/resource37736ACTIVE. Frozen source/binaries/config; same999561142seed/96tx+16load/600recordedwarm+1800measurement/rawnvme2/sharingON; no new Rocks/settings/commit/stop. Private exact-key-owned concurrent publication and multiwriter latest epoch plus published narrowing are qualified dependency corrections, not measured performance claims. Retained best47144.641597/s/Rocks52234.724766/s; common read I/O417.013 summed seconds remains unresolved. Next monitor every40-50s through load/mixed/model/close/reopen, final mirror and resource37736actualreap0, observer/frozen/all-five means+tails/resources/routing review, readonly pool and completed full root archive. Parent remains active if criteria unmet; next evidence-backed correction must continue within authorization.
+
+UPDATE 2026-10-09T07:42:59.634832+00:00: Parent ACTIVE. Owned publication clean core8dce0k2b PASS66/66 plus disabled-uring snapshot/transaction models and exact4 finite async-pwrite EIO/source integrity; exec19146 reaped actual0. Qualification tail exec81453 ACTIVE underflock: ASan/UBSan complete write-batch/facade/ingestion/focused tests at tr1aq1cw, then clean both-adapter workload models/reopen/preflight. Native sources frozen; no representative run currently active. Private guarded publication plus multiwriter latest epoch and retained published narrow remain unmeasured candidates. Approved profile/procedure/runner SHA unchanged versus frozen baseline; dependency-and-config-review.json PASS. Prepared owned-publication prepare/retire/archive/launch/observe/complete helpers not yet executed. Next reap tail0, retire exact archived inactive053544 SST namespace with catalog proof, freeze/qualified root archive, fresh unchanged1B/96/600+1800 Axiom-only proof vs committed4cafbd4 best47144.642 and retained Rocks52234.725. No new Rocks/settings/commit/stop; read I/O remains common obligation, parent not complete.
+
+UPDATE 2026-10-09T07:33:57.390216+00:00: Parent ACTIVE. User-authorized validated47k commit4cafbd4352bb70b1d6fc96d34260e02912229b18 matches all399 frozen qualified sources of000018; current working bytes preserved with isolated index, real index clean. Best47144.641597/s vs retained Rocks52234.724766/s, not parent acceptance. Published narrowing qualified61/61+fallback/EIO, sanitizer and clean workload pejh2vbo PASS; all sessions reaped0. Baseline frozen full sources/lib in owned-publication stage rvt6b9cr and immutable root archive79452318B/SHA88225e306be8c775c4ffedec5981214441878989d173705577da1a4b86779908/fullcomparePASS, archive57392reaped0. Current selected common fix private facade key-owned concurrent publication with ordinary contiguous sequence reservations, multiwriter latest-read epoch and complete snapshot fence; unowned direct-engine path remains fenced. Deterministic unrelated-publication baseline EXPECTED_FAIL/50083reaped0; initial focus build failed only old snapshot-fixture raw epoch API, failure preserved/91316reaped1; RAII fixture adapted. New independent/rollback/history/multiwriter-read/no-wait/exhaustion/facade-conflict/reopen tests plus focused10/10 PASS,90344reaped0. Clean66-check owned-publication core currently ACTIVE, next clean bounded both-adapter models/preflights and sanitizer, then exact archived inactive053544 SST retirement, qualified archive and fresh unchanged1B/96/600+1800 Axiom-only proof. No candidate run currently active, no new Rocks/settings/stop; common read417.013s still unresolved and parent remains active.
+
+UPDATE 2026-10-09T07:13:43.662640+00:00: Parent ACTIVE. Published narrow retry core x1yj3_gh PASS61/61 plus actual fallback models and exact4 finite async-pwrite EIO; exec74378 reaped actual0. Base b3dsg1ku clean61/61 retained. Background bad_alloc leaves mixed authority retryable; partial route submission always joins accepted tasks before stack/RCU release; retirement vector reserves before segment detach. New background allocation-failure test passes; no settings/capacity changes. Sanitizer qualification currently ACTIVE, followed by clean workload/model/reopen/preflight and fresh unchanged1B/96/600+1800 Axiom-only proof versus retained batched Rocks. Prepared lazy-narrow helpers not executed; current053544 continued DB remains inactive and archived, no SST retirement yet. Read417.013s/publication219.060s common costs remain obligations; severe eager narrow stall correction is a candidate, not parent completion. No new Rocks/config/commit/stop.
+
+UPDATE 2026-10-09T06:58:16.438305+00:00: Parent ACTIVE. Completed i09 root archive204420020B/SHA9f73e01313c2d7afb386af23b5a0f6df823b5fa4713c2eaefd3c49696defad5a/full compare PASS; archive13544 reaped0. Published narrowing implemented in include/trl_map.h/src/trl_map.cpp: ordered two-parent authority flip, immutable successor, shared demand/background credits from existing1bit/entry+existing minimum, shared route access during migration, existing pipeline lanes, pair-aware prefix/census/known-bits helpers and one-namespace governor steps. No engine setting/capacity changes. Stage2w5698p6: baseline qualified library EXPECTED_FAIL unrelated routing (91018reaped0); new focused4/4 PASS (26118reaped0); strengthened allocation-failure retry and concurrent readers/route updates/removals PASS (24133reaped0). Current clean core b3dsg1ku61checks/41targets building underflock, exec24991ACTIVE. Steady read417.013s and publication219.060s costs remain unresolved; current source CPU shows mutex handoffs exceed hash-probing, so no speculative private-overlay change selected. Next finish/reapcore; source-supported retry/shutdown review, sanitizer and both bounded models/preflight, freeze/qualified archive, exact inactive current SST retirement, fresh unchanged1B/96/600+1800 Axiom-only proof versus retained Rocks. No new control/settings/commit/stop; parent not achieved.
+
+UPDATE 2026-10-09T06:43:09.509873+00:00: Parent ACTIVE. Changed-path i09w2qn0 source/decode complete; all96, same12.022705s, CPU26786/caller24720/scheduler4108573, lost0/negative0/unmatched147. Resources61615/completion3844/decode3511/source85684 reaped0; all native/service/perf/samplers gone, rawroot:disk0660. Read I/O417.013s, batch219.060s (shard103.145/range-fence91.155), ordered-index admission20.906s. Read volume2.49GB/s versus prior1.26GB/s, wave elapsed324/328us; different history/background work prevents causal completion comparison. Stall evidence representative-stall-context.json:3 zero seconds, level6 narrow8047ms/two flush.route~7.9s, exclusive width-freeze dependency; uncaptured actual stall stacks. Report20261009-transaction-direct-completion-profile.md. Next full verified i09 root archive BEFORE native edit, implement published bounded narrow pairs using existing redirect/RCU/workers/transient budget, deterministic progress+correctness/core/workload/reopen gates, fresh unchanged Axiom-only proof; steady read/publication gaps remain parent obligations. No new Rocks/config/commit/stop. No run currently active.
+
+UPDATE 2026-10-09T06:30:14.904747+00:00: Parent ACTIVE. Changed-path diagnostici09w2qn0 native/service/perf/samplers gone, all before/after/reopen models PASS; resource61615 reaped0, observerPASS, completion3844 reaped0. Frozen423/source400/14DSO intact; perf1708555576B/SHA62490b21a424a201775cd18a48325283cacd6cb4fe8ce576040d8cd83d3467df. Original053544 benchmark unchanged; database-continuation binds diagnostic.jsonl SHA2ce96d0da13a9cdaec9347ed10a9bff4038b535a5ca6e8e1329a232f5ef3ff0a. Decode ACTIVE session3511; CPU side26786samples/allcaller categories decoded, wait side pending. No Close attribution. Source/log stall evidence: zero-commit mixed848.673211–851.674079; resource850.180605/851.181101 show1.009/1.019cores and0device reads/writes/inflight, then resumes. Immediately following [trl-governor-action] level6/275979258entries narrow29/6->28/7 duration8047ms, overlapping flush.route waits7.923547/7.849968s (bucket11/12). NarrowLevelBitspace holds exclusive width_freeze_ and widen_mutex_ across RebuildLayoutForConfigs; PutHashBatchSection waits shared width, causing backlog/admission dependency. Need preserve precision/memory/redirect/RCU invariants, not disable narrowing or alter governor configuration. Next finish/reapdecode, resolve current all-five waits/source and compare66tcf0vf, fullrootarchive then implement supported common correction plus severe-stall correction and clean/fresh Axiom-only proof. No new control/settings/commit/stop; profile/candidate completion is not parent completion.
+
+UPDATE 2026-10-09T06:24:23.436496+00:00: Parent ACTIVE. Direct-completion053544 completed all updated/reopened models, observer/frozen source/library/process checks and readonly pool capture. Resource72511 reaped0; completion-review72161 reaped0; full root archive55495967B/SHA d6a72110ef1417db4d55407b14cd3e887bd57c3815ce590497264e756b3baed5/fullcomparePASS. Performance REJECTED:45317.679034/s versus strongest Axiom47144.641597 and retained batched96Rocks52234.724766. Means ms NO2.026273/Payment1.012246/OrderStatus2.866575/Delivery3.951560/Stock12.100109; CPU.592170ms/commit, peak4.719593GiB, close1.444638/reopen58.164118s. New unresolved severe tail:3 zero-commit sampled seconds around mixed848.673211s and3352.230773ms maximum; do not dismiss as ordinary background variation. Current same-population changed-path diagnostic RUNNING /mnt/nvme1/axiom-direct-completion-model-profile.20261009.i09w2qn0; unitaxiom-ycsb-eval-relational-direct-completion-profile-062355.service main1086115; resource exec61615 ACTIVE. Same120s all-five96+16/current qualified binary/config; middle10% CPU99Hz/frame-pointer and scheduler/wakeup common window, no Close attribution; native before/after/reopen models and unique ordinals. Qualified root32205221B/SHA f3a983765778169582c50692fe27717fb75fbcc0c0b176bb8885fd3958c2fcd1/fullcomparePASS. Question remaining shard/index admission releasing owners versus sequence/range publication and read/group/kernel work across ALL sub-Rocks types; old66tcf0vf shares are not current truth. Next finish/reap61615, mirror/observer/completion/continuation proof, decode/source owners, investigate zero-window context, archive then implement largest supported common correction and fresh unchanged Axiom-only proof. No new representative Rocks/settings/commit/stop; diagnostic/candidate completion does not finish parent.
+
+UPDATE 2026-10-09T05:53:47.422324+00:00: Parent ACTIVE. Fresh direct-completion053544 now measurement, same frozen native/source/config/unit main1067625/native1067720 ticks193457454/sampler1067937/resource session72511 ACTIVE; no stop request. At703.573746 mixed seconds, measured4948910commits/103.573746s=47781.510102/s, provisional. Recorded warmup27008030/about600s=45013.383333/s. Early measured means ms NO1.931793/Payment.936070/OS2.744822/Delivery3.419037/Stock11.938974; retained Rocks52234.724766/s, Payment.613991/Stock9.129044. Full1800s/model/Close/reopen/integrity/resource comparison remains required; no candidate acceptance. Conditional changed-path diagnostic helpers /tmp/axiom-prepare-direct-completion-profile.py and companioncheck/archive/observe/finish scripts PREPARED ONLY, not executed: guards require completed full current candidate+verified root archive and unresolved comparison gap; same120s/all-five96+16/middle10%99HzCPU+FP+switch waits/noClose/current qualified binary. Decision /tmp/axiom-direct-completion-profile-decision.md. Unselected representation hypotheses and required correctness cautions /tmp/axiom-direct-completion-followup-hypotheses.md; do not implement from speculation. Need current owner/source evidence if direct range/sequence fence simply replaced readyqueue waits or readCPU/I/O remains primary. Once sufficient evidence selects a safe common correction, implement/gate/freshproof; no open-ended profile campaign/newRocks/settings/commit. Next monitor through1800s; finish/reap72511 and current packetobserver/frozen/comparison/finalpool/completed root archive, then continue unresolved parent.
+
+UPDATE 2026-10-09T05:36:30.736568+00:00: Parent ACTIVE. Fresh direct-completion candidate RUNNING/load: /mnt/nvme1/axiom-relational-direct-completion.20261009.053544; unitaxiom-ycsb-eval-relational-direct-completion-053544.service; main1067625; native identities[{'engine': 'axiom', 'native_pid': 1067720, 'start_ticks': '193457454', 'sampler_pid': 1067937, 'started_utc': '2026-10-09T05:36:16.813926+00:00'}]; resource supervisor session72511 ACTIVE, launch6535 reaped0. Same999561142 seed/96transaction+16load/600recordedwarm+1800measurement/all-five, Axiom-only rawnvme2, all engine/storage/cache/FPR/allocator/pipeline settings unchanged. Coreyw8memec PASS48/48+actual fallback/fourfinite EIO (3404reaped0); workloadk6itljbm both models/history/reopen/actual96 and production preflights PASS (88746reaped0). Exact archived continued041058 SST retirementkki31tea PASS4889files/302300266496B, everyother catalog node/extent identical, rawfree1020223553536B (42413reaped0). Qualified root archive69439182B/SHA6cf486a8b81ac93417c7e16c466656c81d2bd9b88e9c7620df74add3b6583572/fullcomparePASS (10758reaped0), includes initial failed fixture source/logs and corrected4/4. Native source/binaries/config frozen through run. No stop request, commit or new representative Rocks. Compare against strongest Axiom47144.641597/s and retained batched96Rocks52234.724766/s. Next monitor load+both mixed phases every40-50s, model/close/reopen/finalmodel, finalmirror/reap72511, observer/frozen/cleanbuild proofs, all-five/resource/routing comparison, readonlypool and completed root archive. If parent criteria remain unmet, continue evidence-backed implementation; candidate completion alone is not parent completion.
+
+UPDATE 2026-10-09T05:32:48.430642+00:00: Parent ACTIVE. Direct-completion clean core /mnt/nvme1/axiom-direct-completion-core-gate.20261009.yw8memec PASS 48/48, actual disabled-uring snapshot/transaction models and exact four finite async-pwrite EIO; source-integrity PASS, session3404 reaped0. Workload clean qualification /mnt/nvme1/axiom-direct-completion-workload-gate.20261009.k6itljbm RUNNING, session88746. Candidate engine remains direct prepared-owner publication (no ready queue), retained shared fitting admission, actual submitted completion-count wait; no configuration/capacity changes. Corrected two-shard fixture keeps a participating writer's real lease alive; initial failed gate and source retained with focused4/4 PASS. Next finish/reap workload, exact archived continued041058 inactive SST retirement, prepare/root-archive and fresh same1B/96/600+1800 Axiom-only proof against retained strongest Axiom47144.641597/s and Rocks52234.724766/s. No representative control rerun, commit or stop; gates/candidate completion do not complete parent.
+
+UPDATE 2026-10-09T05:27:20.456553+00:00: Parent ACTIVE. Initial direct-completion core gate d5xcn5mr passed 46/48; two shared-admission fixture failures came from a separate seed writer consuming one of two shard leases, allowing participants to choose the same remaining shard depending on registration order. Production implementation unchanged. Tests now reuse a participating writer for seed/first/later with its actual lease alive. Corrected focused default/keyshard/coalesced/fused checks PASS in /mnt/nvme1/axiom-direct-completion-fixture-check.20261009.02k4ayci; session 56365 reaped 0. Failed packet and original fixture source retained. Replacement clean core gate /mnt/nvme1/axiom-direct-completion-core-gate.20261009.yw8memec RUNNING, session 3404, 48 selected checks plus actual fallback/four finite EIO. Next finish/reap core, clean workload qualification, exact archived continued041058 inactive-SST retirement, qualified root archive and fresh unchanged 1B/96/600+1800 Axiom-only proof against retained Rocks. Native/source/config remain frozen through gates/run; no new control, commit or stop. Parent does not end at qualification or candidate completion.
+
+UPDATE 2026-10-09T05:19:06.329584+00:00: ParentACTIVE. Full66tcf0vf rootarchive210715694B/SHAe66fe3b078fa8abf8a291909c0a6efc2697e747ba1daf9d4969851828c0e5540/fullcomparePASS/55282reaped0. Applied direct prepared-owner publication (remove rejectedreadyqueue, retainsharedfittingadmission) and wait actualsubmittedreadgroup beforeCQEdrain, no settings/capacitychanges. Stage/tmp/axiom-cq-group-stage.t75ojmgr preservesbefore; newgroupwaitregression expectedbaselineFAIL/87417reaped0. Direct testsretainactualfence/snapshot/history/same-key/delete/rollback/exhaustion andfinishedownerrelease. Core/mnt/nvme1/axiom-direct-completion-core-gate.20261009.d5xcn5mr RUNNING cleanbuild exec38365,48selectedchecks include newgroupcompletion/fallback andexistingoverlap/signalstorm. Next finish/reapcore, cleanworkloadgate, exactarchived041058continuedinactiveSST retirement, qualification/rootarchive andfreshsame1B/96/600+1800 Axiom-only proof vsstrongestAxiom47144.642/retainedRocks52234.725. No newprofile/control/commit/stop; parentdoesnotendatgateorcandidatecompletion.
+
+UPDATE 2026-10-09T05:15:32.394747+00:00: ParentACTIVE. Prepared-publication66tcf0vf decode46675reaped0/source CPU+waitPASS/all96/27958CPU27041caller/4217179sched/lost0negative0unmatched157, noClose attribution. Batch346.962s/shard163.409/readyqueue151.506/index-admission85.199 versusoldbatch227.508/shard51.063/index12.859; fittingexclusive3.173 versus107.640supportsretainingadmission. Shared group lifetime retainsoriginalshard untilfollower scheduling. Separate group-read wait146.101s acrossallfive andsingleCQE waitloop althoughallgroupneeded. Selectedactualnextfixdirectpublicationwithoutqueue plus demand-derived whole-group kernel completion wait; staging/tmp/axiom-cq-group-stage.t75ojmgr currentlyNOTAPPLIED. Report20261009-transaction-prepared-publication-profile.md. Next fullrootarchive beforeproductionedits, then deterministicfence/retry/drain regressions andclean/freshproof unchangedconfiguration/control. No stoppingatprofile/candidatecompletion.
+
+UPDATE 2026-10-09T05:07:07.642585+00:00: ParentACTIVE. Prepared-publication-model-profile66tcf0vf all native before/after/reopen checks PASS, capturePASS, observer completionPASS, resource48119reaped0; all native/service/perf/samplers gone; completion9734reaped0, frozen424/source401/DSO14 intact, perf1744975968B/SHAf288776cd3ab4db39f1eb63aa1805eed5b5b84aa95c59037ef1e86161f6336d1. Original041058 benchmark unchanged and latest continuation bound todiagnostic.jsonl SHA6810488bde0c4c0f2b22c9532a8544a16e7e0226279c48aa2dfd6b49c0e43fdb. Decode now ACTIVE (session in current tool transcript). No source/binary/config changes. Next awaitdecode, source-attribution anddecision report/fullrootarchive, then implement supported commoncorrection andclean/freshproof; do notstopatprofilecompletion. Representative finalphase43536.385076/s (earlier43536.351473 was provisional sampled-boundary denominator); strongestAxiom47144.641597/retainedRocks52234.724766.
+
+UPDATE 2026-10-09T05:02:27.093431+00:00: Parent96caller total throughput/all-five latency ACTIVE. Prepared-publication041058 all models/reopen/frozen completion PASS530files/401source/14DSO, all native/service/samplers gone, supervisor6561 reaped0. Performance REJECTED:43536.351473/s versus strongestAxiom47144.641597/retainedRocks52234.724766; CPU/commit1.931792xRocks. MeansmsNO2.000390/Pay1.051224/OS3.087025/Delivery3.996804/Stock13.914506. Min1975.339822/s warm102.082769–103.083103; zero intervals0. Fullrootarchive54906079B/SHA9f035fd101d0ef2f3de34f082248cb8267e4fb36ca2d375b350345e89302a72a/fullcomparePASS, readonlypoolfree723834109952B; DB retained for one changed-path profile. Lossless2inactivebuild relocation49384reaped0/rootfree2065346560B/originalsymlinks/SHA/owner/modes preserved. Same-population120s all-five CPU/wait diagnostic RUNNING /mnt/nvme1/axiom-prepared-publication-model-profile.20261009.66tcf0vf; unitaxiom-ycsb-eval-relational-prepared-publication-profile-050207.service; main996599; sampler{'state': 'RUNNING', 'supervisor_pid': 996600, 'started_utc': '2026-10-09T05:02:14.574362+00:00', 'native_pid': 996623, 'native_start_ticks': '193253667', 'command': ['/usr/bin/python3', '/mnt/nvme1/axiom-prepared-publication-model-profile.20261009.66tcf0vf/resource-sample.py', '/mnt/nvme1/axiom-prepared-publication-model-profile.20261009.66tcf0vf/telemetry', '996623', '193253667'], 'sampler_pid': 996625}; resourceexec48119active. Qualifiedroot32219404B/SHA01c16620f38b3d1f30eddb331989b5b21c7ed998c191659c81c714f2d703783a/fullcomparePASS. Same current qualified binary/source/config, CPU99Hz/FP and sched waits middle10%, all96coverage/loss checks, noCloseattribution/no newcontrol. Next complete native/observer/supervisor, completion/continuation binding, decode/source attribution/fullarchive, then largest common measured correction and focused/clean/freshproof. No commit/settings change/stop; candidate or diagnostic completion does not finish parent.
+
+UPDATE 2026-10-09T04:36:01.055645+00:00: Parent96caller all-five/total-throughput objective ACTIVE. Prepared-publication041058 still RUNNING/measurement unchanged/frozen: unitaxiom-ycsb-eval-relational-prepared-publication-041058.service main979253/native979348 ticks192948144/sampler979525, resourceexec6561active. At1064.027mixedseconds/464.027measurement, measured20112325commits=43343.022/s, recent44814.598/s; recordedwarm24332261/about600s=40553.8/s. Provisional belowstrongestAxiom47144.642/retainedRocks52234.725; notaccepted. RecentStock13.686ms/Payment1.040ms remain gaps. Next finish1800s measurement, updatedmodels/Close/reopen/finalmodels, observe/reap6561, observercompletion helperwithactualsession, frozencompletion/compare/render/acceptance/readonlypool/completedrootarchive. Conditional all-five120s continuation helpers PREPARED ONLY in/tmp/axiom-prepare-prepared-publication-profile.py and/tmp/axiom-prepared-publication-profile-decision.md; notexecuted, guardsrequirecompleted/archivedcurrentrun. This would answer changedowner/commonCPU-I/O question, not repeatoldprofilingcampaign: shared/exclusive admission, readyqueue/wakeup/shard lifetimes, range/sequence, read issue/completion, routing andorderedhistory. Existingwuvhsc7_ ReserveOrderIndexBytes wait exactly12.858914s (Stock9.097341/OS1.905896/Delivery1.852906, point-onlynegligible), lowerprioritythanoldbatch227/readIO377; no nextfixchosenfromsmalloldsitesalone. ObservedorderedprefixcompareCPU Stock1153/9072/OrderStatus82/2129/Delivery174/1782; notall-five commonprimary. MultiGettwoCPUwindowsreuseexistingUringRead::BatchWindow(kRingDepth), nottwoI/Orequests; no batching/configchangeauthorized. Live telemetrydoesnotestablishcachecreditstarvation. Source/config/binariesunchanged duringcurrentrun. No stoprequest/newcontrol/commit. Continue actualsupportedimplementation afterresult/requiredchangedpathattribution ifobjectiveunresolved; neverendjustonbenchmark/profile completion.
+
+UPDATE 2026-10-09T04:11:58.281465+00:00: Parent96caller all-five/total-throughput objective ACTIVE. Fresh prepared-publication candidate RUNNING/load: /mnt/nvme1/axiom-relational-prepared-publication.20261009.041058; unitaxiom-ycsb-eval-relational-prepared-publication-041058.service; main979253; native979348/ticks192948144; sampler979525; resourceexec6561active, launch3541reaped0. Same999561142seed/96transaction+16load/600recordedwarm+1800measurement/1ssamples/allfive, Axiom-only raw2, no source/binary/config changes during run. Corey12bkbs7 44/44+queueASan/UBSan+fallback+4finiteEIO and cleanworkload8ks4t9zn allmodels/history/reopen/actual96/productionpreflight PASS, exec61765reaped0. Exact030440inactive archivedSST retirementq01t814m PASS4706files/302017150976B, allothercatalognodes/extentsidentical, rawfree1037187416064B; exec38850reaped0. Qualificationrootarchive67832703B/SHA52a15a416080580c6f5e5ec61f441a6dd07fff8c3546910c3d11fea197fc1aad/fullcomparePASS, exec94413reaped0. Retained strongestcompletedAxiom47144.642 andcompleted96Rocks52234.725; no newcontrol. Next monitor load andbothmixedphases, models/reopen; finalmirror/reap6561/frozenintegrity/all-five comparison/pool/rootarchive. Group/admission dependency tests are not throughput acceptance. If improvement remains unresolved, continue evidence-backed implementation within parent authorization. No stop request/configchange/commit.
+
+UPDATE 2026-10-09T04:07:16.048322+00:00: Parent96caller all-five/total-throughput objective ACTIVE. Implemented shared fitting admission (waiters no longer perpetuate exclusive census; genuineexclusive priority and no_slowdown preserved) and demand-derived prepared publication groups with onefence/pergroup leaderhandoff, no fixedcapacity/timer/worker/configchanges. Corey12bkbs7 PASS44/44 including new actualengine grouped snapshot/history/same-key/delete/rollback/exhaustion/shardrelease tests indefault/coalesced/fused, readyqueue ASan/UBSan, disableduring snapshot/transaction fallback andexact4finite EIO; exec20317reaped0. Queue/helperfiles new, representativeprofile unchanged. Source/binaries remain frozen through qualification/run. Lossless3inactiveOct5build relocation31503reaped0, rootfree1328799744B, originalsymlinks/SHA/owner/modes/fsync preserved. Workload cleanqualification8ks4t9zn RUNNING exec61765, then exact archived030440SST retirement, prepare/archive and fresh1B/96/600+1800 Axiom-only comparison versus strongest completedAxiom47144.642 andretainedRocks52234.725. Cache/fence030440 performance rejected41805.024; allmodels/reopenPASS/fullrootarchive6ca5b7054725c5c69f72c351fe5cf27038e580b29a71c3fe210fadc324f9a7a0. No newprofile/control/configuration/stop/commit. Tests prove dependencies; representative gain remains unverified and parent cannot end on gate completion.
+
+UPDATE 2026-10-09T03:56:06.316535+00:00: Parent96caller total-throughput/all-five latency objective ACTIVE. Cache/fence030440 completed all models/reopen, native/service/samplers gone and resource70530 reaped0, frozen534/source399/DSO14 PASS. Rejected:41805.024361/s versus45727.907072 preceding and52234.724766 retained Rocks; CPU/commit+8.607%, NewOrder/Payment means regressed. Completed rootarchive54483150B/SHA6ca5b7054725c5c69f72c351fe5cf27038e580b29a71c3fe210fadc324f9a7a0/fullcomparePASS/noexclusions, finalreadonlypool735170265088free. No database retired yet. Source-backed primary cause: fitting WritePointBatchImpl arrivals join exclusive queue whenever any exclusive waits, perpetuating shared gate closure; measured107.489s topwait actual WritePointBatchImpl admission, range63.041/shard51.063. Applied staged shared admission preserving actualexclusive priority/no_slowdown/hazard/drain order and demand-derived prepared publication groups; NOT BUILT or performance accepted. Stage/tmp/axiom-prepared-publication-stage.0mhkstqd. Next complete deterministic fitting-waiter/queue group/atomicity/exception/handoff tests, clean core/workload qualification, exact archived030440SST retirement, fresh unchanged1B/96/600+1800 Axiom-only proof versus retained completed96 Rocks. No new profile/control/configuration/commit/stop. Candidate failure does not complete parent.
+
+UPDATE 2026-10-09T03:24:50.980324+00:00: Parent96caller bottleneck/throughput/all-five latency objective ACTIVE. Cache/fence030440 RUNNING/measurement, unitaxiom-ycsb-eval-relational-cache-fence-030440.service; main925125/native925218(ticks192549934)/sampler925452, resource70530active. Frozen399source/config/binaries, qualifiedarchive700b4668b10c06bb2bc781a62418eb0d20158f59ac16410c5a10c5d3c2c99260. Load andinitialvalidationPASS; recordedwarmup approximately44250/s. At839.439mixed seconds, measured10827129/239.439s=45218.781/s, provisional andbelowretained Rocks52234.725. Means/allintervals/resources preserved. Next finish unchanged1800s measurement, models/reopen, reap70530 and allprocesses, frozen completion/all-five comparison/pool/rootarchive; unresolvedgap continuesparent. Existingwuvhsc7_evidence resolves227.508s batch wait, primarilyWritePointBatchImpl (top107.489s exclusive admission), range63.041/shard51.063; PublishCPUonly46samples, perrecordhash notproven dominant. Conditional next implementation prepared publication groups is stagedONLY/tmp/axiom-prepared-publication-group-decision.md and uncompiledprototype/tmp/axiom-prepared-publication-queue-prototype.h, notchangedfrozenengine: derivegroup fromreadyintrusive requests, reserve/publishonefence, handoffafteronegroup sooriginalleader releasesitshard. No fixedcapacity/timer/newworkers/resources. If currentgap persists, implement/tests/freshproof rather than newprofilingcampaign orendingafternegativecandidate. No control rerun/configchange/stoprequest/commit.
+
+UPDATE 2026-10-09T03:05:26.267641+00:00: Parent96caller all-five throughput/latency objective ACTIVE. Fresh cache/fence candidate RUNNING/load: /mnt/nvme1/axiom-relational-cache-fence.20261009.030440; unitaxiom-ycsb-eval-relational-cache-fence-030440.service; main925125; native925218/startticks192549934, sampler925452; resource supervisor exec70530active. Launch87415reaped0; prepare/archive44268reaped0. Strengthened corexy5o928k42/42+sanitizers+fallback+4finiteEIO and clean workloadd8q4cky0 allmodels/history/reopen/actual96fixtures/unchanged preflight PASS; workload60075reaped0. Qualified rootarchive69831548B/SHA700b4668b10c06bb2bc781a62418eb0d20158f59ac16410c5a10c5d3c2c99260/fullcomparePASS; engine source399/binaries/config frozen; profilebcbdf83efc5ba8e431ee6a33b2737505fe74e9b6c1128e62e531f979487cb234. Same999561142seed/96transaction+16load/600+1800sec/allfive/1s samples, Axiom-only rawnvme2 first2TiB. Retained96Rocks52234.724766/s vs preceding localownership45727.907072, precedingglobal47144.641597. No control rerun. Next monitor load and both recorded mixed phases with rootmirrors/resource sampler, finish models/reopen, reap70530/native/service/sampler, frozen completionproof and allfive means/tails/CPU/RSS/routing/compaction/cleanup comparison, readonlypool/rootarchive. No config change, stop request or commit. If gap remains, batch preparation/publication227.508s remains measured common write dependency; profile/core/benchmark completion does not finish parent.
+
+UPDATE 2026-10-09T03:02:31.366636+00:00: Parent96caller all-five throughput/latency objective ACTIVE. Local012323 rejected45727.907/s versus preceding47144.642/retained Rocks52234.725. Retrywuvhsc7_ complete/decodePASS, fullrootarchive199338772B/SHA94439466f897f62f29acb452f9ceeed7357cd1134003d99f6675bdc8b5b615b8/fullcomparePASS; observers gone. Source-resolved fixed-floor lookup64.555932s/insert27.174695s (91.730627 total), elastic4.825281s separate; immutable archive report grouped96.56, corrected repository report separates them. Implemented one-slot fixed-cache index without allocations/free, definitive-miss fingerprint bypass, shared counters outside copy lock, existing exact unsigned fence comparator. Capacity/mapping/CLOCK/identity/policy/all engine config unchanged. Firstcorelqipn1ih42/42PASS; strengthenedcorexy5o928k42/42+ASan/UBSan+fallback+exact4finiteEIO PASS, exec89089reaped0. Both dependency/allocation regressions fail with original qualified cache as expected. Lossless four coldOct3build relocation preserves originalsymlinks/SHA/modes; rootfree1334927360B. Exact inactive archived012323SST retirementf_7nryln PASS5190files/322525200384B, all othercatalog nodes/extents identical, rawfree1054049566720B andpermissionsroot:disk0660 restored. Workload cleanqualificationd8q4cky0 RUNNING/exec60075 (both bounded models/history/reopen, actual96fixture, unchanged production preflight); then freeze/archive and fresh Axiom-only1B/96/600+1800 proof vs retained Rocks. No control rerun, stop request or commit. Batch admission/publication227.508s remains explicit measured follow-up, not claimed resolved by cache work.
+
+UPDATE 2026-10-09T02:46:48.422976+00:00: Parent96caller throughput/latency objective ACTIVE. Local012323 performance rejected45727.907/s versus preceding47144.642 and retained Rocks52234.725; models/reopenPASS. Retry profilewuvhsc7_ completed, all observers reaped, source399/frozen422/DSO14 completionPASS. Same12.019806s CPU/wait window/all96callers/lost0/negative0; Close not captured. Ownership wait16.283s versus521.035 prior; batch227.508s (exclusive107.640/range-publication63.041/shard51.063), readIO377.341s; fixed-floor cache locks96.56s overlapping categories/allfive. Report20261009-transaction-local-ownership-profile.md. Next archive complete profile, implement allocation-free single-slot cache and exact fence comparison, focused/core/workload gates, fresh unchanged1B/96 Axiom-only proof against retained Rocks; batch gate remains measured follow-up. No config change, new control, stop request or commit. Candidate/profile completion does not complete parent.
+
+UPDATE 2026-10-09T02:24:39.951367+00:00: Parent96caller bottleneck objective ACTIVE; local-ownership012323 performance rejected (45727.907/s vs47144.642 preceding/52234.725 retained Rocks; allmodels PASS). First postcandidate diagnosticw52gu91j nativebefore/after/reopen PASS but perf attachment failed255/unusabledata; no attribution claim. Nativecontinuation failure-completion PASS/source399/frozen422/DSO14/observers43764reaped0; originalbenchmarkunchanged and latestdatabasecontinuation bound to that diagnostic. Failedrootarchive32583997B/bbc053db84d3836f9f4b662fea8605d1ed8e9de051ad92ed103bff0aa8b46599 fullcomparePASS, no exclusions. Bounded self/attach/verbose recorder tests84840/60123 reaped; basic live-worker attachment failed but post-worker verboseattach succeeded, cause not established. Retrynow RUNNING/mnt/nvme1/axiom-local-ownership-retry-model-profile.20261009.wuvhsc7_, unitaxiom-ycsb-eval-relational-local-ownership-retry-profile-022018.service, main855930/native855954(ticks192282657)/supervisor855931/sampler855956; resource54600active. Same120s/samepopulation/fiveclasses/96+16/sameevents99Hz+FP+switch waits andmiddle10% window; only recorder verbosity changed. CapturePASS/perf1623035960B; finished~5.05Mcommits/currentreopen. Frozen configuration/native/source; qualifiedretryroot32192884B/173c5fb78123a4b7552ae593f9efc883011e042a03e5acedb991db3197b9d94c fullcomparePASS. Next reap54600, finalrootmirror/source/process/continuationproof usingpacketcheck-completion.py (expectspriorfailedcontinuation), decode/sourceall5wait/CPU, archivebeforeedit, supported commonfix/core/workloadgates/freshAxiom-onlyproof. No newRocks/settings/stop/commit. No repetition of candidate until actual cause identified.
+
+UPDATE 2026-10-09T02:13:45.825272+00:00: Parent96caller common-bottleneck improvement ACTIVE. Fresh local-ownership012323 completed all models/reopen,529frozen/399source/14DSO proofs and observers PASS,43537 reaped0; native/main/samplergone. Measured45727.907072/s versus47144.641597 previous and52234.724766 retained96Rocks; throughput−3.005%, CPU/commit+9.745%, Paymentmean−17.080%, OrderStatus+30.881%,Delivery+13.246%,StockLevel+33.345%; rejected as performance candidate, parent not complete. Minimum1956.342475/s warm113–114s, zero intervals0. Reportbench/workloads/results/20261009-transaction-local-ownership.md. Finalreadonlypool749961478144free. Completedrootarchive54453833B/17cdd2733b7653f3843c7a5ec22acae4f2b281be225222d4fe83e414a051ed51 fullcomparePASS. Readonlycapture52924/relocation52269 reaped0; lossless four inactive qualification builds originalsymlinkpreserved, root relocationreceiptlocal-ownership-profile-root-relocation.json. Conditional diagnostic now RUNNING /mnt/nvme1/axiom-local-ownership-model-profile.20261009.w52gu91j; unitaxiom-ycsb-eval-relational-local-ownership-profile-021256.service, main854772/native854796(ticks192239065)/supervisor854773/sampler854798, resource43764active. Source/binary/config frozen.120s samepopulation all5, same middle10% CPU99Hz+FP+switch waits/~12s/noClose,96coverage/lost0required. Qualifiedrootarchive32190494B/5ec99dd8022f043848992f22f081f89529c2bf45b20c31321e2f7e4a2a2616c5 fullcomparePASS. Next nativebefore/after/reopen, observers/sourcecontinuationproof, decode/sourceattribution; locate residualregistry/layout/chain/publication orreadCPU/I/O commoncause; supportedfix/gates/freshrepresentativeproof. No newRocks/config/commit/stop. CurrentDBretain until diagnostic/archive before anyretirement.
+
+UPDATE 2026-10-09T01:40:32.604190+00:00: Parent96caller common bottleneck objective ACTIVE. Candidate012323 /mnt/nvme1/axiom-relational-local-ownership.20261009.012323 now measurement; unitaxiom-ycsb-eval-relational-local-ownership-012323.service main836988/native837080(startticks191946035)/sampler837225, resource43537active, no watch. Frozen source/binaries/config. Recorded600s warmup provisional27880811commits/600.0s=46468.018/s, prior00001847364.958183/s; no decisive gain yet. Load completed~330s (same999561142records), slower than prior292.65s despite load not using transactional key manager. Recentmixed~47-53k/s, Paymentmean~1.05ms better than prior1.324519 but Stock~10ms vs prior8.563926; nativefinalrecords authoritative. Large warm compaction interval read4.83GB/s+write2.25GB/s slowedrecentto33.3k/s. No errors. Next complete1800measurement+validation/close/reopen and allfrozen/process/observer/finalpool/archive proofs; compare4arms candidate/000018/original96Axiom/retained96Rocks using frozen extractor. If residualgaps, conditional /tmp/axiom-prepare-local-ownership-profile.py and run/check/decode/archive/observe scripts prepared only, not executed; guarded on completed candidate archive/no retired DB;120s continuation, same~12sCPU/waits/all96/noClose. Question residual registry vs affected-chain/layout/publication vs readCPU/I/O, then implement measured common fix; no newcontrol/tuning. Keep parentactive after failed/inconclusivecandidate. Qualifiedarchive8fa3315b... fullcomparePASS. No stop/commitrequest.
+
+UPDATE 2026-10-09T01:24:52.961896+00:00: Parent96caller common bottleneck improvement ACTIVE. Fresh local-ownership candidate RUNNING /mnt/nvme1/axiom-relational-local-ownership.20261009.012323; unitaxiom-ycsb-eval-relational-local-ownership-012323.service, main836988, identities[{'engine': 'axiom', 'native_pid': 837080, 'start_ticks': '191946035', 'sampler_pid': 837225, 'started_utc': '2026-10-09T01:24:20.490946+00:00'}], resourceexec43537active/launch80572reaped0. Source/binaries/config frozen. Core33/33+ASan/UBSan+fallback+4finiteEIO PASS; workload qpqswu25 PASS both models/history/reopen/bounded5+96/preflights. Old actual-global-index dependency reproduction expectedFAIL verified. Core70150/workload66108/prepare98926reaped0. Qualified root archive97577961B/8fa3315b78be9bf9345cf80bf13eabc289f7234df032a420002dbb6b22fcccec fullcomparePASS. Exact archivedSST retirement3510pointbound214198910976B +4877previous315566850048B PASS, everyother node/extent identical, rawfree1072213000192B, root:disk0660 unchanged. Current000018 andpointbound DBs retired; all evidence and latestdiag archived, no furtheropen. Lossless two inactiveSep29build relocation receiptlocal-ownership-root-relocation.json. No config/new Rocks/commit/stop. Next complete fresh999561142load+600recordedwarm+1800measurement, all-five means/tails and CPU/RSS/I/O/routing vs preceding000018/original96Axiom/retained96Rocks52234.724766/s, native model/history/reopen, source/manifest/observer/processproof/finalpool/rootarchive. A completed benchmark is not parent completion; remaining common bottlenecks require evidence-backed follow-through.
+
+UPDATE 2026-10-09T01:18:34.586933+00:00: Parent96caller common bottleneck objective ACTIVE. Residual profile completed root archive192607628B/ccce79c1c880616eb79fc38be4dc271be726da570c3ad30ae96ceddae7dc9d09 fullcomparePASS, archive42091reaped0. Implemented demand-grown exact-key local index bookkeeping: no fixed stripe capacity/configuration change; precomputed hashes/nodes, atomic affected-chain checks/install, short owner registry and cold wait graph, per-owner lifetime and release/Close drain. Focused dependency/migration/allocation rollback tests PASS; ASan/UBSan PASS. Core gate /mnt/nvme1/axiom-local-ownership-core-gate.20261009.g76e2l5_ exec70150 RUNNING selected33checks (20passed), clean build complete. Frozen source399. Next finish33checks/fallback/four finiteEIO; matched bounded workload gates, readonly qualification/archives, exact inactive namespace retirement/current+olderpointbound, fresh Axiom-only1B/96/600+1800 against retained96Rocks. Current000018 remains PARTIAL; do not treat dependency/profile/gate completion as parent completion. No new control/commit/stop.
+
+UPDATE 2026-10-09T01:08:06.021793+00:00: Parent96caller objective ACTIVE. Residual whvo9kcr native/service/sampler gone; completion/decode PASS, resource5032/completion77771/decode35035 reaped0. Same middle12.017990s CPU/waits, all96, lost0/negative0/unmatched110, noClose capture. CPU26884/caller26193/source24969. Global ownership Release entry262.000599s + Acquire entry247.315260s /850.860958 caller offCPU (59.86%). Entire key521.035042s; readIO160.083852s; batch prep/publication71.437366s. Actual conflicting-key waits small. Next implement local index bookkeeping growing from actual live keys, short owner/graph registry operations, exact full-key ownership/ranges/atomicity/rollback/recovery/memory preserved; no fixed stripes or config. Report20261009-transaction-residual-ownership-profile.md. Candidate000018 remains PARTIAL, retained96Rocks52234.724766/s. Archive completed profile before source edits, then deterministic overlap/core/workload gates and fresh representative Axiom proof; extra exact archived SST namespace needed for headroom. No stop/commit/new Rocks control.
+
+UPDATE 2026-10-09T00:52:22.534251+00:00: Parent96caller throughput/latency objective ACTIVE. Fresh000018 candidate and
+all native updated/reopen checks PASS; source582frozen/399qualified/14libs intact,
+observer69617 reaped0/main781837/native781930/sampler782098 gone, rawroot:disk0660.
+Measured84860750/1800.008381=47144.641597/s, +42.7729% prior33020.730426,
+0.902553652ratio retained96Rocks52234.724766. CPU.521611ms/commit vs.448616
+prior (+16.2711%); mixed24.619997cores; peak4.846840GiB vs3.910820 prior.
+Meansms NO1.977160/Pay1.324519/OS2.095375/Del3.457560/Stock8.563926.
+OS+52.040% andStock+54.219% regress vs prior, aggregatep99.9worse; Pay remains
+2.15723xRocks, NO1.16526x. MarkedPARTIAL_IMPROVEMENT_PARENT_ACTIVE, not acceptance.
+Min sampled1966.491884/s inwarmup121.056444->122.056703, zero intervals0.
+Close1.093243/reopen58.174200/finalclose.736218; updated12.905157/reopened7.941502s PASS.
+Reportbench/workloads/results/20261009-transaction-write-contention.md.
+Finalreadonlypool capture52651 reaped0, rawfree550999425024B; current SST retained.
+Completedrootarchive55282673B/d10cb4563bfcfc41e0283a8d19f654d771673605b4463ecb6841d94d976f9aba
+fullcomparePASS. No moreRockscontrol/settingschange/commit/stop request.
+Residual diagnostic now RUNNING /mnt/nvme1/axiom-write-contention-residual-profile.20261009.whvo9kcr;
+unitaxiom-ycsb-eval-relational-residual-profile-004913.service;
+main800445/native800468(startticks191742301)/supervisor800485/sampler800486;
+resourceexec5032active. Same120s all-five continuation/96callers/16loaders,
+uniqueordinals/before-after-reopen. Actualcapturemiddle10%(~12s), CPU99Hz+FP and
+scheduler/switchmetadata atactual existingnativePID; CPU/wait samewindow, Close
+notattributed. Capture-status is authoritative forscope, legacyrunner scope text
+still mentions Close. Require96coverage/no lost/negative events. Qualifiedroot
+archive32058853B/5c532ae5f563dd9d8170ae12ddf2f4bab8219fe4b2ab00c8128432b0b4877c8e
+PASS. Rootspace losslessly relocated three unusedSep30 qualificationbuilds;
+receiptresidual-profile-root-relocation.json, exec10011reaped0, originals symlinked,
+canonical archives unchanged. No native/source recompile. Next monitor/reap,
+profilecompletion+continuationproof, decode/source lines, supported common fix
+and focusedgates/fresh representative proof. Knownfuturefreshrawheadroomneeds
+additional archived exact-namespace SST reclamation aftercurrent retire; catalog
+can identify safe targets. No blanketcleanup. Profile/gate completion is not parent completion.
+
+UPDATE 2026-10-09T00:37:54.838276+00:00: Parent96caller mixed-throughput/latency improvement ACTIVE; candidate000018
+RUNNING/measurement, main781837/native781930(startticks191443474)/sampler782098,
+unitaxiom-ycsb-eval-relational-write-contention-000018.service; resource69617 active.
+At1918.787s mixed elapsed,64141968 measured commits/1318.787s=48637.113/s,
+versus prior33020.730426 and retained batched Rocks52234.724766. Results provisional.
+All-source/config/binaries frozen. Every sampled interval checked: no zero-commit
+intervals, but min{'rate': 1966.4918840615533, 'start_elapsed_s': 121.056444486, 'end_elapsed_s': 122.056702873, 'phase': 'warmup'}; final tails/interval minima must be assessed.
+Next finish remaining~8min measurement, model/history/reopen, reap observers,
+frozen completion proof/all-five means+tails/resources, readonlypool/rootarchive.
+If common/Payment gap remains, conditional residual diagnostic scripts are
+prepared only in/tmp: unchanged120s all-five continuation on completed candidate,
+CPU99Hz+FP+switch waits attached to actual native only over original middle10%
+window. CPU and waits share that window; no Close attribution. Require96caller
+coverage/no lost/negative events. This avoids full120s scheduler payload; no engine
+config change or new control. Preparation guards require completed archived
+candidate first; none executed. Then source/ownership attribution and supported
+fix, focused gates and fresh Axiom-only proof. Candidate/profile completion does
+not complete parent. No stop request or commit.
+
+UPDATE 2026-10-09T00:15:58.815816+00:00: Parent96caller mixed-throughput/latency improvement ACTIVE; candidate000018
+now RUNNING/measurement, resource supervisor69617 active. Main781837,
+native781930/startticks191443474, sampler782098, unit
+axiom-ycsb-eval-relational-write-contention-000018.service. Qualified source/
+configuration/binaries remain frozen. Fresh999561142 load complete; warmup
+provisional28419409 commits/600s=47365.681667/s; warm meansms
+NO1.986836/Pay1.429760/OS1.939343/Del2.942772/Stock7.739602.
+First7.247760 measured seconds52515.948/s, too short for acceptance. Prior96
+Axiom33020.730426/s and retained batched Rocks52234.724766/s. Warmup included
+variable compaction-overlapped intervals; all recorded. No errors/complete stalls.
+Next finish unchanged1800s measurement, updated/history/reopen checks, reap
+observer/native/service, source+manifest proof, all-five mean/tail/resource
+comparison, final raw pool capture and root completed archive. Remaining gaps
+must drive next evidence-backed action; candidate completion is not parent
+completion. No new control, stop request or commit. Latest root qualified
+launch-correction archive ad7a35d86257c20ff897f23d558fd4d65c43a436631315e3ce86e003bd893c24 PASS.
+
+UPDATE 2026-10-09T00:00:54.930469+00:00: Parent96caller common-write-contention improvement ACTIVE; fresh candidate RUNNING.
+Packet /mnt/nvme1/axiom-relational-write-contention.20261009.000018; unitaxiom-ycsb-eval-relational-write-contention-000018.service; main781837; telemetry[{'engine': 'axiom', 'native_pid': 781930, 'start_ticks': '191443474', 'sampler_pid': 782098, 'started_utc': '2026-10-09T00:00:35.673800+00:00'}].
+Resource supervisor exec69617 active; launch63531 reaped0. Fresh999561142 seed,
+96 transactional/16 loader callers, unchanged600+1800 recorded protocol and
+production profile bcbdf83efc5ba8e431ee6a33b2737505fe74e9b6c1128e62e531f979487cb234.
+Core33/33/fallback/four finite EIO and all workload gates PASS; source399/five
+clean binaries qualified. All configuration frozen. Retained96Axiom33020.730426/s
+and96batchedRocks52234.724766/s; no new Rockscontrol. Exact4547 old Axiom SST
+retirement ty5ginup PASS,294470549504B freed, all other catalog nodes/extents
+identical, rawfree875657428992B. Exec77008 reaped0.
+Initial launch235819 failed before any native/calibration step: outer launcher
+held the service's flock; failed packet/journal retained. Corrected fresh000018
+unit owns flock, outer launcher does not. Initial qualification archive PASS
+95946494B/e7e5312c89e47467a7399370ae554ce68ee83083f8ef4f109d7ccf004d792487;
+launch-correction archive PASS74084391B/ad7a35d86257c20ff897f23d558fd4d65c43a436631315e3ce86e003bd893c24;
+full byte comparisons, no exclusions. Archive68877 reaped0. Rootspace preserved
+by lossless inactive Sep28 qualification-build relocation89486 reaped0; original
+paths symlinked, manifests/fsync/unused proofs, canonical root archives untouched.
+Rootfree1268989952B before live mirror,1GiB reserve enforced.
+Next monitor/reap workload+observer, frozen completion proof, all-five latency/
+CPU/RSS/I/O/routing vs retained96pair, final readonly pool capture/rootarchive;
+accept only representative improvement. No stop request or commit. Benchmark
+completion is not parent completion; unresolved improvement must continue.
+
+UPDATE 2026-10-08T23:58:05.268648+00:00: Parent96caller common-write-contention improvement ACTIVE. Core yjlmd0pn PASS33/33
+plus fallback/four finite EIO/old-manager dependency expected failure. Workload
+xdkvlwif PASS, all five clean binaries/source399 intact. Both adapters models,
+legacy/timed/Stock20/explicit5/actual96, invalid callers, production preflight,
+runner/stop/validator/diagnostic history+reopen passed. Exec67894 reaped0.
+Initial tiny Rocks zero-success Delivery failure preserved. Expanded5005-attempt
+fixture reached Rocks WriteBufferManagerStallWrites with idle background workers;
+stack/decision and timeout retained; exec80056 reaped1. Final matched fixtures
+restore original1001 attempts with one warehouse per caller; all five types
+success-covered, validator/config/binaries unchanged. This was bounded fixture
+coverage, not production or a performance control.
+Exact archived212852+profile SST retirement RUNNING exec77008/ty5ginup;
+next reap, prepare/freeze/archive and fresh Axiom-only~1B/96/600+1800 vs retained
+matched96Rocks. No new control, stop request or commit. Parent not complete.
+
+UPDATE 2026-10-08T23:54:31.830625+00:00: Parent96caller shared-write-contention improvement ACTIVE. Core yjlmd0pn PASS
+33/33 plus fallback, four finite EIO and old-manager dependency regression.
+Workload xdkvlwif clean build PASS; original tiny Rocks5-caller coverage gate
+FAIL preserved status-initial-failure.json: all34 measured Delivery attempts
+conflicted, native totals/history/reopen PASS. Validator unchanged. Resume
+exec80056 RUNNING: both engines matched explicit5/actual96 fixtures now use
+one warehouse per transactional caller and5005 attempts derived from original
+1001 budget times5 operation types. Production configuration/protocol unchanged.
+Source399 and all five clean binary hashes checked, no rebuild required.
+Next reap gate; exact archived212852+profile SST retirement; prepare, freeze,
+archive and launch fresh Axiom-only~1B/96/600+1800 vs retained96Rocks. No new
+control, stop request or commit. Parent not complete on gate/benchmark alone.
+
+UPDATE 2026-10-08T23:47:39.913859+00:00: Parent96caller common-write-contention improvement ACTIVE. Core yjlmd0pn PASS:
+33/33 selected checks, expected failure of old-manager allocation-overlap
+regression, actual native batchfallback for snapshots/transactions, exactly4
+finite async-pwrite EIO, source-integrity PASS. Exec6144 reaped0. Reclamation
+now passes; prior-independent zero-bit stable bottom recovery defect corrected,
+empty/live valid and outside binding refusal tested, authoritative recovery
+required. Failed vh_sl55v and exact old-engine reproduction preserved.
+Workload qualification now RUNNING: clean five binaries, both relational
+models/history/reopen, legacy/unequal/actual96 fixtures, diagnostic/validator/
+runner/stop and unchanged production preflights. Next reap, exact archived
+212852+diagnostic SST retirement, prepare/freeze/archive, launch Axiom-only
+fresh~1B/96/600+1800 vs retained96Rocks. No representative control rerun,
+configuration deviation, stop request or commit. Completed gate is not parent
+completion. Current Axiom DB retained until scoped retirement proof.
+
+UPDATE 2026-10-08T23:43:25.071976+00:00: Parent96caller contention improvement ACTIVE. Initial core vh_sl55v FAIL1/31:
+range reclamation reopening reported deleted witness replayed. All new batch/
+allocation/reclamation concurrency checks, atomicity, snapshots, transactions,
+write stalls, point deletes and range APIs passed. Prior qualified engine
+lib linked into the exact same deletion fixture reproduces the failure (old
+library proof/log retained), unrelated to new pressure/key changes. Concrete
+root cause: generation binding physical26->stable24 is valid in zero-value-bit
+bottom, but replay's bound-value guard erroneously requires nonzero valueBits.
+Removed that width guard; retain exact range validation and fail-closed outside
+binding. Added empty/live zero-bit replay and invalid binding refusal; bottom
+reclamation now also asserts authoritative routing. No config/resource changes.
+Core clean requalification yjlmd0pn RUNNING, exec6144,33selectedchecks, expected
+old key-regression failure, fallback and4finiteerrors. Initial86903 reaped1;
+old-engine reproduction completed0wrapper/exit1fixture. Workload gate and
+fresh Axiom-only~1B/96/600+1800 vs retained96Rocks follow; current DB retained,
+retirement/preparation scripts not executed. Rootfullprofile archive PASS
+03439239b8d72673a579eea652d5cb0ad2e97c9298caa9d38bfa05f17f40d3e7. No new
+Rockscontrol, stop request or commit. Failed gate closes only that check,
+parent remains active and implementation proceeds from the concrete evidence.
+
+UPDATE 2026-10-08T23:38:34.109353+00:00: Parent96caller throughput/latency improvement ACTIVE. Full r92cpjya profile
+archive and byte comparison PASS, rootcopy SHA03439239b8d72673a579eea652d5cb0ad2e97c9298caa9d38bfa05f17f40d3e7,
+1162315706B, no exclusions. Exec79537/37236 reaped0; staging NVMe archive retained.
+Root free1282777088B and1GiB reserve enforced. Lossless inactive-build relocations
+92404/3203/99048 reaped0, original symlinks intact. Profile report saved in
+bench/workloads/results/20261008-transaction-write-contention-profile.md.
+Implemented pressure-independent shared point-batch preparation and key-node
+staging/extraction/reclamation outside bookkeeping, unchanged configuration.
+Core clean gate vh_sl55v RUNNING, exec86903, lock serialized. New pressure,
+allocation and reclamation dependency tests plus both-owner allocation rollback;
+expected-failure old-manager check and31selected semantic/memory/recovery checks,
+native batchfallback and4finiteasync-pwrite errors follow build. Workload gates,
+exact archived212852+diagnosticSST retirement, freeze/archive fresh Axiom-only
+~1B/96/600+1800 candidate vs retained96Rocks next. Candidate/lifecycle scripts
+prepared only, no new representative run or retirement started. Analysisfixture
+6ew25z_6 PASS identityAxiom1 andretainedRocks.6321605134; no native DBoperation.
+No stop request or commit; benchmark/profile/gate completion is not parent completion.
+
+UPDATE 2026-10-08T23:33:04.051246+00:00: Parent 96-caller transactional bottleneck improvement ACTIVE. The full matched
+212852 pair is complete/PASS, Axiom 33,020.730426/s versus retained Rocks
+52,234.724766/s. Diagnostic r92cpjya native/service/perf/sampler all gone;
+resource98203, integrity23931 and decoder88826 reaped0. Completion integrity
+PASS23:18:21Z; CPU+wait decodePASS23:24:21Z. Complete mixed CPU232207 samples,
+caller169153; middle12.022662s wait covers96callers, lost0, negative0,
+unmatched switch-ins130; CPU decoder1445out-of-order events. Summed caller
+wait958.426997s: batch298.791872, exact-key289.974916, readIO336.685368.
+Exact exclusive LockBatchPreparation247.412023; key manager mutexentry
+Release143.141381+Acquire141.798243; actual key-conflict CV3.907009. Short
+publication24.771604, shardprep23.145943, snapshot3.098559. Categories are
+summed blocked time, not removable elapsed fractions. Decision is
+transaction-write-contention-decision.md. Source proof already complete;
+implementation now removes pressure-induced exclusive copying (same atomic
+pacing clock/hard budget) and stages key/owner nodes, defers release frees
+outside global bookkeeping. No configuration/capacity/stripe changes.
+Deterministic pressure/preparation and allocator/reclamation overlap regressions
+being qualified; next selected core/recovery/finite-IOfailure + both relational
+models/unchanged96productionpreflights, then fresh Axiom-only1B/600+1800 vs
+retained96Rocks. No new Rockscontrol/commit/stop requested. Completed profile
+full archive pending; qualified root archivePASS01128347bee9c480b617df3529e33e0f22454a3c6cc782e42180f7c47b933532.
+Nine inactive September build dirs losslessly relocated with original symlinks;
+receipt callers96-profile-root-relocation.json, exec92404 reaped0. Root free
+2159738880B. Current Axiom DB retained, continuation marker binds r92cpjya;
+SST retirement waits complete profile evidence archive and exact live catalog.
+No native/service running. Completed benchmark/profile is not parent completion.
+
+UPDATE 2026-10-08T23:11:44.263166+00:00: Parent96caller bottleneck improvement ACTIVE; CPU/wait diagnostic RUNNING.
+Full fresh pair212852 PASS23:08:12Z, observer61752/70085 reaped0.
+Integrity539frozen/399source/14libs PASS23:09:09Z. Axiom33020.730426/s versus
+Rocks52234.724766/s=0.6321605134ratio. Meansms Axiom/Rocks: NO2.938317/1.696752,
+Pay2.637540/.613991, OS1.378176/3.953217, Del3.876095/6.914049,
+Stock5.553092/9.129044. MixedCPUmscommit.448616369/.328783.
+Reportbench/workloads/results/20261008-transaction-callers96.md.
+CompletedrootarchivePASS60253883B SHA55af4730596021e0e0f60df50c76cb1572151a245429651165b7efec9c1eac94.
+Excludedexact2000RocksSST251621779913B plusgenerated4GiBcalibrationtestdata;
+allsource/binaries/logs/measurements/proofs/nonSST DBmetadata retained.
+Initialoutputcapfailurepreserved/movedto siblingaxiom-callers96-archive-failure.20261008.231009;
+completed successfularchive bytecomparePASS. ExactRocksSSTretirementPASS;
+allnonSSTfilesidentical. Historical4Septemberbuild/profiledirslosslessly
+relocated, originalsymlinks, rootreserve/canonicalarchivespreserved.
+Diagnostic /mnt/nvme1/axiom-callers96-model-profile.20261008.r92cpjya,
+unitaxiom-ycsb-eval-relational-callers96-profile-231108.service;
+main722124/perf722148/native722151/startticks191148563/sampler722153/supervisor722125;
+resourceexec98203 active, launchreaped0. QualifiedrootarchivePASS32014289B
+SHA01128347bee9c480b617df3529e33e0f22454a3c6cc782e42180f7c47b933532.
+Source/configfrozen throughdiagnosticproof.120sallfive96caller continuation,
+uniqueHistoryordinals/before/after/reopenchecks,99HzCPU+schedswitch/fp;
+fullCPU/middle10%wait withrawnativeframes/state/source-lineattribution.
+ParserfixturePASS exactinterval/class/state/nativeoffset/CPUcategory.
+Next finish/reap/proveprofile, decoderoot/counters/losses/coverage andactual
+releasingowners; implement supportedcommon-costfix, focusedgates andfresh96
+Axiom-only candidate against retainedcompleted96Rocks. No moreRocks control,
+configuration deviation, stoprequest or commit requested. Benchmarkcompletion
+isnotparentcompletion.
+
+UPDATE 2026-10-08T22:53:17.871600+00:00: Parent96caller throughput/latency improvement ACTIVE, source/settings frozen.
+Axiom completed/PASS33020.730426 measuredcommits/s,CPU14.852221cores,
+0.448616369ms/commit. Rocks remains RUNNING/measurement; at22:52:56Z
+53228228measuredcommits/999.3081s=53265.082069/s. This is a real96scaling
+gap; NewOrder/Payment means materially lag currentcontrol. Prior16readwait
+98.3%cannot establish96bottlenecks. User explicitly requires identifying and
+fixing bottlenecks; no stop or configuration change authorized.
+Currentmain701602/Rocksnative717636/startticks190821921/sampler717685;
+resources61752/progress70085 active. Next fullRocks600+1800/updated/reopen/
+postcalibration; reapobservers, completionintegrity, pairedcomparison,
+readonlypoolcapture, rootcompletedarchive; exactarchivedRocksSSTretirement.
+Then preparedqualified120sallfive96callerCPU+schedulerwaitcontinuation on
+currentclosedAxiomDB, source/configpreserved, uniqueHistoryordinals and
+before/after/reopenchecks. Followupscripts/decisionrootpreserved under
+axiom-evidence/20261008-model-costs/transaction-callers96/followup; NONEof
+followup preparation/profile/retirement executed. FullCPU+middle10%wait
+analysis coversallclasses andbackgroundwork; identifyactualreleasingowner
+andcorrectnessdependency beforemeasuredcommon-costimplementation.
+Completedbenchmark doesnot finishparent. No newRockscontrol/commit requested.
+Rootfree1.3558GB; preparedlosslessrelocationof4inactiveSeptemberprofile/build
+dirs afterpairproof tofundfullperfevidencearchive. Canonicalarchives stayroot.
+
+UPDATE 2026-10-08T22:18:20.490427+00:00: Parent96caller matched comparison ACTIVE/source frozen.
+Axiom arm COMPLETE/PASS, native701693 reaped by service22:15:23Z; exact
+updated/reopened counters+10000relations PASS. Measurement59437554commits/
+1800.00724495s=33020.730425811/s; warm33363.958486394/s;
+all79456423/2400.008253382s=33106.729065633/s. CPU14.852221cores,
+0.448616369ms/commit; RSS3.910820007GiB. Close1.012511288/reopen50.311859544/
+finalclose0.645613533s; min1s13298.5973, zero intervals0. ResultsSHA
+1d7a883a87dc82d5743cf32840bebaf897fb2b15a8e86e8687b7e14a3752f175.
+Allfive meansms NO2.938317/Pay2.637540/OS1.378176/Del3.876095/Stock5.553092.
+This is scaling context, not yet a matched96competitor claim.
+Pre-Rocks filesystem calibration PASS22:16:57Z,94s. Fresh Rocks RUNNING/load,
+native717636/startticks190821921; main701602;
+resource61752/progress70085 active. Telemetry identities [{"engine": "axiom", "native_pid": 701693, "start_ticks": "190535204", "sampler_pid": 701946, "started_utc": "2026-10-08T21:29:16.157724+00:00"}, {"engine": "rocksdb", "native_pid": 717636, "start_ticks": "190821921", "sampler_pid": 717685, "started_utc": "2026-10-08T22:16:58.027553+00:00"}].
+No source/settings edits, stop request or commit. Next monitor full fresh
+Rocks load+600recordedwarmup+1800measurement+validation/reopen/postcalibration;
+then reap observers, frozeninputs/libs/rawpermissions proof, compare both
+96arms and contextual16scaling, capture final rawpool readonly, archive/report.
+Root compressed Rocks empty log prefix initialized losslessly; originals and
+frozen observer untouched. Completion archive must exclude only disposable
+Rocks directchild.sst payloads with exact metadata inventory, retaining all
+sources/binaries/results/logs/nonSST DB metadata; prepared outside frozen packet.
+
+UPDATE 2026-10-08T21:44:39.615156+00:00: Fresh96caller pair remains RUNNING/source frozen.
+Current arm Axiom, mixed elapsed637.216s; cumulative21251694commits,
+measured1232825commits since600s boundary. Rocks has not started.
+main701602/native701693/startticks190535204/sampler701946;
+resource61752/progress70085 active. No failures or stop request.
+Next finish Axiom1800measuredseconds, exactupdated-state/history/reopen,
+then fresh96Rocks in same service; monitor and compare only after both proofs.
+Parent higher-concurrency total-system comparison ACTIVE, no commit requested.
+
+UPDATE 2026-10-08T21:29:38.334112+00:00: Approved fresh96caller pair RUNNING at /mnt/nvme1/axiom-relational-callers96.20261008.212852.
+Unit axiom-ycsb-eval-relational-callers96-212852.service, main701602, Axiom native701693,
+startticks190535204; resource supervisor61752, progress70085 active;
+launch84165 reaped0. Source/settings frozen through both arms and final integrity.
+Axiom then fresh batched Rocks,999561142initialkeys,96transaction callers,
+16loaders,600srecordedwarmup+1800smeasurement each; allengineprofiles preserved.
+Qualifiedrootarchive PASS66178961B SHA
+a2b52abb63d3af39d220e28ed30e106bae61d5cbbb0936ce6e63d378240cc96e,
+full bytecomparison, rootfree1369509888B. Preparation68629 andarchive reaped0.
+Exact203214SST retirement zbb9duop PASS4032files/248935088128allocatedB,
+allothercatalogentries/extents/permissions identical;41774 reaped0.
+Rawfree892024651776B exceeds increased874732711688B disk-space preflight.
+No client limiter, engine config change, stop request or commit requested.
+Next monitor both full arms every40-50s; reap native/service/samplers/observers,
+verify both profiles/source/libs/rawpermissions, analyze throughput/allfive
+means/tails/CPU/RSS/IO/routing/cleanup, archive and report matched96comparison
+and contextual16scaling. One completed arm does not finish this objective.
+
+UPDATE 2026-10-08T21:28:46.774073+00:00: Parent96caller comparison ACTIVE. Core pmg14o4m PASS:
+33selectedchecks, explicit native fallback and4finite async-pwrite EIO.
+Workload58r43ay2 PASS: clean five-binary build, both model/history/reopen
+adapters, legacy3/3, unequal5/3, actual96/3 fixtures, invalidcount rejection,
+productionpreflights96transactions/16loaders, runner/stop/validation/diagnostic.
+Exec97605 and58663 reaped0. Engine profile unchanged. Exact203214 archived
+inactive SST retirement running zbb9duop, exec41774; no production run active.
+Next reap retirement, freeze approved96freshpair, root archive/byteverify,
+launch tracked serial Axiom+batchedRocks~1B/600+1800s; monitor to completion.
+Projected raw requirement874732711688B preserves old649422319505B floor and
+adds linear6x maximum observed full-stage mixed net growth to prior high-water
+plus complete footprint481130708992B. It is a disk-space estimate, no runtime
+gate. Expected reclaimed free891704958976B; verify live before launch.
+No stop request/commit/configuration deviation beyond approved96callers.
+
+UPDATE 2026-10-08T21:24:29.256280+00:00: Parent higher-concurrency transaction comparison ACTIVE.
+Completed 203214 PASS; all native/service/sampler processes gone and observers
+56127/5457 reaped0. Completion integrity PASS: 512 frozen, 399 source, 14 libs.
+Measured 24420.653221 commits/s versus accepted 181121 24444.729929/s (-0.0985%).
+Routing-word candidate rejected; only its two bound source/test files restored.
+Completed root archive PASS, 53601876 B, SHA
+e8b75472424c8dd38e6e3d999a7a79956b55a81303046034e5edbb80355f5a97.
+Approved96 caller harness and mixed profile applied after completed proof;
+loader16 and all engine profiles preserved. Mixed profile SHA
+c1853541ed2ab7c47a58d7b276c03b95a6827df8a4695fef60b373ee12a630ca.
+Core qualification running at /mnt/nvme1/axiom-callers96-core-gate.20261008.pmg14o4m,
+exec97605; workload gate prepared, not run. No production run active.
+Next finish/reap core, execute workload gate, exact archived inactive SST
+retirement and disk-space preflight, freeze/archive and launch fresh~1B pair
+Axiom then batched Rocks with96 transaction callers/16 loaders/600+1800s.
+No client limiter, engine configuration change, stop request or commit requested.
+Both96 arms must complete and be compared; existing16 controls contextual only.
+
+UPDATE 2026-10-08T21:08:29.374011+00:00: parent higherconcurrency transaction comparison ACTIVE.
+96foregroundcallers BOTHengines explicitly approved;16loaders/allengineprofiles
+unchanged. Runtimewriteadmission/backpressure engineowned; diskspacepreflight
+adds no clientlimiter/pertransactiongate. Current16candidate203214 remains
+RUNNING, sourcefrozen; measurementends~21:17:24Z thenvalidation/close/reopen.
+At21:07:51Z1195.478measuredseconds, latest40s23104.416commits/s.
+Resources56127/progress5457 active; main660545/native660636/ticks190195672/
+sampler660690. No stoprequest. Candidate notaccepted;181121 remainsreference.
+Approved96implementation/proposal/auth/diffs/gate/applyscript preservedroot at
+/home/ubuntu/axiom-evidence/20261008-model-costs/transaction-callers96,
+/tmp/axiom-transaction-caller-proposal staging. Prepared /tmp/axiom-apply-callers96.py
+requirescurrentPASS/integrity/assessment/completedarchive/allgone; NOTexecuted.
+Prepared /tmp/axiom-callers96-workload-gate.py requiresunchangedcorehashproof,
+legacy+unequal5/3+actual96callerfixtures/history/reopen/invalidcountchecks/
+both96productionpreflights; NOTexecuted. Keepbackgroundsettings andloader16.
+Next finishcurrentfullcomparison/archive/assess; chooseacceptedenginebasehonestly,
+apply/qualifyapproved96harness andserialfreshAxiom/Rocks pair. Needderivefree
+spaceestimate for increased netrecordgrowth and reclaimexactinactivearchived
+DBSSTs ifneeded. No livepoolreads/retirement/builds during currentrun.
+No commit requested; currentbenchmarkcompletion is notparentcompletion.
+
+UPDATE 2026-10-08T20:57:10.856416+00:00: parent transactional throughput / StockLevel objective ACTIVE.
+User APPROVED increasedcaller comparison inresponse to concrete96foreground
+transactioncaller proposal. Next freshAxiom andfreshbatchedRocks at96mixed
+callers; retain16loadthreads/allenginebackgroundworkers/resources/records/
+seed/mix/600+1800stiming. This approves newmatched96caller Rocks control,
+not an engineworker/configtuning deviation. /tmp/axiom-transaction-caller-proposal/
+authorization.json bindsapproval;4fileoptionalcountimplementation staged,
+notapplied/built. No stoprequest: current16caller203214continues/sourcefrozen
+through fullmeasurement+validation/reopen/integrity to assess routingword
+change against retained16caller controls. Then apply/qualify96callerharness,
+explicitunequal-loader/caller fixtures/coverage/history/preflights, archive
+andlaunch serialfresh96Axiom/Rocks pair. Existing16resultsnotmatched96controls.
+Resources56127/progress5457 active; main660545/native660636/ticks190195672/
+sampler660690. Next collect currentfullallfive means/tails/CPU/RSS/IO/routing/
+cleanup, preserve andassess, then executeapprovedhigherconcurrencycomparison.
+No commit or backgroundengineconfigurationchange authorized.
+
+UPDATE 2026-10-08T20:49:58.127164+00:00: parent transactional throughput / StockLevel objective ACTIVE.
+User queried16transactioncallers versus historical96KVclients. Confirmed mixed
+loop uses options.writers16; genericreaders96 does not drive thisloop. Both
+retainedRocks andAxiom arms use16actualtransactioncallers. Existingresults are
+comparisons at16concurrency, NOT provenmaximumsystemthroughput/saturation.
+Prepared review at/tmp/axiom-transaction-caller-proposal/REVIEW.md andproposal.json:
+optionalmixedprotocoltransaction_callers96, separate16loaders, samefresh1B/
+600+1800s/seed/mix/semantics andallengineprofiles.4sourcepatches stagedoutside
+repo, notapplied/built. Proposed96matchedRocks is a NEWcontrol andrequires
+explicitapproval, asdoes theconfigurationdeviation. No approvalreceived yet;
+noquestiontoolqueued. Current203214continues unchanged/sourcefrozen.
+At20:49:27Z first123.1947measuredseconds3225418commits/26181.47s; provisional
+meansms NO0.566032/Pay0.219323/OS1.159282/Del1.165504/Stock4.212312.
+Next finishcurrent16arm validation/close/reopen/integrity/archive/assessment
+versusaccepted181121/125817/Rocks; preserve96caller proposal forrequireddecision.
+Resources56127/progress5457 active; main660545/native660636/ticks190195672/
+sampler660690; no stoprequest/commit. Existing13k/swarmwindow processCPU13.22
+cores/read5.059GBs/write2.600GBs recordedas correlation, notcausalproof.
+
+UPDATE 2026-10-08T20:32:56.097691+00:00: parent transactional throughput / StockLevel objective ACTIVE.
+Fresh routingword203214 RUNNING/load at/mnt/nvme1/axiom-relational-route-word.20261008.203214,
+unitaxiom-ycsb-eval-relational-route-word-203214.service, main660545/native660636
+(startticks190195672)/sampler660690; resource56127/progress5457,
+launch72229reaped0. Source/settings frozen through completion/integrity.
+Full fresh999561142keys/16mixedcallers/600+1800s, no newRocks control.
+NativeSHA96244a3f1535cbb187ed41979ce36bb6efc74f63525eb7d29bd17d54ea9144c7.
+Coree375u2axPASS33/nativefallback/fourEIO,46567reaped0; workload64c1raipPASS,
+399sourcebound,3620reaped0. QualifiedrootarchivePASS94265143B SHA
+e83b599bb83e25d7ecb6c45a28795fe4e6f38b802815d357171cf433a9b9ebc7,
+53551reaped0. Rootfree1497550848B; losslesscompressedlive logmirror.
+125817+c8 exactSSTretirement nv3gpebvPASS4257files/267538923520B,
+allothercatalogentries/extents andrawpermissions preserved;63754reaped0.
+Rawfree906013704192B exceeds unchanged649422319505B guard. Existing125817
+results andlatestc8 bound; DB marked retired only. Acceptedreference181121.
+Next monitor fullrun every40-50s, reapexactnative/service/sampler/observers,
+verifyfrozeninputs/libs/config/rawperms, compareallfive means/tails/systemcosts/
+slowwindows/cleanup with181121/125817/retainedRocks. Archive/assess, continue
+ifparentgap remains; no newconfiguration/control/commit/stoprequest.
+
+UPDATE 2026-10-08T20:31:56.357842+00:00: parent transactional throughput / StockLevel objective ACTIVE.
+Routingword coree375u2ax33checks/fallback/fourEIO PASS,46567reaped0; workload
+64c1raip bothadapters/200rowStock/history/reopen/runner/stop/validation/preflight
+PASS,399sourcebound,3620reaped0. Next older125817+c8 exactSSTretirement underflock
+to restore unchanged headroom, prepare/freeze/archive/launch one fresh1B16caller
+600+1800s Axiom candidate vs181121/125817/retainedbatchedRocks. No newcontrol,
+configurationchanges/commit. Parent Stockmean/CPUgap remains unresolved.
+
+UPDATE 2026-10-08T20:29:27.068881+00:00: parent transactional throughput / StockLevel objective ACTIVE.
+Bounded routingword coregate e375u2axPASS:33selectedchecks137.04s, bothreal
+AXIOM_SCAN_URING=0 models and4finiteasync-pwriteEIO, cleanbuild/sourceproof.
+46567reaped0. Workloadqualification RUNNING at/mnt/nvme1/axiom-route-word-workload-gate.20261008.64c1raip, serialflock;
+no productionbenchmarkactive. Next bothsmalladapters/200rowStock/history/reopen/
+productionpreflight, oldercompleted125817+c8 exactSSTretirement because current
+free638474780672B is below unchanged649422319505B guard, then prepare/archive
+andlaunch fresh1B16caller600+1800sAxiom arm versus accepted181121/125817/Rocks.
+Rejected192853archived/reverted, parentgaps unresolved. No resourcechanges/new
+representativeRocks/commit request.
+
+UPDATE 2026-10-08T20:24:13.937174+00:00: parent transactional throughput / StockLevel objective ACTIVE.
+192853 rejected/archivePASS f63ec55af49bce2e1ddb678fd4947743544c7ad26d6b50701264c1c35982a7e4,
+54590566B, full bytecomparison; all priorresults/source preserved. Exact192853
+SSTretirement s42718ndPASS,3820files/234500390912B, all other catalogentries
+and rawpermissions identical;25794reaped0. Free638474780672B is belowunchanged
+649422319505B guard. Older completed125817+c8mzd8q0 exactSSTretirement prepared,
+notexecuted duringcoregate; both rootcompletedarchives PASS, latestcontinuation
+52dc3157971a0c2df71bb87379535a232fa8375656ca097d9a49939db391df57 bound.
+Reviewed rollback/applied2file routingwordchange20:23:00Z underflock,
+/tmp/axiom-route-word-staging/application.json binds all5before/afterSHAs.
+Clean coregate RUNNING/build at/mnt/nvme1/axiom-route-word-core-gate.20261008.e375u2ax,
+exec46567; no productionbenchmarkactive. Next finish33checks/nativefallback/EIO,
+workloadqualification then exactolderSSTretirement/headroom and fresh1B16caller
+600+1800s Axiom arm vsaccepted181121/125817/retainedbatchedRocks. No new
+representativeRocks/configurationchanges/commit; parentgaps unresolved.
+
+UPDATE 2026-10-08T20:22:28.955219+00:00: parent transactional throughput / StockLevel objective ACTIVE.
+Candidate192853 COMPLETE/PASS, performance REJECTED: measured23153.999585/s
+versus accepted18112124444.729929/s(-5.2802%); all40min23145.395509/s,
+CPU0.364578ms/commit(+5.6856%). All five means worse; Stock4.521122ms.
+Close0.805865/reopen45.510918/finalclose0.768867s; exactcounters+10000relations
+before/after reopenPASS. Integrity20:18:05Z:509frozen/399source/14libs match;
+main618826/native618941/sampler619219 and resourceadopter632183 gone, unitinactive;
+99551/37200 reaped0, old tool sessions50317/71897 unavailable but original
+sampler coverage preserved. Source freeze released. No stop request.
+Report bench/workloads/results/20261008-iterator-interval-end.md; assessment.json.
+Read-only finalpoolcapture14293 reaped0, free403974389760B. Next archivecomplete
+underflock, exactinactiveSSTretirement, reviewed3file interval-end rollback,
+apply staged2file boundedroutingwordfix and clean33corechecks/workloadgate.
+Next fresh1B16caller600+1800s Axiom arm versus retained181121/125817/Rocks.
+No new representative Rocks or configuration changes; no commit request.
+
+UPDATE 2026-10-08T20:07:41.702320+00:00: parent transactional throughput / StockLevel objective ACTIVE.
+Fresh interval-end192853 remains RUNNING/measurement, main618826/native618941
+(startticks189817253)/sampler619219. Source/settings frozen through completion.
+At20:06:41Z measured28,132,257 commits/1231.515s=22,843.616/s; latest40s24,989/s.
+Candidate not accepted; full600+1800s and validation/close/reopen still pending.
+Direct raw descriptorO_DIRECT verified. Low-bandwidth40s window582MB/s read,
+6.17KB/read,0.145ms/read and13.96 weighted requests. Foreground admission OFF;
+no CPU quota/throttling.16 callers consume~7.32/8.08 cores in observed window.
+Maintenance window20:00:10Z read1.705GB/s/write1.358GB/s,22.75 weighted requests.
+See transaction-read-concurrency-decision.md; negative reference tick deltas
+are INVALID and excluded. Scalar pread wait is not evidence of ring fallback.
+Existing CPU evidence selects shared packed-word loads/mask-phase division.
+Implementation/tests STAGED_NOT_APPLIED at/tmp/axiom-route-word-staging;
+core/workload/lifecycle scripts prepared, not run. See routing-full-word-decision.md.
+Next finish192853, prove allgone/frozen sources/libs/profile/rawpermissions,
+compare allclasses/resources/cleanup, archive and assess. If rejected, reviewed
+rollback removes only interval-end changes from3files via bounda7nig0h1 source,
+then applies staged2file word change; apply script requires rejection/integrity.
+Qualify33core checks+unchanged small workloads before fresh1B600+1800s Axiom arm
+against retained181121/125817/batched Rocks; no new representative Rocks.
+Observers: old tool sessions50317/71897 unavailable; original sampler continuous.
+Progress restarted37200; sampler adoption99551/PID632183 records exactidentity.
+Root mirror paused at reserve guard, resumed20:03 with native original intact.
+Rootreserve restored~1.65GB by lossless relocation of historical baseline build
+and profiles, original paths retained, exact hash receipts; primary checkout and
+canonical root archives unchanged. Earlier four fixture relocations freed tmpfs,
+not root; correction recorded. Completed192853 full archive now fits without
+binary exclusions. Prepared exact192853 SST retirement requires completed root
+archive/integrity/allgone; not executed. No stop request or commit authorization.
+
+UPDATE 2026-10-08T19:31:02.364916+00:00: parent StockLevel / transactional-model objective ACTIVE.
+Fresh representative interval-end candidate RUNNING at/mnt/nvme1/axiom-relational-interval-end.20261008.192853,
+unitaxiom-ycsb-eval-relational-interval-end-192853.service, main618826/native618941
+(startticks189817253)/sampler619219; resource50317.
+Launch72880reaped0; initial observer attempt preceded status publication, reaped1,
+restarted afterlaunch; mixed resource coverage begins beforewarmup. NativeSHA
+d07b715ee2596a029ad34301c2a134f80f399b9ab55c4ecb6b858f80f4fa2cad. Source/settings frozen throughcompletion/integrity.
+Full fresh999,561,142initialkeys/16mixedcallers/600+1800s, no newRocks arm.
+Corepr7cqzaePASS22checks/fallback/fourEIO, source340; workloadsu2q3ompPASS both
+adapters/200rowStock/history/reopen/runner/stop/config;54068reaped0, source399.
+QualifiedarchivePASS19:29:12Z67635694B SHA
+2ed6d3caf48ef76aa8d7258893ebccd494bae50f3c2f1aa4e4afdf3e0b90b337,bytecompared.
+Rootfree1090732032B; newrootlive log mirror compressed losslessly, exactoffsets
+and final fullhash verification; native log intact. Canonicalrootarchivesunchanged.
+Completed181121SSTsretired at k4ndsl94PASS19:28:14Z:3947files/244530020352B,
+othercatalog nodes/extentsidentical, rawpermissionsunchanged;43997reaped0.
+Free651712004096B passes unchanged649422319505B guard. Latest181121continuation
+5357ac828b6ad5619954eca5a186fc34bf144b4ab1946b49506801a4a5c91b38 bound.
+Rootcompletedduplicate115958/181121mirrors losslesslyrelocated,59486722B, paths
+preserved, invalid115958 remainsinvalid. Readonlypoolcapture21734reaped0.
+Next monitor/load/warmup/measurement every40-50s; reapobservers/native/service,
+verify sources/libs/config/permissions andcleanbinding; compare181121/125817/
+batchedRocks allmeans/tails/systemresources/slowwindows/cleanup. Usecompleted
+archive excluding only identicalalreadyqualifiedbinaries ifrootreserve requires,
+with exacthashverification. No parentcompletionfromrun alone; continueifgapremains.
+
+UPDATE 2026-10-08T19:24:22.957652+00:00: parent StockLevel / transactional-model objective ACTIVE.
+Conservative iterator interval end core qualificationPASS at
+/mnt/nvme1/axiom-interval-end-core-gate.20261008.pr7cqzae;45969reaped0.
+22selectedchecks, both actualAXIOM_SCAN_URING=0 snapshot/transaction models,
+four finite async-pwrite failuresPASS. Focused no-terminal-rescan and cap/bound/
+prefix/direction/reseek/historical memory-flush-compaction testsPASS; sourceproofbound.
+Next unchanged workload qualification including200row Stock fixture, production
+preflight, completed181121exactSST retirement ifheadroomneedsit, fresh1B600+1800s
+Axiom arm vsretained181121/125817/batchedRocks. No newrepresentativeRocks/configchange.
+
+UPDATE 2026-10-08T19:17:59.349614+00:00: parent transactional-model / StockLevel objective ACTIVE.
+Elapsed diagnostic a7nig0h1 COMPLETE/PASS19:13:58Z; service593750/native593774
+(startticks189699689)/supervisor593751/sampler593775 gone, session3100 reaped0.
+IntegrityPASS19:14:10Z:415frozen/399source/14libs match, rawroot:disk0660.
+Measured99,805Stock attempts:scan2.942623ms(58.8%), allpoints1.896854ms,
+callerprep0.154458ms(3.1%). CPU3.251923ms; exactpartition99.98884%, timerestimate
+0.057878ms. FiveScanOnce/Stock,11.682170scan nativewaves and3.871469pointwaves.
+Scanwait1.422833ms/orderedviews0.650768ms; point routing+leases0.884687ms.
+Not comparative performance.181121 remains currentthroughputref; fresh nextarm.
+Latest DB continuation bound to diagnostic.jsonl SHA
+5357ac828b6ad5619954eca5a186fc34bf144b4ab1946b49506801a4a5c91b38.
+CompletedarchivePASS19:15:09Z:2241361B SHA
+f1cfcaeb6625ec3547d754a2b734ea536aecc8a9c13dbdfe209de33fc5ca2cec;
+identical native already hashverified inqualifiedarchive230398c473e2cce82297120ba1547ecd6175b00f3da06a9d25ea3bb609eee5a4.
+Reportbench/workloads/results/20261008-stock-elapsed-stages.md.
+Selected/applied conservative successful interval-end propagation through
+ReadResolution/DatabaseIterator; record/byte/error exits do not proveend.
+Focused tests cover terminal no-extra-scan, source exhaustion vsfulloutput,
+bounds/prefix/direction/reseek/snapshot memory/flush/compaction. Decision
+ docs/production/iterator-interval-end-decision.md. Next clean core qualification,
+unchanged workload/config qualification, safe exactinactiveSSTreclamation if
+needed, fresh1B600+1800sAxiom arm vsretained controls. No resourcechange/newRocks.
+
+UPDATE 2026-10-08T19:09:37.030790+00:00: parent transactional-model / StockLevel objective ACTIVE.
+181121 remains accepted throughput reference: measured24,444.729929/s, +9.960%
+vs125817/+25.118% vsbatchedRocks; Stockmean4.415688ms, +8.092% vsRocks.
+Exact elapsed-stage diagnostic qualification PASS at
+/mnt/nvme1/axiom-stock-stage-gate.20261008.ch3oqi4s; session62842 reaped1.
+Initial gate9myf1nrj compile failure preserved, corrected misplaced scope.
+Corrected build/model/fixture/history/reopen/timing accounting all passed;
+final flag assertion wrongly required -g for wrapper, original FAIL retained in
+initial-status.json. verification-correction.json proves compiler flags exactly
+match accepted baseline except timing define. No source/binary rebuild needed
+for this assertion correction. Qualified151Stock attempts:80initial+71continued,
+exact401logicalrows, exclusivewall/CPU; clockpair186.717ns.399sourcefilesbound.
+Diagnosticbinary919c3201e9bc7e25fb6026e8d28c57c5b9b3d8b1237226aaac1496bfed0b447e.
+Preparing/freezing/archiving one120s16caller all-five continuation on181121 DB.
+Next launch service without outerflock; service acquires its own nonblocking lock,
+track/reap native/main/sampler; verify frozen inputs/config/permissions and bind
+latest DB continuation. Then report scan/allpoints/callerprep ms and execute the
+measured next model change. No resource configuration change or newRocks control.
+
+UPDATE 2026-10-08T19:02:02.415430+00:00: parent transactional-model / StockLevel objective ACTIVE.
+Point-overlap181121 COMPLETE/PASS. Main573493/native573586/sampler574012 gone;
+66779/14703 reaped0. IntegrityPASS18:59:15Z:496 frozen/397source/14libs, no drift;
+rawroot:disk0660. Measured24,444.729929/s, all40min24,658.124948/s; CPU0.344965
+ms/commit, RSS3.768482GiB. Measured meansms NO0.597789/Pay0.237141/OS1.263597/
+Del1.384291/Stock4.415688. Allfive improve vsfresh164336; four beatRocks,
+Stockstill8.092% above4.085121. Vsaccepted125817 throughput+9.960%, all+11.640%,
+CPU/commit-10.801%; NO/Pay means+1.980%/+1.946%, RSS+6.320%. Accepted as
+throughput improvement with known gaps, current performance reference181121;
+NOT parent completion. Close0.687242688/reopen46.540644175/final0.845130127s;
+cleanup-inclusive24,173.912161/s. Minmeasured60s18,209.244/s, nozero intervals.
+Physicalroutes1,468,902,072/routing1,715,750,608B/9.344397510BPE exfences;
+duplicate/stale/reclaimerrors/snapshots0. Exactcounters+10000relations beforeafter
+reopenPASS; scalarFPR counters excludeMultiGet. Readonly finalpool free411113095168B.
+Report bench/workloads/results/20261008-batched-point-overlap.md; assessment.json.
+CompletedarchivePASS19:01:20Z:54,416,790B SHA
+95bb68ef80094e6fe4a3963aeaa22ad757b04c661a571050dd3febcbc538aed6,bytecompared;
+rootfree1,229,262,848B. Four completed duplicate live mirrors relocated losslessly
+19:01:16Z,114109245B, originalpaths preserved, separate relocation-stock-stages
+receipt; no source/archive/database payload removed.
+
+Exact Stock elapsed attribution APPLIED as diagnostic-only compile hooks, then
+qualification RUNNING/build at/mnt/nvme1/axiom-stock-stage-gate.20261008.9myf1nrj, session4442. Native/workload sources frozen
+through gate and following diagnostic proof. Default production compiles all
+hooks away; separate build AXIOM_READ_STAGE_TIMING=1 only. Timers partition
+lifecycle/District/callerSetup/wholeScan/wholeStockMultiGet wall+threadCPU; nested
+callbacks excluded fromouter readwait; actual nativebatch waves/requests/bytes,
+perStockScanOnce/one-rowSeek/run counts. Staging/tools/tmp/axiom-stock-stage-staging.
+Next reap4442 andfinish deterministic accounting/clock overhead, model+401row
+smallcontinued fixture/history/reopen, source/build/preflight. Then prepare/archive
+one qualified120s16caller all-five elapsed-stage continuation on181121 DB, no
+sampling profiler or newRocks. Track exact service/native/sampler identities,
+prove source/libs/allgone/rootperms, bind continuation, report scan vs allpoints
+andcaller/engineprep msperStock. Continue evidence-selected model fix if unresolved.
+Conditional-next-action.md records UNSELECTED conservative terminal-result hint
+only if repeated scans dominate; proof must exclude byte/record cap/error exits.
+No configuration deviation, newcontrol, commit or stoprequest.
+
+UPDATE 2026-10-08T18:41:58.344370+00:00: parent transactional-model / StockLevel objective ACTIVE.
+Representative point-overlap181121 remains RUNNING/measurement; packet/mnt/nvme1/axiom-relational-batch-overlap.20261008.181121,
+unit axiom-ycsb-eval-relational-batch-overlap-181121.service, main573493/native573586
+(startticks189353416)/sampler574012; resource66779/progress14703 active. No stop
+request. Source/settings frozen through native completion and integrity proof.
+At18:38:26Z measured16,726,650 commits/673.319s=24,842.086/s, provisional.
+Latest user steering requests actual elapsed attribution of scan vs point reads
+and preparation. Existing CPU sample and summed-wait percentages do not answer
+that critical-path question. Staged diagnostic ONLY at/tmp/axiom-stock-stage-staging: exact exclusive
+wall/threadCPU group+stage accounting, native batch issue counts; nested overlap
+not double-counted. NOT APPLIED/BUILT/LAUNCHED. Seven modified source copies,
+read_stage_timing.h, deterministic timing test, qualify.py, prepare-diagnostic.py,
+run-stage-diagnostic.py, analyze.py and decision.md prepared. After181121 source
+proof/comparison/report/archive, apply under lock, qualify distinct diagnostic
+build and both small/model+401row continued fixtures, preflight exact config,
+freeze/archive, one existing120s16caller all-five continuation on181121 DB;
+then prove allgone/source/leases/counters/reopen and report ms perStock transaction.
+No new Rocks control, engine resource settings, source edits during run, or commit.
+Diagnostic completion is not parent completion; select/execute measured next fix
+if the transaction gap remains.125817 remains accepted pending181121 decision.
+Completed duplicate rootlive141913/153538 mirrors losslessly relocated to
+/mnt/nvme1/axiom-completed-live-mirrors.20261008, original paths preserved as
+symlinks; originals/archives/evidence unchanged. Receipt relocation-receipt.json;
+59,338,934B reclaimed from root, not DB retirement. Root reserve remains1GiB.
+Next continue full1800s measurement (ends~18:57:12Z), validation/close/reopen,
+reap66779/14703 and all native/unit identities, integrity/compare/report/archive.
+
+UPDATE 2026-10-08T18:13:04.158703+00:00: parent transactional-model / StockLevel objective ACTIVE.
+Representative bounded point-overlap181121 RUNNING/load. Packet
+/mnt/nvme1/axiom-relational-batch-overlap.20261008.181121; unit
+axiom-ycsb-eval-relational-batch-overlap-181121.service. Main573493 started18:12:06Z;
+native573586/startticks189353416 started18:12:12Z; sampler574012; resource66779 and
+progress14703 active; launch59141reaped0. No stop request. Source/config frozen.
+Native SHAbee963c767acdba566ae8a94d33e56b013a8b06c59d4f8aa3977028a31a5af82.
+Fresh999561142 keys,16mixedcallers,600s recordedwarmup+1800s measured. Reuses
+accepted125817, priorfresh164336, batched Rocks082954; no newcontrol. Effective
+profileSHA bcbdf83efc5ba8e431ee6a33b2737505fe74e9b6c1128e62e531f979487cb234,
+glibc/sharedcacheON/608MiBpipeline32shards/flush8sortauto/comp4/K8/FPR.05/
+rawnvme2 unchanged. CPU lookahead state from existingringwindow; no newIObuffers.
+
+Clean corrected coresp8a_um2 PASS18:07:44Z +source338proof18:07:54Z; session53282
+reaped0. Workloado8gvhhxm PASS18:10:00Z bothsmallmodels/history/reopen/diagnostic/
+preflights +source397proof;69719reaped0. Temporary memory readers end with copied
+preparation, removing held-read->flush dependency; exactsnapshot/physicalleases
+retained. Initial heldfixture stopapfcjf8k/93048reaped1 andsource preserved.
+Retirementwh2beblf PASS18:10:27Z/session71933reaped0: ONLY4531 archived164336
+SSTs283248689152B, latest0gsl9xcf continuation bound; allothercatalog/extents/
+root/permsunchanged. Rawfree665488195584B >unchanged649422319505Bguard.
+Preparation181049 failed beforeanyDBopen on stale prior-assessment filename;
+originalmanifest/packetretained, corrected181121prepared independently.
+Qualified archivebyteverified18:11:28Z:105731583B SHA
+7da5029ca60519bbe3f5c1fa39f9c84ef9c3e6e30232c77c7a108a5f880bf24c;
+rootfree1145389056B;26461reaped0. Includes stoppedgate andfailedpreparation.
+Next monitor fullload/warmup/measurement/validation/close/reopen; reapsupervisors,
+prove frozen source/native/libs/permissions, compare allfive means/tails/slow
+windows/resources/routing/cleanup, archive/decide. Stock164336mean5.217494ms still
+27.719% aboveRocks4.085121ms;125817 remains accepted. No currentperformance claim.
+Completing or rejecting this candidate does not complete parent; continue measured
+modelwork if unresolved. No commit/configuration deviation/stop request.
+
+UPDATE 2026-10-08T18:10:03.831893+00:00: parent transactional-model / StockLevel objective ACTIVE.
+Corrected bounded-point-overlap coresp8a_um2 PASS18:07:47Z/session53282 reaped0:
+22selectedchecks, explicit engine/transaction AXIOM_SCAN_URING=0,4finiteEIO.
+Source338proofPASS18:07:54Z, no drift. Held-preparation snapshot/flush test
+passed unchanged after temporary copied-memory reader refs release at preparation
+end; snapshot history/physical file leases remain through reads. Initial stopped
+apfcjf8k packet and exact reconstructed338sourcebytes preserved,93048reaped1.
+Workloado8gvhhxm RUNNING/build session69719,started18:07:54Z; same frozen sources/
+validated settings. Both small relational/history/reopen/diagnostic/configuration
+preflight checks follow clean build, not a new representative Rocks control.
+Prepared lifecycle scripts in/tmp/axiom-*batch-overlap*.py. Retirement script
+/tmp/axiom-retire-fresh-order.py remains NOT EXECUTED; requires completed164336
+and archived0gsl9xcf continuation/inactiveexactidentities, direct SSTs only.
+After qualification, retire those SSTs, prepare/freeze/archive candidate, launch
+unchanged Axiom-only1B16callers600+1800s. Existing accepted125817, immediate
+fresh164336 and batched Rocks082954 references are explicit in next report.
+No benchmark currently active, no newRocks/configuration/commit/stoprequest.
+Stock164336mean5.217494ms remains27.719% aboveRocks4.085121;125817 stillaccepted.
+Completing a gate or candidate does not complete the parent objective.
+
+UPDATE 2026-10-08T18:04:53.104210+00:00: parent transactional-model / StockLevel objective ACTIVE.
+Bounded point preparation overlap implemented through engine and DB/transaction
+sources. Initial coreapfcjf8k clean build and11checks passed; held-next-preparation
+snapshot fixture exposed current-window copied-memory reader refs blocking
+ForceFlush. Stopped ONLY identified fixture548667 andctest545525 at18:02:00Z,
+core session93048 reaped1; no benchmark/service involved. Source reconstructed
+exactly to original338hashes and preserved under stopped packet/source-at-launch.
+No weak test replacement. Temporary memory readers now end with CPU preparation:
+all values/ranges/sequences copied, snapshot protects history, physical metadata
+leases separately span disk waves. Both preparation windows keep no tablecursor.
+Next clean coresp8a_um2 RUNNING/build, session53282, sources frozen; same22selected
+checks+actual AXIOM_SCAN_URING=0 snapshot/transaction checks+4finitewritefailures.
+Initial extra fallback arguments corrected before they were ever executed.
+Next reap/PASS andsource338proof, clean workload bothmodels/history/reopen/
+diagnostic/preflights/source397proof; then qualified retirement only archived
+inactive164336 SSTs with latest0gsl9xcf continuation, prepare/freeze/archive and
+one unchanged Axiom-only1B600+1800s candidate. Comparison adds immediate164336
+pre-overlap candidate alongside accepted125817 and existing batched Rocks082954.
+No newRocks/control/configuration/commit/stoprequest.125817 still accepted;
+Stock1643365.217494ms remains27.719% slower than Rocks4.085121ms. Parent does
+not end at a rejected experiment, completed profile, gate or benchmark.
+
+UPDATE 2026-10-08T17:57:14.932907+00:00: parent transactional-model / StockLevel objective ACTIVE.
+Residual fresh-order profile0gsl9xcf PASS/integrity17:40:53Z:413 frozen inputs,
+397 sources,14 libraries; main538492/native538520/perf538519/sampler538540 gone,
+35754/96953/91041/1270 reaped0. Same rawperf decoded;99,096CPU/34,752Stock,
+0 lost,6boundaryswitchins,798/34,752Stock native callsites unresolved retained.
+Stock ordered43.312615%CPU;batch routing25.791321%. Middle12.012773507s:
+orderedscan15.698215506 / batchpoint6.436255375 summedthreadseconds; neither
+sample fractions nor summedwaits are removable critical-path contributions.
+Latest164336 continuation0gsl9xcf exact counters and10000relations before/after
+reopenPASS; bound database-continuation.json, original benchmark immutable.
+Profile archivePASS17:48:25Z,261334360B SHA
+161f4a42b7ce407eb07c379cfdba1f272b53b4149905509ddcb244f8795af85c;
+rootfree1254625280B,losslesscompare/1GiB reserve.86620 reaped0.
+Report bench/workloads/results/20261008-fresh-order-model-profile.md.
+
+Selected bounded MultiGet preparation overlap IMPLEMENTED/UNQUALIFIED.
+DB/transaction wrappers previously capped every engine call at one ring window;
+internal bounded source now carries prepare/finish through those callers, so
+first submitted current read overlaps next family/key/memory/routing/lease CPU.
+Only two CPU states, capacities from existing BatchWindow, second allocated
+only for larger inputs; existing I/O slabs/ring/settings unchanged. Finish and
+private merge/TTL remain after drain. Pessimistic update lock-wait path stays
+serial: it releases DB lifetime lock. Snapshot/physical owners/validation and
+exception drain retained. New deterministic real submission/held preparation/
+independent Put+flush/snapshot/provider-failure test. Decision
+ docs/production/batched-point-overlap-decision.md.
+Next clean selected core gate +finite failures, source proof, clean workload
+models/history/reopen/diagnostic/preflight. Then archive qualified packet,
+retire ONLY archived inactive164336 SSTs (latest0gsl9xcf continuation), and one
+unchanged Axiom-only1B600+1800s candidate, compare allfive/tails/resources.
+No new Rocks/control/configuration/commit/stop request.125817 remains accepted;
+Stock164336 mean5.217494ms is27.719% slower than Rocks4.085121ms. Four class
+means beat Rocks; improvement of allfive versus earlier Axiom never meant allfive
+beat Rocks. Candidate or diagnostic completion does not finish parent.
+
+UPDATE 2026-10-08T17:36:14.241146+00:00: parent transactional-model / StockLevel objective ACTIVE.
+Fresh-order164336 native PASS; integrity PASS17:32:17Z:489 frozen files,
+397 qualified sources,14 libraries, no mismatches; clean build binding PASS.
+Main524890/native524983/sampler525257 gone; sessions87529/77372 reaped0.
+Raw root:disk0660 restored. All updated counters and10000 sampled relations
+passed before/after reopen. Measured22,292.376190/s (+0.278%vs accepted125817),
+all40minutes22,901.435839/s (+3.687%), CPU0.371926ms/commit (-3.830%),
+RSS3.666447GiB (+3.441%). Meansms: NO0.641148,Pay0.250756,OS1.347814,
+Delivery1.441236,Stock5.217494; aggregate0.716736. Four means beat Rocks,
+Stock remains27.719% above4.085121ms. NO/Pay worsen9.377%/7.799% vs125817.
+Min1s9177.150/s, minmeasured60s16359.957/s, nozero intervals. Close0.847499303 /
+reopen49.450589983 / finalclose0.626990310s; cleanupinclusive22425.592886/s.
+Finalroutes1431921830, routing1644950144B/9.190167282BPE excluding fences;
+duplicates/stale/reclaimerrors/snapshots0. Scalar falseprobe counters only.
+Tail10,737,665,824 vs accepted115,617,019,672; indexbuilds52,948,446 vs2,456,569.
+NOT_ACCEPTED_AS_OVERALL_MODEL_FIX;125817 remains accepted reference.
+Report bench/workloads/results/20261008-fresh-ordered-runs.md.
+Archive byte-verified17:34:30Z:completed-fresh-order-164336.tar.zst,
+54,667,537B SHA a8d469a3f8103b93b4508b4bbed07120223af853543236ed8ef75dae682abf03;
+rootfree1518186496B,1GiB reserve. Finalpool readonly capture/session45678 reaped0;
+free432342564864B. Report initially refused by global lock while capture ran;
+retried after capture finished, separate receipt. No repeated native run.
+
+Residual diagnostic0gsl9xcf RUNNING, packet
+/mnt/nvme1/axiom-fresh-order-model-profile.20261008.0gsl9xcf; unit
+axiom-ycsb-eval-relational-fresh-order-profile-173452.service.
+Main538492 started17:35:27Z; perf538517; native538520/startticks189133020;
+resource supervisor538539/session35754, sampler538540. No stop request.
+Native diagnostic SHA33a221a2c8f4613f6113f7ae564890cb7a722269c6a8f7bb5c074c65813fa244.
+One qualified120s all-five continuation on completed164336 DB, then Close/reopen;
+same source/resources, no representative throughput acceptance from diagnostic.
+Source frozen through diagnostic completion/integrity. Question distinguishes
+far more index publications/ordered seeks/merges/refusal from batch routing/
+decode/serial windows; cover allfive and lost/unresolved records.
+Next monitor, reap35754/all PIDs, completion/integrity + bind continuation;
+decode corrected perf field format (same rawcapture), native source attribution,
+archive, choose and implement measured cause. Conditional flush-snapshot reuse,
+bounded batch-window overlap and unselected requirements in/tmp/axiom-followup-ordered-model-hypothesis.md.
+No newRocks, configuration deviation, stop request orcommit. Completing or
+rejecting a candidate does not finish the parent objective.
+
+UPDATE 2026-10-08T17:11:14.456772+00:00: fresh164336 RUNNING/measurement; parent ACTIVE.
+Main524890/native524983/sampler525257, resource87529/watch77372 unchanged and
+active; no stop request. Same frozen qualified sources/settings/native SHA as
+16:49 checkpoint. Load999561142/351.487240194s=2843804.917209inserts/s;
+independent history, slower than accepted Axiom125817 (3,324,512.456920/s).
+Warmup14837182/600s approximately24728.637/s; definitive phase rows follow native
+completion. At17:10:56Z measured15094678/629.313s=23985.949/s; allmixed29931860/
+1229.313s=24348.438/s. Provisional cumulative measured meansms: aggregate0.666124,
+NO0.597540/Pay0.233712/OS1.268409/Del1.271514/Stock4.869899. Stock still above
+Rocks4.085121; four classmeans below Rocks there. No current performance acceptance.
+All warmup/slow windows remain recorded; no failures reported. Accepted125817
+remains reference. No newRocks, configuration changes orcommit.
+
+Next finish remaining unchanged measurement, validation/close/reopen, reap
+87529/77372 and prove frozen build/source/native/libs/permissions before edits.
+Completion/compare/read-service/pool/report/archive scripts prepared in/tmp.
+If finalgap persists, conditional/tmp/axiom-prepare-fresh-order-model-profile.py
+is prepared but NOT executed: one existing120s all-five continuation to distinguish
+changed ordered-run seek/merge/refusal costs from batch routing/decode/serial I/O.
+Old2f profile does not directly attribute this new index algorithm. Only capture
+if final comparison leaves a concrete gap. /tmp/axiom-followup-ordered-model-hypothesis.md
+records unselected bounded window-overlap and flush-snapshot reuse/lifetime
+hypotheses; no code edit or performance claim. Candidate completion is not parent
+completion; continue the evidence-backed unresolved work without another prompt.
+
+UPDATE 2026-10-08T16:49:09.045338+00:00: parent transactional-model/StockLevel objective ACTIVE.
+Fresh ordered-run164336 representative RUNNING/load. Packet
+/mnt/nvme1/axiom-relational-fresh-order.20261008.164336; unit
+axiom-ycsb-eval-relational-fresh-order-164336.service, main524890 started16:44:27Z,
+native524983/startticks188827516 started16:44:33Z, sampler525257 started16:44:42Z.
+Resource supervisor87529/progress watch77372 active; launchwrapper3714 reaped0.
+No stop request. Native SHA
+c87f3e1698dc406b0c3a36bf4b166c4d3c35b24f118585f8281b6ff66ab208d9.
+Source/configuration frozen. Fresh999561142 keys,16 mixed callers,
+600s recorded warmup+1800s measurement; accepted Axiom125817 and existing matched
+batched Rocks082954 controls reused. Latest16:48:33Z684939136keys/235.011s.
+
+Clean corepmz9vks3 PASS16:38:56Z:22selectedchecks+4finitewrite failures,
+session14341 reaped0, source338matches16:39:54Z. Clean workloadwkxp9sft
+PASS16:41:56Z both models/history/reopen/diagnostics/preflights, session62898
+reaped0, source397matches16:42:49Z. Initial fixturecompilefailurefx8dmex7
+preserved separately; packed field value copies corrected fixture before clean gate.
+Retiremento469495z PASS16:43:03Z/session73900 reaped0: only3740archived153538
+SSTs/237160628224B; all other nodes/extents/root/permissions unchanged,
+rawfree681257730048B.153538database-retired receipt recorded; accepted125817
+and all evidence retained. Qualified fresh archive byte-verified16:44:27Z,
+65764548B SHA f6eee37fc817ee8d2f823a8396e9510634b8a092666477f2f02403abaafd4346;
+rootfree1606623232B,1GiB reserve. Initialmanifest immutable.
+
+Fresh actual pieces share old immutable arrays without partial-prefix replacement;
+existing fanout/block/minimum/consolidation constants and charged budget unchanged.
+No performance acceptance before full comparison.125817 remains accepted;
+153538rejected/rolledback,141913unaccepted,115958invalid stay excluded.
+Next monitor fullload/warmup/measurement/validation/close/reopen, reap observers,
+prove finalsource/native/libs/build/permissions, compare allfive means/tails,
+slowwindows/resources/routing/cleanup, archive and decide. If unresolved,
+continue evidence-backed model work; completing a candidate does not finish parent.
+No newRockscontrol,configuration change orcommit.
+
+UPDATE 2026-10-08T16:37:44.191646+00:00: parent transactional-model/StockLevel objective ACTIVE.
+Ordered-key153538 nativePASS16:23:47Z, exact updated counters and10000 relations
+before/after reopenPASS; main485404/native485440/sampler485626 gone, observers
+56162/64627 reaped0. IntegrityPASS16:24:20Z477frozen/397sources/14libs,no mismatches,
+clean-build bindingPASS, rawroot:disk0660. Source freeze released after proof.
+Measured22507.201572/s (+1.244% vs accepted125817); all40min22002.046831/s
+(-0.385%); CPU0.396260ms/commit(+2.462%),RSS3.603943GiB(+1.678%). Meanms:
+NO0.617765/Pay0.246741/OS1.335618/Del1.453803/Stock5.352274; aggregate0.709920.
+Four beatRocks, Stock remains31.019% above4.085121ms. NO/Pay means worsen5.388%/
+6.073%vs125817; some p99.9/maxima and slowminute worsen. Min1s5561.849/s,
+minmeasured60s11597.935/s,nozero intervals. Close0.787497/reopen44.629307/
+final0.810736s. CPU/resource/warmup costs prohibit overall acceptance.
+Candidate REJECTED_AS_OVERALL_PERFORMANCE_CANDIDATE;125817 remains accepted.
+Full packet archived/byte-verified16:25:55Z54442943B,SHA
+7e215dff80f9c16a805a5e32505b53dbc3e3cfba05505f2fe1a2620bbd78456d;
+completed-ordered-key-153538.tar.zst. Rootfree1672097792B,1GiB reserve.
+Report bench/workloads/results/20261008-ordered-key-kernels.md.
+Rawreadonly finalpoolfree444097101824B; current153538 SSTs retained for now.
+Three pure-kernel source files restored from qualified2f2haam4 without oldmtime;
+rollbackreceipt separate, binary oracle retained. No commit/configuration change.
+
+Fresh ordered-run replacement IMPLEMENTED, UNQUALIFIED. Measured116579686112
+tail records/14807289 scans motivate actual-fresh-piece immutable publication;
+no growing partial-prefix carry/replacement. Existing512block/8fanout/8minimum/
+65536consolidation and12Bentries unchanged. Classes derived from actual counts,
+nonincreasing with fewer thanfanout runs/class; published arrays merge only
+into a larger class. Balanced adjacent passes charge both arrays/boundaries/
+control/pinned views. Busy/refused builder leaves readable oldview+capturedtail;
+release publication only after exact prefix coverage. No write-side work.
+FreshOrderReuse checks contiguous/exact IDs, mixed append extents, sharing,
+retained arrays, class/fanout/amortized work, snapshots and byte bound.
+Decision docs/production/fresh-ordered-run-decision.md.
+
+Coregatepmz9vks3 RUNNING/checks, session14341; clean buildPASS,22selected checks
+then4finitewrite failures. Native source frozen. Predecessorfx8dmex7 failed
+ONLY newtest compile (packed fields forwarded by reference); engine compiled.
+Session84544 reaped1, logs+initialimplementation/testgenerator preserved;
+correctedvalue copies and stale comments before newclean build. No result erased.
+Workload/tmp/axiom-fresh-order-workload-gate.py PREPARED/notrun. Next corePASS/
+source338proof, workloadclean smallmodels/history/reopen/preflight/source397proof;
+then prepared/tmp/axiom-retire-ordered-key.py underglobal lock ONLY archived
+153538 SSTs, preserve125817/root/allothercatalog/evidence. Prepare/freeze/archive/
+launch fresh unchanged Axiom-only1B600+1800s via/tmp/axiom-prepare-fresh-order.py
+and/tmp/axiom-launch-fresh-order.py (waits comparison file before observers).
+No new Rockscontrol,settings change,stoprequest orcommit. Benchmark or rejected
+candidate completion does not finish parent; continue until verified outcome or
+concrete exhausted blocker requiring user input.
+
+UPDATE 2026-10-08T16:01:02.188735+00:00: ordered-key153538 RUNNING/measurement.
+Native485440/main485404/sampler485626; supervisors56162/64627 active. No stop
+request. Latest sample16:00:46Z:10665090 measured commits/487.321s,21885.132/s;
+allmixed22957046/1087.321s,21113.398/s. Provisional means from preceding sample:
+overall0.716324ms, StockLevel5.534497ms; existing Rocks overall0.817833ms /
+Stock4.085121ms. Four class means below Rocks there; Stock gap remains. No
+current performance acceptance or significance claim. Warmup12291956 commits
+in600s,20486.593/s. Source/resources frozen, profiles unchanged, no newRocks.
+Accepted125817 remains reference;141913 unaccepted; rejected/invalid candidates
+stay excluded. Next finish unchanged1800s measurement, close/reopen/counter
+validation, reap observers, integrity/build/source/library proof and full
+latency/resource/slow-window/routing/cleanup comparison and archive. Parent
+ACTIVE; candidate completion alone will not end the parent objective.
+
+UPDATE 2026-10-08T15:38:24.526561+00:00: parent objective ACTIVE; ordered-key representative RUNNING/load.
+Packet /mnt/nvme1/axiom-relational-ordered-key.20261008.153538; unit
+axiom-ycsb-eval-relational-ordered-key-153538.service; main485404 started15:35:53Z,
+native485440/startticks188416152 (15:35:59Z), sampler485626;
+resource supervisor session56162 and progress watch64627 active. No stop request.
+Native SHA b5e2c0e97e7acdbc0ec8f65283b753ca5e83fecd6ef241020fcf16164381ffdf.
+Frozen source/resources unchanged; fresh999561142 keys,16 mixed callers,
+600s recorded warmup+1800s measurement, existing Rocks082954 control.
+Coreayolxi5l22checks+4finite failures and workloadrmlm7b69 both models/
+history/reopen/diagnostic/preflightsPASS, sessions51228/93697 reaped0.
+Source proof338/397filesPASS. Initial observers preceded comparison.json,
+exited1; observers restarted after file creation, native not restarted;
+correction receipt preserves initial-load telemetry omission, fullmixed yetto start.
+
+Retirement7zdhee0zPASS15:35:20Z/session83696reaped0: only4363 archived141913
+SSTs/273568235520B; allothernodes/extentsidentical, permissionsunchanged,
+rawfree694499147776B. Accepted125817/root and all evidence preserved.
+Qualified archive byte-verified15:35:42Z65302880B,
+qualified-ordered-key.tar.zst SHA6b4869255aa00136e32638692efee9108c55160580293caf18160e2c937534db;
+rootfree1758633984B,1GiB reserve retained. Initialmanifest immutable.
+
+Next monitor to nativecompletion, drain/reap observers, prove source/native/libs/
+permissions/build binding, compare allmeans/tails/resources/slowwindows/routing/
+close/reopen and archive.125817 remains accepted reference;141913 unaccepted
+combined candidate. Stock gap33.638%vs Rocks remains unresolved; no speedup claim
+for current candidate. Rejected051226/105220 and invalid115958 excluded. No new
+Rocks,configuration change orcommit. Benchmark completion is not parent completion.
+
+UPDATE 2026-10-08T15:35:35.492646+00:00: parent transactional-model / StockLevel objective ACTIVE.
+Shared ordered-key implementation passed clean core ayolxi5l (22 checks + 4
+finite write failures; session 51228 reaped 0) and clean workload rmlm7b69
+(both small models/history/reopen, diagnostics and unchanged production
+preflights; session 93697 reaped 0). Source integrity: 338 / 397 files, no drift.
+No performance claim before representative evaluation. Accepted reference
+remains Axiom125817; matched batched Rocks082954 reused without rerun.
+141913 remains an unaccepted combined scan-overlap candidate: overall mean
+0.704116 ms vs Rocks0.817833 ms, but StockLevel5.459261 vs4.085121 ms remains
+33.638% slower. NewOrder/Payment means and some tails regressed vs125817.
+
+Guarded retirement RUNNING: packet7zdhee0z, session83696; only archived141913
+candidate direct-child SSTs, after completed/archived continuation2f2haam4.
+Original pool/root, accepted125817 DB, other catalog entries and all evidence
+retained. No stop request. Prepared ordered-key lifecycle scripts in /tmp;
+next reap retirement/PASS, prepare/freeze and byte-verify qualified archive,
+launch fresh unchanged Axiom-only999561142-key/600+1800s comparison, monitor,
+verify lifecycle/counters/reopen/resources/all means/tails and decide. No
+configuration change, new representative Rocks run or commit. Completion of
+this candidate does not finish the parent objective.
+
+UPDATE 2026-10-08T15:29:03.233321+00:00: parent StockLevel/model latency objective ACTIVE.
+Residual profile2f2haam4 COMPLETE/PASS; completion integrity15:17:22Z413frozen/
+397sources/14libs, no mismatches,native/main/perf/sampler gone,supervisor91135
+reaped0,rawroot:disk0660. CPU103680samples,Stock39997;ordered57.332%,routing18.604%;
+scanI/O71.054%ofStock middle12.011s summedwait;no lostevents,4boundaryswitchins.
+Native source attribution38927/39997Stock samples resolved;all unresolved retained.
+Two output-format decode failures preserved; same raw capture reused,decodePASS
+15:19:56Z,exec15368reaped0,source attribution44217reaped0. Original141913output
+unchanged,latestDBresults2f2haam4/diagnostic.jsonl bound separately.
+ArchivePASS15:23:18Z269817789B,SHA9af25861e103f433f2498003001d68975d293e38d5d7500e6cced3917dbc8757;
+completed-overlap-model-profile-2f2haam4.tar.zst. Profile report and decision:
+bench/workloads/results/20261008-residual-ordered-key-profile.md,
+docs/production/ordered-key-work-decision.md. Rootfree1825374208B,reserve1GiB.
+
+Selected measured shared work IMPLEMENTED: Memtable KeyPrefix uses existing
+bounded word helper;EntryLess/EntryKeyBelow/merged/tail use cached prefixes and
+one exact comparison;scan heap compares a key pair once. Same12-byteOrderEntry,
+unsigned key/short/empty order,sequence-descending ties,reverse/coverage rules,
+allocations,leases,locks,waveform andresource profiles. NewOrderedBinaryKeys
+integration oracle covers embeddedzeros/highbytes/longprefixes/lengths/versions.
+No performance acceptance before representative test. Current scan-wave overlap
+remains a combined candidate;125817 remains accepted performance reference.
+
+Core gateayolxi5l RUNNING/clean build,exec51228;22selected checks including
+byte_key_order guardpages/history/budget,snapshots/merge/range/family/TTL/private
+transactions and retained overlap/drain/fallback/EINTR;4finitewrite failures follow.
+Native source frozen through gates. Next reap corePASS/source proof;run prepared
+/tmp/axiom-ordered-key-workload-gate.py (clean build,smallmodels/history/reopen/
+preflights);then /tmp/axiom-retire-scan-overlap.py underglobal lock, guardedonly
+archived141913SSTs with completed2f2haam4 continuation. Retainaccepted125817DB/root.
+Prepare/freeze/archive/run freshAxiom-only1B600+1800s against125817/Rocks082954.
+No newRocks,configuration changes,stop request orcommit. Failedexperiment or
+benchmark completion does not finish parent. Rejected051226/105220,invalid115958
+remain excluded. Latest representativeStock5.459261ms vs Rocks4.085121ms gap
+33.638% unresolved;four classmeans beatRocks,three improvevs priorAxiom125817.
+
+UPDATE 2026-10-08T15:15:20.566028+00:00: parent StockLevel/model latency objective ACTIVE.
+Scan-overlap141913 native COMPLETE/PASS; integrity15:07:30Z479frozenfiles/
+397sources/14libraries, no mismatches, clean-build bindingPASS, native/main/
+sampler gone, supervisors38554/73576 reaped0; rawroot:disk0660.
+Measured22,691.972/s vs accepted12581722,230.571/s (+2.076%);all40min22,690.294/s
+(+2.731%). Overallmean.704116ms vs Rocks.817833ms;four classmeans beat Rocks,
+Stock5.459261ms vs4.085121ms remains33.638% slower. NO/Pay means worsen2.544%/
+3.043% vs125817;CPU percommit+.438%,RSS+2.023%,minimum60s12,956.308/s worsens.
+Load2.826M/s vs prior3.325M/s slower; one history does not isolate attribution.
+Candidate NOT accepted as complete model fix;125817 stays accepted reference.
+Full packet archived/byte-verified15:10:39Z:completed-scan-overlap-141913.tar.zst
+53,936,371B,SHA1b871150ed91cb4a19fc43db1d17baf552006200cfa75abca195073ae1b65c9b.
+Report bench/workloads/results/20261008-scan-wave-overlap.md;original receipts
+unchanged. Readonly finalpoolfree463,777,824,768B; originalpool/root retained.
+
+One qualified120s residual-cost diagnostic RUNNING, packet /mnt/nvme1/axiom-overlap-model-profile.20261008.2f2haam4;unitaxiom-ycsb-eval-relational-overlap-profile-151209.service,
+main462842,started2026-10-08T15:12:30Z,perfPID462867,
+native462870/startticks188275323,sampler462872,
+supervisor462844/exec91135. Native source frozen; no stop request.
+Profile fullCPU+middle10% wait attribution across allfive plus nativePC/symbol
+source-line sites distinguishes ordered tail/index/heap/refills from batch
+routing/metadata/decode. Existing settings preserved, no diagnostic acceptanceTPS.
+Current141913 DB will be continued; bind latestdiagnostic results separately.
+Next finish/reap/verify profile, decode_overlap_model.py then
+/tmp/axiom-attribute-native-lines.py, select measured common cause, implement and
+qualify. No more audit or benchmark-only completion.125817 remains acceptedbase.
+No newRocks/config/commit. If nextfresh1B required, archive and guarded-retire only
+candidate141913 disposableSSTs after profile complete; preserve125817 bestDB/root.
+Rejected051226/105220 and invalid115958 excluded. Rootarchive reserve1GiB remains.
+
+UPDATE 2026-10-08T14:48:24.678216+00:00: scan-overlap141913 RUNNING/measurement.
+Latest observation14:47:56Z:16,841,832measurement commits/728.338s,
+23,123.654/s provisional; allmixed30,453,012/1328.338s,22,925.653/s.
+RecentStock5.536ms is not a final phase mean. Accepted prior125817 Stock mean
+5.787856ms vs Rocks0829544.085121ms remains the unresolved baseline gap.
+Exact unit/main/native/sampler identities unchanged from14:34 update;
+resource supervisor38554 and watch73576 active, no stop request. Native source/
+config frozen. Finish remaining~18min measurement plus updated/Close/reopen/
+reopened checks, reap observers, run prepared integrity/build binding and
+comparison/report/archive helpers. Reuse valid125817/Rocks082954 controls.
+Qualification and qualified root archive PASS; configuration unchanged.
+Parent StockLevel/model latency and M3-M8 evaluation ACTIVE; no new commit.
+
+UPDATE 2026-10-08T14:34:37.028625+00:00: parent StockLevel/model latency objective ACTIVE.
+Candidate141913 full999,561,142-key load finished; recorded warmup RUNNING.
+At14:34:11Z:11,199,738commits/503.123s,22,260.435/s cumulative;
+recent24,826.267/s and StockLevel5.081ms are provisional, not acceptance.
+After600s warmup, finish1800s measurement and exact updated/Close/reopen checks.
+Packet /mnt/nvme1/axiom-relational-scan-overlap.20261008.141913;
+unit axiom-ycsb-eval-relational-scan-overlap-141913.service, main448863,
+native448907/startticks187959437, sampler449104; supervisor38554/watch73576
+active, no stop request. Freeze native source/settings until full completion proof.
+Coreizx2u4t3/workload322fmk0y/pooled fixture PASS, clean build SHA b4393afc0849c4b8f31455ff3595c3c90e6d1b55a5755dcf2b8231a434f5eb6f;
+qualified archive57429351a27f0bbe0cbf7e7dc5552c48c0c07689dbb227519de212a48861ea09.
+Reap observers, completion/source/library/build binding, final pool capture,
+comparison/report/archive helpers prepared in /tmp. Reuse125817 and Rocks082954.
+Accepted125817 overall attempt mean.718764ms beats Rocks.817833ms; four class
+means beat Rocks, Stock5.787856ms vs4.085121ms remains41.681% slower.
+All-five earlier improvements were versus prior AXIOM095103, not Rocks.
+Do not mark benchmark completion as parent completion. Rejected051226/105220,
+invalid115958 stay excluded. No configuration changes, new Rocks run or commit.
+
+UPDATE 2026-10-08T14:20:48.939590+00:00: scan-wave overlap candidate141913 RUNNING/load.
+Packet /mnt/nvme1/axiom-relational-scan-overlap.20261008.141913;
+unit axiom-ycsb-eval-relational-scan-overlap-141913.service, main448863,
+started14:19:47Z; native448907/startticks187959437, samplers[449104];
+resource supervisor exec38554 and progress watch73576 active. No stop request.
+First observer launches raced comparison.json creation and exited before any
+sampler start; retry succeeded during first load seconds. No native retry.
+Full mixed resource coverage and append-only root live mirror required.
+Native source/config frozen through lifecycle/completion integrity.
+
+Coreizx2u4t3 PASS21checks+4finite async-pwrite failures, source338 PASS14:16:02Z;
+workload322fmk0y PASS both small models/history/reopen, runner/stop/diagnostic/
+production preflights, sources397 PASS14:18:23Z, exec43388 reaped0. Pooled sparse/
+zero/fragmented128MiB correctness fixture PASS14:18:32Z, exec68092 reaped0; only
+scratch file backing, no production device access. Fresh clean-build native SHA
+b4393afc0849c4b8f31455ff3595c3c90e6d1b55a5755dcf2b8231a434f5eb6f.
+Canonical production/mixed profile hashes unchanged.
+
+Archived superseded095103 SST retirement7ou0s2v3 PASS14:19:09Z:3679files/
+229,839,470,592B reclaimed, all other catalog nodes/extents identical,
+permissions unchanged. Best125817+c8mzd8q0 DB and original raw root retained;
+rawfree709,723,422,720B exceeds unchanged649,422,319,505B admission.
+Qualified candidate/gates/retirement root EBS archive byte-verified14:19:38Z:
+qualified-scan-overlap.tar.zst68,141,153B,
+SHA57429351a27f0bbe0cbf7e7dc5552c48c0c07689dbb227519de212a48861ea09.
+Live mirror uses live-axiom-relational-scan-overlap.20261008.141913.
+
+Next finish999,561,142 load +600s recorded warmup+1800s measurement and exact
+updated/Close/reopen/reopened checks. Reap38554/73576, verify frozen source/
+packet/libraries/raw permissions/clean-build binding before further native edits,
+then full comparison vs accepted125817 and matched batched Rocks082954 (reuse,
+no new control). All-five means/tails/slow windows, CPU/RSS/I/O/routing/cleanup
+required. Stock mean gap5.787856ms vs Rocks4.085121ms remains unresolved; all-five
+prior improvements refer to AXIOM095103, four beat Rocks. Parent model/latency/
+M3-M8 evaluation remains active. Rejected051226/105220 and invalid115958 excluded.
+No configuration changes or commit.
+
+UPDATE 2026-10-08T14:18:15.563085+00:00: scan-wave overlap coreizx2u4t3 PASS21/21 +4finite injected failures;
+exec24759 reaped0, source integrity338files PASS14:16:02Z. ActualSQ/CQ/pending-pipe
+submission-before-work proof, over-depth/exact-once/drain/empty/fallback, CPU
+exception deferred until real wave completion, EINTR/fullscan and snapshot/
+merge/range/family/private transaction models PASS. Ordered preparation body
+unchanged vs125817; canonical profile hashes unchanged; fresh-object clean build.
+
+Workload322fmk0y RUNNING/global lock, exec43388, clean build on same settings.
+Next finish/reap both small models/history/reopen/runner/diagnostic/production
+preflights and source proof; then one small pooled sparse/zero/fragmented fixture
+(ephemeral source bound to qualified core, no production device access), guarded
+retirement of archived superseded095103SSTs, preserve best125817+c8mzd8q0 DB/root,
+freeze/archive and fresh Axiom-only1B/600+1800s mixed candidate. Reuse matched
+Rocks082954. Native source/config frozen. No new Rocks/config/commit/stop request.
+Parent StockLevel/model latency work remains ACTIVE; Stock5.787856ms vs4.085121ms
+Rocks unresolved. All five latest mean improvements refer to prior AXIOM095103;
+only four means beat Rocks. Earlier accepted routing result is not parent completion.
+
+UPDATE 2026-10-08T14:12:10.186138+00:00: parent transaction model/StockLevel latency investigation ACTIVE.
+Routing125817 accepted:22,230.571482/s vs prior09510321,222.243862/s and matched
+Rocks08295419,537.402849/s. All five means improve versus PRIOR AXIOM, four beat
+Rocks; Stock5.787856ms vs Rocks4.085121ms remains41.681% slower. Three p99.9
+values and minimum windows worsen; no all-latency completion claim.
+
+Qualified diagnostic c8mzd8q0 COMPLETE/PASS14:01:34Z; integrityPASS14:02:01Z,
+411frozenfiles/396sources/14libs, no mismatches. Native426351/main426324/perf426348/
+sampler426353 gone, sampler supervisor426325/exec20072 reaped0, root:disk0660.
+DecodeCPU+wait PASS14:03:17Z, exec81439 reaped0. CPU101,103all-thread samples;
+Stock39,522, ordered paths58.137% ofStockCPU, routing18.853%; scanI/O76.072%of
+Stock summed caller waits in middle12.012s. No lost events;16 unmatched boundary
+switch-ins. No acceptance TPS from the continued instrumented DB. Exact counters
+and10k sampled relations pass before/after/reopen; fullHistoryonlysmallfixtures.
+Original125817 output unchanged; latest valid DB results now c8mzd8q0/diagnostic.jsonl,
+bound by125817/database-continuation.json. Sourcefreeze released afterintegrity.
+Fullpacket archived rootEBS and byte-verified14:06:52Z,282,064,100B,
+SHA5484a0a3eb37bf3465e528c9b5fdcd279a9bec90be452382e1071e75170f10b2,
+completed-stock-model-profile-c8mzd8q0.tar.zst; all raw capture preserved.
+Report bench/workloads/results/20261008-stock-model-profile.md.
+
+Selected implementation: submit existing first scan read wave on caller's ring,
+then construct independent memtable ordered cursors/index/tail while requests
+are outstanding, drain tagged completions and release FD pins before decode or
+CPU exception rethrow. No new queue/worker/capacity or configuration; deferred/
+refill waves unchanged. Read service counters include issue-to-observed-completion
+span with overlapped CPU. Decision docs/production/stock-model-cost-decision.md.
+Batch shared-page decode remains secondary, not selected by current attribution.
+Rejected bounded-I/O051226/partial-tail105220 and invalid115958 remain excluded.
+
+Core qualification izx2u4t3 RUNNING/global lock, exec24759, --clean-first.21selected
+checks include actual-submission/pending-pipe overlap, over-depth/exact-once/drain/
+fallback/empty reads, CPU exception deferred until real wave completion, EINTR,
+fullscan/snapshot/history/merge/range/family/private transaction models and four
+finite async-pwrite failures. Native source frozen during gates. Next finish/reap
+core and source proof, execute prepared unchanged-configuration workload gate;
+only afterPASS scoped-retire archived095103SST payload with inactive/catalog guards,
+retain best125817+c8mzd8q0 DB and original root. Then freeze/archive/launch fresh
+Axiom-only1B/600s recorded warmup+1800s mixed candidate versus125817 and existing
+matched Rocks082954. Include all-five means/tails/slow windows, CPU/RSS/I/O/routing
+and full cleanup/reopen. No fresh Rocks, configuration changes, commit or stop request.
+BroaderM3-M8/comprehensive evaluation and parent model investigation unfinished.
+
+UPDATE 2026-10-08T13:57:29.264776+00:00: routing125817 COMPLETE/PASS; parent model/latency investigation ACTIVE.
+Clean representative999,561,142keys,16mixed callers,600s recorded warmup+1800s
+measurement passed exact updated/reopened checks and10k sampled relations.
+Measured22,230.571482/s (+4.751% vs validated Axiom095103,+13.785% vs matched
+batched Rocks082954); all40min22,087.125237/s (+3.369%,+10.844%). CPU/commit
+.386737ms (-6.594% vs095103), RSS3.544476GiB. All five means improve versus
+PRIOR AXIOM; only four beat ROCKS. StockLevel5.787856ms vs Rocks4.085121ms
+(41.681% slower) remains unresolved. Three p99.9 values and minimum windows
+worsen versus prior Axiom. Close.744149/reopen44.528025/finalClose.559607s;
+including all mixed+both closes+reopen21,673.242/s vs prior20,977.039/s.
+No configuration changes, no fresh Rocks, no commit; broader M3-M8/evaluation
+unfinished. Accepted routing fix alone does not finish the parent task.
+
+Completion integrity and clean-build binding PASS13:45:39Z,475frozen files/
+396sources/14libraries; native412139/main412097/sampler412141 gone, observers
+6065/24174 and pool observer67044 reaped0; unitinactive/MainPID0/exit0,
+root:disk0660. Invalid115958 remains excluded. Completed125817 packet and
+post-analysis separately archived and root EBS byte-verified13:55:48Z:
+completed-route-select-clean-125817.tar.zst53,491,857B,
+SHA1b95b66140092508ac3267eb179a29651430e6de1220e2db9e6a874fc2c761c9,
+receipt /home/ubuntu/axiom-evidence/20261008-model-costs/completed-route-select-clean-125817-receipt.json.
+Raw root, best095103DB and125817DB retained; rawfree506,860,666,880B at final pool
+capture. Profiles/initial proofs immutable; acceptance-scope-clarification.json
+states the exact Axiom-versus-Rocks mean comparison and active parent objective.
+Reports: bench/workloads/results/20261008-route-select-clean.md and
+20261008-transaction-model-analysis.md.
+
+Next executable action RUNNING: qualified120s all-five CPU/wait diagnostic on
+completed125817DB, packet /mnt/nvme1/axiom-stock-model-profile.20261008.c8mzd8q0;
+unit axiom-ycsb-eval-relational-stock-profile-135643.service, sampler supervisor
+exec20072. Native source/config frozen; build SHA651677aa3874cca1f98138a1d4516ad60f90e1d09b27608e1daca7b40636c2b2
+matches clean qualified diagnostic. Question: StockLevel200-key batch route/
+decode/copy versus ordered scan setup/refills and I/O dependencies. Branches in
+packet decision.md; reuse capture protocol, no representative claim from continued
+DB. After exact continued/reopened validation, reap sampler, verify integrity,
+attribute operation-by-category, then implement supported common-cost removal.
+Do not revive rejected bounded-I/O051226/partial-tail105220 or invalid115958.
+No stop request. Current tracked identity:
+state=RUNNING
+unit=axiom-ycsb-eval-relational-stock-profile-135643.service
+service_scope=user
+started_utc=2026-10-08T13:56:54Z
+service_pid=426324
+result_dir=/mnt/nvme1/axiom-stock-model-profile.20261008.c8mzd8q0
+
+UPDATE 2026-10-08T13:29:34Z: clean routing125817 RUNNING/measurement.
+Same main412097/native412139(startticks187472512)/sampler412141;
+supervisor6065/watch24174 active. No stop request or native source/config change.
+At measured947.43s:21,284,606commits/22,465.72 persecond; allmixed34,278,683/
+1547.43s/22,152.07 persecond. Provisional only. Multiple background-I/O slowdowns
+and recovery windows retained. Complete warmup stage12,994,077commits; source/
+clean-binary provenance and qualified root archive bound; live mirror active.
+Next finish remaining853s measurement and exact updated/Close/reopen/reopened
+checks, reap6065/24174, complete frozen source/library/raw-permission/clean-build
+proof then comparison against095103/073630 and matched Rocks082954. No new Rocks;
+invalid115958 explicitly excluded. Assess allfive means/tails, resources/cleanup
+and remaining shared costs. Parent transactional model/latency request active.
+
+UPDATE 2026-10-08T13:14:06Z: corrected routing125817 RUNNING/measurement.
+Same main412097/native412139(startticks187472512)/sampler412141;
+supervisor6065/watch24174 active, no stop request or native source/config changes.
+Fresh999,561,142 load PASS300.663979s/3,324,512.457inserts/s. Warmup stage snapshot
+12,994,077commits/about21,657/s; final phase event follows full mixed completion.
+At measured20.17s:464,682commits/about23,041.68/s; allmixed13,458,759/
+620.17s/about21,701.83/s. Provisional only. Recorded warmup includes substantial
+background-I/O slowdown and recovery; no acceptance from early windows.
+Clean-build object/test-symbol/binary evidence and prelaunch root archive remain
+bound; full mixed resource coverage and root live append mirror active.
+Next monitor1800s measurement and exact updated/Close/reopen/reopened checks;
+reap6065/24174, run prepared clean completion proof then comparisons vs095103/
+073630/matched Rocks082954. No fresh Rocks, no use of invalid115958 as baseline.
+Assess allfive means/tails, CPU/commit, RSS, I/O, BPE, cleanup and common model costs.
+Parent model/latency request active; negative closes only its candidate.
+
+UPDATE 2026-10-08T12:59:03Z: corrected routing candidate125817 RUNNING/load.
+Packet /mnt/nvme1/axiom-relational-route-select-clean.20261008.125817;
+unit axiom-ycsb-eval-relational-route-select-clean-125817.service, main412097,
+started12:58:37Z; native412139/startticks187472512, sampler412141;
+supervisor exec6065 and progress watch24174 active. No stop request.
+Core pxahqmed and workload elcp7c9u PASS after --clean-first; explicit fresh
+memtable/restored-test compilation, rejected-symbol absence and workload binary
+SHA proofs PASS. Source integrity337/396 files PASS; both canonical profile hashes
+unchanged. Copied native SHA dc236491bf7d590051cfd49f4edebb37dfa11c71dc80e2ac4abd4db4d5de53d1
+matches clean-build provenance. All32 focused checks +4 finite failures and both
+small models/history/reopen/production preflights/runner/stop/diagnostic PASS.
+
+Qualified corrected packet/gates/guarded retirement archived and root EBS byte-
+verified12:58:29Z, qualified-route-select-clean.tar.zst63,838,635B,
+SHA25f4b83b39b90e692ba86b97817a0bda9ce5547588c467a059e5c68acae40633.
+Live mirror uses live-axiom-relational-route-select-clean.20261008.125817.
+First compact observer read raced telemetry creation; retry succeeded12:59:03Z.
+Samplers started during load; full mixed coverage required. No native retry.
+Source/config frozen through full lifecycle/completion integrity.
+
+Next load999,561,142 +600s recorded warmup +1800s measured +exact updated/reopened
+checks; reap6065/24174, verify packet/source/libraries/raw permissions and clean
+provenance, compare095103/073630 and matched Rocks082954. No fresh Rocks.
+Invalid115958 remains invalid, never a baseline or accepted gain. Parent model/
+latency request active; finish representative assessment and common-cost analysis.
+
+UPDATE 2026-10-08T12:55:46Z: clean requalification advancing after invalid115958.
+Core pxahqmed PASS32/32 +4 finite failures; exec67816 reaped0, source integrity337
+PASS12:55:16Z, fresh memtable/restored-test compilation and rejected-symbol absence
+PASS. Clean workload elcp7c9u RUNNING/global lock, exec70783; same build/settings,
+--clean-first, native binary hashes bound to clean proof before preparation.
+Scoped invalid115958 SST retirement f_ggaq8n PASS12:55:30Z:3763files/
+232,884,535,296B, all other catalog nodes/extents identical; rawfree762,433,241,088B,
+permissions unchanged, validated095103 and original root preserved.
+Invalid115958 full packet/correction/old qualification archived and root EBS
+byte-verified12:55:42Z, completed-route-select-115958.tar.zst54,672,673B,
+SHAe961bec9c83b62ee137c922de514fe6bed3a33bb2b349574fe0c1cfc651b6d6c.
+Next finish/reap workload models/preflights and source proof, freeze corrected
+packet with clean-object/binary evidence, archive and launch Axiom-only1B/600+1800s.
+Reuse matched Rocks082954. Source/config unchanged; invalid result not acceptance.
+Parent model/latency request active; continue through representative validation.
+
+UPDATE 2026-10-08T12:50:33Z: routing115958 native COMPLETE, build provenance INVALIDATED.
+Native correctness/updated/reopened PASS; main372560/native372594/sampler372604
+and observers4823/94819 gone/reaped0. Completion integrity PASS12:47:24Z verifies
+473 frozen files,396 source files,14 libraries and raw permissions, but source
+hash equality alone did not prove object freshness. Old timestamps preserved by
+rollback left memtable.cpp objects from10:45/10:50;12:48 inspection found no
+memtable recompilation in either gate log and PartialOrderReuse still in the core
+binary despite its removal from source. Exact proof in115958/build-provenance-invalidation.json;
+original receipts and native outputs retained. Do NOT accept the observed22,277.173/s
+or attribute the observed CPU reduction to routing-only intended source.
+
+Corrective action RUNNING under global lock: clean core gate pxahqmed, exec67816,
+started12:50:32Z. Same source/config; --clean-first plus explicit fresh memtable
+object, restored-test compilation and rejected-test-symbol absence proofs.
+Next clean workload gate, all32 core + finite failures + small models/preflights,
+scoped-retire invalid115958 SSTs after guarded inactive proof, archive all invalid
+run/evidence, prepare/freeze/launch corrected Axiom-only1B/600+1800s. Preserve
+validated095103 DB and original raw root. Reuse matched Rocks082954, no new control.
+Parent model/latency request active; a misbuilt candidate does not finish it.
+
+UPDATE 2026-10-08T12:36:34Z: routing115958 still RUNNING/measurement.
+Identities unchanged: unit axiom-ycsb-eval-relational-route-select-115958.service,
+main372560/native372594(startticks187122210)/sampler372604; supervisor exec4823
+and watch94819 active. No stop request, source/config changes or extra native job.
+At measured1271.54s:28,395,337commits/22,331.48 persecond; allmixed41,997,510/
+1871.54s/22,440.10 persecond. Provisional, not acceptance. Multiple background-I/O
+slowdowns and recoveries retained. Fresh999,561,142 load300.289490s; warmup stage
+13,602,173commits. Full root live mirror/resource coverage active.
+Next finish remaining528s measurement, exact updated/Close/reopen/reopened checks;
+reap4823/94819, run frozen-source/library/permission completion proof and prepared
+full comparison vs095103/073630/matched Rocks082954. Include allfive means/tails,
+CPU/commit, RSS, I/O, routing BPE and cleanup. No new Rocks. Parent model/latency
+work remains active; do not end at a benchmark or negative candidate alone.
+
+UPDATE 2026-10-08T12:15:46Z: routing candidate115958 RUNNING/measurement.
+Same unit/main372560/native372594(startticks187122210)/sampler372604,
+supervisor4823/watch94819 active; no stop request or native source/config edits.
+Fresh999,561,142 load PASS300.289490s/3,328,658.428inserts/s. Warmup stage
+snapshot13,602,173commits/about22,670/s; final phase event follows mixed completion.
+At measured23.18s:480,565commits/about20,730.6/s. Provisional only; early mixed
+slowdown/recovery retained. Root live append mirror and full resource sampling
+active; qualified source/evidence archive byte-verified before launch.
+Next finish all1800s measurement, exact updated/reopened validation, reap observers
+and completion integrity, compare full TPS/allfive means/tails/CPU/RSS/I/O/BPE/
+cleanup against095103/073630 and completed matched Rocks082954. No fresh control.
+Parent model/latency work active; a negative closes only this candidate.
+
+UPDATE 2026-10-08T12:00:23Z: routing candidate 115958 RUNNING/load.
+Packet /mnt/nvme1/axiom-relational-route-select.20261008.115958;
+unit axiom-ycsb-eval-relational-route-select-115958.service, main372560,
+started12:00:15Z; native372594/startticks187122210, sampler372604;
+supervisor exec4823 and progress watch94819 active. No stop request.
+Source/config frozen through full native lifecycle and completion integrity.
+Core w4m39cff PASS32 checks +4 finite async-pwrite failures, sources337 PASS;
+workload tvv4zik8 PASS both small models/history/reopen, validator/runner/stop/
+diagnostic and unchanged production preflights; sources396 PASS11:59:36Z,
+exec11658 reaped0. Both canonical profile hashes unchanged.
+
+Scoped superseded105220 SST retirement ga1i2c8d PASS11:59:49Z:3681files/
+228,147,068,928B, all other catalog nodes/extents identical, raw permissions
+unchanged. Original raw pool root and best validated095103 DB preserved.
+Qualified new packet/gates/retirement byte-verified on root EBS12:00:03Z,
+qualified-route-select.tar.zst63,197,527B,
+SHAcff616bc9ae0e2f57f1e7659cfe10a2c405203b968dab850f53598651e52d56c.
+Live append mirror /home/ubuntu/axiom-evidence/20261008-model-costs/live-candidate-route-select.
+
+Next monitor load999,561,142 +600s recorded warmup +1800s measurement and exact
+updated/reopened checks; reap observers, verify frozen packet/source/libraries,
+then full throughput/tails/CPU/RSS/I/O/routing/cleanup comparison vs095103/073630
+and matched batched Rocks082954. No new Rocks arm. A correctness pass alone is
+not acceptance. Parent transactional model/latency work and M3-M8 remain active;
+a negative result closes only this candidate. Earlier records are historical.
+
+UPDATE 2026-10-08T11:58:25Z: routing runend selection implemented; qualification active.
+The rejected partial-tail experiment is restored in four reviewed files exactly
+to the validated 095103 source; earlier authoritative-memory and geometric-run
+improvements remain. No configuration change or commit.
+
+Diagnostic w5ymg2c4 is COMPLETE/PASS. Main349778/perf349801/native349804/
+sampler350149/supervisor350148 gone; supervisor exec3448 reaped0. Completion
+integrity PASS11:45:57Z, decode exec93629 reaped0/PASS11:47:08Z. The 120.124s
+capture has103,823 all-thread CPU samples: routing lookup20,747 self (19.98%),
+ordered-view construction7,533 (7.26%). Middle12.012s:95.372 summed caller off-CPU
+seconds,98.10% at read I/O. Ownership1.26%, atomic publication0.18%. No lost events;
+6 boundary switch-ins and27 out-of-order CPU decode events retained. Resource
+sampler coverage is partial; no acceptance rate from this diagnostic. Exact
+continued/updated/reopened counters and10k sampled relations PASS. Full History
+scans apply only to the small correctness fixture; do not claim them here.
+Latest105220 database-continuation.json binds this diagnostic's results SHA.
+Complete diagnostic evidence byte-verified on root EBS11:52:26Z:
+completed-tail-model-profile-w5ymg2c4.tar.zst247,761,799B,
+SHA0698d8e4a100d40802ce84ec7a53645958fd18beb66ba8abae444d8215be015c.
+
+Routing lookup formerly counted runends by word then recounted the entire prefix
+entry by entry. The new bounded helper selects the requested end in that word.
+Existing periodic masks, packed format, pins/locks/RCU, visibility, candidate order
+and resource settings remain unchanged. Core w4m39cff PASS32 selected checks +4
+finite async-pwrite failures; source integrity337 files PASS11:58:25Z; exec91024
+reaped0. Workload tvv4zik8 is RUNNING under the global lock, exec11658/pid370579:
+both small engine models/history/reopen and unchanged production preflights.
+Next reap and verify this gate, scoped-retire only superseded105220 SST payloads
+using latest diagnostic guards, then freeze/archive/launch Axiom-only1B/600+1800s.
+Preserve best validated095103 DB and original raw pool root. Reuse matched Rocks
+082954; no new Rocks arm. Parent transactional model/latency request remains
+active; reject unsupported local wins and continue from end-to-end evidence.
+
+UPDATE 2026-10-08T11:43:41.134098+00:00: partial-tail105220 COMPLETE/correctnessPASS,
+performanceREJECTED. Native/main/sampler gone, observers87849/70007 reaped0,
+unitinactive/MainPID0/exit0; completionintegrityPASS11:40:21Z470frozenfiles/
+396sources/14libs/rawroot:disk0660. Corrected rootarchive pointer in separate
+completion-integrity-amendment.json, originalreceipt retained. Nativeoutputunchanged.
+Measured19,188.120789/s(-9.585% vs095103), all40minutes19,936.817400/s(-6.694%),
+CPU.439307ms/commit(+6.103%), allfive measuredmeansworse. RSS3.601814GiB,
+read/write37,218.015/11,515.248Bpercommit(+1.441%/+2.938%). Close.690867s,
+reopen45.575223s/final.755941s; exact updated/reopenedchecksPASS;zero1sintervals0.
+Recordedindexbuilddeltas42,211,625vs2,315,910;tailvisits42,210,610,811vs108,997,598,756,
+scancalls13,415,104vs14,378,590. Build deltasoverlapacrossconcurrentcalls and are
+notunique counts. Do not claim smallerfiltering meansend-to-endimprovement.
+Fullnegative report bench/workloads/results/20261008-partial-tail-candidate.md.
+Completepacket archivedroot completed-partial-tail-105220.tar.zst39,953,786B,
+SHA23572364358b75198aeabf7deccbbdc8154e59df8304f789b7b81574fd1e3b0a,
+losslessbytecomparisonPASS11:41:41Z. Bestvalidatedcombinedreadmodel095103 retained.
+
+Next evidence-backedaction EXECUTING:120s allfive mixedCPU/middle10%waitcapture
+oncompleted105220DB, packetaxiom-partial-tail-model-profile.20261008.w5ymg2c4,
+unitaxiom-ycsb-eval-relational-tail-profile-114038.service/main349778,
+started11:40:38Z;perf349801/native349804(startticks187004064), sampler350149,
+samplersupervisor350148/exec3448. Nativemodelcontinuationpreviouslyqualifiedin
+workloadejryb1nu, perfprocedurein prior4skisbbh. InitialbeforevalidationPASS.
+Samplerstarted11:41:39Z aftercapturebegan; fullCPU/waitperf authoritative,
+resourcecoveragepartial; no acceptance rate fromprofile. Completedarchive0.6s
+happenedearlycapture; middlewaitwindowlater. Sourcestillfrozen, no stoprequest.
+Question: partialrun construction/allocations versus remaining sharedcursor/
+routing/readIO costs. SelectreplacementfromcapturedCPU/waits ratherthan tune
+resources. Fullupdated/history/reopenedchecks, observers,integrity/continuation
+marker next, then decodeexistingqualifiedprocedure and implement. No newRocks.
+Parentmodel/latency requestactive; negative closesonlythiscandidate.
+
+UPDATE 2026-10-08T11:09:16.853008+00:00: partial-tail105220 RUNNING/measurement.
+Exactmain336504/native336543(startticks186716413)/sampler336816 unchanged,
+supervisor87849/watch70007 active; no stoprequest/native source/config edits.
+Fresh999,561,142 loadPASS 362.601951s/2756634.760298inserts/s,
+initialvalidationPASS. Warmup stage snapshot 13309759commits/about22182.932/s;
+finalphase event emitted after fullmixed completion. PROVISIONAL candidate,
+no acceptance or isolatedcontribution claim. Early slow read/write window and
+recovery retained; recentStock~5.6ms. Full1800s measurement+updated/reopen checks
+next, reapobservers and prepared integrity/extractor vs095103/073630/Rocks082954.
+Live rootmirror active; frozen qualification/evidence rootarchives byteverified.
+Native source freeze untilcompletion/integrity; parentmodel/latency taskactive.
+
+UPDATE 2026-10-08T10:53:23.151452+00:00: partial-tail105220 RUNNING/load,
+/mnt/nvme1/axiom-relational-partial-tails.20261008.105220;
+unitaxiom-ycsb-eval-relational-partial-tails-105220.service/main336504,
+started10:52:37Z; native336543/startticks186716413/sampler336816.
+Supervisor87849 andwatch70007 execsessions active; first observer invocations
+preceded comparison.json creation and exited immediately, then wrappers waited
+for creation and successful samplers started during load. Full mixed CPU/I/O
+coverage required for acceptance; no native retry or config change.
+No stoprequest; source frozen through fullnative lifecycle/completion integrity.
+Qualified packet/core/workload/failedcompile/retirement archived root EBS,
+qualified-partial-tail-105220.tar.zst63,121,042B,
+SHA3bed70e33235a9c79aad4f9c1ebea2f2aa4a70f4f3ef0bb9ab073204214df2a2,
+losslessbytecomparisonPASS10:52:29Z. Live logs/resources mirrored root EBS.
+Superseded073630SST payload retired10:52:16Z,4214files/264,012,562,432B;
+retirementnxbx2ot1 PASS allothercatalog nodes/extentsidentical, rawpermissions
+unchanged, originalrootandnewest095103DB preserved. Rawfree788,378,157,056B.
+Next monitor40-50s load+600s recordedwarmup+1800s measured+exact checks/reopen;
+reap observers/integrity, fullmetricsvs095103/073630/matchedRocks082954. No fresh
+Rocks. Parentmodel/latency workactive; continuefromevidence onrejection.
+
+UPDATE 2026-10-08T10:52:18.340272+00:00: partial-tail corettq_huyd PASS16/16+4finite async-pwrite failures,
+source integrity337files PASS; workloadejryb1nu PASS both small models/history/
+reopen, runner/stop/validator/diagnostic and unchanged production profile preflights.
+No representative Rocks rerun. Completed095103 evidence archived root EBS,
+completed-model-read-095103.tar.zst52,996,026B,
+SHA848e12e4821dcf542d8cb99a3f58ff8ede4371bf46132de11a02e393b23aa851,
+lossless tar byte comparisonPASS10:51:59Z. Latest partial qualification sources
+frozen; next scoped073630SST retirement binds original run AND4skisbbh latest
+continuation receipt/counters, inactive units/main/native/perf/sampler guards.
+Then prepare/freeze/archive and launch fresh partial-tail Axiom-only1B/600+1800s.
+Parent unchanged; compare completed095103/073630 and matched Rocks082954.
+
+UPDATE 2026-10-08T10:49:11.463635+00:00: read-model095103 COMPLETE/PASS10:40:24Z; all exact updated/reopened checks PASS.
+Main308376/native308411(startticks186362000)/sampler308591 gone, unit inactive,
+ExecMainStatus0; observers62633/81342 reaped0. Completion integrity PASS10:41:44Z
+before subsequent source edits:471 frozen files/396sources/14libs, rawroot:disk0660.
+Measured21,222.243862/s (+1.273% vs073630,+8.624% vsbatched Rocks082954);
+all40minutes21,367.164349/s (+4.670%,+7.230%). CPU/commit.414040ms (-6.432%),
+RSS3.594341GiB, read/write36,689.427/11,186.501B percommit. Close.565239s,
+reopen43.348539s/finalclose.720825s. Every measured class mean improved slightly;
+Stock6.086643ms remains slower than Rocks4.085121ms. Some tails/maxima worsened;
+no claim all latency solved or isolated contribution from the two combined fixes.
+Full report bench/workloads/results/20261008-transaction-model-reads.md.
+
+Residual109B unindexed tail visits/14.379Mscan calls (~7,580.5 percall) plus prior
+profile select next shared engine change: retain sorted partial runs in bounded
+OrderIndex instead of rounding coverage down to512-record blocks. Existing
+minimum8-record build increment and all configurations unchanged; geometric
+full runs reused, immutable prior views and refusal/fallback accounting retained.
+Core8ri220ey failed compile from new test's wrong ScanStats member name, retained;
+fixture corrected only. Corettq_huyd now running under global lock. Next finish
+16checks+finitefailure gate, workload models/preflights, scoped obsolete073630
+SST retirement with latest diagnostic4skisbbh guards, then fresh Axiom-only1B/
+600+1800s candidate. Reuse completed batched Rocks082954, no freshcontrol.
+Preserve newest095103DB and original rawroot. More partial rebuilds are a tradeoff
+requiring representative proof, not accepted from the counter or unit tests.
+Parent M3-M8/model latency objective remains active; continue evidence-backed work.
+
+UPDATE 2026-10-08T10:26:21.979812+00:00: model-read095103 still RUNNING/measurement; exactunitmain308376/native308411
+(startticks186362000)/sampler308591 unchanged, supervisor62633/watch81342 active;
+no stoprequest, no native source/config/build changes. Fresh999,561,142 load
+PASS338.797704s/2,950,318.523inserts/s and initial state validationPASS.
+Recorded warmup13,081,162commits (about21.8k/s) includes observed maintenance dip.
+At measured990.43s:21,121,573commits/about21,325.60/s, allmixed34,202,735/
+1590.43s/about21,505.30/s. PROVISIONAL, no acceptance/contribution claim.
+Several slowdown/recovery windows retained; StockLevel recent mean~6.37ms,
+others .628NO/.229Pay/1.540OS/1.672Delivery. These are recent windows, not final
+class statistics. Live results/telemetry mirrored to root EBS; original qualified
+packet/profile/comparison already archived and byte-verified there.
+Next monitor40-50s through full1800s measurement, exact updated-state checks,
+Close/reopen/reopened checks; reap observers then run prepared completion-integrity
+check and existing extractor against073630 and batched Rocks082954. Report all
+classes/tails/warmup/CPU/RSS/I/O/BPE/cleanup; reject any unsupported win. Do not
+finish at the benchmark or an inconclusive candidate; parent model/latency task
+unfinished until the requested verified outcome, explicit pause or concrete blocker.
+
+UPDATE 2026-10-08T09:54:17.449929+00:00: combined model-read candidate RUNNING:
+/mnt/nvme1/axiom-relational-model-reads.20261008.095103;
+unitaxiom-ycsb-eval-relational-model-reads-095103.service, main308376,
+started09:53:33Z, modeaxiom-only. Resource supervisor62633 and watch81342 exec
+sessions active; exact sampler/native identities in telemetry/identities.json.
+No stoprequest. Native source frozen through lifecycle/integrity.
+Corem9ek6w20 PASS16/16+4 finite async-pwrite failures; deterministic blocked-routing
+and historical disk-base merge checks PASS. Incremental index5632records published
+9216newentries within geometric bound; sorted/retained/historical/budget checksPASS.
+Workloadc1o87meo both small models/history/reopen/productionpreflight and runner/
+stop/validator/diagnostic PASS. Production and mixed profiles unchanged SHA
+bcbdf83efc5ba8e431ee6a33b2737505fe74e9b6c1128e62e531f979487cb234 /
+c4fd568a56496a37f2f9875576e170c0f1209f61da92d59e645b14e41b0a69c0.
+Fresh999,561,142initialkeys,16callers,600s recordedwarmup+1800s measurement,
+allfive types. BOTH changes are tested together; no isolated performance
+contribution claim. Existing batched Rocks082954 reused; no new control.
+Compare full throughput/warmup/alltypes/tails/CPU/RSS/I/O/close/reopen against
+073630 and matched Rocks. Do not accept from correctness gates alone.
+
+Root EBS evidence preserved and losslessly byte-compared09:53:04Z:
+/home/ubuntu/axiom-evidence/20261008-model-costs/comparison-profile-qualified-candidate-v2.tar.zst,
+403,871,854B,SHAa54e9046a8ed667065deb6aca5f9d3c9f1e835311b8e571f52947e657564549c.
+Includes v1/v2 Axiom, matched Rocks, complete CPU/wait perf and analysis, new
+qualifications and frozen candidate. Excludes only disposable4GiB Rocks fio
+calibration payload; all its logs/config retained. Original attempt hit the
+reserved-space cap due that payload; failed receipt/log retained and only the
+incomplete derivative archive removed. No original evidence removed.
+Rootfree3,313,459,200B; rawadmission767,114,084,352B. Parent M3-M8 and latency/model
+objective unfinished; monitor40-50s through full lifecycle and continue from
+evidence on any negative result. Earlier entries historical.
+
+UPDATE 2026-10-08T09:47:28.023901+00:00: memory-only shortcut coreqm10t33c and workloadyi_pszcr PASS; both
+small models/history/reopen/preflights and15semantic checks plus4 finite async
+pwrite failures PASS. Firstcoreeuq_i8hu retained FAIL: new test incorrectly
+assumed range-delete would leave preceding points memory-only; range batches
+explicitly request immediate flush. Corrected test setup; engine unchanged.
+
+Measured second shared cost implemented before the representative run:
+bounded active Memtable::OrderIndex retains existing geometric runs instead of
+reconsolidating its entire prefix every512-record extension. All existing
+block/fanout/consolidation constants unchanged; final/legacy consolidation
+retained. Reader-built immutable states, try-lock fallback, exact index/scratch/
+retained-view accounting and record publication are unchanged. Snapshot reads
+and scans already support this representation for larger views. Repeated
+consolidation copies O(N^2/block) within the small-view range; geometric reuse
+reduces this work but may increase cursor fanout. This tradeoff must pass full
+representative measurements, not just the CPU hypothesis.
+New deterministic reuse test counts newly published array entries over growth,
+validates sorted/retained views and historical points, and checks resident budget.
+Combinedcorem9ek6w20 running under global lock; next workload gate then one
+Axiom-only1B/600+1800s candidate with BOTH shared engine changes vs073630 and
+completed matched Rocks082954. No new Rocks representative control. Source
+changes are not accepted on a profile or correctness result alone.
+
+Completed superseded v1062539 SST payload retired09:44:26Z, receipt
+/mnt/nvme1/axiom-pool-retirement.20261008.09o5fn1v:3799files,
+235,486,052,352B reclaimed. All other catalog nodes/extents identical, rawroot
+and permissions unchanged; free767,114,084,352B exceeds649,422,319,505B admission.
+All source/evidence retained; v1marked non-reopenable; latest073630+diagnostic
+DB retained. Full diagnostic analysis REPORT/analysis-manifest and repo profile
+report saved. Parent M3-M8/model latency objective unfinished. Earlier entries historical.
+
+UPDATE 2026-10-08T09:40:55.914291+00:00: diagnostic4skisbbh COMPLETE/PASS; all native/main/perf/sampler PIDs gone,
+unitinactive/MainPID0/exit0; integrity408files/source/libs/PERF PASS09:33:20Z,
+decodePASS09:34:40Z. Original073630 output unchanged; live DB continued and
+latest valid counters now bind4skisbbh/diagnostic.jsonl. Profile not acceptance.
+111,895 CPU samples: routing scan-level self20,335 (~18.2%); caller ordered
+memtable construction23,056 (~20.6%); StockLevel48,057 (~42.9%) despite4% mix.
+Middle12.013s:90.118 summed caller offCPU seconds,98.3% readI/O; exactkey
+ownership1.17%, atomic publication.16%; no lost events. Full artifacts retained.
+This does not prove removable time or elapsed critical-path contribution.
+
+First evidence-backed candidate IMPLEMENTED: MultiGet now applies scalar's
+pinned-memory/monotonic published-disk bound per key, compacting only unresolved
+keys into existing bounded routing requests. No configuration, capacity,
+allocator, ownership lifetime or publication changes. Memory deletes/ranges and
+merge fallback preserved. Deterministic blocked-routing regression plus mixed
+mapping/snapshot/flush and disk-base merge tests added; core gate next, then
+workload/model gates and Axiom-only representative1B600+1800s against existing
+completed v2 Axiom/Rocks082954. No fresh Rocks. Ordered memtable index repeated
+consolidation remains a separately measured next candidate. Parent M3-M8/model
+latency task unfinished; do not end at a profile or gate.
+
+UPDATE 2026-10-08T09:29:17.703702+00:00: matched batched comparison082954 COMPLETE/PASS09:22:38Z.
+Rocks native269261/main269037/sampler gone; unitinactive/dead/MainPID0,
+supervisor4145/watch13428 reaped0.440frozenfiles/396sources/14libs and retained
+Axiom073630 output/receipt hashes verified PASS09:22:48Z. Both calibrations PASS.
+Measured Axiom20,955.395464/Rocks19,537.402849 commits/s(+7.258%); all40minutes
+20,413.752824/19,926.385010(+2.446%). Warmup Axiom18,788.569003/Rocks21,093.282856.
+Means/p99 favor Axiom for NewOrder/Payment/OrderStatus/Delivery; StockLevel
+6.144693/18.350079ms versus Rocks4.085121/11.010047ms. Mixed CPU9.033135/4.411356cores,
+RSSpeak3.556755/6.741776GiB; readB/commit37,481.817/34,274.375 andwrite11,587.659/16,947.536.
+Rocksclose.243663/reopen.618203/finalclose.176680s; updated/reopened exactchecksPASS.
+No statistical or general resource-efficiency claim. Historical sequential control
+is separate. Paired source/resources/timeline artifacts are in082954.
+
+Completed Rocks disposable DB retired under exact inactive/idle/global-lock guards
+09:25:51Z:184,450,060,288allocatedbytes reclaimed, all results/frozen sources and
+metadata retained; rootspecific rocksdb-retirement.json marks it non-reopenable.
+NVMe1free536,565,985,280B restores unchanged400GiB gate. Raw untouched/root:disk660.
+
+Current follow-up Axiom-only diagnostic RUNNING:
+/mnt/nvme1/axiom-v2-model-profile.20261008.4skisbbh;
+unitaxiom-ycsb-eval-relational-model-092758.service,main273621,
+started09:27:58Z,perf273645/native273648/startticks186208074.
+Sampler273685/supervisor24664 began09:28:31.85Z; startup coverage gap recorded.
+Qualified v2 source/config unchanged;120s mixed continuation,16callers,allfive
+classes on retained073630~1B population, exact before/after/reopen and History
+checks. Source frozen/no other native/storage/build jobs. No stoprequest.
+Gate m3lnjicp native continuation/FIFO capture passed; original decoder refusal
+(ownership and event-name spelling) preserved in FAIL status. Decode-only resume
+PASS uses same capture, --force, actual cpu-clock/freq=99/ name;7CPUevents/3100sched
+and usable caller/batch stacks/no losses. No native retry/settings change.
+
+Next monitor through diagnostic lifecycle; decode complete CPU and middle10% wait
+window with allfive attribution/background owners. Then implement the measured
+shared dependency/repeated-work fix and qualify/representatively measure it against
+v2 and earlier Axiom baselines, reusing082954. Also finalize v2 and matched reports.
+Native continuation changes073630 DB history; subsequent diagnostics must bind to
+4skisbbh/diagnostic.jsonl completion, not original benchmark counters.
+Parent M3-M8 plus requested model/latency investigation unfinished. No additional
+Rocks control authorized/planned. Uncommitted changes/46a67e5 intact.
+Earlier entries historical.
+
+UPDATE 2026-10-08T08:55:45.423038+00:00: user explicitly requested AFTER this matched comparison to
+analyze remaining Axiom transaction-model inefficiencies relative to its KV
+advantage. Finish current Rocks082954 lifecycle/post-calibration first, report
+matched whole-system/class/resource facts, then quantify common costs across
+snapshot/version lookup, iterator setup/scans, exact-key validation, commit
+publication and compaction overlap. Use existing evidence, targeted CPU/wait/I/O
+measurement and the smallest useful diagnostic; implement evidence-backed fixes
+within standing scope. Preserve configuration and avoid hardcoded capacities or
+selective class prioritization/audit loops. No additional Rocks run authorized.
+Current native269261/main269037/unit082954/supervisor4145/watch13428 continues;
+no stoprequest, no source changes. Parent M3-M8 plus latency/model investigation
+remains unfinished; completing this comparison does not finish the new follow-up.
+
+UPDATE 2026-10-08T08:32:33.648513+00:00: fresh batched Rocks replacement082954 RUNNING/native load.
+Packet /mnt/nvme1/axiom-relational-batched-rocks.20261008.082954;
+unit axiom-ycsb-eval-relational-batched-rocks-082954.service, main269037,
+started08:30:12Z; native269261/startticks185870781 began08:31:46Z.
+Supervisor4145/watch13428 active; telemetry/identities.json binds sampler.
+Pre-calibration PASS08:31:46Z with existing guard/settings. Effective native Rocks
+config exactly equals frozen preflight and Axiom073630's qualified Rocks config;
+identical binary and v2 point/update batch procedure.16 mixed callers,999,561,142
+initial entries,600s recorded warmup+1800s measurement. Only fresh Rocks executes;
+Axiom073630 reused byte-for-byte. Both resource profiles unchanged.
+
+Prior082604 failed pre-calibration08:27:53Z before any Rocks DB/native workload:
+combined W2786.6MB/s exceeded solo Wmax2684.4MB/s. Preserve failure/trace and
+replacement-decision.json; no native retry or same-packet restart. Post-hoc Axiom
+log reads overlapped that calibration; causation unproven, file-heavy analysis
+paused through replacement calibration and native control. Prior unitdead/MainPID0,
+supervisor56706/watch62794 reaped0; no stop/kill/config/threshold changes.
+
+Axiom073630 analysis: RSS3.556755GiB/CPU9.033135cores, mixedR/W
+1,836,349,083,648/567,714,914,304B; percommit37,481.817/11,587.659B,
++4.557%/+5.360% versus062539. Overall40min throughput-0.435% despite measured
++2.531%; no whole-system improvement/resource-efficiency acceptance.
+Routing1,382,908,989 physical entries/1,588,002,896B/9.186449BPE excludingfences.
+Reopen43.517703s reclaimed446orphans/13,900,615,835B, scratchR/W/peak0.
+Min mixed1s7120.79/s/zero0; min measured rolling60s14,729.69/s.
+Next monitor through Rocks validation/Close/reopen/post-calibration and then
+complete the matched v2 table/report, latency and resource comparisons. Native
+source frozen; no further file-heavy analysis during native/calibration. No
+stoprequest. Parent M3-M8/latency unfinished, changes uncommitted/46a67e5 intact.
+Earlier entries historical.
+
+UPDATE 2026-10-08T08:27:11.436796+00:00: Axiom073630 completed PASS08:24Z; fresh equivalent batched Rocks
+RUNNING in /mnt/nvme1/axiom-relational-batched-rocks.20261008.082604.
+Unit axiom-ycsb-eval-relational-batched-rocks-082604.service, main268722,
+started08:26:21Z, supervisor56706/watch62794; current step calibration-before.
+Only Rocks executes; completed Axiom output/receipt hashes and full settings/
+workload equivalence verified via explicit --reuse-axiom. Same v2 batches,
+999,561,142 initial entries,16 mixed callers,600s recorded warmup+1800s measure;
+all validated resource settings/profile SHA bcbdf83efc5ba8e431ee6a33b2737505fe74e9b6c1128e62e531f979487cb234 unchanged.
+User explicitly authorized fresh batched Rocks; prior no-fresh-control rule
+superseded for this run. No Axiom rerun, raw allocation or raw permission mutation.
+
+Axiom073630 measured20,955.395464/s(+2.531%vs062539), all40min48,993,065 commits/
+20,413.752824/s(-0.435%), warm18,788.569003/s(-9.222%). Measured mean.762506ms/
+p996.684671ms/max38.563896ms. NewOrder mean.627148ms improves; Payment.254604,
+OrderStatus1.506763,Delivery1.614854,StockLevel6.144693ms regress versus062539.
+No net whole-workload throughput gain claim. Updated/reopened exact counters+
+10k sampled relations PASS. Close.588329/reopen43.517703/finalClose.566887s.
+Frozen467files/396qualifiedsources/14libs integrity PASS08:24:55Z BEFORE runner
+edits; native/main/sampler gone, serviceinactive/dead, supervisor59386/watch50016
+reaped0. Rawroot:disk660 restored. Final rawO_RDONLY free563,352,698,880B.
+Runnergate082529 caught variable shadowing selecting Rocks output for retained
+Axiom; fixed before any native launch. Fresh gate082549 runner/stop/validator PASS,
+unchanged native qualification inherited fromvsw3lvwx, no native rebuild.
+
+Next monitor40-50s through Rocks calibration/load/mixed/validation/reopen and
+post-calibration; meanwhile analyze/freeze Axiom lifecycle/resources. Report matched
+v2 whole-system comparison and every class/tail/resource cost, retain older
+sequential Rocks separately. No stoprequest. Changes uncommitted/46a67e5 intact;
+parent M3-M8/latency unfinished. Earlier entries historical.
+
+UPDATE 2026-10-08T08:01:40.962592+00:00: user explicitly authorized fresh Rocks with the same batching.
+This supersedes the earlier no-fresh-Rocks restriction for this comparison.
+Current Axiom073630 continues; next reuse its completed validated native result
+and run only fresh Rocks with identical v2 query procedure/1B mixed protocol.
+Both native adapters already qualified in vsw3lvwx. Preserve every engine/resource
+setting; no Axiom rerun or concurrent native work. Prepare explicit retained-Axiom
+runner mode outside the frozen source tree, apply/qualify only after current
+native/lifecycle/integrity gates finish. Bind completed Axiom output/receipt hashes,
+effective settings and workload parameters before control launch; preserve old
+sequential reference as historical. Parent M3-M8/latency unfinished. No stoprequest.
+
+UPDATE 2026-10-08T07:37:46.689356+00:00: qualified update-read batching representative RUNNING.
+Packet /mnt/nvme1/axiom-relational-update-batches.20261008.073630;
+unit axiom-ycsb-eval-relational-update-batches-073630.service,
+main254810/native254853/startticks185542692, started07:36:59Z/native07:37:05Z.
+Supervisor59386/watch50016 active; sampler255033 began07:37:09.8Z.
+Initial5s launch-receipt observer expired; service was already starting, never
+retried/stopped. Receipt present before telemetry start; first~5s native coverage
+gap retained in launch-observation.json and telemetry identities.
+Coreg9or2tjr15/15+4retry and workloadvsw3lvwx both exact models/history/reopen,
+updated adapters, repeated private stock updates, production preflights and
+runner/stop/validator gates PASS. Frozen command --axiom-only; no Rocks launch.
+Fresh999,561,142 initial entries then600s recorded warmup+1800s measurement,
+16 mixed callers. Profile SHA bcbdf83efc5ba8e431ee6a33b2737505fe74e9b6c1128e62e531f979487cb234.
+Direct nvme2 original pool/root preserved; raw admission headroom810,417,127,424B.
+No configuration/new capacity change or stoprequest. Changes uncommitted,
+46a67e5 intact. Next monitor40-50s through exact state validation/Close/reopen/
+finalClose, compare immediate062539 and older013003 including every class, warmup,
+I/O/resources/rework. Historical sequential Rocks194650 only; no matched-batch
+competitive claim. Negative candidate closes only this hypothesis; parent
+M3-M8/latency unfinished. Earlier entries historical.
+
+UPDATE 2026-10-08T07:35:00.325828+00:00: update-read batching implementation qualified at core gate
+/mnt/nvme1/axiom-update-batch-core-gate.20261008.g9or2tjr:15/15 plus4finite
+async-pwrite retry cases PASS. Cold MultiGetForUpdate shares existing grouped
+kernel; optimistic existing/absence validation and pessimistic ownership,
+savepoint retention, timeout/no-wait, independent waiter progress, snapshot
+retention, deadlock victim release and Close wakeup PASS normal/streaming.
+Common Payment/NewOrder procedure uses exact update validation in both adapters;
+no production/resource setting or new capacity. Shared model adds native-adapter
+read-only existing/absence conflict and repeated private stock updates at items==lines.
+Workload gate /mnt/nvme1/axiom-update-batch-workload-gate.20261008.vsw3lvwx
+RUNNING, session87615; source frozen. No representative claim or benchmark yet.
+
+Authorized scoped old013003 SST retirement xu837lwk PASS:3868files/
+241,999,806,464bytes reclaimed; raw free810,417,127,424B. Every other catalog
+node/extent identical, latest062539/originalroot/snapshot/graph preserved.
+013003 source/log/results retained; its database can no longer reopen. Raw
+root:disk660 restored/unchanged. No stoprequest or process termination.
+Next finish both workload model/history/reopen and unchanged-production preflight
+checks, prepare frozen Axiom-only 1B candidate against062539, and monitor full
+lifecycle/resources. No new representative Rocks control authorized. Historical
+Rocks194650 remains sequential context only. Uncommitted changes/46a67e5 intact;
+parent M3-M8/latency unfinished. Earlier entries historical.
+
+UPDATE 2026-10-08T07:21:49Z: Axiom-only batching candidate062539 COMPLETE PASS07:13:25Z.
+No new RocksDB run. Measurement20,438.079665 commits/s (+4.6436%vs013003),
+warmup20,697.425041/s (+15.4369%), all40min49,207,234 commits/20,502.956894/s
+(+7.1726%). Overall mean0.781827ms/p996.553599ms/max32.139960ms.
+StockLevel mean6.063293ms(-17.70%), OrderStatus1.417751ms(-6.56%); NewOrder
+mean+3.90%, Payment+5.70%/p99+7.55%, Delivery+3.55% versus own baseline.
+Allfive means/p99 below historical sequential Rocks; StockLevel mean margin only
+0.88%, no statistical/matched-batched-control claim. Historical total-rate ratio
+2.117x. Mixed read/write B/commit+7.49%/+6.98%, RSS3.585117GiB/CPU8.732828cores.
+Minimum mixed1s6674/s, zero0; min measured rolling60s15,961.67/s.
+
+Updated exactaggregates+10k relations PASS18.585s; reopen44.871642s; reopened
+validation PASS13.876s. Close0.874970/final0.577146s both activecompaction1,
+requires-reopen1/workspacebytes0/I/Oerrno0. Reopen reclaimed561 orphanfiles/
+17,068,373,336bytes; final interruptedbucket44 retains132SSTs/7,678,001,152
+logicalbytes (future rework excluded). Final rawO_RDONLY free568,417,320,960B.
+Native227782/main227748/sampler228016 gone, serviceinactive/dead/MainPID0,
+supervisor46035/watch19951 reaped0; root:disk660 restored, no stoprequest.
+444frozenfiles/396qualifiedsources/14libraries integrityPASS before follow-up edits.
+Report bench/workloads/results/20261008-transaction-batch-reads.md. New work
+uncommitted/46a67e5 intact; no benchmark running or queued.
+
+Parent M3-M8/latency unfinished. Continue the evidence-backed common point-read
+serialization fix: transaction MultiGetForUpdate preserving conflict/lock/absence/
+private-write/family/TTL semantics; apply to known Payment rows and NewOrder item/
+stock sets in both adapters. No shared resource setting or new batch cap. Preserve
+snapshot ordering and prove distinct stock keys from Shape::ItemForLine with
+items>=lines; never substitute plain MultiGet for update validation. Qualify
+optimistic and pessimistic locks/timeouts/lifetimes plus full bounded workload
+models before next representative Axiom-only candidate. Existing source/status/
+benchmark evidence is final, no fresh Rocks run authorized. Earlier entries historical.
+
+UPDATE 2026-10-08T06:26:45Z: user selected Axiom-only representative measurement;
+NO fresh RocksDB control. Supersedes the pending pair decision below. Existing
+sequential Rocks194650 remains historical reference with the changed StockLevel/
+OrderStatus read procedure disclosed; do not claim matched batched-control gains.
+Explicit --axiom-only runner mode qualifies in062516 (unchanged native binaries,
+inherited isyqmw1s native/model/history/reopen gates; runner/stop/validator PASS).
+First062455 gate failed only because validator lacked its required fixture CLI
+argument; corrected invocation passed. No native or benchmark settings changed.
+
+RUNNING packet /mnt/nvme1/axiom-relational-batched-reads.20261008.062539;
+unit axiom-ycsb-eval-relational-batched-reads-062539.service, main227748/native227782/
+startticks185115826, started2026-10-08T06:25:51Z.
+Supervisor session46035/watch19951 active; telemetry identities in packet.
+Fresh999,561,142 entries then600s recorded warmup+1800s measurement,16 mixed
+callers; direct nvme2 original pool/root preserved. Effective profile SHA
+bcbdf83efc5ba8e431ee6a33b2737505fe74e9b6c1128e62e531f979487cb234.
+No stop request applies. Current work uncommitted/46a67e5 intact. Next monitor
+40-50s through updated-state validation/Close/reopen/final Close, compare against
+Axiom013003 including warmup, all transaction classes/tails/resources/rework;
+retain historical Rocks caveat. A negative candidate closes only that candidate;
+select and execute the next evidence-backed action. Parent M3-M8 unfinished.
+Earlier entries historical.
+
+UPDATE 2026-10-08T06:19:57Z: committed prior implementation/tests/evidence as46a67e5.
+Bounded-scan representative051226 PASS but rejected: 17,679.762 measured commits/s,
+-9.479% versus013003; all40min -7.445%, read B/commit +3.35%, write B/commit +9.29%.
+Native scan candidate removed; its frozen source/fixture/report remain reviewable.
+Scoped rejected-SST retirement e6a_z6vs PASS, 215,361,781,760 bytes reclaimed;
+all other catalog nodes/extents unchanged. Raw free817,083,973,632 bytes.
+
+Transaction MultiGet and the same independent StockLevel/OrderStatus batch-read
+procedure in BOTH engines implemented, uncommitted. Existing ring depth/workspace
+and all validated resource settings preserved. Core mbsiae3l14/14 plus4 finite
+async-pwrite recovery cases PASS; workload isyqmw1s both engines' exact bounded
+model/history/reopen, production preflights and runner/validator gates PASS.
+142 cold keys use3 waves; bounded strace confirms grouped kernel submissions.
+No representative batching performance claim. Parent M3-M8/latency unfinished.
+
+Prepared packet /mnt/nvme1/axiom-relational-batched-reads.20261008.061351;
+unit planned axiom-ycsb-eval-relational-batched-reads-061351.service, NOT STARTED.
+Both arms fresh999,561,142 entries,16 mixed callers,600s warmup+1800s measurement;
+profile SHA bcbdf83efc5ba8e431ee6a33b2737505fe74e9b6c1128e62e531f979487cb234.
+Configuration, filesystem and read-only raw admission PASS. No live benchmark,
+stop request or process termination; /dev/nvme2n1 root:disk660 remains restored.
+The common query procedure changed to independent-point-batches-v1; the retained
+sequential Rocks194650 control is invalid for that comparison and runner rejects
+its reuse. Fresh control requires explicit user approval under AGENTS.md150-153.
+Await that necessary decision after delivering concrete qualified code/packet.
+After approval, execute frozen launch-command.json, wait for comparison receipt,
+start frozen resource supervisor/watch, track both arms through final validation,
+Close/reopen and analyze all phases/classes/resources. No old stop request applies.
+Decision docs/production/transaction-batched-read-decision.md. Earlier entries
+historical; no subtask or rejected candidate completes the parent objective.
+
+UPDATE 2026-10-08T06:02Z: representative bounded-scan candidate051226
+COMPLETE PASS05:58:53Z, performance REJECTED. Measurement17679.762/s(-9.479%vs013003),
+all40min42495535commits(-7.445%),overallp998.389->9.437ms. Read B/commit+3.35%,
+write B/commit+9.29%; quietClose.522/final.475/reopen41.913s, no replay orphan work.
+Report bench/workloads/results/20261008-bounded-scan-io.md; source/fixture/rejected
+patch retained in packet.461manifestfiles/396qualifiedsources/14libs integrityPASS.
+Serviceinactive/dead/MainPID0,native/sampler/supervisor92666/watch11434 drained,
+root:disk660 restored, no stoprequest. Raw finalfree601722191872B, catalogO_RDONLY.
+Removed rejected src/database_scan/CMake/test changes, returning native base46a67e5;
+shared phase-end p50/p95/p99.9 reporting retained (hot path unchanged). Next
+implement transaction MultiGet and use known independent StockLevel/OrderStatus
+key sets in BOTH adapters, preserving snapshot/overlay/merge/TTL/family/conflict
+and existing ring-window/workspace contracts. Decision recordtransaction-batched-read-
+decision.md. Qualify concrete code/procedure before required new-control approval:
+retained sequentialRocks194650 cannot represent a batched query plan. No new
+control or configuration change; parentM3-M8/latency objective unfinished.
+Earlier entries historical.
+
+UPDATE 2026-10-08T05:13Z: representative bounded-scan candidate051226
+RUNNING, unitaxiom-ycsb-eval-relational-bounded-scan-051226.service,
+main190511/native190550/startticks184676994, started05:12:43Z. Supervisor
+session92666/watch11434 active; native source frozen. Workloadgate9jb0pz5r
+PASS (both engine models/history/reopen/preflights, diagnostic and runner gates),
+48 shared histogram reports monotonic,396 qualified source hashes unchanged.
+Raw admissionPASS829204463616Bfree vs649422319505Brequired; original rawroot
+not replaced or reformatted, directnvme2 profileSHA bcbdf83efc5ba8e431ee6a33b2737505fe74e9b6c1128e62e531f979487cb234.
+999561142 fresh entries then600s recorded warmup+1800smeasure,16mixedcallers;
+retainedRocks194650 reused, no rerun. Immediate baseline013003 plus accepted224243
+and original194650 remain comparison anchors. Initial telemetry launch raced
+comparison receipt availability and exited before sampling; restarted after receipt,
+within first6s of native load; retain this startup coverage gap. No stoprequest.
+Next monitor40-50s through model/Close/reopen, analyze total40min and all resources,
+per-class tails, I/O and recovery/rework. Candidate performance pending, changes
+uncommitted/46a67e5 intact, configuration unchanged, parentM3-M8 unfinished.
+Earlier entries historical.
+
+UPDATE 2026-10-08T05:12Z: bounded disk-scan candidate core qualification
+3qbocqec PASS05:08Z,26/26 plus finite async-pwrite retry; fullscan93.97s.
+Both packed/aligned expanded typed snapshot/empty/delete/spanning-version models
+PASS. Workloadgate9jb0pz5r RUNNING/session71869, both equivalent fixture engines,
+model/history/reopen and unchanged production preflights. Shared histogram hot
+path unchanged; phase reporting now exposes collected p50/p95/p99.9 alongside
+existing p99. Superseded224243 SST payload retirement dzfvjab5 PASS:223172624384B
+reclaimed, rawfree829204463616B, every other catalog node/extent identical;
+source/log/results kept, latest013003/originalroot/snapshot/graph untouched.
+No production run/stop request. Next finish workload gate, prepare fresh1B same
+600s warmup +1800s measurement and retainedRocks194650; compare immediate013003,
+accepted224243 and full lifecycle/resources. Configuration unchanged, candidate
+uncommitted,46a67e5 intact; parentM3-M8 remains unfinished. Earlier entries historical.
+
+UPDATE 2026-10-08T05:06Z: implementation/evidence committed as46a67e5 at
+user request; continued authorized latency work without changing configuration.
+Current bounded-scan I/O candidate is uncommitted. Existing013003 samples show
+allfiveclasses slowing with get service155->419us/scanwave169->470us. Focused
+fixture baselinebtox5uy2 PASS:32single-row intervals128pages/excluded256KiBvalue
+68pages/included256KiBvalue68pages17waves. Candidate8aj2nwcv PASS:34packed or
+32aligned pages/excludedvalue1page/includedvalue65pages17waves. Forward cursors
+now stop at decoded exclusive end before payload; speculative group length uses
+lazy existing end-fence lookup, with actual field continuation demand independent.
+No new batch/resource limit. Expanded typed snapshot/empty/delete fixture and
+26affected semantic/lease/recovery checks RUNNING in core3qbocqec/session94716,
+plusfiniteI/Oretry; native sources frozen. Next finish core gate, retire only the
+superseded224243 SST child if headroom is needed (logs/source/results retained;
+013003/originalroot/snapshot/graph preserved), equivalent-engine workload gate,
+then fresh1B sustained candidate against013003 and retainedRocks194650. No new
+control run or benchmark stoprequest. ParentM3-M8 remains unfinished; avoid
+claiming a representative gain from the focused fixture alone.
+Earlier entries historical.
+
 UPDATE 2026-10-08T04:55Z: user requested committing the current tested
 implementation and continuing principled latency investigation. This authorizes
 the current Close behavior with its reported discarded-output cost; it does not

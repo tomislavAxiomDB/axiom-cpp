@@ -384,8 +384,7 @@ Status Database::IngestExternalFile(PreparedExternalRun& prepared) {
         if (ingest_test_hook_) ingest_test_hook_("after_commit");
         {
             std::lock_guard<std::mutex> handoff(range_publication_mutex_);
-            range_write_epoch_.fetch_add(1, std::memory_order_acq_rel);
-            struct Finish { std::atomic<uint64_t>& epoch; ~Finish() { epoch.fetch_add(1, std::memory_order_release); } } finish{range_write_epoch_};
+            auto epoch = range_write_epoch_.Begin();
             {
                 std::unique_lock<std::shared_mutex> metadata(bucket_metadata_mutex_);
                 PublishBucketMetadataLocked(bucket, std::move(md));

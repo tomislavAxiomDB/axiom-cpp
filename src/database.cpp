@@ -4163,6 +4163,76 @@ Snapshot Database::GetSnapshot() {
     if (config_.record_format_version != kTypedRecordFormat)
         throw std::system_error(std::make_error_code(std::errc::operation_not_supported),
                                 "snapshots require typed record output");
+    if (shutdown_flag_.load(std::memory_order_acquire))
+        throw std::system_error(std::make_error_code(std::errc::operation_canceled),
+                                "database is shutting down");
+    // Membership and its sequence observation share one mutex. A pending
+    // non-fencing cut is reusable only while no newer sequence was reserved.
+    // An already committed later image therefore forces a fresh group.
+    const auto joinable_group = [&] {
+        if (snapshot_group_ && snapshot_group_->captured_before &&
+            !WriteSequenceDomain::IsCurrentReadBoundary(
+                next_sequence_number_, *snapshot_group_->captured_before))
+            snapshot_group_.reset();
+        return snapshot_group_;
+    };
+    std::shared_ptr<SnapshotGroup> group;
+    bool leader = false;
+    {
+        std::lock_guard<std::mutex> lock(snapshot_group_mutex_);
+        group = joinable_group();
+    }
+    if (!group) {
+        // Allocation and destruction stay outside membership ownership. A
+        // simultaneous leader may have opened a group while we allocated.
+        auto candidate = std::allocate_shared<SnapshotGroup>(
+            TrackedHeapAllocator<SnapshotGroup, TrackedHeapTag::kSnapshotReaders>{});
+        std::lock_guard<std::mutex> lock(snapshot_group_mutex_);
+        if (auto current = joinable_group()) group = std::move(current);
+        else {
+            group = std::move(candidate);
+            snapshot_group_ = group;
+            leader = true;
+        }
+    }
+    if (!leader) {
+        std::unique_lock<std::mutex> lock(group->mutex);
+        group->cv.wait(lock, [&] { return group->ready; });
+        if (group->failure) std::rethrow_exception(group->failure);
+        return group->snapshot;
+    }
+    try {
+        auto result = CreateSnapshot(group);
+        // The cut is registered and its creator has released all sequence,
+        // batch and memtable ownership. Delivering it, including a delayed
+        // follower or a notification syscall, is not a writer dependency.
+        {
+            std::lock_guard<std::mutex> lock(group->mutex);
+            group->snapshot = result;
+            group->ready = true;
+        }
+        group->cv.notify_all();
+        return result;
+    }
+    catch (...) {
+        // Neither an incomplete cut nor a failed leader may strand members.
+        CloseSnapshotGroup(group);
+        {
+            std::lock_guard<std::mutex> lock(group->mutex);
+            group->failure = std::current_exception();
+            group->ready = true;
+        }
+        group->cv.notify_all();
+        throw;
+    }
+}
+
+void Database::CloseSnapshotGroup(const std::shared_ptr<SnapshotGroup>& group) {
+    std::lock_guard<std::mutex> lock(snapshot_group_mutex_);
+    if (snapshot_group_ == group) snapshot_group_.reset();
+}
+
+Snapshot Database::CreateSnapshot(const std::shared_ptr<SnapshotGroup>& group) {
     std::unique_lock<std::shared_mutex> filter_publication;
     if (config_.compaction_filters && config_.compaction_filters->Any())
         filter_publication = snapshot_mutations_.BeginSnapshot();
@@ -4175,12 +4245,59 @@ Snapshot Database::GetSnapshot() {
             snapshots_.Register(boundary));
         Snapshot result;
         result.read_before_ = registration->read_before();
+        result.registration_ = std::move(registration);
+        // Non-fencing membership checks the captured clock until closure.
+        // The guarded path excludes newer writes through TTL sampling.
+        // Later callers form a fresh cut even while this leader is paused.
+        CloseSnapshotGroup(group);
         if (config_.compaction_filters && config_.compaction_filters->HasTtl())
             result.read_time_micros_ = config_.compaction_filters->NowMicros();
-        result.registration_ = std::move(registration);
         return result;
     };
     static thread_local WriteSequenceDomain::Lease lease;
+    if (!(config_.compaction_filters && config_.compaction_filters->HasTtl())) {
+        // Existing protected versions make later publications independent of
+        // this cut. Pin the owner before observing the sequence clock, then
+        // check its identity again: rotation across capture requires the
+        // existing initialization/drain path instead of guessing its history.
+        struct Reader {
+            MemtableSet* set = nullptr;
+            ~Reader() { if (set) set->ReleaseReader(); }
+        } reader;
+        static thread_local HazardSlotDomain<MemtableSet>::Lease reader_lease;
+        auto& hazard = reader_hazards_.Acquire(reader_lease).value;
+        for (;;) {
+            auto* active = active_memtable_set_.load(std::memory_order_acquire);
+            if (!active) break;
+            hazard.store(active, std::memory_order_release);
+            if (active_memtable_set_.load(std::memory_order_acquire) == active) {
+                active->AddReader();
+                hazard.store(nullptr, std::memory_order_release);
+                reader.set = active;
+                break;
+            }
+            hazard.store(nullptr, std::memory_order_release);
+        }
+        bool protected_history = reader.set != nullptr;
+        if (reader.set) for (const auto* table : reader.set->GetMemtables())
+            if (!table->HasProtectedHistory()) { protected_history = false; break; }
+        if (protected_history) {
+            // Publish the captured cut under membership ownership. A follower
+            // can reuse it only while the clock still equals this boundary;
+            // the first newer reservation closes it to subsequent callers.
+            std::unique_lock<std::mutex> membership(snapshot_group_mutex_);
+            auto boundary = write_sequences_.CaptureReadBoundary(next_sequence_number_, lease);
+            group->captured_before = boundary.read_before();
+            membership.unlock();
+            if (active_memtable_set_.load(std::memory_order_acquire) == reader.set) {
+                if (snapshot_cut_test_hook_) snapshot_cut_test_hook_(boundary.read_before());
+                boundary.WaitForEarlier();
+                return register_snapshot(boundary);
+            }
+            // The failed tentative cut returns no handle. Its slot and pin
+            // release before any exclusive fallback ownership is acquired.
+        }
+    }
     {
         auto boundary = write_sequences_.BeginSnapshotBoundaryIfReady(next_sequence_number_, lease);
         if (boundary.ready()) {
@@ -4221,8 +4338,9 @@ Snapshot Database::GetSnapshot() {
             if (protected_history) return register_snapshot(boundary);
         }
     }
-    // Initial history protection and unfinished ordinary writers still need
-    // the existing drain order. The attempted fence above is already released:
+    // Initial history protection and unfinished unprepared writers still need
+    // the existing drain order. Prepared owners finish under the fast fence
+    // without closing independent batch admission. The attempted fence is released:
     // no batch/shard/rotation dependency can be held behind it.
     auto batch_lock = LockBatchPreparation();
     if (shutdown_flag_.load(std::memory_order_acquire))
@@ -4422,11 +4540,11 @@ bool Database::GetAtReadBefore(const uint8_t* key, size_t key_len,
         return GetOnce(key, key_len, value_out, sequence_out, error, read_before,
                        type_out, minimum_sequence);
     for (;;) {
-        const uint64_t epoch = range_write_epoch_.load(std::memory_order_acquire);
-        if (epoch & 1) { std::this_thread::yield(); continue; }
+        uint64_t epoch;
+        if (!range_write_epoch_.TryRead(epoch)) { std::this_thread::yield(); continue; }
         uint64_t sequence = kNoRecordSequence;
         const bool found = GetOnce(key, key_len, value_out, sequence, error, read_before, type_out, minimum_sequence);
-        if (error || range_write_epoch_.load(std::memory_order_acquire) == epoch) {
+        if (error || range_write_epoch_.Unchanged(epoch)) {
             if (!error) sequence_out = sequence;
             return found;
         }
@@ -5148,21 +5266,24 @@ bool Database::GetOnce(const uint8_t* key, size_t key_len,
             // continuing until the key is found or the end of the
             // page is reached
 
-            // One aligned page buffer PER THREAD, allocated on first use and
-            // never freed: this ran posix_memalign + free once per candidate
-            // probe on the read hot path (arch v2 phase 3). Get is
-            // caller-threaded and the buffer is dead outside scan_bucket, so
-            // thread_local is exactly the right lifetime; cost is 4KB per
-            // reader thread.
-            static thread_local void* tl_page_buf = nullptr;
-            if (tl_page_buf == nullptr &&
-                posix_memalign(&tl_page_buf, 4096, 4096) != 0) {
-                std::cerr << "Failed to allocate aligned buffer" << std::endl;
-                error = std::error_code(errno, std::generic_category());
-                release_all_preleases();
-                return false;
+            // Reuse one aligned page for the caller thread, and release it
+            // when that thread exits. Bucket reads finish before reuse.
+            struct ThreadPageBuffer {
+                void* data = nullptr;
+                ~ThreadPageBuffer() { std::free(data); }
+            };
+            static thread_local ThreadPageBuffer tl_page_buf;
+            if (tl_page_buf.data == nullptr) {
+                const int allocation_error =
+                    posix_memalign(&tl_page_buf.data, 4096, 4096);
+                if (allocation_error != 0) {
+                    std::cerr << "Failed to allocate aligned buffer" << std::endl;
+                    error = std::error_code(allocation_error, std::generic_category());
+                    release_all_preleases();
+                    return false;
+                }
             }
-            uint8_t* page_buffer = static_cast<uint8_t*>(tl_page_buf);
+            uint8_t* page_buffer = static_cast<uint8_t*>(tl_page_buf.data);
 
             // Scan one bucket. Returns 1 = found (value_out set), 0 = key not in this
             // bucket, -1 = a page read failed. A read failure means the run's files were

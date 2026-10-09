@@ -47,9 +47,17 @@ public:
     };
 
     Handle Register(const WriteSequenceDomain::SnapshotBoundary& boundary) const {
+        return RegisterBoundary(boundary.read_before());
+    }
+    Handle Register(const WriteSequenceDomain::ReadBoundary& boundary) const {
+        return RegisterBoundary(boundary.read_before());
+    }
+
+private:
+    Handle RegisterBoundary(uint64_t read_before) const {
         auto node = std::allocate_shared<Node>(
             TrackedHeapAllocator<Node, TrackedHeapTag::kSnapshotReaders>{},
-            state_, boundary.read_before());
+            state_, read_before);
         {
             std::lock_guard<std::mutex> lock(state_->mutex);
             node->next = state_->first;
@@ -61,6 +69,7 @@ public:
         return Handle(std::move(node));
     }
 
+public:
     VersionRetention Capture(const WriteSequenceDomain& writers,
                              const std::atomic<uint64_t>& clock) const {
         std::lock_guard<std::mutex> lock(state_->mutex);
@@ -70,7 +79,7 @@ public:
             boundaries.push_back(node->read_before);
         // Observe unfinished writes under the SAME lock as registrations. A
         // capture missing a new snapshot S must see completed_before <= S:
-        // either it preceded the fence, or the fence's own slot still pins S.
+        // either it preceded capture, or the boundary's own slot still pins S.
         // Loading the clock after dropping this mutex would break that proof.
         const uint64_t completed_before = writers.CompletedBefore(clock);
         return VersionRetention(std::move(boundaries), completed_before);

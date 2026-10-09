@@ -74,6 +74,32 @@ bool CheckDirectSearch(const std::vector<std::vector<uint8_t>>& separators,
     return true;
 }
 
+bool CheckSeparatorOrdering() {
+    std::vector<std::vector<uint8_t>> keys{{}, {0}, {0, 0}, {0x7f}, {0x80}, {0xff}};
+    uint64_t random = 0x6ac1e58072bd39f4ULL;
+    for (size_t n = 0; n < 384; ++n) {
+        std::vector<uint8_t> key(n % 97, 0);
+        for (size_t i = n % 3 ? 0 : std::min<size_t>(key.size(), 24); i < key.size(); ++i) {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            key[i] = static_cast<uint8_t>(random);
+        }
+        keys.push_back(std::move(key));
+    }
+    axiom::BucketMetadata metadata;
+    for (const auto& a : keys) {
+        for (const auto& b : keys) {
+            const int order = metadata.compare_key_to_separator(a, b.data(), b.size());
+            if ((order < 0) != (a < b) || (order > 0) != (a > b)) {
+                std::cerr << "binary separator byte-order mismatch\n";
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 template <typename Bitmap>
 void SetValid(Bitmap* bitmap, size_t page) {
     if (bitmap->size() <= page / 8) bitmap->resize(page / 8 + 1, 0);
@@ -83,6 +109,7 @@ void SetValid(Bitmap* bitmap, size_t page) {
 }  // namespace
 
 int main() {
+    if (!CheckSeparatorOrdering()) return 1;
     if (!axiom::RestartFenceEnabled()) {
         std::cerr << "test requires AXIOM_FENCE_RESTART=1\n";
         return 1;

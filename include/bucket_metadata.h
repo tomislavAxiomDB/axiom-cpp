@@ -2,6 +2,7 @@
 #define BUCKET_METADATA_H
 
 #include "physical_run_files.h"
+#include "byte_key_order.h"
 
 #include <atomic>   // FenceCounters: fence-resolution hit/miss/walk accounting
 #include <cstring>
@@ -932,19 +933,11 @@ public:
         return 0;  // Equal at diff_depth
     }
     
-    // Helper function to compare key to a separator (simple byte comparison)
+    // Exact unsigned byte ordering, including short and binary separators.
     // Returns: -1 if key < separator, 0 if key == separator, +1 if key > separator
     int compare_key_to_separator(const std::vector<uint8_t>& key, const uint8_t* separator,
                                  size_t separator_len) const {
-        size_t min_len = std::min(key.size(), separator_len);
-        for (size_t i = 0; i < min_len; ++i) {
-            if (key[i] < separator[i]) return -1;
-            if (key[i] > separator[i]) return 1;
-        }
-        // If all bytes match up to min_len, shorter is less
-        if (key.size() < separator_len) return -1;
-        if (key.size() > separator_len) return 1;
-        return 0;  // Equal
+        return detail::CompareKeyBytes(key.data(), key.size(), separator, separator_len);
     }
 
     template <typename Allocator>

@@ -89,6 +89,7 @@ private:
     std::unique_ptr<ColumnFamilyHandle> MakeHandle(uint32_t id, const std::string& name) const;
     void SetTransactionValidationTestHook(std::function<void()> hook);
     void SetTransactionActivationTestHook(std::function<void(bool)> hook);
+    void SetPointBatchPublicationTestHook(std::function<void(uint64_t)> hook);
     void SetIngestTestHook(std::function<void(const char*)> hook);
     void SetCheckpointTestHook(std::function<void(const char*)> hook);
     void SetShutdownIoTestHook(int (*hook)(void*, const char*), void* argument);

@@ -1424,6 +1424,19 @@ private:
         // state is required.  The historical name is retained because it is
         // also the permission bit used by every redirect-aware route path.
         bool lazy_regeneration_widen = false;
+        // The same published authority protocol also owns a one-bit narrow.
+        // Its migration unit is two old parents and one successor child.
+        bool lazy_narrow = false;
+        // Demand and background pair merges share the existing migration
+        // allowance. Reserve from the exact counts while both parents are
+        // locked, so intervening route inserts cannot invalidate the charge.
+        std::mutex narrow_credit_mutex;
+        std::condition_variable narrow_credit_cv;
+        uint64_t narrow_credit_limit = 0;
+        uint64_t narrow_credit_live = 0;
+        uint64_t narrow_credit_peak = 0;
+        uint64_t narrow_credit_max_pair = 0;
+        uint64_t narrow_credit_deferrals = 0;
         // True only when the lazy widen belongs to a stable-bottom full-hash
         // refresh. Ordinary governor widens preserve K and do not open an
         // alternate-width epoch.
@@ -1467,6 +1480,7 @@ private:
     friend struct TRLMapInPlaceInsertTestAccess;
     friend struct TRLMapPackedRetireTestAccess;
     friend struct TRLMapValueVisibilityTestAccess;
+    friend struct TRLMapNarrowMigrationTestAccess;
     static inline bool MigrationTracks(const MigrationState* mig, uint64_t cidx) {
         return mig != nullptr && cidx >= mig->old_chunk_base &&
                cidx - mig->old_chunk_base < mig->old_num_chunks;
@@ -1987,6 +2001,10 @@ private:
                                            uint64_t old_chunk_idx,
                                            bool demand,
                                            const PublishedSplitInsertion* insertion = nullptr);
+    bool MigrateLazyNarrowPairWidthFrozen(const Layout& lay,
+                                         uint32_t level_idx,
+                                         uint64_t old_chunk_idx,
+                                         bool demand);
     void PrepareLazyWidenParentsForHashesWidthFrozen(const Layout& lay,
                                                      uint32_t level_idx,
                                                      const uint64_t* hashes,
@@ -2138,7 +2156,7 @@ private:
     // holds both parent chunks' locks; the child is exclusive until valid[] flips.
     void MergeRepackNarrowedChunk(Layout& snap, MigrationState& mig,
                                   size_t level_index, uint64_t new_local_chunk);
-    void NarrowLevelBitspace(size_t level_index);
+    bool NarrowLevelBitspace(size_t level_index);
     // La-repack migration primitive: bsp/slots/bitmap/elementCount are unchanged
     // (identity chunk mapping); only the entry stream is repacked from the old
     // lookahead-field width to the new one. la decrease drops each entry's low

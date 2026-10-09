@@ -19,6 +19,7 @@
 #include <system_error>
 #include "hazard_slot_domain.h"
 #include "write_sequence_domain.h"
+#include "write_publication_epoch.h"
 #include "snapshot_registry.h"
 #include "snapshot_mutation_gate.h"
 #include "axiom/status.h"
@@ -1243,6 +1244,10 @@ public:
 private:
     friend class DatabaseIterator;
     friend class DB;
+    friend class Transaction;
+    // Only the facade may supply this proof: every conflicting point/range
+    // mutation owns exact-key access through the lifetime of this call.
+    Status WriteKeyOwned(const WriteOptions& options, const WriteBatch& batch);
     Status PrepareExternalFile(const std::string& directory, uint32_t family, uint64_t ttl,
                                std::unique_ptr<struct PreparedExternalRun>* output);
     Status IngestExternalFile(struct PreparedExternalRun& prepared);
@@ -1262,10 +1267,12 @@ private:
                                     RecordType type);
     Status WriteWithOptions(const WriteOptions& options, Slice key, Slice value,
                             RecordType type);
-    Status WriteBatchImpl(const WriteOptions& options, const WriteBatch& batch);
+    Status WriteBatchImpl(const WriteOptions& options, const WriteBatch& batch,
+                          bool key_owned = false);
     Status WritePointBatchImpl(const WriteOptions& options, const WriteBatch& batch,
-                              size_t bytes, bool has_merges);
+                              size_t bytes, bool has_merges, bool key_owned);
     std::unique_lock<std::shared_mutex> LockBatchPreparation(bool no_wait = false);
+    std::shared_lock<std::shared_mutex> LockSharedBatchPreparation(bool no_wait);
     bool GetOnce(const uint8_t* key, size_t key_len, std::vector<uint8_t>& value_out,
                  uint64_t& sequence_out, std::error_code& error, uint64_t read_before,
                  RecordType* type_out = nullptr, uint64_t minimum_sequence = 0);
@@ -1288,10 +1295,10 @@ private:
                   size_t max_bytes = SIZE_MAX, bool reverse = false,
                   bool exclusive_start = false, bool unbounded_start = false,
                   ReadResolution* resolution = nullptr);
-    // Logical batches and external-run publication change this seqlock. Latest
+    // Logical batches and external-run publication change this epoch. Latest
     // reads retry a crossing publication; fixed snapshots use their sequence
     // boundary and retained versions without depending on later publication.
-    std::atomic<uint64_t> range_write_epoch_{0};
+    WritePublicationEpoch range_write_epoch_;
     std::mutex range_publication_mutex_;
     bool ReclaimRetiredBatchEmpty(bool wait);
     std::atomic<uint64_t> no_slowdown_rejections_{0};
@@ -1357,7 +1364,12 @@ private:
     // acquiring a publication fence. An exclusive waiter stops new shared
     // admissions, so a stream of fitting appends cannot starve that boundary.
     std::shared_mutex batch_write_mutex_;
+    // Fitting callers wait for shared admission without joining the exclusive
+    // waiter census. Otherwise one capacity event can perpetuate exclusion.
+    std::mutex batch_admission_mutex_;
+    std::condition_variable batch_admission_cv_;
     std::atomic<size_t> batch_exclusive_waiters_{0};
+    std::atomic<size_t> batch_shared_waiters_{0};
     std::atomic<bool> batch_write_active_{false};
     mutable std::mutex batch_state_mutex_;
     MemtableSet* preparing_batch_set_ = nullptr;
@@ -1367,6 +1379,8 @@ private:
     std::unique_ptr<MemtableSet> retired_batch_empty_;
     std::atomic<bool> retired_batch_empty_pending_{false};
     std::function<void()> batch_prepared_test_hook_;
+    std::function<void(uint64_t)> point_batch_publication_test_hook_;
+    std::function<void(uint64_t)> snapshot_cut_test_hook_;
     size_t prepared_memtable_set_bytes_ = 0;
     size_t prepared_memtable_shards_ = 0;
     size_t requested_memtable_set_bytes_ = 0;
@@ -1974,6 +1988,23 @@ private:
     std::atomic<uint64_t> next_sequence_number_;
     WriteSequenceDomain write_sequences_;
     SnapshotRegistry snapshots_;
+    // Only calls overlapping an unfinished boundary may share its registration.
+    // Non-fencing groups validate the captured clock before each join; guarded
+    // groups close before releasing their fence. Completed cuts are never
+    // cached for later callers. Waiters own the group independently.
+    struct SnapshotGroup {
+        std::mutex mutex;
+        std::condition_variable cv;
+        Snapshot snapshot;
+        std::exception_ptr failure;
+        // Guarded by snapshot_group_mutex_, independently of delivery.
+        std::optional<uint64_t> captured_before;
+        bool ready = false;
+    };
+    std::mutex snapshot_group_mutex_;
+    std::shared_ptr<SnapshotGroup> snapshot_group_;
+    Snapshot CreateSnapshot(const std::shared_ptr<SnapshotGroup>& group);
+    void CloseSnapshotGroup(const std::shared_ptr<SnapshotGroup>& group);
     
     // WAL ID counter for generating unique WAL file names
     std::atomic<uint64_t> next_wal_id_;
